@@ -47,13 +47,14 @@ beforeEach(() => {
 });
 
 /** The session expired 10 minutes ago: OLD (30 minutes ago) is before the expiry bound, so only the other checks decide. */
-const EXPIRED: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS };
+const EXPIRED: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: "conv-purged" };
 const touch = (file: string, id: string, at: number) => { const db = new Database(file); db.run("UPDATE session SET time_updated = ? WHERE id = ?", [at, id]); db.close(); };
 
 function run(extra: Partial<FileDeps> = {}, info: SessionInfo = EXPIRED) {
   const calls: string[][] = [];
   const stores = (): OpencodeStore[] => [{ path: machine, profile: null }, { path: profile, profile: "work" }];
   const deps: FileDeps = {
+    localConversation: () => ({ conversation: "conv-purged" }),
     claudeConfigDirs: () => [],
     codexHome: () => path.join(scratch, "no-codex"),
     isRunning: () => false,
@@ -70,7 +71,7 @@ function run(extra: Partial<FileDeps> = {}, info: SessionInfo = EXPIRED) {
     },
     ...extra,
   };
-  return { calls, remove: () => createRemover(deps).remove(OC, info) };
+  return { calls, remove: () => createRemover(deps).remove(OC, { conversation_id: "conv-purged", ...info }) };
 }
 
 describe("an OpenCode session of the machine store", () => {
@@ -335,5 +336,34 @@ describe("Delete now soon after a message: the last message the server held boun
     const { calls, remove } = run({}, { expired_at: expiredAt, last_message_at: lastMessage });
     expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("newer than the last one the server held") })]);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("the machine's own record has to prove the OpenCode session is the deleted one's", () => {
+  test("another conversation, no entry and no conversation from the server leave it, and the command never runs", async () => {
+    addSession(machine, OC);
+    const cases: [string, Partial<FileDeps>, SessionInfo, string][] = [
+      ["another conversation", { localConversation: () => ({ conversation: "conv-kept" }) }, EXPIRED, "another conversation"],
+      ["no entry", { localConversation: () => ({ conversation: null }) }, EXPIRED, "no entry"],
+      ["no conversation from the server", {}, { ...EXPIRED, conversation_id: undefined }, "names no conversation"],
+    ];
+    for (const [name, extra, info, why] of cases) {
+      const { calls, remove } = run(extra, info);
+      expect(await remove(), name).toEqual([expect.objectContaining({ agent: "opencode", action: "left", reason: expect.stringContaining(why) })]);
+      expect(calls, name).toEqual([]);
+    }
+    expect(has(machine, OC)).toBe(true);
+  });
+
+  test("a record that cannot be read waits, and tries again", async () => {
+    addSession(machine, OC);
+    const { calls, remove } = run({ localConversation: () => "unreadable" });
+    expect(await remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "busy", reason: expect.stringContaining("conversations.json") })]);
+    expect(calls).toEqual([]);
+  });
+
+  test("an id no store holds is nothing to prove", async () => {
+    const { remove } = run({ localConversation: () => ({ conversation: "conv-kept" }) });
+    expect(await remove()).toEqual([]);
   });
 });

@@ -4,11 +4,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
+import { loadScaledMs } from "./test-helpers/machineLoad.js";
 import { RECENT_WRITE_MS } from "./temporaryLocalFiles.js";
 import { READ_EVERY_MS, appendCleanupLog, maintainTemporaryCleanup, realCleanupDeps, resetFailureLog, resetReadSchedule, runTemporaryCleanup, type CleanupDeps } from "./temporaryCleanup.js";
 import { BUSY_RETRY_MS, BUSY_SLOW_RETRY_MS, NOT_FOUND_TRIES, applyServerTombstones, deletedEntry, forgetTombstoneCache, isDeletedTombstone, markHandled, unhandledDeleted } from "./temporaryTombstones.js";
 
 const isolated = isolateCodecastDir("temporary-cleanup-");
+/** The time limit of a test that runs 25 or 30 sessions: it follows the machine's load, as the other slow tests of this feature do. */
+const LIMIT = loadScaledMs(15_000);
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-cleanup-agents-"));
 afterAll(() => {
   isolated.restore();
@@ -18,6 +21,8 @@ afterAll(() => {
 const EXPIRED = "aaaaaaaa-0000-4000-8000-000000000001";
 const EARLIER = "aaaaaaaa-0000-4000-8000-000000000002";
 const DELETED = "bbbbbbbb-0000-4000-8000-000000000001";
+/** The conversation the server purged, and the one the machine's own record links every id to unless a test says otherwise. */
+const CONV = "conv-purged";
 const OLD = new Date(Date.now() - 2 * RECENT_WRITE_MS);
 
 /** Expired after every file here was written (they are 20 minutes old), as a tombstone the server recorded says. */
@@ -50,8 +55,8 @@ function put(file: string): string {
 type Page = Awaited<ReturnType<CleanupDeps["fetchPage"]>>;
 
 /** The server's list the way it arrives: expired ids first, then the deleted ones in two pages of their own. A request records its cursor. */
-function server(expired: string[], deleted: (string | { session_id: string; agent_type?: string; expired_at?: number; deleted_at?: number; last_message_at?: number })[], opts: { fail?: () => boolean; cursors?: (string | null)[] } = {}) {
-  const rows = deleted.map((d) => (typeof d === "string" ? { session_id: d, deleted_at: 98, expired_at: EXPIRED_AFTER } : { deleted_at: 98, expired_at: EXPIRED_AFTER, ...d }));
+function server(expired: string[], deleted: (string | { session_id: string; conversation_id?: string; agent_type?: string; expired_at?: number; deleted_at?: number; last_message_at?: number })[], opts: { fail?: () => boolean; cursors?: (string | null)[] } = {}) {
+  const rows = deleted.map((d) => (typeof d === "string" ? { session_id: d, conversation_id: CONV, deleted_at: 98, expired_at: EXPIRED_AFTER } : { conversation_id: CONV, deleted_at: 98, expired_at: EXPIRED_AFTER, ...d }));
   const half = Math.ceil(rows.length / 2);
   return async (cursor: string | null): Promise<Page> => {
     opts.cursors?.push(cursor);
@@ -68,7 +73,7 @@ function setup(fetchPage: CleanupDeps["fetchPage"], extra: Partial<CleanupDeps["
   const deps: CleanupDeps = {
     signedIn: async () => true,
     fetchPage,
-    files: { claudeConfigDirs: () => [claude], codexHome: () => codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra },
+    files: { localConversation: () => ({ conversation: CONV }), claudeConfigDirs: () => [claude], codexHome: () => codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra },
     log: (line) => lines.push(line),
     now: () => clock,
     ...more,
@@ -138,7 +143,7 @@ describe("the daemon cleanup", () => {
     // Second run: the 25 busy ones are tried last, so the free one is reached.
     expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 1 });
     expect(fs.existsSync(file)).toBe(false);
-  });
+  }, LIMIT);
 
   test("a handled session the server stops listing is forgotten, so the saved list does not grow without end", async () => {
     transcript(DELETED);
@@ -426,6 +431,47 @@ describe("a session whose file is not found", () => {
   });
 });
 
+describe("the machine's own record proves whose file it is", () => {
+  test("the id is linked to the conversation the server purged: the file goes", async () => {
+    const file = transcript(DELETED);
+    const { deps } = setup(server([], [DELETED]), { localConversation: () => ({ conversation: CONV }) });
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 1 });
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  test("the id is linked to a kept session's conversation (T2) while the server lists it as T1's: the file stays, and is not tried again", async () => {
+    const file = transcript(DELETED);
+    const { deps, lines } = setup(server([], [DELETED]), { localConversation: () => ({ conversation: "conv-t2-kept" }) });
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 1, waiting: 0 });
+    expect(fs.existsSync(file)).toBe(true);
+    expect(lines.some((l) => l.startsWith("left ") && l.includes("another conversation"))).toBe(true);
+    expect(deletedEntry(DELETED)?.handled_at).toBeDefined();
+  });
+
+  test("no entry for the id, and no conversation in the server's row: the file stays", async () => {
+    const a = transcript(DELETED);
+    const noEntry = await runTemporaryCleanup(setup(server([], [DELETED]), { localConversation: () => ({ conversation: null }) }).deps);
+    expect(noEntry).toMatchObject({ deleted: 0, left: 1 });
+    forgetTombstoneCache();
+    fs.rmSync(codecastPath("temporary-tombstones.json"), { force: true });
+    const noConversation = await runTemporaryCleanup(setup(server([], [{ session_id: DELETED, conversation_id: undefined }])).deps);
+    expect(noConversation).toMatchObject({ deleted: 0, left: 1 });
+    expect(fs.existsSync(a)).toBe(true);
+  });
+
+  test("a record that cannot be read is tried again, and the file goes once it can be", async () => {
+    const file = transcript(DELETED);
+    let record: { conversation: string | null } | "unreadable" = "unreadable";
+    const { deps } = setup(server([], [DELETED]), { localConversation: () => record });
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, waiting: 1 });
+    expect(deletedEntry(DELETED)?.handled_at).toBeUndefined();
+    record = { conversation: CONV };
+    clock += BUSY_RETRY_MS;
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 1 });
+    expect(fs.existsSync(file)).toBe(false);
+  });
+});
+
 describe("the local log", () => {
   test("lines go to a file in the codecast dir, and the file stays bounded", () => {
     for (let i = 0; i < 4000; i++) appendCleanupLog(`deleted claude /tmp/x/${"a".repeat(80)} of session ${i}`);
@@ -505,7 +551,7 @@ describe("how often the whole list is read", () => {
     expect(await maintainTemporaryCleanup({ now: t0, deps: c.deps })).toMatchObject({ deleted: 25, more: true });
     expect(await maintainTemporaryCleanup({ now: t0 + 5 * MIN, deps: c.deps })).toMatchObject({ refreshed: true, deleted: 5 });
     expect(await maintainTemporaryCleanup({ now: t0 + 10 * MIN, deps: c.deps })).toBeNull();
-  });
+  }, LIMIT);
 
   test("a session an agent holds is tried again in the first run that reads after its retry time, and nothing is removed in a tick that does not read", async () => {
     resetReadSchedule();

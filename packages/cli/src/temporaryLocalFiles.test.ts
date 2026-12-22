@@ -11,6 +11,8 @@ afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
 
 const ID = "11111111-2222-4333-8444-555555555555";
 const OTHER = "99999999-8888-4777-8666-555555555555";
+/** The conversation the server purged, and the one this machine's own record links every id to unless a test says otherwise. */
+const CONV = "conv-purged";
 const OLD = new Date(Date.now() - 2 * RECENT_WRITE_MS);
 
 let n = 0;
@@ -31,10 +33,10 @@ const transcript = (id = ID, project = "proj") => put(path.join(world.claude, "p
 const rollout = (id = ID) => put(path.join(world.codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
 
 function deps(extra: Partial<FileDeps> = {}): FileDeps {
-  return { claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, codexProfilesDir: () => world.profiles, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra };
+  return { localConversation: () => ({ conversation: CONV }), claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, codexProfilesDir: () => world.profiles, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra };
 }
 /** A session that expired after its files were last written (they are 20 minutes old), the way a recorded tombstone says so. */
-const EXPIRED_AFTER_WRITES: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS };
+const EXPIRED_AFTER_WRITES: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: CONV };
 const remove = (id: string, extra: Partial<FileDeps> = {}, info: SessionInfo = {}) => createRemover(deps(extra)).remove(id, { ...EXPIRED_AFTER_WRITES, ...info });
 
 describe("a deleted session's own files go", () => {
@@ -84,6 +86,81 @@ describe("a Claude config dir that cannot be read", () => {
 
   test("an id that is not a UUID, so names no Claude file, is not held back by it", async () => {
     expect(await remove("ses_0123456789abcdefghijklmnop", { claudeDirsUnreadable: () => true, opencodeStores: () => [] })).not.toContainEqual(expect.objectContaining({ action: "busy", reason: expect.stringContaining("config dir") }));
+  });
+});
+
+describe("a file goes only with proof it is the deleted session's own, and a missing answer leaves it", () => {
+  const proof = (conversation: string | null | "unreadable") => ({ localConversation: () => (conversation === "unreadable" ? ("unreadable" as const) : { conversation }) });
+
+  test("the machine's record names the same conversation the server purged: the files go", async () => {
+    transcript();
+    rollout();
+    expect((await remove(ID, proof(CONV))).map((o) => o.action).sort()).toEqual(["deleted", "deleted"]);
+  });
+
+  test("the record links the id to another conversation (a kept or ordinary one took it): the files stay, for good", async () => {
+    const t = transcript();
+    const r = rollout();
+    const out = await remove(ID, proof("conv-kept"));
+    expect(out.map((o) => `${o.agent}:${o.action}`)).toEqual(["unknown:left"]);
+    expect(out[0].reason).toContain("another conversation");
+    expect(fs.existsSync(t) && fs.existsSync(r)).toBe(true);
+  });
+
+  test("the record has no entry for the id: the files stay, for good", async () => {
+    const t = transcript();
+    const r = rollout();
+    const out = await remove(ID, proof(null));
+    expect(out).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("no entry") })]);
+    expect(fs.existsSync(t) && fs.existsSync(r)).toBe(true);
+  });
+
+  test("the record cannot be read: the session waits and is tried again", async () => {
+    const t = transcript();
+    expect(await remove(ID, proof("unreadable"))).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("conversations.json") })]);
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("the server named no conversation (a tombstone from before it did): the files stay", async () => {
+    const t = transcript();
+    const out = await remove(ID, proof(CONV), { conversation_id: undefined });
+    expect(out).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("names no conversation") })]);
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("a machine with no way to read the record proves nothing", async () => {
+    const t = transcript();
+    expect(await remove(ID, { localConversation: undefined })).toEqual([expect.objectContaining({ action: "left" })]);
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("an id with no file here is nothing to prove, whatever the record says", async () => {
+    expect(await remove(ID, proof("conv-kept"))).toEqual([]);
+    expect(await remove(ID, proof("unreadable"))).toEqual([]);
+  });
+
+  test("an unreadable folder still waits before the proof is asked", async () => {
+    expect(await remove(ID, { ...proof("conv-kept"), claudeDirsUnreadable: () => true })).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("config dir") })]);
+  });
+});
+
+describe("a Claude that starts while lsof runs", () => {
+  test("is seen by the running check asked again after lsof, and the transcript stays", async () => {
+    const t = transcript();
+    let asks = 0;
+    // Not running when the session is first looked at and before lsof, running once lsof has answered (`claude --resume <id>` started in the meantime).
+    const out = await remove(ID, { isRunning: () => ++asks >= 3, isHeld: async () => false });
+    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "busy", reason: expect.stringContaining("started while the file was checked") })]);
+    expect(asks).toBe(3);
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("a running check that fails after lsof counts as running", async () => {
+    const t = transcript();
+    let asks = 0;
+    const out = await remove(ID, { isRunning: () => { if (++asks === 3) throw new Error("ps failed"); return false; } });
+    expect(out).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(fs.existsSync(t)).toBe(true);
   });
 });
 
@@ -330,7 +407,7 @@ describe("a running session is never touched", () => {
     transcript();
     const asked: string[] = [];
     await remove(ID, { isRunning: (id) => (asked.push(id), false) });
-    expect(asked).toEqual([ID, ID]); // once before anything is decided, once after lsof
+    expect(asked).toEqual([ID, ID, ID]); // before anything is decided, before lsof and after it
   });
 });
 
@@ -406,7 +483,7 @@ describe("a tombstone written before the server recorded the expiry time", () =>
     setMtime(old, deletedAt - 30 * 24 * 3_600_000);
     const rolled = rollout();
     setMtime(rolled, deletedAt - 30 * 24 * 3_600_000);
-    const out = await createRemover(deps()).remove(ID, { deleted_at: deletedAt });
+    const out = await createRemover(deps()).remove(ID, { conversation_id: CONV, deleted_at: deletedAt });
     expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:left", "codex:left"]);
     expect(out[0].reason).toContain("expiry unknown");
     expect(fs.existsSync(old) && fs.existsSync(rolled)).toBe(true);
@@ -416,10 +493,10 @@ describe("a tombstone written before the server recorded the expiry time", () =>
     const expiredAt = Date.now() - 4 * 24 * 3_600_000;
     const late = transcript();
     setMtime(late, expiredAt + 2 * 3_600_000);
-    expect(await createRemover(deps()).remove(ID, { deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("expiry unknown") })]);
+    expect(await createRemover(deps()).remove(ID, { conversation_id: CONV, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("expiry unknown") })]);
     expect(fs.existsSync(late)).toBe(true);
     // The same file with the expiry recorded is left too, since it was written after it.
-    expect(await createRemover(deps()).remove(ID, { expired_at: expiredAt, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("written after the session expired") })]);
+    expect(await createRemover(deps()).remove(ID, { conversation_id: CONV, expired_at: expiredAt, deleted_at: expiredAt + 3 * 24 * 3_600_000 })).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("written after the session expired") })]);
   });
 
   test("a recorded expiry time is the only bound, whatever the delete time says", () => {
@@ -430,10 +507,10 @@ describe("a tombstone written before the server recorded the expiry time", () =>
   test("with neither time the file is left, and the outcome says the expiry is unknown", async () => {
     const t = transcript();
     const r = rollout();
-    const out = await createRemover(deps()).remove(ID, {});
+    const out = await createRemover(deps()).remove(ID, { conversation_id: CONV });
     expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("expiry unknown") }), expect.objectContaining({ agent: "codex", action: "left", reason: expect.stringContaining("expiry unknown") })]);
     expect(fs.existsSync(t) && fs.existsSync(r)).toBe(true);
-    expect(await createRemover(deps()).remove(ID)).toEqual(out);
+    expect(await createRemover(deps()).remove(ID, { conversation_id: CONV })).toEqual(out);
   });
 });
 
@@ -497,12 +574,12 @@ describe("what happens while the checks run is looked at again right before the 
     expect(fs.existsSync(other)).toBe(true);
   });
 
-  test("with nothing changed it is removed, and the order is: running, held (lsof, the slow one) last, the same file, unlink", async () => {
+  test("with nothing changed it is removed, and the order is: running, held (lsof, the slow one), running again, the same file, unlink", async () => {
     const t = transcript();
     const order: string[] = [];
     const out = await remove(ID, { isRunning: () => (order.push("running"), false), isHeld: async () => (order.push("held"), false) });
     expect(out).toEqual([expect.objectContaining({ action: "deleted" })]);
-    expect(order).toEqual(["running", "running", "held"]);
+    expect(order).toEqual(["running", "running", "held", "running"]);
     expect(fs.existsSync(t)).toBe(false);
   });
 });
@@ -739,5 +816,20 @@ describe("a Codex profile's home holds copies of a thread, and they go like the 
       for (const o of out) expect(o).toMatchObject({ agent: "codex", action: "busy" });
       expect(fs.existsSync(work)).toBe(true);
     }
+  });
+
+  test.skipIf(process.getuid?.() === 0)("a folder of profiles that cannot be listed, or cannot even be looked at, is busy and not ignored", async () => {
+    const machine = rollout();
+    fs.mkdirSync(path.join(world.profiles, "work"), { recursive: true });
+    // Looked at but not listed (temporaryLookup.ts, the readdir): the folder exists and its mode lets nobody read it.
+    const listed = await locked([world.profiles], () => remove(ID));
+    expect(listed).toContainEqual(expect.objectContaining({ agent: "codex", action: "busy", target: world.profiles }));
+    expect(fs.existsSync(machine)).toBe(false); // the machine's own copy goes, and the busy note makes the session come back for what a profile may hold
+    // Not even looked at (the lstat): the folder above it cannot be searched.
+    const above = path.join(path.dirname(world.profiles), "above");
+    const behind = path.join(above, "codex-accounts");
+    fs.mkdirSync(behind, { recursive: true });
+    const unseen = await locked([above], () => remove(ID, { codexProfilesDir: () => behind }));
+    expect(unseen).toContainEqual(expect.objectContaining({ agent: "codex", action: "busy", target: behind }));
   });
 });

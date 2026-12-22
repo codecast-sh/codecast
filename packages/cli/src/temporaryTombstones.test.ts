@@ -172,4 +172,18 @@ describe("temporary tombstones", () => {
     expect(unhandledDeleted(1_000_000)).toContain("again-1");
     expect(deletedEntry("same-1")?.handled_at).toBe(501);
   });
+
+  test("the conversation the server purged is kept with the entry, and a later purge of the id under another conversation starts the decision over", () => {
+    applyServerTombstones({ deleted: [{ session_id: "conv-1", conversation_id: "c-1", deleted_at: 100 }] });
+    expect(deletedEntry("conv-1")?.conversation_id).toBe("c-1");
+    markHandled("conv-1", 500);
+    applyServerTombstones({ deleted: [{ session_id: "conv-1", conversation_id: "c-1", deleted_at: 100 }] });
+    expect(deletedEntry("conv-1")?.handled_at).toBe(500);
+    // Same delete time, another conversation: it is another purge, so the files are looked at again, against the other conversation.
+    applyServerTombstones({ deleted: [{ session_id: "conv-1", conversation_id: "c-2", deleted_at: 100 }] });
+    expect(deletedEntry("conv-1")).toMatchObject({ conversation_id: "c-2" });
+    expect(deletedEntry("conv-1")?.handled_at).toBeUndefined();
+    forgetTombstoneCache();
+    expect(deletedEntry("conv-1")?.conversation_id).toBe("c-2");
+  });
 });

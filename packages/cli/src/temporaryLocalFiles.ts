@@ -37,6 +37,8 @@ export type Action = "deleted" | "left" | "refused" | "busy" | "none";
 export type Agent = "claude" | "codex" | "opencode";
 /** What the server says wrote the session (its agent_type) and when the session expired. */
 export interface SessionInfo {
+  /** The conversation the server purged under this id: the proof the id's files are that session's own, set against the machine's own record. */
+  conversation_id?: string;
   agent_type?: string;
   expired_at?: number;
   /** The timestamp of the newest message the server held when it purged the session, as the agent wrote it (the machine's clock). */
@@ -63,6 +65,8 @@ export interface FileDeps {
   claudeConfigDirs: () => string[];
   /** True when the search for Claude config dirs could not read part of the machine: the dirs given may not be all of them, so nothing is decided on them. */
   claudeDirsUnreadable?: () => boolean;
+  /** This machine's own record of which conversation a session id belongs to (the daemon's conversations.json): the entry for the id, `null` when there is none, "unreadable" when the record cannot be read. Without it nothing is proven and every file stays. */
+  localConversation?: (sessionId: string) => { conversation: string | null } | "unreadable";
   codexHome: () => string;
   /** The folder of saved Codex profiles, each profile's home a folder in it. Its homes are searched like the machine's. Absent: none. */
   codexProfilesDir?: () => string;
@@ -143,6 +147,21 @@ interface FileContext {
   isRunning: FileDeps["isRunning"];
 }
 
+/** Whether this machine's own record proves the id's files belonged to the purged session. A file goes only with proof, and a missing answer
+ *  leaves it. The server names the conversation it purged under the id, and the machine's conversations.json (the daemon's record of which
+ *  conversation each session id synced into) must link the id to that same conversation. A tombstone with no conversation, an id with no entry
+ *  and an id linked to another conversation leave the file for good: the files cannot be shown to be that session's own, and an id a kept or
+ *  ordinary conversation took points at that one. A record that cannot be read is tried again. Null: proven. */
+export function unprovenOwner(sessionId: string, info: SessionInfo, deps: Pick<FileDeps, "localConversation">): { action: "left" | "busy"; reason: string } | null {
+  if (!info.conversation_id) return { action: "left", reason: "the server's record names no conversation for this id, so nothing shows the file is the deleted session's own" };
+  const local = deps.localConversation?.(sessionId);
+  if (!local) return { action: "left", reason: "this machine has no way to tell which conversation the id belongs to, so nothing shows the file is the deleted session's own" };
+  if (local === "unreadable") return { action: "busy", reason: "this machine's record of its sessions (conversations.json) cannot be read, so it is tried again" };
+  if (local.conversation === null) return { action: "left", reason: "this machine's record of its sessions has no entry for the id, so nothing shows the file is the deleted session's own" };
+  if (local.conversation !== info.conversation_id) return { action: "left", reason: "this machine's record links the id to another conversation than the deleted one" };
+  return null;
+}
+
 /** What identifies a file and its last write: a different value is a different file or a write since. */
 const fingerprint = (s: fs.BigIntStats) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}`;
 
@@ -161,13 +180,16 @@ export async function removeFile(root: string, file: string, agent: Agent, ctx: 
   const written = lastWorkTime(file, agent === "codex" ? "codex" : "claude", mtimeMs);
   if (written > ctx.cutoff.after) return { agent, action: "left", target: file, reason: writtenAfterReason(ctx.cutoff) };
   if (ctx.now - mtimeMs < RECENT_WRITE_MS) return { agent, action: "busy", target: file, reason: "written a moment ago" };
-  // Last of the checks, in this order: is an agent running, does a process hold the file, is it still the file seen at the start. `lsof` is the
+  // Last of the checks, in this order: is an agent running, does a process hold the file, is an agent running again, is it still the file seen at the start. `lsof` is the
   // slow one (it walks every process, seconds on a loaded machine), so it goes last and what it leaves open is only the time from its answer
   // to the unlink: the final lstat, then the unlink with nothing asynchronous between them. A failed running check counts as running.
   let running: boolean;
   try { running = await ctx.isRunning(ctx.sessionId); } catch { running = true; }
   if (running) return { agent, action: "busy", target: file, reason: "an agent for this session started while the file was checked" };
   if (await ctx.isHeld(file)) return { agent, action: "busy", target: file, reason: "a process holds it open, or that could not be checked" };
+  // `lsof` can take seconds and a Claude started in them (`claude --resume <id>`) has not opened the transcript yet, so ask again.
+  try { running = await ctx.isRunning(ctx.sessionId); } catch { running = true; }
+  if (running) return { agent, action: "busy", target: file, reason: "an agent for this session started while the file was checked" };
   let again: fs.BigIntStats;
   try { again = fs.lstatSync(file, { bigint: true }); } catch (err) { return isGone(err) ? null : { agent, action: "busy", target: file, reason: `cannot inspect it again (${code(err) ?? "error"})` }; }
   if (fingerprint(again) !== fingerprint(stat)) return { agent, action: "busy", target: file, reason: "changed while it was checked" };
@@ -220,6 +242,10 @@ export function createRemover(deps: FileDeps): Remover {
       const rollouts = (codexHomes?.indexes ?? []).flatMap((index) => (index.files.get(sessionId.toLowerCase()) ?? []).map((file) => ({ root: index.root, file })));
       const notes = codexHomes?.notes ?? [];
       if (!claude.length && !rollouts.length && !notes.length && !opencode) return other;
+      if (claude.length || rollouts.length) {
+        const unproven = unprovenOwner(sessionId, info, deps);
+        if (unproven) return [...other, { agent: "unknown", ...unproven }];
+      }
       if (await deps.isRunning(sessionId)) return [...other, { agent: "unknown", action: "busy", reason: "an agent for this session runs on this machine" }];
       const ctx: FileContext = { now: now(), cutoff: writeCutoff(info), sessionId, isHeld: deps.isHeld, isRunning: deps.isRunning };
       const outcomes: Outcome[] = [];
@@ -230,7 +256,7 @@ export function createRemover(deps: FileDeps): Remover {
       outcomes.push(...notes);
       for (const { root, file } of rollouts) outcomes.push((await removeFile(root, file, "codex", ctx)) ?? { agent: "codex", action: "none", target: file });
       if (opencode) {
-        const outcome = await deleteOpencodeSession(sessionId, deps, ctx.now, RECENT_WRITE_MS, ctx.cutoff);
+        const outcome = await deleteOpencodeSession(sessionId, deps, ctx.now, RECENT_WRITE_MS, ctx.cutoff, () => unprovenOwner(sessionId, info, deps));
         if (outcome) outcomes.push(outcome);
       }
       return [...other, ...outcomes.filter((o) => o.action !== "none")];

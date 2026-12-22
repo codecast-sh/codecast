@@ -72,7 +72,7 @@ const signature = (holding: Holding[]) => JSON.stringify(holding.map((h) => [h.s
 
 /** Deal with one OpenCode session id. Null: no store holds it, so there is nothing to do. `cutoff` is the bound after which a
  *  write holds work the server never took (null: none can be named, so the session is left). */
-export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "opencodeStores" | "runAgent" | "opencodeRunning">, now: number, recentMs: number, cutoff: Cutoff | null): Promise<Outcome | null> {
+export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "opencodeStores" | "runAgent" | "opencodeRunning">, now: number, recentMs: number, cutoff: Cutoff | null, unproven?: () => { action: "left" | "busy"; reason: string } | null): Promise<Outcome | null> {
   const agent = "opencode" as const;
   if (!deps.opencodeStores) return { agent, action: "left", target: "opencode session store", reason: "the stores are not known here, so the session is left in its database" };
   let holding: Holding[];
@@ -81,6 +81,8 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
     return { agent, action: "busy", target: "opencode session store", reason: "the store could not be read, so it is tried again" };
   }
   if (!holding.length) return null;
+  const notProven = unproven?.();
+  if (notProven) return { agent, target: storeName(holding[0].store), ...notProven };
   const profile = holding.find((h) => h.store.profile !== null);
   if (profile) return { agent, action: "left", target: storeName(profile.store), reason: "a profile store belongs to its profile and is not touched" };
   const machine = holding[0];

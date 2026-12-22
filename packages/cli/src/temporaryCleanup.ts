@@ -143,9 +143,10 @@ export async function psLines(): Promise<string | null> {
 /** The agent's own command, found and run the way the daemon runs OpenCode's server (opencodeServer.ts): under launchd or the systemd unit the
  *  daemon's PATH is bare, so the binary is looked for on `agentSpawnPath` with `~/.opencode/bin` first, and the child gets that PATH too.
  *  A command that is not there throws ENOENT, which the caller reads as "try again", never as a final answer. */
-export async function runAgentCommand(command: string, args: string[], timeoutMs = 30_000): Promise<RunResult> {
+export async function runAgentCommand(command: string, args: string[], timeoutMs = 30_000, searchPath?: string): Promise<RunResult> {
   const [proc, { agentSpawnPath }] = await Promise.all([import("./proc.js"), import("./agentSpawnPath.js")]);
-  const pathEnv = agentSpawnPath(process.env.HOME && `${process.env.HOME}/.opencode/bin`);
+  // `searchPath` replaces the whole search, for a test that must never find a command installed on the machine it runs on.
+  const pathEnv = searchPath ?? agentSpawnPath(process.env.HOME && `${process.env.HOME}/.opencode/bin`);
   const found = proc.whichBin(command, pathEnv);
   if (!found) throw Object.assign(new Error("not installed"), { code: "ENOENT" });
   try {
@@ -182,6 +183,7 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
     import("./remote/convexClient.js"),
   ]);
   const { defaultConfigDir } = await import("./config/configDir.js");
+  const { localConversationEntry } = await import("./localConversationMap.js");
   const clientOf = probes.client ?? (() => convexClient({ timeoutMs: 30_000 }));
   const { registeredOpencodeStores, opencodeDbPath } = await import("./opencodeStorage.js");
   const isRunning = createIsRunning({
@@ -205,6 +207,8 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
       // Fresh reads, not the 60 s cache the rest of the daemon shares, since this one is acted on.
       claudeConfigDirs: () => claudeConfigDirsChecked().dirs,
       claudeDirsUnreadable: () => claudeConfigDirsChecked().unreadable,
+      // The proof a file is the deleted session's own: the machine's own record of which conversation each session id synced into.
+      localConversation: (id) => localConversationEntry(id),
       codexHome: () => machineCodexHome(),
       // Where codexAccounts.ts keeps each saved profile's home (`codex-accounts/<name>`), which a thread copied for resume (codexThreadHome.ts) also lands in.
       codexProfilesDir: () => path.join(defaultConfigDir(), "codex-accounts"),

@@ -19,6 +19,8 @@ import { codecastPath } from "./codecastDir.js";
 
 export interface DeletedEntry {
   deleted_at?: number;
+  /** The conversation the server purged under this id. The files go only when this machine's own record (conversations.json) links the id to this same conversation. */
+  conversation_id?: string;
   /** The agent that wrote the session (the server's agent_type), when the server knew it. */
   agent_type?: string;
   /** When the session expired. A file written after it holds work the server never took. */
@@ -43,7 +45,7 @@ export interface TombstoneState {
 
 /** What the server's list said, read in full. */
 export interface ServerTombstones {
-  deleted: { session_id: string; deleted_at?: number; agent_type?: string; expired_at?: number; last_message_at?: number }[];
+  deleted: { session_id: string; conversation_id?: string; deleted_at?: number; agent_type?: string; expired_at?: number; last_message_at?: number }[];
 }
 
 const FILE = "temporary-tombstones.json";
@@ -118,10 +120,12 @@ export function applyServerTombstones(list: ServerTombstones): TombstoneState {
     const before = state.deleted[row.session_id];
     // The id was purged again (a second temporary session used it): the later times say what to bound the files by, so what was
     // decided about the first session's files is decided again.
-    const again = before && row.deleted_at !== undefined && before.deleted_at !== undefined && row.deleted_at > before.deleted_at;
+    const again = before && ((row.deleted_at !== undefined && before.deleted_at !== undefined && row.deleted_at > before.deleted_at)
+      || (row.conversation_id !== undefined && before.conversation_id !== undefined && row.conversation_id !== before.conversation_id));
     state.deleted[row.session_id] = {
       ...(again ? withoutDecision(before) : before),
       ...(row.deleted_at !== undefined ? { deleted_at: row.deleted_at } : {}),
+      ...(row.conversation_id ? { conversation_id: row.conversation_id } : {}),
       ...(row.agent_type ? { agent_type: row.agent_type } : {}),
       ...(row.expired_at !== undefined ? { expired_at: row.expired_at } : {}),
       ...(row.last_message_at !== undefined ? { last_message_at: row.last_message_at } : {}),

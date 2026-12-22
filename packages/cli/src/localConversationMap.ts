@@ -17,6 +17,33 @@ export function readLocalConversationMap(): Record<string, string> {
   }
 }
 
+let strictMemo: { file: string; mtimeMs: number; size: number; map: Record<string, unknown> } | null = null;
+
+/** The conversation this machine's own record links a session id to, read the strict way for a caller that acts on the answer (the cleanup of a
+ *  deleted temporary session). `readLocalConversationMap` answers an empty map for a file it cannot read, which would read as "no entry". Here a
+ *  missing file is no entry, and a file that cannot be read or parsed, or is not a map, is "unreadable". The parse is held while the file's size
+ *  and modified time stay the same, since the file is large on a busy machine. */
+export function localConversationEntry(sessionId: string): { conversation: string | null } | "unreadable" {
+  const file = path.join(defaultConfigDir(), "conversations.json");
+  try {
+    let stat: fs.Stats;
+    try { stat = fs.statSync(file); } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      return code === "ENOENT" || code === "ENOTDIR" ? { conversation: null } : "unreadable";
+    }
+    if (!stat.isFile()) return "unreadable";
+    if (!strictMemo || strictMemo.file !== file || strictMemo.mtimeMs !== stat.mtimeMs || strictMemo.size !== stat.size) {
+      const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf-8"));
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "unreadable";
+      strictMemo = { file, mtimeMs: stat.mtimeMs, size: stat.size, map: parsed as Record<string, unknown> };
+    }
+    const value = Object.hasOwn(strictMemo.map, sessionId) ? strictMemo.map[sessionId] : undefined;
+    return { conversation: typeof value === "string" && value ? value : null };
+  } catch {
+    return "unreadable";
+  }
+}
+
 /** What the server said about one session the last time something asked
  *  (/cli/session-links): its conversation, and whether its team can read it. */
 export interface CachedSessionLink {

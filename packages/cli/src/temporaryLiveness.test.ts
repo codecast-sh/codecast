@@ -62,9 +62,9 @@ describe("the real running check", () => {
     fs.writeFileSync(file, "{}\n");
     const old = new Date(Date.now() - 2 * RECENT_WRITE_MS);
     fs.utimesSync(file, old, old);
-    const remover = () => createRemover({ claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check(), isHeld: async () => false, opencodeRunning: async () => false, now: () => Date.now() });
+    const remover = () => createRemover({ localConversation: () => ({ conversation: "conv-purged" }), claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check(), isHeld: async () => false, opencodeRunning: async () => false, now: () => Date.now() });
     register(ID);
-    const info = { expired_at: Date.now() - RECENT_WRITE_MS };
+    const info = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: "conv-purged" };
     expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "busy" })]);
     expect(fs.existsSync(file)).toBe(true);
     fs.rmSync(registry);
@@ -87,8 +87,8 @@ describe("a `ps` that failed knows nothing", () => {
     fs.utimesSync(file, old, old);
     fs.rmSync(registry, { force: true });
     let ps: string | null = null;
-    const remover = () => createRemover({ claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check({ psLines: async () => ps }), isHeld: async () => false, opencodeRunning: async () => false });
-    const info = { expired_at: Date.now() - RECENT_WRITE_MS };
+    const remover = () => createRemover({ localConversation: () => ({ conversation: "conv-purged" }), claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check({ psLines: async () => ps }), isHeld: async () => false, opencodeRunning: async () => false });
+    const info = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: "conv-purged" };
     expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "busy" })]);
     expect(fs.existsSync(file)).toBe(true);
     ps = "vim notes.md";
@@ -138,8 +138,8 @@ describe("a process that holds the file open", () => {
     fs.rmSync(registry, { force: true });
     let lsof: LsofResult = { code: 0, stdout: "31337\n", stderr: "" };
     const asked: string[] = [];
-    const remover = () => createRemover({ claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check({ psLines: async () => "codex\nvim notes.md" }), isHeld: createFileHeld(async (f) => (asked.push(f), lsof)), opencodeRunning: async () => false });
-    const info = { expired_at: Date.now() - RECENT_WRITE_MS };
+    const remover = () => createRemover({ localConversation: () => ({ conversation: "conv-purged" }), claudeConfigDirs: () => [], codexHome: () => codex, isRunning: check({ psLines: async () => "codex\nvim notes.md" }), isHeld: createFileHeld(async (f) => (asked.push(f), lsof)), opencodeRunning: async () => false });
+    const info = { expired_at: Date.now() - RECENT_WRITE_MS, conversation_id: "conv-purged" };
     expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "busy" })]);
     lsof = { code: null, stdout: "", stderr: "" }; // lsof is not installed
     expect(await remover().remove(ID, info)).toEqual([expect.objectContaining({ action: "busy" })]);

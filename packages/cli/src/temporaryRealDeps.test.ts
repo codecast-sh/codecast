@@ -53,7 +53,10 @@ describe("the agent command is found the way the daemon finds it under launchd o
     process.env.PATH = "/usr/bin:/bin";
     expect(await runAgentCommand("opencode", ["session", "delete", "ses_abc"])).toEqual({ code: 3, output: "" });
     fs.rmSync(path.join(process.env.HOME!, ".opencode"), { recursive: true });
-    await expect(runAgentCommand("opencode", ["session", "delete", "ses_abc"])).rejects.toMatchObject({ code: "ENOENT" });
+    // The search is given, so no `opencode` installed on the machine running the tests (agentSpawnPath adds /usr/local/bin and /opt/homebrew/bin) can be found and run.
+    const empty = path.join(scratch, "empty-path");
+    fs.mkdirSync(empty, { recursive: true });
+    await expect(runAgentCommand("opencode", ["session", "delete", "ses_abc"], 30_000, empty)).rejects.toMatchObject({ code: "ENOENT" });
   }, LIMIT);
 });
 
@@ -97,8 +100,10 @@ describe("the Codex profile homes", () => {
     fs.writeFileSync(copy, "{}\n");
     const old = new Date(Date.now() - 3_600_000);
     fs.utimesSync(copy, old, old);
+    // The proof is the machine's own record of which conversation each session id synced into, read from the codecast dir.
+    fs.writeFileSync(path.join(isolated.dir, "conversations.json"), JSON.stringify({ [id]: "conv-purged" }));
     const { createRemover } = await import("./temporaryLocalFiles.js");
-    const out = await createRemover({ ...deps.files, claudeConfigDirs: () => [], codexHome: () => path.join(scratch, "no-codex") }).remove(id, { expired_at: Date.now() - 1_800_000 });
+    const out = await createRemover({ ...deps.files, claudeConfigDirs: () => [], codexHome: () => path.join(scratch, "no-codex") }).remove(id, { conversation_id: "conv-purged", expired_at: Date.now() - 1_800_000 });
     expect(out).toEqual([expect.objectContaining({ agent: "codex", action: "deleted", target: copy })]);
   });
 });
