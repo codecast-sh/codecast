@@ -191,6 +191,12 @@ export function wholeTextOf(xml: string, room: TextRoom): string {
 const DATE_FMT_IDS = new Set([14, 15, 16, 17]);
 const TIME_FMT_IDS = new Set([18, 19, 20, 21, 45, 46, 47]);
 const DATETIME_FMT_IDS = new Set([22]);
+/** What Excel's built-in dates and times print, as codes: a file names them by number only. */
+const DATE_CODES: Record<number, string> = {
+  14: "m/d/yyyy", 15: "d-mmm-yy", 16: "d-mmm", 17: "mmm-yy",
+  18: "h:mm AM/PM", 19: "h:mm:ss AM/PM", 20: "h:mm", 21: "h:mm:ss", 22: "m/d/yyyy h:mm",
+  45: "mm:ss", 46: "[h]:mm:ss", 47: "mm:ss.0",
+};
 /** Excel's built-in number formats the sheet has a format for. */
 const BUILTIN_FORMATS: Record<number, CellStyle> = {
   // 0 and 0.00 do not group thousands, so they are codes, not the sheet's grouped number format.
@@ -215,8 +221,11 @@ const CURRENCY_FMT_IDS = new Set([5, 6, 7, 8, 44]);
 
 export type CellKind = "date" | "time" | "datetime" | "percent" | "currency";
 
-/** What each cell style shows a number as, so an import types it the same way ("12%", "$1,200", a date). */
-export type Styles = Map<number, CellKind> & { symbols?: Map<number, string>; looks?: Map<number, CellStyle> };
+/**
+ * What each cell style shows a number as, so an import types it the same way ("12%", "$1,200", a date).
+ * `dateCodes` is the file's own format of each date and time style. The preview prints it; an import types dates one way.
+ */
+export type Styles = Map<number, CellKind> & { symbols?: Map<number, string>; looks?: Map<number, CellStyle>; dateCodes?: Map<number, string> };
 
 /** The palette color nearest an Excel ARGB, among fills or text colors; none for the defaults (white fill, black text). */
 export function snapColor(argb: string | undefined, as: "fill" | "text"): PaletteColor | undefined {
@@ -334,6 +343,7 @@ function formatOf(id: number, code: string | undefined): { kind?: CellKind; sym?
 function styleKinds(stylesXml: string | undefined, room?: TextRoom): Styles {
   const out: Styles = new Map<number, CellKind>();
   out.symbols = new Map();
+  out.dateCodes = new Map();
   if (!stylesXml) return out;
   const custom = new Map<number, string>();
   listOf(stylesXml, /<numFmt\s[^>]*>/g, LIMIT.formats, "number formats", (m) => {
@@ -351,6 +361,8 @@ function styleKinds(stylesXml: string | undefined, room?: TextRoom): Styles {
     const f = formats.get(id) ?? formatOf(id, custom.get(id));
     formats.set(id, f);
     if (f.kind) out.set(i, f.kind);
+    const dateCode = f.kind === "date" || f.kind === "datetime" || f.kind === "time" ? custom.get(id) ?? DATE_CODES[id] : undefined;
+    if (dateCode) out.dateCodes!.set(i, dateCode);
     if (f.sym !== undefined) out.symbols!.set(i, f.sym);
     if (f.look) looks.set(i, { ...looks.get(i), ...f.look });
   });

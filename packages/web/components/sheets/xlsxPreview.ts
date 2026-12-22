@@ -5,7 +5,7 @@
 // can name (a column range, a frozen pane, a sheet count) is clamped before it
 // is used, the workbook as a whole has a budget of cells and characters, and
 // only links to http(s) and mailto addresses are kept.
-import { formatValue, parseRectA1, type CellStyle, type ImpliedFormat } from "@codecast/shared/artifacts/sheets";
+import { formatValue, formatWithCode, parseRectA1, type CellStyle, type ImpliedFormat } from "@codecast/shared/artifacts/sheets";
 import { attr, cellsOf, LIMIT, openWorkbook, readFrozen, readWidths, textOf, unescape, unescapeUpTo, type CellKind, type Styles, type ZipLimits } from "./importFile";
 
 /** What a preview keeps. Past a cap the rest is counted, not kept. */
@@ -51,6 +51,8 @@ export function safeLink(href: string | undefined): string | undefined {
 }
 
 const DAY_1904_OFFSET = 1462;
+/** The day after 31 December 9999, the last one Excel has. */
+const DAYS_END = 2_958_466;
 const IMPLIED_BY_KIND: Record<CellKind, ImpliedFormat> = {
   date: { nf: "date" },
   datetime: { nf: "datetime" },
@@ -76,6 +78,9 @@ export function previewText(type: string | undefined, v: string | undefined, bod
     if (date1904) serial = n + DAY_1904_OFFSET;
     else if (n >= 1 && n < 60) serial = n + 1;
   }
+  // A date reads as the file shows it, whose column was sized for that. One Excel has no day for falls through to the plain form.
+  const dateCode = kinds.dateCodes?.get(style);
+  if (dateCode && serial >= 0 && serial < DAYS_END) return formatWithCode(serial, dateCode);
   const sym = kinds.symbols?.get(style);
   return formatValue(serial, look, kind ? { ...IMPLIED_BY_KIND[kind], ...(sym ? { cur: sym } : {}) } : undefined);
 }

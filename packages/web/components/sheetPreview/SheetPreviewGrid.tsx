@@ -10,6 +10,7 @@ import { colLetters, type CellStyle } from "@codecast/shared/artifacts/sheets";
 import { solVar, tint } from "../sheets/cellPaint";
 import { PALETTE_HEX } from "../sheets/paletteHex";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { FILL_PCT, useReadsOnFill, type ReadsOn } from "./readableInk";
 import { rangeOf, rangeText, type Pos, type Sel } from "./selection";
 import type { SheetPreviewTab } from "./parse";
 
@@ -25,30 +26,39 @@ const MAX_FROZEN = 5;
  * Characters of a cell the document holds. A cell is one line high and at most
  * MAX_COL_W wide, so the rest of a long text could never be seen, and a sheet
  * of 5,000-character cells would otherwise put tens of megabytes in the page.
- * The title (on hover) carries more, and copy always gives the whole text.
+ * The title (on hover) and copy give the whole text.
  */
 const SHOWN_CHARS = 200;
-const TITLE_CHARS = 300;
+/** A sheet this little wider than its card (a few px of borders and row numbers) is fitted to it, so its last column is not clipped. */
+const FIT_SLACK = 0.97;
 
 /** A frozen count from a file as a whole number of lines: "-5", "1.5" and "x" are damage, not a pane. */
 const wholeCount = (n: number | undefined, max: number) => (typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), MAX_FROZEN, max) : 0);
 
 const COLOR_NAMES = new Set(Object.keys(PALETTE_HEX));
 
-/** How wide a column is: what the file set, else the default. */
-function widthsOf(tab: SheetPreviewTab, cols: number): number[] {
+/** How wide a column is: what the file set, else the default, taken in a little when that is all it needs to fit in `room` px (0 when not known). */
+function widthsOf(tab: SheetPreviewTab, cols: number, room: number): number[] {
   const out = Array.from({ length: cols }, () => DEF_COL_W);
   for (const { col, w } of tab.widths ?? []) if (col >= 1 && col <= cols) out[col - 1] = Math.min(MAX_COL_W, Math.max(MIN_COL_W, w));
-  return out;
+  const fit = room / out.reduce((n, w) => n + w, 0);
+  if (fit >= 1 || fit < FIT_SLACK) return out;
+  const taken = out.map((w) => Math.floor(w * fit));
+  // The whole px lost to rounding go back one each, so the sheet ends exactly at the edge.
+  const left = room - taken.reduce((n, w) => n + w, 0);
+  return taken.map((w, i) => (i < left ? w + 1 : w));
 }
 
 export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: { tab: SheetPreviewTab; height: number | string }) {
   const rows = tab.rows;
   const cols = Math.max(1, rows.reduce((n, r) => Math.max(n, r.length), 0));
-  const widths = useMemo(() => widthsOf(tab, cols), [tab, cols]);
   const frozenRows = wholeCount(tab.frozen?.rows, rows.length);
   const frozenCols = wholeCount(tab.frozen?.cols, cols);
   const rowNumW = 16 + String(rows.length).length * 8;
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const [view, setView] = useState({ top: 0, h: typeof height === "number" ? height : 480, w: 0 });
+  const widths = useMemo(() => widthsOf(tab, cols, view.w - rowNumW), [tab, cols, view.w, rowNumW]);
+  const readsOn = useReadsOnFill();
   const links = useMemo(() => new Map((tab.links ?? []).map((l) => [`${l.row}:${l.col}`, l.href])), [tab.links]);
   const leftOf = useMemo(() => {
     const out: number[] = [];
@@ -60,21 +70,32 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
     return out;
   }, [widths, frozenCols, rowNumW]);
 
-  const scroller = useRef<HTMLDivElement | null>(null);
-  const [view, setView] = useState({ top: 0, h: typeof height === "number" ? height : 480 });
+  const total = rowNumW + widths.reduce((n, w) => n + w, 0);
+  /** Marks the frame while columns continue past its right edge, which is what draws the fade there. */
+  const markMore = useCallback(() => {
+    const el = scroller.current;
+    const box = el?.parentElement;
+    if (!el || !box) return;
+    box.toggleAttribute("data-more-right", el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+    // The fade is for the cells, not for a scrollbar that takes room of its own.
+    box.style.setProperty("--sp-bar-x", `${el.offsetWidth - el.clientWidth}px`);
+    box.style.setProperty("--sp-bar-y", `${el.offsetHeight - el.clientHeight}px`);
+  }, []);
+  useWatchEffect(markMore, [markMore, total, view.w, view.h]);
   const frame = useRef(0);
   const onScroll = useCallback(() => {
     if (frame.current) return;
     frame.current = requestAnimationFrame(() => {
       frame.current = 0;
       const el = scroller.current;
+      markMore();
       if (el) setView((v) => (v.top === el.scrollTop ? v : { ...v, top: el.scrollTop }));
     });
-  }, []);
+  }, [markMore]);
   useWatchEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const measure = () => setView((v) => (v.h === el.clientHeight ? v : { ...v, h: el.clientHeight }));
+    const measure = () => setView((v) => (v.h === el.clientHeight && v.w === el.clientWidth ? v : { ...v, h: el.clientHeight, w: el.clientWidth }));
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
@@ -122,7 +143,16 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
     dragging.current = r !== 0 && c !== 0;
     scroller.current?.focus({ preventScroll: true });
   };
+  /** A cell cut short says its whole value on hover. Which ones are cut is only known once drawn, so it is asked of the one under the pointer. */
+  const nameCut = (target: EventTarget) => {
+    const cell = (target as HTMLElement).closest?.("td[data-r]") as HTMLElement | null;
+    if (!cell) return;
+    const text = rows[Number(cell.dataset.r) - 1]?.[Number(cell.dataset.c) - 1] ?? "";
+    if (text.length > SHOWN_CHARS || cell.scrollWidth > cell.clientWidth) cell.title = text;
+    else cell.removeAttribute("title");
+  };
   const onPointerOver = (e: React.PointerEvent) => {
+    nameCut(e.target);
     if (!dragging.current || e.buttons !== 1) return;
     const p = posOf(e.target);
     if (p && p.r > 0 && p.c > 0) setSel((s) => (s && (s.b.r !== p.r || s.b.c !== p.c) ? { a: s.a, b: p } : s));
@@ -184,7 +214,6 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
     reveal(next);
   };
 
-  const total = rowNumW + widths.reduce((n, w) => n + w, 0);
   const renderRow = (ri: number, frozen: boolean) => {
     const row = rows[ri];
     const r = ri + 1;
@@ -203,12 +232,12 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
           const href = links.get(`${r}:${c}`);
           const inRange = !!range && r >= range.r0 && r <= range.r1 && c >= range.c0 && c <= range.c1;
           const fc = ci < frozenCols;
-          const style: CSSProperties = cellStyle(look, text, fc ? leftOf[ci] : undefined, top);
+          const style: CSSProperties = cellStyle(look, text, readsOn, fc ? leftOf[ci] : undefined, top);
           const cls = `${fc ? "sp-frozen-col " : ""}${frozen ? "sp-frozen-row " : ""}${fc && ci === frozenCols - 1 ? "sp-freeze-x " : ""}${lastFrozen ? "sp-freeze-y " : ""}${inRange ? "is-sel " : ""}${sel && sel.a.r === r && sel.a.c === c ? "is-active" : ""}`;
           return (
-            <td key={c} data-r={r} data-c={c} aria-colindex={c + 1} aria-selected={inRange} className={cls || undefined} style={style} title={text.length > 40 ? text.slice(0, TITLE_CHARS) : undefined}>
+            <td key={c} data-r={r} data-c={c} aria-colindex={c + 1} aria-selected={inRange} className={cls || undefined} style={style}>
               {href && text ? (
-                <a href={href} target="_blank" rel="noopener noreferrer nofollow">
+                <a href={href} target="_blank" rel="noopener noreferrer nofollow" style={fillOf(look) && !readsOn("blue", fillOf(look)!) ? { color: "inherit" } : undefined}>
                   {shown}
                 </a>
               ) : (
@@ -229,53 +258,58 @@ export const SheetPreviewGrid = memo(function SheetPreviewGrid({ tab, height }: 
     ) : null;
 
   return (
-    <div
-      ref={scroller}
-      className="sheet-preview-scroll"
-      style={{ maxHeight: height }}
-      tabIndex={0}
-      data-owns-keys
-      role="region"
-      aria-label={tab.name}
-      onScroll={onScroll}
-      onPointerDown={onPointerDown}
-      onPointerOver={onPointerOver}
-      onCopy={onCopy}
-      onKeyDown={onKeyDown}
-    >
-      <table className="sheet-preview-table" style={{ width: total }} role="grid" aria-rowcount={rows.length + 1} aria-colcount={cols + 1} aria-readonly="true">
-        <colgroup>
-          <col style={{ width: rowNumW }} />
-          {widths.map((w, i) => <col key={i} style={{ width: w }} />)}
-        </colgroup>
-        <thead>
-          <tr style={{ height: HEAD_H }} aria-rowindex={1}>
-            <th className="sp-corner" />
-            {widths.map((_, i) => {
-              const c = i + 1;
-              const fc = i < frozenCols;
-              const cls = `sp-head${fc ? " sp-frozen-col" : ""}${fc && i === frozenCols - 1 ? " sp-freeze-x" : ""}${range && c >= range.c0 && c <= range.c1 ? " is-sel" : ""}`;
-              return (
-                <th key={c} data-r={0} data-c={c} scope="col" aria-colindex={c + 1} className={cls} style={fc ? { left: leftOf[i] } : undefined}>
-                  {colLetters(c)}
-                </th>
-              );
-            })}
-          </tr>
-        </thead>
-        <tbody>
-          {Array.from({ length: frozenRows }, (_, i) => renderRow(i, true))}
-          {gap(first - bodyStart, "gap-top")}
-          {Array.from({ length: Math.max(0, last - first) }, (_, i) => renderRow(first + i, false))}
-          {gap(rows.length - last, "gap-bottom")}
-        </tbody>
-      </table>
+    <div className="sheet-preview-frame">
+      <div
+        ref={scroller}
+        className="sheet-preview-scroll"
+        style={{ maxHeight: height }}
+        tabIndex={0}
+        data-owns-keys
+        role="region"
+        aria-label={tab.name}
+        onScroll={onScroll}
+        onPointerDown={onPointerDown}
+        onPointerOver={onPointerOver}
+        onCopy={onCopy}
+        onKeyDown={onKeyDown}
+      >
+        <table className="sheet-preview-table" style={{ width: total }} role="grid" aria-rowcount={rows.length + 1} aria-colcount={cols + 1} aria-readonly="true">
+          <colgroup>
+            <col style={{ width: rowNumW }} />
+            {widths.map((w, i) => <col key={i} style={{ width: w }} />)}
+          </colgroup>
+          <thead>
+            <tr style={{ height: HEAD_H }} aria-rowindex={1}>
+              <th className="sp-corner" />
+              {widths.map((_, i) => {
+                const c = i + 1;
+                const fc = i < frozenCols;
+                const cls = `sp-head${fc ? " sp-frozen-col" : ""}${fc && i === frozenCols - 1 ? " sp-freeze-x" : ""}${range && c >= range.c0 && c <= range.c1 ? " is-sel" : ""}`;
+                return (
+                  <th key={c} data-r={0} data-c={c} scope="col" aria-colindex={c + 1} className={cls} style={fc ? { left: leftOf[i] } : undefined}>
+                    {colLetters(c)}
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {Array.from({ length: frozenRows }, (_, i) => renderRow(i, true))}
+            {gap(first - bodyStart, "gap-top")}
+            {Array.from({ length: Math.max(0, last - first) }, (_, i) => renderRow(first + i, false))}
+            {gap(rows.length - last, "gap-bottom")}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 });
 
+/** The palette color a cell is filled with, if any. */
+const fillOf = (look: CellStyle | undefined) => (look?.fill && COLOR_NAMES.has(look.fill) ? look.fill : undefined);
+
 /** A file's cell style as CSS: bold, italic, underline, alignment, colors snapped to the sheet palette, and numbers right-aligned. */
-function cellStyle(look: CellStyle | undefined, text: string, left: number | undefined, top: number | undefined): CSSProperties {
+function cellStyle(look: CellStyle | undefined, text: string, readsOn: ReadsOn, left: number | undefined, top: number | undefined): CSSProperties {
   const style: CSSProperties = {};
   if (left !== undefined) style.left = left;
   if (top !== undefined) style.top = top;
@@ -285,7 +319,9 @@ function cellStyle(look: CellStyle | undefined, text: string, left: number | und
   if (look.b) style.fontWeight = 600;
   if (look.i) style.fontStyle = "italic";
   if (look.u) style.textDecoration = "underline";
-  if (look.color && COLOR_NAMES.has(look.color)) style.color = solVar(look.color);
-  if (look.fill && COLOR_NAMES.has(look.fill)) style.backgroundImage = `linear-gradient(${tint(look.fill, 22)}, ${tint(look.fill, 22)})`;
+  const fill = fillOf(look);
+  // Text that would not read on its own fill takes the page's text color.
+  if (look.color && COLOR_NAMES.has(look.color) && (!fill || readsOn(look.color, fill))) style.color = solVar(look.color);
+  if (fill) style.backgroundImage = `linear-gradient(${tint(fill, FILL_PCT)}, ${tint(fill, FILL_PCT)})`;
   return style;
 }

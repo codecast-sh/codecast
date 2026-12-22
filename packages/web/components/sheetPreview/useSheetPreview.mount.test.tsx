@@ -83,7 +83,7 @@ const MIB = 1024 * 1024;
 test("a file the caller knows is past the cap is refused without a request", async () => {
   respond(() => new Response("x"));
   const root = await mount(SHEET_PREVIEW_MAX_FILE_BYTES + 1);
-  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large" } });
+  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large", limitBytes: SHEET_PREVIEW_MAX_FILE_BYTES } });
   expect(fetched).toBe(0);
   act(() => root.unmount());
 });
@@ -92,7 +92,7 @@ test("a body that says it is past the cap is refused before a byte of it is read
   let opened = 0;
   respond(() => ({ ok: true, headers: new Headers({ "content-length": String(SHEET_PREVIEW_MAX_FILE_BYTES + 1) }), body: { getReader: () => { opened++; throw new Error("read"); } } }) as unknown as Response);
   const root = await mount();
-  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large" } });
+  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large", limitBytes: SHEET_PREVIEW_MAX_FILE_BYTES } });
   expect(opened).toBe(0);
   act(() => root.unmount());
 });
@@ -101,7 +101,7 @@ test("a body that sends more than the cap, whatever it said, is cut off while it
   const pulled = { n: 0, cancelled: false };
   respond(() => new Response(bodyOf(SHEET_PREVIEW_MAX_FILE_BYTES / MIB + 5, pulled)));
   const root = await mount();
-  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large" } });
+  expect(seen).toMatchObject({ status: "failed", failure: { code: "too-large", limitBytes: SHEET_PREVIEW_MAX_FILE_BYTES } });
   // It stopped reading at the first piece past the cap, and told the server so.
   expect(pulled.n).toBeLessThanOrEqual(SHEET_PREVIEW_MAX_FILE_BYTES / MIB + 2);
   expect(pulled.cancelled).toBe(true);

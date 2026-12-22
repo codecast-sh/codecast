@@ -20,8 +20,8 @@ mock.module("../sheetPreview/useSheetPreview", () => ({ useSheetPreview: () => (
 beforeAll(async () => {
   const { JSDOM } = await import("jsdom");
   dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh", pretendToBeVisual: true });
-  for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "getSelection"]) {
-    Object.defineProperty(globalThis, key, { value: key === "getSelection" ? dom.window.getSelection.bind(dom.window) : (dom.window as any)[key], configurable: true, writable: true });
+  for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver", "getComputedStyle", "getSelection"]) {
+    Object.defineProperty(globalThis, key, { value: key.startsWith("get") ? (dom.window as any)[key].bind(dom.window) : (dom.window as any)[key], configurable: true, writable: true });
   }
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   (globalThis as any).ResizeObserver = class { observe() {} disconnect() {} unobserve() {} };
