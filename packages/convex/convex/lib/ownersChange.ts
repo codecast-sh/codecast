@@ -14,7 +14,7 @@ import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessi
 import { checkConversationAccess } from "../privacy";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { emailHidden, personNamer, personNameFor, type Namer } from "./personNaming";
+import { emailHidden, nameColumn, personNamer, personNameFor, type Namer } from "./personNaming";
 
 // Picker roster cap. The live listOwners subscription must NEVER walk the
 // team — that collect + N user-doc reads is what blew the syscall budget
@@ -377,7 +377,7 @@ export type OwnerCandidate = {
 /** A person as the picker or the owners list shows them to this reader: the address and the fallback name only as `personNamer` proves the two share a team. */
 export const toOwnerInfo = async (u: any, namer: Namer) => ({
   user_id: u._id.toString(),
-  name: (u.name ?? null) as string | null,
+  name: ((await nameColumn(namer, u)) ?? null) as string | null,
   email: await namer.address(u),
   ...(u.name?.trim() ? {} : { display_name: await namer.name(u) }),
 });
