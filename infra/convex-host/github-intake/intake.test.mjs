@@ -10,7 +10,7 @@ import path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createIntake } from "./intake.mjs";
-import { SECRET, StandInBackend, deliver, sign, until } from "./standin.testkit.mjs";
+import { SECRET, StandInBackend, deliver, sign, until, withoutIntake } from "./standin.testkit.mjs";
 
 const LOAD_SECONDS = Number(process.env.LOAD_SECONDS ?? 8);
 const OUTAGE_SECONDS = Number(process.env.OUTAGE_SECONDS ?? 6);
@@ -100,6 +100,11 @@ test("a sender that hangs up mid-body does not take the service down", async () 
   });
   await until(() => intake.status().declined === 1, "it notices");
   assert.equal((await deliver(intake.port, "b")).status, 200);
+});
+
+test("Caddyfile.new is the live Caddyfile plus the intake, and nothing else", async () => {
+  const read = (file) => fs.readFile(new URL(file, import.meta.url), "utf8");
+  assert.equal(withoutIntake(await read("./Caddyfile.new")), await read("../Caddyfile"));
 });
 
 test("without a secret it does not start", async () => {

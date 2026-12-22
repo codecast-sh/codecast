@@ -6,7 +6,7 @@ Configuration and code for what runs outside the app packages. Production Convex
 |---|---|---|
 | [convex-host/](convex-host/README.md) | The Convex backend, its dashboard and the Caddy proxy for `convex.codecast.sh`: compose file, Caddyfile, `.env.example`, and the host runbook | The production host, `/srv/convex` |
 | `convex-host/logtail/` | Streams the backend's function log to hourly gzip files, kept 14 days | The production host, `/srv/convex-logtail` |
-| [convex-host/github-intake/](convex-host/github-intake/README.md) | Answers GitHub App webhooks from disk and hands them to the backend in batches | The production host, `/srv/convex-github-intake`, once rolled out |
+| [convex-host/github-intake/](convex-host/github-intake/README.md) | Answers GitHub App webhooks from disk and hands them to the backend in batches | Nowhere yet: switched off, meant for the production host |
 | `host/postgres/` | Compose file for the production Postgres primary | The production host, `/srv/postgres` |
 | `pg-replica/` | The image and entrypoint that Postgres container is built from (it began as a streaming standby and was promoted), plus `promote.sh` | Built by `host/postgres` |
 | [host/pg-backup/](host/pg-backup/README.md) | systemd service and timer for the nightly `pg_dump` to R2 | The production host |

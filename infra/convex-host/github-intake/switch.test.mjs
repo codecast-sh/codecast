@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { SECRET, until } from "./standin.testkit.mjs";
+import { SECRET, until, withoutIntake } from "./standin.testkit.mjs";
 
 const CADDY = process.env.CADDY_BIN ?? "caddy";
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -58,10 +58,10 @@ async function host({ breakCaddyfile = (s) => s, storedAfter = 60 } = {}) {
   await new Promise((done) => backend.listen(0, "127.0.0.1", done));
   const url = `http://127.0.0.1:${backend.address().port}`;
 
-  const real = (await fs.readFile(path.join(here, "../Caddyfile"), "utf8"))
+  const real = (await fs.readFile(path.join(here, "Caddyfile.new"), "utf8"))
     .replace("	acme_dns cloudflare {env.CLOUDFLARE_API_TOKEN}", `	local_certs\n	skip_install_trust\n	http_port ${plain}\n	https_port ${site}`)
     .replaceAll(":3210", `:${backend.address().port}`).replaceAll(":3220", `:${intake}`);
-  const old = real.replace(/\t# GitHub App webhooks go to[\s\S]*?(?=\t@http_actions)/, "").replace(/\n# The hop to the webhook intake[\s\S]*$/, "\n");
+  const old = withoutIntake(real);
   assert.ok(!old.includes("3221"));
   // The marker the script looks for stays in a comment; the port itself has to be free.
   await fs.writeFile(path.join(W, "new"), "# 3221\n" + breakCaddyfile(real.replaceAll(":3221", `:${hop}`)));
