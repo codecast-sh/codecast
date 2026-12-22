@@ -34,10 +34,11 @@ async function settleEarlier(): Promise<void> {
   }
 }
 
-export async function world() {
+/** `limits` makes the backend refuse what Convex refuses (16 MiB read in a transaction and the rest), for the tests of how much a page reads. */
+export async function world(opts: { limits?: boolean } = {}) {
   await settleEarlier();
   bucketEnv();
-  const t = convexTest(schema, allModules);
+  const t = opts.limits ? convexTest({ schema, modules: allModules, transactionLimits: true }) : convexTest(schema, allModules);
   made.push(t);
   // Neither person has opted out yet: what the server holds of them was kept while the setting was off.
   const { quiet, loud } = await t.run(async (ctx) => ({
