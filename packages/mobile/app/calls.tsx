@@ -149,7 +149,7 @@ const CallRow = memo(function CallRow({ call, place, onPress }: { call: any; pla
   const silent = !recording && !live && !call.filmed && people.length === 0;
   // A string out of the selector, so the row re-renders only when its name changes.
   const title = useInboxStore((s) =>
-    callTitle({ ...call, place }, s as any, { untitled: silent ? 'Typed huddle, nothing said' : undefined }),
+    callTitle({ ...call, place }, s as any, { untitled: silent ? 'Typed huddle, no transcript' : undefined }),
   );
   const actions = call.action_items?.length ?? 0;
   const detail = recording
