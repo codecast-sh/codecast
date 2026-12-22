@@ -32,12 +32,18 @@
  * caller vouches for as the session's (`cast flow run --only <path>`).
  *
  * Transcripts only grow, so each one is read once: the scan keeps the offset
- * and the writes found so far (cache/land-attribution.json) and reads only
- * what was appended since.
+ * and the writes found so far (cache/land-attribution/, a file per checkout)
+ * and reads only what was appended since.
+ *
+ * The work is one generator (attributionSteps) that pauses after every small
+ * piece of it. A command drains it in one call (attributeEdits); the daemon
+ * runs the same steps and gives its event loop back between them
+ * (attributeYielding), so both reach the same answer.
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import { defaultConfigDir } from "../config/configDir.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { getAllSyncRecords } from "../syncLedger.js";
@@ -91,7 +97,7 @@ export const CACHE_VERSION = 6;
  * The hash of the code that decides what a cached line credits (attributeCacheRules.test.ts). A change that moves it
  * bumps CACHE_VERSION, or, when it cannot change a credit, only this pin.
  */
-export const CACHE_RULES_HASH = "6c4dcddb6f1a2ba4";
+export const CACHE_RULES_HASH = "2cbde553435b978b";
 
 export function isMidTurn(s: Pick<SessionEdits, "status">): boolean {
   return !!s.status && MID_TURN.has(s.status);
@@ -379,58 +385,141 @@ export function scanChunk(chunk: string, root: string, state: ScanState): void {
 }
 
 interface CacheEntry extends ScanState { size: number }
-type Cache = { version: number; roots: Record<string, Record<string, CacheEntry>> };
+type RootCache = Record<string, CacheEntry>;
+/** One piece of work done: a caller on a shared loop may give it back here. */
+type Steps<T> = Generator<void, T>;
 
-function cacheFile(): string {
-  return path.join(defaultConfigDir(), "cache", "land-attribution.json");
+/** The most text read, parsed or written between two pauses, unless one line is longer: a long session's transcript runs to hundreds of MB. */
+export const BLOCK_BYTES = 256 * 1024;
+/** How much of a transcript is read between two looks at the budget. */
+const BUDGET_BYTES = 2 * 1024 * 1024;
+/** How long the steps hold a shared loop before giving it back (attributeYielding). */
+export const LOOP_SLICE_MS = 25;
+/** Files looked at (a stat, a directory listing) between two pauses. */
+export const FILES_PER_STEP = 32;
+/** A checkout's cache nothing has written for this long is of one no longer worked in. */
+const CACHE_KEEP_MS = 30 * 86_400_000;
+
+/** The whole lines of `fd` between two offsets, in blocks of about BLOCK_BYTES; a longer line comes alone. A last line without its newline is left. */
+function* lineBlocks(fd: number, from: number, to: number): Generator<{ text: string; end: number }> {
+  let want = BLOCK_BYTES;
+  while (from < to) {
+    const buf = Buffer.allocUnsafe(Math.min(to - from, want));
+    const got = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, from));
+    const cut = want > BLOCK_BYTES ? got.indexOf(0x0a) : got.lastIndexOf(0x0a);
+    if (cut < 0) {
+      if (got.length < buf.length || buf.length === to - from) return;
+      want *= 2;
+      continue;
+    }
+    from += cut + 1;
+    want = BLOCK_BYTES;
+    yield { text: got.toString("utf-8", 0, cut), end: from };
+  }
 }
 
-function loadCache(): Cache {
+const cacheDir = () => path.join(defaultConfigDir(), "cache", "land-attribution");
+const cacheFile = (root: string) => path.join(cacheDir(), `${createHash("sha256").update(root).digest("hex").slice(0, 24)}.jsonl`);
+/** Where every checkout's cache sat in one JSON document until Dec 2026: parsed and rewritten whole for each of them. */
+const oldCacheFile = () => path.join(defaultConfigDir(), "cache", "land-attribution.json");
+
+/** A checkout's cache: a line naming the version and the checkout, then one [transcript, entry] a line. */
+function* loadCache(root: string): Steps<RootCache> {
+  if (!fs.existsSync(cacheFile(root))) yield* splitOldCache();
+  const entries: RootCache = {};
+  let fd: number;
+  try { fd = fs.openSync(cacheFile(root), "r"); } catch { return entries; }
   try {
-    const data = JSON.parse(fs.readFileSync(cacheFile(), "utf-8"));
-    if (data?.version === CACHE_VERSION && data.roots) return data;
+    let head = true;
+    for (const { text } of lineBlocks(fd, 0, fs.fstatSync(fd).size)) {
+      for (const line of text.split("\n")) {
+        const data = JSON.parse(line);
+        if (head) {
+          if (data?.version !== CACHE_VERSION || data.root !== root) return {};
+          head = false;
+        } else entries[data[0]] = data[1];
+      }
+      yield;
+    }
+    return entries;
+  } catch {
+    return {};
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Written beside and renamed over, under a name of its own: a command and the daemon may save the same checkout at once. */
+function* saveCache(root: string, entries: RootCache): Steps<void> {
+  const file = cacheFile(root);
+  const isNew = !fs.existsSync(file);
+  fs.mkdirSync(cacheDir(), { recursive: true });
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  const fd = fs.openSync(tmp, "wx");
+  let renamed = false;
+  try {
+    let block = `${JSON.stringify({ version: CACHE_VERSION, root })}\n`;
+    for (const entry of Object.entries(entries)) {
+      block += `${JSON.stringify(entry)}\n`;
+      if (block.length < BLOCK_BYTES) continue;
+      fs.writeFileSync(fd, block);
+      block = "";
+      yield;
+    }
+    fs.writeFileSync(fd, block);
+    fs.renameSync(tmp, file);
+    renamed = true;
+  } finally {
+    fs.closeSync(fd);
+    if (!renamed) fs.rmSync(tmp, { force: true });
+  }
+  if (isNew) yield* dropStaleCaches();
+}
+
+/** Remove the caches of checkouts no longer worked in, and any temp file a kill stranded. */
+function* dropStaleCaches(): Steps<void> {
+  let looked = 0;
+  for (const name of fs.readdirSync(cacheDir())) {
+    const file = path.join(cacheDir(), name);
+    const st = statOf(file);
+    if (st && Date.now() - st.mtimeMs > (name.endsWith(".tmp") ? 86_400_000 : CACHE_KEEP_MS)) fs.rmSync(file, { force: true });
+    if (++looked % FILES_PER_STEP === 0) yield;
+  }
+}
+
+/** Carry the single-document cache over to a file per checkout, once: reading two weeks of transcripts afresh costs minutes. */
+function* splitOldCache(): Steps<void> {
+  let old: { version?: number; roots?: Record<string, RootCache> };
+  try { old = JSON.parse(fs.readFileSync(oldCacheFile(), "utf-8")); } catch { return; }
+  yield;
+  try {
+    if (old?.version === CACHE_VERSION) for (const [root, entries] of Object.entries(old.roots ?? {})) {
+      if (fs.existsSync(root) && !fs.existsSync(cacheFile(root))) yield* saveCache(root, entries);
+    }
+    fs.rmSync(oldCacheFile(), { force: true });
   } catch {}
-  return { version: CACHE_VERSION, roots: {} };
 }
-
-function saveCache(cache: Cache): void {
-  const file = cacheFile();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(cache));
-  fs.renameSync(tmp, file);
-}
-
-/** The most of a transcript read at once: a long session's transcript runs to hundreds of MB. */
-const CHUNK_BYTES = 8 * 1024 * 1024;
 
 /**
- * Read what `file` appended since the cached offset, a chunk at a time, until it is read or `deadline` passes; a
- * file left part read keeps `size` at what it has read, so the next call goes on from its offset.
+ * Read what `file` appended since the cached offset, a block at a time, until it is read or `stop` says so; a file
+ * left part read keeps `size` at what it has read, so the next call goes on from its offset.
  */
-function scanIncremental(file: string, size: number, root: string, prior: CacheEntry | undefined, deadline = Infinity, clock: () => number = Date.now): CacheEntry {
+function* scanIncremental(file: string, size: number, root: string, prior: CacheEntry | undefined, stop: () => boolean, clock: () => number): Steps<CacheEntry> {
   const state: CacheEntry = prior && prior.size <= size && prior.offset <= size
     ? { ...prior, writes: { ...prior.writes }, ...(prior.spans ? { spans: [...prior.spans] } : {}), ...(prior.open ? { open: { ...prior.open } } : {}), ...(prior.runs ? { runs: [...prior.runs] } : {}) }
     : { offset: 0, size: 0, cwd: null, writes: {} };
   if (state.offset >= size) return { ...state, size };
   const fd = fs.openSync(file, "r");
   try {
-    while (state.offset < size) {
-      const len = Math.min(size - state.offset, CHUNK_BYTES);
-      const buf = Buffer.alloc(len);
-      fs.readSync(fd, buf, 0, len, state.offset);
-      let lastNewline = buf.lastIndexOf(0x0a);
-      let text = buf;
-      // A line longer than a chunk: read the rest whole, once.
-      if (lastNewline < 0 && state.offset + len < size) {
-        text = Buffer.alloc(size - state.offset);
-        fs.readSync(fd, text, 0, text.length, state.offset);
-        lastNewline = text.lastIndexOf(0x0a);
-      }
-      if (lastNewline < 0) break;
-      scanChunk(text.subarray(0, lastNewline).toString("utf-8"), root, state);
-      state.offset += lastNewline + 1;
-      if (clock() >= deadline) break;
+    let cut = false;
+    let looked = state.offset;
+    for (const { text, end } of lineBlocks(fd, state.offset, size)) {
+      scanChunk(text, root, state);
+      state.offset = end;
+      yield;
+      if (end - looked < BUDGET_BYTES) continue;
+      looked = end;
+      if (end < size && stop()) { cut = true; break; }
     }
     // Spans older than SPAN_KEEP_MS go: no dirty file still waiting on one is worth the cache's size.
     if (state.spans?.length) {
@@ -443,8 +532,7 @@ function scanIncremental(file: string, size: number, root: string, prior: CacheE
     // A command whose result never came (an interrupted turn) is forgotten once its span could no longer be kept.
     if (state.open) for (const [id, start] of Object.entries(state.open)) if (start.at < clock() - SPAN_KEEP_MS) delete state.open[id];
     // Read to the last whole line: the entry stands for the file at `size`, or, cut short, at the offset reached.
-    const done = state.offset >= size || size - state.offset < CHUNK_BYTES && clock() < deadline;
-    return { ...state, size: done ? size : state.offset };
+    return { ...state, size: cut ? state.offset : size };
   } finally {
     fs.closeSync(fd);
   }
@@ -490,29 +578,31 @@ function lastAssistantText(file: string, size: number): string | null {
 }
 
 /** Subagent and workflow transcripts under this repo's Claude project dirs, keyed to their parent session. */
-function subagentTranscripts(root: string, since: number): Array<{ file: string; parent: string }> {
+function* subagentTranscripts(root: string, since: number): Steps<Array<{ file: string; parent: string }>> {
   const projects = path.join(process.env.HOME ?? "", ".claude", "projects");
   const prefix = claudeProjectDirName(root);
   const out: Array<{ file: string; parent: string }> = [];
   let dirs: string[] = [];
   try { dirs = fs.readdirSync(projects).filter((d) => d === prefix || d.startsWith(`${prefix}-`)); } catch { return out; }
+  let looked = 0;
   for (const d of dirs) {
     let parents: fs.Dirent[] = [];
     try { parents = fs.readdirSync(path.join(projects, d), { withFileTypes: true }); } catch { continue; }
     for (const p of parents) {
       if (!p.isDirectory()) continue;
+      if (++looked % FILES_PER_STEP === 0) yield;
       const sub = path.join(projects, d, p.name, "subagents");
       let st: fs.Stats;
       try { st = fs.statSync(sub); } catch { continue; }
       if (st.mtimeMs < since - 86_400_000) continue;
-      const walk = (dir: string) => {
+      const walk = function* (dir: string): Steps<void> {
         for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
           const f = path.join(dir, e.name);
-          if (e.isDirectory()) walk(f);
+          if (e.isDirectory()) { yield; yield* walk(f); }
           else if (e.name.endsWith(".jsonl")) out.push({ file: f, parent: p.name });
         }
       };
-      try { walk(sub); } catch {}
+      try { yield* walk(sub); } catch {}
     }
   }
   return out;
@@ -521,23 +611,60 @@ function subagentTranscripts(root: string, since: number): Array<{ file: string;
 /** Paths the caller says are one session's own: a save during any of its commands is then enough, unless a call of someone's names the file. */
 export type Vouched = { by: (s: Pick<SessionEdits, "sessionId" | "conversationId">) => boolean; paths: readonly string[] };
 
+export type AttributeOptions = { since: number; now?: number; ledger?: string; budgetMs?: number; clock?: () => number; vouched?: Vouched };
+
 /**
  * Attribute `paths` (repo-relative) to the sessions that wrote them. Only
  * transcripts written since `since` are read: a write older than the oldest
  * dirty file cannot be the one that left it dirty.
  */
-export function attributeEdits(root: string, paths: Iterable<string>, opts: { since: number; now?: number; ledger?: string; budgetMs?: number; clock?: () => number; vouched?: Vouched }): Attribution {
+export function attributeEdits(root: string, paths: Iterable<string>, opts: AttributeOptions): Attribution {
+  const steps = attributionSteps(root, paths, opts);
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+  }
+}
+
+/**
+ * Give the loop back. A timer, never setImmediate: bun runs an immediate after one turn of I/O, so a message delivery
+ * made of many awaits moved one await a slice (40 turns against 1,310 over the same second of work).
+ */
+export const yieldToLoop = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/**
+ * The same attribution for a caller on a shared loop: the loop is given back each time the steps have held it for
+ * `sliceMs` (LOOP_SLICE_MS). The budget and `tookMs` count only the time the steps ran, never the time others had the loop.
+ */
+export async function attributeYielding(root: string, paths: Iterable<string>, opts: AttributeOptions & { sliceMs?: number; giveBack?: () => Promise<void> }): Promise<Attribution> {
+  const wall = opts.clock ?? Date.now;
+  let away = 0;
+  const clock = () => wall() - away;
+  const steps = attributionSteps(root, paths, { ...opts, clock });
+  let since = clock();
+  for (;;) {
+    const r = steps.next();
+    if (r.done) return r.value;
+    if (clock() - since < (opts.sliceMs ?? LOOP_SLICE_MS)) continue;
+    const left = wall();
+    await (opts.giveBack ?? yieldToLoop)();
+    away += wall() - left;
+    since = clock();
+  }
+}
+
+/** The attribution, pausing after each piece of work no longer than a block of text or a few files. */
+export function* attributionSteps(root: string, paths: Iterable<string>, opts: AttributeOptions): Steps<Attribution> {
   // The budget's clock (tests drive it, so a budget means the same under any load).
   const clock = opts.clock ?? Date.now;
   const started = clock();
-  // A caller on a shared loop (the daemon's checkout report) reads for at most this long, and goes on next call.
-  const deadline = opts.budgetMs === undefined ? Infinity : started + opts.budgetMs;
   let partial = false;
   const now = opts.now ?? started;
   const wanted = new Set(paths);
-  const cache = loadCache();
-  const byFile = (cache.roots[root] ??= {});
+  const byFile = yield* loadCache(root);
+  let changed = false;
   const conversationBySession = readLocalConversationMap();
+  yield;
 
   const sources: Array<{ file: string; sessionId: string; conversationId: string | null; client: string }> = [];
   for (const [file, record] of Object.entries(getAllSyncRecords())) {
@@ -545,7 +672,8 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
     const client = record.sourceGeneration?.client ?? (file.includes("/.codex/") ? "codex" : "claude");
     sources.push({ file, sessionId, conversationId: record.conversationId ?? null, client });
   }
-  for (const { file, parent } of subagentTranscripts(root, opts.since)) {
+  yield;
+  for (const { file, parent } of yield* subagentTranscripts(root, opts.since)) {
     sources.push({ file, sessionId: parent, conversationId: conversationBySession[parent] ?? null, client: "claude" });
   }
 
@@ -556,18 +684,24 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
   const workedHere = new Set<string>();
   const seenFiles = new Set<string>();
   let scanned = 0;
+  // The budget is for reading, and starts with it: work every call repeats once used it up before the first read, and
+  // no call ever got further (ct-116760). One transcript is read however little is left.
+  const readBy = clock() + (opts.budgetMs ?? Infinity);
+  const stop = () => opts.budgetMs !== undefined && clock() >= readBy;
+  let looked = 0;
   for (const src of sources) {
+    if (++looked % FILES_PER_STEP === 0) yield;
     let st: fs.Stats;
     try { st = fs.statSync(src.file); } catch { continue; }
     seenFiles.add(src.file);
     if (st.mtimeMs < opts.since) continue;
     const prior = byFile[src.file];
     // Only a file with something left to read spends the budget.
-    if (prior?.size !== st.size && clock() >= deadline) { partial = true; continue; }
-    const entry = scanIncremental(src.file, st.size, root, prior, deadline, clock);
+    if (prior?.size !== st.size && scanned && stop()) { partial = true; continue; }
+    const entry = prior?.size === st.size ? prior : yield* scanIncremental(src.file, st.size, root, prior, stop, clock);
     if (entry.size < st.size) partial = true;
-    if (entry.offset !== byFile[src.file]?.offset) scanned++;
-    byFile[src.file] = entry;
+    if (entry.offset !== prior?.offset) scanned++;
+    if (entry !== prior) { byFile[src.file] = entry; changed = true; }
     const key = src.conversationId ?? src.sessionId;
     if (entry.spans?.length || Object.keys(entry.writes).length) workedHere.add(key);
     if (entry.spans?.length) {
@@ -589,8 +723,10 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
     if (!src.file.includes(`${path.sep}subagents${path.sep}`)) {
       s.transcript = src.file;
       s.lastText = lastAssistantText(src.file, st.size);
+      yield;
     }
   }
+  yield;
   // What a cast command wrote for a session (writeLedger.ts), credited like a write its transcript shows.
   for (const w of readSessionWrites(root, opts.since, opts.ledger)) {
     if (!wanted.has(w.path)) continue;
@@ -607,8 +743,9 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
     if ((s.edits.get(w.path) ?? 0) < w.at) s.edits.set(w.path, w.at);
     if (w.at > s.lastActivity) s.lastActivity = w.at;
   }
-  for (const f of Object.keys(byFile)) if (!seenFiles.has(f)) delete byFile[f];
-  try { saveCache(cache); } catch {}
+  for (const f of Object.keys(byFile)) if (!seenFiles.has(f)) { delete byFile[f]; changed = true; }
+  yield;
+  if (changed) try { yield* saveCache(root, byFile); } catch {}
 
   // A changed file no call names is the session's whose script wrote it (the header).
   const named = new Set([...sessions.values()].flatMap((s) => [...s.edits.keys()]));
@@ -622,6 +759,7 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
   };
   for (const p of [...wanted].sort((a, b) => Number(isLock(a)) - Number(isLock(b)))) {
     if (named.has(p)) continue;
+    yield;
     let mtime: number;
     try { mtime = fs.lstatSync(path.join(root, p)).mtimeMs; } catch { continue; }
     if (mtime < opts.since) continue;
