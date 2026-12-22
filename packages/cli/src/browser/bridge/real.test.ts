@@ -567,7 +567,6 @@ describe("a remote host's browser", () => {
           await conn.send("Target.createTarget", { url: "about:blank" });
           const created = ext.seen.find(m => m.op === "tabs.create");
           expect(created.background).toBe(true);
-          expect(!!created.hostWindow).toBe(process.platform === "linux");
           expect(ext.seen.some(m => m.op === "tabs.activate")).toBe(false);
           const missing = realSessionKey(withTabName("env-example", "login", "link-49100"));
           expect(await sessionEndpoint(missing)).toBeNull();

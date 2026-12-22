@@ -503,7 +503,18 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
   const live = opts.live ?? scanLiveOwners();
   const close = opts.closeSession ?? closeSessionTab;
 
+  const killSurvivor = (s: EngineSessionInfo) => {
+    if (!s.pid || !isAlive(s.pid)) return;
+    try {
+      process.kill(s.pid, "SIGKILL");
+      report.killed++;
+    } catch {
+      /* already gone */
+    }
+  };
+
   const gone = new Set<string>();
+  const offline = new Set<string>();
   for (const s of sessions) {
     // The caller's own session, in BOTH modes: its real and clone twins are
     // one agent under two keys (engine.ts), and `stop` in one mode must not
@@ -518,8 +529,16 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
     // A tab the human kept (keptTab) outlives its session: only the daemon goes.
     const target = sessionTargetId(s.key, stateDir);
     const endpoint = target ? await sessionEndpoint(s.key) : null;
-    // Keep the binding while its machine is offline so a later pass can close it.
-    if (target && routedTab(s.key) && !endpoint) continue;
+    // Its machine is offline: the daemon goes now, and the binding stays so a
+    // pass after the machine is back can close the tab.
+    if (target && routedTab(s.key) && !endpoint) {
+      if (s.running) {
+        detachSessionDaemon(s.key);
+        killSurvivor(s);
+      }
+      offline.add(s.key);
+      continue;
+    }
     if (target && (await keptTab(s.key, target, endpoint))) {
       if (s.running) detachSessionDaemon(s.key);
       gone.add(s.key);
@@ -528,14 +547,7 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
     if (s.running) {
       await close(s.key);
       report.closed.push(s.key);
-      if (s.pid && isAlive(s.pid)) {
-        try {
-          process.kill(s.pid, "SIGKILL");
-          report.killed++;
-        } catch {
-          /* already gone */
-        }
-      }
+      killSurvivor(s);
     } else {
       // The daemon died but its tab may still be open in the shared browser.
       // Counted like any other close: a tab that vanished from the human's
@@ -545,17 +557,17 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
     gone.add(s.key);
   }
 
-  // Daemon files for sessions that are gone.
-  for (const key of gone) {
+  // Daemon files for sessions that are gone, all but the binding of an offline one.
+  for (const key of [...gone, ...offline]) {
     let names: string[] = [];
     try {
-      names = fs.readdirSync(stateDir).filter((n) => n.startsWith(`${key}.`));
+      names = fs.readdirSync(stateDir).filter((n) => n.startsWith(`${key}.`) && !(offline.has(key) && n === `${key}.target`));
     } catch {
       /* raced */
     }
     for (const n of names) fs.rmSync(path.join(stateDir, n), { force: true });
     fs.rmSync(path.join(engineHome(), "sessions", key), { recursive: true, force: true });
-    report.cleaned.push(key);
+    if (gone.has(key)) report.cleaned.push(key);
   }
 
   // Whole-profile copies that older engine runs left in the tmp dir (2.4G
