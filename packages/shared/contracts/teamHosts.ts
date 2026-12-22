@@ -85,3 +85,21 @@ export function parseTeamHostMarker(text: string): TeamHostMarker {
 export function formatTeamHostMarker(m: Required<TeamHostMarker>): string {
   return `key=${m.key}\nadmin=${m.admin}\nteam=${m.team}\n`;
 }
+
+/**
+ * The name and email a member commits under on a team machine. A person who
+ * hides their address commits as their name, else their GitHub login, else a
+ * neutral name, and under GitHub's no-reply address when a login is known:
+ * never the address, never the part before the @. With no email the box sets
+ * no git identity at all (cli sharedHost memberGitScript), and the join still
+ * works.
+ */
+export function teamMachineGitIdentity(
+  person: { name?: string | null; github?: string | null; email?: string | null; hide_email?: boolean | null },
+): { name?: string; email?: string } {
+  const name = person.name?.trim() || undefined;
+  const github = person.github?.trim() || undefined;
+  if (person.hide_email) return { name: name ?? github ?? "Teammate", email: github ? `${github}@users.noreply.github.com` : undefined };
+  const email = person.email ?? undefined;
+  return { name: name ?? github ?? email?.split("@")[0] ?? undefined, email };
+}

@@ -10,7 +10,7 @@
 import { v } from "convex/values";
 import { mintSetupToken, splitPresentedToken } from "@platform/auth/convex";
 import { cpuBusy, type MachineResourceSnapshot } from "@codecast/shared/contracts";
-import { TEAM_HOST_ADMIN_DOWN_MS, TEAM_HOST_JOIN_STALE_MS, isLinuxUserName, pickLinuxUser } from "@codecast/shared/contracts/teamHosts";
+import { TEAM_HOST_ADMIN_DOWN_MS, TEAM_HOST_JOIN_STALE_MS, isLinuxUserName, pickLinuxUser, teamMachineGitIdentity } from "@codecast/shared/contracts/teamHosts";
 import { mutation, query } from "./functions";
 import { requireUserOrToken } from "./lib/auth";
 import { verifyApiToken } from "./apiTokens";
@@ -249,8 +249,7 @@ export const unregister = mutation({
  * commit as themselves, never the placeholder.
  */
 function accountGitIdentity(user: Doc<"users"> | null): { name?: string; email?: string } {
-  const email = user?.email ?? undefined;
-  return { name: user?.name || user?.github_username || email?.split("@")[0] || undefined, email };
+  return teamMachineGitIdentity({ name: user?.name, github: user?.github_username, email: user?.email, hide_email: user?.hide_email });
 }
 
 export const memberGitIdentity = query({
