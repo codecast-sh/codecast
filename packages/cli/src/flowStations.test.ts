@@ -171,6 +171,12 @@ describe("cast flow record-landing", () => {
 });
 
 describe("a waiting station's progress", () => {
+  test("a station script's own wait goes on its station, and a branch of a fan-out leaves the run standing at the fan-out", async () => {
+    const { program, posts } = cast({});
+    await program.parseAsync(["flow", "waiting", "--run", "run_1", "--node", "direct_typecheck", "--at", "direct_checks", "Waiting for a machine with room"], { from: "user" });
+    expect(posts).toEqual([{ path: "/cli/workflow-runs/progress", body: { run_id: "run_1", current_node_id: "direct_checks", node_id: "direct_typecheck", node_status: "running", result_preview: "Waiting for a machine with room" } }]);
+  });
+
   test("a post the server answers with a 502 is logged, and the wait goes on", async () => {
     const asked: Array<{ throwOnError?: boolean }> = [];
     // As the CLI's cliPost does: without throwOnError an error reply exits the process.
