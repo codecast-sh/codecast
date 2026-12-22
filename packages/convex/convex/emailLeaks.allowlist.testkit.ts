@@ -61,7 +61,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountPool.ts:sealerFor", account(1)],
   ["accountPool.ts:setAccountDevices", arg(1)],
   ["accountPool.ts:setAccountShares", arg(1)],
-  ["accountSwitch.ts:autoSwitchCheck", account(18)],
+  ["accountSwitch.ts:autoSwitchCheck", account(20)],
   ["accountSwitch.ts:codexResetCreditOffer", account(2)],
   ["accountSwitch.ts:completeLoginFlow", account(2)],
   ["accountSwitch.ts:enqueueMintFlow", account(3)],
@@ -74,6 +74,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountSwitch.ts:requestLoginFlow", account(3)],
   ["accountSwitch.ts:spentTargetRefusal", account(6)],
   ["accountSwitch.ts:switchAheadCheck", account(7)],
+  ["accountSwitch.ts:throttleContinueCheck", account(4)], // compares the owner's own logins to pick which stopped sessions may go on
   ["admin_mergeUser.ts:mergeDuplicateUser", server(8, "an internal staff merge compares the two accounts' addresses")],
   ["agentDefinitions.ts:upsert", row(1, "an agent definition row")],
   ["agentDefinitions.ts:upsertChain", row(1, "an agent chain row")],
@@ -221,6 +222,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/pageReaders.ts:event_groups", row(1, "query arguments spread into a page request")],
   ["lib/personalShares.ts:ensurePersonalShares", account(1)],
   ["lib/personalShares.ts:ownTokenEmails", account(2)],
+  ["lib/recoveryPass.ts:recoveryTurns", account(3)], // kept on the owner's own recovery_passes row, which no query returns
   ["lib/replayWrites.ts:namesSomeone", tracked(1)],
   ["lib/roleRouteUp.ts:roleCardOf", row(2, "lists of project and plan rows")],
   ["lib/sessionAccount.ts:accountOfSession", account(2)],
