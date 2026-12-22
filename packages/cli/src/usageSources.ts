@@ -4,6 +4,7 @@
 //
 // ~/.codecast/usage-sources.json, mode 0600,
 // `{ version: 1, sources: { <name>: { url, key?, maps_to: { kind, id }, set_at } } }`.
+// A change takes the lock file beside it, so two commands at once do not lose an entry.
 // The key stays in this file, on this machine. Only the daemon's reader
 // (externalUsage.ts) reads a value; everything else (listing, rows, the CLI)
 // goes through listUsageSources, which has none. Nothing here is sent to the
@@ -19,6 +20,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { withFileLockSync } from "./lockFile.js";
 import { isUsageKey } from "./usageKeys.js";
 import { checkUsageSourceUrl } from "./usageSourceUrl.js";
 
@@ -50,21 +52,31 @@ export function usageSourcesPath(): string {
 type Raw = Record<string, unknown>;
 const isObject = (v: unknown): v is Raw => v !== null && typeof v === "object" && !Array.isArray(v);
 
-/** The file's raw sources map. `null` when the file exists but is not a usable usage-sources file. A missing file is no sources. */
-function readRaw(): Raw | null {
+/**
+ * The file as a whole: its `sources` map and every other top-level field, kept
+ * so a write gives them back. `null` when the file exists but is not a usage
+ * sources file this code can write: not JSON, no `sources` map, or a `version`
+ * other than 1 (a newer file is not ours to rewrite as version 1). A missing
+ * file is an empty one.
+ */
+function readDoc(): { sources: Raw; rest: Raw } | null {
   let text: string;
   try {
     text = fs.readFileSync(usageSourcesPath(), "utf8");
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "ENOENT" ? {} : null;
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? { sources: {}, rest: {} } : null;
   }
   try {
     const parsed = JSON.parse(text) as unknown;
-    return isObject(parsed) && isObject(parsed.sources) ? parsed.sources : null;
+    if (!isObject(parsed) || parsed.version !== 1 || !isObject(parsed.sources)) return null;
+    const { version: _v, sources, ...rest } = parsed;
+    return { sources: sources as Raw, rest };
   } catch {
     return null;
   }
 }
+
+const readRaw = (): Raw | null => readDoc()?.sources ?? null;
 
 function load(name: string, e: unknown): LoadedUsageSource {
   const broken = (problem: string): LoadedUsageSource => ({ name, url: "", maps_to: { kind: "agent", id: "" }, problem });
@@ -107,15 +119,22 @@ export function listUsageSources(): { sources: UsageSourceInfo[]; unreadable?: s
   };
 }
 
-function write(sources: Raw): void {
-  atomicWriteFile(usageSourcesPath(), JSON.stringify({ version: 1, sources }, null, 2), { mode: 0o600 });
-}
-
-/** The raw map to change. Throws (without a path or content) when the file is unreadable, so a write never replaces what it could not read. */
-function rawForWrite(): Raw {
-  const raw = readRaw();
-  if (!raw) throw new Error("usage-sources.json is not readable: fix it or remove it first");
-  return raw;
+/**
+ * Change the file under a lock, so two `cast usage source` commands at once
+ * cannot each read the file and then write it, one losing the other's entry.
+ * `change` gets the sources map and returns the one to write, or null to leave
+ * the file alone. Throws (without a path or content) when the file is not
+ * readable, so a write never replaces what it could not read.
+ */
+function update<T>(change: (sources: Raw) => { sources: Raw; result: T } | null, fallback: T): T {
+  return withFileLockSync(`${usageSourcesPath()}.lock`, () => {
+    const doc = readDoc();
+    if (!doc) throw new Error("usage-sources.json is not readable: fix it or remove it first");
+    const next = change(doc.sources);
+    if (!next) return fallback;
+    atomicWriteFile(usageSourcesPath(), JSON.stringify({ ...doc.rest, version: 1, sources: next.sources }, null, 2), { mode: 0o600 });
+    return next.result;
+  });
 }
 
 /** Store a source, replacing one of the same name. Throws without echoing the key or the URL. */
@@ -125,16 +144,17 @@ export function setUsageSource(name: string, entry: UsageSourceEntry, now: numbe
   if (!check.ok) throw new Error(check.reason);
   if (entry.key !== undefined && !isUsageKey(entry.key)) throw new Error("that does not look like a key");
   if (!isMappingId(entry.maps_to.id)) throw new Error("not a valid agent or profile name");
-  const raw = rawForWrite();
-  if (!Object.hasOwn(raw, name) && Object.keys(raw).length >= MAX_USAGE_SOURCES) throw new Error(`at most ${MAX_USAGE_SOURCES} usage sources`);
-  write({ ...raw, [name]: { url: check.url.href, ...(entry.key !== undefined ? { key: entry.key } : {}), maps_to: entry.maps_to, set_at: now } });
+  update((raw) => {
+    if (!Object.hasOwn(raw, name) && Object.keys(raw).length >= MAX_USAGE_SOURCES) throw new Error(`at most ${MAX_USAGE_SOURCES} usage sources`);
+    return { sources: { ...raw, [name]: { url: check.url.href, ...(entry.key !== undefined ? { key: entry.key } : {}), maps_to: entry.maps_to, set_at: now } }, result: undefined };
+  }, undefined);
 }
 
 /** Remove a source. False when there was none. */
 export function removeUsageSource(name: string): boolean {
-  const raw = rawForWrite();
-  if (!Object.hasOwn(raw, name)) return false;
-  const { [name]: _gone, ...rest } = raw;
-  write(rest);
-  return true;
+  return update((raw) => {
+    if (!Object.hasOwn(raw, name)) return null;
+    const { [name]: _gone, ...rest } = raw;
+    return { sources: rest, result: true };
+  }, false);
 }

@@ -187,7 +187,7 @@ function cachePath(): string {
 export function readExternalCache(): ExternalCache {
   try {
     const parsed = JSON.parse(fs.readFileSync(cachePath(), "utf8"));
-    if (isObject(parsed) && isObject(parsed.sources)) return { sources: parsed.sources as Record<string, ExternalReading> };
+    if (isObject(parsed) && parsed.version === 1 && isObject(parsed.sources)) return { sources: parsed.sources as Record<string, ExternalReading> };
   } catch {}
   return { sources: {} };
 }
