@@ -1,6 +1,9 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { convexTest } from "convex-test";
 import { internal } from "./_generated/api";
+import { autoSwitchCheck, throttleContinueCheck } from "./accountSwitch";
+import { makeFakeDb } from "./testDb";
 import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { PASS_COVER_MARGIN_MS } from "./lib/recoveryPass";
@@ -63,5 +66,153 @@ describe("a burst of parks", () => {
     await w.check({ due_at });
     expect((await w.check({ device_id: "host-0", due_at })).acted).not.toBe("covered");
     expect(await w.check({ device_id: "host-0", due_at })).toEqual({ acted: "covered" });
+  });
+});
+
+// An automatic pass acts on at most 30 stopped sessions per machine. The late
+// checks that used to find the rest are covered now, so the pass books the
+// next one itself. This runs the loop to its end on a simulated clock: every
+// booked job runs at its time, and what a pass sends lands before the next.
+const START = Date.UTC(2026, 11, 21, 23, 39);
+const MAC = "mac";
+
+afterEach(() => setSystemTime());
+
+function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?: number }) {
+  let now = START;
+  const usage = (percent: number) => ({
+    fetched_at: now, session: { percent, resets_at: START + 3 * HOUR }, weekly: { percent, resets_at: START + 48 * HOUR },
+  });
+  const profile = (name: string, percent: number) => ({
+    name, email: `${name}@x.com`, usage: usage(percent), setup_token: { stored_at: START, expires_at: START + 300 * 24 * HOUR },
+  });
+  const devices = [...new Set([MAC, ...Object.keys(o.parks)])].map((device_id) => ({
+    _id: `devices_${device_id}`, user_id: "users_owner", device_id, last_seen: now, is_remote: device_id !== MAC,
+    cc_auto_switch: device_id === MAC ? true : undefined, cc_auto_switch_state: {} as any,
+    cc_accounts: { fleet_store: true, active_email: "spent@x.com", launch_profile: "spent", profiles: [profile("spent", 100), profile("open", o.spent?.includes(device_id) ? 100 : 5)] } as any,
+    codex_accounts: { active_email: "cx@x.com", profiles: [{ name: "cx", email: "cx@x.com", usage: usage(1) }] } as any,
+  }));
+  // Machines listed first hold the newest parks, so the later ones fall past the cap.
+  const conversations: any[] = [];
+  const park = (device_id: string, agent_type: string) => {
+    const at = START - 11 * 60_000 - conversations.length * 100;
+    conversations.push({
+      _id: `conversations_${conversations.length}`, user_id: "users_owner", session_id: `s-${conversations.length}`, agent_type, status: "active",
+      owner_device_id: device_id, pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: at, updated_at: at,
+    });
+  };
+  for (let i = 0; i < (o.codexParks ?? 0); i++) park(MAC, "codex");
+  for (const [device_id, n] of Object.entries(o.parks)) for (let i = 0; i < n; i++) park(device_id, "claude_code");
+  const tables: Record<string, any[]> = {
+    users: [{ _id: "users_owner", name: "Owner" }], team_memberships: [], account_shares: [], notifications: [], messages: [],
+    devices, conversations, daemon_commands: [], pending_messages: [], recovery_passes: [],
+  };
+  const db = makeFakeDb(tables);
+  const queue: Array<{ at: number; name: string; args: any }> = [];
+  const booked: Array<{ at: number; args: any }> = [];
+  const book = async (at: number, fn: any, args: any) => {
+    const name = getFunctionName(fn);
+    queue.push({ at, name, args });
+    if (name === "accountSwitch:autoSwitchCheck") booked.push({ at, args });
+  };
+  const scheduler = { runAt: book, runAfter: (ms: number, fn: any, args: any) => book(now + ms, fn, args) };
+  const ran: string[] = [];
+  const land = () => {
+    const resumed = new Set<string>(tables.pending_messages.map((m) => m.conversation_id));
+    for (const cmd of tables.daemon_commands) {
+      const args = JSON.parse(cmd.args);
+      for (const id of args.conversation_ids ?? []) resumed.add(id);
+      const accounts = devices.find((d) => d.device_id === cmd.target_device_id)!.cc_accounts;
+      if (args.profile) Object.assign(accounts, { active_email: `${args.profile}@x.com`, launch_profile: args.profile, active_since: now });
+    }
+    tables.daemon_commands.length = 0;
+    tables.pending_messages.length = 0;
+    for (const c of conversations) if (resumed.has(c._id)) Object.assign(c, { pending_api_error: false, pending_api_error_kind: undefined });
+  };
+  const run = async (hours = 2) => {
+    // Four checks that came due ten minutes ago and start together.
+    for (let i = 0; i < 4; i++) queue.push({ at: START, name: "accountSwitch:autoSwitchCheck", args: { user_id: "users_owner", due_at: START - 10 * 60_000 + i } });
+    while (queue.length) {
+      queue.sort((a, b) => a.at - b.at);
+      if (queue[0].at > START + hours * HOUR) break;
+      const job = queue.shift()!;
+      now = Math.max(now, job.at);
+      setSystemTime(new Date(now));
+      for (const d of devices) {
+        d.last_seen = now;
+        for (const p of [...d.cc_accounts.profiles, ...d.codex_accounts.profiles]) p.usage.fetched_at = now;
+      }
+      const fn: any = { "accountSwitch:autoSwitchCheck": autoSwitchCheck, "accountSwitch:throttleContinueCheck": throttleContinueCheck }[job.name];
+      if (!fn) continue;
+      const res = await fn._handler({ db, scheduler }, job.args);
+      if (job.name === "accountSwitch:autoSwitchCheck") ran.push(`${job.args.device_id ?? "person"}:${res.acted}`);
+      land();
+    }
+  };
+  const stopped = (device_id?: string) => conversations.filter((c) => c.pending_api_error && (!device_id || c.owner_device_id === device_id)).length;
+  /** Re-checks booked for a set moment, by machine ("person" is the laptop's own pass). */
+  const followUps = () => booked.filter((b) => b.args.due_at === undefined).map((b) => b.args.device_id ?? "person").sort();
+  const hostChecks = () => booked.filter((b) => b.args.due_at !== undefined).map((b) => b.args.device_id).sort();
+  return { run, stopped, followUps, hostChecks, ran, booked };
+}
+
+describe("a burst past the cap of one pass", () => {
+  test("60 sessions on one cloud host are all acted on, with one follow-up", async () => {
+    const f = fleet({ parks: { host: 60 } });
+    await f.run();
+    expect(f.stopped()).toBe(0);
+    expect(f.hostChecks()).toEqual(["host"]);
+    expect(f.followUps()).toEqual(["host"]);
+    // Just after the cooldown of the pass that left them.
+    expect(f.booked.at(-1)!.at).toBe(START + 185_000);
+  });
+
+  test("60 sessions on the person's own machine are all acted on, with one follow-up", async () => {
+    const f = fleet({ parks: { [MAC]: 60 } });
+    await f.run();
+    expect(f.stopped()).toBe(0);
+    expect(f.hostChecks()).toEqual([]);
+    expect(f.followUps()).toEqual(["person"]);
+  });
+
+  test("the loop goes on past the second pass until nobody is left", async () => {
+    const f = fleet({ parks: { host: 100 } });
+    await f.run();
+    expect(f.stopped()).toBe(0);
+    expect(f.ran.filter((r) => r === "host:switch" || r === "host:continue")).toHaveLength(4);
+    // At most one booking per pass that ran.
+    expect(f.followUps().length).toBeLessThan(f.ran.filter((r) => r.startsWith("host:")).length);
+    expect(f.followUps().length).toBeLessThanOrEqual(15);
+  });
+
+  test("parks spread over hosts past the cap all get their host's pass", async () => {
+    const f = fleet({ parks: { h1: 40, h2: 12, h3: 12, h4: 12, [MAC]: 12 } });
+    await f.run();
+    expect(f.stopped()).toBe(0);
+    expect(f.hostChecks()).toEqual(["h1", "h2", "h3", "h4"]);
+    // Only the machine with more than one pass can hold books another.
+    expect(f.followUps()).toEqual(["h1"]);
+  });
+
+  test("a host with no room neither holds up the person's machine nor is continued by it", async () => {
+    const f = fleet({ parks: { host: 40, [MAC]: 40 }, spent: ["host"] });
+    await f.run();
+    expect(f.stopped(MAC)).toBe(0);
+    expect(f.stopped("host")).toBe(40);
+  });
+
+  test("Claude sessions left waiting behind a Codex continue get a follow-up", async () => {
+    const f = fleet({ parks: { [MAC]: 5 }, codexParks: 1 });
+    await f.run();
+    expect(f.stopped()).toBe(0);
+    expect(f.followUps()).toEqual(["person"]);
+  });
+
+  test("with no account with room it books the reset and nothing sooner", async () => {
+    const f = fleet({ parks: { host: 60 }, spent: ["host"] });
+    await f.run();
+    expect(f.stopped()).toBe(60);
+    expect(f.followUps()).toEqual(["host"]);
+    expect(f.booked.at(-1)!.at).toBeGreaterThan(START + 2 * HOUR);
   });
 });

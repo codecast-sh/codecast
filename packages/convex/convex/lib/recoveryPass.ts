@@ -32,3 +32,34 @@ export async function claimRecoveryPass(
   else await ctx.db.insert("recovery_passes", { user_id: args.user_id, device_id: args.device_id, started_at: now });
   return true;
 }
+
+/**
+ * Whether a park belongs to this machine's pass. A host on its own fleet
+ * answers for its own Claude parks; everything else (Codex parks included:
+ * their logins are per machine and the laptop pass has always run them) stays
+ * with the person's pass, the one with no `deviceId`.
+ */
+export function isPassPark(
+  c: Pick<Doc<"conversations">, "agent_type" | "owner_device_id">,
+  ownFleetHosts: ReadonlySet<string>,
+  deviceId: string | undefined,
+): boolean {
+  return c.agent_type !== "codex" && !!c.owner_device_id && ownFleetHosts.has(c.owner_device_id)
+    ? c.owner_device_id === deviceId
+    : !deviceId;
+}
+
+/**
+ * The parks one pass acts on, at most `cap` per provider since each action
+ * serves one provider, and how many it leaves behind. Pass it the parks of one
+ * machine that the pass can act on: capping a wider list let one machine's
+ * burst, or parks no pass resumes, use up the places of the rest. The pass
+ * books its own next check for those left behind, because the checks that came
+ * due before it are covered and will not look.
+ */
+export function capPass<C extends { agent_type?: string }>(parks: C[], cap: number): { taken: C[]; left: number } {
+  const codex = parks.filter((c) => c.agent_type === "codex");
+  const claude = parks.filter((c) => c.agent_type !== "codex");
+  const taken = [...claude.slice(0, cap), ...codex.slice(0, cap)];
+  return { taken, left: parks.length - taken.length };
+}
