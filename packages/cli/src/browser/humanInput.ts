@@ -31,8 +31,9 @@
  * costs well under a second a click. The shared config's
  * `browser.human_input: false` turns it off for the machine, and
  * `CAST_BROWSER_HUMAN_INPUT` (1/on or 0/off) decides for a process. Even on,
- * only the first KEY_PACED_BURST keys of a burst are paced, so a long `type`
- * costs a few seconds, never one gap per character.
+ * only the first KEY_PACED_BURST keys of a burst are paced, and text past them
+ * goes in as the plain inserts it was sent as, so a long `type` costs a few
+ * seconds more, never a gap or extra round trips per character.
  */
 
 import { getDomain } from "tldts";
@@ -131,8 +132,10 @@ export function clampPoint(p: Point, bounds?: { width: number; height: number })
 export const PRESS_MS: [number, number] = [60, 140];
 export const SETTLE_MS: [number, number] = [45, 130];
 export const KEY_GAP_MS: [number, number] = [30, 110];
-/** Keys paced per burst (keys less than a second apart); the rest go out at
- *  socket speed. Bot scoring reads the first keystrokes of a field. */
+/** Keys closer together than this are one burst. */
+const BURST_GAP_MS = 1_000;
+/** Keys paced per burst; the rest go out at socket speed, typed text among
+ *  them as plain inserts. Bot scoring reads the first keystrokes of a field. */
 export const KEY_PACED_BURST = 40;
 /** Page loads on one site that go at once within NAV_WINDOW_MS; later ones wait for NAV_GAP_MS. */
 export const NAV_FREE = 2;
@@ -229,7 +232,7 @@ export async function typeAsKeys(text: string, pace: (key: Record<string, unknow
     return r?.result?.value === true;
   };
   const events = keyPresses(text);
-  if (!events || !(await inTextField())) return text;
+  if (!events) return text;
   let typed = 0;
   let shiftDown = false;
   for (const e of events) {
@@ -367,8 +370,8 @@ export function createHumanInput(deps: HumanInputDeps = {}) {
     if (params.type !== "keyDown" && params.type !== "rawKeyDown" && params.type !== "char") return;
     if (params.type === "char") return; // part of the keyDown before it
     const since = tab.lastKeyAt === undefined ? Infinity : now() - tab.lastKeyAt;
-    tab.burst = since < 1000 ? tab.burst + 1 : 0;
-    if (since < 1000 && tab.burst < KEY_PACED_BURST) await sleep(between(rand, ...KEY_GAP_MS) - since);
+    tab.burst = since < BURST_GAP_MS ? tab.burst + 1 : 0;
+    if (since < BURST_GAP_MS && tab.burst < KEY_PACED_BURST) await sleep(between(rand, ...KEY_GAP_MS) - since);
     tab.lastKeyAt = now();
   };
 
@@ -389,7 +392,10 @@ export function createHumanInput(deps: HumanInputDeps = {}) {
       const tab = state(tabKey);
       const run = tab.queue.then(async () => {
         const text = String(params.text ?? "");
-        const rest = await typeAsKeys(text, (k) => paceKey(tab, k), send);
+        // The engine behind `cast browser type` sends a text one character at a time, so its length shows only in the tab's run of keys.
+        const longRun = tab.burst >= KEY_PACED_BURST && tab.lastKeyAt !== undefined && now() - tab.lastKeyAt < BURST_GAP_MS;
+        if (longRun) tab.lastKeyAt = now();
+        const rest = longRun ? text : await typeAsKeys(text, (k) => paceKey(tab, k), send);
         return rest || !text ? send("Input.insertText", { ...params, text: rest }) : {};
       });
       tab.queue = run.then(() => undefined, () => undefined);
