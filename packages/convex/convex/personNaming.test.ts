@@ -181,6 +181,24 @@ describe("personNameFor", () => {
     });
   });
 
+  test("a display name that is an address is no name to a viewer who may not read the address", async () => {
+    await withReaders(async ({ rows, mia, memberViewer, adminViewer, strangerViewer, crossViewer }) => {
+      const named = { ...rows.mia, name: MIA };
+      // a null viewer, a stranger, another team's owner and a teammate of a person who hides it
+      for (const viewer of [null, undefined, {}, strangerViewer, crossViewer]) {
+        expect(personNameFor(named, viewer)).toBe("Teammate");
+        expect(personNameFor({ ...named, hide_email: true }, viewer)).toBe("Teammate");
+      }
+      expect(personNameFor({ ...named, hide_email: true }, memberViewer)).toBe("Teammate");
+      expect(personNameFor({ ...named, hide_email: true, github_username: "miac" }, memberViewer)).toBe("miac");
+      expect(personNameFor({ ...named, github_username: "miac" }, strangerViewer)).toBe("miac");
+      // the person and a viewer with a proof for them keep today's result
+      expect(personNameFor({ ...named, hide_email: true }, { userId: mia })).toBe(MIA);
+      expect(personNameFor({ ...named, hide_email: true }, adminViewer)).toBe(MIA);
+      expect(personNameFor(named, memberViewer)).toBe(MIA);
+    });
+  });
+
   test("nobody at all is the neutral word", async () => {
     await withReaders(async ({ memberViewer, ctx }) => {
     expect(personNameFor(null, memberViewer)).toBe("Teammate");
