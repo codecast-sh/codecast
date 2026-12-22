@@ -123,6 +123,8 @@ export type ClientDismissed = {
   // Admin's "let coworkers find this team" card in the team feed: 30-day snooze.
   team_findable_nudge?: number;
   cli_offline?: number;
+  // The line for a machine sessions wait on (MachineWaitNotices): a few hours' snooze.
+  machine_wait?: number;
   tmux_missing?: number;
   team_sharing_prompt?: number;
   // Onboarding strip after the first sync: "decide what syncs and what your
