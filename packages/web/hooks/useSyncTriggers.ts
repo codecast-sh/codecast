@@ -4,6 +4,7 @@
 import { useCallback, useMemo } from "react";
 import { useConvex, type ConvexReactClient } from "convex/react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
+import { FINISHED_HISTORY_CAP } from "@codecast/shared/contracts";
 import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { ARMED_STATUSES, foreignTriggerConvIds, mergeTriggerRosters, type TaskRow } from "../components/triggerTasks";
 import { makeCollectionSig } from "../store/wakeSig";
@@ -31,12 +32,15 @@ export function setTriggerFeedArgs(args: { recent_finished?: number }): void {
 // An armed trigger missing from the answer either finished outside the recent
 // tail (the tail is newest by creation, not by finish) or is gone. One fetch
 // says which: a finished row is kept as history, a gone one leaves the store.
+// With `finishedSince`, a finished row created after it is checked too: the
+// answer covers that stretch, so a row it lacks there was deleted elsewhere.
 const verifying = new Set<string>();
-export function verifyMissingArmed(convex: ConvexReactClient, rows: any[]): void {
+export function verifyMissingArmed(convex: ConvexReactClient, rows: any[], finishedSince = Infinity): void {
   const sent = new Set(rows.map((r) => String(r._id)));
   const cached = (useInboxStore.getState() as any).agentTasks as Record<string, any>;
   for (const id in cached) {
-    if (sent.has(id) || verifying.has(id) || !isConvexId(id) || !ARMED_STATUSES.has(cached[id]?.status)) continue;
+    if (sent.has(id) || verifying.has(id) || !isConvexId(id)) continue;
+    if (!ARMED_STATUSES.has(cached[id]?.status) && !(cached[id]?._creationTime > finishedSince)) continue;
     verifying.add(id);
     convex.query(api.agentTasks.webGet, { id })
       .then((row: any) => {
@@ -62,10 +66,31 @@ export function useSyncTriggers(enabled = true) {
   return useSyncCollection("agentTasks", api.agentTasks.webList, enabled ? feed.args : "skip", feed.keepHistory ? keepHistory : undefined);
 }
 
-/** Feeder: the viewer's complete trigger set, finished history included, as a
- *  snapshot. Mounted by the surfaces that list history (the triggers page). */
+/** The oldest creation time a capped history answer reaches back to, or null
+ *  when the answer is the whole history. */
+export function cappedHistorySince(rows: any[]): number | null {
+  const finished = rows.filter((r) => !ARMED_STATUSES.has(r.status));
+  return finished.length < FINISHED_HISTORY_CAP ? null : Math.min(...finished.map((r) => r._creationTime));
+}
+
+export const historySyncOpts = (rows: any[]) => (cappedHistorySince(rows) === null ? undefined : { isDelta: true });
+
+/** Feeder: the viewer's armed triggers and their finished history. A whole
+ *  history is a snapshot. One cut at FINISHED_HISTORY_CAP is a delta: a trigger
+ *  created before the cut leaves the answer the moment it is cancelled or
+ *  finishes, and a snapshot would drop it from the page. Mounted by the
+ *  surfaces that list history (the triggers page). */
 export function useSyncTriggerHistory(enabled = true) {
-  return useSyncCollection("agentTasks", api.agentTasks.webList, enabled ? {} : "skip");
+  const convex = useConvex();
+  const opts = useMemo(() => ({
+    syncOpts: historySyncOpts,
+    select: (rows: any[]) => {
+      const since = Array.isArray(rows) ? cappedHistorySince(rows) : null;
+      if (since !== null) verifyMissingArmed(convex, rows, since);
+      return rows;
+    },
+  }), [convex]);
+  return useSyncCollection("agentTasks", api.agentTasks.webList, enabled ? {} : "skip", opts);
 }
 
 // The fields trigger surfaces render; a change to anything else on the row
