@@ -17,8 +17,8 @@ const fromElsewhere = async (ctx: Ctx, index: string, field: string, id: unknown
 
 const ARMED = new Set(["scheduled", "running", "paused"]);
 const QUEUED = ["pending", "injected", "held"];
-// Every status of a decision card but the observer's own suggestion: that one is derived from the session, written with no
-// inbox row (lib/askObserver), and goes with it (lib/temporaryPurge).
+// Every status of a decision card but "suggested", a retired status only old rows hold: those were derived from the session
+// with no inbox row, so they are no trace and go with it (lib/temporaryPurge).
 const CARD_STATUSES = ["pending", "answered", "dismissed", "withdrawn", "checking"];
 
 /** Every session id the conversation has held, current first. */

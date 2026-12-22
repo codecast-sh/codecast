@@ -59,7 +59,8 @@ set -u
 verb=$2; name=$3; dir="${change}/.codecast/worktrees/$name"
 case "$verb" in
   path) [ "$name" = change ] && { echo "${change}"; exit 0; }; [ -d "$dir" ] && echo "$dir" ;;
-  acquire) shift 3; branch="codecast/$name"
+  acquire) [ -n "\${FAKE_DISK_FULL:-}" ] && { echo "acquire failed: no new worktree on box: disk 100% full, 41 MB free; new work waits for 14.5 GB free. Free space (cast ws ls)." >&2; exit 3; }
+    shift 3; branch="codecast/$name"
     while [ $# -gt 0 ]; do [ "$1" = --branch ] && branch=$2; shift; done
     git -C "${change}" worktree add -q -b "$branch" "$dir" HEAD ;;
   destroy) [ -d "$dir" ] || exit 1; git -C "${change}" worktree remove --force "$dir" ;;
@@ -132,6 +133,16 @@ describe("Local CI station: the change on top of the newest main", () => {
     const r = runStation(s);
     expect(r.out).not.toContain("Local CI ran on this change");
     expect(r.out).toContain(`ran in ${s.repo} guard green`);
+    expect(r.code).toBe(0);
+    scratchGone(s.repo);
+  }, 60_000);
+
+  test("a disk too full for the scratch workspace gives no verdict, saying why, and never tests the older base (ct-116849)", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    const r = runStation(s, {}, { FAKE_DISK_FULL: "1" });
+    expect(r.out).toContain("Local CI did not run: no new worktree on box: disk 100% full, 41 MB free; new work waits for 14.5 GB free.");
+    expect(r.out).not.toContain("on its older base");
+    expect(r.out).not.toContain("ran in");
     expect(r.code).toBe(0);
     scratchGone(s.repo);
   }, 60_000);

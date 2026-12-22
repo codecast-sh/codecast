@@ -313,7 +313,6 @@ import type * as lib_appSource from "../lib/appSource.js";
 import type * as lib_artifactGates from "../lib/artifactGates.js";
 import type * as lib_artifactRules from "../lib/artifactRules.js";
 import type * as lib_askAnswer from "../lib/askAnswer.js";
-import type * as lib_askObserver from "../lib/askObserver.js";
 import type * as lib_assigneeRefusal from "../lib/assigneeRefusal.js";
 import type * as lib_attachJudge from "../lib/attachJudge.js";
 import type * as lib_auth from "../lib/auth.js";
@@ -1523,7 +1522,6 @@ declare const fullApi: ApiFromModules<{
   "lib/artifactGates": typeof lib_artifactGates;
   "lib/artifactRules": typeof lib_artifactRules;
   "lib/askAnswer": typeof lib_askAnswer;
-  "lib/askObserver": typeof lib_askObserver;
   "lib/assigneeRefusal": typeof lib_assigneeRefusal;
   "lib/attachJudge": typeof lib_attachJudge;
   "lib/auth": typeof lib_auth;

@@ -7,9 +7,11 @@ import { isAuthorOnRow } from "./pullRequestAuthorFields";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { normalizeRepository, repositoryOwner } from "@codecast/shared/contracts";
+import { PRESENTER_SUBAGENT, subagentName } from "@codecast/shared/contracts/flowPool";
 import { optionIsShip, shipOption } from "./taskVerdicts";
 import { emitNotification } from "../notificationRouter";
 import { mayBeJudged } from "./judgedDiff";
+import { runWorkflowOf } from "./runGraph";
 
 export type ApprovalGate = {
   installation_id: number;
@@ -319,6 +321,38 @@ export async function approvalCardRefusal(
     return `You opened this pull request, so your approval of it does not count${others}.`;
   }
   return null;
+}
+
+/**
+ * Whether a run's Ship card is read by a landing check that takes only a Ship the person gave themself: a script
+ * station recorded the commit it lands (`run.landing`, `cast flow record-landing`), or a session of its flow has a
+ * presenter, the helper that writes the person's card (any other helper says nothing about the landing). The presenter
+ * is all there is to read on a flow that asks before it pushes anything, and on one a single session drives, which
+ * reports no landing commit.
+ */
+async function landsOnOwnShip(ctx: { db: any }, run: Doc<"workflow_runs">): Promise<boolean> {
+  return !!run.landing || !!(await runWorkflowOf(ctx, run))?.nodes.some((n) => n.subagent_of && subagentName(n.id) === PRESENTER_SUBAGENT);
+}
+
+/**
+ * Why a Ship a session relays for its person (`cast decide answer --for-human`, `via`) would not land the change its
+ * card is about, refused so the card stays open for the person instead of being asked again; null for any other answer.
+ * The run is the one the card gates, else its task's unmerged run, since that landing check reads every card on the
+ * task: a driver's, which no gate takes up, or one another session posted. A relayed Revise or Drop lands nothing and
+ * stands.
+ */
+export async function relayedShipRefusal(
+  ctx: { db: any },
+  row: { short_id?: string; workflow_run_id?: Id<"workflow_runs">; task_id?: Id<"tasks">; options: Array<{ label: string; route?: string }> },
+  by: { via?: Id<"conversations"> },
+  verdict: { status: string; answer_index?: number },
+): Promise<string | null> {
+  if (!by.via || verdict.status !== "answered" || !shipOption(row.options[verdict.answer_index ?? -1])) return null;
+  const task: Doc<"tasks"> | null = !row.workflow_run_id && row.task_id ? await ctx.db.get(row.task_id) : null;
+  const runId = row.workflow_run_id ?? task?.workflow_run_id;
+  const run: Doc<"workflow_runs"> | null = runId ? await ctx.db.get(runId) : null;
+  if (!run || (task && run.status === "completed") || !(await landsOnOwnShip(ctx, run))) return null;
+  return `Your human answers this one on the card: its Ship lands a change, and the landing counts only a Ship they give themself, so one you pass on would only have them asked again. Nothing was recorded and the card is still open. Point them to ${row.short_id ?? "the card"} and leave it to them.`;
 }
 
 /**

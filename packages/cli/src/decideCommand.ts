@@ -797,7 +797,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     .option("--note <text>", stdinText("cancel: why another session's card no longer applies (its session is told). recommend / pass / escalate: one or two plain sentences the person needs that the card does not already say; never retell the card, never cite ids (escalate needs one). answer: your words with the pick, delivered with it"))
     .addOption(new Option("--reason <text>", stdinText("same as --note")).hideHelp())
     .option("--form <k=v>", "answer: a form field value (repeatable)", (val: string, acc: string[]) => [...acc, val], [] as string[])
-    .option("--for-human", "answer: from a session, answer as your human. Only when they explicitly told you in this conversation to answer this decision, or agreed to this choice; never on your own judgment")
+    .option("--for-human", "answer: from a session, answer as your human. Only when they explicitly told you in this conversation to answer this decision, or agreed to this choice; never on your own judgment. A Ship that lands a change may be theirs alone to press: it is refused, and they answer on the card")
     .option("--json", "Machine-readable output. ls: {decisions: [...], cursor?} (every ls); show: {decision, doc, task, ladder, ...}; ask, edit, answer: the row as the server returns it")
     .option("--serve", "kit: serve the page as it will be published on a local http address, until stopped")
     .option("--reply <text>", stdinText("edit: your answer to each of the last readers' findings, handed to the next readers with the new version"))

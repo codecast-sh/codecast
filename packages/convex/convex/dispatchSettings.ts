@@ -3,12 +3,11 @@
 // Settings › Phone and Handoff to Device. Each store action paints the draft first; these are the
 // server writes it reconciles against. No Convex functions here, so dispatch
 // can import it without a cycle.
-import { api, internal } from "./_generated/api";
+import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { dismissObserverSuggestionCore, setAskObserverFor } from "./lib/askObserver";
 import { setClearSessionsOnPrFor } from "./prSessionClear";
 
-type Ctx = { db: any; scheduler?: any; runMutation?: (fn: any, args: any) => Promise<any> };
+type Ctx = { db: any; runMutation?: (fn: any, args: any) => Promise<any> };
 type PhoneKinds = { text_decisions?: boolean; text_blocked?: boolean; text_deploy_failed?: boolean; text_from_team?: boolean };
 const PHONE_KINDS = ["text_decisions", "text_blocked", "text_deploy_failed", "text_from_team"] as const;
 
@@ -20,11 +19,9 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   setDictationEnabled: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setDictationEnabled, { enabled: !!enabled }),
   // The Read aloud switch (store setReadAloud).
   setReadAloud: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setReadAloud, { enabled: !!enabled }),
-  // The opt-in ask observer and its owner-only Dismiss.
-  setAskObserverEnabled: async (ctx, userId, [enabled]: [boolean]) => {
-    if (await setAskObserverFor(ctx, userId as Id<"users">, enabled === true)) await ctx.scheduler.runAfter(0, internal.idleSummary.closeAskObserverSuggestions, { user_id: userId as Id<"users"> });
-  },
-  dismissObserverSuggestion: async (ctx, userId, [decisionId]: [string]) => dismissObserverSuggestionCore(ctx, userId as Id<"users">, String(decisionId)),
+  // Older tabs may still send these actions.
+  setAskObserverEnabled: async () => undefined,
+  dismissObserverSuggestion: async () => ({ ok: false }),
   // Settings › Phone (store phoneSettingsSlice). Pairing returns the 6-digit
   // code to the pressing window and nowhere else.
   startPhonePairing: async (ctx, _userId, [handle]: [string]) => ctx.runMutation!(api.channels.linqInbound.startPairing, { handle }),

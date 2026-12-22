@@ -2,13 +2,14 @@ import { commandOf, entryArgv } from "../../bunIsolation.js";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { execFile, spawnSync } from "../../proc.js";
-import { promisify } from "node:util";
+import { spawnSync } from "../../proc.js";
 import { FORCE_PERSISTENCE_VAR, ensureClaudeSettingsPersistence } from "../../agentEnv.js";
 import { isCodecastHookCommand, isCodecastOwnedHomePath } from "../../codecastOwned.js";
 import { installAllStableHooks } from "../../stableContext.js";
 import { maskPins, readHostMcpOverrides, writeHostMcpOverrides, type HostMcpOverrides, type McpSourceServer } from "../hostMcpOverrides.js";
 import { assertMirrorFileContent, assertSafePath, sha256, type ParsedBundle, type ParsedFile } from "./bundle.js";
+import { cleanTrackedFiles, matchesGitBlob, throughSymlink, trackedPaths } from "./checkoutFiles.js";
+import { heldProjects, liftHolds } from "./heldProjects.js";
 import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
 import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
 import {
@@ -32,6 +33,8 @@ export interface StampFile {
   host_edited?: true;
   source?: string;
   removed?: true;
+  /** Its project's folder is gone from the laptop: carried forward as it was, neither checked nor pruned (heldProjects.ts). */
+  held?: true;
   alias?: string;
   satisfied_alias?: { project: string; target: string };
   mcp_disabled?: string[];
@@ -51,6 +54,8 @@ export interface MirrorStamp {
   mcp_overrides_hash?: string;
   /** The project roots the last bundle named: a root a later bundle leaves out is released, never pruned. */
   project_roots?: string[];
+  /** The projects that name each file outside their own root. Absent in stamps older than holds. */
+  named_by?: Record<string, string[]>;
   /**
    * What the receiver that answered a --verify read can do (see
    * ApplyResult.capabilities). Reported by the binary installed on the host at
@@ -86,29 +91,6 @@ export interface ApplyResult {
 /** See ApplyResult.capabilities. */
 export const MIRROR_RECEIVER_CAPABILITIES = ["keeps-tracked"] as const;
 
-/** Whether a folder between the project root and `rel` is a symlink. */
-function throughSymlink(home: string, project: string, rel: string): boolean {
-  const parts = path.posix.relative(project, rel).split("/").slice(0, -1);
-  let at = path.join(home, project);
-  for (const part of parts) {
-    at = path.join(at, part);
-    const st = fs.lstatSync(at, { throwIfNoEntry: false });
-    if (!st) return false;
-    if (st.isSymbolicLink()) return true;
-  }
-  return false;
-}
-
-/** Every path git tracks in a checkout (its index): null outside a repo. */
-async function trackedPaths(root: string): Promise<Set<string> | null> {
-  try {
-    const { stdout } = await execFileAsync("git", ["-C", root, "ls-files", "-z"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024 });
-    return new Set(stdout.split("\0").filter(Boolean));
-  } catch {
-    return null;
-  }
-}
-
 export const MIRROR_STAMP_REL = ".codecast/mirror.json";
 
 /**
@@ -138,32 +120,6 @@ export const GITCONFIG_BLOCK_END = "# <<< codecast mirror";
 
 /** Kinds written as the laptop sent them; host edits to these are detected and kept. */
 const VERBATIM_KINDS: readonly MirrorKind[] = ["verbatim", "json-remap", "toml-remap", "gemini-settings", "opencode-json", "gitignore"];
-
-const execFileAsync = promisify(execFile);
-
-export async function cleanTrackedFiles(root: string): Promise<Map<string, { hash: string; mode: string }>> {
-  try {
-    const options = { encoding: "utf8" as const, timeout: 20_000, maxBuffer: 64 * 1024 * 1024 };
-    const [head, index] = await Promise.all([
-      execFileAsync("git", ["-C", root, "ls-tree", "-r", "-z", "HEAD"], options),
-      execFileAsync("git", ["-C", root, "ls-files", "--stage", "-z"], options),
-    ]);
-    const staged = new Set(index.stdout.split("\0"));
-    const out = new Map<string, { hash: string; mode: string }>();
-    for (const row of head.stdout.split("\0")) {
-      const match = /^(100(?:644|755)) blob ([a-f0-9]+)\t([\s\S]+)$/.exec(row);
-      if (match && staged.has(`${match[1]} ${match[2]} 0\t${match[3]}`)) out.set(match[3]!, { hash: match[2]!, mode: match[1]! });
-    }
-    return out;
-  } catch {
-    return new Map();
-  }
-}
-
-export function matchesGitBlob(bytes: Buffer, mode: number, tracked: { hash: string; mode: string } | undefined): boolean {
-  if (!tracked || !!(mode & 0o111) !== (tracked.mode === "100755")) return false;
-  return createHash(tracked.hash.length === 64 ? "sha256" : "sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") === tracked.hash;
-}
 
 export function readStamp(home: string): MirrorStamp | null {
   try {
@@ -549,6 +505,7 @@ export function verifyMirrorStamp(home: string): MirrorStamp | null {
     if (stamp.mcp_overrides_hash !== sha256(JSON.stringify(overrides))) complete = false;
   }
   for (const [rel, info] of Object.entries(stamp.files)) {
+    if (info.held) continue;
     try {
       assertSafePath(rel);
       if (!info.satisfied_alias && path.dirname(rel) !== ".") checkDestination(home, path.dirname(rel));
@@ -886,7 +843,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
   if (src.user_id !== opts.configUserId) return { ...result, refused: "other_user" };
   // Remapped for another home: every absolute path in it would be dead here.
   if (!sameHome(bundle.header.target_home, home)) return { ...result, refused: "other_home" };
-  const prev = opts.previousStamp;
+  const prev = liftHolds(opts.previousStamp);
   if (prev && prev.source_device_id && prev.source_device_id !== src.device_id && !bundle.header.take_over) {
     return { ...result, refused: "other_device" };
   }
@@ -902,6 +859,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
   }
   if (result.errors.length) return result;
 
+  const held = heldProjects(home, bundle.header, opts.previousStamp);
   const pinned = opts.pinnedEnvKeys ?? readMirroredEnvKeys(home);
   const overrides = readHostMcpOverrides(home);
   let nextOverrides = overrides;
@@ -1018,7 +976,9 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
       // A file the laptop now leaves out by default (a cache each machine
       // rewrites for itself) was not deleted there: the host's copy is its own.
       if (isDefaultExcluded(rel)) continue;
-      if (bundle.header.unmanaged_roots?.some((root) => rel === root || rel.startsWith(`${root}/`))) continue;
+      const carried = held.carry(rel, info);
+      if (carried) { stampFiles[rel] = carried; continue; }
+      if (bundle.header.unmanaged_roots?.some((root) => !held.roots.includes(root) && (rel === root || rel.startsWith(`${root}/`)))) continue;
       if (releasedProject(rel)) continue;
       // A file git tracks in a project checkout is part of that session's
       // tree whatever the mirror or the host did to it, so an entry the
@@ -1166,7 +1126,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
   // The post-refresh bytes are what the next apply compares against — except
   // for a host-edited file, whose `written` must stay the mirror's own sha.
   for (const [rel, info] of Object.entries(stampFiles)) {
-    if (info.host_edited || info.removed) continue;
+    if (info.host_edited || info.removed || info.held) continue;
     try {
       const dest = info.satisfied_alias ? projectAliasDestination(home, rel, info.satisfied_alias.project, info.satisfied_alias.target) : destinationRelative(home, rel, info.kind, projectRoots);
       if (!stampModeMatches(info, fs.statSync(path.join(home, dest)).mode)) throw new Error("mode changed during refresh");
@@ -1205,6 +1165,7 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
     files: stampFiles,
     managed_roots: [...new Set([...bundle.header.managed_roots, ...(prev?.managed_roots ?? [])])],
     project_roots: projectRoots,
+    ...(bundle.header.named_by ? { named_by: held.namedBy } : {}),
   };
   writeMirroredFile(home, MIRROR_STAMP_REL, Buffer.from(JSON.stringify(stamp, null, 2) + "\n"), "0600");
   return result;
