@@ -240,7 +240,8 @@ const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boo
  *  ct-97881 replaced two files with one and was refused). A stale tree drops main's new files the same way, but it
  *  sets main's other recent changes back with them. So a deletion passes as the change's own when the branch's own
  *  commits, from where `head` left `onto`, deleted the file and the landing sets nothing else back. A file set back to
- *  before a commit the branch's own commits revert (branchReverts) is the branch's own too. */
+ *  before a commit the branch's own commits revert (branchReverts) is the branch's own too, and so is a generated
+ *  Convex api that only lost the lines of modules the branch deleted (ownApiFiles). */
 export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: string, opts: { head?: string; depth?: number; most?: number } = {}): Array<{ file: string; commit: string }> {
   const { head = landing, depth = 8, most = 5 } = opts;
   const git = (...args: string[]) => exec("git", args, cwd);
@@ -253,22 +254,26 @@ export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: st
     const mine = blob(landing, file);
     if (mine === blob(onto, file)) continue;
     const changes = lines(git("log", "--format=%H", "-n", String(depth), onto, "--", `:(top,literal)${file}`).stdout);
-    const commit = changes.find((c) => blob(`${c}^`, file) === mine);
-    // A revert excuses its commit only while that commit is still the file's newest change on main: setting the
-    // file back past it would also erase what main changed there since, so that newest change is named instead.
-    if (commit && reverted.has(commit) && commit === changes[0]) continue;
-    if (commit) (mine ? setBack : dropped).push({ file, commit: reverted.has(commit) ? changes[0] : commit });
+    const at = changes.findIndex((c) => blob(`${c}^`, file) === mine);
+    if (at < 0) continue;
+    // Setting the file back undoes that commit and every newer change main made to it, so the branch must revert
+    // each of them. The newest one it does not revert is named otherwise.
+    const commit = reverted.has(changes[at]) ? changes.slice(0, at).find((c) => !reverted.has(c)) : changes[at];
+    if (!commit) continue;
+    (mine ? setBack : dropped).push({ file, commit });
     if (setBack.length >= most) break;
   }
-  if (setBack.length || !dropped.length) return [...setBack, ...dropped].slice(0, most);
+  if (!setBack.length && !dropped.length) return [];
   const deleted = branchDeletions(git, onto, head);
+  const own = ownApiFiles(git, onto, landing, setBack.map((s) => s.file), deleted);
+  if (setBack.some((s) => !own.has(s.file))) return [...setBack, ...dropped].slice(0, most);
   return dropped.filter((d) => !deleted.has(d.file)).slice(0, most);
 }
 
 /** The commits the branch's own commits revert on purpose, from where `head` left `onto`: `git revert` names each in
  *  its message ("This reverts commit <sha>."). Setting a file back to before one of them is the branch's point, not a
- *  stale tree, so the guard lets that one commit's undoing through, while it is still the file's newest change on
- *  main, and still reads every other file. */
+ *  stale tree, so the guard lets the undoing through while the branch reverts every change main made to the file from
+ *  that commit on, and still reads every other file. */
 function branchReverts(git: (...args: string[]) => ReturnType<Exec>, onto: string, head: string): Set<string> {
   const base = git("merge-base", onto, head).stdout.trim();
   if (!base) return new Set();
@@ -281,6 +286,34 @@ function branchDeletions(git: (...args: string[]) => ReturnType<Exec>, onto: str
   const base = git("merge-base", onto, head).stdout.trim();
   if (!base) return new Set();
   return new Set(lines(git("log", "--format=", "--name-only", "--no-renames", "--diff-filter=D", `${base}..${head}`).stdout));
+}
+
+const CONVEX_API = /(^|\/)_generated\/api\.d\.ts$/;
+
+/** Those of `files` that are Convex's generated `api.d.ts` and differ from `onto` only by the lines of modules the
+ *  branch deleted: deleting a module that landed recently returns the file to its exact earlier content (ct-116574).
+ *
+ *  A branch squashed over a stale tree also reads as deleting what main added since, so none counts unless the tree
+ *  is shown to hold main as of the newest file the landing deletes: something main changed in the commit that added
+ *  that file, or after it, is still as main has it. */
+function ownApiFiles(git: (...args: string[]) => ReturnType<Exec>, onto: string, landing: string, files: string[], deleted: Set<string>): Set<string> {
+  const apis = files.filter((f) => CONVEX_API.test(f));
+  if (!apis.length) return new Set();
+  const changed = (from: string, to: string, ...only: string[]) => lines(git("diff", "--name-only", "--no-renames", ...only, from, to).stdout);
+  const gone = changed(onto, landing, "--diff-filter=D");
+  if (!gone.length || gone.some((f) => !deleted.has(f))) return new Set();
+  const added = git("log", "--format=%H", "-n", "1", "--no-renames", "--diff-filter=A", onto, "--", ...gone.map((f) => `:(top,literal)${f}`)).stdout.trim();
+  const landed = new Set(changed(onto, landing));
+  if (!added || !changed(`${added}^`, onto).some((f) => !landed.has(f))) return new Set();
+  return new Set(apis.filter((f) => git("show", `${landing}:${f}`).stdout === withoutModules(git("show", `${onto}:${f}`).stdout, f, gone)));
+}
+
+/** A generated Convex api (`text`, at `file`) without the import and the entry of each module in `gone`. */
+function withoutModules(text: string, file: string, gone: string[]): string {
+  const root = file.replace(CONVEX_API, "$1");
+  const modules = new Set(gone.map((f) => f.replace(/\.[jt]sx?$/, "")));
+  const names = new Set([...text.matchAll(/^import type \* as (\w+) from "\.\.\/(.+)\.js";$/gm)].filter((m) => modules.has(root + m[2])).map((m) => m[1]));
+  return text.split("\n").filter((l) => !names.has(/^import type \* as (\w+) from |^  \S+: typeof (\w+);$/.exec(l)?.slice(1).find(Boolean) ?? "")).join("\n");
 }
 
 const undoneReason = (branch: string, into: string, undone: Array<{ file: string; commit: string }>) =>
