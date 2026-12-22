@@ -1,0 +1,81 @@
+import { describe, expect, it } from "bun:test";
+import { LOCAL_AGENT_CLIENTS } from "./agentClients";
+import {
+  TRIGGER_CLIENT_SUPPORT,
+  triggerAgentNotes,
+  triggerAgentRefusal,
+  triggerClientOf,
+  triggerNeedsNewDaemon,
+} from "./triggerAgent";
+
+describe("trigger client support", () => {
+  it("has a row for every local client and none for anything else", () => {
+    expect(Object.keys(TRIGGER_CLIENT_SUPPORT).sort()).toEqual(Object.keys(LOCAL_AGENT_CLIENTS).sort());
+  });
+
+  it("reads an unset agent as claude and the stored spellings as claude", () => {
+    expect(triggerClientOf(undefined)).toBe("claude");
+    expect(triggerClientOf("")).toBe("claude");
+    expect(triggerClientOf("claude_code")).toBe("claude");
+    expect(triggerClientOf("cowork")).toBe("claude");
+    expect(triggerClientOf("opencode")).toBe("opencode");
+    expect(triggerClientOf("codecast")).toBeNull();
+    expect(triggerClientOf("toString")).toBeNull();
+  });
+});
+
+describe("triggerAgentRefusal", () => {
+  it("lets every client run unpinned in apply mode", () => {
+    for (const agent of Object.keys(TRIGGER_CLIENT_SUPPORT)) expect(triggerAgentRefusal({ agent_type: agent, mode: "apply" })).toBeNull();
+  });
+
+  it("names the clients when the agent is unknown", () => {
+    expect(triggerAgentRefusal({ agent_type: "nope" })).toContain("opencode");
+  });
+
+  it("refuses an account or a profile on an agent that cannot take one", () => {
+    expect(triggerAgentRefusal({ agent_type: "codex", cc_account: "work" })).toContain("codex runs take no Claude account");
+    expect(triggerAgentRefusal({ agent_type: "opencode", claude_profile: "claude-go" })).toContain("take no Claude provider profile");
+    expect(triggerAgentRefusal({ agent_type: "claude", cc_account: "work" })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "claude", claude_profile: "claude-go" })).toBeNull();
+  });
+
+  it("refuses an account and a profile together, and a name that is neither", () => {
+    expect(triggerAgentRefusal({ agent_type: "claude", cc_account: "work", claude_profile: "claude-go" })).toContain("one of --account and --profile");
+    expect(triggerAgentRefusal({ agent_type: "claude", cc_account: "a b" })).toContain("not an account name");
+    expect(triggerAgentRefusal({ agent_type: "claude", claude_profile: "Claude Go" })).toContain("not a profile id");
+  });
+
+  it("refuses a read-only run on a client with no fence, but lets a codex trigger that exists keep running", () => {
+    expect(triggerAgentRefusal({ agent_type: "cursor", mode: "propose" })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose" })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true })).toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "cursor", mode: "propose", existing: true })).not.toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "claude", mode: "propose" })).toBeNull();
+  });
+});
+
+describe("triggerAgentNotes", () => {
+  it("says what a client without a session id up front gives up", () => {
+    expect(triggerAgentNotes({ agent_type: "gemini" }).join(" ")).toContain("starts over at its next firing");
+    expect(triggerAgentNotes({ agent_type: "claude" })).toEqual([]);
+  });
+
+  it("says what a definition loses on a client", () => {
+    const notes = triggerAgentNotes({ agent_type: "cursor", agent_definition: "reviewer" }).join(" ");
+    expect(notes).toContain("tool policy");
+    expect(notes).toContain("prompt");
+    expect(triggerAgentNotes({ agent_type: "pi", agent_definition: "reviewer" }).join(" ")).not.toContain("tool policy");
+  });
+});
+
+describe("triggerNeedsNewDaemon", () => {
+  it("is false for what every daemon launches and true for pins and the newer clients", () => {
+    expect(triggerNeedsNewDaemon({})).toBe(false);
+    expect(triggerNeedsNewDaemon({ agent_type: "codex" })).toBe(false);
+    expect(triggerNeedsNewDaemon({ agent_type: "claude_code" })).toBe(false);
+    expect(triggerNeedsNewDaemon({ agent_type: "opencode" })).toBe(true);
+    expect(triggerNeedsNewDaemon({ cc_account: "work" })).toBe(true);
+    expect(triggerNeedsNewDaemon({ claude_profile: "claude-go" })).toBe(true);
+  });
+});

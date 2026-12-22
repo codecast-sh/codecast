@@ -146,6 +146,7 @@ export * from "./triggerEvents";
 export * from "./fence";
 export * from "./triggerPrecheck";
 export * from "./triggerLifecycle";
+export * from "./triggerAgent";
 // Not re-exported here, imported by path: orgProposal (the fenced block
 // `cast org init` decisions carry), browserPaneOffer (an agent offering a
 // page as a pane) and inboxPlacement (placing inbox rows, with their wake

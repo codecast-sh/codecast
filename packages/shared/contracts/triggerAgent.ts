@@ -1,0 +1,116 @@
+// What each local agent client can do in a trigger run, as data, and the one refusal every door reads
+// (`cast trigger add`/`update`, the backend's writers, the scheduler at launch). A run starts headless
+// with no person at it, so a client that cannot honor a choice must say so when the trigger is armed,
+// never fail at 3 am. PURE isomorphic data: no Node or DOM APIs.
+import type { LocalAgentClientId } from "./agentClients";
+
+export interface TriggerClientSupport {
+  /** A read-only run (`--safe`) is fenced: write tools removed, state-changing commands denied. */
+  readOnlyFence: boolean;
+  /** A saved Claude account (`--account`) can carry the run. */
+  account: boolean;
+  /** A Claude provider profile (`--profile`) can carry the run. */
+  profile: boolean;
+  /** The run's session id is assigned before it starts, so it links to the trigger from its first second,
+   *  `cast send` from inside it names a session, and a run parked at a usage limit resumes it. */
+  sessionIdUpFront: boolean;
+  /** A definition's tool allowlist and denylist (`--as`) reach the client. */
+  definitionTools: boolean;
+  /** A definition's prompt (`--as`) reaches the client's system prompt (claude, pi: its own flag, grok: --rules). */
+  definitionPrompt: boolean;
+}
+
+const NONE: TriggerClientSupport = {
+  readOnlyFence: false, account: false, profile: false, sessionIdUpFront: false, definitionTools: false, definitionPrompt: false,
+};
+
+export const TRIGGER_CLIENT_SUPPORT: Record<LocalAgentClientId, TriggerClientSupport> = {
+  claude: { readOnlyFence: true, account: true, profile: true, sessionIdUpFront: true, definitionTools: true, definitionPrompt: true },
+  codex: NONE,
+  cursor: NONE,
+  gemini: NONE,
+  opencode: NONE,
+  pi: { ...NONE, definitionTools: true, definitionPrompt: true },
+  grok: { ...NONE, definitionPrompt: true },
+  muse: NONE,
+  antigravity: NONE,
+};
+
+/** Clients a run can start. `claude_code` and `cowork` are the stored spellings of claude. */
+const ALIASES: Record<string, LocalAgentClientId> = { claude_code: "claude", cowork: "claude" };
+
+/** The client a trigger's `agent_type` names, or null for a value that names none. An unset one is claude, as the
+ *  scheduler has always read it. */
+export function triggerClientOf(agentType: string | null | undefined): LocalAgentClientId | null {
+  if (agentType === undefined || agentType === null || agentType === "") return "claude";
+  const key = ALIASES[agentType] ?? agentType;
+  return Object.prototype.hasOwnProperty.call(TRIGGER_CLIENT_SUPPORT, key) ? (key as LocalAgentClientId) : null;
+}
+
+export const triggerClientNames = (): string[] => Object.keys(TRIGGER_CLIENT_SUPPORT);
+
+/** Whether a run on this client needs a daemon that knows the client table and the pins: Claude and Codex are
+ *  what every daemon launches. */
+export function triggerNeedsNewDaemon(task: { agent_type?: string | null; cc_account?: string | null; claude_profile?: string | null }): boolean {
+  const client = triggerClientOf(task.agent_type);
+  return !!task.cc_account || !!task.claude_profile || (client !== null && client !== "claude" && client !== "codex");
+}
+
+export interface TriggerAgentChoice {
+  agent_type?: string | null;
+  /** "propose" is read-only. */
+  mode?: string | null;
+  cc_account?: string | null;
+  claude_profile?: string | null;
+  /** The trigger already exists: a Codex run it armed read-only has always run unfenced, and keeps running. */
+  existing?: boolean;
+}
+
+const ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
+
+/** Why this choice cannot run, or null. The sentence names the client and what to change. */
+export function triggerAgentRefusal(choice: TriggerAgentChoice): string | null {
+  const client = triggerClientOf(choice.agent_type);
+  if (!client) return `Unknown agent "${choice.agent_type}". Use one of: ${triggerClientNames().join(", ")}`;
+  const support = TRIGGER_CLIENT_SUPPORT[client];
+  if (choice.cc_account && choice.claude_profile) {
+    return "A Claude account and a provider profile are two ways to pick who runs it: pass one of --account and --profile";
+  }
+  if (choice.cc_account) {
+    if (!support.account) return `${client} runs take no Claude account: --account is for claude runs`;
+    if (!ACCOUNT_NAME_RE.test(choice.cc_account)) return `"${choice.cc_account}" is not an account name: see cast accounts ls`;
+  }
+  if (choice.claude_profile) {
+    if (!support.profile) return `${client} runs take no Claude provider profile: --profile is for claude runs`;
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(choice.claude_profile)) return `"${choice.claude_profile}" is not a profile id: see cast profiles ls`;
+  }
+  const readOnly = choice.mode === "propose";
+  if (readOnly && !support.readOnlyFence && !(choice.existing && client === "codex")) {
+    return `${client} runs cannot be fenced read-only (the tool fence is claude's): drop --safe, or run it as claude`;
+  }
+  return null;
+}
+
+/** What a client cannot do in a run that is still allowed: each is said at `trigger add`, in the words of what the
+ *  person asked for. */
+export function triggerAgentNotes(choice: { agent_type?: string | null; agent_definition?: string | null }): string[] {
+  const client = triggerClientOf(choice.agent_type);
+  if (!client) return [];
+  const support = TRIGGER_CLIENT_SUPPORT[client];
+  const notes: string[] = [];
+  if (!support.sessionIdUpFront) {
+    notes.push(`a ${client} run is linked to this trigger once its session syncs, and one parked at a usage limit starts over at its next firing instead of resuming`);
+  }
+  if (choice.agent_definition) {
+    if (!support.definitionTools) notes.push(`${client} takes no tool allowlist or denylist, so the definition's tool policy does not apply`);
+    if (!support.definitionPrompt) notes.push(`${client} has no system prompt flag, so the definition's prompt does not apply`);
+  }
+  return notes;
+}
+
+/** The sentence a pin the machine cannot honor fails a run with. */
+export const PIN_NEVER_FALLS_BACK = "The run was not started on another account: a pin is a choice about who pays";
+
+/** The error an older daemon's claim of a trigger it cannot run is answered with. */
+export const OLD_DAEMON_PIN_ERROR =
+  "This machine's codecast is older than this trigger (its agent or account pin is newer than it knows). Update it with: cast update. The run was not started on another account or agent";
