@@ -64,6 +64,15 @@ describe("a run its asking machine cannot run", () => {
       "ct-1 did not start: no line machine for github.com/acme/growth takes runs now: 1 held by an operator, h2 has no Claude sign-in (`claude auth login` there)." + needsOne);
   });
 
+  test("a held machine that is also signed out or offline is named as held: signing in alone would not start the run", async () => {
+    const line_hold = { at: NOW, why: "Reserved for CI" };
+    const held = [machine("h2", 4, { ...noClaude, line_hold }), machine("h3", 4, { last_seen: NOW - 60 * 60_000, line_hold })];
+    const said = "h2 is held by an operator and has no Claude sign-in (`claude auth login` there), h3 is held by an operator and is offline.";
+    expect(await refusal([laptop, ...held])).toBe(`ct-1 did not start: no line machine can run onefix now: ${said}` + needsOne);
+    expect(await refusal([laptop, machine("h1", 1), ...held], { runs: working("h1", 1) })).toBe(
+      `ct-1 did not start: every line machine taking runs is full: 1 run working on 1 machine with room for 1; not taking runs: ${said}` + needsOne);
+  });
+
   test("a machine that offers 0 runs with no hold is only said to offer none: the server does not know why", async () => {
     expect(await refusal([laptop, machine("h1", 0)])).toBe("ct-1 did not start: no line machine for github.com/acme/growth takes runs now: 1 offering no runs now." + needsOne);
   });
