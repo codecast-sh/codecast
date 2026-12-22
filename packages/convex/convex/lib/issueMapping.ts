@@ -301,7 +301,7 @@ export type DiffableTask = {
   priority?: string;
   assignee?: string;
   labels?: string[];
-  external?: { field_ts?: Record<string, number>; assignee_label?: string; seen?: Record<string, string>; gone?: boolean; restricted?: boolean };
+  external?: { field_ts?: Record<string, number>; pushed_over?: Record<string, { at: number; was: string }>; assignee_label?: string; seen?: Record<string, string>; gone?: boolean; restricted?: boolean };
 };
 
 /** Does the provider show anyone on the issue at all? */
@@ -431,7 +431,7 @@ export function readAfter(issue: NormalizedIssue, prev?: any): { seen?: Record<s
   if (!issue.seen) return { seen: prev?.seen, read_n: prev?.read_n };
   const fieldTs: Record<string, number> = prev?.field_ts ?? {};
   const busy = pushingFields(prev);
-  const judged = Object.entries(issue.seen).filter(([field]) => !busy.has(field) && issue.remote_updated_at >= (fieldTs[field] ?? 0));
+  const judged = Object.entries(issue.seen).filter(([field]) => !busy.has(field) && issue.remote_updated_at >= (fieldTs[field] ?? 0) && !overtaken(prev, issue, field));
   const moved = judged.filter(([field, value]) => prev?.seen?.[field] !== value).map(([field]) => [field, (prev?.read_n?.[field] ?? 0) + 1]);
   return { seen: { ...prev?.seen, ...Object.fromEntries(judged) }, read_n: { ...prev?.read_n, ...Object.fromEntries(moved) } };
 }
@@ -457,7 +457,7 @@ export const roundFor = (source: any): number | undefined => source.comment_roun
  */
 export function externalFacts(ext: any): string {
   if (!ext) return "";
-  const { synced_at: _s, remote_updated_at: _r, field_ts: _f, read_n: _n, push_lease: _l, push_fields: _pf, push_queued: _q, seen, ...facts } = ext;
+  const { synced_at: _s, remote_updated_at: _r, field_ts: _f, pushed_over: _po, read_n: _n, push_lease: _l, push_fields: _pf, push_queued: _q, seen, ...facts } = ext;
   // `seen` is a nested record, and the key list that sorts the rest would filter its keys out.
   return JSON.stringify(facts, Object.keys(facts).sort()) + JSON.stringify(seen ? Object.entries(seen).sort() : null);
 }
@@ -469,8 +469,34 @@ export function externalFacts(ext: any): string {
  * which makes the provider the winner when both sides changed one field since `seen`. A task with no record applies
  * whatever differs. `keep` names fields the caller applies whatever `seen` says.
  */
+/**
+ * A read fetched before a push ended that still shows the value the push replaced: it says nothing about the field. A push writes
+ * its fields one after the other, so a read taken between two of them lands after the push is stamped and, being newer than the
+ * time the push began, would put the old value back. A change made at the provider after the push ended is later than `at`.
+ */
+export function overtaken(ext: DiffableTask["external"], issue: NormalizedIssue, field: string): boolean {
+  const over = ext?.pushed_over?.[field];
+  return over !== undefined && issue.seen?.[field] === over.was && issue.remote_updated_at <= over.at;
+}
+
+/**
+ * What a completed Jira push adds to `pushed_over`: per field it changed, the time it ended and the digest of the value it replaced
+ * (what Jira held when the push looked). A field it did not send, or whose value the push
+ * left as it was, adds nothing. The time of the push's own write is `field_ts`, which is its beginning, and `at` is its end.
+ */
+export function pushedOver(ext: any, args: { fields: string[]; unsent?: string[]; seen?: Record<string, string>; replaced?: Record<string, string> }, now: number): Record<string, { at: number; was: string }> | undefined {
+  if (ext.provider !== "jira") return ext.pushed_over;
+  const out = { ...(ext.pushed_over ?? {}) };
+  for (const field of args.fields) {
+    const was = args.replaced?.[field];
+    if (!args.unsent?.includes(field) && was !== undefined && args.seen?.[field] !== undefined && args.seen[field] !== was) out[field] = { at: now, was };
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function dropUnmoved<D extends TaskDiff>(diff: D, task: DiffableTask, issue: NormalizedIssue, keep: ReadonlySet<string> = new Set()): D {
   for (const field of pushingFields(task.external)) delete (diff as Record<string, unknown>)[field];
+  for (const field of Object.keys(diff)) if (overtaken(task.external, issue, field)) delete (diff as Record<string, unknown>)[field];
   const seen = task.external?.seen;
   if (!seen || !issue.seen) return diff;
   const out: Record<string, unknown> = { ...diff };
@@ -480,7 +506,9 @@ export function dropUnmoved<D extends TaskDiff>(diff: D, task: DiffableTask, iss
     if (issue.seen[field] === seen[field]) delete out[field];
     // A field the record holds nothing of, that we have written or are about to (a status set at create, whose push was refused):
     // this read only records it. What it shows is how the provider was left, and the next read judges by it.
-    else if (seen[field] === undefined && ours[field] !== undefined) delete out[field];
+    // The status of a task still open is the exception: the issue starts in the provider's first status, which a task made here calls
+    // open, so a status that differs there was moved at the provider, and nothing local is waiting that this read would undo.
+    else if (seen[field] === undefined && ours[field] !== undefined && !(field === "status" && task.status === "open")) delete out[field];
   }
   return out as D;
 }

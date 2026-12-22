@@ -49,6 +49,7 @@ import {
   canonicalLabels,
   canonicalTitle,
   isRestrictedIssue,
+  jiraTime,
   digestsOfSeen,
   labelsSeen,
   normalizeJiraComment,
@@ -70,6 +71,8 @@ const siteOf = (conn: ProviderConn): string => siteKey(conn.endpoint?.base_url);
 const bare = (conn: ProviderConn, id: string): string => bareId(siteOf(conn), id);
 
 const MAX_COMMENT_PAGES = 20;
+/** How long an import waits after a rate limit that did not say. */
+const RATE_LIMIT_WAIT_MS = 60_000;
 
 /**
  * An issue and every comment on it, from a read of the issue. A search embeds at most a page of comments and
@@ -184,7 +187,12 @@ export const jiraAdapter: IssueProviderAdapter = {
     // an In review that the workflow cannot hold stands on. Once Jira's moves it applies, as on Kaneo, whoever else edited the field.
     const applied = dropUnmoved(diff, task, issue);
     // The read that lifts a level: a label a person put on the task while it was restricted stays next to Jira's, and is pushed after.
-    if (task.external?.restricted && applied.labels !== undefined) applied.labels = [...new Set([...issue.labels, ...(task.labels ?? [])])];
+    // A label that Jira held when the level was set and does not hold now was taken off there, and stays off: only a label never known to
+    // Jira (put on here meanwhile) is kept.
+    if (task.external?.restricted && applied.labels !== undefined) {
+      const held = digestsOfSeen(task.external.seen?.labels);
+      applied.labels = [...new Set([...issue.labels, ...(task.labels ?? []).filter((l) => !held.has(textHash(l)))])];
+    }
     return applied;
   },
 
@@ -213,12 +221,17 @@ export const jiraAdapter: IssueProviderAdapter = {
     if (!["title", "description", "labels", "assignee", "status"].some((f) => want.has(f))) return { skipped: "nothing_to_push" };
     const id = bare(conn, ext.id);
     // One read first: where the issue lives now, its status, the labels and the description it holds, which a push must not destroy.
-    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "summary", "description", "labels", "security", "issuerestriction"]);
-    // Raised after the task was last read: nothing of the task goes to an issue that is under a security level.
-    if (isRestrictedIssue(head?.fields)) return { skipped: "restricted" };
+    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "summary", "description", "labels", "security", "issuerestriction", "updated"]);
+    // Raised after the task was last read: nothing of the task goes to an issue that is under a security level. The engine takes the
+    // task out then and holds what it was sending for the lift, with the time Jira says the issue last changed (the level's own).
+    if (isRestrictedIssue(head?.fields)) return { skipped: "restricted", restricted_at: jiraTime(head?.fields?.updated, Date.now()) };
     const key = String(head?.key ?? ext.identifier ?? "The issue");
     assertInProject(conn, head, ext);
     const notes: string[] = [];
+    // The fields asked for that were not sent (the push stamps only what went out: a field Jira moved first, or that would lose content, stays open to the next read).
+    const unsent: string[] = [];
+    // The digest of what Jira held of each field this push changed, as this push's own first read showed it: what a read fetched meanwhile can still show.
+    const replaced: Record<string, string> = {};
     const fields: Record<string, unknown> = {};
     let update: Record<string, unknown> | undefined;
     // What Jira holds of each field once this push is over, for the fields that really went through (or that Jira was found to hold already).
@@ -228,9 +241,11 @@ export const jiraAdapter: IssueProviderAdapter = {
       if (ext.seen?.title !== undefined && typeof summary === "string" && textHash(summary) !== ext.seen.title && canonicalTitle(info.title) !== summary) {
         // Jira's title moved off the one we last read: the usual rule gives it the win, and the next read brings it in.
         notes.push(movedNote(key, "title"));
+        unsent.push("title");
       } else {
         fields.summary = canonicalTitle(info.title);
         seen.title = textHash(fields.summary as string);
+        if (typeof summary === "string") replaced.title = textHash(summary);
       }
     }
     // Markdown cannot say all that ADF can, and a PUT replaces the document whole: a description Jira holds that would not
@@ -243,14 +258,17 @@ export const jiraAdapter: IssueProviderAdapter = {
     const differs = info.description !== jiraHolds && canonicalDescription(info.description) !== jiraHolds;
     if (loss && differs) {
       notes.push(lossNote(key, loss));
+      if (want.has("description")) unsent.push("description");
       // What Jira holds is recorded only where nothing is: a description it holds now that the last read did not see (an edit made
       // there since) stays unrecorded, so the next read brings it in instead of calling it known.
       if (ext.seen?.description === undefined) seen.description = textHash(jiraHolds);
     } else if (want.has("description") && ext.seen?.description !== undefined && differs && textHash(jiraHolds) !== ext.seen.description) {
       // Jira's description moved off the one we last read: the usual rule gives it the win, and the next read brings it in.
       notes.push(movedNote(key, "description"));
+      unsent.push("description");
     } else if (want.has("description") && !loss) {
       fields.description = info.description.trim() ? markdownToAdf(info.description) : null;
+      replaced.description = textHash(jiraHolds);
       seen.description = textHash(canonicalDescription(info.description));
     }
     if (want.has("labels")) {
@@ -285,18 +303,25 @@ export const jiraAdapter: IssueProviderAdapter = {
             await api.assignIssue(conn, id, account);
             seen.assignee = account;
             wrote = true;
-          }
+          } else unsent.push("assignee");
         }
       } catch (error) {
         // A failure that waiting can help is thrown for the retry. One that would come back the same must not stop the status move after it, or leave the fields above written and the rest silently undone.
         if (jiraAdapter.pushRetry!(error, 0) !== null) throw error;
         notes.push(`${key}: the assignee was not changed (${error instanceof Error ? error.message : "Jira refused it"})`);
+        unsent.push("assignee");
       }
     }
     if (want.has("status")) {
       const moved = await moveStatus(conn, id, info.status, info.status_name, head);
-      if (moved.note) notes.push(moved.note);
-      if (moved.moved) wrote = true;
+      if (moved.note) {
+        notes.push(moved.note);
+        unsent.push("status");
+      }
+      if (moved.moved) {
+        wrote = true;
+        if (head?.fields?.status?.id !== undefined) replaced.status = String(head.fields.status.id);
+      }
       // A move that was refused leaves Jira where it was. A task that has recorded nothing of its status yet (one just made here) takes
       // the status Jira held when this push looked, so a read of the same issue is not taken for Jira's move.
       const held = head?.fields?.status?.id;
@@ -305,9 +330,9 @@ export const jiraAdapter: IssueProviderAdapter = {
     }
     const recorded = Object.keys(seen).length > 0 ? seen : undefined;
     const note = notes.join(" ").slice(0, 480);
-    if (note) return { pushed: true, refused: { labels: [], note: scrubEndpoint(note, conn.endpoint, [conn.token]) }, seen: recorded };
+    if (note) return { pushed: true, refused: { labels: [], note: scrubEndpoint(note, conn.endpoint, [conn.token]) }, seen: recorded, ...(unsent.length ? { unsent } : {}), ...(Object.keys(replaced).length ? { replaced } : {}) };
     // A push that wrote nothing still says what Jira holds when that is what the task asked for (a status the issue is already in).
-    return wrote || recorded ? { pushed: true, seen: recorded } : { skipped: "nothing_to_push" };
+    return wrote || recorded ? { pushed: true, seen: recorded, ...(unsent.length ? { unsent } : {}), ...(Object.keys(replaced).length ? { replaced } : {}) } : { skipped: "nothing_to_push" };
   },
 
   // A rate limit, a server error, a timeout or a dropped connection says "not now": the same fields are pushed
@@ -397,13 +422,20 @@ export const jiraAdapter: IssueProviderAdapter = {
     const jql = `${projectJql(project)}${minutes === undefined ? "" : ` AND updated >= "-${minutes}m"`} ORDER BY updated ASC, key ASC`;
     let token: string | undefined = carried ? carried[2] || undefined : resume.after;
     for (let page = 0; page < maxPages; page++) {
-      const result = await api.searchIssues(conn, jql, JIRA_FIELDS, token);
-      const now = Date.now();
-      for (const raw of Array.isArray(result?.issues) ? result.issues : []) {
-        const { issue, comments } = await withComments(conn, raw, now);
-        await apply(issue, comments);
+      try {
+        const result = await api.searchIssues(conn, jql, JIRA_FIELDS, token);
+        const now = Date.now();
+        for (const raw of Array.isArray(result?.issues) ? result.issues : []) {
+          const { issue, comments } = await withComments(conn, raw, now);
+          await apply(issue, comments);
+        }
+        token = result?.isLast === false || (result?.isLast === undefined && result?.nextPageToken) ? result.nextPageToken : undefined;
+      } catch (error) {
+        // A rate limit says "not now", and a run that starts again at the first page would meet it at the same place for ever on a big
+        // project: the run goes on from the page it was reading, after the wait Jira asked for. What the page applied before stays (a read is safe to repeat).
+        if (error instanceof api.JiraApiError && error.status === 429) return { next: { after: minutes === undefined ? token : `${minutes}:${token ?? ""}` }, wait: error.retryAfterMs ?? RATE_LIMIT_WAIT_MS };
+        throw error;
       }
-      token = result?.isLast === false || (result?.isLast === undefined && result?.nextPageToken) ? result.nextPageToken : undefined;
       if (!token) return {};
     }
     return { next: { after: minutes === undefined ? token : `${minutes}:${token}` } };

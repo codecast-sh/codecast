@@ -89,9 +89,9 @@ export type NewTaskInfo = Omit<TaskPushInfo, "external" | "assignee_cleared" | "
 
 export type PushOutcome =
   /** The write landed. `refused` lists labels the tracker would not take; the rest of the push stands. */
-  | { pushed: true; refused?: { labels: string[]; note: string }; seen?: Record<string, string> }
-  /** Nothing was sent, and why (a reason code the engine returns as `skipped`). */
-  | { skipped: string };
+  | { pushed: true; refused?: { labels: string[]; note: string }; seen?: Record<string, string>; unsent?: string[]; replaced?: Record<string, string> }
+  /** Nothing was sent, and why (a reason code the engine returns as `skipped`). `restricted_at` is the time the tracker says the level was set, for a push that found it. */
+  | { skipped: string; restricted_at?: number };
 
 /** `then`: the fields still to push once the task is linked (a status no create call can set), scheduled in the step that links. */
 export type CreateOutcome = { issue: NormalizedIssue; then?: string[] } | { skipped: string };
@@ -176,7 +176,7 @@ export interface IssueProviderAdapter {
     source: AdapterSource,
     opts: { since?: number; resume: PullResume; maxPages: number },
     apply: (issue: NormalizedIssue, comments: NormalizedComment[]) => Promise<void>,
-  ): Promise<{ next?: PullResume; seen?: string[] }>;
+  ): Promise<{ next?: PullResume; seen?: string[]; wait?: number }>;
 
   /**
    * After a pull: `seen` is every issue id the board listed when this one run

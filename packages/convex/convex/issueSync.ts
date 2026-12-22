@@ -37,7 +37,7 @@ import {
   normalizeGithubIssue,
   normalizeLinearComment,
   normalizeLinearIssue,
-  externalFacts, goneAfter, readAfter, roundFor, stampSeen,
+  externalFacts, goneAfter, pushedOver, readAfter, roundFor, stampSeen,
   type IssueProvider,
   type NormalizedComment,
   type NormalizedIssue,
@@ -67,6 +67,7 @@ import { connectionReaches, githubDeliveryServesSource, hasPersonalConnection, l
 import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
+import { finishPull } from "./lib/issueImport";
 
 /** A provider issue normalized to one shape before it touches a task (S2). */
 export const normalizedIssueValidator = v.object({
@@ -223,7 +224,7 @@ function externalFor(
     source_id: source?._id ?? prev?.source_id,
     remote_updated_at: Math.max(issue.remote_updated_at, prev?.remote_updated_at ?? 0),
     synced_at: now,
-    field_ts: prev?.field_ts, ...pushStateOf(prev), ...goneAfter(issue),
+    field_ts: prev?.field_ts, pushed_over: prev?.pushed_over, ...pushStateOf(prev), ...goneAfter(issue),
     ...readAfter(issue, prev),
     assignee_label: issue.assignee_label,
     state_name: issue.state_name,
@@ -548,20 +549,23 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   if (task?.external?.restricted && !issue.deleted && issue.remote_updated_at <= (task.external.restricted_at ?? 0)) return { skipped: "stale" };
   let created = false;
   let diff: TaskDiff = {};
+  // A comment on a task whose level this read no longer finds is the first news of the lift: the read takes the issue in whole (a
+  // comment-only read leaves the task marked, and what it wrote would then outlive the next level, which finds the mark set).
+  const commentOnly = args.comment_only && !task?.external?.restricted;
 
   if (!task) {
     // Nothing to attach a comment or a deletion to, and no home to create in.
-    if (args.comment_only || issue.deleted || !source) return { skipped: "no_task" };
+    if (commentOnly || issue.deleted || !source) return { skipped: "no_task" };
     task = await createTaskFromIssue(ctx, source, issue, now);
     created = true;
-  } else if (!args.comment_only) {
+  } else if (!commentOnly) {
     diff = await updateTaskFromIssue(ctx, source, task, issue, now);
     task = await ctx.db.get(task._id);
   }
   if (!task) return { skipped: "no_task" };
 
   let parentPending = false;
-  if (!args.comment_only) {
+  if (!commentOnly) {
     const link = await linkParent(ctx, task, issue);
     parentPending = link === "pending";
     if (link === "moved") {
@@ -848,7 +852,10 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
     if (!conn) return { skipped: "no_connection" };
 
     const outcome = await adapterFor(ext.provider).pushTask(ctx, conn, info, new Set(args.fields));
-    if ("skipped" in outcome) return { skipped: outcome.skipped };
+    if ("skipped" in outcome) {
+      if (outcome.skipped === "restricted") await ctx.runMutation(internal.issuePush.holdForLift, { task_id: args.task_id, fields: args.fields, restricted_at: outcome.restricted_at });
+      return { skipped: outcome.skipped };
+    }
     if (outcome.refused) {
       // The rest of the push landed; the task says which labels did not
       // and why, instead of the whole write dying on one label. The
@@ -858,6 +865,8 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
         task_id: args.task_id,
         fields: args.fields,
         seen: outcome.seen,
+        unsent: outcome.unsent,
+        replaced: outcome.replaced,
         built,
         error: outcome.refused.note.slice(0, 500),
         refused_labels: outcome.refused.labels,
@@ -865,7 +874,7 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
       return { pushed: args.fields, error: outcome.refused.labels.join(", ") };
     }
 
-    await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: args.fields, seen: outcome.seen, built });
+    await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: args.fields, seen: outcome.seen, unsent: outcome.unsent, replaced: outcome.replaced, built });
     return { pushed: args.fields };
   } catch (error) {
     // Never throw out of an outbound push: the write already landed on our side. A reconcile only pulls, so
@@ -898,6 +907,10 @@ export const stampPushed = internalMutation({
     error: v.optional(v.string()),
     /** Labels the provider would not take; recorded in the task's history. */
     refused_labels: v.optional(v.array(v.string())),
+    /** Fields the push asked for that the adapter did not send: no push time is stamped for them, so the next read judges them as it would without the push. */
+    unsent: v.optional(v.array(v.string())),
+    /** What Jira held of each field the push changed, when its push looked: a read fetched before the push ended may still show it. */
+    replaced: v.optional(v.record(v.string(), v.string())),
   },
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.task_id);
@@ -908,9 +921,10 @@ export const stampPushed = internalMutation({
     // The time of our write is when the push began, for a provider whose reads are judged against it (Jira): Jira's `updated` is
     // the time its own write took, and an edit made there while the push ran is later than the push began, not than it ended.
     const wrote = task.external.provider === "jira" && args.built?.began !== undefined ? args.built.began : now;
-    for (const field of args.fields) field_ts[field] = wrote;
+    for (const field of args.fields) if (!args.unsent?.includes(field)) field_ts[field] = wrote;
+    const pushed_over = pushedOver(task.external, args, now);
     await ctx.db.patch(args.task_id, {
-      external: { ...task.external, field_ts, ...stampSeen(task.external, args), synced_at: now, last_error: args.error },
+      external: { ...task.external, field_ts, ...(pushed_over ? { pushed_over } : {}), ...stampSeen(task.external, args), synced_at: now, last_error: args.error },
     });
     if (args.refused_labels?.length) {
       await history(ctx, args.task_id, "sync_refused", "labels", undefined, args.refused_labels.join(", "));
@@ -1124,7 +1138,7 @@ function isAuthFailure(message: string): boolean {
  * same path, so a reconcile is exactly as safe as a webhook — the diff rule
  * (S3) decides what actually changes in either case.
  */
-async function pullSource(ctx: any, source: any, since?: number, resume: PullResume = {}): Promise<{ applied: number; next?: PullResume }> {
+async function pullSource(ctx: any, source: any, since?: number, resume: PullResume = {}): Promise<{ applied: number; next?: PullResume; wait?: number }> {
   let applied = 0;
   // Children whose parent had not been applied when they were (a page is ordered by updatedAt, not by tree).
   const pendingParents: Array<{ issue: NormalizedIssue }> = [];
@@ -1142,7 +1156,7 @@ async function pullSource(ctx: any, source: any, since?: number, resume: PullRes
   if (!conn) throw new Error("no_connection");
   try {
     const adapter = adapterFor(source.provider);
-    const { next, seen } = await adapter.pull(
+    const { next, seen, wait } = await adapter.pull(
       conn,
       source,
       { since, resume, maxPages: IMPORT_MAX_PAGES },
@@ -1150,7 +1164,7 @@ async function pullSource(ctx: any, source: any, since?: number, resume: PullRes
     );
     await linkPending();
     await adapter.afterPull?.(ctx, conn, source, seen, !!next);
-    return { applied, ...(next ? { next } : {}) };
+    return { applied, ...(next ? { next } : {}), ...(wait ? { wait } : {}) };
   } catch (error) {
     // The token and a custom endpoint's address and headers never reach last_error (S11); an error with nothing to take out is rethrown as it was.
     const raw = error instanceof Error ? error.message : String(error);
@@ -1158,24 +1172,6 @@ async function pullSource(ctx: any, source: any, since?: number, resume: PullRes
     if (message !== raw) throw new Error(message);
     throw error;
   }
-}
-
-/** Continuations one import may chain, so a runaway listing ends (50 x 10 pages). */
-const IMPORT_MAX_HOPS = 50;
-
-/**
- * After a pull: a source with more pages than one run takes continues in a
- * scheduled run, and is stamped synced only when the listing ends. Stamping
- * it at the page cap moved `last_synced_at` past issues never read, and the
- * next reconcile's window then started after them.
- */
-async function finishPull(ctx: any, sourceId: Id<"issue_sync_sources">, since: number | undefined, next: PullResume | undefined, hop: number, round?: number) {
-  if (next && hop < IMPORT_MAX_HOPS) {
-    await ctx.scheduler.runAfter(0, internal.issueSync.importSource, { source_id: sourceId, since, ...next, hop: hop + 1, round });
-    return;
-  }
-  if (next) console.error(`issueSync: ${sourceId} still had pages after ${IMPORT_MAX_HOPS} runs; stamped synced without them`);
-  await ctx.runMutation(internal.issueSync.markSourceSynced, { source_id: sourceId, round });
 }
 
 export const importSource = internalAction({
@@ -1187,6 +1183,8 @@ export const importSource = internalAction({
     after: v.optional(v.string()),
     hop: v.optional(v.number()),
     round: v.optional(v.number()),
+    /** Rate limits in a row this chain has waited out. */
+    limited: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<{ applied?: number; error?: string }> => {
     const source: any = await ctx.runQuery(internal.issueSync.getSource, { source_id: args.source_id });
@@ -1194,8 +1192,8 @@ export const importSource = internalAction({
     // A chain of continuations keeps the round its first run read, so it steps the count once.
     const round = args.round ?? roundFor(source);
     try {
-      const { applied, next } = await pullSource(ctx, { ...source, comment_round: round }, args.since, { page: args.page, after: args.after });
-      await finishPull(ctx, args.source_id, args.since, next, args.hop ?? 0, round);
+      const { applied, next, wait } = await pullSource(ctx, { ...source, comment_round: round }, args.since, { page: args.page, after: args.after });
+      await finishPull(ctx, args.source_id, args.since, next, args.hop ?? 0, round, wait ? { wait, stalled: next?.after === args.after ? (args.limited ?? 0) + 1 : 1 } : undefined);
       return { applied };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -1217,8 +1215,8 @@ export const reconcileSources = internalAction({
     for (const source of sources) {
       try {
         const since = source.last_synced_at ? source.last_synced_at - RECONCILE_OVERLAP_MS : undefined;
-        const { next } = await pullSource(ctx, source, since);
-        await finishPull(ctx, source._id, since, next, 0, roundFor(source));
+        const { next, wait } = await pullSource(ctx, source, since);
+        await finishPull(ctx, source._id, since, next, 0, roundFor(source), wait ? { wait, stalled: 1 } : undefined);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.error(`issueSync.reconcileSources ${source._id}: ${message}`);

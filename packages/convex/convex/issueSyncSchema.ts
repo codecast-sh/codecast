@@ -30,6 +30,8 @@ export const taskExternalValidator = v.object({
   seen: v.optional(v.record(v.string(), v.string())),
   /** Reads that changed each field's `seen`: a push is recorded only past no read since it began. */
   read_n: v.optional(v.record(v.string(), v.number())),
+  /** Per field a Jira push changed: the time the push ended and the digest of the value it replaced (a read fetched before that, still showing it, says nothing). */
+  pushed_over: v.optional(v.record(v.string(), v.object({ at: v.number(), was: v.string() }))),
   /** The push running on this task: the time it began, the fields it writes, and the fields pushes that found it running want sent next (lib/pushLease). */
   push_lease: v.optional(v.number()),
   /** The task is no longer in the provider project we hold it under (deleted or moved out): nothing is pushed to it. */
