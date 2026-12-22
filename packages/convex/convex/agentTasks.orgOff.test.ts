@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { hashToken } from "./apiTokens";
+import { setTeamFeatureInternal } from "./teamFeatures";
 import { claimTask, getDueTasks, reclaimStaleTasks } from "./agentTasks";
 
 // A role's trigger waits while its team has the Org feature off, and fires
@@ -33,12 +34,16 @@ test("a role's trigger waits while Org is off and fires once it is back on", asy
   expect((await (claimTask as any)._handler(ctx, { api_token: "test", task_id: "agent_tasks_role", daemon_id: "d" }))?.status).toBe("running");
 });
 
-test("a role watch stays quiet while its workspace has Org off", async () => {
+for (const scope of ["team", "personal"]) test(`a ${scope} role watch counts only time after Org comes back on`, async () => {
   const { ctx, tables } = await fixture();
+  if (scope === "personal") Object.assign(tables.org_roles[0], { team_id: undefined, scope_user_id: "users_one", scope_type: "personal" });
   Object.assign(tables.agent_tasks[0], { watch: true, precheck: "exit 1" });
   await (reclaimStaleTasks as any)._handler(ctx, {});
   expect(tables.agent_tasks[0].watch_alert_id).toBeUndefined();
-  tables.teams[0].features = { org: true };
+  await (setTeamFeatureInternal as any)._handler(ctx, { team_id: "teams_acme", feature: "org", enabled: true });
+  await (reclaimStaleTasks as any)._handler(ctx, {});
+  expect(tables.agent_tasks[0].watch_alert_id).toBeUndefined();
+  tables.teams[0].org_enabled_at = Date.now() - 4 * 60_000;
   await (reclaimStaleTasks as any)._handler(ctx, {});
   expect(tables.agent_tasks[0].watch_alert_id).toBeDefined();
 });
