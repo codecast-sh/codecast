@@ -167,13 +167,14 @@ function spelledOut(diff: Diff, ops: WriteOp[]): boolean {
 
 /** What `rel` differs by from `base` in the frozen tree, and what the commits made to it since `at` (ms) changed; null when git cannot say. */
 function diffsOf(root: string, frozen: Frozen, rel: string, at: number): { diff: Diff; since: Diff } | null {
-  const run = (...args: string[]) => {
-    const r = spawnSync("git", ["-C", root, ...args, "--no-color", "--no-ext-diff", "--no-renames", "-U0"], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
+  // The options come right after the command: past a `--` git reads them as paths, and says nothing.
+  const run = (command: string, ...args: string[]) => {
+    const r = spawnSync("git", ["-C", root, command, "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "-U0", ...args], { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024 });
     return r.status === 0 ? r.stdout : null;
   };
   const blob = frozen.changes.find((c) => c.path === rel)?.blob;
   const now = blob ? run("diff", `${frozen.base}:${rel}`, blob) : null;
-  const log = now === null ? null : run("log", "-p", "-m", "--format=", `--since=${Math.floor(at / 1000)}`, `${frozen.base}`, `--`, `:(top,literal)${rel}`);
+  const log = now === null ? null : run("log", "-p", "-m", "--format=", `--since=${Math.floor(at / 1000)}`, frozen.base, "--", `:(top,literal)${rel}`);
   return now === null || log === null ? null : { diff: diffLines(now), since: diffLines(log) };
 }
 

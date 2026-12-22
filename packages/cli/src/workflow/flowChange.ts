@@ -30,6 +30,7 @@ import { credentialContentReason, credentialReason, defaultMessage, freezeAndAtt
 import { treeDiff } from "../land/level.js";
 import { steerPlan } from "../land/shipCheckoutCli.js";
 import type { SessionEdits } from "../land/attribute.js";
+import { LOCKFILES } from "../land/scriptRuns.js";
 import { readBlobs, type RosterRow } from "../land/scan.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -169,7 +170,7 @@ export async function previewSessionChange(root: string, session: string, only?:
   });
   const heldWhy = heldReason({ credentials, stale });
   const mine = attribution.sessions.find((s) => sessionMatches(s, session));
-  // Files a script of the session's may have written: said, never taken.
+  // Files a command of the session's may have written: said, never taken.
   const unproven = [...attribution.unproven].filter(([, by]) => by.some((k) => sessionMatches({ conversationId: k, sessionId: k }, session))).map(([p]) => p).sort();
   if (!mine) throw new NoSessionChange(root, session, unproven);
   // Which changed files are the session's, and its own lines in those another session also changed (ownLines.ts).
@@ -384,12 +385,6 @@ async function pathsLandedOn(root: string, paths: string[], tip: string): Promis
   return sha;
 }
 
-// A lockfile and the manifests whose change rewrites it.
-const LOCKFILES: Record<string, string[]> = {
-  "bun.lock": ["package.json"], "bun.lockb": ["package.json"], "package-lock.json": ["package.json"], "yarn.lock": ["package.json"],
-  "pnpm-lock.yaml": ["package.json"], "Cargo.lock": ["Cargo.toml"], "Gemfile.lock": ["Gemfile"], "poetry.lock": ["pyproject.toml"],
-  "uv.lock": ["pyproject.toml"], "go.sum": ["go.mod"],
-};
 // Directories a generator writes beside the sources it reads from their parent.
 const GENERATED_DIRS = new Set(["_generated", "__generated__", "generated", "__snapshots__"]);
 // Files a build writes at a repository's root.

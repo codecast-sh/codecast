@@ -10,6 +10,9 @@
  *   its own directory     it writes this file's type beside itself (a fixture generator)
  *   its operands          a formatter given the file or its directory, a script that writes given the file
  *
+ *   a dependency change   `bun add` and its kind write the nearest manifest; a lockfile goes with a manifest of its
+ *                         own that the session changed, unless another session changed one too: it holds both
+ *
  * A run whose output says it wrote a path is read with the transcript (saidWritten), and needs no save time.
  */
 import * as fs from "node:fs";
@@ -111,8 +114,41 @@ function scriptWrote(root: string, file: string, dir: string, args: string[], re
   return written(text).some((l) => l.value === base || l.value.endsWith(`/${base}`) || (typed(l.value) && WRITES.test(lineAt(l.at))));
 }
 
+/** A lockfile and the manifests whose change rewrites it. */
+export const LOCKFILES: Record<string, string[]> = {
+  "bun.lock": ["package.json"], "bun.lockb": ["package.json"], "package-lock.json": ["package.json"], "yarn.lock": ["package.json"],
+  "pnpm-lock.yaml": ["package.json"], "Cargo.lock": ["Cargo.toml"], "Gemfile.lock": ["Gemfile"], "poetry.lock": ["pyproject.toml"],
+  "uv.lock": ["pyproject.toml"], "go.sum": ["go.mod"],
+};
+const LOCKS_OF: Record<string, string[]> = {
+  bun: ["bun.lock", "bun.lockb"], npm: ["package-lock.json"], pnpm: ["pnpm-lock.yaml"], yarn: ["yarn.lock"], cargo: ["Cargo.lock"],
+  bundle: ["Gemfile.lock"], poetry: ["poetry.lock"], uv: ["uv.lock"], go: ["go.sum"],
+};
+/** The changed files the session wrote, and those other sessions did. */
+export type Changed = { mine: string[]; theirs: string[] };
+
+/** Whether a package manager's run wrote `rel`: the manifest it adds to, or the lockfile of a manifest the session changed. */
+function managerWrote(root: string, run: ProgramRun, rel: string, changed: Changed): boolean {
+  const [verb, ...packages] = run.args;
+  const locks = LOCKS_OF[run.script] ?? [];
+  const [name, dir] = [path.basename(rel), path.dirname(path.join(root, rel))];
+  const within = (d: string, p: string) => d === root || p === d || p.startsWith(`${d}/`);
+  if (locks.includes(name)) {
+    const its = (p: string) => LOCKFILES[name].includes(path.basename(p)) && within(dir, path.join(root, path.dirname(p)));
+    return within(dir, run.dir) && changed.mine.some(its) && !changed.theirs.some(its);
+  }
+  // An install, a sync or a lock with nothing named reads the manifest; anything else changes it.
+  if (/^(?:install|i|sync|lock)$/.test(verb) && !packages.length) return false;
+  if (!locks.some((l) => LOCKFILES[l].includes(name))) return false;
+  let at = run.dir;
+  while (at !== root && within(root, at) && read(path.join(at, name)) === null) at = path.dirname(at);
+  return at === dir;
+}
+
 /** Whether `run` is tied to `rel` (the header). The caller has checked that the file was saved while it ran. */
-export function runWrote(root: string, run: ProgramRun, rel: string, depth = 0): boolean {
+export function runWrote(root: string, run: ProgramRun, rel: string, changed: Changed = { mine: [], theirs: [] }, depth = 0): boolean {
+  if (run.kind === "tool") return false;
+  if (run.kind === "manager") return managerWrote(root, run, rel, changed);
   if (run.kind === "file") return scriptWrote(root, path.resolve(run.dir, run.script), run.dir, run.args, rel);
   if (run.kind === "formatter") {
     const target = path.join(root, rel);
@@ -123,7 +159,7 @@ export function runWrote(root: string, run: ProgramRun, rel: string, depth = 0):
   for (let d = run.dir; !path.relative(root, d).startsWith(".."); d = path.dirname(d)) {
     let body: unknown;
     try { body = JSON.parse(read(path.join(d, "package.json")) ?? "{}").scripts?.[run.script]; } catch {}
-    if (typeof body === "string") return programRuns(body, d).some((r) => runWrote(root, { ...r, args: [...r.args, ...run.args] }, rel, depth + 1));
+    if (typeof body === "string") return programRuns(body, d).some((r) => runWrote(root, { ...r, args: [...r.args, ...run.args] }, rel, changed, depth + 1));
     if (path.dirname(d) === d) break;
   }
   return false;
