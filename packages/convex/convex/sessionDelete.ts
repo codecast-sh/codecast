@@ -258,6 +258,37 @@ export const listRecentlyExpired = query({
   },
 });
 
+/** The person's temporary sessions the screens draw, one snapshot: those still running their idle clock (`active`), those inside
+ *  their day after expiry (`expired`, with what the "Recently expired" view lists) and those that turned permanent on their
+ *  own and have a notice to show once (`permanent`, until dismissed). One query for all three, so the store holds one row
+ *  per session, whatever its phase, and a Keep or a dismissed notice is the row leaving this answer. The expiry time of an
+ *  active row is not here: it is the session's last activity plus the person's idle limit, both of which the client holds. */
+export const listTemporary = query({
+  args: {},
+  handler: async (ctx) => {
+    const userId = await getAuthUserId(ctx);
+    if (!userId) return [];
+    const phaseRows = (phase: "active" | "expired" | "permanent", limit: number) =>
+      ctx.db.query("temporary_sessions").withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", phase)).order("desc").take(limit);
+    const [active, expired, permanent] = await Promise.all([phaseRows("active", 200), phaseRows("expired", 100), phaseRows("permanent", 100)]);
+    const out: Record<string, unknown>[] = [];
+    for (const row of active) out.push({ _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "active", created_at: row.created_at });
+    for (const row of expired) {
+      const conv = await ctx.db.get(row.conversation_id);
+      if (!conv) continue;
+      out.push({
+        _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "expired", created_at: row.created_at,
+        expired_at: row.expired_at, delete_at: row.delete_at, title: conv.title ?? null, agent_type: conv.agent_type, message_count: conv.message_count,
+      });
+    }
+    for (const row of permanent) {
+      if (row.never_temporary || row.permanent_reason === "kept" || row.notice_seen_at !== undefined) continue;
+      out.push({ _id: String(row.conversation_id), conversation_id: row.conversation_id, phase: "permanent", created_at: row.created_at, permanent_reason: row.permanent_reason ?? "other" });
+    }
+    return out;
+  },
+});
+
 /** What the daemon must never sync up or re-scan, for the person's temporary sessions only: sessions expired (every session
  *  id each ever held, with delete_at, the earliest its delete may start: its local files stay, since an expired session can
  *  still be kept, or held by an agent that is mid-turn) and sessions already deleted (`deleted`: the tombstones a temporary

@@ -1,6 +1,6 @@
 // The person's own settings writes behind dispatch (convex/dispatch.ts spreads
 // these into SIDE_EFFECTS): Settings › Voice, the dictation switch,
-// Settings › Phone and Handoff to Device. Each store action paints the draft first; these are the
+// Settings › Phone, Handoff to Device and the controls of temporary sessions. Each store action paints the draft first; these are the
 // server writes it reconciles against. No Convex functions here, so dispatch
 // can import it without a cycle.
 import { api, internal } from "./_generated/api";
@@ -40,4 +40,29 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   setTelemetryOptOut: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.users.setTelemetryOptOut, { enabled: !!enabled }),
   // Handoff to Device (store handOffToPhone): the person's phone opens this session the next time it comes to the front.
   handOffToPhone: async (ctx, _userId, [conversationId]: [string]) => ctx.runMutation!(api.phoneHandoff.handOff, { conversation_id: String(conversationId) }),
+  // Temporary sessions (store temporarySlice): the session's own header and menu, the Recently expired view and Settings. Each runs
+  // the public mutation of the same name (sessionDelete.ts), which holds every rule (owner only, never a running agent, the day of grace).
+  // A stub id that has not become a conversation yet normalizes to nothing and the write is dropped: the store only dispatches a real one.
+  markTemporary: async (ctx, _userId, [conversationId]: [string]) => {
+    const id = ctx.db.normalizeId("conversations", String(conversationId));
+    if (id) await ctx.runMutation!(api.sessionDelete.markTemporary, { conversation_id: id });
+  },
+  keepTemporary: async (ctx, _userId, [conversationId]: [string]) => {
+    const id = ctx.db.normalizeId("conversations", String(conversationId));
+    if (id) await ctx.runMutation!(api.sessionDelete.keepTemporary, { conversation_id: id });
+  },
+  // Delete now answers "busy" (its agent runs) or "permanent" (something points at it) without deleting; the store painted it as expired
+  // first, so both throw here and the store rolls the paint back with the reason. The sweep makes a pointed-at session permanent on its own.
+  deleteTemporaryNow: async (ctx, _userId, [conversationId]: [string]) => {
+    const id = ctx.db.normalizeId("conversations", String(conversationId));
+    if (!id) return;
+    const outcome = await ctx.runMutation!(api.sessionDelete.deleteTemporaryNow, { conversation_id: id });
+    if (outcome?.status === "busy") throw new Error("This session's agent is still running, so it cannot be deleted yet");
+    if (outcome?.status === "permanent") throw new Error("Something outside this session points at it, so it is kept");
+  },
+  dismissTemporaryNotice: async (ctx, _userId, [conversationId]: [string]) => {
+    const id = ctx.db.normalizeId("conversations", String(conversationId));
+    if (id) await ctx.runMutation!(api.sessionDelete.dismissTemporaryNotice, { conversation_id: id });
+  },
+  setTemporaryIdle: async (ctx, _userId, [idleMs]: [number]) => ctx.runMutation!(api.sessionDelete.setTemporaryIdle, { idle_ms: idleMs }),
 };
