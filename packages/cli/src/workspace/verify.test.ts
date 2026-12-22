@@ -246,13 +246,13 @@ describe("codecast's change-flow Check", () => {
 
   // The real command under the real script: each was right alone, and together they passed a change with type errors.
   test("type errors found here fail the change on the first ask, whatever the hosts say of a program sent to them", () => {
-    const real = (webErrors: number, hostGb: number, hostS = 0) => {
+    const real = (webErrors: number, hostGb: number, hostS = 0, phantom = "") => {
       const dir = fs.mkdtempSync(path.join(fakeDir, "real-"));
       fs.writeFileSync(path.join(dir, "cast"), `#!/usr/bin/env bash\nexec "${process.execPath}" "${path.join(import.meta.dir, "../test-helpers/castCheckStandIn.ts")}" "$@"\n`, { mode: 0o755 });
       fs.mkdirSync(path.join(dir, "state"));
       const r = spawnSync("bash", [path.join(REPO, "scripts/flow-check.sh")], {
         cwd: REPO, encoding: "utf-8",
-        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CODECAST_DIR: path.join(dir, "state"), STAND_IN_LOG: path.join(dir, "log"), STAND_IN_WEB_ERRORS: String(webErrors), STAND_IN_HOST_GB: String(hostGb), STAND_IN_HOST_S: String(hostS), FLOW_CHECK_PAUSE_S: "0", NODE_OPTIONS: "" },
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CODECAST_DIR: path.join(dir, "state"), STAND_IN_LOG: path.join(dir, "log"), STAND_IN_WEB_ERRORS: String(webErrors), STAND_IN_HOST_GB: String(hostGb), STAND_IN_HOST_S: String(hostS), STAND_IN_PHANTOM: phantom, FLOW_CHECK_PAUSE_S: "0", NODE_OPTIONS: "" },
       });
       return { exit: r.status, asks: fs.readFileSync(path.join(dir, "log"), "utf-8").trim().split("\n").length, stderr: r.stderr };
     };
@@ -263,6 +263,9 @@ describe("codecast's change-flow Check", () => {
     const began = Date.now();
     expect(real(3, 64, 40)).toMatchObject({ exit: 1, asks: 1 });
     expect(Date.now() - began).toBeLessThan(30_000);
+    // Errors that only name what exists on disk are no verdict: the host with room finishes cli, the busy one is waited for.
+    expect(real(3, 64, 1, "1")).toMatchObject({ exit: 0, asks: 2 });
+    expect(real(3, 64, 0, "1")).toMatchObject({ exit: 0, asks: 2 });
     // With web clean, the busy host is waited for and the one that can never hold cli is not.
     expect(real(0, 64)).toMatchObject({ exit: 0, asks: 2 });
     const never = real(0, 7.6);

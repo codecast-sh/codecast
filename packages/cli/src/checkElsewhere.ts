@@ -23,7 +23,7 @@
 import { policyRefusal } from "./config/managedPolicy.js";
 import type { HostInfoWire } from "./run/hostRunner.js";
 import type { HostRoom } from "./run/cli.js";
-import { CheckFailure, summarize, type FailureKind, type GivenUp, type ProjectOutcome, type ShortHere } from "./checkOutcome.js";
+import { CheckFailure, hasRealErrors, summarize, type FailureKind, type GivenUp, type ProjectOutcome, type ShortHere } from "./checkOutcome.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import { EXIT_BUSY, EXIT_INFRA } from "./infraExit.js";
 
@@ -340,7 +340,7 @@ export async function checkRefusedElsewhere(
   deps: ElsewhereDeps,
   needOf: (project: string) => number | null,
 ): Promise<Nowhere | null> {
-  if (outcomes.some((x) => "errors" in x && x.errors > 0)) return null;
+  if (outcomes.some(hasRealErrors)) return null;
   const refused = outcomes.filter((x): x is Extract<typeof x, { failure: unknown }> => "failure" in x && REFUSED_HERE.has(x.failure.kind));
   if (!refused.length) return null;
   const projects = refused.map((x) => x.project);
