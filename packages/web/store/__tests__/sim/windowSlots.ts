@@ -69,7 +69,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/inboxStore.ts:_placedNotifyQueued": "transient",
   // The restart-queue readings (reviveStampsOf), one deep and checked against their inputs on every read.
   "store/inboxOverlays.ts:queueMemo": { shared: "a pure function of the account rows it is keyed by, by reference, so a window with other rows misses it" },
-  "store/inboxOverlays.ts:stampsMemo": { shared: "a pure function of the window's own stamps, by reference, and the queued ids, so another window's stamps miss it" },
+  "store/inboxOverlays.ts:stampsMemo": { shared: "a pure function of the window's own stamps, by reference, and the queued ids its rows leave, so another window's stamps miss it" },
   "store/syncProtocol.ts:ackedHint": "window",
   "store/syncProtocol.ts:ackedScans": "window",
   // The retired field locks' acknowledgement times: each window acknowledges its

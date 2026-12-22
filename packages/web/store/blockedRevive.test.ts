@@ -155,4 +155,20 @@ describe("reviveStampsOf", () => {
     const none = state([{ online: true }]);
     expect(reviveStampsOf(none)).toBe(none.blockedReviveRequestedAt);
   });
+
+  it("reads the queue once per publish however many cards ask, and again when a row changes", () => {
+    let reads = 0;
+    const s = state([{ online: true, waiting_for_restart: ["queued", "old"] }]);
+    const counted = (sessions: Record<string, any>) => new Proxy(sessions, { get: (t, k) => { reads++; return t[k as string]; } });
+    const publish = { ...s, sessions: counted(s.sessions) };
+    const first = reviveStampsOf(publish);
+    const once = reads;
+    for (let card = 0; card < 50; card++) expect(reviveStampsOf(publish)).toBe(first);
+    expect(reads).toBe(once);
+    // A heartbeat mints a new collection and changes no answer; a recovery does.
+    expect(reviveStampsOf({ ...publish, sessions: { ...s.sessions } })).toBe(first);
+    const recovered = reviveStampsOf({ ...publish, sessions: { ...s.sessions, queued: row({ pending_api_error: false }) } });
+    expect(recovered.queued).toBeUndefined();
+    expect(recovered.old).toBe(Infinity);
+  });
 });
