@@ -552,6 +552,22 @@ describe("requestAccountSwitch scoped to conversation ids", () => {
     const args = JSON.parse(f.tables.daemon_commands[0].args);
     expect(args.conversation_ids).toHaveLength(31);
   });
+  test("a banner press whose sessions already recovered still dismisses the workers it said it would", async () => {
+    const f = fixture();
+    f.device.cc_accounts.profiles.push({ name: "spare", email: "spare@example.com", token: { expires_at: f.now + 86_400_000 } } as any);
+    const recovered = f.conversation("conversations_recovered", "limit", { pending_api_error: false });
+    const worker = f.conversation("conversations_worker", "limit", { is_subagent: true });
+    const parkedLater = f.conversation("conversations_later", "limit");
+    f.tables.conversations.push(recovered, worker, parkedLater);
+    const res = await (requestAccountSwitch as any)._handler({ db: f.db, auth }, {
+      email: "spare@example.com", continue_client_ids: { [recovered._id]: "acct-revive-x-conversations_recovered" },
+    });
+    expect(res).toMatchObject({ conversations: 0, command_ids: [], dismissed_subagents: 1 });
+    expect(worker.pending_api_error).toBeFalsy();
+    // No account moved, and a session the press never named stays parked.
+    expect(f.tables.daemon_commands).toHaveLength(0);
+    expect(parkedLater.pending_api_error).toBe(true);
+  });
   test("a named worker is acted on, an unblocked id is ignored", async () => {
     const f = fixture();
     const worker = f.conversation("conversations_worker", "limit", { is_subagent: true });

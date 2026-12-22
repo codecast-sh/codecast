@@ -395,12 +395,15 @@ export const requestAccountSwitch = mutation({
     // conversation id -> client_id, from a caller that already painted the
     // "continue" locally (the web's revive buttons paint every acted session
     // on the click). Forwarded to the daemon so its enqueue carries the same
-    // id and the echo replaces the painted bubble.
+    // id and the echo replaces the painted bubble. Without conversation_ids
+    // (the banner acting on the whole incident) its keys are also the sessions
+    // to restart, and the skipped workers are dismissed.
     continue_client_ids: v.optional(v.record(v.string(), v.string())),
     // Scope the revive to these conversations (a session's own card acting on
     // itself). Only blocked rows among them are acted on; a named subagent
     // worker counts as included; nothing outside the set is touched or
-    // dismissed. Absent = the whole blocked set (the fleet banner, the CLI).
+    // dismissed. Absent = the sessions continue_client_ids names, or the whole
+    // blocked set when that is absent too (the CLI).
     conversation_ids: v.optional(v.array(v.id("conversations"))),
     // The web store's id for this switch (requestAccountSwitch). It lands on
     // the swapping machine's switch_account row, so the row the click painted
@@ -435,9 +438,11 @@ export const requestAccountSwitch = mutation({
     // workers it did not name are someone else's decision.
     const skipped = scope ? [] : listed.skipped;
     const blocked = actedBlockedConversations(candidates, includeSubagents);
-    // A scoped selection that already recovered is never a pure account swap.
+    // Named sessions that already recovered never become a pure account swap,
+    // but the workers a banner press said it would dismiss still are.
     if (selected && !blocked.length && !args.dry_run && reviveWanted) {
-      return { devices: 0, conversations: 0, unreachable: 0, command_ids: [] };
+      const dismissed = await dismissSkippedWorkers(ctx, skipped);
+      return { devices: 0, conversations: 0, unreachable: 0, command_ids: [], dismissed_subagents: dismissed };
     }
     // Asked before the dry run answers, so the CLI's probe reports a refusal
     // before it asks to confirm a revive that would then be refused.
