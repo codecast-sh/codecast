@@ -227,21 +227,6 @@ export function openedDeviceIds(account: KeptOffAccount, lane: Pick<BlockedLane,
   return [...new Set([...account.deviceIds, ...lane.devices.map((d) => d.device_id)])].sort();
 }
 
-/** The sessions online devices report as waiting for room to restart, in a stable order. */
-export function waitingRestartIds(devices: readonly { online: boolean; waiting_for_restart?: string[] }[]): string[] {
-  return [...new Set(devices.flatMap(d => d.online ? d.waiting_for_restart ?? [] : []))].sort();
-}
-
-export function partitionRestarts<T extends { _id: string; pending_api_error_kind?: string | null }>(blocked: T[], waitingIds: readonly string[]) {
-  const waiting = new Set(waitingIds);
-  const queued: T[] = [];
-  const remaining: T[] = [];
-  for (const session of blocked) {
-    (waiting.has(session._id) && session.pending_api_error_kind !== "safety" ? queued : remaining).push(session);
-  }
-  return { queued, remaining };
-}
-
 /** One request per account, including one for machines keeping their current login. */
 export function restartBatches<T extends { _id: string }>(
   selected: readonly T[],

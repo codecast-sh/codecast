@@ -296,3 +296,23 @@ export async function insertSwitchCommands(
   }
   return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds, sentIds, restartIds };
 }
+
+// The machines that own parked sessions but are offline, by label. With no
+// primary online nothing takes those sessions over, so a switch that sent no
+// command names them instead of blaming an account that may well be saved.
+export async function offlineOwnerLabels(
+  ctx: { db: any },
+  userId: Id<"users">,
+  blocked: Doc<"conversations">[],
+  onlineById: Map<string, unknown>,
+): Promise<string[]> {
+  const owners = new Set(
+    blocked.map((c) => c.owner_device_id).filter((id): id is string => !!id && !onlineById.has(id)),
+  );
+  if (owners.size === 0) return [];
+  const devices: Doc<"devices">[] = await ctx.db
+    .query("devices")
+    .withIndex("by_user_id", (q: any) => q.eq("user_id", userId))
+    .collect();
+  return [...owners].map((id) => devices.find((d) => d.device_id === id)?.label ?? id.slice(0, 8));
+}
