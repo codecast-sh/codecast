@@ -11,6 +11,7 @@ import { mutation, query } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { canAccessPlan, canAccessTask, isSameWorkspace, workspaceForResource } from "./lib/access";
 import { notFound } from "./lib/auth";
+import { nameColumn, namerFor } from "./lib/personNaming";
 import { templateSteps } from "@codecast/shared/tasks";
 
 /** Template names match in any case, everywhere they are looked up. */
@@ -109,7 +110,7 @@ export const list = query({
     const teamNames = new Map<string, string>();
     for (const id of new Set(rows.flatMap((t) => (t.team_id ? [t.team_id] : [])))) teamNames.set(String(id), (await ctx.db.get(id))?.name ?? "a team");
     const authors = new Map<string, string>();
-    for (const id of new Set(rows.map((t) => t.user_id))) authors.set(String(id), (await ctx.db.get(id))?.name ?? "someone");
+    for (const id of new Set(rows.map((t) => t.user_id))) { const u = await ctx.db.get(id); authors.set(String(id), (u ? await nameColumn(namerFor(ctx, auth.userId), u) : undefined) ?? "someone"); }
     return rows.map((t) => ({
       ...t,
       workspace_label: t.team_id ? teamNames.get(String(t.team_id))! : "personal",

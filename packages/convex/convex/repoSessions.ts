@@ -21,6 +21,7 @@ import { normalizeRepository } from "./lib/gitRefs";
 import { repositoryFromRemote, SESSION_ACTIVITY_FRESH_MS } from "@codecast/shared/contracts";
 import { pathInRepository } from "@codecast/shared/search";
 import { profilePublicSessionVisible } from "./privacy";
+import { nameColumn, nameColumnFor, namerFor } from "./lib/personNaming";
 import { blameSessionsFor, cacheKeyFor, cacheRowByKey, canBrowseRepository, localSourcesFor } from "./repos";
 import { type BlameViewer, type ResolvedSession } from "./lib/commitSessions";
 
@@ -103,11 +104,12 @@ export function privateSessionKey(id: string): string {
   return `private-${fnv(0x811c9dc5)}${fnv(0x9747b28c)}`;
 }
 
-async function ownerOf(ctx: { db: any }, userId: Id<"users">, owners: OwnerCache): Promise<OwnerInfo> {
+async function ownerOf(ctx: { db: any }, userId: Id<"users">, owners: OwnerCache, viewer: Id<"users"> | null): Promise<OwnerInfo> {
   const key = userId.toString();
   if (!owners.has(key)) {
     const user = await ctx.db.get(userId);
-    owners.set(key, { name: user?.name ?? undefined, image: user?.image ?? user?.github_avatar_url ?? undefined });
+    // a reader with no account reads what the public does, a signed-in one what the namer lets them
+    owners.set(key, { name: (user ? (viewer ? await nameColumn(namerFor(ctx, viewer), user) : nameColumnFor(user, null)) : undefined) ?? undefined, image: user?.image ?? user?.github_avatar_url ?? undefined });
   }
   return owners.get(key)!;
 }
@@ -228,7 +230,7 @@ export async function gatherRepoSessions(ctx: { db: any }, viewer: BlameViewer, 
     if (conv.parent_conversation_id) continue;
     const visible = viewer === null ? profilePublicSessionVisible(conv) : await canAccessConversation(ctx, viewer, conv);
     if (!visible) continue;
-    const owner = await ownerOf(ctx, conv.user_id, owners);
+    const owner = await ownerOf(ctx, conv.user_id, owners, viewer);
     const ref = viewer === null
       ? publicSessionRef(conv, owner, now)
       : {
@@ -350,7 +352,7 @@ export const publicCommitSessions = internalQuery({
       if (!conversations.has(key)) conversations.set(key, await ctx.db.get(row.conversation_id));
       const conv = conversations.get(key);
       if (!conv) continue;
-      by_sha[sha] = publicSessionRef(conv, await ownerOf(ctx, conv.user_id, owners), now);
+      by_sha[sha] = publicSessionRef(conv, await ownerOf(ctx, conv.user_id, owners, null), now);
     }
     return { by_sha };
   },
@@ -368,7 +370,7 @@ export const publicBlameSessions = internalQuery({
     const now = Date.now();
     const reduce = async (session: ResolvedSession): Promise<SessionRefForReader> => {
       const conv = joined.conversations.get(session.conversation_id.toString())!;
-      const ref = publicSessionRef(conv, await ownerOf(ctx, conv.user_id, owners), now);
+      const ref = publicSessionRef(conv, await ownerOf(ctx, conv.user_id, owners, null), now);
       // Where the line was written stays: it is the message inside a public
       // session's share page, and means nothing for a private one.
       return ref.public ? { ...ref, message_id: session.message_id, via: session.via } : { ...ref, via: session.via };
