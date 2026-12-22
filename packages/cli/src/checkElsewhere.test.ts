@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { checkProject, eventsPath, readWatchState, watchDir, watcherIdentity, writeWatchState, type WatchState } from "./check.js";
+import { QUEUE_PLACE_MS } from "./checkCapacity.js";
 import { CheckFailure, summarize, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
@@ -234,7 +235,7 @@ describe("no machine has room: cast check names every machine tried", () => {
     expect(runs.map((x) => x.host)).toEqual(["i-roomy"]);
     expect(words!.words).toBe(
       "no machine could check convex: this one (no room for the typecheck); i-dead (did not answer (no answer in 5s)), i-small (5.7 GB free, needs 9.0 GB), " +
-      "i-full (all 2 run slots busy), i-roomy (could not hold the typecheck either (exit 2)). Free memory on one of them, or add a host with room (`cast run hosts`), then run the check again",
+      "i-full (all 2 run slots busy), i-roomy (could not hold the typecheck either (exit 2)). Free memory on one of them, or add a host (`cast run hosts`), then check again",
     );
     expect(words!.exit).toBe(2);
     // cast check exits 2 with these words as its last line: the stop is the machine's, and its summary is this line.
@@ -308,6 +309,16 @@ describe("no machine has room: cast check names every machine tried", () => {
     expect(r!.words).toContain("no machine could check web: this one (its typecheck queue stayed full); no other machine is registered to take it (`cast run hosts` lists none)");
   });
 
+  test("who held a full queue's watchers is a line of its own, never in the stop's words, which the hosts need", async () => {
+    const { deps } = machines([], {});
+    const notes: string[] = [];
+    deps.note = (l) => notes.push(l);
+    const full: ProjectOutcome = { project: "web", failure: new CheckFailure("queue full", "busy", { live: "21 live watchers in 5 trees" }) };
+    const r = await checkRefusedElsewhere("/wt", [full], deps, () => null);
+    expect(notes).toContain("typecheck queue held by 21 live watchers in 5 trees");
+    expect(r!.words).toContain("this one (its typecheck queue stayed full); no other machine");
+  });
+
   test("a host needs at least what its runner admits cast run's check job by, even for a small program", async () => {
     expect(JOB_NEED_GB).toBe(BUILTIN_JOBS.find((j) => j.name === "cast check")!.memoryGb!);
     const { deps, runs } = machines([{ id: "i-3gb", info: info({ memAvailGb: 3 }) }], {});
@@ -336,11 +347,19 @@ describe("no machine has room: cast check names every machine tried", () => {
   });
 });
 
-describe("flow-check stops asking inside Verify's hour", () => {
+describe("flow-check stops asking inside its station's timeout", () => {
   test("its deadline is short of Verify's timeout, so the runner never kills a Check into a 124 that reads as failed", () => {
     const verifyTimeout = Number(/timeout=(\d+)/.exec(checkCast)![1]);
     const script = fs.readFileSync(path.join(import.meta.dir, "../../../scripts/flow-check.sh"), "utf-8");
     expect(Number(/FLOW_CHECK_WAIT_S:-(\d+)/.exec(script)![1])).toBeLessThan(verifyTimeout);
+  });
+
+  test("codecast's change flow lets it wait 3 hours, inside that Check's own timeout, and keep its place in the queue", () => {
+    const change = fs.readFileSync(path.join(import.meta.dir, "../../../.codecast/flows/change.cast"), "utf-8");
+    const [, timeout, wait] = /direct_typecheck \[[^\]]*?timeout=(\d+),\s*script="[^\n]*FLOW_CHECK_WAIT_S=(\d+) /.exec(change)!;
+    expect(Number(timeout)).toBe(3 * 60 * 60);
+    expect(Number(wait)).toBeLessThan(Number(timeout));
+    expect(QUEUE_PLACE_MS).toBeGreaterThan(Number(timeout) * 1000);
   });
 });
 

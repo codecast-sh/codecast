@@ -61,7 +61,7 @@ export const JOB_NEED_GB = BUILTIN_JOBS.find((j) => j.name === "cast check")?.me
 
 /**
  * The time one `cast check --elsewhere` may spend across every host. flow-check.sh asks again while no machine has
- * room, and stops an ask still running at its own deadline inside the Check segment's 3600 s Verify, so the stop
+ * room, and stops an ask still running at its own deadline inside its station's timeout, so the stop
  * names the machines tried rather than the runner killing Verify with a 124 that reads as a failed check.
  */
 export const ELSEWHERE_BUDGET_S = 1200;
@@ -185,7 +185,8 @@ function hereWhy({ kind, detail }: CheckFailure): string {
   }
 }
 
-const MAKE_ROOM = "Free memory on one of them, or add a host with room (`cast run hosts`), then run the check again";
+// Short on purpose: a stop shows 400 characters (runFailure.ts outputSummary), and the hosts come before this.
+const MAKE_ROOM = "Free memory on one of them, or add a host (`cast run hosts`), then check again";
 
 /** The one line a stop shows when no machine gave a verdict: every machine tried, why each gave none, and what to do. */
 export function nowhereWords(projects: string[], tried: Tried[], here: string, remedy = MAKE_ROOM, none = NO_HOST): string {
@@ -289,6 +290,9 @@ export async function checkRefusedElsewhere(
     const busy = refused.some((x) => x.failure.kind === "busy");
     const slow = refused.some((x) => x.failure.kind === "wait-elapsed");
     const whys = [...new Set(refused.map((x) => hereWhy(x.failure)))];
+    const live = refused.find((x) => x.failure.detail.live)?.failure.detail.live;
+    // A line of its own, which flow-check.sh repeats beside its stop: in the stop's one line it pushed the hosts out.
+    if (live) deps.note(`typecheck queue held by ${live}`);
     const here = whys.length === 1 ? whys[0]! : refused.map((x) => `${x.project}: ${hereWhy(x.failure)}`).join(", ");
     // Room mends only what lacked it: each kind of dead watcher keeps the remedy cast check gives for it (summarize).
     const remedies = noRoom || busy || slow ? [MAKE_ROOM] : [];
