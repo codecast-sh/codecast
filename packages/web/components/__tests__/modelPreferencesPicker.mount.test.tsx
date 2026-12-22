@@ -166,11 +166,11 @@ test("Alt+ArrowDown moves a row one place, Alt+ArrowUp back", () => {
   const down = new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true, cancelable: true });
   React.act(() => { row("fable").dispatchEvent(down); });
   expect(down.defaultPrevented).toBe(true);
-  expect(writes.at(-1)).toEqual(["claude", { op: "move", key: "fable", before: "sonnet", shown: ["fable", "opus", "sonnet", "haiku"] }]);
+  expect(writes.at(-1)).toEqual(["claude", { op: "move", key: "fable", before: "sonnet", shown: ["fable", "opus", "sonnet", "haiku"], after: "opus" }]);
   renderMenu();
   expect(keys().filter((k) => k !== "default")).toEqual(["opus", "fable", "sonnet", "haiku"]);
   React.act(() => { row("fable").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true })); });
-  expect(writes.at(-1)).toEqual(["claude", { op: "move", key: "fable", before: "opus", shown: ["opus", "fable", "sonnet", "haiku"] }]);
+  expect(writes.at(-1)).toEqual(["claude", { op: "move", key: "fable", before: "opus", shown: ["opus", "fable", "sonnet", "haiku"], after: null }]);
   renderMenu();
   expect(keys().filter((k) => k !== "default")).toEqual(["fable", "opus", "sonnet", "haiku"]);
 });
@@ -191,7 +191,7 @@ test("dragging a row onto another moves it before or after, by the half it lands
   // jsdom lays nothing out: every box is 0 high at 0, so a pointer below 0 is the lower half.
   fire(row("fable"), "dragover", 0);
   fire(row("fable"), "drop", 0);
-  expect(writes.at(-1)).toEqual(["claude", { op: "move", key: "haiku", before: "fable", shown: ["fable", "opus", "sonnet", "haiku"] }]);
+  expect(writes.at(-1)).toEqual(["claude", { op: "move", key: "haiku", before: "fable", shown: ["fable", "opus", "sonnet", "haiku"], after: null }]);
   renderMenu();
   expect(keys().filter((k) => k !== "default")).toEqual(["haiku", "fable", "opus", "sonnet"]);
   fire(row("opus"), "dragend");
@@ -307,4 +307,18 @@ test("a dynamic client whose person hid every featured model gets Default and th
   expect(keys()).toEqual(["default"]);
   click(document.querySelector<HTMLElement>('button[aria-label="Hidden models"]')!);
   expect(keys().filter((k) => k !== "default").sort()).toEqual([...featured].sort());
+});
+
+test("Alt+ArrowDown on the last starred row moves it below the one under it, as the list showed (the review's steps)", () => {
+  // Opus was moved up once, then Sonnet and Haiku were starred: the list reads Sonnet, Haiku, Opus, Fable.
+  prefer("claude", { starred: ["sonnet", "haiku"], order: ["opus", "fable", "sonnet", "haiku"] });
+  renderMenu();
+  expect(keys()).toEqual(["default", "sonnet", "haiku", "opus", "fable"]);
+  React.act(() => { row("sonnet").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true, cancelable: true })); });
+  renderMenu();
+  expect(keys()).toEqual(["default", "haiku", "sonnet", "opus", "fable"]);
+  // At the end of its group the row has nowhere to go: a press sends nothing.
+  const sent = writes.length;
+  React.act(() => { row("sonnet").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true, cancelable: true })); });
+  expect(writes.length).toBe(sent);
 });

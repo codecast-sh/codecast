@@ -7,9 +7,12 @@ import { readFileSync } from "node:fs";
 // with the viewer's preference and the keys that stay, and the sheet is handed
 // that rail with the client it belongs to. Dropping `pref` or `keep` there
 // leaves every other test green and the person's arrangement ignored on the
-// phone, which is what this fails on. The session header's chip is mounted in
-// components/ModelSwitcherChip.test.tsx.
+// phone, which is what this fails on. Each check names the whole value, never
+// only a word of it: `pref` alone would pass `pref: undefined`.
+// The session header's chip is mounted in components/ModelSwitcherChip.test.tsx,
+// and the session screen's call of it is held here.
 const source = readFileSync(`${import.meta.dir}/../components/session/NewSessionSheet.tsx`, "utf8");
+const sessionScreen = readFileSync(`${import.meta.dir}/../app/session/[id].tsx`, "utf8");
 const squash = (text: string) => text.replace(/\s+/g, " ");
 
 function railCall(): string {
@@ -20,11 +23,9 @@ function railCall(): string {
 
 describe("the new-session sheet draws the model list the person arranged", () => {
   test("the rail is one modelRail call that carries the preference, the keys that stay and the machine's inventory", () => {
-    const call = railCall();
-    expect(call).toMatch(/\bpref\b/);
-    expect(call).toMatch(/\bkeep\b/);
-    expect(call).toMatch(/inventory: inventoryIds/);
-    expect(call).toContain("launch: true");
+    expect(railCall()).toBe("modelRail({ agentType: agentId, launch: true, inventory: inventoryIds, pref, keep })");
+    // The memo recomputes when any of them changes.
+    expect(squash(source)).toContain("[modelCfg, agentId, inventoryIds, pref, keep]");
   });
 
   test("the preference is the viewer's for the picked client, and the session's model and pinned default are kept", () => {
@@ -34,7 +35,9 @@ describe("the new-session sheet draws the model list the person arranged", () =>
   });
 
   test("the inventory is the picked machine's own, through the shared reader", () => {
-    expect(squash(source)).toMatch(/modelInventoryIds\(selectedDevice \? \[selectedDevice\] : \[\], agentId\)/);
+    const flat = squash(source);
+    expect(flat).toContain("const selectedDevice = devices.find((d) => d.device_id === selectedDeviceId);");
+    expect(flat).toContain("modelInventoryIds(selectedDevice ? [selectedDevice] : [], agentId)");
   });
 
   test("no rail or fallback logic of its own is left in the sheet", () => {
@@ -47,6 +50,17 @@ describe("the new-session sheet draws the model list the person arranged", () =>
     const element = squash(source.slice(start, source.indexOf("/>", start)));
     expect(element).toContain("models={rail.models}");
     expect(element).toContain("hidden={rail.hidden}");
-    expect(element).toMatch(/agentType=\{/);
+    expect(element).toContain("agentType={agentId}");
+  });
+});
+
+describe("the session header's chip is told which machine the session runs on", () => {
+  test("ModelSwitcherChip gets the conversation's owner_device_id", () => {
+    const start = sessionScreen.indexOf("<ModelSwitcherChip");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const element = squash(sessionScreen.slice(start, sessionScreen.indexOf("/>", start)));
+    expect(element).toContain("ownerDeviceId={(conversation as any).owner_device_id}");
+    // One call, so a second chip cannot go without it.
+    expect(sessionScreen.split("<ModelSwitcherChip").length).toBe(2);
   });
 });

@@ -87,7 +87,7 @@ test('the pencil opens the arrangement controls, and star, hide and move write t
   expect(writes.map((w) => w[1])).toEqual([
     ['claude', { op: 'star', key: 'sonnet' }],
     ['claude', { op: 'hide', key: 'sonnet' }],
-    ['claude', { op: 'move', key: 'fable', before: 'haiku', shown: ['fable', 'opus', 'haiku'] }],
+    ['claude', { op: 'move', key: 'fable', before: 'haiku', shown: ['fable', 'opus', 'haiku'], after: 'opus' }],
   ]);
 });
 
@@ -133,4 +133,18 @@ test('a sheet opens plain: closing it leaves arranging and the hidden list', () 
   expect(JSON.stringify(tree.toJSON())).not.toContain('Fable');
   press(tool(tree, 'Hidden models'));
   expect(JSON.stringify(tree.toJSON())).toContain('Fable');
+});
+
+test('Move down on the last starred row puts it below the one under it, and is off at the end of the group', () => {
+  // Opus was moved up once, then Sonnet and Haiku starred: the list reads Sonnet, Haiku, Opus, Fable.
+  st().setModelPreference('claude', { op: 'move', key: 'opus', before: 'fable', shown: ['fable', 'opus', 'sonnet', 'haiku'], after: null });
+  st().setModelPreference('claude', { op: 'star', key: 'sonnet' });
+  st().setModelPreference('claude', { op: 'star', key: 'haiku' });
+  const tree = render();
+  expect(labels(tree)).toEqual(['Default', 'Sonnet', 'Haiku', 'Opus', 'Fable']);
+  press(tool(tree, 'Arrange models'));
+  press(tool(tree, 'Move down', 0));
+  expect(labels(tree)).toEqual(['Default', 'Haiku', 'Sonnet', 'Opus', 'Fable']);
+  // Sonnet now ends the starred group: its Move down is off.
+  expect(tool(tree, 'Move down', 1).props.accessibilityState.disabled).toBe(true);
 });

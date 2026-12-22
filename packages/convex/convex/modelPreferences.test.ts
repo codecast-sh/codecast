@@ -9,6 +9,8 @@ import schema from "./schema";
 import { allModules } from "./testModules.testkit";
 import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
+import { AGENT_MODEL_CONFIG, listedModels } from "@codecast/shared/contracts";
+import { applyModelPreference } from "@codecast/shared/contracts/modelPreferences";
 
 async function setup() {
   const t = convexTest(schema, allModules);
@@ -79,6 +81,23 @@ describe("updateModelPreference", () => {
     const order = (await row(me)).model_preferences.claude.order as string[];
     expect(order.indexOf("haiku")).toBeLessThan(order.indexOf("fable"));
     expect(order).toEqual(expect.arrayContaining(["fable", "opus", "sonnet", "haiku"]));
+  });
+
+  test("a move down at the end of the starred group lands where the list showed it, even from a stale device", async () => {
+    const { me, as, row } = await setup();
+    const u = as(me);
+    // Another device did this: Opus up once, then Sonnet and Haiku starred.
+    await send(u, "claude", { op: "move", key: "opus", before: "fable", shown: ["fable", "opus", "sonnet", "haiku"], after: null });
+    await send(u, "claude", { op: "star", key: "sonnet" });
+    await send(u, "claude", { op: "star", key: "haiku" });
+    // This device saw Sonnet, Haiku, Opus, Fable and moved Sonnet down: below Haiku, and the unstarred rows stay put.
+    await send(u, "claude", { op: "move", key: "sonnet", before: "opus", shown: ["sonnet", "haiku", "opus", "fable"], after: "haiku" });
+    const pref = (await row(me)).model_preferences.claude;
+    const listed = applyModelPreference(listedModels(AGENT_MODEL_CONFIG.claude), pref).listed.map((m) => m.key);
+    expect(listed).toEqual(["default", "haiku", "sonnet", "opus", "fable"]);
+    // An older client sends `before` alone: it is accepted, and keeps the order it always had.
+    await send(u, "claude", { op: "move", key: "fable", before: "opus", shown: ["haiku", "sonnet", "opus", "fable"] });
+    expect(applyModelPreference(listedModels(AGENT_MODEL_CONFIG.claude), (await row(me)).model_preferences.claude).listed.map((m) => m.key)).toEqual(["default", "haiku", "sonnet", "fable", "opus"]);
   });
 
   test("a person writes only their own row", async () => {
