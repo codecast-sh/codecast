@@ -152,8 +152,9 @@ async function taskByExternal(ctx: any, provider: string, id: string, workspace?
   const rows = ctx.db
     .query("tasks")
     .withIndex("by_external", (q: any) => q.eq("external.provider", provider).eq("external.id", id));
-  if (!workspace || !adapterFor(provider as any).idsSharedAcrossWorkspaces) return await rows.first();
-  return (await rows.collect()).find((t: any) => t.workspace === workspace) ?? null;
+  if (!adapterFor(provider as any).idsSharedAcrossWorkspaces) return await rows.first();
+  // With no workspace to say whose it is, an id that several workspaces may hold names none of them.
+  return workspace ? (await rows.collect()).find((t: any) => t.workspace === workspace) ?? null : null;
 }
 
 /**
@@ -526,6 +527,9 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   const { issue } = args;
   const now = Date.now();
   const source: SourceDoc | null = args.source_id ? await ctx.db.get(args.source_id) : null;
+  // A source removed while its pull or delivery was running is no workspace to read into: the lookup by id alone would take the
+  // first task with that id in any workspace (a team that synced the project before and removed it holds one).
+  if (args.source_id && !source) return { skipped: "no_source" };
   let task = await taskByExternal(ctx, issue.provider, issue.id, source?.workspace);
   let created = false;
   let diff: TaskDiff = {};
