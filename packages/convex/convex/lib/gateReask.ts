@@ -50,6 +50,10 @@ function sinceLine(text: string): string {
   return line.length > SINCE_CHARS ? `${line.slice(0, SINCE_CHARS - 1).trimEnd()}…` : line;
 }
 
+function recentStops(lines: readonly string[] = []) {
+  return [...new Set(lines.map(sinceLine).filter(Boolean))].slice(-REASK_SINCE_MAX);
+}
+
 /**
  * The line a re-asked card opens with: who answered what on which card, whether that was an earlier run, and the stops
  * the run reported since. Null when the gate was never answered before.
@@ -66,7 +70,7 @@ export function reaskNote(
   const reference = `${args.who ?? "A person"} ${said} on ${card}`;
   if (args.format === "reference") return `Previous decision · ${reference}.`;
   const head = `**Asked again.** ${reference}${earlierRun}, and the run came back to this question.`;
-  const since = [...new Set((args.since ?? []).map(sinceLine).filter(Boolean))].slice(-REASK_SINCE_MAX);
+  const since = recentStops(args.since);
   if (!since.length) return head;
   return `${head} Since then:\n${since.map((s) => `- ${s}`).join("\n")}`;
 }
@@ -78,14 +82,22 @@ export async function gateReaskNote(
   nodeId: string,
   askerConversationId: Id<"conversations"> | null | undefined,
   since: ReadonlyArray<string> | undefined,
-  format: "full" | "reference" = "full",
 ): Promise<string | null> {
   const previous = await previousGateAnswer(ctx, run, nodeId, askerConversationId);
-  if (!previous) return null;
+  return previous && formatReask(ctx, run._id, previous, "full", since);
+}
+
+async function formatReask(
+  ctx: Ctx,
+  runId: Id<"workflow_runs">,
+  previous: Doc<"session_decisions">,
+  format: "reference" | "full",
+  since?: readonly string[],
+) {
   const whoId = (previous as any).answered_by?.id ?? previous.resolved_by;
   const user = whoId ? await ctx.db.get(whoId).catch(() => null) : null;
   const who = (user?.name as string | undefined)?.trim() || null;
-  return reaskNote(previous, { runId: run._id, who, since, format });
+  return reaskNote(previous, { runId, who, since, format });
 }
 
 // Preserve the presenter's opening and keep the earlier answer reachable without copying runner logs.
@@ -93,12 +105,14 @@ export async function adoptedReask(
   ctx: Ctx,
   run: Pick<Doc<"workflow_runs">, "_id" | "task_id" | "workflow_id">,
   nodeId: string,
-  card: Pick<Doc<"session_decisions">, "_id" | "status" | "context_md" | "conversation_id">,
+  card: Pick<Doc<"session_decisions">, "_id" | "status" | "context_md" | "conversation_id" | "reask">,
   since: ReadonlyArray<string> | undefined,
-): Promise<{ context_md?: string }> {
-  if (card.status !== "pending" || card.context_md?.startsWith("**Asked again.**")) return {};
-  const note = await gateReaskNote(ctx, run, nodeId, card.conversation_id, since, "reference");
+): Promise<Pick<Doc<"session_decisions">, "context_md" | "reask">> {
+  if (card.status !== "pending" || card.reask || card.context_md?.startsWith("**Asked again.**")) return {};
+  const previous = await previousGateAnswer(ctx, run, nodeId, card.conversation_id);
+  if (!previous) return {};
+  const note = await formatReask(ctx, run._id, previous, "reference");
   const body = card.context_md?.trim();
   if (!note || body?.endsWith(note)) return {};
-  return { context_md: [body, note].filter(Boolean).join("\n\n") };
+  return { reask: { previous: previous.short_id, since: recentStops(since) }, context_md: [body, note].filter(Boolean).join("\n\n") };
 }

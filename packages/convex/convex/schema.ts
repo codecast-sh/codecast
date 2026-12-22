@@ -5286,6 +5286,7 @@ export default defineSchema({
     question: v.string(),
     // Markdown: the reasoning, the tradeoff, what happens under each choice.
     context_md: v.optional(v.string()),
+    reask: v.optional(v.object({ previous: v.optional(v.string()), since: v.array(v.string()) })),
     kind: v.optional(
       v.union(v.literal("single"), v.literal("multi"), v.literal("rank"), v.literal("form"))
     ),
