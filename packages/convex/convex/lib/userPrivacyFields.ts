@@ -5,8 +5,11 @@ import { v } from "convex/values";
  * its line pin. Spread into the `users` table.
  */
 export const userPrivacyFields = {
-  // Keep this person's email to themselves: nobody else is sent it, nor the part
-  // before the @, except the admins of a team on that team's own page
-  // (lib/personNaming.ts). Absent is off, so existing rows need no migration.
+  // Keep this person's email to themselves. The setting is stored, and the helper
+  // (lib/personNaming.ts) honors it: it gives the address and the part before the
+  // @ to no one but the person and the admins of a team on that team's own page.
+  // Queries that still read the address off the row do not honor it yet; they are
+  // listed in emailLeaks.guard.test.ts and move onto the helper in the surfaces PR.
+  // Absent is off, so existing rows need no migration.
   hide_email: v.optional(v.boolean()),
 };
