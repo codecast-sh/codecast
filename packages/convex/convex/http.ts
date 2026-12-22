@@ -342,6 +342,7 @@ http.route({
 // handler.
 // Kaneo project webhooks: signed per source, verified by the Kaneo adapter, then a nudge to read the task again (lib/kaneoHttp.ts).
 http.route({ path: "/api/webhooks/kaneo", method: "POST", handler: lazyHttp(async () => (await import("./lib/kaneoHttp")).kaneoWebhook) });
+http.route({ path: "/api/webhooks/jira", method: "POST", handler: lazyHttp(async () => (await import("./lib/jiraHttp")).jiraWebhook) });
 http.route({ path: "/api/webhooks/sentry", method: "POST", handler: lazyHttp(async () => (await import("./lib/sentryHttp")).sentryWebhook) });
 // Stripe: plans, top-ups and renewals onto the wallet (billing.ts).
 http.route({ path: STRIPE_WEBHOOK_PATH, method: "POST", handler: lazyHttp(async () => (await import("./billing")).stripeWebhook) });

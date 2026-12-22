@@ -22,6 +22,7 @@ import { adapterFor } from "./lib/issueProviders";
 import { readKaneoTask } from "./lib/issueProviders/kaneo";
 import { goneIssue } from "./lib/issueProviders/kaneoMapping";
 import { lookAtTask } from "./lib/issueProviders/kaneoApi";
+import { goneJiraIssue } from "./lib/issueProviders/jiraMapping";
 import type { NormalizedIssue } from "./lib/issueMapping";
 import type { ProviderConn } from "./lib/issueProviders/types";
 import { connectionSecretsKey, encryptConnectionSecret, TOKEN_CONNECTIONS_NOT_CONFIGURED } from "./tokenConnectors";
@@ -47,20 +48,20 @@ export const HELD_TASKS_MAX = 1000;
 
 /** What the route needs to judge a delivery: the source's project and its secret, still encrypted. */
 export const webhookTarget = internalQuery({
-  args: { source: v.string() },
+  args: { source: v.string(), provider: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const id = ctx.db.normalizeId("issue_sync_sources", args.source);
     const source = id ? await ctx.db.get(id) : null;
-    if (!source || source.provider !== "kaneo") return null;
+    if (!source || source.provider !== (args.provider ?? "kaneo")) return null;
     return { source_id: source._id, project_id: source.external_id, secret_enc: source.webhook_secret_enc ?? null };
   },
 });
 
 export const sourceForDelivery = internalQuery({
-  args: { source_id: v.id("issue_sync_sources") },
+  args: { source_id: v.id("issue_sync_sources"), provider: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const source = await ctx.db.get(args.source_id);
-    return source?.provider === "kaneo" ? source : null;
+    return source?.provider === (args.provider ?? "kaneo") ? source : null;
   },
 });
 
@@ -247,6 +248,39 @@ export const onKaneoDelivery = internalAction({
   },
 });
 
+/* ---------------- Jira ----------------
+ * Jira deliveries are handled in lib/issueProviders/jiraWebhook.ts. The functions are here because a
+ * Convex function needs a module the generated api lists, and this one already serves every provider's
+ * per-source webhook (the secret, below, is the same for both). */
+
+/** Stamp a source as heard from, once a minute at most: a Jira delivery keeps no row of its own. */
+export const heardFrom = internalMutation({
+  args: { source_id: v.id("issue_sync_sources") },
+  handler: async (ctx, args) => {
+    const source = await ctx.db.get(args.source_id);
+    if (source && !(Date.now() - (source.last_webhook_at ?? 0) < HEALTH_STAMP_MS)) await stampInboundHealth(ctx, source as unknown as SourceDoc, Date.now());
+  },
+});
+
+/** The issue a Jira id stands for, as the issue we hold marked as gone, with the source that holds it. Null when we hold none. */
+export const heldJiraIssue = internalQuery({
+  args: { issue_id: v.string() },
+  handler: async (ctx, args): Promise<{ source_id?: string; issue: NormalizedIssue } | null> => {
+    const task = await ctx.db
+      .query("tasks")
+      .withIndex("by_external", (q) => q.eq("external.provider", "jira").eq("external.id", args.issue_id))
+      .first();
+    if (!task?.external) return null;
+    return { source_id: task.external.source_id ? String(task.external.source_id) : undefined, issue: goneJiraIssue(task) };
+  },
+});
+
+export const onJiraDelivery = internalAction({
+  args: { source_id: v.id("issue_sync_sources"), event: v.string(), issue_id: v.string(), comment_id: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ skipped?: string; applied?: boolean; error?: string }> =>
+    await (await import("./lib/issueProviders/jiraWebhook")).handleJiraDelivery(ctx, args),
+});
+
 /* ---------------- The webhook's secret ---------------- */
 
 /**
@@ -278,7 +312,8 @@ export const setupWebhook = action({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
     await ctx.runQuery(internal.issueSync.assertSourceAccess, { user_id: userId, id: args.source_id });
-    const source: any = await ctx.runQuery(refs().sourceForDelivery, { source_id: args.source_id });
+    const source: any = (await ctx.runQuery(refs().sourceForDelivery, { source_id: args.source_id }))
+      ?? (await ctx.runQuery(refs().sourceForDelivery, { source_id: args.source_id, provider: "jira" }));
     if (!source) return { error: "Only a Kaneo project has a webhook" };
     const key = connectionSecretsKey();
     if (!key) return { error: TOKEN_CONNECTIONS_NOT_CONFIGURED };
@@ -290,6 +325,6 @@ export const setupWebhook = action({
       source_id: args.source_id, enc: await encryptConnectionSecret(secret, key), by: userId, ...(args.rotate ? { rotate: true } : {}),
     });
     if (!stored) return { error: "A webhook is already set up: rotate it to get a new secret", code: "already_set" };
-    return { url: `${site}/api/webhooks/kaneo?source=${args.source_id}`, secret };
+    return { url: `${site}/api/webhooks/${source.provider}?source=${args.source_id}`, secret };
   },
 });
