@@ -13,6 +13,8 @@ import { buildCargo, projectAction } from "./syncLog";
 setDefaultTimeout(120_000);
 
 const PROFILE = { claude_profile: "claude-go", claude_profile_model: "glm-5.4" };
+// The account a session runs on is named for the login's address, so it goes the same way.
+const ACCOUNT = { cc_account: "ann.lee", codex_account: "ann.lee" };
 
 describe("conversationForAccess", () => {
   const conversation = { _id: "c", title: "x", ...PROFILE };
@@ -111,5 +113,28 @@ describe("the sync log's projection of a profile conversation", () => {
   test("other tables keep their fields for everyone", () => {
     const row = { ...logged(true), entity_type: "tasks", patch: { claude_profile: "kept" } };
     expect(projectAction(row, mate).patch).toEqual({ claude_profile: "kept" });
+  });
+});
+
+describe("the account a session runs on (a profile named for the login's address)", () => {
+  test("only the owner's copy of a conversation carries it", () => {
+    const conversation = { _id: "c", title: "x", ...ACCOUNT };
+    expect(conversationForAccess(conversation, "owner")).toMatchObject(ACCOUNT);
+    for (const access of ["team", "summary", "shared"] as const) {
+      const seen = conversationForAccess(conversation, access) as Record<string, unknown>;
+      expect(seen).not.toHaveProperty("cc_account");
+      expect(seen).not.toHaveProperty("codex_account");
+    }
+  });
+
+  test("a teammate's sync-log cargo carries neither, and the owner's carries both", () => {
+    const row: any = {
+      position: 1, entity_type: "conversations", entity_id: "c1", op: "upsert", access_owner: "owner", access_grants: ["team:t1"], full: true,
+      patch: buildCargo("conversations", { _id: "c1", title: "x", user_id: "owner", ...ACCOUNT }, { full: true }).patch,
+    };
+    const seen = projectAction(row, { userId: "mate", heldKeys: new Set(["user:mate", "team:t1"]) });
+    expect(seen.patch).not.toHaveProperty("cc_account");
+    expect(seen.patch).not.toHaveProperty("codex_account");
+    expect(projectAction(row, { userId: "owner", heldKeys: new Set(["user:owner"]) }).patch).toMatchObject(ACCOUNT);
   });
 });
