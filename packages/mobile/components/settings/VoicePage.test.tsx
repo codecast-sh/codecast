@@ -39,10 +39,15 @@ let storeState: any = {};
 const listeners = new Set<() => void>();
 const setStore = (next: any) => { storeState = { ...storeState, ...next }; listeners.forEach((l) => l()); };
 const writes: boolean[] = [];
+const readWrites: string[] = [];
 mock.module('@codecast/web/store/inboxStore', () => {
   const useInboxStore = (selector: (s: any) => unknown) =>
     React.useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => selector(storeState));
   useInboxStore.getState = () => ({
+    setReadAloud: async (mode: string) => {
+      readWrites.push(mode);
+      setStore({ currentUser: { ...storeState.currentUser, read_aloud: mode === 'off' ? undefined : mode } });
+    },
     setDictationEnabled: async (v: boolean) => {
       writes.push(v);
       setStore({ currentUser: { ...storeState.currentUser, dictation_enabled: v } });
@@ -62,6 +67,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   writes.length = 0;
+  readWrites.length = 0;
   storeState = { currentUser: { _id: 'u1', dictation_enabled: true }, teams: [] };
 });
 
@@ -94,4 +100,18 @@ test('no blocking team: the ordinary line, and it follows the teams live', async
   expect(m.line()).toBe(dictationTeamBlock([CLINIC])!);
   await TestRenderer.act(async () => setStore({ teams: [] }));
   expect(m.line()).toBe('A mic in the message boxes types what you say.');
+});
+
+test('Read aloud and Read new replies are two switches: off by default, the second needs the first, off clears both', async () => {
+  const m = await mount();
+  const toggle = (label: string) => m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === label)[0]!;
+  expect([toggle('Read aloud').props.value, toggle('Read new replies').props.value, toggle('Read new replies').props.disabled]).toEqual([false, false, true]);
+  await TestRenderer.act(async () => { toggle('Read aloud').props.onValueChange(true); });
+  expect([readWrites, toggle('Read aloud').props.value, toggle('Read new replies').props.value, toggle('Read new replies').props.disabled]).toEqual([['on'], true, false, false]);
+  await TestRenderer.act(async () => { toggle('Read new replies').props.onValueChange(true); });
+  expect([readWrites, toggle('Read new replies').props.value]).toEqual([['on', 'auto'], true]);
+  await TestRenderer.act(async () => { toggle('Read new replies').props.onValueChange(false); });
+  expect(readWrites).toEqual(['on', 'auto', 'on']);
+  await TestRenderer.act(async () => { toggle('Read aloud').props.onValueChange(false); });
+  expect([readWrites.at(-1), toggle('Read aloud').props.value, toggle('Read new replies').props.value]).toEqual(['off', false, false]);
 });

@@ -3,7 +3,7 @@
 // named, how much it holds, and a way to delete it. The switches have one home
 // each, currentUser.dictation_enabled and currentUser.voice_id_enabled; the
 // counts are the myVoiceprint singleton. All are written on the store's draft,
-// so a flip or a delete shows in the same tick (setDictationEnabled,
+// so a flip or a delete shows in the same tick (setDictationEnabled, setReadAloud,
 // setVoiceIdEnabled, deleteMyVoiceprints).
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
@@ -20,7 +20,7 @@ import { useSettingsUser } from './SettingsPages';
 import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, settingsStyles } from './SettingsUI';
 
 export function voiceDetail(user: any): string {
-  const on = [user?.dictation_enabled === true && 'Dictation', !!user?.voice_id_enabled && 'Recognition'].filter(Boolean);
+  const on = [user?.dictation_enabled === true && 'Dictation', !!user?.read_aloud && 'Read aloud', !!user?.voice_id_enabled && 'Recognition'].filter(Boolean);
   return on.length ? on.join(', ') : 'Off';
 }
 
@@ -38,6 +38,10 @@ export function VoicePage() {
   // stays the person's own, so it keeps working and the line says why.
   const dictationBlocked = useInboxStore(vendorBlockOf);
   const setDictation = (v: boolean) => void useInboxStore.getState().setDictationEnabled(v).catch(failed);
+
+  // Two switches: the action on a reply, and reading new replies as they arrive (which needs the first).
+  const readAloud = user?.read_aloud === 'on' || user?.read_aloud === 'auto' ? (user.read_aloud as 'on' | 'auto') : null;
+  const setReadAloud = (mode: 'off' | 'on' | 'auto') => void useInboxStore.getState().setReadAloud(mode).catch(failed);
 
   const set = (v: boolean) => void useInboxStore.getState().setVoiceIdEnabled(v).catch(failed);
   const flip = (v: boolean) => {
@@ -70,6 +74,10 @@ export function VoicePage() {
     <SettingsScroll>
       <SettingsGroup footnote={dictationBlocked ?? 'A mic in the message boxes types what you say.'}>
         <ToggleRow label="Dictation" value={dictation} onValueChange={setDictation} />
+      </SettingsGroup>
+      <SettingsGroup>
+        <ToggleRow label="Read aloud" value={readAloud !== null} onValueChange={(v) => setReadAloud(v ? 'on' : 'off')} />
+        <ToggleRow label="Read new replies" value={readAloud === 'auto'} disabled={readAloud === null} onValueChange={(v) => setReadAloud(v ? 'auto' : 'on')} />
       </SettingsGroup>
       <SettingsGroup footnote="Stores samples of your voice. Only you see them.">
         <ToggleRow label="Recognize my voice" value={on} onValueChange={flip} />
