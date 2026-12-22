@@ -46,8 +46,8 @@ export const BLANK_START_HOLD_RECHECK_MS = 5 * 60_000;
 export class BlankStartHoldError extends Error {
   readonly holdReason: string;
   readonly recheckMs = BLANK_START_HOLD_RECHECK_MS;
-  constructor(agent: string, why = `no ${agent} session to resume on this machine`) {
-    const reason = `${why}; start the conversation again to send it`;
+  constructor(agent: string, why = `no ${agent} session to resume on this machine`, next = "start the conversation again to send it") {
+    const reason = `${why}; ${next}`;
     super(reason);
     this.holdReason = reason;
   }
