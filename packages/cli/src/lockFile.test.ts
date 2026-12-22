@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { spawn } from "child_process";
-import { acquireFileLock, withFileLockSync } from "./lockFile.js";
+import { acquireFileLock, type LockWaitError, withFileLockSync } from "./lockFile.js";
 
 // The lock's whole job is exclusivity, and the way it used to lose it was
 // subtle: create/write/close is three syscalls, so the winner of the O_EXCL
@@ -255,4 +255,70 @@ describe("reclaiming an abandoned lock", () => {
       expect(fs.existsSync(`${lock}.violations`)).toBe(false);
     }, 120_000);
   }
+});
+
+// A deploy's typecheck ended on "was left by a holder that is gone and could not be reclaimed" about a lock that had
+// only been released (ct-116828): the message sent people looking for a stuck file that was not there.
+describe("what a wait that failed says", () => {
+  const held = (at = Date.now()) => JSON.stringify({ pid: process.pid, at });
+  /** Every create of the lock runs `onCreate` with its number in place of the real one. */
+  const creates = (onCreate: (n: number) => void) => {
+    const realOpen = fs.openSync as (...a: unknown[]) => number;
+    let n = 0;
+    return spyOn(fs, "openSync").mockImplementation(((file: fs.PathLike, ...rest: unknown[]) => {
+      if (String(file) === lock) onCreate(++n);
+      return realOpen(file, ...rest);
+    }) as typeof fs.openSync);
+  };
+  const refuse = (code: string) => { throw Object.assign(new Error(`${code}: refused`), { code }); };
+  const failure = async (waitMs: number) => (await acquireFileLock(lock, { waitMs }).then(() => null, (e) => e)) as LockWaitError;
+
+  it("takes a lock that is free at the deadline, however often it was found free before", async () => {
+    // Free, then held past the deadline, then free again as the waiter looks for the last time.
+    const spy = creates((n) => {
+      if (n === 1 || n === 3) { fs.rmSync(lock, { force: true }); refuse("EEXIST"); }
+      if (n === 2) fs.writeFileSync(lock, held());
+    });
+    try {
+      (await acquireFileLock(lock, { waitMs: 200 }))();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("free, but others took it first every time", async () => {
+    const spy = creates(() => refuse("EEXIST"));
+    try {
+      const err = await failure(100);
+      expect(err.message).toMatch(/x\.lock is free now, but other processes took it first each time/);
+      expect(err.message).not.toMatch(/holder that is gone|remove/);
+      expect(err.state).toBe("gone");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("held: how long this holder has had it, apart from how long the waiter waited", async () => {
+    fs.writeFileSync(lock, held(Date.now() - 20_000));
+    const err = await failure(50);
+    expect(err.message).toMatch(new RegExp(`pid ${process.pid}\\) has held .*x\\.lock for 20s; gave up after waiting 0s`));
+    expect(err.state).toBe("held");
+  });
+
+  it.skipIf(process.getuid?.() === 0)("a directory that cannot be written ends the wait in seconds, a dead holder's lock in it included", async () => {
+    for (const left of [null, JSON.stringify({ pid: DEAD_PID, at: Date.now() })]) {
+      if (left) fs.writeFileSync(lock, left);
+      fs.chmodSync(dir, 0o555);
+      const began = Date.now();
+      try {
+        const err = await failure(30_000);
+        expect(err.message).toMatch(/x\.lock cannot be created: EACCES/);
+        expect(err.state).toBe("refused");
+        expect(() => withFileLockSync(lock, () => 7, { waitMs: 30_000 })).toThrow(/cannot be created: EACCES/);
+        expect(Date.now() - began).toBeLessThan(15_000);
+      } finally {
+        fs.chmodSync(dir, 0o755);
+      }
+    }
+  }, 60_000);
 });
