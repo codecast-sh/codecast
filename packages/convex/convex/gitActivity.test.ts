@@ -118,9 +118,10 @@ describe("gitActivity.recordLocal", () => {
     const ctx = context();
     await record(ctx, [
       { kind: "checkout", old_sha: OLD, new_sha: SHA, at: 2, actor_name: "A", actor_email: "a@x", message: "moving from main to feat/x", from_ref: "main", to_ref: "feat/x", ref: "feat/x" },
-      { kind: "push", old_sha: OLD, new_sha: SHA, at: 3, actor_name: "A", actor_email: "a@x", message: "", ref: "feat/x", commits_count: 3 },
+      { kind: "push", old_sha: OLD, new_sha: SHA, at: 3, actor_name: "A", actor_email: "a@x", message: "", ref: "feat/x", commits_count: 3, conversation_id: "conv" },
     ]);
     expect(ctx.db._tables.commits).toHaveLength(0);
+    expect(ctx.db._tables.external_events[1].conversation_id).toBe("conv");
     expect(ctx.db._tables.external_events.map((e: any) => [e.kind, e.title])).toEqual([
       ["checkout", "switched to feat/x from main"],
       ["push", "pushed feat/x (3 commits)"],

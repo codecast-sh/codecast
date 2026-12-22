@@ -43,6 +43,7 @@ import { ownLinesOf } from "./ownLines.js";
 import { shippingUnpushed, unpushedCommits } from "./unpushedCommits.js";
 import { worktreeMovedWords } from "@codecast/shared/contracts/runRestart";
 import { reclaimMovedWorktree } from "./movedWorktree.js";
+import { nothingToFreeze, onNoBranchWords } from "./freezeChecks.js";
 export { resumeAfterFix } from "./movedWorktree.js";
 import type { RunHands } from "../lineTrialBranch.js";
 export { frozenChangeContext, sessionMatches, writeFrozenChange, type FrozenChange } from "./flowChangeFile.js";
@@ -213,7 +214,8 @@ export async function previewSessionChange(root: string, session: string, only?:
  */
 export async function freezeSessionChange(root: string, session: string, opts: { branch: string; worktree: string; title?: string | null; only?: ReadonlyArray<string> | null; fetched?: boolean; wroteSince?: number; keep?: ReadonlyArray<string>; claimed?: ReadonlyMap<string, string>; branchWas?: string }): Promise<FrozenChange> {
   const { frozen, upstream, session: id, conversation, paths, shared, held, leftOut, landed } = await previewSessionChange(root, session, opts.only, { fetch: !opts.fetched, wroteSince: opts.wroteSince, keep: opts.keep, claimed: opts.claimed });
-  if (!paths.length) throw new Error(`Session ${id} wrote nothing here that can go in a change${held.length ? ` (held: ${held.map((h) => `${h.path}, ${h.why}`).join("; ")})` : ""}${leftOut.length ? ` (left out: ${leftOut.map((l) => `${l.path}, ${l.why}`).join("; ")})` : ""}`);
+  const nothing = nothingToFreeze({ session: id, paths, held, leftOut });
+  if (nothing) throw new Error(nothing);
   const cut = await cutChange(root, frozen, upstream, [{ message: defaultMessage(opts.title ?? null, paths), paths }], opts.branch, opts.branchWas);
   return {
     source: "session", session: id, ...(conversation ? { conversation } : {}), ...cut, ...(landed ? { landed } : {}), branch: opts.branch, worktree: opts.worktree, paths, shared, held, ...(leftOut.length ? { left_out: leftOut } : {}),
@@ -356,7 +358,7 @@ export async function fetchBranch(root: string, branch: string): Promise<string>
 export async function putChangeInWorktree(repo: string, slug: string, earlier: string | null, change: Pick<FrozenChange, "branch" | "tip">, task: string, acquire: () => Promise<void>, hands?: RunHands): Promise<void> {
   const on = earlier ? await gitTry(earlier, ["symbolic-ref", "--quiet", "--short", "HEAD"]) : null;
   if (earlier && on !== change.branch) {
-    if (!on) throw new Error(`The run's worktree ${earlier} is on no branch, so it cannot go onto the change's branch ${change.branch}: keep what it holds on a branch, release it (cast ws destroy ${slug}), then run this change again`);
+    if (!on) throw new Error(onNoBranchWords(slug, earlier, change.branch));
     const { freeBranch } = await import("../lineTrialBranch.js");
     const freed = await freeBranch(repo, slug, on, task, hands);
     if (freed?.committed) console.error(`Committed what an earlier run left uncommitted in ${earlier} onto ${on} as ${(await git(repo, ["rev-parse", on])).slice(0, 10)}, and released that worktree for ${change.branch}`);
