@@ -4,8 +4,8 @@
 // one across windows.
 import { createReadAloud, READ_ALOUD_IDLE, type ReadAloud, type ReadAloudRequest, type ReadAloudState } from "@codecast/shared/contracts/readAloudPlayer";
 import { dictationRunning } from "@codecast/shared/contracts/dictation";
-import { walkieCallState } from "../calls/walkie";
-import { microphoneBusyElsewhere, microphoneBusyForSpeech, onMicrophoneClaimed } from "../dictation/crossWindow";
+import { getWalkieStatus, walkieCallState } from "../calls/walkie";
+import { DICTATION_RECORDING_BUSY, holdsMicrophoneAgainstSpeechWhile, microphoneBusyElsewhere, microphoneBusyForSpeech, onMicrophoneClaimed } from "../dictation/crossWindow";
 import { claimVoiceAcrossWindows, listenForClaims } from "./crossWindow";
 import { webReadAloudHost, type ConvexAction } from "./host";
 import { placeShown } from "./place";
@@ -33,6 +33,9 @@ export const READ_ALOUD_DICTATING = "Not while dictating";
 
 /** The one line shown when anything else has the microphone open (a recording, a voice message, another window). */
 export const READ_ALOUD_MIC_BUSY = "Not while the microphone is in use";
+
+// A hold-to-talk message being sent here has the microphone: a read pressed in another window is refused.
+holdsMicrophoneAgainstSpeechWhile(() => (getWalkieStatus().sending ? DICTATION_RECORDING_BUSY : null));
 
 /** Whether the person is in a huddle here: connecting or connected, muted or not. */
 function readAloudCallBusy(): boolean {
