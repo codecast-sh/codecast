@@ -11,16 +11,19 @@
  *
  * So the run's runner, on the machine its hand runs on, records which worktree the hand runs in as soon as it spawns
  * it (runner.ts spawnHand), as a start does before making one; a start that cannot make it is refused; and a delivery
- * or resume never runs that conversation anywhere but inside that worktree: it holds the message until the
- * conversation is started again.
+ * or resume never runs that conversation anywhere but inside that worktree. A resume that finds the worktree gone makes
+ * it again at the same path, on its own branch when that is still there (isolatedResumeCwd); a delivery to a
+ * conversation that never started holds the message until it is started.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
 import { diskFullFailReason } from "./diskFull.js";
+import { folderFetchGate } from "./folderFetchGate.js";
 import { writeFileAtomic } from "./fsAtomic.js";
 import { execFileSync } from "./proc.js";
-import { ownCheckout, type WorktreeResult } from "./worktreeLegacy.js";
+import { WORKTREES_DIR } from "./workspace/trash.js";
+import { halfMadeWorktree, ownCheckout, type WorktreeResult } from "./worktreeLegacy.js";
 
 /** A start this old no longer holds its conversation: any later start records it again. */
 const KEEP_MS = 30 * 86_400_000;
@@ -89,6 +92,82 @@ export async function isolatedWorktree(
 export function blankStartRefusal(conversationId: string): string | null {
   const name = isolatedStartOf(conversationId);
   return name ? `it runs only in its worktree ${name}, which a delivery cannot make` : null;
+}
+
+/**
+ * Where a resume placed at `local` runs `conversationId`: there, unless an isolated start gave it a worktree. Then only
+ * inside that worktree, made again by `create` when it is gone whole from where the session ran (`recorded`); null when
+ * it cannot be. Refusing instead left the session unreachable for good: the disk sweep took jx7f43r's worktree on
+ * 2026-12-21, and seven messages to it failed about 4,500 deliveries in five hours. Deliveries retry every few seconds
+ * and a failed attempt can hold the daemon for five, so a conversation's resumes share one attempt, and a failed one is
+ * not made again for a minute (remakeFailure says why it failed).
+ */
+export async function isolatedResumeCwd(
+  conversationId: string | undefined,
+  recorded: string | undefined,
+  local: string,
+  create: CreateWorktree,
+  log: (line: string) => void,
+): Promise<string | null> {
+  // Before the look at the folder: a tree still being set up already looks whole to git.
+  const running = conversationId ? remakes.get(conversationId) : undefined;
+  if (running) return running;
+  if (resumableIn(conversationId, local)) {
+    if (conversationId) forgetRemakeFailure(conversationId);
+    return local;
+  }
+  const name = conversationId ? isolatedStartOf(conversationId) : null;
+  if (!conversationId || !name || !recorded) return null;
+  const at = `${path.sep}${path.join(WORKTREES_DIR, name)}`;
+  const end = recorded.indexOf(at) + at.length;
+  // Only the tree the session itself recorded.
+  if (end < at.length || (recorded.length > end && recorded[end] !== path.sep)) return null;
+  const repoRoot = recorded.slice(0, end - at.length);
+  if (ownCheckout(recorded.slice(0, end))) {
+    // Its worktree stands whole, so there is nothing to make: this resume was pointed somewhere else, and is refused.
+    forgetRemakeFailure(conversationId);
+    return null;
+  }
+  if (remakeFailures.blocked(remakeKey(conversationId)) || !ownCheckout(repoRoot)) return null;
+  log(`[WORKTREE] ${name} is gone and ${conversationId.slice(0, 12)} runs only there; making it again`);
+  const run = remakeWorktree(repoRoot, name, create)
+    .catch((err) => ({ error: err instanceof Error ? err.message : String(err) }))
+    .then((made) => {
+      const cwd = "error" in made ? null : fs.existsSync(recorded) ? recorded : made.worktreePath;
+      if (cwd && resumableIn(conversationId, cwd)) {
+        forgetRemakeFailure(conversationId);
+        return cwd;
+      }
+      const said = "error" in made ? made.error : `git does not see ${made.worktreePath} as its worktree`;
+      const why = diskFullFailReason(repoRoot, said) ?? said;
+      remakeFailures.fail(remakeKey(conversationId), `This session runs only in its own worktree ${name}, which is gone and could not be made again: ${why}`);
+      log(`[WORKTREE] could not make ${name} again: ${why}`);
+      return null;
+    })
+    .finally(() => remakes.delete(conversationId));
+  remakes.set(conversationId, run);
+  return run;
+}
+
+type CreateWorktree = (repoRoot: string, name: string) => Promise<WorktreeResult | { error: string }>;
+
+const remakes = new Map<string, Promise<string | null>>();
+const remakeFailures = folderFetchGate(60_000);
+const remakeKey = (conversationId: string) => `${conversationId}\0worktree`;
+
+/** Why the conversation's worktree could not be made again, for the refusal its person reads. */
+export const remakeFailure = (conversationId: string): string | undefined => remakeFailures.reason(remakeKey(conversationId));
+/** Let the next resume try again at once (an explicit restart). */
+export const forgetRemakeFailure = (conversationId: string): void => remakeFailures.forgetConversation(conversationId);
+
+/** The removed worktree `name` made again: on its own branch with its commits, or a new branch when none is left. */
+async function remakeWorktree(repoRoot: string, name: string, create: CreateWorktree): Promise<WorktreeResult | { error: string }> {
+  const tree = path.join(repoRoot, WORKTREES_DIR, name);
+  if (fs.existsSync(tree)) return { error: halfMadeWorktree(tree, name) };
+  const branch = `codecast/${name}`;
+  const { branchForRemovedTree } = await import("./workflow/runWorktree.js");
+  if ((await branchForRemovedTree(repoRoot, branch)) === "taken") return { error: `its branch ${branch} is checked out in another worktree` };
+  return create(repoRoot, name);
 }
 
 /** Whether a resume may run `conversationId` in `cwd`: inside its own whole worktree, for one an isolated start gave one. */

@@ -120,6 +120,12 @@ describe("matcher", () => {
     expect(redactWithMatcher("short1 development 12345678", m)).toBe("short1 development 12345678");
   });
 
+  test("the word a program writes for a missing value is no secret, whoever stored it", () => {
+    const m = buildMatcher([{ value: "undefined", name: "zz-key", vault: true }, { value: "[object Object]", name: "TOKEN" }]);
+    expect(m.size).toBe(0);
+    expect(redactWithMatcher("write CONNECT_TIMEOUT undefined:undefined", m)).toBe("write CONNECT_TIMEOUT undefined:undefined");
+  });
+
   test("idempotent, and through redactSecrets", () => {
     setKnownValuesForTest([{ value: "opaque-Pw-7731xyz", name: "DB_PASS" }]);
     const once = redactSecrets("connect with opaque-Pw-7731xyz now");
