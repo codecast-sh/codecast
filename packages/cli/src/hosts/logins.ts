@@ -13,26 +13,36 @@ import { awsProfileChange, awsProfileNames, codecastServerTime, type AwsProfileS
 import { convexUrlOf } from "../remote/convexClient.js";
 import { sshBase, sshDestination } from "../remote/session-move.js";
 
+/** `names`: the profiles. `own`: the files no laptop pushed, which a push keeps (agentAuthReceiver.py.ts). */
+export interface HostAws { names: string[]; own: string[] }
+
 export interface HostLoginsDeps {
-  /** The profile names in the host's ~/.aws, or null when it did not answer (it is never woken for this). */
-  hostProfiles: (h: CloudHost) => Promise<string[] | null>;
+  /** What the host's ~/.aws holds, or null when it did not answer (it is never woken for this). */
+  hostAws: (h: CloudHost) => Promise<HostAws | null>;
   serverTime: () => Promise<number>;
 }
 
-/** Section headers only: no key leaves the host. */
-const HEADERS = `for f in credentials config; do echo "== $f"; grep -hE '^[[:space:]]*\\[' ~/.aws/$f 2>/dev/null; done; true`;
+/** Section headers, which files exist and who pushed them: no key leaves the host. */
+export const HOST_AWS_COMMAND = `for f in credentials config; do echo "== $f"; [ -e ~/.aws/$f ] && echo "; exists"; grep -hE '^[[:space:]]*\\[' ~/.aws/$f 2>/dev/null; done; echo "== stamp"; cat ~/.codecast/agent-auth-origin.json 2>/dev/null; true`;
 
-export function parseHostAwsHeaders(out: string): string[] {
-  const [creds = "", config = ""] = out.split(/^== credentials$/m).pop()!.split(/^== config$/m);
-  return awsProfileNames(config, creds);
+export function parseHostAws(out: string): HostAws {
+  const [creds = "", rest = ""] = out.split(/^== credentials$/m).pop()!.split(/^== config$/m);
+  const [config = "", stamp = ""] = rest.split(/^== stamp$/m);
+  let pushed: string[] = [];
+  try {
+    const files = JSON.parse(stamp).files;
+    pushed = Array.isArray(files) ? files : Object.keys(files ?? {});
+  } catch { /* no stamp: no laptop pushed anything here */ }
+  const own = ([["~/.aws/credentials", creds], ["~/.aws/config", config]] as const).filter(([p, text]) => /^; exists$/m.test(text) && !pushed.includes(p)).map(([p]) => p);
+  return { names: awsProfileNames(config, creds), own };
 }
 
 const defaultDeps: HostLoginsDeps = {
-  hostProfiles: async (h) => {
+  hostAws: async (h) => {
     const [remote] = await reachableRemoteHosts([], undefined, [h]);
     if (!remote) return null;
     try {
-      return parseHostAwsHeaders((await execFileAsync("ssh", [...sshBase(remote), sshDestination(remote), HEADERS], { encoding: "utf-8", timeout: 20_000 })).stdout);
+      return parseHostAws((await execFileAsync("ssh", [...sshBase(remote), sshDestination(remote), HOST_AWS_COMMAND], { encoding: "utf-8", timeout: 20_000 })).stdout);
     } catch {
       return null;
     }
@@ -41,12 +51,14 @@ const defaultDeps: HostLoginsDeps = {
 };
 
 /** What pushing `profiles` (null: the whole folder again) does to the host, said before anything is stored. */
-export function awsChangeLines(id: string, profiles: string[] | null, onHost: string[] | null, here: string[]): string[] {
-  const seen = onHost ?? here;
+export function awsChangeLines(id: string, profiles: string[] | null, onHost: HostAws | null, here: string[]): string[] {
+  // The host would refuse the push: say that instead of what a push would do.
+  if (onHost?.own.length) return [`${id} would keep its ~/.aws as it is: ${onHost.own.join(" and ")} there ${onHost.own.length > 1 ? "are its own files" : "is its own file"}, never pushed from a laptop, and the two files only change together. Once ${onHost.own.length > 1 ? "they are" : "it is"} moved away on the host, the setting applies.`];
+  const seen = onHost?.names ?? here;
   const source = onHost ? "" : ` (${id} did not answer, so this goes by this machine's ~/.aws)`;
   if (!profiles) return [`${id} will get every AWS profile on this machine again: ${here.join(", ")}.`];
   const { loses, defaultReplaced } = awsProfileChange(seen, profiles);
-  const lines = [`${id} will hold only ${profiles.join(", ")}, with ${profiles[0]} also as default.`];
+  const lines = [`${id} will hold only ${profiles.join(", ")}${profiles[0] === "default" ? "" : `, with ${profiles[0]} also as default`}.`];
   lines.push(loses.length ? `It loses: ${loses.join(", ")}${source}.` : `It loses no other named profile${source}.`);
   if (defaultReplaced) lines.push(`Its default changes from the keys it has now to ${profiles[0]}'s, so anything there that calls aws without a profile runs as ${profiles[0]}.`);
   return lines;
@@ -63,7 +75,7 @@ async function awsSetting(h: CloudHost, asked: string[] | false, yes: boolean, d
   } else if (!here.length) {
     throw new Error("this machine has no AWS profiles to give back; run this on the one that has them. Nothing changed");
   }
-  for (const l of awsChangeLines(h.id, profiles, await deps.hostProfiles(h), here)) console.log(l);
+  for (const l of awsChangeLines(h.id, profiles, await deps.hostAws(h), here)) console.log(l);
   if (!yes) return null;
   // Never behind this machine's own last change: the header counts whole seconds.
   return { profiles, set_at: Math.max(await deps.serverTime(), (h.logins?.aws?.set_at ?? 0) + 1) };

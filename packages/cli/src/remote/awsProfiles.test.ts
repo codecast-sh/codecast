@@ -3,6 +3,10 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { settleHome } from "../cloud/env/apply";
+import type { EnvPlan } from "../cloud/env/inventory";
+import { ParityLedger, parityKey } from "../cloud/env/parity";
+import type { ReadyHostHomeReport } from "../cloud/prepare";
 import { bundleHash, collectAgentAuthBundle, describeHostLogins, hostLoginSetting, keptLoginNote, type HostLogins } from "./agentAuth";
 import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py";
 import { awsProfileChange, awsProfileFiles, awsProfileNames, codecastServerTime, parseAwsSections } from "./awsProfiles";
@@ -169,6 +173,23 @@ const python3 = spawnSync("python3", ["--version"]).status === 0;
   const undone = (at: number): HostLogins => ({ off: [], aws: { profiles: null, set_at: at } });
   const PAIR = ["~/.aws/credentials host-profile", "~/.aws/config host-profile"].sort();
 
+  /** What `cast cloud`'s carry report says of the two files after this push. */
+  function report(receiver: ReturnType<typeof push>): Record<string, string> {
+    const ledger = new ParityLedger();
+    const loginPaths = { "~/.aws/config": "aws-config", "~/.aws/credentials": "aws-credentials" };
+    for (const id of Object.values(loginPaths)) ledger.plan("login", id);
+    settleHome(ledger, { loginPaths } as unknown as EnvPlan, { logins: { pushed: receiver.pushed, skipped: [], envSkipped: [], kept: receiver.kept, claude: { pushed: true }, shipped: "aws", receiver } } as unknown as ReadyHostHomeReport, "i-1");
+    return Object.fromEntries(Object.values(loginPaths).map((id) => [id, ledger.get(parityKey("login", id))!.status]));
+  }
+
+  test("the carry report says carried only when the files landed", () => {
+    expect(report(push("A", set(10, "wake")))).toEqual({ "aws-config": "carried", "aws-credentials": "carried" });
+    expect(report(push("B"))).toEqual({ "aws-config": "present", "aws-credentials": "present" });
+    fs.writeFileSync(path.join(host, ".codecast", "agent-auth-origin.json"), JSON.stringify({ user_id: "U", files: { "~/.aws/credentials": "A" } }));
+    expect(report(push("A", set(20, "push")))).toEqual({ "aws-config": "present", "aws-credentials": "failed" });
+    expect(names()).toEqual(["default", "wake"]);
+  });
+
   test("no setting: the bundle and the host are what they were before the setting existed", () => {
     const { bundle } = collect("A");
     expect("awsPin" in bundle).toBe(false);
@@ -247,7 +268,7 @@ const python3 = spawnSync("python3", ["--version"]).status === 0;
   test("files no laptop pushed are the host's own: neither is replaced and the setting is not recorded", () => {
     fs.mkdirSync(path.join(host, ".aws"));
     fs.writeFileSync(path.join(host, ".aws", "config"), "[default]\nregion = mine\n");
-    expect(push("A", set(10, "wake")).kept).toEqual(["~/.aws/config host-owned"]);
+    expect(push("A", set(10, "wake")).kept).toEqual(["~/.aws/config host-owned", "~/.aws/credentials pair-kept"]);
     expect(read(".aws/config")).toBe("[default]\nregion = mine\n");
     expect(fs.existsSync(path.join(host, ".aws", "credentials"))).toBe(false);
     expect(fs.existsSync(path.join(host, ".codecast", "aws-profiles.json"))).toBe(false);
@@ -265,7 +286,8 @@ const python3 = spawnSync("python3", ["--version"]).status === 0;
       // The aws set is written first, so the first three of either call are its record and two files.
       const broken = `hits = [0]\ndef boom():\n    hits[0] += 1\n    if hits[0] == ${n}:\n        raise OSError(28, "No space left on device")\n${body}`;
       const r = push("A", set(10, "wake"), { receiver: broken });
-      expect(r.errors?.join()).toContain("No space left");
+      for (const f of ["~/.aws/config", "~/.aws/credentials"]) expect(r.errors!.some((e) => e.startsWith(`${f}:`) && e.includes("No space left"))).toBe(true);
+      expect(report(r)).toEqual({ "aws-config": "failed", "aws-credentials": "failed" });
       expect(whole()).toBe(true);
       expect(fs.existsSync(path.join(host, ".codecast", "aws-profiles.json"))).toBe(false);
       for (const d of [".aws", ".codecast"]) expect(fs.readdirSync(path.join(host, d)).filter((f) => f.startsWith(".cast-auth"))).toEqual([]);
