@@ -27,7 +27,7 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
-import { pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withPending } from "./issuePush";
+import { handOff, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withPending } from "./issuePush";
 import { beginPush } from "./lib/pushLease";
 import { redactRestricted } from "./lib/issueRestricted";
 import {
@@ -1006,7 +1006,8 @@ export const setTaskExternal = internalMutation({
     });
     await history(ctx, args.task_id, "synced_to_provider", undefined, undefined, args.issue.identifier);
     // In the step that links, so a crash after it cannot lose the push: the scheduler keeps what a mutation scheduled.
-    if (begun) await ctx.scheduler.runAfter(0, internal.issueSync.pushTask, { task_id: args.task_id, fields: later, lease: begun.lease });
+    // The same hand-off every other holder gets: the push, and the expiry that frees the lease should it never run.
+    if (begun) await handOff(ctx, args.task_id, { lease: begun.lease!, fields: later });
   },
 });
 

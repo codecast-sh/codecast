@@ -9,6 +9,7 @@ import { pushesInOrder } from "./lib/pushLease";
 import { canonicalDescription, textHash } from "./lib/issueProviders/jiraMapping";
 import { adf, alive, fakeJira, issue, transition } from "./lib/issueProviders/jira.testkit";
 import { KEY, NOW, jt, world } from "./jira.world.testkit";
+import { settle } from "./jira.settle.testkit";
 
 const realFetch = globalThis.fetch;
 let log: ReturnType<typeof spyOn>;
@@ -17,7 +18,8 @@ beforeEach(() => {
   delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS;
   log = spyOn(console, "error").mockImplementation(() => {});
 });
-afterEach(() => {
+afterEach(async () => {
+  await settle();
   log.mockRestore();
   setSystemTime();
   globalThis.fetch = realFetch;
@@ -39,7 +41,7 @@ function jira(opts: { init?: Record<string, any>; fail?: (c: { method: string; p
     if (c.method === "GET" && c.path === "/rest/api/3/issue/10001") return { body: issue({}, { ...f, updated: jt(Date.now()) }) };
     if (c.method === "GET" && c.path === "/rest/api/3/issue/10001/transitions") return { body: { transitions: [transition("31", "Start", "In Progress", "indeterminate"), transition("41", "Finish", "Done", "done")] } };
     if (opts.fail?.({ method: c.method, path: c.path, body: c.body })) return { status: 429, body: {} };
-    if (c.method === "PUT" && c.path === "/rest/api/3/issue/10001/assignee") { state.accepted.push("assignee"); f.assignee = { accountId: c.body.accountId, emailAddress: "ada@acme.dev" }; return { status: 204 }; }
+    if (c.method === "PUT" && c.path === "/rest/api/3/issue/10001/assignee") { state.accepted.push("assignee"); f.assignee = c.body.accountId ? { accountId: c.body.accountId, emailAddress: "ada@acme.dev" } : null; return { status: 204 }; }
     if (c.method === "PUT" && c.path === "/rest/api/3/issue/10001") {
       state.puts.push(c.body);
       if (c.body.fields?.summary !== undefined) { f.summary = c.body.fields.summary; state.accepted.push("title"); }
@@ -118,6 +120,23 @@ describe("a push records what Jira holds, and the first read does too", () => {
     const seen = (await row()).external.seen;
     expect(seen.description).toBe(textHash(canonicalDescription("Written here")));
     expect(seen.assignee).toBe("acc-ada");
+  });
+});
+
+describe("an assignee cleared here", () => {
+  test("is recorded as held by nobody, so the same person assigned again in Jira reads as a change", async () => {
+    const { w, a, task, edit, row, push } = await imported({ assignee: BOB });
+    const bob = (await w.t.run(async (ctx: any) => (await ctx.db.query("users").collect()) as any[])).find((u) => u.email === "bob@acme.dev");
+    expect((await row()).assignee).toBe(String(bob._id));
+    const j = jira({ init: { assignee: BOB } });
+    await edit({ assignee: undefined });
+    await push(["assignee"]);
+    expect(j.state.accepted).toEqual(["assignee"]);
+    expect((await row()).external.seen.assignee).toBe("");
+    setSystemTime(Date.now() + 60_000);
+    await w.apply(a.source, issue({}, { assignee: BOB, updated: jt(Date.now()) }));
+    expect((await row()).assignee).toBe(String(bob._id));
+    expect(task._id).toBeDefined();
   });
 });
 
@@ -290,6 +309,57 @@ describe("a title and a status changed together", () => {
   });
 });
 
+describe("a description edited in Jira that a push has not read", () => {
+  const panel = { version: 1, type: "doc", content: [{ type: "panel", attrs: { panelType: "info" }, content: [{ type: "paragraph", content: [{ type: "text", text: "Edited in Jira" }] }] }] };
+
+  test("a push of the title alone does not record it as known: the next read brings it in", async () => {
+    const { w, a, edit, row, push } = await imported({ description: adf("Old words") });
+    jira({ init: { description: panel } });
+    await edit({ title: "Local title" });
+    await push(["title"]);
+    expect((await row()).external.seen.description).toBe(textHash("Old words"));
+    setSystemTime(Date.now() + 60_000);
+    await w.apply(a.source, issue({}, { summary: "Local title", description: panel, updated: jt(Date.now()) }));
+    const now = await row();
+    expect(now.description).toContain("Edited in Jira");
+    expect(now.external.last_error ?? "").not.toContain("panel");
+  });
+
+  test("a description we hold that Jira would not take still stays ours, with its note, while Jira holds what we last saw", async () => {
+    const { w, a, edit, row, push } = await imported({ description: panel });
+    jira({ init: { description: panel } });
+    await edit({ description: "My own words" });
+    await push(["description"]);
+    expect((await row()).external.last_error).toContain("panel");
+    setSystemTime(Date.now() + 60_000);
+    await w.apply(a.source, issue({}, { description: panel, updated: jt(Date.now()) }));
+    expect((await row()).description).toBe("My own words");
+  });
+
+  test("a task that has recorded no description yet takes the one Jira holds at a refused push", async () => {
+    const { w, edit, row, push, task } = await imported({ description: panel });
+    jira({ init: { description: panel } });
+    const ext = { ...(await row()).external };
+    delete ext.seen;
+    await w.patch(task._id, { external: ext });
+    await edit({ description: "My own words" });
+    await push(["description"]);
+    expect((await row()).external.seen.description).toBeDefined();
+  });
+});
+
+describe("a read that only records a field", () => {
+  test("a field the record holds nothing of, that we wrote, is recorded and not applied over our value", () => {
+    const task = { external: { seen: { title: "t" }, field_ts: { status: 5 } }, status: "in_progress" } as any;
+    const issue = { seen: { title: "t", status: "1" } } as any;
+    expect(dropUnmoved({ status: "open" } as any, task, issue)).toEqual({});
+    // With no local write behind it, the same field applies as it always did.
+    expect(dropUnmoved({ status: "open" } as any, { ...task, external: { ...task.external, field_ts: {} } }, issue)).toEqual({ status: "open" });
+    // And once it is recorded, a move of it applies.
+    expect(dropUnmoved({ status: "done" } as any, { ...task, external: { seen: { status: "1" }, field_ts: { status: 5 } } }, { seen: { status: "s-41" } } as any)).toEqual({ status: "done" });
+  });
+});
+
 describe("a push that finds nothing to write", () => {
   test("a status already in the category wanted is recorded, not skipped", async () => {
     const { edit, row, push } = await imported();
@@ -302,15 +372,40 @@ describe("a push that finds nothing to write", () => {
 });
 
 describe("labels go out as what was added and what was removed since Jira was last seen", () => {
-  test("a label someone added in Jira meanwhile is not taken off, and ours is added beside it", async () => {
-    const { edit, row, push } = await imported({ labels: ["old"] });
+  test("a label someone added in Jira meanwhile is not taken off, now or by the edit after the read that brings it in", async () => {
+    const { w, a, edit, row, push } = await imported({ labels: ["old"] });
     const j = jira({ init: { labels: ["old", "from-jira"] } });
     await edit({ labels: ["bug"] });
     await push(["labels"]);
     expect(j.state.puts[0].fields).toEqual({});
     expect(j.state.puts[0].update.labels).toEqual([{ add: "bug" }, { remove: "old" }]);
     expect(j.state.fields.labels.sort()).toEqual(["bug", "from-jira"]);
-    expect((await row()).external.seen.labels).toBe("bug from-jira");
+    // What is recorded is what we hold, so Jira's extra label is news to the next read, which brings it in.
+    expect((await row()).external.seen.labels).toBe("bug");
+    setSystemTime(Date.now() + 60_000);
+    await w.apply(a.source, issue({}, { labels: ["bug", "from-jira"], updated: jt(Date.now()) }));
+    expect((await row()).labels.sort()).toEqual(["bug", "from-jira"]);
+    // The next edit sends only what it adds: the label from Jira is ours now and is not taken off.
+    await edit({ labels: [...(await row()).labels, "second"] });
+    await push(["labels"]);
+    expect(j.state.puts[1].update.labels).toEqual([{ add: "second" }]);
+    expect(j.state.fields.labels.sort()).toEqual(["bug", "from-jira", "second"]);
+  });
+
+  test("a label removed in Jira meanwhile is gone from the task after the read, and the next edit does not put it back", async () => {
+    const { w, a, edit, row, push } = await imported({ labels: ["a", "b"] });
+    const j = jira({ init: { labels: ["a"] } });
+    await edit({ labels: ["a", "b", "c"] });
+    await push(["labels"]);
+    expect(j.state.puts[0].update.labels).toEqual([{ add: "c" }]);
+    expect(j.state.fields.labels.sort()).toEqual(["a", "c"]);
+    setSystemTime(Date.now() + 60_000);
+    await w.apply(a.source, issue({}, { labels: ["a", "c"], updated: jt(Date.now()) }));
+    expect((await row()).labels.sort()).toEqual(["a", "c"]);
+    await edit({ labels: ["a", "c", "d"] });
+    await push(["labels"]);
+    expect(j.state.puts[1].update.labels).toEqual([{ add: "d" }]);
+    expect(j.state.fields.labels.sort()).toEqual(["a", "c", "d"]);
   });
 
   test("a label with a space goes out with a hyphen, as before", async () => {

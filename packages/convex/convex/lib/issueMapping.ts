@@ -474,9 +474,13 @@ export function dropUnmoved<D extends TaskDiff>(diff: D, task: DiffableTask, iss
   const seen = task.external?.seen;
   if (!seen || !issue.seen) return diff;
   const out: Record<string, unknown> = { ...diff };
+  const ours = task.external?.field_ts ?? {};
   for (const field of Object.keys(out)) {
-    if (keep.has(field)) continue;
-    if (issue.seen[field] !== undefined && issue.seen[field] === seen[field]) delete out[field];
+    if (keep.has(field) || issue.seen[field] === undefined) continue;
+    if (issue.seen[field] === seen[field]) delete out[field];
+    // A field the record holds nothing of, that we have written or are about to (a status set at create, whose push was refused):
+    // this read only records it. What it shows is how the provider was left, and the next read judges by it.
+    else if (seen[field] === undefined && ours[field] !== undefined) delete out[field];
   }
   return out as D;
 }

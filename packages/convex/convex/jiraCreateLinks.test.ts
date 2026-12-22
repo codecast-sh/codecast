@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } f
 import { internal } from "./_generated/api";
 import { alive, fakeJira, issue, transition } from "./lib/issueProviders/jira.testkit";
 import { KEY, jt, world } from "./jira.world.testkit";
+import { holding, settle } from "./jira.settle.testkit";
 
 const realFetch = globalThis.fetch;
 let log: ReturnType<typeof spyOn>;
@@ -13,7 +14,8 @@ beforeEach(() => {
   delete process.env.ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS;
   log = spyOn(console, "error").mockImplementation(() => {});
 });
-afterEach(() => {
+afterEach(async () => {
+  await settle();
   log.mockRestore();
   setSystemTime();
   globalThis.fetch = realFetch;
@@ -21,13 +23,14 @@ afterEach(() => {
 });
 
 /** A Jira that creates issue 10001 in project 10000, and moves it when it is asked to (unless `refuse`). */
-function jira(opts: { refuse?: boolean; failTransitions?: boolean } = {}) {
-  const state = { status: { id: "1", name: "To Do", statusCategory: { key: "new" } } as any };
+function jira(opts: { refuse?: boolean } = {}) {
+  const state = { broken: false, description: null as any, status: { id: "1", name: "To Do", statusCategory: { key: "new" } } as any };
   const fake = fakeJira(alive((c) => {
     if (c.method === "GET" && c.path === "/rest/api/3/project/10000") return { body: { id: "10000", key: "ENG", issueTypes: [{ id: "10002", name: "Task", subtask: false, hierarchyLevel: 0 }] } };
     if (c.method === "POST" && c.path === "/rest/api/3/issue") return { status: 201, body: { id: "10001", key: "ENG-7" } };
-    if (c.method === "GET" && c.path === "/rest/api/3/issue/10001") return { body: issue({}, { summary: "Ship it", status: state.status, updated: jt(Date.now()) }) };
+    if (c.method === "GET" && c.path === "/rest/api/3/issue/10001") return { body: issue({}, { summary: "Ship it", description: state.description, status: state.status, updated: jt(Date.now()) }) };
     if (c.method === "GET" && c.path === "/rest/api/3/issue/10001/transitions") return { body: { transitions: opts.refuse ? [] : [transition("31", "Start", "In Progress", "indeterminate")] } };
+    if (state.broken && (c.method === "PUT" || c.method === "POST")) return { status: 429, body: {} };
     if (c.method === "POST" && c.path === "/rest/api/3/issue/10001/transitions") { state.status = { id: "s-31", name: "In Progress", statusCategory: { key: "indeterminate" } }; return { status: 204 }; }
     if (c.method === "PUT") return { status: 204 };
     return undefined;
@@ -40,7 +43,8 @@ async function made(status = "in_progress") {
   const w = await world();
   const a = await w.mk("alpha");
   const id = await w.local(a, { title: "Ship it", status });
-  return { w, a, id, create: () => w.t.action(internal.issueSync.pushNewTask, { task_id: id }) };
+  return { w, a, id, // What the create schedules is held: a test looks at it, and runs it by hand when it means to.
+    create: () => holding(() => w.t.action(internal.issueSync.pushNewTask, { task_id: id })) };
 }
 const pushes = (w: any) => w.scheduled().then((s: any[]) => s.filter((f) => String(f.name).endsWith("pushTask")));
 
@@ -116,5 +120,64 @@ describe("a task created in Jira from here", () => {
     jira();
     await create();
     expect(await pushes(w)).toHaveLength(0);
+  });
+});
+
+describe("a write of a new task that is refused for a while", () => {
+  test("the status set at create survives a 429 and the comment read after it, and the retry moves it", async () => {
+    const { w, a, id, create } = await made();
+    const j = jira();
+    await create();
+    j.state.broken = true;
+    const [next] = await pushes(w);
+    const out: any = await w.t.action(internal.issueSync.pushTask, next.args[0]);
+    expect(out.error).toContain("429");
+    // A comment in Jira moves its update time, and the read shows the status as the create left it.
+    setSystemTime(Date.now() + 10_000);
+    await w.apply(a.source, issue({}, { summary: "Ship it", updated: jt(Date.now()) }));
+    expect((await w.task(id)).status).toBe("in_progress");
+    j.state.broken = false;
+    setSystemTime(Date.now() + 10 * 60_000);
+    await w.t.action(internal.issueSync.pushTask, { task_id: id, fields: ["status"] });
+    expect(j.state.status.id).toBe("s-31");
+    expect((await w.task(id)).status).toBe("in_progress");
+  });
+
+  test("a description written after a create with none survives a 429 and the read after it", async () => {
+    const { w, a, id, create } = await made("open");
+    const j = jira();
+    await create();
+    expect((await w.task(id)).external.seen.description).toBeDefined();
+    j.state.broken = true;
+    await w.patch(id, { description: "Local words" });
+    await w.t.action(internal.issueSync.pushTask, { task_id: id, fields: ["description"] });
+    setSystemTime(Date.now() + 10_000);
+    await w.apply(a.source, issue({}, { summary: "Ship it", description: null, updated: jt(Date.now()) }));
+    expect((await w.task(id)).description).toBe("Local words");
+  });
+
+  test("a read of the issue as it was made also leaves a title, labels and assignee set at create as they are", async () => {
+    const { w, a, id, create } = await made("open");
+    jira();
+    await w.patch(id, { labels: ["bug"] });
+    await create();
+    setSystemTime(Date.now() + 10_000);
+    await w.apply(a.source, issue({}, { summary: "Ship it", labels: ["bug"], updated: jt(Date.now()) }));
+    const now = await w.task(id);
+    expect([now.title, now.labels]).toEqual(["Ship it", ["bug"]]);
+  });
+});
+
+describe("the push a create schedules", () => {
+  test("is given an expiry for its lease, as a handed-off push is", async () => {
+    const { w, id, create } = await made();
+    jira();
+    await create();
+    const all = await w.scheduled();
+    const push = all.find((s: any) => String(s.name).endsWith("pushTask"))!;
+    const expire = all.filter((s: any) => String(s.name).endsWith("expire"));
+    expect(expire).toHaveLength(1);
+    expect(expire[0].args[0]).toMatchObject({ task_id: id, lease: push.args[0].lease });
+    expect(push.args[0].lease).toBeDefined();
   });
 });

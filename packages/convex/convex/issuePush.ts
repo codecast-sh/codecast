@@ -10,7 +10,7 @@ export { pushStateOf, pushesInOrder } from "./lib/pushLease";
 const refs = () => (internal as any).issuePush;
 
 /** The follow-up push the lease was handed to, and the expiry that covers it should it never run. */
-async function handOff(ctx: any, taskId: any, next: { lease: number; fields: string[] }) {
+export async function handOff(ctx: any, taskId: any, next: { lease: number; fields: string[] }) {
   await ctx.scheduler.runAfter(LEASE_MS, refs().expire, { task_id: taskId, lease: next.lease });
   await ctx.scheduler.runAfter(0, internal.issueSync.pushTask, { task_id: taskId, fields: next.fields, lease: next.lease });
 }

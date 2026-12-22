@@ -223,7 +223,9 @@ export const jiraAdapter: IssueProviderAdapter = {
     const differs = info.description !== jiraHolds && canonicalDescription(info.description) !== jiraHolds;
     if (loss && differs) {
       notes.push(lossNote(key, loss));
-      seen.description = textHash(jiraHolds);
+      // What Jira holds is recorded only where nothing is: a description it holds now that the last read did not see (an edit made
+      // there since) stays unrecorded, so the next read brings it in instead of calling it known.
+      if (ext.seen?.description === undefined) seen.description = textHash(jiraHolds);
     } else if (want.has("description") && !loss) {
       fields.description = info.description.trim() ? markdownToAdf(info.description) : null;
       seen.description = textHash(canonicalDescription(info.description));
@@ -237,7 +239,9 @@ export const jiraAdapter: IssueProviderAdapter = {
       const add = [...ours].filter((l) => !base.has(l));
       const remove = [...base].filter((l) => !ours.has(l));
       if (add.length > 0 || remove.length > 0) update = { labels: [...add.map((l) => ({ add: l })), ...remove.map((l) => ({ remove: l }))] };
-      seen.labels = labelsSeen([...heldNow.filter((l: string) => !remove.includes(l)), ...add]);
+      // What WE hold, not what Jira holds now: a label someone added there is then news to the next read, which brings it in, and
+      // the next edit of ours leaves it alone instead of taking it off as a label we dropped.
+      seen.labels = labelsSeen([...ours]);
     }
     let wrote = false;
     if (Object.keys(fields).length > 0 || update) {
@@ -314,7 +318,8 @@ export const jiraAdapter: IssueProviderAdapter = {
       key: created.key,
       fields: {
         summary: fields.summary,
-        description: fields.description,
+        // An issue made with no description holds none, and says so: a read of it is then no news about the description.
+        description: fields.description ?? null,
         labels: fields.labels ?? [],
         assignee: account ? { accountId: account } : null,
         project: { id: projectId, key: source.external_key },
