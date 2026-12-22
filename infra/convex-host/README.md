@@ -68,6 +68,17 @@ and already holds ports 80 and 443.
 Both mean that `docker compose up -d` in `/srv/convex` is NOT how you restart
 this stack. Restart one container by name instead.
 
+## Getting the image back
+
+The backend runs `ghcr.io/convex/convex-backend@sha256:69885bae7376…`. Upstream
+moved its images there from `ghcr.io/get-convex/…`, which refuses anonymous
+pulls since at least 2026-12-22; the digests are the same at both. If the host
+loses its copy, `docker pull` the reference in `docker-compose.yml`. The file on
+the host still names the old path until the next planned restart, because
+changing it recreates the container on the next `docker compose up`.
+
+`backend-image/` holds our patches to that revision and how to build them.
+
 ## Function logs
 
 The backend keeps its function log only in memory, about 70 seconds at
