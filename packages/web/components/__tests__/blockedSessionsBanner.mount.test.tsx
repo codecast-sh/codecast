@@ -57,3 +57,32 @@ test("one Continue reflects selections across machines and changing the account 
     void client.close();
   }
 }, 60_000);
+
+test("with only in-process workers blocked, Continue offers no dismissal it cannot perform", async () => {
+  const now = Date.now();
+  const devices = [{ label: "Mac", device_id: "Mac", online: true, is_remote: false, fleet_store: true, launch_profile: "current", active_email: "current@example.com", profiles: [] }];
+  const blocked = [0, 1].map((i) => ({
+    _id: "worker" + i, title: "Worker " + i, owner_device_id: "Mac", agent_type: "claude_code", is_subagent: true,
+    pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: now,
+  }));
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const client = offlineConvexClient("https://example.convex.cloud");
+  const previous = useInboxStore.getState().clientStateInitialized;
+  useInboxStore.setState({ clientStateInitialized: true });
+  try {
+    await act(async () => root.render(
+      <ConvexProvider client={client}>
+        <BlockedSessionsBanner accountData={{ devices } as any} blocked={blocked as any} forced />
+      </ConvexProvider>,
+    ));
+    expect(host.textContent).not.toContain("Continue 0");
+    expect(host.textContent).not.toContain("dismiss 2");
+  } finally {
+    await act(async () => root.unmount());
+    useInboxStore.setState({ clientStateInitialized: previous });
+    host.remove();
+    void client.close();
+  }
+}, 60_000);
