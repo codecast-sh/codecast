@@ -135,4 +135,26 @@ describe("what outlives the conversation", () => {
     await purge(w);
     expect((await listPages(w)).map((d) => d.last_message_at)).toEqual([agent]);
   });
+
+  test("the last message time reads past a long run of dividers: 30 of them on top of one real message", async () => {
+    const w = await setup();
+    const t = await temporary(w, 3 * HOUR, { session_id: "A" });
+    const agent = Date.now() - 9 * HOUR;
+    await w.t.run(async (ctx: any) => {
+      await row(ctx, "messages", { conversation_id: t, role: "user", content: "hi", timestamp: agent });
+      for (let i = 0; i < 30; i++) await row(ctx, "messages", { conversation_id: t, role: "system", content: "moved", subtype: i % 2 ? "machine_switch" : "agent_switch", timestamp: agent + 1000 + i });
+    });
+    await purge(w);
+    expect((await listPages(w)).map((d) => d.last_message_at)).toEqual([agent]);
+  });
+
+  test("a session with only dividers, or no message at all, lists no last message time, so the daemon keeps its files", async () => {
+    const w = await setup();
+    const only = await temporary(w, 3 * HOUR, { session_id: "A" });
+    await w.t.run(async (ctx: any) => { for (let i = 0; i < 3; i++) await row(ctx, "messages", { conversation_id: only, role: "system", content: "moved", subtype: "machine_switch", timestamp: Date.now() - 6 * HOUR + i }); });
+    await purge(w);
+    const listed = await listPages(w);
+    expect(listed.length).toBeGreaterThan(0);
+    expect(listed.map((d) => d.last_message_at)).toEqual(listed.map(() => undefined));
+  });
 });

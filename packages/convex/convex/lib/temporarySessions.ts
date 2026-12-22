@@ -162,6 +162,7 @@ async function rescueDeleting(ctx: Ctx, row: Doc<"temporary_sessions">): Promise
 
 /** Message rows the server writes itself, in the server's time (sessionTransfer.ts keeps the same list). */
 const SERVER_MINTED_SUBTYPES = new Set(["machine_switch", "agent_switch"]);
+const NEWEST_LOOK_ROWS = 500;
 
 export type DeleteOutcome = "done" | "more" | "permanent" | "busy";
 
@@ -212,8 +213,16 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
   // The newest message the server holds, by the time the agent wrote it (a message's own timestamp, the machine's clock): one indexed read. The
   // rows the server writes itself (the machine and agent switch dividers) carry the server's clock and are in no transcript, so they are skipped.
   // What this cannot tell apart is a message another machine wrote: the row names no machine.
-  const recent = conv ? await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id)).order("desc").take(20) : [];
-  const newest = recent.find((m: any) => !SERVER_MINTED_SUBTYPES.has(m.subtype ?? ""))?.timestamp;
+  // It reads past the dividers, newest first, up to NEWEST_LOOK_ROWS rows: a session whose newest rows are all dividers still has a last message. None
+  // within that many rows leaves the field unset, and the daemon then keeps the files.
+  let newest: number | undefined;
+  if (conv) {
+    let looked = 0;
+    for await (const m of ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id)).order("desc")) {
+      if (!SERVER_MINTED_SUBTYPES.has(m.subtype ?? "")) { newest = m.timestamp; break; }
+      if (++looked >= NEWEST_LOOK_ROWS) break;
+    }
+  }
   for (const sessionId of ids) {
     // One rule for every id: no other conversation of the person holds it or is recorded as having held it (a resumed or reused id, one a
     // session was wrongly linked to, one a kept session used). A tombstone for it would tell a daemon to erase that conversation's files.
