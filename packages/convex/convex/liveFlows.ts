@@ -148,7 +148,7 @@ export async function queueRoom(ctx: Ctx, flow: any, nodes: readonly any[] | nul
 export async function planLiveFlow(ctx: Ctx, flow: any, roles: any[], now: number, room: number, loads: LineLoads): Promise<{ starts: LivePlanned[]; waiting: string | null; queue: Array<LiveCandidate & { waiting: string | null }> }> {
   const handsCap = flow.caps?.hands_per_day;
   const handsLeft = handsCap == null ? Infinity : handsCap - flowHands(flow, now);
-  // Only machines that can start every agent the flow's stations run take its problems (linePoolFor): the stations of
+  // Only machines that can start every agent the flow's stations run take its problems (findLinePool): the stations of
   // the version its runs pin when they start (lib/runGraph.ts), never the row as another checkout last pushed it.
   const pin = await versionToPin(ctx, flow.workflow_id);
   const nodes = (await graphOfVersion(ctx, pin))?.nodes ?? (flow.workflow_id ? (await ctx.db.get(flow.workflow_id))?.nodes : null);
@@ -218,7 +218,7 @@ export async function liveFlowView(ctx: Ctx, flow: any, now = Date.now()): Promi
   const distinct = new Map([...loads.values()].map((l) => [l.pool ? l.pool.slots.map((sl) => sl.device).sort().join(",") : `runner:${l.runner}`, l]));
   const totals = [...distinct.values()].reduce((t, l) => ({ working: t.working + loadWorking(l), cap: t.cap + l.cap }), { working: 0, cap: 0 });
   const online = [...distinct.values()].reduce((n, l) => n + (l.pool?.slots.length ?? 0), 0);
-  const machines = { online, total: online + [...distinct.values()].reduce((n, l) => n + (l.pool?.offline ?? 0), 0) };
+  const machines = { online, total: online + [...distinct.values()].reduce((n, l) => n + (l.pool?.out.length ?? 0), 0) };
   const plan = await planLiveFlow(pass, flow, roles, now, LIVE_FLOW_SHOWN, loads);
   // As many runs as the view shows, newest first: never every working run of the flow's roles (Union holds hundreds at Queue).
   const running: string[] = [];

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { castCheckVerdict } from "./typecheck";
+import { BUSY_WAIT_MS, capture, castCheckVerdict, typecheck } from "./typecheck";
 
 describe("the convex typecheck before a push", () => {
   test("takes cast check's row for convex, and runs tsc only where cast is missing", () => {
@@ -20,6 +20,72 @@ describe("the convex typecheck before a push", () => {
       expect(r?.diagnostics).toContain(`exit ${code}: ${kind}, the convex typecheck is still queued after 600s`);
     }
     expect(castCheckVerdict(70, "")?.diagnostics).toStartWith("cast check convex gave no verdict (exit 70)");
+  });
+
+  test("a deploy takes the verdict of `cast check --elsewhere`, and refuses with no verdict anywhere", async () => {
+    const ask = async (there: { code: number; stdout: string }, here = { code: 0, stdout: JSON.stringify([{ project: "convex", errors: 0 }]) }, elsewhere = true) => {
+      const asked: string[] = [];
+      const r = await typecheck({ elsewhere }, async (cmd) => { asked.push(cmd.slice(1).join(" ")); return cmd.includes("--elsewhere") ? there : here; });
+      return { ...r, asked };
+    };
+    const [json, away] = ["check convex --json", "check convex --elsewhere"];
+    expect(await ask({ code: 0, stdout: "✓ convex: 0 errors" })).toEqual({ errors: 0, diagnostics: "", asked: [away] });
+    expect(await ask({ code: 1, stdout: "x.ts(1,1): error TS1\n" })).toEqual({ errors: 1, diagnostics: "x.ts(1,1): error TS1", asked: [away] });
+    for (const code of [2, 70, 124]) {
+      const r = await ask({ code, stdout: "" });
+      expect(r).toMatchObject({ errors: 1, asked: [away] });
+      expect(r.diagnostics).toStartWith(`cast check convex gave no verdict (exit ${code})`);
+    }
+    // A cast from before --elsewhere refuses the option: this machine's own answer stands.
+    expect(await ask({ code: 1, stdout: "" })).toEqual({ errors: 0, diagnostics: "", asked: [away, json] });
+    // The dev watcher pushes what is on this disk, moving under it: it asks no host and waits for a later try.
+    const busy = { code: 75, stdout: JSON.stringify([{ project: "convex", error: "still queued", kind: "busy" }]) };
+    expect(await ask({ code: 0, stdout: "" }, busy, false)).toMatchObject({ errors: 1, asked: [json] });
+  });
+
+  test("an ask stopped at its time limit is no verdict, whatever a child it leaves prints after", async () => {
+    // The shell is stopped at once; its child keeps stdout open and says the project is clean two seconds later.
+    const late = ["sh", "-c", "echo building; (sleep 2; echo '✓ convex: 0 errors') & wait"];
+    const started = Date.now();
+    expect(await capture(late, import.meta.dir, 300)).toEqual({ code: 124, stdout: "" });
+    expect(Date.now() - started).toBeLessThan(1900);
+    const r = await typecheck({ elsewhere: true, askMs: 300 }, (_cmd, cwd, ms) => capture(late, cwd, ms));
+    expect(r.errors).toBe(1);
+    expect(r.diagnostics).toStartWith("cast check convex gave no verdict (exit 124)");
+  });
+
+  test("a deploy asks a full queue again until it has room, for a bounded time, and takes any other answer", async () => {
+    // Each ask takes three minutes, as cast's wait in a full queue does. The first is --elsewhere, which exits 75 with no
+    // reason a script can read; the rest are what `cast check convex --json` prints.
+    const deploy = async (...here: Array<{ code: number; row: object }>) => {
+      let at = 0;
+      const asked: string[] = [];
+      const r = await typecheck({ elsewhere: true }, async (cmd) => {
+        at += 180_000;
+        asked.push(cmd.at(-1)!);
+        if (cmd.includes("--elsewhere")) return { code: 75, stdout: "" };
+        const a = here[Math.min(asked.length - 2, here.length - 1)]!;
+        return { code: a.code, stdout: JSON.stringify([{ project: "convex", ...a.row }]) };
+      }, { now: () => at, sleep: async (ms) => { at += ms; } });
+      return { ...r, asked, at };
+    };
+    const none = (code: number, kind: string) => ({ code, row: { error: `why: ${kind}`, kind } });
+    const busy = none(75, "busy"), clean = { code: 0, row: { errors: 0 } };
+    expect(await deploy(busy, busy, clean)).toMatchObject({ errors: 0, asked: ["--elsewhere", "--json", "--json", "--json"] });
+    const full = await deploy(busy);
+    expect(full.errors).toBe(1);
+    expect(full.diagnostics).toContain("busy");
+    expect(full.at).toBeGreaterThan(BUSY_WAIT_MS);
+    expect(full.at).toBeLessThan(BUSY_WAIT_MS + 2 * 200_000);
+    // The same exit with any other reason is not asked again: it would come back the same, or rebuild the program each time.
+    for (const other of [none(75, "stale"), none(75, "locked"), none(2, "no-room"), none(70, "died"), none(124, "wait-elapsed")]) {
+      const r = await deploy(other, clean);
+      expect(r).toMatchObject({ errors: 1, asked: ["--elsewhere", "--json"] });
+      expect(r.diagnostics).toContain((other.row as { kind: string }).kind);
+    }
+    // Errors that only name what exists on disk exit 75 too, and their row is an ordinary one with its errors.
+    const phantom = { code: 75, row: { errors: 1, diagnostics: "x.ts(1,1): error TS2305", phantom: 1 } };
+    expect(await deploy(phantom, clean)).toMatchObject({ errors: 1, diagnostics: "x.ts(1,1): error TS2305", asked: ["--elsewhere", "--json"] });
   });
 
   test("deploy.sh typechecks through it and never runs the Convex CLI's own fresh tsc", () => {

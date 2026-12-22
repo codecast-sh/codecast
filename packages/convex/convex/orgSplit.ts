@@ -16,6 +16,7 @@ import { performCreateRole, performProvisionRole, performRetireRole, resolveScop
 import { beginAreaHandoff, type AreaMove } from "./orgHandoff";
 import { EMPTY_SCOPE } from "./lib/orgScope";
 import { roleCharterOf } from "./lib/roleCharter";
+import { carriedModel } from "./lib/startQueue";
 
 export type SplitHalf = { name: string; handle: string; avatar?: string; refs: string[] };
 export type SplitArgs = {
@@ -101,7 +102,7 @@ export async function performSplitRole(ctx: any, userId: Id<"users">, args: Spli
     await ctx.db.patch(made._id, { trust: role.trust, caps: role.caps, line_workflow_slug: role.line_workflow_slug, line_merge: role.line_merge, tenure: role.tenure, updated_at: now });
     let seated: any = null;
     if (standing) {
-      seated = await performProvisionRole(ctx, userId, { role_id: String(made._id), project_path: standing.project_path ?? undefined, agent_type: standing.agent_type ?? undefined, model: standing.model ?? undefined }).catch((err: any) => ({ error: err?.message ?? String(err) }));
+      seated = await performProvisionRole(ctx, userId, { role_id: String(made._id), project_path: standing.project_path ?? undefined, agent_type: standing.agent_type ?? undefined, model: carriedModel(standing) }).catch((err: any) => ({ error: err?.message ?? String(err) }));
     }
     const row = await ctx.db.get(made._id);
     created.push({ ...row, provisioned: seated && !seated.error, provision_error: seated?.error ?? null });

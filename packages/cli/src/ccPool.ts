@@ -131,14 +131,16 @@ export function installPoolCopy(copy: PoolState["copies"][number], token: string
 
 /**
  * Move the fleet off a profile that is going away (a pool copy taken back),
- * before its credential is deleted: onto the best other account, else empty
- * the store, so no session keeps running on an account this machine may no
- * longer use. Sessions on an emptied store park on auth, which the server's
- * recovery sees. Returns what it did, or null when the fleet was elsewhere.
+ * before its credential is deleted: onto the best other account, else one at
+ * its limit that can still sign in (its sessions park on the limit, which names
+ * a reset, not on a sign-in error), else empty the store, so no session keeps
+ * running on an account this machine may no longer use. Sessions on an emptied
+ * store park on auth, which the server's recovery sees. Returns what it did, or
+ * null when the fleet was elsewhere.
  */
 export async function vacateFleetStore(name: string, now = Date.now()): Promise<string | null> {
   if (readFleetState()?.profile !== name) return null;
-  const state = await moveFleetToFallback(name, now);
+  const state = await moveFleetToFallback(name, now, { orSpent: true });
   if (state) return `moved the ${describeFleetWrite(state)}`;
   const dir = fleetStoreDir();
   if (useFileStore()) {

@@ -549,7 +549,7 @@ describe("orgLine admission (LE6)", () => {
         expect(await held.run()).toMatchObject({ runner_device: "h1" });
         // No line machine can take it: nothing starts, and the error says where and what is missing.
         const none = await start([laptop, host("h1", 1, signedOut), mateBox], { as: "mate" });
-        await expect(none.run()).rejects.toThrow("ct-c0 did not start: union-shared has no Codex sign-in, which line needs (`codex login` there), and no line machine can take it");
+        await expect(none.run()).rejects.toThrow("ct-c0 did not start: no line machine can run line now: h1 has no Codex sign-in (`codex login` there). It needs a line machine because union-shared has no Codex sign-in, which line needs (`codex login` there).");
         expect(none.tables.daemon_commands).toHaveLength(0);
       });
       // Dec 19-20: Union's starter on the MacStadium Mac "6962" kept handing onefix runs to its own daemon after its
@@ -583,7 +583,7 @@ describe("orgLine admission (LE6)", () => {
         test("is no slot of the pool, and with no machine left the start is refused naming the sign-in", async () => {
           expect(await (await start([laptop, host("h1", 2, noClaude), mateHost("m1", 1)])).run()).toMatchObject({ runner_device: "m1" });
           const none = await start([laptop, host("h1", 1, noClaude), box(noClaude)], { as: "mate", flow: "onefix" });
-          await expect(none.run()).rejects.toThrow("ct-c0 did not start: 6962 has no Claude sign-in, which onefix needs (`claude auth login` there), and no line machine can take it");
+          await expect(none.run()).rejects.toThrow("ct-c0 did not start: no line machine can run onefix now: h1 has no Claude sign-in (`claude auth login` there). It needs a line machine because 6962 has no Claude sign-in, which onefix needs (`claude auth login` there).");
           expect(none.tables.daemon_commands).toHaveLength(0);
         });
       });
