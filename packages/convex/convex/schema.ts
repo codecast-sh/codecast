@@ -4196,6 +4196,7 @@ export default defineSchema({
     // When its send's command ran to an exit (the send step reports it): the deploy tried its commit, so a failure holds
     // that commit back from the automatic deploys (deploySendHold.ts deployRan).
     sent_at: v.optional(v.number()),
+    no_runner: v.optional(v.boolean()), // Its GitHub run ended before a runner took any job (deployDispatch.ts noRunnerTook).
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
     // runner: a send holds only its own target, on the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),
