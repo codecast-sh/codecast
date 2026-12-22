@@ -3,21 +3,24 @@
 // Settings › Voice. While this message is the one playing the button is Stop.
 // The words come from the stored message (shared speakableText), so code and
 // tool output are never read.
+import { useEffect } from "react";
 import { Square, Volume2 } from "lucide-react";
 import { useT } from "../../hooks/useI18n";
 import { CtxItem } from "../ui/context-menu";
 import { TOOLBAR_BTN } from "../conversation/toolbarStyles";
-import { toggleReadAloud, useReadAloudMode, useReadingThis } from "../../lib/readAloud/useReadAloud";
+import { recheckReadAloudPlace, toggleReadAloud, useReadAloudMode, useReadingThis } from "../../lib/readAloud/useReadAloud";
 
 type Props = { conversationId: string | undefined; messageId: string; content: string | undefined };
 
 function Toolbar({ conversationId, messageId, content }: Props) {
   const t = useT();
   const playing = useReadingThis(messageId);
+  // Gone with its place: a read pressed in a surface that closes stops with it.
+  useEffect(() => recheckReadAloudPlace, []);
   if (!conversationId) return null;
   const label = playing ? t("Stop reading") : t("Read aloud");
   return (
-    <button onClick={() => toggleReadAloud({ conversationId, messageId, content, playing })} className={TOOLBAR_BTN} title={label} aria-label={label} aria-pressed={playing}>
+    <button onClick={(e) => toggleReadAloud({ conversationId, messageId, content, playing, from: e.currentTarget })} className={TOOLBAR_BTN} title={label} aria-label={label} aria-pressed={playing}>
       {playing ? <Square className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
     </button>
   );

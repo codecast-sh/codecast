@@ -1,12 +1,14 @@
 // Read aloud's window-level half: the Stop control while anything plays, the
 // reading of new replies in the open conversation (Settings › Voice › Read
 // new replies), and what silences the voice: the switch going off, a huddle,
-// and leaving the conversation (the active tab or the side panel no longer
-// shows it; background tabs stay mounted, so their buttons say nothing).
+// and leaving the place it was asked in: the conversations on screen (every
+// pane of a split tab), or, for a press in another surface (a task page's
+// thread, a peek, a map card), that surface while it is attached and shown.
+// Background tabs stay mounted, so their buttons say nothing.
 // Dictation stops it where it starts (lib/dictation/host).
 //
-// New replies: the open conversation is the focused session while it is on
-// screen (viewedConversationIds), button or no button. Its messages as they
+// New replies: the open conversation is the focused pane's session while it is
+// on screen (viewedConversationIds), button or no button. Its messages as they
 // stand when it opens are history and never read. Nothing is read while the
 // agent's turn is running (the app's own "working"), and then only the turn's
 // last reply, once it has held still. Each reply once, nothing in a hidden
@@ -20,6 +22,7 @@ import { hasSpeakableText, speakableText } from "@codecast/shared/contracts/read
 import { READ_ALOUD_IDLE, createReplyWatcher, type WatchedMessage } from "@codecast/shared/contracts/readAloudPlayer";
 import { tActive } from "@codecast/shared/i18n";
 import { isConvexId, useInboxStore } from "../../store/inboxStore";
+import { subscribeWalkie } from "../../lib/calls/walkie";
 import { useConversationWorking } from "../simple/useLane";
 import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
@@ -27,22 +30,26 @@ import { claimReply } from "../../lib/readAloud/crossWindow";
 import { bindReadAloudConvex, enqueueReadAloud, readAloudBusy, readAloudState, stopReadAloud, stopReadAloudUnlessFor, subscribeReadAloud } from "../../lib/readAloud/player";
 import { tailSig, type Row } from "../../lib/readAloud/tailSig";
 import { useReadAloudMode } from "../../lib/readAloud/useReadAloud";
-import { viewedConversationIds } from "../../lib/readAloud/viewing";
+import { focusedConversationId, viewedConversationIds } from "../../lib/readAloud/viewing";
 
-const callOn = (s: { call: { phase: string } }) => s.call.phase === "connecting" || s.call.phase === "connected";
+/** How often a read pressed outside the open conversations looks at whether its place is still shown. */
+const PLACE_CHECK_MS = 1000;
 
 export function ReadAloudRuntime() {
   const convex = useConvex();
   const t = useT();
   const mode = useReadAloudMode();
-  const focused = useInboxStore((s) => s.currentSessionId);
+  const focused = useInboxStore((s) => focusedConversationId(s));
+  const activeTabId = useInboxStore((s) => s.activeTabId);
   // A digest, not the list: the store hands a new array on every read.
   const viewedKey = useInboxStore((s) => viewedConversationIds(s).join(","));
   const open = !!focused && viewedKey.split(",").includes(focused);
   const active = mode === "auto" && open ? focused : null;
   const working = useConversationWorking(active ?? "");
   const sig = useInboxStore((s) => (active ? tailSig(s.messages[active] as Row[] | undefined) : 0));
-  const inCall = useInboxStore(callOn);
+  // A huddle (this window's or the voice host's), a recording, dictation, a voice message.
+  useInboxStore((s) => s.call.phase); // this window's own call moves the store, not the walkie
+  const busy = useSyncExternalStore(subscribeWalkie, readAloudBusy, () => null);
   const state = useSyncExternalStore(subscribeReadAloud, readAloudState, () => READ_ALOUD_IDLE);
   const [tick, setTick] = useState(0);
   const [watcher] = useState(() => createReplyWatcher({ speakable: hasSpeakableText }));
@@ -54,20 +61,25 @@ export function ReadAloudRuntime() {
   }, [convex]);
 
   useWatchEffect(() => {
-    if (!mode || inCall) stopReadAloud();
-  }, [mode, inCall]);
+    if (!mode || busy) stopReadAloud();
+  }, [mode, busy]);
 
   // The voice goes with the conversation it was reading for.
   useWatchEffect(() => {
-    stopReadAloudUnlessFor(viewedKey ? viewedKey.split(",") : []);
-  }, [viewedKey, state.messageId]);
+    const shown = viewedKey ? viewedKey.split(",") : [];
+    stopReadAloudUnlessFor(shown);
+    if (state.phase === "idle") return;
+    // A place that is hidden or closed changes no store field of ours: look again now and then.
+    const h = setInterval(() => stopReadAloudUnlessFor(shown), PLACE_CHECK_MS);
+    return () => clearInterval(h);
+  }, [viewedKey, activeTabId, state.messageId, state.phase]);
 
   useWatchEffect(() => {
     if (state.error) toast.error(tActive(state.error));
   }, [state.error]);
 
   useWatchEffect(() => {
-    if (!active || inCall) {
+    if (!active || busy) {
       watcher.reset();
       opened.current = null;
       return;
@@ -88,7 +100,7 @@ export function ReadAloudRuntime() {
     if (recheckIn == null) return;
     const h = setTimeout(() => setTick((n) => n + 1), recheckIn + 20);
     return () => clearTimeout(h);
-  }, [active, sig, tick, inCall, working, watcher]);
+  }, [active, sig, tick, busy, working, watcher]);
 
   if (state.phase === "idle") return null;
   return (

@@ -31,6 +31,16 @@ export function microphoneBusyHere(call: CallSeat = useInboxStore.getState().cal
   return null;
 }
 
+/** Who else wants to know the microphone was taken (a voice that is speaking). */
+const claimListeners = new Set<() => void>();
+export function onMicrophoneClaimed(fn: () => void): void {
+  claimListeners.add(fn);
+  open();
+}
+const announceClaim = () => {
+  for (const fn of [...claimListeners]) fn();
+};
+
 let channel: BroadcastChannel | null | undefined;
 /** The asks this window is waiting on, by id. */
 const asks = new Map<string, (why: string | null) => void>();
@@ -52,6 +62,7 @@ function open(): BroadcastChannel | null {
       // Another window took the microphone: the recording here keeps its words
       // and stops.
       void finishRunningDictation();
+      announceClaim();
     };
     channel = ch;
   } catch {
@@ -63,6 +74,7 @@ function open(): BroadcastChannel | null {
 /** This window takes the microphone (a recording starting, a call, a voice
  *  message): the other windows' recordings finish, words kept. */
 export function claimMicrophoneAcrossWindows(): void {
+  announceClaim();
   try {
     open()?.postMessage("finish");
   } catch {}
