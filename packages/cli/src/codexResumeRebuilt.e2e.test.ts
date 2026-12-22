@@ -89,4 +89,36 @@ describe.skipIf(!hasTmux() || !Bun.which("codex"))("resuming a rebuilt Codex tra
     expect(await resume(id, message).catch(() => false)).toBe(false);
     expect(asked.some((body) => body.includes(message))).toBe(false);
   }, 60_000);
+
+  test("a message is held while Codex asks a person to review hooks, and arrives once when they answer", async () => {
+    const config = path.join(codexHome, "config.toml");
+    const before = fs.readFileSync(config, "utf8");
+    fs.writeFileSync(config, `${before}[features]\nhooks = true\n`);
+    fs.writeFileSync(path.join(codexHome, "hooks.json"), JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "true", timeout: 5 }] }] } }));
+    const id = crypto.randomUUID();
+    const pane = `cx-resume-${id.slice(0, 8)}`;
+    const screen = () => tmuxRun(["capture-pane", "-p", "-J", "-t", pane]).stdout?.toString() ?? "";
+    const message = `held message for ${id}`;
+    // Turns that end in the message; Codex also quotes it when it asks for a session title.
+    const sent = () => asked.filter((body) => JSON.stringify(JSON.parse(body).input.at(-1)?.content ?? "").includes(`"${message}"`)).length;
+    try {
+      await rebuilt(id);
+      const held = await resume(id, message).then(() => null, (error: Error) => error);
+      expect(held?.message).toContain("waiting for a human answer");
+      expect(screen()).toContain("Hooks need review");
+      expect(screen()).not.toContain(message);
+      expect(sent()).toBe(0);
+      tmuxRun(["send-keys", "-t", pane, "3"]); // continue without trusting
+      await Bun.sleep(300);
+      if (screen().includes("Hooks need review")) tmuxRun(["send-keys", "-t", pane, "Enter"]);
+      await waitFor(() => screen().includes("Ask Codex to do anything") && !screen().includes("Resuming session"));
+      expect(await resume(id, message)).toBe(true); // the delivery loop's retry
+      await waitFor(() => sent() > 0 && screen().includes("ANSWERED"));
+      await Bun.sleep(1000);
+      expect(sent()).toBe(1);
+    } finally {
+      fs.writeFileSync(config, before);
+      fs.rmSync(path.join(codexHome, "hooks.json"));
+    }
+  }, 60_000);
 });
