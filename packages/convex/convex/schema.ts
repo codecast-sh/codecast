@@ -1261,6 +1261,7 @@ export default defineSchema({
     inbox_killed_at: v.optional(v.number()),
     // Set when a temporary session expired (lib/temporarySessions): access checks, isRunLog and the inbox projection hide the row until Keep clears it. A list that reads this table directly must test isExpiredTemporary itself.
     temporary_expired_at: v.optional(v.number()),
+    named_outside: v.optional(v.string()), // what a doc, plan or task row wrote this session's id into: "doc", "plan" or "task" (nameOutside, lib/accessKeys)
     // A Close (web/phone): equal to the inbox_dismissed_at it stamped while the
     // row stays closed (shared isClosedSession). Never cleared: an un-hide clears
     // the dismissed stamp, which ends the equality.
@@ -8105,7 +8106,7 @@ export default defineSchema({
     .index("by_plan_id", ["plan_id"])
     .index("by_team_id", ["team_id"])
     .index("by_team_updated", ["team_id", "updated_at"])
-    .index("by_workspace", ["workspace"]).index("by_workspace_updated", ["workspace", "updated_at"])
+    .index("by_workspace", ["workspace"]).index("by_workspace_updated", ["workspace", "updated_at"]).index("by_type_updated", ["doc_type", "updated_at"])
     .index("by_source_file", ["source_file"])
     .index("by_conversation_id", ["conversation_id"])
     .index("by_first_linked_conversation", ["first_linked_conversation"])
