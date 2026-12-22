@@ -167,4 +167,3 @@ export function tablesInType(node: ts.TypeNode | undefined, ctor: "Id" | "Doc", 
   walk(node);
   return unionOf(found);
 }
-
