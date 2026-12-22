@@ -40,6 +40,23 @@ const DEFAULTS = {
 // lane has one batch in flight, which keeps its order and caps the slots at two.
 const laneOf = (event) => (/^(check_|workflow_|status$|deployment)/.test(event) ? "ci" : "main");
 
+// Set-aside deliveries go in behind whatever came since, so only these kinds
+// are tried again: a late check or synchronize would replace newer state. The
+// rest stay in failed/. The same list as SAFE_LATE in githubMissedDeliveries.ts.
+export const SAFE_LATE = new Set([
+  "push",
+  "pull_request.opened",
+  "pull_request.closed",
+  "pull_request_review.submitted",
+  "pull_request_review_comment.created",
+  "issue_comment.created",
+  "issues.opened",
+]);
+function safeLate({ event_type, body }) {
+  if (SAFE_LATE.has(event_type)) return true;
+  try { return SAFE_LATE.has(`${event_type}.${JSON.parse(body).action}`); } catch { return false; }
+}
+
 const FUNCTION = "githubIntake:storeDeliveries";
 const DONE = new Set(["stored", "duplicate", "ignored"]);
 // Answers that say "not now" rather than "not this".
@@ -95,8 +112,8 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
     return name;
   }
 
-  async function readDelivery(name) {
-    const text = await fs.readFile(path.join(queueDir, name), "utf8");
+  async function readDelivery(name, from = queueDir) {
+    const text = await fs.readFile(path.join(from, name), "utf8");
     const end = text.indexOf("\n");
     const { id, event, signature } = JSON.parse(text.slice(0, end));
     return { delivery_id: id, event_type: event, signature, body: text.slice(end + 1) };
@@ -119,6 +136,8 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
   async function requeueFailed() {
     for (const name of (await fs.readdir(failedDir)).sort()) {
       if (Date.now() - Number(name.split("-")[1]) > cfg.retryFailedForMs) continue;
+      const delivery = await readDelivery(name, failedDir).catch(() => null);
+      if (!delivery || !safeLate(delivery)) continue;
       await fs.rename(path.join(failedDir, name), path.join(queueDir, name));
       enqueue(name);
     }

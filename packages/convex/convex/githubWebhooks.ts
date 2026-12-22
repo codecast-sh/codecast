@@ -1127,7 +1127,13 @@ export const processReviewThreadEvent = internalMutation({
 
 type Actor = { actor_login?: string; actor_avatar_url?: string };
 // `sha`: the commit the check ran on, when the delivery names it.
-type CheckItem = { entry: CheckEntry; actor: Actor; sha?: string };
+type CheckItem = { entry: CheckEntry; actor: Actor; sha?: string; run?: { started_at?: number } };
+
+/** A check run's earlier news arriving after its result: it is not running again, unless it was started since. A
+ *  commit status has no run: its id is its context, and pending after success is a new round. */
+const overtaken = (checks: CheckEntry[] | undefined, { entry, run }: CheckItem) =>
+  !!run && entry.status !== "completed" && (checks ?? []).some((c) =>
+    c.external_id === entry.external_id && c.status === "completed" && !(run.started_at && run.started_at > c.updated_at));
 
 /** A check a newer push superseded: cancelled on a commit that is no longer the PR's head. It failed nothing. One
  *  cancelled on the head itself (by hand, or a job's timeout) still stands in the way and is said. */
@@ -1147,12 +1153,18 @@ const superseded = (item: CheckItem, head: string | undefined) =>
 async function applyChecksToPR(
   ctx: any,
   pr: Doc<"pull_requests">,
-  items: CheckItem[],
+  delivered: CheckItem[],
   settled?: Set<Id<"pull_requests">>,
 ): Promise<void> {
   const before = pr.checks_state;
   let checks = pr.checks;
-  for (const { entry } of items) checks = upsertCheck(checks, entry);
+  const items: CheckItem[] = [];
+  for (const item of delivered) {
+    if (overtaken(checks, item)) continue;
+    checks = upsertCheck(checks, item.entry);
+    items.push(item);
+  }
+  if (items.length === 0) return;
   const result = await patchPullRequest(ctx, pr._id, { checks });
   if (!result) return;
   const updated = result.pr;
@@ -1242,7 +1254,7 @@ async function readCheckRun(
     event: await checkSuiteEvent(ctx, repository, suiteId),
     app: run.app?.slug ?? undefined,
   };
-  return { prs, item: { entry, actor: actorFrom(payload), sha: run.head_sha ?? undefined } };
+  return { prs, item: { entry, actor: actorFrom(payload), sha: run.head_sha ?? undefined, run: { started_at: Date.parse(run.started_at) || undefined } } };
 }
 
 /**
