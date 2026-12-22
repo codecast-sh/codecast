@@ -4,8 +4,10 @@
 // text it sends to the voice from the stored message, never from anything a
 // client sends). It keeps prose and drops what a listener should not hear:
 //
-// - code fences (and an unterminated one to the end), tool-call blocks and
-//   reminder tags, terminal colour, box drawing;
+// - code: fenced blocks (also inside a quote or a list item, at any indent),
+//   indented blocks and <pre>; an unclosed fence runs to the end of its quote
+//   or list item, or of the message; tool-call blocks and reminder tags,
+//   terminal colour, box drawing, and the CLI's own API error rows;
 // - a table is said as its columns ("Table with columns A, B and C.");
 // - a link reads as its text, a bare URL as its host or "link", an image as
 //   its alt text;
@@ -17,6 +19,7 @@
 // Only a message's own `content` is ever passed in: tool results and tool
 // inputs live in other fields and never reach this function.
 
+import { isApiErrorBanner } from "./apiErrorBanner";
 import { ANSI_RE } from "./plainText";
 
 /** Characters per chunk handed to the voice (OpenAI's speech input cap is 4096). */
@@ -28,7 +31,11 @@ const INLINE_CODE_MAX = 30;
 
 // ── Block level ───────────────────────────────────────────────────────────
 
-const FENCE_OPEN = /^\s{0,3}(`{3,}|~{3,})/;
+/** A fence opens on a line of its own or on a list item's line ("- ```"), at any indent: models nest them. */
+const FENCE_OPEN = /^((\s*)(?:(?:[-*+]|\d{1,3}[.)])\s+)?)(`{3,}|~{3,})(.*)$/;
+const QUOTE_PREFIX = /^(?:\s{0,3}>\s?)+/;
+/** Four spaces or a tab: an indented code block, when nothing above it continues a paragraph or a list item. */
+const INDENTED = /^(?: {4}|\t)/;
 const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const HORIZONTAL_RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
@@ -38,7 +45,9 @@ const LIST_ITEM = /^\s*(?:([-*+])|(\d{1,3})[.)])\s+(.*)$/;
 const TASK_MARK = /^\[[ xX]\]\s+/;
 /** Whole blocks a machine wrote around the prose: reminders, thinking, tool calls. */
 const MACHINE_BLOCKS =
-  /<(system-reminder|thinking|antml:[\w-]+|function_calls|function_results|tool_use|tool_result|command-[\w-]+|local-command-[\w-]+)(?:\s[^<>]*)?>[\s\S]*?<\/\1>/gi;
+  /<(system-reminder|thinking|antml:[\w-]+|function_calls|function_results|tool_use|tool_result|command-[\w-]+|local-command-[\w-]+|task-notification|bash-[\w-]+)(?:\s[^<>]*)?>[\s\S]*?<\/\1>/gi;
+/** Preformatted output (logs, listings): never prose. An unclosed one runs to the end. */
+const PRE_BLOCK = /<pre(?:\s[^<>]*)?>[\s\S]*?(?:<\/pre>|$)/gi;
 const HTML_COMMENT = /<!--[\s\S]*?-->/g;
 const HTML_TAG = /<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>/g;
 /** An insight box: its header line, its body and the closing rule. */
@@ -104,7 +113,7 @@ function speakWords(text: string): string {
       return core ? `${m[1]}${core}${m[3]}` : m[3]!.replace(/[)"'\]”’]/g, "");
     })
     .join("")
-    .replace(/\s+([,.;:!?])/g, "$1");
+    .replace(/\s+([,.;:!?])(?=\s|$)/g, "$1");
 }
 
 function urlSpoken(url: string): string {
@@ -142,22 +151,40 @@ function inlineText(raw: string): string {
 
 // ── The function ──────────────────────────────────────────────────────────
 
+const leading = (s: string) => s.length - s.trimStart().length;
+
+/** A code fence being skipped: what closes it, and the containers it sits in. */
+type Fence = { ch: string; len: number; depth: number; listIndent: number };
+
 /**
  * The words of an agent message, one paragraph, heading or list item per line.
  * Empty when nothing in it is prose (only code, only a table of ids).
  */
 export function speakableText(raw: string | null | undefined): string {
   if (!raw) return "";
+  // The CLI's own failure rows ("API Error: 529 ...") are state, not a reply.
+  if (isApiErrorBanner(raw)) return "";
   const text = raw
     .replace(/\r\n?/g, "\n")
     .replace(ANSI_RE, "")
     .replace(MACHINE_BLOCKS, "\n")
+    .replace(PRE_BLOCK, "\n")
     .replace(HTML_COMMENT, "")
     .replace(INSIGHT_BLOCK, "");
-  const lines = text.split("\n");
+  // Each line without its quote markers, and how deep the quote is: a fence
+  // inside a quote is still a fence, and it ends where the quote does.
+  const depth: number[] = [];
+  const lines = text.split("\n").map((l, i) => {
+    const q = QUOTE_PREFIX.exec(l);
+    depth[i] = q ? (q[0].match(/>/g) ?? []).length : 0;
+    return q ? l.slice(q[0].length) : l;
+  });
   const out: string[] = [];
   let para: string[] = [];
-  let fence: { ch: string; len: number } | null = null;
+  let fence: Fence | null = null;
+  let codeBlock = false;
+  /** Inside a list item: the column its text starts at, else -1. */
+  let listColumn = -1;
 
   const flush = () => {
     if (!para.length) return;
@@ -173,21 +200,37 @@ export function speakableText(raw: string | null | undefined): string {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    const blank = !line.trim();
     if (fence) {
-      const close = new RegExp(`^\\s{0,3}${fence.ch === "`" ? "`" : "~"}{${fence.len},}\\s*$`);
-      if (close.test(line)) fence = null;
+      // The quote or the list item holding the fence ended: so did the fence.
+      const left = !blank && (depth[i]! < fence.depth || (fence.listIndent > 0 && leading(line) < fence.listIndent));
+      if (!left) {
+        const close = new RegExp(`^\\s*${fence.ch === "`" ? "`" : "~"}{${fence.len},}\\s*$`);
+        if (close.test(line)) fence = null;
+        continue;
+      }
+      fence = null;
+    }
+    if (blank) {
+      flush();
       continue;
     }
     const open = FENCE_OPEN.exec(line);
-    if (open) {
+    if (open && !(open[3]![0] === "`" && open[4]!.includes("`"))) {
       flush();
-      fence = { ch: open[1]![0]!, len: open[1]!.length };
+      codeBlock = false;
+      const marked = open[1]!.trim() !== "";
+      fence = { ch: open[3]![0]!, len: open[3]!.length, depth: depth[i]!, listIndent: marked ? open[1]!.length : 0 };
       continue;
     }
-    if (!line.trim()) {
-      flush();
+    // An indented code block: four spaces after a blank line (or another code line),
+    // unless a list item's own continuation is what is indented.
+    const indent = INDENTED.test(line) ? leading(line.replace(/\t/g, "    ")) : 0;
+    if (indent && !para.length && (codeBlock || i === 0 || !lines[i - 1]!.trim()) && (listColumn < 0 || indent >= listColumn + 4)) {
+      codeBlock = true;
       continue;
     }
+    codeBlock = false;
     // A table: a row of cells and a rule of dashes under it. Said as its columns.
     if (line.includes("|") && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1]!) && lines[i + 1]!.includes("-")) {
       flush();
@@ -203,17 +246,19 @@ export function speakableText(raw: string | null | undefined): string {
     }
     const heading = HEADING.exec(line);
     if (heading) {
+      listColumn = -1;
       unit(heading[1]!);
       continue;
     }
-    const quoted = line.replace(/^(\s{0,3}>\s?)+/, "");
-    const item = LIST_ITEM.exec(quoted);
+    const item = LIST_ITEM.exec(line);
     if (item) {
+      listColumn = line.length - item[3]!.length;
       const body = item[3]!.replace(TASK_MARK, "");
       unit(item[2] ? `${item[2]}. ${body}` : body);
       continue;
     }
-    para.push(quoted.trim());
+    if (!leading(line)) listColumn = -1;
+    para.push(line.trim());
   }
   flush();
   return out.join("\n");
@@ -221,13 +266,22 @@ export function speakableText(raw: string | null | undefined): string {
 
 // ── Chunks ────────────────────────────────────────────────────────────────
 
-/** A piece of text no longer than `max`, cut at a space when there is one. */
+/** Where a long run may be cut when it has no space: after a comma, a colon or a CJK mark. */
+const SOFT_BREAKS = [" ", ",", ";", ":", "\u3001", "\u3002", "\uFF0C", "\uFF1B", "\uFF1A", "\uFF09", "\u300D"];
+
+/** A piece of text no longer than `max`, cut at a space (or another break) when there is one, never inside a character. */
 function hardSplit(piece: string, max: number): string[] {
   const parts: string[] = [];
   let rest = piece.trim();
   while (rest.length > max) {
-    let cut = rest.lastIndexOf(" ", max);
-    if (cut < max * 0.5) cut = max;
+    let cut = 0;
+    for (const b of SOFT_BREAKS) cut = Math.max(cut, rest.lastIndexOf(b, max - 1) + 1);
+    if (cut < max * 0.5) {
+      cut = max;
+      // Never between the halves of a surrogate pair.
+      const c = rest.charCodeAt(cut - 1);
+      if (c >= 0xd800 && c <= 0xdbff) cut -= 1;
+    }
     parts.push(rest.slice(0, cut).trim());
     rest = rest.slice(cut).trim();
   }
@@ -235,12 +289,20 @@ function hardSplit(piece: string, max: number): string[] {
   return parts;
 }
 
-const SENTENCE = /[^.!?。！？\n]+[.!?。！？]+["')\]]*\s*|[^.!?。！？\n]+$/g;
+/**
+ * A sentence ends at a CJK mark, or at . ! ? that is followed by a space or the
+ * end of the line: "3.5", "foo.ts" and "codecast.sh" are not cut.
+ */
+const SENTENCE = /[^\n]*?(?:[\u3002\uFF01\uFF1F]+["')\]]*|[.!?]+["')\]]*(?=\s|$))\s*|[^\n]+$/g;
+
+/** Said after the last chunk of a reply that was cut: the listener is told. */
+export const READ_ALOUD_CUT_NOTE = "The rest of this reply was not read.";
 
 /**
  * The text cut into pieces a voice takes one at a time: whole sentences packed
  * up to `max` characters, never more than `maxChunks` of them. `truncated` is
- * true when the text ran past that cap.
+ * true when the text ran past that cap, and the last chunk then ends with
+ * READ_ALOUD_CUT_NOTE.
  */
 export function speakChunks(
   text: string,
@@ -268,7 +330,15 @@ export function speakChunks(
     }
   }
   if (current) chunks.push(current);
-  return { chunks: chunks.slice(0, maxChunks), truncated: chunks.length > maxChunks };
+  const truncated = chunks.length > maxChunks;
+  const kept = chunks.slice(0, maxChunks);
+  if (truncated) {
+    // The note fits inside the chunk size too: the last chunk gives up words for it.
+    const room = max - READ_ALOUD_CUT_NOTE.length - 1;
+    const last = kept[kept.length - 1]!;
+    kept[kept.length - 1] = `${last.length > room ? (hardSplit(last, room)[0] ?? "") : last} ${READ_ALOUD_CUT_NOTE}`.trim();
+  }
+  return { chunks: kept, truncated };
 }
 
 /** What a voice reads for a stored message: its prose, in chunks. */
@@ -299,6 +369,8 @@ export type ReadAloudRefusal =
   | "refused"
   /** The deployment has no key. */
   | "unconfigured"
+  /** This person has used the day's Read aloud allowance. */
+  | "limited"
   /** The vendor failed or the audio did not come. */
   | "failed";
 
