@@ -15,28 +15,17 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Command } from "commander";
-import { apiPost, type PublishDeps } from "./castApi.js";
+import { apiPost, apiUpload, type PublishDeps } from "./castApi.js";
 import { withTimeout } from "./syncService.js";
 import { MAX_IMAGE_SIZE, downscaleWithSips } from "./imageDownscale.js";
-import { lookupByHash, storeUpload } from "./imageCache.js";
+import { forgetUpload, lookupByHash, storeUpload } from "./imageCache.js";
 import { detectImageMediaType, hashImageBytes } from "./imagePayload.js";
 import { fmt, icons } from "./colors.js";
 import { commandGroup } from "./commandGroupLookup.js";
+import { UPLOADABLE_IMAGE_TYPES } from "@codecast/shared/files";
 import { isVideoSrc } from "@codecast/shared/contracts/castPlayer";
 
 const FETCH_TIMEOUT_MS = 20_000;
-
-// Raster formats only. SVG is deliberately excluded: served from our storage
-// origin it would execute script on direct navigation, and the inline-image
-// pipeline has no reason to carry documents.
-const UPLOADABLE_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/avif",
-  "image/bmp",
-]);
 
 export function isRemoteTarget(target: string): boolean {
   return /^https?:\/\//i.test(target);
@@ -99,7 +88,7 @@ export async function prepareImage(target: string): Promise<{ bytes: Buffer; med
   if (bytes.length > MAX_IMAGE_SIZE) {
     throw new Error(`too large: ${(bytes.length / 1e6).toFixed(1)}MB > ${MAX_IMAGE_SIZE / 1e6}MB — downscale or re-encode as jpg/webp first`);
   }
-  if (!mediaType || !UPLOADABLE_TYPES.has(mediaType)) {
+  if (!mediaType || !UPLOADABLE_IMAGE_TYPES.has(mediaType)) {
     throw new Error(`not an uploadable image (${mediaType ?? "unrecognized bytes"}) — png, jpg, gif, webp, avif, or bmp`);
   }
   return { bytes, mediaType, downscaledFrom };
@@ -136,28 +125,18 @@ export async function uploadOne(deps: PublishDeps, target: string, alt?: string)
   const hash = hashImageBytes(bytes);
   const base = { source: target, mediaType, bytes: bytes.length, downscaledFrom };
   const cached = lookupByHash(hash);
-  if (cached) {
+  // The daemon and older clients also write this cache. Reuse only a
+  // live upload the current account can remove, even across machines.
+  if (cached && await apiPost(deps, "/cli/images/owned", { url: cached.url }, { exitOnError: false, read: true })) {
     return { ...base, url: cached.url, storageId: cached.storageId, markdown: markdownFor({ source: target, url: cached.url, alt }), deduped: true };
   }
 
-  const uploadUrl = await apiPost(deps, "/cli/images/upload-url", {}, { exitOnError: false });
-  if (typeof uploadUrl !== "string") throw new Error("upload-url response malformed");
-  const uploadResponse = await withTimeout(
-    fetch(uploadUrl, {
-      method: "POST",
-      headers: { "Content-Type": mediaType },
-      body: new Uint8Array(bytes),
-    }),
-    FETCH_TIMEOUT_MS,
-    "image upload",
-  );
-  if (!uploadResponse.ok) throw new Error(`upload failed: HTTP ${uploadResponse.status}`);
-  const { storageId } = await uploadResponse.json();
-  if (!storageId) throw new Error("upload returned no storage id");
-  const resolved = await apiPost(deps, "/cli/images/url", { storageId }, { exitOnError: false });
-  if (!resolved?.url) throw new Error("could not resolve image URL");
-  storeUpload({ hash, absPath, storageId, url: resolved.url });
-  return { ...base, url: resolved.url, storageId, markdown: markdownFor({ source: target, url: resolved.url, alt }) };
+  const blob = new Blob([new Uint8Array(bytes)], { type: mediaType });
+  const uploaded = await apiUpload(deps, "/cli/images/upload", blob, { exitOnError: false });
+  if (!uploaded?.storageId || !uploaded.url) throw new Error("Image upload returned no storage ID or URL");
+  const { storageId, url } = uploaded;
+  storeUpload({ hash, absPath, storageId, url });
+  return { ...base, url, storageId, markdown: markdownFor({ source: target, url, alt }) };
 }
 
 /** A local video file, uploaded to media hosting (publish.ts, the same upload
@@ -187,7 +166,7 @@ export function singleValueLines(images: Pick<SharedImage, "url" | "markdown">[]
 }
 
 export function registerImageCommand(program: Command, deps: PublishDeps): void {
-  program
+  const image = program
     .command("image <target...>")
     .description(commandGroup("image").description)
     .option("--alt <text>", "Alt text for the printed markdown (defaults to the file name)")
@@ -229,5 +208,15 @@ export function registerImageCommand(program: Command, deps: PublishDeps): void 
         }
       }
       if (failures.length > 0) process.exit(1);
+    });
+
+  image.command("rm <url>")
+    .description("Permanently delete an image you uploaded with cast image")
+    .allowExcessArguments(false)
+    .action(async (url: string) => {
+      const removed = await apiPost(deps, "/cli/images/remove", { url });
+      if (!removed?.storageId) throw new Error("Server did not confirm image deletion");
+      forgetUpload(removed.storageId);
+      console.log("Image deleted.");
     });
 }

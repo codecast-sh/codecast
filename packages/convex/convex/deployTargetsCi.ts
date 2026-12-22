@@ -403,19 +403,55 @@ export function workflowRunDeploy(payload: any): WorkflowRunDeploy | null {
   };
 }
 
-/** A run of a target's deploy workflow, recorded as that target's deploy: running when it starts, then how it ended. */
-export async function recordWorkflowRunDeploy(ctx: any, payload: any): Promise<string[]> {
-  const r = workflowRunDeploy(payload);
-  if (!r) return [];
+/**
+ * The targets a run may be a deploy of: `cuts`, those it is a fallback cut of, or names a deploy of (the finalize a cut
+ * started), which recordFallbackCut decides, and `own`, those whose deploy workflow it is.
+ */
+async function targetsOfRun(ctx: any, r: WorkflowRunDeploy): Promise<{ cuts: Doc<"deploy_targets">[]; own: Doc<"deploy_targets">[] }> {
   const rows: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", r.repository)).take(50))
     .filter((t: Doc<"deploy_targets">) => !t.retired_at);
+  return {
+    cuts: rows.filter((x) => x.fallback_workflow && (x.fallback_workflow === r.workflow || (r.dispatched && r.named_deploy))),
+    own: rows.filter((t) => t.workflow === r.workflow),
+  };
+}
+
+/**
+ * A workflow_run webhook as the deploy it carries. One that ended `failure` may never have reached a runner, which only
+ * its jobs say, so they are read from GitHub first and the failure is recorded once, with its cause
+ * (deployDispatch.recordFailedRun); the deploy stays running for those seconds. GitHub ends a run `failure` when its
+ * job waited too long for a runner, though the job itself is `cancelled`. Every other run is recorded at once.
+ */
+export async function noteWorkflowRunDeploy(ctx: any, payload: any): Promise<string[]> {
+  const r = workflowRunDeploy(payload);
+  if (r?.conclusion === "failure") {
+    const { cuts, own } = await targetsOfRun(ctx, r);
+    const team_id = [...cuts, ...own].find((t) => t.team_id)?.team_id;
+    if (team_id) {
+      await ctx.scheduler.runAfter(0, internal.deployDispatch.recordFailedRun, { team_id, payload: { workflow_run: payload.workflow_run, repository: { full_name: payload.repository.full_name, default_branch: payload.repository.default_branch }, workflow: { name: payload.workflow?.name } } });
+      return [];
+    }
+  }
+  return await recordWorkflowRunDeploy(ctx, payload);
+}
+
+/** What a failed run's deploy says of it: how it ended, or that GitHub had no runner for it. */
+const failedRunNote = (r: WorkflowRunDeploy, noRunner: boolean) =>
+  noRunner ? `GitHub had no runner free for ${r.name}: the run ended before any of its jobs started, so nothing was tried.` : `${r.name} run ended ${r.conclusion ?? "failed"}.`;
+
+/**
+ * A run of a target's deploy workflow, recorded as that target's deploy: running when it starts, then how it ended.
+ * `noRunner` says its jobs were read and no runner took any (deployDispatch.ts noRunnerTook).
+ */
+export async function recordWorkflowRunDeploy(ctx: any, payload: any, noRunner = false): Promise<string[]> {
+  const r = workflowRunDeploy(payload);
+  if (!r) return [];
+  const { cuts, own: targets } = await targetsOfRun(ctx, r);
   const out: string[] = [];
-  // A fallback cut, or a dispatched run that names a deploy (the finalize a cut started): recordFallbackCut decides.
-  for (const t of rows.filter((x) => x.fallback_workflow && (x.fallback_workflow === r.workflow || (r.dispatched && r.named_deploy)))) {
-    const deploy = await recordFallbackCut(ctx, t, r);
+  for (const t of cuts) {
+    const deploy = await recordFallbackCut(ctx, t, r, noRunner);
     if (deploy) out.push(deploy);
   }
-  const targets = rows.filter((t) => t.workflow === r.workflow);
   if (!targets.length) return out;
   // The commit the run name names, when main knows it (a stray hex word in a title is not a commit); else the run's own.
   // The named commit main knows, else the run-name's own word (a commit main never ingested still names what shipped).
@@ -435,7 +471,7 @@ export async function recordWorkflowRunDeploy(ctx: any, payload: any): Promise<s
       ...(r.named_shas.length ? { sha_named: true as const } : {}),
       ...(r.dispatched ? { dispatched: true as const } : {}),
       status: r.status,
-      ...(r.status === "failed" ? { note: `${r.name} run ended ${r.conclusion ?? "failed"}.` } : {}),
+      ...(r.status === "failed" ? { note: failedRunNote(r, noRunner), ...(noRunner ? { no_runner: true as const } : {}) } : {}),
       ...(r.actor ? { started_by: { kind: "source" as const, name: r.actor } } : {}),
       started_at: r.started_at,
       at: r.status === "running" ? r.started_at : r.at,
@@ -458,7 +494,7 @@ export async function recordWorkflowRunDeploy(ctx: any, payload: any): Promise<s
  * (PUBLISH_WAIT_MS); a run failing fails it. Only the cut is cancelled for a pause: finalize publishes as it goes, and
  * a cancel mid-way could leave a tag with no release.
  */
-async function recordFallbackCut(ctx: any, t: Doc<"deploy_targets">, r: WorkflowRunDeploy): Promise<string | null> {
+async function recordFallbackCut(ctx: any, t: Doc<"deploy_targets">, r: WorkflowRunDeploy, noRunner: boolean): Promise<string | null> {
   const recent: Doc<"deploys">[] = await targetDeploys(ctx, t.workspace, t.name, 30);
   const own = recent.find((x) => x.workflow_run === r.run);
   const named = r.named_deploy ? recent.find((x) => x.short_id === r.named_deploy) : undefined;
@@ -484,7 +520,7 @@ async function recordFallbackCut(ctx: any, t: Doc<"deploy_targets">, r: Workflow
   else if (r.status === "live") {
     patch.status = "running";
     patch.note = `${r.name} passed: live once ${t.name}'s release is published`;
-  } else Object.assign(patch, { status: r.status, finished_at: now, note: `${r.name} run ended ${r.conclusion ?? r.status}.` });
+  } else Object.assign(patch, { status: r.status, finished_at: now, note: r.status === "failed" ? failedRunNote(r, noRunner) : `${r.name} run ended ${r.conclusion ?? r.status}.`, ...(r.status === "failed" && noRunner ? { no_runner: true } : {}) });
   await ctx.db.patch(d._id, patch);
   if (patch.status !== d.status) await onDeployStatus(ctx, d._id);
   if (cut && r.status === "running") await cancelIfPaused(ctx, d.short_id);

@@ -24,6 +24,7 @@ import { engineSessionKey, engineStateDir, paneSessionKey, realSessionKey } from
 import { desktopPanePins } from "./desktopPaneRegistry.js";
 import { readState, type InstanceState } from "./instance.js";
 import { readBridgeState } from "./bridge/host.js";
+import { AS_SENT } from "./humanInput.js";
 import { isPidAlive } from "../workspace/chrome.js";
 import {
   ACTION_BINDING,
@@ -389,8 +390,9 @@ export async function openCdpScreencast(
   const input = (msg: WatchInput): void => {
     if (stopped || !cdpSessionId) return;
     viewerEchoUntil = Date.now() + VIEWER_ECHO_MS;
+    // A person's own hand: the bridge host must not pace or rewrite it as it does an agent's.
     const send = (method: string, params: Record<string, unknown>) =>
-      void conn.send(method, params, cdpSessionId!, 5000).catch(() => {});
+      void conn.send(method, { ...params, [AS_SENT]: true }, cdpSessionId!, 5000).catch(() => {});
     if (msg.kind === "mouse") {
       if (!viewport.w || !viewport.h) return; // no frame yet — nowhere to aim
       send("Input.dispatchMouseEvent", {

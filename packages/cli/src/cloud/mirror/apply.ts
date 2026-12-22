@@ -1249,19 +1249,11 @@ export function adoptFeatureSwitches(home: string, features: Record<string, unkn
 }
 
 /**
- * Re-inject codecast's own content: `cast snippets-refresh` out of process
- * (the same entrypoint this process runs from), the stable-context hooks
- * when stable mode is on, and the settings.json persistence pin.
+ * Re-inject codecast's own content: the stable-context hooks when stable mode
+ * is on, then `cast snippets-refresh` out of process (it also trusts the
+ * Codex hooks, so they come first), and the settings.json persistence pin.
  */
 export function runHostRefresh(home: string): void {
-  const entry = process.argv[1];
-  if (entry) {
-    const sourceEntry = /\.(?:[cm]?js|ts)$/.test(entry) && !entry.startsWith("/$bunfs/") && !entry.includes("~BUN/");
-    const result = spawnSync(...commandOf([...(sourceEntry ? entryArgv(process.execPath, entry) : [process.execPath]), "snippets-refresh"]), {
-      env: { ...process.env, HOME: home, CODECAST_NO_AUTO_UPDATE: "1" }, stdio: "ignore", timeout: 120_000,
-    });
-    if (result.error || result.status !== 0) throw new Error(`snippets-refresh failed (${result.status ?? result.error?.message ?? "signal"})`);
-  }
   let stableMode: string | undefined;
   try { stableMode = JSON.parse(fs.readFileSync(path.join(home, ".codecast", "config.json"), "utf-8"))?.stable_mode; } catch { /* no config */ }
   if (stableMode === "solo" || stableMode === "team") {
@@ -1272,6 +1264,14 @@ export function runHostRefresh(home: string): void {
     } finally {
       if (saved === undefined) delete process.env.HOME; else process.env.HOME = saved;
     }
+  }
+  const entry = process.argv[1];
+  if (entry) {
+    const sourceEntry = /\.(?:[cm]?js|ts)$/.test(entry) && !entry.startsWith("/$bunfs/") && !entry.includes("~BUN/");
+    const result = spawnSync(...commandOf([...(sourceEntry ? entryArgv(process.execPath, entry) : [process.execPath]), "snippets-refresh"]), {
+      env: { ...process.env, HOME: home, CODECAST_NO_AUTO_UPDATE: "1" }, stdio: "ignore", timeout: 120_000,
+    });
+    if (result.error || result.status !== 0) throw new Error(`snippets-refresh failed (${result.status ?? result.error?.message ?? "signal"})`);
   }
   ensureClaudeSettingsPersistence(home);
 }

@@ -14,6 +14,7 @@
 // the pool's macOS slot exists.
 
 import { spawn, spawnSync } from "../proc.js";
+import { osUserName } from "../agentEnv.js";
 import { closeSync, createWriteStream, existsSync, openSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -473,7 +474,7 @@ export function removeInBackground(dir: string): void {
 export class LocalExecutor implements Executor {
   readonly sandboxed = false;
   readonly slot = 0;
-  readonly user = os.userInfo().username;
+  readonly user = osUserName();
   readonly home: string;
   readonly opt = null;
   readonly os: JobOs;

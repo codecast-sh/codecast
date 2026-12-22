@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { AlertTriangle, ShieldCheck, Undo2 } from "lucide-react";
 import { autonomyOn } from "@codecast/shared/contracts/roleAutonomy";
 import { answerOpenToChange } from "@codecast/shared/contracts";
-import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem, type DecisionDetailItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { answersForOthers, mayAnswerFromDocument } from "../../store/decisionAnswering";
@@ -94,8 +94,11 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   const causeRow = useInboxStore((st) => (cardTask ? causeByShortId(st.tasks as unknown as Record<string, CauseRow>, cardTask) : null));
   const doubt = causeRow ? causeDoubt(causeRow) : null;
 
+  // A card still with its readers is its own people's to answer all the same (takesAnswerFrom); everyone else waits.
+  const askedIds = detail.asked_users.length ? detail.asked_users.map((u) => u._id) : decision.asked_user_ids;
+  const checkingForMe = isCheckingDecision(decision) && takesAnswerFrom({ ...decision, asked_user_ids: askedIds }, meId);
   // A decision a newer state of its line replaced waits on nobody: it reads as replaced, with no answers to press.
-  const pending = decision.status === "pending" && !detail.superseded;
+  const pending = (decision.status === "pending" || checkingForMe) && !detail.superseded;
   const rec = ladderRecommendation(decision);
   // An answer on record a person may still change (answerOpenToChange): the
   // controls stay up with the answer marked, and a new pick goes to the agent.
@@ -170,10 +173,13 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   const reaskable = decision.status === "pending" && !trial && act && (detail.superseded?.why === "station_gone" || detail.superseded?.why === "line_changed")
     && run?.status === "paused" && !!run.task_id && !(run as { flow_versions?: unknown[] }).flow_versions?.length
     && !!meId && String((run as { user_id?: string }).user_id ?? "") === meId;
-  // With its readers: nobody may answer yet (the server refuses), so the page says what it waits on and offers no controls.
-  const checking = isCheckingDecision(decision);
+  // With its readers: only its own people may answer yet (the server refuses anyone else), so anyone else reads what
+  // it waits on and gets no controls, and its people get the controls with a line saying the readers are not done.
+  const checking = isCheckingDecision(decision) && !checkingForMe;
   const banner: ReactNode = checking ? (
     <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_NEXT}</span>
+  ) : checkingForMe ? (
+    <span data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_YOURS}</span>
   ) : decision.status === "pending" && detail.superseded ? (
     <span className="inline-flex flex-wrap items-center gap-3">
       <SupersededNote superseded={detail.superseded} runId={decision.workflow_run_id} />

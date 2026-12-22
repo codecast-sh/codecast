@@ -664,6 +664,21 @@ publishes as it goes. A rollback never falls back. A publish without the key
 keeps it; `fallback_workflow = ""` clears it. The CLI waited two hours twice on
 Dec 18–19 (dp-7233, dp-7302) for a Mac that was off.
 
+A failed run that no runner ever took says nothing about its commit. When the
+webhook reports a deploy's run ended `failure`, `noteWorkflowRunDeploy` has the
+run's jobs read from GitHub before the failure is recorded
+(`deployDispatch.recordFailedRun`). If every job was cancelled or skipped with
+no runner and no steps (`noRunnerTook`), the deploy fails with `no_runner` and
+the note "GitHub had no runner free for `<run>`", and the automatic deploys send
+its commit again after the cool-off a send that ran nothing gets: 10 minutes
+from when it was asked for, doubled for each in a row, at most an hour
+(`deploySendHold.ts lastTriedDeploy`). A change run waiting on an auto target
+waits on for that send, within its deadline. A run in which any job started, or
+a job a person refused at its deployment gate, holds its commit until a newer
+one passes. So does one whose jobs GitHub will not show in three tries, 15
+seconds apart. Two CLI cuts ended so on Dec 22 (dp-7965, dp-7978): GitHub
+cancelled the macOS job after 16 minutes, and the commit was held.
+
 A deploy that goes live fires `deploy_live`, one that fails `deploy_failed`
 (trigger events, `source` the target), whoever sent it.
 

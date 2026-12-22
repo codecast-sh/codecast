@@ -14,11 +14,10 @@
 // shared with a team publishes its activity to that team, a private path
 // publishes nothing.
 //
-// Attribution to a session: the daemon names one when a single live session
-// sits in the checkout; otherwise the sha is matched to the session whose
-// transcript printed it (file_changes, the same rule the webhook uses), and a
-// commit that arrives before its transcript line is back-filled from
-// messages.materializeFileChanges when the line lands.
+// The daemon names the sole live session in a checkout. Pushes also need
+// a single live checkout because linked worktrees share the remote log.
+// For commits, a transcript that printed the SHA can identify the session
+// through file_changes, including later via messages.materializeFileChanges.
 
 import { v } from "convex/values";
 import { internalMutation, mutation } from "./functions";

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "../testDb";
 import {
   workspaceKey,
@@ -290,13 +291,13 @@ describe("propagation — the stored key follows the linked conversation", () =>
     expect(await canAccessTask({ db } as any, MATE as any, db._tables.tasks[0])).toBe(true);
   });
 
-  test("a task that moved is handed to the job that cuts its edges across workspaces", async () => {
+  test("a task that moved is handed to the jobs that cut its edges across workspaces and send its held fields", async () => {
     const db = seed();
     db._tables.tasks[0].short_id = "ct-1";
     const runs: any[] = [];
-    const scheduler = { runAfter: async (_delay: number, _fn: unknown, args: unknown) => void runs.push(args) };
+    const scheduler = { runAfter: async (_delay: number, fn: any, args: any) => void runs.push([getFunctionName(fn), args.task_ids]) };
     await patchConversationVisibility({ db, scheduler } as any, db._tables.conversations[0], { is_private: false });
-    expect(runs).toEqual([{ task_ids: ["t1"] }]);
+    expect(runs).toEqual([["taskLinks:cutCrossedEdges", ["t1"]], ["issuePush:resume", ["t1"]]]);
   });
 
   test("UNSHARE / LOCK PRIVATE: revokes already-derived access — the bug this field exists to close", async () => {

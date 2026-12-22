@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { sweepPage } from "./teamScopeSweep";
 import { makeFakeDb } from "./testDb";
 
@@ -19,18 +20,18 @@ function fixture() {
       { _id: "task_fine", short_id: "ct-2", user_id: OWNER, workspace: `user:${OWNER}` },
     ],
   });
-  const ctx = { db, scheduler: { runAfter: async (_ms: number, _fn: unknown, args: any) => { if (args?.task_ids) scheduled.push(args); } } } as any;
+  const ctx = { db, scheduler: { runAfter: async (_ms: number, fn: any, args: any) => { if (args?.task_ids) scheduled.push([getFunctionName(fn), args.task_ids]); } } } as any;
   return { db, ctx, scheduled };
 }
 
 const run = (fn: any, ctx: any, args: any) => fn._handler(ctx, args);
 
 describe("teamScopeSweep", () => {
-  test("applying a task's new key schedules the cut of its crossed edges", async () => {
+  test("applying a task's new key schedules the cut of its crossed edges and the send of its held fields", async () => {
     const { db, ctx, scheduled } = fixture();
     await run(sweepPage, ctx, { table: "tasks", apply: true });
     expect(db._tables.tasks.find((t: any) => t._id === "task_stale").workspace).toBe(`user:${OWNER}`);
-    expect(scheduled).toEqual([{ task_ids: ["task_stale"] }]);
+    expect(scheduled).toEqual([["taskLinks:cutCrossedEdges", ["task_stale"]], ["issuePush:resume", ["task_stale"]]]);
   });
 
   test("a report changes nothing and schedules nothing", async () => {

@@ -48,6 +48,7 @@ import { callTables } from "./callsSchema";
 import { googleOAuthTables } from "./googleOAuthSchema";
 import { mcpTables } from "./mcpSchema";
 import { mcpServerTables } from "./mcpServersSchema";
+import { uploadTables } from "./uploadsSchema";
 import { pageAppValidator } from "./lib/pageAppValidator";
 import { roleIconValidator } from "./lib/roleIconValidator";
 import { deliveryTargetValidator } from "./lib/registerOnly";
@@ -4190,6 +4191,7 @@ export default defineSchema({
     // When its send's command ran to an exit (the send step reports it): the deploy tried its commit, so a failure holds
     // that commit back from the automatic deploys (deploySendHold.ts deployRan).
     sent_at: v.optional(v.number()),
+    no_runner: v.optional(v.boolean()), // Its GitHub run ended before a runner took any job (deployDispatch.ts noRunnerTook).
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
     // runner: a send holds only its own target, on the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),
@@ -5286,6 +5288,7 @@ export default defineSchema({
     question: v.string(),
     // Markdown: the reasoning, the tradeoff, what happens under each choice.
     context_md: v.optional(v.string()),
+    reask: v.optional(v.object({ previous: v.optional(v.string()), since: v.array(v.string()) })),
     kind: v.optional(
       v.union(v.literal("single"), v.literal("multi"), v.literal("rank"), v.literal("form"))
     ),
@@ -7599,17 +7602,7 @@ export default defineSchema({
     size: v.number(),
   }).index("by_artifact_version", ["artifact_id", "version", "path"]),
 
-  // Bundle files a CLI uploaded ahead of its publish (POST /cli/artifacts/upload),
-  // so big files never pass through the publish action's 64 MB heap as base64.
-  // A row proves who uploaded the blob; the publish that attaches it deletes the
-  // row, and the sweep deletes blobs nobody attached.
-  artifact_uploads: defineTable({
-    user_id: v.id("users"),
-    storage_id: v.id("_storage"),
-    created_at: v.number(),
-  })
-    .index("by_storage_id", ["storage_id"])
-    .index("by_created_at", ["created_at"]),
+  ...uploadTables,
 
   // Viewer comments. A batch_id groups the comments one viewer submitted
   // together (they arrive in the publishing session as ONE message).

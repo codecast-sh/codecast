@@ -37,7 +37,7 @@ import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
-import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
+import { gateMirror, gateResponseOf, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
@@ -75,6 +75,7 @@ import { settlePersonWaitCard } from "./lib/personWait";
 import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from "./lib/superseded";
 import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
+import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
 import { deliverCard } from "./decisionReaders";
 import { CARD_GATE_NODE_ID, optionVerdict, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
@@ -233,7 +234,7 @@ async function followOptions(ctx: Ctx, row: DecisionRow, options: DecisionRow["o
   if (row.workflow_run_id) {
     const run = await ctx.db.get(row.workflow_run_id);
     if (run?.gate_choices && String(run.gate_decision_id ?? "") === String(row._id)) {
-      await ctx.db.patch(run._id, { gate_choices: gateMirror(options, run.gate_choices), updated_at: now });
+      await ctx.db.patch(run._id, { gate_choices: gateMirror(options, (await pinnedGateChoices(ctx, run)) ?? run.gate_choices), updated_at: now });
     }
   }
   if (sameWords || !row.hops?.some((h: Hop) => h.recommendation !== undefined)) return {};
@@ -806,7 +807,8 @@ export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, 
 
 // The one place a decision is resolved, for every path (web resolve, CLI
 // answer, a role under a grant, a stack auto default, a dismissal). First
-// writer wins: a row that is no longer pending is left alone.
+// writer wins: a row that is no longer open is left alone. A card still with
+// its readers takes its own people's answer (takesAnswerFrom) and no other.
 //
 // deliver: send the answer into the asking session as the "Decision: …" user
 // message. The web client does that itself (store answerDecision), so the web
@@ -818,7 +820,7 @@ export async function finalizeAnswer(
   by: AnsweredBy,
   opts: { deliver: boolean; now?: number },
 ): Promise<{ already_resolved: boolean; answer_label?: string; delivered?: boolean; resumed_run?: boolean }> {
-  if (row.status !== "pending") return { already_resolved: true };
+  if (!takesAnswerFrom(row, by.kind === "user" ? by.user_id : null)) return { already_resolved: true };
   const refusal = await answerRefusal(ctx, row, by, verdict);
   if (refusal) throw new Error(refusal);
   const now = opts.now ?? Date.now();
@@ -1030,7 +1032,7 @@ export async function settleClientResolution(
   // the new answer into the session, and the side effects already ran when
   // the row first settled, so the row only learns who answered last, and the
   // waits it met carry the new answer (taskWaits.restateAnswer).
-  if (row.status !== "pending") {
+  if (!takesAnswerFrom(row, userId)) {
     if (patch.status === "answered" && answerOpenToChange(row)) {
       await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
       await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
@@ -1056,8 +1058,8 @@ export async function settleClientResolution(
 // reaches the agent as one more message and changes its course.
 // Pure, so it is unit tested without the dispatch mutation.
 const RESOLUTION_FIELDS = ["status", "answer_index", "answer_text", "answer_json", "resolved_at"];
-export function guardClientResolution(doc: { status?: string; blocking?: boolean; workflow_run_id?: unknown; answered_by?: { kind: string } | null }, safe: Record<string, any>): Record<string, any> {
-  if (doc.status === "pending") return safe;
+export function guardClientResolution(doc: { status?: string; blocking?: boolean; workflow_run_id?: unknown; answered_by?: { kind: string } | null; asked_user_ids?: unknown[]; user_id?: unknown }, safe: Record<string, any>, userId?: unknown): Record<string, any> {
+  if (takesAnswerFrom(doc, userId)) return safe;
   if (safe.status === "answered" && answerOpenToChange(doc as any)) return safe;
   return RESOLUTION_FIELDS.some((f) => f in safe) ? {} : safe;
 }
@@ -2118,10 +2120,12 @@ export async function answerCore(
 ): Promise<any> {
   const row = await findDecision(ctx, args.decision_id);
   if (!row) return { error: "Decision not found" };
-  if (row.status !== "pending") return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
+  if (row.status !== "pending" && row.status !== "checking") return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
   const now = Date.now();
   const by = await answererFor(ctx, auth, row, args.session_id, now, !!args.for_human);
   if ("error" in by) return by;
+  // With its readers, only its own people answer (a person at their own word through --for-human among them).
+  if (!takesAnswerFrom(row, by.kind === "user" ? by.user_id : null)) return { error: `Decision is ${row.status}`, ...resolvedSummary(row) };
   const refusal = await answerRefusal(ctx, row, by);
   if (refusal) return { error: refusal };
   const verdict = normalizeVerdict(row, { status: "answered", answer_index: args.answer_index, answer_json: args.answer_json, answer_text: args.answer_text });
@@ -2198,7 +2202,7 @@ export const resolve = mutation({
     if (!(await userMayRead(ctx, userId, row))) throw new Error("Unauthorized: not your decision");
     // Answering an already-resolved row is a no-op, not an error — two devices
     // can race and the first resolution wins.
-    if (row.status !== "pending") return { already_resolved: true };
+    if (!takesAnswerFrom(row, userId)) return { already_resolved: true };
     const verdict = normalizeVerdict(row, args);
     if ("error" in verdict) throw new Error(verdict.error);
     return finalizeAnswer(ctx, row, verdict, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: args.grant }, { deliver: false });

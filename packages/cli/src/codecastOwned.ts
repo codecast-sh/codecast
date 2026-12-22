@@ -39,6 +39,10 @@ export const STATUSLINE_HOOK_SCRIPT = "codecast-statusline.sh";
 /** The stable-context SessionStart hook file (installed by stableContext.ts). */
 export const STABLE_FEED_HOOK_FILE = "stable-feed.sh" satisfies (typeof CODECAST_HOOK_SCRIPTS)[number];
 
+/** Where the mirror leaves, on a host, which codecast Codex hooks its owner approved (codexHookTrust.ts).
+ *  Not under ~/.codecast: an older host refuses a push that writes there. */
+export const CODEX_HOOK_APPROVAL_REL = ".codex/codecast-hook-approval.json";
+
 /** Orchestration hook commands live under this path; it is how their
  *  settings.json entries are recognised and replaced. */
 export const ORCH_MARKER = "/.codecast/orchestration/";
