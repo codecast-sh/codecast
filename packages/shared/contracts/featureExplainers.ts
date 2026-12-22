@@ -290,7 +290,7 @@ export const FEATURE_EXPLAINERS: Record<string, FeatureExplainer> = {
       "Agents finish their step instead of wrapping up early when a limit is near.",
     ],
     agentsUse: [
-      "Automatically, when a limit lands. Turned on once a machine has more than one saved Claude account.",
+      "When a limit lands, and before a batch of workers, to see where there is room. Offered once a machine has any usage reading.",
     ],
     tryIt: "How much of my usage window is left, and when does it reset?",
   },

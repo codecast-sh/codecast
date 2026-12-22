@@ -179,7 +179,7 @@
   "limits": {
     "config": {
       "limits_enabled": true,
-      "limits_version": "3"
+      "limits_version": "4"
     },
     "stdout": "* Usage limits — installed in ~/.claude/CLAUDE.md\n",
     "wroteClaudeMd": true,

@@ -167,4 +167,30 @@ describe("usage limits guidance", () => {
     expect(LIMITS_SNIPPET).not.toContain("shows every account spent");
     expect(LIMITS_SNIPPET).not.toContain("shows the pool's headroom");
   });
+
+  it("asks a lead agent to read the headroom before a batch and place workers, with the commands that do it", () => {
+    expect(LIMITS_SNIPPET).toContain("Before a batch of workers, read `cast usage --all --json` and start them where there is room");
+    expect(LIMITS_SNIPPET).toContain("(`cast spawn --agent <type>` or `--account <name>`), counting the nearest reset");
+  });
+
+  it("treats an unknown reading as neither spent nor unlimited", () => {
+    expect(LIMITS_SNIPPET).toContain("An `unknown` reading is neither spent nor unlimited");
+  });
+
+  it("keeps the original recovery text whole beside the planning", () => {
+    expect(LIMITS_SNIPPET).toContain("run that work again");
+    expect(LIMITS_SNIPPET).toContain("and running ones are unaffected");
+  });
+
+  it("keeps the planning to two sentences of intent, not a procedure", () => {
+    const planning = LIMITS_SNIPPET.slice(LIMITS_SNIPPET.indexOf("Before a batch of workers"), LIMITS_SNIPPET.indexOf(" A one-line"));
+    expect(planning.split(/(?<=\.) /).length).toBeLessThanOrEqual(3);
+    expect(planning.length).toBeLessThan(300);
+  });
+
+  it("does not claim the section turns on by itself", () => {
+    const detail = SNIPPET_CATALOG.find((d) => d.slug === "limits")!.detail;
+    expect(detail).not.toContain("automatically");
+    expect(detail).toContain("Offered once a machine has any usage reading");
+  });
 });

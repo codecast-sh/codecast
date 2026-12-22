@@ -4474,12 +4474,10 @@ accountsCmd
       await verifyActiveIdentity();
       const meta = saveProfile(name);
       console.log(`${c.green}✓${c.reset} saved ${c.cyan}${name}${c.reset} (${meta.email ?? "unknown email"})`);
-      // With a second account saved, the usage-limits guidance is worth
-      // having. It is the user's to turn on, so offer it rather than install it.
-      const config = readConfig() || {};
-      if (config.limits_enabled === undefined && listProfiles().length >= 2) {
-        console.log(`${c.dim}  tip: cast install limits tells your agents to keep working through usage limits${c.reset}`);
-      }
+      // Any usage reading makes the usage-limits guidance worth having. It is
+      // the user's to turn on, so offer it rather than install it.
+      const offer = await (await import("./limitsOffer.js")).limitsGuidanceOffer(readConfig());
+      if (offer) console.log(`${c.dim}  ${offer}${c.reset}`);
     } catch (err) {
       console.error(err instanceof CcAccountError ? err.message : String(err));
       process.exit(1);
