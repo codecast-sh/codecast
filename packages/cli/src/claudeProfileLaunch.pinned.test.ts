@@ -32,7 +32,7 @@ function server(row: ClaudeProfileRow | "unreadable") {
   return {
     sent,
     getProjectInfo: async () => { if (row === "unreadable") throw new Error("down"); return row; },
-    setSessionError: async (_id: string, error: string) => { sent.push(error); },
+    setSessionError: async (_id: string, error?: string) => { sent.push(error ?? ""); },
     pinForResume: async () => ({ cc_account: null }),
   };
 }
