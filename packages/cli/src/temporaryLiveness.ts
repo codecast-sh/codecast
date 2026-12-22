@@ -38,14 +38,20 @@ export interface LsofResult {
 }
 
 /** The thread ids in the daemon's app-server record, lowercased. Only a record that is not there (ENOENT) holds none. A record that
- *  cannot be read, does not parse or is not a record gives null: the daemon may hold a thread in it, so the answer is "unknown". */
+ *  cannot be read, does not parse, is not a record or holds an entry with no thread id gives null: the daemon may hold a thread in it, so the answer is "unknown". */
 export function registeredCodexThreads(file: string): Set<string> | null {
   let raw: string;
   try { raw = fs.readFileSync(file, "utf8"); } catch (err) { return (err as NodeJS.ErrnoException)?.code === "ENOENT" ? new Set() : null; }
   let json: unknown;
   try { json = JSON.parse(raw); } catch { return null; }
   if (typeof json !== "object" || json === null || Array.isArray(json)) return null;
-  return new Set(Object.values(json as Record<string, { threadId?: unknown } | null>).flatMap((r) => (typeof r?.threadId === "string" ? [r.threadId.toLowerCase()] : [])));
+  const threads = new Set<string>();
+  // A record that names no thread (null, not an object, or no string threadId) may hold any session: unknown, as an unreadable file is.
+  for (const r of Object.values(json as Record<string, { threadId?: unknown } | null>)) {
+    if (typeof r?.threadId !== "string") return null;
+    threads.add(r.threadId.toLowerCase());
+  }
+  return threads;
 }
 
 export function createIsRunning(deps: LivenessDeps): (sessionId: string) => Promise<boolean> {

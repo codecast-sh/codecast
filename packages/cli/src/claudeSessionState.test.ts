@@ -29,6 +29,25 @@ describe("the strict answer for the cleanup: only a folder that is not there mea
     expect(claudeSessionProcessState(dir, ID, probe([]))).toBe("none");
   });
 
+  test("a live process whose registration names no session is unknown, since it may be the session's", () => {
+    reg(300, { pid: 300 });
+    reg(301, { pid: 301, sessionId: 5 });
+    reg(302, { pid: 302, sessionId: null });
+    expect(claudeSessionProcessState(dir, ID, probe([300]))).toBe("unknown");
+    expect(claudeSessionProcessState(dir, ID, probe([301]))).toBe("unknown");
+    expect(claudeSessionProcessState(dir, ID, probe([302]))).toBe("unknown");
+    // A dead one is nothing, and a live process that names another session is not ours.
+    expect(claudeSessionProcessState(dir, ID, probe([]))).toBe("none");
+    reg(303, { pid: 303, sessionId: "99999999-8888-4777-8666-555555555555" });
+    expect(claudeSessionProcessState(dir, ID, probe([303]))).toBe("none");
+  });
+
+  test("a registration with no pid and no session is judged by the pid in its file name", () => {
+    reg(400, {});
+    expect(claudeSessionProcessState(dir, ID, probe([400]))).toBe("unknown");
+    expect(claudeSessionProcessState(dir, ID, probe([]))).toBe("none");
+  });
+
   test("a folder that cannot be listed is unknown, not none", () => {
     fs.mkdirSync(path.dirname(dir), { recursive: true });
     fs.writeFileSync(dir, "a file where the folder should be"); // ENOTDIR on readdir

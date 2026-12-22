@@ -88,6 +88,11 @@ export function claudeSessionProcessState(sessionsDir: string, sessionId: string
       if (probe.alive(Number.parseInt(name, 10))) unknown = true;
       continue;
     }
+    // A registration that names no session (the field is missing, or is not a string) may belong to any session: while its process runs, nothing can be said.
+    if (typeof reg.sessionId !== "string") {
+      if (probe.alive(typeof reg.pid === "number" ? reg.pid : Number.parseInt(name, 10))) unknown = true;
+      continue;
+    }
     if (reg.sessionId !== sessionId || typeof reg.pid !== "number" || !probe.alive(reg.pid)) continue;
     if (typeof reg.procStart !== "string") return "alive";
     const start = probe.startOf(reg.pid);

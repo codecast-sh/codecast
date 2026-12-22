@@ -45,9 +45,14 @@ describe("the real running check", () => {
     try { expect(await check()(ID)).toBe(true); } finally { fs.rmSync(registry, { recursive: true }); }
     // Only a file that is not there holds no thread.
     expect(await check()(ID)).toBe(false);
-    // A readable record of other threads, with entries that name none, holds none of ours.
-    fs.writeFileSync(registry, JSON.stringify({ a: null, b: { updatedAt: 1 }, c: { threadId: "99999999-8888-4777-8666-555555555555" } }));
+    // A readable record whose entries all name a thread, none of them ours, holds none of ours.
+    fs.writeFileSync(registry, JSON.stringify({ c: { threadId: "99999999-8888-4777-8666-555555555555" }, d: { threadId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", updatedAt: 1 } }));
     expect(await check()(ID)).toBe(false);
+    // An entry that names no thread (missing, null, a number or an empty one) may be any session's: unknown, so running.
+    for (const entry of [null, { updatedAt: 1 }, { threadId: 5 }, "text", 7]) {
+      fs.writeFileSync(registry, JSON.stringify({ c: { threadId: "99999999-8888-4777-8666-555555555555" }, a: entry }));
+      expect(await check()(ID)).toBe(true);
+    }
   });
 
   test("a Codex rollout of a registered thread is waited on by the cleanup, and goes once the thread is dropped", async () => {

@@ -37,11 +37,16 @@ interface Holding {
   children: boolean;
 }
 
-/** The stores that hold the session. A store that is there and cannot be opened throws: nothing is decided on a guess. A store file that does not exist holds nothing. */
+/** The stores that hold the session. A store that is there and cannot be opened throws: nothing is decided on a guess. A store file that does not exist (ENOENT) holds nothing, and one that cannot be inspected is unknown. */
 function holdersOf(id: string, stores: OpencodeStore[]): Holding[] {
   const out: Holding[] = [];
   for (const store of stores) {
-    if (!fs.existsSync(store.path)) continue;
+    // Only "not found" says the store is not there. A folder that cannot be read (EACCES) or any other error is a store that may hold the
+    // session, so the answer is "unknown" (the throw below) and not "no store".
+    try { fs.lstatSync(store.path); } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+      throw new Error(`${store.path} could not be inspected`);
+    }
     const db = openOpencodeDb(store.path);
     if (!db) throw new Error(`${store.path} could not be opened`);
     try {

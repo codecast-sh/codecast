@@ -138,6 +138,22 @@ describe("an OpenCode session of the machine store", () => {
     expect(await remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
   });
 
+  test("a store whose folder cannot be read is unknown and busy, never read as no store, and the delete command never runs", async () => {
+    if (process.getuid?.() === 0) return; // root reads any folder
+    addSession(machine, OC);
+    const locked = path.join(scratch, `locked${n}`);
+    fs.mkdirSync(locked);
+    const hidden = makeStore(path.join(locked, "inside", "opencode.db"));
+    addSession(hidden, OC);
+    fs.chmodSync(locked, 0o000);
+    try {
+      const { calls, remove } = run({ opencodeStores: () => [{ path: hidden, profile: "work" }, { path: machine, profile: null }] });
+      expect(await remove()).toEqual([expect.objectContaining({ action: "busy", reason: expect.stringContaining("could not be read") })]);
+      expect(calls).toEqual([]);
+    } finally { fs.chmodSync(locked, 0o755); }
+    expect(has(machine, OC)).toBe(true);
+  });
+
   test("a read-back that fails after an exit 0 is not a delete, and is tried again", async () => {
     addSession(machine, OC);
     const { remove } = run({ runAgent: async () => { fs.rmSync(machine); fs.mkdirSync(machine); return { code: 0, output: "" }; } });
@@ -245,12 +261,13 @@ describe("a session written after the expiry holds work the server never took", 
     expect(await run({}, info).remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
   });
 
-  test("a tombstone with only the delete time bounds it by the day of grace, and says the bound is an estimate", async () => {
+  test("a tombstone with only the delete time leaves the session, however old it is", async () => {
     const deletedAt = Date.now() - 2 * RECENT_WRITE_MS;
-    addSession(machine, OC, { updated: deletedAt - 3_600_000 });
-    expect(await run({}, { deleted_at: deletedAt }).remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("estimated from the delete time") })]);
-    touch(machine, OC, deletedAt - 3 * 24 * 3_600_000);
-    expect(await run({}, { deleted_at: deletedAt }).remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
+    addSession(machine, OC, { updated: deletedAt - 3 * 24 * 3_600_000 });
+    const { calls, remove } = run({}, { deleted_at: deletedAt });
+    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("expiry unknown") })]);
+    expect(calls).toEqual([]);
+    expect(has(machine, OC)).toBe(true);
   });
 });
 
