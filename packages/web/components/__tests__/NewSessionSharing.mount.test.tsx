@@ -164,3 +164,19 @@ test("a temporary session shows Only you and takes no pick, whatever the folder 
   await open();
   expect(options()).toEqual([]);
 });
+
+test("the temporary session's tooltip follows the interface language", async () => {
+  destination = team("full");
+  useInboxStore.setState({ sessions: { ...useInboxStore.getState().sessions, [STUB]: { ...row(), _temporary: true } } } as any);
+  const locale = (code: "en" | "zh-CN") => useInboxStore.setState({ clientState: { ui: { locale: code } } } as any);
+  try {
+    locale("en");
+    await render();
+    expect(trigger()!.title).toBe("A temporary session is only yours");
+    locale("zh-CN");
+    await render();
+    expect(trigger()!.title).toBe("临时会话只有你自己可见");
+  } finally {
+    locale("en");
+  }
+});
