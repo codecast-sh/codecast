@@ -40,7 +40,7 @@ export const labelsOfSeen = (seen: string): string[] => seen.split(" ").filter(B
 export const UNREADABLE_NOTE = "Jira says this issue is not there for this account";
 
 /** The fields a read asks Jira for, on a search and on one issue. */
-export const JIRA_FIELDS = ["summary", "description", "status", "resolution", "assignee", "labels", "updated", "created", "project", "comment", "security"] as const;
+export const JIRA_FIELDS = ["summary", "description", "status", "resolution", "assignee", "labels", "updated", "created", "project", "comment", "security", "issuerestriction"] as const;
 
 /** A summary may hold 255 characters. */
 export const MAX_SUMMARY_CHARS = 255;
@@ -281,7 +281,7 @@ export function normalizeJiraIssue(raw: any, opts: JiraNormalizeOpts = {}): Norm
     description: adfToMarkdown(f.description),
     seen: seenOf(f),
     // A security level hides the issue from some of the people who can see the project, and the team is those people and more.
-    restricted: !!f.security || undefined,
+    restricted: isRestrictedIssue(f) || undefined,
     clears_error: UNREADABLE_NOTE,
     status: jiraStatusFor(status?.statusCategory?.key, status?.name, f.resolution?.name),
     state_name: typeof status?.name === "string" ? status.name : undefined,
@@ -297,6 +297,17 @@ export function normalizeJiraIssue(raw: any, opts: JiraNormalizeOpts = {}): Norm
     deleted: opts.deleted || undefined,
   };
 }
+
+/**
+ * An issue only some can see: under a security level, or (a team-managed project) limited to project roles by its padlock. Jira
+ * returns the padlock as the field `issuerestriction`, `{ issuerestrictions: { projectrole: [...] }, shouldDisplay }`, empty when
+ * there is none. That shape is not in Atlassian's published schema and has not been run against a site: any non-empty list counts.
+ */
+export const isRestrictedIssue = (fields: any): boolean => {
+  if (fields?.security) return true;
+  const limits = fields?.issuerestriction?.issuerestrictions;
+  return !!limits && typeof limits === "object" && Object.values(limits).some((v) => Array.isArray(v) ? v.length > 0 : !!v);
+};
 
 /** A comment only some can see: limited to a role or group, or an internal note on a service project. It is not the team's. */
 export const isRestrictedComment = (raw: any): boolean => !!raw?.visibility || raw?.jsdPublic === false;

@@ -29,7 +29,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
 import { handOff, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withPending } from "./issuePush";
 import { beginPush } from "./lib/pushLease";
-import { redactRestricted } from "./lib/issueRestricted";
+import { readWrote, redactRestricted } from "./lib/issueRestricted";
 import {
   kindFromDiff,
   normalizeGithubComment,
@@ -222,12 +222,15 @@ function externalFor(
     synced_at: now,
     field_ts: prev?.field_ts, ...pushStateOf(prev), ...goneAfter(issue),
     ...readAfter(issue, prev),
+    ...(prev?.from_jira ? { from_jira: prev.from_jira } : {}),
     assignee_label: issue.assignee_label,
     state_name: issue.state_name,
     // The error is the last PUSH's verdict, and only the next push may clear
     // it (stampPushed): an inbound proves the provider can reach us, not that
     // our write reached the provider, and wiping it here would both hide the
     // failure and cost a write on every reconcile that saw the issue.
+    // A deletion of an issue that was restricted leaves it restricted: nothing it held comes back with the deletion.
+    ...(issue.deleted && prev?.restricted ? { restricted: true, restricted_at: prev.restricted_at } : {}),
     last_error: issue.clears_error && prev?.last_error?.includes(issue.clears_error) ? undefined : prev?.last_error,
   };
 }
@@ -536,9 +539,11 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   let task = await taskByExternal(ctx, issue.provider, issue.id, source?.workspace);
   // An issue under a security level is no issue of the team's to read: one not held is not imported, one held is taken out and left.
   if (issue.restricted && !issue.deleted) {
-    if (task) await redactRestricted(ctx, task, now);
+    if (task) await redactRestricted(ctx, task, issue.remote_updated_at, now);
     return { skipped: "restricted" };
   }
+  // A read that was fetched before the level was set (or at that same time) is older news than what was taken out.
+  if (task?.external?.restricted && !issue.deleted && issue.remote_updated_at <= (task.external.restricted_at ?? 0)) return { skipped: "stale" };
   let created = false;
   let diff: TaskDiff = {};
 
@@ -630,6 +635,9 @@ async function linkParent(
   return "moved";
 }
 
+/** `{ [key]: value }`, or nothing when there is no value. */
+const optional = <K extends string, V>(key: K, value: V | undefined): { [P in K]?: V } => (value === undefined ? {} : ({ [key]: value } as { [P in K]?: V }));
+
 async function createTaskFromIssue(ctx: any, source: SourceDoc, issue: NormalizedIssue, now: number) {
   const db = await createDataContext(ctx, {
     userId: source.user_id,
@@ -657,7 +665,10 @@ async function createTaskFromIssue(ctx: any, source: SourceDoc, issue: Normalize
     retry_count: 0,
     max_retries: 3,
     closed_at: closed ? now : undefined,
-    external: externalFor(issue, source, now),
+    external: {
+      ...externalFor(issue, source, now),
+      ...optional("from_jira", readWrote(issue.provider, undefined, { title: issue.title || issue.identifier, description: issue.description, labels: issue.labels })),
+    },
   } as any);
 
   await history(ctx, id, "synced_from_provider", undefined, undefined, issue.identifier);
@@ -680,7 +691,10 @@ async function updateTaskFromIssue(
     ? (task.status === "dropped" || task.status === "done" ? {} : { status: "dropped" })
     : adapterFor(issue.provider).diff(task, issue, { assignee: assigneeId ? String(assigneeId) : undefined });
 
-  const external = externalFor(issue, source, now, task.external);
+  const external = {
+    ...externalFor(issue, source, now, task.external),
+    ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels })),
+  };
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
     return diff;
   }
@@ -695,7 +709,7 @@ async function updateTaskFromIssue(
   if (diff.status !== undefined && diff.status !== task.status) patch.status_id = undefined;
 
   // A provider that cannot tell what a person had written in a description it replaces keeps the old text in the history.
-  const traced = adapterFor(issue.provider).tracesDescription ? (["description"] as const) : [];
+  const traced = adapterFor(issue.provider).tracesDescription ? (["description", "labels"] as const) : [];
   const fields = ([...(["status", "title", "assignee", "priority"] as const), ...traced] as const).filter((f) => diff[f] !== undefined);
   await recordTaskChange(ctx, task._id, SYNC, fields.map((f): TaskFieldChange => [f, task[f], diff[f]]), now);
   await ctx.db.patch(task._id, patch);
@@ -880,7 +894,7 @@ export const stampPushed = internalMutation({
   },
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.task_id);
-    if (!task?.external) return;
+    if (!task?.external || task.external.restricted) return; // a push in flight when the level landed records nothing on the restricted task
     const now = Date.now();
     if (await stampLost(ctx, task, args, now)) return; // a push whose lease a later one took over records nothing
     const field_ts = { ...(task.external.field_ts ?? {}) };

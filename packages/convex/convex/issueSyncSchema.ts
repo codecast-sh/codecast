@@ -36,6 +36,10 @@ export const taskExternalValidator = v.object({
   gone: v.optional(v.boolean()),
   /** The issue sits under a Jira security level: its content was taken out and nothing syncs until the level is lifted (lib/issueRestricted). */
   restricted: v.optional(v.boolean()),
+  /** The time of the read that found it so (the issue's `updated`): a read fetched before it, or at it, is skipped. */
+  restricted_at: v.optional(v.number()),
+  /** Per content field, a digest of what the last read of the issue wrote there: what a restriction takes out (lib/issueRestricted). */
+  from_jira: v.optional(v.record(v.string(), v.string())),
   push_fields: v.optional(v.array(v.string())),
   push_queued: v.optional(v.array(v.string())),
   assignee_label: v.optional(v.string()),

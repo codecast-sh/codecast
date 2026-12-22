@@ -142,7 +142,7 @@ export interface IssueProviderAdapter {
    */
   readonly idsSharedAcrossWorkspaces?: boolean;
 
-  /** A description a read replaces is recorded in the task's history with the text it replaced (a push can be refused here, so ours may never have been sent). */
+  /** A description a read replaces is recorded in the task's history with the text it replaced (a push can be refused here, so ours may never have been sent), and so are the labels it sets: the history tells a field a read wrote from one a person did. */
   readonly tracesDescription?: boolean;
 
   /** The credential for a call, or null when no connection serves it. A refused refresh is thrown. */

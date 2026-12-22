@@ -25,6 +25,7 @@ import { readKaneoTask } from "./lib/issueProviders/kaneo";
 import { goneIssue } from "./lib/issueProviders/kaneoMapping";
 import { lookAtTask } from "./lib/issueProviders/kaneoApi";
 import { goneJiraIssue } from "./lib/issueProviders/jiraMapping";
+import { redactRestricted } from "./lib/issueRestricted";
 import type { NormalizedIssue } from "./lib/issueMapping";
 import type { ProviderConn } from "./lib/issueProviders/types";
 import { connectionSecretsKey, encryptConnectionSecret, TOKEN_CONNECTIONS_NOT_CONFIGURED } from "./tokenConnectors";
@@ -311,13 +312,20 @@ export const nextHeldJira = internalMutation({
  * looked at: held by this source, under the project the caller saw, and not already gone (as `markGone` does for Kaneo).
  */
 export const markJiraGone = internalMutation({
-  args: { source_id: v.id("issue_sync_sources"), issue_id: v.string(), project_id: v.optional(v.string()) },
+  args: {
+    source_id: v.id("issue_sync_sources"),
+    issue_id: v.string(),
+    project_id: v.optional(v.string()),
+    /** The issue that left the project also sits under a level (the time of the read that saw it): its content comes out first. */
+    restricted_at: v.optional(v.number()),
+  },
   handler: async (ctx, args): Promise<{ applied?: true; skipped?: string }> => {
     const task = await jiraTaskOf(ctx, args.source_id, args.issue_id);
     const ext = task?.external;
     if (!task || !ext) return { skipped: "no_task" };
     if (ext.gone || ext.source_id !== args.source_id || ext.project_id !== args.project_id) return { skipped: "changed" };
-    await applyRemoteInner(ctx, { source_id: args.source_id, issue: goneJiraIssue(task) } as any);
+    if (args.restricted_at !== undefined) await redactRestricted(ctx, task, args.restricted_at, Date.now());
+    await applyRemoteInner(ctx, { source_id: args.source_id, issue: goneJiraIssue((await ctx.db.get(task._id)) ?? task) } as any);
     return { applied: true };
   },
 });

@@ -48,6 +48,7 @@ import {
   canonicalDescription,
   canonicalLabels,
   canonicalTitle,
+  isRestrictedIssue,
   labelsOfSeen,
   labelsSeen,
   normalizeJiraComment,
@@ -199,9 +200,9 @@ export const jiraAdapter: IssueProviderAdapter = {
     if (!["title", "description", "labels", "assignee", "status"].some((f) => want.has(f))) return { skipped: "nothing_to_push" };
     const id = bare(conn, ext.id);
     // One read first: where the issue lives now, its status, the labels and the description it holds, which a push must not destroy.
-    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "description", "labels", "security"]);
+    const head = await api.getIssue(conn, id, ["project", "status", "resolution", "description", "labels", "security", "issuerestriction"]);
     // Raised after the task was last read: nothing of the task goes to an issue that is under a security level.
-    if (head?.fields?.security) return { skipped: "restricted" };
+    if (isRestrictedIssue(head?.fields)) return { skipped: "restricted" };
     const key = String(head?.key ?? ext.identifier ?? "The issue");
     assertInProject(conn, head, ext);
     const notes: string[] = [];
@@ -398,10 +399,13 @@ export const jiraAdapter: IssueProviderAdapter = {
       try {
         // Jira answers 400 when none of the ids exists or is visible (a chunk of issues all deleted), so a failed chunk marks nothing and the rest goes on.
         const jql = `id in (${chunk.map((h) => bare(conn, h.id)).join(",")}) AND project != ${project}`;
-        const found = await api.searchIssues(conn, jql, ["project"]);
+        const found = await api.searchIssues(conn, jql, ["project", "security", "issuerestriction"]);
         for (const raw of Array.isArray(found?.issues) ? found.issues : []) {
           const mine = chunk.find((h) => h.id === scopedId(siteOf(conn), raw.id));
-          if (mine) await ctx.runMutation(refs.markJiraGone, { source_id: source._id, issue_id: mine.id, project_id: mine.project_id });
+          if (!mine) continue;
+          // An issue that moved AND got a level is no longer ours to keep the content of: that comes out before it is marked gone.
+          const restrictedAt = isRestrictedIssue(raw.fields) ? normalizeJiraIssue(raw, { site: conn.endpoint?.base_url }).remote_updated_at : undefined;
+          await ctx.runMutation(refs.markJiraGone, { source_id: source._id, issue_id: mine.id, project_id: mine.project_id, ...(restrictedAt !== undefined ? { restricted_at: restrictedAt } : {}) });
         }
       } catch (error) {
         // Never the content of the error: it may hold the address or a message from Jira that names issues.

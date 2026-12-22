@@ -55,7 +55,8 @@ export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: Norm
     author: comment.author,
   };
   if (twin) {
-    await ctx.db.patch(twin._id, { external });
+    // The twin is a comment of ours that the provider shows back: it stays ours, so that a read of it as restricted cannot take it away.
+    await ctx.db.patch(twin._id, { external: { ...external, ours: true } });
     return false;
   }
 

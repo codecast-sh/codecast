@@ -23,7 +23,7 @@ import { scrubEndpoint } from "../issueEndpoint";
 import type { NormalizedIssue } from "../issueMapping";
 import * as api from "./jiraApi";
 import { jiraAdapter, withComments } from "./jira";
-import { JIRA_FIELDS, normalizeJiraComment, scopedId, siteKey, siteOfId } from "./jiraMapping";
+import { JIRA_FIELDS, isRestrictedIssue, normalizeJiraComment, normalizeJiraIssue, scopedId, siteKey, siteOfId } from "./jiraMapping";
 import type { ProviderConn } from "./types";
 
 /** The events that can change something we sync. Others (worklogs, sprints) are skipped without a read. */
@@ -88,7 +88,11 @@ export async function handleJiraDelivery(ctx: any, args: JiraDelivery): Promise<
       return await gone(ctx, String(source._id), held);
     }
     // The issue sits in another project than the source's: it is gone from this one, as a deleted issue is.
-    if (scopedId(site, raw.fields?.project?.id) !== source.external_id) return held ? await gone(ctx, String(source._id), held) : { skipped: "other_project" };
+    if (scopedId(site, raw.fields?.project?.id) !== source.external_id) {
+      if (!held) return { skipped: "other_project" };
+      // One that moved AND got a level keeps no content: that comes out before the task is marked gone.
+      return await gone(ctx, String(source._id), held, isRestrictedIssue(raw.fields) ? normalizeJiraIssue(raw, { site: conn.endpoint?.base_url }).remote_updated_at : undefined);
+    }
 
     const commented = args.event.startsWith("comment_");
     const read = await withComments(conn, raw);
@@ -105,8 +109,10 @@ export async function handleJiraDelivery(ctx: any, args: JiraDelivery): Promise<
   }
 }
 
-/** Apply the held task as gone, if it is still as it was when the delivery looked (the task may have been taken over meanwhile). */
-async function gone(ctx: any, sourceId: string, held: NonNullable<Held>): Promise<{ skipped?: string; applied?: boolean }> {
-  const done: { applied?: true } = await ctx.runMutation((internal as any).kaneoWebhooks.markJiraGone, { source_id: sourceId, issue_id: held.issue.id, project_id: held.issue.project_id });
+/** Apply the held task as gone, if it is still as it was when the delivery looked (the task may have been taken over meanwhile). `restrictedAt` is set when the issue that left also sits under a level. */
+async function gone(ctx: any, sourceId: string, held: NonNullable<Held>, restrictedAt?: number): Promise<{ skipped?: string; applied?: boolean }> {
+  const done: { applied?: true } = await ctx.runMutation((internal as any).kaneoWebhooks.markJiraGone, {
+    source_id: sourceId, issue_id: held.issue.id, project_id: held.issue.project_id, ...(restrictedAt !== undefined ? { restricted_at: restrictedAt } : {}),
+  });
   return done.applied ? { applied: true } : { skipped: "changed" };
 }
