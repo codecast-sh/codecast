@@ -56,6 +56,7 @@ import { memberAvatarUrl, memberDisplayName } from "../liveEntities";
 import { describeRoomLive } from "../calls/roomLabels";
 import { useInboxStore } from "../../store/inboxStore";
 import { dmUnreadByMember, railUnreadSig } from "./faceDmUnread";
+import { callTargets, ringOutCard } from "./faceCardParts";
 import { selfMemberOf } from "./selfMember";
 import { subscribeCoarseTick } from "../../hooks/useCoarseNow";
 import { subscribeWindowRole } from "../desktop";
@@ -539,25 +540,6 @@ function cardOf(
     if (elsewhere) return { kind: "other-device", roomKey: elsewhere, title: input.roomLabel || "Huddle", moveHere: true };
   }
   return { kind: "none" };
-}
-
-/** The people a burst's Call rings: the teammates it links, never an agent or
- *  a guest (neither can be rung). Nobody to ring offers no Call. */
-function callTargets(others: FaceEntry[]): { callTo?: string[] } {
-  const ids = others.filter((e) => !e.bot && !e.guest && !e.me).map((e) => e.id);
-  return ids.length ? { callTo: ids } : {};
-}
-
-function ringOutCard(r: FaceRowInput["rings"]["outgoing"][number], hangUp: boolean): Extract<FaceCard, { kind: "ring-out" }> {
-  return {
-    kind: "ring-out",
-    roomKey: r.room_key,
-    to: idOf(r.to_user),
-    name: r.to_name ?? "Teammate",
-    cancel: true,
-    status: r.status ?? "ringing",
-    hangUp,
-  };
 }
 
 /** A call is up on this card: a room held on purpose (the card offers Mute

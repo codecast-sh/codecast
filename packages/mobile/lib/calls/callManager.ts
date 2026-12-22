@@ -15,7 +15,7 @@
 import { Room, RoomEvent, Track, ConnectionState } from "livekit-client";
 import type { Participant, RemoteParticipant, LocalParticipant } from "livekit-client";
 import { getLivekit, ensureLivekitGlobals, callsNativeAvailable } from "./livekitNative";
-import { untilConnected } from "@codecast/web/lib/calls/joinRetry";
+import { forgetFailedAsk, isConnectionLoss, rememberFailedAsk, repeatFailedAsk, untilConnected } from "@codecast/web/lib/calls/joinRetry";
 import { bindCallReactions, unbindCallReactions } from "@codecast/web/lib/calls/callReactionStore";
 
 const MOBILE_AUDIO_PUBLISH = {
@@ -55,6 +55,9 @@ export type CallSnapshot = {
   /** Connected, but the media link dropped and LiveKit is getting it back:
    *  the stage stays as it is, dimmed, and says so. */
   reconnecting: boolean;
+  /** Still joining after longer than a join takes: a bad connection, and the
+   *  join keeps trying. */
+  stalled: boolean;
   /** Roster from the SFU (identity, name, flags) — the stage's truth. */
   participants: Array<{
     identity: string;
@@ -81,8 +84,13 @@ const IDLE: CallSnapshot = {
   error: null,
   pending: null,
   reconnecting: false,
+  stalled: false,
   participants: [],
 };
+
+/** What the call says while it is joining, wherever that is drawn. */
+export const joiningWords = (call: CallSnapshot) => (call.stalled ? "slow connection, still trying…" : "connecting…");
+const JOIN_STALLED_MS = 5_000;
 
 let snap: CallSnapshot = IDLE;
 const subs = new Set<() => void>();
@@ -258,11 +266,17 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
     roomKey,
     error: null,
     reconnecting: false,
+    stalled: false,
     speaking: [],
     cameraOn: false,
     participants: [],
     ...(opts.muted !== undefined ? { muted: opts.muted } : {}),
   });
+  forgetFailedAsk();
+  const stall = setTimeout(() => gen === callGen && emit({ stalled: true }), JOIN_STALLED_MS);
+  // LiveKit reports a handshake that failed as a `Disconnected` too. Until the
+  // room has been up once there is no call to lose, only a join to try again.
+  let wasUp = false;
   // A dictation still recording keeps its words and lets go of the microphone
   // before the call takes it, so the huddle's audio never lands in a text box.
   const dictationDone = finishRunningDictation();
@@ -318,7 +332,7 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
     r.on(RoomEvent.LocalTrackPublished, rebuildParticipants);
     r.on(RoomEvent.LocalTrackUnpublished, rebuildParticipants);
     r.on(RoomEvent.Disconnected, () => {
-      if (snap.roomKey === roomKey) void leaveCall({ hangup: false });
+      if (wasUp && snap.roomKey === roomKey) void leaveCall({ hangup: false });
     });
     r.on(RoomEvent.ConnectionStateChanged, (state: ConnectionState) => {
       if (snap.roomKey !== roomKey) return;
@@ -329,8 +343,9 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
       }
     });
 
-    await r.connect(url, token);
+    await untilConnected(() => r.connect(url, token), () => superseded(r));
     if (superseded(r)) return;
+    wasUp = true;
     // Speaker is the phone default when holding the device with no headset;
     // `explicit: false` uses `defaultToSpeaker` instead of `force_speaker` so
     // connected AirPods/Bluetooth headsets keep the call rather than being
@@ -353,12 +368,20 @@ export async function joinCall(roomKey: string, opts: JoinOpts = {}): Promise<vo
         error:
           err?.message?.includes("permission") || err?.name === "NotAllowedError"
             ? "Microphone access is off — allow it in Settings › Codecast"
-            : humanizeConvexError(err, "Could not join the huddle").slice(0, 160),
+            : isConnectionLoss(err)
+              ? "Could not reach the huddle"
+              : humanizeConvexError(err, "Could not join the huddle").slice(0, 160),
       });
+      rememberFailedAsk(roomKey, () => joinCall(roomKey, opts));
     }
     convex.mutation(api.calls.leaveRoom, { room_key: roomKey }).catch(() => {});
+  } finally {
+    clearTimeout(stall);
   }
 }
+
+/** Try again on a join or a start that failed: the same request, repeated. */
+export const retryJoin = (roomKey: string) => repeatFailedAsk(roomKey, () => joinCall(roomKey));
 
 /** A leave is a hang-up (the person pressed End) unless `hangup: false`
  *  says the call fell away under them: the server stops a recording the
@@ -481,7 +504,9 @@ export async function setSpeaker(on: boolean): Promise<void> {
 // existing room stays muted, the shoulder-tap contract).
 export async function startHuddle(opts: { roomKey: string; toUserIds: string[]; anchorTitle?: string; ringChannel?: boolean }) {
   await joinCall(opts.roomKey, { muted: false });
-  if (getCallSnapshot().phase !== "connected") return;
+  const { phase } = getCallSnapshot();
+  if (phase === "error") rememberFailedAsk(opts.roomKey, () => startHuddle(opts));
+  if (phase !== "connected") return;
   await ringInto(opts.roomKey, opts.toUserIds, opts.anchorTitle, { ringChannel: opts.ringChannel });
 }
 
@@ -524,7 +549,8 @@ export async function acceptInvite(inviteId: string, roomKey: string, opts: Join
   const switching =
     prior.roomKey !== roomKey &&
     (prior.phase === "connected" || prior.phase === "connecting");
-  emit({ phase: "connecting", roomKey, error: null });
+  forgetFailedAsk();
+  emit({ phase: "connecting", roomKey, error: null, stalled: false });
   try {
     const res = await convex.mutation(api.calls.respondInvite, {
       invite_id: inviteId as any,
