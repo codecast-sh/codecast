@@ -695,7 +695,7 @@ describe("createWipSnapshotStrict (the cloud seed, ct-49433)", () => {
     const snap = (await createWipSnapshotStrict(cwd, { exclude: CLOUD_SEED_EXCLUDES }))!;
     expect(snap.tree).toBe(git(cwd, ["rev-parse", "HEAD^{tree}"]));
     expect(snap.dirty).toBe(false);
-    expect(await snapshotTree(cwd, { exclude: CLOUD_SEED_EXCLUDES })).toBe(snap.tree);
+    expect(await snapshotTree(cwd, CLOUD_SEED_EXCLUDES)).toBe(snap.tree);
     // Without the excludes the same tree is dirty, and a staged change counts too.
     expect((await createWipSnapshotStrict(cwd))!.dirty).toBe(true);
     fs.writeFileSync(path.join(cwd, "tracked.txt"), "staged\n");
@@ -784,7 +784,7 @@ async function untilQueued(count: number): Promise<void> {
   await pollUntil(() => snapshotAdds.waiting() >= count, `${count} snapshot adds to queue for a slot`);
 }
 
-describe("snapshot adds share two slots", () => {
+describe("queued snapshot adds share two slots", () => {
   test("an add past the second waits for a slot, and each runs single-threaded on its own index", async () => {
     const { cwd } = repo();
     const dir = tmpdir("indexes");
@@ -793,7 +793,7 @@ describe("snapshot adds share two slots", () => {
     const release = holdSlots();
     const adds = [0, 1].map(async (i) => {
       const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, `index-${i}`), GIT_TRACE2_EVENT: trace(i), GIT_TRACE2_CONFIG_PARAMS: "core.preloadindex,index.threads" };
-      await snapshotAdd(cwd, ["add", "-A", "--", "."], env);
+      await snapshotAdd(cwd, ["add", "-A", "--", "."], env, new AbortController().signal);
       return execFileSync("git", ["-C", cwd, "write-tree"], { encoding: "utf-8", env: { ...process.env, GIT_INDEX_FILE: env.GIT_INDEX_FILE } }).trim();
     });
     try {
@@ -820,7 +820,7 @@ describe("snapshot adds share two slots", () => {
     fs.writeFileSync(path.join(cwd, "tracked.txt"), "v2\n");
     const release = holdSlots();
     const started = Date.now();
-    const pending = createTurnSnapshot(cwd, { paths });
+    const pending = createTurnSnapshot(cwd, { paths, queue: true });
     let waited = 0;
     try {
       await untilQueued(1);
@@ -835,25 +835,25 @@ describe("snapshot adds share two slots", () => {
     expect(snap.tookMs).toBeLessThanOrEqual(Date.now() - started - waited);
   });
 
-  // "Rewind to here": the files have moved, and the answer waits on this snapshot (rewindFilesDaemon.ts).
-  test("a snapshot a person waits on goes ahead of other checkouts' queued ones, after its own checkout's earlier one", async () => {
+  // A prompt's snapshot must hold the tree from before the agent writes; "Rewind to here" and the sweep take the same path.
+  test("a snapshot that does not queue waits for no slot, and takes its own checkout's queued one with it", async () => {
     const [mine, other] = [repo(), repo()];
     fs.writeFileSync(path.join(mine.cwd, "tracked.txt"), "v2\n");
     const release = holdSlots();
     let otherDone = false;
-    const background = createTurnSnapshot(other.cwd).then((s) => { otherDone = true; return s; });
+    const background = createTurnSnapshot(other.cwd, { queue: true }).then((s) => { otherDone = true; return s; });
     try {
       await untilQueued(1);
-      const earlier = createTurnSnapshot(mine.cwd);
+      const earlier = createTurnSnapshot(mine.cwd, { queue: true });
       await untilQueued(2);
       // Both slots stay held throughout: these two resolve without one.
-      const asked = createTurnSnapshot(mine.cwd, { hurry: true });
+      const asked = createTurnSnapshot(mine.cwd);
       const [first, second] = await Promise.all([earlier, asked]);
       expect(first!.changedPaths).toEqual(["tracked.txt"]);
       expect(second).toMatchObject({ sha: first!.sha, unchanged: true });
       expect({ otherDone, waiting: snapshotAdds.waiting() }).toEqual({ otherDone: false, waiting: 1 });
-      // The checkout's next background snapshot queues again.
-      const later = createTurnSnapshot(mine.cwd);
+      // The checkout's next turn end queues again.
+      const later = createTurnSnapshot(mine.cwd, { queue: true });
       await untilQueued(2);
       await release();
       expect((await later)!.unchanged).toBe(true);

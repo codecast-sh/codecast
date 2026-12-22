@@ -111,23 +111,24 @@ async function gitOnce(cwd: string, args: string[], env?: NodeJS.ProcessEnv, std
   });
 }
 
-// Per-checkout serialization still lets a burst of turns scan every worktree
-// at once. Bound both the daemon's concurrent walks and Git's stat workers.
+// Per-checkout serialization still lets a burst of turn ends scan every
+// worktree at once, so those take one of two slots (createTurnSnapshot's `queue`).
 export const snapshotAdds = countingSemaphore(2);
 
 /**
- * `git add` into a snapshot's own index, at most two at once in this process.
- * Returns the ms it queued for a slot: that time is other checkouts' work, so
- * a caller timing its own snapshot leaves it out. Once `hurry` fires the add
- * waits for no slot.
+ * `git add` into a snapshot's own index, with one stat worker. It starts at
+ * once, unless given `queuedUntil`: then it waits for a slot until that fires.
+ * Returns the ms it queued: that time is other checkouts' work, so a caller
+ * timing its own snapshot leaves it out.
  */
-export async function snapshotAdd(cwd: string, args: string[], env: NodeJS.ProcessEnv, hurry?: AbortSignal): Promise<number> {
+export async function snapshotAdd(cwd: string, args: string[], env: NodeJS.ProcessEnv, queuedUntil?: AbortSignal): Promise<number> {
   const asked = Date.now();
-  return snapshotAdds.run(async () => {
+  const add = async () => {
     const queuedMs = Date.now() - asked;
     await git(cwd, ["-c", "core.preloadindex=false", "-c", "index.threads=1", ...args], env);
     return queuedMs;
-  }, { hurry });
+  };
+  return queuedUntil ? snapshotAdds.run(add, { hurry: queuedUntil }) : add();
 }
 
 export async function gitTry(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdin?: string): Promise<string | null> {
@@ -183,13 +184,6 @@ export const SNAPSHOT_IDENTITY = {
   GIT_COMMITTER_EMAIL: "codecast@localhost",
 } as const;
 
-export interface SnapshotOptions {
-  /** Pathspec excludes. */
-  exclude?: string[];
-  /** A person is waiting on this snapshot, so it waits for no other checkout's. */
-  hurry?: boolean;
-}
-
 /**
  * Capture the working tree as a dangling commit — the strict variant. Returns
  * null ONLY when `cwd` has no HEAD to parent onto (not a repo, or no commits);
@@ -205,12 +199,12 @@ export interface SnapshotOptions {
  * conditional at the restore end. A clean snapshot is cheap — it reuses HEAD's
  * existing tree object.
  */
-export async function createWipSnapshotStrict(cwd: string, opts: SnapshotOptions = {}): Promise<WipSnapshot | null> {
+export async function createWipSnapshotStrict(cwd: string, opts: { exclude?: string[] } = {}): Promise<WipSnapshot | null> {
   const head = await gitTry(cwd, ["rev-parse", "--verify", "HEAD"]);
   if (!head) return null; // not a repo, or no commits yet
 
   const branch = (await gitTry(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])) ?? "HEAD";
-  const tree = await snapshotTree(cwd, opts);
+  const tree = await snapshotTree(cwd, opts.exclude);
   // Dirty is what the SNAPSHOT carries beyond HEAD, not what `git status`
   // lists: untracked content under an excluded dir never reaches the
   // destination, so it must not claim uncommitted work either.
@@ -251,14 +245,13 @@ export async function createWipSnapshotStrict(cwd: string, opts: SnapshotOptions
  * change in it — is untouched. Writes only the tree (and its blobs), never a
  * commit: the worktree GC compares trees and needs nothing more.
  */
-export async function snapshotTree(cwd: string, { exclude = [], hurry }: SnapshotOptions = {}): Promise<string> {
-  const jump = hurry ? AbortSignal.abort() : undefined;
+export async function snapshotTree(cwd: string, exclude: string[] = []): Promise<string> {
   const indexDir = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-wip-"));
   try {
     const env = { ...process.env, GIT_INDEX_FILE: path.join(indexDir, "index") };
     await git(cwd, ["read-tree", "HEAD"], env);
     const pathspecs = [".", ...exclude.map((p) => `:(exclude)${p}`)];
-    await snapshotAdd(cwd, ["add", "-u", "--", ...pathspecs], env, jump);
+    await snapshotAdd(cwd, ["add", "-u", "--", ...pathspecs], env);
     const { stdout: others } = await execFileAsync("git", ["-C", cwd, "ls-files", "--others", "--exclude-standard", "-z", "--", ...pathspecs], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     // Without --directory the only entries ending in "/" are directories
     // holding a .git (a worktree or clone nested under an untracked dir).
@@ -268,7 +261,7 @@ export async function snapshotTree(cwd: string, { exclude = [], hurry }: Snapsho
     if (paths) {
       const pathspec = path.join(indexDir, "paths");
       fs.writeFileSync(pathspec, paths, { mode: 0o600 });
-      await snapshotAdd(cwd, ["--literal-pathspecs", "add", "-A", `--pathspec-from-file=${pathspec}`, "--pathspec-file-nul"], env, jump);
+      await snapshotAdd(cwd, ["--literal-pathspecs", "add", "-A", `--pathspec-from-file=${pathspec}`, "--pathspec-file-nul"], env);
     }
     return await git(cwd, ["write-tree"], env);
   } finally {
@@ -283,7 +276,7 @@ export async function snapshotTree(cwd: string, { exclude = [], hurry }: Snapsho
  * null (the caller keeps the plain clone). See createWipSnapshotStrict for
  * the recipe and its properties.
  */
-export async function createWipSnapshot(cwd: string, opts: SnapshotOptions = {}): Promise<WipSnapshot | null> {
+export async function createWipSnapshot(cwd: string, opts: { exclude?: string[] } = {}): Promise<WipSnapshot | null> {
   try {
     return await createWipSnapshotStrict(cwd, opts);
   } catch {
