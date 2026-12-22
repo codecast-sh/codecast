@@ -10234,8 +10234,8 @@ async function executeRemoteCommand(
           },
           lastTurnEnd: lastStop,
           snapshotsOff: readConfig()?.wip_snapshots_enabled === false,
-          recordLastTurn: lastStop ? () => takeTurnSnapshot(root, new Map([[parsed.conversation_id, lastStop]])) : undefined,
-          advanceChain: async () => { await createTurnSnapshot(root); },
+          recordLastTurn: lastStop ? () => takeTurnSnapshot(root, new Map([[parsed.conversation_id, lastStop]]), { hurry: true }) : undefined,
+          advanceChain: async () => { await createTurnSnapshot(root, { hurry: true }); },
           log,
         }));
         break;
@@ -22178,9 +22178,9 @@ function requestPromptSnapshot(sessionId: string): void {
   })().catch((e) => log(`[WIP] prompt snapshot error: ${(e as Error)?.message ?? e}`));
 }
 
-async function takeTurnSnapshot(root: string, turns: Map<string, number>): Promise<void> {
+async function takeTurnSnapshot(root: string, turns: Map<string, number>, opts: { hurry?: boolean } = {}): Promise<void> {
   try {
-    const snap = await createTurnSnapshot(root);
+    const snap = await createTurnSnapshot(root, opts);
     if (!snap) return;
     noteSnapshotCost(root, snap);
     await recordTreeSnapshot(
