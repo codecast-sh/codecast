@@ -160,6 +160,9 @@ async function rescueDeleting(ctx: Ctx, row: Doc<"temporary_sessions">): Promise
   await dropDeadHeldRows(ctx, row.conversation_id);
 }
 
+/** Message rows the server writes itself, in the server's time (sessionTransfer.ts keeps the same list). */
+const SERVER_MINTED_SUBTYPES = new Set(["machine_switch", "agent_switch"]);
+
 export type DeleteOutcome = "done" | "more" | "permanent" | "busy";
 
 /** The one function that deletes a temporary session's rows, called at the end of its day and by Delete now once
@@ -206,8 +209,11 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
   // The check that ran before the flip to "deleting" can be stale by now: a machine that reports during the delete holds the conversation.
   // It comes before the tombstones: they tell a daemon its local files may go, and a session that stays must not be listed.
   if (conv && (await agentIsRunning(ctx, conv, Date.now()))) return "busy";
-  // The newest message the server holds, by the time the agent wrote it (a message's own timestamp, the machine's clock): one indexed read.
-  const newest = conv ? (await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id)).order("desc").first())?.timestamp : undefined;
+  // The newest message the server holds, by the time the agent wrote it (a message's own timestamp, the machine's clock): one indexed read. The
+  // rows the server writes itself (the machine and agent switch dividers) carry the server's clock and are in no transcript, so they are skipped.
+  // What this cannot tell apart is a message another machine wrote: the row names no machine.
+  const recent = conv ? await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id)).order("desc").take(20) : [];
+  const newest = recent.find((m: any) => !SERVER_MINTED_SUBTYPES.has(m.subtype ?? ""))?.timestamp;
   for (const sessionId of ids) {
     // One rule for every id: no other conversation of the person holds it or is recorded as having held it (a resumed or reused id, one a
     // session was wrongly linked to, one a kept session used). A tombstone for it would tell a daemon to erase that conversation's files.

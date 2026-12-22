@@ -218,7 +218,7 @@ export async function enqueueKillSessionCommand(
 
 export async function reapEmptyConversation(
   ctx: { db: any },
-  conv: { _id: any; user_id: any },
+  conv: { _id: any; user_id: any; author_user_id?: any; session_id?: string },
   managed?: any[],
 ): Promise<"kill_enqueued" | "deleted"> {
   const now = Date.now();
@@ -239,6 +239,7 @@ export async function reapEmptyConversation(
     .withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id))
     .collect();
   for (const d of diffs) await ctx.db.delete(d._id);
+  await keepIdOffTemporaryList(ctx, conv);
   await ctx.db.delete(conv._id);
   return "deleted";
 }
@@ -791,6 +792,7 @@ export const deleteCursorConversationsWithMessages = mutation({
         await ctx.db.delete(msg._id);
         messagesDeleted++;
       }
+      await keepIdOffTemporaryList(ctx, conv);
       await ctx.db.delete(conv._id);
     }
 

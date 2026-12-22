@@ -4,8 +4,9 @@
 // is on the list: the rule keeps too much never.
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
+import { performClaimDeviceAccount } from "./devices";
 import { deleteTemporarySessionRows } from "./lib/temporarySessions";
-import { HOUR, listPages, plain, relink, rowOf, setup, temporary, token, type World } from "./temporarySessions.testkit";
+import { HOUR, listPages, plain, relink, row, rowOf, setup, temporary, token, type World } from "./temporarySessions.testkit";
 
 const rng = (seed: number) => () => {
   seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
@@ -71,7 +72,14 @@ async function playSeed(seed: number, steps: number): Promise<string[]> {
       await w.as(c.owner === "me" ? w.me : w.mate).mutation(api.sessionDelete.deleteSession, { conversation_id: c.id } as any);
       c.state = "deleted"; log.push(`delete ${i}`);
     } else if (op === "move" && !c.temporary && c.owner === "me") {
-      await w.t.run((ctx: any) => ctx.db.patch(c.id, { user_id: w.mate, author_user_id: w.me }));
+      // The account move the daemon asks for when a machine signs in to another account: the machine is online on the second account and gone from the first.
+      const device = `dev-${i}-${s}`;
+      await w.t.run(async (ctx: any) => {
+        await ctx.db.patch(c.id, { owner_device_id: device, is_private: false, team_id: w.team, team_visibility: "team" });
+        await row(ctx, "devices", { user_id: w.mate, device_id: device, last_seen: Date.now() });
+        return performClaimDeviceAccount(ctx, w.mate as any, { previousUserId: w.me as any, deviceId: device });
+      });
+      if (String((await w.t.run((ctx: any) => ctx.db.get(c.id))).user_id) !== String(w.mate)) throw new Error(`move ${i} did not change hands`);
       c.owner = "mate"; log.push(`move ${i}`);
     } else continue;
     await check(`after step ${s}`);
