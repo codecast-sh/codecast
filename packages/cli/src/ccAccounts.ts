@@ -53,6 +53,7 @@ import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
 import { canCarrySessions, chooseLaunchAccount, fallbackProfiles, usableAgainAt, type LaunchOption } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
+import { osUserName } from "./osUser.js";
 
 const PROFILE_KEYCHAIN_PREFIX = "codecast-cc-account-";
 
@@ -428,7 +429,7 @@ function writeProfileSecret(name: string, content: string): void {
     // token, so the mode is stated rather than inherited from the old file.
     atomicWriteFile(profileSecretFile(name), content, { mode: 0o600 });
   } else {
-    execFileSync("security", keychainWriteArgs({ service: PROFILE_KEYCHAIN_PREFIX + name, account: os.userInfo().username }, content));
+    execFileSync("security", keychainWriteArgs({ service: PROFILE_KEYCHAIN_PREFIX + name, account: osUserName() }, content));
   }
   try {
     const credentials = JSON.stringify(parseProfile(content).credentials);
@@ -1034,7 +1035,7 @@ export function writeProfileStoreCredentials(name: string, credentialJson: strin
   if (useFileStore()) {
     atomicWriteFile(storeCredentialFile(dir), credentialJson, { mode: 0o600 });
   } else {
-    execFileSync("security", keychainWriteArgs({ service: profileStoreKeychainService(dir), account: os.userInfo().username }, credentialJson));
+    execFileSync("security", keychainWriteArgs({ service: profileStoreKeychainService(dir), account: osUserName() }, credentialJson));
   }
   writeProfileStoreMetadata(name, dir, credentialJson, now);
   return dir;
@@ -1565,7 +1566,7 @@ async function writeFleetStoreBlob(blob: string): Promise<void> {
     atomicWriteFile(storeCredentialFile(dir), blob, { mode: 0o600 });
   } else {
     await execFileAsync("/usr/bin/security", [
-      "add-generic-password", "-U", "-a", os.userInfo().username,
+      "add-generic-password", "-U", "-a", osUserName(),
       "-s", profileStoreKeychainService(dir), "-w", blob,
     ], { encoding: "utf-8", timeout: 30_000 }).then(undefined, () => {
       throw new CcAccountError("Could not write the fleet credential store");
