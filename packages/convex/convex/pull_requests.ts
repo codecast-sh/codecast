@@ -34,9 +34,10 @@ export async function recordPRMergedActivity(
   },
   previousState: string | undefined,
   nextState: string,
+  authorGithubId?: string | number | null,
 ): Promise<boolean> {
   if (previousState === "merged" || nextState !== "merged") return false;
-  const actorUserId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username);
+  const actorUserId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, authorGithubId);
   if (!actorUserId) return false;
   await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
     team_id: pr.team_id,
@@ -63,25 +64,56 @@ export async function scheduleClearOnPrEnd(ctx: any, prId: any, previousState: s
   await ctx.scheduler.runAfter(0, (internal as any).prSessionClear.clearForClosedPr, { pr: prId });
 }
 
-/** The codecast user behind a GitHub login, when they are a member of the team. */
+// More rows than this sharing one login or id is not a case worth walking: the first rows decide.
+const LOGIN_MATCH_CAP = 10;
+
+/**
+ * The codecast user behind a GitHub login, when they are a member of the team.
+ *
+ * A login is not an identity: after a rename its old name can belong to someone else. With the numeric GitHub id
+ * (a webhook payload carries it) the person is the team member whose `github_id` equals it, and a row with that
+ * login but a different stored id is never them. A row with the login and no stored id (an older account) counts
+ * only when no row anywhere holds the id. Without an id (a stored pull request keeps only the login) every row
+ * with the login is considered, and when team members with different `github_id`s share it the answer is null, not
+ * a guess. Rows that agree on the id (or all lack one) are one person, such as the placeholder GitHub org sync makes
+ * and the row they later sign in with: the one with an email wins, since it is the one that owns sessions.
+ */
 export async function resolveActorUserIdForTeam(
   ctx: any,
   teamId: any,
-  githubUsername: string
+  githubUsername: string,
+  githubId?: string | number | null,
 ) {
-  const user = await ctx.db
+  const id = githubId === undefined || githubId === null || githubId === "" ? null : String(githubId);
+  const inTeam = async (userId: any) =>
+    !!(await ctx.db
+      .query("team_memberships")
+      .withIndex("by_user_team", (q: any) => q.eq("user_id", userId).eq("team_id", teamId))
+      .first());
+
+  if (id) {
+    const byId = await ctx.db
+      .query("users")
+      .withIndex("by_github_id", (q: any) => q.eq("github_id", id))
+      .take(LOGIN_MATCH_CAP);
+    const idMembers: any[] = [];
+    for (const user of byId) if (await inTeam(user._id)) idMembers.push(user);
+    if (idMembers.length > 0) return (idMembers.find((u) => u.email) ?? idMembers[0])._id;
+    if (byId.length > 0) return null;
+  }
+
+  const byLogin: any[] = await ctx.db
     .query("users")
     .withIndex("by_github_username", (q: any) => q.eq("github_username", githubUsername))
-    .first();
-
-  if (!user) return null;
-
-  const membership = await ctx.db
-    .query("team_memberships")
-    .withIndex("by_user_team", (q: any) => q.eq("user_id", user._id).eq("team_id", teamId))
-    .first();
-
-  return membership ? user._id : null;
+    .take(LOGIN_MATCH_CAP);
+  const members: any[] = [];
+  for (const user of byLogin) {
+    if (id && user.github_id) continue;
+    if (await inTeam(user._id)) members.push(user);
+  }
+  if (members.length === 0) return null;
+  if (new Set(members.map((u) => String(u.github_id ?? ""))).size > 1) return null;
+  return (members.find((u) => u.email) ?? members[0])._id;
 }
 
 export const create = internalMutation({
@@ -236,10 +268,10 @@ const COMMIT_LINK_CAP = 100;
  * row was attributed to. Only sessions the pull request may show are linked,
  * by the same rule a branch match uses (lib/gitRefs.isConversationLinkable).
  */
-async function linkCommittingSessions(ctx: any, prId: Id<"pull_requests">, shas: string[]): Promise<Id<"conversations">[]> {
+async function linkCommittingSessions(ctx: any, prId: Id<"pull_requests">, shas: string[], authorGithubId?: string): Promise<Id<"conversations">[]> {
   const pr = await ctx.db.get(prId);
   if (!pr) throw new Error(`PR with id ${prId} not found`);
-  const authorId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username);
+  const authorId = await resolveActorUserIdForTeam(ctx, pr.team_id, pr.author_github_username, authorGithubId);
   const found = new Map<string, Id<"conversations">>();
   for (const sha of shas.slice(0, COMMIT_LINK_CAP)) {
     const commit = await ctx.db.query("commits").withIndex("by_sha", (q: any) => q.eq("sha", sha)).first();
@@ -362,6 +394,8 @@ export const updatePRCommits = internalMutation({
   args: {
     pr_id: v.id("pull_requests"),
     commits: v.array(prCommitValidator),
+    // The author's numeric GitHub id from the webhook payload, which the stored login cannot stand in for.
+    author_github_id: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     const pr = await ctx.db.get(args.pr_id);
@@ -369,7 +403,7 @@ export const updatePRCommits = internalMutation({
     const strip = await moveRowPartFields(ctx, pr, { commits: args.commits });
     const count = pr.commits_count !== args.commits.length ? { commits_count: args.commits.length } : {};
     if (Object.keys(strip).length || Object.keys(count).length) await ctx.db.patch(args.pr_id, { ...strip, ...count });
-    await linkCommittingSessions(ctx, args.pr_id, args.commits.map((c) => c.sha));
+    await linkCommittingSessions(ctx, args.pr_id, args.commits.map((c) => c.sha), args.author_github_id);
   },
 });
 
