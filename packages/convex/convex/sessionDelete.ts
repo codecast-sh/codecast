@@ -147,7 +147,7 @@ async function ownTemporaryRow(ctx: any, conversationId: Id<"conversations">) {
 }
 
 /** The press of the button (lib/temporaryPress): absent from a client older than the field, which is then applied as before. */
-const pressArg = v.optional(v.object({ id: v.string(), at: v.number() }));
+const pressArg = v.optional(v.object({ id: v.string(), at: v.number(), after: v.optional(v.string()) }));
 
 export const markTemporary = mutation({
   args: { conversation_id: v.id("conversations"), press: pressArg },

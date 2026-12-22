@@ -7,8 +7,8 @@ import { reviveOnActivity } from "./lib/accessKeys";
 import { PRESS_SKEW_MS } from "./lib/temporaryPress";
 import { HOUR, convOf, phase, rowOf, setup, sweep, temporary, type World } from "./temporarySessions.testkit";
 
-const press = (id: string, at = Date.now()) => ({ id, at });
-const send = (w: World, action: string, conv: unknown, p?: { id: string; at: number }) =>
+const press = (id: string, at = Date.now(), after?: string) => ({ id, at, ...(after ? { after } : {}) });
+const send = (w: World, action: string, conv: unknown, p?: { id: string; at: number; after?: string }) =>
   w.as(w.me).mutation(api.dispatch.dispatch, { action, args: [String(conv)], ...(p ? { result: { press: p } } : {}) } as any) as Promise<any>;
 const ordinary = (w: World) =>
   w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: Date.now() - 3 * HOUR, message_count: 3, status: "active", is_private: true, team_visibility: "private", title: "One-off" })) as Promise<any>;
@@ -169,5 +169,75 @@ describe("Delete now sent again", () => {
     const conv = await ordinary(w);
     for (let i = 0; i < 30; i++) await send(w, "markTemporary", conv, press(`M${i}`));
     expect((await rowOf(w.t, conv)).presses).toHaveLength(16);
+  });
+});
+
+// A press that names, as the last one its window sent, the newest press the row applied came after it by construction, so it applies
+// whatever the clocks say. Only a press the server has not seen that reads as older than the Keep is ignored for its time, and told.
+describe("Make temporary right after a Keep, from the same window", () => {
+  test("a second later: it applies, because the window names its Keep", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await send(w, "keepTemporary", conv, press("K1"));
+    expect(await send(w, "markTemporary", conv, press("P2", Date.now() + 1000, "K1"))).toMatchObject({ phase: "active" });
+    expect(await phase(w.t, conv)).toBe("active");
+  });
+
+  test("a clock behind the Keep, and both pressed offline and drained together: it applies", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    // Offline: Keep at t-2h and mark at t-1h on a window clock, drained now. The Keep's server time is later than both.
+    const t0 = Date.now();
+    await send(w, "keepTemporary", conv, press("K1", t0 - 2 * HOUR));
+    expect(await send(w, "markTemporary", conv, press("P2", t0 - HOUR, "K1"))).toMatchObject({ phase: "active" });
+    expect(await phase(w.t, conv)).toBe("active");
+  });
+
+  test("the id check still comes first: a replay of the Keep's mark stays ignored, and silently", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await send(w, "keepTemporary", conv, press("K1"));
+    await send(w, "markTemporary", conv, press("P2", Date.now() + 1000, "K1"));
+    await send(w, "keepTemporary", conv, press("K3", Date.now() + 2000, "P2"));
+    const again = await send(w, "markTemporary", conv, press("P2", Date.now() + 1000, "K1"));
+    expect(again).toMatchObject({ ignored: true, reason: "replay" });
+    expect(await phase(w.t, conv)).toBe("permanent");
+  });
+
+  test("mark, Keep, mark, then every one of them sent again in order: the session ends as the last press left it", async () => {
+    const w = await setup();
+    const conv = await ordinary(w);
+    const m1 = press("M1"); const k1 = press("K1", Date.now() + 1, "M1"); const m2 = press("M2", Date.now() + 2, "K1");
+    for (const p of [m1, k1, m2]) await send(w, p.id.startsWith("K") ? "keepTemporary" : "markTemporary", conv, p);
+    expect(await phase(w.t, conv)).toBe("active");
+    for (const p of [m1, k1, m2]) await send(w, p.id.startsWith("K") ? "keepTemporary" : "markTemporary", conv, p);
+    expect(await phase(w.t, conv)).toBe("active");
+    // And the Keep as the last press: the same replays leave it kept.
+    const k2 = press("K2", Date.now() + 3, "M2");
+    await send(w, "keepTemporary", conv, k2);
+    for (const p of [m1, k1, m2, k2]) await send(w, p.id.startsWith("K") ? "keepTemporary" : "markTemporary", conv, p);
+    expect(await phase(w.t, conv)).toBe("permanent");
+  });
+
+  test("an old press across another device's Keep is still ignored, and now says so: its replay is silent, the second try applies", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await send(w, "markTemporary", conv, press("P1"));
+    // Another device keeps it. This window pressed Make temporary while offline, an hour ago, naming its own earlier press.
+    await send(w, "keepTemporary", conv, press("Kother"));
+    await keptLongAgo(w, conv);
+    const old = press("P2", Date.now() - HOUR, "P1");
+    expect(await send(w, "markTemporary", conv, old)).toMatchObject({ phase: "permanent", ignored: true, reason: "time" });
+    expect(await send(w, "markTemporary", conv, old)).toMatchObject({ ignored: true, reason: "replay" });
+    expect(await phase(w.t, conv)).toBe("permanent");
+    // The person presses again: the window names the press it sent last, which the row remembers as the newest.
+    expect(await send(w, "markTemporary", conv, press("P3", Date.now(), "P2"))).toMatchObject({ phase: "active" });
+  });
+
+  test("a press with no `after` inside the skew is ignored for its time and told", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await send(w, "keepTemporary", conv, press("K1"));
+    expect(await send(w, "markTemporary", conv, press("P2", Date.now() + PRESS_SKEW_MS - 1))).toMatchObject({ ignored: true, reason: "time" });
   });
 });

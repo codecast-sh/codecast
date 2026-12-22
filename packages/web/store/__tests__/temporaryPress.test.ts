@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
 import { markWhenCreated, setTemporaryMarkFailureReporter } from "../temporarySlice";
+import { makeDispatchBinding } from "../../lib/dispatchBinding";
+import { temporaryErrorText } from "../../lib/temporaryErrors";
 import { setFollowerTee } from "../syncReplication";
 import { applyMutAsHost, recordingFollowerTee } from "./replicationTestKit";
 import type { TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
@@ -177,5 +179,89 @@ describe("the switch turned off and on again while the create is in flight", () 
     await marked;
     await later();
     expect(calls.filter((c) => c.action === "markTemporary")).toEqual([{ action: "markTemporary", args: [ID] }]);
+  });
+});
+
+// The press names the last one this window sent for the session, so the server tells a press after the window's own Keep from an
+// old one without a clock (convex lib/temporaryPress).
+describe("a press names the last press this window sent for the session", () => {
+  const A = "k17chainaconversationid00000000";
+  const OTHER = "k17otherconversationid0000000000";
+  let sent: Sent[];
+  beforeEach(() => {
+    sent = [];
+    useInboxStore.setState({ temporarySessions: {}, pending: {}, sessions: { [A]: { _id: A }, [OTHER]: { _id: OTHER } }, conversations: { [A]: { _id: A }, [OTHER]: { _id: OTHER } } } as any);
+    st()._setDispatch(async (action: string, args: any[], _p: any, result: any) => { sent.push({ action, args, result }); return null; }, { owner });
+  });
+  afterEach(() => st()._clearDispatch(owner));
+
+  it("mark, Keep, mark: each names the one before it, and another session starts a chain of its own", async () => {
+    await st().markTemporary(A);
+    await st().keepTemporary(A);
+    await st().markTemporary(OTHER);
+    await st().markTemporary(A);
+    const [m1, k1, other, m2] = sent.map((s) => s.result.press);
+    expect(m1.after).toBeUndefined();
+    expect(k1.after).toBe(m1.id);
+    expect(other.after).toBeUndefined();
+    expect(m2.after).toBe(k1.id);
+  });
+
+  // Keep, then Make temporary, both while offline: the outbox sends them again with what it stored, the chain unchanged.
+  it("both pressed offline and drained together: the stored presses still chain", async () => {
+    const outbox = new Map<string, any>();
+    (st() as any)._setOutbox(
+      async (e: any) => { outbox.set(e.id, structuredClone(e)); },
+      async (id: string) => { outbox.delete(id); },
+      async () => [...outbox.values()].map((e) => structuredClone(e)).sort((a, b) => a.ts - b.ts),
+    );
+    useInboxStore.setState({ temporarySessions: { [ID]: row() } } as any);
+    const first: Sent[] = [];
+    st()._setDispatch(async (a: string, args: any[], _p: any, result: any) => { first.push({ action: a, args, result }); return new Promise(() => {}); }, { owner });
+    void st().keepTemporary(ID).catch(() => undefined);
+    void st().markTemporary(ID).catch(() => undefined);
+    await later();
+    await new Promise((r) => setTimeout(r, 15));
+    const drained: Sent[] = [];
+    st()._setDispatch(async (a: string, args: any[], _p: any, result: any) => { drained.push({ action: a, args, result }); return null; }, { owner });
+    (st() as any)._drainOutbox();
+    await later();
+    const keep = drained.find((d) => d.action === "keepTemporary")!;
+    const mark = drained.find((d) => d.action === "markTemporary")!;
+    expect(mark.result.press.after).toBe(keep.result.press.id);
+    expect(keep.result.press).toEqual(first.find((d) => d.action === "keepTemporary")!.result.press);
+    expect(mark.result.press).toEqual(first.find((d) => d.action === "markTemporary")!.result.press);
+  });
+});
+
+describe("a Make temporary the server ignored", () => {
+  let told: unknown[];
+  beforeEach(() => {
+    told = [];
+    setTemporaryMarkFailureReporter((e) => told.push(temporaryErrorText(e)));
+    useInboxStore.setState({ temporarySessions: {}, pending: {}, sessions: { [ID]: { _id: ID } }, conversations: { [ID]: { _id: ID } } } as any);
+  });
+  afterEach(() => { st()._clearDispatch(owner); setTemporaryMarkFailureReporter(() => {}); });
+  const answers = (answer: unknown) => st()._setDispatch(makeDispatchBinding(async () => answer), { owner });
+
+  it("for its time: the painted row goes and the person reads one line", async () => {
+    answers({ phase: "permanent", ignored: true, reason: "time" });
+    await st().markTemporary(ID);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+    expect(told).toEqual(["it was kept a moment ago. Try again."]);
+  });
+
+  it("as a replay: the painted row goes and nobody is told", async () => {
+    answers({ phase: "permanent", ignored: true, reason: "replay" });
+    await st().markTemporary(ID);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+    expect(told).toEqual([]);
+  });
+
+  it("applied: nothing is told", async () => {
+    answers({ phase: "active" });
+    await st().markTemporary(ID);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
+    expect(told).toEqual([]);
   });
 });

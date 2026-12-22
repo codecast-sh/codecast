@@ -130,6 +130,7 @@ export function temporaryRefusalText(t: TranslateFn, message: string): string {
     case "This session is already being deleted": return t("This session is already being deleted");
     case "Not a temporary session of yours": return t("Not a temporary session of yours");
     case "Conversation not found": return t("Conversation not found");
+    case "it was kept a moment ago. Try again.": return t("it was kept a moment ago. Try again.");
     case "Idle time must be between a minute and 30 days": return t("Idle time must be between a minute and 30 days");
     default: return message;
   }

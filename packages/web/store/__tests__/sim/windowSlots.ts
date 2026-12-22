@@ -53,6 +53,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   // Temporary sessions (store/temporarySlice).
   "store/temporarySlice.ts:reportMarkFailure": { shared: "where a refused mark is told: the platform sets it once at boot (a toast on the web, an alert on the phone), the same for every window" },
   "store/temporarySlice.ts:marking": { shared: "real conversation ids whose post-create mark is in flight, so the create's answer and the rekey mark once; ids are unique per session and the set is empty between turns" },
+  "store/temporarySlice.ts:lastPressOf": "window",
   "store/temporaryDelete.ts:awaited": "transient",
   "store/temporaryDelete.ts:reportRefusal": { shared: "where a refusal of a Delete now nobody is waiting on is told: the platform sets it once at boot (a toast on the web, an alert on the phone), the same for every window" },
   // A server-deleted session the prune skipped while it was open: per-store hide state.
@@ -454,6 +455,7 @@ function inboxStoreSeam(b: InboxBindings): SlotSeam {
 const SEAMS: Record<string, () => SlotSeam> = {
   "store/inboxStore.ts": () => inboxStoreSeam(load<typeof import("../../inboxStore")>("../../inboxStore").__inboxStoreWindowBindings),
   "store/gestureBridge.ts": () => load<typeof import("../../gestureBridge")>("../../gestureBridge").__gestureBridgeSimSlots() as SlotSeam,
+  "store/temporarySlice.ts": () => load<typeof import("../../temporarySlice")>("../../temporarySlice").__temporarySimSlots() as SlotSeam,
   "store/viewNav.ts": () => load<typeof import("../../viewNav")>("../../viewNav").__viewNavSimSlots() as SlotSeam,
   "store/syncProtocol.ts": () => load<typeof import("../../syncProtocol")>("../../syncProtocol").__syncProtocolSimSlots() as SlotSeam,
   "store/replicatedFieldPolicy.ts": () => load<typeof import("../../replicatedFieldPolicy")>("../../replicatedFieldPolicy").__replicatedFieldPolicySimSlots() as SlotSeam,

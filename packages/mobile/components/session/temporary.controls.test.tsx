@@ -376,6 +376,22 @@ describe('a refused mark after the create', () => {
   });
 });
 
+describe('a mark the server ignored for its time', () => {
+  test('is told in an alert, in the person\'s language', async () => {
+    const { reportMarkIgnored } = await import('@codecast/web/store/temporarySlice');
+    alerts.length = 0;
+    reportMarkIgnored();
+    expect(alerts).toEqual([{ title: 'Could not make this session temporary', message: 'it was kept a moment ago. Try again.', buttons: undefined }]);
+    LOCALE = 'zh-CN';
+    setActiveLocale('zh-CN');
+    try {
+      alerts.length = 0;
+      reportMarkIgnored();
+      expect(alerts[0].message).toBe('它刚刚被保留了，请再试一次。');
+    } finally { LOCALE = 'en'; setActiveLocale('en'); }
+  });
+});
+
 describe('list row mark', () => {
   test('its accessibility label goes through the translator', () => {
     state.temporarySessions = { [ID]: active };

@@ -22,7 +22,7 @@ import { temporaryPlan } from "./temporaryPurge";
 import { scrubDerived } from "./temporaryScrub";
 import { fullTraceCheck } from "./temporaryFullTrace";
 import { sessionIdsOf, shareTrace, teammateTrace, traceOf } from "./temporaryTraces";
-import { pressApplied, pressIsStale, withPress, type Press } from "./temporaryPress";
+import { pressApplied, pressFollows, pressIsStale, withPress, type Press } from "./temporaryPress";
 
 export { TEMPORARY_KEPT } from "./temporaryTables";
 
@@ -84,14 +84,19 @@ export async function agentIsRunning(ctx: Ctx, conv: Doc<"conversations">, now: 
 /** Start a session as temporary: owner only, and only a session that is private right now. Temporary means nobody else
  *  sees it, so a session that is shared, on a team's board or reachable by anyone but its runner is refused, not marked
  *  and left for a sweep to make permanent later. Everything else that already points at it is refused too. */
-export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations">, press?: Press): Promise<{ phase: string; ignored?: true }> {
+export async function markTemporary(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations">, press?: Press): Promise<{ phase: string; ignored?: true; reason?: "replay" | "time" }> {
   if (conv.user_id !== userId) throw new Error("Only the session's owner can make it temporary");
   if (conv.persistent || conv.parent_conversation_id) throw new Error("Only a session of its own can be temporary");
   if (await priorityOfOwnSession(ctx, conv)) throw new Error("A priority's own session cannot be temporary");
   const existing = await temporaryRowOf(ctx, conv._id);
-  // A press this row applied before, sent again (lib/temporaryPress), or one older than the Keep that came after it: it undoes nothing.
-  // The answer names what the server holds, so the window settles its paint to it.
-  if (existing && (pressApplied(existing, press) || (existing.phase === "permanent" && existing.permanent_reason === "kept" && pressIsStale(press, existing.permanent_at, Date.now())))) return { phase: existing.phase, ignored: true };
+  // A press this row applied before, sent again (lib/temporaryPress): it undoes nothing, and the person is not told.
+  if (existing && pressApplied(existing, press)) return { phase: existing.phase, ignored: true, reason: "replay" };
+  // One the server has not seen that reads as older than the Keep that came after it, unless its window sent it after that Keep: the
+  // person is told, and the press is remembered so that its replay is silent and the second try applies.
+  if (existing && existing.phase === "permanent" && existing.permanent_reason === "kept" && !pressFollows(existing, press) && pressIsStale(press, existing.permanent_at, Date.now())) {
+    await ctx.db.patch(existing._id, { presses: withPress(existing, press) });
+    return { phase: existing.phase, ignored: true, reason: "time" };
+  }
   if (existing && existing.phase !== "permanent") {
     if (press) await ctx.db.patch(existing._id, { presses: withPress(existing, press) });
     return { phase: existing.phase };

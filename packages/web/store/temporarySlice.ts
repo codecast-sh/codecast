@@ -142,26 +142,53 @@ export function markWhenCreated<T>(store: Pick<TemporarySliceActions, "markTempo
   return created;
 }
 
+/** The last press this window sent for each session (an id). A press names it as `after`, so the server can tell a press that came
+ *  after the window's own Keep (or mark) from an old one, with no clock (convex lib/temporaryPress). A reload forgets it, and the
+ *  server's time then decides. Bounded: the oldest forgets first. */
+const lastPressOf = new Map<string, string>();
+const PRESS_MEMORY = 200;
+
 /** The press of a button (convex lib/temporaryPress): made when it is pressed and returned from the action, which the engine keeps
  *  unchanged in the outbox and hands the server on every send, so a write sent again is told from a new press. */
-function newPress(): { id: string; at: number } {
-  return { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`, at: Date.now() };
+function newPress(session: string): { id: string; at: number; after?: string } {
+  const after = lastPressOf.get(session);
+  const press = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`, at: Date.now(), ...(after ? { after } : {}) };
+  lastPressOf.delete(session);
+  lastPressOf.set(session, press.id);
+  if (lastPressOf.size > PRESS_MEMORY) lastPressOf.delete(lastPressOf.keys().next().value as string);
+  return press;
+}
+
+/** The sim's window seam for the press memory (store/__tests__/sim/windowSlots.ts). */
+export function __temporarySimSlots() {
+  type Slots = { lastPressOf: Map<string, string> };
+  return {
+    fresh: (): Slots => ({ lastPressOf: new Map() }),
+    get: (): Slots => ({ lastPressOf: new Map(lastPressOf) }),
+    set: (s: object) => { lastPressOf.clear(); for (const [k, v] of (s as Slots).lastPressOf) lastPressOf.set(k, v); },
+  };
+}
+
+/** A Make temporary the server ignored for its time (kept a moment ago, or older than the Keep): said in one line, where a refused
+ *  mark is said. A replay it ignored by id is silent. */
+export function reportMarkIgnored(): void {
+  reportMarkFailure(new Error("it was kept a moment ago. Try again."));
 }
 
 export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: string) => void; read: () => { sessions: Record<string, any>; conversations: Record<string, any> } }): TemporarySliceActions {
   return {
     markTemporary: asyncAction(function (this: Draft, id: string) {
-      const press = newPress();
+      const press = newPress(id);
       if (!this.temporarySessions[id]) this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "active", created_at: press.at };
       return { press };
     }) as unknown as TemporarySliceActions["markTemporary"],
     keepTemporary: asyncAction(function (this: Draft, id: string) {
       delete this.temporarySessions[id];
       setHidden(this, id, null);
-      return { press: newPress() };
+      return { press: newPress(id) };
     }) as unknown as TemporarySliceActions["keepTemporary"],
     deleteTemporaryNow: asyncAction(function (this: Draft, id: string) {
-      const press = newPress();
+      const press = newPress(id);
       const row = this.temporarySessions[id];
       if (!row || row.phase !== "active") return { press };
       const now = press.at;

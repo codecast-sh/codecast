@@ -30,6 +30,7 @@ export const temporaryZhCN: Record<string, string> = {
   "{count, plural, one {# hour} other {# hours}}": "{count} 小时",
   "{count, plural, one {# day} other {# days}}": "{count} 天",
   "Could not make this session temporary": "无法将此会话设为临时",
+  "it was kept a moment ago. Try again.": "它刚刚被保留了，请再试一次。",
   "Could not make this session temporary: {reason}": "无法将此会话设为临时：{reason}",
   "Kept: it started a subagent, so it no longer expires.": "已保留：它启动了子智能体，因此不再过期。",
   "Kept: it started another session, so it no longer expires.": "已保留：它启动了另一个会话，因此不再过期。",
