@@ -1023,6 +1023,7 @@ import type * as pushReceiptsSchema from "../pushReceiptsSchema.js";
 import type * as pushRouter from "../pushRouter.js";
 import type * as quoteDrafts from "../quoteDrafts.js";
 import type * as rateLimit from "../rateLimit.js";
+import type * as recordedWords from "../recordedWords.js";
 import type * as redact from "../redact.js";
 import type * as registeredSessions from "../registeredSessions.js";
 import type * as regulatedDeletion from "../regulatedDeletion.js";
@@ -2232,6 +2233,7 @@ declare const fullApi: ApiFromModules<{
   pushRouter: typeof pushRouter;
   quoteDrafts: typeof quoteDrafts;
   rateLimit: typeof rateLimit;
+  recordedWords: typeof recordedWords;
   redact: typeof redact;
   registeredSessions: typeof registeredSessions;
   regulatedDeletion: typeof regulatedDeletion;
