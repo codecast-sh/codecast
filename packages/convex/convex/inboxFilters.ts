@@ -2,7 +2,7 @@ import type { Doc } from "./_generated/dataModel";
 // Single source of truth for the "agent is actively producing" set and the
 // stale-status trust TTL. Re-exported so existing `from "./inboxFilters"`
 // importers (incl. the tests) keep working unchanged.
-import { SUBAGENT_PRODUCING_GRACE_MS, SUBAGENT_TOOL_CALL_CAP_MS, openToolCallAt } from "@codecast/shared/contracts/subagentProducing";
+import { SUBAGENT_PRODUCING_GRACE_MS, SUBAGENT_TOOL_CALL_CAP_MS, openToolCallAt, toolCallIsWork } from "@codecast/shared/contracts/subagentProducing";
 import { ACTIVE_AGENT_STATUSES, TRUST_DECAYING_STATUSES, DECLARED_VERDICT_STATUSES, STATUS_TRUST_TTL_MS, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, WORK_STATES, isSessionIdle, isUnservedSession, trustedAgentStatus, type WorkState } from "@codecast/shared/contracts";
 
 export { ACTIVE_AGENT_STATUSES, STATUS_TRUST_TTL_MS, AGENT_IDLE_GRACE_MS, WORK_STATES, type WorkState };
@@ -410,7 +410,7 @@ export function subagentIsProducing(input: {
   // is still at work.
   if (input.reportedStatus && !ACTIVE_AGENT_STATUSES.has(input.reportedStatus)) return false;
   if (input.now - input.updatedAt < SUBAGENT_PRODUCING_GRACE_MS) return true;
-  if (input.toolCallOpenAt != null && input.now - input.toolCallOpenAt < SUBAGENT_TOOL_CALL_CAP_MS) return true;
+  if (toolCallIsWork(input.toolCallOpenAt, input.now)) return true;
   return input.isLive && ACTIVE_AGENT_STATUSES.has(input.agentStatus ?? "");
 }
 

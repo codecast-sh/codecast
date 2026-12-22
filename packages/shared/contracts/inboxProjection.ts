@@ -6,7 +6,7 @@
 // PURE isomorphic code: no Node or DOM APIs, no BigInt, so the Convex runtime,
 // the daemon, the browser and React Native all run the same bytes.
 import { ACTIVE_AGENT_STATUSES, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, trustedAgentStatus } from "./agentStatus";
-import { SUBAGENT_TOOL_CALL_CAP_MS, openToolCallAt } from "./subagentProducing";
+import { rowToolCallOpenAt, toolCallIsWork } from "./subagentProducing";
 import { isMachineDeliveredMessage, isSessionMessage } from "./machineMessages";
 import { isRecoveryContinueClientId } from "./apiErrorBanner";
 import type { LoopState } from "./loopState";
@@ -19,6 +19,8 @@ import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isN
 export * from "./inboxFields";
 // Membership identity (subagents, rollups, stacked asks).
 export * from "./inboxMembership";
+// The activity line under a session row.
+export * from "./activityLine";
 
 // ── Buckets ──────────────────────────────────────────────────────────────────
 
@@ -1499,7 +1501,7 @@ export function isSessionIdle(input: SessionIdleInput): boolean {
   // with no result yet is work, however quiet: a foreground check syncs nothing
   // until it returns, and a session whose status row was never registered read
   // idle 45s into one, so its run closed it mid-check (ct-116837).
-  if (daemonAlive && input.toolCallOpenAt != null && now - input.toolCallOpenAt < SUBAGENT_TOOL_CALL_CAP_MS) return false;
+  if (daemonAlive && toolCallIsWork(input.toolCallOpenAt, now)) return false;
   return daemonAlive
     ? !hasPending && !lastRoleIsUser && !recentlyUpdated
     : !recentlyUpdated;
@@ -1578,11 +1580,6 @@ export function trustedStatusAt(
   return trustedAgentStatus(row.agent_status ?? undefined, row.updated_at, t, heartbeatAlive, verifiedWaiting);
 }
 
-/** openToolCallAt over a row's replicated facts, which carry whose turn the newest message is rather than its role. */
-export function rowToolCallOpenAt(row: Pick<LiveFactsRow, "last_role_is_user" | "activity" | "updated_at">): number | null {
-  return openToolCallAt({ last_message_role: row.last_role_is_user === false ? "assistant" : null, activity: row.activity, updated_at: row.updated_at });
-}
-
 export function deriveLiveAt(row: LiveFactsRow, t: number): LiveFacts {
   const msgs = row.message_count ?? 0;
   const hasPending = !!row.has_pending_messages;
@@ -1638,28 +1635,4 @@ export function childProducingAt(row: { producing_until?: number | null }, t: nu
 // child_asking_until. The server's placement and the replica's both read it.
 export function childAskingAt(row: { child_asking?: boolean | null; child_asking_until?: number | null }, t: number): boolean {
   return !!row.child_asking && (row.child_asking_until == null || t < row.child_asking_until);
-}
-
-// The activity line on a session row: a present tense phrase built by the
-// shared phrase library (render/toolCall activityLine), the raw tool name it
-// came from, and the timestamp of the message that carried the call.
-export type SessionActivity = { text: string; tool: string; at: number };
-
-// How long an activity stamp counts as current. A working session stamps a
-// new one on every tool call, so a stamp older than this on a row that still
-// reads "working" is a tool that has run long (a build, a deploy) or a stale
-// row; either way the line stops claiming it is what the agent does now.
-export const SESSION_ACTIVITY_FRESH_MS = 5 * 60 * 1000;
-
-// The one rule every surface applies before showing an activity line: the row
-// must be working, and the stamp must be fresh. Presence is derived from real
-// activity and stale data hides rather than shows as current.
-export function isSessionActivityFresh(
-  activity: SessionActivity | null | undefined,
-  workState: WorkState | null | undefined,
-  now: number,
-): activity is SessionActivity {
-  if (!activity || !activity.text) return false;
-  if (workState !== "working") return false;
-  return now - activity.at <= SESSION_ACTIVITY_FRESH_MS;
 }

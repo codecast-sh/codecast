@@ -28,7 +28,6 @@ import {
   rideLeadPlacements,
   rowLastTurnAllowsPark,
   rowHeartbeatAliveAt,
-  rowToolCallOpenAt,
   selectWorkingSet,
   userRestOf,
   type InboxBucket,
@@ -41,7 +40,7 @@ import {
   type WorkingSetWindow,
   type WorkStateInput,
 } from "./inboxProjection";
-import { SUBAGENT_TOOL_CALL_CAP_MS } from "./subagentProducing";
+import { SUBAGENT_TOOL_CALL_CAP_MS, rowToolCallOpenAt } from "./subagentProducing";
 
 // How long a server-seen "wait" or "run" (conversations.parked_wake_kind)
 // vouches for a quiet session: a wait settles on a webhook or a job that can be

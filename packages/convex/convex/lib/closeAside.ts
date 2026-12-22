@@ -170,13 +170,15 @@ export async function inFlightFactsOnServer(ctx: { db: any }, conv: any, now: nu
     turnLive = !live.is_idle;
     openBackgroundWork = openTasksVouchForWaiting(managed.open_tasks_at, openTasksHoldingClose(managed.open_tasks, conv).length, rowHeartbeatAliveAt(managed, now));
     awaitingInput = live.awaiting_input || managed.agent_status === "permission_blocked";
-    if (!turnLive && !awaitingInput) {
+    // An open poll outranks a turn that reads live, as on the inbox row: its tool call is open, and its status can lag.
+    if (!awaitingInput) {
       const newest = await ctx.db
         .query("messages")
         .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
         .order("desc")
         .first();
       awaitingInput = !!newest && newest.role === "assistant" && !!newest.tool_calls?.some((tc: any) => tc.name === "AskUserQuestion");
+      if (awaitingInput) turnLive = false;
     }
   }
   return { queued, loopFresh, inProcessRun, turnLive, awaitingInput, limitParked, openBackgroundWork, fleetQueued };
