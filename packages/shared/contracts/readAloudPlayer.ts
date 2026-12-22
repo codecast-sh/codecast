@@ -134,6 +134,8 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
     if (!fetchChunk || !playAudio) return { ok: false, refusal: "unconfigured", error: NO_VOICE, played: false };
     const fetchAt = async (n: number): Promise<SpeakChunkResult | { busy: string }> => {
       const why = await host.busy?.(n === 0);
+      // Stop pressed while the question was out (the other windows take a moment to answer): nothing is requested.
+      if (id !== run) return { ok: false, reason: "failed", error: "" };
       if (why) return { busy: why };
       return fetchChunk(messageId, n).catch((): SpeakChunkResult => ({ ok: false, reason: "failed", error: "Read aloud failed" }));
     };
