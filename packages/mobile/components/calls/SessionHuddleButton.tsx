@@ -36,6 +36,8 @@ export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelBuz
   // Not heard yet, or the connection is down: a start here could be a second
   // call beside a running one, so the button waits.
   const unknown = useInboxStore((s) => roomPresence(s, roomKey) === "unknown");
+  // Said in words on the button; a first load that is still on its way is not.
+  const reconnecting = useInboxStore((s) => unknown && s.callFeed?.caughtUp === false);
   const isChannel = parseRoomKey(roomKey)?.kind === "channel";
   const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   // A channel's buzz by name, as web's start dialog says it: a public
@@ -69,7 +71,7 @@ export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelBuz
   const label = inRoom > 0
     ? `Join huddle, ${inRoom} in it`
     : unknown
-      ? "Checking for a live huddle"
+      ? reconnecting ? "Reconnecting. A huddle may be live here" : "Checking for a live huddle"
     : isChannel && channelBuzz?.wholeTeam
       ? "Start a huddle and buzz the whole team"
       : isChannel || ring?.length
@@ -78,6 +80,7 @@ export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelBuz
   return {
     enabled,
     inRoom,
+    reconnecting,
     label,
     press,
     pressDisabled: unknown || (isChannel && inRoom === 0 && channelBuzz === undefined),
@@ -106,6 +109,7 @@ export function HuddleButton(target: HuddleTarget) {
     >
       <Ionicons name="headset-outline" size={17} color={huddle.inRoom > 0 ? Theme.green : Theme.textMuted} />
       {huddle.inRoom > 0 && <Text style={styles.count}>{huddle.inRoom}</Text>}
+      {huddle.reconnecting && <Text style={styles.waiting}>Reconnecting</Text>}
     </TouchableOpacity>
   );
 }
@@ -119,5 +123,6 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   btn: { flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 6, paddingVertical: 4 },
   btnLive: { backgroundColor: Theme.green + "1f", borderRadius: 10 },
   btnWaiting: { opacity: 0.4 },
+  waiting: { fontSize: 11, color: Theme.textMuted },
   count: { fontSize: 11, color: Theme.green },
 }));
