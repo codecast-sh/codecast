@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clampPoint, createHumanInput, humanInputEnabled, KEY_GAP_MS, KEYED_TEXT_MAX, keyPresses, KEY_PACED_BURST, MAX_MOVE_MS, NAV_GAP_MS, NAV_WINDOW_MS, navSite, PRESS_MS, trajectory } from "./humanInput.js";
+import { clampPoint, createHumanInput, humanInputEnabled, KEY_GAP_MS, KEYED_TEXT_MAX, keyPresses, KEY_PACED_BURST, MAX_MOVE_MS, NAV_GAP_MS, NAV_WINDOW_MS, navSite, PRESS_MS, TEXT_FOCUS_PROBE, trajectory, typeAsKeys } from "./humanInput.js";
 
 /** Deterministic rand. */
 function seeded(seed = 7) {
@@ -221,5 +221,51 @@ describe("keyPresses", () => {
     expect(keyPresses("line\nbreak")).toBeNull();
     expect(keyPresses("x".repeat(KEYED_TEXT_MAX + 1))).toBeNull();
     expect(keyPresses("")).toBeNull();
+  });
+});
+
+describe("typeAsKeys", () => {
+  /** Types into a page whose focus leaves the text field when `leaves` says so. */
+  async function type(text: string, leaves: (sent: Array<Record<string, unknown>>) => boolean) {
+    const sent: Array<Record<string, unknown>> = [];
+    const rest = await typeAsKeys(text, async () => {}, async (method, params) => {
+      if (method === "Runtime.evaluate") return { result: { value: !leaves(sent) } };
+      sent.push(params);
+      return {};
+    });
+    return { rest, keys: sent.map((e) => `${e.type} ${e.key}`) };
+  }
+
+  test("all of it goes as keys while a text field holds focus, none of it when none does", async () => {
+    expect(await type("a b", () => false)).toEqual({ rest: "", keys: ["keyDown a", "keyUp a", "keyDown  ", "keyUp  ", "keyDown b", "keyUp b"] });
+    expect(await type("a b", () => true)).toEqual({ rest: "a b", keys: [] });
+  });
+
+  test("keys stop where the page moves focus away, with the rest left over and Shift let go", async () => {
+    expect(await type("a b", (sent) => sent.length >= 2)).toEqual({ rest: " b", keys: ["keyDown a", "keyUp a"] });
+    expect(await type("aB", (sent) => sent.at(-1)?.key === "Shift")).toEqual({ rest: "B", keys: ["keyDown a", "keyUp a", "rawKeyDown Shift", "keyUp Shift"] });
+  });
+
+  test("a page that cannot be asked, or text no keyboard types, gets the plain insert", async () => {
+    expect(await typeAsKeys("hi", async () => {}, async () => Promise.reject(new Error("gone")))).toBe("hi");
+    expect(await type("café", () => false)).toEqual({ rest: "café", keys: [] });
+  });
+});
+
+describe("TEXT_FOCUS_PROBE", () => {
+  const probe = (activeElement: unknown) => new Function("document", `return ${TEXT_FOCUS_PROBE}`)({ activeElement });
+  const input = (type: string, more = {}) => ({ localName: "input", type, ...more });
+  test("true for a field that takes text, through shadow roots and same-origin frames", () => {
+    for (const el of [input("text"), input("search"), input("password"), { localName: "textarea" }, { localName: "div", isContentEditable: true }]) {
+      expect(probe(el)).toBe(true);
+      expect(probe({ localName: "x-box", shadowRoot: { activeElement: el } })).toBe(true);
+      expect(probe({ localName: "iframe", contentDocument: { activeElement: el } })).toBe(true);
+    }
+  });
+  test("false for everything a key press would act on instead", () => {
+    const crossOrigin = { localName: "iframe", contentDocument: null };
+    for (const el of [null, { localName: "body" }, { localName: "button" }, { localName: "select" }, input("checkbox"), input("submit"), input("text", { readOnly: true }), input("text", { disabled: true }), crossOrigin]) {
+      expect(probe(el)).toBe(false);
+    }
   });
 });

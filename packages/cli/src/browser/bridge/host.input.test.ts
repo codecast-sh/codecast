@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { CdpConnection } from "../cdp.js";
-import { ATOMIC_INSERT } from "../humanInput.js";
+import { ATOMIC_INSERT, TEXT_FOCUS_PROBE } from "../humanInput.js";
 import { freePort } from "../instance.js";
 import { startBridgeHost, type RunningHost } from "./host.js";
 import { FakeExtension, TEST_TOKEN as TOKEN } from "./host.testutil.js";
@@ -36,12 +36,17 @@ async function attach(port: number, tabId: number) {
   return { conn, sessionId };
 }
 
+/** Answers the text-focus probe; everything else gets the fake's own reply. */
+const focusProbe = (inField: () => boolean) => (method: string, params: any) =>
+  method === "Runtime.evaluate" && params?.expression === TEXT_FOCUS_PROBE ? { result: { value: inField() } } : undefined;
+
 describe("bridge host input to the human's Chrome", () => {
   test("typed text arrives as key presses, but a secret's insert stays one atomic insert with its flag stripped", async () => {
     const h = await hostWithPacing();
     const ext = await new FakeExtension([agentTab(7, "https://www.example.com/a")]).connect(h.port);
     const { conn, sessionId } = await attach(h.port, 7);
     const input = () => ext.seen.filter((m) => m.op === "cdp" && m.method.startsWith("Input."));
+    ext.cdpResult = focusProbe(() => true);
 
     await conn.send("Input.insertText", { text: "Hi" }, sessionId);
     const typed = input();
@@ -51,6 +56,16 @@ describe("bridge host input to the human's Chrome", () => {
     const before = input().length;
     await conn.send("Input.insertText", { text: "hunter2", [ATOMIC_INSERT]: true }, sessionId);
     expect(input().slice(before).map((m) => [m.method, m.params])).toEqual([["Input.insertText", { text: "hunter2" }]]);
+    conn.close();
+  });
+
+  test("text sent with no text field focused stays the insert it was, so it presses no shortcut or button", async () => {
+    const h = await hostWithPacing();
+    const ext = await new FakeExtension([agentTab(7, "https://www.example.com/a")]).connect(h.port);
+    const { conn, sessionId } = await attach(h.port, 7);
+    ext.cdpResult = focusProbe(() => false);
+    await conn.send("Input.insertText", { text: "hi to you" }, sessionId);
+    expect(ext.seen.filter((m) => m.op === "cdp" && m.method.startsWith("Input.")).map((m) => [m.method, m.params])).toEqual([["Input.insertText", { text: "hi to you" }]]);
     conn.close();
   });
 
