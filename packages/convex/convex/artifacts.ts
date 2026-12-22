@@ -990,7 +990,7 @@ export const recordView = mutation({
     } else {
       await ctx.db.insert("artifact_stats", { artifact_id: artifact._id, view_count: 1, last_viewed_at: now });
     }
-    const email = args.email?.trim().toLowerCase();
+    const email = reader && emailHidden(reader.user) ? undefined : args.email?.trim().toLowerCase(); // a signed-in reader who hides their address is counted, not listed
     if (email && email.includes("@") && email.length <= 254) {
       const viewer = await ctx.db
         .query("artifact_viewers")
