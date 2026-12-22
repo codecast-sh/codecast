@@ -462,8 +462,9 @@ export class OpencodeServer extends EventEmitter {
     const child = this.process;
     const mine = () => !this.stopped && this.process === child;
     try {
-      const deadline = Date.now() + this.healthTimeoutMs;
+      // The module load is not the server's time to answer: the budget starts once it is in.
       const { probeOpencodeDialect } = await this.loadDialect();
+      const deadline = Date.now() + this.healthTimeoutMs;
       let why = "";
       while (Date.now() < deadline && mine()) {
         const probe = await probeOpencodeDialect(this.fetchImpl, this.baseUrl, this.headers());

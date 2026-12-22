@@ -9,6 +9,7 @@ import * as os from "os";
 import * as path from "path";
 import { OpencodeServer } from "./opencodeServer.js";
 import { readOpencodeVersion } from "./opencodeServerDialect.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 
 function fakeChild() {
   const child = new EventEmitter() as any;
@@ -23,11 +24,17 @@ function fakeChild() {
   return child;
 }
 
-const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+// Nothing here waits a fixed time. A start loads modules and runs a version call, so how long it takes depends on the
+// machine: every wait is for the thing it needs (`until`), with a ceiling that stretches under load. A test that says
+// something did NOT happen first waits for the thing that would have made it happen to have finished, then `settle`s:
+// a macrotask only runs once every promise continuation already queued has, so what a continuation was going to do has
+// been done by then.
+const until = (check: () => boolean, what: string) => pollUntil(check, what, { ms: 15_000, every: 2 });
+const settle = () => new Promise<void>((r) => setImmediate(r));
 const never = (async () => { throw new Error("no request expected"); }) as unknown as typeof fetch;
 
 /** A server whose spawns are recorded: each one hands back a fresh fake child and remembers the env it got. */
-function rig(opts: { readVersion?: (b: string, e: NodeJS.ProcessEnv) => Promise<string | null>; loadDialect?: () => Promise<any> } = {}) {
+function rig(opts: { readVersion?: (b: string, e: NodeJS.ProcessEnv) => Promise<string | null>; loadDialect?: () => Promise<any>; fetchImpl?: typeof fetch; healthTimeoutMs?: number } = {}) {
   const spawned: { child: any; env: Record<string, string | undefined> }[] = [];
   const logs: string[] = [];
   const errors: Error[] = [];
@@ -39,7 +46,7 @@ function rig(opts: { readVersion?: (b: string, e: NodeJS.ProcessEnv) => Promise<
       return child;
     }) as any,
     fetchImpl: never,
-    healthTimeoutMs: 500,
+    healthTimeoutMs: 5000,
     idleTimeoutMs: 0,
     ...opts,
   });
@@ -59,8 +66,9 @@ describe("a start that fails is not left running", () => {
   test("a dialect module that fails to load emits an error and kills the child, which restarts like any other failed start", async () => {
     const { server, spawned, errors, logs } = rig({ loadDialect: async () => { throw new Error("cannot load module"); } });
     server.start();
+    await until(() => spawned.length === 1, "the child to be spawned");
     announce(spawned[0].child);
-    await tick();
+    await until(() => errors.length > 0 && spawned[0].child.signals.length > 0, "the failed start to be reported and its child killed");
     expect(errors.map((e) => e.message)).toEqual(["cannot load module"]);
     expect(spawned[0].child.signals).toContain("SIGTERM");
     spawned[0].child.emit("close", null, "SIGTERM");
@@ -72,8 +80,9 @@ describe("a start that fails is not left running", () => {
     const real = await import("./opencodeServerDialect.js");
     const { server, spawned, errors } = rig({ loadDialect: async () => ({ ...real, probeOpencodeDialect: async () => { throw new Error("probe blew up"); } }) });
     server.start();
+    await until(() => spawned.length === 1, "the child to be spawned");
     announce(spawned[0].child);
-    await tick();
+    await until(() => errors.length > 0 && spawned[0].child.signals.length > 0, "the failed start to be reported and its child killed");
     expect(errors.map((e) => e.message)).toEqual(["probe blew up"]);
     expect(spawned[0].child.signals).toContain("SIGTERM");
     server.stop();
@@ -86,17 +95,41 @@ describe("a start that fails is not left running", () => {
       loadDialect: () => (++calls === 1 ? new Promise((_, rej) => { rejectFirst = rej; }) : new Promise(() => {})),
     });
     server.start();
+    await until(() => spawned.length === 1, "the first child to be spawned");
     announce(spawned[0].child);
-    await tick();
+    await until(() => calls === 1, "the first start to be loading the dialect");
     server.stop();
     server.start();
     expect(spawned.length).toBe(2);
     announce(spawned[1].child);
-    await tick();
+    await until(() => calls === 2, "the second start to be loading the dialect");
     rejectFirst(new Error("old start failed"));
-    await tick();
+    await settle();
     expect(errors).toEqual([]);
     expect(spawned[1].child.signals).toEqual([]);
+    server.stop();
+  });
+});
+
+describe("the health budget", () => {
+  test("starts once the dialect module is in, so a slow load on a busy machine is not held against the server", async () => {
+    const real = await import("./opencodeServerDialect.js");
+    const healthy = (async () => new Response(JSON.stringify({ healthy: true }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+    const slowLoad = async () => {
+      await new Promise((r) => setTimeout(r, 300)); // a load that takes longer than the whole budget
+      return real;
+    };
+    const { server, spawned, errors } = rig({ loadDialect: slowLoad, fetchImpl: healthy, healthTimeoutMs: 100 });
+    const settled = new Promise<void>((resolve) => {
+      server.once("ready", () => resolve());
+      server.once("error", () => resolve());
+    });
+    server.start();
+    await until(() => spawned.length === 1, "the child to be spawned");
+    announce(spawned[0].child);
+    await settled;
+    expect(errors).toEqual([]);
+    expect(server.running).toBe(true);
     server.stop();
   });
 });
@@ -107,7 +140,7 @@ describe("the serve child starts with automations off on 2.x only", () => {
     else process.env.OPENCODE_CONFIG_CONTENT = existing;
     const r = rig({ readVersion: async () => version });
     r.server.start();
-    await tick();
+    await until(() => r.spawned.length === 1, "the child to be spawned");
     r.server.stop();
     return { ...r, env: r.spawned[0].env };
   };
@@ -148,8 +181,7 @@ describe("the serve child starts with automations off on 2.x only", () => {
     delete process.env.OPENCODE_CONFIG_CONTENT;
     const r = rig({ readVersion: async () => { throw new Error("boom"); } });
     r.server.start();
-    await tick();
-    expect(r.spawned.length).toBe(1);
+    await until(() => r.spawned.length === 1, "the child to be spawned");
     expect(r.spawned[0].env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
     r.server.stop();
   });
@@ -170,7 +202,8 @@ describe("the version is asked once, and never lets a start double up", () => {
     server.start();
     expect(spawned.length).toBe(0);
     g.release("2.6.6");
-    await tick();
+    await until(() => spawned.length >= 1, "the child to be spawned");
+    await settle(); // a second spawn would come from the same answer, in the same batch of continuations
     expect(spawned.length).toBe(1);
     server.stop();
   });
@@ -181,7 +214,8 @@ describe("the version is asked once, and never lets a start double up", () => {
     server.start();
     server.stop();
     g.release("2.6.6");
-    await tick();
+    await until(() => (server as any).serveEnvExtra !== undefined, "the version answer to be taken in");
+    await settle();
     expect(spawned.length).toBe(0);
   });
 
@@ -192,7 +226,8 @@ describe("the version is asked once, and never lets a start double up", () => {
     server.stop();
     server.start();
     g.release("2.6.6");
-    await tick();
+    await until(() => spawned.length >= 1, "the child to be spawned");
+    await settle();
     expect(spawned.length).toBe(1);
     expect(g.asked()).toBe(1);
     server.stop();
@@ -202,7 +237,7 @@ describe("the version is asked once, and never lets a start double up", () => {
     let asked = 0;
     const { server, spawned } = rig({ readVersion: async () => { asked++; return "2.6.6"; } });
     server.start();
-    await tick();
+    await until(() => spawned.length === 1, "the first child to be spawned");
     server.stop();
     server.start();
     expect(spawned.length).toBe(2);
