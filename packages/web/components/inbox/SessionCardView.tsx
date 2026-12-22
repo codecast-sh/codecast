@@ -14,6 +14,7 @@ import { FormattedSummary } from "../FormattedSummary";
 import { sessionCardSummary } from "../../lib/sessionSummary";
 import { isHandoffFrom } from "../../lib/sessionHandoff";
 import { threadStateView, THREAD_STATE_PIN_CLASS, THREAD_STATE_STATUS_META } from "../../lib/threadState";
+import { keepsPinAt, undeliveredLine } from "../../lib/machineWait";
 import { getProjectName, isFork, isAgentActive, showsBlockedBadge } from "../../store/inboxStore";
 import { msgCountColor } from "../../lib/conversationProcessor";
 import { ViewerFaces } from "../presence/ViewerFaces";
@@ -190,6 +191,10 @@ export function SessionCardView({
   // Judged against where the inbox files the card (its section, else the
   // row's own placement), so the chip never names a status it overrules.
   const stateView = threadStateView(session, session.message_count, now, sectionStatus ?? placedStatus);
+  // A message the machine has not taken is what this row needs the person for,
+  // so it takes the line. One whose pin stands over the wait has no fault to mark.
+  const undelivered = isPendingWorking ? null : undeliveredLine(session, now);
+  const unresponsive = !!session.is_unresponsive && !keepsPinAt(session, now);
   // "Working" = the agent is actively running right now. The green pulse keys
   // off this ACTUAL state rather than the section the card lives in, so pinned
   // and flat-view cards — which always render with the "default" variant —
@@ -319,10 +324,10 @@ export function SessionCardView({
               {session.session_error && session.pending_api_error_kind !== "safety" && (
                 <span className="w-1.5 h-1.5 rounded-full bg-sol-red" title={session.session_error} />
               )}
-              {session.is_unresponsive && !session.session_error && (
+              {unresponsive && !session.session_error && (
                 <span className="w-1.5 h-1.5 rounded-full bg-sol-orange" title="Session unresponsive" />
               )}
-              {session.has_pending && !session.is_unresponsive && (
+              {session.has_pending && !unresponsive && (
                 <span className="w-1.5 h-1.5 rounded-full bg-sol-yellow" title="Message pending" />
               )}
               {/* Reuse the staleness-aware isLive so an aged-out subagent row
@@ -342,7 +347,8 @@ export function SessionCardView({
             </div>
           </div>
           {(worktreeChip || fleetChip) && <div className="flex min-w-0 gap-1.5 pl-[18px] mt-0.5">{worktreeChip}{fleetChip}</div>}
-          {stateView && (
+          {undelivered && <div data-sv-undelivered className="mt-0.5 text-meta text-sol-orange truncate leading-snug">{undelivered}</div>}
+          {stateView && !undelivered && (
             <div data-sv-state className="mt-0.5 flex items-start gap-1" title={stateView.text}>
               <Pin
                 className={`w-2 h-2 mt-[3px] shrink-0 ${stateView.status ? THREAD_STATE_STATUS_META[stateView.status].dot : THREAD_STATE_PIN_CLASS[stateView.freshness]}`}
@@ -585,7 +591,8 @@ export function SessionCardView({
             so the time sits on one right edge on every card, thumb or none. */}
         <div data-sv-band className="mt-0.5 min-w-0">
           <div data-sv-lines className="min-w-0 space-y-0.5">
-            {stateView && !session.implementation_session && (
+            {undelivered && <div data-sv-undelivered className="text-meta text-sol-orange truncate leading-snug">{undelivered}</div>}
+            {stateView && !undelivered && !session.implementation_session && (
               <div data-sv-state className={`flex items-baseline gap-1.5 ${stateView.freshness === "aging" ? "opacity-70" : ""}`} title={stateView.text}>
                 {/* The declared status is a coloured word that leads the line, so
                     every line of the card starts on the same edge. Working stays
@@ -600,7 +607,7 @@ export function SessionCardView({
                 </span>
               </div>
             )}
-            {cardSummary && !stateView && !session.implementation_session && (
+            {cardSummary && !stateView && !undelivered && !session.implementation_session && (
               <div data-sv-summary className="text-meta text-sol-text-muted line-clamp-2 leading-snug whitespace-pre-line">
                 <FormattedSummary text={cardSummary} />
               </div>
@@ -734,6 +741,7 @@ export function SessionCardView({
             <WithOwnerMark withOwner={withOwner} withAgent={isWorking || (sectionStatus ?? placedStatus) === "dormant"} pendingSend={isPendingSend} />
             <CardStatusSignals
               session={session}
+              unresponsive={unresponsive}
               showBlockedBadge={showBlockedBadge}
               isWorking={isWorking}
               isLive={isLive}

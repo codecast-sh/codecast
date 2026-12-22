@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { InboxSession } from '@codecast/web/store/inboxStore';
 import { activityLineParts, splitDormant } from './inboxActivity';
-import { movedWeight } from '@codecast/web/lib/railActivity';
+import { dormantSplitSig, movedWeight } from '@codecast/web/lib/railActivity';
 
 const NOW = 1_700_000_000_000;
 const HOUR = 3_600_000;
@@ -109,6 +109,24 @@ describe('the under-lines say what web says', () => {
 
   test("a trigger reads its title and countdown", () => {
     expect(line(SCHEDULED)).toMatchObject({ words: 'Distill new huddles', right: 'in 44m', warn: false, waiting: null });
+  });
+
+  test('a session whose machine has not taken its message names the machine and the wait, with no warning', () => {
+    const held = parked(id('held'), { owner_device_id: 'desk', has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR });
+    const roster = { ...state, sessions: { [held._id]: held }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
+    const activity = splitDormant(roster, [held], NOW).activity.get(held._id)!;
+    expect(activityLineParts(activity, NOW)).toMatchObject({ label: 'What wakes this session', words: "Studio Mac isn't delivering", right: 'since 5h', warn: false, alert: false });
+  });
+
+  test('a message just queued is on its way, and a row left on screen changes when the wait runs past the grace', () => {
+    const fresh = parked(id('fresh'), { owner_device_id: 'desk', has_pending: true, pending_since: NOW - 5_000, updated_at: NOW - 5_000 });
+    const roster = { ...state, sessions: { [fresh._id]: fresh }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
+    const at = (now: number) => activityLineParts(splitDormant(roster, [fresh], now).activity.get(fresh._id)!, now);
+    expect(at(NOW)).toMatchObject({ words: 'a message on its way', right: 'when it arrives', warn: false, alert: false });
+    expect(at(NOW + 5 * 60_000)).toMatchObject({ words: "Studio Mac isn't delivering", right: 'since 5m' });
+    // Both apps redraw on this signature alone, so the clock has to move it.
+    expect(dormantSplitSig(roster as never, [fresh], NOW + 60_000)).toBe(dormantSplitSig(roster as never, [fresh], NOW));
+    expect(dormantSplitSig(roster as never, [fresh], NOW + 5 * 60_000)).not.toBe(dormantSplitSig(roster as never, [fresh], NOW));
   });
 
   test('nothing visible to wake it is the stalled line, in the warning colour with the alert glyph', () => {
