@@ -190,9 +190,11 @@ describe("should fix: every id the session held is tombstoned", () => {
     const w = await setup();
     const t = await token(w);
     const conv = await temporary(w, 3 * HOUR, { session_id: "stub-2" });
-    await w.t.run((ctx: any) => ctx.db.insert("managed_sessions", { session_id: "stub-2", conversation_id: conv, user_id: w.me, pid: 1, started_at: 1, last_heartbeat: Date.now(), agent_status: "idle" }));
-    await w.t.mutation(api.managedSessions.updateManagedSessionId, { api_token: t, old_session_id: "stub-2", new_session_id: "real-c" } as any);
-    await w.t.mutation(api.conversations.updateSessionId, { api_token: t, conversation_id: conv, session_id: "real-d" } as any);
+    // stub, then A by the session id update, then B by the rebind: A is a middle id only the rebind can keep.
+    await w.t.mutation(api.conversations.updateSessionId, { api_token: t, conversation_id: conv, session_id: "real-c" } as any);
+    await w.t.run((ctx: any) => ctx.db.insert("managed_sessions", { session_id: "real-c", conversation_id: conv, user_id: w.me, pid: 1, started_at: 1, last_heartbeat: Date.now(), agent_status: "idle" }));
+    await w.t.mutation(api.managedSessions.updateManagedSessionId, { api_token: t, old_session_id: "real-c", new_session_id: "real-d" } as any);
+    expect((await convOf(w.t, conv)).session_id).toBe("real-d");
     expect((await rowOf(w.t, conv)).earlier_session_ids).toEqual(["real-c"]);
   });
 });

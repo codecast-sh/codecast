@@ -316,10 +316,9 @@ export const updateSessionConversation = mutation({
     });
 
     const conversation = await ctx.db.get(args.conversation_id);
+    // Through the helper, so a temporary session keeps the id it leaves for its tombstones.
     if (conversation && conversation.user_id.toString() === authUserId.toString() && conversation.session_id !== session.session_id) {
-      await ctx.db.patch(args.conversation_id, {
-        session_id: session.session_id,
-      });
+      await setConversationSessionId(ctx, conversation, session.session_id);
     }
   },
 });
