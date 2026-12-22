@@ -153,19 +153,11 @@ describe("opting out", () => {
   });
 });
 
+// That main() loads the switch before the crash path is proven by daemon.bootCrash.test.ts, in a subprocess.
 describe("a boot error (review item 2)", () => {
   test("with uploads on it is queued for the next boot, as on main", () => {
     enqueue(line("Fatal error: could not take the lock"));
     expect(queue().map((l) => l.message)).toEqual(["Fatal error: could not take the lock"]);
-  });
-
-  test("main() loads the switch right after the platform check, before the lock, the tmux scrub and the version files", () => {
-    const main = src.slice(src.indexOf("async function main(): Promise<void> {"));
-    const at = (needle: string) => main.indexOf(needle);
-    expect(at("logSwitch = await import(\"./telemetrySwitch.js\")")).toBeGreaterThan(at("daemonSupportedOnPlatform()"));
-    for (const later of ["exitDoNotRestart(\"HOME is not set", "acquireLock()", "scrubTmuxGlobalEnv()", "fs.writeFileSync(VERSION_FILE"]) {
-      expect(at("logSwitch = await import(\"./telemetrySwitch.js\")")).toBeLessThan(at(later));
-    }
   });
 });
 

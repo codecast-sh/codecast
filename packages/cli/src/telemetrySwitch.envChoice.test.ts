@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pointCodecastDir } from "./test-helpers/codecastDir.js";
-import { logUploadsOff, noteHeartbeat, saveEnvChoice } from "./telemetrySwitch.js";
+import { logUploadsOff, noteHeartbeat, saveEnvChoice, saveEnvChoiceAndSay } from "./telemetrySwitch.js";
 
 let dir: string;
 let prevDir: string | undefined;
@@ -73,19 +73,19 @@ describe("saveEnvChoice", () => {
 
   test("turning it on drops the persisted queue once, and reports it", () => {
     fs.writeFileSync(queueFile(), JSON.stringify([{ level: "error", message: "old", timestamp: 1 }]));
-    expect(saveEnvChoice(queueFile(), on)).toBe(true);
+    expect(saveEnvChoice(queueFile(), on)).toBe("on");
     expect(fs.existsSync(queueFile())).toBe(false);
     fs.writeFileSync(queueFile(), "[]");
-    expect(saveEnvChoice(queueFile(), on)).toBe(false);
+    expect(saveEnvChoice(queueFile(), on)).toBeNull();
     expect(fs.existsSync(queueFile())).toBe(true);
   });
 
   test("turning it off keeps the queue, and an unset variable on a clean state writes nothing", () => {
-    expect(saveEnvChoice(queueFile(), off)).toBe(false);
+    expect(saveEnvChoice(queueFile(), off)).toBeNull();
     expect(fs.existsSync(stateFile())).toBe(false);
     saveEnvChoice(queueFile(), on);
     fs.writeFileSync(queueFile(), "[]");
-    expect(saveEnvChoice(queueFile(), off)).toBe(false);
+    expect(saveEnvChoice(queueFile(), off)).toBe("off");
     expect(fs.existsSync(queueFile())).toBe(true);
   });
 
@@ -108,6 +108,65 @@ describe("saveEnvChoice", () => {
       noteHeartbeat(reply, queueFile());
       expect(state()).toMatchObject({ telemetryEnvDisabled: true });
     }
+  });
+});
+
+describe("the line a flip prints", () => {
+  const said = (env: NodeJS.ProcessEnv) => {
+    const lines: string[] = [];
+    saveEnvChoiceAndSay(queueFile(), env, (line) => lines.push(line));
+    return lines;
+  };
+
+  test("turning it on prints one line that says uploads are off and how to undo it", () => {
+    const lines = said(on);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("Log uploads are now off");
+    expect(lines[0]).toContain("CODECAST_TELEMETRY_DISABLED is set");
+  });
+
+  test("turning it off prints one line that says uploads are back on and how to keep them off", () => {
+    said(on);
+    const lines = said(off);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("Log uploads are back on");
+    expect(lines[0]).toContain("is not 1 or true in this shell");
+    expect(lines[0]).toContain("export CODECAST_TELEMETRY_DISABLED=1");
+  });
+
+  test("with the account's opt-out on, neither line says the variable decides, and the off line says uploads stay off", () => {
+    noteHeartbeat({ telemetry_opt_out: true }, queueFile());
+    const onLines = said(on);
+    expect(onLines).toHaveLength(1);
+    expect(onLines[0]).toContain("account's telemetry opt-out also keeps them off");
+    expect(onLines[0]).not.toContain("turn them back on");
+    const offLines = said(off);
+    expect(offLines).toHaveLength(1);
+    expect(offLines[0]).toContain("log uploads stay off because your account's telemetry opt-out is on");
+    expect(offLines[0]).not.toContain("back on");
+    expect(daemonSees()).toBe(true);
+  });
+
+  test("0 reads as not 1 or true, not as unset", () => {
+    said(on);
+    const lines = said({ CODECAST_TELEMETRY_DISABLED: "0" } as NodeJS.ProcessEnv);
+    expect(lines[0]).toContain("is not 1 or true in this shell");
+    expect(lines[0]).not.toContain("not set");
+  });
+
+  test("no flip prints nothing, in either state", () => {
+    expect(said(off)).toEqual([]);
+    said(on);
+    expect(said(on)).toEqual([]);
+    expect(said({ CODECAST_TELEMETRY_DISABLED: "true" } as NodeJS.ProcessEnv)).toEqual([]);
+  });
+
+  test("the text is plain ASCII with no dashes", () => {
+    const plain = [...said(on), ...said(off)];
+    noteHeartbeat({ telemetry_opt_out: true }, queueFile());
+    const all = [...plain, ...said(on), ...said(off)].join("\n");
+    expect(all).toMatch(/^[\x20-\x7e\n]+$/);
+    expect(all).not.toMatch(/ - |;/);
   });
 });
 

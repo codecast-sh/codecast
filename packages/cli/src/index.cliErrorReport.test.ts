@@ -1,6 +1,6 @@
 // `cast resume` exits right after logging a server failure: the report has to be on the wire before the process ends,
 // and only while uploads are on. Runs the real entry in a subprocess against a local server (its /cli/feed answers 500).
-// The `command:*` listener for an unknown command never fires (the root action's failUnknownCommand answers first), so
+// An unknown command is not reported (the root action's failUnknownCommand answers first, as on main), so
 // the resume failures are the CLI error reports that exist.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
