@@ -946,8 +946,10 @@ therefore uses the mechanism Kaneo has (S13), the same code (`dropUnmoved` in `l
   it is about to write of the title and the description before it writes (`external.sent`, a digest per field, the last four of each),
   and Jira showing one of them is our own write: the guard of the next push and `dropUnmoved` count it as ours, so the person's next
   edit goes out and the read that shows the first one puts nothing back over the second. A read that shows one settles it (and those
-  before it), a read that shows something else says Jira moved on, an answered push of the field clears them, and a restriction takes
-  them away with the text they stand for.
+  before it), a read that shows something else says Jira moved on, an answered push of the field clears them, and a restriction keeps
+  them for the fields that stay (digests only, so a newer edit made under the level is still judged against the write that may have
+  landed) and takes them away for a field that goes. A write Jira refused for good (a 400, a 404: nothing was written) is forgotten again
+  at once, so the same text typed in Jira later is Jira's own edit. A timeout, a 5xx and a 429 may have written it and stay.
 - A remote field applies only when Jira has moved off what we saw. A read that shows Jira unchanged leaves a local edit that never
   got there (a 429, a status no transition reaches, an assignee Jira would not take) where it is, whatever Jira's `updated` says.
   When both sides changed the same field since `seen`, Jira wins, as on Kaneo.
@@ -1155,7 +1157,7 @@ the delivery's read, the read a push starts with, the check for issues moved out
   the placeholder or a description that is still gone (nothing of ours). The read that lifts the level takes none of them (a field
   that waits is ours until it is sent) and sends each once, with the value the task holds then. The read does not take them for read
   either, as a Jira field in the list is left out of `seen`: the push that carries one finds a Jira that moved on since, writes nothing
-  over it and lets the next read bring it in, as every push of Jira does. A text Jira said of a field in the list is on the record
+  over it and lets the next read bring it in, as every push of Jira does. A text Jira said of a field in the list, or of a field our own push is sending, is on the record
   of every text it had (`titles_ever`, `descriptions_ever`), so a person who types it back has still typed what Jira said. A label a person put on while the task is restricted
   stays next to Jira's when the level is lifted, and is pushed then. A label that Jira held when the level was set (the record keeps
   its digest while the label stays on the task) and does not hold when it is lifted was taken off there, and stays off. The comments
@@ -1165,6 +1167,20 @@ the delivery's read, the read a push starts with, the check for issues moved out
   there when a new level comes (the post failed, or the level was back before it went) stays for the next lift. A note codecast writes
   for itself (an unblock, a hand-off) is never asked for and so never marked: it stays here, however long the task was restricted. A
   comment deleted before the lift loses its mark.
+- An edit made while the task is restricted goes on the list in the transaction that wrote it (`schedulePushTask` in `lib/taskWrite.ts`,
+  which schedules no push for a restricted task), and a comment asked for in that state is marked in the transaction that wrote it
+  (`tasks.schedulePushComment`). So a lift that lands before any push has looked finds them, and a push that finds the lift after
+  the hold (`holdForLift` and `holdComment` ask again) sends them itself. A comment is marked only where the task syncs
+  (`taskMaySync`: a note written in another workspace stays there, and a mark made earlier outlives a move away). `issuePush.resume` sends
+  the marks of a task that is back and lifted, one a second, and nothing of a task that is still restricted. A Jira label a person took off
+  while the task is filed elsewhere or in flight is remembered through the restriction as a digest of the label, never its text, and the lift
+  takes it off in Jira.
+- A level is news only to a read newer than the lift (`lifted_at`) and not older than the newest read that showed the issue
+  without one (`external.clear_at`, Jira's own clock): an older restricted read that lands late takes nothing out of a task that never was
+  lifted. Equal times take it out, and a time our own push stamped is not a read, so it moves nothing. A pull's answer that an issue left the
+  project and a push that found a level are judged by the same rule (`levelIsNews`). An issue that left the project and came back is open
+  again, as on Kaneo. The strict step past comments of one time (the cleaning) is taken only when a page deleted nothing: a page that deleted
+  made room for the rest of the time.
 - A push that finds the level before any read does (the issue has a level, the task does not know yet) takes the task out at once
   and holds the fields it was sending, with the time Jira gives the issue's last change as `restricted_at`: a read fetched before it
   is skipped, and the read that lifts the level is later than it. A read that is only a comment's delivery is taken for a read of

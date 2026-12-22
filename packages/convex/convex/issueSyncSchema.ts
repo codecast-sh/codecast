@@ -46,6 +46,8 @@ export const taskExternalValidator = v.object({
   sent: v.optional(v.record(v.string(), v.array(v.string()))),
   /** The time of the read that lifted the level: a restricted read of the same time or before cannot take it back. */
   lifted_at: v.optional(v.number()),
+  /** The time of the newest read of the issue that found no level: a restricted read older than it is old news, and one of the same time or later takes the task out. */
+  clear_at: v.optional(v.number()),
   /** Comments a person asked to push (`schedulePushComment`) that found the task restricted: sent once it is lifted, each mark cleared when its comment is. No other comment is ever sent by the lift. */
   comments_waiting: v.optional(v.array(v.id("task_comments"))),
   push_fields: v.optional(v.array(v.string())),

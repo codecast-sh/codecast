@@ -220,11 +220,14 @@ async function run(seed: number, steps: number) {
   let modelRestricted = false;
   let modelAt = 0;
   let modelLifted = 0;
+  // The newest read that showed the issue without a level: a level read older than it is old news, as one older than the lift is.
+  let modelClear = 0;
   // The newest read that reached the task: an older one fetched later is no news (a read of Jira's older than what the task holds puts nothing back).
   let newest = j.updated;
   const model = (snap: Jira) => {
-    if (snap.restricted && snap.updated > modelLifted) { modelRestricted = true; modelAt = Math.max(modelAt, snap.updated); }
-    else if (!snap.restricted && modelRestricted && snap.updated > modelAt) { modelRestricted = false; modelLifted = snap.updated; }
+    if (snap.restricted && snap.updated > modelLifted && snap.updated >= modelClear) { modelRestricted = true; modelAt = Math.max(modelAt, snap.updated); }
+    else if (!snap.restricted && modelRestricted && snap.updated > modelAt) { modelRestricted = false; modelLifted = snap.updated; modelClear = Math.max(modelClear, snap.updated); }
+    else if (!snap.restricted && !modelRestricted) modelClear = Math.max(modelClear, snap.updated);
   };
   const read = async (snap: Jira, comments: any[] = [], extra: Record<string, unknown> = {}) => {
     const out: any = await w.apply(a.source, raw(snap), comments, undefined, extra);
@@ -476,7 +479,11 @@ async function run(seed: number, steps: number) {
       op = "comment delivery";
       const snap = r.chance(0.2) && snapshots.length > 1 ? snapshots[r.below(snapshots.length)] : j;
       const c = { id: `c${n}`, author: { displayName: "Bob" }, body: adf(jtoken("c")), created: jt(clock) };
+      const [clockBefore, restrictedBefore] = [newest, modelRestricted];
       const out = await read(snap, [c], { comment_only: true });
+      // A comment-only read of a task that is not restricted takes the comment and nothing of the issue, so it is no newer read of it (Jira's own
+      // deliveries are never comment-only: this is the engine's rule for the providers whose are).
+      if (!restrictedBefore) newest = clockBefore;
       count("comment deliveries");
       if (out?.skipped) count(`comment deliveries skipped (${out.skipped})`);
     } else if (pick < 68) {
@@ -536,7 +543,7 @@ async function run(seed: number, steps: number) {
       await continuations();
     }
     await drain();
-    if (sawLevel && !modelRestricted && j.restricted && j.updated > modelLifted) { modelRestricted = true; modelAt = Math.max(modelAt, j.updated); count("levels found by a push"); }
+    if (sawLevel && !modelRestricted && j.restricted && j.updated > modelLifted && j.updated >= modelClear) { modelRestricted = true; modelAt = Math.max(modelAt, j.updated); count("levels found by a push"); }
     sawLevel = false;
     await check(step, op);
     count("steps");

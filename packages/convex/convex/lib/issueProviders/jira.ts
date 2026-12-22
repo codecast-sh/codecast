@@ -186,7 +186,9 @@ export const jiraAdapter: IssueProviderAdapter = {
     // A field a push has in flight shows a value the read cannot judge. A field Jira still holds as we last saw it (or as our push
     // wrote it) brings nothing new: ours stays, the one a refused push could not send, the one a failed push waits to send, the status
     // an In review that the workflow cannot hold stands on. Once Jira's moves it applies, as on Kaneo, whoever else edited the field.
-    const applied = dropUnmoved(diff, task, issue);
+    // A task that was gone and is back in the project was dropped here, and `seen` still holds the status it had: its status comes back from Jira.
+    const reopened = !!task.external?.gone && task.status === "dropped";
+    const applied = dropUnmoved(diff, task, issue, reopened ? new Set(["status"]) : undefined);
     // The read that lifts a level: a label a person put on the task while it was restricted stays next to Jira's, and is pushed after.
     // A label that Jira held when the level was set and does not hold now was taken off there, and stays off: only a label never known to
     // Jira (put on here meanwhile) is kept.
@@ -298,7 +300,16 @@ export const jiraAdapter: IssueProviderAdapter = {
         // Said before it is written: an answer that never comes must not make the next edit look like Jira's change.
         const sent = Object.fromEntries((["title", "description"] as const).filter((f) => (f === "title" ? "summary" : f) in fields).map((f) => [f, seen[f]]));
         if (info.task_id && Object.keys(sent).length > 0) await ctx.runMutation(internal.issuePush.noteSent, { task_id: info.task_id, sent });
-        await api.updateIssue(conn, id, fields, {}, update);
+        try {
+          await api.updateIssue(conn, id, fields, {}, update);
+        } catch (error) {
+          // A refusal that says nothing was written (a 400, a 404) leaves nothing to remember: the same text set in Jira later is Jira's own edit.
+          // A timeout, a 5xx and a 429 may have written it, and stay.
+          if (info.task_id && Object.keys(sent).length > 0 && error instanceof api.JiraApiError && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status)) {
+            await ctx.runMutation(internal.issuePush.forgetSent, { task_id: info.task_id, sent });
+          }
+          throw error;
+        }
         wrote = true;
         if ("summary" in fields) landed.push("title");
         if ("description" in fields) landed.push("description");

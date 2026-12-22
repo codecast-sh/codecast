@@ -28,9 +28,9 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
 import { handOff, heldAfter, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, unmarkComment, withHeld, withPending } from "./issuePush";
-import { beginPush } from "./lib/pushLease";
+import { beginPush, pushingFields } from "./lib/pushLease";
 import { linkedFieldTs, pushedAfterCreate } from "./lib/issueCreate";
-import { afterLift, keepReplaced, readWrote, redactRestricted, restrictionAfter } from "./lib/issueRestricted";
+import { afterLift, keepReplaced, levelIsNews, readWrote, redactRestricted, restrictionAfter } from "./lib/issueRestricted";
 import {
   kindFromDiff,
   normalizeGithubComment,
@@ -542,7 +542,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   // An issue under a security level is no issue of the team's to read: one not held is not imported, one held is taken out and left.
   if (issue.restricted && !issue.deleted) {
     // A read that was fetched before the level was lifted (or at that time) is older news than the lift.
-    if (task && issue.remote_updated_at > (task.external?.lifted_at ?? 0)) await redactRestricted(ctx, task, issue.remote_updated_at, now);
+    if (task && levelIsNews(task.external, issue.remote_updated_at)) await redactRestricted(ctx, task, issue.remote_updated_at, now);
     return { skipped: "restricted" };
   }
   // A read that was fetched before the level was set (or at that same time) is older news than what was taken out.
@@ -703,10 +703,12 @@ async function updateTaskFromIssue(
   // A field edited here that waits to be sent is ours until it goes (S5).
   const held: string[] = task.external.held_fields ?? [];
   for (const field of held) delete diff[field as keyof TaskDiff];
+  // What Jira shows of a field ours holds or is sending is not read in, and is still a text Jira said (a level may come later).
+  const ours = new Set([...held, ...pushingFields(task.external)]);
 
   const external = {
     ...externalFor(issue, source, now, task.external),
-    ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels }, task.labels ?? [], { title: held.includes("title") && issue.title !== task.title ? issue.title : undefined, description: held.includes("description") && issue.description !== task.description ? issue.description : undefined })),
+    ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels }, task.labels ?? [], { title: ours.has("title") && issue.title !== task.title ? issue.title : undefined, description: ours.has("description") && issue.description !== task.description ? issue.description : undefined })),
   };
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
     // The clock of the newest read moves though nothing changed, or an older read that lands later would not be known for one.

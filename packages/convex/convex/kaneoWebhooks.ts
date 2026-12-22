@@ -25,7 +25,7 @@ import { readKaneoTask } from "./lib/issueProviders/kaneo";
 import { goneIssue } from "./lib/issueProviders/kaneoMapping";
 import { lookAtTask } from "./lib/issueProviders/kaneoApi";
 import { goneJiraIssue } from "./lib/issueProviders/jiraMapping";
-import { redactRestricted } from "./lib/issueRestricted";
+import { levelIsNews, redactRestricted } from "./lib/issueRestricted";
 import type { NormalizedIssue } from "./lib/issueMapping";
 import type { ProviderConn } from "./lib/issueProviders/types";
 import { connectionSecretsKey, encryptConnectionSecret, TOKEN_CONNECTIONS_NOT_CONFIGURED } from "./tokenConnectors";
@@ -326,7 +326,7 @@ export const markJiraGone = internalMutation({
     const ext = task?.external;
     if (!task || !ext) return { skipped: "no_task" };
     // The level comes out before anything else is asked: a task that is gone, or moved on since the caller looked, still holds what Jira said.
-    if (args.restricted_at !== undefined && ext.source_id === args.source_id) await redactRestricted(ctx, task, args.restricted_at, Date.now());
+    if (args.restricted_at !== undefined && ext.source_id === args.source_id && levelIsNews(ext, args.restricted_at)) await redactRestricted(ctx, task, args.restricted_at, Date.now());
     if (ext.gone || ext.source_id !== args.source_id || ext.project_id !== args.project_id) return { skipped: "changed" };
     await applyRemoteInner(ctx, { source_id: args.source_id, issue: goneJiraIssue((await ctx.db.get(task._id)) ?? task) } as any);
     return { applied: true };

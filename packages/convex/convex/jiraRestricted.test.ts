@@ -381,7 +381,7 @@ describe("an issue that moved to another project and got a level", () => {
     const { w, row } = await held();
     globalThis.fetch = fakeJira(alive((c) => {
       if (!c.path.endsWith("/search/jql")) return undefined;
-      return { body: { issues: String(c.body.jql).includes("project !=") ? [issue({}, { project: { id: "10099", key: "HR" }, security: LEVEL })] : [], isLast: true } };
+      return { body: { issues: String(c.body.jql).includes("project !=") ? [issue({}, { project: { id: "10099", key: "HR" }, security: LEVEL, updated: jt(Date.now() + 30_000) })] : [], isLast: true } };
     })).fetch;
     await w.t.action(internal.issueSync.reconcileSources, {});
     const now = await row();

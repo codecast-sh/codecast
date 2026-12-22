@@ -14,6 +14,7 @@
 
 import { internal } from "../_generated/api";
 import { linkedTaskMoved, movesCriticalPath } from "./priorityLinks";
+import { union } from "./pushLease";
 
 export const SYNCED_EXTERNAL_FIELDS = ["title", "description", "status", "priority", "assignee", "labels", "parent_id"] as const;
 
@@ -37,6 +38,13 @@ export async function schedulePushTask(ctx: any, task: any, updates: Record<stri
   if (!task?.external) return;
   const fields = changedExternalFields(task, updates);
   if (fields.length === 0) return;
+  // A task held back by a security level sends nothing: the edit goes on its list of held fields in the transaction that wrote it, so a lift that
+  // lands before any push has looked finds it there (issue-sync.md S14).
+  if (task.external.restricted) {
+    const now = await ctx.db.get(task._id);
+    if (now?.external) await ctx.db.patch(task._id, { external: { ...now.external, held_fields: union(now.external.held_fields, fields) } });
+    return;
+  }
   await ctx.scheduler.runAfter(0, internal.issueSync.pushTask, { task_id: task._id, fields });
 }
 

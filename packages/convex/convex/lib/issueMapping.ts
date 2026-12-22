@@ -474,7 +474,7 @@ export const roundFor = (source: any): number | undefined => source.comment_roun
  */
 export function externalFacts(ext: any): string {
   if (!ext) return "";
-  const { synced_at: _s, remote_updated_at: _r, field_ts: _f, pushed_over: _po, read_n: _n, push_lease: _l, push_fields: _pf, push_queued: _q, seen, ...facts } = ext;
+  const { synced_at: _s, remote_updated_at: _r, clear_at: _c, field_ts: _f, pushed_over: _po, read_n: _n, push_lease: _l, push_fields: _pf, push_queued: _q, seen, ...facts } = ext;
   // `seen` is a nested record, and the key list that sorts the rest would filter its keys out.
   return JSON.stringify(facts, Object.keys(facts).sort()) + JSON.stringify(seen ? Object.entries(seen).sort() : null);
 }

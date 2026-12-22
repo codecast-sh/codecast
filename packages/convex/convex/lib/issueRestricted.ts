@@ -125,6 +125,25 @@ export async function keepReplaced(ctx: any, task: Doc<"tasks">, diff: { title?:
   for (const [field, old_value] of kept) await ctx.db.insert("task_history", { task_id: task._id, actor_type: "system", action: KEPT_ACTION, field, old_value, created_at: now });
 }
 
+/** The comments one task holds for the lift: more than a person writes under one level. */
+const COMMENTS_WAITING_MAX = 200;
+
+/**
+ * Mark a comment a person asked to push, for the lift to send. Only a task that is restricted and filed in its source's workspace marks one: a comment
+ * written while the task is elsewhere stays there (S5), whatever happens to the level or to the task after. Returns whether the comment is marked.
+ */
+export async function markCommentWaiting(ctx: any, task: Doc<"tasks">, commentId: Id<"task_comments">, may?: boolean): Promise<boolean> {
+  const ext: any = task.external;
+  if (!ext?.restricted) return false;
+  const waiting: Id<"task_comments">[] = ext.comments_waiting ?? [];
+  if (waiting.includes(commentId)) return true;
+  // The writer of the comment has not the access helpers at hand: it compares the task's workspace with its source's, which is all a Jira task has.
+  const source = may === undefined && ext.source_id ? await ctx.db.get(ext.source_id) : null;
+  if (!(may ?? (!!source && task.workspace === source.workspace))) return false;
+  await ctx.db.patch(task._id, { external: { ...ext, comments_waiting: [...waiting, commentId].slice(-COMMENTS_WAITING_MAX) } });
+  return true;
+}
+
 /** The action of the row `keepReplaced` writes. A restriction leaves these rows alone. */
 export const KEPT_ACTION = "text_replaced_by_sync";
 
@@ -133,11 +152,19 @@ export const KEPT_ACTION = "text_replaced_by_sync";
  * a restricted issue (nothing it held comes back with the deletion), and else lifted at the time of the read that lifted it, which
  * a restricted read of the same time or before cannot take back.
  */
-export function restrictionAfter(issue: { deleted?: boolean; remote_updated_at: number }, prev: any): Record<string, unknown> {
+export function restrictionAfter(issue: { provider?: string; deleted?: boolean; remote_updated_at: number }, prev: any): Record<string, unknown> {
   if (issue.deleted && prev?.restricted) return { restricted: true, restricted_at: prev.restricted_at };
-  if (prev?.restricted) return { lifted_at: issue.remote_updated_at };
-  return prev?.lifted_at !== undefined ? { lifted_at: prev.lifted_at } : {};
+  // The newest read that found no level: only a read of the issue says a level that is older is gone, never a time our own push stamped.
+  const clear = issue.provider === "jira" ? { clear_at: Math.max(issue.remote_updated_at, prev?.clear_at ?? 0) } : {};
+  if (prev?.restricted) return { lifted_at: issue.remote_updated_at, ...clear };
+  return { ...(prev?.lifted_at !== undefined ? { lifted_at: prev.lifted_at } : {}), ...clear };
 }
+
+/**
+ * Is a restricted read of this time news to a task that is not held? It is when it is newer than the lift that last freed the task, and not older than the
+ * newest read that found no level (equal times take the task out: a level is not taken for old news on a tie).
+ */
+export const levelIsNews = (ext: any, at: number): boolean => at > (ext?.lifted_at ?? 0) && at >= (ext?.clear_at ?? 0);
 
 /** The titles a session is named after the task's: `spawnSessionForTask` cuts the title at this many characters. */
 const SESSION_TITLE_CHARS = 80;
@@ -201,10 +228,16 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
   // meanwhile is told from one that was only ever put on here.
   const without = (rec: Record<string, any> | undefined) => Object.fromEntries(Object.entries(rec ?? {}).filter(([f]) => !goneFields.has(f)));
   const seen: Record<string, string> = without(ext.seen);
+  // A Jira label a person took off here whose removal waits to be sent (a task filed elsewhere, a push in flight) is remembered as a digest: the
+  // record of what Jira held keeps it, so the push after the lift takes it off in Jira and the read does not bring it back. Never the text.
+  const pending = new Set<string>([...(ext.push_fields ?? []), ...(ext.push_queued ?? []), ...(ext.held_fields ?? [])]);
+  const onTask = new Set(labelList(task.labels).flatMap((l) => [textHash(l), textHash(canonicalLabel(l))]));
+  const removed = pending.has("labels") ? [...digestsOfSeen(ext.seen?.labels)].filter((d) => !onTask.has(d)) : [];
   if (gone.labels.length) {
     const held = digestsOfSeen(ext.seen?.labels);
     const stays = labelList(task.labels).filter((l) => !gone.labels.includes(l) && held.has(textHash(l)));
-    if (stays.length) seen.labels = labelsSeen(stays);
+    const digests = [...new Set([...stays.map(textHash), ...removed])].sort().join(" ");
+    if (digests) seen.labels = digests;
   }
   // The titles and labels that ever came from Jira stay on record: a copy made earlier may hold one that a later read replaced.
   const labelsEver = [...labelsOf(ext)].join(" ");
@@ -218,7 +251,9 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
   };
   const field_ts = without(ext.field_ts);
   // What waited to be pushed is sent after the lift: not a field that went, whose value is no longer here to send.
-  const waiting = [...new Set<string>([...(ext.push_fields ?? []), ...(ext.push_queued ?? []), ...(ext.held_fields ?? [])])].filter((f) => !goneFields.has(f));
+  const waiting = [...new Set<string>([...(ext.push_fields ?? []), ...(ext.push_queued ?? []), ...(ext.held_fields ?? [])])].filter((f) => !goneFields.has(f) || (f === "labels" && removed.length > 0));
+  // What was said of our own writes that went unanswered stays for the fields that stay: a newer edit made under the level is judged against it.
+  const sent = without(ext.sent);
   const { assignee_label: _a, state_name: _s, seen: _n, from_jira: _j, last_error: _e, field_ts: _t, pushed_over: _o, push_lease: _l, push_fields: _f, push_queued: _q, held_fields: _h, lifted_at: _u, sent: _sent, ...rest } = ext;
   await ctx.db.patch(task._id, {
     ...(gone.title ? { title: placeholder } : {}),
@@ -234,6 +269,7 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
       ...(Object.keys(seen).length ? { seen } : {}),
       ...(Object.keys(from_jira).length ? { from_jira } : {}),
       ...(Object.keys(field_ts).length ? { field_ts } : {}),
+      ...(Object.keys(sent).length ? { sent } : {}),
       ...(waiting.length ? { held_fields: waiting } : {}),
     },
     updated_at: now,
@@ -338,10 +374,11 @@ export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep
     const done = rows.length < want;
     const end = rows.length ? stamp(rows[rows.length - 1]) : cursor;
     const before: Record<string, boolean> = { ...(state.before ?? {}) };
+    let deleted = 0;
     for (const row of rows) {
       if (stage === "comments") {
         // The comments Jira brought in go. Those posted from here stay.
-        if (row.external && !row.external.ours) await ctx.db.delete(row._id);
+        if (row.external && !row.external.ours) { await ctx.db.delete(row._id); deleted++; }
       } else if (stage === "events") {
         // Only what Jira's own activity quoted: a commit or a pull request that names the task says nothing of the issue.
         if (row.source === "jira") await ctx.db.patch(row._id, { title: placeholder, summary: undefined, ...(row.issue ? { issue: { ...row.issue, title: undefined } } : {}) });
@@ -351,6 +388,7 @@ export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep
         // Jira's (the row after a read, or the first row of an imported task). The row that kept a text a read replaced is not touched.
         if (row.actor_type === "system") {
           await ctx.db.delete(row._id);
+          deleted++;
           before[row.field] = true;
           continue;
         }
@@ -368,9 +406,10 @@ export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep
     }
     if (!done) {
       // A page that ended inside rows of one time and read nothing newer: the next one is twice as long (up to the step's rows, and while it
-      // stays inside the step's bytes), and only a time held by more rows than that is gone past.
+      // stays inside the step's bytes), and only a time held by more rows than that is gone past. A page that deleted rows made room for the
+      // rest of the time, which the same read finds next: stepping past it would leave them.
       const stuck = stage !== "history" && end === cursor;
-      state = { ...state, before, cursor: end, strict: stuck && (want >= maxRows || pageBytes * 2 > SWEEP_BYTES), page: stuck ? Math.min((state.page ?? SWEEP_PAGE) * 2, maxRows) : undefined };
+      state = { ...state, before, cursor: end, strict: stuck && deleted === 0 && (want >= maxRows || pageBytes * 2 > SWEEP_BYTES), page: stuck ? Math.min((state.page ?? SWEEP_PAGE) * 2, maxRows) : undefined };
       continue;
     }
     const next = advance();

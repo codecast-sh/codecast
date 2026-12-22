@@ -129,7 +129,7 @@ test("a read that shows the write settles it: nothing is kept of it, and a later
   expect((await row()).title).toBe("Changed in Jira");
 });
 
-test("a level set after an unanswered write takes the memory of it away: the placeholder never reaches Jira", async () => {
+test("a level set after an unanswered write keeps the memory of it, as a digest: the placeholder never reaches Jira", async () => {
   const { w, a, task, row } = await held();
   tick();
   const j = jira({ summary: SECRET, description: adf("The details"), labels: ["hr"] });
@@ -140,7 +140,8 @@ test("a level set after an unanswered write takes the memory of it away: the pla
   tick();
   await w.apply(a.source, secret({ summary: "First edit" }));
   expect((await row()).external.restricted).toBe(true);
-  expect((await row()).external.sent).toBeUndefined();
+  // Kept like the record of what Jira held, and only as a digest: the write may still land, and a newer edit must find it for ours.
+  expect((await row()).external.sent).toEqual({ title: [expect.stringMatching(/^[0-9a-f]+$/)] });
   tick();
   await w.apply(a.source, open({ summary: "First edit", updated: new Date(Date.now()).toISOString().replace("Z", "+0000") }));
   expect((await row()).title).toBe("First edit");
