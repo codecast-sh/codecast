@@ -62,7 +62,7 @@ export const NO_TRANSCRIPT = "No transcript.";
 
 /** Why a call has no summary. The server skips one both for a few words and
  *  for none, so a reader that knows the call has no lines passes false. */
-export function huddleSummaryFallback(status: HuddleDigestInput["summaryStatus"], hasLines = true): string {
+export function huddleSummaryFallback(status: string | null | undefined, hasLines = true): string {
   return status === "skipped"
     ? hasLines ? "Too short to summarize." : NO_TRANSCRIPT
     : status === "failed"
