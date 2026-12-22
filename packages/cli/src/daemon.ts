@@ -85,7 +85,7 @@ import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pe
 import type { CodexProfileChoice, ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import type { CodexProfileServers } from "./codexProfileServers.js";
 import type { CodexHomePin } from "./profileShared.js";
-import { accountProblem, blankLaunchPin, launchAccountOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
+import { accountProblem, blankLaunchPin, launchAccountOf, resumePinOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
 export { buildAppServerStreamingTailMessages };
 import { reconcileClaudeSettingsModel } from "./claudeDefaultModel.js";
 import { formatHarnessChange, harnessCauseEnv, markHarnessChangesSent, removeHarnessFile, unsentHarnessChanges, withHarnessCause, writeHarnessFile, type HarnessChange } from "./harness.js";
@@ -7782,7 +7782,8 @@ async function executeRemoteCommand(
         if ((error = await refuseMissingAgent(agentType, "start_session", conversationId))) break;
         const accountProblem = startAccountProblem(parsed);
         if (accountProblem) {
-          error = `Not started: ${accountProblem}`;
+          // Whoever may see the session reads its error: a trigger's pin names no account there, the log keeps it.
+          error = parsed.cc_pin_fixed === true ? "Not started: the account this trigger is pinned to is not saved on this machine" : `Not started: ${accountProblem}`;
           log(`[REMOTE] start_session refused: ${accountProblem}`);
           if (conversationId) syncServiceRef?.setSessionError(conversationId, error).catch(logConvexFailure);
           break;
@@ -26644,10 +26645,8 @@ export async function buildClaudeResumeCommand(a: {
   // The pin is the SERVER's answer, not the raw row: a session parked on a
   // limit under a spent account's token would otherwise re-source that
   // token on every resume (accountSwitch.pinForResume rewrites such a pin
-  // to the account this device continues on). The raw read is the fallback.
-  const resumePin = conversationId && syncServiceRef
-    ? await syncServiceRef.pinForResume(conversationId)
-    : null;
+  // to the account this device continues on). The raw read is the fallback, and a pin neither can read throws (resumePinOf).
+  const resumePin = conversationId && syncServiceRef ? await resumePinOf(syncServiceRef, conversationId, convInfo) : null;
   // No pin at all = the fleet store, else the launch profile after a token
   // switch, else the keychain: the same rule as a fresh launch.
   const pinnedAccount = resumePin ? resumePin.cc_account ?? undefined : convInfo?.cc_account ?? undefined;

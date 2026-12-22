@@ -85,24 +85,53 @@ export async function launchAccountOf(conversationId: string | undefined, accoun
   return launch;
 }
 
-/** The pin a resume reads for a conversation: the server's answer for a parked row (accountSwitch.pinForResume), else the
- *  raw row's. Either one carries `cc_pin_fixed`, which marks the pin as a trigger's and not a person's, so a resume that
- *  cannot launch on it fails and never lands on the machine's own login. */
-export async function resumePinOf(
-  sync: { pinForResume(id: string): Promise<ResumePin | null>; getProjectInfo(id: string): Promise<ResumePin | null> } | null | undefined,
-  conversationId: string,
-): Promise<ResumePin | null> {
-  if (!sync) return null;
-  return (await sync.pinForResume(conversationId).catch(() => null)) ?? (await sync.getProjectInfo(conversationId).catch(() => null));
+/** The server could not say whether this conversation's pin is a trigger's, and this machine has no record of it. Retryable (a
+ *  message stays queued and is tried again): the session never runs on the machine's own login meanwhile. */
+export class PinLookupError extends Error {
+  constructor() {
+    super("Could not read this session's account pin from the server. Check the connection and try again.");
+    this.name = "PinLookupError";
+  }
 }
+
 export type ResumePin = { cc_account: string | null; cc_account_auto?: boolean; cc_pin_fixed?: boolean };
+type PinServer = {
+  pinForResume(id: string): Promise<ResumePin | null>;
+  getProjectInfo?(id: string, opts?: { strict?: boolean }): Promise<ResumePin | null>;
+};
+
+/** The trigger pins this machine last heard, by conversation: only a fixed pin is written, for the one case that needs it. */
+const fixedPins = createProfileAnswers<ResumePin>({
+  memoFile: "claude-fixed-pins.json",
+  fromRow: (row) => (row.cc_pin_fixed && row.cc_account ? { id: row.cc_account } : null),
+  lookupError: () => new PinLookupError(),
+});
+
+/** The pin a resume reads for a conversation: the server's answer for a parked row (accountSwitch.pinForResume), else the
+ *  raw row's (`known`: a row the caller read, null for none, undefined for one that could not be read). Either one carries
+ *  `cc_pin_fixed`, which marks the pin as a trigger's and not a person's, so a resume that cannot launch on it fails and
+ *  never lands on the machine's own login. A pin neither read can say is unknown, not none: it falls back to the fixed pin
+ *  this machine last heard, and with none throws PinLookupError, unless the machine has launched this conversation before
+ *  with no profile (its profile memo holds an answer) and so has never run it as a trigger's pinned run. */
+export async function resumePinOf(sync: PinServer | null | undefined, conversationId: string, known?: ResumePin | null): Promise<ResumePin | null> {
+  if (!sync) return known ?? null;
+  const row = (await sync.pinForResume(conversationId).catch(() => null)) ?? (known !== undefined ? known : await sync.getProjectInfo?.(conversationId, { strict: true }).catch(() => undefined));
+  if (row) {
+    if (row.cc_pin_fixed && row.cc_account) fixedPins.record(sync as never, conversationId, { id: row.cc_account });
+    return row;
+  }
+  if (row === null) return null;
+  const seen = memoProfileOf(CLAUDE_PROFILE_MEMO, conversationId) !== undefined;
+  const kept = await fixedPins.conversationProfile(sync as never, conversationId, undefined, seen ? null : undefined);
+  return kept ? { cc_account: kept.id, cc_pin_fixed: true } : null;
+}
 /** Who chose a pin: the trigger (never replaced), the machine (yields when spent) or a person. */
 export const pinByOf = (pin: ResumePin | null | undefined): "task" | "machine" | undefined => (pin?.cc_pin_fixed ? "task" : pin?.cc_account_auto ? "machine" : undefined);
 
 /** The pin a blank launch of a conversation takes: the server's answer for a parked row, else the raw row it already read,
  *  and who chose it (a person unless the row says the trigger or the machine did). */
-export async function blankLaunchPin(sync: Pick<Parameters<typeof resumePinOf>[0] & object, "pinForResume"> | null | undefined, conversationId: string, info: ResumePin | null | undefined): Promise<{ pin?: string; pinBy: "person" | "machine" | "task" }> {
-  const read = (await sync?.pinForResume(conversationId).catch(() => null)) ?? info ?? null;
+export async function blankLaunchPin(sync: PinServer | null | undefined, conversationId: string, info: ResumePin | null | undefined): Promise<{ pin?: string; pinBy: "person" | "machine" | "task" }> {
+  const read = await resumePinOf(sync, conversationId, info);
   return { pin: read?.cc_account ?? undefined, pinBy: pinByOf(read) ?? "person" };
 }
 

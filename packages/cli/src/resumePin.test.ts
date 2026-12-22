@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { SyncService } from "./syncService.js";
-import { PinUnavailableError, blankLaunchPin, launchAccountOf, pinByOf, resumePinOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
+import { CLAUDE_PROFILE_MEMO, PinLookupError, PinUnavailableError, blankLaunchPin, launchAccountOf, pinByOf, resumePinOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
 import { buildClaudeResumeCommand, setSyncServiceForTests } from "./daemon.js";
 import { type IsolatedCodecastDir, isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { claudeProfileDirsPersisted } from "./claudeConfigDirs.js";
+import { defaultConfigDir } from "./config/configDir.js";
 
 // A resumed run keeps the pin it was started under. The server's answer for a parked row (pinForResume) can fail, and
 // the raw row (getProjectInfo) is read then: it must carry the same flag, or the trigger's pin is taken for a person's,
@@ -94,6 +95,30 @@ describe("a blank launch of a conversation", () => {
   });
 });
 
+describe("a pin neither read can say", () => {
+  const down = { pinForResume: async () => null, getProjectInfo: async () => { throw new Error("down"); } } as never;
+  const seenWithNoProfile = (id: string) => require("fs").writeFileSync(require("path").join(defaultConfigDir(), CLAUDE_PROFILE_MEMO), JSON.stringify({ [id]: null }));
+
+  it("is unknown: every resume path stops with a retryable error, never an empty account", async () => {
+    await expect(resumePinOf(down, "c1")).rejects.toBeInstanceOf(PinLookupError);
+    await expect(blankLaunchPin(down, "c1", undefined)).rejects.toBeInstanceOf(PinLookupError);
+    await expect(sdkResumeAccount(down, "c1", "saved")).rejects.toBeInstanceOf(PinLookupError);
+    expect(new PinLookupError()).not.toBeInstanceOf(PinUnavailableError); // retryable: a queued message tries again
+  });
+
+  it("is the fixed pin this machine last heard, once it has heard one", async () => {
+    await resumePinOf(lookupFails({ cc_pin_fixed: true }) as never, "c1");
+    expect(pinByOf(await resumePinOf(down, "c1"))).toBe("task");
+    expect((await resumePinOf(down, "c1"))?.cc_account).toBe("gone");
+  });
+
+  it("leaves a session this machine launched with no profile where main leaves it, on the login", async () => {
+    seenWithNoProfile("c2");
+    expect(await resumePinOf(down, "c2")).toBeNull();
+    expect(await blankLaunchPin(down, "c2", undefined)).toEqual({ pin: undefined, pinBy: "person" });
+  });
+});
+
 describe("the daemon's own use of the pin lookup", () => {
   const src = require("fs").readFileSync(require("path").join(import.meta.dir, "daemon.ts"), "utf8") as string;
   it("starts and resumes an SDK session through the helpers, and the tmux resume reads the flag off the raw row too", () => {
@@ -101,6 +126,9 @@ describe("the daemon's own use of the pin lookup", () => {
     expect(src).toContain("return sdkResumeAccount(syncService, convId, saved)");
     expect(src).toContain("await blankLaunchPin(syncServiceRef, conversationId, info)");
     expect(src).toContain("(resumePin ? resumePin.cc_pin_fixed : convInfo?.cc_pin_fixed)");
+    // A refused start of a trigger's pin tells the session's readers only that the account is unavailable, never which.
+    expect(src).toContain('parsed.cc_pin_fixed === true ? "Not started: the account this trigger is pinned to is not saved on this machine"');
+    expect(src).toContain("await resumePinOf(syncServiceRef, conversationId, convInfo)");
     // No SDK start or resume asks pinForResume on its own, which is how the flag went missing.
     expect(src).not.toMatch(/const pin = await syncService(Ref\?)?\.pinForResume\(/);
   });
