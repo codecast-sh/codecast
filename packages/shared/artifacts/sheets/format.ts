@@ -219,11 +219,36 @@ function formatCoded(v: number, code: string): string {
     while (f.length > minDp && f.endsWith("0")) f = f.slice(0, -1);
     body = f ? `${i}.${f}` : i;
   }
-  const minInt = intSpec.replace(/[^0]/g, "").length;
+  const minInt = intSpec.replace(/"[^"]*"|\\.|[^0]/g, "").length;
   if (minInt === 0 && /^-?0(\.|$)/.test(body) && dp > 0) body = body.replace(/^(-?)0\./, "$1.");
   // With no 0 to hold a place, a value that rounds to nothing shows nothing ("$ -" for a zero in an accounting code).
   else if (minInt === 0 && dp === 0 && /^-?0$/.test(body)) body = "";
+  body = placeDigits(body, intSpec, minInt, group);
   return strip(literalPrefix) + body + (percent ? "%" : "") + strip(literalSuffix.replace(/"[^"]*"|\\.|%/g, (m) => (m === "%" ? "" : m)));
+}
+
+/** The whole part of a number set into its placeholders: zeros a 0 holds ("00000"), and text between digits ("000-00-0000"). */
+function placeDigits(body: string, intSpec: string, minInt: number, group: boolean): string {
+  const [, sign, whole, rest] = body.match(/^(-?)([\d,]*)(.*)$/)!;
+  const digits = whole.replace(/,/g, "").padStart(minInt, "0");
+  const tokens = intSpec.match(/"[^"]*"|\\.|[^]/g) ?? [];
+  const isText = (t: string) => !/^[0#,]$/.test(t);
+  // A quote or a backslash on its own is half of a run the decimal point split: not text to place.
+  if (group || !tokens.some(isText) || tokens.some((t) => t === '"' || t === "\\")) return sign + (group ? groupThousands(digits) : digits) + rest;
+  // Digits fill from the right, and the first placeholder takes all that are left.
+  let left = tokens.filter((t) => !isText(t)).length;
+  let end = digits.length;
+  let out = "";
+  for (const t of tokens.reverse()) {
+    if (isText(t)) {
+      out = strip(t) + out;
+      continue;
+    }
+    const start = --left === 0 ? 0 : Math.max(0, end - 1);
+    out = digits.slice(start, end) + out;
+    end = start;
+  }
+  return sign + out + rest;
 }
 
 function strip(s: string): string {

@@ -1,6 +1,6 @@
 // A table of number format codes, a value and the text Excel shows for it. Each row was compared with what
 // the formatter showed before it was changed, and each difference is a step toward Excel. Where the
-// formatter cannot do a code (conditions, fractions, General with a suffix, text sections, codes past
+// formatter does not read a code (conditions, fractions, General with a suffix, text sections, codes past
 // Excel's 255 characters) it shows the plain number, never a believable wrong one.
 import { describe, expect, test } from "bun:test";
 import { formatValue } from "./format";
@@ -64,10 +64,18 @@ const TABLE: Array<[code: string, value: number, shown: string]> = [
   ["[Red][<0]0;[Green][>0]0;0", 0, "0"],
   ["[<=9999999]###\\-####;\\(###\\)\\ ###\\-####", 5551234, "5551234"],
   ["[<=9999999]###\\-####;\\(###\\)\\ ###\\-####", 5551234567, "5551234567"],
-  ["000\\-00\\-0000", 123456789, "123456789"],
-  ["00000", 2134, "2134"],
-  ["000", 7, "7"],
-  ["0000\\-00", 202401, "202401"],
+  ["000\\-00\\-0000", 123456789, "123-45-6789"],
+  ["000\\-00\\-0000", 1234567, "001-23-4567"],
+  ["(000) 000-0000", 5551234567, "(555) 123-4567"],
+  ["###\\-####", 15551234, "1555-1234"],
+  ["# ##0.00", 1234567.5, "1234 567.50"],
+  ["# ##0", 5, "5"],
+  ["00000", 2134, "02134"],
+  ["00000", -42, "-00042"],
+  ["00.00", 5.5, "05.50"],
+  ["\"ID-\"0000", 12, "ID-0012"],
+  ["000", 7, "007"],
+  ["0000\\-00", 202401, "2024-01"],
   ["# ?/?", 0.5, "0.5"],
   ["# ?/?", 1.25, "1.25"],
   ["# ?/?", 3, "3"],
@@ -87,8 +95,8 @@ const TABLE: Array<[code: string, value: number, shown: string]> = [
   ["0.0%;[Red]\\(0.0%\\)", 0.1, "10.0%"],
   ["0.0%;[Red]\\(0.0%\\)", -0.1, "(10.0%)"],
   ["0.0%;[Red]\\(0.0%\\)", 0, "0.0%"],
-  ["0 %", 0.5, "50%"],
-  ["0\\ %", 0.5, "50%"],
+  ["0 %", 0.5, "50 %"],
+  ["0\\ %", 0.5, "50 %"],
   ["#%", 0.5, "50%"],
   ["#%", 0, "%"],
   ["\"%\"0", 5, "%5"],
@@ -140,7 +148,7 @@ const TABLE: Array<[code: string, value: number, shown: string]> = [
   ["#,##0,", 0, "0"],
   ["0.0,,", 1500000, "1.5"],
   ["#,##0.0,\"k\"", 1500, "1.5k"],
-  ["0,000", 5, "5"],
+  ["0,000", 5, "0,005"],
   ["#,##0.00\\ [$€-407]", 1234.5, "1,234.50 €"],
   ["#,##0.00\\ [$€-407]", -5, "-5.00 €"],
   ["[$€-2]\\ #,##0.00", 1234.5, "€ 1,234.50"],
