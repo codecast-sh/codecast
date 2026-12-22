@@ -1,6 +1,7 @@
 import { internal } from "../_generated/api";
 import { inlineForeignText } from "@codecast/shared/contracts";
 import { scheduleTriggerMatch } from "./triggerMatch";
+import { canAccessTask, workspaceKey } from "./access";
 import { delegatedToSourceApp } from "./issueSyncAccess";
 import { adapterFor } from "./issueProviders";
 import type { NormalizedIssue } from "./issueMapping";
@@ -24,6 +25,8 @@ export async function maybeDelegate(ctx: any, source: SourceDoc | null, task: an
     && [issue.assignee_id, issue.assignee_login, issue.assignee_email, issue.assignee_label]
       .some((v) => typeof v === "string" && v.toLowerCase() === target);
   if (!byLabel && !byAssignee && !(await delegatedToSourceApp(ctx, source, issue.delegate_id))) return;
+  // The session is the source owner's, so the task must be one they can open.
+  if (!(await canAccessTask(ctx, source.user_id, task))) return;
 
   await ctx.scheduler.runAfter(0, internal.tasks.spawnSessionForTaskInternal, {
     task_id: task._id,
@@ -38,7 +41,11 @@ export async function maybeDelegate(ctx: any, source: SourceDoc | null, task: an
   });
 }
 
-/** S8: one feed row per inbound event, deduped so retries do not stack. */
+/**
+ * S8: one feed row per inbound event, deduped so retries do not stack. Feed
+ * rows follow the task's workspace: `team_id` only routes, so a task filed
+ * anywhere but that team's workspace writes none.
+ */
 export async function recordFeedEvent(
   ctx: any,
   source: SourceDoc | null,
@@ -49,6 +56,7 @@ export async function recordFeedEvent(
 ) {
   const teamId = task.team_id ?? source?.team_id;
   if (!kind || !teamId) return;
+  if (task.workspace !== workspaceKey({ type: "team", teamId })) return;
   await ctx.scheduler.runAfter(0, internal.externalEvents.record, {
     team_id: teamId,
     source: issue.provider,

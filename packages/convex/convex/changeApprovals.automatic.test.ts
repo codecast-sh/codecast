@@ -192,6 +192,29 @@ describe("codecast's automatic review of a pull request no run is behind (ct-100
   const heldArgs = { repository: REPO, pr_number: 7, head_sha: HEAD, judged: [], key: "none", whole_key: "w1", people: { title: "Bump", author_login: "jason-gh", area_owner: { user_id: "u_ashot", name: "Ashot" }, engineers: [] } };
   const approvals = (db: any) => db._tables.change_approvals.filter((a: any) => !a.revoked_at);
 
+  test("the card never asks the author by the rule that would refuse their answer: another admin is asked, and can approve", async () => {
+    // Ashot owns the area and opened the pull request after renaming their GitHub account; the last account has no stored id.
+    for (const ashot of [{ github_username: "ashot-old", github_id: "100" }, { github_username: "ashot-old" }]) {
+      const db = heldWorld({
+        users: [{ ...people[0], ...ashot }, { ...people[1], github_id: "200" }],
+        team_memberships: people.map((u, i) => ({ _id: `m${i}`, team_id: "team1", user_id: u._id, role: "admin", joined_at: i })),
+      });
+      Object.assign(db._tables.pull_requests[0], { author_github_username: "ashot-now", author_github_id: "100" });
+      await (settle as any)._handler(ctxOf(db), { ...heldArgs, people: { ...heldArgs.people, author_login: "ashot-now" } });
+      const card = cards(db).at(-1);
+      expect(card.asked_user_ids).toEqual(["u_jason"]);
+      expect(await answerAs(db, card, "u_jason")).not.toHaveProperty("error");
+      expect(approvals(db)).toHaveLength(1);
+    }
+  });
+
+  test("the owner is asked on a pull request by whoever took their old login", async () => {
+    const db = heldWorld({ users: [{ ...people[0], github_username: "ashot-old", github_id: "100" }, people[1]] });
+    Object.assign(db._tables.pull_requests[0], { author_github_username: "ashot-old", author_github_id: "300" });
+    await (settle as any)._handler(ctxOf(db), { ...heldArgs, people: { ...heldArgs.people, author_login: "ashot-old" } });
+    expect(cards(db).at(-1).asked_user_ids).toEqual(["u_ashot"]);
+  });
+
   test("an answer that would not count is refused before it closes the card, saying who answers; the card stays open (round 3, findings 1 and 2; round 4, finding 1)", async () => {
     const db = heldWorld({ conversations: [{ _id: "c_ashot", session_id: "ashot", user_id: "u_ashot", title: "Ashot's own", updated_at: 2, team_id: "team1" }, { _id: "c_ashot_other", session_id: "ashot-other", user_id: "u_ashot", title: "Another", updated_at: 1, team_id: "team1" }, { _id: "c_jason", session_id: "jason", user_id: "u_jason", title: "Jason's own", updated_at: 2, team_id: "team1" }] });
     expect(await (settle as any)._handler(ctxOf(db), heldArgs)).toMatchObject({ state: "pending", description: "needs a review by Ashot: the automatic review of bbbbbbbbbb called it a mechanism" });

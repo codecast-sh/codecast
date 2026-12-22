@@ -76,7 +76,7 @@ convention.
   delegate_label?: string,        // default "agent"
   delegate_assignee?: string,     // Linear user id, email or display name; GitHub login: means "agent"
   auto_spawn: boolean,            // spawn a session when the signal appears
-  push_new_tasks: boolean,        // tasks created in the project are created on the provider
+  push_new_tasks: boolean,        // tasks created in the project are created on the provider, when they are filed in the source's workspace
   spawn_isolated?: boolean,       // false turns auto-spawn worktrees off; unset means on
   spawn_device?: string,          // device id auto-spawn starts on
   spawn_definition?: string,      // agent definition name auto-spawn runs as
@@ -402,7 +402,9 @@ action, so the kind is derived from the diff it applied
 (`issueMapping.kindFromDiff`: created -> opened, status -> closed or status,
 assignee -> assigned, labels -> labeled, else edited, a landed comment ->
 commented), and a pull that changed nothing records no event and fires no
-trigger (S7).
+trigger (S7). Feed rows follow the task's workspace: a row is written only when
+`task.workspace` is that team's key, and a delegation starts a session only on
+a task the source's owner can open.
 The web renders every row with `ExternalEventRow`
 (`components/feed/ExternalEventRow.tsx`); issue kinds register their icon,
 accent and verb through `registerExternalEventStyles` in

@@ -15,7 +15,7 @@ import { probeDaemonPid, readDaemonPid } from "./daemonPid.js";
 import type { GroupDeps } from "./commandGroups.js";
 import { activateGroup, groupTokenInArgv, registerGroupStubs } from "./commandGroupActivation.js";
 import { repoRootFor } from "./gitPlane.js";
-import { scrubAgentEnv } from "./agentEnv.js";
+import { osUserName, scrubAgentEnv } from "./agentEnv.js";
 import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MARKER, ORCH_SKILL_REL } from "./codecastOwned.js";
 import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
@@ -127,7 +127,7 @@ import {
   type Workspace,
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
-import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, usageKeyCommand, withOtherProviders } from "./usageCommand.js";
+import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
@@ -164,7 +164,7 @@ import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } fr
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
 import { commandTree, didYouMean, listDescription, nearMatches, unknownCommandNextStep } from "./commandSuggestion.js";
-import { choiceOption, countOption, exitNotFound, idKindOf, nonNegativeCountOption, notFoundLine, stateOption, unknownActionError, wrongKindIdError, withSessionIdHint, SESSION_ID_HINT, DATE_FORMS } from "./argChecks.js";
+import { choiceOption, countOption, countOrDateOption, exitNotFound, idKindOf, nonNegativeCountOption, notFoundLine, searchWindow, stateOption, unknownActionError, wrongKindIdError, withSessionIdHint, SESSION_ID_HINT, DATE_FORMS } from "./argChecks.js";
 import { requireDestructiveConfirm } from "./destructiveCommands.js";
 import { setPosition } from "./positionTracker.js";
 import { isEncryptedToken, TokenDecryptError } from "./tokenEncryption.js";
@@ -4524,7 +4524,7 @@ accountsCmd
   .description("Delete a saved account profile from this machine (the account itself is untouched; re-adding it takes one /login)")
   .action(async (name: string) => {
     try {
-      const meta = deleteProfile(name);
+      const meta = await deleteProfile(name);
       console.log(`${c.green}✓${c.reset} removed ${c.cyan}${name}${c.reset}${meta.email ? ` (${meta.email})` : ""}`);
       console.log(`${c.dim}  log into that account again anytime to re-enroll it${c.reset}`);
     } catch (err) {
@@ -4720,12 +4720,12 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
   console.log(renderUsageReport(report, c));
 }
 
-program
+mountUsageSubcommands(program
   .command("usage")
   .description("Show the active Claude account's usage-limit windows (5h session, 7d) and what a limit hit means for sessions here, plus other providers' accounts (Codex); --all for every saved account")
   .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
   .option("--json", "machine-readable report (with --all, one object per account)")
-  .action(runUsageCommand).addCommand(usageKeyCommand());
+  .action(runUsageCommand));
 
 accountsCmd
   .command("verify")
@@ -4747,6 +4747,7 @@ accountsCmd
       process.exit(1);
       return;
     }
+    if (rows.some(r => r.repair === "removal-failed")) process.exitCode = 1;
     if (options.json) {
       console.log(JSON.stringify(rows, null, 2));
       return;
@@ -4764,7 +4765,9 @@ accountsCmd
         r.verdict === "unverifiable" ? `${c.dim}${r.reason ?? "could not verify"}${c.reset}` :
         `${c.yellow}holds ${r.actual_email ?? r.actual_uuid ?? "another account"}${c.reset}` +
           (r.verdict === "duplicate" ? `${c.dim} (already saved under its own name)${c.reset}` : "");
-      const repaired = r.repair ? ` ${c.dim}→ ${r.repair === "moved" ? `moved to ${r.moved_to}` : r.repair}${c.reset}` : "";
+      const repaired = r.repair === "removal-failed"
+        ? ` ${c.red}${r.moved_to ? `Saved to ${r.moved_to}. ` : ""}Could not remove the old login. Retry cast accounts verify --fix.${c.reset}`
+        : r.repair ? ` ${c.dim}→ ${r.repair === "moved" ? `moved to ${r.moved_to}` : r.repair}${c.reset}` : "";
       console.log(`${mark} ${c.cyan}${r.name.padEnd(16)}${c.reset} ${detail}${repaired}`);
     }
     const bad = rows.filter((r) => r.verdict === "mislabeled" || r.verdict === "duplicate");
@@ -7020,8 +7023,8 @@ program
   .option("-e, --end <date>", "End date/time")
   .option("-n, --limit <n>", "Results per page", countOption, 10)
   .option("-p, --page <n>", "Page number", countOption, 1)
-  .option("-A, --after <n>", "Show N messages after each match", nonNegativeCountOption, 0)
-  .option("-B, --before <n>", "Show N messages before each match", nonNegativeCountOption, 0)
+  .option("-A, --after <n>", "Show N messages after each match; a date (7d) searches from then, like after:", countOrDateOption, 0)
+  .option("-B, --before <n>", "Show N messages before each match; a date searches up to then, like before:", countOrDateOption, 0)
   .option("-C, --context <n>", "Show N messages before and after each match", nonNegativeCountOption)
   .option("-l, --sessions", "One line per session: its id, how many messages matched, title, age, project")
   .option("--json", "Machine-readable output: {total_matches, partial?: {words, missing_everywhere}, excluded_self?: {id, sessions}, conversations: [{id, title, message_count, updated_at, project_path, commits?, prs?, failed_tools?, missing_terms?, matches: [{role, content, message_id}]}]}")
@@ -7032,6 +7035,7 @@ program
       process.exit(1);
     }
 
+    Object.assign(options, searchWindow(options));
     const contextBefore: number = options.context ?? options.before;
     const contextAfter: number = options.context ?? options.after;
     const limit: number = options.limit;
@@ -8456,8 +8460,8 @@ async function convertAndLaunch(
   console.log(`  ${data.messages.length} messages exported`);
 
   if (targetAgent === "codex") {
-    const { jsonl, sessionId } = generateCodexJsonl(data);
-    writeCodexSession(jsonl, sessionId, "cc-import");
+    const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+    writeCodexSession(jsonl, sessionId);
     console.log(`  Written Codex session: ${sessionId}`);
     const resolvedArgs = extraArgs ?? getAgentArgs(config, "codex");
     launchCodex(sessionId, resolvedArgs, showArgsHint, projectPath);
@@ -9566,7 +9570,7 @@ function ensureWslAutostart(): boolean {
   if (!distro) return false;
   const { executablePath, args } = getExecutableInfo();
   if (args[0] !== "--") return false; // from-source dev install: skip Windows autostart
-  const run = buildWslAutostartTaskRun(distro, os.userInfo().username, executablePath);
+  const run = buildWslAutostartTaskRun(distro, osUserName(), executablePath);
   if (!run) return false;
   try {
     const res = spawnSync("schtasks.exe", [
@@ -12505,8 +12509,8 @@ program
         }
 
         if (targetAgent === "codex") {
-          const { jsonl, sessionId } = generateCodexJsonl(data);
-          writeCodexSession(jsonl, sessionId, "cc-import");
+          const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+          writeCodexSession(jsonl, sessionId);
           const resolvedArgs = options.claudeArgs ?? getAgentArgs(config, "codex") ?? "";
           const cmd = `codex resume ${sessionId}${resolvedArgs ? " " + resolvedArgs : ""}`;
           console.log(`\nResume command:\n  ${cmd}`);
@@ -16143,6 +16147,7 @@ withMessageEventOptions(trigger.command("add"))
   .option("--as <definition>", "Spawned runs launch as this agent definition (cast agent ls): model, effort, tools and prompt")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id). Default: the agent's saved default. Ignored by runs that inject into a session.")
   .option("--max-runtime <duration>", "Max runtime (default: 10m)")
+  .option("--watch", "Run a recurring precheck even under heavy load and alert the owner after more than three intervals overdue. Requires --every and --precheck.")
   .option("--precheck <command>", "Shell gate: run this in the project directory before each scheduled or recurring run. Exit 0 runs the trigger; anything else (or 60s without answering) records a skipped run and spends no session. Event triggers and manual runs ignore it.")
   .option("--precheck-mode <mode>", "How --precheck is read. exit (default): exit 0 runs. changes: runs when its output differs from the last firing's, and its new output goes into the run; the first firing records it and skips, so it needs --every. state: it gets the previous state as JSON in $CAST_PRECHECK_STATE (null at first) and prints {\"wake\": true|false, \"state\": ..., \"message\": \"...\"}; the state is kept for the next firing, the message goes into the run it wakes.")
   .option("--for <session>", "Bind the trigger to a session (short id, conversation id, or Claude session uuid): runs inject into it instead of spawning fresh agents. Defaults to the calling session when run from inside one.")
@@ -16178,6 +16183,10 @@ Examples:
     const maxRuntimeMs = options.maxRuntime ? parseDurationFlag("--max-runtime", options.maxRuntime) : undefined;
     if (options.mode !== undefined && !["apply", "propose"].includes(options.mode)) {
       console.error(`--mode must be apply or propose, not "${options.mode}" (--safe is the same as --mode propose)`);
+      process.exit(1);
+    }
+    if (options.watch && (!options.every || !options.precheck?.trim())) {
+      console.error("--watch requires --every and a nonempty --precheck.");
       process.exit(1);
     }
     if (options.precheckMode !== undefined && !options.precheck) {
@@ -16378,6 +16387,7 @@ Examples:
           event_filter,
           mode: options.safe ? "propose" : options.mode,
           max_runtime_ms: maxRuntimeMs,
+          watch: options.watch,
           precheck: options.precheck,
           // "exit" is the default, stored as absent.
           precheck_mode: precheckMode === "exit" ? undefined : precheckMode,
@@ -16545,6 +16555,7 @@ trigger
         : `a fresh ${triggerRunsIn(t)} session per run${t.mode === "propose" ? ", read-only" : ""}`;
     console.log(`  ${fmt.muted("runs")}      ${runs}`);
     if (t.project_path) console.log(`  ${fmt.muted("project")}   ${t.project_path.replace(process.env.HOME || "~", "~")}`);
+    if (t.watch) console.log(`  ${fmt.muted("watch")}     ${t.watch_alert_id ? "overdue" : "on"}`);
     if (t.precheck) console.log(`  ${fmt.muted("precheck")}  ${t.precheck}${t.precheck_mode && t.precheck_mode !== "exit" ? ` (${t.precheck_mode})` : ""}`);
     if (t.last_run_at) {
       const conv = t.last_run_conversation_id ? `, cast read ${String(t.last_run_conversation_id).slice(0, 7)}` : "";
@@ -16689,6 +16700,8 @@ withMessageEventOptions(trigger.command("update"))
   .option("--agent <type>", "Agent type: claude or codex")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id); 'default' clears the pin")
   .option("--max-runtime <duration>", "Max runtime (e.g., 10m)")
+  .option("--watch", "Keep a recurring precheck running under heavy load and alert the owner when more than three intervals overdue.")
+  .option("--no-watch", "Remove watch priority and overdue alerts.")
   .option("--precheck <command>", "Shell gate run before each scheduled or recurring run; exit 0 runs the trigger. Pass \"\" to remove the gate.")
   .option("--precheck-mode <mode>", "How the precheck is read: exit, changes or state (see cast trigger add --help). Changing the gate or its mode starts its state over.")
   .option("--for <session>", "Rebind: runs inject into this session (short id, conversation id, or Claude session uuid) instead of spawning fresh agents.")
@@ -16767,6 +16780,7 @@ withMessageEventOptions(trigger.command("update"))
     if (options.agent !== undefined) body.agent_type = options.agent;
     if (options.model !== undefined) body.model = options.model;
     if (options.maxRuntime !== undefined) body.max_runtime_ms = parseDurationFlag("--max-runtime", options.maxRuntime);
+    if (options.watch !== undefined) body.watch = options.watch;
     if (options.precheck !== undefined) body.precheck = options.precheck;
     if (options.precheckMode !== undefined) body.precheck_mode = parsePrecheckMode(options.precheckMode);
     // Routing. --spawn clears the binding (null, not absent — absent means
@@ -16792,7 +16806,7 @@ withMessageEventOptions(trigger.command("update"))
     }
 
     if (Object.keys(body).length === 1) {
-      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--model/--max-runtime/--precheck/--precheck-mode/--for/--spawn/--parent/--thread/--wake.");
+      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--model/--max-runtime/--precheck/--precheck-mode/--watch/--no-watch/--for/--spawn/--parent/--thread/--wake.");
       process.exit(1);
     }
 

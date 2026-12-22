@@ -298,13 +298,13 @@ describe("loadLocalCodexUsageProfiles", () => {
 
 // Existing behaviour, pinned here because `--all` now lists other providers: it passes without this change.
 describe("cast accounts use resolves Claude profiles only (existing behaviour guard)", () => {
-  test("a Codex profile name is not a Claude account", () => {
+  test("a Codex profile name is not a Claude account", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "accounts-use-"));
     const saved = process.env.CODECAST_DIR;
     process.env.CODECAST_DIR = dir;
     try {
       fs.writeFileSync(path.join(dir, "codex-accounts.json"), JSON.stringify({ profiles: { work: { email: "c@x.com", account_id: "acct-9" } } }));
-      expect(() => switchProfile("work")).toThrow(CcAccountError);
+      await expect(switchProfile("work")).rejects.toThrow(CcAccountError);
     } finally {
       if (saved === undefined) delete process.env.CODECAST_DIR;
       else process.env.CODECAST_DIR = saved;

@@ -61,6 +61,8 @@ export interface ExportedConversation {
   git_root?: string | null;
   git_remote_url?: string | null;
   model: string | null;
+  /** `model` is only the person's synced default (codexDefaultModel.ts). */
+  model_default?: boolean;
   message_count: number;
   started_at: string;
   updated_at: string;
@@ -668,10 +670,15 @@ function mapToolName(name: string): string {
   return "shell_command";
 }
 
+/** The instructions every rebuilt transcript carries, which also tell one from Codex's own (codexRebuiltTranscript.ts). */
+export const REBUILT_CODEX_INSTRUCTIONS = "You are Codex, a coding agent.";
+
 export interface GenerateCodexJsonlOptions {
   sessionId?: string;
   /** Where the regenerated session runs. See generatedSessionCwd. */
   cwd?: string;
+  /** The provider the resuming machine's Codex is set to (codexProviderIn): Codex resumes on the one the transcript names. */
+  modelProvider?: string;
 }
 
 export function normalizeCodexCallId(id: string): string {
@@ -699,8 +706,8 @@ export function generateCodexJsonl(
     payload: {
       id: sessionId, timestamp: startTime, cwd,
       originator: "codex_cli_rs", cli_version: "0.94.0", source: "cli",
-      model_provider: "openai",
-      base_instructions: { text: "You are Codex, a coding agent.", source: "built-in" },
+      model_provider: options.modelProvider ?? "openai",
+      base_instructions: { text: REBUILT_CODEX_INSTRUCTIONS, source: "built-in" },
     },
   });
 
@@ -1014,11 +1021,15 @@ export function writePiSession(jsonl: string, sessionId: string, cwd: string, pi
   return { sessionId, filePath };
 }
 
-export function writeCodexSession(jsonl: string, sessionId: string, name?: string, codexHome?: string): { sessionId: string; filePath: string } {
+/**
+ * `codex resume <id>` only finds files named `rollout-*`: any other name answers
+ * "No saved session found". Only an import the app-server opens by path may differ.
+ */
+export function writeCodexSession(jsonl: string, sessionId: string, name = "rollout", codexHome?: string): { sessionId: string; filePath: string } {
   const now = new Date();
   const dateDir = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}`;
   const ts = now.toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const fileName = `${name || "remote"}-${ts}-${sessionId}.jsonl`;
+  const fileName = `${name}-${ts}-${sessionId}.jsonl`;
   const sessionsDir = path.join(codexHome || process.env.CODEX_HOME || path.join(process.env.HOME!, ".codex"), "sessions", dateDir);
   fs.mkdirSync(sessionsDir, { recursive: true });
   const filePath = path.join(sessionsDir, fileName);

@@ -16937,9 +16937,9 @@ function patchMyProfileInDraft(draft: any, patch: MyProfilePatch) {
  */
 function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionAnswerInput): void {
   const row = draft.sessionDecisions[decisionId];
-  // Pending, or an answer on record a person is changing (answerOpenToChange):
-  // the new pick is one more message, naming the answer it replaces.
-  if (!row || (row.status !== "pending" && ("dismiss" in answer || !answerOpenToChange(row)))) return;
+  // Open (pending, or still with its readers, whose people the page lets answer: takesAnswerFrom), or an answer on
+  // record a person is changing (answerOpenToChange): the new pick is one more message, naming the answer it replaces.
+  if (!row || (row.status !== "pending" && row.status !== "checking" && ("dismiss" in answer || !answerOpenToChange(row)))) return;
   const replaced = row.status === "answered" ? decisionAnswerLabel(row, { answer_index: row.answer_index, answer_text: row.answer_text, answer_json: row.answer_json }) : undefined;
   // A typed answer still waiting for its pause must not write the draft back.
   cancelDraftWrite(decisionDraftKey(decisionId));

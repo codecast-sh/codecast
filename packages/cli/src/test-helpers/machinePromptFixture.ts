@@ -17,7 +17,7 @@ import { clientAcceptsBracketedPaste, deliverTextIntoPane, deliveryTimeoutMsFor,
 import { blockAt, functionBlock } from "./sourceRegion";
 import { TmuxDeliveryExhaustedError, TmuxDeliveryJournal, TmuxDeliveryUncertainError, TmuxPaneHeldError } from "../tmuxDeliveryJournal";
 import { DeliveryEchoLedger } from "../deliveryEchoLedger";
-import { canonicalSlashCommand, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
+import { canonicalSlashCommand, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { parseTranscriptFor } from "../parser";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice, parseDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { typedMenuReply, typedPollAnswer } from "../typedPollAnswer";
@@ -35,7 +35,7 @@ import { orcaPane } from "../orca";
 import { unreachableTerminalOf } from "../../../shared/contracts/deliveryHold";
 import { isAccountCopyDialog } from "../accountCopyResume.js";
 import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR } from "../tmuxPaneState.js";
-import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, composerScrolledPastCaret, isClaudeRewindDialog } from "../tmuxPaneState.js";
+import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE, composerScrolledPastCaret, isClaudeRewindDialog } from "../tmuxPaneState.js";
 import * as interactivePrompt from "../interactivePrompt";
 import { planSessionTeardown } from "../sessionProcessMatcher";
 import { planHandoffTarget } from "../planHandoff";
@@ -217,7 +217,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     CLAUDE_OVERPAINTED_RULE, composerScrolledPastCaret,
     // An agent is alive in the pane and it is not a headless run: the unknown-screen path's two questions.
     panePresenceVerdict: async () => "live", paneHeadlessAgent: async () => null,
-    CLAUDE_TURN_STATUS_LINE,
+    CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE,
     CLAUDE_COMPOSER_SCROLLED_ABOVE,
     CLAUDE_COMPOSER_SCROLLED_BELOW,
     log: () => {}, logDelivery: () => {}, logConvexFailure: fail("convex failure"),
@@ -311,7 +311,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     // along: a private one per fixture, so no test reads the machine's.
     tmuxDeliveryJournal: () => (journal ??= new TmuxDeliveryJournal(path.join(directory, "delivery.sqlite"))),
     deliveryEchoLedger: () => (echoes ??= new DeliveryEchoLedger(path.join(directory, "echoes.sqlite"))),
-    stampDeliveryId, withoutDeliveryId, canonicalSlashCommand,
+    stampDeliveryId, stampedFrameOpening, withoutDeliveryId, canonicalSlashCommand,
     parseTranscriptFor,
     selfHealIfTimersStalled: () => {}, assertLegacyDeliveryEnvelope: () => {},
     messagesInFlight: new Map(), conversationDeliveryActive: new Set(), injectedMessageTs,

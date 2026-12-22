@@ -29,6 +29,7 @@ import { runSide, type Skipped, type SnapshotResult, type SyncScope } from "../s
 import { SYNC_SKIP_WORDS, type SyncSkipReason } from "@codecast/shared/contracts";
 import type { Config } from "../../config/types.js";
 import { ParityLedger, parityKey } from "./parity.js";
+import { osUserName } from "../../agentEnv.js";
 
 export const DEFAULT_DAYS = 14;
 /** Above this a folder (not a repository) is reported instead of copied, unless named with --only. */
@@ -352,7 +353,7 @@ const MAC_ONLY_ENV = /^(HOMEBREW_.*|DYLD_.*|SDKROOT|DEVELOPER_DIR|JAVA_HOME|ANDR
  * terminal's) are not mistaken for the person's setup.
  */
 export function loginShellEnvNames(shell = process.env.SHELL || "/bin/bash", home = process.env.HOME || os.homedir()): string[] {
-  const user = os.userInfo().username;
+  const user = osUserName();
   const r = spawnSync("/usr/bin/env", ["-i", `HOME=${home}`, `USER=${user}`, `LOGNAME=${user}`, `SHELL=${shell}`, "TERM=xterm-256color", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", shell, "-lic", "env -0"],
     { encoding: "utf-8", timeout: 20_000, stdio: ["ignore", "pipe", "ignore"], cwd: home });
   return envNames(r.stdout ?? "");

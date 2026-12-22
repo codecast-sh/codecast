@@ -4112,9 +4112,9 @@ cliRoute("/cli/terminal/input", async (ctx, body) => ctx.runMutation(api.termina
 // watchRelay.ts), same lease-in-the-reply shape as the terminal's.
 cliRoute("/cli/browser/frame", async (ctx, body) => ctx.runMutation(api.browserStream.cliPushBrowserFrame, body), { forwardDeviceId: true });
 
-// Image sharing (cast image): upload a screenshot/image to storage, then
-// resolve its stable public /api/storage/<uuid> URL for inline embedding in
-// message markdown and cast-canvas blocks. Same generic mutations as above.
+http.route({ path: "/cli/images/upload", method: "POST", handler: lazyHttp(async () => (await import("./images")).upload) });
+cliRoute("/cli/images/remove", (ctx, body) => ctx.runMutation(internal.images.remove, body));
+cliRoute("/cli/images/owned", (ctx, body) => ctx.runQuery(internal.images.owned, body));
 cliRoute("/cli/images/upload-url", async (ctx, body) => ctx.runMutation(api.images.generateUploadUrl, body));
 cliRoute("/cli/images/url", async (ctx, body) => ({ url: await ctx.runQuery(api.images.getImageUrl, body) }));
 

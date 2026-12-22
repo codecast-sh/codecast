@@ -1,16 +1,17 @@
 import { foreignTaskSource } from "@codecast/shared/tasks";
 import { nodeIcon, presenterReturnBody } from "./runnerText";
-import { CONTINUE_BANNER_KINDS, FOREIGN_TEXT_CAPS, capForeignText, escapeForeignControlChars, inlineForeignText, fromConvexAgentType, toConvexAgentType, resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
+import { CONTINUE_BANNER_KINDS, isHibernated, FOREIGN_TEXT_CAPS, capForeignText, escapeForeignControlChars, inlineForeignText, fromConvexAgentType, toConvexAgentType, resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { splitReviewNote } from "./reviewNote";
 import { definitionLaunchFlags } from "../agentLaunch.js";
 import { CHEAP_MODEL } from "@codecast/shared/contracts/modelOptions";
 import { NO_CAUSE_HISTORY } from "@codecast/shared/contracts/causeHistory";
-import { matchGateChoice, ownWordsOf } from "@codecast/shared/contracts/gateReply";
+import { gateEdgeChoices, gateEdgeKey, matchGateChoice, ownWordsOf, parseGateEdgeLabel } from "@codecast/shared/contracts/gateReply";
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
 import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
 import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { ParkedClock, taskWaiting } from "./parkedClock.js";
+import { asleepOnItsWait, DEAD_WAIT_WAKE, DeadWait, handFinished, newestSendSince, revivedInTime } from "./asleepHand.js";
 import { fileMachineStop } from "./machineOwner.js";
 import { HandWatch, handTimeouts, steadyTail } from "./handWatch.js";
 import { diskFullFailReason, requeueAfterDiskFull } from "../diskFull.js";
@@ -37,7 +38,7 @@ import { buildNodePrompt, expandAgentPrompt, expandPromptVars, presentsDecision,
 import { writeSubagentFiles } from "./subagents";
 import * as fs from "fs";
 import * as path from "path";
-import { extractKey, promptUser, waitForEnter } from "./localGate";
+import { promptUser, waitForEnter } from "./localGate";
 import { noteSinceAnswer, reaskSince, withoutReask } from "./reaskSince";
 import { c } from "../colors.js";
 import { cliFetch } from "../cliHttp.js";
@@ -780,9 +781,9 @@ async function waitOnStation(
   // finds it retired, and the station starts anew.
   const left = !subject ? options.resumed?.hands[node.id] ?? null : null;
   if (options.resumed) delete options.resumed.hands[node.id];
-  const leftRow = left ? ((await cliCall(options, "/cli/inbox", { session_ids: [left], show_all: true, limit: 5 }))?.sessions || []).find((r: any) => r.id === left) : null;
+  const leftRow = left ? await readHandRow(left, options) : null;
   let reattach = !!leftRow && !leftRow.is_killed;
-  if (reattach && !leftRow.is_live && !handFinished(leftRow) && !(await revivedInTime(left!, options))) {
+  if (reattach && !leftRow.is_live && !handFinished(leftRow) && !asleepOnItsWait(leftRow) && !(await revivedInTime(() => readHandRow(left!, options), options))) {
     console.log(`${c.yellow}  ${context[`${node.id}.session_id`] || left!.slice(0, 7)} died with the last runner and was not revived; starting ${node.id} again${c.reset}`);
     await cliCall(options, "/cli/sessions/kill", { session: left });
     reattach = false;
@@ -893,6 +894,22 @@ async function waitOnStation(
   const clock = new ParkedClock(startMs);
   const watch = new HandWatch(clock, handTimeouts(node, options));
   let lastCount = -1;
+  let heldAsleep = false;
+  const deadWait = new DeadWait({
+    wake: (id) => cliCall(options, "/cli/messages/send", { to: conversationId, ...(options.runSession ? { from: options.runSession } : {}), body: DEAD_WAIT_WAKE, wake: true, client_id: `run:${options.runId}:${node.id}:${id}` }),
+    sends: async () => options.runSession ? await cliCall(options, "/cli/messages/status", { to: conversationId, from: options.runSession }) : null,
+    kill: () => cliCall(options, "/cli/sessions/kill", { session: conversationId }),
+  }, options.reviveGraceMs);
+  // One hold for a hand waiting on its own dormant pin: never quiet, and its clock stopped while its task waits.
+  const holdDormant = async (row: any) => {
+    heldAsleep = asleepOnItsWait(row, "dormant");
+    if (!heldDormant) console.log(`${c.dim}  ${shortId}: pinned dormant, waiting for its wake${c.reset}`);
+    heldDormant = true;
+    watch.active();
+    askedOnce = false;
+    const waiting = await taskWaiting((route, body) => cliCall(options, route, body), options.taskId);
+    if (waiting && clock.park()) console.log(`${c.dim}  ${shortId}: its task waits (${waiting}); the node's clock stops until it clears${c.reset}`);
+  };
   let over: string | null = null;
   while (!(over = watch.over())) {
     await new Promise(r => setTimeout(r, handPollIntervalMs(Date.now() - startMs, options.pollIntervalMs)));
@@ -918,6 +935,7 @@ async function waitOnStation(
       continue;
     }
     const state: string = subject ? subject.turn.state(row) : row.work_state || "idle";
+    if (row.is_live || isHibernated(row)) deadWait.back();
     if (row.is_live) wasLive = true;
     // A transcript that moved or a working status is work, and so is a wait the hand declared: its background work
     // still running (waiting), its own dormant pin (heldDormant, below), or a daemon gone dark under it. Those are held
@@ -959,6 +977,9 @@ async function waitOnStation(
       }
       continue;
     }
+    // Still parked, it has not answered, whatever its pin reads now: a person's reply takes that down at once.
+    if (heldAsleep && asleepOnItsWait(row, "dormant")) { await holdDormant(row); continue; }
+    heldAsleep = false;
     // A hand seen live that now reads not live, neither killed nor
     // hibernated, has a daemon that went quiet: its heartbeat lapsed, and the
     // row reads stopped and needs_input on that alone. That is the daemon's
@@ -973,6 +994,11 @@ async function waitOnStation(
     if (dark && !handFinished(row)) {
       if (lastState !== "dark") console.log(`${c.dim}  ${shortId}: its daemon has gone quiet, waiting for it to report again${c.reset}`);
       lastState = "dark";
+      if (await deadWait.gone(row, heldDormant)) {
+        context["last_error"] = `hand ${shortId} at ${node.id} died while it waited on its own dormant pin and did not come back when woken`;
+        context["station_dead"] = node.id;
+        return "failure";
+      }
       watch.active();
       askedOnce = false;
       continue;
@@ -1045,9 +1071,8 @@ async function waitOnStation(
       : undefined;
     // A row that reads dormant on the hand's own dormant pin is the wait it declared, held as the settled read is (below).
     if (restPin?.status === "dormant" && !row.awaiting_input && !row.blocked_on) {
-      if (!heldDormant) console.log(`${c.dim}  ${shortId}: pinned dormant, waiting for its wake${c.reset}`);
-      heldDormant = true;
-      watch.active();
+      await holdDormant(row);
+      continue;
     }
     const settled = state === "done" || state === "needs_input" || (!!subject && state === "dormant") || row.is_killed || (wasLive && !row.is_live)
       || restPin?.status === "done";
@@ -1092,13 +1117,8 @@ async function waitOnStation(
       person = { at: pinned?.at, count: row.message_count ?? 0, shown: true, task: true };
       continue;
     }
-    if (!subject && pinned?.status === "dormant" && state !== "done" && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
-      if (!heldDormant) console.log(`${c.dim}  ${shortId}: pinned dormant, waiting for its wake${c.reset}`);
-      heldDormant = true;
-      watch.active();
-      askedOnce = false;
-      const waiting = await taskWaiting((route, body) => cliCall(options, route, body), options.taskId);
-      if (waiting && clock.park()) console.log(`${c.dim}  ${shortId}: its task waits (${waiting}); the node's clock stops until it clears${c.reset}`);
+    if (!subject && pinned?.status === "dormant" && (state !== "done" || asleepOnItsWait(row, pinned.status)) && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
+      await holdDormant(row);
       continue;
     }
     // A reviewer that left no verdict is asked once to finish before it settles (verdictAsk.ts).
@@ -1217,17 +1237,13 @@ async function briefDeliveredAt(options: RunOptions, subject: Subject & { sentAt
   if (!options.runSession) return null;
   const read = await cliCall(options, "/cli/messages/status", { to: subject.conversationId, from: options.runSession });
   if (!Array.isArray(read?.sends)) return null;
-  // Server time against this machine's: a minute's grace either way, and the newest send is the brief.
-  const send = (read.sends as Array<{ created_at: number; status: string; delivered_at?: number }>)
-    .filter((x) => x.created_at >= subject.sentAt - 60_000)
-    .sort((a, b) => b.created_at - a.created_at)[0];
+  const send = newestSendSince(read.sends, subject.sentAt); // the newest send is the brief
   if (!send) return null;
   if (send.status === "delivered" && typeof send.delivered_at === "number") return send.delivered_at;
   return send.status === "pending" || send.status === "injected" ? "pending" : null;
 }
 
-// How far the server's clock may lag this machine's when a pin's time is read against a time taken here.
-const CLOCK_SKEW_MS = 2_000;
+const CLOCK_SKEW_MS = 2_000; // how far the server's clock may lag this machine's when a pin's time is read against one taken here
 
 // Agent statuses of a hand inside a turn: whatever its row's work_state says, it is at work (a subject has not
 // answered yet, and no hand is quiet).
@@ -1246,27 +1262,9 @@ async function handedOff(options: RunOptions): Promise<boolean> {
   return String(task?.status || "") === "in_review" && !!task?.execution_status;
 }
 
-// The watchdog revives a hand that died mid-work on its first pass after a
-// reboot, five minutes apart and three a pass, station hands first.
-const REVIVE_GRACE_MS = 20 * 60_000;
-
-/** Whether a hand that died with the last runner comes back (live, or done) within the grace. */
-async function revivedInTime(conversationId: string, options: RunOptions): Promise<boolean> {
-  const until = Date.now() + (options.reviveGraceMs ?? REVIVE_GRACE_MS);
-  const pollInterval = options.pollIntervalMs ?? 10_000;
-  while (Date.now() < until) {
-    await new Promise(r => setTimeout(r, pollInterval));
-    const row = ((await cliCall(options, "/cli/inbox", { session_ids: [conversationId], show_all: true, limit: 5 }))?.sessions || []).find((r: any) => r.id === conversationId);
-    if (row?.is_killed) return false;
-    if (row?.is_live || handFinished(row)) return true;
-  }
-  return false;
-}
-
-/** A hand that finished: it reads done, or it pinned done and files dormant only because something it holds (a
- *  routine run, a blocked task) keeps it parked (classifyWorkState's doneRest). */
-function handFinished(row: any): boolean {
-  return row?.work_state === "done" || (row?.work_state === "dormant" && row?.thread_state_status === "done");
+/** The inbox row of one of the run's sessions, or undefined when the read does not list it. */
+async function readHandRow(conversationId: string, options: RunOptions): Promise<any> {
+  return ((await cliCall(options, "/cli/inbox", { session_ids: [conversationId], show_all: true, limit: 5 }))?.sessions || []).find((r: any) => r.id === conversationId);
 }
 
 /** How long a presenter sent back its brief has to come back for it before a fresh hand presents instead. */
@@ -1278,7 +1276,7 @@ async function presenterBack(conversationId: string, since: number | null, optio
   const until = Date.now() + (options.presenterGraceMs ?? PRESENTER_GRACE_MS);
   const pollInterval = options.pollIntervalMs ?? 10_000;
   for (;;) {
-    const row = ((await cliCall(options, "/cli/inbox", { session_ids: [conversationId], show_all: true, limit: 5 }))?.sessions || []).find((r: any) => r.id === conversationId);
+    const row = await readHandRow(conversationId, options);
     if (row?.is_killed) return false;
     if (row?.is_live) return true;
     const pinned = await cliCall(options, "/cli/sessions/state/get", { session: conversationId });
@@ -1292,7 +1290,7 @@ async function presenterBack(conversationId: string, since: number | null, optio
  *  taken back, so the fresh hand's card is the only one its gate can adopt. */
 async function retirePresenter(conversationId: string, shortId: string, options: RunOptions): Promise<void> {
   console.log(`${c.yellow}  ${shortId} did not come back for its brief; a fresh hand presents${c.reset}`);
-  const row = ((await cliCall(options, "/cli/inbox", { session_ids: [conversationId], show_all: true, limit: 5 }))?.sessions || []).find((r: any) => r.id === conversationId);
+  const row = await readHandRow(conversationId, options);
   await cliCall(options, "/cli/sessions/kill", { session: conversationId });
   const listed = row?.session_id ? await cliCall(options, "/cli/decide", { action: "ls", session_id: row.session_id }) : null;
   for (const d of listed?.decisions ?? []) {
@@ -1492,7 +1490,7 @@ async function executeHumanGate(
   const outEdges = graph.edges.filter(e => e.from === node.id);
   const choices = outEdges
     .filter(e => e.label)
-    .map((e, i) => ({ key: extractKey(e.label!), label: e.label!, target: e.to }));
+    .map((e, i) => ({ key: gateEdgeKey(e.label!), label: e.label!, target: e.to }));
 
   if (choices.length === 0) {
     // No labeled choices, just wait for enter
@@ -1520,16 +1518,9 @@ async function executeHumanGate(
   }
 }
 
-// An edge out of a gate is an option (the-line.md L4): "[A] Approve :: what
-// happens if chosen". The key is the bracketed letter, the label follows,
-// the description follows "::". The label keeps its key so the run's
-// gate_choices mirror reads as before; the server strips it for the option.
-export function parseGateEdgeLabel(label: string): { key: string; label: string; description?: string } {
-  const sep = label.indexOf("::");
-  const head = (sep >= 0 ? label.slice(0, sep) : label).trim();
-  const description = sep >= 0 ? label.slice(sep + 2).trim() : "";
-  return { key: extractKey(head), label: head, ...(description ? { description } : {}) };
-}
+// An edge out of a gate is an option (shared contracts/gateReply.ts parseGateEdgeLabel, which the server reads a run's
+// pinned graph with too). The label keeps its key so the run's gate_choices mirror reads as before.
+export { parseGateEdgeLabel };
 
 export { gateDoc };
 
@@ -1606,9 +1597,8 @@ async function executeRemoteHumanGate(
   options: RunOptions
 ): Promise<NodeOutcome> {
   const outEdges = graph.edges.filter(e => e.from === node.id);
-  const choices = outEdges
-    .filter(e => e.label)
-    .map((e) => ({ ...parseGateEdgeLabel(e.label!), target: e.to }));
+  // The one reading of a gate's edges, which the server reads the run's pinned graph with too (convex pinnedGateChoices).
+  const choices = gateEdgeChoices(graph.edges, node.id);
   const payload = gatePayload(node, graph, context);
   // A resumed run never asks again what its gate already asked: an answer
   // that came while nothing drove the run is taken as given, and a gate

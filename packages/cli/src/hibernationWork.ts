@@ -69,10 +69,10 @@ export class HibernationWorkScan {
       if (row.type === "user" && block.type === "tool_result") {
         const text = typeof block.content === "string" ? block.content : Array.isArray(block.content)
           ? block.content.map((part: { text?: string }) => part?.text ?? "").join("\n") : "";
-        const started = openTaskStart(text);
-        if (started && !earlierProcess) this.open.add(started.id);
         // The row's toolUseResult describes its one tool result.
         const toolUseResult = results === 1 && row.toolUseResult && typeof row.toolUseResult === "object" ? row.toolUseResult as Record<string, unknown> : undefined;
+        const started = openTaskStart(text, toolUseResult);
+        if (started && !earlierProcess) this.open.add(started.id);
         let settled = false;
         if (block.tool_use_id && this.agentCalls.has(block.tool_use_id) && !started) {
           const spawned = text.match(/^\s*Spawned successfully\b/) && text.match(/^name: (\S+)$/m)?.[1];

@@ -120,6 +120,18 @@ describe("matcher", () => {
     expect(redactWithMatcher("short1 development 12345678", m)).toBe("short1 development 12345678");
   });
 
+  test("the word a program writes for a missing value is no secret, whoever stored it", () => {
+    const m = buildMatcher([{ value: "undefined", name: "zz-key", vault: true }, { value: "[object Object]", name: "TOKEN" }]);
+    expect(m.size).toBe(0);
+    expect(redactWithMatcher("write CONNECT_TIMEOUT undefined:undefined", m)).toBe("write CONNECT_TIMEOUT undefined:undefined");
+  });
+
+  test("a bare site address under a credential's name is configuration; one with a path, query or login is not", () => {
+    const kept = (url: string) => buildMatcher(collectFromDotenv(`BETTER_AUTH_URL=${url}`)).size;
+    for (const url of ["https://app.acme.dev", "http://localhost:3000/"]) expect(kept(url)).toBe(0);
+    for (const url of ["https://hooks.acme.dev/T0/x9Kq2", "https://app.acme.dev/?k=x9Kq2", "https://ana:x9Kq2-pw7@app.acme.dev"]) expect(kept(url)).toBeGreaterThan(0);
+  });
+
   test("idempotent, and through redactSecrets", () => {
     setKnownValuesForTest([{ value: "opaque-Pw-7731xyz", name: "DB_PASS" }]);
     const once = redactSecrets("connect with opaque-Pw-7731xyz now");
@@ -218,6 +230,9 @@ describe("store", () => {
     const store = new KnownValueStore({ home, configDir, env: () => ({}), cwds: () => cwds });
     try {
       store.rebuild();
+      // Only the first listing is guaranteed synchronous. A slow read defers
+      // subsequent directories, so track the immediate redaction fixture first.
+      store.trackCwd(cwds[7]);
       for (const cwd of cwds) store.trackCwd(cwd);
       // One listing per new directory, not one per directory per new cwd (was 45,150).
       expect(lists.mock.calls.length).toBeLessThanOrEqual(cwds.length);

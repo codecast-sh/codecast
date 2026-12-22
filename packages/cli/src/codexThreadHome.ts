@@ -20,6 +20,7 @@ import { randomBytes } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { codexHomeOfKind } from "./codexProfileInventory.js";
+import { keyedSerial } from "./invalidateSync.js";
 import { recordedCodexPin } from "./codexTurnRecovery.js";
 import { resolveCodexProfile, type CodexProfileServer, type ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import type { CodexHomePin, ProfileHomeKind } from "./profileShared.js";
@@ -62,11 +63,17 @@ async function removeStaleParts(target: string): Promise<void> {
   } catch {}
 }
 
+/** One copy at a time per target file: rehydrate and a delivery can copy the same
+ *  thread at once in one process. Checking the size and replacing the file are
+ *  separate steps, so a slower copy would otherwise put its older bytes over a
+ *  rollout Codex has already resumed from and added to. */
+const oneCopyAtATime = keyedSerial();
+
 /** Copies the thread's rollout files from one home to another, keeping their
  *  place under sessions/. A rollout only grows, so a copy already there is
- *  replaced only by a longer one. Returns how many files were copied. A file
- *  that cannot be copied leaves the thread where it was and is logged with the
- *  error code (no path). */
+ *  replaced only by a longer one. Returns how many files were copied
+ *  (0 when the target already holds them). A file that cannot be copied leaves
+ *  the thread where it was and is logged with the error code (no path). */
 export async function copyThreadRollouts(fromHome: string, toHome: string, threadId: string, log?: Log): Promise<number> {
   if (!THREAD_ID.test(threadId) || path.resolve(fromHome) === path.resolve(toHome)) return 0;
   const from = path.join(fromHome, "sessions");
@@ -75,16 +82,18 @@ export async function copyThreadRollouts(fromHome: string, toHome: string, threa
     const source = path.join(from, name);
     const target = path.join(toHome, "sessions", name);
     try {
-      const size = (await fs.promises.stat(source)).size;
-      const had = await fs.promises.stat(target).then((s) => s.size, () => -1);
-      if (had >= size) continue;
-      await fs.promises.mkdir(path.dirname(target), { recursive: true });
-      await removeStaleParts(target);
-      // Unique per copy: rehydrate and a delivery can copy the same thread at once in one process.
-      const part = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.part`;
-      await fs.promises.copyFile(source, part);
-      await fs.promises.rename(part, target);
-      copied++;
+      const replaced = await oneCopyAtATime(path.resolve(target), async () => {
+        const size = (await fs.promises.stat(source)).size;
+        const had = await fs.promises.stat(target).then((s) => s.size, () => -1);
+        if (had >= size) return false;
+        await fs.promises.mkdir(path.dirname(target), { recursive: true });
+        await removeStaleParts(target);
+        const part = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.part`;
+        await fs.promises.copyFile(source, part);
+        await fs.promises.rename(part, target);
+        return true;
+      });
+      if (replaced) copied++;
     } catch (err) {
       log?.(`[codex-thread-home] could not copy rollout for thread ${threadId.slice(0, 8)}: ${(err as NodeJS.ErrnoException).code ?? "error"}`);
     }

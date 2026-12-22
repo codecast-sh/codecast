@@ -70,4 +70,19 @@ export const accountPoolTables = {
   })
     .index("by_email_day", ["email", "day_start"])
     .index("by_email_user_day", ["email", "user_id", "day_start"]),
+
+  // When the last account recovery pass started, per machine (no device_id: the
+  // person's own pass). A check that came due before it has nothing left to
+  // answer (lib/recoveryPass.ts).
+  recovery_passes: defineTable({
+    user_id: v.id("users"),
+    device_id: v.optional(v.string()),
+    started_at: v.number(),
+    // Skipped rows yield their place only for the current set of follow-ups.
+    turns: v.optional(v.array(v.object({
+      id: v.id("conversations"), at: v.number(), skipped: v.optional(v.boolean()),
+      command_id: v.optional(v.id("daemon_commands")),
+      account: v.optional(v.string()), reset_at: v.optional(v.number()),
+    }))),
+  }).index("by_user_device", ["user_id", "device_id"]),
 };

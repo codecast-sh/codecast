@@ -77,9 +77,18 @@ test.skipIf(process.platform !== "darwin")("writer updates only the scoped item,
   ]);
   sync.mockClear();
   sync.mockImplementation(((_cmd: string, args: string[]) => {
-    if (args[0] === "find-generic-password") throw new Error("missing item");
+    if (args[0] === "find-generic-password") throw Object.assign(new Error("missing item"), { status: 44 });
     return "";
   }) as any);
   writeActiveCredential("new-credential");
   expect(sync.mock.calls[1]![1]).toEqual(["add-generic-password", "-U", "-a", "test-user", "-s", item.service, "-w", "new-credential"]);
+});
+
+test.skipIf(process.platform !== "darwin")("an account lookup timeout never creates another login item", () => {
+  const sync = spyOn(proc, "execFileSync").mockImplementation(() => {
+    throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  });
+  spies.push(sync);
+  expect(() => writeActiveCredential("test-credential")).toThrow("timed out");
+  expect(sync).toHaveBeenCalledTimes(1);
 });

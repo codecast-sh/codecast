@@ -458,10 +458,10 @@ function resolveDefault(options: any, optionCount: number | undefined): number |
 }
 
 /** Why a write to a decision that is not open was refused. A resolved row answers the attempt itself, so the agent learns the
- *  verdict instead of a bare "cannot change"; a card still with its readers has no answer yet, so nothing was recorded. */
+ *  verdict instead of a bare "cannot change"; a card still with its readers refused someone it does not ask, so nothing was recorded. */
 export function notOpenMessage(result: Pick<DecisionRow, "status"> & Partial<DecisionRow>): string {
   if (result.status === "checking") {
-    return "This decision is still with its readers, so nobody can answer it yet and nothing was recorded. Send your direction to the session that asked it (cast decide show names it), or answer once the card reaches its people.";
+    return "This decision is still with its readers, and until they pass it only the people it asks can answer it, so nothing was recorded. Send your direction to the session that asked it (cast decide show names it), or have one of its people answer it.";
   }
   return `This decision is already ${describeResolution(result as DecisionRow)}. Act on that answer; it is in the conversation.`;
 }

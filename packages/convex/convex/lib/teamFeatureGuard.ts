@@ -130,3 +130,16 @@ export function gatedSnippetAvailability(teams: Array<Doc<"teams"> | null>): Rec
 export function canUseTeamSessions(ctx: DbCtx, teamId: Id<"teams"> | null | undefined): Promise<boolean> {
   return teamHasFeature(ctx, teamId, "team_sessions");
 }
+
+/** A personal role can still have Org through another team that stayed on. */
+export async function workspaceOrgEnabledBefore(
+  ctx: DbCtx,
+  role: Pick<Doc<"org_roles">, "team_id" | "scope_user_id">,
+  before: number,
+): Promise<boolean> {
+  if (before === Infinity) return workspaceHasFeature(ctx, { team_id: role.team_id, user_id: role.scope_user_id }, "org");
+  const teams: Array<Doc<"teams"> | null> = role.team_id
+    ? [await ctx.db.get(role.team_id)]
+    : role.scope_user_id ? await userTeams(ctx, role.scope_user_id) : [];
+  return workspaceFeatureEnabled(teams.filter((team) => (team?.org_enabled_at ?? 0) < before), role.team_id, "org");
+}

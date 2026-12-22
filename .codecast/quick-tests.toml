@@ -1,0 +1,19 @@
+# .codecast/quick-tests.toml: tests Land runs itself on a change, and on each
+# batch as it stacks it, before it asks CI (packages/cli/src/workflow/quickTests.ts).
+# A change that fails one goes back to its session at once, and one waiting
+# behind another stays out of the batch, so a change one over a fixed limit no
+# longer turns a whole batch red. Land reads this file from main.
+#
+# A test belongs here when a change that passed its own CI can fail it on a
+# newer main, it takes seconds, and it runs from the repo's top in a tree with
+# nothing installed (hence the ./ paths: `bun test` inside packages/convex loads
+# a preload that needs the install). CI runs these tests too: one that cannot
+# run here blames nobody.
+
+[[test]]
+name = "max lines"
+run = "bun test ./packages/shared/ratchet/maxLines.ratchet.test.ts"
+
+[[test]]
+name = "convex entry closure"
+run = "bun test ./packages/convex/convex/entryClosure.test.ts"
