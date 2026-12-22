@@ -362,6 +362,7 @@ export async function loginFor(namer: Namer, login: string, sharer: PersonRow): 
   return (await namer.address(sharer)) ? login : namer.name(sharer);
 }
 
-/** What a row kept as the author's address, for a reader: nothing once the author hides it, unless the reader is the author. */
-export const keptAddress = (stored: string | null | undefined, authorId: unknown, hiding: Set<string>, readerId?: unknown): string | null =>
-  stored && !(authorId && hiding.has(String(authorId)) && String(authorId) !== String(readerId)) ? stored : null;
+/** What a row kept as the author's address, for a reader: nothing once the author hides it, unless the reader is the author.
+ *  A row with no author id (typed without signing in) is matched by the address itself against `hidingByAddress`. */
+export const keptAddress = (stored: string | null | undefined, authorId: unknown, hiding: Set<string>, readerId?: unknown, hidingByAddress?: Set<string>): string | null =>
+  stored && !(authorId ? hiding.has(String(authorId)) && String(authorId) !== String(readerId) : hidingByAddress?.has(stored)) ? stored : null;
