@@ -139,3 +139,11 @@ export function localFunctionsIn(defs: Def[]): ts.FunctionLikeDeclaration[] | nu
   }
   return out.length ? out : null;
 }
+
+// Names ending like an address that are settings or index names, not addresses.
+const NOT_ADDRESSES = new Set(["hide_email", "match_people_by_email", "by_email"]);
+
+/** A property name that holds an address: `email`, and a stored copy such as `author_email` or `alternate_emails`. */
+export function isAddressName(name: string): boolean {
+  return !NOT_ADDRESSES.has(name) && (name === "email" || /_emails?$/.test(name));
+}

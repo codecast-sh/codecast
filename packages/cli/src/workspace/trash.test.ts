@@ -168,11 +168,12 @@ test("the host sweep uses the platform's priority tool, and a failure other than
   expect(fs.existsSync(old)).toBe(true);
 });
 
+// The machine may keep a background-priority rm waiting while it is busy, for longer than a test's default 5 s.
 test("the real low priority command deletes a tree on this machine", async () => {
   const tree = makeTree("alpha");
   await removeAtLowPriority([tree]);
   expect(fs.existsSync(tree)).toBe(false);
-});
+}, 60_000);
 
 test("a background delete hands one tree to the platform's priority tool, and deletes it in this process when the tool is missing", async () => {
   for (const [platform, tool] of [["linux", "ionice"], ["darwin", "taskpolicy"]] as const) {
