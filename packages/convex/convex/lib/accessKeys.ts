@@ -411,6 +411,18 @@ export async function reviveForWrite<C extends { _id: any; temporary_expired_at?
   return ((await ctx.db.get(conv._id)) as C | null) ?? conv;
 }
 
+// The rule Delete now's message check stands on: at one `transcript_revision` a conversation's `message_count` only ever grows. A press
+// names the count and the revision its window saw, so an equal count at an equal revision means no row came and none went. A removal
+// beside as many additions leaves the count where it was and, when everything it touched sits outside the tail the press signs,
+// nothing else moves, so every write that takes a message row away from a conversation that lives on raises the revision in the same
+// patch. Those writers are the banner supersession (the single message path and the batch path) and deleteMessagesByUuid, and each
+// builds its count through this. A reading window already refetches its snapshot when the revision moves
+// (hooks/useConversationMessages), so a raised revision costs each open window one page read, which writes nothing.
+// Here rather than in a leaf of its own, because messages.ts loads this file already and a new file would grow its static closure.
+export function messageCountPatch(conversation: { transcript_revision?: number }, count: number, removed: number): { message_count: number; transcript_revision?: number } {
+  return removed > 0 ? { message_count: Math.max(0, count - removed), transcript_revision: (conversation.transcript_revision ?? 0) + 1 } : { message_count: count };
+}
+
 // The short ids of tasks (`ct-`) and plans (`pl-`) a person's words name. messages.addMessage appends the session to any
 // task or plan a user message names (and makes it permanent), and the delete's last check (lib/temporaryFullTrace) reads
 // the session's own words for the same ids, so both use one pattern. Here rather than in a leaf of their own, because

@@ -1,7 +1,7 @@
 // A Delete now names the count and the revision of the transcript its window saw, plus the tail of the newest rows. A row that came or
 // went behind the tail (one message dated ahead by a machine with a fast clock leaves the tail holding only that message) is seen only
 // through those two numbers, so one rule must hold: at one transcript_revision the count only grows, and every write that takes a row
-// away raises the revision (messages.ts noteRowsRemoved). Each path below removes rows beside new rows, so the count ends where it was.
+// away raises the revision (lib/accessKeys messageCountPatch). Each path below removes rows beside new rows, so the count ends where it was.
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { HOUR, convOf, phase, pressNow, seen, setup, temporary, type World } from "./temporarySessions.testkit";
