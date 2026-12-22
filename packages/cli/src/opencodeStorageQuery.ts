@@ -196,6 +196,9 @@ function shellPart(data: Json, id: string): Json {
   return out;
 }
 
+/** What a failed message's own error banner adds to that message's id. */
+const FAILED_SUFFIX = "_failed";
+
 /**
  * Convert one session's 2.x rows. `messages` come in `seq` order and `parts` in `message_id, ordinal` order.
  * `legacySummaryIds` maps a compaction message's id to the id its summary had as a 1.x message, from a database that
@@ -272,7 +275,7 @@ export function convertV2Rows(
         // got as far as writing output is its own message after it.
         push(row.id, info, bodies);
         // A person who stopped the turn sees the output end there, as in 1.x: that is no failure to report.
-        if (failed.name !== "aborted") pending = banner(`${row.id}_failed`, millis(data.time?.completed) ?? created, failed);
+        if (failed.name !== "aborted") pending = banner(`${row.id}${FAILED_SUFFIX}`, millis(data.time?.completed) ?? created, failed);
       } else {
         pending = { id: row.id, info };
       }
@@ -473,6 +476,19 @@ function legacySummaryIds(db: OpencodeSql, sessionId: string): Map<string, strin
     if (typeof row.parent === "string") ids.set(row.parent, row.id);
   }
   return ids;
+}
+
+/**
+ * The id OpenCode 2.x knows for a message id a synced conversation holds. The ids codecast shows differ from the
+ * store's in two places (see convertV2Rows): a compaction summary kept under the id its 1.x summary message had, and a
+ * failed message's error banner (`<id>_failed`). Any other id is the store's own and comes back unchanged. Read-only: it
+ * reads the old tables, when the file still has them, the way the conversion does.
+ */
+export function opencodeV2MessageId(db: OpencodeSql, sessionId: string, heldId: string): string {
+  if (hasV1(opencodeStoreKind(db))) {
+    for (const [compactionId, legacyId] of legacySummaryIds(db, sessionId)) if (legacyId === heldId) return compactionId;
+  }
+  return heldId.endsWith(FAILED_SUFFIX) ? heldId.slice(0, -FAILED_SUFFIX.length) : heldId;
 }
 
 /** One session as the `opencode export` JSON, from whichever table set holds it, or null when neither does. Throws
