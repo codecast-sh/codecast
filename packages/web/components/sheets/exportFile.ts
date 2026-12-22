@@ -6,6 +6,9 @@ import type { MutableRefObject } from "react";
 import { a1, betweenOf, cellNum, displayFormat, formatValue, isError, rectA1, styleOf, type Rect, type SheetModel, type Workbook } from "./sheetCore";
 import type { LiveExport } from "../live/registry";
 import type { SheetState } from "./sheetActions";
+import { PALETTE_HEX } from "./paletteHex";
+
+export { PALETTE_HEX };
 
 /** What the shell's download menu offers for a sheet, read from the live state when chosen. */
 export function sheetExports(S: MutableRefObject<SheetState>): LiveExport[] {
@@ -88,19 +91,6 @@ export function excelFormula(f: string): string {
     )
     .join("");
 }
-
-/** The palette as Excel colors (ARGB): fills are a light tint, text the full color. */
-export const PALETTE_HEX: Record<string, { fill: string; text: string }> = {
-  red: { fill: "FFF4CCCC", text: "FFDC322F" },
-  orange: { fill: "FFFCE5CD", text: "FFCB4B16" },
-  yellow: { fill: "FFFFF2CC", text: "FFB58900" },
-  green: { fill: "FFD9EAD3", text: "FF859900" },
-  cyan: { fill: "FFD0E8EA", text: "FF2AA198" },
-  blue: { fill: "FFCFE2F3", text: "FF268BD2" },
-  violet: { fill: "FFD9D2E9", text: "FF6C71C4" },
-  magenta: { fill: "FFEAD1DC", text: "FFD33682" },
-  gray: { fill: "FFEEEEEE", text: "FF657B83" },
-};
 
 /** The workbook's cell styles, made as cells ask for them: bold, text color, fill and date, in any mix. */
 class XlsxStyles {
