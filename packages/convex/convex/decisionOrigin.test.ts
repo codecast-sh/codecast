@@ -23,6 +23,12 @@ const conv = (user: any, sid: string, title: string, at: number, extra: Record<s
   is_private: true, status: "active", project_path: "/repo", ...extra,
 });
 
+/** A message a person wrote, with the send-log row the server writes beside it (lib/userSend). */
+async function says(ctx: any, user: any, conversation_id: any, content: string, timestamp: number, log: Record<string, unknown> = {}) {
+  const message_id = await ctx.db.insert("messages", { conversation_id, role: "user", content, timestamp, nav_prompt: true });
+  await ctx.db.insert("user_sends", { user_id: user, conversation_id, message_id, timestamp, words: 3, text: content, clipped: false, ...log });
+}
+
 async function seed() {
   const t = convexTest(schema, allModules);
   backends.push(t);
@@ -32,7 +38,7 @@ async function seed() {
     await ctx.db.insert("api_tokens", { user_id: ana, token_hash: await hashToken(TOKEN), name: "cli", created_at: now, last_used_at: now } as any);
     // Ana drives the root session; it spawns a worker that asks.
     const root = await ctx.db.insert("conversations", conv(ana, "sess-root", "Pricing work", now - 60_000) as any);
-    await ctx.db.insert("messages", { conversation_id: root, role: "user", content: "Make the pricing page say the annual plan is 20% off, and ask me before it ships.", timestamp: now - 50_000, nav_prompt: true } as any);
+    await says(ctx, ana, root, "Make the pricing page say the annual plan is 20% off, and ask me before it ships.", now - 50_000);
     await ctx.db.insert("messages", { conversation_id: root, role: "assistant", content: "On it.", timestamp: now - 49_000 } as any);
     // A machine-delivered line after the spawn is never the person's words.
     await ctx.db.insert("messages", { conversation_id: root, role: "user", content: '<session-message from="jx1">done</session-message>', timestamp: now - 10_000, nav_prompt: true } as any);
@@ -108,7 +114,7 @@ test("with no person's words, the task's body is the source only for a viewer th
   const { t, id, ana, root, worker } = await seed();
   await t.run(async (ctx: any) => {
     // Nothing typed anywhere: the root's only prompt is gone.
-    for (const m of await ctx.db.query("messages").collect()) await ctx.db.delete(m._id);
+    for (const m of [...(await ctx.db.query("messages").collect()), ...(await ctx.db.query("user_sends").collect())]) await ctx.db.delete(m._id);
     const task = await ctx.db.insert("tasks", { user_id: ana, title: "Annual discount", short_id: "ct-11", status: "open", source: "human", description: "The body as filed", created_at: Date.now(), updated_at: Date.now(), workspace: `user:${String(ana)}` } as any);
     const row = (await ctx.db.query("session_decisions").collect()).find((r: any) => String(r._id) === id)!;
     await ctx.db.patch(row._id, { task_id: task });
@@ -119,7 +125,7 @@ test("with no person's words, the task's body is the source only for a viewer th
   expect(((await as(bob)) as any).origin.raw).toBeNull();
 });
 
-test("cards from several workers under one lead read the lead's prompts once in a batch", async () => {
+test("cards from several workers under one lead each name the lead's words", async () => {
   const { t, ana, root } = await seed();
   const memoScans = await t.run(async (ctx: any) => {
     const { decisionOrigin, newOriginMemo } = await import("./lib/decisionOrigin");
@@ -131,9 +137,8 @@ test("cards from several workers under one lead read the lead's prompts once in 
     }
     const origins = [];
     for (const r of rows) origins.push(await decisionOrigin(ctx, r as any, ana, memo));
-    return { scans: memo.scans, texts: origins.map((o) => (o.raw as any)?.text) };
+    return { texts: origins.map((o) => (o.raw as any)?.text) };
   });
-  expect(memoScans.scans).toBe(1);
   expect(new Set(memoScans.texts)).toEqual(new Set(["Make the pricing page say the annual plan is 20% off, and ask me before it ships."]));
 });
 
@@ -154,74 +159,133 @@ test("a task filed from a session: the person's words before the task, then the 
   expect(task).toBeTruthy();
 });
 
-test("a search that stops at its scan limit says so, rather than claiming no person started it", async () => {
-  const { t, id, root, detail } = await seed();
-  await t.run(async (ctx: any) => {
-    for (const m of await ctx.db.query("messages").collect()) await ctx.db.delete(m._id);
-    // More machine-delivered prompts than the scan reads, newest last; the person's ask sits behind them.
-    await ctx.db.insert("messages", { conversation_id: root, role: "user", content: "The person's ask, long ago.", timestamp: 1_000, nav_prompt: true } as any);
-    for (let i = 0; i < 40; i++) await ctx.db.insert("messages", { conversation_id: root, role: "user", content: `<session-message from="jx${i}">report ${i}</session-message>`, timestamp: 2_000 + i, nav_prompt: true } as any);
-  });
-  expect(id).toBeTruthy();
-  const d: any = await detail();
-  expect(d.origin.raw).toBeNull();
-  expect(d.origin.exhausted).toBe(true);
-});
-
-/** The origins of cards asked in one fresh session of Ana's, read in one batch. */
-async function originsOf(messages: Array<[number, string]>, cards: number[], opts: { extra?: (ctx: any, ana: any) => Promise<Record<string, unknown>> } = {}) {
+/** The origins of cards asked in one session of Ana's, read in one batch. Each card's time counts from the session's start. */
+async function originsOf(cards: number[], build: (ctx: any, ana: any, session: (title: string, extra?: Record<string, unknown>) => Promise<any>) => Promise<any>) {
   const { t, ana } = await seed();
   return t.run(async (ctx: any) => {
     const { decisionOrigin, newOriginMemo } = await import("./lib/decisionOrigin");
-    const c = await ctx.db.insert("conversations", conv(ana, "sess-one", "One session", 1, (await opts.extra?.(ctx, ana)) ?? {}) as any);
-    for (const [timestamp, content] of messages) await ctx.db.insert("messages", { conversation_id: c, role: "user", content, timestamp, nav_prompt: true } as any);
+    let n = 0;
+    const asker = await build(ctx, ana, (title, extra = {}) => ctx.db.insert("conversations", conv(ana, `sess-x${n++}`, title, 1, extra) as any));
+    const start = (await ctx.db.get(asker))._creationTime;
     const memo = newOriginMemo();
     const out: any[] = [];
-    for (const created_at of cards) out.push(await decisionOrigin(ctx, { conversation_id: c, created_at }, ana, memo));
+    for (const at of cards) out.push(await decisionOrigin(ctx, { conversation_id: asker, created_at: start + at }, ana, memo));
     return out;
   });
 }
-const machine = (from: number, n: number): Array<[number, string]> => Array.from({ length: n }, (_, i) => [from + i, `<session-message from="jx${i}">report ${i}</session-message>`]);
+const program = (ctx: any, conversation_id: any, content: string, timestamp: number, extra: Record<string, unknown> = {}) =>
+  ctx.db.insert("messages", { conversation_id, role: "user", content, timestamp, nav_prompt: true, client_id: "q1", ...extra });
+const startOf = async (ctx: any, id: any): Promise<number> => (await ctx.db.get(id))._creationTime;
+const launched = (o: any) => o.hops.map((h: any) => h.launched);
 
 test("words typed after the card never become its source", async () => {
-  const [o] = await originsOf([[9_000, "why are you asking me this?"]], [5_000]);
+  const [o] = await originsOf([5_000], async (ctx, ana, session) => {
+    const c = await session("One");
+    await says(ctx, ana, c, "why are you asking me this?", (await startOf(ctx, c)) + 9_000);
+    return c;
+  });
   expect(o.raw).toBeNull();
-  expect(o.exhausted).toBeUndefined();
-});
-
-test("a look back that hit its limit stays unknown when the person types something later", async () => {
-  const [o] = await originsOf([[1_000, "The real ask."], ...machine(2_000, 40), [9_000, "thanks"]], [5_000]);
-  expect(o.raw).toBeNull();
-  expect(o.exhausted).toBe(true);
 });
 
 test("two cards of one session, read in one batch, each name the words before them", async () => {
-  const origins = await originsOf([[1_000, "ASK A"], [3_000, "ASK B"]], [2_000, 4_000]);
+  const origins = await originsOf([2_000, 4_000], async (ctx, ana, session) => {
+    const c = await session("One"), t0 = await startOf(ctx, c);
+    await says(ctx, ana, c, "ASK A", t0 + 1_000);
+    await says(ctx, ana, c, "ASK B", t0 + 3_000);
+    return c;
+  });
   expect(origins.map((o) => o.raw?.text)).toEqual(["ASK A", "ASK B"]);
 });
 
-test("a session carried on by an agent switch names what the person typed since, and is not a program's", async () => {
-  const switched = async (ctx: any, ana: any) => {
-    const original = await ctx.db.insert("conversations", conv(ana, "sess-before", "Before the switch", 1) as any);
-    await ctx.db.insert("messages", { conversation_id: original, role: "user", content: "Typed before the switch.", timestamp: 1_000, nav_prompt: true } as any);
-    return { parent_conversation_id: original, parent_message_uuid: "agent-switch" };
-  };
-  const [o] = await originsOf([[3_000, "Typed since the switch."]], [5_000], { extra: switched });
-  expect(o.raw?.text).toBe("Typed since the switch.");
-  expect(o.hops.map((h: any) => h.launched)).toEqual([false]);
-  // Nothing typed since: the words are in the session it carries on.
-  const [none] = await originsOf([], [Date.now()], { extra: switched });
-  expect(none.raw?.text).toBe("Typed before the switch.");
-  expect(none.hops.map((h: any) => h.launched)).toEqual([false, false]);
+test("what a program sent in the person's name, a long run of it, and a picked option are not their words", async () => {
+  const [o] = await originsOf([90_000], async (ctx, ana, session) => {
+    const c = await session("One"), t0 = await startOf(ctx, c);
+    await says(ctx, ana, c, "Make the annual plan 20% off, ask before shipping.", t0 + 1_000);
+    for (let i = 0; i < 40; i++) await program(ctx, c, "continue", t0 + 2_000 + i);
+    await says(ctx, ana, c, "Ship", t0 + 50_000, { decision: { question: "Ship?", picked: true } });
+    return c;
+  });
+  expect(o.raw).toMatchObject({ kind: "message", text: "Make the annual plan 20% off, ask before shipping.", by_name: "Ana" });
+  expect(launched(o)).toEqual([false]);
 });
 
-test("a worker carried on by an agent switch is still a program's: its brief is not the person's words", async () => {
-  const [o] = await originsOf([[2_000, "Brief: change the copy."]], [5_000], { extra: async (ctx, ana) => {
-    const lead = await ctx.db.insert("conversations", conv(ana, "sess-lead", "Lead", 1) as any);
-    await ctx.db.insert("messages", { conversation_id: lead, role: "user", content: "The person's ask.", timestamp: 1_000, nav_prompt: true } as any);
-    const worker = await ctx.db.insert("conversations", conv(ana, "sess-w", "Worker", 1, { spawned_by_conversation_id: lead }) as any);
-    return { parent_conversation_id: worker, parent_message_uuid: "agent-switch" };
-  } });
+test("a session carried on by a switch or a plan handoff names what the person typed since, at its terminal too", async () => {
+  for (const marker of ["agent-switch", "plan-handoff"]) {
+    const carried = (since: (ctx: any, ana: any, c: any, t0: number) => Promise<unknown>) => async (ctx: any, ana: any, session: any) => {
+      const first = await session("First");
+      await says(ctx, ana, first, "Plan the pricing change.", (await startOf(ctx, first)) - 1_000);
+      const c = await session("Second", { parent_conversation_id: first, parent_message_uuid: marker }), t0 = await startOf(ctx, c);
+      await program(ctx, c, "Implement the following plan:\n\n# Pricing", t0 + 10, { client_id: undefined });
+      await since(ctx, ana, c, t0);
+      return c;
+    };
+    const [composer] = await originsOf([5_000], carried((ctx, ana, c, t0) => says(ctx, ana, c, "Also change the footer.", t0 + 1_000)));
+    expect(composer.raw?.text).toBe("Also change the footer.");
+    expect(launched(composer)).toEqual([false]);
+    const [terminal] = await originsOf([5_000], carried(async (ctx, _ana, c, t0) => {
+      await program(ctx, c, "Typed at the terminal.", t0 + 1_000, { client_id: undefined });
+      await program(ctx, c, "continue", t0 + 2_000);
+    }));
+    expect(terminal.raw?.text).toBe("Typed at the terminal.");
+    const [none] = await originsOf([5_000], carried(async () => {}));
+    expect(none.raw?.text).toBe("Plan the pricing change.");
+    expect(launched(none)).toEqual([false, false]);
+  }
+});
+
+test("a fork of a worker names the person's ask above it, never the brief it copied", async () => {
+  const [o] = await originsOf([5_000], async (ctx, ana, session) => {
+    const lead = await session("Lead");
+    await says(ctx, ana, lead, "The person's ask.", (await startOf(ctx, lead)) - 1_000);
+    const worker = await session("Worker", { spawned_by_conversation_id: lead });
+    const fork = await session("Fork", { forked_from: worker, fork_status: "complete" });
+    for (const c of [worker, fork]) await program(ctx, c, "Brief: change the copy.", (await startOf(ctx, worker)) - 10, { client_id: undefined });
+    return fork;
+  });
   expect(o.raw?.text).toBe("The person's ask.");
-  expect(o.hops.map((h: any) => h.launched)).toEqual([false, true, true]);
+  expect(launched(o)).toEqual([false, true, true]);
+});
+
+test("a trigger's run names the words that led to the trigger, not later ones, and is a program's", async () => {
+  const [o] = await originsOf([5_000], async (ctx, ana, session) => {
+    const maker = await session("Maker");
+    await says(ctx, ana, maker, "Check CI every morning.", (await startOf(ctx, maker)) - 1_000);
+    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "CI", prompt: "Check CI", status: "scheduled", schedule_type: "recurring", created_by_conversation_id: maker, created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
+    await new Promise((r) => setTimeout(r, 20));
+    await says(ctx, ana, maker, "Unrelated, later.", (await ctx.db.get(trigger))._creationTime + 5);
+    const run = await session("Run", { agent_task_id: trigger });
+    await program(ctx, run, "Check CI", await startOf(ctx, run), { client_id: undefined });
+    return run;
+  });
+  expect(o.raw?.text).toBe("Check CI every morning.");
+  expect(launched(o)).toEqual([false, true]);
+});
+
+test("a flow's session with no parent is a program's; a person's own session that ran a workflow stays theirs", async () => {
+  const run = (ctx: any, ana: any, extra = {}) => ctx.db.insert("workflow_runs", { user_id: ana, status: "running", node_statuses: [], created_at: 1, updated_at: 1, ...extra } as any);
+  const [station] = await originsOf([5_000], async (ctx, ana, session) => {
+    const c = await session("Station", { workflow_run_id: await run(ctx, ana) });
+    await program(ctx, c, "Brief: build it.", (await startOf(ctx, c)) + 1, { client_id: undefined });
+    return c;
+  });
+  expect(station.raw).toBeNull();
+  expect(launched(station)).toEqual([true]);
+  const [own] = await originsOf([5_000], async (ctx, ana, session) => {
+    const c = await session("Mine");
+    await ctx.db.patch(c, { workflow_run_id: await run(ctx, ana, { primary_conversation_id: c, spawner_conversation_id: c }) });
+    await program(ctx, c, "Run the audit workflow.", (await startOf(ctx, c)) + 1, { client_id: undefined });
+    return c;
+  });
+  expect(own.raw?.text).toBe("Run the audit workflow.");
+  expect(launched(own)).toEqual([false]);
+});
+
+test("a chain longer than the walk says the search ran out, rather than that no person started it", async () => {
+  const [o] = await originsOf([5_000], async (_ctx, _ana, session) => {
+    let c = await session("Top");
+    for (let i = 0; i < 9; i++) c = await session(`Worker ${i}`, { spawned_by_conversation_id: c });
+    return c;
+  });
+  expect(o.raw).toBeNull();
+  expect(o.exhausted).toBe(true);
 });
