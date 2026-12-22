@@ -741,6 +741,16 @@ Kaneo's webhooks are optional and need no environment variable. Without them a r
 
 Kaneo itself refuses to post to a private address unless its own operator allows it, so a Kaneo on your LAN needs that setting too. If a gateway such as Cloudflare Access sits in front of your backend, let `/api/webhooks/kaneo` through it, since Kaneo cannot send the gateway's headers.
 
+### Jira
+
+Jira Cloud connects in Codecast under Settings, Integrations with three things: the address of your site (`https://your-site.atlassian.net`), the email of the Atlassian account and an API token made for that account at id.atlassian.com (Security, API tokens). Codecast acts as that account, so what it can see and move in Jira is what the account can. Use an account of its own if you want its changes to read as the Codecast bot's. If a gateway sits in front of the site, add the headers it wants. The address must be https and public, or listed under the next heading. Jira Data Center is not supported yet, see below.
+
+Jira's webhooks are optional and need no environment variable. Without them a reconcile reads each project every 15 minutes. To get changes sooner, open the imported project in Settings, Integrations and press Set up under Webhook. Codecast shows a URL (`https://convex.yourdomain.com/api/webhooks/jira?source=<id>`) and a secret that belongs to that project alone. The secret is shown once. In Jira go to Settings, System, WebHooks (it needs the Administer Jira permission), create a webhook with that URL and secret, and tick Issue created, updated and deleted and Comment created, updated and deleted. To keep the traffic to one project, add the JQL filter `project = <project id>`. Jira signs every delivery with the secret, and Codecast refuses a delivery that is unsigned or signed wrongly. Rotate makes a new secret and the old one stops working at once. A webhook only makes Codecast read the issue again, so a forged delivery can change nothing.
+
+Codecast moves an issue's status only through the transitions its workflow offers. When none leads to the status a task asked for, the issue is left as it is and the task shows why. If a gateway such as Cloudflare Access sits in front of your site, let `/api/webhooks/jira` through it.
+
+Jira Data Center is left out because its webhooks carry no signature or secret in Atlassian's documentation, and Codecast does not take unsigned deliveries. The rest of the Jira adapter is written so that it can follow.
+
 ### Issue trackers on a private network
 
 A self-hosted issue tracker is reached at an address its owner typed into a connection. Your backend makes those requests, so it refuses to call anything on a private network: the address must be https, and neither it nor any address a public DNS resolver returns for its name may be loopback, private, link-local (including the cloud metadata address), carrier-grade NAT or unique-local, in IPv4 or IPv6. The check runs when the connection is saved and again before every request, and a redirect is never followed.

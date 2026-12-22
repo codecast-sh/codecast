@@ -1,6 +1,6 @@
-# Issue sync: Linear, GitHub and Kaneo issues as tasks
+# Issue sync: Linear, GitHub, Kaneo and Jira issues as tasks
 
-A task can be backed by a Linear issue, a GitHub issue or a Kaneo task. The task is the
+A task can be backed by a Linear issue, a GitHub issue, a Kaneo task or a Jira issue. The task is the
 codecast citizen: it has a short id, a workspace, a board column, sessions and
 comments like every other task. The issue is its twin on the provider. Changes
 on either side land on the other. This doc is the contract for the data model,
@@ -792,3 +792,76 @@ twice.
 **Errors.** Every message that leaves the adapter goes through the scrub: the
 key, the header values and the address never reach `last_error`, a log line or a
 client.
+
+## S14. Jira
+
+Jira Cloud is the fourth adapter, spoken to at the owner's own site address (S11, S12). Source:
+`lib/issueProviders/jira*.ts` and `adf*.ts`/`markdownToAdf.ts`, `lib/jiraHttp.ts`. The webhook handlers
+live in `kaneoWebhooks.ts` (`onJiraDelivery`, `heardFrom`, `heldJiraIssue`) because a new module of Convex functions
+needs a generated api entry, so they can move to a module of their own with the next codegen.
+
+**Connection.** A token-paste app (`jira`) with three fields: the account email (stored in `config`, not a secret),
+an API token (encrypted like every token) and the site address (the encrypted endpoint, S11, required). Calls use
+HTTP basic auth, `email:token`, through `endpointRequest`, so the https only rule, the private address refusal at save
+time and per request, `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` and the no redirect rule apply. Saving calls
+`GET /rest/api/3/myself`. The token, the basic pair and the header values go through the scrub on every error path,
+and the error body is scrubbed whole before it is cut.
+
+**Sources.** One Jira project is one source (`jira_project`): `external_id` is the project id and `external_key` the
+key. The picker lists projects through `GET /project/search`, minus archived ones. An issue's id is Jira's numeric id and
+its identifier is the key. A project key can change and an issue can move, so the numeric ids are what is stored and
+searched (`project = <id>`, digits only, never a string from a person).
+
+**Fields.** Summary, description, status, assignee, labels and comments. Priority is not synced and is never touched.
+- Summary is one line of at most 255 characters, so a title with a line break goes as one line.
+- A label has no spaces, so `needs review` goes as `needs-review`.
+- The description and comments are ADF (REST v3). `markdownToAdf.ts` and `adfToMarkdown.ts` convert both ways and must not lose
+  text. A construct with no counterpart falls back to readable plain text (panels become a quote with a bold label, tables
+  become pipe tables, task lists become `- [ ]`, an unknown node becomes its text). A mention is kept as
+  `[@Name](jira-mention:<id>)` and an attachment or media node as `[label](jira-adf:<base64url json>)` limited to a
+  list of node types, so a round trip keeps both and a forged link of that scheme is refused. `adf.test.ts` holds a corpus,
+  a second trip that must not change anything and a seeded fuzz that checks no word is lost.
+- The assignee is matched on push only by an email Jira shows (`/user/assignable/search`), never by a guess. A person whose
+  email Jira hides is left as they are.
+
+**Status.** Jira's statuses are a workflow, not a list, so a status is moved only through a transition the issue offers now
+(`GET /issue/{id}/transitions`, then `POST` the transition id). The transition is chosen by the target's status category
+(`new` is open, `indeterminate` is in progress, `done` is done), refined by the status name (backlog, review) and the
+resolution (a won't do or duplicate is dropped), and by the exact status name when the task has one. A transition whose
+screen asks for a field with no default is not run. When no transition leads there, nothing is forced: the issue stays,
+and the reason (the status it is in and what the workflow offers) lands in the task's `last_error` while the other
+fields of the push still go. A per source map of custom statuses is not part of this change.
+
+**Conflict and echo.** Jira stamps `updated`, so S3 applies as for Linear and GitHub: `field_ts` decides, and the Kaneo
+`seen` marks are not used. The one extra rule is the echo of our own write in Jira's spelling. The adapter's `diff` drops a
+title, description or label set that equals ours once both are written the way Jira writes them
+(`canonicalTitle`, `canonicalLabels`, `canonicalDescription`), so a push is not undone by its own return.
+
+**Webhooks.** An administrator creates the webhook in Jira (Settings, System, WebHooks), with the URL
+`/api/webhooks/jira?source=<id>` from `setupWebhook` and its secret. Jira Cloud signs the exact body with it:
+`X-Hub-Signature: sha256=<hex HMAC>`. The adapter refuses a delivery with no signature, another method or a wrong
+value, compares in constant time (`lib/hmac.ts`), and answers an unknown source or a source with no secret with the same 401 as
+a wrong signature, with the HMAC run against a placeholder so the work is alike. A deployment with no connection key answers 500
+for every target so Jira retries. The URL says which secret to judge by, and a delivery for another project than the source's is
+dropped. Jira retries a failed delivery up to five times, and a delivery is a nudge: the issue is read again from Jira
+and applied through `applyRemote`, so a replay or a duplicate changes nothing and no coalescing table is needed. A
+comment event reads the issue with its comments. A deleted comment stays on our side, as it does for every provider. Only
+a 404 says an issue is gone (the task is then applied as deleted and dropped), any other failure waits for the reconcile.
+A task held under another source is never touched.
+
+**Reconcile.** Every 15 minutes through `POST /rest/api/3/search/jql` (the current search endpoint, paged by
+`nextPageToken`), ordered by `updated, key`. A JQL date is read in the time zone of the account that searches, so the
+window is written as relative minutes, `updated >= "-Nm"`, with N counting from the last sync minus the overlap, which no zone
+moves. A 429 is honored: a `Retry-After` of five seconds or less is waited out once, a longer one is thrown with its delay
+(`retry in Ns`), and an outbound push retries after the delay (`pushRetry`).
+
+**Not in this change.** Jira Data Center and Server: REST v2 with wiki markup and a personal access token would fit the same
+seam (`ProviderConn.user`, `endpointRequest`, the mapping), but Atlassian's documentation shows no signature or secret for its
+webhooks, and an unsigned delivery is refused, so it is not shipped. Custom status maps, priority, sprints, custom fields and
+attachments' upload are not synced.
+
+Pages of Atlassian's public documentation this was written from: the Jira Cloud REST v3 OpenAPI description
+(`dac-static.atlassian.com/cloud/jira/platform/swagger-v3.v3.json`), the Cloud webhooks page
+(`developer.atlassian.com/cloud/jira/platform/webhooks/`, secret and `X-Hub-Signature`, retries, events, JQL filter), the
+manage webhooks page (`support.atlassian.com/jira-cloud-administration/docs/manage-webhooks/`) and, for the Data Center decision, the
+Data Center webhooks and personal access token pages (`developer.atlassian.com/server/jira/platform/`).
