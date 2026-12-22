@@ -55,7 +55,7 @@ export { templateHostOf };
 import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { resolveLabelConvIds } from "./buckets";
-import { isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions";
+import { busiestRows, isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { invalidBringPaths } from "@codecast/shared/contracts/moveRehearsal";
 import {
@@ -95,22 +95,32 @@ function newBatchId(): string {
  * (every one, by_primary_status: a person's session that launched several points
  * at its newest alone) and its pointer name the run, and a step the runner
  * reported by its session id names it itself. An account holds thousands of
- * live runs (parked at a queue for weeks), too many to scan.
+ * live runs (parked at a queue for weeks), too many to scan. Each lookup is a
+ * call against Convex's 4,096 a query, so the lookups stop at a budget and a
+ * session past it is `unread`: it stays where it is and says why.
  */
-export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runParents: Set<string> };
+export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runParents: Set<string>; unread?: Set<string> };
+export const MOVABILITY_CALLS = 2_000;
+export const LIVE_CANDIDATES = 600;
 
-export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ workflow_run_id?: string; parent_conversation_id?: string }>): Promise<MovabilityFacts> {
+export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; is_subagent?: boolean; workflow_run_id?: string; parent_conversation_id?: string }>): Promise<MovabilityFacts> {
   const live = new Set(
     (await listLiveManagedSessions(ctx, userId)).filter((s) => s.conversation_id && isDaemonManagedRow(s)).map((s) => String(s.conversation_id)),
   );
   const runs = new Map<string, any>();
-  const byId = async (id: string | undefined) => { if (id && !runs.has(String(id))) runs.set(String(id), await ctx.db.get(id)); };
+  let calls = 0;
+  const byId = async (id: string | undefined) => { if (id && !runs.has(String(id))) { calls++; runs.set(String(id), await ctx.db.get(id)); } };
   const parentsRead = new Set<string>();
+  const unread = new Set<string>();
   for (const c of convs) {
+    // Held whatever its run says: it moves with its parent (heldReason).
+    if (c.is_subagent && !live.has(String(c._id))) continue;
+    if (calls >= MOVABILITY_CALLS) { unread.add(String(c._id)); continue; }
     await byId(c.workflow_run_id);
     const parentId = c.parent_conversation_id ? String(c.parent_conversation_id) : null;
     if (!parentId || parentsRead.has(parentId)) continue;
     parentsRead.add(parentId);
+    calls += 3;
     await byId((await ctx.db.get(parentId))?.workflow_run_id);
     for (const status of ["running", "paused"] as const) {
       for (const r of await ctx.db.query("workflow_runs").withIndex("by_primary_status", (q: any) => q.eq("primary_conversation_id", parentId).eq("status", status)).collect()) runs.set(String(r._id), r);
@@ -123,7 +133,7 @@ export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, con
     if (run.primary_conversation_id) runParents.add(String(run.primary_conversation_id));
     for (const n of run.node_statuses ?? []) if (n.status === "running" && n.session_id) stepRefs.add(n.session_id);
   }
-  return { live, stepRefs, runParents };
+  return { live, stepRefs, runParents, unread };
 }
 
 /** Why a conversation cannot move on its own, or null when it can. */
@@ -135,13 +145,19 @@ export function heldReason(c: { _id: string; session_id?: string; is_subagent?: 
     || (!!c.parent_conversation_id && facts.runParents.has(String(c.parent_conversation_id)));
   if (isStep) return "a workflow step stays with its run";
   if (c.is_subagent && !facts.live.has(id)) return "a subagent moves with its parent";
+  if (facts.unread?.has(id)) return "too many sessions to check at once";
   return null;
 }
 
 export async function annotateHeld<T extends { _id: string; workflow_run_id?: string; parent_conversation_id?: string; standing_role_id?: string }>(ctx: { db: any }, userId: Id<"users">, convs: T[]): Promise<Array<T & { held: string | null; template_host: TemplateHost | null }>> {
   const facts = await movabilityFacts(ctx, userId, convs);
+  const hosts = new Map<string, TemplateHost | null>();
   const out: Array<T & { held: string | null; template_host: TemplateHost | null }> = [];
-  for (const c of convs) out.push({ ...c, held: heldReason(c as any, facts), template_host: await templateHostOf(ctx, c) });
+  for (const c of convs) {
+    const role = String(c.standing_role_id ?? "");
+    if (!hosts.has(role)) hosts.set(role, await templateHostOf(ctx, c));
+    out.push({ ...c, held: heldReason(c as any, facts), template_host: hosts.get(role)! });
+  }
   return out;
 }
 
@@ -170,11 +186,12 @@ export async function collectMigrationCandidates(ctx: { db: any }, userId: Id<"u
   }
   // The per-device window is the newest 300 by creation, and a machine running
   // spawned workers and workflow steps creates that many in a day, so a session
-  // live since yesterday falls out of it. Every live session's conversation is a
-  // candidate whatever its age.
+  // live since yesterday falls out of it. The live sessions'
+  // conversations are candidates whatever their age, running ones first.
   const seen = new Set(out.map((c) => String(c._id)));
-  for (const s of await listLiveManagedSessions(ctx, userId, { aliveMs: 24 * 60 * 60 * 1000 })) {
-    if (!s.conversation_id || seen.has(String(s.conversation_id))) continue;
+  const older = (await listLiveManagedSessions(ctx, userId, { aliveMs: 24 * 60 * 60 * 1000 })).filter((s) => s.conversation_id && !seen.has(String(s.conversation_id)));
+  for (const s of busiestRows(older, LIVE_CANDIDATES)) {
+    if (seen.has(String(s.conversation_id))) continue;
     seen.add(String(s.conversation_id));
     const c = await ctx.db.get(s.conversation_id);
     if (!c || c.user_id !== userId || c.status === "completed" || c.inbox_killed_at || isClosedSession(c)) continue;

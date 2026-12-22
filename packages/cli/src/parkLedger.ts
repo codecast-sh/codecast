@@ -10,10 +10,10 @@ import { writeFileAtomic } from "./fsAtomic.js";
 // still live under Needs You, because a run wake counts only on a beating
 // session (ct-102132, after a `cast update` restart on 2026-11-26).
 //
-// An entry leaves only the way it leaves the in-memory set: the session wakes
-// or is torn down. It has no age limit, since the server never reaps a
-// hibernated row (managedSessions.reapStaleManagedSessions), so a park of any
-// age is one that should still beat.
+// An entry leaves when the session wakes or is torn down, or when the server
+// answers that it has no row for it: a finished session that waits on nothing
+// loses its row an hour after its park (convex lib/parkedRetirement.ts). There
+// is no age limit here, so a park that still waits on a wake keeps beating.
 
 /**
  * A set of parked session ids that writes itself to `file` on every change,
