@@ -86,7 +86,7 @@ import { callTranscriptPreamble, type CallSummaryKind } from "./lib/callNotes";
 import { mintRealtimeSecret, type RealtimeSession } from "./lib/realtimeMint";
 import { serverOwns, releaseScribe } from "./callScribe";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
-import { SEGMENT_WRITE_BATCH, parseTranscriptionSegments, transcribeAudio } from "./lib/recordingTranscription";
+import { RECORDING_SPEAKER, SEGMENT_WRITE_BATCH, parseTranscriptionSegments, transcribeAudio } from "./lib/recordingTranscription";
 export { parseTranscriptionSegments };
 import { HUDDLE_GRACE_MS, quietSince, withinHuddleGrace } from "./lib/huddleGrace";
 import { scribeLeaseLapsed } from "./lib/scribeLease";
@@ -94,6 +94,7 @@ import { CATCH_UP_QUIET_MS, CONTEXT_MIN_GAP_MS, deliveryClientId, sessionDeliver
 export { deliveryClientId, type Route };
 import { routeScreen } from "./lib/shareFrames";
 import { unsentScreenEvents } from "./lib/shareFrameRows";
+import { claimRecording } from "./recordedWords";
 import { callSpeakerValidator, lineSpeakerNames } from "./lib/callSpeakers";
 import { segmentTime, callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
 import { canReadCall } from "./lib/callReadAccess";
@@ -1160,14 +1161,15 @@ export async function endTranscript(
   // The fed sessions leave the room with the words: an ended huddle has no
   // chat to mirror a reply into.
   await syncAgentFeeds(ctx, { ...t, status: "ended" });
-  await ctx.scheduler.runAfter(0, internal.transcripts.deliverRoutes, {
-    transcript_id: t._id,
-    include_after_routes: true,
-    ended: true,
-  });
-  await ctx.scheduler.runAfter(0, internal.transcripts.generateSummary, {
-    transcript_id: t._id,
-  });
+  // No words, but a video of them: they are read out of it first.
+  if (!(await claimRecording(ctx, t))) await closeCall(ctx, t._id);
+}
+
+/** What an ended call sets off, once its words are all in: the "after" routes
+ *  ship and the summary runs, which posts the digest and fires call_ended. */
+export async function closeCall(ctx: any, id: Id<"transcripts">): Promise<void> {
+  await ctx.scheduler.runAfter(0, internal.transcripts.deliverRoutes, { transcript_id: id, include_after_routes: true, ended: true });
+  await ctx.scheduler.runAfter(0, internal.transcripts.generateSummary, { transcript_id: id });
 }
 
 /** When the room's last leave emptied it, from the room's state row. */
@@ -1326,8 +1328,9 @@ export type { CallSummaryKind };
 /** A recording whose voices a speaker engine separated (it has `speakers`)
  *  is "diarized": its lines carry a name where someone is identified and
  *  `Speaker N` where nobody is, and the prompt says exactly that. */
-export function callSummaryKind(roomKey: string, speakers?: ReadonlyArray<unknown>): CallSummaryKind {
-  if (!isRecRoomKey(roomKey)) return "huddle";
+export function callSummaryKind(roomKey: string, speakers?: ReadonlyArray<unknown>, oneTrack = false): CallSummaryKind {
+  // `oneTrack`: a huddle whose words came off its video (recordedWords).
+  if (!isRecRoomKey(roomKey)) return oneTrack ? "recording" : "huddle";
   return speakers?.length ? "diarized" : "recording";
 }
 
@@ -1402,7 +1405,7 @@ export const getForSummary = internalQuery({
     return {
       title: t.title,
       room_key: t.room_key,
-      kind: callSummaryKind(t.room_key, t.speakers),
+      kind: callSummaryKind(t.room_key, t.speakers, segs.some((s) => s.speaker_id === RECORDING_SPEAKER.id)),
       team_id: t.team_id,
       status: t.status,
       started_at: t.started_at,
@@ -1737,16 +1740,8 @@ export const finishRecordingTranscript = internalMutation({
     }
     await ctx.db.patch(t._id, { transcribe_status: "done" });
     // Everything downstream of an ended transcript runs now, for the first
-    // time with something in it: the routes ship the words, and the summary
-    // and action items generate off them.
-    await ctx.scheduler.runAfter(0, internal.transcripts.deliverRoutes, {
-      transcript_id: t._id,
-      include_after_routes: true,
-      ended: true,
-    });
-    await ctx.scheduler.runAfter(0, internal.transcripts.generateSummary, {
-      transcript_id: t._id,
-    });
+    // time with something in it.
+    await closeCall(ctx, t._id);
   },
 });
 
