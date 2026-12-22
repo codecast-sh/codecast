@@ -161,22 +161,21 @@ function clearStaleLock(lock: string): void {
 const serialized = keyedSerial();
 
 // Per checkout, what lets its queued snapshots go without a slot (snapshotAdd).
-const hurries = new Map<string, AbortController>();
+const queues = new Map<string, AbortController>();
 
 /**
- * The signal a snapshot asked for now adds under. One a person waits on fires
- * it, for itself and for every earlier snapshot of the checkout: those run
- * first, so left queueing behind other checkouts they would hold it up too.
- * Later ones queue as usual.
+ * What a queued snapshot waits under. One that does not queue releases every
+ * earlier snapshot of its checkout: those run first, so left waiting behind
+ * other checkouts they would hold it up too. Later ones queue as usual.
  */
-function hurrySignal(stateDir: string, hurry: boolean): AbortSignal {
-  const controller = hurries.get(stateDir) ?? new AbortController();
-  if (hurry) {
-    hurries.delete(stateDir);
-    controller.abort();
-  } else {
-    hurries.set(stateDir, controller);
+function queueSignal(stateDir: string, queue: boolean): AbortSignal | undefined {
+  if (!queue) {
+    queues.get(stateDir)?.abort();
+    queues.delete(stateDir);
+    return undefined;
   }
+  const controller = queues.get(stateDir) ?? new AbortController();
+  queues.set(stateDir, controller);
   return controller.signal;
 }
 
@@ -242,16 +241,18 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
  * `opts.paths`: when the caller knows which paths changed (the turn's Edit and
  * Write calls), only those are re-read; the rest of the index is trusted. Pass
  * nothing to walk the whole tree (still cheap: stat only).
- * `opts.hurry`: a person is waiting on this snapshot, so it waits only for
- * its own checkout, never for a slot other checkouts hold.
+ * `opts.queue`: at most two of these add at once across checkouts. Only for a
+ * snapshot nothing waits on (a turn's end). A prompt's must hold the tree from
+ * before the agent writes, a person waits on a rewind's, and the sweep has its
+ * own limit; those wait only for their own checkout.
  */
 export async function createTurnSnapshot(
   cwd: string,
-  opts: { paths?: string[]; exclude?: string[]; hurry?: boolean } = {},
+  opts: { paths?: string[]; exclude?: string[]; queue?: boolean } = {},
 ): Promise<TurnSnapshot | null> {
   const stateDir = await snapshotStateDir(cwd);
   if (!stateDir) return null;
-  const hurry = hurrySignal(stateDir, opts.hurry === true);
+  const queued = queueSignal(stateDir, opts.queue === true);
   return serialized(stateDir, async () => {
     const started = Date.now();
     const head = await gitTry(cwd, ["rev-parse", "--verify", "HEAD"]);
@@ -275,9 +276,9 @@ export async function createTurnSnapshot(
       // created then deleted in one turn; a .env it wrote), so filter first:
       // keep a path that is on disk or in the index, and drop the ignored.
       const named = await namedPathsToAdd(cwd, opts.paths, env);
-      if (named.length) queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ...named, ...excludes], env, hurry);
+      if (named.length) queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ...named, ...excludes], env, queued);
     } else {
-      queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ".", ...excludes], env, hurry);
+      queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ".", ...excludes], env, queued);
     }
     await dropUnwanted(top, head, env, { ignored: false });
     const tree = await git(cwd, ["write-tree"], env);
