@@ -130,8 +130,28 @@ describe("the line a flip prints", () => {
     const lines = said(off);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("Log uploads are back on");
-    expect(lines[0]).toContain("not set in this shell");
+    expect(lines[0]).toContain("is not 1 or true in this shell");
     expect(lines[0]).toContain("export CODECAST_TELEMETRY_DISABLED=1");
+  });
+
+  test("with the account's opt-out on, neither line says the variable decides, and the off line says uploads stay off", () => {
+    noteHeartbeat({ telemetry_opt_out: true }, queueFile());
+    const onLines = said(on);
+    expect(onLines).toHaveLength(1);
+    expect(onLines[0]).toContain("account's telemetry opt-out also keeps them off");
+    expect(onLines[0]).not.toContain("turn them back on");
+    const offLines = said(off);
+    expect(offLines).toHaveLength(1);
+    expect(offLines[0]).toContain("log uploads stay off because your account's telemetry opt-out is on");
+    expect(offLines[0]).not.toContain("back on");
+    expect(daemonSees()).toBe(true);
+  });
+
+  test("0 reads as not 1 or true, not as unset", () => {
+    said(on);
+    const lines = said({ CODECAST_TELEMETRY_DISABLED: "0" } as NodeJS.ProcessEnv);
+    expect(lines[0]).toContain("is not 1 or true in this shell");
+    expect(lines[0]).not.toContain("not set");
   });
 
   test("no flip prints nothing, in either state", () => {
@@ -142,7 +162,9 @@ describe("the line a flip prints", () => {
   });
 
   test("the text is plain ASCII with no dashes", () => {
-    const all = [...said(on), ...said(off)].join("\n");
+    const plain = [...said(on), ...said(off)];
+    noteHeartbeat({ telemetry_opt_out: true }, queueFile());
+    const all = [...plain, ...said(on), ...said(off)].join("\n");
     expect(all).toMatch(/^[\x20-\x7e\n]+$/);
     expect(all).not.toMatch(/ - |;/);
   });

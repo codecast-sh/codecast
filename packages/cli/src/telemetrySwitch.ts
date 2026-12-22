@@ -101,15 +101,21 @@ export function saveEnvChoice(queueFile: string, env: NodeJS.ProcessEnv = proces
   return "on";
 }
 
+// The account's opt-out (telemetryOptOut, from the server) keeps uploads off whatever the shell says, so with it on
+// neither line may say the variable alone decides.
 const ENV_CHOICE_NOTICE = {
   on: "Log uploads are now off because CODECAST_TELEMETRY_DISABLED is set. Unset it and run cast restart to turn them back on.",
-  off: "Log uploads are back on because CODECAST_TELEMETRY_DISABLED is not set in this shell. To keep them off, export CODECAST_TELEMETRY_DISABLED=1 and run cast restart.",
+  off: "Log uploads are back on because CODECAST_TELEMETRY_DISABLED is not 1 or true in this shell. To keep them off, export CODECAST_TELEMETRY_DISABLED=1 and run cast restart.",
+  onAccount: "Log uploads are off because CODECAST_TELEMETRY_DISABLED is set. Your account's telemetry opt-out also keeps them off.",
+  offAccount: "CODECAST_TELEMETRY_DISABLED is not 1 or true in this shell, but log uploads stay off because your account's telemetry opt-out is on.",
 };
 
 /** Saves the shell's choice and prints one line when it flipped, so a restart from another shell never changes it silently. */
 export function saveEnvChoiceAndSay(queueFile: string, env: NodeJS.ProcessEnv = process.env, say: (line: string) => void = console.log): void {
   const change = saveEnvChoice(queueFile, env);
-  if (change) say(ENV_CHOICE_NOTICE[change]);
+  if (!change) return;
+  const account = readState(stateFile()).telemetryOptOut === true;
+  say(ENV_CHOICE_NOTICE[account ? (change === "on" ? "onAccount" : "offAccount") : change]);
 }
 
 export interface CliLogExtras {
