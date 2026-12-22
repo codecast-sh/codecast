@@ -66,6 +66,26 @@ export async function restoreRunTree(cwd: string, context: Record<string, string
   return null;
 }
 
+/**
+ * Ready `branch` to be checked out again after its worktree's directory went: back from the ref `cast land prune` kept
+ * when the name was freed, and off git's list of worktrees. "no_branch" when neither exists, "taken" when another
+ * worktree has it checked out. A run's tree and an isolated session's (isolatedStart.ts) both come back through here.
+ */
+export async function branchForRemovedTree(repoRoot: string, branch: string): Promise<"free" | "no_branch" | "taken"> {
+  const git = (...args: string[]) => execFileSync("git", ["-C", repoRoot, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const has = (ref: string) => { try { git("show-ref", "--verify", "--quiet", ref); return true; } catch { return false; } };
+  if (!has(`refs/heads/${branch}`)) {
+    const { ARCHIVE_REF_PREFIX } = await import("../land/prune.js");
+    if (!has(`${ARCHIVE_REF_PREFIX}${branch}`)) return "no_branch";
+    git("branch", branch, `${ARCHIVE_REF_PREFIX}${branch}`);
+  }
+  // git refuses to check a branch out again while it still lists the removed directory as its worktree.
+  git("worktree", "prune");
+  // A branch checked out in another worktree is another run's now (restoreRunTree): git would refuse it anyway.
+  const { worktreeOf } = await import("../lineTrialBranch.js");
+  return worktreeOf(repoRoot, branch) ? "taken" : "free";
+}
+
 /** Put the run's worktree `name` back on `branch` when its directory is gone; `cwd` is the run's checkout. */
 export async function restoreRunWorktree(cwd: string, name: string, branch: string, opts: { noPorts?: boolean } = {}): Promise<RunWorktreeRestore> {
   const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -79,17 +99,8 @@ export async function restoreRunWorktree(cwd: string, name: string, branch: stri
     if (!ownCheckout(tree)) throw new Error(halfMadeWorktree(tree, name));
     return "present";
   }
-  const has = (ref: string) => { try { git("show-ref", "--verify", "--quiet", ref); return true; } catch { return false; } };
-  if (!has(`refs/heads/${branch}`)) {
-    const { ARCHIVE_REF_PREFIX } = await import("../land/prune.js");
-    if (!has(`${ARCHIVE_REF_PREFIX}${branch}`)) return "no_branch";
-    git("branch", branch, `${ARCHIVE_REF_PREFIX}${branch}`);
-  }
-  // git refuses to check a branch out again while it still lists the removed directory as its worktree.
-  git("worktree", "prune");
-  // A branch checked out in another worktree is another run's now (restoreRunTree): git would refuse it anyway.
-  const { worktreeOf } = await import("../lineTrialBranch.js");
-  if (worktreeOf(repoRoot, branch)) return "taken";
+  const found = await branchForRemovedTree(repoRoot, branch);
+  if (found !== "free") return found;
   // An explicit branch with no start point attaches to the branch as it stands and never takes a warm pool slot cut from main.
   const { acquireWorkspace } = await import("../workspace/lifecycle.js");
   await acquireWorkspace(repoRoot, name, { branch, skipPool: true, ...(opts.noPorts ? { noPorts: true } : {}) });
