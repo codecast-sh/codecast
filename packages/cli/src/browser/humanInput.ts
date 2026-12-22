@@ -143,13 +143,15 @@ export const NAV_GAP_MS: [number, number] = [4_000, 8_000];
 export const KEYED_TEXT_MAX = 80;
 
 /**
- * Set on an Input.insertText that must land in one piece (a secret: its
- * origin and focus were checked just before, and a key stream lasting seconds
- * would let a page move focus or navigate mid-value). The host leaves such an
- * insert whole and strips the flag; Chrome ignores unknown params, so the same
- * call works unchanged against a browser with no host in front of it.
+ * Set on an Input command that must reach Chrome exactly as sent, at once: a
+ * person's own hand, steering the tab from the live view (watchSource.ts), and
+ * a secret, whose origin and focus were checked just before, so a key stream
+ * lasting seconds would let a page move focus or navigate mid-value. The host
+ * strips the flag and paces and rewrites nothing; Chrome ignores unknown
+ * params, so the same call works unchanged against a browser with no host in
+ * front of it.
  */
-export const ATOMIC_INSERT = "castAtomic";
+export const AS_SENT = "castAsSent";
 
 /** A US keyboard's physical key for each punctuation character: [code, keyCode, shifted]. */
 const PUNCTUATION: Record<string, [string, number, boolean]> = {};
@@ -376,6 +378,21 @@ export function createHumanInput(deps: HumanInputDeps = {}) {
       const tab = state(tabKey);
       const run = tab.queue.then(() => (method === "Input.dispatchKeyEvent" ? paceKey(tab, params) : paceMouse(tab, params, send)));
       tab.queue = run.catch(() => undefined);
+      return run;
+    },
+    /**
+     * Sends an Input.insertText, as key presses where typeAsKeys can. It holds
+     * the tab's queue until the whole text is in, so a second text or a key
+     * sent meanwhile lands after it rather than in the middle.
+     */
+    insertText(tabKey: string | number, params: Record<string, unknown>, send: Send): Promise<unknown> {
+      const tab = state(tabKey);
+      const run = tab.queue.then(async () => {
+        const text = String(params.text ?? "");
+        const rest = await typeAsKeys(text, (k) => paceKey(tab, k), send);
+        return rest || !text ? send("Input.insertText", { ...params, text: rest }) : {};
+      });
+      tab.queue = run.then(() => undefined, () => undefined);
       return run;
     },
     /** Waits out the spacing before a page load on `url`, then counts it. */

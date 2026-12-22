@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { CdpConnection } from "../cdp.js";
-import { ATOMIC_INSERT, TEXT_FOCUS_PROBE } from "../humanInput.js";
+import { AS_SENT, TEXT_FOCUS_PROBE } from "../humanInput.js";
 import { freePort } from "../instance.js";
 import { startBridgeHost, type RunningHost } from "./host.js";
 import { FakeExtension, TEST_TOKEN as TOKEN } from "./host.testutil.js";
@@ -54,7 +54,7 @@ describe("bridge host input to the human's Chrome", () => {
     expect(typed.filter((m) => m.params.type === "keyDown").map((m) => m.params.text).join("")).toBe("Hi");
 
     const before = input().length;
-    await conn.send("Input.insertText", { text: "hunter2", [ATOMIC_INSERT]: true }, sessionId);
+    await conn.send("Input.insertText", { text: "hunter2", [AS_SENT]: true }, sessionId);
     expect(input().slice(before).map((m) => [m.method, m.params])).toEqual([["Input.insertText", { text: "hunter2" }]]);
     conn.close();
   });
@@ -66,6 +66,36 @@ describe("bridge host input to the human's Chrome", () => {
     ext.cdpResult = focusProbe(() => false);
     await conn.send("Input.insertText", { text: "hi to you" }, sessionId);
     expect(ext.seen.filter((m) => m.op === "cdp" && m.method.startsWith("Input.")).map((m) => [m.method, m.params])).toEqual([["Input.insertText", { text: "hi to you" }]]);
+    conn.close();
+  });
+
+  test("a person's own input from the live view reaches Chrome unchanged and at once", async () => {
+    const h = await hostWithPacing();
+    const ext = await new FakeExtension([agentTab(7, "https://www.example.com/a")]).connect(h.port);
+    const { conn, sessionId } = await attach(h.port, 7);
+    ext.cdpResult = focusProbe(() => true);
+    const from = ext.seen.length;
+    const mouse = (type: string, x: number) => ["Input.dispatchMouseEvent", { type, x, y: 50, button: "left" }] as const;
+    const hand = [...Array.from({ length: 60 }, (_, i) => mouse("mouseMoved", i * 10)), mouse("mousePressed", 600), mouse("mouseReleased", 600),
+      ["Input.insertText", { text: "pasted text" }] as const, ["Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", text: "\r" }] as const];
+    await Promise.all(hand.map(([method, params]) => conn.send(method, { ...params, [AS_SENT]: true }, sessionId)));
+    expect(ext.seen.slice(from).filter((m) => m.op === "cdp").map((m) => [m.method, m.params])).toEqual(hand.map((x) => [...x]));
+    conn.close();
+  });
+
+  test("two texts and a key sent without waiting for replies land in order, each whole", async () => {
+    const h = await hostWithPacing();
+    const ext = await new FakeExtension([agentTab(7, "https://www.example.com/a")]).connect(h.port);
+    const { conn, sessionId } = await attach(h.port, 7);
+    ext.cdpResult = focusProbe(() => true);
+    await Promise.all([
+      conn.send("Input.insertText", { text: "ab " }, sessionId),
+      conn.send("Input.insertText", { text: "é" }, sessionId),
+      conn.send("Input.insertText", { text: "cd" }, sessionId),
+      conn.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape" }, sessionId),
+    ]);
+    const landed = ext.seen.filter((m) => m.op === "cdp" && (m.method === "Input.insertText" || /KeyDown|keyDown/.test(m.params?.type)));
+    expect(landed.map((m) => m.params.text ?? m.params.key)).toEqual(["a", "b", " ", "é", "c", "d", "Escape"]);
     conn.close();
   });
 
