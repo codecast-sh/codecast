@@ -10,6 +10,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { EventEmitter } from "events";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { PassThrough } from "stream";
 import { OpencodeServer } from "./opencodeServer.js";
 import { OpencodeForkRefusedError } from "./opencodeForkPlan.js";
@@ -321,5 +324,56 @@ describe("a 1.x fork that would leave out a turn typed only in 2.x is not made",
     await server.fork(SES);
     await server.fork(SES, { messageID: first.id });
     expect(fake.forks.map((f) => f.body)).toEqual([{}, { messageID: first.id }]);
+  });
+});
+
+// Every test above hands the sidecar its store. The daemon hands it none, and the check then rests on the default alone:
+// were it missing, every fork would go through unchecked.
+describe("a sidecar given no store, as the daemon starts it, checks forks against the machine's own", () => {
+  const home = process.env.HOME;
+  let dir = "";
+  afterEach(() => {
+    process.env.HOME = home;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A home of its own, holding `db` where OpenCode keeps its store (none: no store there), and a sidecar that really spawns a script. */
+  async function onMachine(kind: "v1" | "v2", db: Database | null) {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-machine-"));
+    process.env.HOME = dir;
+    const store = path.join(dir, ".local/share/opencode/opencode.db");
+    fs.mkdirSync(path.dirname(store), { recursive: true });
+    if (db) fs.writeFileSync(store, db.serialize());
+    const script = path.join(dir, "fake-opencode");
+    fs.writeFileSync(script, "#!/bin/sh\necho server listening on http://127.0.0.1:45999\nexec sleep 60\n", { mode: 0o755 });
+    const fake = fakeServer(kind, db ?? upgraded());
+    const server = new OpencodeServer({ log: () => {}, opencodeBinary: script, fetchImpl: fake.fetchImpl, healthTimeoutMs: 10_000, idleTimeoutMs: 0, readVersion: async () => null });
+    servers.push(server);
+    server.on("error", () => {});
+    server.start();
+    await until(() => server.running, "the server to be ready");
+    return { server, fake };
+  }
+
+  test("2.x: an id is translated from that store, and a turn only 1.x holds refuses the fork", async () => {
+    const { server, fake } = await onMachine("v2", upgraded({ only1x: true }));
+    await server.fork(SES, { messageID: "msg_cs" });
+    expect(fake.forks.map((f) => f.body)).toEqual([{ before: "msg_cu" }]);
+    await refused(server.fork(SES, { messageID: "msg_only1" }));
+    await refused(server.fork(SES));
+    expect(fake.forks).toHaveLength(1);
+  });
+
+  test("1.x: an id that store does not hold is not sent", async () => {
+    const { server, fake } = await onMachine("v1", upgraded());
+    await refused(server.fork(SES, { messageID: "msg_nope" }));
+    expect(fake.forks).toEqual([]);
+  });
+
+  test("no store there is a store that cannot be read, so nothing is forked", async () => {
+    const { server, fake } = await onMachine("v2", null);
+    const err = await refused(server.fork(SES, { messageID: "msg_p2" }));
+    expect(err.message).toContain("could not be checked");
+    expect(fake.forks).toEqual([]);
   });
 });
