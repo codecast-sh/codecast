@@ -13,12 +13,13 @@ import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Theme, Spacing, themedStyles, useTheme } from '@/constants/Theme';
 import { useInboxStore, type BucketItem, sortLabels } from '@codecast/web/store/inboxStore';
 import {
-  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, featuredModelsFor, fromConvexAgentType, isHostedAgentType, launchRailOptions, toConvexAgentType,
+  AGENT_MODEL_CONFIG, AGENT_PICKER_OPTIONS, compareMachineChips, featuredModelsFor, fromConvexAgentType, hiddenInventoryModels, isHostedAgentType, launchRailOptions, toConvexAgentType,
   type AgentClientId, type DeviceClaudeProfileInventory, type DeviceModelInventory,
 } from '@codecast/shared/contracts';
 import { defaultMachineId, intendedMachineId, listedMachines, projectOfPath, savedDefaultProject } from '@codecast/web/lib/machinePicker';
 import { firstServableProject, machineLacksProject, projectPathOnPick, routeProjectPick } from '@codecast/web/lib/sessionMachines';
 import { ModelEffortSheet } from '@/components/ModelEffortSheet';
+import { modelKeepKeys, useDefaultModelPin, useModelPreference } from '@codecast/web/hooks/useModelPreferences';
 import { type ClaudeProfileLooks } from '@codecast/shared/contracts/claudeProfileLook';
 import type { AgentProfileLooks } from '@codecast/shared/contracts/agentProfile';
 import type { DeviceCodexProfileInventory } from '@codecast/shared/contracts/codexProfile';
@@ -393,28 +394,32 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
   const inventoryIds = agentId === "opencode" || agentId === "pi" || agentId === "antigravity"
     ? selectedDevice?.model_inventory?.clients?.[agentId]
     : undefined;
+  const { pref } = useModelPreference(agentId);
+  const { defaultKey } = useDefaultModelPin(agentId);
+  const keep = useMemo(() => modelKeepKeys(pref, model, defaultKey), [pref, model, defaultKey]);
   const rail = useMemo(() => {
     if (!modelCfg) return null;
-    const base = launchRailOptions(modelCfg);
+    const base = launchRailOptions(modelCfg, pref, keep);
     if (!modelCfg.dynamic) return base;
     // Dynamic clients (opencode, pi) address an open provider/model namespace,
     // so the picked machine's heartbeat-reported inventory is the only list that
     // reflects what will actually launch. Default + the live featured head,
     // mirroring web's ModelEffortMenu — the curated aliases are dropped so the
     // same model can't appear twice under two keys.
-    const featured = featuredModelsFor(agentId, inventoryIds ?? []);
-    if (featured.length === 0) return base;
+    const featured = featuredModelsFor(agentId, inventoryIds ?? [], pref, keep);
+    if (featured.length === 0 && !pref?.hidden?.length) return base;
     return {
       models: [...base.models.filter((m) => m.key === "default"), ...featured],
+      hidden: hiddenInventoryModels(inventoryIds ?? [], featured, modelCfg.models, pref),
       efforts: base.efforts,
     };
-  }, [modelCfg, inventoryIds]);
+  }, [modelCfg, inventoryIds, pref, keep, agentId]);
   // What the machine can start decides what shows: a profile it lacks reads as the default account.
   const profile = newSessionProfile(agentId, selectedDevice, profileChoice, selectedDeviceId ?? null);
   const profileStamps = profile?.stamps ?? {};
   const profileScope = profile ? { profiles: profile.profiles, ...profile.pick, onPick: setProfileChoice } : undefined;
   const pickedProfile = profileScope?.profiles.find((p) => p.id === profile?.pick.profile);
-  const modelLabel = pickedProfile ? profile?.pick.model ?? pickedProfile.name : rail?.models.find((m) => m.key === model)?.label ?? "Default";
+  const modelLabel = pickedProfile ? profile?.pick.model ?? pickedProfile.name : rail?.models.find((m) => m.key === (model === "default" && defaultKey ? defaultKey : model))?.label ?? rail?.hidden.find((m) => m.key === model)?.label ?? "Default";
 
   // Pre-create filing. The pill shows where the session will actually land —
   // the explicit pick when there is one, else the focused chip's bucket the
@@ -684,6 +689,8 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
             visible={modelSheetVisible}
             onClose={() => setModelSheetVisible(false)}
             models={rail.models}
+            hidden={rail.hidden}
+            agentType={agentId}
             efforts={rail.efforts}
             modelKey={model}
             effortKey={effort === "default" ? null : effort}
