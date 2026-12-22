@@ -87,7 +87,7 @@ describe("item 4: only temporary tombstones are listed", () => {
     await w.t.run((ctx: any) => ctx.db.patch(conv, { session_id: "real-crowd" }));
     await sweep(w.t);
     await w.t.run(async (ctx: any) => {
-      for (let i = 0; i < HOLDER_READ_CAP + 1; i++) await row(ctx, "conversations", { user_id: i === HOLDER_READ_CAP ? w.me : w.mate, session_id: "stub-crowd", agent_type: "claude_code", started_at: 1, updated_at: 1, message_count: 1, status: "active" });
+      for (let i = 0; i < HOLDER_READ_CAP + 2; i++) await row(ctx, "conversations", { user_id: i === HOLDER_READ_CAP + 1 ? w.me : w.mate, session_id: "stub-crowd", agent_type: "claude_code", started_at: 1, updated_at: 1, message_count: 1, status: "active" });
     });
     await due(w.t);
     await sweep(w.t);
@@ -129,8 +129,8 @@ describe("item 4: only temporary tombstones are listed", () => {
     const w = await setup();
     await w.t.run(async (ctx: any) => {
       await row(ctx, "deleted_sessions", { user_id: w.me, session_id: "crowded", conversation_id: "gone", deleted_at: 1, temporary: true });
-      // The first holders belong to others, so a read that stops short of the person's own sees none of them.
-      for (let i = 0; i < LIST_HOLDER_READ_CAP + 1; i++) await row(ctx, "conversations", { user_id: i === LIST_HOLDER_READ_CAP ? w.me : w.mate, session_id: "crowded", agent_type: "claude_code", started_at: 1, updated_at: 1, message_count: 1, status: "active" });
+      // The person's own conversation is the last of cap + 2 holders, past what a read takes, and the first ones belong to someone else.
+      for (let i = 0; i < LIST_HOLDER_READ_CAP + 2; i++) await row(ctx, "conversations", { user_id: i === LIST_HOLDER_READ_CAP + 1 ? w.me : w.mate, session_id: "crowded", agent_type: "claude_code", started_at: 1, updated_at: 1, message_count: 1, status: "active" });
     });
     expect((await allPages(w, 500)).deleted).toEqual([]);
   });
