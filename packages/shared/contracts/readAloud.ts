@@ -5,16 +5,22 @@
 // client sends). It keeps prose and drops what a listener should not hear:
 //
 // - code: fenced blocks (also inside a quote or a list item, at any indent),
-//   indented blocks and <pre>; an unclosed fence runs to the end of its quote
-//   or list item, or of the message; tool-call blocks and reminder tags,
-//   terminal colour, box drawing, and the CLI's own API error rows;
+//   indented blocks and <pre>; tool-call blocks and reminder tags, terminal
+//   colour, box drawing, and the CLI's own API error rows. A fence with a
+//   closer ahead stays open to it whatever its body's indent, and the closer
+//   counts only at the opener's quote depth and at most three spaces deeper;
+//   an unclosed fence runs to the end of its quote or list item, or of the
+//   message. Where it is unclear whether a line is code, it is not said;
 // - a table is said as its columns ("Table with columns A, B and C.");
 // - a link reads as its text, a bare URL as its host or "link", an image as
 //   its alt text;
 // - markdown marks (headings, emphasis, lists, quotes, rules) go, while a
 //   heading or a list item keeps a full stop so the voice pauses;
-// - ids go: uuids, commit hashes, long mixed tokens. A path reads as its last
-//   segment, inline code reads only when it is short.
+// - ids and secrets go: uuids, commit hashes, long mixed tokens (also dotted,
+//   slashed or inside one-line JSON), any URL with user info. A path reads as
+//   its last segment, inline code reads only when it is short. Dates, word
+//   lists ("read/write/execute") and model names stay as they are;
+//   a red cross and a green check read as "failed" and "passed".
 //
 // Only a message's own `content` is ever passed in: tool results and tool
 // inputs live in other fields and never reach this function.
@@ -83,20 +89,39 @@ const HEX_SHA = /^(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}$/i;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TOKENISH = /^[A-Za-z0-9+/_=-]+$/;
 const PATHISH = /^[~.]{0,2}\/?(?:[\w.@+%-]+\/)+[\w.@+%-]*$/;
+/** Where a path starts: the root, home, or the working directory. Nothing else is told from a list of words. */
+const PATH_ANCHOR = /^(?:~|\.{1,2})?\//;
+/** The marks inside a one-line JSON, a query string or a connection string, around the values. */
+const STRUCTURE = /([\u201C\u201D"{}[\],:=&;]+)/;
+
+/** A run of letters and digits long enough, and mixed enough, to be an id or a secret and not a word or a number. */
+const randomRun = (r: string) => r.length >= 16 && /[A-Za-z]/.test(r) && /\d/.test(r);
+
+/**
+ * Whether a word is a token, a key or a hash and not language. The hyphen, the
+ * underscore, the dot and the slash end a run: "claude-sonnet-4-5-20250929"
+ * is a name made of short runs, a JWT or "ya29.a0Af..." has a long mixed one.
+ */
+function secretLike(core: string): boolean {
+  if (UUID.test(core) || HEX_SHA.test(core)) return true;
+  if (core.split(/[-_./:+=]+/).some(randomRun)) return true;
+  // A long run is data whatever it holds.
+  if (TOKENISH.test(core) && !/[/]/.test(core) && core.length >= 48) return true;
+  // The tail of a cloud secret: mixed case with a digit or a plus, cut by slashes, not a path from the root.
+  return core.includes("/") && !PATH_ANCHOR.test(core) && core.length >= 24 && /[a-z]/.test(core) && /[A-Z]/.test(core) && /[\d+]/.test(core);
+}
 
 /** What one whitespace-separated word reads as: itself, its last path segment, or nothing for an id. */
 function speakWord(core: string): string {
   if (!core) return core;
-  if (UUID.test(core) || HEX_SHA.test(core)) return "";
-  // A long run with a digit and a letter is an id, a token or a hash; a very long one is data whatever it holds.
-  if (TOKENISH.test(core) && !core.includes("/") && core.length >= 20 && /\d/.test(core) && /[A-Za-z]/.test(core)) return "";
-  if (TOKENISH.test(core) && core.length >= 48) return "";
+  // One-line JSON, a query string: each value on its own.
+  if (STRUCTURE.test(core)) return core.split(STRUCTURE).map((part, i) => (i % 2 ? part : speakWord(part))).join("");
+  if (secretLike(core)) return "";
   if (core.includes("/") && PATHISH.test(core)) {
     const parts = core.split("/").filter(Boolean);
-    const slashes = core.split("/").length - 1;
     const last = parts[parts.length - 1] ?? "";
-    // "and/or" and "client/server" stay words; a path has two slashes or a file name.
-    if (parts.length >= 2 && (slashes >= 2 || /\.\w{1,8}$/.test(last))) return last;
+    // "and/or", "read/write/execute" and "12/22/2026" stay words; a path starts at the root or ends in a file name.
+    if (parts.length >= 2 && (PATH_ANCHOR.test(core) || /[A-Za-z]\.\w{1,8}$/.test(last))) return secretLike(last) ? "" : last;
   }
   return core;
 }
@@ -119,9 +144,11 @@ function speakWords(text: string): string {
 function urlSpoken(url: string): string {
   const trailing = /[.,;:!?)\]]+$/.exec(url)?.[0] ?? "";
   const bare = trailing ? url.slice(0, -trailing.length) : url;
-  const m = /^(?:https?:\/\/)?(?:www\.)?([^/?#\s]+)([/?#].*)?$/i.exec(bare);
+  const m = /^(?:[a-z][a-z0-9+.-]*:\/\/)?(?:www\.)?([^/?#\s]+)([/?#].*)?$/i.exec(bare);
   const rest = m?.[2] ?? "";
   const host = m?.[1] ?? "";
+  // User info ("user:password@host", "token@host") is a credential: the whole address goes.
+  if (host.includes("@")) return trailing;
   const word = host && (!rest || rest === "/") && host.length <= 30 ? host : "link";
   return word + trailing;
 }
@@ -138,13 +165,15 @@ function inlineText(raw: string): string {
   s = s.replace(/<(https?:\/\/[^>\s]+)>/gi, "$1");
   // Inline code: short enough to be a word or a name, read as it is. A path or id is handled below.
   s = s.replace(/(`+)([^`]+?)\1/g, (_m, _ticks, code: string) => (code.trim().length <= INLINE_CODE_MAX ? code.trim() : ""));
-  s = s.replace(/\b(?:https?:\/\/|www\.)[^\s<>"']+/gi, (u) => urlSpoken(u));
+  s = s.replace(/\b(?:[a-z][a-z0-9+.-]{1,24}:\/\/|www\.)[^\s<>"']+/gi, (u) => urlSpoken(u));
   s = s.replace(/(\*\*|__|~~)(\S|\S.*?\S)\1/g, "$2");
   s = s.replace(/\*(\S|\S[^*\n]*?\S)\*/g, "$1");
   s = s.replace(/(^|[^\w])_(\S|\S[^_\n]*?\S)_(?=[^\w]|$)/g, "$1$2");
   s = s.replace(/`+/g, "");
   s = s.replace(HTML_TAG, "");
   s = s.replace(/&(?:amp|lt|gt|quot|apos|nbsp|#39);/g, (e) => ENTITIES[e] ?? e);
+  // The two marks that carry a result keep it; every other pictograph goes.
+  s = s.replace(/\u274C/g, " failed ").replace(/\u2705/g, " passed ");
   s = s.replace(EMOJI, "").replace(BOX_DRAWING, "");
   return speakWords(s).replace(/\s+/g, " ").trim();
 }
@@ -153,8 +182,26 @@ function inlineText(raw: string): string {
 
 const leading = (s: string) => s.length - s.trimStart().length;
 
-/** A code fence being skipped: what closes it, and the containers it sits in. */
-type Fence = { ch: string; len: number; depth: number; listIndent: number };
+/**
+ * A code fence being skipped: what closes it, and the containers it sits in.
+ * `column` is where the fence itself starts (after a list marker), `closer`
+ * the line that closes it, or -1 when none does ahead: such a fence runs to the
+ * end of its quote or list item.
+ */
+type Fence = { ch: string; len: number; depth: number; listIndent: number; column: number; closer: number };
+
+/** Where a fence's closer is: the next line at the opener's quote depth, of the same mark, indented at most three spaces past the opener. */
+function findCloser(lines: readonly string[], depth: readonly number[], from: number, ch: string, len: number, column: number, at: number): number {
+  const close = new RegExp(`^${ch === "`" ? "`" : "~"}{${len},}\\s*$`);
+  for (let j = from; j < lines.length; j++) {
+    const line = lines[j]!.replace(/\t/g, "    ");
+    if (depth[j] === at && leading(line) <= column + 3 && close.test(line.trimStart())) return j;
+  }
+  return -1;
+}
+
+/** The kind of line above, for what may start an indented code block under it. */
+type Above = "blank" | "code" | "heading" | "item" | "text" | "other";
 
 /**
  * The words of an agent message, one paragraph, heading or list item per line.
@@ -182,7 +229,7 @@ export function speakableText(raw: string | null | undefined): string {
   const out: string[] = [];
   let para: string[] = [];
   let fence: Fence | null = null;
-  let codeBlock = false;
+  let above: Above = "blank";
   /** Inside a list item: the column its text starts at, else -1. */
   let listColumn = -1;
 
@@ -202,52 +249,59 @@ export function speakableText(raw: string | null | undefined): string {
     const line = lines[i]!;
     const blank = !line.trim();
     if (fence) {
-      // The quote or the list item holding the fence ended: so did the fence.
-      const left = !blank && (depth[i]! < fence.depth || (fence.listIndent > 0 && leading(line) < fence.listIndent));
-      if (!left) {
-        const close = new RegExp(`^\\s*${fence.ch === "`" ? "`" : "~"}{${fence.len},}\\s*$`);
-        if (close.test(line)) fence = null;
+      if (fence.closer >= 0) {
+        // A closer is ahead: the fence holds whatever its body's indent or quote.
+        if (i >= fence.closer) fence = null;
         continue;
       }
+      // No closer: the quote or the list item holding the fence ended, and so did the fence.
+      const left = !blank && (depth[i]! < fence.depth || (fence.listIndent > 0 && leading(line) < fence.listIndent));
+      if (!left) continue;
       fence = null;
     }
     if (blank) {
       flush();
+      above = "blank";
       continue;
     }
     const open = FENCE_OPEN.exec(line);
     if (open && !(open[3]![0] === "`" && open[4]!.includes("`"))) {
       flush();
-      codeBlock = false;
       const marked = open[1]!.trim() !== "";
-      fence = { ch: open[3]![0]!, len: open[3]!.length, depth: depth[i]!, listIndent: marked ? open[1]!.length : 0 };
+      const ch = open[3]![0]!;
+      const column = open[1]!.replace(/\t/g, "    ").length;
+      fence = { ch, len: open[3]!.length, depth: depth[i]!, listIndent: marked ? column : 0, column, closer: findCloser(lines, depth, i + 1, ch, open[3]!.length, column, depth[i]!) };
+      above = "other";
       continue;
     }
     // An indented code block: four spaces after a blank line (or another code line),
     // unless a list item's own continuation is what is indented.
     const indent = INDENTED.test(line) ? leading(line.replace(/\t/g, "    ")) : 0;
-    if (indent && !para.length && (codeBlock || i === 0 || !lines[i - 1]!.trim()) && (listColumn < 0 || indent >= listColumn + 4)) {
-      codeBlock = true;
+    // Under a heading or a list item it is code too: whether it continues the item's text is unclear, and unclear is not said.
+    if (indent && !para.length && above !== "text" && (listColumn < 0 || indent >= listColumn + 4)) {
+      above = "code";
       continue;
     }
-    codeBlock = false;
     // A table: a row of cells and a rule of dashes under it. Said as its columns.
     if (line.includes("|") && i + 1 < lines.length && TABLE_RULE.test(lines[i + 1]!) && lines[i + 1]!.includes("-")) {
       flush();
       const cols = tableCells(line).map(inlineText).filter(Boolean);
       out.push(cols.length ? `Table with columns ${joinWords(cols)}.` : "A table.");
+      above = "other";
       i += 1;
       while (i + 1 < lines.length && lines[i + 1]!.trim() && lines[i + 1]!.includes("|")) i += 1;
       continue;
     }
     if (HORIZONTAL_RULE.test(line) || SETEXT_UNDERLINE.test(line) || LINK_DEFINITION.test(line)) {
       flush();
+      above = "other";
       continue;
     }
     const heading = HEADING.exec(line);
     if (heading) {
       listColumn = -1;
       unit(heading[1]!);
+      above = "heading";
       continue;
     }
     const item = LIST_ITEM.exec(line);
@@ -255,10 +309,12 @@ export function speakableText(raw: string | null | undefined): string {
       listColumn = line.length - item[3]!.length;
       const body = item[3]!.replace(TASK_MARK, "");
       unit(item[2] ? `${item[2]}. ${body}` : body);
+      above = "item";
       continue;
     }
     if (!leading(line)) listColumn = -1;
     para.push(line.trim());
+    above = "text";
   }
   flush();
   return out.join("\n");
