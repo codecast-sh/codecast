@@ -460,8 +460,8 @@ export function waitingJobs(): Array<{ kind: "typecheck"; project: string; conve
   return listQueue().slice(0, WAITING_JOBS_LIMIT).map((t) => ({ kind: "typecheck", project: t.project.slice(0, 120), ...(t.conversation && t.conversation.length <= 64 ? { conversationId: t.conversation } : {}), at: t.at }));
 }
 
-/** How long a program keeps its place in the queue across asks that gave up and asked again. */
-export const QUEUE_PLACE_MS = 60 * 60_000;
+/** How long a program keeps its place in the queue across asks that gave up and asked again: past the 3 hours a change's Check may wait, so the longest waiter never goes to the back. */
+export const QUEUE_PLACE_MS = 4 * 60 * 60_000;
 const queuedAtPath = (dir: string): string => path.join(dir, "queued_at");
 
 /** When this program first joined the queue, so a re-ask keeps its place rather than going to the back. */
@@ -472,6 +472,21 @@ function queuePlace(dir: string, now = Date.now()): number {
   } catch {}
   fs.writeFileSync(queuedAtPath(dir), String(now));
   return now;
+}
+
+/**
+ * Who holds the watchers a full queue waits on, for the run record: a pass someone is asking for, a pass nobody waits
+ * on any more, an idle watcher, and of those the ones nobody has asked in RECENT_ASK_MS, which the first in line may
+ * stop at once. A run record is all that is left of a full machine, and "its queue stayed full" could not say whether
+ * it was busy or only occupied (ct-114347, Dec 21: 21 watchers).
+ */
+export function liveWords(live: Array<Pick<WatchState, "inProgress" | "askedAt" | "startedAt" | "root">>, now = Date.now()): string {
+  const building = live.filter((w) => w.inProgress);
+  const wanted = building.filter((w) => isWanted(w, now));
+  const idle = live.filter((w) => !w.inProgress);
+  const old = idle.filter((w) => now - (w.askedAt ?? w.startedAt) >= RECENT_ASK_MS);
+  const trees = new Set(live.map((w) => w.root)).size;
+  return `${live.length} live watcher${live.length === 1 ? "" : "s"} in ${trees} tree${trees === 1 ? "" : "s"}: ${wanted.length} mid-pass for an ask, ${building.length - wanted.length} mid-pass with nobody waiting, ${idle.length} idle (${old.length} not asked in ${RECENT_ASK_MS / 60_000} min)`;
 }
 
 /**
@@ -630,7 +645,7 @@ export async function startWhenSlotFrees(
         release();
       }
       if (Date.now() > queueDeadline && short) throw new CheckFailure(`this machine could not check ${project}: after ${Math.round((Date.now() - queuedSince) / 1000)}s in the queue, ${floorWords(project, short)}`, "no-room");
-      if (Date.now() > queueDeadline) throw new CheckFailure(`the ${project} typecheck is still queued after ${Math.round((Date.now() - queuedSince) / 1000)}s: ${coldRunning ? `${coldRunning} ${slots}${coldRunning === 1 ? " is" : "s are"} still running (${coldCap} at a time on this machine)` : bunShort ? "the machine has not had the memory it needs free beside the bun check runs in flight" : `the live watchers hold passes someone is waiting on or were asked in the last ${RECENT_ASK_MS / 60_000} min`}`, "busy");
+      if (Date.now() > queueDeadline) throw new CheckFailure(`the ${project} typecheck is still queued after ${Math.round((Date.now() - queuedSince) / 1000)}s: ${coldRunning ? `${coldRunning} ${slots}${coldRunning === 1 ? " is" : "s are"} still running (${coldCap} at a time on this machine)` : bunShort ? "the machine has not had the memory it needs free beside the bun check runs in flight" : `the live watchers hold passes someone is waiting on or were asked in the last ${RECENT_ASK_MS / 60_000} min`}`, "busy", { live: liveWords(listWatchers()) });
       await sleep(1_000);
     }
   } finally {
