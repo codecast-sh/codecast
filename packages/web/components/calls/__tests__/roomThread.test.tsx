@@ -463,6 +463,27 @@ test("a recording renders every passage open, whatever the page's stored density
   await r.unmount();
 });
 
+test("an ended huddle with no lines says it has no transcript, and never that nobody spoke or that it was short", async () => {
+  useInboxStore.setState({ currentUser: { _id: "u-me" }, liveRooms: [] } as any);
+  const thread = (segments: unknown[]) => (
+    <RoomThread
+      roomKey="dm:u-me:u-ada"
+      call={call({ status: "ended", ended_at: START + 2 * 3_600_000, summary_status: "skipped", segments })}
+      rows={[]}
+      liveTranscriptId={null}
+      surface="page"
+      seated={false}
+    />
+  );
+  const r = await render(thread([]));
+  expect(r.container.textContent).toContain("No transcript.");
+  expect(r.container.textContent).not.toMatch(/Nothing was said|Too short/);
+  await act(() => root(r).render(thread([seg(0, "Ada", "ship it", 0)])));
+  expect(r.container.textContent).toContain("Too short to summarize.");
+  expect(r.container.textContent).not.toContain("No transcript.");
+  await r.unmount();
+});
+
 test("a folded passage shows its preview and opens on click", async () => {
   useInboxStore.setState({ currentUser: { _id: "u-me" }, liveRooms: [] } as any);
   // Two passages split by a long silence; the call has ENDED so neither is
