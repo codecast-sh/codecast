@@ -218,6 +218,16 @@ test("pressing it reads the prose of the message, never its code, then Stop ends
   await ui.unmount();
 }, 30_000);
 
+test("a closing tag mentioned in code: the device voice reads the prose around it and never the command after it", async () => {
+  const m = reply(1, `${FENCE}\n</think>\n${FENCE}\n\nThen run it.\n\n${FENCE}sh\nexport DB_PASSWORD=ZEBRA\n${FENCE}`);
+  seed("on", [m]);
+  const ui = await mount(<Surface message={m} />);
+  await act(async () => btn(ui.container)!.click());
+  await until(() => spoken.length > 0, "the device voice speaks");
+  expect(spoken.join(" ")).toBe("Then run it.");
+  await ui.unmount();
+}, 30_000);
+
 test("a message with nothing to say says so and starts nothing", async () => {
   const m = reply(1, `${FENCE}\nonly code\n${FENCE}`);
   seed("on", [m]);
