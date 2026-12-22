@@ -36,7 +36,6 @@ import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, r
 export { sessionMetaHeadCut, readCodexSessionMetaHeadAsync } from "./transcriptWindow.js";
 export { readCompleteLines, readCompleteLinesSync, cursorPassBoundary, type PassBoundary, type ReadWindowOpts } from "./transcriptWindow.js";
 import { registerAppServerSpawnTracking, TmuxSpawnRegistry } from "./tmuxSpawns.js";
-import type { CachedProcessInfo, ClaudeSessionInfo } from "./sessionProcessInfo.js";
 import { countTrackedFleet, type FleetCounts } from "./fleetCounts.js";
 import { deadTranscriptBeats, strikeUnknownBeats } from "./heartbeatMembership.js";
 import * as fs from "fs";
@@ -12436,7 +12435,7 @@ export async function cwdMatchCandidates(
   jsonlPath: string,
   projectCwd: string,
   read: { psLines: () => Promise<string[]>; cwds: (pids: number[]) => Promise<Map<number, string | null>>; claimedElsewhere: (pid: number) => boolean },
-): Promise<{ candidates: Array<{ pid: number; tty: string; byFolder: true }>; unclaimed: Array<{ pid: number; tty: string; byFolder: true }> }> {
+): Promise<{ candidates: Array<{ pid: number; tty: string }>; unclaimed: Array<{ pid: number; tty: string }> }> {
   if (isSubagentTranscriptPath(jsonlPath)) return { candidates: [], unclaimed: [] };
   const agents: Array<{ pid: number; tty: string }> = [];
   for (const line of await read.psLines()) {
@@ -12450,7 +12449,7 @@ export async function cwdMatchCandidates(
   const cwds = await read.cwds(agents.map((a) => a.pid));
   const candidates = agents
     .filter(({ pid }) => { const cwd = cwds.get(pid); return !!cwd && (cwd === projectCwd || cwd.startsWith(projectCwd + "/")); })
-    .map(({ pid, tty }) => ({ pid, tty: normalizeTty(tty), byFolder: true as const })); // a process found by its folder is a guess, and carries that on
+    .map(({ pid, tty }) => ({ pid, tty: normalizeTty(tty) }));
   return { candidates, unclaimed: candidates.filter((c) => !read.claimedElsewhere(c.pid)) };
 }
 
@@ -14707,14 +14706,15 @@ export function isGrokInternalSessionDir(updatesPath: string): boolean {
 // conversations; fall back to a unique cwd match only when no process is found
 // (a process in a tmux we did not start belongs to someone else). A trigger run has its own row and is never a stub's
 // session: with its process unseen under load, the cwd fallback bound one to a person's waiting session (ct-116046).
-async function matchStartedStub(client: AgentClientId, sessionId: string, projectPath: string | undefined, file?: string): Promise<{ conversationId: string } | null> {
+export async function matchStartedStub(client: AgentClientId, sessionId: string, projectPath: string | undefined, file?: string): Promise<{ conversationId: string } | null> {
   if (startedSessionTmux.size === 0 || triggerRunTaskId(sessionId)) return null;
   const entries = Array.from(startedSessionTmux.entries()).filter(([, entry]) => entry.agentType === client);
   if (entries.length === 0) return null;
   const assigned = matchStartedConversation(entries, { sessionId });
   if (assigned) {
     log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${assigned.slice(0, 12)} via assigned session id`);
-    void import("./provenLinks.js").then((m) => m.recordProvenLink(sessionId, assigned)).catch(() => {}); // the daemon assigned the id
+    // Only a Claude id was given to the agent on its command line. A transcript older than the start means the id was already in use.
+    if (client === "claude") void import("./provenLinks.js").then((m) => m.recordAssignedLink(sessionId, assigned, file, startedSessionTmux.get(assigned)?.startedAt)).catch(() => {});
     return { conversationId: assigned };
   }
   const proc = await findSessionProcess(sessionId, client).catch(() => null);
@@ -14732,10 +14732,6 @@ async function matchStartedStub(client: AgentClientId, sessionId: string, projec
   const conversationId = matchStartedConversation(entries, { sessionId: client === "claude" ? sessionId : undefined, tmuxSessionName, projectPath: proc ? null : projectPath });
   if (!conversationId) return null;
   log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${conversationId.slice(0, 12)} via ${tmuxSessionName ? `tmux ${tmuxSessionName}` : "projectPath fallback"}`);
-  // The agent runs in the pane this daemon opened for the conversation. That proves the link only when the transcript began after the pane was
-  // started (a session resumed in the pane carries older rows), and a match by folder and start time proves nothing.
-  const paneStartedAt = startedSessionTmux.get(conversationId)?.startedAt;
-  if (tmuxSessionName && !proc?.byFolder) void import("./provenLinks.js").then((m) => m.recordPaneLink(sessionId, conversationId, file, paneStartedAt)).catch(() => {});
   return { conversationId };
 }
 
@@ -15059,6 +15055,13 @@ function getReconnectDelay(): number {
 
 function resetReconnectDelay(): void {
   reconnectAttempt = 0;
+}
+
+interface ClaudeSessionInfo {
+  pid: number;
+  tty: string;
+  sessionId: string;
+  termProgram?: string;
 }
 
 function normalizeTty(tty: string): string {
@@ -15816,14 +15819,14 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
             });
 
             if (unclaimed.length === 1) {
-              const result = { ...unclaimed[0], sessionId };
+              const result = { pid: unclaimed[0].pid, tty: unclaimed[0].tty, sessionId };
               cacheSessionProcess(sessionId, result);
               log(`Found session ${shortId(sessionId)} via CWD match: pid=${unclaimed[0].pid}, cwd=${projectCwd}`);
               return result;
             } else if (unclaimed.length > 1) {
               // Disambiguate using JSONL birth time vs process start time
               const jsonlBirthMs = jsonlStat.birthtimeMs;
-              let bestCandidate: (typeof unclaimed)[number] | null = null;
+              let bestCandidate: { pid: number; tty: string } | null = null;
               let bestDelta = Infinity;
 
               for (const c of unclaimed) {
@@ -15839,7 +15842,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
               }
 
               if (bestCandidate && bestDelta < 300_000) {
-                const result = { ...bestCandidate, sessionId };
+                const result = { pid: bestCandidate.pid, tty: bestCandidate.tty, sessionId };
                 cacheSessionProcess(sessionId, result);
                 log(`Found session ${shortId(sessionId)} via CWD+timing match: pid=${bestCandidate.pid}, delta=${Math.round(bestDelta / 1000)}s`);
                 return result;
@@ -24780,7 +24783,8 @@ export async function discoverAndLinkSession(
       const probe = await probeStartedPane(entry);
       if (probe.state === "ready") {
         const assigned = entry.sessionId;
-        void import("./provenLinks.js").then((m) => m.recordProvenLink(assigned, conversationId)).catch(() => {}); // the daemon assigned this id to the conversation, which is not so for a link by "JSONL discovery"
+        // The id was given to the agent on its command line (Claude only) and no transcript of it may predate the start.
+        if (entry.agentType === "claude") void import("./provenLinks.js").then((m) => m.recordAssignedLink(assigned, conversationId, path.join(projectDir, `${assigned}.jsonl`), entry.startedAt)).catch(() => {});
         await link(entry.sessionId, "prompt readiness");
         return;
       }
@@ -24950,6 +24954,18 @@ const subagentDescriptions = new Map<string, string>();
 // Track tmux sessions spawned by known parent sessions: tmuxSessionName -> parentConversationId
 const tmuxSpawnRegistry = new TmuxSpawnRegistry(path.join(CONFIG_DIR, "tmux-spawns.json"));
 
+interface CachedProcessInfo {
+  pid: number;
+  tty: string;
+  tmuxTarget?: string;
+  termProgram?: string;
+  lastVerified: number;
+  // When this mapping was FILLED (not last revalidated): the reference point a
+  // newer hook-written registry registration supersedes (see
+  // registrySupersedesCachedPid — the stale-pid self-heal).
+  filledAt: number;
+}
+
 const sessionProcessCache = new Map<string, CachedProcessInfo>();
 const PROCESS_CACHE_TTL_MS = 30_000;
 
@@ -25011,7 +25027,6 @@ export function cacheSessionProcess(sessionId: string, info: ClaudeSessionInfo, 
     tty: info.tty,
     tmuxTarget,
     termProgram,
-    byFolder: info.byFolder ?? (prior?.pid === info.pid ? prior.byFolder : undefined),
     lastVerified: Date.now(),
     filledAt: Date.now(),
   });
@@ -25061,7 +25076,7 @@ export async function getCachedSessionProcess(sessionId: string): Promise<Claude
     cached.lastVerified = Date.now();
   }
   if (!cached.tty) cached.tty = await ttyOfPid(cached.pid);
-  return { pid: cached.pid, tty: cached.tty, sessionId, termProgram: cached.termProgram, byFolder: cached.byFolder };
+  return { pid: cached.pid, tty: cached.tty, sessionId, termProgram: cached.termProgram };
 }
 
 async function validateProcessCache(): Promise<void> {

@@ -6,10 +6,10 @@ import { defaultConfigDir } from "./config/configDir.js";
 // deleted temporary session (temporaryCleanup.ts) deletes a transcript only for an id written down here for the conversation the server purged:
 // no entry, an entry for another conversation and a file that cannot be read all leave the transcript where it is.
 //
-// An entry is written where the daemon is certain: it assigned the id to the conversation, or the agent runs in the pane the daemon opened for
-// that conversation and its transcript began after that pane did (matchStartedStub, recordPaneLink). Nothing is seeded from conversations.json,
-// and a start that was only guessed (a folder match, a lone new transcript, a conversation the server already held for the id, an older
-// session a person resumed in the pane) never gets one.
+// An entry is written in one case only: the daemon gave the id to the agent on its command line (`claude --session-id`) when it started the
+// conversation's pane, and no transcript for that id began before the start (recordAssignedLink). Nothing is seeded from conversations.json,
+// and no match by pane, folder, time or process ever writes one: a session a person resumes in the pane, or begins in another terminal, cannot
+// be told apart from the one the daemon started, so a link found that way is a guess.
 //
 // Writing an entry never blocks, delays or changes a link: the map lives in memory and is written to disk two seconds after the last change,
 // atomically, and a write that fails is logged once and the changes are dropped (so the file is kept later, never deleted on a record the disk
@@ -111,12 +111,14 @@ export function provenLinkState(sessionId: string, conversationId: string, now =
   } catch { return "unreadable"; }
 }
 
-/** How much of a transcript's head is read to date it, and how far ahead of this machine's clock a row may be dated before the dating is unclear. */
+/** How much of a transcript's head is read to date it, how far ahead of this machine's clock a row may be dated before the dating is unclear,
+ *  and how long before the recorded start a row may be dated (the start is taken after the command is typed into the pane). */
 const HEAD_BYTES = 256 * 1024;
 const CLOCK_SLACK_MS = 5 * 60 * 1000;
+const START_SLACK_MS = 30 * 1000;
 
-/** Whether the transcript itself began after `startedAt` (when the pane was started for the conversation): every dated row of its head is at
- *  or after it, and there is one. A session resumed in the pane, a fork and a compaction all carry older rows, so one old row says no. A file
+/** Whether the transcript itself began after `startedAt` (when the daemon started the conversation's agent): every dated row of its head is at
+ *  or after it, and there is one. A session resumed there, a fork and a compaction all carry older rows, so one old row says no. A file
  *  that cannot be read, a row that does not parse, a date that does not parse, a date ahead of this machine's clock, no dated row at all and
  *  an unknown start all say no too: what is unclear is not proof. */
 export function transcriptBeganAfter(file: string | undefined, startedAt: number | undefined, now = Date.now()): boolean {
@@ -139,16 +141,21 @@ export function transcriptBeganAfter(file: string | undefined, startedAt: number
     for (const stamp of [row?.timestamp, row?.payload?.timestamp]) {
       if (stamp === undefined) continue;
       const at = typeof stamp === "string" ? Date.parse(stamp) : NaN;
-      if (!(at >= startedAt) || at > now + CLOCK_SLACK_MS) return false;
+      if (!(at >= startedAt - START_SLACK_MS) || at > now + CLOCK_SLACK_MS) return false;
       dated++;
     }
   }
   return dated > 0;
 }
 
-/** The agent runs in the pane the daemon opened for the conversation: written down only when its transcript began after the pane did. */
-export function recordPaneLink(sessionId: string, conversationId: string, file: string | undefined, paneStartedAt: number | undefined, now = Date.now()): void {
-  if (transcriptBeganAfter(file, paneStartedAt, now)) recordProvenLink(sessionId, conversationId, now);
+/** The daemon gave `sessionId` to the agent it started for the conversation, so the id is the conversation's. Written down only when no
+ *  transcript of that id began before the start: none yet (`file` names where it would be), or one whose head began after it. An id that was
+ *  already in use, and anything unclear, is not proof. */
+export function recordAssignedLink(sessionId: string, conversationId: string, file: string | undefined, startedAt: number | undefined, now = Date.now()): void {
+  let exists = true;
+  try { fs.statSync(file); } catch (err) { if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return; exists = false; }
+  if (exists && !transcriptBeganAfter(file, startedAt, now)) return;
+  recordProvenLink(sessionId, conversationId, now);
 }
 
 /** The id was linked to another conversation than the one written down for it: the entry goes. Called when conversations.json is saved. */

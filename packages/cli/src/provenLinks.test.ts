@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { KEEP_MS, dropMovedLinks, flushProvenLinks, forgetProvenLink, provenLinkState, recordPaneLink, recordProvenLink, resetProvenLinks, transcriptBeganAfter } from "./provenLinks.js";
+import { KEEP_MS, dropMovedLinks, flushProvenLinks, forgetProvenLink, provenLinkState, recordAssignedLink, recordProvenLink, resetProvenLinks, transcriptBeganAfter } from "./provenLinks.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 
 // The links this machine KNOWS (proven-links.json). An entry is written only where the daemon is certain, never blocks the link it is for, and
@@ -158,7 +158,7 @@ function transcript(name: string, rows: Array<string | number | Record<string, u
   return target;
 }
 
-describe("a pane match proves a link only when the transcript began after the pane", () => {
+describe("an assigned id is proof only when no transcript of it began before the start", () => {
   const PANE = Date.parse("2026-12-20T10:00:00Z");
   const NOW = Date.parse("2026-12-20T12:00:00Z");
   const after = PANE + 60_000;
@@ -166,13 +166,27 @@ describe("a pane match proves a link only when the transcript began after the pa
 
   test("rows after the pane started: written down", () => {
     expect(transcriptBeganAfter(transcript("new.jsonl", [after, after + 1000]), PANE, NOW)).toBe(true);
-    recordPaneLink("id-a", "conv-1", transcript("new2.jsonl", [after]), PANE, NOW);
+    recordAssignedLink("id-a", "conv-1", transcript("new2.jsonl", [after]), PANE, NOW);
     expect(provenLinkState("id-a", "conv-1")).toBe("proven");
   });
 
-  test("an old session resumed in the pane (its first rows are older): not written down", () => {
-    recordPaneLink("id-a", "conv-1", transcript("old.jsonl", [before, before + 1000, after]), PANE, NOW);
+  test("an id that was in use before the start (its first rows are older): not written down", () => {
+    recordAssignedLink("id-a", "conv-1", transcript("old.jsonl", [before, before + 1000, after]), PANE, NOW);
     expect(provenLinkState("id-a", "conv-1")).toBe("none");
+  });
+
+  test("no transcript yet is a fresh start: written down", () => {
+    recordAssignedLink("id-a", "conv-1", path.join(isolated.dir, "transcripts", "not-yet.jsonl"), PANE, NOW);
+    expect(provenLinkState("id-a", "conv-1")).toBe("proven");
+  });
+
+  test("what is unclear is not written down: no place for the file, one that cannot be read, no date, an unknown start", () => {
+    recordAssignedLink("id-1", "conv-1", undefined, PANE, NOW);
+    recordAssignedLink("id-2", "conv-1", path.join(isolated.dir, "transcripts"), PANE, NOW);
+    recordAssignedLink("id-3", "conv-1", transcript("nodate.jsonl", [{ type: "summary" }]), PANE, NOW);
+    recordAssignedLink("id-4", "conv-1", transcript("nostart.jsonl", [after]), undefined, NOW);
+    recordAssignedLink("id-5", "conv-1", path.join(transcript("plain.jsonl", [after]), "below-a-file.jsonl"), PANE, NOW);
+    for (const id of ["id-1", "id-2", "id-3", "id-4", "id-5"]) expect(provenLinkState(id, "conv-1"), id).toBe("none");
   });
 
   test("a codex rollout is dated by its session_meta, at the top and in its payload", () => {
@@ -202,10 +216,10 @@ describe("a pane match proves a link only when the transcript began after the pa
     for (const [what, file, started] of cases) expect(transcriptBeganAfter(file, started, NOW), what).toBe(false);
   });
 
-  test("the row being written (no newline yet) is not read, and a row exactly at the pane's start counts", () => {
+  test("the row being written (no newline yet) is not read, and the start is taken after the command is typed, so 30 seconds before it still counts", () => {
     expect(transcriptBeganAfter(transcript("w1.jsonl", [after, "{ \"timestamp\": \"2026-01-01"], ""), PANE, NOW)).toBe(true);
-    expect(transcriptBeganAfter(transcript("w2.jsonl", [PANE]), PANE, NOW)).toBe(true);
-    expect(transcriptBeganAfter(transcript("w3.jsonl", [PANE - 1]), PANE, NOW)).toBe(false);
+    expect(transcriptBeganAfter(transcript("w2.jsonl", [PANE - 30_000]), PANE, NOW)).toBe(true);
+    expect(transcriptBeganAfter(transcript("w3.jsonl", [PANE - 30_001]), PANE, NOW)).toBe(false);
   });
 
   test("an old row anywhere in the head that is read says no, however many rows come first", () => {
