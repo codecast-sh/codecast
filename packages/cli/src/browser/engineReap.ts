@@ -29,12 +29,13 @@ import { spawnSync } from "../proc.js";
 import { tmuxRun } from "../tmux.js";
 import { paneOwnerId } from "../tmuxRoute.js";
 import {
-  baseSessionKey, engineHome, ownerOfSessionKey, engineSession, engineSessionKey, engineStateDir, findEngine, isPaneSession, isRealSession, managedPort, runEngine,
+  routedTab, baseSessionKey, engineHome, ownerOfSessionKey, engineSession, engineSessionKey, engineStateDir, findEngine, isPaneSession, isRealSession, managedPort, runEngine,
   type EngineOptions,
 } from "./engine.js";
 import { CdpConnection, readCdpJson, type CdpEndpoint } from "./cdp.js";
 import { authorizesTeardown, type LivenessVerdict } from "@codecast/shared/contracts";
-import { bridgeEndpointIfConfigured, engineBrowserFor } from "./bridge/real.js";
+import { bridgeEndpoint } from "./bridge/host.js";
+import { routedBridge, bridgeEndpointIfConfigured, engineBrowserFor } from "./bridge/real.js";
 import { defaultConfigDir } from "../config/configDir.js";
 
 /** How long a browser whose owner is `unverifiable` may sit untouched. */
@@ -329,6 +330,13 @@ export async function sessionEndpoint(key: string): Promise<CdpEndpoint | null> 
   // A pane's view is the human's, in the desktop app: nothing here may close
   // it by target id, so a pane session has no endpoint to close on.
   if (isPaneSession(key)) return null;
+  if (routedTab(key) && isRealSession(key)) {
+    try {
+      return bridgeEndpoint(await routedBridge(key), key);
+    } catch {
+      return null;
+    }
+  }
   return isRealSession(key) ? bridgeEndpointIfConfigured() : managedPort();
 }
 
@@ -509,7 +517,10 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
     }
     // A tab the human kept (keptTab) outlives its session: only the daemon goes.
     const target = sessionTargetId(s.key, stateDir);
-    if (target && (await keptTab(s.key, target, await sessionEndpoint(s.key)))) {
+    const endpoint = target ? await sessionEndpoint(s.key) : null;
+    // Keep the binding while its machine is offline so a later pass can close it.
+    if (target && routedTab(s.key) && !endpoint) continue;
+    if (target && (await keptTab(s.key, target, endpoint))) {
       if (s.running) detachSessionDaemon(s.key);
       gone.add(s.key);
       continue;
@@ -529,7 +540,7 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
       // The daemon died but its tab may still be open in the shared browser.
       // Counted like any other close: a tab that vanished from the human's
       // Chrome must show up in the summary the caller prints.
-      if (target && (await closeTargetLater(target, await sessionEndpoint(s.key)))) report.closed.push(s.key);
+      if (target && (await closeTargetLater(target, endpoint))) report.closed.push(s.key);
     }
     gone.add(s.key);
   }

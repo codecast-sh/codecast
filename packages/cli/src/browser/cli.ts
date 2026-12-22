@@ -821,13 +821,13 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
         console.log(
           autoShotsEnabled()
             ? `${OK} auto screenshots are on — page-changing commands inline a small capture (\`--no-shot\` skips one)`
-            : `${fmt.muted(icons.dot)} auto screenshots are off${ownerKey() ? " (the default for agent sessions)" : ""} — \`cast browser shots on\` enables them`,
+            : `${fmt.muted(icons.dot)} auto screenshots are off — \`cast browser shots on\` enables them`,
         );
         return;
       }
       if (mode === "default") {
         clearAutoShots();
-        console.log(`${OK} auto screenshots follow the default again: on at a terminal, off for agent sessions`);
+        console.log(`${OK} auto screenshots are on at a terminal and with --on, off for other agent sessions`);
         return;
       }
       if (mode !== "on" && mode !== "off") die(`'${mode}' is not a mode`, "use: cast browser shots on | off | default | status");
