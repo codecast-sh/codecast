@@ -1792,6 +1792,13 @@ export const deleteDeviceState = internalMutation({
       deleted += rows.length;
       if (rows.length < SWEEP_BATCH) break;
     }
+    // A removed machine never polls again: close the commands that wait for it.
+    const waiting = await ctx.db
+      .query("daemon_commands")
+      .withIndex("by_user_pending", (q: any) => q.eq("user_id", args.user_id).eq("executed_at", undefined))
+      .filter((q: any) => q.and(q.eq(q.field("waits_for_device"), true), q.eq(q.field("target_device_id"), args.device_id)))
+      .collect();
+    for (const row of waiting) await ctx.db.patch(row._id, { executed_at: Date.now(), error: "device_removed" });
     return { deleted };
   },
 });

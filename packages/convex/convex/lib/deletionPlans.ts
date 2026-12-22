@@ -127,10 +127,9 @@ function plans() {
   const conversation = {
     children: conversationRows,
     before: async (ctx: any, row: any) => {
+      await dropHeldStart(ctx, row);
       if (row.status === "active") {
         await killConversation(ctx, row.user_id, { conversation_id: row._id, mark_completed: true }, { cause: "delete" });
-      } else {
-        await dropHeldStart(ctx, row);
       }
       if (row.session_id) {
         await ctx.db.insert("deleted_sessions", {

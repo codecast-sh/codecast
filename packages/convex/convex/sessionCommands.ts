@@ -10,7 +10,7 @@ import { canReadSessionCommand, enqueueHibernateSession, extractDaemonCommandCon
 // restart's resume, a device move, an account switch, an edit of a line's
 // file, a Claude backend switch), plus the kill that opens a restart and a
 // stop (Escape).
-const STORE_COMMANDS = new Set(["escape", "hibernate_session", "switch_claude_backend", "resume_session", "kill_session", "move_to_device", "switch_account", "line_profile_edit", "line_graph_edit", "line_deploy", "rewind_files"]);
+const STORE_COMMANDS = new Set(["escape", "hibernate_session", "switch_claude_backend", "resume_session", "kill_session", "move_to_device", "switch_account", "line_profile_edit", "line_graph_edit", "line_deploy", "rewind_files", "start_session"]);
 
 export const hibernate = mutation({
   args: { conversation_id: v.id("conversations"), session_id: v.string(), owner_device_id: v.string(), request_id: v.string() },

@@ -314,7 +314,6 @@ export async function performMoveSessionToDevice(
     sessionId: conv.session_id,
     priorDeviceId,
     newDeviceId: args.owner_device_id,
-    dropStart: !!held,
   });
   return { ok: true, command_id: commandId, owner_device_id: args.owner_device_id };
 }
@@ -500,7 +499,6 @@ export async function performReassignToDevice(
     sessionId: conv.session_id,
     priorDeviceId: prevOwner,
     newDeviceId: args.device_id,
-    dropStart: !!held,
   });
   return { ok: true, command_id: commandId, device_id: args.device_id, label: device.label };
 }
@@ -767,7 +765,6 @@ export async function performReparentSessionToDevice(
       sessionId: conv.session_id,
       priorDeviceId,
       newDeviceId: args.device_id,
-      dropStart: !!held,
     });
   }
 

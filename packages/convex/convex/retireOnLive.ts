@@ -244,7 +244,7 @@ export async function askDaemonToRetire(ctx: any, conv: Doc<"conversations">, no
   const judged = await judge(ctx, conv, now, opts);
   if (typeof judged === "string") return judged;
   if (!conv.session_id || !conv.owner_device_id) return "it has no confirmed owning device";
-  const pending: Doc<"daemon_commands">[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).eq("executed_at", undefined)).take(200);
+  const pending: Doc<"daemon_commands">[] = await ctx.db.query("daemon_commands").withIndex("by_user_pending", (q: any) => q.eq("user_id", conv.user_id).eq("executed_at", undefined)).filter((q: any) => q.neq(q.field("waits_for_device"), true)).take(200);
   const asked = pending.some((c) => c.command === RETIRE_COMMAND && extractDaemonCommandConversationId(c.args) === String(conv._id));
   if (!asked) {
     await ctx.db.insert("daemon_commands", {

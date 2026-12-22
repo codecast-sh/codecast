@@ -1,3 +1,4 @@
+import { releasePreviousOwner } from "./sessionRelease";
 import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, WORK_STARTING_DAEMON_COMMANDS, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
@@ -86,7 +87,7 @@ export function sessionCommandRow(command: Doc<"daemon_commands">) {
 }
 
 // The commands that narrate a restart or a device move, newest last.
-const CONVERSATION_PROGRESS_COMMANDS = new Set(["kill_session", "resume_session", "move_to_device"]);
+const CONVERSATION_PROGRESS_COMMANDS = new Set(["kill_session", "resume_session", "move_to_device", "start_session"]);
 
 /**
  * The last few kill/resume/move commands for one conversation: the restart
@@ -426,6 +427,7 @@ export async function reissueMissedKills(ctx: DbCtx, userId: Id<"users">, device
     .take(MISSED_KILL_SCAN);
   const pending = await ctx.db.query("daemon_commands")
     .withIndex("by_user_pending", (q: any) => q.eq("user_id", userId).eq("executed_at", undefined))
+    .filter((q: any) => q.neq(q.field("waits_for_device"), true)) // still on their way, however old
     .collect();
   // Per conversation: its newest kill, and when work last started on it.
   const lastKill = new Map<string, Doc<"daemon_commands">>();
@@ -459,45 +461,104 @@ export async function reissueMissedKills(ctx: DbCtx, userId: Id<"users">, device
 }
 
 // A start_session refused for its account is saved on the machine that refused it (cli accountStartHold.ts).
-// `conversations.held_start` names that command while the session has not come up.
+// `conversations.held_start` names that command while the session has not come up. A start built from it for another
+// machine `waits_for_device`: it does not expire, so it reaches a machine that was away. `held_on` in its args names the
+// other machines that still hold a copy.
 
-/** Read a start_session's answer: refused, the row keeps the command; up, it keeps none. */
-export async function noteHeldStart(ctx: any, command: { _id: any; args?: string }, error: string | undefined): Promise<void> {
+type Holder = { device_id: string; user_id: any };
+
+/** Every machine that may hold a copy of the start `command` carries, with the queue each one polls. */
+function holdersOf(command: any, ownerDeviceId: string | undefined): Holder[] {
+  const args = JSON.parse(command.args || "{}");
+  const refused = command.error?.startsWith("Not started:") ? (command.target_device_id ?? ownerDeviceId) : undefined;
+  const all: Holder[] = [...(args.held_on ?? []), ...(refused ? [{ device_id: refused, user_id: command.user_id }] : [])];
+  return all.filter((holder, i) => all.findIndex((other) => other.device_id === holder.device_id) === i);
+}
+
+/** Close a waiting command that no machine must run any more. */
+async function cancelWaiting(ctx: any, command: any, why: string): Promise<void> {
+  if (command?.waits_for_device && !command.executed_at) await ctx.db.patch(command._id, { executed_at: Date.now(), error: why });
+}
+
+/**
+ * Read a start_session's answer from the machine that owns the session: refused, the row keeps the command; up, it keeps
+ * none and the other machines drop their copies. A report with neither a result nor an error opened nothing.
+ */
+export async function noteHeldStart(
+  ctx: any,
+  command: { _id: any; user_id: any; args?: string; target_device_id?: string },
+  error: string | undefined,
+  result: string | undefined,
+): Promise<void> {
   const args = JSON.parse(command.args || "{}");
   const id = args.conversation_id ? ctx.db.normalizeId("conversations", args.conversation_id) : null;
   const conv = id ? await ctx.db.get(id) : null;
   if (!conv) return;
-  const held = args.cc_account_required && error?.startsWith("Not started:") ? command._id : error ? conv.held_start : undefined;
+  const target = command.target_device_id;
+  if (target && conv.owner_device_id && target !== conv.owner_device_id) return;
+  const up = result !== undefined && !error;
+  const held = args.cc_account_required && error?.startsWith("Not started:") ? command._id : up ? undefined : conv.held_start;
   if (held !== conv.held_start) await ctx.db.patch(conv._id, { held_start: held });
+  if (!up) return;
+  for (const holder of (args.held_on ?? []) as Holder[]) {
+    await releasePreviousOwner(ctx, {
+      queueUserId: holder.user_id,
+      conversationId: conv._id,
+      sessionId: conv.session_id,
+      priorDeviceId: holder.device_id,
+      newDeviceId: target ?? conv.owner_device_id,
+      dropStart: true,
+    });
+  }
 }
 
 /** Send the refused start to the machine the session moved to, in place of a resume with nothing to resume. */
 export async function sendHeldStart(
   ctx: any,
-  conv: { held_start?: any },
+  conv: { _id: any; held_start?: any; owner_device_id?: string },
   opts: { userId: any; deviceId: string; projectPath?: string; requestId?: string },
 ): Promise<string | null> {
   const start = conv.held_start ? await ctx.db.get(conv.held_start) : null;
   if (!start?.args) return null;
   const args = JSON.parse(start.args);
-  return ctx.db.insert("daemon_commands", {
+  const held_on = holdersOf(start, conv.owner_device_id);
+  await cancelWaiting(ctx, start, "superseded");
+  const id = await ctx.db.insert("daemon_commands", {
     user_id: opts.userId,
     command: "start_session" as const,
     request_id: opts.requestId,
-    args: JSON.stringify({ ...args, ...(opts.projectPath ? { project_path: opts.projectPath } : {}) }),
+    args: JSON.stringify({ ...args, ...(opts.projectPath ? { project_path: opts.projectPath } : {}), held_on, owner_only: true }),
     created_at: Date.now(),
     target_device_id: opts.deviceId,
+    waits_for_device: true,
   });
+  await ctx.db.patch(conv._id, { held_start: id });
+  return id;
 }
 
-/** Before a held session's row is deleted: its kill has the machine drop the saved start, prompt and all. */
+/** Whether a waiting command is still wanted: a kill always, a start only while its session waits for it on that machine. */
+export async function stillWaitedFor(ctx: any, command: { _id: any; command: string; args?: string; target_device_id?: string }): Promise<boolean> {
+  if (command.command !== "start_session") return true;
+  const conv = await ctx.db.get(JSON.parse(command.args || "{}").conversation_id);
+  return !!conv && conv.held_start === command._id && conv.owner_device_id === command.target_device_id && !conv.inbox_killed_at;
+}
+
+/** Before a held session's row is deleted: a kill has each machine with a copy drop it, prompt and all, however late. */
 export async function dropHeldStart(ctx: any, conv: any): Promise<void> {
   if (!conv.held_start) return;
-  await ctx.db.insert("daemon_commands", {
-    user_id: conv.user_id,
-    command: "kill_session" as const,
-    args: JSON.stringify({ conversation_id: conv._id, session_id: conv.session_id, cause: "delete" }),
-    created_at: Date.now(),
-    target_device_id: conv.owner_device_id,
-  });
+  const start = await ctx.db.get(conv.held_start);
+  const holders = start ? holdersOf(start, conv.owner_device_id) : [];
+  await cancelWaiting(ctx, start, "superseded");
+  const owner = conv.owner_device_id;
+  if (!holders.some((holder) => holder.device_id === owner)) holders.push({ device_id: owner, user_id: conv.user_id });
+  for (const holder of holders) {
+    await ctx.db.insert("daemon_commands", {
+      user_id: holder.user_id,
+      command: "kill_session" as const,
+      args: JSON.stringify({ conversation_id: conv._id, session_id: conv.session_id, cause: "delete" }),
+      created_at: Date.now(),
+      target_device_id: holder.device_id,
+      ...(holder.device_id ? { waits_for_device: true } : {}),
+    });
+  }
 }

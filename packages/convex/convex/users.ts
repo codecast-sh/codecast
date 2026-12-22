@@ -33,7 +33,7 @@ import { isStaff } from "./lib/staff";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
-import { findSessionCommandByRequest, reissueMissedKills, resumeConversationSession, noteHeldStart, dropHeldStart } from "./daemonCommandUtils";
+import { findSessionCommandByRequest, reissueMissedKills, resumeConversationSession, noteHeldStart, dropHeldStart, stillWaitedFor } from "./daemonCommandUtils";
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
@@ -753,6 +753,7 @@ export const daemonHeartbeat = mutation({
       .withIndex("by_user_pending", (q) =>
         q.eq("user_id", auth.userId).eq("executed_at", undefined).lt("_creationTime", now - DAEMON_COMMAND_TTL_MS)
       )
+      .filter((q) => q.neq(q.field("waits_for_device"), true))
       .take(50);
     for (const stale of staleCommands) {
       if (!(now - stale._creationTime >= DAEMON_COMMAND_TTL_MS)) continue;
@@ -973,7 +974,7 @@ export const reportCommandResult = mutation({
       ...(command.command === "set_provider_key" ? { args: undefined } : {}),
     });
     if (command.command === "start_session" && !args.error) await stampStartedWorktree(ctx, command.args, args.result);
-    if (command.command === "start_session") await noteHeldStart(ctx, command, args.error);
+    if (command.command === "start_session") await noteHeldStart(ctx, command, args.error, args.result);
     if (command.command === "resume_session" && !args.error) await settleLateResume(ctx, command);
     // A `cast decide --run` the machine could not take fails its card and tells the session.
     if (command.command === "run_cast" && args.error) {
@@ -3609,8 +3610,11 @@ export const getMyPendingCommands = query({
         ? await heldByOtherDaemons(ctx, commands, { bootId: args.boot_id, deviceId: args.device_id }, now, COMMAND_TTL_MS)
         : new Set<string>();
 
+    const unwanted = new Set<string>();
+    for (const c of commands) if (c.waits_for_device && !(await stillWaitedFor(ctx, c))) unwanted.add(c._id);
+
     return commands
-      .filter((c) => now - c._creationTime < COMMAND_TTL_MS)
+      .filter((c) => (c.waits_for_device ? !unwanted.has(c._id) : now - c._creationTime < COMMAND_TTL_MS))
       .filter((c) => !deviceHeld.has(c._id))
       .filter(
         (c) =>

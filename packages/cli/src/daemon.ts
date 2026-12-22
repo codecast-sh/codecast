@@ -7163,12 +7163,12 @@ async function executeRemoteCommand(
   // (split-brain). A person reclaims a session from a dead owner with the
   // header chip, which restamps the owner before any command reaches this daemon.
   const SESSION_COMMANDS = new Set(["resume_session", "fork_session", "kill_session", "send_keys", "set_permission_mode", "escape", "rewind", "hibernate_session", "switch_claude_backend", "rewind_files", "retire_on_live"]);
-  if (SESSION_COMMANDS.has(command) && commandArgs && syncServiceRef) {
+  if ((SESSION_COMMANDS.has(command) || commandArgs?.includes('"owner_only":true')) && commandArgs && syncServiceRef) {
     try {
       const parsedArgs = JSON.parse(commandArgs);
       const convId = parsedArgs?.conversation_id;
       if (convId) {
-        const info = await syncServiceRef.getConversationOwnerInfo(convId);
+        const info = await syncServiceRef.getConversationOwnerInfo(convId, { strict: !!parsedArgs.owner_only }); // a moved start never runs unsure
         if (ownedByAnotherDevice(info)) {
           log(`[OWNER] skipping ${command} for ${String(convId).slice(0, 12)} — owned by device ${info?.ownerDeviceId.slice(0, 8)}${info?.ownerIsRemote ? " (remote)" : ""} (not ${deviceId().slice(0, 8)})`);
           // …except a kill, which ALWAYS sweeps this machine's own panes first.
@@ -7195,7 +7195,7 @@ async function executeRemoteCommand(
           return; // leave the rest of the command for the owner device
         }
       }
-    } catch { /* on any error, fall through and execute (fail-open) */ }
+    } catch { if (commandArgs.includes('"owner_only":true')) return void (forgetProcessedCommand(commandId), discardPrimedClaim(commandId, siteUrl, config.auth_token)); /* else execute (fail-open) */ }
   }
 
   // Claim the command before running it. Two daemons can share a device (both
@@ -10247,7 +10247,7 @@ async function executeRemoteCommand(
           }
         } catch { /* fall through and release */ }
         log(`[RELEASE] releasing ${conversationId.slice(0, 12)} — ownership moved to another device`);
-        if (parsed.drop_start) await (await import("./accountStartHold.js")).killAccountStart(conversationId, "delete"); // the new machine was sent it
+        await (await import("./accountStartHold.js")).killAccountStart(conversationId, parsed.drop_start ? "delete" : "release"); // dropped once the new machine reported
         await stopLocalSessionBackends(conversationId, sessionId).catch(() => {});
         const stopped = sessionId ? await stopSessionProcessesOutsideTree(sessionId) : [];
         await clearConversationDeliveryAndResumeState(conversationId, sessionId, "release_session").catch(() => {});

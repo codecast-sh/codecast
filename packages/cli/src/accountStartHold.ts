@@ -196,7 +196,7 @@ export async function releaseAccountStart(conversationId: string, sync: SessionE
     // result replaces the refusal, and stamps the worktree on the conversation.
     daemon.forgetProcessedCommand(start.id);
     daemon.primedClaims.set(start.id, Promise.resolve(null));
-    if (config) await daemon.executeCommandBatch([{ id: start.id, command: "start_session", args: start.args }], config, "REFUSED START");
+    if (config) await daemon.executeCommandBatch([{ id: start.id, command: "start_session", args: JSON.stringify({ ...JSON.parse(start.args), owner_only: true }) }], config, "REFUSED START");
   } finally {
     daemon.primedClaims.delete(start.id);
     replaying.delete(conversationId);
