@@ -1,7 +1,8 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { addTeamMember } from "./teams";
-import { hideWorld } from "./hideEmail.testkit";
+import { performSessionSend } from "./pendingMessages";
+import { hideWorld, MIA } from "./hideEmail.testkit";
 import { sweepWorld } from "./hideEmail.sweep.testkit";
 
 setDefaultTimeout(60_000);
@@ -19,6 +20,36 @@ describe("a nameless person who hides her address", () => {
     const asked = jobs.filter((j: any) => j.args[0]?.event_type === "team_join_request");
     expect(asked.length).toBeGreaterThan(0);
     expect(JSON.stringify(asked.map((j: any) => j.args))).not.toMatch(MARKER);
+  });
+
+  test("is not the speaker's name on a recording she makes, from an old client or a new one, or on a row stored before", async () => {
+    const w = await hideWorld(true);
+    await w.t.run((ctx: any) => ctx.db.patch(w.team, { features: { calls: true, org: true, transcripts: true } }));
+    const id = await w.t.run((ctx: any) => ctx.db.insert("transcripts", { room_key: "rec:abcdefgh-1234", team_id: w.team, started_by: w.mia, status: "live", started_at: Date.now(), routes: [], last_seq: 0 } as any));
+    // An older client sends the address as the speaker's name.
+    await w.as(w.mia).mutation(api.transcripts.appendSegments, { transcript_id: id, segments: [{ speaker_id: String(w.mia), speaker_name: MIA, text: "hello", t0: 0, t1: 5 }] });
+    // A row written before the server named speakers still holds it.
+    await w.t.run((ctx: any) => ctx.db.insert("transcript_segments", { transcript_id: id, seq: 2, speaker_id: "mic", speaker_name: MIA, text: "old", t0: 6, t1: 7 }));
+    await w.as(w.mia).mutation(api.transcripts.setRecordingScope, { transcript_id: id, team_id: w.team });
+    const stored = await w.t.run((ctx: any) => ctx.db.query("transcript_segments").collect());
+    expect(JSON.stringify(stored.filter((s: any) => s.seq === 1))).not.toMatch(MARKER);
+    const seen: any = await w.as(w.max).query(api.transcripts.webGetCall, { transcript_id: id });
+    expect(seen?.segments?.length).toBe(2);
+    expect(JSON.stringify(seen)).not.toMatch(MARKER);
+  });
+
+  test("is signed as the neutral word, not a teammate or her address, on a plain direct send into a teammate's session", async () => {
+    const w = await hideWorld(true);
+    const now = Date.now();
+    const stored = await w.t.run(async (ctx: any) => {
+      const conv = await ctx.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "s-jxbcdef", short_id: "jxbcdef", started_at: now, updated_at: now, message_count: 1, status: "active", agent_type: "claude_code", is_private: false, team_visibility: "full", title: "T", workspace: `team:${w.team}` });
+      await ctx.db.insert("collab_grants", { conversation_id: conv, grantee_user_id: w.mia, owner_user_id: w.max, status: "granted", created_at: now, updated_at: now });
+      await ctx.db.insert("managed_sessions", { user_id: w.max, conversation_id: conv, session_id: "s-jxbcdef", last_heartbeat: Date.now() - 5000, agent_status: "idle" });
+      await performSessionSend(ctx, w.mia, { to: "jxbcdef", body: "hello there", direct: true });
+      return (await ctx.db.query("pending_messages").collect()).map((p: any) => p.content as string);
+    });
+    expect(stored.length).toBeGreaterThan(0);
+    for (const c of stored) { expect(c).not.toMatch(MARKER); expect(c).not.toMatch(/a teammate/); expect(c).toContain("Teammate"); }
   });
 
   test("is not named by it in the stored activity of the team she joins", async () => {
