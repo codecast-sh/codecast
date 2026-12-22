@@ -9,7 +9,7 @@
 // on, so a later row can only be a pointer the hooks already acted on, and the read does not grow with the deployment's
 // traffic since the mark. Three exceptions point from a row that is older than the session, an array on a plan, a task or
 // a doc (addMessage appends the session to any task or plan a message names, whoever owns it, and a doc takes any session
-// linked into it): those read every row of the owner, from the start. A teammate's doc or plan, in any team of the owner (a personal session writes into them too), is read only if it was written since the session began (by_team_updated): it can name the session only through a write made from it, a doc's writer (content_writer.session) or an entry on a doc or a plan (entries[].session_id), and these stamp updated_at (a link goes only into the owner's own docs, read above, and a plan's session list is stamped too), so the read does not grow with the team's history. A row written before the mark is found this way, and one written after it by the makePermanent those writes call. The session's own words
+// linked into it): those read every row of the owner, from the start. A teammate's doc, plan or task, in any team of the owner (a personal session writes into them too), is read only if it was written since the session began (by_team_updated): it can name the session only through a write made from it, a doc's writer (content_writer.session), an entry on a doc or a plan (entries[].session_id, which holds whatever id the client sent, a short one included) or a task's review verdict (tasks.update), and these stamp updated_at (a link goes only into the owner's own docs, read above, and a plan's session list is stamped too), so the read does not grow with the team's history. A row written before the mark is found this way, and one written after it by the makePermanent those writes call. The session's own words
 // can name a task or a plan too (`ct-`, `pl-`), possibly one of someone outside its team: those are read from the messages.
 // A row of a teammate's that lists the session is found through entity_conversations (indexed by conversation), not by reading the team.
 // Everything resumes from `trace_scan` on the temporary row.
@@ -20,7 +20,7 @@ import { PAGE, readPage, type Range, type ScanPlace } from "./temporaryScan";
 import { traceOf } from "./temporaryTraces";
 
 type Ctx = { db: any };
-type Who = { ctx: Ctx; names: (value: unknown) => boolean; /** The doc writer field, which holds the short id. */ writtenBy: (value: unknown) => boolean; budget: PurgeBudget };
+type Who = { ctx: Ctx; names: (value: unknown) => boolean; /** A field a writer fills with the short id the client sent: a doc's writer, a plan entry's session. */ writtenBy: (value: unknown) => boolean; budget: PurgeBudget };
 type Hit = (row: any, who: Who) => PermanentReason | null | Promise<PermanentReason | null>;
 type Step = { name: string; range: (conv: Doc<"conversations">, markedAt: number | undefined) => Range | null; hit: Hit; /** Rows per page, for a hit that reads more than its row. */ page?: number; /** Large rows (a doc, a plan with its logs, a message): read in small pages at the weight lib/deletionPlans charges, so a pass stays under Convex's read limits. */ heavy?: boolean };
 const HEAVY = { page: 25, weight: 10 } as const;
@@ -28,9 +28,9 @@ const HEAVY = { page: 25, weight: 10 } as const;
 const ARMED = new Set(["scheduled", "running", "paused"]);
 const created = (table: string) => (conv: Doc<"conversations">, markedAt: number | undefined): Range => ({ table, index: "by_creation_time", eqs: [], key: "_creationTime", from: conv._creationTime, ...(markedAt !== undefined ? { to: markedAt } : {}) });
 const owned = (table: string) => (conv: Doc<"conversations">): Range => ({ table, index: "by_user_id", eqs: [["user_id", conv.user_id]], key: "_creationTime" });
-/** A team's docs or plans written since the session began: only a write made from the session can name it, and every such write stamps updated_at
+/** A team's docs, plans or tasks written since the session began: only a write made from the session can name it, and every such write stamps updated_at
  *  (whole milliseconds, where _creationTime carries a fraction: floored, so a write in the same millisecond counts). */
-const teamRowsWrittenSince = (table: "docs" | "plans", team: unknown) => (conv: Doc<"conversations">): Range => ({ table, index: "by_team_updated", eqs: [["team_id", team]], key: "updated_at", from: Math.floor(conv._creationTime) });
+const teamRowsWrittenSince = (table: "docs" | "plans" | "tasks", team: unknown) => (conv: Doc<"conversations">): Range => ({ table, index: "by_team_updated", eqs: [["team_id", team]], key: "updated_at", from: Math.floor(conv._creationTime) });
 /** The teams whose docs the session's person can write into (cliDocWriter and docs.addComment take any doc they can reach, in any of their teams, a personal session included). */
 const TEAMS_READ = 100;
 async function teamsOf(ctx: Ctx, conv: { user_id: unknown; team_id?: unknown }): Promise<unknown[]> {
@@ -39,7 +39,11 @@ async function teamsOf(ctx: Ctx, conv: { user_id: unknown; team_id?: unknown }):
   return [...ids].sort();
 }
 const logged = (r: any, w: Who) => ["progress_log", "decision_log", "discoveries", "entries"].some((f) => Array.isArray(r[f]) && r[f].some((e: any) => w.names(e?.session_id)));
-const onPlan = (r: any, w: Who) => (listed(r.session_ids, w.names) || w.names(r.current_session_id) || w.names(r.review_verdict?.by_conversation_id) || logged(r, w) ? "plan" as const : null);
+// An entry (plans.addComment, addLogEntry) stores the id the client sent, so a short id is compared with the session's, and only with the entry's writer.
+const entryBy = (r: any, w: Who) => Array.isArray(r.entries) && r.entries.some((e: any) => w.writtenBy(e?.session_id));
+const onPlan = (r: any, w: Who) => (listed(r.session_ids, w.names) || w.names(r.current_session_id) || w.names(r.review_verdict?.by_conversation_id) || logged(r, w) || entryBy(r, w) ? "plan" as const : null);
+// A teammate's task is read for the one field no index or association row finds: a verdict given with tasks.update (a task that lists the session is found through entity_conversations).
+const verdictOn = (r: any, w: Who) => (w.names(r.review_verdict?.by_conversation_id) ? "task" as const : null);
 const onTask = (r: any, w: Who) => (listed(r.conversation_ids, w.names) || w.names(r.review_verdict?.by_conversation_id) ? "task" as const : null);
 const onDoc = (r: any, w: Who) => (w.names(r.conversation_id) || listed(r.related_conversation_ids, w.names) || w.names(r.content_writer?.session) || w.writtenBy(r.content_writer?.session) || logged(r, w) ? "doc" as const : null);
 const listed = (list: unknown, names: Who["names"]) => Array.isArray(list) && list.some(names);
@@ -60,6 +64,7 @@ const namedPlan = named("plans", PLAN_MENTION, "session_ids", "plan");
 
 const TEAM_DOCS = "team_docs";
 const TEAM_PLANS = "team_plans";
+const TEAM_TASKS = "team_tasks";
 const STEPS: ReadonlyArray<Step> = [
   { name: "decisions", range: created("decisions"), hit: (r, w) => (w.names(r.conversation_id) || w.names(r.session_id) ? "decision" : null) },
   { name: "task_comments", range: created("task_comments"), hit: (r, w) => (w.names(r.conversation_id) || w.names(r.delivered_to_conversation_id) ? "task" : null) },
@@ -89,6 +94,8 @@ const STEPS: ReadonlyArray<Step> = [
   { name: TEAM_DOCS, range: () => null, hit: onDoc, heavy: true },
   // A teammate's plan that a comment or a log entry written from the session names (plans.addComment, addLogEntry), or that lists it.
   { name: TEAM_PLANS, range: () => null, hit: onPlan, heavy: true },
+  // A teammate's task that carries a verdict given from the session (tasks.update stamps updated_at, and it is the only writer of the field).
+  { name: TEAM_TASKS, range: () => null, hit: verdictOn },
   // What the session's own person typed: a short id of a task or plan outside their reach still got the session appended.
   { name: "own_words", range: (c) => ({ table: "messages", index: "by_conversation_role_timestamp", eqs: [["conversation_id", c._id], ["role", "user"]], key: "timestamp" }), heavy: true, hit: async (r, w) => (await namedTask(r, w)) ?? (await namedPlan(r, w)) },
   // A schedule that targets the session or last ran in it, whenever it was made: the owner's schedules, all of them.
@@ -104,8 +111,8 @@ const STEPS: ReadonlyArray<Step> = [
 /** The steps with the team docs and team plans steps made one per team of the owner, named by team so a resumed pass finds its place. */
 async function stepsFor(ctx: Ctx, conv: Doc<"conversations">): Promise<ReadonlyArray<Step>> {
   const teams = await teamsOf(ctx, conv);
-  const perTeam = (s: Step, table: "docs" | "plans") => teams.map((t) => ({ ...s, name: `${s.name}:${String(t)}`, range: teamRowsWrittenSince(table, t) }));
-  return STEPS.flatMap((s) => (s.name === TEAM_DOCS ? perTeam(s, "docs") : s.name === TEAM_PLANS ? perTeam(s, "plans") : [s]));
+  const perTeam = (s: Step, table: "docs" | "plans" | "tasks") => teams.map((t) => ({ ...s, name: `${s.name}:${String(t)}`, range: teamRowsWrittenSince(table, t) }));
+  return STEPS.flatMap((s) => (s.name === TEAM_DOCS ? perTeam(s, "docs") : s.name === TEAM_PLANS ? perTeam(s, "plans") : s.name === TEAM_TASKS ? perTeam(s, "tasks") : [s]));
 }
 
 export type FullCheck = { trace: PermanentReason | null; more: boolean; scan: ScanPlace | undefined };
