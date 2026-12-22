@@ -216,23 +216,30 @@ export function setBrowserDestination(value?: string): void {
  *  from `:`/`%`, and names are sanitized to drop `_`). */
 const TAB_SEPARATOR = "__";
 
+/** One letter, so a name beside it stays readable; a laptop's port never is one. */
+const HOST_ROUTE = "h";
+
 /** A session key with a tab name on it, kept within SESSION_KEY_MAX once a
  *  mode suffix is added; a long name is shortened with a hash so two long
  *  names never collapse into one tab. */
 export function withTabName(base: string, name: string | undefined, target?: string): string {
-  const label = (name ?? "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
-  // A user-supplied name cannot contain an underscore after sanitizing.
-  // Reserve the route prefix even when a long tab label needs a hash.
-  const prefix = target === "host" ? "d_host-" : target ? `d_${Number(target.slice(5)).toString(36)}-` : "";
-  const clean = prefix + label;
-  if (!clean) return base;
+  const clean = (name ?? "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+  // The browser this tab is in, ahead of its name (routedTab reads it back).
+  // A sanitized name holds no underscore, so no name can pass for a route.
+  const route = target === "host" ? `${HOST_ROUTE}_` : target ? `${Number(target.slice("link-".length)).toString(36)}_` : "";
+  if (!route && !clean) return base;
   const room = SESSION_KEY_MAX - MODE_SUFFIX_MAX - TAB_SEPARATOR.length;
   const owner = base.slice(0, room - 8);
-  const left = room - owner.length;
-  const tab = clean.length <= left ? clean : prefix
-    ? prefix + createHash("sha256").update(clean).digest("hex").slice(0, left - prefix.length)
-    : `${clean.slice(0, left - 5)}-${createHash("sha1").update(clean).digest("hex").slice(0, 4)}`;
-  return `${owner}${TAB_SEPARATOR}${tab}`;
+  const left = room - owner.length - route.length;
+  let tab = clean;
+  if (clean.length > left) {
+    const digest = createHash("sha1").update(clean).digest("hex");
+    // A route beside a very long owner leaves 3 characters, too few for hex to tell names apart.
+    const hash = (route ? BigInt(`0x${digest}`).toString(36) : digest).slice(0, Math.min(4, left));
+    const stem = clean.slice(0, Math.max(0, left - 5));
+    tab = stem ? `${stem}-${hash}` : hash;
+  }
+  return `${owner}${TAB_SEPARATOR}${route}${tab}`;
 }
 
 /**
@@ -255,10 +262,11 @@ export function tabNameOf(session: string): string | null {
   return i >= 0 ? baseSessionKey(session).slice(i + TAB_SEPARATOR.length) : null;
 }
 
-/** A reserved prefix identifies a browser even outside the command that selected it. */
+/** The browser a session key names (this host, or a laptop link's port in base
+ *  36) and the tab's own name, even outside the command that selected it. */
 export function routedTab(session: string) {
-  const match = /^d_([a-z0-9]+)-(.*)$/.exec(tabNameOf(session) ?? "");
-  return match ? { destination: match[1], name: match[2] } : null;
+  const match = /^([a-z0-9]+)_(.*)$/.exec(tabNameOf(session) ?? "");
+  return match ? { destination: match[1] === HOST_ROUTE ? "host" : match[1], name: match[2] } : null;
 }
 
 /** The agent behind a session key: no mode suffix and no tab name. What
