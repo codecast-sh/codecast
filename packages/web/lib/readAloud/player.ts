@@ -3,6 +3,7 @@
 // go through here, so there is never a second voice in the window, and
 // crossWindow keeps it to one across windows.
 import { createReadAloud, READ_ALOUD_IDLE, type ReadAloud, type ReadAloudRequest, type ReadAloudState } from "@codecast/shared/contracts/readAloudPlayer";
+import { dictationRunning } from "@codecast/shared/contracts/dictation";
 import { walkieCallState } from "../calls/walkie";
 import { claimVoiceAcrossWindows, listenForClaims } from "./crossWindow";
 import { webReadAloudHost, type ConvexAction } from "./host";
@@ -13,25 +14,30 @@ const slot: {
   convex: ConvexAction | null;
   conversationId: string | null;
   claimed: string | null;
-  /** Read aloud buttons on screen, by conversation: a conversation is open while it has one. */
-  surfaces: Record<string, number>;
-  surfaceListeners: Set<() => void>;
 } = {
   player: null,
   convex: null,
   conversationId: null,
   claimed: null,
-  surfaces: {},
-  surfaceListeners: new Set(),
 };
 
 /** The one line shown when a huddle is on: a reply is never spoken over a call. */
 export const READ_ALOUD_CALL_BUSY = "Not during a huddle";
 
+/** The one line shown when dictation has the microphone open: a reply is never read into it. */
+export const READ_ALOUD_DICTATING = "Not while dictating";
+
 /** Whether the person is in a huddle here: connecting or connected, muted or not. */
 export function readAloudCallBusy(): boolean {
   const phase = walkieCallState().phase;
   return phase === "connecting" || phase === "connected";
+}
+
+/** Why a voice may not start now (a huddle, an open dictation), as the line to show, or null. */
+export function readAloudBusy(): string | null {
+  if (readAloudCallBusy()) return READ_ALOUD_CALL_BUSY;
+  if (dictationRunning()) return READ_ALOUD_DICTATING;
+  return null;
 }
 
 function player(): ReadAloud {
@@ -64,60 +70,34 @@ export function subscribeReadAloud(fn: () => void): () => void {
 
 /** Read this message now. Returns the line to show when it may not start, else null. */
 export function startReadAloud(req: ReadAloudRequest & { conversationId: string }): string | null {
-  if (readAloudCallBusy()) return READ_ALOUD_CALL_BUSY;
+  const busy = readAloudBusy();
+  if (busy) return busy;
   slot.conversationId = req.conversationId;
-  player().start(req);
+  player().start({ ...req, scope: req.conversationId });
   return null;
 }
 
-/** A new reply, after what plays now. Silently nothing during a huddle. */
+/** A new reply, after what plays now. Silently nothing during a huddle or an open dictation. */
 export function enqueueReadAloud(req: ReadAloudRequest & { conversationId: string }): void {
-  if (readAloudCallBusy()) return;
+  if (readAloudBusy()) return;
   slot.conversationId = req.conversationId;
-  player().enqueue(req);
+  player().enqueue({ ...req, scope: req.conversationId });
 }
 
 export function stopReadAloud(): void {
   slot.player?.stop();
 }
 
-/** The person left the conversation the voice is reading for. */
-export function stopReadAloudUnlessFor(conversationId: string | null): void {
-  if (slot.conversationId !== conversationId) slot.player?.stop();
+/** The conversations on screen changed: a voice reading for one that is not shown stops. */
+export function stopReadAloudUnlessFor(shown: readonly string[]): void {
+  if (slot.player?.state.phase === "idle" || !slot.player) return;
+  if (!slot.conversationId || !shown.includes(slot.conversationId)) slot.player.stop();
 }
 
-/** Settle time before leaving a conversation stops the voice: a list re-mounting its rows is not leaving. */
-const LEAVE_GRACE_MS = 400;
-
-/** A Read aloud button of this conversation is on screen. Returns its release. */
-export function openReadAloudSurface(conversationId: string): () => void {
-  slot.surfaces[conversationId] = (slot.surfaces[conversationId] ?? 0) + 1;
-  for (const fn of [...slot.surfaceListeners]) fn();
-  return () => {
-    slot.surfaces[conversationId] = (slot.surfaces[conversationId] ?? 1) - 1;
-    for (const fn of [...slot.surfaceListeners]) fn();
-    // The last row of the conversation went: the view was left. The voice goes too.
-    setTimeout(() => {
-      if ((slot.surfaces[conversationId] ?? 0) <= 0 && slot.conversationId === conversationId) slot.player?.stop();
-    }, LEAVE_GRACE_MS);
-  };
-}
-
-/** Whether a conversation is open here (one of its Read aloud buttons is drawn). */
-export function readAloudSurfaceOpen(conversationId: string | null | undefined): boolean {
-  return !!conversationId && (slot.surfaces[conversationId] ?? 0) > 0;
-}
-
-export function subscribeReadAloudSurfaces(fn: () => void): () => void {
-  slot.surfaceListeners.add(fn);
-  return () => slot.surfaceListeners.delete(fn);
-}
-
-/** For tests: forget the player, what it remembers about the vendor, and the open surfaces. */
+/** For tests: forget the player and what it remembers about the vendor. */
 export function _resetReadAloudForTests(): void {
   slot.player?.stop();
   slot.player = null;
   slot.claimed = null;
   slot.conversationId = null;
-  slot.surfaces = {};
 }
