@@ -97,7 +97,7 @@ export function SheetPreview({ url, name, size, height = 448, actions, failure }
           ))}
         </div>
       )}
-      {(note || uncalculated) && (
+      {(note || (uncalculated && actions)) && (
         <div className="flex items-center gap-3 border-t border-sol-border px-3 py-1.5 text-meta text-sol-text-dim">
           <span className="min-w-0 flex-1 tabular-nums">{note}</span>
           {actions}
