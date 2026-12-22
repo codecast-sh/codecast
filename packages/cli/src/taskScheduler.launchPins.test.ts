@@ -1,19 +1,23 @@
-import { describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { dir, installSchedulerHarness, makeScheduler, spawnTask } from "./test-helpers/taskSchedulerHarness.js";
-import { pointCodecastDir } from "./test-helpers/codecastDir.js";
+import { type IsolatedCodecastDir, isolateCodecastDir } from "./test-helpers/codecastDir.js";
+import { claudeProfileDirsPersisted } from "./claudeConfigDirs.js";
 
 // A spawned run whose agent or account pin this machine cannot honor fails on the trigger's log, before anything is
 // written or started. The pin is a choice about who pays: no other account carries the run.
 installSchedulerHarness();
+// The profile registry writes its file after the call that asked, so the folder is removed once that write has landed.
+let home: IsolatedCodecastDir;
+beforeEach(() => { home = isolateCodecastDir("pins-"); });
+afterEach(async () => { await claudeProfileDirsPersisted(); home.restore(); });
 
 const promptFile = (id: string) => `/tmp/codecast-task-${id.slice(-6)}.txt`;
 
 describe("a run that cannot launch as its trigger asks", () => {
   it("fails a pinned account the machine does not have, and starts nothing", async () => {
-    pointCodecastDir(fs.mkdtempSync(path.join(os.tmpdir(), "pins-")));
     const task = { ...spawnTask("task-pin-gone", dir), agent_type: "claude", cc_account: "gone" };
     const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });
     await scheduler.poll();
@@ -25,7 +29,6 @@ describe("a run that cannot launch as its trigger asks", () => {
   });
 
   it("fails a provider profile the machine does not have", async () => {
-    pointCodecastDir(fs.mkdtempSync(path.join(os.tmpdir(), "pins-")));
     const task = { ...spawnTask("task-profile-gone", dir), agent_type: "claude", claude_profile: "pin-test-absent" };
     const { scheduler, calls } = makeScheduler([task], { claimResult: (t) => t });
     await scheduler.poll();
@@ -35,7 +38,6 @@ describe("a run that cannot launch as its trigger asks", () => {
   });
 
   it("launches the claimed row: a pin set between the poll and the claim is the one that holds", async () => {
-    pointCodecastDir(fs.mkdtempSync(path.join(os.tmpdir(), "pins-")));
     const polled = { ...spawnTask("task-pin-late", dir), agent_type: "claude" };
     const { scheduler, calls } = makeScheduler([polled], { claimResult: (t) => ({ ...t, cc_account: "set-after-the-poll" }) });
     await scheduler.poll();
@@ -73,7 +75,6 @@ describe("a run that cannot launch as its trigger asks", () => {
   });
 
   it("takes a pin off the claimed row only: one removed between the poll and the claim is not used", async () => {
-    pointCodecastDir(fs.mkdtempSync(path.join(os.tmpdir(), "pins-")));
     const polled = { ...spawnTask("task-pin-removed", dir), agent_type: "claude", cc_account: "removed-after-the-poll" };
     const { scheduler, calls } = makeScheduler([polled], { claimResult: ({ cc_account: _gone, ...t }) => ({ ...t, claude_profile: "pin-test-absent" }) });
     await scheduler.poll();
