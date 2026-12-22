@@ -6,8 +6,8 @@ import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../store/inboxStore";
 import { useWatchEffect } from "./useWatchEffect";
 import { installBrowserDispatchSelfHeal } from "./dispatchRecovery";
-import { applyDispatchFailure, makeDispatchBinding, newDispatchAckState } from "../lib/dispatchBinding";
-import { withHostedKick } from "../lib/hostedKick";
+import { applyDispatchFailure, newDispatchAckState } from "../lib/dispatchBinding";
+import { makeAppDispatch } from "../lib/hostedKick";
 import { useServerAuthenticated } from "./useServerAuthSettled";
 
 // Sync-log ack opt-in latch, shared by every mount for the page session: it
@@ -83,9 +83,10 @@ export function useEnsureDispatch() {
   useWatchEffect(() => {
     _setDispatchError(applyDispatchFailure);
     // One binding per mount; it reads the latest mutation through the ref.
-    const dispatch = withHostedKick(
-      makeDispatchBinding((args) => dispatchRef.current(args as any), ackState),
+    const dispatch = makeAppDispatch(
+      (args) => dispatchRef.current(args as any),
       (conversationId) => kickRef.current({ conversation_id: conversationId as any }),
+      ackState,
     );
     const bindDispatch = () => {
       _setDispatch(dispatch, { owner: ownerRef.current });
