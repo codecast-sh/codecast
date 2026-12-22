@@ -247,7 +247,7 @@ describe("Settings › Temporary sessions", () => {
     expect(m0.container.textContent).not.toContain("Recently expired");
     await m0.unmount();
     useInboxStore.setState({ temporarySessions: {
-      [ID]: { _id: ID, conversation_id: ID, phase: "expired", created_at: 1, expired_at: 2, delete_at: Date.now() + 3 * HOUR, title: "Trip ideas" },
+      [ID]: { _id: ID, conversation_id: ID, phase: "expired", created_at: 1, expired_at: 2, delete_at: Date.now() + 3 * HOUR + 60_000, title: "Trip ideas" },
       other: { _id: "other", conversation_id: "other", phase: "active", created_at: 1 },
     } } as any);
     const m = await mount(<TemporarySessionsSection />);
