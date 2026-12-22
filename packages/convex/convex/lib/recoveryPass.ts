@@ -7,30 +7,59 @@
 // anything else, so a covered check commits on one small read. Only passes
 // write it, never the message or heartbeat paths, whose writes would contend.
 import type { Doc, Id } from "../_generated/dataModel";
+import { blockedAt } from "../ccAccountsShared";
 
 /** How long after a check came due a pass must start to answer for it: long
  *  enough that the write which booked the check has committed. */
 export const PASS_COVER_MARGIN_MS = 5_000;
 
 /**
- * Claims the pass for one machine (no device_id: the person's own pass).
- * False when a pass that started after this check came due already ran. A check
- * booked for a set moment (a reset, a cooldown's end) names no `dueAt` and
- * always runs.
+ * Claims the pass for one machine (no device_id: the person's own pass) and
+ * returns null if a later pass already covered this check. A check booked
+ * for a reset or the end of a cooldown has no `due_at` and always runs.
  */
 export async function claimRecoveryPass(
   ctx: { db: any },
   args: { user_id: Id<"users">; device_id?: string; due_at?: number },
   now: number,
-): Promise<boolean> {
-  const mark: Doc<"recovery_passes"> | null = await ctx.db
+): Promise<Doc<"recovery_passes"> | null> {
+  const mark = await readRecoveryPass(ctx, args);
+  if (mark && args.due_at !== undefined && mark.started_at >= args.due_at + PASS_COVER_MARGIN_MS) return null;
+  if (mark) {
+    await ctx.db.patch(mark._id, { started_at: now });
+    return mark;
+  }
+  return ctx.db.get(await ctx.db.insert("recovery_passes", { user_id: args.user_id, device_id: args.device_id, started_at: now }));
+}
+
+export async function readRecoveryPass(
+  ctx: { db: any },
+  args: { user_id: Id<"users">; device_id?: string },
+): Promise<Doc<"recovery_passes"> | null> {
+  return ctx.db
     .query("recovery_passes")
     .withIndex("by_user_device", (q: any) => q.eq("user_id", args.user_id).eq("device_id", args.device_id))
     .first();
-  if (mark && args.due_at !== undefined && mark.started_at >= args.due_at + PASS_COVER_MARGIN_MS) return false;
-  if (mark) await ctx.db.patch(mark._id, { started_at: now });
-  else await ctx.db.insert("recovery_passes", { user_id: args.user_id, device_id: args.device_id, started_at: now });
-  return true;
+}
+
+type Park = Pick<Doc<"conversations">, "_id" | "pending_api_error_at" | "updated_at">;
+
+// A meter refresh says nothing about whether a restart landed. Only a newer
+// park on the same conversation makes it eligible again.
+export function untriedIn(pass: Doc<"recovery_passes"> | null) {
+  const turns = new Map(pass?.turns?.map((t) => [t.id, t.at]));
+  return (c: Park) => (turns.get(c._id) ?? -1) < blockedAt(c);
+}
+
+// Keep only this incident's rows, bounded by the blocked conversation scan.
+export async function recordTurns(
+  ctx: { db: any }, pass: Doc<"recovery_passes"> | null, sent: Park[], blocked: Park[], now: number,
+) {
+  if (!pass || !sent.length) return;
+  const stopped = new Set(blocked.map((c) => c._id));
+  const turns = new Map(pass.turns?.filter((t) => stopped.has(t.id)).map((t) => [t.id, t.at]));
+  for (const c of sent) turns.set(c._id, now);
+  await ctx.db.patch(pass._id, { turns: Array.from(turns, ([id, at]) => ({ id, at })) });
 }
 
 /**
