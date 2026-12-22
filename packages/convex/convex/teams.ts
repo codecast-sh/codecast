@@ -373,7 +373,7 @@ export async function addTeamMember(
     });
   }
 
-  const actorName = user?.name || user?.email || "A member";
+  const actorName = personNameFor(user, null); // stored on the activity row: no address, ever
   await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
     team_id: team._id,
     actor_user_id: userId,

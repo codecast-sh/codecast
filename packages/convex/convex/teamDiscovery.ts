@@ -220,7 +220,7 @@ export const requestToJoin = mutation({
     if (existing) await ctx.db.patch(existing._id, { status: "pending", created_at: Date.now(), decided_at: undefined, decided_by: undefined });
     else await ctx.db.insert("team_join_requests", { team_id: team._id, user_id: user._id, status: "pending", created_at: Date.now() });
     const admins = (await ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", team._id)).collect()).filter((m) => m.role === "admin");
-    const who = user.name && user.email ? `${user.name} (${user.email})` : user.name || user.email || "Someone";
+    const who = personNameFor(user, null); // stored on every admin's notification: no address, ever
     for (const admin of admins) {
       await ctx.scheduler.runAfter(0, internal.notificationRouter.emit, {
         event_type: "team_join_request" as const,
