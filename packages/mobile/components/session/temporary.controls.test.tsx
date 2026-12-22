@@ -182,11 +182,13 @@ describe('temporary chip', () => {
       TestRenderer.act(() => { sheets[sheets.length - 1].items[1].onPress(); });
       TestRenderer.act(() => { alerts[alerts.length - 1].buttons![1].onPress?.(); });
     };
+    const settled: string[] = [];
+    state.settleDeleteNow = (_id: string, outcome: { status: string }) => { settled.push(outcome.status); };
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'expired', delete_at: NOW });
     open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     expect(left).toBe(1);
-    state.settleDeleteNow = () => {};
+    expect(settled).toEqual(['expired']);
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'permanent', reason: 'plan' });
     open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();

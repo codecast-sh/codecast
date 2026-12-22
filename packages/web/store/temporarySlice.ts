@@ -29,8 +29,9 @@ export type TemporarySliceActions = {
   keepTemporary: (id: string) => Promise<unknown>;
   /** Delete now: hidden at once, its rows go a day later (Keep still works in that day). Rejects while its agent runs. */
   deleteTemporaryNow: (id: string) => Promise<DeleteNowOutcome>;
-  /** Take Delete now's paint back for a refusal the server answered: busy puts the session back on its clock, permanent turns its row
-   *  into the notice of what kept it. Written by `settledDeleteNow`, never dispatched. */
+  /** The server answered Delete now: the write's field locks go, so what it pushes next is what shows (a revival by a new message
+   *  included), and a refusal also takes the paint back: busy puts the session back on its clock, permanent turns its row into the
+   *  notice of what kept it. Written by `settledDeleteNow`, never dispatched. */
   settleDeleteNow: (id: string, outcome: DeleteNowOutcome) => void;
   /** The Temporary switch's intent on a new session's own row, kept until its create has a real id and the mark has been sent. */
   stampPostCreateTemporary: (id: string) => void;
@@ -41,11 +42,21 @@ export type TemporarySliceActions = {
   setTemporaryIdle: (idleMs: number) => Promise<unknown>;
 };
 
-type Draft = TemporarySliceState & { sessions: Record<string, any>; conversations: Record<string, any> };
+type Draft = TemporarySliceState & { sessions: Record<string, any>; conversations: Record<string, any>; pending: Record<string, unknown> };
 
 /** The conversation's own hiding (temporary_expired_at) on the rows the lists read, so a Keep or a Delete now moves the lists at once. */
 function setHidden(d: Draft, id: string, at: number | null) {
   for (const table of [d.sessions, d.conversations]) if (table[id]) table[id].temporary_expired_at = at;
+}
+
+/** Delete now's field locks (what its action painted): the phase of the row and the hiding on the lists' rows. Dropped once the
+ *  server has answered, the way a parked create's launch fields yield theirs (yieldLaunchFields). The hiding's painted time is the
+ *  client's, the server's differs by the round trip, so the lock would never see its echo and would hold the session hidden through
+ *  a revival, or a refusal's paint after it. A push that left before the answer is held by the lock until then; one after it is the
+ *  server's own (the mutation's answer reaches the client no earlier than the pushes that include it). */
+function releaseDeleteNowLocks(d: Draft, id: string) {
+  delete d.pending[`temporarySessions:${id}:phase`];
+  for (const table of ["sessions", "conversations"]) delete d.pending[`${table}:${id}:temporary_expired_at`];
 }
 
 let reportMarkFailure: (error: unknown) => void = (error) => {
@@ -117,8 +128,10 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
       setHidden(this, id, now);
     }) as unknown as TemporarySliceActions["deleteTemporaryNow"],
     settleDeleteNow: sync(function (this: Draft, id: string, outcome: DeleteNowOutcome) {
+      if (!outcome) return;
+      releaseDeleteNowLocks(this, id);
       const row = this.temporarySessions[id];
-      if (!row || row.phase !== "expired" || !outcome) return;
+      if (!row || row.phase !== "expired" || outcome.status === "expired") return;
       delete row.expired_at;
       delete row.delete_at;
       if (outcome.status === "permanent") {

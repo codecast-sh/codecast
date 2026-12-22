@@ -8,11 +8,12 @@ export type DeleteNowOutcome = { status: "expired" | "busy" | "permanent"; delet
 
 /** Delete now, settled: the write's answer decides what stays painted. A session whose agent still runs (busy) goes back on its
  *  clock and the call rejects with the reason, so a caller's catch says so. A session something points at (permanent) shows its
- *  notice instead of a countdown. Otherwise the paint stands. A transport failure rejects as it always did. */
+ *  notice instead of a countdown. Otherwise the paint stands. Every answer releases the write's locks, so the pushes after it are the server's own. A transport failure rejects as it always did. */
 export async function settledDeleteNow(store: { deleteTemporaryNow: (id: string) => Promise<DeleteNowOutcome>; settleDeleteNow: (id: string, outcome: DeleteNowOutcome) => void }, id: string): Promise<DeleteNowOutcome> {
   const outcome = await store.deleteTemporaryNow(id);
-  if (outcome?.status !== "busy" && outcome?.status !== "permanent") return outcome;
+  if (!outcome) return outcome;
   store.settleDeleteNow(id, outcome);
+  if (outcome.status === "expired") return outcome;
   if (outcome.status === "busy") throw new Error(tActive("This session's agent is still running, so it cannot be deleted yet"));
   return outcome;
 }
