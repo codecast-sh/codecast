@@ -268,6 +268,9 @@ export function livenessFromTmuxState(state: TmuxLiveState): LivenessVerdict {
   return "live";
 }
 
+/** Codex is replaying a resumed session and discards what is typed. It exits from here when it finds no such session. */
+export const CODEX_RESUMING_LINE = /^\s*Resuming session[.…]/mi;
+
 // The part of the region below its newest box-drawing separator — the last frame
 // the TUI painted. A TUI that redraws its whole header (codex repaints it three
 // times while a resume replays) leaves the earlier frames in the same capture, so
@@ -411,7 +414,7 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   // the prompt (ct-49614: nine stacked copies, none submitted). Checked before
   // busy: "not reading input yet" is a stronger statement than "a turn is
   // running", and the type-ahead paste busy allows is exactly what is unsafe here.
-  if (/^\s*Resuming session[.…]/mi.test(newestPaintedFrame(region))) return "starting";
+  if (CODEX_RESUMING_LINE.test(newestPaintedFrame(region))) return "starting";
   if (TURN_SPINNER_OR_INTERRUPT.test(region)) return "busy";
   // Claude Code's own turn status line: a cycling asterisk glyph, a verb, an
   // ellipsis, then the elapsed time in parentheses — "✶ Perambulating… (50s ·

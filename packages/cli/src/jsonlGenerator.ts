@@ -11,6 +11,7 @@ import * as crypto from "crypto";
 import { isCompactionSummaryMessage, isMachineDeliveredMessage } from "@codecast/shared/contracts";
 import { CODECAST_IMPORT_NOTICE_PREFIX } from "./parser";
 import { claudeProjectDirName, encodePiCwdSlug } from "./projectPathResolver.js";
+import { getPosition, setPosition } from "./positionTracker.js";
 import { buildCodexImportContext, type CodexImportItem } from "./codexImportContext.js";
 
 const uuidv4 = () => crypto.randomUUID();
@@ -701,7 +702,7 @@ export function generateCodexJsonl(
     payload: {
       id: sessionId, timestamp: startTime, cwd,
       originator: "codex_cli_rs", cli_version: "0.94.0", source: "cli",
-      model_provider: "openai",
+      // No model_provider: Codex resumes on the one named here over the machine's own.
       base_instructions: { text: "You are Codex, a coding agent.", source: "built-in" },
     },
   });
@@ -1016,14 +1017,27 @@ export function writePiSession(jsonl: string, sessionId: string, cwd: string, pi
   return { sessionId, filePath };
 }
 
-export function writeCodexSession(jsonl: string, sessionId: string, name?: string, codexHome?: string): { sessionId: string; filePath: string } {
+/**
+ * `codex resume <id>` only finds files named `rollout-*`: any other name answers
+ * "No saved session found". Only an import the app-server opens by path may differ.
+ */
+export function writeCodexSession(jsonl: string, sessionId: string, name = "rollout", codexHome?: string): { sessionId: string; filePath: string } {
   const now = new Date();
   const dateDir = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}`;
   const ts = now.toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const fileName = `${name || "remote"}-${ts}-${sessionId}.jsonl`;
+  const fileName = `${name}-${ts}-${sessionId}.jsonl`;
   const sessionsDir = path.join(codexHome || process.env.CODEX_HOME || path.join(process.env.HOME!, ".codex"), "sessions", dateDir);
   fs.mkdirSync(sessionsDir, { recursive: true });
   const filePath = path.join(sessionsDir, fileName);
   fs.writeFileSync(filePath, jsonl);
   return { sessionId, filePath };
+}
+
+/** Rename a rebuilt transcript an older cast named `remote-*` or `cc-import-*` so Codex can resume it; returns the path to use. */
+export function resumableCodexTranscript(filePath: string): string {
+  const next = path.join(path.dirname(filePath), path.basename(filePath).replace(/^(?:remote|cc-import)-(?=\d{4}-)/, "rollout-"));
+  if (next === filePath || fs.existsSync(next)) return next;
+  setPosition(next, getPosition(filePath)); // before the file appears, so its history is not uploaded again
+  fs.renameSync(filePath, next);
+  return next;
 }
