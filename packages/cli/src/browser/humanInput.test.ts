@@ -252,6 +252,36 @@ describe("typeAsKeys", () => {
   });
 });
 
+describe("insertText", () => {
+  test("a long text sent one character at a time is keys for the first of it, then plain inserts, until typing pauses", async () => {
+    let t = 0;
+    const sent: string[] = [];
+    let calls = 0;
+    const h = createHumanInput({ now: () => t, sleep: async (ms) => void (t += Math.max(0, ms)), rand: seeded(), enabled: () => true });
+    const send = async (method: string, params: Record<string, unknown>) => {
+      calls++;
+      t += 5;
+      if (method === "Runtime.evaluate") return { result: { value: true } };
+      if (method === "Input.insertText" || params.type === "keyDown") sent.push(`${method === "Input.insertText" ? "insert" : "key"} ${params.text}`);
+      return {};
+    };
+    const type = (text: string) => Promise.all([...text].map((ch) => h.insertText("tab", { text: ch }, send)));
+    const text = "the quick brown fox jumps over it ".repeat(30);
+    await type(text);
+    expect(sent.map((s) => s.slice(-1)).join("")).toBe(text);
+    const keys = sent.filter((s) => s.startsWith("key")).length;
+    expect(keys).toBeGreaterThanOrEqual(KEY_PACED_BURST);
+    expect(keys).toBeLessThanOrEqual(KEY_PACED_BURST + 1);
+    expect(sent.slice(keys).every((s) => s.startsWith("insert"))).toBe(true);
+    expect(calls).toBeLessThanOrEqual(text.length + 3 * keys);
+
+    t += 5_000;
+    sent.length = 0;
+    await type("hi");
+    expect(sent).toEqual(["key h", "key i"]);
+  });
+});
+
 describe("TEXT_FOCUS_PROBE", () => {
   const probe = (activeElement: unknown) => new Function("document", `return ${TEXT_FOCUS_PROBE}`)({ activeElement });
   const input = (type: string, more = {}) => ({ localName: "input", type, ...more });
