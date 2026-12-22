@@ -12,6 +12,11 @@ type DbCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args:
 /** A row queued for a conversation no device owns yet (schema pending_messages.target_device_id). */
 export const UNOWNED_TARGET_DEVICE = "none";
 
+/** Restore clears the kill stamp. An unrelated later kill has its own stamp. */
+export function isFinishedSession(row: { inbox_done_at?: number; inbox_killed_at?: number }): boolean {
+  return row.inbox_done_at != null && row.inbox_done_at === row.inbox_killed_at;
+}
+
 export type PendingMessageDeliveryAllocation = {
   protocolVersion: number;
   deliveryId: string;
@@ -183,7 +188,7 @@ export async function reviveConversationOnDelivery(
   conversationId: Id<"conversations">,
 ): Promise<boolean> {
   const conversation = await ctx.db.get(conversationId);
-  if (!conversation) return false;
+  if (!conversation || isFinishedSession(conversation)) return false;
   const revive: Record<string, unknown> = {};
   if (conversation.inbox_killed_at) revive.inbox_killed_at = undefined;
   if (conversation.inbox_dismissed_at) revive.inbox_dismissed_at = undefined;

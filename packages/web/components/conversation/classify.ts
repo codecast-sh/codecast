@@ -368,6 +368,8 @@ export function classifyUserMessage(
   const t = stripPastedContent(content).trim();
   const tNoReminders = t.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').replace(/<task-reminder>[\s\S]*?<\/task-reminder>/g, '').trim();
   const tStripped = stripSystemTags(t).trim();
+  // waitSetters.wakeSession stamps automatic task updates on the user rail.
+  if (msg.client_id?.startsWith("task-wait:")) return { kind: 'task_wait', body: tNoReminders };
   const handoff = parseSessionHandoff(tNoReminders);
   if (handoff) return { kind: 'session_handoff', handoff };
   const recovery = parseContextRecovery(tNoReminders);

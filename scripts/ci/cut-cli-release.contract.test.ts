@@ -145,11 +145,22 @@ describe("only darwin is built on the Mac; finalize builds the rest on Linux", (
       mkdirSync(out);
       writeFileSync(join(out, "codecast-linux-x64"), "stale");
       // The compile step itself, stubbed to touch its --outfile.
-      const loop = binaries.slice(start, end).replace(/bun scripts\/build-with-native\.ts [^\n]*--outfile="\$outfile"/, ': > "$outfile"');
+      const loop = `
+        bun() {
+          echo "compile"
+          for arg in "$@"; do
+            case "$arg" in
+              --outfile=*|--also-darwin-x64=*) : > "\${arg#*=}" ;;
+            esac
+          done
+        }
+        ${binaries.slice(start, end)}`;
       const run = (targets?: string) => Bun.spawnSync(["bash", "-c", `set -e\nOUTPUT_DIR=${out}\n${loop}`], {
         env: { ...process.env, ...(targets === undefined ? {} : { CODECAST_BUILD_TARGETS: targets }) },
       });
-      expect(run("darwin-arm64 darwin-x64").exitCode).toBe(0);
+      const pair = run("darwin-arm64 darwin-x64");
+      expect(pair.exitCode).toBe(0);
+      expect(pair.stdout.toString().split("\n").filter(line => line === "compile")).toHaveLength(1);
       expect(readdirSync(out).sort()).toEqual(["codecast-darwin-arm64", "codecast-darwin-x64"]);
       expect(run().exitCode).toBe(0);
       expect(readdirSync(out).sort()).toEqual(["codecast-darwin-arm64", "codecast-darwin-x64", "codecast-linux-arm64", "codecast-linux-x64", "codecast-windows-x64.exe"]);

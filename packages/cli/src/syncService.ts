@@ -261,6 +261,7 @@ export interface ConversationLifecycle {
   agentType?: string | null;
   /** Its /loop state; undefined on the status fallback or from an older server. */
   loopState?: LoopState | null;
+  limitedSession?: { session?: string; device?: string } | null;
   /** True only when the hide fields were actually fetched (source === "lifecycle"). */
   hideStateKnown: boolean;
   source: "lifecycle" | "status-fallback";
@@ -769,6 +770,10 @@ export class SyncService {
   // like the composer's messages.
   // Resolves to the queued row's id, or null when the server declined it (a
   // crash revive under recovery mode "off").
+  transferLoop(ticket: import("./loopTransfer.js").LoopTicket, probe: boolean): Promise<"ready" | "scheduled" | "stale"> {
+    return this.mutate("pendingMessages:transferLoop", { ...ticket, probe, api_token: this.apiToken });
+  }
+
   async enqueueUserMessage(conversationId: string, content: string, clientId?: string, opts: { human?: boolean } = {}): Promise<string | null> {
     await this.throttle();
     const queued = await this.mutate("pendingMessages:sendMessageToSession" as any, {
@@ -2053,6 +2058,7 @@ export class SyncService {
             hasPendingMessages: res.has_pending_messages ?? undefined,
             agentType: res.agent_type ?? null,
             loopState: res.loop_state,
+            limitedSession: res.limited_session,
             hideStateKnown: true,
             source: "lifecycle",
           };

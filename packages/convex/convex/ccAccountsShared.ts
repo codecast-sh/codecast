@@ -90,6 +90,9 @@ export const ccUsageValidator = v.object({
 // Validator for the daemon-reported account inventory (names/emails/tiers
 // only — never tokens). Stored per device row; consumed by the web switcher.
 const ccAccountsFields = {
+  // The daemon understands codex_switch and owns this login.
+  can_switch: v.optional(v.boolean()),
+  waiting_for_restart: v.optional(v.array(v.string())),
   active_email: v.optional(v.string()),
   active_uuid: v.optional(v.string()),
   // When the active account last changed on that machine. A usage snapshot

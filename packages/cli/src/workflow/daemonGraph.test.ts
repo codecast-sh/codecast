@@ -43,7 +43,7 @@ describe("graphForDaemonRun", () => {
 
   test("every attribute a shipped flow sets on a station or route survives the stored copy, but the ones only drawings read", () => {
     // Drawing and editing only (rawGraph, pipeline, flowEdit): a run never reads them.
-    const DRAWN = new Set(["asks_if", "segment_flow", "segment_entry"]);
+    const DRAWN = new Set(["asks_if", "segment_flow", "segment_entry", "segment_description"]);
     const lost: string[] = [];
     for (const [name, source] of Object.entries(BUILTIN_WORKFLOW_TEMPLATES)) {
       const g = parseWorkflowSource(source);

@@ -8,7 +8,24 @@ import { findEntry, keepEntry } from "./machine-build-cache.js";
 
 const HELPER_BINARY = "codecast-computer";
 
-const args = process.argv.slice(2);
+/** Only the two Darwin compiles can share the signed universal Mac payloads. */
+export function compileInvocations(argv: string[]): string[][] {
+  const extra = argv.find(arg => arg.startsWith("--also-darwin-x64="));
+  if (!extra) return [argv];
+  const output = extra.slice("--also-darwin-x64=".length);
+  const first = argv.filter(arg => arg !== extra);
+  if (!output || !first.includes("--target=bun-darwin-arm64") || !first.includes("--compile") ||
+      !first.some(arg => arg.startsWith("--outfile=") && arg !== "--outfile=" + output)) {
+    throw new Error("A second Darwin output requires an arm64 compile with a distinct output");
+  }
+  return [first, first.map(arg => {
+    if (arg === "--target=bun-darwin-arm64") return "--target=bun-darwin-x64";
+    return arg.startsWith("--outfile=") ? "--outfile=" + output : arg;
+  })];
+}
+
+const invocations = import.meta.main ? compileInvocations(process.argv.slice(2)) : [[]];
+const args = invocations[0]!;
 const target = args.find((arg) => arg.startsWith("--target="))?.split("=")[1];
 
 /**
@@ -322,7 +339,7 @@ export function reuseOrCompileHelper(cacheDir: string, key: string, compile: () 
  * against the original .ts files with no external map at all, for an eager
  * frame and a lazily imported one alike (checked on bun 1.4.4).
  */
-function dropChunkSourcemaps() {
+function dropChunkSourcemaps(args: string[]) {
   const outfile = args.find((arg) => arg.startsWith("--outfile="))?.split("=")[1];
   if (!outfile) return;
   const dir = path.dirname(path.resolve(outfile));
@@ -360,8 +377,15 @@ if (import.meta.main) {
       fs.writeFileSync(COMPUTER_HELPER_PAYLOAD, "");
     }
     console.error(`browser extension: ${await packBrowserExtension()} bytes embedded`);
-    run(process.execPath, ["build", ...args, ...compileIsolationArgs(args), ...workerBuildArgs(path.join(import.meta.dir, "../src")), ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS, "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine()]);
-    if (SPLIT_COMPILED_BUILDS) dropChunkSourcemaps();
+    const shared = [
+      ...compileIsolationArgs(args), ...workerBuildArgs(path.join(import.meta.dir, "../src")),
+      ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS,
+      "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine(),
+    ];
+    for (const invocation of invocations) {
+      run(process.execPath, ["build", ...invocation, ...shared]);
+      if (SPLIT_COMPILED_BUILDS) dropChunkSourcemaps(invocation);
+    }
   } finally {
     // Leave the tracked placeholder empty again: the payload belongs in the
     // built binary, never in the working tree.

@@ -113,8 +113,8 @@ def main():
     if not a.user: a.user = json.load(open(monitor.BASELINE)).get("user")
     exp = os.path.join(monitor.HOME, "export")
     if not a.skip_export:
-        monitor.convex_data("chat_agent_quota", 100000, os.path.join(exp, "chat_agent_quota.jsonl"))
-        monitor.convex_data("chat_channels", 100000, os.path.join(exp, "chat_channels.jsonl"))
+        monitor.convex_data("chat_agent_quota", 0, os.path.join(exp, "chat_agent_quota.jsonl"))
+        monitor.convex_data("chat_channels", 0, os.path.join(exp, "chat_channels.jsonl"))
     since = (datetime.datetime.now() - datetime.timedelta(days=a.days)).timestamp() * 1000
     run_dir = os.path.join(monitor.HOME, "runs", datetime.date.today().isoformat())
     os.makedirs(run_dir, exist_ok=True)

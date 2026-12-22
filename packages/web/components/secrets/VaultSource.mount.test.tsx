@@ -152,3 +152,40 @@ test("in an agent's tab reveal reads the sample and every write stays in the sam
   expect(calls).toEqual([]);
   expect(storeSnapshot()).toBe(before);
 });
+
+test("a conversation fetches only on demand and drops the value on blur or loss of access", async () => {
+  const { default: VaultFence } = await import("./VaultFence");
+  const row = { _id: "test-key", short_id: "sec-42", workspace: "user:viewer", name: "Test key", kind: "key", status: "ready" };
+  useInboxStore.setState({ currentUser: { _id: "viewer" }, secrets: { [row._id]: row } } as any);
+  root = createRoot(document.getElementById("root")!);
+  await act(async () => root.render(<VaultFence code={"sec-42\n"} />));
+  expect(document.body.textContent).toContain(row.name);
+  expect(calls).toEqual([]);
+  const press = () => act(async () => { document.querySelector<HTMLButtonElement>("[data-vault-reveal]")!.click(); });
+  await press();
+  expect(calls).toEqual(["secrets:reveal"]);
+  expect(document.body.textContent).toContain("zz-real-value");
+  expect(storeSnapshot()).not.toContain("zz-real-value");
+  act(() => { window.dispatchEvent(new Event("blur")); });
+  expect(document.body.textContent).not.toContain("zz-real-value");
+  await press();
+  act(() => useInboxStore.setState({ secrets: { [row._id]: { ...row, status: "locked" } } } as any));
+  expect(document.body.textContent).toContain("Access required");
+  expect(document.querySelector("[data-vault-reveal]")).toBeNull();
+  expect(document.body.textContent).not.toContain("zz-real-value");
+});
+
+test("copying a password leaves all fields masked and uses only the sample in an agent tab", async () => {
+  const { default: VaultFence } = await import("./VaultFence");
+  sessionStorage.setItem(AGENT_TAB_KEY, "1");
+  const writeText = mock(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  root = createRoot(document.getElementById("root")!);
+  await act(async () => root.render(<VaultFence code="sec-907" />));
+  await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="Copy Password"]')!.click(); });
+  expect(writeText).toHaveBeenCalledWith("sample-password-not-real");
+  expect(document.body.textContent).not.toContain("sample-password-not-real");
+  expect(document.body.textContent).not.toContain("sample-bot");
+  expect(document.querySelector("[data-vault-totp=masked]")).not.toBeNull();
+  expect(calls).toEqual([]);
+});

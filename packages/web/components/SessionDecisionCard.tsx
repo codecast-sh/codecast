@@ -56,7 +56,7 @@ import { useT } from "../hooks/useI18n";
 // its human something, so it renders wherever the session renders (inbox,
 // queue, a deep link). It has two sizes:
 //
-//   full  The sheet. The card owns the pane and reads like the decision page:
+//   full  The sheet. The card sits below the thread and reads like the decision page:
 //         one row of chrome, then the question, the reasoning, the options
 //         and the keys in ONE flow, scrolled together. Nothing is pinned, so
 //         a long context never squeezes the options and tall options never
@@ -677,6 +677,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
         // body's leading), so the sheet reads like the page it stands for.
         // decision-sheet: the container the two-column layout queries.
         className="decision-doc decision-sheet absolute inset-0 z-40 flex flex-col bg-sol-bg outline-none"
+        data-with-thread={!hosted && messages?.length ? "" : undefined}
         data-card={cardBar ? "true" : undefined}
         onWheel={(e) => {
           // Scrolling up at the top of the question hands the pane to the thread.
@@ -700,7 +701,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
             {shareHref && decideId && !hosted && (
               <ShareControl label="decision" path={shareHref} publicShare={{ kind: "decision", id: decideId, token: ((decisionRow ?? detail?.decision) as any)?.share_token, team: policyTeamOf("decisions", decisionRow ?? detail?.decision) }} className="shrink-0" />
             )}
-            {/* The sheet covers the conversation: the way back names it at every width. */}
+            {/* Keep the way back to the full thread visible at every width. */}
             {!hosted && <button
               onClick={shrink}
               className="shrink-0 flex items-center gap-1.5 pl-2 pr-3 py-0.5 rounded-full border border-sol-blue/50 text-meta text-sol-blue hover:bg-sol-blue hover:text-sol-bg transition-colors"

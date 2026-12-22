@@ -144,6 +144,8 @@ export interface WorkflowNode {
   // segment, the segment's name and slug, and for its entry and exits which one.
   segment?: string;
   segment_label?: string;
+  /** The segment's own graph description, on its entry: what it does, in its author's words. */
+  segment_description?: string;
   segment_flow?: string;
   segment_entry?: boolean;
   segment_exit?: "done" | "stop";

@@ -1,21 +1,17 @@
 "use client";
 
-import { useMemo } from "react";
-import { useRouter } from "next/navigation";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useT } from "../../hooks/useI18n";
 import { Layers } from "lucide-react";
 import { useInboxStore, type DecisionDetailItem, type SessionDecisionItem } from "../../store/inboxStore";
 import { heldByViewer } from "../../lib/decisionQueue";
 import { latestDecisionNamers, messageDecisionRefs } from "../../lib/messageDecisionRefs";
-import { decisionSetHref } from "../../lib/decisions/decisionSet";
+import { DecisionCompactCard } from "./DecisionCompactCard";
 import { useSyncDecisionDetail } from "../../hooks/useSyncDecisionDetail";
 import { Button } from "../ui/button";
 
-// A message that names several decisions gets one bar under it: how many are
-// open and how many of those wait on the viewer, and a button that opens them
-// as full decision pages, flipped with the arrow keys in the order the message
-// names them, starting at the first one asked of the viewer. Every named
-// decision counts, whoever it is asked of. A decision the conversation names
-// again later belongs to that later message.
+// Review the open decisions named here in message order. A repeated
+// reference belongs to the last message that names it.
 const REVIEW_MIN = 2;
 
 // Both homes a decision row lives in are keyed by Convex id; a message names short ids.
@@ -61,9 +57,21 @@ function DetailFeed({ id }: { id: string }) {
   return null;
 }
 
+function InlineDecision({ id }: { id: string }) {
+  const decision = useInboxStore((s) => rowOf(s, id));
+  return decision ? <DecisionCompactCard decision={decision} /> : null;
+}
+
 function Review({ refs }: { refs: string[] }) {
   const meId = useInboxStore((s) => s.currentUser?._id as string | undefined);
-  const router = useRouter();
+  const [expanded, setExpanded] = useState(false);
+  const bar = useRef<HTMLDivElement>(null);
+  // A long list can push the first question above the transcript viewport.
+  // Only reposition on opening, so live updates don't interrupt reading.
+  useLayoutEffect(() => {
+    if (expanded) bar.current?.scrollIntoView?.({ block: "start" });
+  }, [expanded]);
+  const t = useT();
   // Re-render on the named rows' presence, status and who they wait on only.
   const sig = useInboxStore((s) =>
     refs.map((r) => {
@@ -75,8 +83,8 @@ function Review({ refs }: { refs: string[] }) {
   // A decision outside the viewer's queue (asked of a teammate, or answered) loads its page row.
   const feeds = refs.filter((_, i) => !parts[i].startsWith("q:"));
   const known = refs.filter((_, i) => parts[i] !== "-");
-  const open = known.filter((r) => parts[refs.indexOf(r)].includes(":pending:"));
-  const mine = open.filter((r) => parts[refs.indexOf(r)].endsWith(":1"));
+  const open = refs.filter((_, i) => parts[i].includes(":pending:"));
+  const mine = parts.filter((part) => part.endsWith(":pending:1"));
 
   const feeders = feeds.map((r) => <DetailFeed key={r} id={r} />);
   if (known.length < REVIEW_MIN || open.length === 0) return <>{feeders}</>;
@@ -84,15 +92,20 @@ function Review({ refs }: { refs: string[] }) {
   return (
     <>
       {feeders}
-      <div data-message-decision-review={open.length} className="not-prose mt-3 flex items-center gap-3 rounded-lg border border-dashed border-sol-yellow/60 bg-sol-yellow/[0.07] px-3 py-2 text-[13px]">
+      <div ref={bar} data-message-decision-review={open.length} className="not-prose mt-3 scroll-mt-3 flex flex-wrap items-center gap-3 rounded-lg border border-dashed border-sol-yellow/60 bg-sol-yellow/[0.07] px-3 py-2 text-[13px]">
         <Layers className="w-4 h-4 text-sol-yellow shrink-0" />
         <span className="font-semibold text-sol-yellow">{open.length} open decision{open.length === 1 ? "" : "s"}</span>
         {mine.length < open.length && <span className="text-sol-text-dim">{mine.length} asked of you</span>}
         {answered > 0 && <span className="text-sol-text-dim">{answered} answered</span>}
-        <Button variant="yellow" size="xs" onClick={() => router.push(decisionSetHref(mine[0] ?? open[0], known))} className="ml-auto">
-          Go through them
+        <Button variant="yellow" size="xs" aria-expanded={expanded} onClick={() => setExpanded((shown) => !shown)} className="ml-auto">
+          {expanded ? t("Collapse") : t("Go through them")}
         </Button>
       </div>
+      {expanded && (
+        <div className="not-prose mt-2 grid min-w-0 gap-2">
+          {open.map((id) => <InlineDecision key={id} id={id} />)}
+        </div>
+      )}
     </>
   );
 }

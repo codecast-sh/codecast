@@ -49,3 +49,23 @@ describe("ThreadStatePanelView: the chip names where the inbox files the session
     expect(html).toContain("Pinned");
   });
 });
+
+test("a folded status keeps the agent question visible and omits a duplicate classifier ask", () => {
+  const html = renderToStaticMarkup(
+    <ThreadStatePanelView conversationId="c1" now={NOW} collapsed prStatus={null} onToggle={noop}
+      threadState={"Access needed\nYou: Which workspace should own the import?\nDone: Read the CSV"}
+      threadStateAt={NOW} threadStateMsgCount={3} messageCount={3} placed="blocked"
+      classifiedAsk="Pick the destination." />,
+  );
+  expect(html).toContain("Which workspace should own the import?");
+  expect(html).not.toContain("Pick the destination.");
+  expect(html).not.toContain("Read the CSV");
+});
+
+test("a classifier question stands on its own without a pin", () => {
+  const html = renderToStaticMarkup(
+    <ThreadStatePanelView conversationId="c1" now={NOW} collapsed prStatus={null} onToggle={noop}
+      placed="blocked" classifiedAsk="Choose a workspace for the import." />,
+  );
+  expect(html).toContain("Choose a workspace for the import.");
+});

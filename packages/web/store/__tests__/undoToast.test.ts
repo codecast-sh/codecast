@@ -32,7 +32,7 @@ describe("an undo toast targets its own entry", () => {
 
   test("the stash toast undoes the stash, not the newer rename", () => {
     useInboxStore.getState().stashSession(A);
-    const stashToast = undoToastFor("Stashed “First”");
+    const stashToast = undoToastFor("Hidden “First”");
     expect(stashToast).toBeDefined();
 
     useInboxStore.getState().renameSession(B, "Renamed");
@@ -44,7 +44,7 @@ describe("an undo toast targets its own entry", () => {
     // The newer change is untouched.
     expect(sessions[B].title).toBe("Renamed");
     const byLabel = Object.fromEntries(getUndoHistory().items.map((i) => [i.label, i.status]));
-    expect(byLabel["Stashed “First”"]).toBe("undone");
+    expect(byLabel["Hidden “First”"]).toBe("undone");
     expect(byLabel["Renamed “Second” to “Renamed”"]).toBe("done");
   });
 });
@@ -95,10 +95,10 @@ describe("undo announcements", () => {
 
     performUndo();
     expect(dismissed).toHaveBeenCalledWith(undoEntryToastId(entryId));
-    expect(status()?.title).toBe("Undid: Stashed “First”");
+    expect(status()?.title).toBe("Undid: Hidden “First”");
 
     performRedo();
-    expect(status()?.title).toBe("Redid: Stashed “First”");
+    expect(status()?.title).toBe("Redid: Hidden “First”");
     // Named explicitly, so the merge on screen drops any earlier action.
     expect(status()).toHaveProperty("action", undefined);
     // Every announcement used the one id.
@@ -206,7 +206,7 @@ describe("undo announcements", () => {
   test("opening the timeline takes down the status toast under it", () => {
     useInboxStore.getState().stashSession(A);
     performUndo();
-    expect(status()?.title).toBe("Undid: Stashed “First”");
+    expect(status()?.title).toBe("Undid: Hidden “First”");
     dismissed.mockClear();
     undoTimeline.open("peek");
     expect(dismissed).toHaveBeenCalledWith(UNDO_STATUS_TOAST_ID);
@@ -250,7 +250,7 @@ describe("undo announcements", () => {
       sessions: { ...s.sessions, [C]: { _id: C, title: "Third", updated_at: 1 } },
       conversations: { ...s.conversations, [C]: { _id: C, title: "Third" } },
     }));
-    undoAsOne("Stashed 3 sessions", () => {
+    undoAsOne("Hidden 3 sessions", () => {
       for (const id of [A, B, C]) useInboxStore.getState().stashSession(id);
     });
     // A teammate changed one of them after.
@@ -259,7 +259,7 @@ describe("undo announcements", () => {
       conversations: { ...s.conversations, [B]: { ...s.conversations[B], inbox_stashed_at: 99 } },
     }));
     performUndo();
-    expect(status()?.title).toBe("Undid: Stashed 3 sessions");
+    expect(status()?.title).toBe("Undid: Hidden 3 sessions");
     expect((status() as any)?.description).toBe("2 of 3; 1 changed since");
   });
 });

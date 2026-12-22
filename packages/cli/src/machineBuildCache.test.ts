@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { helperBuildKey, reuseOrCompileHelper } from "../scripts/build-with-native.js";
+import { compileInvocations, helperBuildKey, reuseOrCompileHelper } from "../scripts/build-with-native.js";
 import { helperCacheDir } from "../scripts/computer-helper-release.js";
 
 // Here rather than under src/computer/, which the default test lane skips: this tests scripts/build-with-native.ts and
@@ -114,4 +114,15 @@ describe("reusing the cast computer helper binary this machine compiled from the
     expect(helperCacheDir({ CODECAST_HELPER_CACHE: "/x/y" })).toBe("/x/y");
     if (process.platform === "darwin") expect(helperCacheDir({})).toEndWith("/codecast-computer-helper");
   });
+});
+
+test("both Darwin compiles share flags but write distinct binaries", () => {
+  const arm = ["src/main.ts", "--compile", "--target=bun-darwin-arm64", "--minify", "--outfile=out/arm"];
+  const pair = "--also-darwin-x64=out/x64";
+  expect(compileInvocations(arm)).toEqual([arm]);
+  expect(compileInvocations([...arm, pair])).toEqual([
+    arm, ["src/main.ts", "--compile", "--target=bun-darwin-x64", "--minify", "--outfile=out/x64"],
+  ]);
+  expect(() => compileInvocations([...arm, "--also-darwin-x64=out/arm"])).toThrow();
+  expect(() => compileInvocations(["--compile", "--target=bun-linux-x64", "--outfile=out/linux", pair])).toThrow();
 });

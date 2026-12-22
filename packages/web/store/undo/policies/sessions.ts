@@ -194,11 +194,11 @@ export const SESSIONS_UNDO_POLICY: UndoPolicy = {
   setConversationOpencodeProfile: LIVE_SWITCH,
   restoreSession: onSession("Restored"),
   updateBucket: { spec: { label: bucketLabel } },
-  stashSession: onSession("Stashed", HIDE),
+  stashSession: onSession("Hidden", HIDE),
   dimSession: onSession((ctx) => (isDimmed(ctx.before?.sessions?.[ctx.args[0] as string] ?? {}) ? "Undimmed" : "Dimmed")),
   killSession: {
     spec: {
-      label: (ctx) => `Killed ${sessionTitle(ctx.before, ctx.args[0] as string)} ${KILL_NOTE}`,
+      label: (ctx) => `Finished ${sessionTitle(ctx.before, ctx.args[0] as string)} ${KILL_NOTE}`,
       ...KILL,
     },
   },
@@ -207,8 +207,8 @@ export const SESSIONS_UNDO_POLICY: UndoPolicy = {
       label: (ctx) => {
         const ids = (ctx.args[0] ?? []) as string[];
         return ids.length === 1
-          ? `Killed ${sessionTitle(ctx.before, ids[0]!)} ${KILL_NOTE}`
-          : `Killed ${counted(ids.length, "session")} (agents stay stopped on undo)`;
+          ? `Finished ${sessionTitle(ctx.before, ids[0]!)} ${KILL_NOTE}`
+          : `Finished ${counted(ids.length, "session")} (agents stay stopped on undo)`;
       },
       ...KILL,
     },

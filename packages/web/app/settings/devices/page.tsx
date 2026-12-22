@@ -1,17 +1,18 @@
 "use client";
 
+import { isInfrastructureMachine, isRemoteHost, compareMachineChips, listedDeviceNames } from "@codecast/shared/contracts";
+import { useT } from "../../../hooks/useI18n";
 import { copyToClipboard } from "../../../lib/utils";
 import { useMemo, useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { toast } from "sonner";
-import { Archive, ArrowRightLeft, ChevronRight, Cloud, MonitorSmartphone, Terminal } from "lucide-react";
+import { ArrowRightLeft, ChevronRight, Cloud, MonitorSmartphone, Terminal } from "lucide-react";
 import { RemoteMachineSetup } from "../../../components/settings/RemoteMachineSetup";
 import { useInboxStore } from "../../../store/inboxStore";
 import { Button } from "../../../components/ui/button";
 import { Input } from "../../../components/ui/input";
 import { SettingsLinkRow, SettingsPanel, SettingsSection } from "../../../components/settings/ui";
-import { DevicePanelHeader } from "../../../components/settings/DevicePanelHeader";
 import { useDevices, deviceDisplayName, deviceKindLabel, deviceWakesOnUse, relativeSeen, DeviceDot, DeviceIcon, type Device } from "../../../components/DeviceBadge";
 import { TEAM_COLORS, TEAM_ICONS, TeamIcon, colorBgClassMap, iconLabelMap } from "../../../components/TeamIcon";
 import { cn } from "../../../lib/utils";
@@ -399,11 +400,10 @@ function RemoveMachineButton({ d }: { d: Device }) {
 }
 
 /**
- * A machine that has gone quiet: one line, since the usual thing to do with it
- * is remove it. The name opens the same details an active machine shows, so its
- * SSH host and checkouts stay reachable.
+ * One expandable row per machine. Configuration stays behind its name so
+ * the roster remains scannable as hosts are added.
  */
-function InactiveDeviceRow({ d }: { d: Device }) {
+function MachineSummaryRow({ d, distinction }: { d: Device; distinction?: string }) {
   const [open, setOpen] = useState(false);
   const sharedWith = useSharedWithLabel(d);
   return (
@@ -419,12 +419,13 @@ function InactiveDeviceRow({ d }: { d: Device }) {
           className="group min-w-0 flex-1 text-left"
         >
           <div className="flex items-center gap-1.5 text-sm text-sol-text-muted group-hover:text-sol-text">
-            <span className="truncate">{deviceDisplayName(d)}</span>
+            <span className="truncate">{deviceDisplayName(d)}{distinction ? ` · ${distinction}` : ""}</span>
+            <DeviceDot online={d.online} />
             <ChevronRight className={`h-3 w-3 shrink-0 text-sol-text-dim transition-transform ${open ? "rotate-90" : ""}`} />
             <ManagedDevicePill d={d} />
           </div>
           <div className="truncate font-mono text-meta text-sol-text-dim">
-            {deviceKindLabel(d)} · last seen {relativeSeen(d.last_seen)}{sharedWith ? ` · ${sharedWith}` : ""} · {d.device_id.slice(0, 8)}
+            {deviceKindLabel(d)} · last seen {relativeSeen(d.last_seen)}{sharedWith ? ` · ${sharedWith}` : ""}
           </div>
         </button>
         <RemoveMachineButton d={d} />
@@ -433,6 +434,7 @@ function InactiveDeviceRow({ d }: { d: Device }) {
         <div className="pb-1.5 pl-9">
           <DeviceShareControl d={d} />
           <DeviceReservationControl d={d} />
+          <MachineTailnet device={d} />
           <DeviceDetails d={d} />
         </div>
       )}
@@ -490,29 +492,6 @@ function DeviceDetails({ d }: { d: Device }) {
       )}
       <SshHostField d={d} />
     </>
-  );
-}
-
-function DeviceRow({ d }: { d: Device }) {
-  const accent = d.is_remote ? "text-sol-violet" : /linux/i.test(d.platform) ? "text-sol-orange" : "text-sol-blue";
-  return (
-    <div className="px-4 py-4 sm:px-5">
-      <div className="flex items-start gap-4">
-        <div className={`mt-0.5 ${accent}`}>
-          <DeviceIcon d={d} className="h-5 w-5" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <DevicePanelHeader selected={d} note="seen" />
-          <DeviceShareControl d={d} />
-          <DeviceReservationControl d={d} />
-          <MachineTailnet device={d} />
-          <DeviceDetails d={d} />
-          <div className="mt-3 flex justify-end empty:hidden">
-            <RemoveMachineButton d={d} />
-          </div>
-        </div>
-      </div>
-    </div>
   );
 }
 
@@ -581,63 +560,53 @@ function TeamMachineRow({ box }: { box: TeamMachine }) {
 }
 
 function TeamMachinesSection() {
+  const t = useT();
   const boxes = (useSettingsData("agentBoxes").data ?? []) as TeamMachine[];
   useSyncTeamMachines();
   const machines = useInboxStore((s) => s.teamMachines);
   if (boxes.length === 0 && machines.length === 0) return null;
   return (
+    <details className="rounded-lg border border-sol-border">
+      <summary className="cursor-pointer px-4 py-3 text-sm text-sol-text-muted">{t("Team machines")} <span className="text-sol-text-dim">{machines.length + boxes.length}</span></summary>
     <SettingsSection
       title="Team machines"
       icon={Users}
-      description="Machines your teams run sessions on: shared boxes you join as yourself, teammates' computers they lent, and agent boxes."
     >
       {machines.map((m) => <TeamMachineCard key={m._id} m={m} showTeam />)}
       {boxes.map((b) => (
         <TeamMachineRow key={`${b.owner_user_id}:${b.device_id}`} box={b} />
       ))}
     </SettingsSection>
+    </details>
   );
 }
 
 const openCliSection = () => useInboxStore.getState().openSettingsModal("cli");
 
 export default function DevicesSettingsPage() {
+  const t = useT();
   const { devices } = useDevices();
   const [remoteSetupOpen, setRemoteSetupOpen] = useState(false);
   const sorted = useMemo(
     () =>
       [...devices].sort(
-        (a, b) => Number(b.online) - Number(a.online) || Number(a.is_remote) - Number(b.is_remote) || b.last_seen - a.last_seen,
+        (a, b) => compareMachineChips(a, b),
       ),
     [devices],
   );
-  const onlineCount = sorted.filter((d) => d.online).length;
-  const sharedCount = sorted.filter((d) => (d.shared_team_ids?.length ?? 0) > 0).length;
   const { current, stale } = useMemo(() => splitStaleMachines(sorted, Date.now()), [sorted]);
+
+  const names = listedDeviceNames(sorted);
+  const personal = current.filter((d) => !isInfrastructureMachine(d) && !isRemoteHost(d) && !d.shared_team_ids?.length);
+  const shared = current.filter((d) => !isInfrastructureMachine(d) && !isRemoteHost(d) && !!d.shared_team_ids?.length);
+  const cloud = current.filter((d) => !isInfrastructureMachine(d) && isRemoteHost(d));
+  const infrastructure = current.filter(isInfrastructureMachine);
 
   return (
     <SettingsPanel>
       <SettingsSection
-        title="Machines"
+        title={t("Your computers")}
         icon={MonitorSmartphone}
-        description={
-          <>
-            Machines running the codecast daemon. A session runs on exactly one device. New sessions and
-            messages from your phone route to your most-recently-active laptop or desktop — a{" "}
-            <span className="text-sol-violet">cloud box</span> only runs a session you explicitly move there,
-            and wakes from sleep when you do. Share a machine with a team and teammates can start sessions on
-            it too. A machine can be removed once it is offline; stop its daemon with{" "}
-            <code className="font-mono text-sol-text">cast stop</code> first, or it lists itself again.
-          </>
-        }
-        actions={
-          sorted.length > 0 ? (
-            <span className="text-meta text-sol-text-muted">
-              {onlineCount} of {sorted.length} online
-              {sharedCount > 0 && <span className="text-sol-cyan"> · {sharedCount} shared</span>}
-            </span>
-          ) : undefined
-        }
       >
         {sorted.length === 0 ? (
           <div className="px-4 py-6 text-center text-sm text-sol-text-muted sm:px-5">
@@ -648,7 +617,7 @@ export default function DevicesSettingsPage() {
             . Already installed? Start it with <code className="font-mono text-sol-text">cast start</code>.
           </div>
         ) : (
-          current.map((d) => <DeviceRow key={d.device_id} d={d} />)
+          personal.map((d) => <MachineSummaryRow key={d.device_id} d={d} distinction={names.get(d.device_id)?.host} />)
         )}
         <SettingsLinkRow
           icon={Terminal}
@@ -669,27 +638,19 @@ export default function DevicesSettingsPage() {
           onClick={() => useInboxStore.getState().openSettingsModal("migrate")}
         />
       </SettingsSection>
-      {stale.length > 0 && (
-        <SettingsSection
-          title="Inactive"
-          icon={Archive}
-          description="Not seen in the last day. Removing a machine only clears it from your lists: its sessions and transcripts stay, and it lists itself again if its daemon ever runs."
-          actions={
-            stale.length > 1 ? (
-              <ConfirmButton
-                label={`Remove all ${stale.length}`}
-                question={`Remove ${stale.length} machines?`}
-                confirmLabel="Remove all"
-                onConfirm={() => removeMachines(stale)}
-              />
-            ) : undefined
-          }
-        >
-          {stale.map((d) => (
-            <InactiveDeviceRow key={d.device_id} d={d} />
-          ))}
-        </SettingsSection>
-      )}
+      {[
+        { title: t("Shared computers"), rows: shared },
+        { title: t("Cloud machines"), rows: cloud },
+        { title: t("Infrastructure"), rows: infrastructure },
+        { title: t("Inactive"), rows: stale },
+      ].filter((group) => group.rows.length > 0).map((group) => (
+        <details key={group.title} className="rounded-lg border border-sol-border">
+          <summary className="cursor-pointer px-4 py-3 text-sm text-sol-text-muted">
+            {group.title} <span className="text-sol-text-dim">{group.rows.length}</span>
+          </summary>
+          {group.rows.map((d) => <MachineSummaryRow key={d.device_id} d={d} distinction={names.get(d.device_id)?.host} />)}
+        </details>
+      ))}
       <TeamMachinesSection />
       <RemoteMachineSetup open={remoteSetupOpen} onOpenChange={setRemoteSetupOpen} />
     </SettingsPanel>

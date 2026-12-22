@@ -2,7 +2,7 @@
   "asOf": "2026-09-01T12:00:00.000Z",
   "notes": "half-delivered, then stopped mid-work on a tool call (no closing message)",
   "label": {
-    "verdict": "needs_input"
+    "verdict": "stalled"
   },
   "snapshot": {
     "newestFirst": [

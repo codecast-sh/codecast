@@ -13,7 +13,7 @@ export function useKillWithReview(onKill: (ids: string[]) => void) {
   const kill = useCallback((ids: string[]) => {
     const st = useInboxStore.getState();
     const sessions = ids.map((id) => st.sessions[id]).filter((s) => !!s);
-    const ledger = killReviewOf(sessions, Object.values(st.agentTasks ?? {}) as TaskRow[]);
+    const ledger = killReviewOf(sessions, Object.values(st.agentTasks ?? {}) as TaskRow[], Date.now(), st.sessions);
     if (ledger) setReview({ ids, ledger });
     else onKill(ids);
   }, [onKill]);

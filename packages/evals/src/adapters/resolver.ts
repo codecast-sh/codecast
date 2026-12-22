@@ -185,7 +185,7 @@ const surfaceOf = (f: Pick<Freeze, 'meta'>): string => String(freezeMeta(f).surf
 export async function describeFreeze(f: Freeze): Promise<ConvoMessage[] | null> {
   if (!hasSnapshot(f) || !surfaceMeta(surfaceOf(f))) return null;
   const impl = await loadSurface(surfaceOf(f));
-  return impl.describe(loadSnapshot(f).snap);
+  return impl.describe(loadSnapshot(f).snap, { asOf: f.asOf });
 }
 
 /** A freeze's snapshot as the judge reads it (judgeMomentOf); null when the snapshot is not on this machine. */

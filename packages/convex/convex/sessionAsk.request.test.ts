@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
@@ -100,7 +100,13 @@ describe("ask request golden", () => {
     for (const fx of askFixtures) {
       const { t, conversation_id } = await seedAsk(fx);
       fetchStub.bodies.length = 0;
-      await t.action(internal.sessionAsk.ask, { api_token: TOKEN, conversation_id, question: fx.question });
+      // Asked the moment the last row lands, the clock a replay from rows assumes.
+      setSystemTime(new Date(S0 + (fx.rows.length - 1) * 1000));
+      try {
+        await t.action(internal.sessionAsk.ask, { api_token: TOKEN, conversation_id, question: fx.question });
+      } finally {
+        setSystemTime();
+      }
       // The stub is global, so a title job another test file scheduled can
       // post through it mid-ask (main CI on 812412b51 caught a third body).
       // Both of the ask's bodies carry its question; nothing else does.

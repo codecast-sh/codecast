@@ -1,3 +1,4 @@
+import { accountHeartbeatFields, trackSwitchQueue, untrackSwitchQueue } from "./ccAccounts.js";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
@@ -43,6 +44,22 @@ test("asynchronous account inventory preserves payloads and sees metadata change
   const result = await getAccountsHeartbeatPayloadAsync();
   expect(result?.profiles.map(p => p.name)).toEqual(["second", "test"]);
   expect(result).toEqual(getAccountsHeartbeatPayload());
+});
+
+test("account heartbeats report a draining restart queue even with unchanged credentials", async () => {
+  fs.writeFileSync(index(), JSON.stringify({ profiles: { test: { saved_at: 1 } } }));
+  const queue = { waiting: ["a", "b"] };
+  trackSwitchQueue(queue);
+  try {
+    const beat = await accountHeartbeatFields();
+    expect(beat.cc_accounts).toEqual(getAccountsHeartbeatPayload());
+    expect(beat.cc_accounts).not.toHaveProperty("waiting_for_restart");
+    expect(beat.waiting_for_restart).toEqual(["a", "b"]);
+    queue.waiting = [];
+    expect((await accountHeartbeatFields()).waiting_for_restart).toBeUndefined();
+  } finally {
+    untrackSwitchQueue(queue);
+  }
 });
 
 test.skipIf(process.platform !== "darwin")("cold account inventory coalesces slow Keychain reads and keeps timers running", async () => {

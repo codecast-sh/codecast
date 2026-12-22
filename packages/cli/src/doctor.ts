@@ -210,7 +210,7 @@ export function resolveStubRuntime(): string | null {
  */
 export function pickDoctorProjectDir(config: Config, runId: string, override?: string): string | null {
   const candidates = override
-    ? [override]
+    ? [path.join(override, `e2e-${runId}`)]
     : [
         path.join(defaultConfigDir(), "doctor", `e2e-${runId}`),
         ...(config.sync_projects ?? []).map((root) => path.join(root, ".codecast-doctor", `e2e-${runId}`)),
@@ -792,8 +792,10 @@ async function runE2E(
   say("");
   say(fmt.muted("  End-to-end sync round-trip"));
 
-  fs.mkdirSync(scratchDir, { recursive: true });
-  const realScratch = fs.realpathSync(scratchDir);
+  // Cleanup removes this tree and server conversations with this path prefix.
+  // Claim a fresh directory even if a previous run used the same short id.
+  fs.mkdirSync(path.dirname(scratchDir), { recursive: true });
+  const realScratch = fs.realpathSync(fs.mkdtempSync(scratchDir + "-"));
   const jsonlPath = path.join(os.homedir(), ".claude", "projects", claudeProjectDirName(realScratch), `${sessionId}.jsonl`);
   const registryPath = path.join(deps.configDir, "session-registry", `${sessionId}.json`);
   const stubPath = path.join(realScratch, "stub.cjs");

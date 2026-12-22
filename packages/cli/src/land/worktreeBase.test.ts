@@ -274,3 +274,18 @@ test("a tree whose first reflog entry has no message is measured from whole comm
   git(tree, "reset", "-q", "--hard", "origin/main");
   expect((await scanned(tree)).base).toBe(git(root, "rev-parse", "origin/main"));
 });
+
+test("pruning a nested workspace preserves its parent's edits and registration", async () => {
+  const { acquireWorkspace, readState } = await import("../workspace/index.js");
+  const opts = { skipSetup: true, skipHooks: true, skipPool: true, noPortProbe: true };
+  const parent = (await acquireWorkspace(root, "parent", opts)).workspace.path;
+  const child = (await acquireWorkspace(parent, "child", opts)).workspace.path;
+  write(parent, "a.ts", "unfinished\n");
+  const report = await scanned(child);
+  await pruneTree(report, root);
+  expect(readState(root, "parent")?.path).toBe(parent);
+  expect(fs.readFileSync(path.join(parent, "a.ts"), "utf8")).toBe("unfinished\n");
+  expect(git(parent, "rev-parse", "--show-toplevel")).toBe(parent);
+  expect(fs.existsSync(child)).toBe(false);
+  expect(readState(parent, "child")).toBeNull();
+});

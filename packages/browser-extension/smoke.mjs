@@ -465,12 +465,47 @@ async function bridgeExtras(bridgePort, token, ext, cdpPort, pageUrl) {
   check("bridge: border removed on detach", gone === true, `target ${outside ? "found" : "missing"}, gone=${gone}`);
   outside?.close();
 
+  await backgroundTabsDraw(bridge, [first.targetId, second.targetId]);
+
   await bridge.send("Target.closeTarget", { targetId: first.targetId });
   await bridge.send("Target.closeTarget", { targetId: second.targetId });
   await sleep(300);
   const left = await ext.eval(`chrome.tabGroups.query({ title: ${JSON.stringify(group.title)} }).then((gs) => gs.length)`);
   check("bridge: group empties itself when its tabs close", left === 0, `groups left: ${left}`);
   bridge.ws.close();
+}
+
+/**
+ * Two sessions' background tabs at once: both keep drawing, both give a
+ * screenshot and both stream live frames, though neither is the active tab.
+ * SMOKE_HEADED=1 with DISPLAY on an Xvfb is a cloud host's Chrome.
+ */
+async function backgroundTabsDraw(bridge, targetIds) {
+  const sessions = [];
+  for (const targetId of targetIds) sessions.push((await bridge.send("Target.attachToTarget", { targetId, flatten: true })).sessionId);
+  const frames = new Map(sessions.map((id) => [id, 0]));
+  const onFrame = (e) => {
+    const m = JSON.parse(String(e.data));
+    if (m.method !== "Page.screencastFrame" || !frames.has(m.sessionId)) return;
+    frames.set(m.sessionId, frames.get(m.sessionId) + 1);
+    bridge.send("Page.screencastFrameAck", { sessionId: m.params.sessionId }, m.sessionId).catch(() => {});
+  };
+  bridge.ws.addEventListener("message", onFrame);
+  const drawn = (id, expression = "window.__drawn") => bridge.send("Runtime.evaluate", { expression, returnByValue: true }, id).then((r) => r.result?.value);
+  for (const id of sessions) {
+    await drawn(id, `window.__drawn = 0; (function draw() { document.title = "drawn " + ++window.__drawn; document.body.style.outline = (window.__drawn % 9) + "px solid red"; requestAnimationFrame(draw); })()`);
+    await bridge.send("Page.startScreencast", { format: "jpeg", quality: 50 }, id);
+  }
+  await sleep(3000);
+  const counts = [];
+  const shots = [];
+  for (const id of sessions) counts.push(await drawn(id));
+  for (const id of sessions) shots.push(await bridge.send("Page.captureScreenshot", { format: "png" }, id).then((r) => r.data.length, (err) => err.message));
+  bridge.ws.removeEventListener("message", onFrame);
+  check("bridge: two background tabs both keep drawing", counts.every((n) => n > 5), JSON.stringify(counts));
+  check("bridge: two background tabs both give a screenshot", shots.every((n) => n > 1000), JSON.stringify(shots));
+  check("bridge: two background tabs both stream live frames", [...frames.values()].every((n) => n > 1), JSON.stringify([...frames.values()]));
+  for (const sessionId of sessions) await bridge.send("Target.detachFromTarget", { sessionId });
 }
 
 /**

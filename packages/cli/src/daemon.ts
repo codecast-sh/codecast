@@ -67,6 +67,8 @@ import {
 export { IDLE_PARK_REQUEST_MAX_PASSES, reapSkipBucket, resetHibernationRefusalsForTests, resetIdleParkRequestForTests, summarizeReapSkips } from "./hibernation.js";
 import { SCAN_CHUNK_BYTES, openBackgroundTasks, primeOpenTaskScan, type OpenTaskInfo } from "./backgroundTaskScan.js";
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
+import { LoopTransfers } from "./loopTransfer.js";
+import type { LoopState as ParkLoop } from "@codecast/shared/contracts";
 import { HibernationWorkScan } from "./hibernationWork.js";
 import { ParkLedger } from "./parkLedger.js";
 import type { SwitchContinueQueue, SwitchPark } from "./switchContinues.js";
@@ -151,6 +153,7 @@ import {
   paneOnCurrentFleet,
   type LiveClaudeSession,
 } from "./ccLiveGate.js";
+import { accountHeartbeatFields } from "./ccAccounts.js";
 import { readFleetState } from "./ccFleetState.js";
 import {
   ACCOUNT_LAUNCH_UNSET,
@@ -205,7 +208,7 @@ import { resolveCastInvocation } from "./castInvocation.js";
 import { parseAgentToolSetupArgs, runAgentToolSetup } from "./agentToolSetup.js";
 import { CursorTranscriptWatcher, cursorTranscriptSessionId, isCursorTranscriptPath, type CursorTranscriptEvent } from "./cursorTranscriptWatcher.js";
 import { isAppServerManagedCodexSessionHead } from "./codexWatcher.js";
-import { activeCodexProfileName, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
+import { switchCodexAccount, activeCodexProfileName, autoSaveActiveCodexProfile, getCodexAccountsHeartbeatPayload, migrateLegacyCodexProfileNames, refreshCodexUsageSnapshots, resolveCodexAccount } from "./codexAccounts.js";
 import { redeemCodexResetCredit } from "./codexResetCredit.js";
 import {
   codexPaneListFormat,
@@ -320,7 +323,7 @@ import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { decideEscape, turnLooksActive } from "./escapeInterrupt.js";
 import { markSynced, markExamined, updateSyncRecord, getSyncRecord, findUnsyncedFilesAsync, type SyncRecord } from "./syncLedger.js";
 import { ensureGrokFolderTrusted } from "./grokFolderTrust.js";
-import { SyncService, AuthExpiredError, isAuthError, type ConversationLifecycle, type CreateConversationParams } from "./syncService.js";
+import { SyncService, AuthExpiredError, isAuthError, withTimeout, type ConversationLifecycle, type CreateConversationParams } from "./syncService.js";
 import { subagentPromptParent } from "./agentPromptOrigin.js";
 import { declaredSpawnParent } from "./spawnParents.js";
 import { redactSecrets, maskToken } from "./redact.js";
@@ -5584,6 +5587,12 @@ function noteStaleCodexPanes(): void {
 // is a host that rotates the laptop's grant.
 let codexUsageRefreshInFlight = false;
 
+function codexSwitchInventory() {
+  const accounts = getCodexAccountsHeartbeatPayload();
+  if (!accounts || isRemoteDevice()) return accounts ?? undefined;
+  return { ...accounts, can_switch: true };
+}
+
 async function maintainCodexUsageSnapshot(reason: string, opts: { force?: boolean } = {}): Promise<void> {
   if (isRemoteDevice()) return;
   if (codexUsageRefreshInFlight) return;
@@ -5990,11 +5999,11 @@ async function sendHeartbeat(): Promise<void> {
         // the web can render the account switcher. Recomputed when the
         // backing files change (mtime-keyed cache), so CLI-side saves and
         // fresh /logins surface on the next beat.
-        cc_accounts: (await getAccountsHeartbeatPayloadAsync()) ?? undefined,
+        ...await accountHeartbeatFields(),
         // Codex (ChatGPT) account inventory — same shape as cc_accounts
         // (names/emails/plans + per-account usage, never tokens). Recomputed
         // when its backing files change (mtime-keyed cache).
-        codex_accounts: getCodexAccountsHeartbeatPayload() ?? undefined,
+        codex_accounts: codexSwitchInventory(),
         // Managed-provider-key metadata (pl-207): the device's ECDH public key
         // (not a secret — the web encrypts a key to it) + which providers have a
         // key here (ids only, never the keys). Lets the web show managed status
@@ -6847,6 +6856,18 @@ function liveClaudePaneOf(conversationId: string): LiveClaudeSession | undefined
   const sessionId = buildReverseConversationCache(readConversationCache())[conversationId];
   const names = new Set([startedSessionTmux.get(conversationId)?.tmuxSession, sessionId ? resumeSessionCache.get(sessionId) : undefined].filter(Boolean));
   return liveClaudeSessions().find((s) => names.has(s.id));
+}
+
+// A credential change must preserve the same work and timers as a manual park.
+async function parkForAccountSwitch(conversationId: string, hint?: string) {
+  const bound = claudeSdkBackend?.sessionFor(conversationId);
+  if (bound && hint && hint !== bound) return { error: "session changed" };
+  const session = bound ?? hint ?? buildReverseConversationCache(readConversationCache())[conversationId];
+  if (!session) return { error: "unknown session" };
+  if (bound ? !claudeSdkBackend?.isRunning(conversationId) : !await findSessionProcess(session, "claude")) {
+    return { result: "no_process" };
+  }
+  return hibernateSessionNow(session, conversationId);
 }
 
 async function killConversationBackends(
@@ -8685,6 +8706,26 @@ async function executeRemoteCommand(
           break;
         }
 
+        if (parsed.codex_switch) {
+          try {
+            if (isRemoteDevice() || profile || parsed.codex_reset_credit || codexUsageRefreshInFlight) {
+              throw new Error("Cannot switch Codex during another account operation or on a managed remote");
+            }
+            const request = parsed.codex_switch;
+            switchCodexAccount(request.profile, request);
+            await settleCodexMain();
+            // The scheduled server check resumes still-parked sessions on
+            // their owning machines once the new meters arrive. The Claude
+            // queue below only knows how to read Claude transcripts.
+            result = JSON.stringify({ switched: request.profile });
+            pushAgentAuthToRemoteHosts("codex_switch", { onlyIfChanged: true }).catch(() => {});
+            maintainCodexUsageSnapshot("account_switch", { force: true }).then(() => sendHeartbeat()).catch(() => {});
+          } catch (err) {
+            error = err instanceof Error ? err.message : "Codex account switch failed";
+          }
+          break;
+        }
+
         // codex_reset_credit mode: spend one of the active ChatGPT account's
         // rate-limit reset credits INSTEAD of switching accounts (ct-49529),
         // then fall through to the ordinary no-switch revive so the parked
@@ -8823,12 +8864,17 @@ async function executeRemoteCommand(
           // out on whatever account the fleet is on when room comes.
           const continues = await switchContinues();
           const owed = conversationIds.filter((convId) => continues.owes(convId, sessionIds[convId]));
+          const held = new Set<string>();
           let killed = 0;
           for (const convId of owed) {
             try {
-              const out = await killConversationBackends(convId, sessionIds[convId]);
-              if (out.result && out.result !== "no_process" && out.result !== "no_session") killed++;
+              const out = await parkForAccountSwitch(convId, sessionIds[convId]);
+              if (out.error) {
+                held.add(convId);
+                log(`[ACCOUNTS] Kept ${shortId(convId)} running: ${out.error}`);
+              } else if (out.result === "hibernated") killed++;
             } catch (err) {
+              held.add(convId);
               log(`[ACCOUNTS] Teardown failed for ${String(convId).slice(0, 12)}: ${err instanceof Error ? err.message : String(err)}`);
             }
           }
@@ -8844,12 +8890,12 @@ async function executeRemoteCommand(
             // double-queue.
             const clientIdOf = (convId: string) => continueClientIds[convId] || `acct-switch-${commandId}-${convId}`;
             offered = continues.offer(
-              [...conversationIds, ...followIds].map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId) })),
+              [...conversationIds, ...followIds].filter(id => !held.has(id)).map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId) })),
             );
             continued = await continues.drain();
           }
           // admission: the server's backup continue (enqueueSwitchContinue) leaves these to this queue.
-          result = JSON.stringify({ switched, killed, continued, queued: offered.queued, finished: offered.finished, already: offered.already, admission: "room" });
+          result = JSON.stringify({ switched, killed, held: held.size, continued, queued: offered.queued, finished: offered.finished, already: offered.already, admission: "room" });
           log(`[ACCOUNTS] switch_account done: switched=${switched ?? "none"} killed=${killed}/${conversationIds.length} continued=${continued} queued=${offered.queued} finished=${offered.finished} already=${offered.already} waiting=${continues.waiting.length}`);
         } finally {
           releaseAccountSwitch();
@@ -21809,7 +21855,7 @@ async function runHeartbeatMaintenance(): Promise<void> {
     await reapIdleOrphanTerminals().catch((e) => log(`[REAPER] pass error: ${(e as Error)?.message ?? e}`));
     // Same cadence as the reaper, and deliberately after it: a session the
     // reaper just retired is not a live session the cap has to park.
-    await runHibernationPass().catch((e) => log(`[HIBERNATE] pass error: ${(e as Error)?.message ?? e}`));
+    await serialHibernation(() => paneHibernationPass(productionHibernationIo, productionHibernationIo.policy())).catch((e) => log(`[HIBERNATE] pass error: ${(e as Error)?.message ?? e}`));
     await migrateLegacyPanesToFleet().catch((e) => log(`[CC-FLEET] migration pass error: ${(e as Error)?.message ?? e}`));
     // And the browser engines those agents left behind (engineReap.ts).
     await reapOrphanEngines().catch((e) => reaperLog(`engine reap failed: ${(e as Error)?.message ?? e}`, false));
@@ -22197,7 +22243,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
       // The chain tip (treeSnapshot.ts): the same persistent index the turn
       // snapshots use, so a pass costs a stat walk, not a rehash of every
       // file, and pushing the tip publishes every turn's tree behind it.
-      const snap = await createTurnSnapshot(t.cwd);
+      const snap = await createTurnSnapshot(t.cwd, { sweep: true });
       if (!snap) return;
       noteSnapshotCost(t.cwd, snap);
       if (!snap.unchanged) await recordTreeSnapshot(t.cwd, snap, t.sessions.map((s) => ({ conversationId: s.conversationId })), "sweep");
@@ -23431,7 +23477,7 @@ async function hibernationChildHistoryIsClear(sessionId: string, processStartMs:
  * unknown, which counts all of the transcript's work as this process's.
  * Throws when the transcript cannot be parsed.
  */
-export async function inProcessWorkRefusal(sessionId: string, transcriptPath: string, processStartMs: number): Promise<string | null> {
+export async function inProcessWorkRefusal(sessionId: string, transcriptPath: string, processStartMs: number, transfer?: ParkLoop): Promise<string | null> {
   if (subagentRecentlyActive(subagentActiveAgoMs(sessionId))) return "live-subagents";
   // Subagents, teammates and workflow runs all execute inside the agent's own
   // process and write their transcripts under this folder, so its newest write
@@ -23449,7 +23495,7 @@ export async function inProcessWorkRefusal(sessionId: string, transcriptPath: st
   // on a 55 MB transcript, which is why this gate used to refuse anything over
   // 1 MB rather than answer — and 63% of live transcripts here are over it, so
   // the biggest sessions, the ones worth parking most, could never park.
-  const work = new HibernationWorkScan(sessionId, processStartMs);
+  const work = new HibernationWorkScan(sessionId, processStartMs, transfer);
   const stat = await fs.promises.stat(transcriptPath);
   for (let at = 0; at < stat.size; ) {
     const { content, bytesConsumed } = await readIngestWindow(transcriptPath, at, stat.size - at, { step: SCAN_CHUNK_BYTES });
@@ -23576,7 +23622,7 @@ async function attemptHibernation(cand: HibernationCandidate, io: HibernationPas
       revalidate: async () => {
         if (!hibernationLocalUnchanged(cand, io, reservation)) return false;
         if (await hibernationRefusalReason(cand, io)) return false;
-        const attached = await io.tmuxSessions();
+        const attached = await io.tmuxSessions(cand.tmux);
         if (attached.get(cand.tmux) !== 0) return false;
         const current = await io.inspectTarget(cand.sessionId, cand.tmux, cand.conversationId!);
         return JSON.stringify(current) === JSON.stringify(target) && hibernationLocalUnchanged(cand, io, reservation);
@@ -23698,7 +23744,7 @@ export type HibernationPassIo = HibernationGateIo & {
   terminal(args: string[]): Promise<{ stdout: string }>;
   policy(): HibernationPolicy;
   /** tmux session name to the number of clients attached to it. */
-  tmuxSessions(): Promise<Map<string, number>>;
+  tmuxSessions(target?: string): Promise<Map<string, number>>;
   awakeIdleMs(sessionId: string): number;
   /** Since a subagent of this session last wrote. Infinity when it has none. */
   subagentActiveAgoMs(sessionId: string): number;
@@ -23711,9 +23757,21 @@ export type HibernationPassIo = HibernationGateIo & {
   park(sessionId: string, tmux: string, convId: string | undefined, idleHours: number, boundary: HibernationBoundary): Promise<boolean>;
   /** The Claude transcript of a session an SDK host runs, which has no pane to inspect. */
   sdkTranscript?(sessionId: string): string | null;
+  transfers?: LoopTransfers;
 };
 
+const loopTransfers = new LoopTransfers(path.join(CONFIG_DIR, "loop-transfers"), async (ticket, probe) => {
+  if (!syncServiceRef) throw new Error("Sync unavailable");
+  return syncServiceRef.transferLoop(ticket, probe);
+});
+
+function drainLoopTransfers() {
+  return loopTransfers.drain(message => log(`[HIBERNATE] loop transfer pending: ${message}`))
+    .catch(err => log(`[HIBERNATE] loop transfer scan failed: ${String(err)}`));
+}
+
 const productionHibernationIo: HibernationPassIo = {
+  transfers: loopTransfers,
   terminal: (args) => tmuxExec(args, { timeout: 3000, killSignal: "SIGKILL" }),
   // The cached config, never readConfig: that is a synchronous file read and
   // this runs on the maintenance tick.
@@ -23724,9 +23782,12 @@ const productionHibernationIo: HibernationPassIo = {
   // human is watching alive. Sharing them would mean changing the reaper's
   // format and its parser, which is safety critical code, to save one async
   // tmux call every five minutes that only runs when the knobs are on.
-  tmuxSessions: async () => {
+  tmuxSessions: async (target) => {
     const attached = new Map<string, number>();
-    const { stdout } = await tmuxExec(["list-sessions", "-F", "#{session_name}|#{session_attached}"], { timeout: 5000 });
+    // A named read routes to one server even when every pane has its own socket.
+    const format = "#{session_name}|#{session_attached}";
+    const args = target ? ["display-message", "-p", "-t", target, format] : ["list-sessions", "-F", format];
+    const { stdout } = await tmuxExec(args, { timeout: 5000 });
     for (const line of stdout.split("\n")) {
       const [name, count] = line.trim().split("|");
       if (name) attached.set(name, count && /^\d+$/.test(count) ? Number(count) : NaN);
@@ -23854,10 +23915,12 @@ export function detachParkLedgerForTests(): void {
  * about what a session is doing. Returns null when tmux itself is unreachable:
  * no facts, so nothing may be killed.
  */
-async function collectHibernationCandidates(io: HibernationPassIo): Promise<HibernationCandidate[] | null> {
+async function collectHibernationCandidates(io: HibernationPassIo, onlySession?: string): Promise<HibernationCandidate[] | null> {
   let attachedByTmux: Map<string, number>;
   try {
-    attachedByTmux = await io.tmuxSessions();
+    const target = onlySession === undefined ? undefined : resumeSessionCache.get(onlySession);
+    if (onlySession !== undefined && !target) return [];
+    attachedByTmux = await io.tmuxSessions(target);
   } catch {
     return null;
   }
@@ -23872,6 +23935,8 @@ async function collectHibernationCandidates(io: HibernationPassIo): Promise<Hibe
   const convCache = io.conversationIds();
   const candidates: HibernationCandidate[] = [];
   for (const [sessionId, tmux] of resumeSessionCache) {
+    // Named restarts still count every occupant above for shared-pane safety.
+    if (onlySession !== undefined && sessionId !== onlySession) continue;
     if (!managedHeartbeatSessions.has(sessionId)) continue;
     const attached = attachedByTmux.get(tmux);
     if (attached === undefined) continue; // no live pane: nothing to park
@@ -23916,7 +23981,7 @@ export async function hibernateSessionNow(
   const io: HibernationPassIo = { ...productionHibernationIo, ...overrides };
   // A session an SDK host runs (`cast _claude-sdk-host`) has no pane: its park stops the host.
   const sdkConv = claudeSdkBackend?.conversationForSession(sessionId);
-  const candidates = !sdkConv ? await collectHibernationCandidates(io)
+  const candidates = !sdkConv ? await collectHibernationCandidates(io, sessionId)
     : hibernatedSessions.has(sessionId) ? [] : [sdkHibernationCandidate(sessionId, sdkConv, io, io.now())];
   if (candidates === null) return { error: "tmux is not answering, so nothing was parked" };
   const cand = candidates.find((c) => c.sessionId === sessionId);
@@ -23941,37 +24006,128 @@ function parkSdkCandidate(cand: HibernationCandidate, io: HibernationPassIo): Pr
   const { sessionId } = cand;
   const conversationId = cand.conversationId;
   if (!claudeSdkBackend || !conversationId) return Promise.resolve("no-live-host");
+  const backend = claudeSdkBackend;
+  const host = backend.hostSnapshot(conversationId);
+  if (!host || (backend.specFor(conversationId)?.agent ?? "claude") !== "claude" || host.claudeSessionId !== sessionId || host.status !== "idle" || host.pending.length) return Promise.resolve("host-not-idle");
+  let transfer: ParkLoop | undefined;
+  let evidence: { file: string; size: number; mtimeMs: number } | undefined;
   return parkSdkHostedSession(cand, conversationId, {
-    backend: claudeSdkBackend,
-    refusal: () => hibernationRefusalReason(cand, io),
-    unchanged: () => knownAgentStatus(sessionId) === cand.status && !io.deliveryActive(sessionId, conversationId) && !hibernatedSessions.has(sessionId),
+    backend,
+    refusal: () => hibernationRefusalReason(cand, { ...io, acceptLoop(loop) {
+      if (!io.transfers || loop.status !== "armed" || !loop.prompt?.trim() || loop.wakeup_at <= io.now() + 60_000) return false;
+      transfer = loop;
+      return true;
+    } }),
+    unchanged: () => {
+      const live = backend.hostSnapshot(conversationId);
+      if (!live || live.pid !== host.pid || live.startedAt !== host.startedAt || live.claudeSessionId !== sessionId ||
+        live.status !== "idle" || live.pending.length || !evidence || (transfer && transfer.wakeup_at <= io.now() + 30_000)) return false;
+      const stat = fs.statSync(evidence.file);
+      return stat.size === evidence.size && stat.mtimeMs === evidence.mtimeMs &&
+        knownAgentStatus(sessionId) === cand.status && !io.deliveryActive(sessionId, conversationId) && !hibernatedSessions.has(sessionId);
+    },
     transcript: () => io.sdkTranscript?.(sessionId) ?? null,
-    workRefusal: (file, sinceMs) => inProcessWorkRefusal(sessionId, file, sinceMs),
+    workRefusal: async (file, sinceMs) => {
+      const { size, mtimeMs } = await fs.promises.stat(file);
+      const refusal = await inProcessWorkRefusal(sessionId, file, sinceMs, transfer);
+      if (refusal) return refusal;
+      evidence = { file, size, mtimeMs };
+      if (transfer && !await io.transfers?.prepare({
+        ticket: { conversation_id: conversationId, session_id: sessionId, device_id: deviceId(),
+          armed_at: transfer.armed_at, wakeup_at: transfer.wakeup_at, prompt: transfer.prompt! },
+        owner: { pid: host.pid, sessionId: host.sessionId }, transcript: file, size,
+      })) return "loop-not-accepted";
+      return null;
+    },
     expectExit: () => expectHibernationExit(sessionId),
-    markParked: () => markSessionParked(sessionId, cand.tmux, conversationId, Math.round(cand.awakeIdleMs / 3600000)),
+    markParked: () => {
+      markSessionParked(sessionId, cand.tmux, conversationId, Math.round(cand.awakeIdleMs / 3600000));
+      if (transfer && io.transfers === loopTransfers) void drainLoopTransfers();
+    },
   });
 }
 
 /** Both passes: panes under the policy, then the hosts the Claude SDK backend runs under its SDK form (sdkHibernationPolicy). */
 async function hibernationPasses(io: HibernationPassIo, policy: HibernationPolicy): Promise<number> {
+  return await paneHibernationPass(io, policy) + await sdkHibernationPass(io, policy);
+}
+
+async function paneHibernationPass(io: HibernationPassIo, policy: HibernationPolicy) {
   const panes: HibernationSource<HibernationPassIo> = {
     name: "hibernation",
     collect: (io) => hasTmux() ? collectHibernationCandidates(io) : Promise.resolve(null),
     park: (cand, io) => attemptHibernation(cand, io),
     preview: (cand, io) => previewHibernation(cand, io),
   };
-  let parked = await hibernationPassOnce(io, policy, panes);
+  return hibernationPassOnce(io, policy, panes);
+}
+
+async function sdkHibernationPass(io: HibernationPassIo, policy: HibernationPolicy) {
   const sdkPolicy = sdkHibernationPolicy(policy);
-  if (!sdkPolicy || !claudeSdkBackend) return parked;
+  if (!sdkPolicy || !claudeSdkBackend) return 0;
   const backend = claudeSdkBackend;
-  parked += await hibernationPassOnce(io, sdkPolicy, {
-    name: "sdk hibernation",
+  return hibernationPassOnce(io, sdkPolicy, {
+    name: "sdk hibernation", concurrency: 4,
     collect: async (io) => sdkHostedSessions(backend, (id) => hibernatedSessions.has(id)).map((s) => sdkHibernationCandidate(s.sessionId, s.conversationId, io, io.now())),
     park: (cand, io) => parkSdkCandidate(cand, io),
     // The shared gates; the in-process work check and the last look at the stop are the real park's.
     preview: (cand, io) => hibernationRefusalReason(cand, io),
   });
+}
+
+// Only a finished turn whose limit the server has recorded may skip the
+// normal idle and resume delays. The server still decides when to continue.
+let limitCursor = 0;
+export async function parkLimitedHosts(overrides: Partial<HibernationPassIo> = {}) {
+  const io = { ...productionHibernationIo, ...overrides };
+  const policy = io.policy();
+  const backend = claudeSdkBackend;
+  if (!backend || !policy.sdkIdleMs || policy.sdkIdleMs < 0 || policy.dryRun) return 0;
+  const now = io.now();
+  const limited = sdkHostedSessions(backend, id => hibernatedSessions.has(id)).filter(({ conversationId }) => {
+    const host = backend.hostSnapshot(conversationId);
+    return host?.status === "idle" && !host.pending.length && host.lastError?.kind === "rate_limit" &&
+      now - host.lastError.at >= 60_000;
+  });
+  const count = Math.min(limited.length, 16);
+  let parked = 0;
+  for (let i = 0; i < count; i++) {
+    const { sessionId, conversationId } = limited[limitCursor++ % limited.length];
+    const errorAt = backend.hostSnapshot(conversationId)?.lastError?.at;
+    if (!errorAt || errorAt < (lastResumeAt.get(sessionId) ?? 0)) continue;
+    const cand = sdkHibernationCandidate(sessionId, conversationId, io, io.now());
+    // A terminal limit on this very resume supersedes its grace period.
+    cand.resumedAgoMs = Infinity;
+    if (hibernationBlockReason(cand)) continue;
+    const life = await io.lifecycle(conversationId, sessionId);
+    if (life?.limitedSession?.session !== sessionId || life.limitedSession.device !== deviceId()) continue;
+    const current = backend.hostSnapshot(conversationId);
+    if (current?.lastError?.at !== errorAt || current.lastError.kind !== "rate_limit") continue;
+    if (!await parkSdkCandidate(cand, { ...io, lifecycle: async () => life })) parked++;
+  }
+  if (parked) reaperLog(`parked ${parked} rate-limited SDK hosts`, false);
   return parked;
+}
+
+// Each sweep runs at most once at a time, independently of the pane reaper.
+// parkSdkHostedSession serializes manual, limited and ordinary parks per host.
+function startSdkSweeps() {
+  // Inspect hosts as they reattach. On a loaded Mac, waiting for hundreds
+  // of serial host probes can delay even the first idle pass by minutes.
+  const schedule = (ms: number, sweep: () => Promise<number>) => {
+    const run = async () => {
+      let next = ms;
+      try {
+        const parked = await sweep();
+        // A full batch means the pass may have left eligible hosts behind.
+        if (parked >= 32) next = 15_000;
+      } catch (error) { log(`[HIBERNATE] SDK pass failed: ${String(error)}`); }
+      finally { setTimeout(run, next).unref(); }
+    };
+    setTimeout(run, 15_000).unref();
+  };
+  schedule(30_000, () => parkLimitedHosts());
+  schedule(60_000, () => sdkHibernationPass(productionHibernationIo, productionHibernationIo.policy()));
 }
 
 // A Claude pane launched before the fleet store holds a credential of its own
@@ -24082,9 +24238,11 @@ async function hibernationPassOnce(io: HibernationPassIo, policy: HibernationPol
   // The strain bar's clock costs a transcript tail per session, so it is read
   // only while the bar is on, and only for sessions the free rules leave open.
   if (strainBar > 0) {
-    for (const c of candidates) {
-      if (!hibernationBlockReason(c)) c.transcriptIdleMs = await io.transcriptIdleMs(c.sessionId);
-    }
+    await mapLimit(candidates, source.concurrency ?? 1, async c => {
+      if (hibernationBlockReason(c)) return;
+      try { c.transcriptIdleMs = await io.transcriptIdleMs(c.sessionId); }
+      catch { c.transcriptIdleMs = NaN; }
+    });
   }
   const strainNote = strainBar > 0 ? `, strain=${policy.strainReason ?? "on"}` : "";
 
@@ -24101,12 +24259,13 @@ async function hibernationPassOnce(io: HibernationPassIo, policy: HibernationPol
     return 0;
   }
   let hibernated = 0;
-  for (const cand of picked) {
-    const refusal = await source.park(cand, io);
+  // Ownership checks share the in-flight rollout scan. Each SDK host still
+  // locks and validates its own transcript and delivery state before stopping.
+  await mapLimit(picked, source.concurrency ?? 1, async cand => {
+    const refusal = await source.park(cand, io).catch(() => "evidence-unavailable");
     if (refusal) { skips.push(refusal); noteHibernationRefusal(source.name, cand, refusal, passAt); }
     else hibernated++;
-  }
-  // File-only, like the reaper's pass line: this fires every ~5 min.
+  });
   reaperLog(`${source.name} pass: ${candidates.length} live, cap=${policy.maxLive}${strainNote}, hibernated ${hibernated}, skipped: ${summarizeReapSkips(skips)}`, false);
   return hibernated;
 }
@@ -29625,10 +29784,12 @@ export function registerTranscriptDirWatcher(
   const syncs = new Map<string, InvalidateSync>();
   let released = false;
   watcher.on("ready", () => log(`${label} watcher ready`));
-  watcher.on("session", (event) => {
+  watcher.on("session", (event, waitUntil) => {
     if (released || transcriptEventHeld(`${label} session`, event.sessionId)) return; // a released watcher's late event reaches no pass
     const file = label === "OpenCode" ? event.store ?? opencodeDbPath(event.sessionId) : path.resolve(event.filePath);
-    transcriptRetrySync(syncs, event.filePath, { client: label.toLowerCase(), file, sessionId: event.sessionId }, () => pass(event)).invalidate();
+    const sync = transcriptRetrySync(syncs, event.filePath, { client: label.toLowerCase(), file, sessionId: event.sessionId }, () => pass(event));
+    if (waitUntil) waitUntil(sync.invalidateAndAwait());
+    else sync.invalidate();
   });
   watcher.on("error", (error: Error) => logError(`${label} watcher error`, error));
   watchers.push(watcher);
@@ -32972,6 +33133,9 @@ async function main(): Promise<void> {
   });
   // A start checks the claude binary's version before it launches (sdkBackendRefusal); read it now, off any start.
   void sdkBackendRefusal(launchBinary("claude", { warn: log })).catch(() => {});
+  void drainLoopTransfers();
+  setInterval(() => void drainLoopTransfers(), 30_000).unref();
+  startSdkSweeps();
   const sdkReattached = claudeSdkBackend.reattachAll().then((convs) => {
     for (const conv of convs) {
       const sid = claudeSdkBackend?.sessionFor(conv);
@@ -34452,12 +34616,17 @@ async function main(): Promise<void> {
     if (pendingPollInFlight || readDaemonState().authExpired) return;
     pendingPollInFlight = true;
     (async () => {
-      const messages = await syncService.getClient().query("pendingMessages:getPendingMessagesForDaemon" as any, pendingArgs());
+      const messages = await withTimeout(
+        syncService.getClient().query("pendingMessages:getPendingMessagesForDaemon" as any, pendingArgs()),
+        PENDING_POLL_INTERVAL_MS / 2, "Pending message scan",
+      );
       const next = Array.isArray(messages) ? messages.find((m: any) => m.spread_next)?.spread_next : undefined;
       if (next !== spreadAfter) { spreadAfter = next; setupSubscription(); }
       if (Array.isArray(messages) && messages.length > 0) {
         logDelivery(`Poll: ${messages.length} pending message(s) found by fallback scan`);
-        await handlePendingMessagesUpdate(messages);
+        // Only the read and cursor update own the poll lock. Subscription
+        // pushes can keep the same batch delivering for hours.
+        void handlePendingMessagesUpdate(messages).catch(err => logError("Pending delivery batch failed", err));
       }
     })().catch((err) => {
       log(`Pending poll fallback failed: ${err instanceof Error ? err.message : String(err)}`);

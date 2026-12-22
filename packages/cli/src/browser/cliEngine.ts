@@ -30,7 +30,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Option, type Command } from "commander";
 import {
-  ENGINE_PACKAGE, engineHelpText, engineHome, engineSession, ownerOfSessionKey, requestTabName, tabNameOf, engineTabs, engineVersion, ensureEngine, findEngine, isPaneSession, isRealSession,
+  ENGINE_PACKAGE, engineHelpText, engineHome, engineSession, ownerOfSessionKey, requestTabName, routedTab, tabNameOf, engineTabs, engineVersion, ensureEngine, findEngine, isPaneSession, isRealSession,
   parseEngineJson, realSessionKey, runEngine, runEngineJson, type EngineRun,
 } from "./engine.js";
 import { engineBrowserFor, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
@@ -1889,7 +1889,7 @@ frames are superseded before anyone reads them.`,
           const mine = (t.sessions ?? []).includes(c.session);
           // A named tab (--tab) of this same agent: its own tab, still this agent's.
           const sibling = (t.sessions ?? []).find((sid) => ownerOfSessionKey(sid) === ownerOfSessionKey(c.session));
-          const who = mine ? "this session" : sibling ? `this agent's tab ${tabNameOf(sibling) ?? "(default)"}` : (t.sessions ?? []).join(", ") || "no session";
+          const who = mine ? "this session" : sibling ? `this agent's tab ${(routedTab(sibling)?.name ?? tabNameOf(sibling)) || "(default)"}` : (t.sessions ?? []).join(", ") || "no session";
           console.log(`  ${mine ? "*" : "~"} [${t.id}] ${t.title || t.url} - ${t.url}  ${fmt.muted(who)}`);
         }
         console.log(fmt.muted("  * = this session's, ~ = another agent's — `cast browser tab switch <id>` shares one with this session; the human's own tabs are never listed"));
@@ -2186,13 +2186,13 @@ Before any page is open, the size is kept and applied by the next \`open\`.`,
         console.log(
           autoShotsEnabled()
             ? `${OK} auto screenshots are on — page-changing commands inline a small capture (\`--no-shot\` skips one)`
-            : `${fmt.muted(icons.dot)} auto screenshots are off${ownerKey() ? " (the default for agent sessions)" : ""} — \`cast browser shots on\` enables them`,
+            : `${fmt.muted(icons.dot)} auto screenshots are off — \`cast browser shots on\` enables them`,
         );
         return;
       }
       if (mode === "default") {
         clearAutoShots();
-        console.log(`${OK} auto screenshots follow the default again: on at a terminal, off for agent sessions`);
+        console.log(`${OK} auto screenshots are on at a terminal and with --on, off for other agent sessions`);
         return;
       }
       if (mode !== "on" && mode !== "off") die(`'${mode}' is not a mode`, "use: cast browser shots on | off | default | status");

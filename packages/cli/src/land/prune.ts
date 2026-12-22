@@ -15,8 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { codecastPath } from "../codecastDir.js";
 import { execFileAsync } from "../proc.js";
-import { locateWorktree } from "../worktreeEnv.js";
-import { deleteInBackground, trashWhile } from "../workspace/trash.js";
+import { deleteInBackground, trashWhile, WORKTREES_DIR } from "../workspace/trash.js";
 import { withWorkingIndex, type FileVerdict, type TreeReport } from "./scan.js";
 
 export const ARCHIVE_REF_PREFIX = "refs/codecast/land-archive/";
@@ -93,10 +92,14 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
     await git(repoRoot, ["update-ref", branchRef, tree.head]);
   }
 
-  const ws = locateWorktree(tree.path);
+  // A nested workspace belongs to the checkout immediately above its worktrees directory.
+  // Resolving the outermost workspace would trash the parent and every other child.
+  const name = path.basename(tree.path);
+  const suffix = path.join(path.sep, WORKTREES_DIR, name);
+  const owner = tree.path.endsWith(suffix) ? tree.path.slice(0, -suffix.length) : null;
   const workspaces = await import("../workspace/index.js");
-  if (ws && ws.repoRoot.replace(/\/+$/, "") === repoRoot.replace(/\/+$/, "") && workspaces.readState(ws.repoRoot, ws.name)) {
-    await workspaces.releaseWorkspace(ws.repoRoot, ws.name);
+  if (owner && workspaces.readState(owner, name)?.path === tree.path) {
+    await workspaces.releaseWorkspace(owner, name);
   } else {
     deleteInBackground(await trashWhile(tree.path, () => git(repoRoot, ["worktree", "prune"])));
   }

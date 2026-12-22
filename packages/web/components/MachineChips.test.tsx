@@ -140,3 +140,17 @@ test("a team that turned cloud hosting off locks the cloud chip and names why", 
   expect(picks).toEqual([]);
   unmount();
 });
+
+
+test("dedicated workers stay out while cloud choices collapse behind one control", () => {
+  const worker = { ...cloud, device_id: "worker", online: true, display_name: "Union CI 1", reserved_for: "Union CI" };
+  const { host, unmount } = mount(<MachineChips machines={[laptop, cloud, worker]} selectedDeviceId="laptop" open onOpen={() => {}} onPick={() => {}} />);
+  expect(host.textContent).not.toContain("Union CI 1");
+  expect(host.querySelector("details")?.open).toBe(false);
+  expect(host.querySelector("summary")?.textContent).toContain("Cloud machines");
+  unmount();
+  const selected = mount(<MachineChips machines={[laptop, cloud, worker]} selectedDeviceId="worker" open onOpen={() => {}} onPick={() => {}} />);
+  expect(selected.host.textContent).toContain("Union CI 1");
+  expect(selected.host.querySelector("details")?.open).toBe(true);
+  selected.unmount();
+});
