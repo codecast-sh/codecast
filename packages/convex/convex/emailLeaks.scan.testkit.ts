@@ -5,7 +5,9 @@
 // A hit is one of
 //   read         `.email`, `["email"]`, `.alternate_emails`, or a stored copy named
 //                like one (`.author_email`, `.owner_email`) read off anything;
-//                writes (`row.email = x`) excepted
+//                writes (`row.email = x`) excepted; and a call that hands something to
+//                a function outside this folder that does such a read itself
+//                (`memberHandle(user)` of packages/shared), since the scan never visits it
 //   destructure  `const { email } = user`, `({ email }) =>`, `({ author_email }) =>`
 //   spread       `{ ...user }`, `[...users]`, or a users row handed to
 //                `Object.assign`, `structuredClone` or `JSON.stringify`
@@ -36,21 +38,13 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ROOT, Tree, type Source, schemaFieldTables } from "./emailLeaks.tree.testkit";
 import { Analysis } from "./emailLeaks.rows.testkit";
-import { COPIERS, type V, isFunctionNode, literalHandler, registrationOf, returnsOf } from "./emailLeaks.names.testkit";
+import { sharedAddressRead } from "./emailLeaks.shared.testkit";
+import { COPIERS, type V, isAddressName, isFunctionNode, literalHandler, registrationOf, returnsOf } from "./emailLeaks.names.testkit";
 
 export { ROOT };
 
 export type HitKind = "read" | "destructure" | "spread" | "rest" | "return" | "unresolved";
 export type Hit = { unit: string; kind: HitKind; line: number; pos: number; end: number; why?: string };
-
-// Names ending like an address that are settings or index names, not addresses.
-const NOT_ADDRESSES = new Set(["hide_email", "match_people_by_email", "by_email"]);
-
-/** A property name that holds an address: `email`, and a stored copy such as `author_email` or `alternate_emails`. */
-export function isAddressName(name: string): boolean {
-  return !NOT_ADDRESSES.has(name) && (name === "email" || /_emails?$/.test(name));
-}
-
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The scan
@@ -116,6 +110,7 @@ function hitsOf(tree: Tree, fields: Map<string, Set<string>>, src: Source): Hit[
       } else if (ts.isNewExpression(n)) {
         if (facts().rowIntoUnknownCall(n)) add("unresolved", n, facts().rowIntoUnknownCall(n)!);
       } else if (ts.isCallExpression(n)) {
+        if (sharedAddressRead(tree, src, n)) add("read", n, "a shared function that reads the address");
         if (!COPIERS.has(calleeName(n)) && facts().rowIntoUnknownCall(n)) add("unresolved", n, facts().rowIntoUnknownCall(n)!);
         if (COPIERS.has(calleeName(n))) for (const arg of n.arguments) flag("spread", arg, facts().verdict(arg));
         const handler = publicHandler(n);
