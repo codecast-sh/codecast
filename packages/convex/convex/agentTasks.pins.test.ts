@@ -114,7 +114,6 @@ describe("a daemon older than the pins", () => {
     expect(tables.agent_tasks[0].status).toBe("scheduled");
     expect(tables.agent_tasks[0].last_run_failed).toBe(true);
     expect(tables.agent_tasks[0].last_run_summary).toContain("older than this trigger");
-    expect(tables.agent_tasks[0].run_at).toBeGreaterThan(Date.now() + 30 * 60_000);
   });
 
   test("is refused a trigger for a client it cannot launch", async () => {
@@ -141,6 +140,17 @@ describe("a daemon older than the pins", () => {
       tables.agent_definitions = [{ _id: "ad1", user_id: ME, workspace: `user:${ME}`, name: "scout", description: "d", agent: task.agent_type ? "opencode" : undefined }];
       expect(await claim(ctx)).not.toBeNull();
     }
+  });
+
+  test("is refused without holding the trigger back from a machine on a newer build, and says so once", async () => {
+    const { ctx, tables } = await seed([scheduled({ cc_account: "work", schedule_type: "recurring", interval_ms: 60_000, cadence_slot_at: 5 })]);
+    const dueAt = tables.agent_tasks[0].run_at;
+    expect(await claim(ctx)).toBeNull();
+    expect(await claim(ctx)).toBeNull();
+    expect(tables.agent_tasks[0]).toMatchObject({ run_at: dueAt, cadence_slot_at: 5, status: "scheduled", last_run_failed: true });
+    expect(tables.agent_tasks[0].last_run_summary).toContain("older than this trigger");
+    // Another machine of the same person, on a build that honors pins, takes the firing on its next poll.
+    expect((await claim(ctx, { run_pins: true }))?.cc_account).toBe("work");
   });
 
   test("a daemon that honors pins claims it", async () => {

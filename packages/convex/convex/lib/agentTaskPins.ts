@@ -53,11 +53,12 @@ export function pinsOf(args: { cc_account?: string | null; claude_profile?: stri
   };
 }
 
-/** A daemon that did not say it honors pins and the newer clients claimed this trigger: the run is not started, the
- *  failure is on the trigger's log, and the next try is `retry` (an hour out, on the trigger's cadence). Returns the
- *  claim's answer, which is none. */
-export async function refuseOldDaemonClaim(ctx: TaskCtx, task: Doc<"agent_tasks">, retry: Record<string, unknown>): Promise<null> {
-  await patchTask(ctx, task, { ...retry, last_run_summary: `Failed: ${OLD_DAEMON_PIN_ERROR}`, last_run_failed: true });
+/** A daemon that did not say it honors pins and the newer clients claimed this trigger: the run is not started and the
+ *  failure is on the trigger's log. The schedule is left alone, because the trigger is any machine's to run and another
+ *  machine on a newer codecast must still find it due; the note is written once, not on every poll of the old one. */
+export async function refuseOldDaemonClaim(ctx: TaskCtx, task: Doc<"agent_tasks">): Promise<null> {
+  const summary = `Failed: ${OLD_DAEMON_PIN_ERROR}`;
+  if (task.last_run_summary !== summary || task.last_run_failed !== true) await patchTask(ctx, task, { last_run_summary: summary, last_run_failed: true });
   return null;
 }
 

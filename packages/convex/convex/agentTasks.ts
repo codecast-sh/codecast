@@ -1003,7 +1003,7 @@ export const claimTask = mutation({
     // A definition that names the client decides it while the trigger names none, so it is read at the claim: an
     // edit to the definition after `trigger add` moves the gate with it.
     const defClient = !task.agent_type && task.agent_definition ? await definitionClientOf(ctx, task.user_id, task.agent_definition) : undefined;
-    if (!args.run_pins && !task.originating_conversation_id && triggerNeedsNewDaemon({ ...task, agent_type: task.agent_type ?? defClient })) return refuseOldDaemonClaim(ctx, task, offCadence(task, Date.now() + 3_600_000));
+    if (!args.run_pins && !task.originating_conversation_id && triggerNeedsNewDaemon({ ...task, agent_type: task.agent_type ?? defClient })) return refuseOldDaemonClaim(ctx, task);
     // A role trigger whose session another account now runs: whatever moved
     // the session, the firing is that account's, so the trigger goes to it
     // and its daemon claims it on its next poll (roleTriggerRunnerOf).
