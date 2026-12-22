@@ -66,7 +66,7 @@ for (const hide of [false, true]) {
       expect(mine.people[0].email).toBe(MIA);
     });
 
-    test("the chat people list gives a hider no handle from the part of her address before the @", async () => {
+    test("the chat people list gives a hider a handle from her name and her id, never from the part of her address before the @", async () => {
       const w = await hideWorld(hide);
       const dev = await w.t.run(async (ctx) => {
         await ctx.db.patch(w.team, { features: { chat: true } } as any);
@@ -76,7 +76,7 @@ for (const hide of [false, true]) {
       });
       const out: any = await w.as(w.max).query(api.chat.listPeople, { team_id: w.team });
       const byId = (id: any) => out.people.find((p: any) => String(p._id) === String(id));
-      expect(byId(dev).handle).toBe(hide ? null : "devin");
+      expect(byId(dev).handle).toBe(hide ? `dev-${String(dev).replace(/[^a-z0-9]/gi, "").slice(-6).toLowerCase()}` : "devin");
       expect(byId(w.cat).handle).toBe("catgh");
       expect(byId(w.mia).name).toBe(calledByTeammate(hide));
     });
