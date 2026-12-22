@@ -41,7 +41,7 @@ import {
   wakeMentionedParties,
 } from "./chat";
 import { externalAuthorValidator } from "./lib/externalAuthor";
-import { emailHidden, personNamer } from "./lib/personNaming";
+import { emailHidden, hidingAddresses, personNamer } from "./lib/personNaming";
 import { chatAttachmentValidator, type ChatAttachment } from "./lib/chatAttachment";
 import { mirrorFiles, recoverLinkedFiles, slackFileLinkLines } from "./lib/slackFiles";
 import { slackApi } from "./lib/slackApi";
@@ -1596,6 +1596,7 @@ export const listSlackPeople = query({
     }
     const people = [];
     const namer = personNamer(ctx, userId);
+    const hiding = await hidingAddresses(ctx, rows.map((r) => r.email).filter((e: unknown): e is string => !!e));
     for (const r of rows) {
       if (r.is_bot || r.deleted) continue;
       const teammate = r.codecast_user_id ? await ctx.db.get(r.codecast_user_id) : null;
@@ -1605,8 +1606,8 @@ export const listSlackPeople = query({
         handle: r.handle ?? null,
         real_name: r.real_name ?? null,
         avatar_url: r.avatar_url ?? null,
-        // Slack's own directory address, withheld when the teammate it is linked to hides theirs.
-        email: teammate && emailHidden(teammate) && String(teammate._id) !== String(userId) ? null : r.email ?? null,
+        // Slack's own directory address, withheld when the teammate it is linked to hides theirs, and when it is an address of a codecast account that hides it though the Slack person is not linked.
+        email: teammate ? (emailHidden(teammate) && String(teammate._id) !== String(userId) ? null : r.email ?? null) : r.email && !hiding.has(r.email) ? r.email : null,
         codecast_user_id: r.codecast_user_id ?? null,
         codecast_user_name: teammate ? await namer.name(teammate) : null,
         mapped_by: r.mapped_by ?? null,
