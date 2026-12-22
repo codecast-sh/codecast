@@ -1,10 +1,12 @@
 import { useCallback } from "react";
-import { useConvexAuth } from "convex/react";
+import { useConvex, useConvexAuth } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore } from "../store/inboxStore";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useConvexSync } from "./useConvexSync";
 import { applyLiveRoomsPush } from "../lib/calls/liveRoomsPush";
+import { watchCallFeed } from "../lib/calls/roomPresence";
+import { useWatchEffect } from "./useWatchEffect";
 
 /** The call feeds every platform needs, into the store:
  *    callConfig  is calling configured at all (gates every affordance)
@@ -17,6 +19,8 @@ import { applyLiveRoomsPush } from "../lib/calls/liveRoomsPush";
  *  configured. */
 export function useCallBaseFeeds(): { enabled: boolean } {
   const { isAuthenticated } = useConvexAuth();
+  const convex = useConvex();
+  useWatchEffect(() => watchCallFeed(convex), [convex]);
   const { data: config } = useQueryNoThrow(api.calls.getCallConfig, isAuthenticated ? {} : "skip");
   useConvexSync(config, useCallback((d: any) => {
     useInboxStore.getState().syncTable("callConfig", d);

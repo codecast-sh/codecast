@@ -148,6 +148,10 @@ export type FaceCard =
       /** The call plane is still on its way in (accept, token, media): the
        *  card says so until the room is up, so a Join reads as joining. */
       joining?: boolean;
+      /** Still joining after longer than a join takes (a bad connection). */
+      stalled?: boolean;
+      /** The join did not land, and why. Nobody is in a call here. */
+      failed?: string;
       /** A private huddle (started private and still locked): only the people
        *  rung in see it, join it and read its record. */
       private: boolean;
@@ -238,6 +242,8 @@ export type FaceRowInput = {
     roomKey: string | null;
     muted: boolean;
     micDenied: boolean;
+    stalled?: boolean;
+    error?: string | null;
     camera: boolean;
     speaking: string[];
     /** Who has a camera up in the call, by identity. The same list in every
@@ -514,6 +520,8 @@ function cardOf(
       words: walkieHeld ? stageWordsFor(input, mode, name) : null,
       hearing,
       joining: mode === "call" && input.call.phase === "connecting" && input.call.roomKey === room,
+      ...(mode === "call" && input.call.stalled && input.call.roomKey === room ? { stalled: true } : {}),
+      ...(mode === "call" && input.call.phase === "error" && input.call.roomKey === room ? { failed: input.call.error || "Could not join the huddle" } : {}),
       private: !!input.roomPrivate,
       locked: !input.roomPrivate && !!input.roomLocked,
       ...(walkieHeld && mode === "burst" ? callTargets(others) : {}),
@@ -778,7 +786,7 @@ export function faceRowInputSig(
     liveRoomsSig(st.liveRooms),
     lockedRoomsSig(st.callRooms),
     walkieRowSig(walkie),
-    `${call.phase}|${call.roomKey ?? ""}|${call.muted ? 1 : 0}|${call.micDenied ? 1 : 0}|${call.camera ? 1 : 0}|${call.speaking.join(",")}|${call.cameras.join(",")}|${(call.guests ?? []).map((g) => `${g.identity}:${g.muted ? 1 : 0}`).join(",")}|${call.left ? `${call.left.roomKey}@${call.left.at}` : ""}|${call.onOtherDevice ? `${call.onOtherDevice.roomKey}@${call.onOtherDevice.at}` : ""}|${machineMayHoldSeat() ? 1 : 0}`,
+    `${call.phase}|${call.roomKey ?? ""}|${call.muted ? 1 : 0}|${call.micDenied ? 1 : 0}|${call.stalled ? 1 : 0}|${call.phase === "error" ? call.error ?? "" : ""}|${call.camera ? 1 : 0}|${call.speaking.join(",")}|${call.cameras.join(",")}|${(call.guests ?? []).map((g) => `${g.identity}:${g.muted ? 1 : 0}`).join(",")}|${call.left ? `${call.left.roomKey}@${call.left.at}` : ""}|${call.onOtherDevice ? `${call.onOtherDevice.roomKey}@${call.onOtherDevice.at}` : ""}|${machineMayHoldSeat() ? 1 : 0}`,
     st.followLeaderId ?? "",
     ringsSig(st.myCalls),
     announcement ? `${announcement.roomKey}|${announcement.at}` : "",
@@ -824,6 +832,8 @@ export function faceRowInputFrom(
       roomKey: call.roomKey,
       muted: call.muted,
       micDenied: call.micDenied,
+      stalled: call.stalled,
+      error: call.error,
       camera: call.camera,
       speaking: call.speaking,
       cameras: call.cameras,
