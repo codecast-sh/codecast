@@ -362,6 +362,12 @@ export async function loginFor(namer: Namer, login: string, sharer: PersonRow): 
   return (await namer.address(sharer)) ? login : namer.name(sharer);
 }
 
+/** An address typed without signing in, kept only while no account that hides it owns it. */
+export async function typedAddress(ctx: { db: any }, raw: string | undefined): Promise<string | undefined> {
+  const typed = raw?.trim().toLowerCase().slice(0, 254);
+  return typed && !(await hidingAddresses(ctx, [typed])).has(typed) ? typed : undefined;
+}
+
 /** What a row kept as the author's address, for a reader: nothing once the author hides it, unless the reader is the author.
  *  A row with no author id (typed without signing in) is matched by the address itself against `hidingByAddress`. */
 export const keptAddress = (stored: string | null | undefined, authorId: unknown, hiding: Set<string>, readerId?: unknown, hidingByAddress?: Set<string>): string | null =>
