@@ -35,6 +35,8 @@ describe("setModelPreference", () => {
   };
 
   const star = (key: string) => ({ op: "star", key }) as const;
+  const acked = () => (useInboxStore.getState().pending as any)["currentUser::model_preferences"]?.acked === true;
+  const push = (model_preferences: any) => useInboxStore.getState().syncTable("currentUser", { _id: ME, default_models: { claude: "opus" }, model_preferences });
   const idle = () => !Object.keys(useInboxStore.getState().pending as any).some((k) => k.startsWith("currentUser"));
 
   it("paints the operation now, keeps the other clients and the default pin, and dispatches the operation", () => {
@@ -48,10 +50,18 @@ describe("setModelPreference", () => {
     ]);
   });
 
-  it("holds over a stale push of the user row", () => {
+  it("holds over a stale push of the user row, and the acknowledgement does not put the older value back", async () => {
+    let release!: () => void;
+    gate = new Promise<void>((r) => (release = r));
     useInboxStore.getState().setModelPreference("claude", { op: "hide", key: "haiku" });
-    useInboxStore.getState().syncTable("currentUser", { _id: ME, default_models: { claude: "opus" }, last_seen: 5 });
+    push({});
     expect(prefs().claude).toEqual({ hidden: ["haiku"] });
+    release();
+    await settle(acked);
+    expect(prefs().claude).toEqual({ hidden: ["haiku"] });
+    push({ claude: { hidden: ["haiku"] } });
+    expect(prefs().claude).toEqual({ hidden: ["haiku"] });
+    expect(idle()).toBe(true);
   });
 
   it("undoing the last operation clears a client's entry", () => {
@@ -70,35 +80,35 @@ describe("setModelPreference", () => {
   });
 
   const merged = { claude: { starred: ["opus"], hidden: ["haiku"], order: ["opus", "sonnet"] } };
-  const push = (model_preferences: any) => useInboxStore.getState().syncTable("currentUser", { _id: ME, default_models: { claude: "opus" }, model_preferences });
 
-  it("the merged row the server answers lands, whether its push comes before the acknowledgement or after", async () => {
-    // Convex delivers the update a write produced before it resolves the write: the usual order.
-    let release!: () => void;
-    gate = new Promise<void>((r) => (release = r));
+  it("the merged row the server answers lands on the first push after the acknowledgement", async () => {
+    // The store hears the acknowledgement before the push of the same write: the feed applies its rows a render later.
     useInboxStore.getState().setModelPreference("claude", star("opus"));
+    await settle(acked);
+    expect(prefs().claude).toEqual({ starred: ["opus"] });
     // The server applied the star to a row another device had already hidden haiku on.
     push(merged);
-    expect(prefs().claude).toEqual({ starred: ["opus"] });
-    release();
-    await settle(idle);
-    expect(idle()).toBe(true);
     expect(prefs()).toEqual(merged);
-
-    // The other order: the acknowledgement first, then the push.
-    gate = null;
-    useInboxStore.getState().setModelPreference("claude", star("fable"));
-    await settle(() => (useInboxStore.getState().pending as any)["currentUser::model_preferences"]?.acked === true);
-    const later = { claude: { starred: ["fable", "opus"], hidden: ["haiku"], order: ["opus", "sonnet"] } };
-    push(later);
-    expect(prefs()).toEqual(later);
     expect(idle()).toBe(true);
     // Nothing stays locked: a change made on another device comes through.
     push({ claude: { hidden: ["haiku"] } });
     expect(prefs()).toEqual({ claude: { hidden: ["haiku"] } });
   });
 
-  it("a push that arrives while the write is unanswered does not undo a quick second operation", async () => {
+  it("a merged row that came before the acknowledgement lands with the next push", async () => {
+    let release!: () => void;
+    gate = new Promise<void>((r) => (release = r));
+    useInboxStore.getState().setModelPreference("claude", star("opus"));
+    push(merged);
+    expect(prefs().claude).toEqual({ starred: ["opus"] });
+    release();
+    await settle(acked);
+    push(merged);
+    expect(prefs()).toEqual(merged);
+    expect(idle()).toBe(true);
+  });
+
+  it("a push that arrives while the write is unanswered does not undo a quick second operation, nor does its acknowledgement", async () => {
     let release!: () => void;
     gate = new Promise<void>((r) => (release = r));
     useInboxStore.getState().setModelPreference("claude", star("opus"));
@@ -106,7 +116,8 @@ describe("setModelPreference", () => {
     push({ claude: { starred: ["opus"], hidden: ["haiku"] } });
     expect(prefs().claude.starred).toEqual(["opus", "sonnet"]);
     release();
-    await settle(idle);
+    await settle(acked);
+    expect(prefs().claude.starred).toEqual(["opus", "sonnet"]);
     // Both operations reached the server, which answers with both and what the other device added.
     push({ claude: { starred: ["opus", "sonnet"], hidden: ["haiku"] } });
     expect(prefs().claude).toEqual({ starred: ["opus", "sonnet"], hidden: ["haiku"] });
@@ -131,7 +142,8 @@ describe("setModelPreference", () => {
 
   it("a refused operation puts the old preference back", async () => {
     useInboxStore.getState().setModelPreference("claude", star("opus"));
-    await settle(idle);
+    await settle(acked);
+    push({ claude: { starred: ["opus"] } });
     refuse = true;
     useInboxStore.getState().setModelPreference("claude", star("sonnet"));
     expect(prefs().claude.starred).toEqual(["opus", "sonnet"]);
