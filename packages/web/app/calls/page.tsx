@@ -240,7 +240,7 @@ function CallListRow({ call, selected, place, below }: { call: any; selected: bo
                   : "no transcript"}
           </span>
         ) : live && people.length === 0 ? (
-          <span className="text-meta italic text-sol-text-dim">no one spoke yet</span>
+          <span className="text-meta italic text-sol-text-dim">no transcript yet</span>
         ) : silent ? null : (
           <>
           {/* What a filmed call holds, said on the line itself, so a call

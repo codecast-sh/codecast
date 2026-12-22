@@ -154,7 +154,7 @@ const CallRow = memo(function CallRow({ call, place, onPress }: { call: any; pla
   const actions = call.action_items?.length ?? 0;
   const detail = recording
     ? recordingStatusLine(call)
-    : people.length > 0 ? people.map((p) => firstName(p.name)).join(', ') : live ? 'no one spoke yet' : null;
+    : people.length > 0 ? people.map((p) => firstName(p.name)).join(', ') : live ? 'no transcript yet' : null;
   return (
     <TouchableOpacity style={styles.row} onPress={onPress} activeOpacity={0.6} accessibilityRole="button">
       <RNView style={styles.rowGlyph}>
