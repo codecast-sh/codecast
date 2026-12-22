@@ -19,6 +19,7 @@ import { mutation, query, internalAction } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isTeamAdmin } from "./privacy";
+import { adminPageViewer, emailFor, personNameFor } from "./lib/personNaming";
 import { addTeamMember } from "./teams";
 import { deliver } from "./emails/send";
 import { confirmNewEmail, verifyEmail } from "./emails/templates";
@@ -244,10 +245,30 @@ export const pendingRequests = query({
       .query("team_join_requests")
       .withIndex("by_team_status", (q) => q.eq("team_id", args.team_id).eq("status", "pending"))
       .collect();
+    // The admin is deciding whether this person joins, so reads them as a teammate: an address they keep hidden is not shown here.
+    const viewer = { userId, sharesTeam: true };
     const out = [];
     for (const r of rows) {
       const u = await ctx.db.get(r.user_id);
-      if (u) out.push({ _id: r._id, user_id: u._id, name: u.name ?? null, email: u.email ?? null, image: u.github_avatar_url ?? u.image ?? null, created_at: r.created_at });
+      if (u) out.push({ _id: r._id, user_id: u._id, name: u.name ?? null, display_name: u.name?.trim() ? undefined : personNameFor(u, viewer), email: emailFor(u, viewer), image: u.github_avatar_url ?? u.image ?? null, created_at: r.created_at });
+    }
+    return out;
+  },
+});
+
+/** The addresses the team page shows, one per member: every member's for an admin of the team (the one page that
+ *  may read a hidden address), the ones not hidden for a member. Nobody else gets a row. */
+export const teamPageEmails = query({
+  args: { team_id: v.id("teams") },
+  handler: async (ctx, args) => {
+    const userId = await getAuthUserId(ctx);
+    const viewer = await adminPageViewer(ctx, userId, args.team_id);
+    if (!viewer?.sharesTeam) return [];
+    const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", args.team_id)).collect();
+    const out: { user_id: Id<"users">; email: string }[] = [];
+    for (const m of members) {
+      const email = emailFor(await ctx.db.get(m.user_id), viewer);
+      if (email) out.push({ user_id: m.user_id, email });
     }
     return out;
   },
@@ -266,7 +287,7 @@ export const decideRequest = mutation({
     if (!team || team.deleted_at) throw new Error("That team is gone");
     await ctx.db.patch(req._id, { status: args.approve ? "approved" : "declined", decided_at: Date.now(), decided_by: user._id });
     if (args.approve) {
-      await addTeamMember(ctx, req.user_id, team, `Approved by ${user.name || user.email || "an admin"} (found by work email)`, user._id);
+      await addTeamMember(ctx, req.user_id, team, `Approved by ${user.name || user.github_username || "an admin"} (found by work email)`, user._id);
       await ctx.scheduler.runAfter(0, internal.notificationRouter.emit, {
         event_type: "team_join_approved" as const,
         actor_user_id: user._id,

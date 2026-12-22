@@ -171,6 +171,20 @@ describe("team read keys", () => {
     expect(sessions.map((s) => s.owner)).toEqual([{ id: String(nameless), name: null, github_username: null, email: "nameless@acme.dev" }]);
   });
 
+  test("a member who hides the address is never sent it, whether or not a name is set", async () => {
+    const { t, team, as, ada } = await setup();
+    const hider = await t.run(async (ctx) => {
+      const id = await ctx.db.insert("users", { email: "hider@acme.dev", hide_email: true } as any);
+      await ctx.db.insert("team_memberships", { user_id: id, team_id: team, role: "member", visibility: "full", joined_at: 1 } as any);
+      return id;
+    });
+    await session(t, hider, { team_id: team, title: "Hidden work" });
+    const { key } = await mint(as(ada), team);
+
+    const { sessions } = await readAll(t, key);
+    expect(sessions.map((s) => s.owner)).toEqual([{ id: String(hider), name: null, github_username: null, email: null }]);
+  });
+
   test("a row says when an agent started the session", async () => {
     const { t, ada, team, as } = await setup();
     const own = await session(t, ada, { team_id: team, title: "Ada's own", updated_at: NOW - HOUR });

@@ -6,6 +6,9 @@ describe("pickLinuxUser", () => {
     expect(pickLinuxUser({ github: "JasonBenn" }, [])).toBe("jasonbenn");
     expect(pickLinuxUser({ email: "Cam.Smith@union.ai" }, [])).toBe("camsmith");
     expect(pickLinuxUser({ name: "42 Samvit R" }, [])).toBe("member");
+    // A person who hides their address is never named by the part before its @.
+    expect(pickLinuxUser({ email: "Cam.Smith@union.ai", hide_email: true }, [])).toBe("member");
+    expect(pickLinuxUser({ email: "Cam.Smith@union.ai", hide_email: true, name: "Cam Smith" }, [])).toBe("cam");
   });
 
   test("a taken or reserved name gets a number; a valid free request wins", () => {

@@ -15,6 +15,7 @@ import { mutation, query } from "./functions";
 import { requireUserOrToken } from "./lib/auth";
 import { verifyApiToken } from "./apiTokens";
 import { isTeamAdmin, isTeamMember } from "./privacy";
+import { personNamer } from "./lib/personNaming";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { fleetAccount, profileHasSetupToken } from "./ccAccountsShared";
 import { deviceMayHold, mayDraw } from "./accountPool";
@@ -141,7 +142,7 @@ export async function performJoinTeamHost(
   const user = await ctx.db.get(userId);
   // A failed join keeps its Linux user: the box may already have made it.
   const linux_user = mine?.linux_user ?? pickLinuxUser(
-    { requested: opts.linux_user, github: user?.github_username, email: user?.email, name: user?.name },
+    { requested: opts.linux_user, github: user?.github_username, email: user?.email, name: user?.name, hide_email: user?.hide_email },
     [host.admin_linux_user, ...members.filter((m) => m.user_id !== userId).map((m) => m.linux_user)],
   );
   if (opts.linux_user && !mine && linux_user !== opts.linux_user) throw new Error(`The Linux user ${opts.linux_user} is taken on ${host.name}`);
@@ -408,6 +409,7 @@ function machineLoad(rows: Array<{ received_at: number; snapshot: MachineResourc
 export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
   const memberships = await ctx.db.query("team_memberships").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
   const now = Date.now();
+  const namer = personNamer(ctx, userId);
   const out = [];
   for (const membership of memberships) {
     const team = await ctx.db.get(membership.team_id);
@@ -431,7 +433,7 @@ export async function listTeamHostsFor(ctx: QueryCtx, userId: Id<"users">) {
         rows.push({
           _id: m._id,
           user_id: m.user_id,
-          name: person?.name ?? person?.email ?? "Someone",
+          name: person ? await namer.name(person) : "Someone",
           image: person?.image ?? undefined,
           linux_user: m.linux_user,
           status: m.status,

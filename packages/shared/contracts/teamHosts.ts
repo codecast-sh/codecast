@@ -50,18 +50,18 @@ function slugLinuxUser(raw: string | undefined | null): string | null {
 /**
  * The Linux user a person gets on a machine: the one they asked for when it
  * is valid and free, else their GitHub login, else the name part of their
- * email, else "member", with a number appended until it is free. `taken`
+ * email (never one they hide), else the first word of their name, else "member", with a number appended until it is free. `taken`
  * holds every Linux user already claimed on the machine.
  */
 export function pickLinuxUser(
-  person: { requested?: string | null; github?: string | null; email?: string | null; name?: string | null },
+  person: { requested?: string | null; github?: string | null; email?: string | null; name?: string | null; hide_email?: boolean | null },
   taken: Iterable<string>,
 ): string {
   const used = new Set(taken);
   const free = (n: string) => !used.has(n) && !RESERVED_LINUX_USERS.has(n);
   const requested = person.requested?.trim();
   if (requested && isLinuxUserName(requested) && free(requested)) return requested;
-  const base = slugLinuxUser(person.github) ?? slugLinuxUser(person.email?.split("@")[0]) ?? slugLinuxUser(person.name?.split(/\s+/)[0]) ?? "member";
+  const base = slugLinuxUser(person.github) ?? slugLinuxUser(person.hide_email ? null : person.email?.split("@")[0]) ?? slugLinuxUser(person.name?.split(/\s+/)[0]) ?? "member";
   if (free(base)) return base;
   for (let i = 2; ; i++) if (free(`${base}${i}`)) return `${base}${i}`;
 }

@@ -10,6 +10,7 @@ import { internalMutation, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireUserOrToken } from "./lib/auth";
+import { personNamer } from "./lib/personNaming";
 import { deployGrantOf } from "./lib/deployAllowance";
 import { roleForSession } from "./orgRoles";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
@@ -251,18 +252,19 @@ export type FleetDevice = { id: Id<"devices">; device_id: string; label: string;
  */
 export const fleet = query({
   args: { api_token: v.optional(v.string()), team_id: v.id("teams"), version: v.string(), from_session: v.optional(v.string()) },
-  handler: async (ctx, args) => teamFleet(ctx, await requireTeamFleet(ctx, args), args.version, Date.now()),
+  handler: async (ctx, args) => teamFleet(ctx, await requireTeamFleet(ctx, args), args.version, Date.now(), await requireUserOrToken(ctx, args.api_token)),
 });
 
 /** The fleet read itself, unguarded: `fleet` checks the caller, the release sweep (releaseSweep.ts) reads its own team's. */
-export async function teamFleet(ctx: any, team: Doc<"teams">, version: string, now: number) {
+export async function teamFleet(ctx: any, team: Doc<"teams">, version: string, now: number, viewerId?: Id<"users">) {
+  const namer = personNamer(ctx, viewerId);
   // Bounded, so one team's read stays far inside a transaction's read limit (about 6.6k documents at most).
   const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", team._id)).take(FLEET_MEMBERS_MAX);
   if (members.length === FLEET_MEMBERS_MAX) console.warn(`[teamCliFloor.teamFleet] ${team.name}: only the first ${FLEET_MEMBERS_MAX} members' machines are read`);
   const out = { team: team.name, version, floor: team.min_cli_version ?? null, took: [] as FleetDevice[], lagging: [] as FleetDevice[], offline: [] as FleetDevice[], cannot_update: [] as FleetDevice[] };
   for (const m of members) {
     const user = await ctx.db.get(m.user_id);
-    const owner = user?.name ?? user?.github_username ?? user?.email ?? "someone";
+    const owner = user ? await namer.name(user) : "someone";
     // Newest registrations first: a machine still in use is rarely a member's oldest.
     const devices = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", m.user_id)).order("desc").take(FLEET_DEVICES_PER_MEMBER);
     for (const d of devices) {
