@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { resumableCodexTranscript } from "./codexRebuiltTranscript.js";
+import { rebuiltProviderFlag, resumableCodexTranscript } from "./codexRebuiltTranscript.js";
 import { generateCodexJsonl, writeCodexSession } from "./jsonlGenerator.js";
 import { getPosition, setPosition } from "./positionTracker.js";
 import { isolateCodecastDirEachTest } from "./test-helpers/codecastDir.js";
@@ -39,6 +39,12 @@ test.each(["remote", "cc-import", "rollout"])("an older %s-* rebuild gets the na
   expect(parts(next).rest).toBe(jsonl.slice(jsonl.indexOf("\n")));
   expect(getPosition(next)).toBe(fs.statSync(next).size);
   expect(await resumableCodexTranscript(next)).toBe(next);
+  expect(rebuiltProviderFlag(next)).toBe("");
+  const opened = (provider: string) => fs.appendFileSync(next, `${JSON.stringify({ type: "event_msg", payload: { model_provider_id: provider } })}\n`);
+  opened("amazon-bedrock");
+  expect(rebuiltProviderFlag(next)).toBe("");
+  opened("openai");
+  expect(rebuiltProviderFlag(next)).toBe(`-c 'model_provider="amazon-bedrock"'`);
 });
 
 test("on an OpenAI machine only the name changes", async () => {
@@ -53,6 +59,7 @@ test("a transcript Codex wrote, and an import the app-server opens by path, keep
   const { filePath } = writeCodexSession(own, ID, undefined, home);
   expect(await resumableCodexTranscript(filePath)).toBe(filePath);
   expect(fs.readFileSync(filePath, "utf8")).toBe(own);
+  expect(rebuiltProviderFlag(filePath)).toBe("");
   const { filePath: imported } = writeCodexSession(rebuilt(), ID, "codecast-fork", home);
   expect(await resumableCodexTranscript(imported)).toBe(imported);
 });

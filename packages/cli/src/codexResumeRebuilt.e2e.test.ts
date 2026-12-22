@@ -24,13 +24,16 @@ describe.skipIf(!hasTmux() || !Bun.which("codex"))("resuming a rebuilt Codex tra
   const codexHome = path.join(home, ".codex");
   const saved = { HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME };
   const asked: string[] = [];
+  const formerAsked: string[] = [];
   let server: ReturnType<typeof Bun.serve>;
 
   beforeAll(() => {
     server = Bun.serve({
       hostname: "127.0.0.1", port: 0,
       async fetch(request) {
-        asked.push(await request.text());
+        const body = await request.text();
+        if (new URL(request.url).pathname.startsWith("/former")) { formerAsked.push(body); return new Response("no access", { status: 401 }); }
+        asked.push(body);
         const answer = { type: "message", role: "assistant", id: "answer", status: "completed", content: [{ type: "output_text", text: "ANSWERED", annotations: [] }] };
         const events = [
           { type: "response.created", response: { id: "response", status: "in_progress", output: [] } },
@@ -43,17 +46,21 @@ describe.skipIf(!hasTmux() || !Bun.which("codex"))("resuming a rebuilt Codex tra
     process.env.HOME = home;
     delete process.env.CODEX_HOME;
     fs.mkdirSync(codexHome);
-    fs.writeFileSync(path.join(codexHome, "config.toml"), `model = "gpt-6-astra"\nmodel_provider = "local"\ncheck_for_update_on_startup = false\n[model_providers.local]\nname = "local"\nbase_url = "http://127.0.0.1:${server.port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\n[projects."${cwd}"]\ntrust_level = "trusted"\n`);
+    fs.writeFileSync(path.join(codexHome, "config.toml"), `model = "gpt-6-astra"\nmodel_provider = "local"\ncheck_for_update_on_startup = false\n[model_providers.local]\nname = "local"\nbase_url = "http://127.0.0.1:${server.port}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\n[model_providers.former]\nname = "former"\nbase_url = "http://127.0.0.1:${server.port}/former"\nwire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\n[projects."${cwd}"]\ntrust_level = "trusted"\n`);
     expect(tmuxRun(["new-session", "-d", "-s", KEEPALIVE]).status).toBe(0);
     tmuxRun(["set-option", "-g", "default-command", `HOME='${home}' PATH='${process.env.PATH}' exec bash --norc --noprofile`]);
   });
 
-  afterAll(() => {
+  // Codex leaves an app-server running for its home.
+  const stopCodex = () => waitFor(() => Bun.spawnSync(["pkill", "-f", `^${codexHome}/`]).exitCode === 1);
+
+  afterAll(async () => {
     for (const name of (tmuxRun(["list-sessions", "-F", "#{session_name}"]).stdout?.toString() ?? "").split("\n")) {
       if (name.startsWith("cx-resume-")) tmuxRun(["kill-session", "-t", name]);
     }
     tmuxRun(["set-option", "-gu", "default-command"]);
     tmuxRun(["kill-session", "-t", KEEPALIVE]);
+    await stopCodex();
     server.stop(true);
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
@@ -80,6 +87,20 @@ describe.skipIf(!hasTmux() || !Bun.which("codex"))("resuming a rebuilt Codex tra
     const message = `follow up for ${id}`;
     expect(await resume(id, message)).toBe(true);
     await waitFor(() => asked.some((body) => body.includes(message) && body.includes("earlier answer")));
+  }, 60_000);
+
+  test("answers after Codex already opened it on a provider this machine does not use", async () => {
+    const id = crypto.randomUUID();
+    await rebuilt(id, undefined, "former");
+    const pane = `cx-former-${id.slice(0, 8)}`;
+    tmuxRun(["new-session", "-d", "-s", pane, "-x", "160", "-y", "50", "-c", cwd]);
+    tmuxRun(["send-keys", "-t", pane, `codex resume ${id} --dangerously-bypass-approvals-and-sandbox 'unanswered question'`, "Enter"]);
+    await waitFor(() => formerAsked.some((body) => body.includes("unanswered question")));
+    tmuxRun(["kill-session", "-t", pane]);
+    await stopCodex(); // Codex's app-server holds the session after its window closes
+    const message = `follow up for ${id}`;
+    expect(await resume(id, message)).toBe(true);
+    await waitFor(() => asked.some((body) => body.includes(message) && body.includes("unanswered question")));
   }, 60_000);
 
   test("a message to a session Codex cannot find is not counted as delivered", async () => {
