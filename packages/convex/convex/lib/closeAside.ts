@@ -163,6 +163,7 @@ export async function inFlightFactsOnServer(ctx: { db: any }, conv: any, now: nu
       last_heartbeat: managed.last_heartbeat ?? null,
       daemon_alive_until: managed.last_heartbeat != null ? managed.last_heartbeat + HEARTBEAT_ALIVE_MS : null,
       last_role_is_user: conv.last_message_role === "user",
+      activity: conv.activity ?? null,
       open_tasks: managed.open_tasks ?? null,
       open_tasks_at: managed.open_tasks_at ?? null,
     }, now);

@@ -311,6 +311,8 @@ export interface SessionActivityInput {
   updatedAt: number;
   /** Caller computes liveness from its own source (inbox maps vs a single managed row). */
   daemonAlive: boolean;
+  /** conv.activity, whose stamp says whether the newest message is a tool call still open (openToolCallAt). */
+  activity?: { at: number } | null;
   /** conv.agent_type: a hosted conversation is never unresponsive for want of a daemon. */
   agentType?: string;
   now: number;
@@ -360,6 +362,7 @@ export function deriveSessionActivity(input: SessionActivityInput): SessionActiv
     recentlyUpdated,
     daemonAlive: input.daemonAlive,
     now: input.now,
+    toolCallOpenAt: openToolCallAt({ last_message_role: input.lastMessageRole, activity: input.activity, updated_at: input.updatedAt }),
     agentType: input.agentType,
   });
 

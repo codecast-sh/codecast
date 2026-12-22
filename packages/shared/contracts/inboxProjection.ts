@@ -6,6 +6,7 @@
 // PURE isomorphic code: no Node or DOM APIs, no BigInt, so the Convex runtime,
 // the daemon, the browser and React Native all run the same bytes.
 import { ACTIVE_AGENT_STATUSES, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, trustedAgentStatus } from "./agentStatus";
+import { SUBAGENT_TOOL_CALL_CAP_MS, openToolCallAt } from "./subagentProducing";
 import { isMachineDeliveredMessage, isSessionMessage } from "./machineMessages";
 import { isRecoveryContinueClientId } from "./apiErrorBanner";
 import type { LoopState } from "./loopState";
@@ -1445,6 +1446,8 @@ export interface SessionIdleInput {
   recentlyUpdated: boolean;
   daemonAlive: boolean;
   now: number;
+  /** openToolCallAt: when the newest message is a tool call still waiting on its result. */
+  toolCallOpenAt?: number | null;
   /** conversations.agent_type. A hosted conversation's status is written by
    *  the turn engine in the transaction that ends the turn, so it settles at
    *  once (see below). */
@@ -1492,7 +1495,11 @@ export function isSessionIdle(input: SessionIdleInput): boolean {
     return !lastRoleIsUser && !recentlyUpdated;
   }
 
-  // No daemon status: fall back to liveness + recency heuristics.
+  // No daemon status: fall back to liveness + recency heuristics. A tool call
+  // with no result yet is work, however quiet: a foreground check syncs nothing
+  // until it returns, and a session whose status row was never registered read
+  // idle 45s into one, so its run closed it mid-check (ct-116837).
+  if (daemonAlive && input.toolCallOpenAt != null && now - input.toolCallOpenAt < SUBAGENT_TOOL_CALL_CAP_MS) return false;
   return daemonAlive
     ? !hasPending && !lastRoleIsUser && !recentlyUpdated
     : !recentlyUpdated;
@@ -1537,6 +1544,8 @@ export interface LiveFactsRow {
   open_tasks?: unknown[] | null;
   open_tasks_at?: number | null;
   loop_state?: Pick<LoopState, "status" | "wakeup_at"> | null;
+  /** conversations.activity: with last_role_is_user, whether a tool call is still open (openToolCallAt). */
+  activity?: { at: number } | null;
 }
 
 export type LiveFacts = {
@@ -1569,6 +1578,11 @@ export function trustedStatusAt(
   return trustedAgentStatus(row.agent_status ?? undefined, row.updated_at, t, heartbeatAlive, verifiedWaiting);
 }
 
+/** openToolCallAt over a row's replicated facts, which carry whose turn the newest message is rather than its role. */
+export function rowToolCallOpenAt(row: Pick<LiveFactsRow, "last_role_is_user" | "activity" | "updated_at">): number | null {
+  return openToolCallAt({ last_message_role: row.last_role_is_user === false ? "assistant" : null, activity: row.activity, updated_at: row.updated_at });
+}
+
 export function deriveLiveAt(row: LiveFactsRow, t: number): LiveFacts {
   const msgs = row.message_count ?? 0;
   const hasPending = !!row.has_pending_messages;
@@ -1588,6 +1602,7 @@ export function deriveLiveAt(row: LiveFactsRow, t: number): LiveFacts {
     recentlyUpdated,
     daemonAlive,
     now: t,
+    toolCallOpenAt: rowToolCallOpenAt(row),
     agentType: row.agent_type,
   });
   // An open AskUserQuestion poll is the agent blocking on the user: needs
