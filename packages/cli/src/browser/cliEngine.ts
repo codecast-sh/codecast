@@ -65,19 +65,19 @@ import { auditExplicitLoads, auditLanding, browserJarRead, NAVIGATING_VERBS, ref
 import { focusBrowserTabBlocking } from "./focusHttp.js";
 import { emitFailureBlock, engineSource } from "./capture.js";
 import { registerAuditCommand } from "./auditCommand.js";
-import { autoShotsEnabled, clearAutoShots, isMutatingStep, maybeAutoShot, setAutoShots, type AutoShotSource } from "./autoShot.js";
+import { autoShotsEnabled, cdpAutoShotSource, clearAutoShots, isMutatingStep, maybeAutoShot, setAutoShots, type AutoShotSource } from "./autoShot.js";
 import { opensATab, tabFooterLines, TAB_AFFECTING_VERBS, TAB_CLEANUP_NOTE } from "./tabFooter.js";
 import { tokenize } from "./batch.js";
 import { readStepPlan } from "../stepBatch.js";
 import { armVerbDeadline, deadlineSeconds, DEADLINE_ENV, DEFAULT_DEADLINE_S, setStage } from "./deadline.js";
-import { captureFullPage, evalInPage, grantPermissions, type PageCtx } from "./pageEval.js";
+import { captureFullPage, connectToTab, evalInPage, grantPermissions, type PageCtx } from "./pageEval.js";
 import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
 import { cloudHostSignInHint } from "../cloud/browserSync.js";
 import { isRemoteDevice } from "../remote/device.js";
 import { inlineImageMarker } from "../inlineImage.js";
-import { defaultShotPath, imageSize, shotJson, SHOT_TEMP_KIND } from "./shotFile.js";
-import { agentTempPath, secureTempFile } from "../tempFiles.js";
+import { defaultShotPath, imageSize, shotJson } from "./shotFile.js";
+import { secureTempFile } from "../tempFiles.js";
 import { uploadOne } from "../imageCommand.js";
 import { MAX_IMAGE_SIZE } from "../syncService.js";
 import type { PublishDeps } from "../castApi.js";
@@ -207,25 +207,23 @@ async function ensureBrowser(c: Ctx): Promise<void> {
 }
 
 /**
- * The engine's own screenshot, as the small JPEG the auto-shot policy wants
- * (autoShot.ts). The tab key is the engine session: one active tab per
- * session, so "did this tab change" and "did this session's page change" are
- * the same question.
+ * The small JPEG the auto-shot policy wants (autoShot.ts), taken on a socket
+ * of its own: the engine's daemon runs one command at a time, so a capture
+ * that stalled there held up every command after it. The tab key is the
+ * engine session: one active tab per session, so "did this tab change" and
+ * "did this session's page change" are the same question.
  */
 function engineAutoShotSource(o: Ctx): AutoShotSource {
   return {
     tabKey: `engine:${o.session}`,
     capture: async () => {
-      const out = agentTempPath(SHOT_TEMP_KIND, `cast-autoshot-${process.pid}.jpg`);
-      const res = runEngine(["screenshot", out, "--screenshot-format", "jpeg", "--screenshot-quality", "60"], {
-        ...o,
-        timeoutMs: 20_000,
-      });
-      if (res.status !== 0) throw new Error(res.stderr || "screenshot failed");
-      secureTempFile(out);
-      const buf = fs.readFileSync(out);
-      fs.rmSync(out, { force: true });
-      return buf;
+      const at = await connectToTab(o);
+      if ("error" in at) throw new Error(at.error);
+      try {
+        return await cdpAutoShotSource(at).capture();
+      } finally {
+        at.conn.close();
+      }
     },
   };
 }

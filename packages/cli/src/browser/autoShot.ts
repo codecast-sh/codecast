@@ -40,6 +40,8 @@ import { defaultConfigDir } from "../config/configDir.js";
 
 export const AUTO_SHOT_MAX_WIDTH = 800;
 const AUTO_SHOT_JPEG_QUALITY = 60;
+/** The action is done; a capture that stalls may not hold its command much longer. */
+const AUTO_SHOT_TIMEOUT_MS = 8_000;
 
 // ---------------------------------------------------------- verb classification
 
@@ -153,7 +155,7 @@ export interface AutoShotSource {
   tabKey: string;
 }
 
-/** The built-in CDP driver's source. */
+/** A tab with a CDP session of cast's own: the built-in driver's, or one opened for the shot. */
 export function cdpAutoShotSource(page: PageSession): AutoShotSource {
   return {
     tabKey: page.targetId,
@@ -161,6 +163,7 @@ export function cdpAutoShotSource(page: PageSession): AutoShotSource {
       format: "jpeg",
       quality: AUTO_SHOT_JPEG_QUALITY,
       maxWidth: AUTO_SHOT_MAX_WIDTH,
+      timeoutMs: AUTO_SHOT_TIMEOUT_MS,
     }),
   };
 }

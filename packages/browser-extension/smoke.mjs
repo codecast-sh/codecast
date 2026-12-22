@@ -476,13 +476,26 @@ async function bridgeExtras(bridgePort, token, ext, cdpPort, pageUrl) {
 }
 
 /**
- * Two sessions' background tabs at once: both keep drawing, both give a
- * screenshot and both stream live frames, though neither is the active tab.
+ * Two sessions' background tabs at once: both keep drawing, both stream live
+ * frames and both give every screenshot asked of them, though neither is the
+ * active tab. The screenshots come first, while nothing in the window moves:
+ * a title that changes redraws the window and hides a capture that stalls,
+ * and a stalled one lets the next through, so one per tab proves little.
  * SMOKE_HEADED=1 with DISPLAY on an Xvfb is a cloud host's Chrome.
  */
 async function backgroundTabsDraw(bridge, targetIds) {
   const sessions = [];
   for (const targetId of targetIds) sessions.push((await bridge.send("Target.attachToTarget", { targetId, flatten: true })).sessionId);
+  await sleep(1000);
+  const shots = [];
+  for (const id of sessions) {
+    for (let i = 0; i < 4; i++) {
+      const shot = bridge.send("Page.captureScreenshot", { format: "png" }, id).then((r) => r.data.length, (err) => err.message);
+      shots.push(await Promise.race([shot, sleep(5000).then(() => "stalled")]));
+    }
+  }
+  check("bridge: two still background tabs give four screenshots in a row", shots.every((n) => n > 1000), JSON.stringify(shots));
+
   const frames = new Map(sessions.map((id) => [id, 0]));
   const onFrame = (e) => {
     const m = JSON.parse(String(e.data));
@@ -498,12 +511,15 @@ async function backgroundTabsDraw(bridge, targetIds) {
   }
   await sleep(3000);
   const counts = [];
-  const shots = [];
+  const during = [];
   for (const id of sessions) counts.push(await drawn(id));
-  for (const id of sessions) shots.push(await bridge.send("Page.captureScreenshot", { format: "png" }, id).then((r) => r.data.length, (err) => err.message));
+  for (const id of sessions) during.push(await bridge.send("Page.captureScreenshot", { format: "png" }, id).then((r) => r.data.length, (err) => err.message));
+  const before = new Map(frames);
+  await sleep(1000);
   bridge.ws.removeEventListener("message", onFrame);
   check("bridge: two background tabs both keep drawing", counts.every((n) => n > 5), JSON.stringify(counts));
-  check("bridge: two background tabs both give a screenshot", shots.every((n) => n > 1000), JSON.stringify(shots));
+  check("bridge: two background tabs both give a screenshot while streaming", during.every((n) => n > 1000), JSON.stringify(during));
+  check("bridge: a screenshot leaves the live stream running", sessions.every((id) => frames.get(id) > before.get(id)), JSON.stringify([[...before.values()], [...frames.values()]]));
   check("bridge: two background tabs both stream live frames", [...frames.values()].every((n) => n > 1), JSON.stringify([...frames.values()]));
   for (const sessionId of sessions) await bridge.send("Target.detachFromTarget", { sessionId });
 }
