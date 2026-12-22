@@ -99,9 +99,13 @@ describe("REACH_REMOTE_SCRIPT", () => {
     fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(path.join(bin, "sshfs"), `#!/bin/bash\nprintf '%s\\n' "$@" > ${JSON.stringify(log)}\nexit 0\n`, { mode: 0o755 });
   }, 60_000);
-  const run = (mp: string, withSshfs = true) => spawnSync("bash", ["-c", REACH_REMOTE_SCRIPT, REACH_ARGV0, mp, "/laptop/notes", "Dev's Mac"], {
+  // The script looks in /usr/local/bin and Homebrew first, where this machine may have the real sshfs: here it reads PATH
+  // alone. Its check for sshfs is a shell builtin, so the run without one gets an empty folder.
+  // The stub never mounts, so the 20s the script watches for a mount is cut to one look.
+  const script = REACH_REMOTE_SCRIPT.replace("/usr/local/bin:/opt/homebrew/bin:", "").replace("-lt 100 ", "-lt 1 ");
+  const run = (mp: string, withSshfs = true) => spawnSync("/bin/bash", ["-c", script, REACH_ARGV0, mp, "/laptop/notes", "Dev's Mac"], {
     encoding: "utf-8",
-    env: { ...process.env, PATH: withSshfs ? `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` : "/usr/bin:/bin:/usr/sbin:/sbin" },
+    env: { ...process.env, PATH: withSshfs ? `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` : path.join(tmp, "no-tools") },
   });
 
   test("without sshfs it refuses with its reserved code", () => {

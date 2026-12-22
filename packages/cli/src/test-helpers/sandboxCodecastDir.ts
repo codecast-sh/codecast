@@ -6,3 +6,7 @@
 import { sandboxRunCodecastDir } from "./codecastDir.js";
 
 sandboxRunCodecastDir();
+
+// Tests share the real user manager even with a private CODECAST_DIR.
+// Scope integration tests supply a unique disposable slice explicitly.
+process.env.CAST_MEMORY_LIMITS = "off";

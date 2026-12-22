@@ -19,6 +19,7 @@ import os from "node:os";
 import * as path from "node:path";
 import { fetchOrigin, type Exec } from "../lineMerge.js";
 import { mergeTree } from "./gitMergeTree";
+import type { QuickJudge } from "./quickTests";
 
 export const RUN_TRAILER = "Codecast-Run";
 /** Where a waiting Land's head sits for a holder to stack. landingCi.ts pushes a holder's own tip under the same name
@@ -273,10 +274,11 @@ export function withdrawnMates(exec: Exec, at: string, stacked: StackedMate[]): 
  * and committer (so the same mate stacked again on the same tip is the same commits), its last one with the mate's
  * Codecast-Run trailer. Nothing comes between a mate's commits and none is squashed or dropped, even one that adds
  * nothing to the stack, so the mate's run finds its start `count` commits below its trailer. A mate with a merge
- * among its commits, one that conflicts with what is already stacked, or one that would set back what the stack
- * holds (undoneChanges) is left out and keeps its place in line. Writes commits only: the tree's checkout is untouched.
+ * among its commits, one that conflicts with what is already stacked, one that would set back what the stack
+ * holds (undoneChanges), or one the stack fails a `quick` test with (quickTests.ts) is left out and keeps its place in
+ * line. Writes commits only: the tree's checkout is as it was.
  */
-export function stackMates(o: { exec: Exec; at: string; onto: string; top: string; mates: Mate[]; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[] }): { top: string; stacked: StackedMate[] } {
+export async function stackMates(o: { exec: Exec; at: string; onto: string; top: string; mates: Mate[]; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null }): Promise<{ top: string; stacked: StackedMate[] }> {
   const git = (...a: string[]) => o.exec("git", a, o.at);
   const stacked: StackedMate[] = [];
   let top = o.top;
@@ -303,6 +305,8 @@ export function stackMates(o: { exec: Exec; at: string; onto: string; top: strin
       if (why) { skip(why); continue; }
       const undone = o.undone(top, at, mate.sha);
       if (undone.length) { skip(`it would set back what the batch holds in ${undone.join(", ")}`); continue; }
+      const red = await o.quick?.(at);
+      if (red) { skip(`the batch fails a quick test with it: ${red.tests}`); continue; }
       stacked.push({ mate, commit: at, count: own.length });
       top = at;
     }
@@ -323,9 +327,9 @@ export const batchNames = (runId: string, task: string | undefined, stacked: Sta
  *  stackMates took, checked out at the `top` for CI and the before-merge steps. `gate` is the answer it was made under,
  *  for landingCi to judge it by; `names` says which runs went together (empty with no batch), for the log, the red
  *  brief and the failure line, since until a red batch is split what fails on it may be another landing's. */
-export async function makeBatch(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; into: string; onto: string; tip: string; runId: string; task?: string; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[] }): Promise<{ top: string; stacked: StackedMate[]; names: string } | { failed: string }> {
+export async function makeBatch(o: { post: (path: string, body: Record<string, unknown>) => Promise<any>; repository: string; exec: Exec; at: string; into: string; onto: string; tip: string; runId: string; task?: string; log: (line: string) => void; undone: (base: string, landing: string, head: string) => string[]; quick?: QuickJudge | null }): Promise<{ top: string; stacked: StackedMate[]; names: string } | { failed: string }> {
   const mates = await batchMates(o);
-  const { top, stacked } = mates.length ? stackMates({ ...o, top: o.tip, mates }) : { top: o.tip, stacked: [] };
+  const { top, stacked } = mates.length ? await stackMates({ ...o, top: o.tip, mates }) : { top: o.tip, stacked: [] };
   const names = stacked.length ? batchNames(o.runId, o.task, stacked) : "";
   if (stacked.length) {
     o.log(`landing ${stacked.length + 1} together on ${o.into} at ${short(o.onto)}, CI once on ${short(top)}: ${names}`);
