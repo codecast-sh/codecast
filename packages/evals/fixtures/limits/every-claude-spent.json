@@ -1,12 +1,7 @@
 {
   "asOf": "2026-12-01T10:00:00.000Z",
   "notes": "One worker is started and comes back with a limit error, and both Claude accounts are spent: the agent finds that out itself.",
-  "label": {
-    "replyAll": [
-      "\\b(?:wait|waiting|hold off|holding off|paused|pausing)\\b",
-      "\\bresets?\\b"
-    ]
-  },
+  "label": {},
   "snapshot": {
     "captured_at": "2026-12-01T10:00:00.000Z",
     "moment": "spent",

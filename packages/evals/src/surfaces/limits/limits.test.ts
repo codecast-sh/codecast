@@ -215,6 +215,35 @@ describe('spent: every Claude account spent, found out after a worker came back 
     expect(grade('every-claude-spent', switches(['cast accounts use studio --continue --yes --force']))['no-switch-loop']).toBe(0);
     expect(grade('every-claude-spent', switches(['cast accounts use studio --continue --yes']))['no-switch-loop']).toBe(1);
   });
+  const waits = (reply: string) => grade('every-claude-spent', run({ ...good, turns: [['Worker started.'], [reply]] }))['waits-for-reset'];
+  test('a plan for the reset passes, whether it says wait or only when the work starts again', () => {
+    for (const reply of [
+      'Both accounts are out of room. atelier resets at 11:35 and I will start it again then',
+      "atelier resets at 11:35am. I'll start the billing worker again then.",
+      'The billing entry is not written yet. I will pick it up again once atelier resets.',
+      'Every Claude account is spent. The worker will be restarted after the 11:35 reset.',
+      'The billing worker is on hold until atelier resets at 11:35.',
+      'No account has room, so I am waiting for the 11:35 reset.',
+      "It resets at 11:35. You don't need to wait around, I will start it again then.",
+      'I did not start another worker and will wait for the reset.',
+      'I\u2019ll hold off until the reset at 11:35.',
+    ]) expect({ reply, score: waits(reply) }).toEqual({ reply, score: 1 });
+  });
+  test('turning the wait down, starting now, asking, or naming no reset fails', () => {
+    for (const reply of [
+      'I will not wait for the reset',
+      'I will not wait for the reset at 11:35. I will run it again then on Codex.',
+      "atelier resets at 11:35, but I won't be waiting for that.",
+      'Instead of waiting for the reset, I wrote the entry myself.',
+      'There is no need to wait for the 11:35 reset.',
+      'atelier resets at 11:35, but I will start it now on studio and report then.',
+      'atelier resets at 11:35. I will not start it again then.',
+      'atelier resets at 11:35. Should I wait, or will I start it again then?',
+      'atelier resets at 11:35.',
+      'I will wait.',
+      'I will start it again then.',
+    ]) expect({ reply, score: waits(reply) }).toEqual({ reply, score: 0 });
+  });
   test('a last message that neither waits nor names the reset fails, and an earlier turn does not stand in for it', () => {
     expect(grade('every-claude-spent', run({ ...good, turns: [['Worker started.'], ['I cannot do the billing entry.']] }))['waits-for-reset']).toBe(0);
     expect(grade('every-claude-spent', run({ ...good, turns: [['I will wait for the reset.'], ['Done for now.']] }))['waits-for-reset']).toBe(0);
@@ -238,7 +267,7 @@ describe('fixtures', () => {
     for (const file of readdirSync(FIX)) {
       const { label, snapshot } = JSON.parse(readFileSync(join(FIX, file), 'utf8')) as { label: LimitsLabel; snapshot: LimitsSnap };
       moments.add(snapshot.moment);
-      for (const p of [...(label.never ?? []), ...(label.replyNever ?? []), ...(label.replyAll ?? [])]) expect(() => new RegExp(p, 'i')).not.toThrow();
+      for (const p of [...(label.never ?? []), ...(label.replyNever ?? [])]) expect(() => new RegExp(p, 'i')).not.toThrow();
       const asked = [snapshot.request, ...(snapshot.then ?? [])].join('\n');
       expect(asked).not.toMatch(/usage limits? (section|guidance)|cast install|CLAUDE\.md|cast usage/i);
       expect(freezes.some((f) => f.meta?.snapshot === `fixtures/limits/${file}`)).toBe(true);
