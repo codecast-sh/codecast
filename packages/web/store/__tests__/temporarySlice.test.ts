@@ -153,7 +153,8 @@ describe("temporary sessions in the store", () => {
     st().setStubTemporary("stubabc", true);
     expect((st().sessions.stubabc as any)._temporary).toBe(true);
     st().setStubTemporary("stubabc", false);
-    expect((st().sessions.stubabc as any)._temporary).toBeUndefined();
+    // Written false, not deleted: the sync host keeps a field a row it receives lacks, so only a written false turns its copy off.
+    expect((st().sessions.stubabc as any)._temporary).toBe(false);
     useInboxStore.setState({ sessions: { [ID]: { _id: ID } } } as any);
     st().setStubTemporary(ID, true);
     expect((st().sessions[ID] as any)._temporary).toBeUndefined();
@@ -181,7 +182,7 @@ describe("the Temporary choice of a create that is parked", () => {
     await later();
     expect(calls.filter((c) => c.action === "markTemporary")).toEqual([{ action: "markTemporary", args: [ID] }]);
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
-    expect((st().sessions[ID] as any)._postCreateTemporary).toBeUndefined();
+    expect((st().sessions[ID] as any)._postCreateTemporary).toBeFalsy();
   });
 
   it("marks once when the create's answer and the rekey both arrive", async () => {
@@ -201,7 +202,7 @@ describe("the Temporary choice of a create that is parked", () => {
     await later();
     expect(told).toHaveLength(1);
     expect(String(told[0])).toMatch(/Only a private session/);
-    expect((st().sessions[ID] as any)?._postCreateTemporary).toBeUndefined();
+    expect((st().sessions[ID] as any)?._postCreateTemporary).toBeFalsy();
     expect(st().temporarySessions[ID]).toBeUndefined();
   });
 });
@@ -345,7 +346,7 @@ describe("the Temporary intent on a session row", () => {
     st().resumePostCreateSessionIntents();
     await later();
     expect(calls.filter((c) => c.action === "markTemporary")).toEqual([{ action: "markTemporary", args: [ID] }]);
-    expect((st().sessions[ID] as any)._postCreateTemporary).toBeUndefined();
+    expect((st().sessions[ID] as any)._postCreateTemporary).toBeFalsy();
   });
 
   it("survives the server's own push of the row, which never carries it", () => {
@@ -383,7 +384,7 @@ describe("a Temporary intent the person turned off", () => {
     await later();
     expect(marksOn(STUB)).toEqual([{ t: true, p: true }, { t: undefined, p: true }]);
     st().setStubTemporary(STUB, false);
-    expect(marksOn(STUB)).toEqual([{ t: undefined, p: undefined }, { t: undefined, p: undefined }]);
+    expect(marksOn(STUB)).toEqual([{ t: false, p: false }, { t: undefined, p: false }]);
     st().resolveSessionId(STUB, ID);
     st().resumePostCreateSessionIntents();
     await later();
@@ -409,7 +410,7 @@ describe("a Temporary intent the person turned off", () => {
     useInboxStore.setState({ createSession: async (o: any) => { created.push(o); return ID; } } as any);
     await st().createSessionFromStub(STUB);
     expect(created).toHaveLength(1);
-    expect(marksOn(STUB)).toEqual([{ t: undefined, p: undefined }, { t: undefined, p: undefined }]);
+    expect(marksOn(STUB)).toEqual([{ t: false, p: false }, { t: undefined, p: false }]);
     st().resolveSessionId(STUB, ID);
     st().resumePostCreateSessionIntents();
     await later();

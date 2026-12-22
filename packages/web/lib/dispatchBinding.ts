@@ -25,15 +25,17 @@ import { TEAM_FEATURE_CATALOG } from "./teamFeatureRule";
 /** The temporary-session writes that paint a whole row (or the idle limit), which the engine's rollback does not tee back to the host (store temporarySlice). */
 const TEMPORARY_ROW_ACTIONS: ReadonlySet<string> = new Set(["markTemporary", "keepTemporary", "dismissTemporaryNotice", "setTemporaryIdle"]);
 
-/** The server refused Delete now and this window took its paint back: tell the host, which holds the paint this window mirrored to it.
- *  A busy answer writes nothing on the server and an active row carries no clock, so no push may ever come to correct the host. The
- *  painted fields go as a rollback, which releases the host's locks on them, and the row goes whole for what no lock covers. */
+/** The server refused Delete now (busy, revived by a new message, or kept) and this window took its paint back: tell the host, which
+ *  holds the paint this window mirrored to it. A busy answer writes nothing on the server and an active row carries no clock, so no
+ *  push may ever come to correct the host. The hiding goes first and whether or not the row is still here (a Keep on another device
+ *  took it out of the feed, and the host's hiding would stay), as a rollback, which releases the host's locks on it. The row and its
+ *  phase go only when this window painted them. */
 function offerDeleteNowRefusal(action: string, id: string, before: ReturnType<typeof useInboxStore.getState>): void {
+  for (const key of ["sessions", "conversations"] as const) offerRollbackToHost(action, key, "temporary_expired_at", { [id]: before[key][id] });
   const painted = before.temporarySessions[id];
-  // Nothing was taken back here (a replay in a window that never painted, or that has no row yet): the host is not told of a row.
+  // No row was painted or none was taken back here (a replay in a window that never painted): the host is not told of a row.
   if (!painted || painted === useInboxStore.getState().temporarySessions[id]) return;
   offerRollbackToHost(action, "temporarySessions", "phase", { [id]: painted });
-  for (const key of ["sessions", "conversations"] as const) offerRollbackToHost(action, key, "temporary_expired_at", { [id]: before[key][id] });
   offerRowsToHost(action, "temporarySessions", [id]);
 }
 
@@ -88,7 +90,12 @@ export function makeDispatchBinding(
         if (action === "deleteTemporaryNow") {
           const before = useInboxStore.getState();
           settleDeleteNowAnswer(before, args?.[0], res, lockIds);
-          if (res?.status === "busy" || res?.status === "permanent") offerDeleteNowRefusal(action, args?.[0], before);
+          if (res?.status === "busy" || res?.status === "permanent" || res?.status === "revived") offerDeleteNowRefusal(action, args?.[0], before);
+        }
+        // A Make temporary the server ignored (sent again after a Keep): the row this window painted goes, here and on the host.
+        if (action === "markTemporary" && res?.ignored && typeof args?.[0] === "string") {
+          useInboxStore.getState().settleMarkIgnored(args[0], res);
+          offerRowsToHost(action, "temporarySessions", [args[0]]);
         }
         return res;
       },

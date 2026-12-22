@@ -18,7 +18,7 @@
 import type { DraftImageRow } from "../lib/draftImages";
 import { flushDraftWrite } from "../lib/pendingDraftWrites";
 import { isConvexId } from "../lib/entityLinks";
-import { dropTemporaryIntent } from "./temporarySlice";
+import { dropTemporaryIntentEverywhere } from "./temporarySlice";
 import type { StartStamp } from "../lib/sessionStarts";
 import { withoutUndo } from "@platform/engine";
 import { sync } from "./mutativeMiddleware";
@@ -224,7 +224,7 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
       if (isConvexId(id)) return;
       const row = this.sessions[id];
       if (on) { if (row) row._temporary = true; }
-      else dropTemporaryIntent(this, id);
+      else dropTemporaryIntentEverywhere(this, id, "setStubTemporary", get);
     }),
   };
 }

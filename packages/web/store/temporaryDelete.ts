@@ -10,9 +10,16 @@ import { tActive } from "@codecast/shared/i18n";
 
 /** What the server answered to Delete now (convex sessionDelete.deleteTemporaryNow, handed back whole by the dispatch side effect): it
  *  never throws for these, so its transaction keeps what it did (the stop of a hosted runner, the make-permanent). */
-export type DeleteNowOutcome = { status: "expired" | "busy" | "permanent"; delete_at?: number; reason?: string } | null | undefined;
+export type DeleteNowOutcome = { status: "expired" | "busy" | "permanent" | "revived"; delete_at?: number; reason?: string } | null | undefined;
 
 const stillRunning = () => tActive("This session's agent is still running, so it cannot be deleted yet");
+const revivedWords = () => tActive("A new message came in after you deleted this session, so it stays");
+
+/** What a refusal says, to the press that waits for it and to the one nobody waits for. A session that turned permanent has its own
+ *  words by what kept it, the person's own Keep included. */
+export function refusalWords(outcome: NonNullable<DeleteNowOutcome>): string {
+  return outcome.status === "busy" ? stillRunning() : outcome.status === "revived" ? revivedWords() : permanentNotice(tActive, outcome.reason);
+}
 
 // The sessions a press is waiting on right now (a count, since a second press can overlap the first). Its answer is told by that press.
 const awaited = new Map<string, number>();
@@ -27,7 +34,7 @@ function claim(id: string): () => void {
 }
 
 const toastRefusal = (outcome: NonNullable<DeleteNowOutcome>) => {
-  toast.error(outcome.status === "busy" ? stillRunning() : permanentNotice(tActive, outcome.reason));
+  toast.error(refusalWords(outcome));
 };
 let reportRefusal = toastRefusal;
 
@@ -60,7 +67,7 @@ export async function settledDeleteNow(store: { deleteTemporaryNow: (id: string)
   const release = claim(id);
   try {
     const outcome = await store.deleteTemporaryNow(id);
-    if (outcome?.status === "busy") throw new Error(stillRunning());
+    if (outcome?.status === "busy" || outcome?.status === "revived") throw new Error(refusalWords(outcome));
     return outcome;
   } finally {
     release();

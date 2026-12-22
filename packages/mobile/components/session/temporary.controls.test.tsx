@@ -189,6 +189,9 @@ describe('temporary chip', () => {
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'busy' });
     open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    state.deleteTemporaryNow = () => Promise.resolve({ status: 'revived' });
+    open();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     expect(left).toBe(1);
   });
 
@@ -231,10 +234,14 @@ describe('a Delete now sent again with no press waiting', () => {
     expect(alerts.at(-1)!.message).toContain('still running');
     settleDeleteNowAnswer(bus, ID, { status: 'permanent', reason: 'plan' });
     expect(alerts.at(-1)!.message).toBe(permanentNotice(tActive, 'plan'));
+    settleDeleteNowAnswer(bus, ID, { status: 'permanent', reason: 'kept' });
+    expect(alerts.at(-1)!.message).toBe('Kept: you chose to keep it, so it no longer expires.');
+    settleDeleteNowAnswer(bus, ID, { status: 'revived' });
+    expect(alerts.at(-1)!.message).toContain('new message came in');
     const told = alerts.length;
     settleDeleteNowAnswer(bus, ID, { status: 'expired' });
     expect(alerts).toHaveLength(told);
-    expect(settled).toHaveLength(3);
+    expect(settled).toHaveLength(5);
   });
 
   test('a press that is waiting tells its own refusal, so the alert is not told twice', async () => {

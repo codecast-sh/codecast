@@ -245,6 +245,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   dismissTemporaryNotice: READ_STATE,
   setTemporaryIdle: SETTINGS,
   setStubTemporary: DRAFT,
+  settleMarkIgnored: never("settle: takes back the row of a Make temporary the server ignored, nothing to undo"),
   stampPostCreateTemporary: DRAFT,
   clearPostCreateTemporary: DRAFT,
   handOffToPhone: never("handoff: a session queued for the phone is replaced by the next handoff, nothing here to take back"),

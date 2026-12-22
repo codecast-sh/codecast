@@ -26,6 +26,7 @@ import {
   type ReplicationHost,
   type ReplicationUpdate,
 } from "@platform/engine";
+import { followerTees, offerRows, type FollowerTee } from "./hostOffer";
 import { useInboxStore, hasSyncRegistryEntry, syncLogScopeMetaKey, SESSIONS_PRESERVE_FIELDS, whenCacheHydrated } from "./inboxStore";
 import { INBOX_FACT_FIELDS } from "@codecast/shared/contracts";
 import { CACHE_SCHEMA_VERSION, writePatchesToIDB } from "./idbCache";
@@ -180,12 +181,6 @@ const REPLICA_SESSIONS_OPTS = {
   preserveFields: SESSIONS_PRESERVE_FIELDS.filter((f) => !(INBOX_FACT_FIELDS as readonly string[]).includes(f)),
 };
 
-type FollowerTee = ReplicationFollower["mutTee"];
-
-// The tee each store offers its writes through while its window follows a
-// host, keyed by the store's own tee setter (one per store).
-const followerTees = new WeakMap<object, FollowerTee>();
-
 /** Wire `state`'s store to offer its writes through `tee`, or stop with null. */
 export function setFollowerTee(state: any, tee: FollowerTee | null): void {
   if (tee) followerTees.set(state._setActionTee, tee);
@@ -221,20 +216,9 @@ export function offerRollbackToHost(actionName: string, key: string, field: stri
   if (patches.length > 0) followerTee(actionName, patches, state, { refused });
 }
 
-/**
- * A refused write that painted whole rows (a new row, a removed one, a singleton) rolled back by the engine, which tees no removal
- * and no whole-row restore: the host would keep the painted rows it mirrored, and no push is coming to move them, since the server
- * never changed. Tell the host what this window holds now for them, after its rollback ran (`ids` names rows of a collection, null a
- * singleton), as a plain write the host applies over its mirror. A no-op unless this window follows a host.
- */
+/** `offerRows` for this window's store: see store hostOffer. */
 export function offerRowsToHost(actionName: string, key: string, ids: readonly string[] | null): void {
-  const state = useInboxStore.getState() as any;
-  const followerTee = followerTees.get(state._setActionTee);
-  if (!followerTee) return;
-  const patches: any[] = ids
-    ? ids.map((id) => (state[key]?.[id] ? { op: "replace", path: [key, id], value: state[key][id] } : { op: "remove", path: [key, id] }))
-    : [{ op: "replace", path: [key], value: state[key] }];
-  if (patches.length > 0) followerTee(actionName, patches, state, {});
+  offerRows(useInboxStore.getState(), actionName, key, ids);
 }
 
 /**

@@ -4,7 +4,9 @@
 // side effect of the same name (convex/dispatchSettings.ts); a server refusal rolls the draft back.
 import { toast } from "sonner";
 import { tActive } from "@codecast/shared/i18n";
+import { afterCommit } from "@platform/engine";
 import { asyncAction, isParkedDispatchError, sync } from "./mutativeMiddleware";
+import { offerRows } from "./hostOffer";
 import { isConvexId } from "../lib/entityLinks";
 import { temporaryErrorText } from "../lib/temporaryErrors";
 import type { DeleteNowOutcome } from "./temporaryDelete";
@@ -34,6 +36,8 @@ export type TemporarySliceActions = {
    *  window (ackSettledLocks), which retires them on the first push after it. Written by makeDispatchBinding through
    *  settleDeleteNowAnswer, never dispatched. */
   settleDeleteNow: (id: string, outcome: DeleteNowOutcome) => void;
+  /** The server ignored a Make temporary that was sent again, and holds the session ordinary: the painted row goes. Never dispatched. */
+  settleMarkIgnored: (id: string, held: { phase?: string }) => void;
   /** The Temporary switch's intent on a new session's own row, kept until its create has a real id and the mark has been sent. */
   stampPostCreateTemporary: (id: string) => void;
   clearPostCreateTemporary: (id: string) => void;
@@ -49,18 +53,37 @@ export type TemporarySliceActions = {
 type Draft = TemporarySliceState & { sessions: Record<string, any>; conversations: Record<string, any>; pending: Record<string, unknown> };
 
 /** The Temporary switch's intent off a new session's rows: the composer's switch (`_temporary`) and the create's own mark
- *  (`_postCreateTemporary`), on the row of each list, so a create re-issued from the stub or a reload never marks it. */
-export function dropTemporaryIntent(d: { sessions: Record<string, any>; conversations: Record<string, any> }, id: string) {
+ *  (`_postCreateTemporary`), on the row of each list, so a create re-issued from the stub or a reload never marks it. Written as
+ *  `false`, not deleted: the sync host keeps a field a row it receives lacks (SESSIONS_PRESERVE_FIELDS), so only a written false
+ *  turns its copy off. Returns whether anything was on. */
+export function dropTemporaryIntent(d: { sessions: Record<string, any>; conversations: Record<string, any> }, id: string): boolean {
+  let was = false;
   for (const table of [d.sessions, d.conversations]) {
-    if (!table[id]) continue;
-    delete table[id]._temporary;
-    delete table[id]._postCreateTemporary;
+    const row = table[id];
+    if (!row) continue;
+    for (const field of ["_temporary", "_postCreateTemporary"]) {
+      if (row[field]) { row[field] = false; was = true; }
+    }
   }
+  return was;
+}
+
+/** `dropTemporaryIntent`, and the sync host told of it once this write commits: a follower window's write reaches the host only
+ *  through its tee, which a sync() action has none of, and a host that kept the intent marks the session when its row arrives. */
+export function dropTemporaryIntentEverywhere(d: { sessions: Record<string, any>; conversations: Record<string, any> }, id: string, action: string, read: () => unknown): void {
+  const held = (["sessions", "conversations"] as const).filter((key) => d[key][id]);
+  if (dropTemporaryIntent(d, id)) afterCommit(() => { for (const key of held) offerRows(read(), action, key, [id]); });
 }
 
 /** The conversation's own hiding (temporary_expired_at) on the rows the lists read, so a Keep or a Delete now moves the lists at once. */
 function setHidden(d: Draft, id: string, at: number | null) {
   for (const table of [d.sessions, d.conversations]) if (table[id]) table[id].temporary_expired_at = at;
+}
+
+/** Take back a hiding this window painted, and write nothing on a row that holds none (a window that painted nothing has nothing to
+ *  tell the sync host). */
+function releaseHidden(d: Draft, id: string) {
+  for (const table of [d.sessions, d.conversations]) if (table[id]?.temporary_expired_at) table[id].temporary_expired_at = null;
 }
 
 let reportMarkFailure: (error: unknown) => void = (error) => {
@@ -94,7 +117,7 @@ export async function markPostCreate(store: Pick<TemporarySliceActions, "markTem
     if (!isParkedDispatchError(error)) reportMarkFailure(error);
   } finally {
     marking.delete(id);
-    store.clearPostCreateTemporary(id);
+    for (const spent of [id, ...from]) store.clearPostCreateTemporary(spent);
   }
 }
 
@@ -119,31 +142,44 @@ export function markWhenCreated<T>(store: Pick<TemporarySliceActions, "markTempo
   return created;
 }
 
+/** The press of a button (convex lib/temporaryPress): made when it is pressed and returned from the action, which the engine keeps
+ *  unchanged in the outbox and hands the server on every send, so a write sent again is told from a new press. */
+function newPress(): { id: string; at: number } {
+  return { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`, at: Date.now() };
+}
+
 export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: string) => void; read: () => { sessions: Record<string, any>; conversations: Record<string, any> } }): TemporarySliceActions {
   return {
     markTemporary: asyncAction(function (this: Draft, id: string) {
-      if (this.temporarySessions[id]) return;
-      this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "active", created_at: Date.now() };
+      const press = newPress();
+      if (!this.temporarySessions[id]) this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "active", created_at: press.at };
+      return { press };
     }) as unknown as TemporarySliceActions["markTemporary"],
     keepTemporary: asyncAction(function (this: Draft, id: string) {
       delete this.temporarySessions[id];
       setHidden(this, id, null);
+      return { press: newPress() };
     }) as unknown as TemporarySliceActions["keepTemporary"],
     deleteTemporaryNow: asyncAction(function (this: Draft, id: string) {
+      const press = newPress();
       const row = this.temporarySessions[id];
-      if (!row || row.phase !== "active") return;
-      const now = Date.now();
+      if (!row || row.phase !== "active") return { press };
+      const now = press.at;
       row.phase = "expired";
       row.expired_at = now;
       row.delete_at = now + GRACE_MS;
       // Gone from the lists, so the conversation on screen moves on, as Delete for good does.
       deps.leaveSelection(this, id);
       setHidden(this, id, now);
+      return { press };
     }) as unknown as TemporarySliceActions["deleteTemporaryNow"],
     settleDeleteNow: sync(function (this: Draft, id: string, outcome: DeleteNowOutcome) {
-      if (!outcome) return;
+      if (!outcome || outcome.status === "expired") return;
+      // The server did not expire it (busy, revived by a new message, or permanent), so the hiding this window painted goes first,
+      // whether or not the row is still here: a Keep on another device takes the row out of the feed and the hiding would stay.
+      releaseHidden(this, id);
       const row = this.temporarySessions[id];
-      if (!row || row.phase !== "expired" || outcome.status === "expired") return;
+      if (!row || row.phase !== "expired") return;
       delete row.expired_at;
       delete row.delete_at;
       if (outcome.status === "permanent") {
@@ -152,17 +188,24 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
       } else {
         row.phase = "active";
       }
-      setHidden(this, id, null);
     }) as unknown as TemporarySliceActions["settleDeleteNow"],
+    settleMarkIgnored: sync(function (this: Draft, id: string, held: { phase?: string }) {
+      // The server ignored a Make temporary sent again and holds the session as an ordinary one: the row this window painted goes.
+      if (held.phase !== "permanent" || this.temporarySessions[id]?.phase !== "active") return;
+      delete this.temporarySessions[id];
+      // The mark's own lock on the row it created: no row of the server's will ever come to retire it.
+      delete this.pending[`temporarySessions:${id}`];
+    }) as unknown as TemporarySliceActions["settleMarkIgnored"],
     stampPostCreateTemporary: sync(function (this: Draft, id: string) {
       for (const table of [this.sessions, this.conversations]) if (table[id]) table[id]._postCreateTemporary = true;
     }) as unknown as TemporarySliceActions["stampPostCreateTemporary"],
     clearPostCreateTemporary: sync(function (this: Draft, id: string) {
-      for (const table of [this.sessions, this.conversations]) if (table[id]?._postCreateTemporary) delete table[id]._postCreateTemporary;
+      dropTemporaryIntentEverywhere(this, id, "clearPostCreateTemporary", deps.read);
     }) as unknown as TemporarySliceActions["clearPostCreateTemporary"],
     hasPostCreateTemporary: (ids: string[]) => {
       const now = deps.read();
-      return ids.some((id) => !!(now.sessions[id]?._postCreateTemporary || now.conversations[id]?._postCreateTemporary));
+      // The switch counts too: one turned off and on again while the create was in flight has the switch on and no create's mark.
+      return ids.some((id) => isTemporaryStub(now.sessions[id]) || isTemporaryStub(now.conversations[id]));
     },
     dismissTemporaryNotice: asyncAction(function (this: Draft, id: string) {
       delete this.temporarySessions[id];

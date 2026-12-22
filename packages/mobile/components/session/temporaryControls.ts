@@ -10,8 +10,8 @@ import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
-import { setDeleteNowRefusalReporter, settledDeleteNow } from '@codecast/web/store/temporaryDelete';
-import { isPrivateForTemporary, permanentNotice } from '@codecast/shared/contracts/temporarySessions';
+import { refusalWords, setDeleteNowRefusalReporter, settledDeleteNow } from '@codecast/web/store/temporaryDelete';
+import { isPrivateForTemporary } from '@codecast/shared/contracts/temporarySessions';
 import { appAlert } from '@/lib/popups';
 
 type SessionLike = { user_id?: unknown; parent_conversation_id?: unknown; is_subagent?: boolean; is_private?: boolean; team_visibility?: string | null; team_id?: unknown };
@@ -23,7 +23,7 @@ setTemporaryMarkFailureReporter((e) => appAlert(tActive('Could not make this ses
 // A Delete now the outbox sent again after its press was gone: the answer's refusal is told here, in the press's own words.
 setDeleteNowRefusalReporter((outcome) => appAlert(
   tActive('Could not delete this session'),
-  outcome.status === 'busy' ? tActive("This session's agent is still running, so it cannot be deleted yet") : permanentNotice(tActive, outcome.reason),
+  refusalWords(outcome),
 ));
 
 const fail = (t: Translate) => (e: unknown) => {
@@ -49,7 +49,7 @@ export function confirmDeleteNow(t: Translate, id: string, title: string, store:
     t('"{title}" is hidden at once and its messages are deleted in a day. Keep works until then.', { title: title || t('Untitled session') }),
     [
       { text: t('Cancel'), style: 'cancel' },
-      { text: t('Delete now'), style: 'destructive', onPress: () => { void settledDeleteNow(store, id).then((outcome) => { if (outcome?.status !== 'permanent') onDeleted?.(); }, fail(t)); } },
+      { text: t('Delete now'), style: 'destructive', onPress: () => { void settledDeleteNow(store, id).then((outcome) => { if (outcome?.status !== 'permanent' && outcome?.status !== 'revived') onDeleted?.(); }, fail(t)); } },
     ],
   );
 }

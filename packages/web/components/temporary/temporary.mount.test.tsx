@@ -200,6 +200,14 @@ describe("the notice", () => {
     await m.unmount();
   });
 
+  test("a session the person kept on another device says so in words of its own", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "permanent", created_at: 1, permanent_reason: "kept" } } } as any);
+    const m = await mount(<TemporaryNotice conversationId={ID} />);
+    expect(m.q("[data-temporary-notice]")!.textContent).toContain("Kept: you chose to keep it, so it no longer expires.");
+    expect(m.q("[data-temporary-notice]")!.textContent).not.toContain("something outside it");
+    await m.unmount();
+  });
+
   test("an active or ordinary session has no notice", async () => {
     const m = await mount(<TemporaryNotice conversationId={ID} />);
     expect(m.container.innerHTML).toBe("");
@@ -221,7 +229,7 @@ describe("the composer's switch", () => {
     expect(sw().getAttribute("aria-checked")).toBe("true");
     expect((st().sessions[STUB] as any)._temporary).toBe(true);
     await act(async () => sw().click());
-    expect((st().sessions[STUB] as any)._temporary).toBeUndefined();
+    expect((st().sessions[STUB] as any)._temporary).toBe(false);
     await m.unmount();
     const created = await mount(<NewSessionTemporarySwitch conversation={{ _id: ID } as any} />);
     expect(created.container.innerHTML).toBe("");

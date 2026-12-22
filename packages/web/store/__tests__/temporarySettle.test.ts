@@ -3,7 +3,7 @@ import { useInboxStore } from "../inboxStore";
 import { applyDispatchFailure, makeDispatchBinding } from "../../lib/dispatchBinding";
 import { setGestureChannelFactory } from "../gestureBridge";
 import { setFollowerTee } from "../syncReplication";
-import { setDeleteNowRefusalReporter, settledDeleteNow } from "../temporaryDelete";
+import { refusalWords, setDeleteNowRefusalReporter, settledDeleteNow } from "../temporaryDelete";
 import { applyMutAsHost, recordingFollowerTee } from "./replicationTestKit";
 import type { TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
@@ -36,6 +36,26 @@ describe("what a server push does after Delete now was answered", () => {
     pushAll([row()], null);
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
     expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(lockKeys()).toEqual([]);
+  });
+
+  it("revived by a new message after the press: the session stays on its clock and the press says why", async () => {
+    answer = () => ({ status: "revived" });
+    await expect(settledDeleteNow(st(), ID)).rejects.toThrow(/new message/);
+    pushAll([row()], null);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(lockKeys()).toEqual([]);
+  });
+
+  // A Keep on another device takes the row out of the feed while the answer is on its way: the hiding this window painted has no row
+  // to be taken back through, and stayed on the session for good.
+  it("kept on another device while the answer was on its way: the row is gone and the hiding goes with the refusal", async () => {
+    answer = () => { useInboxStore.setState({ temporarySessions: {} } as any); return { status: "permanent", reason: "kept" }; };
+    await settledDeleteNow(st(), ID);
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    // The lock on a row that is gone is acked, and the first row the server sends for it retires it.
+    pushAll([row()], null);
     expect(lockKeys()).toEqual([]);
   });
 
@@ -101,6 +121,25 @@ describe("Delete now sent again with no press waiting", () => {
     pushAll([row()], null);
     expect(lockKeys()).toEqual([]);
     expect(told).toHaveLength(1);
+  });
+
+  it("revived: the session goes back on its clock and the person is told once", async () => {
+    answer = () => ({ status: "revived" });
+    await st().deleteTemporaryNow(ID);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(told).toEqual([{ status: "revived" }]);
+  });
+
+  it("kept by the person elsewhere: told in words of its own, not the generic one", async () => {
+    answer = () => ({ status: "permanent", reason: "kept" });
+    await st().deleteTemporaryNow(ID);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "permanent", permanent_reason: "kept" });
+    expect(told).toEqual([{ status: "permanent", reason: "kept" }]);
+    expect(refusalWords({ status: "permanent", reason: "kept" })).toMatch(/you chose to keep it/);
+    expect(refusalWords({ status: "permanent", reason: "kept" })).not.toMatch(/something outside it/);
+    expect(refusalWords({ status: "permanent", reason: "plan" })).toMatch(/created a plan/);
+    expect(refusalWords({ status: "revived" })).toMatch(/new message/);
   });
 
   it("permanent: the row becomes the notice and the person is told once", async () => {
@@ -184,10 +223,32 @@ describe("Delete now pressed in a follower window", () => {
     expect(lockKeys().length).toBeGreaterThan(0);
   });
 
-  it("a refusal in a window that holds no row for it sends the host nothing", async () => {
+  it("a refusal in a window that painted nothing sends the host nothing", async () => {
     useInboxStore.setState({ temporarySessions: {}, pending: {} } as any);
     const heard = await followerDoes(() => st().deleteTemporaryNow(ID), () => ({ status: "busy" }));
     expect(heard.muts.filter((x) => x.type === "mut")).toEqual([]);
+  });
+
+  // The session was kept on another device while the answer was on its way: the row left the feed, the hiding this window painted
+  // (and mirrored to the host under its locks) has no row to be taken back through.
+  it("a refusal after the row left the feed still takes the hiding back, here and on the host", async () => {
+    const heard = await followerDoes(
+      () => st().deleteTemporaryNow(ID),
+      () => { useInboxStore.setState({ temporarySessions: {} } as any); return { status: "permanent", reason: "kept" }; },
+    );
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    hostHears(heard);
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    pushAll([row()], null);
+    expect(lockKeys()).toEqual([]);
+  });
+
+  it("revived: the host's session is back on its clock before any push, with no lock left", async () => {
+    hostHears(await press({ status: "revived" }));
+    expect(st().temporarySessions[ID]).toEqual(row());
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(lockKeys()).toEqual([]);
   });
 
   it("busy: the host's session is back on its clock after the server's next pushes, with no lock left", async () => {
@@ -263,6 +324,25 @@ describe("the other controls and the pushes after their answer", () => {
     expect(locks()).toEqual([]);
     pushTemporary([]);
     expect(st().temporarySessions[ID]).toBeUndefined();
+  });
+
+  // A Make temporary sent again after the person kept the session elsewhere: the server ignores it and says what it holds.
+  it("a mark the server ignored takes the painted row back and leaves no lock", async () => {
+    // The real binding: the answer is settled where the dispatch succeeds.
+    st()._clearDispatch(owner);
+    st()._setDispatch(makeDispatchBinding(async () => ({ phase: "permanent", ignored: true })), { owner });
+    await st().markTemporary(ID);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+    expect(locks()).toEqual([]);
+    pushTemporary([]);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+  });
+
+  it("a mark the server applied keeps the painted row", async () => {
+    st()._clearDispatch(owner);
+    st()._setDispatch(makeDispatchBinding(async () => ({ phase: "active" })), { owner });
+    await st().markTemporary(ID);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
   });
 
   it("a refused Keep brings the row and the hiding back, with no lock left to hold them against a push", async () => {
@@ -364,6 +444,18 @@ describe("the other controls pressed in a follower window", () => {
     pushAll([row({ phase: "expired", expired_at: later, delete_at: later + 86_400_000 })], later);
     expect(st().temporarySessions[ID].phase).toBe("expired");
     expect(hiddenAt()).toEqual({ session: later, conversation: later });
+  });
+
+  it("a mark the server ignored: the host's painted row goes too", async () => {
+    baseline();
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    const sent = await followerDoes(() => st().markTemporary(ID), () => ({ phase: "permanent", ignored: true }));
+    expect(st().temporarySessions[ID]).toBeUndefined();
+    baseline();
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    hostApplies(sent);
+    expect(st().temporarySessions[ID]).toBeUndefined();
+    expect(lockKeys()).toEqual([]);
   });
 
   it("a refused mark: the host holds no row and no lock", async () => {
