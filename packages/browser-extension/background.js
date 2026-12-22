@@ -758,7 +758,10 @@ async function handle(m) {
       // together instead of a second group appearing per window.
       const props = { url: m.url || "about:blank", active: !m.background };
       let t;
-      if (await separateWindowWanted()) t = await openInAgentWindow(props);
+      // Linux virtual displays stop painting inactive tabs. Keep each cloud
+      // tab visible in its own unfocused window so concurrent sessions can draw.
+      if (m.hostWindow) t = await newTabWindow(props);
+      else if (await separateWindowWanted()) t = await openInAgentWindow(props);
       else {
         const windowId = windowOfOwnedGroup(group.title);
         t = await createTab({ ...props, ...(windowId !== undefined ? { windowId } : {}) });
@@ -859,6 +862,10 @@ async function createTab(props) {
     const w = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => windows[0]);
     return chrome.tabs.create({ ...props, windowId: (w || windows[0]).id });
   }
+  return newTabWindow(props);
+}
+
+async function newTabWindow(props) {
   const w = await chrome.windows.create({ url: props.url, focused: false, type: "normal" });
   const t = (w && w.tabs && w.tabs[0]) || (await chrome.tabs.query({ windowId: w.id }))[0];
   if (!t) throw new Error("Chrome opened a window but reports no tab in it");

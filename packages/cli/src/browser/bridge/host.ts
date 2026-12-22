@@ -1589,7 +1589,12 @@ export async function startBridgeHost(opts: {
         // would otherwise raise the human's Chrome on every fresh session.
         const r = await extCall(
           "tabs.create",
-          { url: params?.url || "about:blank", background: !mayRaise(client) || params?.background !== false, ...(group ? { group } : {}) },
+          {
+            url: params?.url || "about:blank",
+            background: !mayRaise(client) || params?.background !== false,
+            ...(group ? { group } : {}),
+            ...(process.platform === "linux" && !client.host && client.session && readBridgeState()?.hostChrome ? { hostWindow: true } : {}),
+          },
           40_000, // the worker's process may be frozen for a while; it answers when it wakes
           false,
           link,

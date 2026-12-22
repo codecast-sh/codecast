@@ -7,7 +7,7 @@ import {
 } from "./engine.js";
 import { liveDesktopPaneRegistry } from "./desktopPaneRegistry.js";
 import { readState } from "./instance.js";
-import { bridgeEndpointIfConfigured, hostOwnsBrowser, hostChromeExtension } from "./bridge/real.js";
+import { bridgeEndpointIfConfigured } from "./bridge/real.js";
 import { grantTab, TabTakenBackError } from "./bridge/host.js";
 import { retryOnStall } from "./stall.js";
 import { setStage } from "./deadline.js";
@@ -208,26 +208,6 @@ async function reclaimCastTab(endpoint: CdpEndpoint, session: string, url: strin
 }
 
 export async function ensurePinnedTab(session = engineSession(), url?: string): Promise<boolean> {
-  const created = await bindPinnedTab(session, url);
-  // Background tabs on Linux's virtual display can stop drawing after a
-  // navigation. Select only our own tab on the managed host bridge. Never
-  // give a laptop, desktop pane or a human-paired browser a raising socket.
-  if (process.platform === "linux" && isRealSession(session) && hostOwnsBrowser() && hostChromeExtension().live) {
-    const targetId = readBoundTarget(session);
-    const endpoint = await bridgeEndpointIfConfigured(session);
-    if (targetId && endpoint && typeof endpoint !== "number") {
-      const conn = await CdpConnection.fromPort({ ...endpoint, raise: true }, 5000);
-      try {
-        await conn.send("Target.activateTarget", { targetId }, undefined, 5000);
-      } finally {
-        conn.close();
-      }
-    }
-  }
-  return created;
-}
-
-async function bindPinnedTab(session: string, url?: string): Promise<boolean> {
   setStage("checking this session's tab in Chrome");
   const browser = await pinnedTabBrowser(session);
   if (!browser) throw new Error("the browser is unavailable; no tab was opened");
