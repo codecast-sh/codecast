@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { atomicWriteFile } from "../../atomicWrite.js";
-import { CODECAST_OWNED_HOME_PATHS } from "../../codecastOwned.js";
+import { CODECAST_OWNED_HOME_PATHS, CODEX_HOOK_APPROVAL_REL } from "../../codecastOwned.js";
 import { readLocalConfig } from "../../config/readLocalConfig.js";
 import { defaultConfigDir } from "../../config/configDir.js";
 
@@ -20,8 +20,9 @@ import { buildMirrorBundle, sha256, type BuiltBundle } from "./bundle.js";
 import { MIRROR_MANAGED_ROOTS, collectMirrorSources, renderInventoryForHost, type Inventory, type MirrorSources } from "./inventory.js";
 import { TouchLedger, ledgerUnchanged, signLedger, type MirrorLedger } from "./ledger.js";
 import { projectDestination, projectPathMappings, readProjectRegistrations, unregisterProjectContext, type ProjectRegistration } from "./projectRefresh.js";
+import { codecastHookTrustKeys, codexHookApproval } from "../../codexHookTrust.js";
 import { AGENT_RUNTIME_ROOTS, collectProjectContextAsync, type ProjectContext } from "./discovery.js";
-import { transformByKind, type MirrorKind } from "./transform.js";
+import { transformByKind, type MirrorKind, type TransformContext } from "./transform.js";
 import { CLOUD_START_RUN_MS } from "@codecast/shared/contracts";
 
 const gzipAsync = promisify(gzip);
@@ -148,7 +149,7 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
     discoveries.set(project.sourceRoot, await discovery);
   }
   const mappings = (project: ProjectRegistration) => projectPathMappings(project, home, opts.hostHome, discoveries.get(project.sourceRoot)?.files.map((f) => f.sourcePath));
-  const ctx = { fromHome: home, toHome: opts.hostHome, pathMappings: canonicalProjects.flatMap(mappings) };
+  const ctx: TransformContext = { fromHome: home, toHome: opts.hostHome, pathMappings: canonicalProjects.flatMap(mappings), keptHookTrust: codecastHookTrustKeys(home) };
   const scrubbed: string[] = [];
   const skipped = [...inv.skipped];
   const warnings = [...(inv.warnings ?? [])];
@@ -219,6 +220,8 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
       add({ path: dest, kind: file.kind, mode: file.mode, bytes: file.bytes }, scoped ? context : ctx);
     }
   }
+  const approval = await codexHookApproval(home);
+  if (approval) entries.push({ path: CODEX_HOOK_APPROVAL_REL, kind: "verbatim", mode: "0600", bytes: Buffer.from(JSON.stringify(approval) + "\n") });
   const staleCommands = skipped.filter((s) => s.path.startsWith(".local/bin/") && /dangling/i.test(s.reason));
   warnings.push(...staleCommands.map((s) => `omitted unavailable local command ${s.path}`));
   const failures = skipped.filter((s) => !staleCommands.includes(s) && /unparseable|unreadable|read failed|failed to read|missing reference|dangling/i.test(s.reason));

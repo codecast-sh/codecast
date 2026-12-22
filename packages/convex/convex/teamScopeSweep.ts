@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { internalMutation, internalAction } from "./functions";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { computeWorkspaceKey, linkedConversationId } from "./lib/access";
+import { computeWorkspaceKey, linkedConversationId, tasksMoved } from "./lib/access";
 import { pageWorkspace } from "./lib/pageWorkspace";
 
 // Workspace reconciler + backfill for the stored ACCESS key on work items.
@@ -77,10 +77,7 @@ export const sweepPage = internalMutation({
         if (args.table === "tasks") movedTasks.push(row._id);
       }
     }
-    // A task whose key moved may sit on a dependency edge or parent link into
-    // its old workspace, which readiness cannot read across (as in
-    // recomputeWorkspaceForConversation).
-    if (movedTasks.length) await ctx.scheduler.runAfter(0, internal.taskLinks.cutCrossedEdges, { task_ids: movedTasks });
+    await tasksMoved(ctx, movedTasks);
 
     return {
       findings,

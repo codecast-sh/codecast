@@ -270,12 +270,20 @@ export async function recomputeWorkspaceForConversation(
   // Published pages take their workspace from the task or plan they are
   // evidence for, else from this session: restamp their stored copy.
   await restampPagesLinkedTo(ctx, pageLinks);
-  // A task that moved may sit on a dependency edge into its old workspace,
-  // which readiness cannot read across: the job cuts it and tells the dependent.
-  if (movedTasks.length && ctx.scheduler) {
-    await ctx.scheduler.runAfter(0, internal.taskLinks.cutCrossedEdges, { task_ids: movedTasks });
-  }
+  await tasksMoved(ctx, movedTasks);
   return updated;
+}
+
+/**
+ * What follows a change of these tasks' stored workspace. One may sit on a
+ * dependency edge or parent link into its old workspace, which readiness
+ * cannot read across: that is cut and the dependent told. One that is back in
+ * its issue's workspace sends the edits it held (issue-sync.md S5).
+ */
+export async function tasksMoved(ctx: { scheduler?: Scheduler }, task_ids: Id<"tasks">[]): Promise<void> {
+  if (!task_ids.length || !ctx.scheduler) return;
+  await ctx.scheduler.runAfter(0, internal.taskLinks.cutCrossedEdges, { task_ids });
+  await ctx.scheduler.runAfter(0, internal.issuePush.resume, { task_ids });
 }
 
 /**

@@ -28,14 +28,14 @@ export function daemonUnitFor(units: { name: string; content: string }[], user: 
   return template;
 }
 
-export function findSystemDaemonUnit(user = osUserName(), dir = "/etc/systemd/system"): string | null {
+export function findSystemDaemonUnit(user?: string, dir = "/etc/systemd/system"): string | null {
   if (process.platform !== "linux") return null;
   let names: string[];
   try { names = fs.readdirSync(dir); } catch { return null; }
   const units = names.filter((n) => n.endsWith(".service")).flatMap((name) => {
     try { return [{ name, content: fs.readFileSync(path.join(dir, name), "utf-8") }]; } catch { return []; }
   });
-  return daemonUnitFor(units, user);
+  return daemonUnitFor(units, user ?? osUserName());
 }
 
 /**

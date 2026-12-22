@@ -89,6 +89,22 @@ describe("a failed deploy holds its commit only when it ran", () => {
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: `${first} failed on ${sha(2).slice(0, 7)}` }]);
   });
 
+  // dp-7978 and dp-7965, Dec 22: GitHub had no macOS runner for the CLI cut, so its one job was cancelled after 16
+  // minutes with nothing run, and the failure held its commit as if the cut had failed on it.
+  test("a run no machine picked up holds nothing: the commit is sent again after the cool-off, and the publisher is told why", async () => {
+    const { t, ctx, first } = await failedAt("send", (d) => {
+      Object.assign(d, { url: "https://github.com/acme/app/actions/runs/123", workflow_run: "123", dispatch: { state: "sent", at: Date.now(), workflow: "cut.yml" }, no_runner: true, trigger: "schedule", started_by: { kind: "person", name: "Ana", user_id: ME } });
+    });
+    expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: expect.stringContaining(`${first} found no GitHub runner free (1 in a row)`) }]);
+    const d = t.deploys.find((x) => x.short_id === first);
+    await onDeployStatus(ctx, d._id);
+    expect(t.notifications.map((n) => n.message)).toEqual([expect.stringContaining("Nothing ran, so an automatic pass sends it again within the hour.")]);
+    d.created_at = Date.now() - UNTRIED_COOLOFF_MS - 1_000;
+    const out = await autoDeployTargetsCore(ctx);
+    expect(out).toEqual([{ target: "production", deploy: expect.any(String) }]);
+    expect(t.deploys.find((x) => x.short_id === out[0].deploy).sha).toBe(sha(2));
+  });
+
   test("a retry that never dispatched does not hide the failure before it that ran", async () => {
     const { t, ctx, first } = await failedAt("live");
     const retry = { ...t.deploys.find((x) => x.short_id === first), _id: "dp_retry", short_id: "dp-99", run_id: undefined, created_at: Date.now() + 1_000 };
