@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { hideWorld, MIA } from "./hideEmail.testkit";
-import { poolMasks } from "./lib/poolLogins";
+import { accountOfRunFor, poolMasks } from "./lib/poolLogins";
 import { trialQuota } from "./lineTrial";
 
 const NED = "ned.park@example.dev";
@@ -121,5 +121,25 @@ describe("two sharers who hide, both unnamed", () => {
       return pooled.map((p: any) => masks.unEmail(p.email));
     });
     expect(real.sort()).toEqual([MIA, NED].sort());
+  });
+});
+
+describe("the account a review ran under", () => {
+  test("goes to the person whose machine ran it, and everyone else reads the machine", async () => {
+    const w = await hideWorld(true);
+    await w.t.run(async (ctx) => {
+      await ctx.db.insert("devices", { user_id: w.mia, device_id: "mia-mac", last_seen: Date.now() } as any);
+      await ctx.db.insert("devices", { user_id: w.max, device_id: "max-box", last_seen: Date.now() } as any);
+    });
+    const run = { account: MIA, claim_device: "mia-mac" };
+    const [own, other, nobody] = await w.t.run(async (ctx) => [
+      (await accountOfRunFor(ctx as any, w.mia as any))(run),
+      (await accountOfRunFor(ctx as any, w.max as any))(run),
+      (await accountOfRunFor(ctx as any, null))(run),
+    ]);
+    expect(own).toBe(MIA);
+    expect(other).toBe("the mia-mac account");
+    expect(nobody).toBe("the mia-mac account");
+    expect((await w.t.run(async (ctx) => (await accountOfRunFor(ctx as any, w.max as any))({ claim_device: "max-box" })))).toBeNull();
   });
 });

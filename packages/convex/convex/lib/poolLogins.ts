@@ -78,3 +78,11 @@ export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null, devices:
   }
   return masks;
 }
+
+/** The account a run reports is the login of the machine that ran it, often an address. It goes to the person whose
+ *  machine it was and to nobody else, who read "the <machine> account" instead. */
+export async function accountOfRunFor(ctx: Ctx, viewerId: Id<"users"> | null): Promise<(run: { account?: string | null; claim_device?: string | null }) => string | null> {
+  const mine = new Set<string>();
+  if (viewerId) for (const d of await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", viewerId)).collect()) mine.add(d.device_id);
+  return (run) => (!run.account ? null : run.claim_device && mine.has(run.claim_device) ? run.account : `the ${run.claim_device ?? "runner"} account`);
+}
