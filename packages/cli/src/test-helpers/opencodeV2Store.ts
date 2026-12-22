@@ -112,20 +112,33 @@ export const OPENCODE_V2_DDL: string[] = [
 export const OPENCODE_V1_DDL =
   "CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, agent TEXT, directory TEXT, title TEXT, version TEXT, slug TEXT, time_created INTEGER, time_updated INTEGER);" +
   "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);" +
-  "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);";
+  "CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);" +
+  // the indexes 1.x has on them, from the same source's migrations 20260127222353 (part_session_idx) and
+  // 20260312043431 (message_session_time_created_id_idx, part_message_id_id_idx)
+  "CREATE INDEX message_session_time_created_id_idx ON message (session_id, time_created, id);" +
+  "CREATE INDEX part_message_id_id_idx ON part (message_id, id);" +
+  "CREATE INDEX part_session_idx ON part (session_id);";
+
+// Every statement is its own disk commit unless they share a transaction, and a test file builds dozens of stores: on a
+// busy machine the commits alone ran a file past its timeout. The stores are scratch files, so none of it needs to
+// survive a crash. Test helper only.
+function createTables(db: Database, statements: string[]): void {
+  db.run("PRAGMA synchronous = OFF");
+  db.transaction(() => { for (const statement of statements) db.run(statement); })();
+}
 
 export function createV2Store(db: Database): void {
-  for (const statement of OPENCODE_V2_DDL) db.run(statement);
+  createTables(db, OPENCODE_V2_DDL);
 }
 
 /** A 2.x store as it was between migration 20260804233008 (session_v2, session_message) and 20261029002625
  *  (session_part): assistant content is inline in `session_message.data` and the part table does not exist yet. */
 export function createEarlyV2Store(db: Database): void {
-  for (const statement of OPENCODE_V2_DDL) if (!statement.includes("session_part")) db.run(statement);
+  createTables(db, OPENCODE_V2_DDL.filter((statement) => !statement.includes("session_part")));
 }
 
 export function createV1Store(db: Database): void {
-  db.run(OPENCODE_V1_DDL);
+  createTables(db, [OPENCODE_V1_DDL]);
 }
 
 export function addV2Session(db: Database, s: { id: string; directory?: string; title?: string | null; parent_id?: string | null; agent?: string | null; created?: number; updated?: number }): void {
@@ -153,4 +166,27 @@ export function addV1Message(db: Database, m: { id: string; session: string; rol
     .run(m.id, m.session, m.at, m.at, JSON.stringify({ role: m.role, time: { created: m.at, ...(m.role === "assistant" ? { completed: m.at } : {}) } }));
   db.query("INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?,?,?,?,?,?)")
     .run("prt_" + m.id, m.id, m.session, m.at, m.at, JSON.stringify({ type: "text", text: m.text, ...(m.synthetic ? { synthetic: true } : {}) }));
+}
+
+/** A message as the 1.x tables hold it and as the transcript shows it. */
+export type TextMessage = { id: string; role: "user" | "assistant"; text: string; at: number; synthetic?: boolean };
+
+/** One 2.x text message, from a 1.x one or a new one: a user message holds the text, an assistant message a text part,
+ *  and a synthetic-only user message is a `synthetic` message, which the transcript does not show. */
+export function addV2Text(db: Database, session: string, m: TextMessage, seq: number): void {
+  if (m.synthetic) addV2Message(db, { id: `${m.id}_syn`, session, type: "synthetic", seq, created: m.at, data: { text: m.text, time: { created: m.at } } });
+  else if (m.role === "user") addV2Message(db, { id: m.id, session, type: "user", seq, created: m.at, data: { text: m.text, time: { created: m.at } } });
+  else {
+    addV2Message(db, { id: m.id, session, type: "assistant", seq, created: m.at, data: { agent: "build", model: { id: "m", providerID: "p" }, content: [], time: { created: m.at, completed: m.at } } });
+    addV2Part(db, { message: m.id, session, ordinal: 0, updated: m.at, data: { type: "text", text: m.text } });
+  }
+}
+
+/** What the 2.x import makes of a 1.x session: the same ids and times, messages in order, synthetic-only ones moved
+ *  to another type. Returns the next free `seq`. */
+export function importV1Session(db: Database, s: { id: string; directory?: string; title?: string }, messages: TextMessage[]): number {
+  const times = messages.map((m) => m.at);
+  addV2Session(db, { id: s.id, directory: s.directory, title: s.title, created: Math.min(...times), updated: Math.max(...times) });
+  messages.forEach((m, seq) => addV2Text(db, s.id, m, seq));
+  return messages.length;
 }
