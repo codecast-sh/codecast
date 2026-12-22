@@ -64,6 +64,8 @@ import { StructuredResultBlock } from '@/components/session/StructuredResultBloc
 import { WorkflowEventBlock, parseWorkflowEventContent } from '@/components/session/WorkflowEventBlock';
 import { MessageTickRail, MessageListButton } from '@/components/session/MessageTickRail';
 import { StickyPromptBanner, type StickyPrompt } from '@/components/session/StickyPromptBanner';
+import { ReadAloudRuntime } from '@/components/session/ReadAloudRuntime';
+import { readAloudSheetItem } from '@/lib/readAloud/sheetItem';
 import { useConversationMessages } from '@codecast/web/hooks/useConversationMessages';
 import { useMessageLinksItem } from '@/hooks/useMessageLinksItem';
 import { useMessageJump } from '@/hooks/useMessageJump';
@@ -1985,6 +1987,8 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
       },
     );
     if (messageText) items.push({ label: 'Share message', icon: 'share', onPress: () => { void Share.share({ message: messageText }); } });
+    const reading = message.role === 'assistant' ? readAloudSheetItem({ conversationId, messageId: message._id, content: message.content }) : null;
+    if (reading) items.push(reading);
     if (canBookmark) {
       items.push({
         label: isBookmarked ? 'Remove bookmark' : 'Bookmark',
@@ -4780,6 +4784,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             pill; box-none so the empty width doesn't eat list scrolls. */}
         {/* Sticky prompt pill at the overlay anchor; the handoff strip below
             stacks under it (its top grows by the pill's reported height). */}
+        <ReadAloudRuntime conversationId={id} />
         <StickyPromptBanner
           prompt={stickyPrompt}
           top={insets.top + HEADER_BAR_HEIGHT + floatingHeaderHeight}

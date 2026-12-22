@@ -1,0 +1,27 @@
+// The row a reply's long-press menu gets for Read aloud: absent while the
+// person has not turned it on, while this binary cannot play a clip, and for a
+// message with nothing to say. While this message is the one playing, the row
+// is Stop. Built when the menu opens, from the store as it is then.
+import { speakableText } from '@codecast/shared/contracts/readAloud';
+import { useInboxStore } from '@codecast/web/store/inboxStore';
+import type { SheetItem } from '../popups';
+import { appAlert } from '../popups';
+import { readAloudAvailable, readAloudState, startReadAloud, stopReadAloud } from './player';
+
+export function readAloudSheetItem(args: { conversationId: string | undefined; messageId: string; content: string | undefined }): SheetItem | null {
+  const { conversationId, messageId, content } = args;
+  const on = !!(useInboxStore.getState().currentUser as { read_aloud?: string } | null | undefined)?.read_aloud;
+  if (!on || !conversationId || !readAloudAvailable()) return null;
+  const state = readAloudState();
+  if (state.messageId === messageId && state.phase !== 'idle') return { label: 'Stop reading', icon: 'square', onPress: stopReadAloud };
+  const text = speakableText(content);
+  if (!text) return null;
+  return {
+    label: 'Read aloud',
+    icon: 'volume-2',
+    onPress: () => {
+      const refusal = startReadAloud({ conversationId, messageId, text });
+      if (refusal) appAlert(refusal);
+    },
+  };
+}
