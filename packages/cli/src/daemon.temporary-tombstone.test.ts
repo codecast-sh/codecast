@@ -17,6 +17,7 @@ import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 import { strictStub } from "./test-helpers/strictStub.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
 import { applyServerTombstones, forgetTombstoneCache } from "./temporaryTombstones.js";
+import { findUnsyncedFiles, getSyncRecord } from "./syncLedger.js";
 import { runTemporaryCleanup } from "./temporaryCleanup.js";
 
 const isolated = isolateCodecastDir("temporary-tombstone-daemon-");
@@ -163,3 +164,29 @@ test("a tombstone on one session leaves another session's sync alone", async () 
   await other.pass(syncService);
   expect(calls).toContain("createConversation");
 });
+
+for (const [name, make] of [["Claude", claudeSession], ["Codex", codexSession]] as const) {
+  test(`a deleted ${name} session the person keeps using is not unsynced on every pass, and reads from where it was once the tombstone goes`, async () => {
+    const s = make();
+    applyServerTombstones({ deleted: [{ session_id: s.sessionId, deleted_at: 1 }] });
+    const gated = recordingServer();
+    await s.pass(gated.syncService);
+    // The ledger the watchdog and `cast status` read says the file is synced to its size, so neither lists it, however often it is looked at.
+    expect(getSyncRecord(s.file)?.lastSyncedPosition).toBe(fs.statSync(s.file).size);
+    expect(findUnsyncedFiles(path.dirname(s.file), 7 * 24 * 3600_000)).not.toContain(s.file);
+    // The agent writes more: the file shows again until the next pass, which quiets it again.
+    fs.appendFileSync(s.file, "\n");
+    expect(findUnsyncedFiles(path.dirname(s.file), 7 * 24 * 3600_000)).toContain(s.file);
+    await s.pass(gated.syncService);
+    expect(findUnsyncedFiles(path.dirname(s.file), 7 * 24 * 3600_000)).not.toContain(s.file);
+    // Nothing was read or sent, and the read position is where it was.
+    expect(gated.calls).toEqual([]);
+    expect(getPosition(s.file)).toBe(0);
+    // The server stops listing the session: the file is read from the start.
+    applyServerTombstones({ deleted: [] });
+    const open = recordingServer();
+    await s.pass(open.syncService);
+    expect(open.calls).toContain("createConversation");
+    expect(getPosition(s.file)).toBeGreaterThan(0);
+  });
+}

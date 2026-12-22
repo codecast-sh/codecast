@@ -16,6 +16,7 @@
 import * as fs from "node:fs";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { codecastPath } from "./codecastDir.js";
+import { getSyncRecord, updateSyncRecord } from "./syncLedger.js";
 
 export interface DeletedEntry {
   deleted_at?: number;
@@ -99,6 +100,22 @@ export function saveTombstones(state: TombstoneState): void {
 /** Whether the server called the session deleted, the only state in which its local files may go. */
 export function isDeletedTombstone(sessionId: string): boolean {
   return Object.hasOwn(loadTombstones().deleted, sessionId);
+}
+
+/** The transcript gate: whether the pass for this session is skipped because the server deleted it. A file the person keeps using (it was left on
+ *  disk, or the agent still writes it) would otherwise show as unsynced to the watchdog and `cast status` on every pass, since nothing reads it any
+ *  more. The sync ledger, which those two read, is brought up to the file's size and time, as the server's own refusal of a session did. The read
+ *  position (positions.json) is not moved: a session the server stops listing (an ordinary one took the id) reads the file from where it was. */
+export function gateDeletedTranscript(sessionId: string, file: string): boolean {
+  if (!isDeletedTombstone(sessionId)) return false;
+  try {
+    const stat = fs.statSync(file);
+    const record = getSyncRecord(file);
+    if (!record || record.lastSyncedPosition < stat.size || record.lastSyncedAt < stat.mtimeMs) {
+      updateSyncRecord(file, { lastSyncedAt: Date.now(), lastSyncedPosition: Math.max(record?.lastSyncedPosition ?? 0, stat.size) });
+    }
+  } catch { /* a file that cannot be looked at is not counted either way */ }
+  return true;
 }
 
 /** What was decided about a session's files: whether they were dealt with, and the tries that led to it. */
