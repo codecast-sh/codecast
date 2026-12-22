@@ -4,8 +4,9 @@
 // A huddle is transcribed live, by the server's worker (callScribe) or by
 // somebody's client. When both fail the call ends with no lines, though Record
 // may have saved everything that was said. endTranscript asks claimRecording
-// at that moment, and only then, so an older call is never picked up here. A
-// claimed call holds back its end (transcripts.closeCall: the routes, the
+// at that moment, and only then, and only for files recorded since this pass
+// exists (words_readable), so an older call is never picked up, even one that
+// a sweep or a rejoin ends late. A claimed call holds back its end (transcripts.closeCall: the routes, the
 // summary, and with it the digest, the tasks and the call_ended triggers)
 // until this pass is through, so all of that happens once, with the words.
 //
@@ -56,14 +57,16 @@ const videosOf = async (ctx: MutationCtx, id: Id<"transcripts">) =>
  * from a scribe or the worker, so the words this reads can meet no others.
  *
  * Somebody switching transcription off, even for a moment, rules the whole
- * call out. The room's row says so until the next huddle there starts, and
- * this one has ended before that (calls.joinRoom).
+ * call out: switching it back on leaves transcribe_off_at. The room's row is
+ * cleared only when the next huddle there starts, and that join ends this one
+ * first (calls.joinRoom).
  */
 export async function claimRecording(ctx: MutationCtx, t: Doc<"transcripts">): Promise<boolean> {
   if (isRoomlessKey(t.room_key) || t.last_seq > 0 || !process.env.OPENAI_API_KEY) return false;
   const room = await readRoomState(ctx, t.room_key);
   if (room?.transcribe_off || room?.transcribe_off_at) return false;
-  if (!(await videosOf(ctx, t._id)).some((r) => r.status !== "failed")) return false;
+  const videos = await videosOf(ctx, t._id);
+  if (!videos.every((r) => r.words_readable) || !videos.some((r) => r.status !== "failed")) return false;
   if (await vendorRefusalFromDb(ctx, { workspace: `team:${t.team_id}` }, "openai")) return false;
   await ctx.db.patch(t._id, { transcribe_status: "pending", recorded_words: { turn: 0, tries: 0, frame: 0, seq: t.last_seq } });
   await ctx.scheduler.runAfter(0, internal.recordedWords.next, { transcript_id: t._id, turn: 0 });
