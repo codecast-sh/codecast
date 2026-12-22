@@ -24781,7 +24781,7 @@ export async function discoverAndLinkSession(
       if (probe.state === "ready") {
         const assigned = entry.sessionId;
         void import("./provenLinks.js").then((m) => m.recordProvenLink(assigned, conversationId)).catch(() => {}); // the daemon assigned this id to the conversation, which is not so for a link by "JSONL discovery"
-        await link(assigned, "prompt readiness");
+        await link(entry.sessionId, "prompt readiness");
         return;
       }
       if (probe.state === "fatal" || probe.state === "gone") {
