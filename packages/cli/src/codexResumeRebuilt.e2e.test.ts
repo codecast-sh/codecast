@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { hibernationConcurrencyForTests as h } from "./daemon.js";
+import { codexProviderIn } from "./codexDefaultModel.js";
 import { generateCodexJsonl, writeCodexSession } from "./jsonlGenerator.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
 import { hasTmux, tmuxRun } from "./tmux.js";
@@ -62,12 +63,12 @@ describe.skipIf(!hasTmux() || !Bun.which("codex"))("resuming a rebuilt Codex tra
     fs.rmSync(cwd, { recursive: true, force: true });
   });
 
-  const rebuilt = (id: string, name?: string) => {
+  const rebuilt = async (id: string, name?: string) => {
     const timestamp = "2026-12-20T00:00:00.000Z";
     const { jsonl } = generateCodexJsonl({
       conversation: { id: "conversation", title: "t", session_id: id, agent_type: "codex", project_path: cwd, model: "gpt-6-astra", message_count: 2, started_at: timestamp, updated_at: timestamp },
       messages: [{ role: "user", content: "earlier question", timestamp }, { role: "assistant", content: "earlier answer", timestamp }],
-    }, { sessionId: id, cwd });
+    }, { sessionId: id, cwd, modelProvider: await codexProviderIn(codexHome) });
     return writeCodexSession(jsonl, id, name, codexHome).filePath;
   };
   const resume = (id: string, content: string) => h.autoResumeSession(id, content, {}, cwd, `conv-${id}`, "codex", { userInitiated: true });
@@ -75,7 +76,7 @@ describe.skipIf(!hasTmux() || !Bun.which("codex"))("resuming a rebuilt Codex tra
   // The names this cast writes, and the one earlier casts left on disk.
   test.each([undefined, "remote"])("opens and answers when written as %p", async (name) => {
     const id = crypto.randomUUID();
-    rebuilt(id, name);
+    await rebuilt(id, name);
     const message = `follow up for ${id}`;
     expect(await resume(id, message)).toBe(true);
     await waitFor(() => asked.some((body) => body.includes(message) && body.includes("earlier answer")));
@@ -83,7 +84,7 @@ describe.skipIf(!hasTmux() || !Bun.which("codex"))("resuming a rebuilt Codex tra
 
   test("a message to a session Codex cannot find is not counted as delivered", async () => {
     const id = crypto.randomUUID();
-    rebuilt(id, "codecast-fork"); // found by the daemon, never by `codex resume`
+    await rebuilt(id, "codecast-fork"); // found by the daemon, never by `codex resume`
     const message = `lost message for ${id}`;
     expect(await resume(id, message).catch(() => false)).toBe(false);
     expect(asked.some((body) => body.includes(message))).toBe(false);
