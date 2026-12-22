@@ -418,8 +418,10 @@ export async function awaitDeploy(input: { sha: string; base: string; plan: Depl
           s = { target: d.target, state: "waiting" };
           if (ended.get(d.target)) { sent.delete(d.target); ended.delete(d.target); }
         }
-        // A deploy GitHub had no runner for tried nothing, and the server sends an auto target's commit again by itself.
-        if (s.state === "failed" && s.deploy.no_runner && d.how === "auto") s = { target: d.target, state: "waiting", unrun: s.deploy.short_id };
+        // A deploy GitHub had no runner for tried nothing: the server passes over it (lastTriedDeploy) and sends an auto
+        // target's commit again, unless an older deploy ran and failed on it.
+        const unrun = s.state === "failed" && s.deploy.no_runner && d.how === "auto" ? s.deploy.short_id : null;
+        if (unrun) s = Object.assign(await targetState({ ...row!, history: row!.history?.filter((h) => !h.no_runner) }, io.carries), { unrun });
         states.set(d.target, s);
       }
       const failed = [...states.values()].filter((s): s is Extract<TargetState, { state: "failed" }> => s.state === "failed");
