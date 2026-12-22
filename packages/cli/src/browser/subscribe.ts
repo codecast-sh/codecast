@@ -41,7 +41,7 @@ import { codecastDir } from "../codecastDir.js";
 import { resolveCastInvocation } from "../castInvocation.js";
 import { signInHost } from "./siteGuard.js";
 import { evalInPage, type PageCtx } from "./pageEval.js";
-import { bridgeEndpointIfConfigured } from "./bridge/real.js";
+import { bridgeEndpointIfConfigured, browserDestination } from "./bridge/real.js";
 import { readCdpJson } from "./cdp.js";
 import { readBoundTarget } from "./pinnedTab.js";
 
@@ -199,6 +199,11 @@ export function browserWakePrompt(sub: Subscription, until: string): string {
   ].join("\n");
 }
 
+function destinationFlags(): string {
+  const on = browserDestination();
+  return on ? ` --on ${shellWords([on])}` : "";
+}
+
 /**
  * The command the precheck runs. An installed cast is `cast` on the daemon's
  * PATH, which follows updates; a run from source arms a precheck that calls
@@ -206,7 +211,7 @@ export function browserWakePrompt(sub: Subscription, until: string): string {
  */
 export function browserCli(): string {
   const { cmd, prefixArgs } = resolveCastInvocation();
-  return prefixArgs.length ? shellWords([cmd, ...prefixArgs, "browser"]) : "cast browser";
+  return (prefixArgs.length ? shellWords([cmd, ...prefixArgs, "browser"]) : "cast browser") + destinationFlags();
 }
 
 export type BrowserSubDeps = {
@@ -325,7 +330,7 @@ export async function subscribeToPage(
   const source = browserSource(deps, async () => ({
     key: `tab:${tab.session}:${JSON.stringify(condition)}`,
     label,
-    read: "cast browser snapshot -i",
+    read: `cast browser${destinationFlags()} snapshot -i`,
     cursor: 0,
     data,
   }));
@@ -438,7 +443,7 @@ function handoffWakePrompt(sub: Subscription): string {
   return [
     `The step you handed the human on your tab is no longer waiting (cast browser subscription ${sub.id}): they clicked Continue, it timed out, or the tab went away.`,
     "",
-    `1. See which: \`cast browser handoff --status\` says how it ended, and \`${sub.read}\` shows where the page is now.`,
+    `1. See which: \`cast browser${destinationFlags()} handoff --status\` says how it ended, and \`${sub.read}\` shows where the page is now.`,
     `2. ${sub.note ? `Carry on: ${sub.note}` : "Carry on with the work that needed them."}`,
   ].join("\n");
 }
