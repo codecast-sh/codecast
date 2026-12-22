@@ -41,7 +41,7 @@ When the huddle ends, a digest lands where it was held: a message in the channel
 
 ![A huddle digest in #eng: a summary of what was agreed, with links to the transcript and the call page](/documentation/calls/digest.webp "The digest a huddle leaves in its channel.")
 
-The **Calls** page lists every huddle and voice note you can open, live ones first, with a filter for calls with video. Click one to open its page: the summary, the action items and the whole transcript, plus the video if it was recorded. **Record a voice note** at the top records just your microphone; a voice note starts private to you, and you can share it into a team from its page.
+The **Calls** page lists every huddle and voice note you can open, live ones first, with a filter for calls with video. Click one to open its page: the summary, the action items and the whole transcript, plus the video if it was recorded. **Record a voice note** at the top records just your microphone, after asking whether everyone in the room knows you're recording. You can read a voice note, and so can a teammate it names by voice, which happens only for teammates who turned on voice recognition. The control at the top of its page shows who can open it: **Only you** takes those teammates out, and picking a team shares it with that team.
 
 ## Agents and calls
 

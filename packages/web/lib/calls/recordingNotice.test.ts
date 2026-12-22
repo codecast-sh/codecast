@@ -65,4 +65,10 @@ describe("watchNotice", () => {
     expect(await watchNotice(fakeConvex({ states: ["pending"] }), "t3", "h1", fast)).toBe(false);
     expect(untoldIds).toEqual(["t1", "t2", "t3"]);
   });
+  test("with no connection, an announcement or a status check that never answers still marks it untold", async () => {
+    const never = () => new Promise<any>(() => {});
+    expect(await watchNotice(fakeConvex({ announce: never }), "t1", "h1", fast)).toBe(false);
+    expect(await watchNotice({ query: never, mutation: async () => ({ posted: true }) }, "t2", "h1", fast)).toBe(false);
+    expect(untoldIds).toEqual(["t1", "t2"]);
+  });
 });
