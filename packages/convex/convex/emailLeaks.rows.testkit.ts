@@ -400,7 +400,7 @@ export class Analysis {
       return null;
     }
     if (ts.isArrayLiteralExpression(e)) {
-      return joinV(...e.elements.map((x) => (ts.isSpreadElement(x) ? this.verdict(x.expression, d) : this.hold(this.verdict(x, d)))));
+      return joinV(...e.elements.map((x) => (ts.isSpreadElement(x) ? this.verdict(x.expression, d) : this.verdict(x, d))));
     }
     if (ts.isObjectLiteralExpression(e)) {
       return joinV(...e.properties.map((p) => {
@@ -592,7 +592,15 @@ export class Analysis {
       const local = this.localFunctions(c.text);
       if (local) return this.verdictOfLocal(c.text, local, d);
       const target = this.functionNamed(c.text);
-      if (target && this.depth + depth < MAX_DEPTH + 4) return this.verdictOfFunction(target.node, target.src);
+      if (target && this.depth + depth < MAX_DEPTH + 4) {
+        // Called with a row, its parameter is that row: `pick(roster, handle)` of `(list, h) => list.find(...)` hands one back.
+        const seeds = e.arguments.map((a): Seed => (this.rowArg(a) ? this.seedOf(a) : { v: null }));
+        if (seeds.some((x) => x.v) && ts.isFunctionLike(target.node)) {
+          const sub = new Analysis(this.tree, target.src, this.fields, this.depth + depth + 1, target.node, undefined, seeds);
+          return joinV(...returnsOf(target.node as ts.FunctionLikeDeclaration).map((r) => sub.verdict(r)));
+        }
+        return this.verdictOfFunction(target.node, target.src);
+      }
     }
     return null;
   }
@@ -662,7 +670,7 @@ export class Analysis {
     if (ts.isIdentifier(cb)) return this.verdictOfNamedCallback(cb.text, recv, depth);
     if (!(ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) return this.verdict(recv, depth + 1) ? "U" : null;
     const outs = returnsOf(cb).map((r) => this.verdict(r, depth + 1));
-    return this.hold(joinV(...outs));
+    return joinV(...outs);
   }
 
   /** The functions a name stands for when it is declared inside the unit (`const load = async (id) => ...`, `function load(id) {...}`), or null. */
@@ -684,6 +692,13 @@ export class Analysis {
     const v = joinV(...fns.flatMap((f) => returnsOf(f)).map((r) => this.verdict(r, depth + 1)));
     this.localBusy.delete(name);
     return v;
+  }
+
+  /** A row or a list of rows, or an object or array spelled out here that holds one. A variable that only holds one somewhere is too vague. */
+  private rowArg(a: ts.Expression): boolean {
+    if (ts.isSpreadElement(a)) return false;
+    const v = this.verdict(a);
+    return v === "R" || (v === "H" && (ts.isObjectLiteralExpression(unwrap(a)) || ts.isArrayLiteralExpression(unwrap(a))));
   }
 
   private seedOf(a: ts.Expression): Seed {
@@ -710,7 +725,8 @@ export class Analysis {
     this.leakMemo.set(key, false); // a call cycle leaks what the rest of it leaks
     const sub = new Analysis(this.tree, src, this.fields, this.depth + depth + 1, fn, undefined, seeds);
     const row = (e: ts.Expression) => sub.verdict(e) !== null;
-    let leak = returnsOf(fn).some(row);
+    // What it returns is the caller's business: verdictOfCall seeds the call the same way and follows the result.
+    let leak = false;
     const walk = (n: ts.Node) => {
       if (leak) return;
       if ((ts.isSpreadElement(n) || ts.isSpreadAssignment(n)) && row(n.expression)) leak = true;
@@ -740,12 +756,12 @@ export class Analysis {
     if (local) {
       // The callback's parameter is the receiver's element: it is known only when its own type says so.
       if (recvV && !local.every((f) => this.paramTakesRow(f, 0, this.src))) return "U";
-      return this.hold(this.verdictOfLocal(name, local, depth));
+      return this.verdictOfLocal(name, local, depth);
     }
     const target = this.functionNamed(name);
     if (target && ts.isFunctionLike(target.node) && this.depth + depth < MAX_DEPTH + 4) {
       const sub = new Analysis(this.tree, target.src, this.fields, this.depth + depth + 1, target.node, undefined, [{ v: recvV === "H" ? "R" : recvV }]); // a list that holds rows (the map of a get) has a row for each element
-      return this.hold(joinV(...returnsOf(target.node as ts.FunctionLikeDeclaration).map((r) => sub.verdict(r))));
+      return joinV(...returnsOf(target.node as ts.FunctionLikeDeclaration).map((r) => sub.verdict(r)));
     }
     return recvV ? "U" : null;
   }
@@ -769,11 +785,7 @@ export class Analysis {
     const args = [...(call.arguments ?? [])];
     // A row or a list of rows, or an object or array spelled out here that holds one. A variable that only holds
     // one somewhere (a scope, a roster object) is too vague to say a call takes the row.
-    const isRow = (a: ts.Expression) => {
-      if (ts.isSpreadElement(a)) return false;
-      const v = this.verdict(a);
-      return v === "R" || (v === "H" && (ts.isObjectLiteralExpression(unwrap(a)) || ts.isArrayLiteralExpression(unwrap(a))));
-    };
+    const isRow = (a: ts.Expression) => this.rowArg(a);
     const rowAt = args.map((a, i) => (isRow(a) ? i : -1)).filter((i) => i >= 0);
     const callee = unwrap(call.expression);
     const recvRow = ts.isPropertyAccessExpression(callee) && this.verdict(callee.expression) === "R";
