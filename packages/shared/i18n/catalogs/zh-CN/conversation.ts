@@ -117,4 +117,6 @@ export const conversationZhCN: Record<string, string> = {
   "{count} hidden": "已隐藏 {count} 个",
   "Search {count} models…": "搜索 {count} 个模型…",
   "No models match \"{search}\"": "没有匹配“{search}”的模型",
+  "Can't hide the model in use": "无法隐藏正在使用的模型",
+  "Can't hide your default": "无法隐藏你的默认模型",
 };
