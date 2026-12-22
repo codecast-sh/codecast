@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
 import { readHosts, writeHosts, type CloudHost } from "../browser/cloudHost";
-import { parseHostAwsHeaders, registerHostLoginsCommand, type HostLoginsDeps } from "./logins";
+import { HOST_AWS_COMMAND, parseHostAws, registerHostLoginsCommand, type HostLoginsDeps } from "./logins";
 
 let dir: string, prev: string | undefined, prevHome: string | undefined;
 const legacy: CloudHost = { id: "i-old", provider: "aws", region: "us-west-2", user: "ubuntu", keyPath: "/k", address: "1.1.1.1" };
@@ -26,7 +27,7 @@ afterEach(() => {
 });
 
 const SERVER = Date.parse("2026-12-22T20:00:00Z");
-let deps: HostLoginsDeps = { hostProfiles: async () => null, serverTime: async () => SERVER };
+let deps: HostLoginsDeps = { hostAws: async () => null, serverTime: async () => SERVER };
 
 async function cast(...args: string[]): Promise<string[]> {
   const out: string[] = [];
@@ -59,7 +60,7 @@ describe("cast hosts logins (#99)", () => {
 describe("cast hosts logins --aws-profile", () => {
   beforeEach(() => {
     process.exitCode = 0;
-    deps = { hostProfiles: async () => ["default", "wake", "admin"], serverTime: async () => SERVER };
+    deps = { hostAws: async () => ({ names: ["default", "wake", "admin"], own: [] }), serverTime: async () => SERVER };
     fs.mkdirSync(path.join(dir, ".aws"));
     fs.writeFileSync(path.join(dir, ".aws", "credentials"), ["default", "wake", "push"].map((n) => `[${n}]\naws_access_key_id = I${n}\naws_secret_access_key = SECRET${n}\n`).join("\n"));
   });
@@ -90,7 +91,7 @@ describe("cast hosts logins --aws-profile", () => {
   });
 
   test("a host that does not answer is described from this machine's own folder, and says so", async () => {
-    deps.hostProfiles = async () => null;
+    deps.hostAws = async () => null;
     const said = (await cast("i-old", "--aws-profile", "wake")).join("\n");
     expect(said).toContain("It loses: push (i-old did not answer");
   });
@@ -111,7 +112,30 @@ describe("cast hosts logins --aws-profile", () => {
     expect(readHosts()[0].logins).toBeUndefined();
   });
 
-  test("the host's profile names come from section headers, past any login banner", () => {
-    expect(parseHostAwsHeaders("Welcome [root]\n== credentials\n[default]\n[wake]\n== config\n[default]\n[profile push]\n[sso-session x]\n").sort()).toEqual(["default", "push", "wake"]);
+  test("--aws-profile default says it once", async () => {
+    const said = (await cast("i-old", "--aws-profile", "default")).join("\n");
+    expect(said).toContain("i-old will hold only default.\n");
+    expect(said).not.toContain("also as default");
+  });
+
+  test("a host with a file no laptop pushed is not promised a change it will refuse", async () => {
+    deps.hostAws = async () => ({ names: ["default"], own: ["~/.aws/config"] });
+    const said = (await cast("i-old", "--aws-profile", "wake")).join("\n");
+    expect(said).toContain("would keep its ~/.aws as it is: ~/.aws/config there is its own file");
+    expect(said).not.toContain("will hold only");
+  });
+
+  test("the command run on the host reads names, own files and nothing secret, past any login banner", () => {
+    const read = () => { const r = spawnSync("sh", ["-c", `echo "Welcome [root]"; ${HOST_AWS_COMMAND}`], { encoding: "utf-8", env: { ...process.env, HOME: dir } }); return { raw: r.stdout, ...parseHostAws(r.stdout) }; };
+    fs.writeFileSync(path.join(dir, ".aws", "config"), "[default]\nregion = x\n[profile far]\n[sso-session y]\n");
+    const r = read();
+    expect(r.raw).not.toContain("SECRET");
+    expect(r.names.sort()).toEqual(["default", "far", "push", "wake"]);
+    expect(r.own).toEqual(["~/.aws/credentials", "~/.aws/config"]);
+    fs.mkdirSync(path.join(dir, ".codecast"));
+    fs.writeFileSync(path.join(dir, ".codecast", "agent-auth-origin.json"), JSON.stringify({ files: { "~/.aws/credentials": "D" } }));
+    expect(read().own).toEqual(["~/.aws/config"]);
+    fs.rmSync(path.join(dir, ".aws"), { recursive: true });
+    expect(read()).toMatchObject({ names: [], own: [] });
   });
 });

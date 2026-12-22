@@ -451,7 +451,7 @@ export const OS_ONLY_COMMANDS: Record<string, string> = {
   "powershell.exe": "Windows", "cmd.exe": "Windows", "clip.exe": "Windows", wslpath: "Windows (WSL)", "wsl.exe": "Windows",
 };
 
-function settleHome(ledger: ParityLedger, plan: EnvPlan, home: ReadyHostHomeReport, cloudId: string): void {
+export function settleHome(ledger: ParityLedger, plan: EnvPlan, home: ReadyHostHomeReport, cloudId: string): void {
   // Config: the mirror throws when it cannot write; the probe checks each file.
   for (const i of ledger.all()) if (i.area === "config" && i.status === "planned") ledger.settle(i.key, "carried");
 
@@ -464,6 +464,8 @@ function settleHome(ledger: ParityLedger, plan: EnvPlan, home: ReadyHostHomeRepo
       if (!logins.pushed) ledger.settle(key, "failed", { reason: logins.reason ?? "the login bundle was not sent" });
       else if (logins.kept.some((k) => k.includes(id))) ledger.settle(key, "present", { detail: "the host's copy is newer and was kept" });
       else if (logins.kept.includes(`${remotePath} host-owned`)) ledger.settle(key, "present", { detail: "the host's own copy, never pushed from this laptop, was kept" });
+      else if (logins.kept.includes(`${remotePath} host-profile`)) ledger.settle(key, "present", { detail: "the host has its own AWS profiles, set on another machine, and kept them" });
+      else if (logins.kept.includes(`${remotePath} pair-kept`)) ledger.settle(key, "failed", { reason: "not sent: the host's other ~/.aws file is its own, and the two only change together" });
       else if (errors.has(remotePath)) ledger.settle(key, "failed", { reason: errors.get(remotePath)! });
       else ledger.settle(key, "carried");
     }

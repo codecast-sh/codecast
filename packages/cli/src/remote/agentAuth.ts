@@ -439,6 +439,8 @@ export function hostLoginSetting(current: HostLogins | undefined, o: { off?: str
 export function keptLoginNote(kept: string): string {
   const owned = /^(.*) host-owned$/.exec(kept);
   if (owned) return `${owned[1]} kept: the host's own file, never pushed from this laptop (remove it there to let this laptop's login replace it)`;
+  const pair = /^(.*) pair-kept$/.exec(kept);
+  if (pair) return `${pair[1]} not sent: the host's other ~/.aws file is its own, and the two only change together`;
   const pinned = /^(.*) host-profile$/.exec(kept);
   if (pinned) return `${pinned[1]} kept: the host was given its own AWS profiles by a newer change on another machine (cast hosts logins <host> shows and changes this machine's setting)`;
   return `${kept} — the host's copy is newer; run codex login on this machine to re-own the grant`;

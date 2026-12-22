@@ -358,7 +358,8 @@ def main():
                     # No laptop ever pushed it: the host's own, as below.
                     own = [f["path"] for f in aws if os.path.lexists(home_path(f["path"])) and (not device_id or not owners.get(f["path"]))]
                     if own:
-                        kept.extend("%s:host-owned" % rel for rel in own)
+                        # The two only change together, so the other one stays as well, and says so.
+                        kept.extend("%s:%s" % (f["path"], "host-owned" if f["path"] in own else "pair-kept") for f in aws)
                     elif aws or mine["profiles"] is None:
                         if not all(isinstance(f.get("content"), str) for f in aws):
                             raise ValueError("content is not a string")
@@ -368,7 +369,8 @@ def main():
                             if device_id:
                                 owners[f["path"]] = device_id
                 except Exception as e:
-                    errors.append("~/.aws:%s" % e)
+                    # By file, as below: the laptop's report looks each one up by its path.
+                    errors.extend("%s:%s" % (rel, e) for rel in ([f["path"] for f in aws] or ["~/.aws"]))
         for f in files:
             try:
                 rel = f.get("path")
