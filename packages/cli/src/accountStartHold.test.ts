@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
+import { recordAccountStart, refusedStart } from "./accountStartHold.js";
 import { accountSourcePrefix, startAccountProblem, writeAccountToken } from "./ccAccounts.js";
 import { codecastPath } from "./codecastDir.js";
 import { isolatedStartOf, isolatedWorktree, recordIsolatedStart } from "./isolatedStart.js";
+import { PendingDeliveryHeldError } from "./pendingDeliveryAdmission.js";
 import { BLANK_START_HOLD_RECHECK_MS, BlankStartHoldError } from "./terminalHold.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { cutDaemon } from "./test-helpers/cutDaemon.js";
@@ -36,26 +38,36 @@ const spawnArgs = (account: string, more: object = {}) => ({
   cc_account: account, cc_account_required: true, ...more,
 });
 
-async function daemon(opts: { live?: object; worktree?: () => object } = {}) {
+async function daemon(opts: { live?: object; worktree?: () => object | Promise<object> } = {}) {
   const typed: string[] = [];
   const panes: string[] = [];
   const errors: string[] = [];
   const reports: Array<{ id: string; error?: string }> = [];
   const claims: string[] = [];
+  const cleared: string[] = [];
+  const results: Record<string, unknown> = {};
   const cut = await cutDaemon([
     "startFreshSessionForDelivery", "launchBlankAgentPane", "blankLaunchAccount", "executeCommandBatch", "executeRemoteCommand",
     "forgetProcessedCommand", "primeCommandClaims", "takePrimedClaim", "agentSwitchConversationId", "sessionStartConversationId",
-    "refusedStartRun", "SAFE_ARG_RE", "buildBlankLaunchArgs", "sanitizeBinaryArgs", "validatePath", "getInitialManagedSessionId",
+    "refusedStartRun", "SAFE_ARG_RE", "buildBlankLaunchArgs", "sanitizeBinaryArgs", "validatePath", "getInitialManagedSessionId", "startedSessionGuard",
   ], {
     processedCommandIds: new Set(), processedPollCommandIds: new Set(), DETACHED_COMMANDS: new Set(), OUTCOME_LOGGED_COMMANDS: new Set(),
     primedClaims: new Map(), pendingAgentSwitches: new Map(), pendingSessionStarts: new Map(), startedSessionTmux: new Map(),
     CONFIG_DIR: codecastPath("."), TMUX_SIZE_ARGS: [], activeConfig: null, claudeSdkBackend: null,
     log: () => {}, logDelivery: () => {}, logConvexFailure: () => {}, commandLogContext: () => "", dropClaim: () => {}, holdClaim: () => {},
-    cloudAgents: { start: async () => null }, refuseMissingAgent: async () => undefined, stableLaunchOptions: () => null,
+    cloudAgents: { start: async () => null, forConversation: () => null }, refuseMissingAgent: async () => undefined, stableLaunchOptions: () => null,
     launchScopeRefusal: () => null, claudeProfileLaunchFor: async () => null, hasTmux: () => true, isRemoteDevice: () => false,
     teardownConversationBackendsLive: async () => ({}), replyStreamFragment: async () => "", waitingLaunchPrompt: async () => null,
     markLaunched: () => {}, disclaimPrefix: () => "", chooseClaudeBackend: () => "tmux", ensureStableHookForLaunch: () => {},
     setTmuxSessionOption: async () => {}, stampCodexPaneAccount: async () => {}, touchHostActivity: () => {}, discoverAndLinkSession: async () => {},
+    USER_RESUME: {}, STARTED_SESSION_BOOT_WINDOW_MS: 120_000, mayReconstituteResumeTranscript: () => true, claudeProfileProblem: async () => undefined, folderFetchFailures: { forgetConversation: () => {} },
+    backendSwitchHeld: () => false, cancelBackendSwitch: async () => {}, killConversationBackends: async () => ({ result: "killed" }),
+    resumeInFlight: new Map(), conversationResumeFailures: new Map(), restartingSessionIds: new Map(), resumeFatalReasons: new Map(),
+    CONVERSATION_RESUME_MAX_FAILURES: 3, CONVERSATION_RESUME_COOLDOWN_MS: 60_000, readTitleCache: () => ({}),
+    resumeOrRepair: async (_: string, resume: () => Promise<boolean>, repair: () => Promise<boolean>) => ((await resume()) || (await repair()) ? "resumed" : null),
+    resolveResumeCwdOrRefuse: async () => repo, clearConversationDeliveryAndResumeState: async (id: string) => { cleared.push(id); },
+    // No transcript of the session is here, and the server has none to rebuild it from.
+    autoResumeSession: async () => false, repairAndResumeSession: async () => false,
     registerManagedStartedSession: () => {}, ensureManagedSessionHeartbeat: () => {},
     freshDeliveryStartVerdict: async () => ({ kind: "start" }),
     findLiveTmuxForConversation: async () => opts.live ?? null,
@@ -66,9 +78,9 @@ async function daemon(opts: { live?: object; worktree?: () => object } = {}) {
     placeFreshDeliverySession: () => ({ kind: "ok", cwd: repo }),
     // The command was reported when it was refused, so the server grants it to nobody again.
     requestCommandClaim: async (_site: string, _token: string, id: string) => { claims.push(id); return { claimed: false, reason: "already_executed" }; },
-    postCommandResult: async (_site: string, _token: string, id: string, _result?: string, error?: string) => { reports.push({ id, error }); },
+    postCommandResult: async (_site: string, _token: string, id: string, result?: string, error?: string) => { reports.push({ id, error }); results[id] = result && JSON.parse(result); },
     createWorktree: async (_root: string, name: string) => {
-      const made = opts.worktree?.() ?? { worktreeName: name, worktreeBranch: name, worktreePath: path.join(repo, ".worktrees", name), portIndex: 7 };
+      const made = (await opts.worktree?.()) ?? { worktreeName: name, worktreeBranch: name, worktreePath: path.join(repo, ".worktrees", name), portIndex: 7 };
       if ("worktreePath" in made) mkdirSync(made.worktreePath as string, { recursive: true });
       return made;
     },
@@ -84,11 +96,22 @@ async function daemon(opts: { live?: object; worktree?: () => object } = {}) {
     },
   });
   return {
-    typed, panes, errors, reports, claims,
+    typed, panes, errors, reports, claims, cleared, results, restarting: cut.restartingSessionIds as Map<string, number>,
     deliver: () => cut.startFreshSessionForDelivery(conv) as Promise<{ tmuxSession: string; worktreePath?: string } | null>,
     start: async (id: string, args: object) => {
       cut.primedClaims.set(id, Promise.resolve({ claimed: true }));
       await cut.executeCommandBatch([{ id, command: "start_session", args: JSON.stringify(args) }], { convex_url: "https://x.convex.cloud", auth_token: "t" }, "TEST");
+    },
+    blank: () => cut.launchBlankAgentPane({ conversationId: conv, agentType: "claude", cwd: repo, config: null }) as Promise<unknown>,
+    /** The commands a Restart or a resume of the conversation sends (conversations.ts enqueueKillAndResume, daemonCommandUtils.ts). */
+    resume: async (id: string, more: object = {}, kill = true) => {
+      const target = { conversation_id: conv, session_id: SESSION };
+      const cmds = [
+        ...(kill ? [{ id: `${id}-kill`, command: "kill_session", args: JSON.stringify({ ...target, cause: "restart" }) }] : []),
+        { id, command: "resume_session", args: JSON.stringify({ ...target, project_path: repo, agent_type: "claude_code", ...more }) },
+      ];
+      for (const cmd of cmds) cut.primedClaims.set(cmd.id, Promise.resolve({ claimed: true }));
+      await cut.executeCommandBatch(cmds, { convex_url: "https://x.convex.cloud", auth_token: "t" }, "TEST");
     },
   };
 }
@@ -178,6 +201,37 @@ describe("the first message of a spawn refused for its account", () => {
     expect(d.panes).toHaveLength(1);
   });
 
+  test("runs the saved start once when a second message comes while it is starting", async () => {
+    const starting = Promise.withResolvers<void>();
+    const go = Promise.withResolvers<void>();
+    let worktrees = 0;
+    const d = await daemon({ worktree: async () => {
+      const name = `w${++worktrees}`;
+      starting.resolve();
+      if (worktrees === 1) await go.promise;
+      return { worktreeName: name, worktreeBranch: name, worktreePath: path.join(repo, name), portIndex: worktrees };
+    } });
+    await d.start("cmd-1", spawnArgs("late", { isolated: true, worktree_name: "w" }));
+    signIn("late");
+    const first = d.deliver();
+    await starting.promise;
+    const second = await d.deliver().then(() => null, (e) => e);
+    go.resolve();
+    expect((await first)?.worktreePath).toBe(path.join(repo, "w1"));
+    expect(worktrees).toBe(1);
+    expect(d.panes).toEqual([path.join(repo, "w1")]);
+    expect(second).toBeInstanceOf(PendingDeliveryHeldError);
+  });
+
+  test("leaves no saved start once it is delivered", async () => {
+    const d = await daemon();
+    await d.start("cmd-1", spawnArgs("late"));
+    expect(refusedStart(conv)?.id).toBe("cmd-1");
+    signIn("late");
+    await d.deliver();
+    expect(refusedStart(conv)).toBeNull();
+  });
+
   test("goes to a live session the conversation already has", async () => {
     const live = { tmuxSession: "cc-claude-live" };
     const d = await daemon({ live });
@@ -194,12 +248,64 @@ describe("the first message of a spawn refused for its account", () => {
   });
 });
 
+describe("a restart of a spawn refused for its account", () => {
+  const isolated = () => spawnArgs("late", {
+    isolated: true, worktree_name: "fix-login", model: "opus",
+    definition: { name: "reviewer", description: "Reviews", system_prompt: "Review only.", disallowed_tools: ["Bash", "Write"] },
+  });
+  const routes: Array<[string, object, boolean]> = [
+    ["Restart and cast restart", {}, true],
+    ["cast restart --repair", { force_reconstitute: true }, true],
+    ["cast resume", {}, false],
+  ];
+
+  for (const [route, more, kill] of routes) {
+    test(`${route}, before it is signed in: says why, starts nothing and keeps the saved start`, async () => {
+      const d = await daemon();
+      await d.start("cmd-1", isolated());
+      // More often than the resume path takes failures before it stops trying.
+      for (const id of ["cmd-2", "cmd-3", "cmd-4", "cmd-5"]) {
+        await d.resume(id, more, kill);
+        expect(d.reports.at(-1)).toEqual({ id, error: expect.stringMatching(/^no saved account named "late" on this machine/) });
+      }
+      expect(d.panes).toEqual([]);
+      expect(d.restarting.size).toBe(0);
+      expect(refusedStart(conv)?.id).toBe("cmd-1");
+      signIn("late");
+      await d.resume("cmd-6", more, kill);
+      expect(d.panes).toEqual([path.join(repo, ".worktrees", "fix-login")]);
+    });
+
+    test(`${route}, once it is signed in: runs the saved start`, async () => {
+      const d = await daemon();
+      await d.start("cmd-1", isolated());
+      signIn("late");
+      await d.resume("cmd-2", more, kill);
+      expect(d.panes).toEqual([path.join(repo, ".worktrees", "fix-login")]);
+      expect(d.typed).toEqual([expect.stringContaining(accountSourcePrefix("late"))]);
+      expect(d.typed[0]).toMatch(/--model '?opus/);
+      expect(d.typed[0]).toContain("'--disallowedTools' 'Bash' 'Write'");
+      expect(d.reports.slice(-2)).toEqual([{ id: "cmd-1", error: undefined }, { id: "cmd-2", error: undefined }]);
+      expect(d.results["cmd-2"]).toEqual({ started_fresh: true, tmux_session: expect.stringMatching(/^cc-claude-/) });
+      expect(d.cleared).toEqual([conv]); // so a message that was held or gave up goes to the new pane
+      expect(d.restarting.size).toBe(0);
+      expect(refusedStart(conv)).toBeNull();
+    });
+  }
+
+  test("a conversation no start was refused for still restarts blank", async () => {
+    const d = await daemon();
+    await d.resume("cmd-1");
+    expect(d.panes).toEqual([repo]);
+    expect(d.results["cmd-1"]).toMatchObject({ started_fresh: true });
+  });
+});
+
 describe("the saved start", () => {
   const file = () => codecastPath("refused-account-starts.json");
   const saved = () => JSON.parse(readFileSync(file(), "utf8"));
 
   test("is kept, readable by its owner only, however old it is, until a start goes ahead", async () => {
-    const { recordAccountStart, refusedStart } = await import("./accountStartHold.js");
     const now = Date.now;
     const old = `${conv}old`;
     const args = JSON.stringify(spawnArgs("nope"));
@@ -217,6 +323,14 @@ describe("the saved start", () => {
     recordAccountStart(old, null);
     expect(Object.keys(saved())).not.toContain(old);
     expect(saved()[conv].id).toBe("cmd-1");
+  });
+
+  test("is forgotten when a blank pane of the conversation opens", async () => {
+    const d = await daemon();
+    await d.start("cmd-1", spawnArgs("nope"));
+    await d.blank();
+    expect(d.panes).toEqual([repo]);
+    expect(refusedStart(conv)).toBeNull();
   });
 
   test("is forgotten when a later start goes ahead without requiring the account", async () => {
