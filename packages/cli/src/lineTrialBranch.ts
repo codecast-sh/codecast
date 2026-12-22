@@ -104,6 +104,17 @@ export function runHandsVia(post: (route: string, body: Record<string, unknown>)
   };
 }
 
+/** The processes in `tree` and the live sessions they work for, reading only; throws while one of those sessions is working. */
+export async function treeAtWork(tree: string, hands?: RunHands) {
+  const busy = processesIn(tree);
+  if (!busy.length) return { busy, owners: new Map() as ReturnType<typeof ownersOf>, live: [] };
+  const owners = ownersOf(busy.map((p) => p.pid));
+  const live = hands ? await hands.live([...new Set([...owners.values()].map((o) => o.session))]) : [];
+  const working = live.filter((h) => h.working);
+  if (working.length) throw new Error(`${tree} has a session still working in it (${working.map((h) => h.id.slice(0, 7)).join(", ")}). Let it finish or kill it, then start the run again.`);
+  return { busy, owners, live };
+}
+
 /**
  * Nothing may still be at work in an earlier run's worktree when it is set
  * aside. A hand left there keeps writing to the path, and a worktree rebuilt
@@ -122,12 +133,9 @@ export function runHandsVia(post: (route: string, body: Record<string, unknown>)
  * tree after that refuses too.
  */
 async function clearTree(tree: string, hands?: RunHands, waitMs = 15_000): Promise<void> {
-  let busy = processesIn(tree);
+  const { owners, live, ...found } = await treeAtWork(tree, hands);
+  let { busy } = found;
   if (!busy.length) return;
-  const owners = ownersOf(busy.map((p) => p.pid));
-  const live = hands ? await hands.live([...new Set([...owners.values()].map((o) => o.session))]) : [];
-  const working = live.filter((h) => h.working);
-  if (working.length) throw new Error(`${tree} has a session still working in it (${working.map((h) => h.id.slice(0, 7)).join(", ")}). Let it finish or kill it, then start the run again.`);
   let left = 0;
   for (const h of live) {
     const its = busy.filter((p) => owners.get(p.pid)?.session === h.id);
