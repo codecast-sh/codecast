@@ -34,7 +34,7 @@
 //           and the lease went to the next in line: nothing landed, the place in line is kept in $run_dir for the graph
 //   exit 5  handed to the role behind the run: its merge is off, so the role merges the change itself (by design: a
 //           Release Captain's hands leave the merge to the Captain); the last line names the role
-//   exit 7  (no pull request) CI red twice on the landing, with the repository's landing gate on (landingCi.ts), or a
+//   exit 7  (no pull request) with the landing gate on, a quick test (quickTests.ts) or CI twice (landingCi.ts) red, or a
 //           red marker a batch ahead in line left for this landing (landBatch.ts): the last line is the brief, also the
 //           task's blocker
 //
@@ -459,7 +459,8 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
       // With the landing gate on, the landings behind this one go with it, judged by CI before any step goes out (landSplit.ts).
       let top = tip, batch: StackedMate[] = [], names = "";
       if (pr === null) {
-        const judged = await judgeLanding({ batching: !unleased, gate, post: args.post, repository: args.repository, exec, at, into, onto, tip, unmarked, runId: args.runId, task: process.env.task_id, log, ci: args.landingCi, runDir, requeue: () => lease.requeue?.(tokenFile) });
+        const judged = await judgeLanding({ batching: !unleased, gate, post: args.post, repository: args.repository, exec, at, into, onto, tip, unmarked, runId: args.runId, task: process.env.task_id, log, ci: args.landingCi, runDir, requeue: () => lease.requeue?.(tokenFile),
+          step: (name, run, mine) => stepWatch.run(name, (env, onChild) => runStep(run, at, log, env, (c) => { onChild(c); mine(c); })) });
         if ("code" in judged) return await fail(judged.code, judged.line);
         ({ top, stacked: batch, names } = judged);
         if (latest() !== onto) { log(`${into} moved while CI ran on ${short(top)}; onto it again`); continue; }
