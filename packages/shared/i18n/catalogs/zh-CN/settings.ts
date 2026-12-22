@@ -34,6 +34,7 @@ export const settingsZhCN: Record<string, string> = {
   "Reading aloud": "正在朗读",
   "Not during a huddle": "通话期间无法朗读",
   "Not while dictating": "听写时无法朗读",
+  "Not while the microphone is in use": "麦克风使用中无法朗读",
   "Read aloud limit reached for today": "今天的朗读额度已用完",
   "Press Read aloud once to allow sound": "请先点一次“朗读”以允许播放声音",
   "Nothing to read in this message": "这条消息没有可朗读的内容",
