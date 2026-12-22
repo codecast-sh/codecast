@@ -56,6 +56,16 @@ describe("padded slots and style rows spend from the workbook's budget", () => {
     expect(tables[0].lookRows?.length).toBe(74);
   });
 
+  test("unstyled cells spend their padding too, with no style row to stop the sheet first", async () => {
+    const xml = `<sheetData>${Array.from({ length: 5_000 }, (_, i) => `<row r="${i + 1}"><c r="CV${i + 1}"><v>1</v></c></row>`).join("")}</sheetData>`;
+    const { tables } = await readXlsxPreview(workbookOf([{ name: "A", xml }]), { ...limits, slots: 10_000 });
+    // A row takes 100 slots, 99 of padding and one for the row, so the hundredth row takes the last one.
+    expect(tables[0].grid.length).toBe(100);
+    expect(tables[0].grid.every((r) => r.length === 100 && r[99] === "1")).toBe(true);
+    expect(tables[0].rows).toBe(5_000);
+    expect(tables[0].lookRows).toBeUndefined();
+  });
+
   test("a wide, sparse workbook still opens whole, and one past the budget says what it left out", async () => {
     // A value in column A and another in CV, both styled: a row takes 134 slots (99 of padding, 34 of style, one for the row).
     const wide = (name: string, rows: number) => ({
