@@ -613,6 +613,8 @@ export const getTeamMembers = query({
           working_days: m.working_days,
           daemon_last_seen: user.daemon_last_seen,
           github_username: user.github_username,
+          // Whether they hide it: a roster's mention handle for them is built from their id then, not the address.
+          hide_email: user.hide_email === true ? true : undefined,
           github_avatar_url: user.github_avatar_url,
           title: user.title,
           bio: user.bio,

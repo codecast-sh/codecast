@@ -370,7 +370,7 @@ async function orgPersonRow(user: any, uid: Id<"users">, userId: Id<"users">, me
   return {
     user_id: uid,
     name: user.name ?? await namer.name(user),
-    handle: memberHandle({ github_username: user.github_username, name: user.name, is_bot: user.is_bot, email: await namer.address(user) }) ?? undefined,
+    handle: memberHandle(user) ?? undefined,
     image: user.image ?? undefined,
     role: membershipById.get(uid.toString())?.role ?? "member",
     is_me: uid.toString() === userId.toString(),

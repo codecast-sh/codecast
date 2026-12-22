@@ -1554,7 +1554,7 @@ export const teammateHandles = internalQuery({
     const out: Record<string, string | null> = {};
     for (const id of args.user_ids) {
       const u = await ctx.db.get(id);
-      out[id] = u ? memberHandle({ github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot, hide_email: u.hide_email }) : null;
+      out[id] = u ? memberHandle({ _id: u._id, github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot, hide_email: u.hide_email }) : null;
     }
     return out;
   },
@@ -1643,7 +1643,7 @@ export const mapSlackPerson = mutation({
         const hit = (await teamRoster(ctx, args.team_id)).find((u: any) =>
           !u.is_bot && (
             u._id.toString() === args.teammate_ref ||
-            (memberHandle({ github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot, hide_email: u.hide_email }) ?? "").toLowerCase() === ref ||
+            (memberHandle({ _id: u._id, github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot, hide_email: u.hide_email }) ?? "").toLowerCase() === ref ||
             (u.email ?? "").toLowerCase() === ref ||
             (u.name ?? "").toLowerCase() === ref));
         if (!hit) chatFail("NOT_FOUND", `No teammate matches ${args.teammate_ref}`);
@@ -2958,7 +2958,7 @@ export const pushContext = internalQuery({
       if (typeof ref !== "string") continue;
       const u = await ctx.db.get(ref as Id<"users">);
       if (!u) continue;
-      const handle = memberHandle({ github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot, hide_email: u.hide_email });
+      const handle = memberHandle({ _id: u._id, github_username: u.github_username, email: u.email, name: u.name, is_bot: u.is_bot, hide_email: u.hide_email });
       if (!handle) continue;
       const rows = await ctx.db
         .query("slack_users")
