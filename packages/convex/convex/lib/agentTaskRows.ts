@@ -35,9 +35,11 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   if ("originating_conversation_id" in patch) {
     patch = { ...patch, hosted_home: await hostedHomeStamp(ctx, patch.originating_conversation_id) };
   }
-  // A claim can be lost before the shell starts. Only evidence of a run or
-  // disabling the watch closes the outage, even if the owner already read it.
-  if (task.watch_alert_id && (patch.last_run_at || patch.last_precheck_skip_at || patch.last_run_session_uuid || ("watch" in patch && !patch.watch))) {
+  // A lost claim still owes this firing. A recorded run or a deliberate
+  // stop closes the outage, so a restart can alert independently.
+  const next = { ...task, ...patch };
+  const stopped = !next.watch || next.status === "paused" || triggerSpent(next.status);
+  if (task.watch_alert_id && (stopped || patch.last_run_at || patch.last_precheck_skip_at || patch.last_run_session_uuid)) {
     const alert = await ctx.db.get(task.watch_alert_id);
     if (alert && !alert.read) await ctx.db.patch(alert._id, { read: true });
     patch = { ...patch, watch_alert_id: undefined };
@@ -45,8 +47,7 @@ export async function patchTask(ctx: TaskCtx, task: Doc<"agent_tasks">, patch: R
   await ctx.db.patch(task._id, patch);
   if (task.originating_conversation_id) await refreshArmedTriggerKind(ctx, task.originating_conversation_id);
   // A run session the schedule now names as its last: the schedule's link must never dangle (a temporary session is made permanent).
-  if (patch.last_run_conversation_id) await makePermanent(ctx, patch.last_run_conversation_id, triggerSpent({ ...task, ...patch }.status) ? "task" : "schedule");
-  const next = { ...task, ...patch };
+  if (patch.last_run_conversation_id) await makePermanent(ctx, patch.last_run_conversation_id, triggerSpent(next.status) ? "task" : "schedule");
   await followShepherdTrigger(ctx, task, next.status);
   if (("run_at" in patch || "status" in patch) && next.status === "scheduled") await scheduleProjectFire(ctx, next, next.run_at);
 }

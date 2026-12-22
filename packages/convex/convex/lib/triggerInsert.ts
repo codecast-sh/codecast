@@ -87,8 +87,9 @@ export interface NewTaskArgs {
   display_summary?: string;
 }
 
-export function assertWatchFits(task: Pick<NewTaskArgs, "watch" | "schedule_type" | "interval_ms" | "precheck" | "project_id" | "project_spawn">) {
+export function assertWatchFits(task: Pick<NewTaskArgs, "watch" | "schedule_type" | "interval_ms" | "precheck" | "project_id" | "project_spawn">, hosted: boolean) {
   if (!task.watch) return;
+  if (hosted) throw new Error("A hosted session has no machine to run a watch precheck. Use --spawn or choose a session on a machine.");
   if (task.schedule_type !== "recurring" || !task.interval_ms || !Number.isFinite(task.interval_ms) || task.interval_ms <= 0 || !task.precheck?.trim()) {
     throw new Error("--watch requires --every and a nonempty --precheck. Use --no-watch to remove the watch first.");
   }
@@ -96,7 +97,8 @@ export function assertWatchFits(task: Pick<NewTaskArgs, "watch" | "schedule_type
 }
 
 export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTaskArgs) {
-  assertWatchFits(args);
+  const hosted = !!(await hostedHomeStamp(ctx, args.originating_conversation_id));
+  assertWatchFits(args, hosted);
   assertPrecheckModeFits(args.schedule_type, args.precheck?.trim() ? args.precheck_mode : undefined);
   if (args.schedule_type === "recurring" && !args.interval_ms) {
     throw new Error("interval_ms required for recurring tasks");
@@ -113,7 +115,6 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
   // A row created paused carries no run_at: activation (applyActivate) sets
   // the first run one interval out, so nothing fires until a person acts.
   const paused = args.status === "paused";
-  const hosted = !!(await hostedHomeStamp(ctx, args.originating_conversation_id));
   // A routine said as a time of day keeps it; its first run is the first slot
   // on or after the one asked for (a weekdays routine asked for on a Saturday
   // starts Monday).
