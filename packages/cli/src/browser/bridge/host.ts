@@ -1580,6 +1580,8 @@ export async function startBridgeHost(opts: {
         if (client.host && !client.session) throw new Error("a cloud host opens tabs only for a session: connect with ?session=");
         const off = params?.url ? offPolicy(client.session ? [client.session] : [], String(params.url)) : null;
         if (off) throw new Error(`the cast bridge refuses to open ${params.url}: ${off}`);
+        // A page opened in a new tab is a load on its site like any other.
+        if (params?.url && humanInputEnabled()) await humanInput.beforeNavigate(String(params.url));
         const group = parseGroup(params?.castGroup) ?? client.group;
         const link = linkForCreate(client);
         // A tab is created in the background unless the client says
@@ -1656,6 +1658,7 @@ export async function startBridgeHost(opts: {
           if (off) throw new Error(`the cast bridge refuses to navigate to ${params?.url}: ${off}`);
           if (!frame && humanInputEnabled()) await humanInput.beforeNavigate(String(params?.url ?? ""));
         }
+        if (method === "Page.reload" && !frame && humanInputEnabled()) await humanInput.beforeNavigate(tabUrls.get(tabId) ?? "");
         let hosts: string[] | undefined;
         const scope = async () => (hosts ??= await clientHosts(client));
         if (needsScope(method, params)) {
