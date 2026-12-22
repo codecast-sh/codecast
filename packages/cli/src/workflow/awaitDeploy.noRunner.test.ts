@@ -35,6 +35,13 @@ describe("a deploy no GitHub runner took", () => {
     expect(r).toEqual({ code: 0, line: "Live: 1a2b3c4 on cli dp-2." });
   });
 
+  // The server still holds the commit on the older failure (convex deploySendHold.ts lastTriedDeploy), so nothing is coming.
+  test("a retry no runner took does not hide an older failure that ran: the run ends on that one", async () => {
+    const { r } = await wait("auto", () => [dp("dp-3", "failed", NO_RUNNER), dp("dp-2", "failed", NO_RUNNER), dp("dp-1", "failed", { note: "Cut release run ended failure." })]);
+    expect(r.code).toBe(1);
+    expect(r.line).toContain("cli dp-1 (Cut release run ended failure.)");
+  });
+
   test("a failure that ran, or one on a target nothing sends again, still ends the run", async () => {
     expect((await wait("auto", () => [dp("dp-1", "failed", { note: "Cut release run ended failure." })])).r).toMatchObject({ code: 1 });
     const { r } = await wait("release", () => [dp("dp-1", "failed", NO_RUNNER)]);
