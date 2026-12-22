@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { mergeBack } from "../mergeBack.js";
-import { treePatch } from "./prune.js";
+import { pruneTree, treePatch } from "./prune.js";
 import { scanRepo, withWorkingIndex, type TreeReport } from "./scan.js";
 
 // Each case runs a few dozen git processes; a loaded machine takes seconds for them.
@@ -130,4 +130,99 @@ test("a merge back brings commits the worker already landed on main to a parent 
   commit(worker, "own.ts", "own\n");
   git(worker, "push", "-q", "origin", "HEAD:main");
   expect(await mergeBack(worker, parent)).toEqual({ state: "merged", files: ["own.ts"] });
+});
+
+test("a tree whose branch moved onto a newer main while its files stayed old is measured from the files' own main", async () => {
+  const mixed = cut("mixed");
+  const elsewhere = cut("elsewhere");
+  commit(elsewhere, "own.ts", "own\n");
+  // It took one main properly, then a second moved only its branch.
+  mainMoves();
+  git(elsewhere, "rebase", "-q", "origin/main");
+  commit(root, "a.ts", "a2\n");
+  mainMoves(5);
+  git(mixed, "reset", "-q", "origin/main");
+  const other = cut("other", "elsewhere");
+  git(other, "rebase", "-q", "origin/main");
+  git(root, "update-ref", "refs/heads/elsewhere", git(other, "rev-parse", "HEAD"));
+  write(mixed, "wip.ts", "w\n");
+  expect(names(await scanned(mixed))).toEqual(["wip.ts"]);
+  expect(names(await scanned(elsewhere))).toEqual(["own.ts"]);
+});
+
+test("work a tree was cut from is never its own, whether it then merges or rebases onto a newer main", async () => {
+  const parent = cut("parent");
+  commit(parent, "feature.ts", "f1\nf2\nf3\nf4\n");
+  const merged = cut("merged", "parent");
+  const rebased = cut("rebased", "parent");
+  for (const w of [merged, rebased]) commit(w, "own.ts", `${path.basename(w)}\n`);
+  mainMoves();
+  git(merged, "merge", "-q", "--no-edit", "origin/main");
+  git(rebased, "rebase", "-q", "origin/main");
+  write(parent, "feature.ts", "f1\nf2\nf3\nf4\nparent's next line\n");
+  expect([names(await scanned(merged)), names(await scanned(rebased))]).toEqual([["own.ts"], ["own.ts"]]);
+  expect(await mergeBack(rebased, parent)).toEqual({ state: "merged", files: ["own.ts"] });
+  expect(fs.readFileSync(path.join(parent, "feature.ts"), "utf-8")).toContain("parent's next line");
+});
+
+test("when main reworked the file a tree was cut with, that file is measured from main's version", async () => {
+  const feature = cut("feature");
+  commit(feature, "feature.ts", "ours\n");
+  const child = cut("child", "feature");
+  commit(child, "own.ts", "own\n");
+  commit(root, "feature.ts", "main's own\n");
+  mainMoves();
+  try { git(child, "merge", "-q", "--no-edit", "origin/main"); } catch { /* the conflict is resolved next */ }
+  commit(child, "feature.ts", "both\n");
+  const t = await scanned(child);
+  expect(names(t)).toEqual(["feature.ts", "own.ts"]);
+  expect(await treePatch(t)).not.toContain("<<<<<<<");
+});
+
+test("a commit the tree landed by id stays its work without main's commits since, also when main reworked the same lines", async () => {
+  const tree = cut("landed-then-moved");
+  commit(tree, "one.ts", "1\n");
+  git(tree, "push", "-q", "origin", "HEAD:main");
+  git(root, "pull", "-q", "--ff-only", "origin", "main");
+  mainMoves(4);
+  git(tree, "rebase", "-q", "origin/main");
+  commit(tree, "two.ts", "2\n");
+  expect(names(await scanned(tree))).toEqual(["one.ts", "two.ts"]);
+  commit(root, "one.ts", "main's 1\n");
+  mainMoves(1);
+  git(tree, "rebase", "-q", "origin/main");
+  expect(names(await scanned(tree))).toEqual(["one.ts", "two.ts"]);
+});
+
+test("prune keeps the base its patch applies to, though no branch holds it", async () => {
+  const parent = cut("parent");
+  commit(parent, "feature.ts", "f\n");
+  const tree = cut("pruned", "parent");
+  commit(tree, "own.ts", "own\n");
+  mainMoves();
+  git(tree, "rebase", "-q", "origin/main");
+  const t = await scanned(tree);
+  const home = process.env.CODECAST_DIR;
+  process.env.CODECAST_DIR = path.join(dir, "home");
+  try {
+    const r = await pruneTree(t, root);
+    git(root, "reflog", "expire", "--expire=now", "--all");
+    git(root, "gc", "-q", "--prune=now");
+    const back = cut("back", t.base);
+    git(back, "apply", "--index", r.archived!);
+    expect(git(back, "write-tree")).toBe(git(root, "rev-parse", `${t.head}^{tree}`));
+  } finally {
+    if (home === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = home;
+  }
+});
+
+test("prune keeps the commits of a tree on no branch, though none of them are its own work", async () => {
+  const parent = cut("parent");
+  const work = commit(parent, "feature.ts", "f\n");
+  const tree = path.join(dir, "detached");
+  git(root, "worktree", "add", "-q", "--detach", tree, work);
+  const t = await scanned(tree);
+  expect(names(t)).toEqual([]);
+  const r = await pruneTree(t, root);
+  expect(git(root, "rev-parse", r.branchRef!)).toBe(work);
 });
