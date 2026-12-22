@@ -80,3 +80,15 @@ test("a missed poll keeps the call until its last confirmed lease expires", () =
   timers.get(7900)();
   assert.equal(stopped, true);
 });
+
+test("a forced cut skips final audio under 100 ms and keeps exactly 100 ms", () => {
+  for (const tail of [0, 20, 50, 90, 100]) {
+    const mic = track();
+    for (let ms = 0; ms < 21000 && !mic.clips.length; ms += 10) mic.feed(10, ms % 500 < 150 ? 0 : 6000);
+    assert.equal(mic.clips.length, 1);
+    mic.feed(tail, 6000);
+    mic.finish();
+    assert.equal(mic.clips.length, tail < 100 ? 1 : 2, `tail of ${tail} ms`);
+    if (tail === 100) assert.equal(mic.clips[1].audio.length, 44 + 100 * 48);
+  }
+});
