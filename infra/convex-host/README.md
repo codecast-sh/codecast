@@ -68,6 +68,13 @@ and already holds ports 80 and 443.
 Both mean that `docker compose up -d` in `/srv/convex` is NOT how you restart
 this stack. Restart one container by name instead.
 
+## GitHub App webhooks
+
+`github-intake/` takes them in ahead of the backend, and the `Caddyfile` here
+routes to it. Its README has the rollout and undo steps. Until someone has run
+them, the host's Caddyfile lacks that route and webhooks go straight to the
+backend.
+
 ## Function logs
 
 The backend keeps its function log only in memory, about 70 seconds at
