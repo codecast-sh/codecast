@@ -444,6 +444,9 @@ export const requestAccountSwitch = mutation({
     // workers it did not name are someone else's decision.
     const skipped = scope ? [] : listed.skipped;
     const blocked = actedBlockedConversations(candidates, includeSubagents);
+    // Named runs on a provider profile run on that profile's credentials, which another account cannot move. A switch that
+    // reported success while the run stayed where it was would be worse than this refusal.
+    if ((args.profile || args.email) && scope && blocked.some((c) => !onClaudeAccount(c))) throw new Error("A session on a provider profile can't move to another account. Change its profile instead.");
     // Asked before the dry run answers, so the CLI's probe reports a refusal
     // before it asks to confirm a revive that would then be refused.
     if ((args.profile || args.email) && args.refuse_spent) {

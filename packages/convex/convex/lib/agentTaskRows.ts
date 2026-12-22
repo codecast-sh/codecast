@@ -197,7 +197,9 @@ export async function parkedRunKept(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">,
   if (!uuid || (client !== "claude" && client !== null)) return undefined;
   const conv = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first();
   if (!conv) return {};
-  const own = { cc_account: conv.cc_account || undefined, claude_profile: conv.claude_profile || undefined };
+  // A run holds an account or a profile, never both (the daemon refuses a claim that carries both). A profile on the
+  // conversation wins: it is what a person's pick left there, and an account beside it is only a restart's own pin.
+  const own = conv.claude_profile ? { cc_account: undefined, claude_profile: conv.claude_profile as string } : { cc_account: conv.cc_account || undefined, claude_profile: undefined };
   if (conv.cc_pin_fixed === false) return own;
   const same = (conv.cc_account || undefined) === (task.cc_account || undefined) && (conv.claude_profile || undefined) === (task.claude_profile || undefined);
   if (conv.cc_pin_fixed === true) return same ? {} : undefined;

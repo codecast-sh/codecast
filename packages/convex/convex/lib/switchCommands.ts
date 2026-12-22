@@ -253,7 +253,7 @@ export async function insertSwitchCommands(
         ? tokenBackedProfile(device?.cc_accounts, { profile: localProfile }, opts.now)
         : continueTargetPin(device, opts.now);
       for (const c of restart) {
-        if ((c.cc_account ?? undefined) !== pin) await ctx.db.patch(c._id, { cc_account: pin, cc_account_auto: true });
+        if (!c.claude_profile && (c.cc_account ?? undefined) !== pin) await ctx.db.patch(c._id, { cc_account: pin, cc_account_auto: true });
       }
     }
     if (restart.length === 0 && !(switchRequested && !isRemote)) continue;
