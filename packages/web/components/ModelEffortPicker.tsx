@@ -10,7 +10,7 @@ import {
   dynamicModelOption,
   type ModelOption,
 } from "@codecast/shared/contracts";
-import { hiddenInventoryModels, launchRailOptions, liveRailOptions } from "@codecast/shared/contracts/modelRail";
+import { modelRail } from "@codecast/shared/contracts/modelRail";
 import { useDynamicModels } from "../hooks/useDynamicModels";
 import { modelKeepKeys, useDefaultModelPin, useModelPreference } from "../hooks/useModelPreferences";
 import { useT } from "../hooks/useI18n";
@@ -97,15 +97,16 @@ export function ModelEffortRows({
   const prefs = useModelPreference(agentType);
   // What a hidden preference never takes off the list: the model the session is on and the pinned default.
   const keep = useMemo(() => modelKeepKeys(prefs.pref, modelKey, defaultKey), [prefs.pref, modelKey, defaultKey]);
-  const { dynamic, featured, all, fromInventory } = useDynamicModels(agentType, ownerDeviceId, keep);
+  const { dynamic, all } = useDynamicModels(agentType, ownerDeviceId);
   const [search, setSearch] = useState("");
   const [showHidden, setShowHidden] = useState(false);
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [dropHint, setDropHint] = useState<{ key: string; after: boolean } | null>(null);
   const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
-  // Dynamic clients: Default + the curated featured head; typing searches the
-  // device's full inventory. Everything else: the shared curated rail.
-  const rail = cfg && (midSession ? liveRailOptions(cfg, prefs.pref, keep) : launchRailOptions(cfg, prefs.pref, keep));
+  // The list, its hidden models and the efforts are decided in modelRail, the
+  // one function the phone's sheets call too. Typing searches the device's
+  // full inventory (a dynamic client) and the hidden models.
+  const rail = modelRail({ agentType, launch: !midSession, inventory: dynamic ? all : undefined, pref: prefs.pref, keep });
   // A client with cloud agent providers (Cursor; Codex: Codex Cloud and the
   // Agents API) lists its local models and each provider's side by side; the
   // composer's "run in the cloud" switch and its choice of provider pick
@@ -149,7 +150,7 @@ export function ModelEffortRows({
       </span>
     </DropdownMenuLabel>
   );
-  const laneModels = (dynamic ? [cfg.models[0], ...featured] : rail.models)
+  const laneModels = rail.models
     .filter((m) => (cloudAgentProviderForLaunch(agentType, m.key)?.id ?? null) === lane);
   // A launch with a pinned default has no separate "Default" row: the pinned
   // model's own row is the default, badged, and reads as current until another
@@ -159,16 +160,20 @@ export function ModelEffortRows({
   const q = search.trim().toLowerCase();
   const optionFor = (id: string) => cfg.models.find((m) => m.key === id) ?? dynamicModelOption(id);
   // Hidden models stay reachable: search covers the whole inventory (a dynamic
-  // client) and the hidden catalog rows (a static one, or a dynamic one whose
-  // machine has reported no models), and the foot of the list opens them.
-  const hiddenRows = (dynamic && fromInventory
-    ? hiddenInventoryModels(all, models, cfg.models, prefs.pref)
-    : rail.hidden.filter((m) => (cloudAgentProviderForLaunch(agentType, m.key)?.id ?? null) === lane));
+  // client) and the hidden models, and the foot of the list opens them.
+  const hiddenRows = rail.hidden.filter((m) => (cloudAgentProviderForLaunch(agentType, m.key)?.id ?? null) === lane);
+  // Each model once: not one already listed, and not one the open hidden list shows.
   const matches = q
-    ? [
-        ...(dynamic ? all.filter((id) => id.toLowerCase().includes(q) && !models.some((m) => m.key === id)).map(optionFor) : []),
-        ...(dynamic ? [] : hiddenRows.filter((m) => m.label.toLowerCase().includes(q) || m.key.toLowerCase().includes(q))),
-      ].slice(0, 24)
+    ? (() => {
+        const seen = new Set([...models.map((m) => m.key), ...(showHidden ? hiddenRows.map((m) => m.key) : [])]);
+        const out: ModelOption[] = [];
+        for (const m of [...(dynamic ? all.map(optionFor) : []), ...hiddenRows]) {
+          if (seen.has(m.key) || !(m.label.toLowerCase().includes(q) || m.key.toLowerCase().includes(q))) continue;
+          seen.add(m.key);
+          out.push(m);
+        }
+        return out.slice(0, 24);
+      })()
     : [];
   // The keys the person can drag, in the order shown.
   const shownKeys = models.filter((m) => m.key !== "default").map((m) => m.key);
@@ -244,7 +249,7 @@ export function ModelEffortRows({
               aria-label={isStarred ? t("Unstar") : t("Star")}
               aria-pressed={isStarred}
               title={isStarred ? t("Unstar") : t("Star")}
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); prefs.toggleStar(m.key); }}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); prefs.star(m.key, !isStarred); }}
               className={`rounded p-0.5 transition-opacity hover:text-sol-yellow ${isStarred ? "text-sol-yellow" : "text-sol-text-dim opacity-0 group-hover:opacity-100 group-data-[highlighted]:opacity-100 focus-visible:opacity-100"}`}
             >
               <Star className="h-3 w-3" fill={isStarred ? "currentColor" : "none"} />
@@ -253,7 +258,7 @@ export function ModelEffortRows({
               type="button"
               aria-label={isHidden ? t("Show") : t("Hide")}
               title={isHidden ? t("Show") : t("Hide")}
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); prefs.toggleHidden(m.key); }}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); prefs.hide(m.key, !isHidden); }}
               className="rounded p-0.5 text-sol-text-dim opacity-0 transition-opacity hover:text-sol-text group-hover:opacity-100 group-data-[highlighted]:opacity-100 focus-visible:opacity-100"
             >
               {isHidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}

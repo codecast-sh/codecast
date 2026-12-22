@@ -12,7 +12,7 @@ import { parseStagePinRef, stagePinRowId } from "@codecast/shared/contracts/stag
 import type { InitiativeMetric } from "@codecast/shared/contracts/initiative";
 import { captureError } from "../lib/analytics";
 import type { ResourceOffloadIntent } from "@codecast/shared/contracts/resourceOffloadIntent";
-import type { ClientModelPreference, ModelPreferences } from "@codecast/shared/contracts/modelPreferences";
+import { applyModelPreferenceOp, type ModelPreferenceOp, type ModelPreferences } from "@codecast/shared/contracts/modelPreferences";
 import type { CloudPlacementProgress, RewindFilesOp, RewindStagedMark } from "@codecast/shared/contracts";
 import type { RoleIcon } from "@codecast/shared/contracts/roleIcon";
 import { approvesSecretRead, cleanSecretEdit, type SecretMeta, type SecretMetaEdit } from "@codecast/shared/contracts/secrets";
@@ -7958,7 +7958,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   revokeDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
   restoreDeviceEnrollment: (teamId: string, enrollmentId: string) => void;
   setDefaultModel: (agentClient: string, model: string | null) => void;
-  setModelPreference: (agentClient: string, preference: ClientModelPreference | null) => void;
+  setModelPreference: (agentClient: string, op: ModelPreferenceOp) => void;
   updateNotificationSettings: (patch: { notifications_enabled?: boolean; notification_preferences?: Record<string, any>; muted_members?: string[]; muted_projects?: string[]; muted_folders?: string[]; machine_wide_presence?: boolean; sessions_read_dms?: boolean }) => void;
   /** "Only my top priorities" (convex priorityFocus.set): one workspace's line, a top N or null for All. */
   setPriorityFocus: (workspace: string, top: number | null) => void;
@@ -9973,7 +9973,9 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   const fieldAt = key.lastIndexOf(":");
   const storeAt = key.indexOf(":");
   if (storeAt < 0 || fieldAt <= storeAt) return;
-  const row = draft[key.slice(0, storeAt)]?.[key.slice(storeAt + 1, fieldAt)];
+  // A singleton's key has no row id (currentUser::model_preferences): the store is the row.
+  const rowId = key.slice(storeAt + 1, fieldAt);
+  const row = rowId === "" ? draft[key.slice(0, storeAt)] : draft[key.slice(0, storeAt)]?.[rowId];
   const field = key.slice(fieldAt + 1);
   if (!row || typeof row !== "object" || !sameShape(row[field], entry.value)) return;
   if (newest === undefined) delete row[field];
@@ -10000,6 +10002,10 @@ function settleAckedLocksInDraft(draft: any, lockIds: ReadonlySet<string>, sent?
     settled.push({ key, value: entry.value });
     draft.pending[key] = { ...entry, acked: true };
     noteAckedLock();
+    // A singleton's lock (currentUser::model_preferences) whose server value already came: Convex delivers the
+    // query update a write produced before it resolves the write, so that value is the server's answer to this
+    // write and nothing pushes it again. The row takes it now, as for a lock retired by its sync-log ack.
+    if (key.indexOf(":") + 1 === key.lastIndexOf(":") && entry.seen?.length) retireAckedLockInDraft(draft, key);
   }
   return settled;
 }
@@ -16558,13 +16564,24 @@ const inboxStoreConfig = (set: any, get: any) => ({
     (this.currentUser as any).default_models = next;
   }),
 
-  // One client's starred, hidden and ordered models (users.model_preferences,
-  // applied by applyModelPreference in both apps). Paints currentUser now; the
-  // server validates and bounds the write, and a refusal puts the old list back.
-  setModelPreference: action(function (this: Draft, agentClient: string, preference: ClientModelPreference | null) {
+  // One operation on a client's starred, hidden and ordered models
+  // (users.model_preferences, applied by applyModelPreference in both apps).
+  // The operation, never the list, goes to the server, which applies it to the
+  // row it holds (a device that never saw another's arrangement cannot erase it).
+  // Paints currentUser now with the same function the server runs. An operation
+  // it refuses (a full list) leaves the row as it is, still goes out, and the
+  // server's refusal comes back as the standard dispatch toast.
+  setModelPreference: action(function (this: Draft, agentClient: string, op: ModelPreferenceOp) {
     if (!this.currentUser) return;
-    const next: ModelPreferences = { ...((this.currentUser as any).model_preferences ?? {}) };
-    if (preference) next[agentClient] = preference;
+    const stored: ModelPreferences = (this.currentUser as any).model_preferences ?? {};
+    let result;
+    try {
+      result = applyModelPreferenceOp(stored[agentClient], op);
+    } catch {
+      return;
+    }
+    const next: ModelPreferences = { ...stored };
+    if (result) next[agentClient] = result;
     else delete next[agentClient];
     (this.currentUser as any).model_preferences = next;
   }),

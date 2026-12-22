@@ -7,11 +7,10 @@
 import { useCallback, useMemo } from "react";
 import { modelAgentKey } from "@codecast/shared/contracts";
 import {
-  moveModelInOrder,
-  stepModelInOrder,
-  toggleModelHidden,
-  toggleModelStar,
+  modelMoveOp,
+  modelStepOp,
   type ClientModelPreference,
+  type ModelPreferenceOp,
 } from "@codecast/shared/contracts/modelPreferences";
 import { useInboxStore } from "../store/inboxStore";
 
@@ -33,22 +32,24 @@ export function useDefaultModelPin(agentType: string | undefined) {
 }
 
 /** The viewer's starred, hidden and ordered models for one client, and the
- *  writes that change them (each paints the store now and dispatches). */
+ *  writes that change them. Each write is an operation (star, hide, move):
+ *  it paints the store now and the server applies it to the row it holds, so
+ *  this window's copy being behind another device's never erases anything. */
 export function useModelPreference(agentType: string | undefined) {
   const clientId = modelAgentKey(agentType);
   const pref = useInboxStore(
     (s) => ((s as any).currentUser?.model_preferences ?? {})[clientId] as ClientModelPreference | undefined,
   );
-  const write = useCallback((next: ClientModelPreference | undefined) => {
-    if (next !== pref) useInboxStore.getState().setModelPreference(clientId, next ?? null);
-  }, [clientId, pref]);
+  const send = useCallback((op: ModelPreferenceOp | undefined) => {
+    if (op) useInboxStore.getState().setModelPreference(clientId, op);
+  }, [clientId]);
   return useMemo(() => ({
     pref,
-    toggleStar: (key: string) => write(toggleModelStar(pref, key)),
-    toggleHidden: (key: string) => write(toggleModelHidden(pref, key)),
-    move: (shown: readonly string[], key: string, beforeKey: string | null) => write(moveModelInOrder(pref, shown, key, beforeKey)),
-    step: (shown: readonly string[], key: string, dir: 1 | -1) => write(stepModelInOrder(pref, shown, key, dir)),
-  }), [pref, write]);
+    star: (key: string, on: boolean) => send({ op: on ? "star" : "unstar", key }),
+    hide: (key: string, on: boolean) => send({ op: on ? "hide" : "show", key }),
+    move: (shown: readonly string[], key: string, beforeKey: string | null) => send(modelMoveOp(pref, shown, key, beforeKey)),
+    step: (shown: readonly string[], key: string, dir: 1 | -1) => send(modelStepOp(pref, shown, key, dir)),
+  }), [pref, send]);
 }
 
 /** The keys a picker never hides: the model the session is on and the pinned
