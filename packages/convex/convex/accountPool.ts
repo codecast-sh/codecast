@@ -500,7 +500,7 @@ export const poolForDevice = query({
         // built from the part before the @, so a contributor who hides theirs is named by their name instead.
         email: share.email,
         name: poolProfileName(await loginFor(namerFor(ctx, userId), share.email, contributor)),
-        contributor_name: contributor?.name ?? contributor?.email ?? "a teammate",
+        contributor_name: contributor ? await namerFor(ctx, userId).name(contributor) : "a teammate", // a hider is named by their name, never the part before the @
         tier: holder?.tier,
         subscription: holder?.subscription,
         token_stored_at: copy.token_stored_at,

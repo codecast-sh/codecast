@@ -128,7 +128,7 @@ import {
   noTeamMessage,
   type Workspace,
 } from "./resolveWorkspace.js";
-import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
+import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, poolShown, type ProfileAudit } from "./ccAccounts.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
@@ -4398,7 +4398,7 @@ accountsCmd
       const profiles = listProfiles();
       if (options.json) {
         const launch = launchProfileName();
-        console.log(JSON.stringify(profiles.map((p) => ({ ...p, active: launch ? p.name === launch : p.active })), null, 2));
+        console.log(JSON.stringify(profiles.map((p) => ({ ...p, ...poolShown(p), ...(p.pool_share_id && { pool_contributor: undefined }), active: launch ? p.name === launch : p.active })), null, 2));
         return;
       }
       if (profiles.length === 0) {
@@ -4442,7 +4442,7 @@ accountsCmd
               ? (launch.expires_at <= Date.now() ? ` ${c.yellow}· refresh lifetime over — cast accounts signin ${p.name}${c.reset}` : ` ${c.dim}· sessions${c.reset}`)
               : "";
         const reserved = p.reserved_for ? ` ${c.dim}· reserved for ${p.reserved_for}, never an auto-switch target${c.reset}` : "";
-        console.log(`${mark} ${c.cyan}${p.name}${c.reset} ${p.email ?? ""}${tier}${tokenNote}${reserved}${roleNote}`);
+        console.log(`${mark} ${c.cyan}${poolShown(p).name}${c.reset} ${poolShown(p).email ?? ""}${tier}${tokenNote}${reserved}${roleNote}`);
       }
     } catch (err) {
       console.error(err instanceof Error ? err.message : String(err));
@@ -4538,7 +4538,7 @@ accountsCmd
   .action(async (name: string) => {
     try {
       const meta = await deleteProfile(name);
-      console.log(`${c.green}✓${c.reset} removed ${c.cyan}${name}${c.reset}${meta.email ? ` (${meta.email})` : ""}`);
+      console.log(`${c.green}✓${c.reset} removed ${c.cyan}${name}${c.reset}${poolShown({ ...meta, name }).email ? ` (${poolShown({ ...meta, name }).email})` : ""}`);
       console.log(`${c.dim}  log into that account again anytime to re-enroll it${c.reset}`);
     } catch (err) {
       console.error(err instanceof CcAccountError ? err.message : String(err));
