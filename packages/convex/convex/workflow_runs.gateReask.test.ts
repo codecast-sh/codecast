@@ -90,11 +90,17 @@ describe("a re-asked gate card names the answer it follows (ct-109650)", () => {
     const prior = { id: "first", short_id: first.short_id, status: "answered" as const, question: first.question, group: "task", created_at: 1, resolved_at: 2, answer_label: "Ship", resolved_by_person: true };
     const next = { id: "again", status: "pending" as const, question: again.question, group: "task", created_at: 3, resolved_by_person: false, context_md: again.context_md, reask: again.reask };
     expect(classifyStaleCards([prior, next], 4).map(c => c.kind)).toEqual(["reasked"]);
-    expect(classifyStaleCards([prior, { ...next, reask: { ...again.reask, since: ["The reviewer asked for changes"] } }], 4)).toEqual([]);
-    // The gate asked once more of the same open card (a resumed runner) adds nothing.
-    tables.workflow_runs[0].status = "running";
-    await pauseAtGateCore(ctx, { userId: HOST }, { run_id: RUN as any, node_id: "decide", prompt: "Ship it?", choices: gateChoices, asker_session_id: "sess-card", reask_since: ["The prompt review asked for a revision"] });
-    expect(tables.session_decisions[1].context_md).toBe(expected);
+    const resume = async (reason: string) => {
+      tables.workflow_runs[0].status = "running";
+      await pauseAtGateCore(ctx, { userId: HOST }, { run_id: RUN as any, node_id: "decide", prompt: "Ship it?", choices: gateChoices, asker_session_id: "sess-card", reask_since: [reason] });
+      return tables.session_decisions[1];
+    };
+    expect((await resume("The prompt review asked for a revision")).context_md).toBe(expected);
+    tables.session_decisions[1].context_md = "Revised proof.";
+    const revised = await resume("The reviewer asked for changes");
+    expect(revised.context_md).toBe(expected.replace("The change and its proof.", "Revised proof."));
+    expect(revised.reask.since).toEqual(["The reviewer asked for changes"]);
+    expect(classifyStaleCards([prior, { ...next, context_md: revised.context_md, reask: revised.reask }], 4)).toEqual([]);
   });
 
   test("the note keeps the last three distinct stops, each on one line and cut to fit", () => {
