@@ -53,6 +53,16 @@ const ACCOUNT_REFUSAL = /\(Blocked\)|not recognized as a valid account/;
 const AUTO_RULE_TAG = "codecast-auto";
 const ANYWHERE = "0.0.0.0/0";
 
+/** Whether the host's security group already admits SSH from anywhere, so healSecurityGroup has nothing to open. Read-only. */
+export function sshOpenToAll(host: CloudHost, inst: any): boolean {
+  const groupId = inst?.SecurityGroups?.[0]?.GroupId;
+  if (!groupId) return false;
+  const sg = aws(["ec2", "describe-security-groups", "--group-ids", groupId], host.region, host.profile);
+  return (sg?.SecurityGroups?.[0]?.IpPermissions ?? []).some(
+    (p: any) => p.IpProtocol === "tcp" && p.FromPort === 22 && p.ToPort === 22 && (p.IpRanges ?? []).some((r: any) => r.CidrIp === ANYWHERE),
+  );
+}
+
 export function healSecurityGroup(host: CloudHost, onProgress: (m: string) => void, inst: any): void {
   if (host.platform === "darwin") return;
   try {

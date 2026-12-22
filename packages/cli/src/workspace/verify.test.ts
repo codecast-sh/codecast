@@ -139,6 +139,16 @@ describe("codecast's change-flow Check", () => {
     expect(verify([75, 70, 75, 0]).asks.length).toBe(4);
   }, 15_000);
 
+  test("a host registered for an ask is named at the end, whatever the outcome, and never as the stop's last line", () => {
+    const line = "cast: adopted: home-mac may now send typechecks, and nothing else, to box (i-1)";
+    const ends = (codes: number[]) => verify(codes, { said: [{ err: `${line}\ncast: unjudged: web` }] }).stderr.trim().split("\n");
+    expect(ends([75, 0]).at(-1)).toBe(line);
+    expect(ends([75, 1]).at(-1)).toBe(line);
+    const stopped = ends([70, 70]);
+    expect(stopped.at(-2)).toBe(line);
+    expect(stopped.at(-1)).toStartWith("flow-check: ");
+  }, 15_000);
+
   test("a watcher that ran out of heap is asked once more as its hint says: a raised cap, from the files alone", () => {
     // cast check's words when web's watcher died at its 8 GB cap (checkHeap.ts heapDeath), as two Ship runs stopped on Dec 20.
     const heap = "✗ web: the web typecheck watcher went away: tsc ran out of memory on web at its 8 GB heap cap (FATAL ERROR: heap out of memory). Asking again starts a new watcher from the last finished pass; if it hits the cap again, raise it for this project: NODE_OPTIONS=--max-old-space-size=12288 cast check --fresh web (this machine has 31.3 GB)\ncast: unjudged: web";

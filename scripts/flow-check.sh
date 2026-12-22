@@ -39,6 +39,10 @@ known=0
 # The machines the last finished ask tried: an ask the deadline stops has not
 # named them yet, and its tee has already emptied $err.
 tried=""
+# The hosts cast check registered on this machine for the asks (hosts/adopt.ts): repeated at the end, since a run record
+# keeps only the two ends of a long output.
+adopted=""
+say_adopted() { [ -n "$adopted" ] && printf '%s\n' "$adopted" >&2; }
 # Set for the one more ask after a 70 whose watcher died of a full heap: cast check's own hint raises the cap and
 # starts that watcher from the files alone. Asking again as before restarted it with the same cap from the pass that
 # had just filled it, and it died again: two Ship runs stopped so on Dec 20 (web, codecast-linux-mbp2-offload).
@@ -64,6 +68,9 @@ ask() {
   local code=$?
   kill "$dog" 2>/dev/null
   wait "$dog" 2>/dev/null
+  local new
+  new="$(grep '^cast: adopted: ' "$err")"
+  [ -n "$new" ] && adopted+="${adopted:+$'\n'}$new"
   [ -e "$err.stopped" ] && return 142
   local named p
   named="$(grep -o 'no machine could check.*' "$err" | tail -1)"
@@ -93,6 +100,7 @@ no_room_yet() {
   esac
 }
 stop() {
+  say_adopted
   echo "flow-check: $1; exiting 2 (Not checked here)${tried:+: $tried}" >&2
   exit 2
 }
@@ -123,6 +131,7 @@ while :; do
     echo "flow-check: cast check exited $code with no verdict (no room yet); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
     sleep "$pause_s"
   else
+    say_adopted
     exit "$code"
   fi
   tries=$((tries + 1))
@@ -130,6 +139,7 @@ while :; do
   kept="${kept% }"
   if [ "$known" -eq 1 ] && [ "${#pending[@]}" -eq 0 ]; then
     echo "flow-check: every project the last ask had no verdict for passed on an earlier ask ($kept)" >&2
+    say_adopted
     exit 0
   fi
   if [ "$known" -eq 1 ]; then
