@@ -194,6 +194,56 @@ export function keyPresses(text: string): Array<Record<string, unknown>> | null 
   return events;
 }
 
+/**
+ * Whether a field that takes typed text has focus, looked for through shadow
+ * roots and same-origin frames. Another origin's frame cannot be read, so it
+ * answers false.
+ */
+export const TEXT_FOCUS_PROBE = `(() => {
+  let el = document.activeElement;
+  for (;;) {
+    let inner = el?.shadowRoot?.activeElement;
+    try { inner ??= el?.contentDocument?.activeElement; } catch {}
+    if (!inner) break;
+    el = inner;
+  }
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  if (el.disabled || el.readOnly) return false;
+  return el.localName === "textarea" || (el.localName === "input" && ["text", "search", "url", "tel", "email", "password", "number"].includes(el.type));
+})()`;
+
+/**
+ * Types `text` as key presses and returns what is left of it for a plain
+ * insert. A key press reaches whatever has focus: outside a text field it
+ * fires the page's shortcuts, and a space clicks the focused button, where an
+ * insert does nothing. So each press goes out only while a text field has
+ * focus, and the text from there on (all of it, when none had focus to begin
+ * with, or a keyboard does not type it) is the caller's to insert.
+ */
+export async function typeAsKeys(text: string, pace: (key: Record<string, unknown>) => Promise<void>, send: Send): Promise<string> {
+  const inTextField = async () => {
+    const r = (await send("Runtime.evaluate", { expression: TEXT_FOCUS_PROBE, returnByValue: true }).catch(() => null)) as { result?: { value?: unknown } } | null;
+    return r?.result?.value === true;
+  };
+  const events = keyPresses(text);
+  if (!events || !(await inTextField())) return text;
+  let typed = 0;
+  let shiftDown = false;
+  for (const e of events) {
+    await pace(e);
+    // Asked after the pause, right before the press: the page may have moved focus since the last one.
+    if (e.type !== "keyUp" && !(await inTextField())) {
+      if (shiftDown) await send("Input.dispatchKeyEvent", { type: "keyUp", ...SHIFT });
+      return text.slice(typed);
+    }
+    await send("Input.dispatchKeyEvent", e);
+    if (e.type === "keyDown") typed++;
+    if (e.key === "Shift") shiftDown = e.type === "rawKeyDown";
+  }
+  return "";
+}
+
 /** The site a page load counts against (amazon.com for www.amazon.com), or
  *  null for what no bot check scores: a local or private address, a non-web URL. */
 export function navSite(url: string): string | null {
