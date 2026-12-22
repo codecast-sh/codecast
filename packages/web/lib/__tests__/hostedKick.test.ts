@@ -22,6 +22,14 @@ async function run(action: string, args: unknown, landed: unknown = null): Promi
 }
 
 describe("hosted kick", () => {
+  it("hands the wrapped dispatch every argument, those DispatchFn has today and any it gains", async () => {
+    const got: unknown[][] = [];
+    const inner = async (...args: unknown[]) => { got.push(args); };
+    const sent = ["applySessionOwners", ["c"], { t: {} }, { r: 1 }, "cmd-1", { locks: [{ key: "k", lock: "L1" }] }, "a seventh"];
+    await (withHostedKick(inner as any, async () => {}) as (...args: unknown[]) => Promise<unknown>)(...sent);
+    expect(got).toEqual([sent]);
+  });
+
   afterEach(() => {
     const { [HOSTED]: _h, [LOCAL]: _l, ...rest } = useInboxStore.getState().sessions;
     useInboxStore.setState({ sessions: rest } as any);
