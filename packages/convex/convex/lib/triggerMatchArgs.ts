@@ -28,8 +28,8 @@ export const triggerMatchArgs = {
   // only an owner the key admits can be woken.
   workspace: v.optional(v.string()),
   // The call a call event is about. A call is readable by its own rule
-  // (canReadCall: a recording is its creator's, a private huddle its
-  // people's), so only an owner that rule admits can be woken.
+  // (canReadCall: a recording is its creator's and the teammates' it
+  // identified, a private huddle its people's), so only an owner that rule admits can be woken.
   call_id: v.optional(v.id("transcripts")),
   // The channel a chat event landed in: only a trigger watching it fires,
   // and only for an owner who can still read it (canAccessChannel).

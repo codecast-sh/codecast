@@ -34,7 +34,7 @@ import { useCallDetail, useCallList, useCallPlaces } from "../../hooks/useSyncCa
 import { AuthGuard } from "../../components/AuthGuard";
 import { DashboardLayout } from "../../components/DashboardLayout";
 import { toast } from "sonner";
-import { CALL_LINK_REFUSED_WORDS, callAnchorHref, callPathRef, callViewParam, humanizeConvexError, isMeetRoomKey, isRecRoomKey, isRoomlessKey, lineFrameMs, lineSeekMs, parseCallAnchor, parseCallMomentParam, parseCallShareParam, parseCallViewParam, type CallView } from "@codecast/shared/contracts";
+import { CALL_LINK_REFUSED_WORDS, RECORDING_LINK_REFUSED_WORDS, callAnchorHref, callPathRef, callViewParam, humanizeConvexError, isMeetRoomKey, isRecRoomKey, isRoomlessKey, lineFrameMs, lineSeekMs, parseCallAnchor, parseCallMomentParam, parseCallShareParam, parseCallViewParam, type CallView } from "@codecast/shared/contracts";
 import { callRefId } from "@codecast/shared/entities";
 import { joinCall } from "../../lib/calls/callManager";
 import { callTitle, type CallPlace } from "../../lib/calls/roomLabels";
@@ -133,8 +133,11 @@ import { FeatureUpsell } from "../../components/agentFeatures/FeatureUpsell";
 // A stable empty list, so a call page still loading asks no place query.
 const NO_CALLS: any[] = [];
 
-/** Where a recording of mine stands in triage, at a glance: private (the
- *  birth state) or the team its creator shared it into. Read-only here — the
+// An unshared recording's readers: you, plus the teammates it identified (its huddle, a voice it named).
+const readersLabel = (c: any) => (c.rec_readers ? `you + ${c.rec_readers} ${c.rec_readers === 1 ? "teammate" : "teammates"}` : "private");
+
+/** Where a recording of mine stands in triage, at a glance: who can read it
+ *  (the creator, plus teammates it identified) or the team its creator shared it into. Read-only here — the
  *  detail header holds the control. */
 function RecordingScopeChip({ call }: { call: any }) {
   const me = useMyUserId();
@@ -143,7 +146,7 @@ function RecordingScopeChip({ call }: { call: any }) {
   if (!call.rec_shared) {
     return (
       <span className="flex shrink-0 items-center gap-1 text-meta text-sol-text-dim">
-        <Lock className="h-2.5 w-2.5" /> private
+        {call.rec_readers ? <Users className="h-2.5 w-2.5" /> : <Lock className="h-2.5 w-2.5" />} {readersLabel(call)}
       </span>
     );
   }
@@ -264,7 +267,8 @@ function CallListRow({ call, selected, place, below }: { call: any; selected: bo
   );
 }
 
-/** The triage control: a recording starts private to its creator, and this is
+/** The triage control: a recording starts with its creator and the teammates it
+ *  identifies as its readers, and this is
  *  where they file it into a team (or take it back). Creator-only — for
  *  everyone else the scope is a fact, not a knob — and the server enforces
  *  the same rule (transcripts.setRecordingScope). */
@@ -303,16 +307,22 @@ function RecordingScopePicker({ call }: { call: any }) {
             </>
           ) : (
             <>
-              <Lock className="h-3 w-3" /> private
+              {call.rec_readers ? <Users className="h-3 w-3" /> : <Lock className="h-3 w-3" />} {readersLabel(call)}
             </>
           )}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
         <DropdownMenuLabel>Who can open this recording</DropdownMenuLabel>
+        {!call.rec_shared && call.rec_readers > 0 && (
+          <DropdownMenuItem disabled>
+            <Users className="mr-1.5 h-3.5 w-3.5" /> You + teammates it identified ({call.rec_readers})
+            <Check className="ml-auto h-3.5 w-3.5" />
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onClick={() => pick(null)}>
           <Lock className="mr-1.5 h-3.5 w-3.5" /> Only you
-          {!call.rec_shared && <Check className="ml-auto h-3.5 w-3.5" />}
+          {!call.rec_shared && !call.rec_readers && <Check className="ml-auto h-3.5 w-3.5" />}
         </DropdownMenuItem>
         {shareable.map((t: any) => (
           <DropdownMenuItem key={String(t._id)} onClick={() => pick(String(t._id))}>
@@ -377,8 +387,8 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   // object changes on every speaking report, and the page only asks which
   // room the viewer is seated in.
   const mySeatedRoom = useInboxStore((s) => (s.call.phase === "connected" ? s.call.roomKey : null));
-  // A recording has no room: nobody can join it, nobody else can see it, and
-  // the room chat those affordances open would have no second person in it.
+  // A recording has no room: nobody can join it, and it has no room chat for
+  // those affordances to open, whoever else may read it.
   const recording = isRecRoomKey(call?.room_key);
   // A recording with a picture: a screen recording somebody sent to a
   // session (convex screenRecordings). Its video is a call file like a
@@ -795,7 +805,7 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
               token: call.share_token,
               team: policyTeamOf("calls", call),
               // In the call or a team admin opens the link; any reader closes it.
-              openRefusal: call.can_share_link === false ? CALL_LINK_REFUSED_WORDS : null,
+              openRefusal: call.can_share_link === false ? (isRecRoomKey(call.room_key) ? RECORDING_LINK_REFUSED_WORDS : CALL_LINK_REFUSED_WORDS) : null,
             }}
             linkExtra={
               <>
@@ -1074,8 +1084,8 @@ export default function CallsPage() {
   // Always asked, whatever the ACTIVE team's calls feature says: recordings
   // are personal — they land here from every team and from none — and the
   // server already answers with exactly what this viewer may read (a huddle
-  // only under its own team's feature gate, a recording under its creator's
-  // ownership). Gating the query on the active team made someone's private
+  // only under its own team's feature gate, a recording for its creator
+  // and the teammates it identified). Gating the query on the active team made someone's private
   // recordings vanish when they switched teams.
   // Local first: the history paints from the cached list on the first frame
   // and the live answer only keeps it current. A skeleton is honest only

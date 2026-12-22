@@ -132,7 +132,7 @@ export async function treeAtWork(tree: string, hands?: RunHands) {
  * which outlive the hands that asked for them. Anything still running in the
  * tree after that refuses too.
  */
-async function clearTree(tree: string, hands?: RunHands, waitMs = 15_000): Promise<void> {
+export async function clearTree(tree: string, hands?: RunHands, waitMs = 15_000): Promise<void> {
   const { owners, live, ...found } = await treeAtWork(tree, hands);
   let { busy } = found;
   if (!busy.length) return;

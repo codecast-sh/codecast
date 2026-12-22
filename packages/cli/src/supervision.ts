@@ -516,7 +516,7 @@ check_once() {
   # Not healthy. A cast stop / upgrade / login race can leave the job booted-out
   # (removed from launchd entirely), in which case kickstart alone fails forever
   # because there is no target. Re-register it from the plist first, then force a
-  # fresh start.
+  # start if RunAtLoad has not already started one.
   if [ "\$LOADED" -eq 0 ]; then
     if [ -f "\$DAEMON_PLIST" ]; then
       log "daemon launchd job not loaded - bootstrapping from plist"
@@ -526,7 +526,13 @@ check_once() {
     fi
   fi
   [ "\$RUNNING" -eq 0 ] && log "watchdog reviving daemon (loaded=\$LOADED stale=\$STALE)"
-  launchctl kickstart -k "\$LAUNCHD_UID/\$DAEMON_LABEL" >>"\$LOGFILE" 2>&1 || log "Failed to kickstart daemon"
+  # Only a confirmed wedge warrants killing a running instance. During an
+  # update, KeepAlive or bootstrap may have started its successor by now.
+  if [ "\$STALE" -eq 1 ]; then
+    launchctl kickstart -k "\$LAUNCHD_UID/\$DAEMON_LABEL" >>"\$LOGFILE" 2>&1 || log "Failed to kickstart daemon"
+  else
+    launchctl kickstart "\$LAUNCHD_UID/\$DAEMON_LABEL" >>"\$LOGFILE" 2>&1 || log "Failed to kickstart daemon"
+  fi
 }
 
 while :; do
