@@ -123,3 +123,6 @@ export function paramTakesRow(fn: ts.FunctionLikeDeclaration, index: number, src
   if (t && ts.isTypeReferenceNode(t) && ts.isIdentifier(t.typeName) && src.types.has(t.typeName.text)) t = src.types.get(t.typeName.text);
   return !!tablesInType(t, "Doc", src)?.has("users");
 }
+
+/** A function with a body: a declaration, an arrow, a function expression or a method. */
+export const isFunctionDecl = (n: ts.Node): n is ts.FunctionLikeDeclaration => ts.isFunctionDeclaration(n) || isFunctionNode(n);
