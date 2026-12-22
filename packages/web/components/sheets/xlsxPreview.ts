@@ -85,13 +85,21 @@ function holdsText(type: string | undefined, v: string | undefined, body: string
   return v !== undefined && v !== "";
 }
 
-/** The hyperlinks of a sheet that point outside the file, kept only when they are safe addresses. */
-function linksOf(xml: string, relsXml: string | undefined, limits: PreviewLimits, room: number): NonNullable<PreviewTable["links"]> {
+/** The longest address a link may have (what browsers and servers commonly take); a longer one is not a link. */
+const MAX_HREF = 2083;
+
+/**
+ * The hyperlinks of a sheet that point outside the file, kept only when they are safe addresses. One
+ * link over a range makes one entry per cell, so each entry spends its address from the character budget.
+ */
+function linksOf(xml: string, relsXml: string | undefined, limits: PreviewLimits, used: Budget): NonNullable<PreviewTable["links"]> {
   const targets = new Map<string, string>();
   for (const m of (relsXml ?? "").matchAll(/<Relationship\s[^>]*>/g)) {
     if (!/TargetMode="External"/i.test(m[0])) continue;
+    // A relationship tag longer than an address can be is skipped before it is read.
+    if (m[0].length > MAX_HREF * 6 + 256) continue;
     const href = safeLink(unescape(attr(m[0], "Target") ?? ""));
-    if (href) targets.set(attr(m[0], "Id") ?? "", href);
+    if (href && href.length <= MAX_HREF) targets.set(attr(m[0], "Id") ?? "", href);
   }
   const out: NonNullable<PreviewTable["links"]> = [];
   if (!targets.size) return out;
@@ -101,12 +109,26 @@ function linksOf(xml: string, relsXml: string | undefined, limits: PreviewLimits
     if (!href || !rect) continue;
     for (let row = rect.r0; row <= Math.min(rect.r1, limits.rows); row++) {
       for (let col = rect.c0; col <= Math.min(rect.c1, limits.cols); col++) {
-        if (out.length >= room) return out;
+        if (used.links + out.length >= limits.links || used.chars + href.length > limits.chars) return out;
+        used.chars += href.length;
         out.push({ col, row, href });
       }
     }
   }
   return out;
+}
+
+/** The fields of a cell look the preview grid draws; anything else (a number format code, a size) is left behind. */
+function drawnLook(look: CellStyle | undefined): CellStyle | undefined {
+  if (!look) return undefined;
+  const out: CellStyle = {};
+  if (look.b) out.b = true;
+  if (look.i) out.i = true;
+  if (look.u) out.u = true;
+  if (look.color) out.color = look.color;
+  if (look.fill) out.fill = look.fill;
+  if (look.al) out.al = look.al;
+  return Object.keys(out).length ? out : undefined;
 }
 
 type Budget = { cells: number; chars: number; links: number };
@@ -115,7 +137,9 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
   const grid: string[][] = [];
   const lookRows: Array<Uint16Array | null> = [];
   const looks: CellStyle[] = [];
-  const lookAt = new Map<number, number>();
+  /** Each cell style's index into `looks` (0 for none), and each distinct look by its content. */
+  const lookOf = new Map<number, number>();
+  const lookByKey = new Map<string, number>();
   let rows = 0;
   let cols = 0;
   /** The first row the workbook's budget had no room for; it and everything below are counted, not kept. */
@@ -146,17 +170,18 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
       while (line.length < col) line.push("");
       line[col - 1] = text;
     }
-    const look = wb.kinds.looks?.get(style);
-    if (look) {
-      let k = lookAt.get(style);
-      if (k === undefined && looks.length < 65_535) {
-        looks.push(look);
-        lookAt.set(style, (k = looks.length));
-      }
-      if (k !== undefined) {
-        while (lookRows.length < row) lookRows.push(null);
-        (lookRows[row - 1] ??= new Uint16Array(limits.cols))[col - 1] = k;
-      }
+    let k = lookOf.get(style);
+    if (k === undefined) {
+      // Only what the grid draws is kept, so a file with thousands of styles keeps a handful of looks.
+      const drawn = drawnLook(wb.kinds.looks?.get(style));
+      const key = drawn ? JSON.stringify(drawn) : "";
+      k = drawn ? lookByKey.get(key) ?? (looks.length < 65_535 ? looks.push(drawn) : 0) : 0;
+      if (k) lookByKey.set(key, k);
+      lookOf.set(style, k);
+    }
+    if (k) {
+      while (lookRows.length < row) lookRows.push(null);
+      (lookRows[row - 1] ??= new Uint16Array(limits.cols))[col - 1] = k;
     }
   }
   if (cutRow) {
@@ -165,7 +190,7 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
   }
   const frozen = readFrozen(xml, limits.rows, limits.cols);
   const widths = readWidths(xml, limits.cols);
-  const links = linksOf(xml, relsXml, limits, Math.max(0, limits.links - used.links));
+  const links = linksOf(xml, relsXml, limits, used);
   used.links += links.length;
   return { name, grid, rows, cols, ...(frozen ? { frozen } : {}), ...(widths.length ? { widths } : {}), ...(looks.length ? { looks, lookRows } : {}), ...(links.length ? { links } : {}) };
 }
