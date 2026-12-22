@@ -339,6 +339,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["shared/contracts/ingest.ts:user", tracked(2)],
   ["shared/contracts/orgTemplateLearning.ts:workspaceTerms", match(2)],
   ["shared/contracts/roleGoals.ts:goalSectionMatchesPerson", match(1)],
+  ["shared/analytics/identify.ts:identifyTraits", other(4, "the signed-in person's own address, sent to telemetry only while they show it, and a name that is the address goes with it")],
   ["shared/contracts/teamHosts.ts:pickLinuxUser", other(1, "the part before the @ names the Linux user for a person who shows their address, never for one who hides it")],
   ["shared/contracts/teamHosts.ts:teamMachineGitIdentity", other(1, "the git identity of a person who shows their address, a no-reply address for one who hides it")],
   ["shared/contracts/usageLimits.ts:accountDisplayName", account(2)],
