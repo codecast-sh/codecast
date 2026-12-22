@@ -165,7 +165,7 @@ describe("an assigned id is proof only when no transcript of it began before the
   const before = PANE - 100 * 86_400_000;
 
   test("rows after the pane started: written down", () => {
-    expect(transcriptBeganAfter(transcript("new.jsonl", [after, after + 1000]), PANE, NOW)).toBe(true);
+    expect(transcriptBeganAfter(transcript("new.jsonl", [after, after + 1000]), PANE, "claude", NOW)).toBe(true);
     recordAssignedLink("id-a", "conv-1", transcript("new2.jsonl", [after]), PANE, NOW);
     expect(provenLinkState("id-a", "conv-1")).toBe("proven");
   });
@@ -190,14 +190,60 @@ describe("an assigned id is proof only when no transcript of it began before the
     for (const id of ["id-1", "undefined", "id-2", "id-3", "id-4", "id-5"]) expect(provenLinkState(id, "conv-1"), id).toBe("none");
   });
 
+  test("the header rows a Claude file opens with carry no time, and the transcript still counts (the repo's own fixtures, and made up ones)", () => {
+    const fixture = (name: string) => path.join(import.meta.dir, "__fixtures__", "claude-account-copy", name);
+    const start = Date.parse("2026-11-30T00:00:00Z");
+    const end = Date.parse("2026-12-02T00:00:00Z");
+    for (const name of ["original.jsonl", "copy.jsonl"]) {
+      expect(transcriptBeganAfter(fixture(name), start, "claude", end), name).toBe(true);
+      // The same file for a start after its rows: its dated rows are older.
+      expect(transcriptBeganAfter(fixture(name), end, "claude", end + 86_400_000), name).toBe(false);
+    }
+    const header = [{ type: "session-owner", accountUuid: "a" }, { type: "api-request-route" }, { type: "file-history-snapshot", snapshot: { timestamp: after } }, { type: "last-prompt" }];
+    expect(transcriptBeganAfter(transcript("headers.jsonl", [...header, after, after + 1]), PANE, "claude", NOW)).toBe(true);
+    // Every header kind a Claude file of the fixtures opens with, one at a time.
+    for (const type of ["session-owner", "api-request-route", "atis-latch", "tools-used", "derived-from", "cost-state", "data-flow-incomplete", "data-flow-records", "summary", "ai-title", "custom-title", "mode", "permission-mode", "agent-name"]) {
+      expect(transcriptBeganAfter(transcript("h-one.jsonl", [{ type }, after]), PANE, "claude", NOW), type).toBe(true);
+    }
+    // After the first dated row the agent's own later bookkeeping may carry no time (a real file has them all through), and a row that is no object is still unclear.
+    expect(transcriptBeganAfter(transcript("h-later.jsonl", [after, { type: "mode" }, { type: "kind-of-a-later-version" }, after + 1]), PANE, "claude", NOW)).toBe(true);
+    for (const odd of ["7", "[]", "null", "\"text\""]) expect(transcriptBeganAfter(transcript("h-odd.jsonl", [after, odd, after + 1]), PANE, "claude", NOW), odd).toBe(false);
+  });
+
+  test("a row with no time that could carry work in front of the first dated row is no proof, whatever follows", () => {
+    const rows: Array<[string, unknown]> = [
+      ["a user message", { type: "user", message: { role: "user", content: "an older session's turn" } }],
+      ["an assistant message", { type: "assistant", message: { role: "assistant", content: [] } }],
+      ["a tool result", { type: "user", toolUseResult: { stdout: "x" } }],
+      ["an attachment", { type: "attachment" }],
+      ["a kind nobody knows", { type: "never-seen-before" }],
+      ["a row with no kind", { note: "x" }],
+      ["a row that is not an object", 7],
+      ["a row that is a list", []],
+    ];
+    const dated = (at: number) => ({ type: "user", timestamp: new Date(at).toISOString() });
+    for (const [what, row] of rows) {
+      expect(transcriptBeganAfter(transcript("u-first.jsonl", [row as Record<string, unknown>, dated(after), dated(after + 1)]), PANE, "claude", NOW), `${what} first`).toBe(false);
+      expect(transcriptBeganAfter(transcript("u-header.jsonl", [{ type: "session-owner" }, row as Record<string, unknown>, dated(after)]), PANE, "claude", NOW), `${what} after a header`).toBe(false);
+    }
+  });
+
+  test("a Codex rollout whose first rows have no time and only the resumed rows do is no proof", () => {
+    const meta = (at: number) => ({ type: "session_meta", timestamp: new Date(at).toISOString(), payload: { id: "x", timestamp: new Date(at).toISOString() } });
+    const undated = [{ type: "session_meta", payload: { id: "x" } }, { type: "response_item", payload: { type: "message", role: "user" } }, { type: "turn_context", payload: {} }];
+    for (const row of undated) expect(transcriptBeganAfter(transcript("cu.jsonl", [row, meta(after), meta(after + 5)]), PANE, "codex", NOW), row.type).toBe(false);
+    // The header rows of a Claude file are not a Codex file's.
+    expect(transcriptBeganAfter(transcript("cx.jsonl", [{ type: "session-owner" }, meta(after)]), PANE, "codex", NOW)).toBe(false);
+  });
+
   test("a codex rollout is dated by its session_meta, at the top and in its payload", () => {
     const meta = (top: number, inner: number) => ({ type: "session_meta", timestamp: new Date(top).toISOString(), payload: { id: "x", timestamp: new Date(inner).toISOString() } });
-    expect(transcriptBeganAfter(transcript("c1.jsonl", [meta(after, after), after + 5]), PANE, NOW)).toBe(true);
-    expect(transcriptBeganAfter(transcript("c2.jsonl", [meta(after, before), after + 5]), PANE, NOW)).toBe(false);
+    expect(transcriptBeganAfter(transcript("c1.jsonl", [meta(after, after), after + 5]), PANE, "codex", NOW)).toBe(true);
+    expect(transcriptBeganAfter(transcript("c2.jsonl", [meta(after, before), after + 5]), PANE, "codex", NOW)).toBe(false);
   });
 
   test("a fork or a compaction that copies old rows under a new first row: not proof", () => {
-    expect(transcriptBeganAfter(transcript("fork.jsonl", [after, before, before + 1000]), PANE, NOW)).toBe(false);
+    expect(transcriptBeganAfter(transcript("fork.jsonl", [after, before, before + 1000]), PANE, "claude", NOW)).toBe(false);
   });
 
   test("what is unclear is not proof", () => {
@@ -214,19 +260,19 @@ describe("an assigned id is proof only when no transcript of it began before the
       ["a start of zero", transcript("u8.jsonl", [after]), 0],
       ["a start that is not a number", transcript("u9.jsonl", [after]), Number.NaN],
     ];
-    for (const [what, file, started] of cases) expect(transcriptBeganAfter(file, started, NOW), what).toBe(false);
+    for (const [what, file, started] of cases) expect(transcriptBeganAfter(file, started, "claude", NOW), what).toBe(false);
   });
 
   test("the row being written (no newline yet) is not read, and the start is taken after the command is typed, so 30 seconds before it still counts", () => {
-    expect(transcriptBeganAfter(transcript("w1.jsonl", [after, "{ \"timestamp\": \"2026-01-01"], ""), PANE, NOW)).toBe(true);
-    expect(transcriptBeganAfter(transcript("w2.jsonl", [PANE - 30_000]), PANE, NOW)).toBe(true);
-    expect(transcriptBeganAfter(transcript("w3.jsonl", [PANE - 30_001]), PANE, NOW)).toBe(false);
+    expect(transcriptBeganAfter(transcript("w1.jsonl", [after, "{ \"timestamp\": \"2026-01-01"], ""), PANE, "claude", NOW)).toBe(true);
+    expect(transcriptBeganAfter(transcript("w2.jsonl", [PANE - 30_000]), PANE, "claude", NOW)).toBe(true);
+    expect(transcriptBeganAfter(transcript("w3.jsonl", [PANE - 30_001]), PANE, "claude", NOW)).toBe(false);
   });
 
   test("an old row anywhere in the head that is read says no, however many rows come first", () => {
-    const filler = { type: "assistant", text: "x".repeat(1000) };
+    const filler = { type: "assistant", timestamp: new Date(after).toISOString(), text: "x".repeat(1000) };
     const head = Array.from({ length: 100 }, () => filler);
-    expect(transcriptBeganAfter(transcript("big.jsonl", [after, ...head, before]), PANE, NOW)).toBe(false);
-    expect(transcriptBeganAfter(transcript("big2.jsonl", [after, ...head, after + 1]), PANE, NOW)).toBe(true);
+    expect(transcriptBeganAfter(transcript("big.jsonl", [after, ...head, before]), PANE, "claude", NOW)).toBe(false);
+    expect(transcriptBeganAfter(transcript("big2.jsonl", [after, ...head, after + 1]), PANE, "claude", NOW)).toBe(true);
   });
 });

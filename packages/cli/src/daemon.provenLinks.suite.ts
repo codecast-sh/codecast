@@ -26,6 +26,7 @@ const ASSIGNED = randomUUID();
 const CLAUDE_NEW = randomUUID();
 const CLAUDE_USED = randomUUID();
 const CLAUDE_BEGUN = randomUUID();
+const CLAUDE_UNDATED = randomUUID();
 const WEBS = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
 const CODEX_WEB = randomUUID();
 const UPGRADE = randomUUID();
@@ -42,6 +43,7 @@ fs.writeFileSync(path.join(dir, "started-sessions.json"), JSON.stringify({
   "T-claude-new": claudeStart("/cnew", { sessionId: CLAUDE_NEW }),
   "T-claude-used": claudeStart("/cused", { sessionId: CLAUDE_USED }),
   "T-claude-begun": claudeStart("/cbegun", { sessionId: CLAUDE_BEGUN }),
+  "T-claude-undated": claudeStart("/cundated", { sessionId: CLAUDE_UNDATED }),
   "T-pane": started("/pane"),
   "T-pane-claude": claudeStart("/paneclaude"),
   "T-pane-pi": started("/panepi", { agentType: "pi" }),
@@ -90,11 +92,11 @@ async function sync(r: { id: string; file: string }, answer?: string, cache: Rec
   return { cache, calls: w.calls };
 }
 /** A Claude transcript the way the agent wrote it, in the machine's Claude home: its first rows are dated `began`. */
-function claudeTranscript(cwd: string, id: string, began = T0 - H, base = process.env.HOME!) {
+function claudeTranscript(cwd: string, id: string, began = T0 - H, base = process.env.HOME!, opening: object[] = [{ type: "session-owner", sessionId: id }, { type: "api-request-route", sessionId: id }]) {
   const file = path.join(base, ".claude", "projects", claudeProjectDirName(cwd), `${id}.jsonl`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const row = (at: number, type: string) => JSON.stringify({ type, sessionId: id, cwd, timestamp: new Date(at).toISOString(), message: { role: type === "user" ? "user" : "assistant", content: "hello" } });
-  fs.writeFileSync(file, [row(began, "user"), row(began + 1000, "assistant")].join("\n") + "\n");
+  fs.writeFileSync(file, [...opening.map((r) => JSON.stringify(r)), row(began, "user"), row(began + 1000, "assistant")].join("\n") + "\n");
   const old = new Date(Date.now() - H);
   fs.utimesSync(file, old, old);
   return file;
@@ -151,6 +153,16 @@ describe("the one start the daemon knows: an id it gave a Claude agent on its co
     const file = claudeTranscript("/cbegun", CLAUDE_BEGUN, T0 - 2 * H - 10_000);
     expect(await matched("claude", CLAUDE_BEGUN, "/cbegun", file)).toBe("T-claude-begun");
     expect(provenLinkState(CLAUDE_BEGUN, "T-claude-begun")).toBe("proven");
+  });
+
+  test("a transcript whose first row has no time, in front of rows of an older session: linked as before, never written down, the files stay", async () => {
+    const older = { type: "user", sessionId: CLAUDE_UNDATED, message: { role: "user", content: "an older session's turn" } };
+    const file = claudeTranscript("/cundated", CLAUDE_UNDATED, T0 - H, process.env.HOME!, [{ type: "session-owner" }, older]);
+    expect(await matched("claude", CLAUDE_UNDATED, "/cundated", file)).toBe("T-claude-undated");
+    expect(provenLinkState(CLAUDE_UNDATED, "T-claude-undated")).toBe("none");
+    link(CLAUDE_UNDATED, "T-claude-undated");
+    const log = await purge(CLAUDE_UNDATED, "T-claude-undated", { agent_type: "claude" });
+    expect(fs.existsSync(file), log.join("\n")).toBe(true);
   });
 
   test("a Codex entry's id is not given on a command line, so it is no proof", async () => {

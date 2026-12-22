@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultConfigDir } from "./config/configDir.js";
+import type { TranscriptKind } from "./temporaryMessageTime.js";
 
 // The links of a session id to a conversation that this machine KNOWS, as opposed to the ones conversations.json merely holds. The cleanup of a
 // deleted temporary session (temporaryCleanup.ts) deletes a transcript only for an id written down here for the conversation the server purged:
@@ -117,11 +118,22 @@ const HEAD_BYTES = 256 * 1024;
 const CLOCK_SLACK_MS = 5 * 60 * 1000;
 const START_SLACK_MS = 30 * 1000;
 
+/** The rows a transcript may open with before its first dated row, by the kind of transcript: the header and bookkeeping rows an agent writes
+ *  around a session, none of which carries anyone's work (what Claude opens a file with: the session owner and route, the tools and cost rows,
+ *  the title and summary rows, the snapshot and the mode rows). A row of any other kind with no time there is of unknown age, and a Codex
+ *  rollout has none. */
+const HEADER_ROWS: Record<TranscriptKind, ReadonlySet<string>> = {
+  claude: new Set(["session-owner", "api-request-route", "atis-latch", "tools-used", "derived-from", "cost-state", "data-flow-incomplete", "data-flow-records", "file-history-snapshot", "last-prompt", "summary", "ai-title", "custom-title", "mode", "permission-mode", "agent-name"]),
+  codex: new Set(),
+};
+
 /** Whether the transcript itself began after `startedAt` (when the daemon started the conversation's agent): every dated row of its head is at
- *  or after it, and there is one. A session resumed there, a fork and a compaction all carry older rows, so one old row says no. A file
- *  that cannot be read, a row that does not parse, a date that does not parse, a date ahead of this machine's clock, no dated row at all and
- *  an unknown start all say no too: what is unclear is not proof. */
-export function transcriptBeganAfter(file: string | undefined, startedAt: number | undefined, now = Date.now()): boolean {
+ *  or after it, and there is one. A session resumed there, a fork and a compaction all carry older rows, so one old row says no. A row with no
+ *  time before the first dated one must be a header or bookkeeping row (HEADER_ROWS), since a conversation row with no time is of unknown age
+ *  and may sit in front of the rows of a resumed session. A file that cannot be read, a
+ *  row that does not parse or is not an object, a date that does not parse, a date ahead of this machine's clock, no dated row at all and an
+ *  unknown start all say no too: what is unclear is not proof. */
+export function transcriptBeganAfter(file: string | undefined, startedAt: number | undefined, kind: TranscriptKind, now = Date.now()): boolean {
   if (!file || typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt <= 0) return false;
   let text: string;
   try {
@@ -136,10 +148,12 @@ export function transcriptBeganAfter(file: string | undefined, startedAt: number
   let dated = 0;
   for (const line of lines) {
     if (!line.trim()) continue;
-    let row: { timestamp?: unknown; payload?: { timestamp?: unknown } | null };
+    let row: { type?: unknown; timestamp?: unknown; payload?: { timestamp?: unknown } | null };
     try { row = JSON.parse(line); } catch { return false; }
-    for (const stamp of [row?.timestamp, row?.payload?.timestamp]) {
-      if (stamp === undefined) continue;
+    if (typeof row !== "object" || row === null || Array.isArray(row)) return false;
+    const stamps = [row.timestamp, row.payload?.timestamp].filter((stamp) => stamp !== undefined);
+    if (stamps.length === 0 && dated === 0 && !(typeof row.type === "string" && HEADER_ROWS[kind].has(row.type))) return false;
+    for (const stamp of stamps) {
       const at = typeof stamp === "string" ? Date.parse(stamp) : NaN;
       if (!(at >= startedAt - START_SLACK_MS) || at > now + CLOCK_SLACK_MS) return false;
       dated++;
@@ -155,7 +169,7 @@ export function recordAssignedLink(sessionId: string | undefined, conversationId
   if (!sessionId || !file) return;
   let exists = true;
   try { fs.statSync(file); } catch (err) { if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") return; exists = false; }
-  if (exists && !transcriptBeganAfter(file, startedAt, now)) return;
+  if (exists && !transcriptBeganAfter(file, startedAt, "claude", now)) return;
   recordProvenLink(sessionId, conversationId, now);
 }
 
