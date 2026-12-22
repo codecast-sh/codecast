@@ -130,7 +130,7 @@ function RawQuote({ raw }: { raw: DecisionOriginRaw }) {
     <figure className="m-0 rounded-md border-l-2 border-sol-violet/60 bg-sol-bg/60 pl-3 pr-2 py-2" data-source-raw={raw.kind}>
       <figcaption className="flex items-center gap-1.5 flex-wrap text-meta text-sol-text-muted">
         <Icon className="w-3.5 h-3.5 shrink-0 text-sol-violet" aria-hidden />
-        <span className="font-medium text-sol-text">{raw.kind === "message" ? raw.by_name ?? t("A person") : raw.kind === "call" ? t("Call") : raw.by_name ?? t("Task")}</span>
+        <span className="font-medium text-sol-text">{raw.kind === "message" ? raw.by_name ?? t("A person") : raw.kind === "call" ? t("Call") : raw.by_agent ? t("An agent") : raw.by_name ?? t("Task")}</span>
         {raw.kind === "message" && raw.conversation_title && <span className="min-w-0 truncate">{t("in {title}", { title: raw.conversation_title })}</span>}
         {raw.kind === "call" && raw.title && <span className="min-w-0 truncate">{raw.title}</span>}
         {raw.kind === "task" && <span>{t("filed {task}", { task: raw.task_short_id ?? t("the task") })}</span>}
