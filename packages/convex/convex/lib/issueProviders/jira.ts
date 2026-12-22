@@ -223,7 +223,8 @@ export const jiraAdapter: IssueProviderAdapter = {
     // that a read of it unchanged is not taken for an edit that replaces ours.
     const loss = adfLoss(head?.fields?.description);
     const jiraHolds = adfToMarkdown(head?.fields?.description);
-    const differs = canonicalDescription(info.description) !== jiraHolds;
+    // The text as Jira gave it counts as Jira's too: Markdown read from what it cannot carry may not come back from a second pass the same.
+    const differs = info.description !== jiraHolds && canonicalDescription(info.description) !== jiraHolds;
     if (loss && differs) {
       notes.push(lossNote(key, loss));
       seen = { description: textHash(jiraHolds) };
@@ -380,7 +381,7 @@ export const jiraAdapter: IssueProviderAdapter = {
     // Only when the pull is whole: a pull that goes on elsewhere has not said what it has read, and a failure here must not cost it its place.
     if (more) return;
     const refs = (internal as any).kaneoWebhooks;
-    const held: Array<{ id: string; project_id?: string }> = await ctx.runQuery(refs.heldJiraBySource, { source_id: source._id, round: (source as any).comment_round });
+    const held: Array<{ id: string; project_id?: string }> = await ctx.runMutation(refs.nextHeldJira, { source_id: source._id });
     const project = bare(conn, source.external_id);
     for (let at = 0; at < held.length; at += api.SEARCH_PAGE) {
       const chunk = held.slice(at, at + api.SEARCH_PAGE);

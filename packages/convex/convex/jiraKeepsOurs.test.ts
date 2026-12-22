@@ -10,7 +10,7 @@ import { encryptConnectionSecret } from "./tokenConnectors";
 import { serializeEndpoint } from "./lib/issueEndpoint";
 import { adfLoss } from "./lib/issueProviders/adfLoss";
 import { CREATE_DEADLINE_MS, jiraAdapter, withDeadline } from "./lib/issueProviders/jira";
-import { normalizeJiraIssue, scopedId, siteKey, textHash } from "./lib/issueProviders/jiraMapping";
+import { canonicalDescription, normalizeJiraIssue, scopedId, siteKey, textHash } from "./lib/issueProviders/jiraMapping";
 import { CONN, EMAIL, TOKEN, adf, alive, fakeJira, issue, sid, transition } from "./lib/issueProviders/jira.testkit";
 import type { TaskPushInfo } from "./lib/issueProviders/types";
 
@@ -138,6 +138,19 @@ describe("a description Jira holds that would not come back whole", () => {
     const [task] = await w.tasks();
     globalThis.fetch = fakeJira(alive((c) => (c.method === "PUT" ? { status: 204 } : c.path.endsWith("/10001") ? { body: issue({}, { description: panel }) } : undefined))).fetch;
     const out: any = await jiraAdapter.pushTask({}, CONN, { ...pushInfo({ description: task.description ?? "" }) }, new Set(["title"]));
+    expect(out.refused).toBeUndefined();
+  });
+
+  test("nor does one whose Markdown reads differently on a second pass (a list inside a table cell)", async () => {
+    const w = await world();
+    const text = (t: string) => ({ type: "paragraph", content: [{ type: "text", text: t }] });
+    const list = { type: "bulletList", content: [{ type: "listItem", content: [text("a")] }] };
+    const table = { type: "doc", version: 1, content: [{ type: "table", content: [{ type: "tableRow", content: [{ type: "tableCell", content: [list, text("b")] }] }] }] };
+    await w.apply(issue({}, { description: table }));
+    const [task] = await w.tasks();
+    expect(canonicalDescription(task.description)).not.toBe(task.description);
+    globalThis.fetch = fakeJira(alive((c) => (c.method === "PUT" ? { status: 204 } : c.path.endsWith("/10001") ? { body: issue({}, { description: table }) } : undefined))).fetch;
+    const out: any = await jiraAdapter.pushTask({}, CONN, { ...pushInfo({ description: task.description }) }, new Set(["title"]));
     expect(out.refused).toBeUndefined();
   });
 });
