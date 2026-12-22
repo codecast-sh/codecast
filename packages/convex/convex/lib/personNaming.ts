@@ -154,21 +154,39 @@ async function teamIdsOf(ctx: { db: any }, userId: unknown): Promise<Set<string>
   return new Set(rows.map((m: any) => String(m.team_id)));
 }
 
+/** How many people are proved one by one before the reader's teams are read as rosters. */
+const PROVE_ONE_BY_ONE = 3;
+
 /** A reader for a query that names people it has not tied to one team: each
- *  person is proved on a team with the reader (the reader's teams are read once,
- *  each person's once, and the answers are kept for the call). A reader with no
- *  id shares a team with nobody. A person who shows a name or a GitHub username
- *  needs no proof to be named, so that case reads nothing. */
+ *  person is proved on a team with the reader, and the answers are kept for
+ *  the call. A reader with no id shares a team with nobody. A person who shows
+ *  a name or a GitHub username needs no proof to be named, so that case reads
+ *  nothing. The reader's teams are read once. The first few people are proved
+ *  with their own memberships, and past that each of the reader's teams is
+ *  read once as a roster, so a list of forty people costs the same as a list
+ *  of four. */
 export function personNamer(ctx: { db: any }, userId: unknown): Namer {
   let mine: Promise<Set<string>> | undefined;
+  let roster: Promise<Set<string>> | undefined;
+  let proved = 0;
   const shared = new Map<string, Promise<boolean>>();
+  const rosterOfMyTeams = (): Promise<Set<string>> => (roster ??= (async () => {
+    const teams = await (mine ??= teamIdsOf(ctx, userId));
+    const people = new Set<string>();
+    for (const rows of await Promise.all([...teams].map((t) => ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", t)).collect()))) {
+      for (const m of rows) people.add(String(m.user_id));
+    }
+    return people;
+  })());
   const sharesWith = (person: PersonRow): Promise<boolean> => {
     const id = person?._id;
     if (userId == null || id == null) return Promise.resolve(false);
     const key = String(id);
     let known = shared.get(key);
     if (!known) {
+      const oneByOne = proved++ < PROVE_ONE_BY_ONE;
       known = (async () => {
+        if (!oneByOne) return (await rosterOfMyTeams()).has(key);
         mine ??= teamIdsOf(ctx, userId);
         const [a, b] = await Promise.all([mine, teamIdsOf(ctx, id)]);
         for (const t of b) if (a.has(t)) return true;
@@ -253,12 +271,21 @@ export async function hidingNow(ctx: { db: any }, userIds: Iterable<unknown>): P
   return out;
 }
 
-/** The addresses among `emails` that belong to an account which hides it now. */
+/**
+ * The addresses among `emails` that belong to an account which hides it now. An address is looked up as the primary
+ * address of an account, as written and in lower case, by index. Another address of an account
+ * (users.alternate_emails) and a primary written in mixed case have no index, so they are not found here: a caller
+ * whose rows know their author reads that author's setting (`hidingNow`) instead, and a row that does not is
+ * recorded without the address when its reader hides it (artifacts.recordView).
+ */
 export async function hidingAddresses(ctx: { db: any }, emails: Iterable<string>): Promise<Set<string>> {
   const out = new Set<string>();
   for (const email of new Set(emails)) {
-    const owner = await ctx.db.query("users").withIndex("email", (q: any) => q.eq("email", email)).first();
-    if (emailHidden(owner)) out.add(email);
+    const lower = email.trim().toLowerCase();
+    for (const spelling of new Set([email, lower])) {
+      const owner = await ctx.db.query("users").withIndex("email", (q: any) => q.eq("email", spelling)).first();
+      if (owner) { if (emailHidden(owner)) out.add(email); break; }
+    }
   }
   return out;
 }
