@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
 import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
@@ -499,7 +500,7 @@ async function executeCreateComment(
   const commentId = transition.result;
 
   const actor = await ctx.db.get(userId);
-  const actorName = actor?.name || actor?.github_username || actor?.email || "Someone";
+  const actorName = personNameFor(actor, null);
   const notified = new Set<string>();
 
   await ctx.runMutation(internal.notificationRouter.ensureSubscribed, {
@@ -1187,7 +1188,7 @@ async function executeAskAgentInThread(
       if (nameCache.has(key)) name = nameCache.get(key)!;
       else {
         const author = await ctx.db.get(comment.user_id);
-        name = author?.name || author?.github_username || author?.email || "Teammate";
+        name = personNameFor(author, null);
         nameCache.set(key, name);
       }
     }

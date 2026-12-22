@@ -1,3 +1,4 @@
+import { namerFor, personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { resolveActor } from "./lib/actor";
 import type { Id } from "./_generated/dataModel";
@@ -172,12 +173,12 @@ function snippet(text: string): string {
   return text.length > TIMELINE_SNIPPET ? `${text.slice(0, TIMELINE_SNIPPET)}…` : text;
 }
 
-async function userName(ctx: any, cache: Map<string, string>, userId?: string): Promise<string | undefined> {
+async function userName(ctx: any, viewer: Id<"users">, cache: Map<string, string>, userId?: string): Promise<string | undefined> {
   if (!userId) return undefined;
   const key = String(userId);
   if (cache.has(key)) return cache.get(key);
   const user = await ctx.db.get(userId as Id<"users">);
-  const name = user?.name || user?.email || "unknown";
+  const name = await namerFor(ctx, viewer).name(user);
   cache.set(key, name);
   return name;
 }
@@ -267,7 +268,7 @@ export async function buildProjectTimeline(
     push({
       ts: t.created_at,
       type: "task_created",
-      actor: await userName(ctx, names, t.user_id),
+      actor: await userName(ctx, userId, names, t.user_id),
       actor_kind: t.source === "agent" ? "agent" : "user",
       task: taskRef(t),
     });
@@ -287,7 +288,7 @@ export async function buildProjectTimeline(
       push({
         ts: h.created_at,
         type: "task_status",
-        actor: await userName(ctx, names, h.user_id),
+        actor: await userName(ctx, userId, names, h.user_id),
         actor_kind: h.actor_type,
         task: taskRef(t),
         old_value: h.old_value,
@@ -336,7 +337,7 @@ export async function buildProjectTimeline(
     push({
       ts: p.created_at,
       type: "plan_created",
-      actor: await userName(ctx, names, p.user_id),
+      actor: await userName(ctx, userId, names, p.user_id),
       plan: planRef,
     });
     for (const e of p.entries ?? []) {
@@ -362,7 +363,7 @@ export async function buildProjectTimeline(
     push({
       ts: d.created_at,
       type: "doc_created",
-      actor: await userName(ctx, names, d.user_id),
+      actor: await userName(ctx, userId, names, d.user_id),
       doc: { id: String(d._id), title: d.title, doc_type: d.doc_type },
     });
   }
@@ -424,7 +425,7 @@ export const webPost = mutation({
     const user = await ctx.db.get(userId);
     return insertUpdate(ctx, project, {
       user_id: userId,
-      author: user?.name || user?.email || "unknown",
+      author: personNameFor(user, null),
       author_user_id: userId,
       author_kind: "user",
       kind: "update",
@@ -447,7 +448,7 @@ export const webComment = mutation({
     const { update } = await requireUpdate(ctx, userId, args.update_id);
     const user = await ctx.db.get(userId);
     const id = await insertComment(ctx, update, {
-      author: user?.name || user?.email || "unknown",
+      author: personNameFor(user, null),
       author_user_id: userId,
       author_kind: "user",
       text: args.text,
@@ -541,7 +542,7 @@ export const post = mutation({
     const kind = args.kind ?? "update";
     const result = await insertUpdate(ctx, project, {
       user_id: actor.kind === "role" ? actor.user_id : auth.userId,
-      author: actor.kind === "role" ? (actor.name ?? "role") : (user?.name || user?.email || "unknown"),
+      author: actor.kind === "role" ? (actor.name ?? "role") : personNameFor(user, null),
       author_user_id: fromAgent ? undefined : auth.userId,
       author_kind: fromAgent ? "agent" : "user",
       kind,
@@ -599,7 +600,7 @@ export const comment = mutation({
     }
     const fromAgent = !!conversation_id;
     const id = await insertComment(ctx, update, {
-      author: user?.name || user?.email || "unknown",
+      author: personNameFor(user, null),
       author_user_id: fromAgent ? undefined : auth.userId,
       author_kind: fromAgent ? "agent" : "user",
       text: args.text,
