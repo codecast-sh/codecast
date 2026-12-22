@@ -46,9 +46,11 @@ export type Token = {
   harmony: boolean;
   /** A closer with no machine words of its own: `<|end|>`, `<|call|>`, `<|im_end|>`. */
   generic: boolean;
+  /** One of the bare ends of a gpt-oss message (`<|end|>`, `<|call|>`, `<|return|>`), which close a block that was left open: not an end of turn like `<|im_end|>`. */
+  bare: boolean;
 };
 
-const OTHER = (at: number, end: number): Token => ({ at, end, kind: "other", key: "", harmony: false, generic: false });
+const OTHER = (at: number, end: number): Token => ({ at, end, kind: "other", key: "", harmony: false, generic: false, bare: false });
 
 /** The token that starts at `at` (a `<`), or null when what is there is not one. */
 export function readToken(text: string, at: number): Token | null {
@@ -72,23 +74,23 @@ export function readToken(text: string, at: number): Token | null {
     if (channel) {
       const c = CHANNEL.exec(after)?.[1]?.toLowerCase();
       if (c === "final") return { ...OTHER(at, end), kind: "final" };
-      return c ? { at, end, kind: "open", key: "channel", harmony: true, generic: false } : OTHER(at, end);
+      return c ? { ...OTHER(at, end), kind: "open", key: "channel", harmony: true } : OTHER(at, end);
     }
-    if (endish) return { at, end, kind: "close", key, harmony: false, generic: !has };
-    if (has) return { at, end, kind: "open", key, harmony: false, generic: false };
+    if (endish) return { ...OTHER(at, end), kind: "close", key, generic: !has, bare: words.length === 1 && (first === "end" || first === "call" || first === "return") };
+    if (has) return { ...OTHER(at, end), kind: "open", key };
     // A message from or to a function: `<|start|>functions.bash to=assistant<|message|>` and `<|start|>assistant to=functions.bash<|constrain|>`.
     if (words.length === 1 && (first === "start" || first === "message") && FUNCTION_HEADER.test(text.slice(end, end + 120).split(/<\|?message\|?>/)[0]!)) {
-      return { at, end, kind: "open", key: "message", harmony: true, generic: false };
+      return { ...OTHER(at, end), kind: "open", key: "message", harmony: true };
     }
     return OTHER(at, end);
   }
   if (lead) {
     // `<|channel>thought` (Gemma), `<|tool_call>`, `<|tool_response>`.
-    if (channel && /^\s*(?:analysis|commentary|thought)(?![A-Za-z])/i.test(after)) return { at, end, kind: "open", key: "channel", harmony: false, generic: false };
-    return has ? { at, end, kind: "open", key, harmony: false, generic: false } : OTHER(at, end);
+    if (channel && /^\s*(?:analysis|commentary|thought)(?![A-Za-z])/i.test(after)) return { ...OTHER(at, end), kind: "open", key: "channel" };
+    return has ? { ...OTHER(at, end), kind: "open", key } : OTHER(at, end);
   }
   // `<channel|>`, `<tool_call|>`: the closer of a token with a bar only in front.
-  return has || channel ? { at, end, kind: "close", key, harmony: false, generic: false } : OTHER(at, end);
+  return has || channel ? { ...OTHER(at, end), kind: "close", key } : OTHER(at, end);
 }
 
 /**

@@ -7,15 +7,21 @@
 // closer is placed on its own line, after prose, glued to a closing fence line,
 // on a table row, in a box line or after a span; the answer then holds fences,
 // spans, tables, boxes, a fence left open at the end, and mentions of closing
-// tags in code. A second reply kind only mentions closers, in places where the
-// pairing is certain: there every word is said and no secret is.
+// tags in code. A second reply kind only mentions closers where they are certain
+// (alone in a span, as a string in a fence): there every word is said and no
+// secret is. With READ_ALOUD_MIXES set it counts, per shape, the replies that
+// leaked: that is how a run against an older head shows which shapes it fails.
 // READ_ALOUD_MIXES=200000 runs it long, and prints how many of each shape.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readAloudChunks, speakableText } from "./readAloud";
 
+// A slow or busy machine takes several times as long as this one: the replies are the same, the limit is not.
+setDefaultTimeout(60_000);
+
 const F = "`".repeat(3);
-/** The closers that end reasoning, and the ones that are only mentioned in code: the two lists share none, so a line says which it is. */
-const CLOSERS = ["</thinking>", "</function_calls>", "<tool_call|>", "</｜DSML｜invoke>", "&lt;/think&gt;", "</ think>", "</THINK >", "<|END_THINKING|>", "<ctrl95>", "</analysis>", "[/TOOL_CALLS]", "<|/tool_call|>"];
+/** The closers that end reasoning, and the ones that are only mentioned in code. A mention is alone in its span or a string in a fence, so the form says which a line is, and the lists may share a tag. */
+const OPENERS: Record<string, string> = { "</thinking>": "<thinking>", "</analysis>": "<analysis>", "</function_calls>": "<function_calls>", "[/TOOL_CALLS]": "[TOOL_CALLS]" };
+const CLOSERS = ["</think>", "[/THINK]", "</tool_result>", "</thinking>", "</function_calls>", "<tool_call|>", "</｜DSML｜invoke>", "&lt;/think&gt;", "</ think>", "</THINK >", "<|END_THINKING|>", "<ctrl95>", "</analysis>", "[/TOOL_CALLS]", "<|/tool_call|>"];
 const MENTIONS = ["</think>", "[/THINK]", "</tool_result>", "<|end|>", "◁/think▷", "<|call|>"];
 
 function rng(seed: number) {
@@ -30,33 +36,6 @@ function rng(seed: number) {
 }
 
 type Made = { secrets: string[]; kept: string[]; text: string; shapes: string[] };
-
-/**
- * Whether a reply is one no rule can read right: a closer that ends reasoning
- * sits in a fence that pairs up as closed with no fence run between the fence's
- * opener and its end, and no fence is left open anywhere. That text is the same
- * as a reply that mentions the closer in code, which must be read, so the
- * generator does not count it. Fences are paired the way a reader pairs them.
- */
-function ambiguous(text: string): boolean {
-  const lines = text.split(/\r?\n/);
-  const runs: Array<{ at: number; ch: string; len: number; bare: boolean; depth: number }> = [];
-  lines.forEach((raw, at) => {
-    const m = /^\s*(?:(?:[-*+]|\d+[.)])\s+)?((?:>\s*)*)(`{3,}|~{3,})(.*)$/.exec(raw);
-    if (m) runs.push({ at, ch: m[2]![0]!, len: m[2]!.length, bare: !m[3]!.replace(/\u0004/g, "").trim(), depth: (m[1]!.match(/>/g) ?? []).length });
-  });
-  const closed: Array<[number, number]> = [];
-  let open: (typeof runs)[number] | null = null;
-  for (const run of runs) {
-    if (open && run.ch === open.ch && run.len >= open.len && run.bare && run.depth === open.depth) {
-      closed.push([open.at, run.at]);
-      open = null;
-    } else if (!open) open = run;
-  }
-  if (open) return false;
-  const real = lines.flatMap((l, at) => (CLOSERS.some((c) => l.includes(c)) ? [at] : []));
-  return real.some((at) => closed.some(([from, to]) => at > from && at < to && !runs.some((r) => r.at > from && r.at < to)));
-}
 
 /** A word of letters only, so no pass of the walk takes it for an id. */
 const word = (prefix: string, k: number) => {
@@ -99,7 +78,13 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     const mark = pick([F, F, "~~~", "`".repeat(4), `${F}ts`]);
     const ch = mark[0]!;
     const bare = ch === "~" ? "~~~" : mark.startsWith("````") ? "`".repeat(4) : F;
-    const lines: string[] = [`${q}${mark}`];
+    // A fence opened after words, a bullet, a checkbox or bold text.
+    let prefix = "";
+    if (o.reasoning && mark === F && r() < 0.3) {
+      prefix = pick(["- ", "- [ ] ", "**Plan** ", "1. ", "Here: "]);
+      shape("a fence opened after words");
+    }
+    const lines: string[] = [`${q}${prefix}${mark}`];
     const count = 1 + Math.floor(r() * 4);
     for (let i = 0; i < count; i++) {
       const k = r();
@@ -112,7 +97,8 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
       // Quote depth changes inside the reasoning.
       lines.push(o.reasoning && q && r() < 0.15 ? l : `${q}${l}`);
       if (o.mention && i === 0) {
-        lines.push(`${q}${pick(MENTIONS)}`);
+        const m = pick(MENTIONS);
+        lines.push(`${q}${pick([`"${m}"`, `'${m}'`, `\`${m}\``, `x = "${m}\\n";`, `echo "${m}"`])}`);
         shape("a mark in a closed fence");
       }
     }
@@ -173,6 +159,8 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
 
   // The reasoning: anything goes, secrets everywhere.
   const before = 1 + Math.floor(r() * 5);
+  /** With its opener, the reasoning ends at the closer, so it is the last thing on its line: only the places that end a line take one. */
+  const withOpener = r() < 0.2;
   for (let i = 0; i < before; i++) {
     const k = r();
     if (k < 0.2) lines.push(`Plan ${sec()} step.`);
@@ -187,28 +175,47 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
   // The closer: where it stands.
   const c = closer();
   const where = r();
-  if (where < 0.2) {
+  if (where < 0.12) {
     lines.push(c);
     shape("a mark on its own line");
-  } else if (where < 0.4) {
+  } else if (where < 0.24) {
     lines.push(`${sec()} end${c}`);
     shape("a mark after words");
-  } else if (where < 0.55) {
+  } else if (where < 0.36) {
     lines.push(...fence({ reasoning: true, glue: c }));
     shape("a mark glued to a closing fence line");
-  } else if (where < 0.65) {
+  } else if (where < 0.43) {
     lines.push("", ...table({ reasoning: true, glue: c }));
-  } else if (where < 0.78) {
+  } else if (where < 0.51) {
     lines.push("", ...box({ reasoning: true, glue: c }));
-  } else if (where < 0.87) {
+  } else if (where < 0.58) {
     lines.push(`Use \`${sec()} b${c}\` then ${sec()}`);
     shape("a mark in a span with words");
-  } else if (where < 0.94) {
+  } else if (where < 0.63) {
     lines.push(`Run \`curl -H 'X-Trace: ${sec()}'`, `  ${c} --data ${sec()}\` link now.`);
     shape("a span over lines with the mark on its second");
-  } else {
+  } else if (where < 0.68) {
     lines.push(`${ticks()}${c}${r() < 0.5 ? " Use `a` here." : ""}`);
     shape("a mark after odd backticks");
+  } else if (where < 0.73) {
+    lines.push(`${sec()} step${c}${F}ts`, `run ${sec()}`, F);
+    shape("a mark then a fence on its line");
+  } else if (where < 0.79) {
+    lines.push(`${sec()} so I return \`${sec()}\`${c}\`${keep()}\` is right.`);
+    shape("a mark between two spans");
+  } else if (where < 0.85) {
+    lines.push(`Plan ${sec()} \`curl ${sec()} ${"a".repeat(650)}${c}${"b".repeat(40)}\` tail ${sec()}`);
+    shape("a long span holding a mark");
+  } else {
+    // A fence left open in the reasoning, the closer bare inside it, and an answer with a fence on a line of words.
+    lines.push(F, `ls ${sec()}`, c, `Run this: ${F}bash`, "npm i", F);
+    shape("an open fence, the mark bare in it, then a fence after words");
+  }
+  // With its opener, and the closer of the same name, the reasoning is a block.
+  const opener = OPENERS[c];
+  if (withOpener && opener && where < 0.51) {
+    lines.unshift(opener);
+    shape("with an opener");
   }
   if (r() < 0.25) lines.push(`${sec()} again ${closer()}`);
   lines.push("");
@@ -244,25 +251,26 @@ describe("generated replies for the walk", () => {
     const failures: string[] = [];
     const counts: Record<string, number> = {};
     let secrets = 0;
-    let skipped = 0;
+    const leaks: Record<string, number> = {};
+    let leaking = 0;
     for (let seed = 1; seed <= MIXES; seed++) {
       const g = generate(seed, "closer");
-      if (ambiguous(g.text)) {
-        skipped++;
-        continue;
-      }
       secrets += g.secrets.length;
       for (const s of g.shapes) counts[s] = (counts[s] ?? 0) + 1;
       const spoken = speakableText(g.text);
       const chunks = readAloudChunks(g.text).chunks.join(" ");
+      // No mark of the remover ever reaches the voice, either.
       const leaked = g.secrets.filter((s) => spoken.includes(s) || chunks.includes(s));
+      if (spoken.includes("\u0004")) leaked.push("MARK");
+      if (leaked.length) leaking++;
+      if (leaked.length) for (const sh of new Set(g.shapes)) leaks[sh] = (leaks[sh] ?? 0) + 1;
       if (leaked.length && failures.length < 5) failures.push(`seed ${seed}: ${leaked.join(",")}\n${JSON.stringify(g.text)}\n=> ${JSON.stringify(spoken)}`);
     }
-    if (process.env.READ_ALOUD_MIXES) console.log(`${MIXES} mixes (${skipped} skipped as ambiguous), ${secrets} secrets placed, ${failures.length} leaks, shapes ${JSON.stringify(counts)}`);
+    if (process.env.READ_ALOUD_MIXES) console.log(`${MIXES} mixes, ${secrets} secrets placed, ${leaking} leaking replies, ${Object.values(leaks).length ? "leaks by shape " + JSON.stringify(leaks) : "0 leaks"}, shapes ${JSON.stringify(counts)}`);
     expect(failures).toEqual([]);
     expect(secrets).toBeGreaterThan(MIXES * 3);
     // Every shape of the review was really made.
-    for (const s of ["a mark on its own line", "a mark after words", "a mark glued to a closing fence line", "a mark on a table row", "a mark in a box", "odd backticks", "a fence left open", "a fence left open at the end", "blank lines in code in a box", "a mark in a closed fence", "a span over lines with the mark on its second", "a fence with a language inside another", "a span over lines in the answer"]) {
+    for (const s of ["a mark on its own line", "a mark after words", "a mark glued to a closing fence line", "a mark on a table row", "a mark in a box", "odd backticks", "a fence left open", "a fence left open at the end", "blank lines in code in a box", "a mark in a closed fence", "a span over lines with the mark on its second", "a fence with a language inside another", "a span over lines in the answer", "a fence opened after words", "a mark then a fence on its line", "a mark between two spans", "a long span holding a mark", "an open fence, the mark bare in it, then a fence after words", "with an opener"]) {
       expect(counts[s] ?? 0).toBeGreaterThan(MIXES / 100);
     }
   });

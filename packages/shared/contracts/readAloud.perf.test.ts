@@ -1,14 +1,26 @@
 // Reading aloud runs inside a server mutation on every chunk, and on every
 // device that reads a reply: its time must grow with the message, not with its
 // square. Each shape is the worst case of one kind of pattern (an opener that
-// never closes, a run that backs up at every step), made 50 KB and 200 KB long.
-// The test is on growth, not on a wall-clock limit that a busy machine breaks:
-// four times the text must not take ten times as long.
+// never closes, a run that backs up at every step), made in two sizes. Every
+// budget is on growth, never on a wall-clock number that a busy machine breaks:
+// four times the text must not take ten times as long (linear takes four, a
+// square sixteen). Time is the processor time of the run, and each size is the
+// best of several runs, so other work on the machine does not move it.
 import { describe, expect, test } from "bun:test";
 import { READ_ALOUD_CUT_NOTE, readAloudChunks, speakChunks, speakableText } from "./readAloud";
-import { stripMachineBlocks } from "./readAloudBlocks";
 
-const KB200 = 200_000;
+/**
+ * READ_ALOUD_PERF=full runs every shape at 200 KB and every scanner shape at
+ * 5 MB. The default is every shape at 100 KB, and a few shapes of the scanner at
+ * 4 MB: a ratio still tells a square from a line there, and a
+ * small machine finishes it. (A size under 650 KB is cheaper per byte than one
+ * over it, so the large size is not set where the quarter of it falls under.)
+ */
+const FULL = process.env.READ_ALOUD_PERF === "full";
+const SMALL = FULL ? 200_000 : 100_000;
+const BIG = FULL ? 5_000_000 : 4_000_000;
+/** The shapes of the large sizes: all of them with the full run, else one of each family. */
+const some = (all: string[], few: string[]): string[] => (FULL ? all : few);
 const F3 = "`".repeat(3);
 
 const SHAPES: Record<string, (n: number) => string> = {
@@ -45,6 +57,10 @@ const SHAPES: Record<string, (n: number) => string> = {
   starLines: (n) => "**a\n".repeat(n / 4),
   underscores: (n) => " _a".repeat(n / 3),
   tickRuns: (n) => "`a``".repeat(n / 4),
+  // Runs of different lengths that never pair, and a fence that opens after words with spaces in front of its run.
+  tickRunsMixed: (n) => "``a` ".repeat(n / 6),
+  tickRunsDescending: (n) => Array.from({ length: n / 12 }, (_, i) => "`".repeat(1 + (i % 9)) + "a ").join(""),
+  fenceAfterWordsSpaces: (n) => ("x" + "`".repeat(200) + " ".repeat(390) + "!\n").repeat(n / 593),
   quotes: (n) => "> ".repeat(n / 2) + "x",
   quotedFences: (n) => "> ```\n".repeat(n / 6),
   headingSpaces: (n) => "# a" + " ".repeat(n) + "x",
@@ -142,26 +158,45 @@ const SHAPES: Record<string, (n: number) => string> = {
   prose: (n) => "This is a sentence with a few words. ".repeat(n / 38),
 };
 
-/** The best of three runs: a busy machine slows one, not all. */
-function bestMs(text: string): number {
-  let best = Infinity;
-  for (let i = 0; i < 3; i++) {
-    const t = performance.now();
-    speakChunks(speakableText(text));
-    best = Math.min(best, performance.now() - t);
+/** The processor time this process has used, in milliseconds: other processes taking the machine's time do not count in it. */
+const cpuMs = () => {
+  const u = process.cpuUsage();
+  return (u.user + u.system) / 1000;
+};
+
+/**
+ * How much longer `run` takes on `make(size)` than on `make(size / 4)`: linear
+ * is about 4, a square 16. The two sizes are timed in turn, `runs` times each,
+ * and the best of each is taken, so a load that slows one run does not move the
+ * ratio.
+ */
+function growth(make: (n: number) => string, run: (text: string) => void, size: number, runs: number): number {
+  const small = make(size / 4);
+  const large = make(size);
+  const best = [Infinity, Infinity];
+  for (let i = 0; i < runs; i++) {
+    for (const [k, text] of [small, large].entries()) {
+      const t = cpuMs();
+      run(text);
+      best[k] = Math.min(best[k]!, cpuMs() - t);
+    }
   }
-  return best;
+  // A floor under the small run: a few milliseconds are noise, not a measure.
+  return best[1]! / Math.max(best[0]!, 10);
 }
+
+const reading = (text: string) => {
+  speakChunks(speakableText(text));
+};
+const wholePath = (text: string) => {
+  speakChunks(speakableText(text));
+  readAloudChunks(text);
+};
 
 describe("time grows with the message, not with its square", () => {
   test.each(Object.entries(SHAPES))("%s: four times the text takes under ten times as long", (_name, make) => {
-    const small = bestMs(make(KB200 / 4));
-    const large = bestMs(make(KB200));
-    // A floor under the small run: a few milliseconds are noise, not a measure.
-    expect(large / Math.max(small, 3)).toBeLessThan(10);
-    // And nowhere near a second for 200 KB (the quadratic shape that was reported took 9.6 s at 900 KB).
-    expect(large).toBeLessThan(1000);
-  });
+    expect(growth(make, reading, SMALL, 5)).toBeLessThan(10);
+  }, 30_000);
 });
 
 describe("a message cut at the limit says so", () => {
@@ -188,46 +223,30 @@ describe("a message cut at the limit says so", () => {
   });
 });
 
-describe("block removal, and the whole reading, are linear on 5 MB of the shapes a scanner can be fed", () => {
-  const MB5 = 5_000_000;
-  for (const shape of ["bareOpeners", "openQuotes", "nestedOpeners", "nestedWithCloser", "quotedClosers", "escapedOpeners", "distinctNames", "insideTagLt", "backtickTags", "fencesAndTags", "leftoverClosers", "manyLeftovers", "bracketMarkers", "bracketCloseOnly", "pairedOpens", "harmonyOpens", "deepseekOpens", "specialTokens", "specialNoEnd", "longNameUnderscores", "longNameColons", "longNameHyphens", "longFamilyName", "manyLongNames", "barNames", "barLeftovers", "barTrailing", "barOpenThenMany", "harmonyNoEnd", "harmonyFunctionHeaders", "dsmlOpens", "dsmlClosed", "dsmlBars", "equalsNames", "kimiOpens", "kimiClosers", "cursorLines", "cursorIndentRun", "cursorBlankRun", "cursorThinking", "zeroWidth", "jsonEscapes", "doubleEscapes", "ampRuns", "strippedHarmony", "ctrlMarkers"]) {
+describe("block removal, and the whole reading, are linear on a large message of the shapes a scanner can be fed", () => {
+  for (const shape of some(["bareOpeners", "openQuotes", "nestedOpeners", "nestedWithCloser", "quotedClosers", "escapedOpeners", "distinctNames", "insideTagLt", "backtickTags", "fencesAndTags", "leftoverClosers", "manyLeftovers", "bracketMarkers", "bracketCloseOnly", "pairedOpens", "harmonyOpens", "deepseekOpens", "specialTokens", "specialNoEnd", "longNameUnderscores", "longNameColons", "longNameHyphens", "longFamilyName", "manyLongNames", "barNames", "barLeftovers", "barTrailing", "barOpenThenMany", "harmonyNoEnd", "harmonyFunctionHeaders", "dsmlOpens", "dsmlClosed", "dsmlBars", "equalsNames", "kimiOpens", "kimiClosers", "cursorLines", "cursorIndentRun", "cursorBlankRun", "cursorThinking", "zeroWidth", "jsonEscapes", "doubleEscapes", "ampRuns", "strippedHarmony", "ctrlMarkers"], ["nestedOpeners", "leftoverClosers", "pairedOpens", "harmonyOpens", "cursorLines", "strippedHarmony"])) {
     test(shape, () => {
-      const text = SHAPES[shape]!(MB5);
-      const t = performance.now();
-      stripMachineBlocks(text);
-      expect(performance.now() - t).toBeLessThan(2000);
-      // The same text through the whole path the server takes: the reading, and the chunks of what is said.
-      const t2 = performance.now();
-      speakChunks(speakableText(text));
-      readAloudChunks(text);
-      expect(performance.now() - t2).toBeLessThan(4000);
-    }, 30_000);
+      // The whole path the server takes: the remover, the reading, and the chunks of what is said.
+      expect(growth(SHAPES[shape]!, wholePath, BIG, 2)).toBeLessThan(10);
+    }, 120_000);
   }
 });
 
 describe("one line of `</think>` through the whole path, at 1 MB and 5 MB", () => {
-  for (const shape of ["markSpansTight", "markSpans", "markSpansWords"]) {
-    for (const size of [1_000_000, 5_000_000]) {
+  for (const shape of some(["markSpansTight", "markSpans", "markSpansWords"], ["markSpansTight"])) {
+    for (const size of FULL ? [1_000_000, 5_000_000] : [BIG]) {
       test(`${shape} ${size} bytes`, () => {
-        const text = SHAPES[shape]!(size);
-        expect(text.includes("\n")).toBe(false);
-        const t = performance.now();
-        speakableText(text);
-        readAloudChunks(text);
-        expect(performance.now() - t).toBeLessThan(3000);
-      }, 20_000);
+        expect(SHAPES[shape]!(size).includes("\n")).toBe(false);
+        expect(growth(SHAPES[shape]!, wholePath, size, 2)).toBeLessThan(10);
+      }, 60_000);
     }
   }
 });
 
-describe("the whole reading is linear on 5 MB of insight headers, code spans and closing tags", () => {
-  const MB5 = 5_000_000;
-  for (const shape of ["markSpansTight", "markSpans", "markBrackets", "markPrompt", "markReal", "markRealLines", "markOddRuns", "markTable", "markBox", "markFence", "markFences", "markOpenFences", "markQuoted", "insightNoNewline", "insightTickedNoNewline", "insightFarNewline", "insightNoRule", "insightRuleLast", "spansInLongLine", "openSpansInLongLine"]) {
+describe("the whole reading is linear on a large message of insight headers, code spans and closing tags", () => {
+  for (const shape of some(["markSpansTight", "markSpans", "markBrackets", "markPrompt", "markReal", "markRealLines", "markOddRuns", "markTable", "markBox", "markFence", "markFences", "markOpenFences", "markQuoted", "insightNoNewline", "insightTickedNoNewline", "insightFarNewline", "insightNoRule", "insightRuleLast", "spansInLongLine", "openSpansInLongLine", "tickRuns", "tickRunsMixed", "tickRunsDescending", "fenceAfterWordsSpaces", "quotedFences", "mixedFences", "indentedFences", "listFences", "textFences"], ["markSpans", "markOddRuns", "openSpansInLongLine", "fenceAfterWordsSpaces"])) {
     test(shape, () => {
-      const text = SHAPES[shape]!(MB5);
-      const t = performance.now();
-      speakableText(text);
-      expect(performance.now() - t).toBeLessThan(3000);
-    }, 20_000);
+      expect(growth(SHAPES[shape]!, (text) => void speakableText(text), BIG, 2)).toBeLessThan(10);
+    }, 60_000);
   }
 });

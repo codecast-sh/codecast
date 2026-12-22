@@ -116,10 +116,11 @@ export function inlineText(raw: string): string {
   s = s.replace(/!\[([^\]]{0,300})\]\([^)]{0,500}\)/g, "$1");
   s = s.replace(/\[([^\]]{1,300})\]\((?:[^()]|\([^)]{0,200}\)){0,500}\)/g, "$1");
   s = s.replace(/\[([^\]]{1,300})\]\[[^\]]{0,100}\]/g, "$1");
-  s = s.replace(/\[\^[^\]]{1,100}\]/g, "");
+  s = s.replace(/^\[\^[^\]]{1,100}\]:\s*/, "").replace(/\[\^[^\]]{1,100}\]/g, "");
   s = s.replace(/<(https?:\/\/[^>\s]+)>/gi, "$1");
   // Inline code: short enough to be a word or a name, read as it is. A path or id is handled below.
-  s = s.replace(/(`+)([^`]+?)\1/g, (_m, _ticks, code: string) => (code.trim().length <= INLINE_CODE_MAX ? code.trim() : ""));
+  // A span opens with a run of backticks and ends at the next run of exactly the same length: runs of other lengths are inside it.
+  s = s.replace(/(?<!`)(`+)(?!`)(.*?[^`])\1(?!`)/g, (_m, _ticks, code: string) => (code.trim().length <= INLINE_CODE_MAX ? code.trim() : ""));
   s = s.replace(/\b(?:[a-z][a-z0-9+.-]{1,24}:\/\/|www\.)[^\s<>"']+/gi, (u) => urlSpoken(u));
   s = s.replace(/(\*\*|__|~~)(\S|\S.*?\S)\1/g, "$2");
   s = s.replace(/\*(\S|\S[^*\n]*?\S)\*/g, "$1");
