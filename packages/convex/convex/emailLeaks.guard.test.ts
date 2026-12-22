@@ -33,15 +33,36 @@
 // fails too. A read that went away fails as well, so the list only shrinks. The
 // entries marked `next` were what the labels part of #602 still had to move: there are none now.
 //
-// What it cannot see: an address copied into a local with another name and then
-// passed on (`const e = row.email` is a read, and is caught there; what `e` reaches
-// is not followed), an address spelled by a computed key or built from parts, and
-// narrowing it does not understand (`"error" in access` leaves `access` a maybe-row).
-// It runs no type checker, because a program over this folder takes two minutes and
-// 6 GB. The price is over-reporting: a shape it cannot follow is reported as
-// `unresolved` and listed, it is never passed. The three things named above as not seen
-// are the only silent ones known. Each entry on the list says whether its function was read in
-// full or judged from the flagged lines.
+// What it follows, beyond a plain read: a users row handed to a call is followed into a function of the tree
+// (a local helper, a function declared inside the handler, a named loader or mapper, an import, a namespace
+// import, a re-export) and what that function hands back is a row too. A row, a list of rows or an object or
+// array spelled out here that holds one, passed to a call or used as its receiver, is `unresolved` unless the
+// call is followed, is a method it models, is one of the harmless calls (a conversion, a log, the naming helper,
+// a Map or a Set, a query builder, a string method, `ctx.runQuery(api.x, ...)` and `ctx.scheduler.runAfter(0,
+// internal.x, ...)`) or declares its parameter as a users row, in which case its own scan sees what it does.
+//
+// What it cannot see. Every shape below was written as a probe and stays silent (one test in this file pins
+// them), so this list is what is known, not a guess:
+//   - an address read through a computed key off something it does not know to be a row (`other["em" + "ail"]`).
+//     A literal `["email"]` is a read, and a computed key on a known row is reported as the row.
+//   - an object that holds a row and is passed whole to a call (`makeThing(scope)`) or is the receiver of one
+//     (`scope.save()`). Only a row, a list of rows and a literal that is spelled out at the call count.
+//   - a row picked out of a holder by a function of the tree (`const pick = (s) => s.who; pick(scope)`).
+//   - a row passed to a function whose parameter is typed `any`, which then stores it somewhere the scan does not
+//     trace (a variable declared outside the function, `sink.push(u)`). A return or a spread of it is reported.
+//   - a row pushed into a variable declared outside the function and not defined by it (`declare const sink`).
+//   - an id of a table the scan cannot tell because the argument is `v.any()`. A row got with it is only
+//     "maybe a row", and a maybe-row handed to a call is not reported.
+//   - a row passed in the args of `ctx.runMutation`, `ctx.runQuery` or `ctx.runAction` and `ctx.scheduler.runAfter`
+//     with an `api.` or `internal.` reference. The callee is another registered function and is scanned on its
+//     own, but what the caller puts in its args is not followed there.
+// Reported where it should not be, and so listed as `other`: narrowing it does not understand (`"error" in
+// access` leaves `access` a maybe-row), and a field name the schema gives a users id in one table and the code
+// uses for another table's id (`args.fork.from`).
+// It runs no type checker, because a program over this folder takes two minutes and 6 GB. The price is
+// over-reporting: a shape it cannot follow is reported as `unresolved` and listed, it is never passed, except for
+// the shapes above. Each entry on the list says whether its function was read in full or judged from the flagged
+// lines.
 import { expect, test } from "bun:test";
 import { ALLOWED, type Allowed } from "./emailLeaks.allowlist.testkit";
 import { scan, type Hit, type HitKind } from "./emailLeaks.scan.testkit";
@@ -200,6 +221,14 @@ Object.assign(PROBES, {
   destructuredRows: fn('const scope = { people: await ctx.db.query("users").collect(), ids: [1] };\nconst { people } = scope;\nreturn makeThing({ people });'),
   annotatedHelper: fn('const armed = async (): Promise<Doc<"tasks">[]> => (args.id ? [] : mystery(ctx).collect());\nreturn [...(await armed())];'),
   annotatedHelperUsers: fn('const armed = async (): Promise<Doc<"users">[]> => (args.id ? [] : mystery(ctx).collect());\nreturn [...(await armed())];'),
+  silentComputedKey: fn('const other: any = await mystery(ctx);\nreturn { shown: other["em" + "ail"] };'),
+  silentHolderIntoCall: fn('const scope = { who: await ctx.db.get(args.id), n: 1 };\nreturn makeThing(scope);'),
+  silentHolderReceiver: fn('const scope = { who: await ctx.db.get(args.id), n: 1 };\nreturn scope.save();'),
+  silentAnyValidator: fn('const user = await ctx.db.get(args.id);\nreturn makeThing(user);', '{ id: v.any() }'),
+  silentRunWithRow: fn('const user = await ctx.db.get(args.id);\nawait ctx.runMutation(internal.things.keep, { user });\nreturn 1;'),
+  silentRunAfterRow: fn('const user = await ctx.db.get(args.id);\nawait ctx.scheduler.runAfter(0, internal.things.keep, { user });\nreturn 1;'),
+  silentPickFromHolder: fn('const scope = { who: await ctx.db.get(args.id), n: 1 };\nconst pick = (s: any) => s.who;\nreturn pick(scope);'),
+  silentSink: `${HEAD}declare const sink: any;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nsink.push(user);\nreturn 1;\n} });\n`,
   typedParameter: `${HEAD}const show = (u: Doc<"users">) => ({ name: u.name });\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn show(user);\n} });\n`,
   rowIntoNew: fn("const user = await ctx.db.get(args.id);\nreturn new Response(user as any);"),
   rowIntoMethod: fn("const user = await ctx.db.get(args.id);\nreturn (await fetch('x', { body: user as any })).ok;"),
@@ -451,6 +480,12 @@ test("an id is no row, a type that indexes a row is no row, and a held member an
   // A helper that declares what it hands back is taken at its word, for users as for any other table.
   expect(kinds("annotatedHelper")).toEqual([]);
   expect(kinds("annotatedHelperUsers")).toEqual(["return", "spread"]);
+});
+
+test("what stays silent is exactly what the header names, and nothing else is claimed", () => {
+  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "anyParameterStore"]) {
+    expect({ name, kinds: kinds(name) }).toEqual({ name, kinds: [] });
+  }
 });
 
 test("a concat, allSettled, an alias of ctx.db, a registration without handler and a namespace import are followed", () => {
