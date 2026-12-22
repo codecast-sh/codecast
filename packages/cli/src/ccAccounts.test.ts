@@ -386,6 +386,16 @@ describe("migrateLegacyProfileNames (sandboxed $HOME)", () => {
     expect(await migrateLegacyProfileNames()).toEqual([]);
   });
 
+  it("keeps a profile saved while a rename waits for the secret", async () => {
+    const legacy = { email: "zed@corp.com" };
+    const concurrent = { email: "other@example.com" };
+    seed({ corp: legacy }, ["corp"]);
+    const migration = migrateLegacyProfileNames();
+    seed({ corp: legacy, other: concurrent }, ["other"]);
+    expect(await migration).toEqual([{ from: "corp", to: "zed" }]);
+    expect(JSON.parse(fs.readFileSync(indexFile(), "utf8")).profiles).toEqual({ zed: legacy, other: concurrent });
+  });
+
   it("keeps the name of a profile whose store sessions run on", async () => {
     seed({ almostcandid: { email: "claude1@almostcandid.com" } }, ["almostcandid"]);
     const login = JSON.stringify({
