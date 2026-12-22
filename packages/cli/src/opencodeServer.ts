@@ -42,6 +42,7 @@ import * as readline from "readline";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { randomBytes } from "crypto";
 import type { OpencodeCall, OpencodeDialect, ReadOpencodeVersion } from "./opencodeServerDialect.js";
+import type { OpencodeSql } from "./opencodeStorageQuery.js";
 
 /** Coarse work-state the daemon's `sendAgentStatus` understands. The SSE stream is
  *  mapped down to this; content deltas are ignored (the DB path owns content). */
@@ -110,9 +111,19 @@ export interface OpencodeServerOptions {
   /** Injectable for tests: `opencode --version` stdout, or null. A server built with a fake `spawnFn` has no real
    *  binary to ask, so by default it asks nothing and starts as it always did. */
   readVersion?: ReadOpencodeVersion;
+  /** Injectable for tests: the OpenCode store (read only) a fork is checked against, or null when it cannot be read.
+   *  Defaults to the machine's store. A server built with a fake `spawnFn` has no real store to ask, so by default it
+   *  skips the check and forks as it always did. */
+  openStore?: () => Promise<(OpencodeSql & { close?: () => void }) | null>;
 }
 
 const OPENCODE_USERNAME = "opencode";
+
+/** The machine's OpenCode store, read only: the one the sidecar's own server writes. */
+async function openMachineStore(): Promise<(OpencodeSql & { close?: () => void }) | null> {
+  const [{ opencodeDbPath }, { openOpencodeDb }] = await Promise.all([import("./opencodeStorage.js"), import("./opencodeStorageQuery.js")]);
+  return openOpencodeDb(opencodeDbPath());
+}
 
 // ── Pure helpers (unit-tested with fixtures) ──────────────────────────────────
 
@@ -251,6 +262,7 @@ export class OpencodeServer extends EventEmitter {
   private dialect: OpencodeDialect | null = null;
   private loadDialect: () => Promise<typeof import("./opencodeServerDialect.js")>;
   private readVersion: ReadOpencodeVersion | undefined;
+  private openStore: (() => Promise<(OpencodeSql & { close?: () => void }) | null>) | null;
   /** What the serve child's env gains, asked once per instance: undefined until asked. */
   private serveEnvExtra: Record<string, string> | undefined;
   private serveEnvAsk: Promise<void> | null = null;
@@ -271,6 +283,7 @@ export class OpencodeServer extends EventEmitter {
     this.idleTimeoutMs = opts.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.loadDialect = opts.loadDialect ?? (() => import("./opencodeServerDialect.js"));
     this.readVersion = opts.readVersion;
+    this.openStore = opts.openStore ?? (opts.spawnFn ? null : openMachineStore);
     if (!opts.readVersion && opts.spawnFn) this.serveEnvExtra = {};
   }
 
@@ -661,12 +674,28 @@ export class OpencodeServer extends EventEmitter {
     // bounded well under the idle window); the finally re-arms from completion.
     this.armIdleTimer();
     try {
-      return await api.fork(this.call, sessionId, opts);
+      return await api.fork(this.call, sessionId, await this.planFork(api, sessionId, opts));
     } finally {
       // Fork is the only activity that keeps the sidecar alive — restart the idle
       // countdown from the end of each fork so a burst holds the server open but a
       // quiet period after it lets the server shut itself down.
       this.armIdleTimer();
+    }
+  }
+
+  /** What to ask the server for: the cut it knows, or an error that sends the caller to rebuild the session from the
+   *  conversation (opencodeForkPlan.ts says why a fork cannot keep it). */
+  private async planFork(api: OpencodeDialect, sessionId: string, opts: OpencodeForkOptions): Promise<OpencodeForkOptions> {
+    if (!this.openStore) return opts;
+    const { planOpencodeFork, OpencodeForkRefusedError } = await import("./opencodeForkPlan.js");
+    let db: Awaited<ReturnType<NonNullable<typeof this.openStore>>> = null;
+    try {
+      db = await this.openStore();
+      const plan = planOpencodeFork(db, api.name, sessionId, opts.messageID);
+      if (plan.kind === "rebuild") throw new OpencodeForkRefusedError(plan.why);
+      return { ...opts, messageID: plan.messageID };
+    } finally {
+      try { db?.close?.(); } catch {}
     }
   }
 
