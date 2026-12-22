@@ -15,6 +15,7 @@ import { pollUntil } from "./test-helpers/pollUntil.js";
 import * as check from "./check.js";
 import { buildInfoPath, checkProject, outputPath, readWatchState, watchDir, watcherIdentity, writeWatchState, type CheckProject, type WatchState } from "./check.js";
 import { seedBuildInfo } from "./checkSeed.js";
+import { tscFileVersion } from "./tscFileVersion.js";
 import { machineMemoryProbe } from "./watcherMemory.js";
 import { isPidAlive } from "./workspace/chrome.js";
 
@@ -171,6 +172,9 @@ describe("--fresh", () => {
     expect(seen.buildInfoAtStart).toEqual([false]);
     // Only the one start after --fresh: later watchers seed as before.
     fs.rmSync(watchDir(root, project.name), { recursive: true, force: true });
+    const [mainDir, file] = [watchDir(main, project.name), path.join(main, "app/a.ts")];
+    fs.copyFileSync(file, path.join(root, "app/a.ts"));
+    fs.writeFileSync(buildInfoPath(mainDir), JSON.stringify({ fileNames: [path.relative(mainDir, file)], fileInfos: [tscFileVersion(fs.readFileSync(file))] }));
     expect(seedBuildInfo(root, project.name)).toBe(main);
   });
 });
