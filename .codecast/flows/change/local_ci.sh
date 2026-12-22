@@ -5,7 +5,8 @@
 #           to be the change's (scripts/ci/local-main-check.ts asks main's CI, then runs each failing file on main)
 #   exit 1  red: the session the change came from fixes it, and Local CI runs again; back from a fix that changed
 #           nothing, red again when a failing test passes on main (ct-112846: the session's word no longer carries it),
-#           while main is where that round ran it; on a newer main, Local CI runs again in full
+#           while main is where that round ran it; on a newer main, or when that round was killed before its verdict,
+#           Local CI runs again in full
 # Land pushes the change rebased onto the newest main, so a change whose branch is behind runs in a scratch workspace
 # holding exactly that tree. Run as committed, a branch cut before main fixed a red whole-tree guard (a ratchet) failed
 # on main's old red, and its session spent its fix turns arguing the failure was not its own (ct-111729). Where the
@@ -25,8 +26,12 @@ change_head="$(git diff "$(git merge-base "origin/$default_branch" HEAD 2>/dev/n
 # The same change on a newer main is not the same round, though: main may have fixed a file it failed then. So the
 # round also records the main it ran on (local-ci.main), and a red from the check counts only on that main.
 main_head="$(git rev-parse "origin/$default_branch" 2>/dev/null)"
+# A round killed as it ran (out of memory, past the station's timeout) leaves its local-ci.head with no local-ci.json, or
+# half of one: no test judged the change, so Local CI runs again in full. That is told here and not in the check, which
+# is the change's own copy and may be older. A run that finished with no verdict wrote its file, and is still carried.
+judged() { LAST="$run_dir/local-ci.json" bun -e 'process.exit(Array.isArray(JSON.parse(require("node:fs").readFileSync(process.env.LAST, "utf8")).failing) ? 0 : 1)' 2>/dev/null; }
 if [ "$sent_back_from" = checks_fix ] && [ "$checks_fix.moved" = false ] && [ -n "${change_head}" ] \
-  && [ "$(cat "$run_dir/local-ci.head" 2>/dev/null)" = "${change_head}" ]; then
+  && [ "$(cat "$run_dir/local-ci.head" 2>/dev/null)" = "${change_head}" ] && judged; then
   [ -f scripts/ci/local-main-check.ts ] || carry "The fix changed nothing in the change, and its tree predates the check against main, so Local CI does not hold the change, and CI on main judges it once it lands."
   bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id"
   checked=$?

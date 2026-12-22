@@ -24,6 +24,7 @@ import { api, internal } from "./_generated/api";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { isTeamAdmin, isTeamMember } from "./privacy";
 import { canAccessChannel } from "./chatAccess";
+import { recordHuddleMessage } from "./lib/slackHuddles";
 import {
   ensureDmRoom,
   displayName,
@@ -1020,6 +1021,9 @@ export const ingestEvent = internalMutation({
     // The mention event is a duplicate of the message event in a mirrored
     // channel; the mirrored line's @mention wakes the anchor through chat.
     if (type === "app_mention") return { status: "handled_by_mirror" as const };
+    // A huddle's message and its edits are kept as the huddle (who is in it,
+    // its thread) for the desktop recorder's notice; they are not lines.
+    if (type === "message" && (await recordHuddleMessage(ctx, link, event))) return { status: "huddle" as const };
     if (!linkReceivesInbound(link)) return { status: "skipped" as const };
 
     let kind = type;
