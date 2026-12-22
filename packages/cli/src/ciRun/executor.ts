@@ -15,7 +15,7 @@
 
 import { spawn, spawnSync } from "../proc.js";
 import { osUserName } from "../agentEnv.js";
-import { closeSync, createWriteStream, existsSync, openSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, createWriteStream, existsSync, openSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
@@ -434,40 +434,99 @@ function installedTool(root: string, version: string, valid: RegExp, binName: st
 /** Longer than any local run lives (the change flow stops Local CI at 30 minutes), so a HOME this old is no live run's. */
 export const STALE_HOME_MS = 6 * 60 * 60 * 1000;
 
+const TRASH = /-trash-[0-9a-f]{8}$/;
+
 /**
- * Removes the castci-home-* folders under `dir` older than `maxAgeMs`: the HOMEs of runs that were killed, cancelled or
- * timed out before dispose() ran, a few GB each, and trees whose background rm died. In the background, as the run
- * starting this sweep would otherwise wait minutes on them.
+ * Removes the castci-home-* folders under `dir` that no run needs: a HOME older than `maxAgeMs` (one whose run was
+ * killed before dispose() ran and whose reaper died with the host), and a tree already set aside under `-trash-` that no
+ * process holds open (its rm died), at once rather than after hours. A live run's HOME never carries `-trash-`, and a
+ * tree its rm is still removing is open in that rm, so neither is taken. In the background, as the run starting this
+ * sweep would otherwise wait minutes on them.
  */
 export function sweepStaleHomes(dir: string = os.tmpdir(), maxAgeMs = STALE_HOME_MS, now = Date.now()): string[] {
   const removed: string[] = [];
   let names: string[] = [];
   try { names = readdirSync(dir); } catch { return removed; }
-  for (const name of names) {
-    if (!name.startsWith("castci-home-")) continue;
-    const full = path.join(dir, name);
+  const homes = names.filter((n) => n.startsWith("castci-home-")).map((n) => path.join(dir, n));
+  const freshTrash: string[] = [];
+  for (const full of homes) {
     try {
-      if (now - statSync(full).mtimeMs < maxAgeMs) continue;
-      removeInBackground(full);
-      removed.push(full);
-    } catch { /* another run took it, or it is not ours to remove */ }
+      if (now - statSync(full).mtimeMs >= maxAgeMs) removed.push(full);
+      else if (TRASH.test(full)) freshTrash.push(full);
+    } catch { /* another run took it */ }
+  }
+  if (freshTrash.length) {
+    const open = heldOpen(freshTrash);
+    removed.push(...freshTrash.filter((d) => !open.has(d)));
+  }
+  for (const full of removed) {
+    try { removeInBackground(full); } catch { /* not ours to remove */ }
   }
   return removed;
 }
 
 /**
- * Moves a tree aside under its own name plus `-trash-<hex>` and removes it in a detached `rm`, so nothing waits on it.
- * Removing a release cut's HOME in line on the Mac (its work tree, node_modules, binaries and caches) held the verdict
- * 6m44s and the run's exit 4m08s more (dp-7450). A HOME keeps its castci-home- prefix, so one whose rm dies is swept,
+ * Which of `dirs` some process has as its working directory or holds a file or folder open inside. Every dir counts as
+ * held when that cannot be read, so the sweep falls back to its age rule.
+ */
+export function heldOpen(dirs: string[]): Set<string> {
+  const paths: string[] = [];
+  if (process.platform === "linux") {
+    let pids: string[] = [];
+    try { pids = readdirSync("/proc").filter((p) => /^\d+$/.test(p)); } catch { return new Set(dirs); }
+    for (const pid of pids) {
+      try { paths.push(readlinkSync(`/proc/${pid}/cwd`)); } catch {}
+      let fds: string[] = [];
+      try { fds = readdirSync(`/proc/${pid}/fd`); } catch { continue; }
+      for (const fd of fds) { try { paths.push(readlinkSync(`/proc/${pid}/fd/${fd}`)); } catch {} }
+    }
+  } else {
+    const r = sh("lsof", ["-n", "-P", "-w", "-F", "n", "-u", String(process.getuid?.() ?? osUserName())], { timeoutMs: 30_000 });
+    if (r.code !== 0 && !r.out) return new Set(dirs);
+    for (const l of r.out.split("\n")) if (l.startsWith("n/")) paths.push(l.slice(1));
+  }
+  return new Set(dirs.filter((d) => paths.some((p) => p === d || p.startsWith(d + "/"))));
+}
+
+/**
+ * Starts `argv` where the end of this run cannot stop it. Under `cast run --host` a Linux run lives in a systemd scope
+ * that is stopped the moment its command exits, and stopping a scope kills everything in it, a detached process
+ * included: each release cut left its 2.3 GB HOME half-removed on offload-2 that way (Dec 22). A transient unit of the
+ * user's own systemd manager sits outside the scope. Without one (macOS, no user session) the process is detached,
+ * which is enough there since no scope holds it.
+ */
+export function spawnOutsideRun(argv: string[]): void {
+  if (process.platform === "linux") {
+    const uid = process.getuid?.();
+    const env = { ...process.env, ...(!process.env.XDG_RUNTIME_DIR && uid !== undefined ? { XDG_RUNTIME_DIR: `/run/user/${uid}` } : {}) };
+    const r = spawnSync("systemd-run", ["--user", "--collect", "--quiet", "--", ...argv], { stdio: "ignore", env, timeout: 10_000 });
+    if (r.status === 0) return;
+  }
+  spawn(argv[0]!, argv.slice(1), { detached: true, stdio: "ignore" }).unref();
+}
+
+/**
+ * Moves a tree aside under its own name plus `-trash-<hex>` and removes it in an `rm` outside the run, so nothing waits on
+ * it. Removing a release cut's HOME in line on the Mac (its work tree, node_modules, binaries and caches) held the verdict
+ * 6m44s and the run's exit 4m08s more (dp-7450). A tree set aside whose rm dies anyway is swept by the next run's start,
  * and a tree already set aside is removed where it is.
  */
 export function removeInBackground(dir: string): void {
   let target = dir;
-  if (!/-trash-[0-9a-f]{8}$/.test(dir)) {
+  if (!TRASH.test(dir)) {
     const aside = `${dir}-trash-${randomBytes(4).toString("hex")}`;
     try { renameSync(dir, aside); target = aside; } catch { if (!existsSync(dir)) return; }
   }
   spawn("rm", ["-rf", "--", target], { detached: true, stdio: "ignore" }).unref();
+}
+
+/**
+ * Removes `home` once process `pid` has exited, from outside the run: the HOME of a run killed before dispose() (for
+ * memory, at its time limit, cancelled) goes as soon as the run does. dispose() sets the HOME aside first, so a run that
+ * ends normally leaves this nothing to do.
+ */
+export function reapWhenGone(pid: number, home: string): void {
+  spawnOutsideRun(["sh", "-c", 'while kill -0 "$1" 2>/dev/null; do sleep 2; done; exec rm -rf -- "$2"', "castci-reap", String(pid), home]);
 }
 
 /** A runner's environment on the person's own machine: a temp HOME, no walls. */
@@ -489,6 +548,7 @@ export class LocalExecutor implements Executor {
     this.ownsHome = !root;
     if (this.ownsHome) sweepStaleHomes();
     this.home = root ?? mkdtempSync(path.join(os.tmpdir(), "castci-home-"));
+    if (this.ownsHome) reapWhenGone(process.pid, this.home);
     this.os = process.platform === "darwin" ? "darwin" : "linux";
   }
   /** Removes the temp HOME this runner made (a few GB of tool caches per run), never one it was handed. */
