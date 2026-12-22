@@ -87,19 +87,29 @@ function writeRealState(state: RealState): void {
  * and each wrote back its own copy dropped the other's claim, leaving that
  * session told it had no tab and its tab orphaned (soak ct-87421). `change`
  * returns the new state, or null to leave the file alone.
+ *
+ * Every verb passes through here and nearly all of them change nothing (the
+ * tab is already recorded, no tab closed), so those never take the lock: the
+ * file is replaced by rename, and a read without the lock sees a whole state.
+ * When every verb queued for it, a loaded machine had sessions giving up on
+ * the lock with nothing to write (ct-116976).
  */
 function updateRealState(change: (s: RealState) => RealState | null): void {
+  if (!change(readRealState())) return;
   withFileLockSync(`${realStatePath()}.lock`, () => {
     const next = change(readRealState());
     if (next) writeRealState(next);
-  });
+  }, { waitMs: REAL_STATE_WAIT_MS });
 }
+
+/** A claim that is not written leaves an open tab with no owner, so a real write outwaits a queue of slow writers. */
+const REAL_STATE_WAIT_MS = 30_000;
 
 /** Sessions with no key share one slot, same as the clone's activeTargetId. */
 const keyOf = (sessionKey: string | null): string => sessionKey ?? "global";
 
 export function setStickyTarget(sessionKey: string | null, mode: StickyMode): void {
-  updateRealState((s) => ({ ...s, stickyBySession: { ...(s.stickyBySession ?? {}), [keyOf(sessionKey)]: mode } }));
+  updateRealState((s) => (s.stickyBySession?.[keyOf(sessionKey)] === mode ? null : { ...s, stickyBySession: { ...(s.stickyBySession ?? {}), [keyOf(sessionKey)]: mode } }));
 }
 
 /** The choice a session made with `cast browser target`, or null when it never did. */
