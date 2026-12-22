@@ -12,7 +12,7 @@ import { machineMemoryProbe, parseVmStat, type MachineMemory, type Peak } from "
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { EXIT_BUSY } from "./infraExit.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
-import { BIG_BUILD_BYTES, capacityFor, checkHome, checkProject, coldBuildCap, coldBuildsFit, COLD_BUILDS_ENV, eventsPath, lastLogLine, listQueue, listWatchers, machineCapacity, HEAD_PATIENCE_MS, makeRoom, queueDir, RANKS_STALE_MS, ranksPath, readRanks, readWatchState, RECENT_ASK_MS, statePath, waitingJobs, writeRanks, watchDir, watcherIdentity, watchReducer, writeWatchState, type WatchState } from "./check.js";
+import { BIG_BUILD_BYTES, capacityFor, checkHome, checkProject, coldBuildCap, coldBuildsFit, COLD_BUILDS_ENV, eventsPath, lastLogLine, listQueue, listWatchers, lockFor, machineCapacity, HEAD_PATIENCE_MS, makeRoom, queueDir, RANKS_STALE_MS, ranksPath, readRanks, readWatchState, RECENT_ASK_MS, statePath, waitingJobs, writeRanks, watchDir, watcherIdentity, watchReducer, writeWatchState, type WatchState } from "./check.js";
 
 let isolation: IsolatedCodecastDir;
 const realIdentity = watcherIdentity.matches;
@@ -83,13 +83,31 @@ describe("the machine wide watcher cap", () => {
     expect(outOfTime.message).toContain("still queued");
     expect(outOfTime.message).not.toContain("remove");
     expect(listQueue()).toEqual([]);
-    // Held past one whole try for the lock, then released.
-    const ask = checkProject({ name: "next", tsconfig: "x" }, "/tree", { maxWatchers: 4, start });
-    await new Promise((r) => setTimeout(r, 6_000));
-    expect(listQueue().map((t) => t.project)).toEqual(["next"]);
+    // Two asks for one project: the waiting one leaves start.lock free between tries, so the other queues too instead
+    // of failing on that lock.
+    const notes: string[] = [];
+    const next = { name: "next", tsconfig: "x" };
+    const asks = [1, 2].map(() => checkProject(next, "/tree", { maxWatchers: 4, start, note: (l) => notes.push(l) }));
+    await pollUntil(() => notes.length === 2, "both asks saying they are queued");
+    const startLock = path.join(watchDir("/tree", "next"), "start.lock");
+    for (let i = 0; i < 3; i++) (await lockFor(startLock, { waitMs: 4_000 }))();
+    expect(listQueue().map((t) => t.project)).toEqual(["next", "next"]);
+    expect(notes).toEqual(Array(2).fill(expect.stringContaining("another ask is starting its watcher")));
     fs.rmSync(lock);
-    expect(await ask).toMatchObject({ project: "next", errors: 0, started: true });
-  }, 20_000);
+    const results = await Promise.all(asks);
+    expect(results).toMatchObject([{ project: "next", errors: 0 }, { project: "next", errors: 0 }]);
+    expect(results.filter((r) => r.started)).toHaveLength(1);
+  }, 30_000);
+
+  test("an ask starts on a capacity lock left by a dead start, though a stuck reclaim of it takes 10s to clear", async () => {
+    const lock = path.join(checkHome(), "capacity.lock");
+    fs.mkdirSync(checkHome(), { recursive: true });
+    fs.writeFileSync(lock, JSON.stringify({ pid: 2 ** 30, at: Date.now(), token: "dead-start" }));
+    fs.writeFileSync(`${lock}.break`, JSON.stringify({ pid: process.pid, at: Date.now(), token: "stuck-reclaim" }));
+    const start = (root: string, project: { name: string; tsconfig: string }) =>
+      writeWatchState(watchDir(root, project.name), { pid: process.pid, project: project.name, tsconfig: project.tsconfig, root, startedAt: Date.now(), inProgress: false, finishedAt: Date.now(), errors: 0 });
+    expect(await checkProject({ name: "next", tsconfig: "x" }, "/tree", { maxWatchers: 4, start })).toMatchObject({ errors: 0, started: true });
+  }, 30_000);
 
   test("a queued ask waits past the slot's finished pass while its watcher was asked recently, and starts once that ask is old", async () => {
     const busyDir = watchDir("/tree", "busy");
