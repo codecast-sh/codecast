@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { blankStartRefusal, isolatedStartOf, isolatedWorktree, recordIsolatedStart, resumableIn } from "./isolatedStart.js";
+import { blankStartRefusal, isolatedResumeCwd, isolatedStartOf, isolatedWorktree, recordIsolatedStart, resumableIn } from "./isolatedStart.js";
 import { createWorktreeLegacy, ownCheckout, type WorktreeResult } from "./worktreeLegacy.js";
 
 let base: string;
@@ -81,6 +81,53 @@ describe("an isolated start", () => {
     const plain = path.join(base, "notes");
     fs.mkdirSync(plain);
     expect(await isolatedWorktree(plain, NAME, conversation(), legacy)).toBeNull();
+  });
+});
+
+describe("a resume of an isolated conversation whose worktree is gone (jx7f43r, 2026-12-21)", () => {
+  const quiet = () => {};
+  const never = async (): Promise<{ error: string }> => { throw new Error("made a worktree"); };
+
+  test("makes it again at the same path, on its own branch with what it committed", async () => {
+    const conv = conversation();
+    await isolatedWorktree(root, NAME, conv, legacy);
+    fs.writeFileSync(path.join(tree(), "outreach", "app.ts"), "export const v = 2;\n");
+    git(tree(), "commit", "-qam", "session's work");
+    git(root, "worktree", "remove", "--force", tree());
+    // The resolver places a torn-down worktree at the checkout it was made from.
+    expect(await isolatedResumeCwd(conv, tree(), root, legacy, quiet)).toBe(tree());
+    expect(ownCheckout(tree())).toBe(true);
+    expect(git(tree(), "rev-parse", "--abbrev-ref", "HEAD")).toBe(`codecast/${NAME}`);
+    expect(fs.readFileSync(path.join(tree(), "outreach", "app.ts"), "utf-8")).toBe("export const v = 2;\n");
+    expect(git(root, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+  });
+
+  test("makes it from the checkout when its branch went too, in the folder the session ran in", async () => {
+    const conv = conversation();
+    recordIsolatedStart(conv, NAME);
+    const ran = path.join(tree(), "outreach");
+    expect(await isolatedResumeCwd(conv, ran, root, legacy, quiet)).toBe(ran);
+  });
+
+  test("is refused, never run in the checkout, when it cannot be made or a half-made folder stands there", async () => {
+    const conv = conversation();
+    recordIsolatedStart(conv, NAME);
+    const said: string[] = [];
+    expect(await isolatedResumeCwd(conv, tree(), root, async () => ({ error: "fatal: no" }), (l) => said.push(l))).toBeNull();
+    expect(said.at(-1)).toBe(`[WORKTREE] could not make ${NAME} again: fatal: no`);
+    fs.mkdirSync(tree(), { recursive: true });
+    expect(await isolatedResumeCwd(conv, tree(), root, never, quiet)).toBeNull();
+  });
+
+  test("makes nothing for a folder that is not its worktree, one still whole, or a conversation no isolated start recorded", async () => {
+    const conv = conversation();
+    recordIsolatedStart(conv, NAME);
+    expect(await isolatedResumeCwd(conv, root, root, never, quiet)).toBeNull();
+    expect(await isolatedResumeCwd(conv, `${tree()}-2`, root, never, quiet)).toBeNull();
+    expect(await isolatedResumeCwd(conv, undefined, root, never, quiet)).toBeNull();
+    await legacy(root, NAME);
+    expect(await isolatedResumeCwd(conv, tree(), tree(), never, quiet)).toBe(tree());
+    expect(await isolatedResumeCwd(conversation(), tree(), root, never, quiet)).toBe(root);
   });
 });
 
