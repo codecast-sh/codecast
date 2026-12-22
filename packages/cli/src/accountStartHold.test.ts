@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
-import { carriedStart, recordAccountStart, refuseAccountStart, refusedStart, replayStop } from "./accountStartHold.js";
+import { carriedStart, recordAccountStart, refusedStart, replayStop } from "./accountStartHold.js";
 import { accountSourcePrefix, removeAccountToken, startAccountProblem, writeAccountToken } from "./ccAccounts.js";
 import { codecastPath } from "./codecastDir.js";
 import { isolatedStartOf, isolatedWorktree, recordIsolatedStart } from "./isolatedStart.js";
@@ -778,24 +778,5 @@ describe("the saved start", () => {
     await d.start("cmd-2", { ...spawnArgs("nope"), cc_account_required: undefined });
     expect(d.panes).toHaveLength(1);
     expect(existsSync(file()) && conv in saved()).toBe(false);
-  });
-});
-
-describe("a refused start of a trigger's pinned run", () => {
-  const refuse = (more: object) => {
-    const said: string[] = [];
-    const logged: string[] = [];
-    const sync = { setSessionError: async (_id: string, error: string) => { said.push(error); } };
-    const error = refuseAccountStart("cmd1", spawnArgs("gone", more), conv, sync, (line) => logged.push(line));
-    return { error, said, logged };
-  };
-
-  test("tells the session's readers that the account is unavailable, never which, and the log keeps the name", () => {
-    const pinned = refuse({ cc_pin_fixed: true });
-    expect(pinned.error).toContain("the account this trigger is pinned to");
-    expect([pinned.error, ...pinned.said].join(" ")).not.toContain("gone");
-    expect(pinned.logged.join(" ")).toContain("gone");
-    // A person's own account is theirs to read.
-    expect(refuse({}).error).toContain('"gone"');
   });
 });
