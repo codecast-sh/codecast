@@ -28,6 +28,13 @@ describe("attribute", () => {
     expect(holders[0].sharedWith).toEqual(["ms-codex", "ms-docs"]);
   });
 
+  test("a snapshot can name a session without granting live controls", () => {
+    const machine = { ...laptop, sessionTitles: new Map([["ms-codex", "Fix sync"]]) };
+    const rows = buildRows([machine], [], "session");
+    expect(rows.find(r => r.label === "Fix sync")).toMatchObject({ session: undefined });
+    expect(rows.some(r => r.label.includes("not in your fleet"))).toBe(false);
+  });
+
   test("grouping by kind or project preserves the machine total", () => {
     const t = machineTotals(laptop.snapshot!);
     for (const g of ["kind", "project", "machine"] as const) {

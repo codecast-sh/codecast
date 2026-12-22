@@ -1,5 +1,6 @@
 // /resources: every machine you run, what it spends, and which sessions spend it.
 import { useSearchParams } from "next/navigation";
+import MigratePanel from "../settings/migrate/page";
 import { AuthGuard } from "../../components/AuthGuard";
 import { ResourceMonitor } from "../../components/resources/ResourceMonitor";
 import { useResourceMonitor } from "../../hooks/useResourceMonitor";
@@ -23,6 +24,10 @@ function ResourcesView() {
         runs={data.runs}
         actions={actions}
         openOffload={offload}
+        renderMigration={(sourceId, initialPercent) => (
+          <MigratePanel key={sourceId} sourceId={sourceId} sampledCandidates={data.sampledCandidates}
+            initialPercent={initialPercent} loads={data.loadByConversation(sourceId)} />
+        )}
         queue={queue}
         openQueue={queueOn && typeof window !== "undefined" && window.location.hash === "#queue"}
       />
