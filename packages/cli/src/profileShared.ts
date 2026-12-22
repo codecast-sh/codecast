@@ -99,6 +99,13 @@ export type ResumePin = { cc_account: string | null; cc_account_auto?: boolean; 
 /** Who chose a pin: the trigger (never replaced), the machine (yields when spent) or a person. */
 export const pinByOf = (pin: ResumePin | null | undefined): "task" | "machine" | undefined => (pin?.cc_pin_fixed ? "task" : pin?.cc_account_auto ? "machine" : undefined);
 
+/** The pin a blank launch of a conversation takes: the server's answer for a parked row, else the raw row it already read,
+ *  and who chose it (a person unless the row says the trigger or the machine did). */
+export async function blankLaunchPin(sync: Pick<Parameters<typeof resumePinOf>[0] & object, "pinForResume"> | null | undefined, conversationId: string, info: ResumePin | null | undefined): Promise<{ pin?: string; pinBy: "person" | "machine" | "task" }> {
+  const read = (await sync?.pinForResume(conversationId).catch(() => null)) ?? info ?? null;
+  return { pin: read?.cc_account ?? undefined, pinBy: pinByOf(read) ?? "person" };
+}
+
 /** The account an SDK session starts on: the pin's, and who chose it (a trigger's pin is never replaced). */
 export async function sdkStartAccount(sync: Parameters<typeof resumePinOf>[0], conversationId: string): Promise<{ account?: string; accountPinBy?: "machine" | "task" }> {
   const pin = await resumePinOf(sync, conversationId);

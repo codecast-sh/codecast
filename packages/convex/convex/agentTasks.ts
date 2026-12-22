@@ -1730,7 +1730,7 @@ async function tasksAnchoredToConversations(
     enriched.map(async (t) => {
       const is_own = t.user_id.toString() === userId.toString();
       const owner = is_own ? null : await ctx.db.get(t.user_id);
-      return { ...pinsForViewer(t, is_own), is_own, owner_name: owner?.name ?? owner?.email };
+      return { ...t, is_own, owner_name: owner?.name ?? owner?.email };
     })
   );
 }
@@ -1804,7 +1804,7 @@ export const webGet = query({
     const row = enriched ?? task;
     const is_own = task.user_id.toString() === userId.toString();
     const owner = is_own ? null : await ctx.db.get(task.user_id);
-    return { ...pinsForViewer(row, is_own), is_own, owner_name: owner?.name ?? owner?.email };
+    return { ...row, is_own, owner_name: owner?.name ?? owner?.email };
   },
 });
 

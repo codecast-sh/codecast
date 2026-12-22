@@ -785,7 +785,7 @@ describe("every daemon launch site goes through the profile", () => {
     expect(blank.match(/getProjectInfo\(/g)).toHaveLength(1);
     expect(blank.indexOf("getProjectInfo(")).toBeLessThan(blank.indexOf("claudeProfileLaunchFor("));
     expect(blank).toContain("claudeProfileLaunchFor(syncServiceRef, conversationId, undefined, info)");
-    expect(blank).toContain("(await syncServiceRef.pinForResume(conversationId).catch(() => null)) ?? info ?? null");
+    expect(blank).toContain("blankLaunchPin(syncServiceRef, conversationId, info)");
     const writes = source.split("\n").filter((line) => line.includes("writeClaudeCodeSession("));
     expect(writes.length).toBeGreaterThan(0);
     for (const line of writes) expect(line).toContain("claudeProfileProjectsDir(syncServiceRef, ");

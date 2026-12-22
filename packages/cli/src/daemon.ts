@@ -85,7 +85,7 @@ import { collectClaudeProviderProfileDirs, ensureClaudeProfileInventoryFresh, pe
 import type { CodexProfileChoice, ResolvedCodexProfile } from "./codexProfileLaunch.js";
 import type { CodexProfileServers } from "./codexProfileServers.js";
 import type { CodexHomePin } from "./profileShared.js";
-import { accountProblem, launchAccountOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
+import { accountProblem, blankLaunchPin, launchAccountOf, sdkResumeAccount, sdkStartAccount } from "./profileShared.js";
 export { buildAppServerStreamingTailMessages };
 import { reconcileClaudeSettingsModel } from "./claudeDefaultModel.js";
 import { formatHarnessChange, harnessCauseEnv, markHarnessChangesSent, removeHarnessFile, unsentHarnessChanges, withHarnessCause, writeHarnessFile, type HarnessChange } from "./harness.js";
@@ -27730,12 +27730,7 @@ async function blankLaunchAccount(conversationId: string | undefined): Promise<{
   const info = conversationId && syncServiceRef ? await syncServiceRef.getProjectInfo(conversationId, { strict: true }).catch(() => undefined) : null; // one strict read: the profile's answer and the pin's
   const profile = await claudeProfileLaunchFor(syncServiceRef, conversationId, undefined, info); // its own credentials and model, never a Claude account
   if (profile) return profile;
-  let pin: string | undefined, pinBy: "person" | "machine" | "task" = "person";
-  if (conversationId && syncServiceRef) {
-    const read = (await syncServiceRef.pinForResume(conversationId).catch(() => null)) ?? info ?? null;
-    pin = read?.cc_account ?? undefined;
-    pinBy = read?.cc_pin_fixed ? "task" : read?.cc_account_auto ? "machine" : pinBy;
-  }
+  const { pin, pinBy } = conversationId ? await blankLaunchPin(syncServiceRef, conversationId, info) : { pin: undefined, pinBy: "person" as const };
   return launchAccountOf(conversationId, pin, log, { pinBy });
 }
 

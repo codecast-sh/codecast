@@ -2276,7 +2276,9 @@ export const pinForResume = mutation({
     }
     // A pin the machine chose (or one this answer rewrote) yields to an account
     // with room when its own is spent; a person's --account does not.
-    return { cc_account: pin ?? null, cc_account_auto: rewritten || conv.cc_account_auto === true, ...(conv.cc_pin_fixed === true ? { cc_pin_fixed: true } : {}) };
+    // A trigger's pin is its owner's: a teammate's answer carries the flag and not the account's name.
+    const named = conv.cc_pin_fixed === true && String(conv.user_id) !== String(userId) ? null : pin;
+    return { cc_account: named ?? null, cc_account_auto: rewritten || conv.cc_account_auto === true, ...(conv.cc_pin_fixed === true ? { cc_pin_fixed: true } : {}) };
   },
 });
 

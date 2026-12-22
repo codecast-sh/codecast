@@ -30,6 +30,24 @@ describe("which conversation takes a trigger's pin", () => {
     expect(pinned(await w.row(run))).toEqual({ account: "work", fixed: true, task: id });
   });
 
+  test("a hand-typed complete naming a session born after the claim does not pin it either, only the daemon's link does", async () => {
+    const w = await pinWorld([{ session_id: "born" }]);
+    const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { cc_account: "work", firing_claimed_at: 1 })));
+    await w.t.mutation(api.agentTasks.completeTaskRun, { api_token: TOKEN, task_id: id, summary: "by hand", run_session_uuid: "born" });
+    expect(pinned(await w.row(w.ids.convs[0]))).toMatchObject({ account: undefined, fixed: undefined });
+    const next = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { short_id: "tr-2", cc_account: "work", firing_claimed_at: 1 })));
+    await w.t.mutation(api.agentTasks.linkRunConversation, { api_token: TOKEN, task_id: next, run_session_uuid: "born" });
+    expect(pinned(await w.row(w.ids.convs[0]))).toMatchObject({ account: "work", fixed: true });
+  });
+
+  test("a trigger armed from a session that still holds a pin does not pin that session when it links its run", async () => {
+    // A trigger armed before pins were refused inside a session: the arming session is its own conversation, not its run.
+    const w = await pinWorld([{ session_id: "home" }]);
+    const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { cc_account: "work", originating_conversation_id: w.ids.convs[0], firing_claimed_at: Date.now() - 1000 })));
+    await w.t.mutation(api.agentTasks.linkRunConversation, { api_token: TOKEN, task_id: id, run_session_uuid: "home" });
+    expect(pinned(await w.row(w.ids.convs[0]))).toMatchObject({ account: undefined, fixed: undefined });
+  });
+
   test("a run being resumed keeps its pin even though it began before this claim", async () => {
     const w = await pinWorld([{ session_id: "u1" }]);
     const id = await w.t.run((ctx: any) => ctx.db.insert("agent_tasks", taskOf(w.ids.user, { schedule_type: "recurring", interval_ms: 86400000, cc_account: "work", last_run_session_uuid: "u1", firing_claimed_at: later() })));

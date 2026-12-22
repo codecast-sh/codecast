@@ -2,6 +2,7 @@
 // place a conversation starts again, and it starts a fixed run on its own account or profile, required, or refuses.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
+import { enqueueStartSession } from "./lib/startQueue";
 import { fixedParked, pinWorld } from "./pinWorld.testkit";
 
 setDefaultTimeout(60_000);
@@ -61,5 +62,23 @@ describe("a restart of a pinned trigger run", () => {
     expect(starts).toHaveLength(1);
     expect(starts[0]).toMatchObject({ cc_account: "work", cc_account_required: true });
     expect(starts[0].cc_account_auto).toBeUndefined();
+  });
+});
+
+// The mutations that restart a session refuse an agent that cannot hold the pin before they queue anything, so the
+// queue's own refusal is for every other producer of a start (a handoff, a recovery, a task assign).
+describe("the start queue", () => {
+  const start = (w: any, agentType: string, conversationId: any) =>
+    w.t.run((ctx: any) => enqueueStartSession(ctx, w.ids.user, { conversationId, agentType, projectPath: "/r" } as any));
+
+  test("refuses a run held to its trigger's pin on an agent that cannot take it, and says why on the run", async () => {
+    const w = await pinWorld([{ session_id: "run", cc_account: "work", cc_pin_fixed: true }, { session_id: "free", cc_account: "work" }]);
+    expect(await start(w, "codex", w.ids.convs[0])).toBeNull();
+    expect(await w.cmds()).toEqual([]);
+    expect((await w.row(w.ids.convs[0])).session_error).toMatch(/pinned to its trigger's account work/);
+    // A pin a person chose is not held that way, and claude takes the held one.
+    expect(await start(w, "codex", w.ids.convs[1])).not.toBeNull();
+    expect(await start(w, "claude", w.ids.convs[0])).not.toBeNull();
+    expect((await w.starts()).find((s: any) => s.cc_account === "work" && s.cc_account_required)).toBeTruthy();
   });
 });

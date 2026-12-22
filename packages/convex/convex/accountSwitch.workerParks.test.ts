@@ -56,6 +56,16 @@ describe("workers parked on a limit recover through their parent", () => {
     expect(f.row("conversations_parent").pending_api_error).toBeUndefined();
   });
 
+  test("a parent held to its trigger's pin is not recovered through its workers, and a parent with none is", async () => {
+    const pinned = fixture();
+    Object.assign(pinned.row("conversations_parent"), { cc_account: "spent", cc_pin_fixed: true });
+    expect(await pinned.run()).toMatchObject({ acted: "nothing_blocked" });
+    expect(pinned.tables.daemon_commands).toHaveLength(0);
+    expect(pinned.row("conversations_parent").cc_pin_fixed).toBe(true);
+    const free = fixture();
+    expect(await free.run()).toMatchObject({ acted: "switch" });
+  });
+
   test("workers stay blocked through a cooldown so the follow-up pass still sees them", async () => {
     const f = fixture();
     f.device.cc_auto_switch_state = { last_action_at: f.now - 30_000, last_action: "switch:spent" };

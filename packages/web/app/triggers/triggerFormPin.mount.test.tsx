@@ -55,3 +55,27 @@ test("a new trigger and an edit show none", async () => {
   expect(pinText(edit.host)).toBeUndefined();
   await edit.unmount();
 });
+
+// The server takes the pin off the original the copy names: the form sends that name, and only while the copy shows a pin.
+async function submitted(props: Record<string, unknown>, switchToCodex = false) {
+  const sent: any[] = [];
+  const real = convex.mutation.bind(convex);
+  (convex as any).mutation = async (_ref: unknown, args: any) => { sent.push(args); return { task_id: "new", short_id: "tr-9" }; };
+  try {
+    const f = await mount(props);
+    if (switchToCodex) await act(async () => ([...f.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "codex") as HTMLButtonElement).click());
+    await act(async () => ([...f.host.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Set trigger") as HTMLButtonElement).click());
+    const confirm = [...document.body.querySelectorAll("button")].find((b) => /^(Set trigger|Confirm|Start|Arm)/.test(b.textContent?.trim() ?? "") && !f.host.contains(b));
+    await act(async () => (confirm as HTMLButtonElement).click());
+    await f.unmount();
+  } finally {
+    (convex as any).mutation = real;
+  }
+  return sent;
+}
+
+test("a copy of my pinned trigger names the original so the server copies its pin, and a copy that dropped the pin does not", async () => {
+  expect((await submitted({ seedTask: pinned }))[0]).toMatchObject({ copy_pins_from: "tr1", agent_type: "claude" });
+  expect((await submitted({ seedTask: pinned }, true))[0].copy_pins_from).toBeUndefined();
+  expect((await submitted({ seedTask: { ...pinned, user_id: "users_other", cc_account: undefined, pinned: true } }))[0].copy_pins_from).toBeUndefined();
+});
