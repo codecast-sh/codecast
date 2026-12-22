@@ -92,6 +92,29 @@ describe("typing a launch into a fresh shell (real tmux)", () => {
     });
   }, 60_000);
 
+  // fish has no aliases to clear (its `alias` makes functions), so only the POSIX shells set one.
+  for (const { shell, setup } of [
+    { shell: ["bash", "--norc", "--noprofile", "-i"], setup: "alias sh=false eval=false" },
+    { shell: ["zsh", "-f", "-i"], setup: "alias sh=false eval=false" },
+    { shell: ["fish", "--no-config", "-i"], setup: null },
+  ]) {
+    test.skipIf(!Bun.which("tmux") || !Bun.which(shell[0]))(`${shell[0]} as the login shell runs the launch with its quoting intact`, async () => {
+      await withPane(shell, async (tmux, dir) => {
+        if (setup) tmux("send-keys", "-t", "launch", setup, "Enter");
+        const marker = path.join(dir, "marker");
+        await typeLineIntoShell("launch", String.raw`VALUE='it'\''s a '\\' and $HOME' sh -c 'printf %s "$VALUE" > "$0"' ${marker}`, { tmux: async (args) => tmux(...args) });
+        await pollUntil(() => fs.existsSync(marker) && fs.readFileSync(marker, "utf8") === String.raw`it's a \ and $HOME`, "the launch to run", { ms: 10_000 });
+        // The daemon scans what is below the launch's echo for a launch that died.
+        expect(tmux("capture-pane", "-p", "-J", "-t", "launch")).not.toMatch(/(unknown command|command not found|not found:)/i);
+      });
+    }, 60_000);
+  }
+
+  // Holds where fish is not installed: it reads `\u` and `\e` as escapes, and `\'` inside single quotes as a quote.
+  test("the launch line holds no backslash that fish reads differently", () => {
+    expect(agentLaunchLine(String.raw`run 'it'\''s'`)).toBe(String.raw`'command' -v unalias >/dev/null 2>&1 && 'unalias' -a; 'eval' 'run '\''it'\'''\\''\'''\''s'\'''`);
+  });
+
   test.skipIf(!Bun.which("tmux"))("a shell with no startup prompt takes the launch on the first try", async () => {
     await withPane(["bash", "--norc", "--noprofile", "-i"], async (tmux, dir) => {
       const marker = path.join(dir, "marker");

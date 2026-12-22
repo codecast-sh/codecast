@@ -10,14 +10,21 @@ import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
-import { shellQuote } from "./shellQuote.js";
 import { targetSession, withTmuxSession } from "./tmuxRoute.js";
 
 // Only for fresh agent panes. Keep the login shell's functions and exports.
 // Shells expand aliases while parsing the entire line, so defer parsing the
 // launch until after unalias. Quote it as one argument to avoid expanding twice.
+//
+// The login shell may be fish, which reads `\u` and `\e` as escapes and `\'`
+// inside single quotes as a quote. So the builtins are quoted, which stops an
+// alias on them as a backslash would, and every quote and backslash of the
+// command sits outside the quotes, where fish and POSIX shells agree. fish has
+// no unalias, and its "command not found" would land below the launch's echo,
+// where the daemon reads it as a dead launch, so it is looked up first.
 export function agentLaunchLine(command: string): string {
-  return `\\unalias -a 2>/dev/null || true; \\eval ${shellQuote(command)}`;
+  const quoted = command.replace(/['\\]/g, (char) => `'\\${char}'`);
+  return `'command' -v unalias >/dev/null 2>&1 && 'unalias' -a; 'eval' '${quoted}'`;
 }
 
 /**
