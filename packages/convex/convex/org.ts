@@ -1,4 +1,4 @@
-import { personNameFor, personNamer, type Namer } from "./lib/personNaming";
+import { namerFor, personNamer, type Namer } from "./lib/personNaming";
 import { query } from "./functions";
 import { memberHandle } from "@codecast/shared/chat";
 import { isWholeWorkspaceRole } from "@codecast/shared/contracts/orgLead";
@@ -799,7 +799,8 @@ export async function sessionsInScope(ctx: Ctx, resolved: ResolvedScope, now: nu
 }
 
 // Actor lookups cached per query: a feed page names the same few people.
-function actorCache(ctx: Ctx) {
+function actorCache(ctx: Ctx, readerId: Id<"users">) {
+  const namer = namerFor(ctx, readerId); // named to the reader: an address only for a teammate who shows it
   const users = new Map<string, Promise<FeedActor | undefined>>();
   return (userId: any): Promise<FeedActor | undefined> => {
     if (!userId) return Promise.resolve(undefined);
@@ -809,9 +810,9 @@ function actorCache(ctx: Ctx) {
     // A task's assignee may be a role (org-roles-run-work.md R5): named as the
     // role, never read as if its id were a user's.
     const roleId = ctx.db.normalizeId("org_roles", key);
-    const p: Promise<FeedActor | undefined> = (roleId ? ctx.db.get(roleId) : ctx.db.get(userId)).then((u: any) => !u ? undefined
+    const p: Promise<FeedActor | undefined> = (roleId ? ctx.db.get(roleId) : ctx.db.get(userId)).then(async (u: any) => !u ? undefined
       : roleId ? { name: u.name ?? "", is_bot: true }
-      : { name: u.name ?? personNameFor(u, null), image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
+      : { name: u.name ?? await namer.name(u), image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
     users.set(key, p);
     return p;
   };
@@ -900,7 +901,7 @@ export async function computeScopeFeed(
   const limit = Math.min(Math.max(1, opts.limit ?? FEED_LIMIT_DEFAULT), FEED_LIMIT_MAX);
   const kinds = new Set<FeedKind>(opts.kinds?.length ? opts.kinds : FEED_KINDS);
   const cursor = decodeFeedCursor(opts.cursor);
-  const actor = actorCache(ctx);
+  const actor = actorCache(ctx, resolved.userId);
   const want = (k: FeedKind) => kinds.has(k);
 
   const sessions = want("session") || want("artifact") || want("commit") || want("decision") ? await sessionsInScope(ctx, resolved, now, opts.scan) : [];
