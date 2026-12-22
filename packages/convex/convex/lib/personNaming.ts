@@ -403,6 +403,14 @@ export function hiddenAddressesOf(roster: Iterable<PersonRow & { _id?: unknown }
   return out;
 }
 
+/** The addresses a reader may not read: those of a hider in `roster` (primary and alternates, lower case) and the primary
+ *  addresses of any account that hides it among `emails`. */
+export async function hiddenAmong(ctx: { db: any }, roster: Iterable<PersonRow & { _id?: unknown }>, except: unknown, emails: Iterable<string>): Promise<Set<string>> {
+  const out = hiddenAddressesOf(roster, except);
+  for (const e of await hidingAddresses(ctx, emails)) out.add(e.trim().toLowerCase());
+  return out;
+}
+
 /** A login on a shared account (a pool share), as this reader may read it. When the sharer hides their address and the
  *  reader may not read it, every login that is an address (their own, another of theirs, a `+` alias, a work address)
  *  reads as the person's name, and so does the profile name a machine derives from their own address (the part before

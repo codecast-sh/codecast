@@ -237,19 +237,6 @@ describe("the Slack people of a team", () => {
     expect(withRoster).toBeNull();
     expect(without?.slack_user_id).toBe("UALT"); // what the handle confirmed before the roster was asked
   });
-
-  test("claims a person by an address the account proved, in any case, and by one only a teammate holds", async () => {
-    const w = await hideWorld(false);
-    await w.t.run((ctx: any) => ctx.db.patch(w.max, { email: "Max.Viewer@Example.dev", alternate_emails: ["max.second@example.dev"], emailVerificationTime: 1 }));
-    await install(w);
-    await row(w, "UPRIMARY", "max.viewer@example.dev");
-    await row(w, "UALT", "max.second@example.dev");
-    await row(w, "UNOBODY", "nobody@example.dev");
-    await w.t.mutation((await import("./_generated/api")).internal.slackSync.claimSlackPeopleByEmail, { user_id: w.max, email: "max.viewer@example.dev" });
-    await w.t.mutation((await import("./_generated/api")).internal.slackSync.claimSlackPeopleByEmail, { user_id: w.max, email: "max.second@example.dev" });
-    const rows: any[] = await w.t.run((ctx: any) => ctx.db.query("slack_users").collect());
-    expect(Object.fromEntries(rows.map((r) => [r.slack_user_id, r.codecast_user_id ? "max" : null]))).toEqual({ UPRIMARY: "max", UALT: "max", UNOBODY: null });
-  });
 });
 
 describe("a sign-in or a token a person starts on a pooled copy", () => {

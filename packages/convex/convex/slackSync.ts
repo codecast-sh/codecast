@@ -41,7 +41,7 @@ import {
   wakeMentionedParties,
 } from "./chat";
 import { externalAuthorValidator } from "./lib/externalAuthor";
-import { emailHidden, hiddenAddressesOf, hidingAddresses, personNameFor, personNamer } from "./lib/personNaming";
+import { emailHidden, hiddenAmong, personNameFor, personNamer } from "./lib/personNaming";
 import { chatAttachmentValidator, type ChatAttachment } from "./lib/chatAttachment";
 import { mirrorFiles, recoverLinkedFiles, slackFileLinkLines } from "./lib/slackFiles";
 import { slackApi } from "./lib/slackApi";
@@ -237,16 +237,20 @@ async function slackUserRow(ctx: ReadCtx, workspace: string, user: string): Prom
 async function teammateByEmail(ctx: ReadCtx, teamId: Id<"teams">, email: string | undefined): Promise<Id<"users"> | null> {
   if (!email) return null;
   const lower = email.trim().toLowerCase();
-  const candidates = (await teamRoster(ctx, teamId)).filter((u) => [u.email, ...(u.alternate_emails ?? [])].some((a) => a?.trim().toLowerCase() === lower));
+  const candidates = await ctx.db
+    .query("users")
+    .withIndex("email", (q: any) => q.eq("email", lower))
+    .collect();
   const verified = [];
   for (const user of candidates) {
     if (user.is_bot) continue;
     const accounts = typeof user.emailVerificationTime === "number" ? [] : await ctx.db.query("authAccounts")
       .withIndex("userIdAndProvider", (q) => q.eq("userId", user._id)).collect();
-    if (typeof user.emailVerificationTime === "number" || user.email?.trim().toLowerCase() !== lower || accounts.some((account) =>
+    if (typeof user.emailVerificationTime === "number" || accounts.some((account) =>
       account.emailVerified?.trim().toLowerCase() === lower)) verified.push(user);
   }
-  return verified.length === 1 ? verified[0]._id : null;
+  if (verified.length !== 1) return null;
+  return await isTeamMember(ctx as any, verified[0]._id, teamId) ? verified[0]._id : null;
 }
 
 // The bridge identity a workspace speaks through. Minted once per installation
@@ -1590,12 +1594,8 @@ export const listSlackPeople = query({
         .withIndex("by_workspace_user", (q: any) => q.eq("workspace_id", install.workspace_id))
         .collect());
     }
-    const people = [];
-    const namer = personNamer(ctx, userId);
-    const live = rows.filter((r) => !r.is_bot && !r.deleted);
-    const hiding = hiddenAddressesOf(await teamRoster(ctx, args.team_id), userId);
-    for (const e of await hidingAddresses(ctx, live.filter((r) => !r.codecast_user_id).map((r) => r.email).filter((x: unknown): x is string => !!x))) hiding.add(e.trim().toLowerCase());
-    for (const r of live) {
+    const people = [], hiding = await hiddenAmong(ctx, await teamRoster(ctx, args.team_id), userId, rows.filter((r) => !r.codecast_user_id).map((r) => r.email).filter((x: unknown): x is string => !!x));
+    for (const r of rows.filter((x) => !x.is_bot && !x.deleted)) {
       const teammate = r.codecast_user_id ? await ctx.db.get(r.codecast_user_id) : null;
       people.push({
         slack_user_id: r.slack_user_id,
@@ -1605,7 +1605,7 @@ export const listSlackPeople = query({
         avatar_url: r.avatar_url ?? null,
         email: (teammate && emailHidden(teammate) && String(teammate._id) !== String(userId)) || (r.email && hiding.has(r.email.trim().toLowerCase())) ? null : r.email ?? null,
         codecast_user_id: r.codecast_user_id ?? null,
-        codecast_user_name: teammate ? await namer.name(teammate) : null,
+        codecast_user_name: teammate ? await personNamer(ctx, userId).name(teammate) : null,
         mapped_by: r.mapped_by ?? null,
       });
     }

@@ -364,7 +364,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["slackSync.ts:profileFields", other(2, "the address on a Slack profile, stored as Slack sent it")],
   ["slackSync.ts:pushContext", server(1, "an internal query that builds the @handle of a teammate for a Slack push: none for a person who hides their address")],
   ["slackSync.ts:teammateHandles", handle(1)],
-  ["slackSync.ts:teammateByEmail", match(3)],
   ["slackSync.ts:upsertSlackUser", match(1)],
   ["sources/app.ts:callContext", other(1, "the address of a person who shows theirs, as the actor of a call to the connected product they use: a person who hides theirs is sent by id")],
   ["sources/posthog.ts:readPostHogRecording", tracked(2)],
