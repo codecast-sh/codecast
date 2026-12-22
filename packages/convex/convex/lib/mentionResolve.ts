@@ -18,6 +18,7 @@ import {
 } from "@codecast/shared/chat";
 import { entityMentionRegex } from "@codecast/shared/entities";
 import { emailLocalHandle } from "../chatText";
+import { emailHidden, hidingAddresses } from "./personNaming";
 import { liveRoleByHandle } from "./orgAccess";
 import { workspaceAnchorFor } from "../anchors";
 import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessionLookup";
@@ -137,13 +138,21 @@ export async function slackPersonForHandle(
     const hits = live.filter(match);
     return hits.length === 1 ? hits[0] : null;
   };
+  // The part before the @ of a Slack person's address answers to a handle only while the person shows their address:
+  // for one who hides it (linked to an account that does, or an address an account that does owns), a guessed handle
+  // would confirm it.
+  const hidden = new Set<string>();
+  for (const r of live.filter((x) => emailLocalHandle(x.email) === want)) {
+    const owner = r.codecast_user_id ? await ctx.db.get(r.codecast_user_id) : null;
+    if (r.codecast_user_id ? emailHidden(owner) : r.email && (await hidingAddresses(ctx, [r.email])).has(r.email)) hidden.add(r.slack_user_id);
+  }
   return (
     one((r) =>
       (r.handle ?? "").toLowerCase() === want ||
       botHandle(r.handle) === want ||
       botHandle(r.name) === want ||
       botHandle(r.real_name) === want ||
-      emailLocalHandle(r.email) === want)
+      (emailLocalHandle(r.email) === want && !hidden.has(r.slack_user_id)))
     ?? one((r) => firstWord(r.name) === want || firstWord(r.real_name) === want)
   );
 }
