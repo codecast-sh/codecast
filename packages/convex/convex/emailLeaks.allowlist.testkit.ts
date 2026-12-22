@@ -166,6 +166,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["decisionAreas.ts:parseDaysArg", match(2)],
   ["decisionDiscussion.ts:discussion", name(1)],
   ["decisionHandoff.ts:escalateForCli", name(1)],
+  ["decisionHandoff.ts:handoffParty", next(1, "the hand-off roster, returned as handoffPartyCore hands it over")],
   ["decisionHandoff.ts:handoffPartyCore", next(1, "the hand-off roster")],
   ["decisionHandoff.ts:passForCli", name(1)],
   ["decisionRouting.ts:coverMembers", row(1, "zone(user), the same closure as in teamAreaMembers")],

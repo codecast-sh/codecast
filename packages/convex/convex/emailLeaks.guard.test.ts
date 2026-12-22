@@ -192,8 +192,12 @@ Object.assign(PROBES, {
 const CALL_HEAD = `${HEAD}import { personNameFor } from "./lib/personNaming";\n`;
 const DEEP_LOAD = `${HEAD}async function load(ctx: any, id: Id<"users">) { return await ctx.db.get(id); }\n`;
 /** The query of the fifth review: a row got in a mapped callback, then filtered and sliced inside the returned object. */
-const deep = (get: string) =>
-  `export const f = query({ args: {}, handler: async (ctx) => {\nconst memberships = await ctx.db.query("team_memberships").collect();\nconst rows = await Promise.all(memberships.map(async (m) => {\n${get}\nreturn { role: m.role, user };\n}));\nreturn { members: rows.filter((r) => r.user).slice(0, 20) };\n} });\n`;
+const deepBody = (get: string) =>
+  `const memberships = await ctx.db.query("team_memberships").collect();\nconst rows = await Promise.all(memberships.map(async (m) => {\n${get}\nreturn { role: m.role, user };\n}));\nreturn { members: rows.filter((r) => r.user).slice(0, 20) };`;
+const deep = (get: string) => `export const f = query({ args: {}, handler: async (ctx) => {\n${deepBody(get)}\n} });\n`;
+/** The same query in a top-level helper of the file, the last of `via` called by the handler and each calling the one before it. */
+const deepShared = (...via: string[]) =>
+  `${DEEP_LOAD}const listMembers = async (ctx: any) => {\n${deepBody("const user = await load(ctx, m.user_id);")}\n};\n${via.map((n, k) => `const ${n} = async (ctx: any) => await ${via[k - 1] ?? "listMembers"}(ctx);\n`).join("")}export const f = query({ args: {}, handler: async (ctx) => await ${via.at(-1) ?? "listMembers"}(ctx) });\n`;
 const USERS_ALL = 'const users = await ctx.db.query("users").collect();';
 Object.assign(PROBES, {
   // `.page` of a users query is rows.
@@ -244,6 +248,11 @@ Object.assign(PROBES, {
   deepCallWithRow: `${HEAD}const s1 = (u: any) => ({ u });\nconst s2 = (u: any) => { const k = s1(u); return k; };\nconst s3 = (u: any) => { const k = s2(u); return { k }; };\n${deep("const user = s3(await ctx.db.get(m.user_id));")}`,
   deepNamespace: `${HEAD}import * as Users from "./nsTarget.probe";\n${deep("const user = await Users.loadUser(ctx, m.user_id);")}`,
   deepMapper: `${HEAD}const s1 = (u: any) => ({ u });\nconst s2 = (u: any) => { const k = s1(u); return k; };\n${deep("const user = [await ctx.db.get(m.user_id)].map(s2);")}`,
+  deepShared: deepShared(),
+  deepSharedTwice: deepShared("roster"),
+  deepApiRef: fn("const rows = (await Promise.all([1].map(async () => { const user = await ctx.runQuery(api.users.getCurrentUser, {}); return user ? { user } : null; }))).filter((r: any) => r).slice(0, 5);\nreturn rows;", "{}", "action").replace(HEAD, HEAD + 'import { api } from "./_generated/api";\n'),
+  // Three helpers down the limit stops the scan, so what the read of the last copy gave up on must not be kept for the return.
+  testedCopy: `${DEEP_LOAD}const pick = async (ctx: any, id: Id<"users">) => {\nconst user = await load(ctx, id);\nconst a1 = user; const a2 = a1; const a3 = a2; const a4 = a3; const a5 = a4; const a6 = a5; const a7 = a6;\nif (!a7) return { none: a7 };\nreturn user;\n};\nconst second = async (ctx: any, id: Id<"users">) => await pick(ctx, id);\nconst third = async (ctx: any, id: Id<"users">) => await second(ctx, id);\n${fn("return await third(ctx, args.id);").slice(HEAD.length)}`,
   localCycle: fn("const a = async (n: number): Promise<any> => { const r = n ? await b(n - 1) : null; return r ?? (await ctx.db.get(args.id)); };\nconst b = async (n: number): Promise<any> => { const s = await a(n); return s; };\nconst first = { ...(await a(1)) };\nreturn { second: await b(1) };"),
   localCycleB: fn("const a = async (n: number): Promise<any> => { const r = n ? await b(n - 1) : null; return r ?? (await ctx.db.get(args.id)); };\nconst b = async (n: number): Promise<any> => { const s = await a(n); return s; };\nconst first = { ...(await b(1)) };\nreturn { second: await a(1) };"),
   silentCalledInPlace: fn("return await (async () => await ctx.db.get(args.id))();"),
@@ -503,8 +512,10 @@ test("an id is no row, a type that indexes a row is no row, and a held member an
 });
 
 test("a function called deep inside an expression is followed, whatever wraps it, and two local functions that call each other are judged in any order", () => {
-  for (const probe of ["deepCall", "deepCallNested", "deepCallWithRow", "deepNamespace", "deepMapper"]) expect({ probe, found: kinds(probe).includes("return") }).toEqual({ probe, found: true });
+  for (const probe of ["deepCall", "deepCallNested", "deepCallWithRow", "deepNamespace", "deepMapper", "deepShared", "deepSharedTwice", "deepApiRef"]) expect({ probe, found: kinds(probe).includes("return") }).toEqual({ probe, found: true });
   expect(kinds("deepCallOther")).toEqual([]);
+  // What a chain gave up on at the limit is not remembered: a read of the last copy does not hide the row itself.
+  expect(kinds("testedCopy")).toEqual(["return"]);
   expect(kinds("localCycle")).toEqual(["return", "spread"]);
   expect(kinds("localCycleB")).toEqual(["return", "spread"]);
 });
