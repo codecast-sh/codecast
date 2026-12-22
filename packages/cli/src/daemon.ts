@@ -7530,7 +7530,7 @@ async function executeRemoteCommand(
         break;
       }
       case "start_session": {
-        const parsed = await (await import("./accountStartHold.js")).startArgs(commandId, commandArgs);
+        const parsed = await (await import("./accountStartHold.js")).startArgs(commandId, commandArgs, syncServiceRef);
         const startSteps = stepTimer();
         // A hosted conversation runs in codecast's backend; no machine starts it.
         if (isHostedAgentType(parsed.agent_type)) {
@@ -27830,6 +27830,7 @@ const refusedStartRun = { readConfig, forgetProcessedCommand, primedClaims, exec
 async function startFreshSessionForDelivery(
   conversationId: string,
 ): Promise<StartedSessionInfo | null> {
+  const killsBefore = (await import("./accountStartHold.js")).accountStartKills(conversationId);
   const verdict = await freshDeliveryStartVerdict(conversationId);
   if (verdict.kind === "reuse") return verdict.entry;
   if (verdict.kind === "held") {
@@ -27843,11 +27844,9 @@ async function startFreshSessionForDelivery(
     throw new BlankStartHoldError("claude", isolatedOnly);
   }
 
-  // Before spawning ANOTHER blank session, consult tmux for a live one already
-  // tagged with this conversation. Guards against the double-start where the
-  // in-memory cache lost track of a running session (resume fallback, restart
-  // reload) and a redundant session would otherwise be created and the live one
-  // orphaned.
+  // Before spawning ANOTHER blank session, consult tmux for a live one already tagged with this conversation.
+  // Guards against the double-start where the in-memory cache lost track of a running session (resume fallback,
+  // restart reload) and a redundant session would otherwise be created and the live one orphaned.
   const reusable = await findLiveTmuxForConversation(conversationId);
   if (reusable) {
     startedSessionTmux.set(conversationId, reusable);
@@ -27859,7 +27858,7 @@ async function startFreshSessionForDelivery(
 
   const config = readConfig();
   // Refused for its account, it starts as it was asked to (account, worktree, model, definition), never blank.
-  if (await (await import("./accountStartHold.js")).releaseAccountStart(conversationId, syncServiceRef, refusedStartRun)) return startedSessionTmux.get(conversationId) ?? null;
+  if (await (await import("./accountStartHold.js")).releaseAccountStart(conversationId, syncServiceRef, refusedStartRun, killsBefore)) return startedSessionTmux.get(conversationId) ?? null;
   let projectPath: string | null = null;
   let declaredAgentType: AgentClientId | null = null;
   let exportData: Awaited<ReturnType<typeof fetchExport>> | undefined;

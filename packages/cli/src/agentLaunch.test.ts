@@ -56,6 +56,8 @@ describe("definitionLaunchFragment", () => {
     const { fragment, warning } = definitionLaunchFragment(reviewer, "codex", { dir, key: "conv-2", escape: (s) => s });
     expect(fragment).toBe("");
     expect(warning).toContain("system prompt");
+    // The server puts it there for a spawn on such a client; a switch to one is not a spawn.
+    expect(warning).toContain("only a spawn on codex gets it, in its first turn");
     expect(fs.existsSync(path.join(dir, "conv-2.md"))).toBe(false);
   });
 });
