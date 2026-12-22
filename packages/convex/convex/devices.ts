@@ -301,16 +301,12 @@ export async function performMoveSessionToDevice(
 
   let commandId: string | undefined;
   const queued = await startQueuedOnMove(ctx, conv, args.owner_device_id, args.resume, args.project_path);
-  const held = !queued && args.resume !== false && priorDeviceId !== args.owner_device_id
-    ? await sendHeldStart(ctx, conv, { userId, deviceId: args.owner_device_id, projectPath: args.project_path })
-    : null;
+  const held = !queued && args.resume !== false && priorDeviceId !== args.owner_device_id ? await sendHeldStart(ctx, conv, { userId, deviceId: args.owner_device_id, projectPath: args.project_path }) : null;
   if (queued) {
     commandId = queued.commandId ?? undefined;
-  } else if (held) {
-    commandId = held;
   } else if (args.resume !== false) {
-    commandId = await enqueueTargetedResume(ctx, userId, conv, args.owner_device_id, args.project_path);
-    if (priorDeviceId !== args.owner_device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
+    commandId = held ?? await enqueueTargetedResume(ctx, userId, conv, args.owner_device_id, args.project_path);
+    if (!held && priorDeviceId !== args.owner_device_id) await queueMoveContinueIfMidTurn(ctx, args.conversation_id, userId);
   }
   await releasePreviousOwner(ctx, {
     queueUserId: userId,
@@ -392,7 +388,6 @@ export const moveToRemote = mutation({
     // A row still waiting in the work queue starts there now (startQueuedOn).
     const queued = await startQueuedOn(ctx, conv._id, dest.device_id, { requestId: args.request_id });
     if (queued) return { command_id: queued.commandId, source: null, dest: dest.device_id };
-    // Nothing ran, so there is no transcript to carry. The plain device move sends the start itself.
     if (conv.held_start) throw new Error("This session can't move with its files: it has not started. Sign in to its account where it is, or start a new session");
 
     const ownerOnline = (conv as any).owner_device_id && online.some((d: any) => d.device_id === (conv as any).owner_device_id);
@@ -644,9 +639,7 @@ export async function performReparentSessionToDevice(
   const crossUser = conv.user_id.toString() !== runnerId.toString(); // account actually changes hands
   const previousConversation = { ...conv };
   // The refused start names its runner's account and definition, so it cannot be handed to another one.
-  if (crossUser && conv.held_start) {
-    throw new Error("This session can't move: it has not started. Its start was refused for an account only its own runner can sign in to, so sign in there or start a new session");
-  }
+  if (crossUser && conv.held_start) throw new Error("This session can't move: it has not started. Its start was refused for an account only its own runner can sign in to, so sign in there or start a new session");
 
   // Facts for the destination's reorientation notice (sessionMoveNotice.ts).
   // The destination composes that notice from what it can verify locally — its

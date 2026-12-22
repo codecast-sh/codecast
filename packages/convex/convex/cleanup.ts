@@ -795,7 +795,6 @@ export const deleteCursorConversationsWithMessages = mutation({
       await dropHeldStart(ctx, conv);
       await ctx.db.delete(conv._id);
     }
-
     return { conversationsDeleted: convos.length, messagesDeleted };
   },
 });
