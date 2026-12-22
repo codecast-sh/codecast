@@ -27,11 +27,6 @@ export async function releasePreviousOwner(
     sessionId: string | undefined;
     priorDeviceId: string | undefined;
     newDeviceId: string;
-    /**
-     * The session came up elsewhere (daemonCommandUtils.ts): this machine forgets these saved starts, however late it
-     * hears, and nothing else happens to it.
-     */
-    dropStart?: string[];
   },
 ): Promise<void> {
   if (!opts.priorDeviceId || opts.priorDeviceId === opts.newDeviceId) return;
@@ -41,11 +36,9 @@ export async function releasePreviousOwner(
     args: JSON.stringify({
       conversation_id: opts.conversationId,
       ...(opts.sessionId ? { session_id: opts.sessionId } : {}),
-      ...(opts.dropStart ? { drop_start: opts.dropStart } : {}),
     }),
     created_at: Date.now(),
     target_device_id: opts.priorDeviceId,
-    ...(opts.dropStart ? { waits_for_device: true } : {}),
   });
 }
 

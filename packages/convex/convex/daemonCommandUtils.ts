@@ -1,4 +1,3 @@
-import { releasePreviousOwner } from "./sessionRelease";
 import type { Doc, Id } from "./_generated/dataModel";
 import { ACTIVE_AGENT_STATUSES, DAEMON_COMMAND_TTL_MS, MID_TURN_AGENT_STATUSES, WORK_STARTING_DAEMON_COMMANDS, commandsSession, isClosedSession, localAgentTypeOf } from "@codecast/shared/contracts";
 import { enqueuePendingMessage, releaseQueuedForUser, resetConversationPendingMessages } from "./pendingMessages";
@@ -480,21 +479,22 @@ function oneEach(holders: Holder[]): Holder[] {
 /** Every machine that may hold a copy of the start `command` carries, with the queue each one polls. */
 function holdersOf(command: any, ownerDeviceId: string | undefined): Holder[] {
   const args = JSON.parse(command.args || "{}");
-  // `held_on` names the refusing machine too; the error covers a row refused before it did.
-  const refused = command.error?.startsWith("Not started:") ? (command.target_device_id ?? ownerDeviceId) : undefined;
-  return oneEach([...(args.held_on ?? []), ...(refused ? [{ device_id: refused, user_id: command.user_id, saved: [command._id] }] : [])]);
+  // Its own machine counts before it has reported: it may have saved the start and not yet said so.
+  const own = command.target_device_id ?? ownerDeviceId;
+  return oneEach([...(args.held_on ?? []), ...(own ? [{ device_id: own, user_id: command.user_id, saved: [command._id] }] : [])]);
 }
 
-/** The session is up on `deviceId`: every other machine forgets its copy. */
+/** The session is up on `deviceId`: every other machine forgets the starts it saved, however late it hears. */
 async function releaseHolders(ctx: any, conv: any, holders: Holder[], deviceId: string): Promise<void> {
   for (const holder of holders) {
-    await releasePreviousOwner(ctx, {
-      queueUserId: holder.user_id,
-      conversationId: conv._id,
-      sessionId: conv.session_id,
-      priorDeviceId: holder.device_id,
-      newDeviceId: deviceId,
-      dropStart: holder.saved,
+    if (holder.device_id === deviceId) continue;
+    await ctx.db.insert("daemon_commands", {
+      user_id: holder.user_id,
+      command: "drop_start" as const,
+      args: JSON.stringify({ conversation_id: conv._id, ids: holder.saved ?? [] }),
+      created_at: Date.now(),
+      target_device_id: holder.device_id,
+      waits_for_device: true,
     });
   }
 }

@@ -96,6 +96,7 @@ export function accountStartDaemon(where: () => { conv: string; repo: string }) 
         { id: i ? `${id}-${i}` : id, command: "kill_session", args: JSON.stringify({ conversation_id, session_id: SESSION, cause }) }))),
       /** What the server sends the machine a session moved away from (sessionRelease.ts). */
       release: (id: string, more: object = {}) => batch([{ id, command: "release_session", args: JSON.stringify({ conversation_id: conv, session_id: SESSION, ...more }) }]),
+      drop: (id: string, ids: string[]) => batch([{ id, command: "drop_start", args: JSON.stringify({ conversation_id: conv, ids }) }]),
       blank: () => cut.launchBlankAgentPane({ conversationId: conv, agentType: "claude", cwd: repo, config: null }) as Promise<unknown>,
       /** The commands a Restart or a resume of the conversation sends (conversations.ts enqueueKillAndResume, daemonCommandUtils.ts). */
       resume: async (id: string, more: object = {}, kill = true, cause = "restart") => {

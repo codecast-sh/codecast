@@ -144,7 +144,7 @@ describe("what clears a held start", () => {
     await move();
     await report(start);
     expect((await row()).held_start).toBe(await latest());
-    expect((await sent("release_session")).filter((c: any) => c.drop_start)).toEqual([]);
+    expect((await sent("drop_start"))).toEqual([]);
   });
 
   test("a live session registering does, and the waiting start is not handed out", async () => {
@@ -173,9 +173,9 @@ describe("a moved start waits for its machine", () => {
     const { held, move, report, sent, latest, row } = await setup();
     await held();
     await move();
-    expect((await sent("release_session")).filter((c: any) => c.drop_start)).toEqual([]);
+    expect((await sent("drop_start"))).toEqual([]);
     await report(await latest());
-    expect((await sent("release_session")).filter((c: any) => c.drop_start)).toMatchObject([{ device: "old" }]);
+    expect((await sent("drop_start"))).toMatchObject([{ device: "old" }]);
     expect((await row()).held_start).toBeUndefined();
   });
 
@@ -190,7 +190,8 @@ describe("a moved start waits for its machine", () => {
     const second = await latest();
     expect((await pending("old")).map((c: any) => c.id)).toEqual([second]);
     await report(second);
-    expect((await sent("release_session")).filter((c: any) => c.drop_start)).toEqual([]);
+    // The new machine may have saved the first start and not yet said so.
+    expect(await sent("drop_start")).toMatchObject([{ device: "new", ids: [first] }]);
   });
 
   test("a killed session's start is not handed out", async () => {
@@ -282,7 +283,7 @@ describe("the other ways a held session is deleted", () => {
 });
 
 describe("who still holds a copy", () => {
-  const drops = async (sent: (command: string) => Promise<any[]>) => (await sent("release_session")).filter((c: any) => c.drop_start).map((c: any) => c.device);
+  const drops = async (sent: (command: string) => Promise<any[]>) => (await sent("drop_start")).map((c: any) => c.device);
   const register = (t: any, conv: Id<"conversations">) =>
     t.mutation(api.managedSessions.registerManagedSession, { api_token: presentToken("secret", "old"), session_id: "sess1", pid: 1, conversation_id: conv, device_id: "new" });
 
@@ -340,7 +341,7 @@ describe("the release that drops the old copy", () => {
   /** The drop releases a machine would be handed now. */
   const drops = async (t: any, device_id: string) =>
     (await t.query(api.users.getMyPendingCommands, { api_token: presentToken("secret", "old"), device_id }))
-      .filter((c: any) => c.command === "release_session").map((c: any) => JSON.parse(c.args).drop_start).filter(Boolean);
+      .filter((c: any) => c.command === "drop_start").map((c: any) => JSON.parse(c.args).ids);
   const startedOnNew = async () => {
     const s = await setup();
     await s.held();
@@ -363,6 +364,17 @@ describe("the release that drops the old copy", () => {
     later(30 * DAYS);
     expect(await drops(t, "old")).toEqual([[start]]);
     expect(await sent("start_session")).toHaveLength(before);
+  });
+
+  test("also reaches a machine whose refusal was reported after the session had left it", async () => {
+    const { t, held, move, latest, report } = await setup();
+    await held();
+    await move("new");
+    const unreported = await latest();
+    await move("old");
+    await report(unreported, REFUSED);
+    await report(await latest());
+    expect(await drops(t, "new")).toEqual([[unreported]]);
   });
 
   test("still goes once the session is deleted", async () => {

@@ -10221,13 +10221,14 @@ async function executeRemoteCommand(
         }));
         break;
       }
+      // Those saved starts ran elsewhere: forget them, and touch no session.
+      case "drop_start": { const drop = JSON.parse(commandArgs || "{}"); (await import("./accountStartHold.js")).dropAccountStart(drop.conversation_id, drop.ids ?? []); result = JSON.stringify({ dropped: true }); break; }
       case "release_session": {
         // Ownership was reassigned AWAY from this device ("Run here" on another
         // machine). Targeted at us, the previous owner, so it must NOT sit behind
         // the SESSION_COMMANDS single-owner guard (which would skip it because we
         // no longer own the conversation). Reap every local backend so no stale
         // copy keeps running here, as move_to_device does after a transfer.
-        // With drop_start, sent once the session is up elsewhere, only those saved starts go.
         const parsed = commandArgs ? JSON.parse(commandArgs) : {};
         const conversationId: string | undefined = parsed.conversation_id;
         const sessionId: string | undefined = parsed.session_id;
@@ -10235,7 +10236,6 @@ async function executeRemoteCommand(
           error = "release_session: missing conversation_id";
           break;
         }
-        if (parsed.drop_start) { (await import("./accountStartHold.js")).dropAccountStart(conversationId, parsed.drop_start); result = JSON.stringify({ dropped: true }); break; }
         // Race guard: ownership back on us (A→B→A before we polled move 1's release) means tearing down would kill a
         // session we rightfully run. Fail-open on lookup error: the command only exists because ownership moved away.
         try {

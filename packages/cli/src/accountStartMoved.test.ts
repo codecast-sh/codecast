@@ -94,18 +94,32 @@ describe("the release that drops a saved start, however late it comes", () => {
   test("takes only the start it names and touches no session, twice over", async () => {
     const d = await daemon();
     await d.start("cmd-1", spawnArgs("late"));
-    await d.release("cmd-2", { drop_start: ["cmd-1"] });
-    await d.release("cmd-2b", { drop_start: ["cmd-1"] });
+    await d.drop("cmd-2", ["cmd-1"]);
+    await d.drop("cmd-2b", ["cmd-1"]);
     expect(refusedStart(conv)).toBeNull();
     expect(d.cleared).toEqual([]);
     expect(d.kills).toEqual([]);
     expect(d.reports.slice(1).map((r) => r.error)).toEqual([undefined, undefined]);
   });
 
+  test("stops a replay of that start which has opened nothing yet", async () => {
+    const { promise: wait, resolve: go } = Promise.withResolvers<void>();
+    const d = await daemon({ worktree: () => wait.then(() => null) as unknown as Promise<object> });
+    await d.start("cmd-1", spawnArgs("late", { isolated: true }));
+    signIn("late");
+    const delivery = d.deliver().catch(() => {});
+    await Bun.sleep(50);
+    await d.drop("cmd-2", ["cmd-1"]);
+    go();
+    await delivery;
+    expect(d.panes).toEqual([]);
+    expect(refusedStart(conv)).toBeNull();
+  });
+
   test("leaves a newer saved start", async () => {
     const d = await daemon();
     await d.start("cmd-3", spawnArgs("late"));
-    await d.release("cmd-4", { drop_start: ["cmd-1"] });
+    await d.drop("cmd-4", ["cmd-1"]);
     expect(refusedStart(conv)?.id).toBe("cmd-3");
     expect(d.cleared).toEqual([]);
   });
@@ -116,7 +130,7 @@ describe("a session moved back to the machine that holds a copy", () => {
     const d = await daemon();
     await d.start("cmd-1", spawnArgs("late"));
     signIn("late");
-    await d.release("cmd-2", { drop_start: ["cmd-1"] });
+    await d.drop("cmd-2", ["cmd-1"]);
     await d.deliver();
     expect(d.typed.join()).not.toContain("go");
     expect(refusedStart(conv)).toBeNull();
