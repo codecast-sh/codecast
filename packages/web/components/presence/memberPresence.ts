@@ -543,14 +543,36 @@ export function viewersOf(
  * Wake signature for one conversation's viewers: the member ids, joined. A
  * card or header subscribes to this string, so a roster push that changes
  * nothing about who is here re-renders nothing.
+ * Indexed once per `(members, viewerId)` pair in a WeakMap so 100+ mounted
+ * SessionCards resolve in O(1) instead of scanning the roster per card.
  */
+const viewersSigIndex = new WeakMap<object, Map<string, Map<string, string>>>();
+
 export function viewersSig(
   members: any[] | null | undefined,
   conversationId: string | null | undefined,
   viewerId: string | null,
 ): string {
-  const viewers = viewersOf(members, conversationId, viewerId);
-  return viewers.length === 0 ? "" : viewers.map((m) => String(m._id)).join(",");
+  if (!conversationId || !members || members.length === 0) return "";
+  let byViewer = viewersSigIndex.get(members);
+  const vKey = viewerId ?? "";
+  let byConv = byViewer?.get(vKey);
+  if (!byConv) {
+    byConv = new Map();
+    for (let i = 0; i < members.length; i++) {
+      const m = members[i];
+      const id = m?._id ? String(m._id) : "";
+      if (!id || id === viewerId) continue;
+      const cid = m.viewing_conversation_id ? String(m.viewing_conversation_id) : "";
+      if (!cid) continue;
+      if (memberPresenceState(m) === "offline") continue;
+      const prev = byConv.get(cid);
+      byConv.set(cid, prev ? `${prev},${id}` : id);
+    }
+    if (!byViewer) { byViewer = new Map(); viewersSigIndex.set(members, byViewer); }
+    byViewer.set(vKey, byConv);
+  }
+  return byConv.get(conversationId) ?? "";
 }
 
 /** "Ann is here", "Ann and Bob are here", "Ann, Bob and 2 others are here". */
