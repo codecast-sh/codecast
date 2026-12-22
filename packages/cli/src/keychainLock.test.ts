@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
@@ -15,12 +15,14 @@ const hung = () => [process.execPath, "-e", "for (;;) Bun.sleepSync(1000)"];
 const READ = ["find-generic-password", "-s", "x", "-w"];
 
 let fakeDir: string | undefined;
-// Avoid starting a shell inside the 500 ms synchronous command budget.
+// On a Mac a link avoids starting a shell inside the 500 ms synchronous command budget. Linux gets a script: there
+// echo and sleep can be one program that goes by the name it is called with, and refuses "security" (Ubuntu 26.04).
 function fakeSecurity(target = "/bin/echo"): string {
   fakeDir ??= mkdtempSync(join(tmpdir(), "keychain-command-"));
   const file = join(fakeDir, "security");
   rmSync(file, { force: true });
-  symlinkSync(target, file);
+  if (process.platform === "darwin") symlinkSync(target, file);
+  else writeFileSync(file, `#!/bin/sh\nexec ${target} "$@"\n`, { mode: 0o755 });
   return file;
 }
 
