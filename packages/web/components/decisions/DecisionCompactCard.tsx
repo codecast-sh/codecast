@@ -28,7 +28,7 @@ import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { hasCanvasFence } from "../HtmlSnippet";
 import { plainParagraphs } from "@codecast/shared/contracts/plainText";
 import { decisionWords } from "@codecast/shared/contracts/changeCard";
-import { CHECKING_LABEL } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { TOUCH_HEIGHT } from "../../lib/narrowTouch";
 import { priorityCardAnswerWord, priorityCardAsk } from "../../lib/priorityCardDecision";
 import "./decisions.css";
@@ -177,7 +177,10 @@ export function DecisionCompactCardView({
   const m = useIsModernStyle();
   const taskHref = useTaskHref();
   const kind = decision.kind ?? "single";
-  const pending = decision.status === "pending";
+  const meId = useInboxStore((st) => String(st.currentUser?._id ?? ""));
+  // Open to this viewer: a card waiting on its people, or one still with its readers when the viewer is one of the
+  // people it asks (takesAnswerFrom); anyone else sees a card with its readers as not open yet.
+  const pending = takesAnswerFrom(decision, meId);
   const rec = ladderRecommendation(decision);
   const pageCount = optionPageSlugs(decision.options).length;
   // The answer controls carry the card's recommendation, so the proof line
