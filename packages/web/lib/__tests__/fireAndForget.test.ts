@@ -8,7 +8,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { startFireAndForgetFrom } from "../fireAndForget";
 
 const STUB = "stubfaf1";
-const real = { createSession: useInboxStore.getState().createSession, openCompose: useInboxStore.getState().openCompose };
+const real = { createSession: useInboxStore.getState().createSession, markTemporary: useInboxStore.getState().markTemporary, openCompose: useInboxStore.getState().openCompose };
 
 function stub(fields: Record<string, unknown> = {}) {
   useInboxStore.getState().syncRecord("sessions", STUB, {
