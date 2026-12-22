@@ -15,6 +15,7 @@ import { type RoleEventSpec, findRoleEventTrigger } from "./orgRoutine";
 import { createDataContext } from "../data";
 import { triggerSourceName } from "./ingestScope";
 import { canAccessChannel } from "../chatAccess";
+import { pinsOf } from "./agentTaskPins";
 
 export const DEFAULT_MAX_RETRIES = 3;
 
@@ -59,6 +60,9 @@ export interface NewTaskArgs {
   agent_type?: string;
   model?: string;
   agent_definition?: string;
+  /** The saved Claude account or provider profile a spawned run launches on (agentTaskPins). */
+  cc_account?: string;
+  claude_profile?: string;
   created_device_id?: string;
   schedule_type: "once" | "recurring" | "event";
   run_at?: number;
@@ -150,9 +154,11 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
       : undefined,
     created_by_session_uuid: args.created_by_session_uuid,
     project_path: args.project_path,
-    agent_type: args.agent_type || "claude",
+    // A definition (`--as`) may name the client, which a stored "claude" would override at every run.
+    agent_type: args.agent_type || (args.agent_definition ? undefined : "claude"),
     model: args.model || undefined,
     agent_definition: args.agent_definition || undefined,
+    ...pinsOf(args),
     created_device_id: args.created_device_id,
     schedule_type: args.schedule_type,
     run_at,

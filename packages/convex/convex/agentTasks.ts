@@ -38,6 +38,8 @@ import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
+import { pinsOf, refuseOldDaemonClaim, refuseTaskAgent } from "./lib/agentTaskPins";
+import { triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
 const LEASE_DURATION_MS = 5 * 60 * 1000; // 5 min
@@ -507,6 +509,8 @@ export const createTask = mutation({
     agent_type: v.optional(v.string()),
     model: v.optional(v.string()),
     agent_definition: v.optional(v.string()),
+    cc_account: v.optional(v.string()),
+    claude_profile: v.optional(v.string()),
     created_device_id: v.optional(v.string()),
     schedule_type: v.union(v.literal("once"), v.literal("recurring"), v.literal("event")),
     run_at: v.optional(v.number()),
@@ -540,6 +544,7 @@ export const createTask = mutation({
     if (!auth) throw new Error("Unauthorized");
     const { api_token: _token, originating_session_ref, created_by_session_ref, ...rest } = args;
     const taskArgs: NewTaskArgs = rest;
+    refuseTaskAgent(rest);
     await requireTriggerConversations(ctx, auth.userId, rest);
     if (rest.created_by_conversation_id && !(await accessibleConversationId(ctx, auth.userId, rest.created_by_conversation_id))) {
       delete taskArgs.created_by_conversation_id;
@@ -978,6 +983,9 @@ export const claimTask = mutation({
     api_token: v.string(),
     task_id: v.id("agent_tasks"),
     daemon_id: v.string(),
+    // The daemon launches every local client and honors a trigger's account pins. One that does not say so (an older
+    // build) is refused a trigger that needs them: it would start the run on the fleet account.
+    run_pins: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
@@ -992,6 +1000,7 @@ export const claimTask = mutation({
     if (await cloudTriggerConversation(ctx, task)) return null;
     if (await roleTriggerHeld(ctx, task)) return null;
     if (projectRunsInline(task)) return null;
+    if (!args.run_pins && !task.originating_conversation_id && triggerNeedsNewDaemon(task)) return refuseOldDaemonClaim(ctx, task, offCadence(task, Date.now() + 3_600_000));
     // A role trigger whose session another account now runs: whatever moved
     // the session, the firing is that account's, so the trigger goes to it
     // and its daemon claims it on its next poll (roleTriggerRunnerOf).
@@ -1998,6 +2007,7 @@ export const webCreate = mutation({
         originating_conversation_id: home.conversation_id,
       });
     }
+    refuseTaskAgent(args);
     return await insertTask(ctx, userId, { ...args, title });
   },
 });
@@ -2082,6 +2092,9 @@ type TaskUpdateArgs = {
   agent_type?: string;
   model?: string;
   agent_definition?: string;
+  /** "" clears a pin. */
+  cc_account?: string;
+  claude_profile?: string;
   project_path?: string;
   max_runtime_ms?: number;
   precheck?: string;
@@ -2118,6 +2131,8 @@ const EDITABLE_FIELDS = [
   "agent_type",
   "model",
   "agent_definition",
+  "cc_account",
+  "claude_profile",
   "project_path",
   "max_runtime_ms",
   "precheck",
@@ -2143,6 +2158,8 @@ function snapshotEditable(task: Doc<"agent_tasks">) {
     agent_type: task.agent_type,
     model: task.model,
     agent_definition: task.agent_definition,
+    cc_account: task.cc_account,
+    claude_profile: task.claude_profile,
     project_path: task.project_path,
     status: task.status,
     max_runtime_ms: task.max_runtime_ms,
@@ -2186,7 +2203,7 @@ const RUNNING_SAFE_FIELDS: ReadonlySet<string> = new Set(["interval_ms", "preche
 // (a prompt brought up to date) are not a person's and pass.
 const RUN_FIELD_WORDS: Partial<Record<(typeof EDITABLE_FIELDS)[number], string>> = {
   precheck: "precheck", precheck_mode: "precheck", originating_conversation_id: "the session it runs in", target_conversation_id: "the thread it posts to",
-  prompt: "prompt", agent_type: "agent", model: "model", agent_definition: "agent definition", project_path: "checkout", mode: "permissions",
+  prompt: "prompt", agent_type: "agent", model: "model", agent_definition: "agent definition", cc_account: "account", claude_profile: "profile", project_path: "checkout", mode: "permissions",
   created_device_id: "machine",
 };
 
@@ -2233,6 +2250,10 @@ export async function applyTaskUpdate(
   // "" or "default" clears the pin — the run goes back to the agent's saved default.
   if (args.model !== undefined) patch.model = args.model && args.model !== "default" ? args.model : undefined;
   if (args.agent_definition !== undefined) patch.agent_definition = args.agent_definition || undefined;
+  // "" clears a pin. What the row will be is what must be runnable: another agent, a read-only mode or a pin each change that.
+  if (args.cc_account !== undefined) patch.cc_account = args.cc_account.trim() || undefined;
+  if (args.claude_profile !== undefined) patch.claude_profile = args.claude_profile.trim() || undefined;
+  if (["agent_type", "mode", "cc_account", "claude_profile"].some((k) => k in patch)) refuseTaskAgent({ ...task, ...patch } as any);
   if (args.project_path !== undefined) patch.project_path = args.project_path || undefined;
   if (args.max_runtime_ms !== undefined) patch.max_runtime_ms = args.max_runtime_ms;
   // "" removes the gate — `cast trigger update tr-42 --precheck ""`.
@@ -2381,6 +2402,8 @@ const TASK_UPDATE_ARG_VALIDATORS = {
   agent_type: v.optional(v.string()),
   model: v.optional(v.string()),
   agent_definition: v.optional(v.string()),
+  cc_account: v.optional(v.string()),
+  claude_profile: v.optional(v.string()),
   project_path: v.optional(v.string()),
   max_runtime_ms: v.optional(v.number()),
   precheck: v.optional(v.string()),

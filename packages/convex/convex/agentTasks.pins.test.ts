@@ -1,0 +1,140 @@
+// A trigger's agent and account pins: any local client, an optional saved account or provider profile, and the
+// refusals that keep a pin from ever meaning anything but who pays (contracts/triggerAgent).
+import { describe, expect, test } from "bun:test";
+import { claimTask, createTask, updateTask } from "./agentTasks";
+import { hashToken } from "./apiTokens";
+import { makeFakeDb } from "./testDb";
+
+const ME = "users_me" as any;
+
+async function seed(tasks: any[] = []) {
+  const tables: Record<string, any[]> = {
+    users: [{ _id: ME, name: "Me" }],
+    api_tokens: [{ _id: "api_tokens_me", user_id: ME, token_hash: await hashToken("me-token") }],
+    team_memberships: [],
+    teams: [],
+    conversations: [],
+    agent_tasks: tasks,
+    agent_task_revisions: [],
+    counters: [],
+  };
+  const ctx = { db: makeFakeDb(tables), scheduler: { runAfter: async () => null } } as any;
+  return { ctx, tables };
+}
+
+const base = { api_token: "me-token", title: "Nightly review", prompt: "review", schedule_type: "once" as const, run_at: Date.now() + 60_000 };
+const scheduled = (overrides: Record<string, any> = {}) => ({
+  _id: "agent_tasks_check", _creationTime: 1, user_id: ME, short_id: "tr-1", title: "Nightly review", prompt: "review",
+  schedule_type: "once", status: "scheduled", run_at: Date.now() - 1_000, run_count: 0, retry_count: 0, max_retries: 3, mode: "apply", created_at: 1,
+  agent_type: "claude",
+  ...overrides,
+});
+
+describe("trigger agent on create", () => {
+  test("every local client is armed, and none of them carries a pin by default", async () => {
+    for (const agent of ["claude", "codex", "cursor", "gemini", "opencode", "pi", "grok", "muse", "antigravity"]) {
+      const { ctx, tables } = await seed();
+      await (createTask as any)._handler(ctx, { ...base, agent_type: agent });
+      expect(tables.agent_tasks[0].agent_type).toBe(agent);
+      expect(tables.agent_tasks[0].cc_account).toBeUndefined();
+      expect(tables.agent_tasks[0].claude_profile).toBeUndefined();
+    }
+  });
+
+  test("a definition may name the client: no agent is stored beside it, and without one the agent is claude", async () => {
+    const { ctx, tables } = await seed();
+    await (createTask as any)._handler(ctx, { ...base, agent_definition: "scout" });
+    await (createTask as any)._handler(ctx, { ...base });
+    await (createTask as any)._handler(ctx, { ...base, agent_definition: "scout", agent_type: "gemini" });
+    expect(tables.agent_tasks.map((t) => t.agent_type)).toEqual([undefined, "claude", "gemini"]);
+  });
+
+  test("an unknown agent is refused and nothing is stored", async () => {
+    const { ctx, tables } = await seed();
+    await expect((createTask as any)._handler(ctx, { ...base, agent_type: "nope" })).rejects.toThrow(/Unknown agent "nope"/);
+    expect(tables.agent_tasks).toHaveLength(0);
+  });
+
+  test("an account or a profile is stored on a claude trigger", async () => {
+    const { ctx, tables } = await seed();
+    await (createTask as any)._handler(ctx, { ...base, agent_type: "claude", cc_account: "work" });
+    await (createTask as any)._handler(ctx, { ...base, agent_type: "claude", claude_profile: "claude-go" });
+    expect(tables.agent_tasks.map((t) => [t.cc_account, t.claude_profile])).toEqual([["work", undefined], [undefined, "claude-go"]]);
+  });
+
+  test("an account on an agent that cannot take one is refused", async () => {
+    const { ctx, tables } = await seed();
+    await expect((createTask as any)._handler(ctx, { ...base, agent_type: "codex", cc_account: "work" })).rejects.toThrow(/codex runs take no Claude account/);
+    await expect((createTask as any)._handler(ctx, { ...base, agent_type: "opencode", claude_profile: "claude-go" })).rejects.toThrow(/take no Claude provider profile/);
+    expect(tables.agent_tasks).toHaveLength(0);
+  });
+
+  test("a read-only run on a client with no fence is refused", async () => {
+    const { ctx } = await seed();
+    await expect((createTask as any)._handler(ctx, { ...base, agent_type: "gemini", mode: "propose" })).rejects.toThrow(/cannot be fenced read-only/);
+    await (createTask as any)._handler(ctx, { ...base, agent_type: "claude", mode: "propose" });
+  });
+});
+
+describe("trigger agent on update", () => {
+  test("a pin is set, recorded in the history and cleared with an empty value", async () => {
+    const { ctx, tables } = await seed([scheduled()]);
+    const set = await (updateTask as any)._handler(ctx, { api_token: "me-token", task_id: "agent_tasks_check", cc_account: "work" });
+    expect(set.changed).toEqual(["cc_account"]);
+    expect(tables.agent_tasks[0].cc_account).toBe("work");
+    expect(tables.agent_task_revisions[0].before.cc_account).toBeUndefined();
+    const cleared = await (updateTask as any)._handler(ctx, { api_token: "me-token", task_id: "agent_tasks_check", cc_account: "" });
+    expect(cleared.changed).toEqual(["cc_account"]);
+    expect(tables.agent_tasks[0].cc_account).toBeUndefined();
+    expect(tables.agent_task_revisions[1].before.cc_account).toBe("work");
+  });
+
+  test("moving a pinned trigger to an agent that cannot take the pin is refused until the pin goes", async () => {
+    const { ctx, tables } = await seed([scheduled({ cc_account: "work" })]);
+    await expect((updateTask as any)._handler(ctx, { api_token: "me-token", task_id: "agent_tasks_check", agent_type: "codex" })).rejects.toThrow(/codex runs take no Claude account/);
+    expect(tables.agent_tasks[0].agent_type).toBe("claude");
+    await (updateTask as any)._handler(ctx, { api_token: "me-token", task_id: "agent_tasks_check", agent_type: "codex", cc_account: "" });
+    expect(tables.agent_tasks[0].agent_type).toBe("codex");
+  });
+
+  test("an edit that touches neither agent, mode nor a pin leaves an old codex read-only trigger alone", async () => {
+    const { ctx, tables } = await seed([scheduled({ agent_type: "codex", mode: "propose" })]);
+    await (updateTask as any)._handler(ctx, { api_token: "me-token", task_id: "agent_tasks_check", title: "Renamed" });
+    expect(tables.agent_tasks[0].title).toBe("Renamed");
+  });
+});
+
+describe("a daemon older than the pins", () => {
+  const claim = (ctx: any, extra: Record<string, unknown> = {}) =>
+    (claimTask as any)._handler(ctx, { api_token: "me-token", task_id: "agent_tasks_check", daemon_id: "d1", ...extra });
+
+  test("is refused a pinned trigger with the reason on the trigger, and the run does not start", async () => {
+    const { ctx, tables } = await seed([scheduled({ cc_account: "work" })]);
+    expect(await claim(ctx)).toBeNull();
+    expect(tables.agent_tasks[0].status).toBe("scheduled");
+    expect(tables.agent_tasks[0].last_run_failed).toBe(true);
+    expect(tables.agent_tasks[0].last_run_summary).toContain("older than this trigger");
+    expect(tables.agent_tasks[0].run_at).toBeGreaterThan(Date.now() + 30 * 60_000);
+  });
+
+  test("is refused a trigger for a client it cannot launch", async () => {
+    const { ctx, tables } = await seed([scheduled({ agent_type: "opencode" })]);
+    expect(await claim(ctx)).toBeNull();
+    expect(tables.agent_tasks[0].status).toBe("scheduled");
+  });
+
+  test("a daemon that honors pins claims it", async () => {
+    const { ctx, tables } = await seed([scheduled({ cc_account: "work" })]);
+    const claimed = await claim(ctx, { run_pins: true });
+    expect(claimed?.cc_account).toBe("work");
+    expect(tables.agent_tasks[0].status).toBe("running");
+  });
+
+  test("still claims what it always ran: an unpinned claude or codex trigger", async () => {
+    for (const agent_type of ["claude", "codex", undefined]) {
+      const { ctx, tables } = await seed([scheduled({ agent_type })]);
+      expect(await claim(ctx)).not.toBeNull();
+      expect(tables.agent_tasks[0].status).toBe("running");
+    }
+  });
+});
