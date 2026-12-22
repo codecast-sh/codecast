@@ -4838,7 +4838,13 @@ async function ensureProfileStores(reason: string): Promise<void> {
     if (action === "wait") return;
     if (action === "delete") {
       const dropped: string[] = [];
-      for (const name of profiles) if (await deleteProfileStoreAsync(name)) dropped.push(name);
+      for (const name of profiles) {
+        try {
+          if (await deleteProfileStoreAsync(name)) dropped.push(name);
+        } catch (err) {
+          log(`[CC-STORE] cleanup failed for "${name}": ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       // Deleting a store throws away a browser sign-in. Say so: the silence
       // here is what hid the poisoned probe for a day.
       if (dropped.length) log(`[CC-STORE] dropped the credential store for ${dropped.join(", ")} — this Claude Code cannot use them`);

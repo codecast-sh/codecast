@@ -360,18 +360,22 @@ test.if(process.platform === "darwin")("a switch checks unrelated profiles toget
   expect(JSON.parse(state.items.get("codecast-cc-account-test")!).credentials).toEqual(JSON.parse(state.rotate));
 });
 
-test.if(process.platform === "darwin")("removal waits for a slow keychain and keeps the index until both items are gone", async () => {
-  const { deleteProfile, profileStoreKeychainService } = await import("./ccAccounts.js");
-  const { setKeychainLockProbeForTests } = await import("./keychainLock.js");
-  fakeLogins();
+function fakeDeletes(services: string[]) {
   const security = path.join(root, "security");
-  const services = ["codecast-cc-account-other", profileStoreKeychainService(profileStoreDir("other"))];
   for (const service of services) fs.writeFileSync(path.join(root, service), "fake");
   fs.writeFileSync(security, `#!/bin/sh
 [ -f "$HOME/$3" ] || exit 44
 [ -f "$HOME/fail-$3" ] && exit 36
 /bin/rm "$HOME/$3"
 `, { mode: 0o755 });
+}
+
+test.if(process.platform === "darwin")("removal waits for a slow keychain and keeps the index until both items are gone", async () => {
+  const { deleteProfile, profileStoreKeychainService } = await import("./ccAccounts.js");
+  const { setKeychainLockProbeForTests } = await import("./keychainLock.js");
+  fakeLogins();
+  const services = ["codecast-cc-account-other", profileStoreKeychainService(profileStoreDir("other"))];
+  fakeDeletes(services);
   proc.refuseKeychainCallsWhileLocked();
   setKeychainLockProbeForTests(() => [process.execPath, "-e", "Bun.sleepSync(2000); process.exit(0)"]);
   try {
@@ -407,12 +411,54 @@ test.if(process.platform === "darwin")("an unreadable live profile does not bloc
     log: (line: string) => logs.push(line),
     pushCredentialToRemoteHosts: async () => {},
   };
-  const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
-  const code = new Bun.Transpiler({ loader: "ts" }).transformSync(functionBlock(source, "absorbProfileStores").text);
-  const absorb = new Function(...Object.keys(deps), `${code}; return absorbProfileStores;`)(...Object.values(deps));
+  const absorb = daemonStoreFunction("absorbProfileStores", deps);
   await absorb();
   expect(logs.some(line => line.includes("other"))).toBe(true);
   expect(logs.some(line => line.includes("absorbed") && line.includes("test"))).toBe(true);
   expect(JSON.parse(state.items.get("codecast-cc-account-test")!).credentials).toEqual(JSON.parse(rotated));
   expect(state.items.get(state.active)).toBe(rotated);
+});
+
+function daemonStoreFunction(name: string, deps: Record<string, unknown>) {
+  const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+  const code = new Bun.Transpiler({ loader: "ts" }).transformSync(functionBlock(source, name).text);
+  return new Function(...Object.keys(deps), `${code}; return ${name};`)(...Object.values(deps));
+}
+
+async function refuseFirstStoreDelete() {
+  const { profileStoreKeychainService, writeProfileStoreCredentialsAsync } = await import("./ccAccounts.js");
+  fakeLogins();
+  const names = ["test", "other"];
+  for (const name of names) await writeProfileStoreCredentialsAsync(name, credentials);
+  const services = names.map(name => profileStoreKeychainService(profileStoreDir(name)));
+  fakeDeletes(services);
+  fs.writeFileSync(path.join(root, "fail-" + services[0]), "");
+  return services.map(service => path.join(root, service));
+}
+
+test.if(process.platform === "darwin")("unsupported stores lose all launch files even if the first delete is refused", async () => {
+  const { readProfileIndex } = await import("./ccAccounts.js");
+  const items = await refuseFirstStoreDelete();
+  const logs: string[] = [];
+  const ensure = daemonStoreFunction("ensureProfileStores", {
+    readProfileIndex, deleteProfileStoreAsync, profileStoresInFlight: false, secureStorageSupport: null,
+    isRemoteDevice: () => false, checkSecureStorageSupport: async () => "unsupported",
+    storeBeatAction: () => "delete", log: (line: string) => logs.push(line),
+  });
+  await ensure("heartbeat");
+  expect(items.map(item => fs.existsSync(item))).toEqual([true, false]);
+  expect(logs.some(line => line.includes("test"))).toBe(true);
+  for (const name of ["test", "other"]) {
+    expect(fs.existsSync(accountLaunchFilePath(name))).toBe(false);
+    expect(fs.existsSync(profileStoreDir(name))).toBe(false);
+  }
+});
+
+test.if(process.platform === "darwin")("wrong browser login cannot launch and names the mismatch after a refused delete", async () => {
+  const { adoptProfileStoreCredential } = await import("./ccAccounts.js");
+  await refuseFirstStoreDelete();
+  const fetchImpl = (async () => Response.json({ account: { uuid: "wrong", email: "wrong@example.com" } })) as unknown as typeof fetch;
+  await expect(adoptProfileStoreCredential("test", { fetchImpl })).rejects.toThrow(/signed into wrong@example.com, not test/);
+  expect(fs.existsSync(accountLaunchFilePath("test"))).toBe(false);
+  expect(fs.existsSync(profileStoreDir("test"))).toBe(false);
 });
