@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { execFileSync } from "./proc.js";
-import { TAIL_BYTES, lastWorkTime, type TranscriptKind } from "./temporaryMessageTime.js";
+import { CLAUDE_PARSED_TYPES, TAIL_BYTES, lastWorkTime, type TranscriptKind } from "./temporaryMessageTime.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-message-time-"));
 afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
@@ -54,6 +54,57 @@ describe("Claude: every row type but the ones known to hold no work counts as a 
 
   test("a file with nothing but rows that hold no work has no message time: its modified time stands", () => {
     expect(claude(lines({ type: "last-prompt", leafUuid: "x" }, { type: "summary", summary: "s" }))).toBe(MTIME);
+  });
+});
+
+describe("Claude: an undated row of a type the parser reads as no message is not work of unknown time", () => {
+  const MSG = T0 + 60_000;
+  const first = { type: "user", timestamp: iso(MSG), message: { role: "user", content: "hi" } };
+
+  for (const name of ["original", "copy"]) {
+    test(`the real fixture ${name}.jsonl: its last message decides, not the file's modified time`, () => {
+      const real = path.join(import.meta.dir, "__fixtures__", "claude-account-copy", `${name}.jsonl`);
+      expect(lastWorkTime(real, "claude", Date.parse("2027-01-01T00:00:00.000Z"))).toBe(Date.parse("2026-12-01T07:00:07.000Z"));
+    });
+  }
+
+  test("undated bookkeeping rows after the last message (session-owner, tools-used, mode, agent-name) do not bring the modified time in", () => {
+    const rows = ["session-owner", "tools-used", "mode", "agent-name", "api-request-route", "derived-from", "atis-latch", "data-flow-records", "data-flow-incomplete"].map((type) => ({ type, value: "x" }));
+    expect(claude(lines(first, ...rows))).toBe(MSG);
+  });
+
+  test("an unknown type WITH a valid timestamp still counts by its time", () => {
+    expect(claude(lines(first, { type: "brand-new-row", timestamp: iso(MSG + 90_000) }))).toBe(MSG + 90_000);
+  });
+
+  for (const [name, row] of [
+    ["an undated user row", { type: "user", message: { content: "x" } }],
+    ["an undated human row", { type: "human", message: { content: "x" } }],
+    ["an undated assistant row", { type: "assistant", message: { content: [] } }],
+    ["an undated system row", { type: "system", subtype: "informational", content: "x" }],
+    ["an undated attachment row", { type: "attachment", attachment: { type: "queued_command", prompt: "x" } }],
+    ["an undated queue-operation row", { type: "queue-operation", operation: "enqueue", content: "x" }],
+    ["an unknown type with a timestamp that is not a date", { type: "tools-used", timestamp: "not a date" }],
+    ["an unknown type with a null timestamp", { type: "tools-used", timestamp: null }],
+    ["an unknown type with a numeric timestamp", { type: "tools-used", timestamp: 12 }],
+    ["a row with no string type", { type: 7, value: "x" }],
+    ["a row with no type", { value: "x" }],
+  ] as const) {
+    test(`${name} still brings the file's modified time in`, () => {
+      expect(claude(lines(first, row))).toBe(MTIME);
+    });
+  }
+
+  test("a row that does not parse still brings the modified time in", () => {
+    expect(claude(lines(first, "{\"type\":\"tools-used\",\"va"))).toBe(MTIME);
+  });
+
+  test("the list of types the parser reads is the parser's own: a type it learns later is not skipped here", () => {
+    const source = fs.readFileSync(path.join(import.meta.dir, "parser.ts"), "utf8");
+    const from = source.indexOf("export function extractMessages");
+    const body = source.slice(from, source.indexOf("\nexport function", from + 10));
+    const read = new Set([...body.matchAll(/(?:entry\.type|normalizedType)\s*[!=]==\s*"([^"]+)"/g)].map((m) => m[1]));
+    expect([...read].sort()).toEqual([...CLAUDE_PARSED_TYPES].sort());
   });
 });
 

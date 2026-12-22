@@ -11,7 +11,8 @@
 // has an error. What is listed is only what Claude and Codex write on exit and the parser reads as no message.
 //
 // Only the tail of the file is read, in one bounded read. A row in it that does not parse (the last one, half written, included)
-// or a counted row without a valid timestamp is work whose time is unknown: the file's modified time counts too, and the
+// or a counted row without a valid timestamp is work whose time is unknown (except a Claude row of a type the parser does not read that carries no
+// timestamp field at all: those are its own bookkeeping, see lastWorkTime): the file's modified time counts too, and the
 // later of that and the newest message time stands. A file with no message time at all is judged by its modified time.
 
 import * as fs from "node:fs";
@@ -20,6 +21,11 @@ export type TranscriptKind = "claude" | "codex";
 
 /** The most of a file's end that is read. A row cut by the start of this window is skipped. */
 export const TAIL_BYTES = 4 * 1024 * 1024;
+
+/** The Claude row types parser.ts (extractMessages, which parseSessionFile calls) reads, and so may turn into a message. `temporaryMessageTime.test.ts` reads the parser's own source
+ *  and fails when this list differs from it, so a type the parser learns later cannot stay skipped below. A `human` row is a `user` row of the old format. */
+export const CLAUDE_PARSED_TYPES: readonly string[] = ["user", "human", "assistant", "system", "attachment", "queue-operation"];
+const PARSED = new Set(CLAUDE_PARSED_TYPES);
 
 /** Claude rows that hold no work: the prompt echo, cost and summary rows and the title and snapshot rows it writes around a session. */
 const CLAUDE_NO_WORK = new Set(["last-prompt", "cost-state", "summary", "file-history-snapshot", "ai-title", "custom-title"]);
@@ -90,6 +96,12 @@ export function lastWorkTime(file: string, kind: TranscriptKind, mtimeMs: number
       row = parsed as Row;
     } catch { unknown = true; continue; }
     if (holdsNoWork(kind, row)) continue;
+    // Claude also writes rows of its own bookkeeping with no time at all (`session-owner`, `tools-used`, `mode`, `agent-name`, ...). A row
+    // of a type the parser reads as no message, with no `timestamp` field, holds no work the server could have missed, and must not bring
+    // the file's modified time in: that time moves on every exit write, so an agent that was open at the expiry would never be cleaned up.
+    // Anything else undated (a type the parser reads, a row with no string type) is work of unknown time, and a timestamp that is
+    // present but not a date is too. An unknown type WITH a valid timestamp counts by that time, below.
+    if (kind === "claude" && typeof row.type === "string" && !PARSED.has(row.type) && !Object.hasOwn(row, "timestamp")) continue;
     const at = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : NaN;
     if (Number.isFinite(at)) { if (newest === null || at > newest) newest = at; } else unknown = true;
   }
