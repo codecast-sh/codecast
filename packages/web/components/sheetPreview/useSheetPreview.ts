@@ -15,6 +15,7 @@ export type SheetPreviewState =
 
 const tooLarge = (): SheetPreviewFailure => ({ message: "Too large to preview", code: "too-large", limitBytes: SHEET_PREVIEW_MAX_FILE_BYTES });
 const tookTooLong = (): SheetPreviewFailure => ({ message: "Took too long to open", code: "timeout" });
+const notLoaded = (): SheetPreviewFailure => ({ message: "Couldn't load this file", code: "download" });
 
 /** The body of a response, read up to the cap; null when it is longer than that. `onChunk` hears of every piece that arrives. */
 async function readCapped(response: Response, max: number, onChunk?: () => void): Promise<Uint8Array | null> {
@@ -120,7 +121,7 @@ export function useSheetPreview(url: string | null, name: string, size?: number,
       try {
         poke();
         const response = await fetch(url, { signal: abort.signal, credentials: "omit" });
-        if (!response.ok) return settle({ status: "failed", failure: { message: "This file couldn't be read", code: "invalid" } });
+        if (!response.ok) return settle({ status: "failed", failure: notLoaded() });
         const bytes = await readCapped(response, SHEET_PREVIEW_MAX_FILE_BYTES, poke);
         clearTimeout(stall);
         if (!bytes) return settle({ status: "failed", failure: tooLarge() });
@@ -130,7 +131,7 @@ export function useSheetPreview(url: string | null, name: string, size?: number,
         }, SHEET_PREVIEW_PARSE_TIMEOUT_MS);
         stopParse = parseOffThread(bytes, name, (r) => settle(r.ok ? { status: "ready", data: r.data } : { status: "failed", failure: r.failure }));
       } catch {
-        settle({ status: "failed", failure: stalled ? tookTooLong() : { message: "This file couldn't be read", code: "invalid" } });
+        settle({ status: "failed", failure: stalled ? tookTooLong() : notLoaded() });
       }
     })();
     return () => {

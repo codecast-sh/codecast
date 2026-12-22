@@ -29,5 +29,9 @@ export function failureText(t: Translate, { code, limitBytes }: Pick<SheetPrevie
   if (code === "encrypted") return t("This workbook is password protected");
   if (code === "too-large") return limitBytes ? t("Too large to preview (over {size})", { size: formatFileSize(limitBytes) }) : t("Too large to preview");
   if (code === "timeout") return t("Took too long to open");
+  if (code === "download") return t("Couldn't load this file");
   return t("Can't read this file");
 }
+
+/** The failures another try can change: the file itself is not what went wrong. */
+export const canRetry = ({ code }: Pick<SheetPreviewFailure, "code">): boolean => code === "download" || code === "timeout";

@@ -76,6 +76,7 @@ export const commonZhCN: Record<string, string> = {
   "Too large to preview": "文件过大，无法预览",
   "Too large to preview (over {size})": "文件过大（超过 {size}），无法预览",
   "Can't read this file": "无法读取此文件",
+  "Couldn't load this file": "无法加载此文件",
   "This workbook is password protected": "此工作簿受密码保护",
   "Showing {shown} of {total} rows": "显示 {total} 行中的 {shown} 行",
   "Showing {shown} of {total} columns": "显示 {total} 列中的 {shown} 列",
