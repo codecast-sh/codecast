@@ -336,11 +336,11 @@ export class Analysis {
     return null;
   }
 
-  /** Whether a function found this deep in an expression is followed. Past the limit only the outermost analysis goes on, and the answer is not kept. */
+  /** Whether a function found this deep in an expression is followed. Past the limit the outermost analysis and the two inside it go on, and the answer is not kept. */
   private follows(depth: number): boolean {
     if (this.depth + depth < MAX_DEPTH + 4) return true;
     this.cut();
-    return this.depth === 0;
+    return this.depth <= 2;
   }
 
   /** What an expression is. */
