@@ -414,6 +414,7 @@ Full CSS and SVG work: grid/flex, gradients, \`<defs>\`+\`<use>\`, animations, h
 
 \`\`\`bash
 cast image shot.png            # or a URL; prints a stable https URL + ready markdown (--alt "30-day overview" sets the caption; --url or --markdown prints just that line)
+cast image rm <url>            # Permanently delete your upload. The image disappears from every page that embeds it.
 \`\`\`
 
 That URL renders everywhere: \`![alt](url)\` in a reply or message, \`<img src="url">\` in a canvas. The alt text is the caption, so write a real one. An image shows small and folds past a short height, which suits most screenshots; when its detail is the point, add a title: \`![alt](url "wide")\` spans the column and shows the whole image, \`"small"\` makes a thumbnail. Images in one paragraph sit side by side, so \`![before](u1) ![after](u2)\` reads as a comparison.
