@@ -813,12 +813,36 @@ its identifier is the key. A project key can change and an issue can move, so th
 searched (`project = <id>`, digits only, never a string from a person).
 
 **Ids belong to a site.** Jira numbers its projects, issues and comments per site, so two sites hand out the same ids. Every
-Jira id codecast stores carries the lower case host of the site in front: `acme.atlassian.net:10001` for an issue, the same
-form for a project (a source's `external_id`) and a comment. The engine finds a task by provider and id, so that prefix is
-what keeps one team's source from reading or overwriting another team's task. `jiraMapping.ts` makes the id
-(`scopedId`) and takes it off again before any call (`bareId`, which refuses an id of another site and anything that is not
-a number, since the id goes into a path). A source whose site is not the one its connection points at reads and writes
-nothing and says so. No source on Jira existed when this was changed, so no migration was needed.
+Jira id codecast stores carries the site in front: `acme.atlassian.net:10001` for an issue, the same form for a project (a
+source's `external_id`) and a comment. The site is the host in lower case without a trailing dot, the port when there is one and
+the path of the address without a trailing slash. The path matters: a scoped API token reaches a site through
+`https://api.atlassian.com/ex/jira/<cloudId>`, so every such customer shares one host, and only the cloud id tells their sites
+apart (`api.atlassian.com/ex/jira/<cloudId>:10001`). An id splits at its last colon, and the key is only ever data (never put in a
+URL path, a query string or an index by itself). `jiraMapping.ts` makes the id (`scopedId`) and takes it off again before any
+call (`bareId`, which refuses an id of another site and anything that is not a number, since the id goes into a path). A source
+whose site is not the one its connection points at reads and writes nothing and says so.
+
+The link to an issue is `<site address>/browse/<KEY>` when the address has no path. A gateway address has no `/browse` of its own,
+and the real address of the site is not known from the connection, so a task on a gateway address has no link rather than a wrong one.
+
+A team can add a source only for the site its own connection is for (`connectionReaches`): the id says which site it is, and
+a team that holds a connection to its own site must not claim a project of another and so shut out the team that is connected
+to it.
+
+**One site, two teams.** Two teams may sync different projects of one site, and an issue can be moved from the project of one
+to the project of the other. Then both teams hold the same issue id. Everything that finds a Jira task or comment by its id
+takes the one in the source's workspace (`taskByExternal` with the source's workspace, the held issue lookups of the webhook
+handlers, the comment lookup by task), so a team's reconcile never writes into the other team's task and never rebinds it. The
+team the issue moved to imports it as its own task, with the title, description and comments Jira shows that team's account,
+and the first team's task is marked gone by that team's own check, as for any issue that left its project. Nothing is copied
+between the two. Other providers keep the single lookup by id. If a site's project is renamed or moved to another address, the
+site key changes: see Renamed site below.
+
+**Renamed site.** The key is the address the connection points at. When the address changes (a site renamed, a gateway
+replaced by a direct address) the ids of the existing tasks and sources no longer name it and the source parks with the message
+that the site is not the one connected. Remove the source and import the project again under the new address. The import creates
+new tasks, and the old ones stay on codecast with their history (gone from the source), so expect duplicates until they are
+dropped. Nothing is merged for the person.
 
 **Fields.** Summary, description, status, assignee, labels and comments. Priority is not synced and is never touched.
 - Summary is one line of at most 255 characters, so a title with a line break goes as one line.
@@ -837,11 +861,21 @@ nothing and says so. No source on Jira existed when this was changed, so no migr
   they differ (a panel, a colour, a macro or extension, an emoji, a merged cell, a status lozenge and the like) the description
   is not sent. The title, labels, assignee and status of the same push still go, and the task's `last_error` says which
   kind of content stopped it, so the person edits that description in Jira. What is lost on a round trip is therefore
-  never written over, and what cannot be written back is the reason a description stays unchanged at Jira.
+  never written over, and what cannot be written back is the reason a description stays unchanged at Jira. A difference of
+  whitespace alone is no loss (a trailing space, an empty paragraph, a bold run that ends in a space, a trailing line break),
+  and a pasted link that Jira shows as a card is the same link.
+- The description a person wrote and Jira would not take stays theirs. The note is made on every push, not only the one that
+  tried, for as long as ours and Jira's differ. The push also records a digest of the description Jira held then
+  (`external.seen.description`, as Kaneo does for its fields), and the adapter's `diff` drops Jira's description while it is
+  still the one last seen, so the echo of a later push, which carries Jira's old description with a newer time, is no edit.
+  When Jira's description moves, the normal rules apply: it replaces ours (unless a newer local edit protects it), the text it
+  replaced is kept in the task's history, and the note goes.
 - Parent and subtask links are not synced. A parent set in codecast stays as it is: a read of the issue never moves or
   clears it (`keepsLocalParent`).
-- The assignee is matched on push only by an email Jira shows (`/user/assignable/search`), never by a guess. A person whose
-  email Jira hides is left as they are.
+- The assignee is matched on push only by an email Jira shows (`/user/assignable/search?issueId=<id>`, the id and not the key),
+  never by a guess. A person whose email Jira hides is left as they are. A lookup that fails for a reason that would come back
+  the same does not stop the status move after it: the rest of the push goes and the note says the assignee was not changed
+  and why. A rate limit or a server error is thrown for the push to retry.
 
 **Status.** Jira's statuses are a workflow, not a list, so a status is moved only through a transition the issue offers now
 (`GET /issue/{id}/transitions`, then `POST` the transition id). The transition is chosen by the target's status category
@@ -857,7 +891,7 @@ transitions to a category the status the task last held wins, then one whose nam
 progress, In Review for review), then one that is not named like a stop (Blocked, On hold, Waiting) and only then any.
 
 **Conflict and echo.** Jira stamps `updated`, so S3 applies as for Linear and GitHub: `field_ts` decides, and the Kaneo
-`seen` marks are not used. The one extra rule is the echo of our own write in Jira's spelling. The adapter's `diff` drops a
+`seen` marks are used only for the description (above). The one extra rule is the echo of our own write in Jira's spelling. The adapter's `diff` drops a
 title, description or label set that equals ours once both are written the way Jira writes them
 (`canonicalTitle`, `canonicalLabels`, `canonicalDescription`), so a push is not undone by its own return.
 
@@ -881,12 +915,19 @@ dropped, marked gone (`external.gone`), and no push or comment is sent for it an
 project (the route passes the project a delivery names to the handler, which holds the tasks and decides). A reconcile says
 so too, since a moved issue leaves the project's search without a word: after each pull the adapter asks Jira for the held issues
 that are outside the project (`id in (<up to 50 ids>) AND project != <id>`, at most 1000 held tasks a pull, so at most 20
-queries) and applies those as gone. A push to a task whose issue now lives in another project is refused before anything is
-written.
+queries, taking the next window of 1000 each pull when a source holds more, up to 15000 read) and applies those as gone. The
+check runs only when the pull is whole (never between the pages of one that goes on) and a chunk Jira answers with an error
+(it answers 400 when none of the ids of a `id in` search is visible) is logged without content and skipped: the rest goes on,
+the pull's sync mark moves and nothing is marked gone on the strength of a check that failed. A push of a field and a comment
+posted from here are both refused when the issue now lives in another project than the one imported, before anything is written.
 
 A delivery for an issue we hold nothing of waits 20 seconds and is then run once more, whatever its event (except a
 deletion). An issue made at Jira by a push here is announced before its id has been linked to the task that made it, and a
-read in that window would import it as a second task.
+read in that window would import it as a second task. The create itself spends at most 10 seconds on moving the new issue to
+the task's status and reading it back (`CREATE_DEADLINE_MS`), under the 20 second wait, and returns the id of the issue it made
+whatever happens after it. A status no transition reaches, or one the create could not reach in time, is kept on the task as the
+same note a refused push leaves, and the task keeps its own status (the same mark as after a push stops the next read of an
+unchanged issue from moving it back).
 
 **Reconcile.** Every 15 minutes through `POST /rest/api/3/search/jql` (the current search endpoint, paged by
 `nextPageToken`), ordered by `updated, key`. A JQL date is read in the time zone of the account that searches, so the
@@ -900,15 +941,22 @@ parked with the 401 and nothing is read. The window of a run that continues (`ne
 in the carried page token as `<minutes>:<token>`, because a page token belongs to one query. A comment list that the search
 embedded in part is read again from the first comment.
 
+A good read of an issue takes away the note that said Jira does not show it to this account (clears_error), and only that
+note. A note about a push stays until a push clears it.
+
 **Comments.** A comment that only some people can see (a `visibility` role or group, or a service desk comment that is not
-public) is never imported, and one that becomes restricted is taken off the task. A comment posted from here is sent as an
-internal one (`sd.public.comment`, so a customer on a service desk project never reads it) and is marked `ours` so that Jira
-reading it back as restricted does not take it away. The same text in Jira's spelling is the same comment (`sameComment`):
+public) is never imported, and one that becomes restricted is taken off the task and the task's `last_comment_at` moves, as
+for every deletion of a comment, so a replica reads the thread again. A comment posted from here is sent as an
+internal one (`sd.public.comment`, so a customer on a service desk project never reads it). Every provider's comment we post
+is stamped `ours`, and only Jira reads restricted flags, so for Jira our own comment that Jira reads back as restricted is not
+taken away. The same text in Jira's spelling is the same comment (`sameComment`):
 a list written as `* one` that comes back as `- one` is neither rewritten nor made twice.
 
 **Not checked against a live site.** The answer of `/myself` for a token Jira revoked, the 200 with an empty page for a
 search under a bad token, the `sd.public.comment` property, the `hierarchyLevel` of an issue type, the exact `X-Hub-Signature`
-format and the JQL for moved issues are taken from Atlassian's documentation and have not been run against a real site.
+format and the JQL for moved issues are taken from Atlassian's documentation and have not been run against a real site. The
+same holds for the gateway address of a scoped token (`api.atlassian.com/ex/jira/<cloudId>`), the `issueId` parameter of the
+assignable search and the 400 that a `id in` search answers when no id is visible.
 
 **Not in this change.** Jira Data Center and Server: REST v2 with wiki markup and a personal access token would fit the same
 seam (`ProviderConn.user`, `endpointRequest`, the mapping), but Atlassian's documentation shows no signature or secret for its
