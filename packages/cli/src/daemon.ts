@@ -16,7 +16,7 @@ import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from 
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
 import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, fromConvexAgentType, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
-import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
+import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
@@ -18925,10 +18925,7 @@ export function tmuxComposerPayloadMatcher(payload: string): ((pane: string) => 
   // reads exactly like two copies of itself, so it opts out of the count and
   // keeps the plain prefix match rather than failing every delivery.
   const countable = stripComposerChrome(payload).indexOf(prefix, prefix.length) === -1;
-  // Two sends from one sender open alike up to the delivery id, which the first
-  // 40 characters can cut off, so a stamped frame must show its own id too.
-  const stamp = payload.match(/^\s*<(?:session-message|user-message)(?:\s+[a-z-]+="[^"]*")*?\s+delivery="[^"]*"/);
-  const opening = stamp ? stripComposerChrome(stamp[0]) : prefix;
+  const opening = stripComposerChrome(stampedFrameOpening(payload)); // past the 40 characters two sends from one sender can share
   return (pane: string) => {
     const composer = tmuxComposerRegion(pane);
     if (composer === null) return false;

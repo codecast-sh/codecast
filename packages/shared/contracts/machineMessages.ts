@@ -292,6 +292,9 @@ const FRAME_OPEN = /(^\s*|<\/(?:session-message|user-message)>\s*)(<(?:session-m
 // took together), or right after another frame closes; never mid-line.
 const FRAME_LEAD = String.raw`(^(?:<pasted_content[^>]*>)?[\s\x00-\x1f]*[^<\s]{0,2}|\n[\t \x00-\x09\x0b-\x1f]*|(?<=<\/(?:session-message|user-message)>)\s*)`;
 const FRAME_DELIVERY = new RegExp(FRAME_LEAD + String.raw`(<(?:session-message|user-message)(?:\s+[a-z-]+="[^"]*")*?)\s+delivery="([A-Za-z0-9_-]{1,64})"`, "g");
+const FRAME_OPENING = /^\s*<(?:session-message|user-message)(?:\s+[a-z-]+="[^"]*")*?\s+delivery="[^"]*"/;
+/** A stamped frame's opening up to and including its delivery id: what tells two sends from one sender apart. */
+export const stampedFrameOpening = (content: string): string => content.match(FRAME_OPENING)?.[0] ?? "";
 const FRAME_SPAN = new RegExp(FRAME_LEAD + String.raw`(<(session-message|user-message)(?:\s+[a-z-]+="[^"]*")*>[^]*?<\/\3>)`, "g");
 
 export function stampDeliveryId(content: string, messageId: string): string {
