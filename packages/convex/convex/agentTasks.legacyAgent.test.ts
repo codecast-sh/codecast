@@ -48,11 +48,20 @@ describe("what a stored agent value runs as", () => {
 
   test("only the agent stored as exactly codex and read-only when armed keeps going unfenced, and only an existing one", () => {
     const limits = { definition: { name: "d", mode: "propose", tools: ["Read"], disallowed_tools: ["Bash"] } };
-    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true })).toBeNull();
-    for (const spelled of ["Codex", "CODEX", " codex "]) expect(triggerAgentRefusal({ agent_type: spelled, mode: "propose", existing: true })).toContain("cannot be fenced read-only");
-    expect(triggerAgentRefusal({ agent_type: "codex", mode: "apply", existing: true, definition: { name: "d", mode: "propose" } })).toContain("is read-only");
-    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, ...limits })).toContain("takes no tool allowlist");
+    const stored = { agent_type: "codex", storedAgent: "codex", mode: "propose", existing: true };
+    expect(triggerAgentRefusal(stored)).toBeNull();
+    for (const spelled of ["Codex", "CODEX", " codex "]) expect(triggerAgentRefusal({ agent_type: spelled, storedAgent: spelled, mode: "propose", existing: true })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ ...stored, mode: "apply", definition: { name: "d", mode: "propose" } })).toContain("is read-only");
+    expect(triggerAgentRefusal({ ...stored, definition: { name: "d", tools: ["Read"], disallowed_tools: ["Bash"] } })).toContain("takes no tool allowlist");
     expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", ...limits })).toContain("cannot be fenced read-only");
+  });
+
+  // The exception is the row's own: a definition that picks codex is read-only now, and the row stores no agent.
+  test("a definition that picks codex, or a row that stores another agent, never takes the exception, whatever client it derives", () => {
+    const readOnly = { name: "d", agent: "codex", mode: "propose" };
+    expect(triggerAgentRefusal({ agent_type: "codex", storedAgent: null, mode: "propose", existing: true, definition: readOnly })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "codex", storedAgent: "codex", mode: "propose", existing: true, definition: readOnly })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "codex", storedAgent: undefined, mode: "propose", existing: true })).toContain("cannot be fenced read-only");
     expect(triggerAgentRefusal({ agent_type: "cursor", mode: "propose", existing: true })).toContain("cannot be fenced read-only");
     expect(triggerAgentRefusal({ agent_type: "gemini", existing: true, definition: { tools: ["Read"] } })).toContain("takes no tool allowlist");
   });

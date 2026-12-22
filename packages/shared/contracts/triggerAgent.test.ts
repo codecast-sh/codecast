@@ -51,8 +51,11 @@ describe("triggerAgentRefusal", () => {
   it("refuses a read-only run on a client with no fence, but lets a codex trigger that exists keep running", () => {
     expect(triggerAgentRefusal({ agent_type: "cursor", mode: "propose" })).toContain("cannot be fenced read-only");
     expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose" })).toContain("cannot be fenced read-only");
-    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true })).toBeNull();
-    expect(triggerAgentRefusal({ agent_type: "cursor", mode: "propose", existing: true })).not.toBeNull();
+    expect(triggerAgentRefusal({ agent_type: "codex", storedAgent: "codex", mode: "propose", existing: true })).toBeNull();
+    // The exception is the row's own: the agent a definition picks, or none stored, never takes it.
+    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "codex", storedAgent: null, mode: "propose", existing: true })).toContain("cannot be fenced read-only");
+    expect(triggerAgentRefusal({ agent_type: "cursor", storedAgent: "cursor", mode: "propose", existing: true })).not.toBeNull();
     expect(triggerAgentRefusal({ agent_type: "claude", mode: "propose" })).toBeNull();
   });
 });
@@ -73,12 +76,13 @@ describe("triggerAgentNotes", () => {
 describe("a definition's limits", () => {
   it("count as the run's own: a read-only definition needs a fence, a tool list needs a client that holds it", () => {
     expect(triggerAgentRefusal({ agent_type: "codex", definition: { name: "auditor", mode: "propose" } })).toContain('the definition "auditor" is read-only');
-    // A Codex row stored before the check, read-only or with a read-only definition, keeps running (its launch says it
-    // is not fenced). A new add or an update to codex does not get that.
-    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true })).toBeNull();
-    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, definition: { name: "a", mode: "propose" } })).toBeNull();
+    // A Codex row stored before the check as read-only keeps running (its launch says it is not fenced). A new add or an
+    // update to codex does not get that, and neither does a read-only definition put over the row since.
+    const stored = { agent_type: "codex", storedAgent: "codex", mode: "propose", existing: true };
+    expect(triggerAgentRefusal(stored)).toBeNull();
+    expect(triggerAgentRefusal({ ...stored, definition: { name: "a", mode: "propose" } })).toContain('the definition "a" is read-only');
     // A tool list, or a definition that is read-only on a trigger that was not, is no part of what ran before.
-    expect(triggerAgentRefusal({ agent_type: "codex", mode: "propose", existing: true, definition: { name: "a", tools: ["Read"] } })).toContain("no tool allowlist");
+    expect(triggerAgentRefusal({ ...stored, definition: { name: "a", tools: ["Read"] } })).toContain("no tool allowlist");
     expect(triggerAgentRefusal({ agent_type: "codex", mode: "apply", existing: true, definition: { name: "a", mode: "propose" } })).toContain("is read-only");
     expect(triggerAgentRefusal({ agent_type: "codex", definition: { name: "a", mode: "propose" } })).not.toBeNull();
     expect(triggerAgentRefusal({ agent_type: "cursor", existing: true, definition: { name: "a", mode: "propose" } })).not.toBeNull();

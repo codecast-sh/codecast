@@ -51,10 +51,10 @@ export function buildRunLaunch(
   // A pin or a read-only run the client cannot honor stops the run here, as it stopped the add, and the reason goes on
   // the trigger's log (the caller fails the run with it). The stored value goes in as typed: only the agent stored as
   // exactly "codex" with mode propose has always run unfenced and keeps going (see TriggerAgentChoice.existing).
-  const refusal = triggerAgentRefusal({ agent_type: task.agent_type && named ? task.agent_type : client, mode: task.mode, cc_account: task.cc_account, claude_profile: task.claude_profile, existing: true, definition });
+  const refusal = triggerAgentRefusal({ agent_type: task.agent_type && named ? task.agent_type : client, storedAgent: task.agent_type, mode: task.mode, cc_account: task.cc_account, claude_profile: task.claude_profile, existing: true, definition });
   if (refusal) throw new Error(refusal);
   // The one Codex run armed read-only that keeps going has always run without the fence. Said on the log each firing.
-  if (client === "codex" && task.mode === "propose") {
+  if (client === "codex" && task.mode === "propose") { // only the legacy row gets here: the refusal above took every other
     warnings.push("codex cannot hold this trigger's read-only mode, so the run is not fenced, as it never was. Run it as claude to keep it");
   }
   if (client !== "claude" && client !== "codex") return buildClientRunLaunch(task, config, client, launch, definition);

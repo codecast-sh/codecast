@@ -117,6 +117,15 @@ describe("a run on any local client", () => {
     expect(buildRunLaunch(task({ agent_type: "Codex" }), {} as any).agent).toBe("codex");
   });
 
+  it("never takes the legacy exception for a run whose definition picks codex or is read-only", () => {
+    const picks = { name: "auditor", agent: "codex", mode: "propose" } as any;
+    // The row stores no agent: codex comes from the definition, which is read-only now, so the fence it cannot hold is refused.
+    expect(() => buildRunLaunch(task({ agent_type: undefined, agent_definition: "auditor", mode: "propose" }), {} as any, picks)).toThrow(/cannot be fenced read-only/);
+    expect(() => buildRunLaunch(task({ agent_type: "", agent_definition: "auditor", mode: "propose" }), {} as any, picks)).toThrow(/cannot be fenced read-only/);
+    // The row stores exactly codex but a read-only definition has been put over it since.
+    expect(() => buildRunLaunch(task({ agent_type: "codex", agent_definition: "auditor", mode: "propose" }), {} as any, { name: "auditor", mode: "propose" } as any)).toThrow(/is read-only/);
+  });
+
   it("keeps running only the stored codex trigger that was read-only when armed, and says it is not fenced", () => {
     const limited = { name: "auditor", mode: "propose", tools: ["Read"], disallowed_tools: ["Bash"] } as any;
     expect(() => buildRunLaunch(task({ agent_type: "codex", agent_definition: "auditor" }), {} as any, limited)).toThrow(/cannot be fenced read-only|no tool allowlist/);

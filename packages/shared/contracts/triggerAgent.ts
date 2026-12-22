@@ -64,12 +64,15 @@ export interface TriggerAgentChoice {
   mode?: string | null;
   cc_account?: string | null;
   claude_profile?: string | null;
-  /** The trigger already exists. Only one stored run keeps going unfenced: the agent stored as exactly `codex` (not
-   *  `Codex`, which ran as claude and was fenced) whose `mode` is propose, so it was read-only when it was armed and
-   *  has always run without the fence. A definition that is read-only or limits tools, and every other spelling, is
-   *  refused: nothing records that the definition said so when the trigger was armed, and a fence the client cannot hold
-   *  is never dropped on a guess. */
+  /** The trigger already exists. Only one stored run keeps going unfenced: a row that ITSELF stores the agent as exactly
+   *  `codex` (`storedAgent`, as the row holds it: not `Codex`, which ran as claude and was fenced, and not a client a
+   *  definition names) whose `mode` is propose, so it was read-only when it was armed and has always run without the
+   *  fence. A definition that is read-only or limits tools, and every other spelling, is refused: nothing records that
+   *  the definition said so when the trigger was armed, and a fence the client cannot hold is never dropped on a guess. */
   existing?: boolean;
+  /** The `agent_type` the row stores, untouched: `agent_type` above is the client the run lands on (a definition may
+   *  name it), which says nothing about what the row was armed with. */
+  storedAgent?: string | null;
   /** The `--as` definition the run launches as: what it limits (read-only, a tool list) must hold on the client it
    *  runs on, or the run does not start. */
   definition?: TriggerDefinitionLimits | null;
@@ -106,7 +109,7 @@ export function triggerAgentRefusal(choice: TriggerAgentChoice): string | null {
   const defName = def?.name ? ` "${def.name}"` : "";
   const defReadOnly = def?.mode === "propose";
   const readOnly = choice.mode === "propose" || defReadOnly;
-  const legacyCodex = choice.existing === true && choice.agent_type === "codex" && choice.mode === "propose";
+  const legacyCodex = choice.existing === true && choice.storedAgent === "codex" && choice.mode === "propose" && !defReadOnly;
   if (readOnly && !support.readOnlyFence && !legacyCodex) {
     return defReadOnly
       ? `${client} runs cannot be fenced read-only (the tool fence is claude's) and the definition${defName} is read-only: run it as claude, or set the definition's mode to apply`
