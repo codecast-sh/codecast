@@ -6,6 +6,7 @@ Configuration and code for what runs outside the app packages. Production Convex
 |---|---|---|
 | [convex-host/](convex-host/README.md) | The Convex backend, its dashboard and the Caddy proxy for `convex.codecast.sh`: compose file, Caddyfile, `.env.example`, and the host runbook | The production host, `/srv/convex` |
 | `convex-host/logtail/` | Streams the backend's function log to hourly gzip files, kept 14 days | The production host, `/srv/convex-logtail` |
+| [convex-host/github-intake/](convex-host/github-intake/README.md) | Answers GitHub App webhooks from disk and hands them to the backend in batches | The production host, `/srv/convex-github-intake`, once rolled out |
 | `host/postgres/` | Compose file for the production Postgres primary | The production host, `/srv/postgres` |
 | `pg-replica/` | The image and entrypoint that Postgres container is built from (it began as a streaming standby and was promoted), plus `promote.sh` | Built by `host/postgres` |
 | [host/pg-backup/](host/pg-backup/README.md) | systemd service and timer for the nightly `pg_dump` to R2 | The production host |
@@ -26,4 +27,4 @@ The production proxy (`convex-host/Caddyfile`) sends the listed HTTP action pref
 
 ## Tests
 
-CI's `test-always` job runs `artifact-edge/worker.test.js`, `replay-player/src/clock.test.ts` and `call-face-worker/turns.test.mjs`. `replay-player/src/worker.test.ts` needs `bun install` in that directory first, and `call-face-worker/vision.test.mjs` needs a local LiveKit server; run those two by hand.
+CI's `test-always` job runs `artifact-edge/worker.test.js`, `replay-player/src/clock.test.ts`, `call-face-worker/turns.test.mjs` and `convex-host/github-intake/intake.test.mjs`. `replay-player/src/worker.test.ts` needs `bun install` in that directory first, and `call-face-worker/vision.test.mjs` needs a local LiveKit server, and `convex-host/github-intake/caddy.test.mjs` needs a Caddy binary; run those by hand.
