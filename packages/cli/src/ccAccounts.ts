@@ -1082,11 +1082,15 @@ export async function deleteProfileStoreAsync(name: string): Promise<boolean> {
   const launchFile = accountLaunchFilePath(name);
   const existed = await fs.promises.access(dir).then(() => true, () => false)
     || await fs.promises.access(launchFile).then(() => true, () => false);
-  if (!useFileStore()) {
-    await execFileAsync("/usr/bin/security", ["delete-generic-password", "-s", profileStoreKeychainService(dir)], { timeout: 30_000 }).catch(ignoreMissingItem);
+  try {
+    if (!useFileStore()) {
+      await execFileAsync("/usr/bin/security", ["delete-generic-password", "-s", profileStoreKeychainService(dir)], { timeout: 30_000 }).catch(ignoreMissingItem);
+    }
+  } finally {
+    // A refused delete must still disable launches, even while removal waits for a retry.
+    await fs.promises.rm(launchFile, { force: true });
+    await fs.promises.rm(dir, { recursive: true, force: true });
   }
-  await fs.promises.rm(dir, { recursive: true, force: true });
-  await fs.promises.rm(launchFile, { force: true });
   return existed;
 }
 
@@ -1188,8 +1192,7 @@ export async function ensureProfileStoreAsync(name: string, now: number = Date.n
 /** Adopt whatever a browser sign-in left in a profile's store: prove it is the
  *  profile's own account (the browser may have been signed into another one),
  *  then make it the profile snapshot and clear the login-expired mark. On a
- *  mismatch the store is put back to the snapshot's credentials and the
- *  reason is thrown for the UI. */
+ *  mismatch, disable the store and report which account signed in. */
 export async function adoptProfileStoreCredential(
   name: string,
   opts: { fetchImpl?: typeof fetch; now?: number } = {},
@@ -1213,9 +1216,9 @@ export async function adoptProfileStoreCredential(
     // The wrong account must never launch under this profile's name: drop the
     // store (the profile stays login-expired, so no launch file comes back
     // until its own account signs in).
-    await deleteProfileStoreAsync(name);
+    const cleanup = await deleteProfileStoreAsync(name).then(() => "", () => " The credential store could not be fully removed.");
     throw new CcAccountError(
-      `the browser signed into ${identity.email ?? identity.uuid ?? "another account"}, not ${meta.email ?? name} — sign into that account and try again`,
+      `the browser signed into ${identity.email ?? identity.uuid ?? "another account"}, not ${meta.email ?? name}. Sign into that account and try again.${cleanup}`,
     );
   }
   const raw = await readProfileSecretRawAsync(name, true);
