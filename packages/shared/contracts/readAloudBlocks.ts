@@ -89,39 +89,62 @@ export type MachineScan = { text: string; head: boolean; tail: boolean };
 
 /**
  * The index of the last CLOSER_MARK in `line` that is a real closer, or -1.
- * A mark is a mention only when it stands alone in its own inline code span: a
- * run of backticks that opens a span (an even number of runs before it in the
- * paragraph: `ticksBefore` is how many the lines above it hold), then only
- * marks and spaces, then a run of the same length. Any other mark is real,
- * whatever else is in the line: spans are never paired up across it, because
- * one stray backtick moves every pairing after it, and a mark between two spans
- * (`x`</think>`y`) is not in either. One linear pass over the line.
+ * A mark is a mention only when it stands alone in its own inline code span, and
+ * every check of that must agree: a run of backticks that opens a span (an even
+ * number of runs before it in the paragraph: `ticksBefore` is how many the lines
+ * above it hold, and the runs of the line pair up from its start, each with the
+ * next of its length), then only marks and spaces, then a run of the same
+ * length, and no word character glued to the outside of either run (`x`</think>`y`
+ * is a closer between two spans, and a stray backtick in "don`t" moves every
+ * pairing after it). Any other mark is real. One linear pass over the line.
  */
 export function lastRealMark(line: string, ticksBefore = 0): number {
   let last = -1;
   const n = line.length;
-  /** Backtick runs before the left run of the group in hand. */
-  let runs = ticksBefore;
-  let seen = 0;
-  const countRuns = (from: number, to: number) => {
-    for (let k = from; k < to; k++) if (line[k] === "`" && (k === 0 || line[k - 1] !== "`")) runs++;
-  };
-  for (let i = line.indexOf(CLOSER_MARK); i >= 0 && i < n; ) {
+  const marks: number[] = [];
+  for (let i = line.indexOf(CLOSER_MARK); i >= 0; i = line.indexOf(CLOSER_MARK, i + 1)) marks.push(i);
+  if (!marks.length) return -1;
+  // The runs of the line, and which of them open a span: a run pairs with the next one of its length, and the runs between are text.
+  const runs: Array<[start: number, end: number]> = [];
+  for (let k = 0; k < n; k++) {
+    if (line[k] !== "`") continue;
+    let e = k;
+    while (e < n && line[e] === "`") e++;
+    runs.push([k, e]);
+    k = e;
+  }
+  const next: number[] = new Array(runs.length).fill(-1);
+  const lastOfLength = new Map<number, number>();
+  for (let k = runs.length - 1; k >= 0; k--) {
+    const len = runs[k]![1] - runs[k]![0];
+    next[k] = lastOfLength.get(len) ?? -1;
+    lastOfLength.set(len, k);
+  }
+  const opens: boolean[] = new Array(runs.length).fill(false);
+  for (let k = 0; k < runs.length; ) {
+    if (next[k]! >= 0) {
+      opens[k] = true;
+      k = next[k]! + 1;
+    } else k++;
+  }
+  let at = 0;
+  let r = 0;
+  for (const m of marks) {
+    if (m < at) continue;
     // The group of marks and spaces around this mark, and the runs of backticks on both sides.
-    let a = i;
+    let a = m;
     while (a > 0 && (line[a - 1] === " " || line[a - 1] === CLOSER_MARK)) a--;
-    let b = i;
+    let b = m;
     while (b < n && (line[b] === " " || line[b] === CLOSER_MARK)) b++;
-    let l = a;
-    while (l > 0 && line[l - 1] === "`") l--;
-    let r = b;
-    while (r < n && line[r] === "`") r++;
-    countRuns(seen, l);
-    if (a === l || a - l !== r - b || runs % 2 !== 0) last = line.lastIndexOf(CLOSER_MARK, b - 1);
-    // The left and the right run are runs too.
-    runs += (a > l ? 1 : 0) + (r > b ? 1 : 0);
-    seen = r;
-    i = line.indexOf(CLOSER_MARK, b);
+    // The run that ends at a, and the run that starts at b.
+    while (r < runs.length && runs[r]![1] < a) r++;
+    const left = r < runs.length && runs[r]![1] === a ? r : -1;
+    const right = left >= 0 && runs[left + 1]?.[0] === b ? left + 1 : -1;
+    const alone = left >= 0 && right >= 0 && runs[left]![1] - runs[left]![0] === runs[right]![1] - runs[right]![0];
+    const glued = alone && (/\w/.test(line[runs[left]![0] - 1] ?? "") || /\w/.test(line[runs[right]![1]] ?? ""));
+    // The runs of the paragraph before the left one are even, and it opens a span: the runs of a line pair up from its start.
+    if (!alone || glued || (ticksBefore + left) % 2 !== 0 || !opens[left]) last = line.lastIndexOf(CLOSER_MARK, b - 1);
+    at = b;
   }
   return last;
 }
@@ -491,6 +514,7 @@ export function scanMachineBlocks(text: string): MachineScan {
       if (end < 0) {
         // A closer cut off by the end of the message: what is after it is gone with it, and with no fence or span left to close, the mark counts.
         out.push(text.slice(copied, o.index), CLOSER_MARK);
+        if (/\S/.test(text.slice(afterName))) tail = true;
         return finish(out.join(""));
       }
       dropBefore(o.index, end);

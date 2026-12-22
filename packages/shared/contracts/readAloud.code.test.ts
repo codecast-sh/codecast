@@ -166,8 +166,10 @@ describe("a fence that opens after words on its line", () => {
     expect(speakableText(text)).toBe(said);
   });
 
-  test("with no closer ahead it is only words, and an inline triple stays inline", () => {
-    expect(speakableText(`Here it is: ${F}ts\nconst x = 1;`)).toContain("const x");
+  test("with no closer ahead it is an open fence: only the words are read, and an inline triple stays inline", () => {
+    const open = speakableText(`Here it is: ${F}ts\nconst x = 1;`);
+    expect(open).toContain("Here it is:");
+    expect(open).not.toContain("const x");
     expect(speakableText(`Run ${F}npm i${F}`)).toBe("Run npm i");
   });
 });
