@@ -2,10 +2,11 @@ import { entryArgv, isBunRuntime } from "./bunIsolation.js";
 
 // securityd can stop answering even SecKeychainGetStatus. Only the child
 // enters Security.framework, so a timeout can discard the entire native call.
-const options = { timeout: 250, killSignal: "SIGKILL", stdin: "ignore", stdout: "ignore", stderr: "ignore" } as const;
+const options = { killSignal: "SIGKILL", stdin: "ignore", stdout: "ignore", stderr: "ignore" } as const;
 let fake: (() => string[]) | null = null;
 let pending: Promise<boolean> | undefined;
 let retryAfter = 0;
+let syncRetryAfter = 0;
 
 function command(): string[] {
   if (fake) return fake();
@@ -31,13 +32,15 @@ function remember(code: number | null): boolean {
 export function loginKeychainLocked(): boolean {
   const hit = cached();
   if (hit !== undefined) return hit;
-  // A synchronous caller cannot wait on a promise scheduled on its own loop.
-  // It may run alongside one async check. A refusal wins over a late success.
+  if (performance.now() < syncRetryAfter) return true;
+  // The sync budget protects the loop. On a busy Mac even starting the child
+  // can exceed it, so only an explicit lock can veto a longer async check.
   try {
-    return remember(Bun.spawnSync(command(), options).exitCode);
-  } catch {
-    return remember(null);
-  }
+    const { exitCode } = Bun.spawnSync(command(), { ...options, timeout: 250 });
+    if (exitCode === 0 || exitCode === 36) return remember(exitCode);
+  } catch {}
+  syncRetryAfter = performance.now() + 1000;
+  return true;
 }
 
 export function loginKeychainLockedAsync(): Promise<boolean> {
@@ -47,7 +50,7 @@ export function loginKeychainLockedAsync(): Promise<boolean> {
     pending = Promise.resolve().then(async () => {
       if (cached()) return true;
       try {
-        const code = await Bun.spawn(command(), options).exited;
+        const code = await Bun.spawn(command(), { ...options, timeout: 10_000 }).exited;
         return cached() ?? remember(code);
       } catch {
         return remember(null);
@@ -60,5 +63,6 @@ export function loginKeychainLockedAsync(): Promise<boolean> {
 
 export function setKeychainLockProbeForTests(probe: (() => string[]) | null): void {
   fake = probe;
+  syncRetryAfter = 0;
   retryAfter = 0;
 }
