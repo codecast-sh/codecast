@@ -4,11 +4,15 @@ import {
   buildUsageReport,
   renderAccountUsage,
   describeRecovery,
+  loadLocalUsageProfiles,
   renderUsageReport,
   USAGE_WARN_PERCENT,
   withServerPoolMeters,
 } from "./usageCommand";
 import { poolShown } from "./poolDisplay";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const now = 1_800_000_000_000;
 const H = 60 * 60 * 1000;
@@ -619,5 +623,26 @@ describe("a pooled copy never prints the address its owner hides", () => {
     expect(poolShown({ ...copy, pool_hidden: false })).toEqual({ name: "pool-mia.cole", email: "mia.cole@example.dev" });
     expect(poolShown({ name: "work", email: "w@x.com" })).toEqual({ name: "work", email: "w@x.com" });
     expect(poolShown({ ...copy, pool_contributor: "mia@example.dev" }).name).toBe("shared by a teammate (ab12cd)");
+  });
+});
+
+describe("the saved profiles a usage report reads", () => {
+  test("a pooled copy brings the server's word on its login and its label, so a shown login reads as it did", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "usage-pool-"));
+    const was = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = dir;
+    try {
+      const copy = { pool_share_id: "share-ab12cd", pool_contributor: "Mia" };
+      fs.writeFileSync(path.join(dir, "cc-accounts.json"), JSON.stringify({ profiles: {
+        "pool-mia.cole": { email: "mia.cole@example.dev", ...copy, pool_hidden: true, pool_label: "pool-mia-ab12cd" },
+        "pool-zed": { email: "zed@example.dev", ...copy, pool_hidden: false },
+      } }));
+      const rows = loadLocalUsageProfiles(null);
+      expect(poolShown(rows.find((r) => r.name === "pool-mia.cole")!)).toEqual({ name: "pool-mia-ab12cd", email: undefined });
+      expect(poolShown(rows.find((r) => r.name === "pool-zed")!)).toEqual({ name: "pool-zed", email: "zed@example.dev" });
+    } finally {
+      if (was === undefined) delete process.env.CODECAST_DIR; else process.env.CODECAST_DIR = was;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
