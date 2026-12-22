@@ -23,6 +23,7 @@ import {
 import type { TouchLedger } from "./ledger.js";
 
 import {
+  GONE_PROJECT_REASON,
   AGENT_CONTEXT_ROOTS, CONTEXT_SIZE_CAP, INSTRUCTION_FILE_RE, LOCAL_BIN_ROOT, LOCAL_BIN_SCRIPT_CAP, SHELL_ENV_FILES, SKILL_STATE_FILES, commandCompatibilityWarnings, configPatterns,
   activeContextReferences, isPortableScript, contextReferences, isAccessError, isAccountDataPath, isContextEntry, isActiveConfig, isDefaultExcluded, isDeniedPath, isNativeBinary, isReferencedDirectory, matchesContextPattern, portableHooks,
 } from "./discovery.js";
@@ -57,6 +58,8 @@ export interface CollectOptions {
   /** Extra process env for the git call (tests pin GIT_CONFIG_GLOBAL). */
   gitEnv?: NodeJS.ProcessEnv;
   maxBytes?: number;
+  /** Registered project folders gone from this machine: a reference into one is skipped, since the host keeps its copy. */
+  goneRoots?: readonly string[];
   /** Records every path the walk touches, so a later tick can ask "did any of it change" with stats alone. */
   ledger?: TouchLedger;
 }
@@ -293,6 +296,7 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
     for (const ref of new Set([...contextReferences(text, path.join(home, entry.path), home), ...required])) {
       const rel = homeRelative(ref, home);
       if (!rel || entries.has(rel) || collectedDirs.has(rel) || skippedPaths.has(rel) && !required.has(ref)) continue;
+      if (opts.goneRoots?.some((root) => homeRelative(ref, root) !== null)) { skip(rel, GONE_PROJECT_REASON); continue; }
       try {
         const resolved = await resolveEntry(rel, !required.has(ref));
         if (!resolved) {

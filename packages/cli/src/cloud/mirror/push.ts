@@ -19,9 +19,9 @@ import { pullHostMemory, sshMemoryReader, type PulledMemory } from "./memoryBack
 import { buildMirrorBundle, sha256, type BuiltBundle } from "./bundle.js";
 import { MIRROR_MANAGED_ROOTS, collectMirrorSources, renderInventoryForHost, type Inventory, type MirrorSources } from "./inventory.js";
 import { TouchLedger, ledgerUnchanged, signLedger, type MirrorLedger } from "./ledger.js";
-import { projectDestination, projectPathMappings, readProjectRegistrations, unregisterProjectContext, type ProjectRegistration } from "./projectRefresh.js";
+import { isFolderGone, projectDestination, projectPathMappings, readProjectRegistrations, unregisterProjectContext, type ProjectRegistration } from "./projectRefresh.js";
 import { codecastHookTrustKeys, codexHookApproval } from "../../codexHookTrust.js";
-import { AGENT_RUNTIME_ROOTS, collectProjectContextAsync, type ProjectContext } from "./discovery.js";
+import { AGENT_RUNTIME_ROOTS, GONE_PROJECT_REASON, collectProjectContextAsync, type ProjectContext } from "./discovery.js";
 import { transformByKind, type MirrorKind, type TransformContext } from "./transform.js";
 import { CLOUD_START_RUN_MS } from "@codecast/shared/contracts";
 
@@ -69,6 +69,8 @@ export interface HomeMirrorSummary {
   gitIdentity: Inventory["gitIdentity"];
   totalBytes: number;
   warnings: string[];
+  /** Registered project folders gone from this machine, left out of the bundle. */
+  goneProjects: string[];
 }
 
 export interface HomeMirror extends BuiltBundle {
@@ -85,7 +87,8 @@ export interface HomeMirror extends BuiltBundle {
  */
 export class MirrorSourceCache {
   readonly ledger = new TouchLedger();
-  inventory?: Promise<MirrorSources>;
+  /** Keyed by the gone project folders whose references it skips: hosts share one unless their registrations differ there. */
+  readonly inventories = new Map<string, Promise<MirrorSources>>();
   readonly discoveries = new Map<string, Promise<ProjectContext>>();
   signed?: Promise<MirrorLedger>;
   /** One stat pass per remembered ledger per tick, however many hosts share it. */
@@ -101,7 +104,7 @@ export class MirrorSourceCache {
    * ledger stays; it only ever names paths to watch.
    */
   invalidate(): void {
-    this.inventory = undefined;
+    this.inventories.clear();
     this.discoveries.clear();
     this.signed = undefined;
     this.checks.clear();
@@ -130,20 +133,35 @@ export interface BuildHomeMirrorOptions {
 export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<HomeMirror> {
   const home = opts.home ?? (process.env.HOME || os.homedir());
   const sources = opts.sources ?? new MirrorSourceCache();
-  const inv = renderInventoryForHost(await (sources.inventory ??= collectMirrorSources({ home, config: opts.config, localGitRoot: opts.localGitRoot, gitEnv: opts.gitEnv, ledger: sources.ledger })), opts.hostHome);
+  if (opts.localGitRoot) {
+    sources.ledger.note(opts.localGitRoot);
+    if (await isFolderGone(opts.localGitRoot)) throw new Error(`the folder this launch is for is gone: ${opts.localGitRoot}`);
+  }
   const projects = (opts.projects ?? []).filter((p) => !p.retired);
+  // A gone folder has no context to read, so its root is left out of the
+  // header and the receiver releases what it holds there. Its path mapping,
+  // memory and MCP scope come from the home and travel as before.
+  const goneRoots: string[] = [];
+  for (const root of new Set(projects.map((p) => p.sourceRoot))) {
+    sources.ledger.note(root);
+    if (await isFolderGone(root)) goneRoots.push(root);
+  }
+  const present = projects.filter((p) => !goneRoots.includes(p.sourceRoot));
+  const goneKey = [...goneRoots].sort().join("\0");
+  let inventory = sources.inventories.get(goneKey);
+  if (!inventory) {
+    inventory = collectMirrorSources({ home, config: opts.config, localGitRoot: opts.localGitRoot, gitEnv: opts.gitEnv, goneRoots, ledger: sources.ledger });
+    sources.inventories.set(goneKey, inventory);
+  }
+  const inv = renderInventoryForHost(await inventory, opts.hostHome);
   const retired = (opts.projects ?? []).filter((p) => p.retired);
   const canonicalProjects = [...projects].sort((a, b) => a.targetRoot.length - b.targetRoot.length || a.targetRoot.localeCompare(b.targetRoot));
   const discoveries = new Map<string, ProjectContext>();
-  for (const project of projects) if (!discoveries.has(project.sourceRoot)) {
-    const discoveryKey = `${project.sourceRoot}\0${opts.narrowProjects ? "narrow" : "wide"}`;
+  for (const project of present) if (!discoveries.has(project.sourceRoot)) {
+    const discoveryKey = `${project.sourceRoot}\0${opts.narrowProjects ? "narrow" : "wide"}\0${goneKey}`;
     let discovery = sources.discoveries.get(discoveryKey);
     if (!discovery) {
-      discovery = (async () => {
-        sources.ledger.note(project.sourceRoot);
-        if (!(await fs.promises.stat(project.sourceRoot)).isDirectory()) throw new Error(`project context root is not a directory: ${project.sourceRoot}`);
-        return collectProjectContextAsync({ root: project.sourceRoot, home, includeTracked: !opts.narrowProjects, agentContextOnly: opts.narrowProjects, includeAncestors: true, config: opts.config, ledger: sources.ledger });
-      })();
+      discovery = collectProjectContextAsync({ root: project.sourceRoot, home, includeTracked: !opts.narrowProjects, agentContextOnly: opts.narrowProjects, includeAncestors: true, config: opts.config, goneRoots, ledger: sources.ledger });
       sources.discoveries.set(discoveryKey, discovery);
     }
     discoveries.set(project.sourceRoot, await discovery);
@@ -151,7 +169,7 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
   const mappings = (project: ProjectRegistration) => projectPathMappings(project, home, opts.hostHome, discoveries.get(project.sourceRoot)?.files.map((f) => f.sourcePath));
   const ctx: TransformContext = { fromHome: home, toHome: opts.hostHome, pathMappings: canonicalProjects.flatMap(mappings), keptHookTrust: codecastHookTrustKeys(home) };
   const scrubbed: string[] = [];
-  const skipped = [...inv.skipped];
+  const skipped = [...inv.skipped, ...goneRoots.map((root) => ({ path: root, reason: GONE_PROJECT_REASON }))];
   const warnings = [...(inv.warnings ?? [])];
   const entries: Array<{ path: string; kind: MirrorKind; mode: "0600" | "0700"; bytes: Buffer }> = [];
   const byPath = new Map<string, (typeof entries)[number]>();
@@ -190,7 +208,7 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
       if (e.path.startsWith(prefix)) add({ ...e, path: `.claude/projects/${claudeProjectDirName(project.targetRoot)}/memory/${e.path.slice(prefix.length)}` }, { fromHome: home, toHome: opts.hostHome, pathMappings: mappings(project) });
     }
   }
-  for (const project of projects) {
+  for (const project of present) {
     const discovered = discoveries.get(project.sourceRoot)!;
     skipped.push(...discovered.skipped);
     warnings.push(...discovered.warnings);
@@ -235,7 +253,7 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
       cast_version: opts.castVersion ?? "",
     },
     target_home: opts.hostHome,
-    project_roots: projects.map((p) => path.posix.relative(opts.hostHome, p.targetRoot)),
+    project_roots: present.map((p) => path.posix.relative(opts.hostHome, p.targetRoot)),
     // Codecast-owned paths ride along as unmanaged so a host on an older cast
     // releases one it used to manage (the statusline hook) instead of reporting
     // its own rewrite of it as a remote edit on every push.
@@ -258,6 +276,7 @@ export async function buildHomeMirror(opts: BuildHomeMirrorOptions): Promise<Hom
       gitIdentity: inv.gitIdentity,
       totalBytes: built.header.files.reduce((n, f) => n + f.size, 0),
       warnings: [...new Set(warnings)],
+      goneProjects: goneRoots,
     },
     ledger: await (sources.signed ??= signLedger(sources.ledger.paths)),
   };
@@ -493,14 +512,15 @@ async function saveHostStamp(deps: MirrorDeps, key: string, stamp: LocalMirrorSt
  * a transform and a credential scan of every file (2026-09-22: 139s and 32s of
  * CPU per host per minute, freezing the daemon).
  */
-const buildCache = new Map<string, { hash: string; ledger: MirrorLedger; files: Map<string, string>; warnings: Set<string> }>();
+interface RememberedBuild { hash: string; ledger: MirrorLedger; files: Map<string, string>; warnings: Set<string>; gone: string[] }
+const buildCache = new Map<string, RememberedBuild>();
 /**
  * The key carries the host's project set and the mirror config, so each change
  * to either leaves the old entry (a manifest of every file) behind for the
  * daemon's life. Past this many, the least recently built go.
  */
 export const BUILD_CACHE_CAP = 32;
-function rememberBuild(key: string, entry: { hash: string; ledger: MirrorLedger; files: Map<string, string>; warnings: Set<string> }): void {
+function rememberBuild(key: string, entry: RememberedBuild): void {
   buildCache.delete(key);
   buildCache.set(key, entry);
   while (buildCache.size > BUILD_CACHE_CAP) buildCache.delete(buildCache.keys().next().value!);
@@ -508,6 +528,23 @@ function rememberBuild(key: string, entry: { hash: string; ledger: MirrorLedger;
 /** For tests: how many builds are remembered. */
 export function buildCacheSize(): number {
   return buildCache.size;
+}
+
+/**
+ * What each listener was told is gone. A launch builds several times and the
+ * standing mirror for days, so each says it once, and again if the folder
+ * comes back and goes.
+ */
+const toldGone = new WeakMap<(m: string) => void, Set<string>>();
+function noteGone(say: (m: string) => void, key: string, gone: readonly string[]): void {
+  const told = toldGone.get(say) ?? new Set<string>();
+  toldGone.set(say, told);
+  for (const id of told) if (id.startsWith(`${key}|`) && !gone.includes(id.slice(key.length + 1))) told.delete(id);
+  for (const root of gone) {
+    if (told.has(`${key}|${root}`)) continue;
+    told.add(`${key}|${root}`);
+    say(`skipped ${root}: ${GONE_PROJECT_REASON}`);
+  }
 }
 
 /** The paths whose content differs between two bundle manifests, for the log. */
@@ -543,6 +580,7 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
     if (!config?.user_id) return { pushed: false, reason: NOT_LOGGED_IN_REASON, changed: 0 };
     opts.signal?.throwIfAborted();
     const key = hostKey(host);
+    const say = opts.onProgress ?? deps.log;
     const projects = deps.readProjects(host);
     // Inside a repo, carry only agent context when the host's receiver
     // releases tracked files instead of deleting them; an older receiver gets
@@ -570,7 +608,9 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
         deps.log(`bundle for ${key} changed (${changed.length} file(s)): ${changed.slice(0, 6).join(", ")}${changed.length > 6 ? ", …" : ""}`);
       }
       const warnings = summary?.warnings ?? [];
-      if (ledger) rememberBuild(cacheKey, { hash: built.hash, ledger, files, warnings: new Set(warnings) }); else buildCache.delete(cacheKey);
+      const gone = summary?.goneProjects ?? [];
+      noteGone(say, key, gone);
+      if (ledger) rememberBuild(cacheKey, { hash: built.hash, ledger, files, warnings: new Set(warnings), gone }); else buildCache.delete(cacheKey);
       // Compatibility warnings are worth a line when they are new. Any edit in a mirrored
       // file (memory notes change all day) rebuilds the bundle, and logging every warning
       // on each rebuild wrote ~10k lines a minute (2026-10-14).
@@ -585,7 +625,7 @@ async function mirrorUnderLock(host: RemoteHost, opts: MirrorHomeOptions, deps: 
     const settle = async () => {
       const cached = opts.force ? undefined : buildCache.get(cacheKey);
       built = undefined;
-      if (cached && await (opts.sources?.stillHolds(cached.ledger) ?? ledgerUnchanged(cached.ledger))) hash = cached.hash;
+      if (cached && await (opts.sources?.stillHolds(cached.ledger) ?? ledgerUnchanged(cached.ledger))) { hash = cached.hash; noteGone(say, key, cached.gone); }
       else { built = await build(); hash = built.hash; }
     };
     await settle();

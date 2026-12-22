@@ -69,6 +69,19 @@ export async function unregisterProjectContext(host: RemoteHost, targetRoot: str
   });
 }
 
+/**
+ * Whether a project's folder is gone from this machine: deleted, on a disk
+ * that is not mounted, or no longer a folder. Its registration stays, since it
+ * may be back tomorrow. Any other failure to look (a permission) throws.
+ */
+export async function isFolderGone(root: string): Promise<boolean> {
+  try { return !(await fs.promises.stat(root)).isDirectory(); }
+  catch (err) {
+    if (["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return true;
+    throw err;
+  }
+}
+
 export function projectPathMappings(project: ProjectRegistration, home: string, hostHome: string, contextPaths: readonly string[] = []): Array<{ from: string; to: string }> {
   const out = [{ from: project.sourceRoot, to: project.targetRoot }];
   let from = path.dirname(project.sourceRoot);

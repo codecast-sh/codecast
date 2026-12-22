@@ -468,6 +468,9 @@ export async function portableHooks(bytes: Buffer, source: string, home: string,
   return executeStepsAsync(portableHookSteps(bytes, source, home, kind));
 }
 
+/** Why a registered project folder that is not on this machine, or a reference into one, is left out. */
+export const GONE_PROJECT_REASON = "no such folder on this machine; the host keeps what it has for it";
+
 export interface ProjectContextFile {
   sourcePath: string;
   relativePath: string;
@@ -516,6 +519,8 @@ export interface ProjectContextOptions {
    * reason to refuse the worktree. The mirror to a host stays strict.
    */
   tolerateMissing?: boolean;
+  /** Registered project folders gone from this machine: a reference into one is skipped, since the host keeps its copy. */
+  goneRoots?: readonly string[];
 }
 
 export interface ProjectContext {
@@ -712,6 +717,7 @@ function* projectContextSteps(opts: ProjectContextOptions): ContextSteps<Project
         if (required.has(ref) && (securityPaths.has(ref) || securityDenied(ref, true))) throw new Error(`active context reference is denied: ${logical} -> ${ref}`);
         if (scanned.has(ref) || scannedDirs.has(ref) || scannedReferences.has(ref) && !required.has(ref)) continue;
         scannedReferences.add(ref);
+        if (opts.goneRoots?.some((gone) => homeRelative(ref, gone) !== null)) { result.skipped.push({ path: ref, reason: GONE_PROJECT_REASON }); continue; }
         if (homeRelative(ref, root) === null && (opts.withinRoot || homeRelative(ref, home) === null)) { result.skipped.push({ path: ref, reason: "reference outside context roots" }); continue; }
         if (denied(ref, true)) {
           result.skipped.push({ path: ref, reason: "excluded reference or unsupported host dependency" });

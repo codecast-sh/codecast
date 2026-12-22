@@ -1013,13 +1013,18 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
     // project file is anything deeper that is not.
     const releasedProject = (rel: string) => !under(rel, projectRoots)
       && (prev.project_roots ? under(rel, prev.project_roots) : !rel.startsWith(".") && rel.includes("/"));
+    // What only a released checkout brought in from outside itself (its parent's
+    // instructions, a script it names) is released with it: the checkout still
+    // reads them. One deleted here has no reader left, so its are pruned.
+    const releasesCheckout = (prev.project_roots ?? []).some((root) => !projectRoots.includes(root) && fs.existsSync(path.join(home, root)));
+    const releasedBeside = (rel: string) => releasesCheckout && !under(rel, projectRoots) && !rel.startsWith(".") && rel.includes("/");
     for (const [rel, info] of Object.entries(prev.files)) {
       if (manifest.has(rel) || isCodecastOwnedHomePath(rel) || isAgentRuntimePath(rel)) continue;
       // A file the laptop now leaves out by default (a cache each machine
       // rewrites for itself) was not deleted there: the host's copy is its own.
       if (isDefaultExcluded(rel)) continue;
       if (bundle.header.unmanaged_roots?.some((root) => rel === root || rel.startsWith(`${root}/`))) continue;
-      if (releasedProject(rel)) continue;
+      if (releasedProject(rel) || releasedBeside(rel)) continue;
       // A file git tracks in a project checkout is part of that session's
       // tree whatever the mirror or the host did to it, so an entry the
       // bundle no longer carries is forgotten and the file left as it is:
