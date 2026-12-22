@@ -483,7 +483,7 @@ async function mergeStation(args: MergeStationArgs, afterLease: Array<() => Prom
         if (!(await leaseHeld())) return await fail(2, lostLease(step.name));
         if (latest() !== onto) { log(`${into} moved before ${step.name}; onto it again`); continue rounds; }
         log(`before the merge, ${step.name}: ${step.run}`);
-        const r = await stepWatch.run(step.name, (env, onChild) => runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: top, ...env }, onChild));
+        const r = await stepWatch.run(step.name, (env, onChild) => runStep(step.run, at, log, { CAST_SHIP_BASE: onto, CAST_SHIP_TIP: top, ...(gated ? { CAST_LANDING_CI_SHA: top } : {}), ...env }, onChild));
         if (stepWatch.stalled() || stepWatch.cut()) return await fail(2, lostLease(step.name, true));
         if (r.code !== 0) {
           if (latest() !== onto) { log(`${into} moved while ${step.name} ran (${tail(r.output)}); onto it again`); continue rounds; }

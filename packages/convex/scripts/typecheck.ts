@@ -1,5 +1,6 @@
 // The convex program's whole typecheck before a push, shared by both push paths: deploy.sh and the dev watcher
-// (gated-push.ts). Both then push with the Convex CLI's own typecheck disabled.
+// (gated-push.ts). Both then push with the Convex CLI's own typecheck disabled. deploy.sh skips it for a clean tree at
+// the commit a Land's CI passed (CAST_LANDING_CI_SHA there).
 //
 // It asks `cast check convex`, whose watcher holds the program and starts only when the memory it takes fits beside
 // the machine's other watchers, evicting idle ones to make room. The CLI's own pass is a fresh whole-program tsc that

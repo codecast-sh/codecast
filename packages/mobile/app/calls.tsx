@@ -149,12 +149,12 @@ const CallRow = memo(function CallRow({ call, place, onPress }: { call: any; pla
   const silent = !recording && !live && !call.filmed && people.length === 0;
   // A string out of the selector, so the row re-renders only when its name changes.
   const title = useInboxStore((s) =>
-    callTitle({ ...call, place }, s as any, { untitled: silent ? 'Typed huddle, nothing said' : undefined }),
+    callTitle({ ...call, place }, s as any, { untitled: silent ? 'Typed huddle, no transcript' : undefined }),
   );
   const actions = call.action_items?.length ?? 0;
   const detail = recording
     ? recordingStatusLine(call)
-    : people.length > 0 ? people.map((p) => firstName(p.name)).join(', ') : live ? 'no one spoke yet' : null;
+    : people.length > 0 ? people.map((p) => firstName(p.name)).join(', ') : live ? 'no transcript yet' : null;
   return (
     <TouchableOpacity style={styles.row} onPress={onPress} activeOpacity={0.6} accessibilityRole="button">
       <RNView style={styles.rowGlyph}>

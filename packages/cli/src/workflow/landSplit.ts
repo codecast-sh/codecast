@@ -1,8 +1,8 @@
 // A red batch split (ct-112403, step 3 of 4; design https://codecast.sh/a/E5J8l4xfbdaG §3 step 5), ported from Union's
 // landBatch red handling (union-mobile line.ts: the probes, redMarker, batchRedVerdict).
 //
-// CI failed twice on a batch's top (landBatch.ts), so landingCi.ts ran CI once on every shorter stack at once: the
-// holder's own tip, then the holder with its first mate, and so on. Main takes the longest stack proven green, and the
+// CI failed twice on a batch's top (landBatch.ts), and beside the second run landingCi.ts ran CI on every shorter stack:
+// the holder's own tip, then the holder with its first mate, and so on. Main takes the longest stack proven green, and the
 // first red one is blamed on the landing it added: the holder exits 7 with the brief, a mate gets the brief as a marker
 // commit on land-red/<run> (its waiting station reads it, landBatch.ts waitingLanding, and exits 7), with a blocker on
 // its task. Landings after it get nothing and keep their places. A stack with no verdict, or red only where main is red

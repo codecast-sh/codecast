@@ -103,7 +103,8 @@ export async function restoreRunWorktree(cwd: string, name: string, branch: stri
   if (found !== "free") return found;
   // An explicit branch with no start point attaches to the branch as it stands and never takes a warm pool slot cut from main.
   const { acquireWorkspace } = await import("../workspace/lifecycle.js");
-  await acquireWorkspace(repoRoot, name, { branch, skipPool: true, ...(opts.noPorts ? { noPorts: true } : {}) });
+  // The run is already under way, so a disk short of room does not keep its own tree from coming back.
+  await acquireWorkspace(repoRoot, name, { branch, skipPool: true, despiteDiskHold: true, ...(opts.noPorts ? { noPorts: true } : {}) });
   return "restored";
 }
 

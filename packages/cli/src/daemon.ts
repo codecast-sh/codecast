@@ -439,7 +439,7 @@ import { attachVaultServer, handleVaultHttp, vaultWatchHub, type VaultServerOpti
 let codeRoutes: { handleCodeHttp: typeof import("./code/codeServer.js").handleCodeHttp; handleLspHttp: typeof import("./code/lsp/lspServer.js").handleLspHttp } | null = null;
 import { VaultMirror, httpMirrorTransport } from "./vault/vaultMirror.js";
 import { enumerateLocalRootsAsync, MAX_PROJECT_ROOTS, recentSessionFolders } from "./projectRoots.js";
-import { buildStableContext, ensureStableHookForLaunch, prepareLaunchStableContext, recordStableContext, refreshStableCache, warmStableCaches, STABLE_WARM_EVERY_MS, type BuildStableContextOptions, type BuiltStableContext } from "./stableContext.js";
+import { buildStableContext, writeStableBlock, ensureStableHookForLaunch, prepareLaunchStableContext, recordStableContext, refreshStableCache, warmStableCaches, STABLE_WARM_EVERY_MS, type BuildStableContextOptions, type BuiltStableContext } from "./stableContext.js";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
@@ -10516,9 +10516,8 @@ export async function writeGrokStableRulesFile(
   const built = await buildCodexStableContext(config, cwd, prefs, conversationId);
   if (!built) return undefined;
   const dir = path.join(CONFIG_DIR, "stable-rules");
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, `${key.replace(/[^A-Za-z0-9_-]/g, "_")}.md`);
-  fs.writeFileSync(file, built.text, { mode: 0o600 });
+  await writeStableBlock(file, built.text);
   if (conversationId && config) {
     recordStableContext(config, { conversation_id: conversationId, data: built.data }).catch(() => {});
   }
@@ -21764,10 +21763,12 @@ export async function runHeartbeatFlush(): Promise<void> {
     });
     try {
       const answer = await sync.heartbeatManagedSessionsBatch(payload);
-      const disowned = strikeUnknownBeats(unknownBeatStrikes, payload.map((p) => p.session_id), answer?.unknown)
-        // A parked session's row is this daemon's to restore, never to forget.
-        .filter((id) => !hibernatedSessions.has(id));
-      for (const id of disowned) stopManagedSessionHeartbeat(id);
+      const disowned = strikeUnknownBeats(unknownBeatStrikes, payload.map((p) => p.session_id), answer?.unknown);
+      for (const id of disowned) {
+        // The server retires the row of a parked session that is finished; the next message resumes it.
+        if (hibernatedSessions.has(id)) forgetHibernationPark(id);
+        stopManagedSessionHeartbeat(id);
+      }
       if (disowned.length > 0) log(`[HEARTBEAT-FLUSH] stopped beating ${disowned.length} session(s) the server has no row for`);
     } catch (err) {
       // A failed send leaves every session in the batch reading as stopped on
@@ -23825,9 +23826,9 @@ export function trackSessionPaneForTests(
 }
 
 /** Test seam: what the daemon believes about one session's pane. `beating` is
- *  the load-bearing one — the server keeps a parked session's row (the stale
- *  reap skips hibernated rows), but a run wake on it counts only while it
- *  beats, so one that stops beating files under Needs You. */
+ *  the load-bearing one — the server keeps the row of a park that still waits
+ *  on something, but a run wake on it counts only while it beats, so one that
+ *  stops beating files under Needs You. */
 export function sessionParkStateForTests(sessionId: string): {
   parked: boolean;
   beating: boolean;

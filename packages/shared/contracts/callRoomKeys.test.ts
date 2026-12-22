@@ -18,7 +18,7 @@ describe("callDisplayTitle", () => {
     expect(callDisplayTitle({ title: null, room_key: "session:abc" })).toBe("Untitled huddle");
     expect(callDisplayTitle({ room_key: "dm:a:b" })).toBe("Untitled huddle");
     expect(callDisplayTitle({ room_key: "rec:1fad0bfc-1234" }, { sessionTitle: "x" })).toBe("Untitled voice note");
-    expect(callDisplayTitle({ room_key: "dm:a:b" }, { untitled: "Typed huddle, nothing said" })).toBe("Typed huddle, nothing said");
+    expect(callDisplayTitle({ room_key: "dm:a:b" }, { untitled: "Typed huddle, no transcript" })).toBe("Typed huddle, no transcript");
   });
 
   test("an untitled call with no place is named after its people, besides the reader", () => {

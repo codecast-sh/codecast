@@ -20,7 +20,7 @@
  *   3. mints the device key eagerly at gitIdentity.ts's exact path — instead
  *      of waiting for the first failed fetch — so the grant can happen before
  *      any session runs there,
- *   4. mirrors the laptop's user.name/user.email (+ push.autoSetupRemote) into
+ *   4. mirrors the person's user.name/user.email (+ push.autoSetupRemote) into
  *      the host's ~/.gitconfig, or writes the `codecast <codecast@local>`
  *      placeholder when there is nothing to mirror (never git's auto identity,
  *      which leaks the box's internal hostname through every commit),
@@ -109,21 +109,37 @@ export function parseIdentityOverride(value: string | undefined): { name?: strin
 }
 
 /**
- * The identity a commit on the host should carry: the explicit override,
- * else the repo being prepared (so an `includeIf gitdir:` profile resolves),
- * else the laptop's global config. Either half may be missing.
+ * One identity key as git resolves it in `localGitRoot`, with the checkout's
+ * own value (its .git/config) kept apart from the person's. Asking inside the
+ * checkout is what makes an `includeIf gitdir:` profile in the global config
+ * resolve; git reports that profile's values with the global scope.
  */
-export function laptopIdentity(localGitRoot?: string, override?: string): { name?: string; email?: string } {
+function laptopConfig(key: string, localGitRoot?: string): { person?: string; checkout?: string } {
+  const found: { person?: string; checkout?: string } = {};
+  const out = gitOut([...(localGitRoot ? ["-C", localGitRoot] : []), "config", "--show-scope", "--get-all", key]);
+  for (const line of out?.split("\n") ?? []) {
+    const [scope, value] = line.split("\t", 2);
+    if (value) found[scope === "local" || scope === "worktree" ? "checkout" : "person"] = value; // git's last value wins
+  }
+  return found;
+}
+
+/**
+ * The identity commits on the host should carry: the explicit override, else
+ * the person's own config. Either half may be missing, and the host script
+ * then keeps the host's. What one checkout sets for itself is no guide to the
+ * whole host (a test can leave its fixture identity there), so it never fills
+ * a half: it counts only as a complete pair where the person has neither half,
+ * and `fromCheckout` then says so.
+ */
+export function laptopIdentity(localGitRoot?: string, override?: string): { name?: string; email?: string; fromCheckout: boolean } {
   const o = parseIdentityOverride(override);
-  if (o.name && o.email) return o;
-  const fromRepo = localGitRoot
-    ? { name: gitOut(["-C", localGitRoot, "config", "--get", "user.name"]), email: gitOut(["-C", localGitRoot, "config", "--get", "user.email"]) }
-    : { name: undefined, email: undefined };
-  const fromGlobal = { name: gitOut(["config", "--global", "--get", "user.name"]), email: gitOut(["config", "--global", "--get", "user.email"]) };
-  return {
-    name: o.name ?? fromRepo.name ?? fromGlobal.name,
-    email: o.email ?? fromRepo.email ?? fromGlobal.email,
-  };
+  const names = laptopConfig("user.name", localGitRoot);
+  const emails = laptopConfig("user.email", localGitRoot);
+  const name = o.name ?? names.person;
+  const email = o.email ?? emails.person;
+  if (!name && !email && localGitRoot && names.checkout && emails.checkout) return { name: names.checkout, email: emails.checkout, fromCheckout: true };
+  return { name, email, fromCheckout: false };
 }
 
 /**
@@ -228,8 +244,8 @@ export function hostGitScript(opts: HostGitScriptOptions): string {
   if (opts.repoPath) assertSafe(opts.repoPath, "repo path", /^\/[^\n\r\0]*$/);
   if (opts.origin) assertSafe(opts.origin, "origin", /^[^\s\0-][^\n\r\0]*$/);
   if (opts.appOrigin) assertSafe(opts.appOrigin, "app origin", /^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._\/-]+$/);
-  const name = opts.identity?.name && opts.identity?.email ? opts.identity.name : "";
-  const email = opts.identity?.name && opts.identity?.email ? opts.identity.email : "";
+  const name = opts.identity?.name ?? "";
+  const email = opts.identity?.email ?? "";
   // awk -v processes \n escapes, so the block travels as one -v value.
   const blockFor = (yes: boolean) => sshConfigBlock(opts.sshHost, yes, opts.keepDefaultKeys === true).split("\n").join("\\n");
   const kh = opts.knownHostLines.length ? opts.knownHostLines.join("\n") + "\n" : "";
@@ -320,8 +336,13 @@ git config --file "$GC" --get-all include.path | grep -Fxq "$HOST_GIT" || git co
 have_email=$(git config --file "$GC" --get user.email 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.email 2>/dev/null)
 if [ "$KEEP_ID" = 1 ] && [ -n "$have_email" ] && [ "$have_email" != ${shq(PLACEHOLDER_EMAIL)} ] && [ "$have_email" != "$REPLACE_EMAIL" ]; then
   :
-elif [ -n "$ID_NAME" ] && [ -n "$ID_EMAIL" ]; then
+elif [ -n "$ID_NAME" ] || [ -n "$ID_EMAIL" ]; then
+  # A half nobody gave stays the host's own, else the placeholder's.
+  [ -n "$ID_NAME" ] || ID_NAME=$(git config --file "$GC" --get user.name 2>/dev/null || git config --file "\${XDG_CONFIG_HOME:-$HOME/.config}/git/config" --get user.name 2>/dev/null || echo ${shq(PLACEHOLDER_NAME)})
+  [ -n "$ID_EMAIL" ] || ID_EMAIL=\${have_email:-${PLACEHOLDER_EMAIL}}
   git config --file "$GC" user.name "$ID_NAME" && git config --file "$GC" user.email "$ID_EMAIL" && git config --file "$HOST_GIT" push.autoSetupRemote true && identity=mirrored
+  # Commits under the placeholder email are nobody's, whatever the name beside it.
+  [ "$identity" = mirrored ] && [ "$ID_EMAIL" = ${shq(PLACEHOLDER_EMAIL)} ] && identity=placeholder
 elif [ -z "$have_email" ]; then
   git config --file "$GC" user.name ${shq(PLACEHOLDER_NAME)} && git config --file "$GC" user.email ${shq(PLACEHOLDER_EMAIL)} && identity=placeholder
 fi
@@ -592,7 +613,8 @@ export function ensureHostGitReady(host: RemoteHost, opts: EnsureHostGitOptions 
   const script = hostGitScript({
     knownHostLines: known.lines,
     sshHost,
-    identity: identity.name && identity.email ? identity : undefined,
+    identity,
+    keepExistingIdentity: identity.fromCheckout,
     keyComment: deviceKeyComment(opts.keyComment ?? `cloud-${host.address}`),
     identitiesOnly: opts.identitiesOnly === true,
     repoPath: opts.repoPath,

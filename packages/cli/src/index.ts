@@ -2990,6 +2990,7 @@ function groupDeps(): GroupDeps {
       },
       requireFlows: (ws) => requireWorkspaceFeature(ws, "line"),
       flowDeviceConfig: () => readConfig()?.flow,
+      ownRole,
     },
   };
 }
@@ -11001,9 +11002,8 @@ program
     if (call.summary) {
       console.log(`\n${call.summary}`);
     } else if (!live) {
-      const why = call.summary_status === "skipped" ? "too short to summarize" :
-        call.summary_status === "failed" ? "summary generation failed" : "summary pending";
-      console.log(`\n${c.dim}(${why})${c.reset}`);
+      const { huddleSummaryFallback } = await import("@codecast/shared/contracts");
+      console.log(`\n${c.dim}${huddleSummaryFallback(call.summary_status, allSegs.length > 0)}${c.reset}`);
     }
     if ((call.action_items || []).length > 0) console.log(`\n${c.bold}Action items${c.reset}\n${call.action_items.map((a: string, i: number) => `  ${i + 1}. ${a}`).join("\n")}`);
     if (call.notes) console.log(`\n${c.bold}Full notes${c.reset}\n${(await import("@codecast/shared/contracts/callNotes")).formatCallNotes(call.notes, handle)}`);
@@ -22637,10 +22637,8 @@ workflow
     if (reviewId) {
       const self = await ownRole().catch(() => null);
       if (self) {
-        if (!(self.starts_on_its_own ?? autonomyOn(self.trust))) {
-          console.error(`${self.name} (@${self.handle}) does not start work on its own, so it does not run the line; say in one line that this needs running and recommend it`);
-          process.exit(1);
-        }
+        const refused = (await import("./workflow/startFacts.js")).roleStartRefusal(self, reviewId);
+        if (refused) { console.error(refused); process.exit(1); }
         if (!reviewBackend && self.review_backend) reviewBackend = self.review_backend;
       }
     }
@@ -22818,6 +22816,16 @@ workflow
     // a person has answered.
     const { isMidRun, handOffRun, runAttempt } = await import("./workflow/runResume.js");
     const resume = isMidRun(run);
+    const { resumeBlocked, resumeRefused } = await import("./workflow/runFailure.js");
+    const blocked = resume ? resumeBlocked(run, projectPath) : null;
+    if (blocked) {
+      console.error(`Cannot resume ${runId} here: ${blocked.why}.`);
+      // Recorded, or the daemon's resume sweep launches a runner that refuses here every few minutes (runFailure.ts resumeRefused).
+      const refused = resumeRefused(run, deviceId(), blocked.why);
+      if (refused) await cliPost("/cli/workflow-runs/progress", { run_id: runId, ...refused }).catch(() => {});
+      if (refused && blocked.note && run.task_short_id) await cliPost("/cli/work/comment", { short_id: run.task_short_id, comment_type: "note", text: blocked.note, conversation_id: run.primary_conversation_id }).catch(() => {});
+      process.exit(1);
+    }
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
     const { graph, file: graphFile } = daemonRunGraph(run, wf, projectPath, deviceId(), resume);
     if (graphFile) {
@@ -22826,14 +22834,6 @@ workflow
     }
     if (!graph) {
       console.error(`Workflow has no nodes — cannot execute. "${run.workflow_name ?? wf.name}" is neither a pushed workflow nor a shipped template.`);
-      process.exit(1);
-    }
-    if (resume && !fs.existsSync(projectPath)) {
-      console.error(`Cannot resume ${runId} here: its checkout ${projectPath} is not on this machine.`);
-      // Recorded, or the daemon's resume sweep launches a runner that refuses here every few minutes (runFailure.ts resumeRefused).
-      const { resumeRefused } = await import("./workflow/runFailure.js");
-      const refused = resumeRefused(run, deviceId(), `its checkout ${projectPath} is gone`);
-      if (refused) await cliPost("/cli/workflow-runs/progress", { run_id: runId, ...refused }).catch(() => {});
       process.exit(1);
     }
     if (!resume && run.status !== "pending") {

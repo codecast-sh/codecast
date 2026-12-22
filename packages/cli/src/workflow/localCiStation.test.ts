@@ -38,6 +38,13 @@ const FAKE_LOCAL = `import { readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const json = args[args.indexOf("--json") + 1];
 const green = !readFileSync("guard.txt", "utf8").startsWith("red");
+// A memory kill takes the station's whole group at once: "none" before the verdict is written, "half" while it is.
+const kill = process.env.KILL_LEAVING;
+if (kill) {
+  if (kill === "half") writeFileSync(json, '{ "green": false, "fail');
+  process.kill(process.ppid, "SIGKILL");
+  process.exit(137);
+}
 console.log("ran in " + process.cwd() + " guard " + (green ? "green" : "red"));
 writeFileSync(json, JSON.stringify({ green, failing: green ? [] : [{ file: "guard.txt" }] }));
 process.exit(green ? 0 : 1);
@@ -52,7 +59,8 @@ set -u
 verb=$2; name=$3; dir="${change}/.codecast/worktrees/$name"
 case "$verb" in
   path) [ "$name" = change ] && { echo "${change}"; exit 0; }; [ -d "$dir" ] && echo "$dir" ;;
-  acquire) shift 3; branch="codecast/$name"
+  acquire) [ -n "\${FAKE_DISK_FULL:-}" ] && { echo "acquire failed: no new worktree on box: disk 100% full, 41 MB free; new work waits for 14.5 GB free. Free space (cast ws ls)." >&2; exit 3; }
+    shift 3; branch="codecast/$name"
     while [ $# -gt 0 ]; do [ "$1" = --branch ] && branch=$2; shift; done
     git -C "${change}" worktree add -q -b "$branch" "$dir" HEAD ;;
   destroy) [ -d "$dir" ] || exit 1; git -C "${change}" worktree remove --force "$dir" ;;
@@ -83,9 +91,9 @@ function setup(changeFiles: Record<string, string>) {
   return { repo, bin, runDir, head };
 }
 
-function runStation(s: { bin: string; runDir: string; repo: string }) {
-  const script = expandScriptVars(SCRIPT, { worktree: "change", run_dir: s.runDir, diff_base: "origin/main", default_branch: "main" });
-  const env: Record<string, string | undefined> = { ...process.env, ...GIT_ENV, PATH: `${s.bin}:${process.env.PATH}` };
+function runStation(s: { bin: string; runDir: string; repo: string }, ctx: Record<string, string> = {}, extraEnv: Record<string, string> = {}) {
+  const script = expandScriptVars(SCRIPT, { worktree: "change", run_dir: s.runDir, diff_base: "origin/main", default_branch: "main", ...ctx });
+  const env: Record<string, string | undefined> = { ...process.env, ...GIT_ENV, PATH: `${s.bin}:${process.env.PATH}`, ...extraEnv };
   delete env.CAST_STATION_OUTCOME;
   const r = spawnSync("bash", ["-c", script], { cwd: s.repo, encoding: "utf-8", env, timeout: 60_000 });
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
@@ -129,6 +137,16 @@ describe("Local CI station: the change on top of the newest main", () => {
     scratchGone(s.repo);
   }, 60_000);
 
+  test("a disk too full for the scratch workspace gives no verdict, saying why, and never tests the older base (ct-116849)", () => {
+    const s = setup({ "feature.txt": "new\n" });
+    const r = runStation(s, {}, { FAKE_DISK_FULL: "1" });
+    expect(r.out).toContain("Local CI did not run: no new worktree on box: disk 100% full, 41 MB free; new work waits for 14.5 GB free.");
+    expect(r.out).not.toContain("on its older base");
+    expect(r.out).not.toContain("ran in");
+    expect(r.code).toBe(0);
+    scratchGone(s.repo);
+  }, 60_000);
+
   test("a scratch workspace a killed run left behind is cleared before the next run makes its own", () => {
     const s = setup({ "feature.txt": "new\n" });
     git(s.repo, "worktree", "add", "-q", "-b", "codecast/localci-change", path.join(s.repo, ".codecast/worktrees/localci-change"), "HEAD");
@@ -136,5 +154,47 @@ describe("Local CI station: the change on top of the newest main", () => {
     expect(r.out).toContain("rebased onto origin/main");
     expect(r.code).toBe(0);
     scratchGone(s.repo);
+  }, 60_000);
+});
+
+// Back from a fix that changed nothing, a round is judged by the last run's verdict against main instead of a second
+// full run. A run killed for memory leaves the change it was judging on record and no verdict, and the change went on
+// to Land with no test run on it (ct-116717's kill showed it).
+describe("Local CI station: back from a fix that changed nothing", () => {
+  const unmoved = { sent_back_from: "checks_fix", "checks_fix.moved": "false" };
+  const CHECK = `console.log("judged the last verdict against main");\n`;
+  const onMain = (changeFiles: Record<string, string>) => {
+    const s = setup(changeFiles);
+    git(s.repo, "rebase", "-q", "origin/main");
+    return s;
+  };
+
+  for (const left of ["none", "half"]) {
+    test(`a last run killed with ${left} of its verdict written runs again in full`, () => {
+      const s = onMain({ "scripts/ci/local-main-check.ts": CHECK });
+      runStation(s, {}, { KILL_LEAVING: left });
+      expect(fs.existsSync(path.join(s.runDir, "local-ci.head"))).toBe(true);
+      expect(fs.existsSync(path.join(s.runDir, "local-ci.json"))).toBe(left === "half");
+      const r = runStation(s, unmoved);
+      expect(r.out).toContain(`ran in ${s.repo} guard green`);
+      expect(r.out).not.toContain("judged the last verdict");
+      expect(r.code).toBe(0);
+    }, 60_000);
+  }
+
+  test("a killed last run runs again in full in a tree that predates the check against main", () => {
+    const s = onMain({ "feature.txt": "new\n" });
+    runStation(s, {}, { KILL_LEAVING: "none" });
+    expect(runStation(s, unmoved).out).toContain(`ran in ${s.repo} guard green`);
+  }, 60_000);
+
+  test("a last run that finished red is judged against main, with no second full run", () => {
+    const s = onMain({ "scripts/ci/local-main-check.ts": CHECK });
+    commit(s.repo, { "guard.txt": "red, this change's own\n" }, "the change goes red");
+    expect(runStation(s).code).toBe(1);
+    const r = runStation(s, unmoved);
+    expect(r.out).toContain("judged the last verdict against main");
+    expect(r.out).not.toContain("ran in");
+    expect(r.code).toBe(0);
   }, 60_000);
 });

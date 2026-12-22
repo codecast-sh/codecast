@@ -379,6 +379,9 @@ export interface AcquireOptions {
   altBranch?: string;
   /** Marks the workspace as a tool's own (Workspace.purpose). */
   purpose?: WorkspacePurpose;
+  /** Made even while the disk is short of room (diskFull.ts): a tree a run already under way needs to finish (its
+   *  Merge station's rebase tree, a deploy's tree, its own tree put back). Every other new tree is refused then. */
+  despiteDiskHold?: boolean;
   /** Override resource index (default: auto-allocated). */
   resourceIndex?: number;
   /** Skip install/generate/migrate (assume already done). */
