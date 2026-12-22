@@ -1,6 +1,8 @@
 # GitHub App webhook intake
 
-Answers GitHub for `POST /api/webhooks/github-app` and hands the deliveries to the backend in batches. `intake.mjs` says how it works and why; `../Caddyfile` holds the route and its fallback.
+Answers GitHub for `POST /api/webhooks/github-app` and hands the deliveries to the backend in batches. `intake.mjs` says how it works and why; `Caddyfile.new` holds the route and its fallback.
+
+**It is switched off.** Nothing here runs on the host, and `../Caddyfile`, the live file, does not mention it. `Caddyfile.new` is that file plus the route, and goes live only through `switch.sh`. After a switch, make `../Caddyfile` match.
 
 - **200** means the delivery is on disk. It is sent to `githubIntake:storeDeliveries`, which checks GitHub's signature again and drops an id it has.
 - **Anything else** (service down, stuck, or declining a delivery) goes to the backend's own webhook route, by Caddy's retry. Installation events always go there.
@@ -44,7 +46,7 @@ Needs SSH to `convex-prod` with sudo. Nothing in Cloudflare, AWS or the GitHub A
    sleep 15; curl -s 127.0.0.1:3220/healthz
    ```
    Go on only with `200`, `"sent":1` and `"failed":0`. `failed` means the secret is wrong; `stalled` or `waiting` means the function is missing or the backend is not answering (`sudo docker compose logs`).
-4. **Switch Caddy over, with the script.** Put `../Caddyfile` from the repo here as `Caddyfile.new`, then:
+4. **Switch Caddy over, with the script.** `Caddyfile.new` came along with this directory.
    ```bash
    sudo ./switch.sh "$LIVE"
    ```

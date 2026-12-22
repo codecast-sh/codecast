@@ -7,7 +7,7 @@
 //
 // It has two answers. 200 means the delivery is on disk and will reach the
 // backend. Anything it does not take, it drops the connection on, and Caddy
-// sends that request to the backend's own webhook route (../Caddyfile), the
+// sends that request to the backend's own webhook route (Caddyfile.new), the
 // same as when this service is down. So it never answers GitHub with an error,
 // and the backend stays the only judge of a signature this service rejects.
 import { createHmac, timingSafeEqual } from "node:crypto";
