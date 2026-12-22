@@ -37,6 +37,7 @@ import { producingByOutput } from "@codecast/shared/contracts/subagentProducing"
 import type { PlanState } from "@codecast/shared/tasks";
 import { agentStatusAt, liveFactsOf } from "./liveness";
 import { apiErrorBadge } from "./apiErrorBadge";
+import { keepsPinAt, undeliveredLine } from "./machineWait";
 import { sessionStartupState } from "./sessionLifecycle";
 
 export const SESSION_STATUSES = ["needs_you", "error", "working", "starting", "done", "shipping", "dormant", "idle", "stashed", "killed"] as const;
@@ -154,6 +155,8 @@ export type StatusRow = {
   is_unresponsive?: boolean | null;
   awaiting_input?: boolean | null;
   has_pending?: boolean | null;
+  pending_since?: number | null;
+  person_waiting_since?: number | null;
   session_error?: string | null;
   pending_api_error?: boolean | null;
   pending_api_error_kind?: string | null;
@@ -258,7 +261,10 @@ export function statusFailure(row: StatusRow, now: number, live: StatusLive = {}
   }
   if (row.session_error && row.pending_api_error_kind !== "safety") return { label: firstLine(row.session_error), title: row.session_error };
   // The rail re-derives unresponsiveness from the row's facts (deriveLiveAt);
-  // the shipped flag says the same once the server has settled it.
+  // the shipped flag says the same once the server has settled it. A row only
+  // machines wait on did not fail: its machine has the one line for all of them.
+  // A message not delivered is what the row needs the person for (reasonOf says it).
+  if (keepsPinAt(row, now) || undeliveredLine(row, now)) return null;
   if (row.is_unresponsive || deriveLiveAt(liveFactsOf(row), now).is_unresponsive) return { label: "Unresponsive" };
   // An exit after the agent parked itself as dormant ended a turn, not the
   // work: a claimed wake the system cannot see is the person's move (Needs
@@ -403,7 +409,8 @@ export function sessionStatusOf({ row, section, placement, now, live = {}, hoste
 function workStateOfRow(row: StatusRow, now: number): WorkState {
   const status = agentStatusAt(row, now);
   if (row.awaiting_input || status === "permission_blocked") return "needs_input";
-  const failed = !!(row.pending_api_error || row.session_error || row.is_unresponsive);
+  const kept = keepsPinAt(row, now);
+  const failed = !!(row.pending_api_error || row.session_error || (row.is_unresponsive && !kept));
   const wake = carriesWakeFacts(row) ? rowWakeInputs({ ...row, updated_at: row.updated_at ?? 0 }, { trusted: status, raw: row.agent_status }, now) : null;
   // A done rest under a live server-seen park (its ship run in CI) is dormant,
   // as classifyWorkState's doneRest files it.
@@ -422,7 +429,7 @@ function workStateOfRow(row: StatusRow, now: number): WorkState {
   if (failed) return "needs_input";
   if (status === "idle" && !wake.pinSpeaks) return "idle";
   if (pin === "done") return parked ? "dormant" : "done";
-  if (pin === "dormant") return wake.verifiedWake && !wake.dormantClaimExpired ? "dormant" : "idle";
+  if (pin === "dormant") return kept || (wake.verifiedWake && !wake.dormantClaimExpired) ? "dormant" : "idle";
   return "idle";
 }
 
