@@ -312,6 +312,26 @@ describe("the real dependencies", () => {
   });
 });
 
+describe.skipIf(process.getuid?.() === 0)("a folder that cannot be read is tried again, not marked handled", () => {
+  test("the session is waiting, its entry stays unhandled, and a later run deletes once the folder opens", async () => {
+    const file = transcript(DELETED);
+    const proj = path.dirname(file);
+    const { deps, lines } = setup(server([], [DELETED]));
+    fs.chmodSync(proj, 0o000);
+    try {
+      expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 0, left: 0, waiting: 1 });
+    } finally { fs.chmodSync(proj, 0o700); }
+    expect(fs.existsSync(file)).toBe(true);
+    expect(deletedEntry(DELETED)?.handled_at).toBeUndefined();
+    expect(deletedEntry(DELETED)?.busy_at).toBeDefined();
+    expect(lines.some((l) => l.startsWith("busy claude") && l.includes("cannot be read"))).toBe(true);
+    expect(lines.some((l) => l.includes("no local file found"))).toBe(false);
+    clock += BUSY_RETRY_MS;
+    expect(await runTemporaryCleanup(deps)).toMatchObject({ deleted: 1, waiting: 0 });
+    expect(fs.existsSync(file)).toBe(false);
+  });
+});
+
 describe("the real running check reads Claude's registry strictly", () => {
   test("a sessions folder that cannot be listed holds every session, a missing one holds none", async () => {
     const home = path.join(scratch, "home-claude-registry");

@@ -143,6 +143,91 @@ describe("symlinks are never followed", () => {
   });
 });
 
+// A folder that exists and cannot be read is not "no file": its files may be the session's. chmod 000 makes that without root.
+const asRoot = process.getuid?.() === 0;
+/** Run with `dirs` unreadable. List the deepest first: a locked parent hides its children from chmod. Always unlocked again, parents first. */
+const locked = async <T>(dirs: string[], run: () => Promise<T>): Promise<T> => {
+  const done: string[] = [];
+  try {
+    for (const d of dirs) { fs.chmodSync(d, 0o000); done.push(d); }
+    return await run();
+  } finally {
+    for (const d of done.reverse()) fs.chmodSync(d, 0o700);
+  }
+};
+
+describe.skipIf(asRoot)("a folder that exists and cannot be read is busy, never 'no local file'", () => {
+  const BUSY = (agent: string, target?: string) => expect.objectContaining({ agent, action: "busy", ...(target ? { target } : {}), reason: expect.stringContaining("cannot be read") });
+
+  test("a Claude project folder: the transcript may be in it", async () => {
+    const t = transcript();
+    const proj = path.dirname(t);
+    expect(await locked([proj], () => remove(ID))).toEqual([BUSY("claude", t)]);
+    expect(fs.existsSync(t)).toBe(true);
+    expect(await remove(ID)).toEqual([expect.objectContaining({ agent: "claude", action: "deleted" })]);
+  });
+
+  test("Claude's projects folder, and the agent root above it", async () => {
+    const t = transcript();
+    const projects = path.join(world.claude, "projects");
+    expect(await locked([projects], () => remove(ID))).toEqual([BUSY("claude", projects)]);
+    expect(await locked([world.claude], () => remove(ID))).toEqual([BUSY("claude")]);
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("a Claude config dir that is not there is nothing, as before", async () => {
+    expect(await remove(ID, { claudeConfigDirs: () => [path.join(world.outside, "no-such-dir")] })).toEqual([]);
+  });
+
+  test("a Codex sessions folder, a date folder inside it, and the codex home", async () => {
+    const r = rollout();
+    const sessions = path.join(world.codex, "sessions");
+    const day = path.dirname(r);
+    expect(await locked([sessions], () => remove(ID))).toEqual([BUSY("codex", sessions)]);
+    expect(await locked([day, path.join(sessions, "2026")], () => remove(ID))).toEqual([BUSY("codex")]);
+    const home = await locked([world.codex], () => remove(ID)); // both of its folders are behind it
+    expect(home.length).toBeGreaterThan(0);
+    for (const o of home) expect(o).toEqual(BUSY("codex"));
+    expect(fs.existsSync(r)).toBe(true);
+    expect(await remove(ID)).toEqual([expect.objectContaining({ agent: "codex", action: "deleted" })]);
+  });
+
+  test("an archived_sessions folder that cannot be read counts too", async () => {
+    const archived = path.join(world.codex, "archived_sessions");
+    fs.mkdirSync(archived);
+    expect(await locked([archived], () => remove(ID))).toEqual([BUSY("codex", archived)]);
+  });
+
+  test("a Codex home that is not there is nothing", async () => {
+    expect(await remove(ID, { codexHome: () => path.join(world.outside, "no-codex") })).toEqual([]);
+  });
+
+  test("one unreadable folder does not stop the rest: the readable transcript still goes", async () => {
+    const second = path.join(world.claude, "projects", "second");
+    const t = put(path.join(second, `${ID}.jsonl`));
+    const blocked = path.join(world.claude, "projects", "blocked");
+    fs.mkdirSync(blocked);
+    const out = await locked([blocked], () => remove(ID));
+    expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:busy", "claude:deleted"].sort());
+    expect(fs.existsSync(t)).toBe(false);
+  });
+});
+
+describe("a Codex walk that stops at its file limit is busy: the rollout may be past it", () => {
+  test("the limit is reached before the rollout is found, and the session is tried again", async () => {
+    const r = rollout();
+    for (let i = 0; i < 5; i++) put(path.join(world.codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T09-00-0${i}-${OTHER.replace(/.$/, String(i))}.jsonl`));
+    const out = await remove(ID, { maxWalkFiles: 3 });
+    expect(out).toEqual(expect.arrayContaining([expect.objectContaining({ agent: "codex", action: "busy", reason: expect.stringContaining("file limit") })]));
+    expect(fs.existsSync(r)).toBe(true);
+  });
+
+  test("a walk within the limit is complete: nothing is busy", async () => {
+    rollout();
+    expect(await remove(ID, { maxWalkFiles: 100 })).toEqual([expect.objectContaining({ action: "deleted" })]);
+  });
+});
+
 describe("a running session is never touched", () => {
   test("an agent for the session runs: nothing goes, and it is reported as busy", async () => {
     const t = transcript();
