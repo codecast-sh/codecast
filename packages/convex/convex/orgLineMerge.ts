@@ -373,13 +373,19 @@ export async function recordStationRebaseCore(ctx: any, userId: Id<"users">, arg
   return { attempt };
 }
 
-/** Only the run's own runner, from the script station running now: what a station's own report must come from. */
-async function runningScriptStation(ctx: any, userId: Id<"users">, runId: string, what: string): Promise<any> {
+/**
+ * Only the run's own runner, from the script station running now: what a station's own report must come from. `driver`:
+ * also from the running session of a flow that has no script station, where one session drives the whole landing and
+ * nothing else could report (Union's change flow); a segment's generated exit steps are no stations. Beside script stations a session never reports for them.
+ */
+async function runningScriptStation(ctx: any, userId: Id<"users">, runId: string, what: string, driver = false): Promise<any> {
   const run = await ctx.db.get(runId as Id<"workflow_runs">);
   if (!run || String(run.user_id) !== String(userId)) throw new Error(`Only the run's own runner records ${what}`);
   const station = (run.node_statuses ?? []).find((s: any) => s.node_id === run.current_node_id);
-  const node = ((await runWorkflowOf(ctx, run))?.nodes ?? []).find((n: any) => n.id === run.current_node_id);
-  if (run.status !== "running" || station?.status !== "running" || station.session_id || node?.type !== "command") {
+  const nodes: any[] = (await runWorkflowOf(ctx, run))?.nodes ?? [];
+  const node = nodes.find((n) => n.id === run.current_node_id);
+  const drives = driver && !!node && !!station?.session_id && !nodes.some((n) => n.type === "command" && !n.segment_exit);
+  if (run.status !== "running" || station?.status !== "running" || (!drives && (station.session_id || node?.type !== "command"))) {
     throw new Error(`${run.current_node_id} is not a running script station: only a station's own script records ${what}`);
   }
   return run;
@@ -389,10 +395,10 @@ async function runningScriptStation(ctx: any, userId: Id<"users">, runId: string
  * `cast flow record-landing`: a station of the run pushed the change as one landing commit (to a branch, for CI), and
  * main is fast-forwarded to exactly that commit, with no pull request. The first sha it reports is what a Ship press is
  * tied to (changeApprovals.ts); each re-push (the commit carried onto a newer main, recorded as a rebase first) moves
- * only `sha`. Every report works the approval status out again for the sha.
+ * only `sha`. Every report works the approval status out again for the sha. A driver session reports its own push.
  */
 export async function recordRunLandingCore(ctx: any, userId: Id<"users">, args: { run_id: string; repository: string; sha: string }, now = Date.now()): Promise<{ first_sha: string }> {
-  const run = await runningScriptStation(ctx, userId, args.run_id, "its landing commit");
+  const run = await runningScriptStation(ctx, userId, args.run_id, "its landing commit", true);
   if (!SHA.test(args.sha)) throw new Error(`${args.sha} is not a commit sha`);
   const repository = parseOwnerRepo(args.repository);
   if (!repository) throw new Error("A landing's repository is owner/name");

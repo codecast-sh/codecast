@@ -2058,9 +2058,8 @@ export const recommend = mutation({
 // The one exception is the person's own word: `--for-human` (for_human) from
 // a session answers AS the session's human, because they told their agent to
 // in that conversation. It is recorded as their answer with the session as
-// its route (answered_by.via). An agent account speaks for nobody, a session
-// never answers a question it asked, and a Ship that lands a change is the
-// person's own to press (relayedShipRefusal).
+// its route (answered_by.via). An agent account speaks for nobody, and a
+// session never answers a question it asked or Ships a landing (relayedShipRefusal).
 const isChangeCard = (row: DecisionRow): boolean => !!row.card || (!!row.workflow_run_id && row.gate_node_id === CARD_GATE_NODE_ID);
 
 export const SESSION_CANNOT_ANSWER_AS_PERSON =
@@ -2131,8 +2130,7 @@ export async function answerCore(
   if (refusal) return { error: refusal };
   const verdict = normalizeVerdict(row, { status: "answered", answer_index: args.answer_index, answer_json: args.answer_json, answer_text: args.answer_text });
   if ("error" in verdict) return verdict;
-  // An approval card's refusal turns on the answer (an author's Approve): refused before anything closes it.
-  // So does a landing card's: a relayed Ship lands nothing, a relayed Revise or Drop stands.
+  // An approval or landing card's refusal turns on the answer (an author's Approve, a relayed Ship): refused before anything closes it.
   const cardRefusal = (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await relayedShipRefusal(ctx, row, by, verdict));
   if (cardRefusal) return { error: cardRefusal };
   const result = await finalizeAnswer(ctx, row, verdict, by, { deliver: true, now });

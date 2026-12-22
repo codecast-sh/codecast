@@ -10,7 +10,6 @@ import { normalizeRepository, repositoryOwner } from "@codecast/shared/contracts
 import { optionIsShip, shipOption } from "./taskVerdicts";
 import { emitNotification } from "../notificationRouter";
 import { mayBeJudged } from "./judgedDiff";
-import { runOfStation } from "./trialDecision";
 
 export type ApprovalGate = {
   installation_id: number;
@@ -327,18 +326,21 @@ export async function approvalCardRefusal(
  * card is about, refused so the card stays open for the person instead of being asked again; null for any other answer.
  * The card is a landing's when its run recorded a landing commit (`run.landing`, `cast flow record-landing`): the
  * repository fast-forwards main to that commit with no pull request, and its landing check takes only a Ship the person
- * gave themself. The run is the one the card gates, or the live one the asking session works for (a station's card
- * before its gate takes it up, or a driver's, which no gate does). A relayed Revise or Drop lands nothing and stands.
+ * gave themself. The run is the one the card gates, else its task's unmerged run, since that landing check reads every
+ * card on the task: a driver's, which no gate takes up, or one another session posted. A relayed Revise or Drop lands
+ * nothing and stands.
  */
 export async function relayedShipRefusal(
   ctx: { db: any },
-  row: { short_id?: string; workflow_run_id?: Id<"workflow_runs">; conversation_id: Id<"conversations">; options: Array<{ label: string; route?: string }> },
+  row: { short_id?: string; workflow_run_id?: Id<"workflow_runs">; task_id?: Id<"tasks">; options: Array<{ label: string; route?: string }> },
   by: { via?: Id<"conversations"> },
   verdict: { status: string; answer_index?: number },
 ): Promise<string | null> {
   if (!by.via || verdict.status !== "answered" || !shipOption(row.options[verdict.answer_index ?? -1])) return null;
-  const run: Doc<"workflow_runs"> | null = row.workflow_run_id ? await ctx.db.get(row.workflow_run_id) : await runOfStation(ctx, await ctx.db.get(row.conversation_id));
-  if (!run?.landing) return null;
+  const task: Doc<"tasks"> | null = !row.workflow_run_id && row.task_id ? await ctx.db.get(row.task_id) : null;
+  const runId = row.workflow_run_id ?? task?.workflow_run_id;
+  const run: Doc<"workflow_runs"> | null = runId ? await ctx.db.get(runId) : null;
+  if (!run?.landing || (task && run.status === "completed")) return null;
   return `Your human answers this one on the card: its Ship lands a change, and the landing counts only a Ship they give themself, so one you pass on would only have them asked again. Nothing was recorded and the card is still open. Point them to ${row.short_id ?? "the card"} and leave it to them.`;
 }
 
