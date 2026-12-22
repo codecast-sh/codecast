@@ -18,6 +18,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { RecursiveWatcher } from "./recursiveWatcher.js";
 import { walkFiles } from "./fsWalk.js";
 import { describeCommit, runGit, type GitRunner, type MirrorCommit } from "./repoMirror.js";
 
@@ -186,6 +187,84 @@ function listRemoteLogs(dir: string): Promise<Map<string, number>> {
 export class GitActivityTailer {
   private headLog: string | null = null;
   private remoteDir: string | null = null;
+  private peers?: Set<GitActivityTailer>;
+
+  // A remote cursor advances on read. Keep the pushes until the server
+  // accepts them, including reads that finish after the polling deadline.
+  private pushes = new Map<GitActivityEvent, { reader?: GitActivityTailer; shared: boolean }>();
+
+  finishDelivery(events: GitActivityEvent[], published: boolean): void {
+    for (const event of events) {
+      const pending = this.pushes.get(event);
+      if (pending?.reader !== this) continue;
+      if (published) this.pushes.delete(event);
+      else pending.reader = undefined;
+    }
+  }
+
+  // The remote log belongs to the repository. Only the first live checkout
+  // reads it. Hand its cursor to the next checkout when that reader leaves.
+  release(owners: Map<string, Set<GitActivityTailer>>): void {
+    if (!this.peers?.has(this) || !this.remoteDir) return;
+    const wasReader = this.remoteReader() === this;
+    this.peers.delete(this);
+    if (!this.peers.size) owners.delete(this.remoteDir);
+    else if (wasReader) this.handOver(this.remoteReader()!);
+  }
+
+  private handOver(next: GitActivityTailer): void {
+    for (const pending of this.pushes.values()) {
+      pending.reader = undefined;
+      pending.shared = true;
+    }
+    for (const [file, size] of this.offsets) if (file !== this.headLog) next.offsets.set(file, size);
+  }
+
+  // A removed worktree leaves the shared log readable, but git no longer runs
+  // in its folder, so its pushes would be filed under the wrong repository.
+  // The sweep drops its tailer minutes later; the role moves on before that.
+  private async liveReader(): Promise<GitActivityTailer | undefined> {
+    for (;;) {
+      const reader = this.remoteReader();
+      if (!reader || !this.peers || this.peers.size < 2 || (await sizeOf(reader.root)) !== null) return reader;
+      if (this.remoteReader() !== reader || this.peers.size < 2) continue;
+      this.peers.delete(reader);
+      reader.handOver(this.remoteReader()!);
+    }
+  }
+
+  private remoteReader(): GitActivityTailer | undefined {
+    return this.peers ? this.peers.values().next().value : this;
+  }
+
+  conversationFor(event: GitActivityEvent, sessions: string[]): string | undefined {
+    if (event.kind === "push" && this.peers && (this.peers.size !== 1 || this.pushes.get(event)?.shared)) return undefined;
+    return sessions.length === 1 ? sessions[0] : undefined;
+  }
+
+  // A branch per watcher would rebuild the macOS FSEvents stream hundreds
+  // of times. Watch the remote directory once and follow reader handoffs.
+  async watch(watchers: Map<string, RecursiveWatcher>, schedule: (root: string) => void): Promise<void> {
+    const { root } = this;
+    for (const target of this.watchPaths()) {
+      if (watchers.has(target) || (await sizeOf(target)) === null) continue;
+      const head = target === this.headLog;
+      const watcher = new RecursiveWatcher({
+        path: head ? path.dirname(target) : target,
+        filter: head ? (rel) => rel === path.basename(target) : () => true,
+        maxDepth: head ? 1 : 3,
+        rescanIntervalMs: 60_000,
+        callback: () => {
+          if (head) schedule(root);
+          else void this.liveReader().then((reader) => { if (reader) schedule(reader.root); });
+        },
+      });
+      watcher.on("error", () => {});
+      watcher.start();
+      watchers.set(target, watcher);
+    }
+  }
+
   private offsets = new Map<string, number>();
   /** The read under way. One at a time, so reads stay in order and never pile up behind a slow disk. */
   private reading: Promise<void> | null = null;
@@ -203,11 +282,18 @@ export class GitActivityTailer {
   }
 
   /** False for a folder with no HEAD log, or when its logs could not be read before the pass's deadline (the next sweep tries again). */
-  async init(pass = new GitActivityPass()): Promise<boolean> {
+  async init(pass = new GitActivityPass(), owners?: Map<string, Set<GitActivityTailer>>): Promise<boolean> {
     this.headLog = await gitPath(this.run, this.root, "logs/HEAD");
     this.remoteDir = await gitPath(this.run, this.root, "logs/refs/remotes/origin");
     if (!this.headLog) return false;
+    if (owners && this.remoteDir) {
+      this.peers = owners.get(this.remoteDir) ?? new Set();
+      this.pushes = this.remoteReader()?.pushes ?? this.pushes;
+      this.peers.add(this);
+      owners.set(this.remoteDir, this.peers);
+    }
     const seated = await pass.wait(this.eachLog(pass, (file, size) => void this.offsets.set(file, size)).then(() => true));
+    if (!seated && owners) this.release(owners);
     return seated === true;
   }
 
@@ -220,8 +306,9 @@ export class GitActivityTailer {
   private async eachLog(pass: GitActivityPass, visit: (file: string, size: number) => Promise<void> | undefined): Promise<void> {
     const head = await sizeOf(this.headLog!);
     if (head !== null) await visit(this.headLog!, head);
-    if (!this.remoteDir) return;
+    if (!this.remoteDir || this.remoteReader() !== this) return;
     for (const [file, size] of await pass.remoteLogs(this.remoteDir)) {
+      if (this.remoteReader() !== this) break;
       const reading = visit(file, size);
       if (reading) await reading;
     }
@@ -232,7 +319,16 @@ export class GitActivityTailer {
     if (!this.headLog) return [];
     this.reading ??= this.eachLog(pass, (file, size) => this.take(file, size)).finally(() => { this.reading = null; });
     await pass.wait(this.reading);
-    return this.found.splice(0);
+    const events = this.found.splice(0);
+    const unclaimed = this.peers && this.remoteReader() === this && [...this.pushes.values()].some((pending) => !pending.reader);
+    if (unclaimed && (await pass.wait(this.liveReader())) === this) {
+      for (const [event, pending] of this.pushes) {
+        if (pending.reader) continue;
+        pending.reader = this;
+        events.push(event);
+      }
+    }
+    return events;
   }
 
   /** Moves one log's offset to its end, and reads the lines it passed, if any. */
@@ -264,6 +360,10 @@ export class GitActivityTailer {
       if (!entry || entry.new_sha === NULL_SHA) continue;
       const classified = isHead ? classifyHeadEntry(entry) : classifyRemoteEntry(entry, branch);
       if (!classified) continue;
+      if (classified.kind === "push" && this.peers) {
+        this.pushes.set(classified, { shared: this.peers.size !== 1 || this.remoteReader() !== this });
+        continue;
+      }
       const commit = producesCommit(classified.kind) ? (await describeCommit(this.run, this.root, classified.new_sha)) ?? undefined : undefined;
       this.found.push({ ...classified, ...(commit ? { commit } : {}) });
     }

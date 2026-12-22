@@ -67,6 +67,98 @@ describe("GitActivityTailer", () => {
     return repo;
   };
 
+  test("a private reader hands over declined and buffered pushes without its local events", async () => {
+    const repo = repoWithOrigin();
+    const other = path.join(dir, "shared");
+    git(repo, "worktree", "add", "-q", "-b", "shared", other);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const reader = new GitActivityTailer(repo);
+    const next = new GitActivityTailer(other);
+    await reader.init(undefined, owners);
+    await next.init(undefined, owners);
+    git(repo, "push", "-q", "origin", "main");
+    const declined = await reader.poll();
+    expect(declined.map(e => e.kind)).toEqual(["push"]);
+    git(repo, "commit", "--allow-empty", "-qm", "private");
+    git(repo, "push", "-q", "origin", "main");
+    // The deadline wins, then the read finishes before the private reply.
+    let read!: Promise<unknown>;
+    class ExpiredPass extends GitActivityPass {
+      override async wait<T>(work: Promise<T>): Promise<undefined> { read = work; return undefined; }
+    }
+    expect(await reader.poll(new ExpiredPass())).toEqual([]);
+    await read;
+    reader.release(owners);
+    const handed = await next.poll();
+    expect(handed.map(e => e.kind)).toEqual(["push", "push"]);
+    expect(handed[0]).toEqual(declined[0]);
+    expect(handed[1].old_sha).toBe(handed[0].new_sha);
+    expect(next.conversationFor(handed[0], ["shared"])).toBeUndefined();
+    expect(await next.poll()).toEqual([]);
+    next.finishDelivery(handed, false);
+    const retry = await next.poll();
+    expect(retry).toEqual(handed);
+    next.finishDelivery(retry, true);
+    expect(await next.poll()).toEqual([]);
+  });
+
+  test("a removed worktree gives up the shared log before its pushes are sent", async () => {
+    const repo = repoWithOrigin();
+    const gone = path.join(dir, "gone");
+    git(repo, "worktree", "add", "-q", "-b", "gone", gone);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const first = new GitActivityTailer(gone);
+    const live = new GitActivityTailer(repo);
+    await first.init(undefined, owners);
+    await live.init(undefined, owners);
+    git(repo, "worktree", "remove", "--force", gone);
+    git(repo, "commit", "--allow-empty", "-qm", "after");
+    git(repo, "push", "-q", "origin", "main");
+    expect(await first.poll()).toEqual([]);
+    const events = await live.poll();
+    expect(events.map(e => e.kind)).toEqual(["commit", "push"]);
+    live.finishDelivery(events, true);
+    git(repo, "commit", "--allow-empty", "-qm", "later");
+    git(repo, "push", "-q", "origin", "main");
+    expect((await live.poll()).map(e => e.kind)).toEqual(["commit", "push"]);
+    // The sweep drops the removed worktree after the log has a new owner.
+    live.release(owners);
+    const back = new GitActivityTailer(repo);
+    await back.init(undefined, owners);
+    first.release(owners);
+    expect([...owners.values()].map(peers => [...peers])).toEqual([[back]]);
+  });
+
+  test("linked worktrees report a shared push once and keep local commits separate", async () => {
+    const repo = repoWithOrigin();
+    const other = path.join(dir, "other");
+    git(repo, "worktree", "add", "-q", "-b", "other", other);
+    const owners = new Map<string, Set<GitActivityTailer>>();
+    const a = new GitActivityTailer(repo);
+    const b = new GitActivityTailer(other);
+    await a.init(undefined, owners);
+    await b.init(undefined, owners);
+    git(other, "commit", "--allow-empty", "-qm", "local");
+    git(other, "push", "-q", "origin", "other");
+    const [shared] = await a.poll();
+    expect(shared.kind).toBe("push");
+    expect(a.conversationFor(shared, ["first"])).toBeUndefined();
+    a.finishDelivery([shared], true);
+    const local = await b.poll();
+    expect(local.map(e => e.kind)).toEqual(["commit"]);
+    expect(b.conversationFor(local[0], ["second"])).toBe("second");
+    a.release(owners);
+    expect(await b.poll()).toEqual([]);
+    git(other, "commit", "--allow-empty", "-qm", "second");
+    git(other, "push", "-q", "origin", "other");
+    const solo = await b.poll();
+    expect(solo.map(e => e.kind)).toEqual(["commit", "push"]);
+    expect(b.conversationFor(solo[1], ["second"])).toBe("second");
+    expect(b.conversationFor(solo[1], ["second", "third"])).toBeUndefined();
+    b.release(owners);
+    expect(owners.size).toBe(0);
+  });
+
   test("reports only what happens after it starts, with the commit described", async () => {
     const repo = path.join(dir, "repo");
     fs.mkdirSync(repo);

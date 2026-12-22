@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CHAIN_DEPTH_CAP, STALE_INDEX_LOCK_MS, chainHead, createTurnSnapshot, diffSnapshots, listChain, snapshotStateDir } from "./treeSnapshot.js";
+import { CHAIN_DEPTH_CAP, STALE_INDEX_LOCK_MS, chainHead, createTurnSnapshot, runSnapshot, diffSnapshots, listChain, snapshotStateDir } from "./treeSnapshot.js";
 import { restoreWipSnapshot, pushWipSnapshot } from "./wipSnapshot.js";
 
 const tmps: string[] = [];
@@ -37,6 +37,26 @@ function repo(): { cwd: string; remote: string } {
   git(cwd, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
   return { cwd, remote: "origin" };
 }
+
+test("a prompt snapshot starts at once beside a full sweep and slow turn snapshots", async () => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const started: string[] = [];
+  const hold = (key: string, sweep = false) => runSnapshot(key, async () => { started.push(key); await held; }, sweep);
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+  const jobs = ["a", "b", "c"].map(key => hold(key, true));
+  await settle();
+  jobs.push(...["turn1", "turn2", "turn3"].map(key => hold(key)));
+  await settle();
+  jobs.push(hold("prompt"));
+  try {
+    await settle();
+    expect(started).toEqual(["a", "b", "turn1", "turn2", "turn3", "prompt"]);
+  } finally {
+    release();
+    await Promise.all(jobs);
+  }
+});
 
 describe("createTurnSnapshot", () => {
   test("a directory inside .git has no working tree: null, without running add", async () => {
