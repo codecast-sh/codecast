@@ -166,10 +166,12 @@ async function followerDoes(press: () => Promise<unknown>, answer: () => unknown
 describe("Delete now pressed in a follower window", () => {
   const press = (outcome: unknown) => followerDoes(() => settledDeleteNow(st(), ID), () => outcome);
   // The same store, reset to the host's side: the follower's paint arrives as a mut, and its settle as a gesture.
-  const hostHears = ({ muts, settle }: Followed) => {
+  // The two travel on their own channels, so the settle can arrive after the muts or between the paint and the refusal.
+  const hostHears = ({ muts, settle }: Followed, order: "muts first" | "settle second" = "muts first") => {
     baseline();
-    for (const m of muts.filter((x) => x.type === "mut")) applyMutAsHost(m.updates);
-    if (settle) st().applyGestureBridge(settle as any);
+    const heard: Array<() => void> = muts.filter((x) => x.type === "mut").map((m) => () => applyMutAsHost(m.updates));
+    if (settle) heard.splice(order === "muts first" ? heard.length : 1, 0, () => st().applyGestureBridge(settle as any));
+    for (const hear of heard) hear();
   };
   beforeEach(baseline);
 
@@ -177,9 +179,15 @@ describe("Delete now pressed in a follower window", () => {
     const heard = await press({ status: "busy" });
     expect(heard.settle).toBeDefined();
     baseline();
-    for (const m of heard.muts.filter((x) => x.type === "mut")) applyMutAsHost(m.updates);
+    applyMutAsHost(heard.muts.find((x) => x.type === "mut").updates);
     expect(st().temporarySessions[ID].phase).toBe("expired");
     expect(lockKeys().length).toBeGreaterThan(0);
+  });
+
+  it("a refusal in a window that holds no row for it sends the host nothing", async () => {
+    useInboxStore.setState({ temporarySessions: {}, pending: {} } as any);
+    const heard = await followerDoes(() => st().deleteTemporaryNow(ID), () => ({ status: "busy" }));
+    expect(heard.muts.filter((x) => x.type === "mut")).toEqual([]);
   });
 
   it("busy: the host's session is back on its clock after the server's next pushes, with no lock left", async () => {
@@ -194,6 +202,21 @@ describe("Delete now pressed in a follower window", () => {
     hostHears(await press({ status: "permanent", reason: "plan" }));
     pushAll([row({ phase: "permanent", permanent_reason: "plan" })], null);
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "permanent", permanent_reason: "plan" });
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(lockKeys()).toEqual([]);
+  });
+
+  // The server writes nothing for a busy answer and an active row carries no clock, so no push may ever come to correct the host.
+  for (const order of ["muts first", "settle second"] as const) it(`busy: the host takes the refusal from the follower itself, before any push (${order})`, async () => {
+    hostHears(await press({ status: "busy" }), order);
+    expect(st().temporarySessions[ID]).toEqual(row());
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(lockKeys()).toEqual([]);
+  });
+
+  for (const order of ["muts first", "settle second"] as const) it(`permanent: the host shows the notice before any push (${order})`, async () => {
+    hostHears(await press({ status: "permanent", reason: "plan" }), order);
+    expect(st().temporarySessions[ID]).toEqual(row({ phase: "permanent", permanent_reason: "plan" }));
     expect(hiddenAt()).toEqual({ session: null, conversation: null });
     expect(lockKeys()).toEqual([]);
   });

@@ -25,6 +25,18 @@ import { TEAM_FEATURE_CATALOG } from "./teamFeatureRule";
 /** The temporary-session writes that paint a whole row (or the idle limit), which the engine's rollback does not tee back to the host (store temporarySlice). */
 const TEMPORARY_ROW_ACTIONS: ReadonlySet<string> = new Set(["markTemporary", "keepTemporary", "dismissTemporaryNotice", "setTemporaryIdle"]);
 
+/** The server refused Delete now and this window took its paint back: tell the host, which holds the paint this window mirrored to it.
+ *  A busy answer writes nothing on the server and an active row carries no clock, so no push may ever come to correct the host. The
+ *  painted fields go as a rollback, which releases the host's locks on them, and the row goes whole for what no lock covers. */
+function offerDeleteNowRefusal(action: string, id: string, before: ReturnType<typeof useInboxStore.getState>): void {
+  const painted = before.temporarySessions[id];
+  // Nothing was taken back here (a replay in a window that never painted, or that has no row yet): the host is not told of a row.
+  if (!painted || painted === useInboxStore.getState().temporarySessions[id]) return;
+  offerRollbackToHost(action, "temporarySessions", "phase", { [id]: painted });
+  for (const key of ["sessions", "conversations"] as const) offerRollbackToHost(action, key, "temporary_expired_at", { [id]: before[key][id] });
+  offerRowsToHost(action, "temporarySessions", [id]);
+}
+
 /** The args of one `dispatch:dispatch` mutation call. */
 export type DispatchCallArgs = {
   action: string;
@@ -73,7 +85,11 @@ export function makeDispatchBinding(
         // settle on whatever the server answers since (store settleAckedLocks).
         if ((action === "applySessionOwners" || action === "answerDecision" || PRIORITY_ACTIONS.has(action)) && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
         if (action === "keepTemporary" && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
-        if (action === "deleteTemporaryNow") settleDeleteNowAnswer(useInboxStore.getState(), args?.[0], res, lockIds);
+        if (action === "deleteTemporaryNow") {
+          const before = useInboxStore.getState();
+          settleDeleteNowAnswer(before, args?.[0], res, lockIds);
+          if (res?.status === "busy" || res?.status === "permanent") offerDeleteNowRefusal(action, args?.[0], before);
+        }
         return res;
       },
       (err) => { settle({ err }); throw err; },
