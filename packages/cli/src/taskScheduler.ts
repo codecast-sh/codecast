@@ -16,8 +16,7 @@ import { launchTokenLedger } from "./launchToken.js";
 import type { Config } from "./config/types.js";
 import type { AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { markClaudeSessionLive } from "./ccLiveGate.js";
-import { buildRunScript, prepareRunLaunch, type PreparedRunLaunch } from "./triggerRunLaunch.js";
-export { buildRunLaunch, buildRunScript } from "./triggerRunLaunch.js";
+import type { PreparedRunLaunch } from "./triggerRunLaunch.js";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
 import { describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
@@ -343,6 +342,8 @@ export class TaskScheduler {
     // The agent, its flags and the account it runs on are settled before anything is written: a run that cannot be
     // launched as the trigger asks fails here, on the trigger's log, and starts on nothing else.
     let launched: PreparedRunLaunch;
+    // Loaded here: the daemon's boot graph does not hold the client table's launch builders.
+    const { buildRunScript, prepareRunLaunch } = await import("./triggerRunLaunch.js");
     try {
       launched = await prepareRunLaunch(task, this.config, definition, (msg) => this.log(msg, "warn"));
     } catch (err) {

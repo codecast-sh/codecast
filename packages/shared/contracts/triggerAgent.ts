@@ -99,13 +99,26 @@ export function triggerAgentNotes(choice: { agent_type?: string | null; agent_de
   const support = TRIGGER_CLIENT_SUPPORT[client];
   const notes: string[] = [];
   if (!support.sessionIdUpFront) {
-    notes.push(`a ${client} run is linked to this trigger once its session syncs, and one parked at a usage limit starts over at its next firing instead of resuming`);
+    notes.push(`the ${client} run is linked to this trigger once its session syncs, and one parked at a usage limit starts over at its next firing instead of resuming`);
   }
   if (choice.agent_definition) {
     if (!support.definitionTools) notes.push(`${client} takes no tool allowlist or denylist, so the definition's tool policy does not apply`);
     if (!support.definitionPrompt) notes.push(`${client} has no system prompt flag, so the definition's prompt does not apply`);
   }
   return notes;
+}
+
+/** The pin a trigger's runs launch on, as a short phrase: "account work", "profile claude-go", or undefined. */
+export function triggerPinLabel(t: { cc_account?: string | null; claude_profile?: string | null }): string | undefined {
+  return t.cc_account ? `account ${t.cc_account}` : t.claude_profile ? `profile ${t.claude_profile}` : undefined;
+}
+
+/** The agent a trigger's spawned runs start, for a row or a line: the client and its model, the definition that
+ *  picks it when the trigger names none, and the pin. "claude/default", "opencode/default", "as scout/default". */
+export function triggerAgentLabel(t: { agent_type?: string | null; model?: string | null; agent_definition?: string | null; cc_account?: string | null; claude_profile?: string | null }): string {
+  const agent = t.agent_type || (t.agent_definition ? `as ${t.agent_definition}` : "claude");
+  const pin = triggerPinLabel(t);
+  return `${agent}/${t.model || "default"}${pin ? ` (${pin})` : ""}`;
 }
 
 /** The sentence a pin the machine cannot honor fails a run with. */

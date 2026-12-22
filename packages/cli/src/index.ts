@@ -130,6 +130,8 @@ import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchP
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, usageKeyCommand, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
+import { triggerAgentLabel } from "@codecast/shared/contracts/triggerAgent";
+import { TRIGGER_AGENT_HELP, checkTriggerAgent, liveTriggerAgentDeps } from "./triggerAgentCli.js";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
 /** Parallel agents for plan orchestrate and autopilot when no --max is given and no subagent cap is configured (0 = no limit is not a wave size). */
 const ORCHESTRATE_DEFAULT_MAX = 3;
@@ -16139,7 +16141,9 @@ withMessageEventOptions(trigger.command("add"))
   .option("--project <ref>", "A codecast project this trigger feeds (short id, id or title substring): each run is a turn in the project's main session, found at the firing, and pausing the project pauses it. With --spawn, runs start fresh sessions instead. A path here is read as --project-path")
   .option("--project-path <path>", "Project path for agent cwd")
   .option("--device <name>", "Machine whose daemon runs this trigger (device id prefix, label or hostname, e.g. studio). Default: this machine. Runs wait while it is offline")
-  .option("--agent <type>", "Agent type: claude (default) or codex", "claude")
+  .option("--agent <type>", TRIGGER_AGENT_HELP)
+  .option("--account <name>", "Run on this saved Claude account (cast accounts ls), claude only. A machine that no longer has it fails the run on the trigger's log. A run never starts on another account")
+  .option("--profile <id>", "Run under this Claude provider profile, claude only. Same rule as --account: a profile the machine lacks fails the run")
   .option("--as <definition>", "Spawned runs launch as this agent definition (cast agent ls): model, effort, tools and prompt")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id). Default: the agent's saved default. Ignored by runs that inject into a session.")
   .option("--max-runtime <duration>", "Max runtime (default: 10m)")
@@ -16185,6 +16189,11 @@ Examples:
       process.exit(1);
     }
     const precheckMode = options.precheckMode !== undefined ? parsePrecheckMode(options.precheckMode) : undefined;
+    const agentChoice = await checkTriggerAgent(options, (line) => console.error(line), liveTriggerAgentDeps());
+    if (agentChoice.error) {
+      console.error(agentChoice.error);
+      process.exit(1);
+    }
     if (options.precheck && options.on) {
       console.error("--precheck gates scheduled runs (--in, --every); an --on trigger fires on its event and never runs it. Drop one of them.");
       process.exit(1);
@@ -16366,7 +16375,9 @@ Examples:
           created_by_session_ref: parentRef,
           target_conversation_id,
           project_path: options.projectPath || getRealCwd(),
-          agent_type: options.agent,
+          agent_type: agentChoice.agent,
+          cc_account: options.account || undefined,
+          claude_profile: options.profile || undefined,
           model: options.model,
           agent_definition: options.as || undefined,
           // Bind the task to one machine: only that device's scheduler
@@ -16430,7 +16441,7 @@ function triggerScheduleText(t: any): string {
 /** Where a trigger's runs go: into its bound session, or a fresh agent on its model. */
 function triggerRunsIn(t: any): string {
   if (t.project_id && !t.project_spawn) return "project main session";
-  return t.originating_conversation_id ? "inline" : `${t.agent_type || "claude"}/${t.model || "default"}`;
+  return t.originating_conversation_id ? "inline" : triggerAgentLabel(t);
 }
 
 trigger
@@ -16686,7 +16697,9 @@ withMessageEventOptions(trigger.command("update"))
   .option("--project-path <path>", "Project path for agent cwd")
   .addOption(new Option("--project <path>").hideHelp())
   .option("--device <name>", "Move the trigger to another machine of yours (device id prefix, label or hostname): its daemon runs it from the next firing, with the same id and history")
-  .option("--agent <type>", "Agent type: claude or codex")
+  .option("--agent <type>", TRIGGER_AGENT_HELP)
+  .option("--account <name>", "Run on this saved Claude account (claude only); \"\" removes the pin")
+  .option("--profile <id>", "Run under this Claude provider profile (claude only); \"\" removes the pin")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id); 'default' clears the pin")
   .option("--max-runtime <duration>", "Max runtime (e.g., 10m)")
   .option("--precheck <command>", "Shell gate run before each scheduled or recurring run; exit 0 runs the trigger. Pass \"\" to remove the gate.")
@@ -16765,6 +16778,8 @@ withMessageEventOptions(trigger.command("update"))
     else if (options.mode !== undefined) body.mode = options.mode;
     if ((options.projectPath ?? options.project) !== undefined) body.project_path = options.projectPath ?? options.project;
     if (options.agent !== undefined) body.agent_type = options.agent;
+    if (options.account !== undefined) body.cc_account = options.account;
+    if (options.profile !== undefined) body.claude_profile = options.profile;
     if (options.model !== undefined) body.model = options.model;
     if (options.maxRuntime !== undefined) body.max_runtime_ms = parseDurationFlag("--max-runtime", options.maxRuntime);
     if (options.precheck !== undefined) body.precheck = options.precheck;
@@ -16792,7 +16807,7 @@ withMessageEventOptions(trigger.command("update"))
     }
 
     if (Object.keys(body).length === 1) {
-      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--model/--max-runtime/--precheck/--precheck-mode/--for/--spawn/--parent/--thread/--wake.");
+      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--account/--profile/--model/--max-runtime/--precheck/--precheck-mode/--for/--spawn/--parent/--thread/--wake.");
       process.exit(1);
     }
 

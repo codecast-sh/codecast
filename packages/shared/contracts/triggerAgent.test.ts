@@ -2,7 +2,9 @@ import { describe, expect, it } from "bun:test";
 import { LOCAL_AGENT_CLIENTS } from "./agentClients";
 import {
   TRIGGER_CLIENT_SUPPORT,
+  triggerAgentLabel,
   triggerAgentNotes,
+  triggerPinLabel,
   triggerAgentRefusal,
   triggerClientOf,
   triggerNeedsNewDaemon,
@@ -66,6 +68,17 @@ describe("triggerAgentNotes", () => {
     expect(notes).toContain("tool policy");
     expect(notes).toContain("prompt");
     expect(triggerAgentNotes({ agent_type: "pi", agent_definition: "reviewer" }).join(" ")).not.toContain("tool policy");
+  });
+});
+
+describe("triggerAgentLabel", () => {
+  it("names the client, the model and the pin", () => {
+    expect(triggerAgentLabel({})).toBe("claude/default");
+    expect(triggerAgentLabel({ agent_type: "opencode", model: "anthropic/claude-sonnet-4" })).toBe("opencode/anthropic/claude-sonnet-4");
+    expect(triggerAgentLabel({ agent_type: "claude", cc_account: "work" })).toBe("claude/default (account work)");
+    expect(triggerAgentLabel({ agent_type: "claude", claude_profile: "claude-go" })).toBe("claude/default (profile claude-go)");
+    expect(triggerAgentLabel({ agent_definition: "scout" })).toBe("as scout/default");
+    expect(triggerPinLabel({})).toBeUndefined();
   });
 });
 
