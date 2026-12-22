@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { getFunctionName } from "convex/server";
 import { convexTest } from "convex-test";
-import { internal } from "./_generated/api";
+import { hashToken } from "./apiTokens";
+import { api, internal } from "./_generated/api";
 import { autoSwitchCheck, throttleContinueCheck } from "./accountSwitch";
 import { makeFakeDb } from "./testDb";
 import schema from "./schema";
@@ -78,7 +80,7 @@ const MAC = "mac";
 
 afterEach(() => setSystemTime());
 
-function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?: number; stuck?: number; healthy?: boolean; loseFirstCommand?: boolean; checks?: number }) {
+function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?: number; stuck?: number; healthy?: boolean; loseFirstCommand?: boolean; loseAll?: boolean; checks?: number }) {
   let now = START;
   const usage = (percent: number) => ({
     fetched_at: now, session: { percent, resets_at: START + 3 * HOUR }, weekly: { percent, resets_at: START + 48 * HOUR },
@@ -123,14 +125,18 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
   const land = () => {
     const resumed: string[] = tables.pending_messages.filter((m) => !m.lost).map((m) => m.conversation_id);
     for (const cmd of tables.daemon_commands) {
+      if (cmd.executed_at || cmd.lost) continue;
       const args = JSON.parse(cmd.args);
       if (args.conversation_ids?.length) commands++;
-      if (o.loseFirstCommand && commands === 1) continue;
+      if (o.loseAll || (o.loseFirstCommand && commands === 1)) {
+        cmd.lost = true;
+        continue;
+      }
+      cmd.executed_at = now;
       for (const id of args.conversation_ids ?? []) resumed.push(id);
       const accounts = devices.find((d) => d.device_id === cmd.target_device_id)!.cc_accounts;
       if (args.profile) Object.assign(accounts, { active_email: `${args.profile}@x.com`, launch_profile: args.profile, active_since: now });
     }
-    tables.daemon_commands.length = 0;
     tables.pending_messages.length = 0;
     for (const id of resumed) sent[id] = (sent[id] ?? 0) + 1;
     // The newest sessions keep their original stop flag after delivery.
@@ -145,6 +151,10 @@ function fleet(o: { parks: Record<string, number>; spent?: string[]; codexParks?
       const job = queue.shift()!;
       now = Math.max(now, job.at);
       setSystemTime(new Date(now));
+      // Heartbeats close missed commands once the daemon can no longer take them.
+      for (const cmd of tables.daemon_commands) {
+        if (cmd.lost && now - cmd.created_at >= DAEMON_COMMAND_TTL_MS) Object.assign(cmd, { executed_at: now, error: "expired_ttl" });
+      }
       for (const d of devices) {
         d.last_seen = now;
         for (const p of [...d.cc_accounts.profiles, ...d.codex_accounts.profiles]) p.usage.fetched_at = now;
@@ -274,6 +284,38 @@ describe("a burst past the cap of one pass", () => {
 });
 
 describe("later recovery evidence", () => {
+  test("a heartbeat closes a missed restart and the next check replaces it once", async () => {
+    setSystemTime(new Date(START));
+    const w = await world(1, [0]);
+    const token = "recovery-test-token";
+    const check = () => w.check({ device_id: "host-0" });
+    const commands = () => w.t.run((ctx) => ctx.db.query("daemon_commands").collect());
+    const refresh = () => w.t.run(async (ctx) => {
+      for (const d of await ctx.db.query("devices").collect()) {
+        const usage = { fetched_at: Date.now(), session: { percent: 5, resets_at: START + 3 * HOUR } };
+        await ctx.db.patch(d._id, { last_seen: Date.now(), cc_accounts: {
+          ...d.cc_accounts!, profiles: [{ ...d.cc_accounts!.profiles[0], usage }],
+        } });
+      }
+    });
+    await w.t.run(async (ctx) => {
+      await ctx.db.insert("api_tokens", { user_id: w.user, token_hash: await hashToken(token), name: "cli", created_at: START, last_used_at: START });
+      const c = (await ctx.db.query("conversations").first())!;
+      await ctx.db.patch(c._id, { pending_api_error_at: START - HOUR });
+    });
+    await refresh();
+    await check();
+    expect(await commands()).toHaveLength(1);
+    for (const minutes of [30, 60]) {
+      setSystemTime(new Date(START + minutes * 60_000));
+      await refresh();
+      await w.t.mutation(api.users.daemonHeartbeat, { api_token: token, version: "1.1.376", platform: "linux", pid: 1, device_id: MAC });
+      expect((await commands()).at(-1)?.error).toBe("expired_ttl");
+      await check();
+      expect(await commands()).toHaveLength(2);
+    }
+  });
+
   for (const account of ["active", "alternate"]) test(`a model week resets on the ${account} account after a pass sent nothing`, async () => {
     const f = fleet({ parks: { host: 40 }, healthy: true, checks: 1 });
     for (const c of f.conversations.slice(0, 30)) {
@@ -324,6 +366,48 @@ describe("later recovery evidence", () => {
     f.wake(1.5);
     await f.run(2);
     expect(f.commands()).toBe(2);
+  });
+
+  for (const machine of [MAC, "host"]) {
+    test(`an expired restart on ${machine} retries at the next check before reset`, async () => {
+      const f = fleet({ parks: { [machine]: 1 }, healthy: true, loseFirstCommand: true, checks: 1 });
+      await f.run(0.25);
+      expect(f.stopped()).toBe(1);
+      f.wake(0.5);
+      await f.run(0.5);
+      expect(f.commands()).toBe(2);
+      expect(f.stopped()).toBe(0);
+      expect(f.queue).toHaveLength(0);
+    });
+
+    test(`repeated expiry on ${machine} gets just one retry before reset`, async () => {
+      const f = fleet({ parks: { [machine]: 1 }, healthy: true, loseAll: true, checks: 1 });
+      for (const hour of [0.5, 1, 2]) f.wake(hour);
+      await f.run(2);
+      expect(f.commands()).toBe(2);
+      expect(f.queue).toHaveLength(0);
+    });
+  }
+
+  for (const ask of [true, false]) test(`expired logins in ${ask ? "ask" : "resume"} mode leave no follow-ups`, async () => {
+    const f = fleet({ parks: { [MAC]: 40 }, healthy: true });
+    Object.assign(f.devices[0], { cc_auto_switch: false, cc_recovery_ask: ask, cc_auto_continue: true });
+    f.devices[0].cc_accounts.profiles[0].login_expired_at = START - HOUR;
+    for (const c of f.conversations) c.pending_api_error_kind = "auth";
+    await f.run(24);
+    expect(f.commands()).toBe(0);
+    expect(f.ran).toHaveLength(4);
+    expect(f.followUps()).toHaveLength(0);
+  });
+
+  test("expired logins leave room for limit parks on a healthy login", async () => {
+    const f = fleet({ parks: { [MAC]: 40 }, healthy: true });
+    Object.assign(f.devices[0], { cc_auto_switch: false, cc_recovery_ask: true, cc_auto_continue: true });
+    f.devices[0].cc_accounts.profiles[0].login_expired_at = START - HOUR;
+    for (const c of f.conversations.slice(0, 30)) c.pending_api_error_kind = "auth";
+    await f.run(2);
+    expect(f.stopped()).toBe(30);
+    expect(f.queue).toHaveLength(0);
   });
 
   test("a lost restart can retry after the recorded reset even with a fresh window on the meter", async () => {

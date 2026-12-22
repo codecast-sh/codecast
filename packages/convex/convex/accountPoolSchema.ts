@@ -81,6 +81,7 @@ export const accountPoolTables = {
     // Skipped rows yield their place only for the current set of follow-ups.
     turns: v.optional(v.array(v.object({
       id: v.id("conversations"), at: v.number(), skipped: v.optional(v.boolean()),
+      command_id: v.optional(v.id("daemon_commands")),
       account: v.optional(v.string()), reset_at: v.optional(v.number()),
     }))),
   }).index("by_user_device", ["user_id", "device_id"]),

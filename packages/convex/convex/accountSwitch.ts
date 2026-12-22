@@ -74,7 +74,7 @@ import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
-import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns } from "./lib/recoveryPass";
+import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, type RecoveryDelivery } from "./lib/recoveryPass";
 import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
@@ -1240,7 +1240,7 @@ async function continueLimitParks(
   ctx: { db: any; scheduler: { runAt: (at: number, fn: any, args: any) => Promise<any> } },
   userId: Id<"users">,
   input: { blocked: Doc<"conversations">[]; online: Doc<"devices">[]; primary: Doc<"devices">; now: number },
-): Promise<{ restarted: number; sentIds: Id<"conversations">[]; probe: ReturnType<typeof pickLimitProbe>; throttle_check_at?: number }> {
+): Promise<RecoveryDelivery & { restarted: number; probe: ReturnType<typeof pickLimitProbe>; throttle_check_at?: number }> {
   const { blocked, online, primary, now } = input;
   const picked = blocked.length > 1 ? pickLimitProbe(blocked, now) : null;
   const probe = picked && { ...picked, staged: blocked.map((c) => c._id) };
@@ -1255,10 +1255,10 @@ async function continueLimitParks(
     now,
     continueClientIds: limitContinueClientIds(sending, bucket),
   });
-  if (!probe) return { restarted: res.restarted, sentIds: res.sentIds, probe: null };
+  if (!probe) return { ...res, probe: null };
   const at = now + THROTTLE_CONTINUE_SPACING_MS;
   await ctx.scheduler.runAt(at, internal.accountSwitch.throttleContinueCheck, { user_id: userId });
-  return { restarted: res.restarted, sentIds: res.sentIds, probe, throttle_check_at: at };
+  return { ...res, probe, throttle_check_at: at };
 }
 
 export const throttleContinueCheck = internalMutation({
@@ -1321,7 +1321,7 @@ export const throttleContinueCheck = internalMutation({
         now,
         continueClientIds: limitContinueClientIds(step.batch, probe.bucket),
       });
-      await turns.record(ctx, uncapped, step.batch, res.sentIds);
+      await turns.record(ctx, uncapped, step.batch, res);
       if (step.remaining > 0) {
         const at = now + THROTTLE_CONTINUE_SPACING_MS;
         await book(at);
@@ -1840,9 +1840,14 @@ export const autoSwitchCheck = internalMutation({
     const activeProfile = activeProfiles.find((p) => p.email && p.email === activeEmail);
     const codex = primary.codex_accounts;
     const turns = recoveryTurns(pass, now, activeProfile, codex?.profiles.find((p) => p.email === codex.active_email));
-    const { taken, left } = capPass(listed.blocked.filter((c) => actable(c) && turns.eligible(c, args.sweep_at)), MAX_REVIVE);
-    const recordContinue = (rows: Doc<"conversations">[], res: { probe: { conversation_id: string } | null; sentIds: Id<"conversations">[] }) =>
-      turns.record(ctx, listed.blocked, res.probe ? rows.filter((c) => c._id === res.probe?.conversation_id) : rows, res.sentIds);
+    const parks = listed.blocked.filter(actable);
+    // A dead login needs a switch. Leave those slots for sessions we can resume.
+    const auth = parks.filter((c) => c.pending_api_error_kind === "auth");
+    const dead = !allowSwitch && splitAuthParks(auth, primary, attempts, now).dead.length;
+    const candidates = dead ? parks.filter((c) => c.pending_api_error_kind !== "auth") : parks;
+    const { taken, left } = capPass(await turns.candidates(ctx, candidates, args.sweep_at), MAX_REVIVE);
+    const recordContinue = (rows: Doc<"conversations">[], res: RecoveryDelivery & { probe: { conversation_id: string } | null }) =>
+      turns.record(ctx, listed.blocked, res.probe ? rows.filter((c) => c._id === res.probe?.conversation_id) : rows, res);
     const blocked = [...taken, ...[...parents, ...stations].filter(actable)];
     const limitBlocked = blocked.filter((c) => c.pending_api_error_kind === "limit");
     // A park is evidence about the account the session RAN on, and a Codex
@@ -1873,7 +1878,7 @@ export const autoSwitchCheck = internalMutation({
       else minority.push(park);
     }
     const pinned = allowSwitch ? await pinModelLimitParks(ctx, args.user_id, { parks: minority, online, primary, now }) : [];
-    await turns.record(ctx, listed.blocked, minority.map((p) => p.conv), pinned.map((p) => p.conversation_id));
+    await turns.record(ctx, listed.blocked, minority.map((p) => p.conv), { sentIds: pinned.map((p) => p.conversation_id) });
     const authParks = blocked.filter((c) => c.pending_api_error_kind === "auth");
     const { restart: authRestart, dead: authDead } = splitAuthParks(
       authParks,
@@ -1898,7 +1903,7 @@ export const autoSwitchCheck = internalMutation({
         state = { ...state, exhausted_at: undefined, last_decision: staleAsk ? undefined : state.last_decision };
         await ctx.db.patch(primary._id, { cc_auto_switch_state: state });
       }
-      if (left) await bookRecheck(now + AUTO_SWITCH_COOLDOWN_MS + 5_000, followUp);
+      if (left && minority.length) await bookRecheck(now + AUTO_SWITCH_COOLDOWN_MS + 5_000, followUp);
       return pinned.length ? { acted: "model_pin", dismissed, pinned } : { acted: "nothing_blocked", dismissed };
     }
     // Auto mode switches on its own. A proposal left over from ask mode would
@@ -2151,7 +2156,7 @@ export const autoSwitchCheck = internalMutation({
         continueBlocked: true,
         now,
       });
-      await turns.record(ctx, listed.blocked, switched, res.sentIds, targetProfile);
+      await turns.record(ctx, listed.blocked, switched, res, targetProfile);
       await recordAction(
         `switch:${decision.profile}`,
         [...(outgoingProfile ? [outgoingProfile.name] : []), decision.profile],
