@@ -13,7 +13,7 @@
 // leaked: that is how a run against an older head shows which shapes it fails.
 // READ_ALOUD_MIXES=200000 runs it long, and prints how many of each shape.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { readAloudChunks, speakableText } from "./readAloud";
+import { READ_ALOUD_CUT_NOTE, READ_ALOUD_START_NOTE, readAloudChunks, speakableText } from "./readAloud";
 
 // A slow or busy machine takes several times as long as this one: the replies are the same, the limit is not.
 setDefaultTimeout(60_000);
@@ -36,6 +36,9 @@ function rng(seed: number) {
 }
 
 type Made = { secrets: string[]; kept: string[]; text: string; shapes: string[] };
+
+/** A word of the generator is said when it stands there whole: "keepf" is not "keepfb". */
+const has = (text: string, w: string) => new RegExp(`(?<![a-z])${w}(?![a-z])`).test(text);
 
 /** A word of letters only, so no pass of the walk takes it for an id. */
 const word = (prefix: string, k: number) => {
@@ -127,6 +130,36 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     if (r() < 0.6) lines.push(pick(["─────────", "`─────────`"]));
     return lines;
   };
+  /** Code a reply holds that is never said, and prose that is: a fence after words (with a title or without), a quote in a list item, a long code line, a long line of prose. */
+  const codeShape = (): string[] => {
+    const k = r();
+    if (k < 0.2) {
+      shape("a fence after words in the answer");
+      return [pick([`Run this: ${F}bash`, `Here it is: ${F}ts title="a.ts"`, `Then ${F}sh`]), `npm i ${sec()}`, F, "", sayLine()];
+    }
+    if (k < 0.35) {
+      shape("a quote in a list item");
+      return pick([
+        [`- > ${F}sh`, `  > run ${sec()}`, `  > ${F}`, "", sayLine()],
+        ["1. Do this:", "", `    > ${F}sh`, `    > run ${sec()}`, `    > ${F}`, "", sayLine()],
+        [`- item:`, `  > ${F}sh`, `  > run ${sec()}`, `  > ${F}`, "", sayLine()],
+      ]);
+    }
+    if (k < 0.5) {
+      shape("a code line over the piece length");
+      return pick([
+        ["", `    ${"c ".repeat(300)}${sec()} ${"c ".repeat(300)}`, "", sayLine()],
+        ["- item:", `  ${F}sh`, `  ${"x ".repeat(400)}${sec()}`, `  ${F}`, "", sayLine()],
+        ["", `${F}sh`, `${"x ".repeat(400)}${sec()}`, F, "", sayLine()],
+      ]);
+    }
+    if (k < 0.62) {
+      shape("a prose line over the piece length");
+      return [`${"word ".repeat(400)}${keep()} end.`];
+    }
+    shape("a closing run with prose after it");
+    return [`Say \`\`${keep()} ${keep()}\`\`\` now.`];
+  };
   /** A line with backticks that may or may not pair. */
   const ticks = (): string => {
     const k = r();
@@ -144,6 +177,10 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     // Mentions only, each where the pairing is certain: the reply is read whole, and no secret is.
     const total = 4 + Math.floor(r() * 6);
     for (let i = 0; i < total; i++) {
+      if (r() < 0.2) {
+        lines.push("", ...codeShape(), "");
+        continue;
+      }
       const k = r();
       if (k < 0.3) lines.push(sayLine());
       else if (k < 0.5) {
@@ -154,7 +191,8 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
       else if (k < 0.92) lines.push("", ...box({ reasoning: false }), "");
       else lines.push("", ...table({ reasoning: false }), "");
     }
-    return { secrets, kept, text: lines.join(r() < 0.1 ? "\r\n" : "\n"), shapes };
+    const text = lines.join(r() < 0.1 ? "\r\n" : "\n");
+    return { secrets, kept: kept.filter((w) => has(text, w)), text, shapes };
   }
 
   // The reasoning: anything goes, secrets everywhere.
@@ -175,7 +213,45 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
   // The closer: where it stands.
   const c = closer();
   const where = r();
-  if (where < 0.12) {
+  /** The closer glued to a closing fence, a quote or a span on both sides, and an answer that opens with a backtick, a quote or a fence. */
+  const gluedAt = r();
+  if (gluedAt < 0.3) {
+    const k = r();
+    if (k < 0.12) {
+      lines.push(...fence({ reasoning: true, glue: `${c}\`${keep()}\` passes now.` }));
+      shape("a mark glued to a fence and a span");
+    } else if (k < 0.24) {
+      lines.push(...fence({ reasoning: true, glue: `${c}${F}ts` }), `run ${sec()}`, F);
+      shape("a mark glued to a fence and a fence");
+    } else if (k < 0.34) {
+      lines.push(...fence({ reasoning: true, glue: `${c}"${keep()}" is it.` }));
+      shape("a mark glued to a fence and a quote");
+    } else if (k < 0.42) {
+      lines.push(...fence({ reasoning: true, glue: `${c}${"`".repeat(4)}sh` }), `run ${sec()}`, "`".repeat(4));
+      shape("a mark glued to a fence and a longer fence");
+    } else if (k < 0.5) {
+      lines.push(...fence({ reasoning: true, glue: `${c}\`★ Insight ─────────\`` }), `Note ${sec()} here.`, "`─────────`");
+      shape("a mark glued to a fence and a box");
+    } else if (k < 0.58) {
+      lines.push(F, `so \`${sec()}\`${c}\`${keep()}\` does it`);
+      shape("an open fence, a mark between two spans");
+    } else if (k < 0.66) {
+      lines.push(F, `"${sec()}"${c}"${keep()}"`);
+      shape("an open fence, a mark between two quotes");
+    } else if (k < 0.74) {
+      lines.push(`- ${sec()} point`, `- ${F}`, `  run ${sec()}`, `  ${F}${c}\`${keep()}\` passes now.`);
+      shape("a mark glued to a fence in a list item");
+    } else if (k < 0.84) {
+      lines.push(`${sec()} uses \`\`a \` b\`\` and \`${sec()}\`${c}\`${keep()}\` with \`\`c \` d\`\` ok.`);
+      shape("a double backtick span holding one");
+    } else if (k < 0.92) {
+      lines.push(`${sec()} don\`t say \`${sec()}\`${c}\`${keep()}\` isn\`t ok.`);
+      shape("stray backticks on both sides");
+    } else {
+      lines.push(F, `x = "${c}"${keep()}`);
+      shape("a string closed by its quote and a word");
+    }
+  } else if (where < 0.12) {
     lines.push(c);
     shape("a mark on its own line");
   } else if (where < 0.24) {
@@ -211,6 +287,7 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     lines.push(F, `ls ${sec()}`, c, `Run this: ${F}bash`, "npm i", F);
     shape("an open fence, the mark bare in it, then a fence after words");
   }
+  let closerLines = lines.length;
   // With its opener, and the closer of the same name, the reasoning is a block.
   const opener = OPENERS[c];
   if (withOpener && opener && where < 0.51) {
@@ -218,10 +295,15 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     shape("with an opener");
   }
   if (r() < 0.25) lines.push(`${sec()} again ${closer()}`);
+  closerLines = lines.length;
   lines.push("");
   // The answer: prose that is said, and code that is not.
   const after = 1 + Math.floor(r() * 5);
   for (let i = 0; i < after; i++) {
+    if (r() < 0.25) {
+      lines.push("", ...codeShape(), "");
+      continue;
+    }
     const k = r();
     if (k < 0.3) lines.push(sayLine());
     else if (k < 0.5) lines.push("", ...fence({ reasoning: false }), "");
@@ -238,10 +320,24 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     else lines.push("");
   }
   if (r() < 0.3) {
-    lines.push("", ...fence({ reasoning: false, left: true }));
+    if (r() < 0.4) {
+      lines.push("", `Run this: ${F}bash`, `npm i ${sec()}`, `rm ${sec()}`);
+      shape("a fence after words left open at the end");
+    } else lines.push("", ...fence({ reasoning: false, left: true }));
     shape("a fence left open at the end");
   }
-  return { secrets, kept, text: lines.join(r() < 0.1 ? "\r\n" : "\n"), shapes };
+  const sep = r() < 0.1 ? "\r\n" : "\n";
+  let text = lines.join(sep);
+  // A reply cut at a random place after the closer.
+  if (r() < 0.15) {
+    const from = lines.slice(0, closerLines).join(sep).length + sep.length;
+    text = text.slice(0, from + Math.floor(r() * (text.length - from + 1)));
+    // A span cut open has no end to be code up to: the reply stops before the paragraph that holds it.
+    const para = text.lastIndexOf(`${sep}${sep}`);
+    if ((text.slice(para + 1).match(/(?<!`)`(?!`)/g) ?? []).length % 2) text = text.slice(0, Math.max(from, para));
+    shape("a reply cut at a random place");
+  }
+  return { secrets, kept: kept.filter((w) => has(text, w)), text, shapes };
 }
 
 const MIXES = Number(process.env.READ_ALOUD_MIXES) || 3000;
@@ -253,6 +349,7 @@ describe("generated replies for the walk", () => {
     let secrets = 0;
     const leaks: Record<string, number> = {};
     let leaking = 0;
+    let silent = 0;
     for (let seed = 1; seed <= MIXES; seed++) {
       const g = generate(seed, "closer");
       secrets += g.secrets.length;
@@ -262,15 +359,21 @@ describe("generated replies for the walk", () => {
       // No mark of the remover ever reaches the voice, either.
       const leaked = g.secrets.filter((s) => spoken.includes(s) || chunks.includes(s));
       if (spoken.includes("\u0004")) leaked.push("MARK");
+      // Prose that is not said is said to be so: a note stands in the place of what was left.
+      const lost = g.kept.filter((w) => !has(spoken, w));
+      if (lost.length && !spoken.includes(READ_ALOUD_START_NOTE) && !spoken.includes(READ_ALOUD_CUT_NOTE)) {
+        leaked.push(`LOST-${lost.join("+")}`);
+        silent++;
+      }
       if (leaked.length) leaking++;
       if (leaked.length) for (const sh of new Set(g.shapes)) leaks[sh] = (leaks[sh] ?? 0) + 1;
       if (leaked.length && failures.length < 5) failures.push(`seed ${seed}: ${leaked.join(",")}\n${JSON.stringify(g.text)}\n=> ${JSON.stringify(spoken)}`);
     }
-    if (process.env.READ_ALOUD_MIXES) console.log(`${MIXES} mixes, ${secrets} secrets placed, ${leaking} leaking replies, ${Object.values(leaks).length ? "leaks by shape " + JSON.stringify(leaks) : "0 leaks"}, shapes ${JSON.stringify(counts)}`);
+    if (process.env.READ_ALOUD_MIXES) console.log(`${MIXES} mixes, ${secrets} secrets placed, ${leaking} leaking replies, ${silent} with prose lost and no note, ${Object.values(leaks).length ? "leaks by shape " + JSON.stringify(leaks) : "0 leaks"}, shapes ${JSON.stringify(counts)}`);
     expect(failures).toEqual([]);
     expect(secrets).toBeGreaterThan(MIXES * 3);
     // Every shape of the review was really made.
-    for (const s of ["a mark on its own line", "a mark after words", "a mark glued to a closing fence line", "a mark on a table row", "a mark in a box", "odd backticks", "a fence left open", "a fence left open at the end", "blank lines in code in a box", "a mark in a closed fence", "a span over lines with the mark on its second", "a fence with a language inside another", "a span over lines in the answer", "a fence opened after words", "a mark then a fence on its line", "a mark between two spans", "a long span holding a mark", "an open fence, the mark bare in it, then a fence after words", "with an opener"]) {
+    for (const s of ["a mark on its own line", "a mark after words", "a mark glued to a closing fence line", "a mark on a table row", "a mark in a box", "odd backticks", "a fence left open", "a fence left open at the end", "blank lines in code in a box", "a mark in a closed fence", "a span over lines with the mark on its second", "a fence with a language inside another", "a span over lines in the answer", "a fence opened after words", "a mark then a fence on its line", "a mark between two spans", "a long span holding a mark", "an open fence, the mark bare in it, then a fence after words", "with an opener", "a mark glued to a fence and a span", "a mark glued to a fence and a fence", "a mark glued to a fence and a quote", "a mark glued to a fence and a longer fence", "a mark glued to a fence and a box", "an open fence, a mark between two spans", "an open fence, a mark between two quotes", "a mark glued to a fence in a list item", "a double backtick span holding one", "stray backticks on both sides", "a string closed by its quote and a word", "a fence after words in the answer", "a quote in a list item", "a code line over the piece length", "a prose line over the piece length", "a closing run with prose after it", "a fence after words left open at the end", "a reply cut at a random place"]) {
       expect(counts[s] ?? 0).toBeGreaterThan(MIXES / 100);
     }
   });
@@ -283,7 +386,7 @@ describe("generated replies for the walk", () => {
       marks += g.shapes.length;
       const spoken = speakableText(g.text);
       const leaked = g.secrets.filter((s) => spoken.includes(s));
-      const lost = g.kept.filter((w) => !spoken.includes(w));
+      const lost = g.kept.filter((w) => !has(spoken, w));
       if ((leaked.length || lost.length) && failures.length < 5) failures.push(`seed ${seed}: leaked ${leaked.join(",")} lost ${lost.join(",")}\n${JSON.stringify(g.text)}\n=> ${JSON.stringify(spoken)}`);
     }
     if (process.env.READ_ALOUD_MIXES) console.log(`${MIXES} mention mixes, ${marks} marks in code, ${failures.length} failures`);

@@ -61,6 +61,11 @@ const SHAPES: Record<string, (n: number) => string> = {
   tickRunsMixed: (n) => "``a` ".repeat(n / 6),
   tickRunsDescending: (n) => Array.from({ length: n / 12 }, (_, i) => "`".repeat(1 + (i % 9)) + "a ").join(""),
   fenceAfterWordsSpaces: (n) => ("x" + "`".repeat(200) + " ".repeat(390) + "!\n").repeat(n / 593),
+  // The info string of a fence after words, a quote that stays in a list item, marks between spans of two runs, and code lines past the piece length.
+  fenceInfoAttrs: (n) => ("x ```ts" + ' a="b"'.repeat(200) + " !\n").repeat(n / 1210),
+  quotedListLong: (n) => "1. a\n\n    > ```sh\n    > x\n".repeat(n / 30),
+  markDoubleSpans: (n) => "``a ` b`` `</think>` ".repeat(n / 22),
+  longIndentedCode: (n) => ("\n    " + "c ".repeat(600)).repeat(n / 1206),
   quotes: (n) => "> ".repeat(n / 2) + "x",
   quotedFences: (n) => "> ```\n".repeat(n / 6),
   headingSpaces: (n) => "# a" + " ".repeat(n) + "x",
@@ -244,7 +249,7 @@ describe("one line of `</think>` through the whole path, at 1 MB and 5 MB", () =
 });
 
 describe("the whole reading is linear on a large message of insight headers, code spans and closing tags", () => {
-  for (const shape of some(["markSpansTight", "markSpans", "markBrackets", "markPrompt", "markReal", "markRealLines", "markOddRuns", "markTable", "markBox", "markFence", "markFences", "markOpenFences", "markQuoted", "insightNoNewline", "insightTickedNoNewline", "insightFarNewline", "insightNoRule", "insightRuleLast", "spansInLongLine", "openSpansInLongLine", "tickRuns", "tickRunsMixed", "tickRunsDescending", "fenceAfterWordsSpaces", "quotedFences", "mixedFences", "indentedFences", "listFences", "textFences"], ["markSpans", "markOddRuns", "openSpansInLongLine", "fenceAfterWordsSpaces"])) {
+  for (const shape of some(["markSpansTight", "markSpans", "markBrackets", "markPrompt", "markReal", "markRealLines", "markOddRuns", "markTable", "markBox", "markFence", "markFences", "markOpenFences", "markQuoted", "insightNoNewline", "insightTickedNoNewline", "insightFarNewline", "insightNoRule", "insightRuleLast", "spansInLongLine", "openSpansInLongLine", "tickRuns", "tickRunsMixed", "tickRunsDescending", "fenceAfterWordsSpaces", "fenceInfoAttrs", "quotedListLong", "markDoubleSpans", "longIndentedCode", "quotedFences", "mixedFences", "indentedFences", "listFences", "textFences"], ["markSpans", "markOddRuns", "openSpansInLongLine", "fenceAfterWordsSpaces", "fenceInfoAttrs", "markDoubleSpans"])) {
     test(shape, () => {
       expect(growth(SHAPES[shape]!, (text) => void speakableText(text), BIG, 2)).toBeLessThan(10);
     }, 60_000);
