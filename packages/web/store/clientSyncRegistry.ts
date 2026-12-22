@@ -8,6 +8,7 @@ import { REPO_ICON_REPLICATION, REPO_ICON_SYNC_COLLECTIONS } from "./clientSyncR
 import { ORG_SYNC_COLLECTIONS } from "./clientSyncRegistry.org";
 import { POOL_SYNC_COLLECTIONS } from "./clientSyncRegistry.pool";
 import { RECAP_SYNC_COLLECTIONS } from "./clientSyncRegistry.recap";
+import { TEMPORARY_SYNC_COLLECTIONS } from "./clientSyncRegistry.temporary";
 import { SETTINGS_SYNC_SINGLETONS } from "./clientSyncRegistry.settings";
 import { DATA_SCOPE } from "./clientSyncRegistry.scope";
 import { thinPullRequestRow, thinTaskRow } from "../lib/detailRows";
@@ -353,6 +354,7 @@ export const CLIENT_SYNC_REGISTRY = {
   ...ORG_SYNC_COLLECTIONS,
   ...POOL_SYNC_COLLECTIONS,
   ...RECAP_SYNC_COLLECTIONS,
+  ...TEMPORARY_SYNC_COLLECTIONS,
   ...SETTINGS_SYNC_SINGLETONS,
   // The decision queue (cast decide). Answering is local-first: the action
   // flips status on the draft and the resolution fields ride the generic
@@ -2638,6 +2640,8 @@ export const REPLICATION_CLASSIFICATION: Record<ClientSyncStoreKey, "shared" | "
   wallet: "shared",
   myVoiceprint: "shared",
   myPhone: "shared",
+  temporarySettings: "shared",
+  temporarySessions: "shared",
   orgTree: "shared",
   viewerRoles: "shared",
   orgHealth: "shared",

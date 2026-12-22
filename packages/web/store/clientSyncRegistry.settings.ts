@@ -28,4 +28,14 @@ export const SETTINGS_SYNC_SINGLETONS = {
     sync: { kind: "singleton" },
     feeds: ["channels.linqInbound.myPhone"],
   },
+  // How long the person's temporary sessions may sit idle before they expire (sessionDelete.temporarySettings). One number,
+  // painted from the draft by the temporarySlice's setTemporaryIdle until its echo.
+  temporarySettings: {
+    writtenBy: ["sessionDelete"],
+    persistence: { kind: "meta", key: "temporarySettings" },
+    hydration: { phase: "deferred", merge: "fill" },
+    localFirst: true,
+    sync: { kind: "singleton" },
+    feeds: ["sessionDelete.temporarySettings"],
+  },
 } as const satisfies Record<string, ClientSyncRegistryEntry>;

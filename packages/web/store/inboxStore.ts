@@ -400,6 +400,7 @@ import { createRepoIconsSlice, type RepoIconsSliceActions } from "./repoIconsSli
 import { createProjectRepoLinksSlice, type ProjectRepoLinksSliceActions } from "./projectRepoLinksSlice";
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
+import { createTemporarySlice, startedTemporary, type TemporarySettingsState, type TemporarySliceActions } from "./temporarySlice";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
 import { createPrioritiesSlice, type PrioritiesSliceActions } from "./prioritiesSlice";
@@ -695,6 +696,8 @@ export type InboxSession = ToolBlockerRow & {
   _newProject?: boolean;
   // Local only: the composer's Ship it switch (components/FireAndForget).
   _fireAndForget?: boolean;
+  // Local only: the composer's Temporary switch (components/temporary); the create makes the session temporary.
+  _temporary?: boolean;
   // Local-only recovery metadata for a cross-agent continuation. The server
   // represents it as parent_conversation_id (not forked_from), but a stranded
   // stub must still reissue forkFromMessage with target_agent_type rather than
@@ -6578,7 +6581,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, TemporarySettingsState, TemporarySliceActions, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -11036,6 +11039,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   workQueue: null,
   myVoiceprint: null,
   myPhone: null,
+  temporarySettings: null,
   sessionMetricsAggregate: null,
   migrationCandidates: null,
   migrationBatches: null,
@@ -12970,7 +12974,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const cur = (s.sessions[stubId] || s.conversations[stubId]) as any;
     const agentType = cur?.agent_type || fallback?.agentType || defaultAgentType(s);
     if (isHostedAgentType(agentType)) {
-      return s.createSession({
+      return startedTemporary(s, cur, s.createSession({
         agent_type: agentType,
         session_id: stubId,
         ...(cur?._linkedObject?.type && cur?._linkedObject?.id ? { linked_object: cur._linkedObject } : {}),
@@ -12978,9 +12982,9 @@ const inboxStoreConfig = (set: any, get: any) => ({
         ...(fallback?.firstMessage
           ? { first_message: fallback.firstMessage.content, first_message_client_id: fallback.firstMessage.clientId }
           : {}),
-      });
+      }));
     }
-    return s.createSession(createOptionsFromStub(s, stubId, fallback));
+    return startedTemporary(s, cur, s.createSession(createOptionsFromStub(s, stubId, fallback)));
   },
 
   // Optimistic session creation, shared by every new-session entry point (the
@@ -16789,6 +16793,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // Settings › Voice and Settings › Phone (voiceSettingsSlice, phoneSettingsSlice).
   ...createVoiceSettingsSlice(),
   ...createPhoneSettingsSlice(),
+  ...createTemporarySlice(),
 
   // =====================
   // SELECTORS

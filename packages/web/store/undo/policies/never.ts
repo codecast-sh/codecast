@@ -237,6 +237,13 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   dismissThread: READ_STATE,
   writeSessionAck: READ_STATE,
   writeSessionUnread: READ_STATE,
+  // Temporary sessions (store/temporarySlice): each is the person's own call, put back by the opposite control or by the day of grace.
+  markTemporary: SETTINGS,
+  keepTemporary: SETTINGS,
+  deleteTemporaryNow: never("delete now: Keep, from Recently expired, brings the session back for a day; no other undo"),
+  dismissTemporaryNotice: READ_STATE,
+  setTemporaryIdle: SETTINGS,
+  setStubTemporary: DRAFT,
   handOffToPhone: never("handoff: a session queued for the phone is replaced by the next handoff, nothing here to take back"),
   updateClientDismissed: READ_STATE,
   markSessionSeen: READ_STATE,

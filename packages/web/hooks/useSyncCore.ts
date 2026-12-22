@@ -13,6 +13,7 @@ import { useSyncMentionDocs } from "./useSyncDocs";
 import { useSyncMentionPlans } from "./useSyncPlans";
 import { useSyncTeamShipFeeds } from "./useSessionShipState";
 import { useSyncDormantRunFeeds } from "./useSyncDormantRunFeeds";
+import { useSyncTemporarySessions } from "./useTemporarySessions";
 
 export type SyncCoreProfile = "web" | "mobile";
 
@@ -64,6 +65,8 @@ export function useSyncCore(profile: SyncCoreProfile): void {
   useSyncTeamShipFeeds();
   // The runs of sessions shipping outside the active team's run feed, so the rail's split reads their stage on every platform.
   useSyncDormantRunFeeds();
+  // The viewer's temporary sessions and their idle limit: the marker, the notice and the Recently expired view read them.
+  useSyncTemporarySessions();
 
   // eslint-disable-next-line no-restricted-syntax -- platform wake-source wiring
   useEffect(() => {

@@ -75,6 +75,8 @@ export type ComposeSliceState = {
   stampStubStart: (id: string, stamp: StartStamp) => void;
   /** The composer's Ship it switch on a new-session stub (local only). */
   setStubFireAndForget: (id: string, on: boolean) => void;
+  /** The composer's Temporary switch on a new-session stub (local only): the create makes the session temporary (startedTemporary). */
+  setStubTemporary: (id: string, on: boolean) => void;
 };
 
 type StubDraft = { sessions: Record<string, any>; conversations: Record<string, any> };
@@ -216,6 +218,12 @@ export function createComposeSlice(set: any, get: any): ComposeSliceState {
       if (!row || isConvexId(id)) return;
       if (on) row._fireAndForget = true;
       else delete row._fireAndForget;
+    }),
+    setStubTemporary: sync(function (this: StubDraft, id: string, on: boolean) {
+      const row = this.sessions[id];
+      if (!row || isConvexId(id)) return;
+      if (on) row._temporary = true;
+      else delete row._temporary;
     }),
   };
 }

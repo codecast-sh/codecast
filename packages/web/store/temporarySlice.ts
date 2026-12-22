@@ -1,0 +1,85 @@
+// Temporary sessions, the person's own controls (convex/sessionDelete.ts holds every rule: owner only, never a running agent, a day
+// of grace before the rows go). The one home is the `temporarySessions` collection, a row per session whatever its phase, and the
+// `temporarySettings` singleton for the idle limit. Each action paints the draft in the same tick and rides dispatch to the
+// side effect of the same name (convex/dispatchSettings.ts); a server refusal rolls the draft back.
+import { toast } from "sonner";
+import { tActive } from "@codecast/shared/i18n";
+import { asyncAction, isParkedDispatchError } from "./mutativeMiddleware";
+import { isConvexId } from "../lib/entityLinks";
+import { serverErrorText } from "../lib/errorCause";
+import { DEFAULT_TEMPORARY_IDLE_MS, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
+
+const GRACE_MS = 24 * 60 * 60_000;
+
+export type TemporarySettings = { idle_ms: number; default_idle_ms: number };
+
+/** The singleton the store holds itself (the `temporarySessions` collection slot is typed from the registry). */
+export type TemporarySettingsState = { temporarySettings: TemporarySettings | null };
+
+export type TemporarySliceState = {
+  temporarySessions: Record<string, TemporaryRow>;
+  temporarySettings: TemporarySettings | null;
+};
+
+export type TemporarySliceActions = {
+  /** Make a session of the person's own temporary. `id` must be the real conversation id: a stub waits (awaitConvexId) first. */
+  markTemporary: (id: string) => Promise<unknown>;
+  /** Keep: the session is an ordinary one from now on, whether it was idle or inside its day after expiry. */
+  keepTemporary: (id: string) => Promise<unknown>;
+  /** Delete now: hidden at once, its rows go a day later (Keep still works in that day). Rejects while its agent runs. */
+  deleteTemporaryNow: (id: string) => Promise<unknown>;
+  /** Dismiss the one-line notice of a session that turned ordinary by itself. */
+  dismissTemporaryNotice: (id: string) => Promise<unknown>;
+  /** How long a temporary session may sit idle before it expires. */
+  setTemporaryIdle: (idleMs: number) => Promise<unknown>;
+};
+
+type Draft = TemporarySliceState & { sessions: Record<string, any>; conversations: Record<string, any> };
+
+/** The conversation's own hiding (temporary_expired_at) on the rows the lists read, so a Keep or a Delete now moves the lists at once. */
+function setHidden(d: Draft, id: string, at: number | null) {
+  for (const table of [d.sessions, d.conversations]) if (table[id]) table[id].temporary_expired_at = at;
+}
+
+/** A new-session stub whose Temporary switch is on: once its create has a real conversation id, the session is marked temporary
+ *  (the server refuses one that is not private, which a session started here is not asked to be: the mark makes it private). A
+ *  create that never lands leaves an ordinary session, and a refusal says so. Returns `created` unchanged. */
+export function startedTemporary<T>(store: Pick<TemporarySliceActions, "markTemporary">, stub: { _temporary?: boolean } | undefined, created: Promise<T>): Promise<T> {
+  return stub?._temporary ? markWhenCreated(store, created) : created;
+}
+
+/** The same mark for a caller that holds the create's promise itself (the phone's sheet): once it resolves to a real id, mark it. */
+export function markWhenCreated<T>(store: Pick<TemporarySliceActions, "markTemporary">, created: Promise<T>): Promise<T> {
+  void created
+    .then((id) => (typeof id === "string" && isConvexId(id) ? store.markTemporary(id) : undefined))
+    .catch((error: unknown) => { if (!isParkedDispatchError(error)) toast.error(tActive("Could not make this session temporary: {reason}", { reason: serverErrorText(error) })); });
+  return created;
+}
+
+export function createTemporarySlice(): TemporarySliceActions {
+  return {
+    markTemporary: asyncAction(function (this: Draft, id: string) {
+      if (this.temporarySessions[id]) return;
+      this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "active", created_at: Date.now() };
+    }) as unknown as TemporarySliceActions["markTemporary"],
+    keepTemporary: asyncAction(function (this: Draft, id: string) {
+      delete this.temporarySessions[id];
+      setHidden(this, id, null);
+    }) as unknown as TemporarySliceActions["keepTemporary"],
+    deleteTemporaryNow: asyncAction(function (this: Draft, id: string) {
+      const row = this.temporarySessions[id];
+      if (!row || row.phase !== "active") return;
+      const now = Date.now();
+      row.phase = "expired";
+      row.expired_at = now;
+      row.delete_at = now + GRACE_MS;
+      setHidden(this, id, now);
+    }) as unknown as TemporarySliceActions["deleteTemporaryNow"],
+    dismissTemporaryNotice: asyncAction(function (this: Draft, id: string) {
+      delete this.temporarySessions[id];
+    }) as unknown as TemporarySliceActions["dismissTemporaryNotice"],
+    setTemporaryIdle: asyncAction(function (this: Draft, idleMs: number) {
+      this.temporarySettings = { default_idle_ms: DEFAULT_TEMPORARY_IDLE_MS, ...this.temporarySettings, idle_ms: idleMs };
+    }) as unknown as TemporarySliceActions["setTemporaryIdle"],
+  };
+}
