@@ -70,4 +70,13 @@ export const accountPoolTables = {
   })
     .index("by_email_day", ["email", "day_start"])
     .index("by_email_user_day", ["email", "user_id", "day_start"]),
+
+  // When the last account recovery pass started, per machine (no device_id: the
+  // person's own pass). A check that came due before it has nothing left to
+  // answer (lib/recoveryPass.ts).
+  recovery_passes: defineTable({
+    user_id: v.id("users"),
+    device_id: v.optional(v.string()),
+    started_at: v.number(),
+  }).index("by_user_device", ["user_id", "device_id"]),
 };
