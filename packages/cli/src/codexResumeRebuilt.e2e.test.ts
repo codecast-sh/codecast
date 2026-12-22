@@ -129,9 +129,7 @@ describe.skipIf(!hasTmux() || !Bun.which("codex"))("resuming a rebuilt Codex tra
       expect(screen()).toContain("Hooks need review");
       expect(screen()).not.toContain(message);
       expect(sent()).toBe(0);
-      tmuxRun(["send-keys", "-t", pane, "3"]); // continue without trusting
-      await Bun.sleep(300);
-      if (screen().includes("Hooks need review")) tmuxRun(["send-keys", "-t", pane, "Enter"]);
+      tmuxRun(["send-keys", "-t", pane, "3"]); // continue without trusting; the digit alone answers
       await waitFor(() => screen().includes("Ask Codex to do anything") && !screen().includes("Resuming session"));
       expect(await resume(id, message)).toBe(true); // the delivery loop's retry
       await waitFor(() => sent() > 0 && screen().includes("ANSWERED"));

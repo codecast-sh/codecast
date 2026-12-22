@@ -40,7 +40,7 @@ export async function resumableCodexTranscript(filePath: string): Promise<string
   const next = path.join(path.dirname(filePath), path.basename(filePath).replace(/^(?:remote|cc-import)-(?=\d{4}-)/, "rollout-"));
   if (next !== filePath && fs.existsSync(next)) return resumableCodexTranscript(next);
   const head = rebuiltHead(filePath);
-  const provider = await codexProviderIn(filePath.split(`${path.sep}sessions${path.sep}`)[0]);
+  const provider = await codexProviderIn(filePath.slice(0, filePath.lastIndexOf(`${path.sep}sessions${path.sep}`)));
   const line = head && head.meta.payload.model_provider !== provider
     ? JSON.stringify({ ...head.meta, payload: { ...head.meta.payload, model_provider: provider } })
     : null;

@@ -10,9 +10,10 @@ import { isolateCodecastDirEachTest } from "./test-helpers/codecastDir.js";
 isolateCodecastDirEachTest();
 
 const ID = "019c95d9-ef8b-7d43-b08f-647d85b2e5a6";
+let root: string;
 let home: string;
-beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), "codex-rebuilt-")); });
-afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+beforeEach(() => { home = root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-rebuilt-")); });
+afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const setProvider = (provider: string) => fs.writeFileSync(path.join(home, "config.toml"), `model_provider = "${provider}"\n`);
 const timestamp = "2026-12-20T00:00:00.000Z";
@@ -51,6 +52,14 @@ test("on an OpenAI machine only the name changes", async () => {
   const jsonl = rebuilt();
   const { filePath } = writeCodexSession(jsonl, ID, "remote", home);
   expect(fs.readFileSync(await resumableCodexTranscript(filePath), "utf8")).toBe(jsonl);
+});
+
+test("the provider comes from the Codex home, also when a folder above it is named sessions", async () => {
+  home = path.join(home, "sessions", "me", ".codex");
+  fs.mkdirSync(home, { recursive: true });
+  setProvider("amazon-bedrock");
+  const { filePath } = writeCodexSession(rebuilt(), ID, undefined, home);
+  expect(parts(await resumableCodexTranscript(filePath)).meta.payload.model_provider).toBe("amazon-bedrock");
 });
 
 test("a transcript Codex wrote, and an import the app-server opens by path, keep their name", async () => {
