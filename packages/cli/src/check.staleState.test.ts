@@ -13,7 +13,8 @@ import { spawnSync } from "node:child_process";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import * as check from "./check.js";
-import { buildInfoPath, checkProject, outputPath, readWatchState, seedBuildInfo, watchDir, watcherIdentity, writeWatchState, type CheckProject, type WatchState } from "./check.js";
+import { buildInfoPath, checkProject, outputPath, readWatchState, watchDir, watcherIdentity, writeWatchState, type CheckProject, type WatchState } from "./check.js";
+import { seedBuildInfo } from "./checkSeed.js";
 import { machineMemoryProbe } from "./watcherMemory.js";
 import { isPidAlive } from "./workspace/chrome.js";
 
@@ -71,7 +72,7 @@ function recordingStart(root: string) {
   const start = (_root: string, p: CheckProject) => {
     const dir = watchDir(root, p.name);
     seen.starts++;
-    seen.seeded.push(seedBuildInfo(root, p.name));
+    seen.seeded.push(seedBuildInfo(root, p.name) !== null);
     seen.buildInfoAtStart.push(fs.existsSync(buildInfoPath(dir)));
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(outputPath(dir), "\n");
@@ -170,7 +171,7 @@ describe("--fresh", () => {
     expect(seen.buildInfoAtStart).toEqual([false]);
     // Only the one start after --fresh: later watchers seed as before.
     fs.rmSync(watchDir(root, project.name), { recursive: true, force: true });
-    expect(seedBuildInfo(root, project.name)).toBe(true);
+    expect(seedBuildInfo(root, project.name)).toBe(main);
   });
 });
 
