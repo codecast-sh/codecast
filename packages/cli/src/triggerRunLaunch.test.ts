@@ -43,6 +43,20 @@ describe("a run on any local client", () => {
     expect(launch.extraAgentArgs).toContain("--model");
   });
 
+  it("gives a run no more rights than the person set for its client", () => {
+    const flags = (agent: string, mode?: string) => buildRunLaunch(task({ agent_type: agent }), { agent_permission_modes: mode ? { [agent]: mode } : undefined } as any).extraAgentArgs;
+    expect(flags("cursor")).toContain("--force");
+    expect(flags("cursor", "default")).not.toContain("--force");
+    expect(flags("gemini")).toContain("--yolo");
+    expect(flags("gemini", "default")).not.toContain("--yolo");
+    expect(flags("opencode")).toContain("--auto");
+    expect(flags("opencode", "default")).not.toContain("--auto");
+    // The clients whose setting maps to a flag already honored it.
+    expect(flags("muse")).toContain("--yolo");
+    expect(flags("muse", "default")).not.toContain("--yolo");
+    expect(flags("antigravity", "default")).not.toContain("--dangerously-skip-permissions");
+  });
+
   it("says what a definition could not give the client", () => {
     const definition = { name: "reviewer", system_prompt: "Be brief", subagents: [{ name: "h", description: "d", prompt: "p" }] } as any;
     const launch = buildRunLaunch(task({ agent_type: "cursor", agent_definition: "reviewer" }), {} as any, definition);

@@ -141,6 +141,9 @@ function buildClientRunLaunch(
     configuredArgs: getConfiguredAgentArgs(client, config),
     permFlags: getPermissionFlags(client, config),
     defaultFlags: getDefaultParamFlags(client, config),
+    // A run has no more rights than the person gave this client: "default" is the mode that asks, and no flag of
+    // ours answers for it.
+    autoApprove: config.agent_permission_modes?.[client] !== "default",
     modelAlias: resolvePrintModelAlias(client, launch.model),
     requestedEffort: launch.effort,
     systemPrompt: defFlags?.systemPrompt,
