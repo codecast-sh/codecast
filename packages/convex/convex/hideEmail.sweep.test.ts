@@ -1,0 +1,52 @@
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { MUTATIONS_LEFT_OUT, storedMarkers, sweepMutations, sweepQueries, sweepWorld } from "./hideEmail.sweep.testkit";
+import { KNOWN_LEAKS, KNOWN_STORED } from "./hideEmail.sweep.known.testkit";
+
+setDefaultTimeout(240_000);
+
+const report = (name: string, r: { functions: number; calls: number; answered: number; nonEmpty: number; neverAnswered: string[]; alwaysEmpty: string[]; leaks: Map<string, string> }) =>
+  console.log(`sweep ${name}: ${r.functions} public functions, ${r.calls} calls, ${r.answered} answered, ${r.nonEmpty} with something in them, ${r.neverAnswered.length} never answered, ${r.alwaysEmpty.length} only ever empty, ${r.leaks.size} with the address`);
+
+// Counts it has to keep reaching. A floor, not a target: a fill or an argument builder that stops reaching functions
+// makes the sweep find nothing, and finding nothing must not read as clean.
+const FLOOR = { tables: 395, functions: 820, answered: 5300, nonEmpty: 760 };
+
+test("a person who hides her address is in no public query's answer, for anyone who asks", async () => {
+  const sw = await sweepWorld();
+  const r = await sweepQueries(sw);
+  report("queries", r);
+  console.log(`sweep fill: ${sw.filled} of ${sw.tables} tables hold a row`);
+  expect(sw.filled).toBeGreaterThanOrEqual(FLOOR.tables);
+  expect(r.functions).toBeGreaterThanOrEqual(FLOOR.functions);
+  expect(r.answered).toBeGreaterThanOrEqual(FLOOR.answered);
+  expect(r.nonEmpty).toBeGreaterThanOrEqual(FLOOR.nonEmpty);
+  const found = [...r.leaks.keys()].sort();
+  const unknown = found.filter((k) => !KNOWN_LEAKS.includes(k));
+  const fixed = KNOWN_LEAKS.filter((k) => !r.leaks.has(k));
+  expect(unknown.map((k) => `${k} -> ${r.leaks.get(k)}`)).toEqual([]);
+  expect(fixed).toEqual([]);
+});
+
+test("a co-owner of her session is not given her address either", async () => {
+  const sw = await sweepWorld({ coOwner: true });
+  const r = await sweepQueries(sw);
+  const unknown = [...r.leaks.keys()].filter((k) => !KNOWN_LEAKS.includes(k));
+  expect(unknown.map((k) => `${k} -> ${r.leaks.get(k)}`)).toEqual([]);
+});
+
+// What the person's own address is stored for: the code mailed to her, and the job that mails it.
+const OWN_ADDRESS_STORED = [/^work_email_codes\.email=/, /^JOB .*deliverWorkEmailCode\./, /^JOB .*sendPasswordChanged\./];
+
+test("no public mutation stores her address or hands it to a teammate", async () => {
+  const sw = await sweepWorld();
+  const r = await sweepMutations(sw);
+  report("mutations", r);
+  console.log(`sweep mutations left out by name: ${MUTATIONS_LEFT_OUT}`);
+  expect(r.functions).toBeGreaterThanOrEqual(1000);
+  expect(r.answered).toBeGreaterThanOrEqual(1750);
+  const stored = (await storedMarkers(sw)).filter((s) => !OWN_ADDRESS_STORED.some((rx) => rx.test(s)));
+  const kinds = [...new Set(stored.map((s) => s.replace(/=.*$/, "").replace(/\.\d+(?=\.|$)/g, ".*")))].sort();
+  expect(kinds.filter((k) => !KNOWN_STORED.includes(k))).toEqual([]);
+  expect(KNOWN_STORED.filter((k) => !kinds.includes(k))).toEqual([]);
+  expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);
+});

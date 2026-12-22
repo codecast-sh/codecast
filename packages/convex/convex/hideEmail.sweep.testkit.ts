@@ -1,0 +1,199 @@
+// The sweep for #602: fill every table with rows that point at a person who hides her address, run every public
+// query as a teammate, a former teammate, a stranger and a signed-out visitor, and every public mutation as the
+// teammate and as the hider herself, then look for the address in full or its part before the @ in what came
+// back, in every stored row and in every scheduled job's arguments. A testkit (two dots), so the Convex bundler
+// does not deploy it.
+//
+// The fill is made from the schema, not by hand, so a table or a function added later is swept without anyone
+// remembering to list it. Rows with every user field pointing at the hider put her in every place a query could
+// name her: author, owner, assignee, member, creator, roster.
+import { makeFunctionReference } from "convex/server";
+import { api } from "./_generated/api";
+import schema from "./schema";
+import { hideWorld } from "./hideEmail.testkit";
+import { allModules } from "./testModules.testkit";
+
+/** The marker: the address in full and the part before the @, in any case. */
+export const MARKER = /mia\.cole/i;
+const FEATURES = ["calls", "org", "chat", "transcripts", "line", "billing", "artifacts", "mcp"];
+const now = Date.now();
+
+type Kind = { kind: string; [k: string]: any };
+const kindOf = (v: unknown): any => (v as Kind | undefined)?.kind;
+
+export type Viewer = "teammate" | "former" | "stranger" | "anon" | "hider";
+export const QUERY_VIEWERS: Viewer[] = ["teammate", "former", "stranger", "anon"];
+export const MUTATION_VIEWERS: Viewer[] = ["hider", "teammate"];
+
+export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean } = {}) {
+  const w = await hideWorld(opts.hide !== false);
+  const ids: Record<string, any> = { users: w.mia, teams: w.team };
+  const ws = `team:${w.team}`;
+  const stringFor = (k: string, table: string) =>
+    k === "workspace" || new RegExp("scope_key|access_" + "key").test(k) ? ws
+      : /^(share_token|token)$/.test(k) ? `tok-0001-aaaa-bbbb-${table}`
+      : k === "slug" ? "slug1" : k === "owner_key" ? "ok1" : k === "short_id" ? "xx-1"
+      : k === "room_key" ? ws
+      : /user_id|actor_id|author_id|assignee|created_by/.test(k) ? String(w.mia)
+      : /color/.test(k) ? "#fff"
+      : /email/.test(k) ? "nobody@none.dev"
+      : k === "doc_id" ? `compose:${ids.conversations ?? "x"}` : "x";
+  const synth = (val: Kind | undefined, k: string, table: string, depth = 0): any => {
+    switch (kindOf(val)) {
+      case "string": return stringFor(k, table);
+      case "float64": return /_at$|time|seen|heartbeat/.test(k) ? now : 1;
+      case "int64": return 1n;
+      case "boolean": return !/private|hidden|deleted|archived|is_bot|dismissed/.test(k);
+      case "null": return null;
+      case "literal": return val!.value;
+      case "id": return ids[val!.tableName];
+      case "array": { if (depth > 4) return []; const e = synth(val!.element, k, table, depth + 1); return e === undefined ? [] : [e]; }
+      case "record": return {};
+      case "object": {
+        const o: any = {};
+        for (const [f, x] of Object.entries<any>(val!.fields)) { const r = synth(x, f, table, depth + 1); if (r !== undefined) o[f] = r; }
+        return o;
+      }
+      case "union": {
+        for (const m of val!.members as Kind[]) { if (kindOf(m) === "null") continue; const r = synth(m, k, table, depth + 1); if (r !== undefined) return r; }
+        return (val!.members as Kind[]).some((m) => kindOf(m) === "null") ? null : undefined;
+      }
+      case "any": return "x";
+    }
+    return undefined;
+  };
+  const SKIP_OPTIONAL = /deleted|archived|killed|dismissed|revoked|removed|expires|hidden|canceled|cancelled|resolved_at|ended_at|parent|merged|superseded|temporary|closed|storage|released|fork/;
+  const KEEP_MINIMAL = /^(user_id|team_id|workspace|author|assignee|owner|created_by|actor|share_token|short_id|status|conversation_id)/;
+  const tables = schema.tables as Record<string, { validator: { fields: Record<string, any> } }>;
+  const rowFor = (table: string, minimal: boolean) => {
+    const o: any = {};
+    for (const [k, x] of Object.entries<any>(tables[table].validator.fields)) {
+      const optional = x.isOptional === "optional";
+      if (optional && minimal && !KEEP_MINIMAL.test(k)) continue;
+      if (optional && SKIP_OPTIONAL.test(k)) continue;
+      const r = synth(x, k, table); if (r !== undefined) o[k] = r;
+    }
+    if (table === "conversations") Object.assign(o, { is_private: false, team_visibility: "full", user_id: w.mia, team_id: w.team, status: "active", updated_at: now, message_count: 3, title: "x", session_id: "sx" });
+    return o;
+  };
+  await w.t.run((ctx: any) => ctx.db.patch(w.team, { features: Object.fromEntries(FEATURES.map((k) => [k, true])) }));
+  // Dependents come after what they point at, and a table that failed once gets two more passes.
+  const order = ["conversations", "messages", "tasks", "docs", "plans", "projects", ...Object.keys(tables)];
+  const SKIP = (t: string) => t.startsWith("auth") || t === "users" || t === "team_memberships" || t === "api_tokens";
+  for (let pass = 0; pass < 3; pass++) for (const t of order) {
+    if (ids[t] || !tables[t] || SKIP(t)) continue;
+    for (const minimal of [false, true]) {
+      try { const r = rowFor(t, minimal); ids[t] = await w.t.run((ctx: any) => ctx.db.insert(t, r)); break; } catch { /* a later pass or the minimal row */ }
+    }
+  }
+  const filled = Object.keys(ids).length;
+  const former = await w.t.run((ctx: any) => ctx.db.insert("users", { name: "Former", email: "former.mate@example.dev", team_id: w.team }));
+  const people: Record<Viewer, any> = { teammate: w.max, former, stranger: w.out, anon: null, hider: w.mia };
+  const tokens: Partial<Record<Viewer, string>> = {};
+  for (const v of ["teammate", "former", "stranger", "hider"] as Viewer[]) {
+    const r: any = await w.as(people[v]).mutation(api.apiTokens.createToken, { name: "t" }).catch((e: any) => String(e));
+    tokens[v] = typeof r === "string" ? r : r.token ?? r.api_token;
+  }
+  if (opts.coOwner) await w.t.run((ctx: any) => ctx.db.insert("session_owners", { conversation_id: ids.conversations, user_id: w.max, added_by: w.mia, added_at: now, created_at: now }));
+  const caller = (v: Viewer) => (v === "anon" ? w.t : w.as(people[v]));
+
+  // What a function takes: required arguments, plus (second form) the ids and filters an optional one narrows by.
+  const toKind = (j: any): Kind => {
+    switch (j.type) {
+      case "string": return { kind: "string" };
+      case "number": return { kind: "float64" };
+      case "bigint": return { kind: "int64" };
+      case "boolean": return { kind: "boolean" };
+      case "null": return { kind: "null" };
+      case "literal": return { kind: "literal", value: j.value };
+      case "id": return { kind: "id", tableName: j.tableName };
+      case "array": return { kind: "array", element: toKind(j.value) };
+      case "union": return { kind: "union", members: j.value.map(toKind) };
+      case "object": return { kind: "object", fields: Object.fromEntries(Object.entries<any>(j.value).filter(([, x]) => !x.optional).map(([k, x]) => [k, toKind(x.fieldType)])) };
+      default: return { kind: "any" };
+    }
+  };
+  const argsFor = (fn: any, who: Viewer, withOptional: boolean) => {
+    const parsed = JSON.parse(fn.exportArgs());
+    const a: any = {};
+    for (const [k, x] of Object.entries<any>(parsed.type === "object" ? parsed.value : {})) {
+      if (k === "api_token") { if (who !== "anon" && (!x.optional || withOptional)) a[k] = tokens[who] ?? "bad"; continue; }
+      if (x.optional && !(withOptional && /team|user|conversation|task|doc|plan|project|_id$|^id$|short_id|slug|workspace|scope|limit/.test(k))) continue;
+      let r = synth(toKind(x.fieldType), k, "");
+      if (r === "x" && /conversation|session|ref|id$/.test(k)) r = /task/.test(k) ? "xx-1" : String(ids.conversations);
+      if (typeof r === "number" && /limit|count/.test(k)) r = 20;
+      if (k === "cursor") r = null;
+      if (k === "paginationOpts") r = { numItems: 20, cursor: null };
+      if (r !== undefined) a[k] = r;
+    }
+    return a;
+  };
+  const modules = async () => (await Promise.all(Object.entries(allModules)
+    .filter(([p]) => !/_generated/.test(p))
+    .map(async ([p, load]) => [p.replace(/^\.\//, "").replace(/\.[jt]s$/, ""), await load().catch(() => null)] as const)))
+    .filter((m): m is readonly [string, Record<string, any>] => !!m[1]);
+  return { w, ids, filled, tables: Object.keys(tables).length, people, caller, argsFor, modules };
+}
+
+/** Where the marker sits in a value, as `path=text`. */
+export function markerPaths(x: unknown, path = "", out: string[] = []): string[] {
+  if (typeof x === "string") { if (MARKER.test(x)) out.push(`${path}=${x.slice(0, 80)}`); }
+  else if (x && typeof x === "object") for (const [k, v] of Object.entries(x)) markerPaths(v, `${path}.${k}`, out);
+  return out;
+}
+
+export type SweepResult = {
+  /** The public functions of that kind, the calls made, the calls that answered, and the answers that held something. */
+  functions: number; calls: number; answered: number; nonEmpty: number;
+  /** Functions no call of which answered, and functions that only ever answered with nothing. */
+  neverAnswered: string[]; alwaysEmpty: string[];
+  /** `module:function` to what held the marker, with who asked. */
+  leaks: Map<string, string>;
+};
+
+async function run(sw: Awaited<ReturnType<typeof sweepWorld>>, kind: "query" | "mutation", viewers: Viewer[], skip?: RegExp): Promise<SweepResult> {
+  const res: SweepResult = { functions: 0, calls: 0, answered: 0, nonEmpty: 0, neverAnswered: [], alwaysEmpty: [], leaks: new Map() };
+  for (const [path, mod] of await sw.modules()) for (const [name, fn] of Object.entries<any>(mod)) {
+    if (kind === "query" ? !fn?.isQuery : !fn?.isMutation) continue;
+    if (!fn.isPublic || skip?.test(name)) continue;
+    const key = `${path}:${name}`;
+    const ref = makeFunctionReference<typeof kind>(key) as any;
+    res.functions++;
+    let answered = 0, nonEmpty = 0;
+    for (const who of viewers) for (const withOptional of [false, true]) {
+      res.calls++;
+      try {
+        const c = sw.caller(who);
+        const r = await (kind === "query" ? c.query(ref, sw.argsFor(fn, who, withOptional)) : c.mutation(ref, sw.argsFor(fn, who, withOptional)));
+        answered++; res.answered++;
+        if (r && JSON.stringify(r).length > 60) { nonEmpty++; res.nonEmpty++; }
+        // What the hider is told about herself is hers to read.
+        const hit = who === "hider" ? [] : markerPaths(r);
+        if (hit.length && !res.leaks.has(key)) res.leaks.set(key, `${who}: ${[...new Set(hit)].slice(0, 12).join(" | ")}`);
+      } catch (e: any) {
+        if (MARKER.test(String(e?.message)) && who !== "hider" && !res.leaks.has(key)) res.leaks.set(key, `${who}: error text ${String(e.message).slice(0, 160)}`);
+      }
+    }
+    if (answered === 0) res.neverAnswered.push(key); else if (nonEmpty === 0) res.alwaysEmpty.push(key);
+  }
+  return res;
+}
+
+export const sweepQueries = (sw: Awaited<ReturnType<typeof sweepWorld>>) => run(sw, "query", QUERY_VIEWERS);
+
+/** Mutations that end the caller's own account or sign them out would end the sweep, so they are left out and counted. */
+export const MUTATIONS_LEFT_OUT = /signOut|deleteAccount|leaveTeam|removeMember|deleteTeam|updateProfile|setHideEmail|revoke/i;
+export const sweepMutations = (sw: Awaited<ReturnType<typeof sweepWorld>>) => run(sw, "mutation", MUTATION_VIEWERS, MUTATIONS_LEFT_OUT);
+
+/** Every stored value and every scheduled job's arguments that hold the marker, `table.path=text` or `JOB name.path=text`. */
+export async function storedMarkers(sw: Awaited<ReturnType<typeof sweepWorld>>): Promise<string[]> {
+  return sw.w.t.run(async (ctx: any) => {
+    const out: string[] = [];
+    for (const t of Object.keys(schema.tables)) {
+      if (t === "users" || t.startsWith("auth")) continue;
+      for (const d of await ctx.db.query(t).collect()) for (const h of markerPaths(d)) out.push(t + h);
+    }
+    for (const j of await ctx.db.system.query("_scheduled_functions").collect()) for (const h of markerPaths(j.args)) out.push(`JOB ${j.name}${h}`);
+    return [...new Set(out)] as string[];
+  });
+}
