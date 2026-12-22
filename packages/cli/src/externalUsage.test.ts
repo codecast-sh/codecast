@@ -288,6 +288,13 @@ describe("the poll", () => {
     expect(Object.keys(readExternalCache().sources).sort()).toEqual(["d-first", "f-agent"]);
   });
 
+  test("a readings file of another version is read as empty", () => {
+    fs.writeFileSync(path.join(dir, "external-usage.json"), JSON.stringify({ version: 2, sources: { s: { fetched_at: now, accounts: [{ id: "a", label: "x", weekly: { percent: 1 } }] } } }));
+    expect(readExternalCache().sources).toEqual({});
+    fs.writeFileSync(path.join(dir, "external-usage.json"), JSON.stringify({ version: 1, sources: { s: { fetched_at: now, reason: "HTTP 500" } } }));
+    expect(readExternalCache().sources).toEqual({ s: { fetched_at: now, reason: "HTTP 500" } });
+  });
+
   test("a failure after a good reading replaces it with the reason: the old percents do not linger", async () => {
     setUsageSource("s", { url: "https://good.example.com/v1", maps_to: { kind: "agent", id: "codex" } });
     await pollExternalUsage({ now, fetchImpl: fakeFetch(() => new Response(JSON.stringify(body()))).fetchImpl });

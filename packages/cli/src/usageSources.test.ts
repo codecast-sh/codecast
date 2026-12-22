@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { spawn } from "child_process";
 import { pointCodecastDir } from "./test-helpers/codecastDir";
 import { MAX_USAGE_SOURCES, listUsageSources, readUsageSources, removeUsageSource, setUsageSource, usageSourcesPath } from "./usageSources";
 
@@ -117,4 +118,37 @@ describe("usage source store", () => {
     expect(raw.keep.extra).toBe("kept");
     expect(Object.keys(raw).sort()).toEqual(["junk", "keep", "new"]);
   });
+
+  test("a file of another version is unreadable and is left as it is, and so is one with no version", () => {
+    for (const doc of [{ version: 2, sources: { gw: { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" } } } }, { sources: {} }]) {
+      fs.writeFileSync(usageSourcesPath(), JSON.stringify(doc));
+      const before = fs.readFileSync(usageSourcesPath(), "utf8");
+      expect(readUsageSources().unreadable).toBeDefined();
+      expect(() => setUsageSource("n", { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" } })).toThrow("not readable");
+      expect(() => removeUsageSource("gw")).toThrow("not readable");
+      expect(fs.readFileSync(usageSourcesPath(), "utf8")).toBe(before);
+    }
+  });
+
+  test("a write gives back the top-level fields it does not know", () => {
+    fs.writeFileSync(usageSourcesPath(), JSON.stringify({ version: 1, note: "mine", sources: {} }));
+    setUsageSource("a", { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" } });
+    removeUsageSource("zzz");
+    setUsageSource("b", { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" } });
+    expect(JSON.parse(fs.readFileSync(usageSourcesPath(), "utf8"))).toMatchObject({ version: 1, note: "mine", sources: { a: {}, b: {} } });
+  });
+
+  test("two commands adding at the same time lose no entry", async () => {
+    const script = path.join(dir, "adder.ts");
+    fs.writeFileSync(script, `import { setUsageSource } from ${JSON.stringify(path.join(import.meta.dir, "usageSources.ts"))};
+const [prefix, count] = [process.argv[2]!, Number(process.argv[3])];
+for (let i = 0; i < count; i++) setUsageSource(prefix + i, { url: "https://usage.example.com/v1", maps_to: { kind: "agent", id: "codex" } });
+`);
+    const run = (prefix: string) => new Promise<number | null>((resolve) => {
+      const child = spawn(process.execPath, [script, prefix, "9"], { env: { ...process.env, CODECAST_DIR: dir }, stdio: "ignore" });
+      child.on("exit", resolve);
+    });
+    expect(await Promise.all([run("a"), run("b")])).toEqual([0, 0]);
+    expect(listUsageSources().sources.map((s) => s.name).sort()).toEqual([...Array.from({ length: 9 }, (_, i) => `a${i}`), ...Array.from({ length: 9 }, (_, i) => `b${i}`)].sort());
+  }, 60_000);
 });
