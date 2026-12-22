@@ -1617,7 +1617,7 @@ async function withResolvedRunConversations(
         ? uuidToConv.get(t.created_by_session_uuid)
         : undefined;
     return {
-      ...t,
+      ...pinsForViewer(t, String(t.user_id) === String(userId)),
       last_run_conversation_id: lastRunConvId,
       last_run_conversation_title: t.last_run_conversation_id
         ? titles.get(t.last_run_conversation_id)
@@ -2506,7 +2506,7 @@ async function listTaskRevisions(ctx: { db: any }, userId: Id<"users">, taskId: 
   // an unreadable blob. Resolve every id any revision touched to its session
   // short id, once each, so the CLI can print "jx7bcgr" where the row stores a
   // document id. Same shape as the actor-name map above.
-  const snapshots = [snapshotEditable(task), ...revisions.map((r: any) => r.before)];
+  const snapshots = [snapshotEditable(task), ...revisions.map((r: any) => r.before)].map((snap: any) => pinsForViewer(snap ?? {}, String(task.user_id) === String(userId))); // another manager never reads the owner's account names, in an earlier snapshot either
   const conversationShortIds: Record<string, string> = {};
   await Promise.all(
     [...new Set(
@@ -2525,14 +2525,14 @@ async function listTaskRevisions(ctx: { db: any }, userId: Id<"users">, taskId: 
     title: task.title,
     status: task.status,
     conversation_short_ids: conversationShortIds,
-    current: snapshotEditable(task),
-    revisions: revisions.map((r: any) => ({
+    current: snapshots[0],
+    revisions: revisions.map((r: any, i: number) => ({
       revision: r.revision,
       actor_user_id: r.actor_user_id,
       actor_name: actorNames.get(r.actor_user_id.toString()) ?? "unknown",
       source: r.source,
       changed_fields: r.changed_fields,
-      before: r.before,
+      before: snapshots[i + 1],
       created_at: r.created_at,
     })),
   };

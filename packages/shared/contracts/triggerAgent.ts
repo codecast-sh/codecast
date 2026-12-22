@@ -158,6 +158,18 @@ export function triggerAgentLabel(t: { agent_type?: string | null; model?: strin
 /** The sentence a pin the machine cannot honor fails a run with. */
 export const PIN_NEVER_FALLS_BACK = "The run was not started on another account: a pin is a choice about who pays";
 
+/** A failed run's summary as someone other than the trigger's owner reads it. A pin failure names the owner's account
+ *  or profile (and lists the accounts they have saved), which is theirs to know, so those summaries say only that the pin
+ *  was not available. Any other summary is returned as it is. */
+export function runSummaryForOthers(summary: string | null | undefined, pins: { cc_account?: string | null; claude_profile?: string | null } = {}): string | undefined {
+  if (!summary) return summary ?? undefined;
+  const names = [pins.cc_account, pins.claude_profile].filter((n): n is string => !!n);
+  if (summary.includes(PIN_NEVER_FALLS_BACK) || summary.includes("(saved: ") || names.some((n) => summary.includes(n))) {
+    return "Failed: the run was not started because the account or profile this trigger is pinned to was not available. Only the trigger's owner sees which";
+  }
+  return summary;
+}
+
 /** The error an older daemon's claim of a trigger it cannot run is answered with. */
 export const OLD_DAEMON_PIN_ERROR =
   "This machine's codecast is older than this trigger (its agent or account pin is newer than it knows). Update it with: cast update. The run was not started on another account or agent";

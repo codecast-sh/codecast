@@ -14,6 +14,7 @@ import { SHARE_TOKEN_SHAPE, writeShareToken, type ShareTable } from "./lib/share
 import { internalQuery, query } from "./functions";
 import { SHARED_CALL_AUDIO_PATH } from "./lib/sharedCallMedia";
 import { internal } from "./_generated/api";
+import { runSummaryForOthers } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id, TableNames } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { canAccessDoc, canAccessInitiative, canAccessPlan, canAccessProject, canAccessTask, isSameWorkspace, workspaceForResource } from "./lib/access";
@@ -418,7 +419,7 @@ export const getSharedTrigger = query({
       event: t.event_filter?.event_type ?? null,
       run_count: t.run_count,
       last_run_at: t.last_run_at ?? null,
-      last_run_summary: t.last_run_summary ?? null,
+      last_run_summary: runSummaryForOthers(t.last_run_summary, t) ?? null,
       last_run_failed: t.last_run_failed ?? false,
       created_at: t.created_at,
       user: await author(ctx, t.user_id),

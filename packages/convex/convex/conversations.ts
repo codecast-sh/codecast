@@ -1148,6 +1148,8 @@ export function conversationForAccess<T extends Record<string, any>>(
   if (access === "team") {
     // Owner-only: the transfer row, and the provider profile named on the owner's machine.
     const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, ...teamConversation } = conversation;
+    // A trigger's pin on its run is the trigger owner's choice of who pays, so its account name goes too.
+    if (teamConversation.cc_pin_fixed === true) delete teamConversation.cc_account;
     // Rows written before the write boundary normalized remotes can still hold userinfo.
     return withNormalizedRemotes(teamConversation) as T;
   }
@@ -2282,7 +2284,7 @@ export const getProjectInfo = query({
       // conversation row is the only durable record.
       effort: conv.effort ?? null,
       // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
-      cc_account: conv.cc_account ?? null,
+      cc_account: conv.cc_pin_fixed === true && conv.user_id !== userId ? null : conv.cc_account ?? null, // a trigger's pin is its owner's
       // The owner's machine-local profile: a teammate who can read the session never gets it.
       ...(conv.user_id === userId ? { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model, codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model, opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model } : {}),
       cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)

@@ -2,7 +2,7 @@
 // CLI and the apps share, contracts/triggerAgent) and what a daemon too old to honor them is told. A pin is a choice
 // about who pays, so a run never starts on another account because a machine could not read it.
 import { isHostedAgentType } from "@codecast/shared/contracts";
-import { OLD_DAEMON_PIN_ERROR, type TriggerDefinitionLimits, triggerAgentRefusal } from "@codecast/shared/contracts/triggerAgent";
+import { OLD_DAEMON_PIN_ERROR, type TriggerDefinitionLimits, runSummaryForOthers, triggerAgentRefusal } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc, Id } from "../_generated/dataModel";
 import { heldKeysFor, workspaceKey } from "./access";
 import { type TaskCtx, patchTask, projectRunsInline } from "./agentTaskRows";
@@ -34,12 +34,15 @@ export function refusePinInSession(t: {
 }
 
 /** A trigger as another person sees it: which account or profile pays for its runs is its owner's business (a
- *  conversation keeps the same to its owner), so the names go and a bare `pinned` says there is one. The owner's own
- *  row is returned as it is. */
-export function pinsForViewer<T extends { cc_account?: string | null; claude_profile?: string | null }>(row: T, isOwn: boolean): T & { pinned?: true } {
-  if (isOwn || (!row.cc_account && !row.claude_profile)) return row;
+ *  conversation keeps the same to its owner), so the names go, a bare `pinned` says there is one, and a failed run's
+ *  summary that names them is worded without. The owner's own row is returned as it is. Every path that returns a
+ *  trigger or one of its edit snapshots goes through this. */
+export function pinsForViewer<T extends { cc_account?: string | null; claude_profile?: string | null; last_run_summary?: string | null }>(row: T, isOwn: boolean): T & { pinned?: true } {
+  if (isOwn) return row;
   const { cc_account: _account, claude_profile: _profile, ...rest } = row;
-  return { ...rest, pinned: true } as unknown as T & { pinned?: true };
+  const summary = runSummaryForOthers(row.last_run_summary, row);
+  const hidden = { ...rest, ...(row.last_run_summary ? { last_run_summary: summary } : {}) };
+  return (_account || _profile ? { ...hidden, pinned: true } : hidden) as unknown as T & { pinned?: true };
 }
 
 /** The pins a write carries, with "" (the edit's way to clear one) read as none. */
