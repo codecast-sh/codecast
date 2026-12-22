@@ -6,6 +6,7 @@ import { findMemberByName } from "./lib/personNaming";
 import { conversationAuthorForAccess } from "./lib/conversationBasics";
 import { personNameForAccess, pendingAuthors } from "./sendAttribution";
 import { personNamer } from "./lib/personNaming";
+import { sessionCardFor } from "./lib/sessionCard";
 import { MIA, calledByTeammate, hideWorld, shownToTeammate } from "./hideEmail.testkit";
 
 for (const hide of [false, true]) {
@@ -71,6 +72,19 @@ for (const hide of [false, true]) {
         expect(await personNameForAccess(mia, "shared", asMax)).toBe("A teammate");
         expect(await conversationAuthorForAccess(mia, "shared", asMax)).toEqual({ name: "A teammate", avatar_url: null });
       });
+    });
+
+    test("a session card names its author", async () => {
+      const w = await hideWorld(hide);
+      const card = await w.t.run(async (ctx) => {
+        const conv = await ctx.db.insert("conversations", {
+          user_id: w.mia, team_id: w.team, session_id: "s1", started_at: 1, updated_at: 1, message_count: 1,
+          status: "completed", agent_type: "claude_code", is_private: false, team_visibility: "full",
+        } as any);
+        return sessionCardFor(ctx as any, w.max, (await ctx.db.get(conv))!);
+      });
+      expect(JSON.stringify(card).includes(MIA)).toBe(!hide);
+      expect(JSON.stringify(card)).toContain(calledByTeammate(hide));
     });
   });
 }

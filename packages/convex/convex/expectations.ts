@@ -33,7 +33,7 @@ import { nextShortId } from "./counters";
 import { finalizeAnswer, personMayResolve, withdrawCore } from "./sessionDecisions";
 import { allRolesInBoundary } from "./lib/orgAccess";
 import { answererOf } from "./orgLine";
-import { personName } from "./lib/sessionTell";
+import { namerFor, personNameFor } from "./lib/personNaming";
 import { expectationOpValidator } from "./expectationsSchema";
 import { latestExpectations, performApply } from "./lib/expectationsApply";
 import {
@@ -92,7 +92,7 @@ async function projectInScope(ctx: Ctx, userId: Id<"users">, args: { workspace?:
   return { project: project as Doc<"projects">, conversation };
 }
 
-async function versionView(ctx: Ctx, project: Doc<"projects">, row: any): Promise<ExpectationsVersion> {
+async function versionView(ctx: Ctx, viewer: Id<"users">, project: Doc<"projects">, row: any): Promise<ExpectationsVersion> {
   const proposal = row.proposal_id ? await ctx.db.get(row.proposal_id) : null;
   return {
     project: { id: String(project._id), title: project.title },
@@ -101,7 +101,7 @@ async function versionView(ctx: Ctx, project: Doc<"projects">, row: any): Promis
     next_n: row.next_n,
     items: row.items,
     applied_at: row.created_at,
-    applied_by: personName(await ctx.db.get(row.user_id)),
+    applied_by: await namerFor(ctx, viewer).name(await ctx.db.get(row.user_id)),
     how: row.how,
     summary: row.summary,
     ...(proposal ? { proposal: proposal.short_id } : {}),
@@ -141,7 +141,7 @@ function versionChanges(items: any[], version: number) {
 }
 
 /** The read every surface shares: one version (the current one by default), the history, recent proposals, the cursor. */
-async function readExpectations(ctx: Ctx, project: Doc<"projects">, version?: number, web = false) {
+async function readExpectations(ctx: Ctx, viewer: Id<"users">, project: Doc<"projects">, version?: number, web = false) {
   const byVersion = () => ctx.db.query("project_expectations").withIndex("by_project_version", (q: any) => (version === undefined ? q.eq("project_id", project._id) : q.eq("project_id", project._id).eq("version", version)));
   const versions: any[] = await ctx.db.query("project_expectations").withIndex("by_project_version", (q: any) => q.eq("project_id", project._id)).order("desc").take(VERSIONS_LISTED);
   const row = version === undefined ? versions[0] ?? null : versions.find((r) => r.version === version) ?? (await byVersion().first());
@@ -153,13 +153,13 @@ async function readExpectations(ctx: Ctx, project: Doc<"projects">, version?: nu
   const names = new Map<string, string>();
   const nameOf = async (id: any) => {
     const key = String(id);
-    if (!names.has(key)) names.set(key, personName(await ctx.db.get(id)));
+    if (!names.has(key)) names.set(key, await namerFor(ctx, viewer).name(await ctx.db.get(id)));
     return names.get(key)!;
   };
   return {
     project: { id: String(project._id), title: project.title },
     current_version: versions[0]?.version ?? 0,
-    doc: row ? await versionView(ctx, project, row) : null,
+    doc: row ? await versionView(ctx, viewer, project, row) : null,
     versions: await Promise.all(versions.map(async (r) => {
       const proposal = r.proposal_id ? await ctx.db.get(r.proposal_id) : null;
       return {
@@ -227,7 +227,7 @@ async function lineUsage(ctx: Ctx, project: Doc<"projects">, items: any[], now: 
  * person's own words. Keyed `<kind>:<ref>`. Only records in
  * the project's own team are read.
  */
-async function sourceSpeakers(ctx: Ctx, project: Doc<"projects">, citations: ExpectationCitation[]) {
+async function sourceSpeakers(ctx: Ctx, viewer: Id<"users">, project: Doc<"projects">, citations: ExpectationCitation[]) {
   const out: Record<string, { who?: string }> = {};
   const seen = new Set<string>();
   for (const c of citations) {
@@ -236,15 +236,15 @@ async function sourceSpeakers(ctx: Ctx, project: Doc<"projects">, citations: Exp
     seen.add(key);
     if (c.kind === "person") {
       const id = ctx.db.normalizeId("users", c.ref);
-      if (id) out[key] = { who: personName(await ctx.db.get(id)) };
+      if (id) out[key] = { who: await namerFor(ctx, viewer).name(await ctx.db.get(id)) };
     } else if (c.kind === "chat") {
       const id = ctx.db.normalizeId("chat_messages", c.ref.slice(c.ref.lastIndexOf("/") + 1));
       const m = id ? await ctx.db.get(id) : null;
-      if (m && m.team_id === project.team_id) out[key] = { who: m.author_kind === "agent" ? "an agent" : personName(await ctx.db.get(m.user_id)) };
+      if (m && m.team_id === project.team_id) out[key] = { who: m.author_kind === "agent" ? "an agent" : await namerFor(ctx, viewer).name(await ctx.db.get(m.user_id)) };
     } else if (c.kind === "decision") {
       const d = await ctx.db.query("session_decisions").withIndex("by_short_id", (q: any) => q.eq("short_id", c.ref.split(/[:/]/)[0])).first();
       const answerer = d?.answered_by?.kind === "user" ? d.answered_by.id : d?.resolved_by;
-      if (answerer && (await inProjectWorkspace(ctx, project, String(answerer)))) out[key] = { who: personName(await ctx.db.get(answerer)) };
+      if (answerer && (await inProjectWorkspace(ctx, project, String(answerer)))) out[key] = { who: await namerFor(ctx, viewer).name(await ctx.db.get(answerer)) };
     } else if (c.kind === "call") {
       const [short, at] = c.ref.split(":");
       const t = await ctx.db.query("transcripts").withIndex("by_short_id", (q: any) => q.eq("short_id", short)).first();
@@ -300,7 +300,7 @@ export const show = query({
     const userId = await requireUser(ctx, args.api_token);
     const ref = args.id?.trim();
     const project = ref && !args.project?.trim() ? await projectOfRef(ctx, userId, args, ref) : (await projectInScope(ctx, userId, args)).project;
-    const read = await readExpectations(ctx, project, args.version);
+    const read = await readExpectations(ctx, userId, project, args.version);
     if (!ref) return read;
     if (isProposalRef(ref)) {
       const proposal = await proposalByRef(ctx, ref);
@@ -326,7 +326,7 @@ export const forProject = query({
     // apply as they make them (personEditApplies). `usage` is how often
     // findings cite each line; `sources` names who said each source's words;
     // `routine` is the proposer routine, when one is installed.
-    const read = await readExpectations(ctx, project, args.version, true);
+    const read = await readExpectations(ctx, userId, project, args.version, true);
     const items: any[] = read.doc?.items ?? [];
     const openOps = read.proposals.flatMap((p: any) => p.ops ?? []);
     const citations: ExpectationCitation[] = [...items.flatMap((e) => e.citations), ...openOps.flatMap((op: any) => op.citations)];
@@ -334,9 +334,9 @@ export const forProject = query({
     return {
       ...read,
       you_answer: String(person) === String(userId),
-      person: personName(await ctx.db.get(person)),
+      person: await namerFor(ctx, userId).name(await ctx.db.get(person)),
       usage: await lineUsage(ctx, project, items, Date.now()),
-      sources: await sourceSpeakers(ctx, project, citations),
+      sources: await sourceSpeakers(ctx, userId, project, citations),
       routine: await proposerRoutine(ctx, project),
     };
   },
@@ -434,7 +434,7 @@ export const brief = query({
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx, args.api_token);
     const { project } = await projectInScope(ctx, userId, args);
-    const read = await readExpectations(ctx, project, args.version);
+    const read = await readExpectations(ctx, userId, project, args.version);
     const doc = args.proposal ? await withProposal(ctx, project, read.doc, args.proposal) : read.doc;
     return {
       project: { id: String(project._id), title: project.title },
@@ -660,7 +660,7 @@ export async function personEditCore(ctx: Ctx, userId: Id<"users">, projectId: s
   const project = await webProject(ctx, userId, projectId);
   const op = personOp(edit, String(userId), Date.now());
   const youAnswer = String(await projectPerson(ctx, project)) === String(userId);
-  const summary = personEditSummary(edit, personName(await ctx.db.get(userId)));
+  const summary = personEditSummary(edit, personNameFor(await ctx.db.get(userId), null)); // stored in the proposal
   const applyAs = personEditApplies(op, youAnswer) ? (youAnswer ? "person" : "auto") : null;
   return proposeCore(ctx, userId, project, null, { summary, ops: [op] }, applyAs);
 }

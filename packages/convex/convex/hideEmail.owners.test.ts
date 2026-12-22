@@ -4,6 +4,8 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { MIA, calledByTeammate, hideWorld, shownToTeammate } from "./hideEmail.testkit";
 import { ownerCandidatesFor, resolveOwnerRef } from "./lib/ownersChange";
+import { displayName } from "./lib/displayNames";
+import { personName } from "./lib/sessionTell";
 
 for (const hide of [false, true]) {
   describe(`owners, pickers and name helpers, the address ${hide ? "hidden" : "shown"}`, () => {
@@ -39,6 +41,13 @@ for (const hide of [false, true]) {
       expect(JSON.stringify(rows).includes(MIA)).toBe(!hide);
     });
 
+    test("the name helpers give a teammate's address only to a viewer on her team, and a label with no viewer never does", () => {
+      const mia = { name: undefined, email: MIA, ...(hide ? { hide_email: true } : {}) };
+      expect(displayName(mia, { sharesTeam: true })).toBe(calledByTeammate(hide));
+      expect(displayName(mia)).toBe("Teammate");
+      expect(displayName(mia, { userId: "me", sharesTeam: false })).toBe("Teammate");
+    });
+
     test("the Slack people list keeps a hidden address off the row of the teammate it is linked to", async () => {
       const w = await hideWorld(hide);
       await w.t.run(async (ctx) => {
@@ -65,6 +74,12 @@ for (const hide of [false, true]) {
       expect(byId(dev).handle).toBe(hide ? null : "devin");
       expect(byId(w.cat).handle).toBe("catgh");
       expect(byId(w.mia).name).toBe(calledByTeammate(hide));
+    });
+
+    test("a label stored on a row never holds an address, shown or hidden", () => {
+      expect(personName({ email: MIA, ...(hide ? { hide_email: true } : {}) })).toBe("Teammate");
+      expect(personName({ name: "Mia", email: MIA })).toBe("Mia");
+      expect(personName({ github_username: "miagh", email: MIA })).toBe("miagh");
     });
   });
 }

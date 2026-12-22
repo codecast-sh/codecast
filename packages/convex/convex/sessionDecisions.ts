@@ -13,6 +13,7 @@
 // is routed through the org as a race (people in decision_inbox, roles on a
 // ladder that may recommend, a holder that may answer under a grant), it is
 // bound to a task and station, and it may sit in a stack (decisionStacks.ts).
+import { namerFor } from "./lib/personNaming";
 import { lineFeedHoldsTask } from "./lib/lineFeed";
 import { fireRoleNeedsInput } from "./lib/roleRouteUp";
 import { mutation, query, internalMutation } from "./functions";
@@ -2398,9 +2399,9 @@ async function roleSummary(ctx: Ctx, roleId: Id<"org_roles">) {
     : null;
 }
 
-async function userSummary(ctx: Ctx, userId: Id<"users">) {
+async function userSummary(ctx: Ctx, viewerId: Id<"users">, userId: Id<"users">) {
   const u = await ctx.db.get(userId);
-  return u ? { _id: u._id, name: u.name ?? u.github_username ?? u.email?.split("@")[0] ?? "someone", avatar_url: u.avatar_url ?? u.image } : null;
+  return u ? { _id: u._id, name: await namerFor(ctx, viewerId).name(u), avatar_url: u.avatar_url ?? u.image } : null;
 }
 
 // Everything the document page renders around the row: the doc body, the
@@ -2416,7 +2417,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
   }
   const asked_users = [];
   for (const id of row.asked_user_ids ?? [row.user_id]) {
-    const u = await userSummary(ctx, id);
+    const u = await userSummary(ctx, viewerId, id);
     if (u) asked_users.push(u);
   }
   const holder_role = row.holder?.kind === "role" ? await roleSummary(ctx, row.holder.id as Id<"org_roles">) : null;
