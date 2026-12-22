@@ -237,7 +237,6 @@ async function slackUserRow(ctx: ReadCtx, workspace: string, user: string): Prom
 async function teammateByEmail(ctx: ReadCtx, teamId: Id<"teams">, email: string | undefined): Promise<Id<"users"> | null> {
   if (!email) return null;
   const lower = email.trim().toLowerCase();
-  // The team's own people, by the address they signed up with or one they proved since, in whatever case it was kept.
   const candidates = (await teamRoster(ctx, teamId)).filter((u) => [u.email, ...(u.alternate_emails ?? [])].some((a) => a?.trim().toLowerCase() === lower));
   const verified = [];
   for (const user of candidates) {
@@ -1604,7 +1603,6 @@ export const listSlackPeople = query({
         handle: r.handle ?? null,
         real_name: r.real_name ?? null,
         avatar_url: r.avatar_url ?? null,
-        // Slack's own directory address, withheld when the teammate it is linked to hides theirs, and when it is an address of a codecast account that hides it though the Slack person is not linked.
         email: (teammate && emailHidden(teammate) && String(teammate._id) !== String(userId)) || (r.email && hiding.has(r.email.trim().toLowerCase())) ? null : r.email ?? null,
         codecast_user_id: r.codecast_user_id ?? null,
         codecast_user_name: teammate ? await namer.name(teammate) : null,
@@ -2972,8 +2970,7 @@ export const pushContext = internalQuery({
     // reads as a name in Slack instead of a broken token.
     for (const written of extractMentionHandles(message.content)) {
       if (handleToSlack[written]) continue;
-      const rosterTeam = (await ctx.db.get(link.installation_id))?.team_id;
-      const person = await slackPersonForHandle(ctx, link.workspace_id, written, rosterTeam ? await teamRoster(ctx, rosterTeam) : []);
+      const person = await slackPersonForHandle(ctx, link.workspace_id, written, await teamRoster(ctx, (await ctx.db.get(link.installation_id))!.team_id as Id<"teams">));
       if (person) handleToSlack[written] = person.slack_user_id;
     }
     let via: string | null = null;
