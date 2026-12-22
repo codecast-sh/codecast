@@ -102,8 +102,13 @@ function inlineText(node: AdfNode): string {
     body = `${fence}${text.startsWith("`") || text.endsWith("`") ? ` ${text} ` : text}${fence}`;
   } else {
     // Spaces at the edges stay outside the emphasis marks, where Markdown wants them.
-    const lead = /^\s*/.exec(text)![0];
-    const trail = /\s*$/.exec(text.slice(lead.length))![0];
+    // Scanned by hand: `/\s*$/` tries every start of a long run of spaces, which is quadratic.
+    let from = 0;
+    while (from < text.length && /\s/.test(text[from])) from++;
+    let to = text.length;
+    while (to > from && /\s/.test(text[to - 1])) to--;
+    const lead = text.slice(0, from);
+    const trail = text.slice(to);
     let core = escapeText(text.slice(lead.length, text.length - trail.length));
     if (core !== "") {
       if (hasMark(node, "strike")) core = `~~${core}~~`;
@@ -192,7 +197,7 @@ function listItem(node: AdfNode, marker: string, depth: number): string {
 }
 
 function cellText(cell: AdfNode, depth: number): string {
-  return blocksOf(cell.content, depth + 1).join(" ").replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|").trim();
+  return blocksOf(cell.content, depth + 1).join(" ").split("\n").map((l) => l.trim()).filter(Boolean).join(" ").replace(/\|/g, "\\|").trim();
 }
 
 function table(node: AdfNode, depth: number): string {
@@ -289,6 +294,13 @@ function blocksOf(nodes: AdfNode[] | undefined, depth: number): string[] {
   return out;
 }
 
+/** A line without trailing spaces and tabs, found by a scan (a regex over a long run of spaces is quadratic). */
+function stripLineEnd(line: string): string {
+  let end = line.length;
+  while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end--;
+  return end === line.length ? line : line.slice(0, end);
+}
+
 /**
  * The Markdown for an ADF document. A string is returned as it is (an older
  * field Jira still holds as plain text), and anything that is not a document is
@@ -299,5 +311,5 @@ export function adfToMarkdown(doc: unknown): string {
   if (!doc || typeof doc !== "object") return "";
   const root = doc as AdfNode;
   const blocks = root.type === "doc" ? blocksOf(root.content, 0) : block(root, 0);
-  return blocks.join("\n\n").replace(/[ \t]+$/gm, "").trim();
+  return blocks.join("\n\n").split("\n").map(stripLineEnd).join("\n").trim();
 }

@@ -38,15 +38,32 @@ const SAFE_HREF = /^(https?:|mailto:|tel:|ftp:)/i;
 
 const ESCAPABLE = /[\\`*_[\](){}#+\-.!|~<>&"']/;
 
+// Reading is linear in the text, however hostile. Every scan for a closing delimiter spends from one budget per
+// paragraph (a generous multiple of its length): an opener that never closes, repeated thousands of times, would
+// otherwise rescan the rest of the text each time. Out of budget, an opener is the character it is.
+let budget = 0;
+const RUN = /`+/y;
+const AUTOLINK = /<(https?:\/\/[^\s>]{1,2048})>/iy;
+
+/** The index of the next run of backticks of exactly `run`'s length from `from`, or -1; the scan is paid for from the budget. */
+function findRun(s: string, from: number, run: string): number {
+  if (budget <= 0) return -1;
+  const end = s.indexOf(run, from);
+  budget -= (end < 0 ? s.length : end) - from + 1;
+  return end;
+}
+
 /** The index of the delimiter that closes the one at `at`, or -1. */
 function closer(s: string, at: number, delim: string): number {
   for (let j = at + delim.length; j < s.length; j++) {
+    if (--budget < 0) return -1;
     const c = s[j];
     if (c === "\\") {
       j++;
     } else if (c === "`") {
-      const run = /^`+/.exec(s.slice(j))![0];
-      const end = s.indexOf(run, j + run.length);
+      RUN.lastIndex = j;
+      const run = RUN.exec(s)![0];
+      const end = findRun(s, j + run.length, run);
       if (end < 0) return -1;
       j = end + run.length - 1;
     } else if (s.startsWith(delim, j) && j > at + delim.length && !/\s/.test(s[j - 1])) {
@@ -67,6 +84,7 @@ function linkAt(s: string, at: number): { label: string; href: string; end: numb
   let depth = 0;
   let j = at;
   for (; j < s.length; j++) {
+    if (--budget < 0) return null;
     const c = s[j];
     if (c === "\\") j++;
     else if (c === "[") depth++;
@@ -76,6 +94,7 @@ function linkAt(s: string, at: number): { label: string; href: string; end: numb
   let parens = 0;
   let k = j + 1;
   for (; k < s.length; k++) {
+    if (--budget < 0) return null;
     const c = s[k];
     if (c === "\\") k++;
     else if (c === "(") parens++;
@@ -115,6 +134,7 @@ function plain(nodes: AdfNode[]): string {
 export function parseInline(s: string, depth = 0): AdfNode[] {
   const out: AdfNode[] = [];
   if (depth > MAX_DEPTH) return s ? [{ type: "text", text: s }] : [];
+  if (depth === 0) budget = 32 * s.length + 4096;
   let buf = "";
   const flush = () => {
     pushText(out, buf);
@@ -133,8 +153,9 @@ export function parseInline(s: string, depth = 0): AdfNode[] {
       flush();
       out.push({ type: "hardBreak" });
     } else if (c === "`") {
-      const run = /^`+/.exec(s.slice(i))![0];
-      const end = s.indexOf(run, i + run.length);
+      RUN.lastIndex = i;
+      const run = RUN.exec(s)![0];
+      const end = findRun(s, i + run.length, run);
       if (end > i + run.length) {
         flush();
         let code = s.slice(i + run.length, end);
@@ -155,8 +176,9 @@ export function parseInline(s: string, depth = 0): AdfNode[] {
       } else {
         buf += c;
       }
-    } else if (c === "<" && /^<https?:\/\/[^\s>]+>/i.test(s.slice(i))) {
-      const url = /^<([^>]+)>/.exec(s.slice(i))![1];
+    } else if (c === "<" && ((AUTOLINK.lastIndex = i), AUTOLINK.test(s))) {
+      AUTOLINK.lastIndex = i;
+      const url = AUTOLINK.exec(s)![1];
       flush();
       out.push({ type: "text", text: url, marks: [{ type: "link", attrs: { href: url } }] });
       i += url.length + 1;
@@ -216,7 +238,9 @@ const HEADING = /^\s{0,3}(#{1,6})\s+(.*)$/;
 const RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
 const ITEM = /^(\s*)([-+*]|\d{1,9}[.)])(?:\s+(.*)|\s*)$/;
-const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+// Tested on a trimmed line (`isSep`): leading spaces in front of two optional parts backtrack without end.
+const TABLE_SEP = /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/;
+const isSep = (line: string) => TABLE_SEP.test(line.trim());
 
 let counter = 0;
 const localId = () => `00000000-0000-4000-8000-${String(++counter).padStart(12, "0")}`;
@@ -264,6 +288,10 @@ function within(nodes: AdfNode[]): AdfNode[] {
     if (n.type === "heading") out.push({ type: "paragraph", content: (n.content ?? []).map((c) => (c.type === "text" ? { ...c, marks: [...(c.marks ?? []).filter((m) => m.type !== "code"), { type: "strong" }] } : c)) });
     else if (n.type === "blockquote") out.push(...within(n.content ?? []));
     else if (n.type === "rule") out.push({ type: "paragraph", content: [{ type: "text", text: "---" }] });
+    // ADF lets a task list stand in the document, not inside a list item or a quote: it is written as a bullet list of its boxes.
+    else if (n.type === "taskList") {
+      out.push({ type: "bulletList", content: (n.content ?? []).map((it) => ({ type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: it.attrs?.state === "DONE" ? "[x] " : "[ ] " }, ...(it.content ?? [])] }] })) });
+    }
     else if (n.type === "table") {
       for (const row of n.content ?? []) out.push({ type: "paragraph", content: [{ type: "text", text: (row.content ?? []).map((c) => plain(c.content?.[0]?.content ?? [])).join(" | ") }] });
     } else out.push(n);
@@ -379,7 +407,7 @@ function parseBlocks(lines: string[], depth: number): AdfNode[] {
       i = list.next;
       continue;
     }
-    if (line.includes("|") && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes("-") && splitRow(lines[i + 1]).length === splitRow(line).length) {
+    if (line.includes("|") && i + 1 < lines.length && isSep(lines[i + 1]) && lines[i + 1].includes("-") && splitRow(lines[i + 1]).length === splitRow(line).length) {
       const rows = [splitRow(line)];
       i += 2;
       while (i < lines.length && lines[i].trim() !== "" && lines[i].includes("|")) rows.push(splitRow(lines[i++]));
@@ -396,7 +424,7 @@ function parseBlocks(lines: string[], depth: number): AdfNode[] {
     }
     const text: string[] = [line.trim()];
     i++;
-    while (i < lines.length && lines[i].trim() !== "" && !isBlockStart(lines[i]) && !(lines[i].includes("|") && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]) && lines[i + 1].includes("-"))) text.push(lines[i++].trim());
+    while (i < lines.length && lines[i].trim() !== "" && !isBlockStart(lines[i]) && !(lines[i].includes("|") && i + 1 < lines.length && isSep(lines[i + 1]) && lines[i + 1].includes("-"))) text.push(lines[i++].trim());
     const joined = text.join("\n");
     out.push(blockNode(joined) ?? paragraph(joined));
   }
