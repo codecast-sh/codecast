@@ -13,10 +13,10 @@ import { RUN_SESSION_TTL_MS, liveRunTasks, noteRunConversation, triggerPromptKey
 export { forgetTriggerRun, triggerRunTaskId } from "./triggerPane.js";
 import type { RegisterTriggerRun } from "./triggerRunRegister.js";
 import { launchTokenLedger } from "./launchToken.js";
-import { launchAccountPrefix } from "./ccAccounts.js";
 import type { Config } from "./config/types.js";
 import type { AgentDefinitionSpec } from "@codecast/shared/contracts";
-import { buildRunLaunch, buildRunScript } from "./triggerRunLaunch.js";
+import { markClaudeSessionLive } from "./ccLiveGate.js";
+import { buildRunScript, prepareRunLaunch, type PreparedRunLaunch } from "./triggerRunLaunch.js";
 export { buildRunLaunch, buildRunScript } from "./triggerRunLaunch.js";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
@@ -324,7 +324,6 @@ export class TaskScheduler {
     // The claimed row is current: an event that fired between the poll and
     // the claim is on it, not on the polled copy.
     const prompt = this.buildPrompt({ ...task, pending_events: claimed.pending_events ?? task.pending_events });
-    const agentType = task.agent_type || "claude";
     // canServeTask gated the claim; this catches the checkout vanishing between
     // poll and spawn. Fail loudly — never fall back to $HOME, which runs the
     // agent (possibly apply-mode) blind in an unrelated directory.
@@ -335,29 +334,41 @@ export class TaskScheduler {
     }
     const cwd = task.project_path || process.env.HOME || "/tmp";
     const shortId = task._id.toString().slice(-6);
-    const tmuxSession = `ct-${agentType}-${shortId}`;
-
-    // Write prompt to temp file to avoid shell quoting issues with newlines
-    const promptFile = `/tmp/codecast-task-${shortId}.txt`;
-    fs.writeFileSync(promptFile, prompt);
 
     let definition: AgentDefinitionSpec | undefined;
     if (task.agent_definition) {
       definition = (await this.syncService.resolveAgentDefinition(task.agent_definition)) ?? undefined;
       if (!definition) this.log(`agent definition "${task.agent_definition}" not found; running task "${task.title}" without it`, "warn");
     }
-    const { agentBin, extraAgentArgs, runSessionUuid } = buildRunLaunch(task, this.config, definition);
+    // The agent, its flags and the account it runs on are settled before anything is written: a run that cannot be
+    // launched as the trigger asks fails here, on the trigger's log, and starts on nothing else.
+    let launched: PreparedRunLaunch;
+    try {
+      launched = await prepareRunLaunch(task, this.config, definition, (msg) => this.log(msg, "warn"));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log(`Cannot launch task "${task.title}": ${msg}`, "error");
+      await this.syncService.failTaskRun(task._id, this.daemonId, msg);
+      return false;
+    }
+    const { agentBin, extraAgentArgs, runSessionUuid } = launched.launch;
+    for (const warning of launched.launch.warnings) this.log(`Task "${task.title}": ${warning}`, "warn");
+    const agentType = launched.launch.agent;
+    const tmuxSession = `ct-${agentType}-${shortId}`;
+
+    // Write prompt to temp file to avoid shell quoting issues with newlines
+    const promptFile = `/tmp/codecast-task-${shortId}.txt`;
+    fs.writeFileSync(promptFile, prompt);
 
     const scriptFile = `/tmp/codecast-task-${shortId}.sh`;
-    const runAgent = agentType === "codex" ? "codex" : "claude";
     const scriptBody = buildRunScript({
-      agentType: runAgent,
+      agentType: launched.scriptKind,
       agentBin,
       extraAgentArgs,
       promptFile,
       scriptFile,
       runSessionUuid,
-      accountPrefix: runAgent === "claude" ? launchAccountPrefix(undefined, (msg) => this.log(msg, "warn")).prefix : undefined,
+      accountPrefix: launched.account.prefix,
     });
     fs.writeFileSync(scriptFile, scriptBody, { mode: 0o755 });
 
@@ -388,7 +399,7 @@ export class TaskScheduler {
       {
         tmuxSession,
         cwd,
-        agentType: agentType === "codex" ? "codex" : "claude",
+        agentType,
         command: `bash ${scriptFile}`,
         // Fences this pane's hook posts to this run: a previous run's agent left
         // alive in the same pane name reports for nothing (ct-49532).
@@ -403,7 +414,9 @@ export class TaskScheduler {
       await this.syncService.failTaskRun(task._id, this.daemonId, `Failed to spawn tmux session: ${spawn.reason}`, task.parked_run_session_uuid ? undefined : runSessionUuid);
       return false;
     }
-    this.log(`Spawned tmux session ${tmuxSession} for task "${task.title}"`);
+    this.log(`Spawned tmux session ${tmuxSession} for task "${task.title}"${launched.account.pinned ? ` on ${launched.account.pinned}` : ""}`);
+    // The OAuth refresh gate learns which account this pane holds, as it does for every pane the daemon starts on a pin.
+    if (launched.account.pinned && launched.account.account) markClaudeSessionLive(tmuxSession, launched.account.account);
 
     this.track({
       taskId: task._id,

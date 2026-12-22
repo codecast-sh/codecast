@@ -2830,7 +2830,8 @@ export class SyncService {
     if (!this.apiToken) return null;
     return await this.mutate(
       "agentTasks:claimTask" as any,
-      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId }
+      // run_pins: this daemon launches every client and honors a trigger's account pins; one without it is refused such a trigger.
+      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, run_pins: true }
     );
   }
 

@@ -1,0 +1,172 @@
+import { describe, expect, it } from "bun:test";
+import { LOCAL_AGENT_CLIENTS } from "@codecast/shared/contracts";
+import { RUN_PROMPT_PLACEHOLDER, buildRunLaunch, buildRunScript, prepareRunLaunch } from "./triggerRunLaunch.js";
+import { TriggerPinError, resolveRunAccount, type PinDeps } from "./triggerPins.js";
+
+const task = (extra: Record<string, unknown> = {}) => ({
+  _id: "task1", title: "t", prompt: "p", schedule_type: "once", mode: "apply", agent_type: "claude", ...extra,
+});
+const NEW_CLIENTS = Object.keys(LOCAL_AGENT_CLIENTS).filter((c) => c !== "claude" && c !== "codex");
+
+describe("a run on any local client", () => {
+  it("launches each other client's headless form from the client table", () => {
+    for (const agent of NEW_CLIENTS) {
+      const launch = buildRunLaunch(task({ agent_type: agent }), {} as any);
+      expect(launch.agent).toBe(agent);
+      expect(launch.agentBin).toBe(LOCAL_AGENT_CLIENTS[agent as keyof typeof LOCAL_AGENT_CLIENTS].binary);
+      // The prompt goes where the table puts it, once.
+      expect(launch.extraAgentArgs.filter((a) => a === RUN_PROMPT_PLACEHOLDER)).toHaveLength(1);
+      const print = LOCAL_AGENT_CLIENTS[agent as keyof typeof LOCAL_AGENT_CLIENTS].printMode;
+      expect(launch.extraAgentArgs).toContain(print.token);
+      expect(launch.runSessionUuid).toBeUndefined();
+    }
+  });
+
+  it("reads the prompt from its file in the script and quotes every other argument", () => {
+    const launch = buildRunLaunch(task({ agent_type: "opencode", model: "anthropic/claude-sonnet-4" }), {} as any);
+    const script = buildRunScript({
+      agentType: "print", agentBin: launch.agentBin, extraAgentArgs: [...launch.extraAgentArgs, "it's"], promptFile: "/tmp/p.txt", scriptFile: "/tmp/s.sh",
+    });
+    const line = script.split("\n").find((l) => l.startsWith(`${launch.agentBin} `))!;
+    expect(line).toContain('"$(cat /tmp/p.txt)"');
+    expect(line).not.toContain(RUN_PROMPT_PLACEHOLDER);
+    expect(line).toContain("'it'\\''s'");
+    // opencode on an Anthropic key: only claude's and codex's own launches drop it.
+    expect(script).not.toContain("unset ANTHROPIC_API_KEY");
+    expect(script).toContain("unset CLAUDECODE");
+  });
+
+  it("applies the trigger's model and the configured args, as cast exec does", () => {
+    const launch = buildRunLaunch(task({ agent_type: "gemini", model: "gemini-2.5-pro" }), { agent_args: { gemini: "--sandbox" } } as any);
+    expect(launch.extraAgentArgs).toContain("--sandbox");
+    expect(launch.extraAgentArgs).toContain("--model");
+  });
+
+  it("says what a definition could not give the client", () => {
+    const definition = { name: "reviewer", tools: ["Read"], disallowed_tools: ["Bash"], system_prompt: "Be brief" } as any;
+    const launch = buildRunLaunch(task({ agent_type: "cursor", agent_definition: "reviewer" }), {} as any, definition);
+    expect(launch.warnings.join(" ")).toContain("definition reviewer: ignoring");
+    expect(launch.warnings.join(" ")).toContain("tools (cursor has no tool allowlist flag)");
+  });
+
+  it("lets a definition pick the client when the trigger names none", () => {
+    const definition = { name: "scout", agent: "opencode" } as any;
+    expect(buildRunLaunch(task({ agent_type: undefined, agent_definition: "scout" }), {} as any, definition).agent).toBe("opencode");
+    // and the trigger's own choice still wins over it
+    expect(buildRunLaunch(task({ agent_type: "gemini", agent_definition: "scout" }), {} as any, definition).agent).toBe("gemini");
+  });
+
+  it("refuses an agent that names no client, and a hosted one", () => {
+    expect(() => buildRunLaunch(task({ agent_type: "nope" }), {} as any)).toThrow(/Unknown agent "nope"/);
+    expect(() => buildRunLaunch(task({ agent_type: undefined }), {} as any, { name: "x", agent: "codecast" } as any)).toThrow(/not on a machine/);
+  });
+
+  it("refuses a read-only run on a client with no fence, and keeps running an old codex one", () => {
+    expect(() => buildRunLaunch(task({ agent_type: "cursor", mode: "propose" }), {} as any)).toThrow(/cannot be fenced read-only/);
+    expect(buildRunLaunch(task({ agent_type: "codex", mode: "propose" }), {} as any).agent).toBe("codex");
+  });
+
+  it("refuses an account on an agent that cannot take one, even if the row got it some other way", () => {
+    expect(() => buildRunLaunch(task({ agent_type: "codex", cc_account: "work" }), {} as any)).toThrow(/take no Claude account/);
+    expect(() => buildRunLaunch(task({ agent_type: "opencode", claude_profile: "claude-go" }), {} as any)).toThrow(/take no Claude provider profile/);
+  });
+
+  it("leaves a claude trigger's launch as it was: claude, the permission skip, a session id", () => {
+    const launch = buildRunLaunch(task(), {} as any);
+    expect(launch.agent).toBe("claude");
+    expect(launch.extraAgentArgs).toContain("--dangerously-skip-permissions");
+    expect(launch.runSessionUuid).toBeTruthy();
+    expect(buildRunLaunch(task({ agent_type: "claude_code" }), {} as any).agent).toBe("claude");
+    expect(buildRunLaunch(task({ agent_type: undefined }), {} as any).agent).toBe("claude");
+  });
+});
+
+const pins = (over: Partial<PinDeps> = {}): PinDeps => ({
+  accountProblem: () => null,
+  accountPrefix: (() => ({ prefix: "FLEET; ", account: "fleet" })) as any,
+  profileLaunch: async () => ({ prefix: "PROFILE; ", account: "fleet" }),
+  ...over,
+});
+
+describe("a pinned account", () => {
+  const warn = () => {};
+
+  it("runs on the pin, and stays on it", async () => {
+    let asked: unknown[] = [];
+    const account = await resolveRunAccount({ cc_account: "work" }, warn, pins({
+      accountPrefix: ((...a: unknown[]) => { asked = a; return { prefix: "WORK; ", account: "work" }; }) as any,
+    }));
+    expect(account).toMatchObject({ prefix: "WORK; ", account: "work", pinned: "account work" });
+    // a person's pin: a spent account never moves it (chooseLaunchAccount)
+    expect(asked[0]).toBe("work");
+    expect(asked[2]).toEqual({ pinBy: "person" });
+  });
+
+  it("fails a pin the machine no longer has, with who pays in the message", async () => {
+    const err = await resolveRunAccount({ cc_account: "gone" }, warn, pins({ accountProblem: () => 'no saved account named "gone" on this machine' })).catch((e) => e);
+    expect(err).toBeInstanceOf(TriggerPinError);
+    expect(err.message).toContain('no saved account named "gone"');
+    expect(err.message).toContain("a pin is a choice about who pays");
+  });
+
+  it("fails an account that is saved but signed out, never starting on the fleet's", async () => {
+    // the launch helper answers with nothing for the pin: it would have run on the keychain login
+    const err = await resolveRunAccount({ cc_account: "work" }, warn, pins({ accountPrefix: (() => ({ prefix: "", account: undefined })) as any })).catch((e) => e);
+    expect(err.message).toContain('Account "work" is signed out on this machine');
+    expect(err.message).toContain("cast accounts signin work");
+    // or answers with another account's launch
+    const moved = await resolveRunAccount({ cc_account: "work" }, warn, pins({ accountPrefix: (() => ({ prefix: "OTHER; ", account: "other" })) as any })).catch((e) => e);
+    expect(moved).toBeInstanceOf(TriggerPinError);
+  });
+
+  it("fails a provider profile this machine no longer has", async () => {
+    const gone = Object.assign(new Error("Claude provider profile is not on this machine"), { name: "ClaudeProfileUnavailableError" });
+    const err = await resolveRunAccount({ claude_profile: "claude-go" }, warn, pins({ profileLaunch: async () => { throw gone; } })).catch((e) => e);
+    expect(err).toBeInstanceOf(TriggerPinError);
+    expect(err.message).toContain('"claude-go" is not on this machine');
+    expect(err.message).toContain("who pays");
+  });
+
+  it("passes any other profile failure on as it is", async () => {
+    await expect(resolveRunAccount({ claude_profile: "claude-go" }, warn, pins({ profileLaunch: async () => { throw new Error("disk full"); } }))).rejects.toThrow("disk full");
+  });
+
+  it("a trigger with no pin launches on the fleet's account, as before", async () => {
+    expect(await resolveRunAccount({}, warn, pins())).toEqual({ prefix: "FLEET; ", account: "fleet" });
+  });
+
+  it("refuses both pins at once", async () => {
+    await expect(resolveRunAccount({ cc_account: "work", claude_profile: "claude-go" }, warn, pins())).rejects.toThrow(/both an account and a profile/);
+  });
+});
+
+describe("prepareRunLaunch", () => {
+  const warn = () => {};
+
+  it("settles the agent and the account before a run starts", async () => {
+    const ready = await prepareRunLaunch(task({ cc_account: "work" }), {} as any, undefined, warn, {
+      pins: pins({ accountPrefix: (() => ({ prefix: "WORK; ", account: "work" })) as any }),
+    });
+    expect(ready.scriptKind).toBe("claude");
+    expect(ready.account.prefix).toBe("WORK; ");
+  });
+
+  it("fails a pinned run whose account is gone rather than start it", async () => {
+    await expect(prepareRunLaunch(task({ cc_account: "gone" }), {} as any, undefined, warn, {
+      pins: pins({ accountProblem: () => "no saved account" }),
+    })).rejects.toThrow(/Account pin: no saved account/);
+  });
+
+  it("fails a client that is not installed here", async () => {
+    await expect(prepareRunLaunch(task({ agent_type: "opencode" }), {} as any, undefined, warn, { which: () => null })).rejects.toThrow(/opencode is not installed on this machine/);
+    const ready = await prepareRunLaunch(task({ agent_type: "opencode" }), {} as any, undefined, warn, { which: () => "/bin/opencode" });
+    expect(ready).toMatchObject({ scriptKind: "print", account: { prefix: "" } });
+  });
+
+  it("does not look for an account on a client that takes none", async () => {
+    const ready = await prepareRunLaunch(task({ agent_type: "codex" }), {} as any, undefined, warn, {
+      pins: pins({ accountPrefix: (() => { throw new Error("asked"); }) as any }),
+    });
+    expect(ready.scriptKind).toBe("codex");
+  });
+});
