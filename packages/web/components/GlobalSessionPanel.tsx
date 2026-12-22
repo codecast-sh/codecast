@@ -8,7 +8,7 @@ import { forkTreeRootId } from "../lib/forkTreeRoot";
 import React, { useState, useCallback, useRef, memo, useMemo } from "react";
 import { useWatchEffect } from "../hooks/useWatchEffect";
 import { useHiddenBucketsOpen } from "../hooks/useHiddenBucketsOpen";
-import { useConvex, useMutation, useQuery } from "convex/react";
+import { useConvex, useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useQueryNoThrow } from "../hooks/useQueryNoThrow";
 import { useRouter } from "next/navigation";
@@ -81,7 +81,7 @@ import { X, ChevronsRight, ChevronRight, ChevronDown, Star, Workflow, Play, Paus
 import { InboxGroupMenu, InboxSortMenu } from "./InboxArrangeMenus";
 import { BlockedLaneRow } from "./BlockedLaneRow";
 import { SharedBlockerCard } from "./inbox/SharedBlockerCard";
-import { blockedLanes, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
+import { blockedLanes, partitionRestarts, restartBatches, type BlockedLane, type LaneAccount } from "../lib/blockedLanes";
 import { useAccountPool, useSyncAccountPool } from "../hooks/useSyncAccountPool";
 import { localDeviceIdOf } from "../hooks/useLocalDeviceId";
 import { InboxViewOptions, type CardBarsMode } from "./InboxViewOptions";
@@ -296,25 +296,32 @@ function AccountPoolFeeder() {
   return null;
 }
 
-function BlockedSessionsBanner({
+function useRestartAccounts(enabled: boolean) {
+  return useQueryNoThrow(api.accountSwitch.listAccountProfiles, enabled ? {} : "skip").data;
+}
+
+export function BlockedSessionsBanner({
+  accountData,
   blocked,
   onOpen,
   forced,
   onClearForced,
   fresh,
 }: {
+  accountData: ReturnType<typeof useRestartAccounts>;
   blocked: InboxSession[];
   onOpen?: (session: InboxSession) => void;
   // The header's blocked-pill is the PERMANENT trigger for this banner: it
   // force-shows it past the snooze and the 2-session floor, so the actions are
   // always reachable while any session is blocked (the banner alone is
-  // transient — it snoozes on X and after acting).
+  // transient and can be snoozed with X).
   forced?: boolean;
   onClearForced?: () => void;
   // A live 0→N transition of the blocked set (not a page-load hydration):
   // replay the entrance with the attention glow so the incident lands.
   fresh?: boolean;
 }) {
+  const t = useT();
   // Opens expanded when workers are all that is blocked: they start unticked,
   // so the rows are the only place anything can be continued.
   const [expanded, setExpanded] = useState(() => actedBlockedConversations(blocked, false).length === 0 && skippedBlockedWorkers(blocked, false).length > 0);
@@ -335,9 +342,6 @@ function BlockedSessionsBanner({
   const clientStateInitialized = useInboxStore((st) => st.clientStateInitialized);
   const snoozedTs = useInboxStore((st) => st.clientState.dismissed?.blocked_sessions_banner ?? 0);
   const updateDismissed = useInboxStore((st) => st.updateClientDismissed);
-  // Read for any blocked session, not just fleets of two: a single parked
-  // session can be the one the machine is asking about.
-  const accountData = useQuery(api.accountSwitch.listAccountProfiles, blocked.length > 0 ? {} : "skip");
   // Which of your accounts are narrowed off which machines: a lane that waits
   // names the one that would end the wait (AccountPoolFeeder feeds it).
   const accountPool = useAccountPool();
@@ -351,7 +355,7 @@ function BlockedSessionsBanner({
   // Ticking clock for the "Xm ago" times — a static Date.now() would freeze
   // them at whatever the last unrelated re-render happened to read.
   const now = useCoarseNow(30_000);
-  const busy = switchPending(switchRow, Date.now()) ? (switchRow?.profile ?? switchRow?.email ?? "revive") : null;
+  const busy = switchPending(switchRow, now);
 
   const snoozed = snoozedTs > 0 && Date.now() - snoozedTs < 24 * 60 * 60 * 1000;
   // A switch the machine recommended and is waiting on. Asking is the whole
@@ -443,7 +447,7 @@ function BlockedSessionsBanner({
           ref={(el) => {
             if (el) el.indeterminate = ticked > 0 && ticked < ids.length;
           }}
-          disabled={busy !== null}
+          disabled={busy}
           onChange={() => togglePickAll(ids)}
           className="h-3 w-3 shrink-0 accent-amber-500"
           aria-label="Include every session in the restart"
@@ -541,10 +545,10 @@ function BlockedSessionsBanner({
   // One lane holding every acted session, all ticked, is the whole incident:
   // its continue may dismiss the skipped workers. Anything less is a scoped
   // revive that acts on exactly its ids and dismisses nothing.
-  // The workers it would dismiss must sit in that same lane: a machine's
-  // button never clears sessions on another machine.
+  // The workers it would dismiss must sit in that same lane.
   const actedLanes = new Set([...acted, ...skippedWorkers].map((sess) => laneOf.get(sess._id)));
   const wholeIncident = actedLanes.size === 1 && chosenContinue.length === acted.length;
+  const batches = restartBatches(chosenContinue, laneOf, laneTarget);
   // The headline figure and the words after it. One place, because the fallback
   // has to change both: "18% of what is left in the 5h window" when the rate is
   // fitted, "2.1M tokens of context" when it is not.
@@ -574,7 +578,7 @@ function BlockedSessionsBanner({
   const switchTarget = (opt: LaneAccount) => (opt.email ? { email: opt.email } : { profile: opt.name });
 
 
-  // Every way the banner closes goes through here: snooze 24h AND drop the
+  // Explicit dismissal snoozes for 24h and drops the
   // forced-open flag, so the header pill (which never hides while sessions
   // are blocked) is the one durable way back in.
   const closeBanner = () => {
@@ -605,14 +609,12 @@ function BlockedSessionsBanner({
   // The nonce makes the ids unique to THIS gesture, so a revive seconds after a
   // continue-all can't dedupe itself away against that earlier send's row.
   //
-  // If the mutation itself fails, take the whole gesture back — bubbles, stamps
-  // and the snooze — so the banner resurfaces for a retry. If a daemon is merely
-  // unreachable, the stamps age out (BLOCKED_REVIVE_TTL_MS) and those sessions
-  // honestly return to blocked.
+  // A refusal rolls back that batch. When a stamp expires, a machine still
+  // waiting for room reports the session in its queue.
   const runRevive = async (
     target: { email?: string; profile?: string } | undefined,
     sessions: InboxSession[],
-    { scoped, close }: { scoped: boolean; close: boolean },
+    dismissWorkers: boolean,
   ) => {
     const ids = sessions.map((sess) => sess._id);
     const store = useInboxStore.getState();
@@ -627,17 +629,21 @@ function BlockedSessionsBanner({
     // acted sessions turn WORKING; the mutation persists the same clear. If it
     // fails, the next server sync re-flags whatever didn't persist (the same
     // reconciliation the dismiss button relies on).
-    const skippedIds = scoped ? [] : skippedWorkers.map((sess) => sess._id);
+    const skippedIds = dismissWorkers ? skippedWorkers.map((sess) => sess._id) : [];
     if (skippedIds.length > 0) store.markBlockedAcknowledged(skippedIds);
-    if (close) closeBanner();
     const targetLabel = target?.email ?? target?.profile;
     try {
       const res = await requestAccountSwitchCommand({
         ...target,
         include_subagents: includeSubs,
         continue_client_ids: clientIds,
-        ...(scoped ? { conversation_ids: ids } : {}),
+        ...(!dismissWorkers ? { conversation_ids: ids } : {}),
       });
+      if (!res.conversations && !res.command_ids?.length && !res.unreachable && !res.unswitchable) {
+        for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
+        store.clearBlockedReviveRequested(ids);
+        return;
+      }
       // Sessions on a machine that lacks the account got no command: their
       // painted "continue" and revive stamp must not stand.
       const unswitchable = (res as { unswitchable?: number; unswitchable_devices?: string[] }).unswitchable ?? 0;
@@ -668,49 +674,31 @@ function BlockedSessionsBanner({
       if (isParkedDispatchError(err)) return;
       for (const id of ids) store.removeOptimisticMessage(id, clientIds[id]);
       store.clearBlockedReviveRequested(ids);
-      if (close) updateDismissed("blocked_sessions_banner", 0);
     }
   };
 
-  // One verb per lane. Every session a lane can reach needs the same thing — a
-  // "continue" — on that lane's account. Which DELIVERY each session needs (a
-  // plain message, a restart first because its process holds a dead token, a
-  // credential swap) is the machinery's problem, resolved per click, never a
-  // menu the user picks from. The banner closes once no other lane is left to
-  // act on; a lane that only waits is not a reason to keep it open.
-  const handleLaneContinue = (lane: BlockedLane | null) => {
-    const sessions = lane ? chosenContinue.filter((sess) => laneOf.get(sess._id) === lane) : [];
-    const close = actionLanes.length <= 1;
-    if (chosenCompact.length > 0) {
-      const store = useInboxStore.getState();
+  const handleContinue = () => {
+    const store = useInboxStore.getState();
+    if (chosenCompact.length) {
       for (const sess of chosenCompact) store.sendMessage(sess._id, "/compact");
       store.markBlockedReviveRequested(chosenCompact.map((sess) => sess._id));
     }
-    const target = lane ? laneTarget(lane) : undefined;
-    if (sessions.length > 0) void runRevive(target ? switchTarget(target) : undefined, sessions, { scoped: !wholeIncident, close });
-    else if (close) closeBanner();
+    for (const { target, sessions } of batches) {
+      void runRevive(target ? switchTarget(target) : undefined, sessions, dismissing);
+    }
+    if (chosen.length === pickable.length && actionLanes.length === lanes.length) onClearForced?.();
   };
-  // The button counts what it continues: the ticked rows. When the click also
-  // dismisses the unticked workers it says so, since a button that only said
-  // "Continue 1" would hide that the other 37 rows are about to go.
   const dismissing = skippedWorkers.length > 0 && wholeIncident;
   const dismissLabel = dismissing ? ` · dismiss ${skippedWorkers.length} worker${skippedWorkers.length === 1 ? "" : "s"}` : "";
-  const laneCountLabel = (lane: BlockedLane) => {
-    const ticked = chosenContinue.filter((sess) => laneOf.get(sess._id) === lane).length;
-    return ticked === 0 ? "" : `${ticked}${lane.sessionIds.some((id) => !subagentIds.has(id)) ? dismissLabel : ""}`;
-  };
   const dismissTitle = dismissing
     ? `; the ${skippedWorkers.length} skipped worker${skippedWorkers.length === 1 ? " is" : "s are"} dismissed from the blocked set, not continued (tick their rows to continue them instead)`
     : "";
   const compactTitle = chosenCompact.length > 0
     ? `${chosenCompact.length === 1 ? "The full session gets" : `The ${chosenCompact.length} full sessions get`} /compact instead (it keeps a summary and continues). `
     : "";
-  const laneContinueTitle = (lane: BlockedLane) => {
-    const target = laneTarget(lane);
-    return compactTitle + (target
-      ? `Switch ${lane.label} to ${target.email ?? target.name}, restart the blocked sessions there, and continue them on it`
-      : `Send "continue" to each blocked session on ${lane.label}'s current account — ${authCount > 0 ? `${authCount === acted.length ? "they are" : `the ${authCount} signed out are`} restarted first (their processes hold an expired login); ` : ""}a session pinned to another account, or whose process still holds a spent login, is restarted on this one${limitCount > 0 && authCount === 0 ? "; the rest resume once the limit resets" : ""}`) + dismissTitle;
-  };
+  const continueTitle = compactTitle + batches.map(({ target, sessions }) =>
+    t("{count} on {account}", { count: sessions.length, account: target?.email ?? target?.name ?? t("current accounts") })
+  ).join(", ") + dismissTitle;
 
   // The permanent decision: clear the banner flag on these sessions so they
   // leave the blocked set for good (only a NEW banner re-flags them). Local
@@ -741,7 +729,7 @@ function BlockedSessionsBanner({
         <input
           type="checkbox"
           checked={chosenIds.has(sess._id)}
-          disabled={busy !== null}
+          disabled={busy}
           onChange={() => togglePick(sess._id)}
           className="h-3 w-3 shrink-0 accent-amber-500"
           title={subagentIds.has(sess._id) && !chosenIds.has(sess._id) ? "Subagent worker, left out by default: its parent has usually moved on" : isContextFull(sess) ? "Compacted by the continue (its context is full)" : "Restarted by the continue"}
@@ -829,7 +817,7 @@ function BlockedSessionsBanner({
             ) : laneTarget(proposedLane)?.key === proposalKey ? (
               <button
                 onClick={() => setLaneAccount(proposedLane, "")}
-                disabled={busy !== null}
+                disabled={busy}
                 className="ml-1.5 text-meta text-sol-text-dim underline decoration-dotted hover:text-sol-text disabled:opacity-60"
                 title="Continue the sessions on the account their machines run now, without switching"
               >
@@ -838,7 +826,7 @@ function BlockedSessionsBanner({
             ) : (
               <button
                 onClick={() => setLaneAccount(proposedLane, proposalKey!)}
-                disabled={busy !== null}
+                disabled={busy}
                 className="ml-1.5 text-meta text-sol-text-dim underline decoration-dotted hover:text-sol-text disabled:opacity-60"
               >
                 use {proposal.target_email ?? proposal.target_name}
@@ -848,7 +836,7 @@ function BlockedSessionsBanner({
         </div>
       )}
       {authCount > 0 && limitCount === 0 && connCount === 0 && fatalCount === 0 && safetyCount === 0 && loginDevice && (
-        <SignInCta device={loginDevice} authSessionIds={actedAuthIds} disabled={busy !== null} />
+        <SignInCta device={loginDevice} authSessionIds={actedAuthIds} disabled={busy} />
       )}
       {lanes.length > 0 && (
         <div className="mt-2 flex flex-col gap-1.5">
@@ -863,15 +851,11 @@ function BlockedSessionsBanner({
                 key={lane.key}
                 lane={lane}
                 now={now}
-                chosen={chosenContinue.filter((sess) => laneOf.get(sess._id) === lane).length + (lane === leadLane ? chosenCompact.length : 0)}
                 target={laneTarget(lane)}
                 recommendedKey={lane === proposedLane ? proposalKey ?? undefined : undefined}
                 localDeviceId={localDeviceId}
-                busy={busy !== null}
-                continueLabel={`${laneTarget(lane) ? "Switch & continue" : "Continue"} ${laneCountLabel(lane)}`.trim()}
-                continueTitle={laneContinueTitle(lane)}
+                busy={busy}
                 onPick={(key) => setLaneAccount(lane, key)}
-                onContinue={() => handleLaneContinue(lane)}
                 recoveryDevice={recoveryDevice}
                 countLabel={countLabel}
               >
@@ -899,6 +883,13 @@ function BlockedSessionsBanner({
         <div className="mt-1.5 divide-y divide-sol-border/30">{pickAllRow(unlaned)}{unlaned.map((sess) => sessionRow(sess, pickableIds.has(sess._id), true))}</div>
       )}
       <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+        {(actionLanes.length > 0 || chosenCompact.length > 0) && (
+          <Button variant="amber" size="xs" onClick={handleContinue} disabled={busy || !chosen.length} title={continueTitle}>
+            {busy ? t("Account change pending…") : chosenCompact.length > 0 && !chosenContinue.length
+              ? t("Compact {count}", { count: chosenCompact.length })
+              : t("Continue {count}", { count: chosen.length }) + dismissLabel}
+          </Button>
+        )}
         <button
           onClick={() => setExpanded((v) => !v)}
           className="text-meta text-sol-text-dim hover:text-sol-text"
@@ -910,11 +901,7 @@ function BlockedSessionsBanner({
             Review {safetyCount === 1 ? "safety stop" : `${safetyCount} safety stops`}
           </button>
         )}
-        {chosenCompact.length > 0 && actionLanes.length === 0 && (
-          <Button variant="amber" size="xs" onClick={() => handleLaneContinue(null)} disabled={busy !== null} title={compactTitle}>
-            Compact {chosenCompact.length}
-          </Button>
-        )}
+
         <button
           onClick={() => handleAcknowledge(blocked.map((sess) => sess._id))}
           title="Never restart these: clear all of them from the blocked set permanently (line steps' sessions are stopped, so their runs move on)"
@@ -2306,9 +2293,15 @@ function SessionListPanelImpl({
   // (isCurrentBlock, judged on when the block landed), so the count shown
   // always matches what a revive would act on.
   // (blockedInboxSessions; coarseNow keeps a revive stamp's TTL live).
-  const blockedSessions = useMemo(
+  const blockedCandidates = useMemo(
     () => blockedInboxSessions(s.sessions as Record<string, InboxSession>, s.blockedReviveRequestedAt, Date.now(), meId),
     [s.sessions, s.blockedReviveRequestedAt, coarseNow, meId],
+  );
+  const restartAccounts = useRestartAccounts(blockedCandidates.length > 0);
+  const restartDevices = restartAccounts?.devices;
+  const { remaining: blockedSessions, queued } = useMemo(
+    () => partitionRestarts(blockedCandidates, restartDevices ?? []),
+    [blockedCandidates, restartDevices],
   );
   // A fleet of nothing but blocked subagent workers doesn't earn the amber
   // pill: their parents have moved on, so there's no one waiting on a revive.
@@ -3385,8 +3378,14 @@ function SessionListPanelImpl({
             </div>
           )
         ) : (<>
+        {queued.length > 0 && (
+          <div role="status" className="mx-2 mt-2 px-3 py-1 text-meta text-sol-text-muted">
+            {t("{count, plural, one {# session waiting to restart} other {# sessions waiting to restart}}", { count: queued.length })}
+          </div>
+        )}
         <BlockedSessionsBanner
           key={blockedIncidentTs}
+          accountData={restartAccounts}
           blocked={blockedSessions}
           onOpen={handleSelect}
           forced={blockedBannerForced}
