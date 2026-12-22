@@ -42,7 +42,7 @@ import {
   profileStoreKeychainService,
   readProfileStoreCredentials,
   writeProfileStoreCredentials,
-  deleteProfileStore,
+  deleteProfileStoreAsync,
   ensureProfileStore,
   absorbProfileStore,
   credentialIsFresher,
@@ -361,7 +361,7 @@ describe("migrateLegacyProfileNames (sandboxed $HOME)", () => {
     }
   };
 
-  it("renames domain-derived names (with -N suffixes) and moves their secrets", () => {
+  it("renames domain-derived names (with -N suffixes) and moves their secrets", async () => {
     seed(
       {
         almostcandid: { email: "claude1@almostcandid.com" },
@@ -370,7 +370,7 @@ describe("migrateLegacyProfileNames (sandboxed $HOME)", () => {
       },
       ["almostcandid", "almostcandid-2", "work"],
     );
-    const renames = migrateLegacyProfileNames();
+    const renames = await migrateLegacyProfileNames();
     expect(renames.sort((a, b) => a.from.localeCompare(b.from))).toEqual([
       { from: "almostcandid", to: "claude1" },
       { from: "almostcandid-2", to: "claude2" },
@@ -383,25 +383,25 @@ describe("migrateLegacyProfileNames (sandboxed $HOME)", () => {
     expect(fs.existsSync(path.join(secretDir(), "almostcandid.json"))).toBe(false);
     expect(fs.existsSync(path.join(secretDir(), "work.json"))).toBe(true);
     // Idempotent: nothing left matching the legacy pattern.
-    expect(migrateLegacyProfileNames()).toEqual([]);
+    expect(await migrateLegacyProfileNames()).toEqual([]);
   });
 
-  it("keeps the name of a profile whose store sessions run on", () => {
+  it("keeps the name of a profile whose store sessions run on", async () => {
     seed({ almostcandid: { email: "claude1@almostcandid.com" } }, ["almostcandid"]);
     const login = JSON.stringify({
       claudeAiOauth: { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3_600_000 },
     });
     writeProfileStoreCredentials("almostcandid", login);
 
-    expect(migrateLegacyProfileNames()).toEqual([]);
+    expect(await migrateLegacyProfileNames()).toEqual([]);
 
     expect(readProfileStoreCredentials("almostcandid")).toBe(login);
     expect(accountSourcePrefix("almostcandid")).toContain(accountLaunchFilePath("almostcandid"));
   });
 
-  it("skips index-only rows whose secret is missing", () => {
+  it("skips index-only rows whose secret is missing", async () => {
     seed({ almostcandid: { email: "claude1@almostcandid.com" } }, []);
-    expect(migrateLegacyProfileNames()).toEqual([]);
+    expect(await migrateLegacyProfileNames()).toEqual([]);
     const index = JSON.parse(fs.readFileSync(indexFile(), "utf-8"));
     expect(Object.keys(index.profiles)).toEqual(["almostcandid"]);
   });
@@ -433,7 +433,7 @@ describe("deleteProfile (sandboxed $HOME)", () => {
     invalidateAccountsCache();
   });
 
-  it("removes a dormant profile's secret + index entry and reports it gone", () => {
+  it("removes a dormant profile's secret + index entry and reports it gone", async () => {
     saveProfile("footage");
     // Log the machine into a DIFFERENT account so "footage" goes dormant. A
     // real login swaps the credential too — relabelling one credential is the
@@ -448,27 +448,27 @@ describe("deleteProfile (sandboxed $HOME)", () => {
     );
     saveProfile("acme");
 
-    const meta = deleteProfile("footage");
+    const meta = await deleteProfile("footage");
     expect(meta.email).toBe("dev@footage.com");
     expect(fs.existsSync(path.join(home, ".codecast", "cc-accounts", "footage.json"))).toBe(false);
     expect(listProfiles().map((p) => p.name)).toEqual(["acme"]);
     expect(getAccountsHeartbeatPayload()?.profiles.map((p) => p.name)).toEqual(["acme"]);
   });
 
-  it("refuses to remove the profile covering the active login", () => {
+  it("refuses to remove the profile covering the active login", async () => {
     saveProfile("footage");
-    expect(() => deleteProfile("footage")).toThrow(/active login/);
+    await expect(deleteProfile("footage")).rejects.toThrow(/active login/);
     // Email match guards too, even when the uuid rotated.
     const rotated = { ...OAUTH_ACCOUNT, accountUuid: "rotated-uuid" };
     fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: rotated }));
     invalidateAccountsCache();
-    expect(() => deleteProfile("footage")).toThrow(/active login/);
+    await expect(deleteProfile("footage")).rejects.toThrow(/active login/);
     expect(listProfiles().map((p) => p.name)).toEqual(["footage"]);
   });
 
-  it("throws on unknown or invalid names", () => {
-    expect(() => deleteProfile("nope")).toThrow(/No saved profile/);
-    expect(() => deleteProfile("a/b")).toThrow(CcAccountError);
+  it("throws on unknown or invalid names", async () => {
+    await expect(deleteProfile("nope")).rejects.toThrow(/No saved profile/);
+    await expect(deleteProfile("a/b")).rejects.toThrow(CcAccountError);
   });
 });
 
@@ -533,7 +533,7 @@ describe("logged-out stub containment (sandboxed $HOME)", () => {
       path.join(home, ".codecast", "cc-accounts", "footage.json"),
       JSON.stringify({ credentials: JSON.parse(LOGGED_OUT_STUB), oauthAccount: OAUTH_ACCOUNT, saved_at: 1 }),
     );
-    deleteProfileStore("footage");
+    await deleteProfileStoreAsync("footage");
     await expect(useProfile("footage")).rejects.toThrow(/unusable|logged-out/);
     // The switch failed BEFORE writing anything: the active credential still
     // has its real tokens.
@@ -1911,11 +1911,11 @@ describe("per-profile credential stores (sandboxed $HOME, file store)", () => {
     expect(accountSourcePrefix(undefined)).toBe("");
   });
 
-  it("falls back to the keychain with a warning when a dormant profile has no launch credential", () => {
+  it("falls back to the keychain with a warning when a dormant profile has no launch credential", async () => {
     login("at-a", "u-a", "a@x.com");
     saveProfile("a");
     login("at-b", "u-b", "b@x.com");
-    deleteProfileStore("a");
+    await deleteProfileStoreAsync("a");
     const warnings: string[] = [];
     expect(accountSourcePrefix("a", (m) => warnings.push(m))).toBe("");
     expect(warnings).toHaveLength(1);
@@ -1927,14 +1927,14 @@ describe("per-profile credential stores (sandboxed $HOME, file store)", () => {
     expect(warnings).toHaveLength(1);
   });
 
-  it("names why a pinned account cannot launch, so the start is refused", () => {
+  it("names why a pinned account cannot launch, so the start is refused", async () => {
     login("at-a", "u-a", "a@x.com");
     saveProfile("a");
     login("at-b", "u-b", "b@x.com");
     saveProfile("b");
     expect(pinnedAccountProblem("a")).toBeNull();
     expect(pinnedAccountProblem("b")).toBeNull();
-    deleteProfileStore("a");
+    await deleteProfileStoreAsync("a");
     expect(pinnedAccountProblem("a")).toContain("no launch credential");
     expect(pinnedAccountProblem("nope")).toContain('no saved account named "nope" on this machine (saved: a, b)');
     expect(pinnedAccountProblem("a@x.com")).toContain("not a profile name");
@@ -1987,22 +1987,22 @@ describe("per-profile credential stores (sandboxed $HOME, file store)", () => {
     expect(await absorbProfileStore("a")).toBe(false);
   });
 
-  it("deleting a profile removes its store and launch file", () => {
+  it("deleting a profile removes its store and launch file", async () => {
     login("at-a", "u-a", "a@x.com");
     saveProfile("a");
     login("at-b", "u-b", "b@x.com");
     expect(fs.existsSync(storeFile("a"))).toBe(true);
-    deleteProfile("a");
+    await deleteProfile("a");
     expect(fs.existsSync(profileStoreDir("a"))).toBe(false);
     expect(fs.existsSync(accountLaunchFilePath("a"))).toBe(false);
     expect(accountLaunchInfo("a")).toBeNull();
   });
 
-  it("a logged-out stub never reaches a store", () => {
+  it("a logged-out stub never reaches a store", async () => {
     login("at-a", "u-a", "a@x.com");
     saveProfile("a");
     login("at-b", "u-b", "b@x.com");
-    deleteProfileStore("a");
+    await deleteProfileStoreAsync("a");
     const snapshotPath = path.join(sandbox.dir, "cc-accounts", "a.json");
     const snap = JSON.parse(fs.readFileSync(snapshotPath, "utf-8"));
     snap.credentials.claudeAiOauth.accessToken = "";
@@ -2370,7 +2370,7 @@ describe("switchProfile: keychain vs token (sandboxed $HOME)", () => {
 
     writeAccountToken("tok", TOKEN);
     await switchProfile("tok");
-    deleteProfile("tok");
+    await deleteProfile("tok");
     expect(readLaunchRecord()).toBeNull();
 
     seedDeadProfile("tok");
