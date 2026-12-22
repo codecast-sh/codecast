@@ -124,6 +124,14 @@ async function pauseStopping(ctx: any, d: Doc<"deploys">): Promise<Doc<"deploy_p
   return pause && pause.rollback !== d.short_id ? pause : null;
 }
 
+/** The standing pause over a deploy whose target a machine runs (GitHub targets are cancelled on GitHub, DP18). */
+export async function pauseOfMachineTarget(ctx: any, d: Doc<"deploys">): Promise<Doc<"deploy_pauses"> | null> {
+  if (!d.repository) return null;
+  const t = (await targetRows(ctx, d.workspace, d.repository)).find((r: Doc<"deploy_targets">) => r.name === d.target);
+  if (!t || sendsThroughGithub(t) || !t.device_id) return null;
+  return await activePauseOf(ctx, d.workspace, d.repository);
+}
+
 /**
  * Whether a run ships the commit of the rollback a pause waits on, while that rollback is still open: it is the
  * rollback going out under another deploy's name, so the pause never cancels it.

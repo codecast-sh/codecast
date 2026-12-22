@@ -12,7 +12,8 @@
 set -euo pipefail
 REPO=codecast-sh/codecast
 WORKFLOW=cut-desktop-release.yml
-WAIT_SECONDS=${CUT_WAIT_SECONDS:-5400}
+# Under the Send station's 5400s timeout (line-deploy.cast), which would kill this script before it says why it stopped.
+WAIT_SECONDS=${CUT_WAIT_SECONDS:-4800}
 POLL_SECONDS=${CUT_POLL_SECONDS:-60}
 deadline=$(( $(date +%s) + WAIT_SECONDS ))
 
