@@ -91,6 +91,7 @@ export interface CcProfileMeta {
 }
 
 export class CcAccountError extends Error {}
+class AlreadySavedCredential extends CcAccountError {}
 
 const VALID_PROFILE_NAME = /^[a-z0-9][a-z0-9._-]{0,40}$/i;
 
@@ -409,21 +410,14 @@ function profileSecretFile(name: string): string {
   return path.join(profileFileDir(), `${name}.json`);
 }
 
-function deleteProfileSecret(name: string): void {
-  if (useFileStore()) {
-    fs.rmSync(profileSecretFile(name), { force: true });
-  } else {
-    try {
-      execFileSync(
-        "security",
-        ["delete-generic-password", "-s", `${PROFILE_KEYCHAIN_PREFIX}${name}`],
-        { stdio: "ignore" },
-      );
-    } catch {
-      // Keychain item already gone (index-only entry) — nothing to delete.
-    }
-  }
-  deleteProfileStore(name);
+function ignoreMissingItem(error: unknown): void {
+  if ((error as { code?: number }).code !== 44) throw error;
+}
+
+async function deleteProfileSecret(name: string): Promise<void> {
+  await deleteProfileStoreAsync(name);
+  if (useFileStore()) await fs.promises.rm(profileSecretFile(name), { force: true });
+  else await execFileAsync("/usr/bin/security", ["delete-generic-password", "-s", PROFILE_KEYCHAIN_PREFIX + name], { timeout: 30_000 }).catch(ignoreMissingItem);
 }
 
 /** Every profile write lands in the snapshot AND the profile's store, so a
@@ -631,19 +625,16 @@ function assertNotAnotherProfilesCredential(name: string, credentialJson: string
       continue;
     }
     if (!stored) continue;
-    let otherOauth: any;
-    try {
-      otherOauth = JSON.parse(stored)?.credentials?.claudeAiOauth;
-    } catch {
-      continue;
-    }
+    const otherOauth = safeParse(stored)?.credentials?.claudeAiOauth;
     const shared = token && otherOauth?.accessToken === token
       ? "access token"
       : refresh && otherOauth?.refreshToken === refresh
         ? "refresh token"
         : null;
     if (!shared) continue;
-    throw new CcAccountError(
+    // A shared access token alone does not protect a newer refresh token.
+    const Refusal = !refresh || refresh === otherOauth?.refreshToken ? AlreadySavedCredential : CcAccountError;
+    throw new Refusal(
       `Refusing to save "${name}": this machine's credential shares its ${shared} with the login already stored ` +
         `as "${other}", so the login is "${other}", not "${name}". Log into ${name}'s account (claude /login) and ` +
         `save again — run \`cast accounts verify\` to see what each profile really holds.`,
@@ -824,9 +815,10 @@ function saveProfileSnapshot(name: string, cred: string, oauthAccount: Record<st
 
 export async function snapshotActiveCredential(name: string, cred: string, oauthAccount = activeOauthAccountForSave(cred)): Promise<CcProfileMeta> {
   const others = new Map<string, string | null>();
-  for (const other of Object.keys(readProfileIndex().profiles)) {
-    if (other !== name) others.set(other, await readProfileSecretAsync(other, true));
-  }
+  // An unrelated unreadable item cannot veto a save. Concurrent reads share the status probe.
+  await Promise.all(Object.keys(readProfileIndex().profiles).map(async other => {
+    if (other !== name) others.set(other, await readProfileSecretAsync(other).catch(() => null));
+  }));
   const profile = prepareSnapshot(name, cred, oauthAccount, others);
   await writeProfileSecretAsync(name, profile);
   return recordSnapshot(name, profile);
@@ -899,14 +891,13 @@ export function listProfiles(credential: string | null = readActiveCredential())
  * it later takes one /login. Refuses to remove the profile covering the
  * ACTIVE login: the daemon auto-enrolls any unsaved active login on its next
  * heartbeat, so that removal would silently undo itself within ~30s. */
-export function deleteProfile(name: string): CcProfileMeta {
+export async function deleteProfile(name: string): Promise<CcProfileMeta> {
   assertValidProfileName(name);
-  const index = readProfileIndex();
-  const meta = index.profiles[name];
+  const meta = readProfileIndex().profiles[name];
   if (!meta) {
     throw new CcAccountError(`No saved profile "${name}" on this machine`);
   }
-  const active = activeAccountSummary();
+  const active = activeAccountSummary(await readActiveCredentialAsync(true));
   if (
     active &&
     ((active.uuid && meta.uuid === active.uuid) || (active.email && meta.email === active.email))
@@ -916,9 +907,9 @@ export function deleteProfile(name: string): CcProfileMeta {
         `(the daemon re-saves the active login automatically, so removing it wouldn't stick)`,
     );
   }
-  if (readLaunchRecord()?.profile === name) clearLaunchProfile();
-  deleteProfileSecret(name);
+  await deleteProfileSecret(name);
   removeAccountToken(name);
+  const index = readProfileIndex();
   delete index.profiles[name];
   writeProfileIndex(index);
   invalidateAccountsCache();
@@ -1075,37 +1066,24 @@ export async function writeProfileStoreCredentialsAsync(name: string, credential
   return dir;
 }
 
-async function writeProfileSecretAsync(name: string, profile: CcProfile): Promise<void> {
-  const content = JSON.stringify(profile);
+async function writeSnapshotAsync(name: string, content: string): Promise<void> {
   if (useFileStore()) atomicWriteFile(profileSecretFile(name), content, { mode: 0o600 });
   else await writeKeychainItemAsync({ service: PROFILE_KEYCHAIN_PREFIX + name, account: os.userInfo().username }, content);
+}
+
+async function writeProfileSecretAsync(name: string, profile: CcProfile): Promise<void> {
+  await writeSnapshotAsync(name, JSON.stringify(profile));
   await writeProfileStoreCredentialsAsync(name, JSON.stringify(profile.credentials));
 }
 
 /** Remove a profile's store: keychain item, directory and launch file. */
-export function deleteProfileStore(name: string): boolean {
-  let dir: string;
-  try { dir = profileStoreDir(name); } catch { return false; }
-  const existed = fs.existsSync(dir) || fs.existsSync(accountLaunchFilePath(name));
-  if (!useFileStore()) {
-    try {
-      execFileSync("security", ["delete-generic-password", "-s", profileStoreKeychainService(dir)], { stdio: "ignore" });
-    } catch {
-      // No item — an index-only profile, or a store that was never written.
-    }
-  }
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.rmSync(accountLaunchFilePath(name), { force: true });
-  return existed;
-}
-
 export async function deleteProfileStoreAsync(name: string): Promise<boolean> {
   const dir = profileStoreDir(name);
   const launchFile = accountLaunchFilePath(name);
   const existed = await fs.promises.access(dir).then(() => true, () => false)
     || await fs.promises.access(launchFile).then(() => true, () => false);
   if (!useFileStore()) {
-    await execFileAsync("/usr/bin/security", ["delete-generic-password", "-s", profileStoreKeychainService(dir)], { timeout: 30_000 }).catch(() => {});
+    await execFileAsync("/usr/bin/security", ["delete-generic-password", "-s", profileStoreKeychainService(dir)], { timeout: 30_000 }).catch(ignoreMissingItem);
   }
   await fs.promises.rm(dir, { recursive: true, force: true });
   await fs.promises.rm(launchFile, { force: true });
@@ -2049,7 +2027,12 @@ export async function resnapshotActiveProfile(credential?: string | null): Promi
   if (!raw || !credentialHealth(raw).usable) return null;
   const match = listProfiles(raw).find(profile => profile.active);
   if (!match) return null;
-  await snapshotActiveCredential(match.name, raw);
+  try {
+    await snapshotActiveCredential(match.name, raw);
+  } catch (error) {
+    if (error instanceof AlreadySavedCredential) return null;
+    throw error;
+  }
   return match.name;
 }
 
@@ -2119,8 +2102,18 @@ async function activateProfile(name: string, raw: string | null): Promise<Switch
     };
   }
   const fromEmail = activeSummary?.email;
-  const from = await resnapshotActiveProfile(active);
-  await writeActiveCredentialAsync(JSON.stringify(target.credentials));
+  const item = useFileStore() ? undefined : await activeWriteItemAsync();
+  let from = await resnapshotActiveProfile(active);
+  // A session can rotate the grant during the save. Preserve one rotation,
+  // then abort if the login keeps changing under us.
+  const latest = await readActiveCredentialAsync(true);
+  if (latest !== active) {
+    const changed = new CcAccountError("The active login changed during the switch. Try again.");
+    if (!latest || !activeSummary?.uuid || activeAccountSummary(latest)?.uuid !== activeSummary.uuid) throw changed;
+    from = await resnapshotActiveProfile(latest);
+    if ((await readActiveCredentialAsync(true)) !== latest) throw changed;
+  }
+  await writeActiveCredentialAsync(JSON.stringify(target.credentials), item);
   // The label MUST move with the credential. Leaving the outgoing account's
   // identity in ~/.claude.json when the target carries none was the whole bug:
   // the machine then runs account B while every reader is told A, and the next
@@ -2619,8 +2612,7 @@ export async function repairProfileIdentities(
   let dirty = false;
   for (const row of audit) {
     if (row.verdict === "duplicate") {
-      deleteProfileSecret(row.name);
-      deleteProfileStore(row.name);
+      await deleteProfileSecret(row.name);
       row.repair = "dropped-credential";
       dirty = true;
     } else if (row.verdict === "mislabeled") {
@@ -2633,13 +2625,11 @@ export async function repairProfileIdentities(
       const home = audit.find((r) => r !== row && r.labelled_uuid === row.actual_uuid && r.verdict === "unverifiable");
       if (parsed && home) {
         parsed.oauthAccount = { accountUuid: row.actual_uuid, emailAddress: row.actual_email };
-        writeProfileSecret(home.name, JSON.stringify(parsed));
-        writeProfileStoreCredentials(home.name, JSON.stringify(parsed.credentials));
+        await writeProfileSecretAsync(home.name, parsed);
         const { login_expired_at: _revived, ...homeMeta } = index.profiles[home.name];
         index.profiles[home.name] = { ...homeMeta, ...profileMeta(parseProfile(JSON.stringify(parsed))) };
         // The wrong account must never launch under this profile's name.
-        deleteProfileSecret(row.name);
-        deleteProfileStore(row.name);
+        await deleteProfileSecret(row.name);
         index.profiles[row.name] = { ...index.profiles[row.name], login_expired_at: Date.now() };
         row.repair = "moved";
         row.moved_to = home.name;
@@ -3254,7 +3244,7 @@ export function isLegacyDerivedName(name: string, email: string | undefined): bo
 /** Rename profiles whose name still carries the old auto-derived form to the
  * current derivation (the email's local part: claude2). Moves the secret
  * snapshot along with the index row; returns the renames performed. */
-export function migrateLegacyProfileNames(): Array<{ from: string; to: string }> {
+export async function migrateLegacyProfileNames(): Promise<Array<{ from: string; to: string }>> {
   const index = readProfileIndex();
   const renames: Array<{ from: string; to: string }> = [];
   for (const [name, meta] of Object.entries(index.profiles)) {
@@ -3266,15 +3256,16 @@ export function migrateLegacyProfileNames(): Array<{ from: string; to: string }>
     if (desired === name) continue;
     // Sessions are pinned to this name and run on its store; a rename would log them out.
     if (fs.existsSync(profileStoreDir(name))) continue;
-    const raw = readProfileSecret(name);
-    if (raw === null) continue; // index-only row — nothing safe to move
-    writeProfileSecret(desired, raw);
-    deleteProfileSecret(name);
+    const raw = await readProfileSecretAsync(name, true);
+    if (raw === null) continue;
+    await writeSnapshotAsync(desired, raw);
+    const credentials = JSON.stringify(safeParse(raw)?.credentials);
+    if (credentials && credentialHealth(credentials).usable) await writeProfileStoreCredentialsAsync(desired, credentials);
+    await deleteProfileSecret(name);
     index.profiles[desired] = meta;
     delete index.profiles[name];
     renames.push({ from: name, to: desired });
-  }
-  if (renames.length) {
+    // A later rename can fail independently. Keep each completed move reachable.
     writeProfileIndex(index);
     invalidateAccountsCache();
   }

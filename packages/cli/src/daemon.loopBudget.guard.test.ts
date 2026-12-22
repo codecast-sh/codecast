@@ -51,6 +51,7 @@ type Row = {
 const D = "daemon.ts";
 const MAIN = "async function main(";
 const ROWS: Row[] = [
+  { file: D, name: "comparableAccessToken", kind: "function", minLines: 10, mustContain: "await readActiveOauthAsync" },
   { file: D, name: "workflowAgentTranscriptPathFor", kind: "function", minLines: 25, mustContain: "await walkEntryBatches" },
   { file: D, name: "ensureProfileStores", kind: "function", minLines: 25, mustContain: "await ensureProfileStoreAsync" },
   { file: "ccAccounts.ts", name: "ensureProfileStoreAsync", kind: "function", minLines: 15, mustContain: "readProfileSecretRawAsync" },
