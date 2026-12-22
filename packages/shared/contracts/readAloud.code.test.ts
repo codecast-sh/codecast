@@ -76,7 +76,7 @@ describe("code never reaches the voice", () => {
 
   test("pre blocks, closed or not", () => {
     expect(speakableText(`<pre>\nraw log ${SECRET}\nline 2\n</pre>\nok`)).toBe("ok");
-    expect(speakableText(`ok\n<pre class="log">\nraw log ${SECRET}`)).toBe("ok");
+    expect(speakableText(`ok\n<pre class="log">\nraw log ${SECRET}`)).toBe(`ok\n${READ_ALOUD_CUT_NOTE}`);
   });
 
   test("task notifications are machine text", () => {

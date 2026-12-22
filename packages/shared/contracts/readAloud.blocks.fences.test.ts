@@ -3,7 +3,7 @@
 // output and reasoning through, and the fix is that nothing between a machine
 // tag and its end is ever in the output (see readAloudBlocks.ts).
 import { describe, expect, test } from "bun:test";
-import { speakableText } from "./readAloud";
+import { READ_ALOUD_CUT_NOTE, speakableText } from "./readAloud";
 import { machineName, stripMachineBlocks } from "./readAloudBlocks";
 
 const F = "`".repeat(3);
@@ -37,10 +37,10 @@ describe("older ways in", () => {
   });
 
   test("an opening tag cut off before its end takes the rest, with or without an open quote", () => {
-    expect(speakableText(`Before. <tool_call args=ZEBRA`)).toBe("Before.");
-    expect(speakableText(`Before. <tool_call args="ZEBRA`)).toBe("Before.");
-    expect(speakableText(`Before. <thinking\n\nZEBRA more.\n\nAnd more.`)).toBe("Before.");
-    expect(speakableText(`Before. <think a='ZEBRA> still the tag</think> After.`)).toBe("Before.");
+    expect(speakableText(`Before. <tool_call args=ZEBRA`)).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
+    expect(speakableText(`Before. <tool_call args="ZEBRA`)).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
+    expect(speakableText(`Before. <thinking\n\nZEBRA more.\n\nAnd more.`)).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
+    expect(speakableText(`Before. <think a='ZEBRA> still the tag</think> After.`)).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
   });
 
   test("names are matched by family: with - or _ parts, plural, a prefix, in any case", () => {
@@ -68,19 +68,19 @@ describe("older ways in", () => {
     expect(speakableText("Before. &#x3c;tool_call&#x3E;ZEBRA&#X3C;/tool_call&#x3e; After.")).toBe("Before. After.");
     expect(speakableText("Before. &amp;lt;think&amp;gt;ZEBRA&amp;lt;/think&amp;gt; After.")).toBe("Before. After.");
     expect(speakableText("Before. &lt;tool_call args=&quot;a &gt; b&quot;&gt;ZEBRA&lt;/tool_call&gt; After.")).toBe("Before. After.");
-    expect(speakableText("Before. &lt;thinking&gt;ZEBRA and no end")).toBe("Before.");
-    expect(speakableText("Before. &lt;thinking")).toBe("Before.");
+    expect(speakableText("Before. &lt;thinking&gt;ZEBRA and no end")).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
+    expect(speakableText("Before. &lt;thinking")).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
   });
 
   test("an escaped closer inside a plain block, or a plain one inside an escaped block, leaves it unclear where it ends: the rest is the block's", () => {
-    expect(speakableText("Before. <thinking>A &lt;/thinking&gt; ZEBRA</thinking> After.")).toBe("Before.");
-    expect(speakableText("Before. &lt;thinking&gt;A </thinking> ZEBRA &lt;/thinking&gt; After.")).toBe("Before.");
-    expect(speakableText("Before. <thinking>A &lt;/thinking&gt; ZEBRA")).toBe("Before.");
+    expect(speakableText("Before. <thinking>A &lt;/thinking&gt; ZEBRA</thinking> After.")).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
+    expect(speakableText("Before. &lt;thinking&gt;A </thinking> ZEBRA &lt;/thinking&gt; After.")).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
+    expect(speakableText("Before. <thinking>A &lt;/thinking&gt; ZEBRA")).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
   });
 
   test("a tag with another tag starting inside it, outside quotes, is a tag cut off", () => {
-    expect(speakableText("Before. <tool_call a=ZEBRA <br/> After.")).toBe("Before.");
-    expect(speakableText("Before. <tool_call a=ZEBRA <tool_call/> After.")).toBe("Before.");
+    expect(speakableText("Before. <tool_call a=ZEBRA <br/> After.")).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
+    expect(speakableText("Before. <tool_call a=ZEBRA <tool_call/> After.")).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
   });
 
   test("plain text with entities reads as it did", () => {
@@ -90,13 +90,13 @@ describe("older ways in", () => {
   test("blocks of one name inside each other, a nested pre included, end at the outer closer", () => {
     expect(speakableText("Before. <pre>one <pre>two</pre> ZEBRA</pre> After.")).toBe("Before. After.");
     expect(speakableText("Before. <think>one <think>two</think> ZEBRA</think> After.")).toBe("Before. After.");
-    expect(speakableText("Before. <pre>one <pre>two</pre> ZEBRA")).toBe("Before.");
+    expect(speakableText("Before. <pre>one <pre>two</pre> ZEBRA")).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
   });
 
   test("a mention in inline code is a tag too, the exception that leaked is gone", () => {
     expect(speakableText("x`<thinking>`ZEBRA</thinking> After.")).toBe("x After.");
     expect(speakableText("Use ``<thinking>``ZEBRA</thinking> After.")).toBe("Use After.");
-    expect(speakableText("Look: `<think>` ZEBRA")).toBe("Look:");
+    expect(speakableText("Look: `<think>` ZEBRA")).toBe(`Look:\n${READ_ALOUD_CUT_NOTE}`);
     expect(speakableText("`code`<thinking>`ZEBRA`</thinking> After.")).not.toContain("ZEBRA");
   });
 });
@@ -118,8 +118,9 @@ const NAMES = [
   "thinking", "think", "thought", "reasoning", "scratchpad", "redacted_thinking", "tool_call", "tool_calls", "tool_result", "tool-result", "tool_outputs", "tool_code",
   "function_calls", "function_results", "function_response", "invoke", "parameter", "mm:think", "antml:invoke", "Tool_Result", "THINKING", "command-name", "local-command-stdout",
   "bash-stdout", "system-reminder", "task-notification", "analysis", "pre",
+  "task-reminder", "antThinking", "toolResult", "toolcall", "FunctionCall", "chain-of-thought", "inner-thoughts", "persisted-output", "bash_output", "command_output", "stdout", "stderr",
 ];
-const ATTRS = ["", ' id="1"', ` a="x > y" b='<z>'`, ' args="cat < prod.env"', '\n  id="1"\n  name="x"\n', ' x="a/b/"', " data-x=1"];
+const ATTRS = ["", ' id="1"', ` a="x > y" b='<z>'`, ' args="cat < prod.env"', '\n  id="1"\n  name="x"\n', ' x="a/b/"', " data-x=1", " path=/etc/", " p=a/", " p=/"];
 const FENCE_OPEN = [F, "`".repeat(4), "`".repeat(6), "~~~", "~~~~", `${F}ts`, `${F}sh title="a b"`, `> ${F}`, `- ${F}`, `1. ${F}`, `  ${F}`, `    ${F}`, `Run: ${F}sh`, `${F}x${F} inline`, `> > ${F}`, "~~~ info", `* ${F}`];
 const FENCE_CLOSE = [F, "`".repeat(4), "~~~", "~~~~", `> ${F}`, `  ${F}`, `- ${F}`, F + " tail"];
 
@@ -186,6 +187,13 @@ function generate(seed: number, opts: { blocks: boolean }): Gen {
     return head + secret() + sep() + body(name, how, 0, false);
   };
 
+  /** A closer with no opener: whatever came before it was inside a block that was never opened. */
+  const leftover = (): string => `${secret()}${sep()}${esc(`</${pick(NAMES)}>`, r() < 0.2 ? 1 : 0)}`;
+  /** A block ended early by a closer in its own text: the secret after that closer is outside it, and only the block's real closer, now a leftover, takes it. */
+  const early = (): string => {
+    const name = pick(NAMES);
+    return `<${name}${pick(ATTRS)}>${secret()}</${name}>${sep()}${secret()}</${name}>`;
+  };
   const pieces: string[] = [];
   let rest = false;
   const total = 3 + Math.floor(r() * 7);
@@ -199,6 +207,7 @@ function generate(seed: number, opts: { blocks: boolean }): Gen {
       pieces.push(unclosed());
       rest = true;
     } else if (opts.blocks && k < 0.4) pieces.push(`<!-- ${secret()} -->`);
+    else if (opts.blocks && k < 0.46) pieces.push(r() < 0.5 ? leftover() : early());
     else if (k < 0.62) pieces.push(fenceLine());
     else if (k < 0.7) pieces.push(pick(["`", "``", "```", "x`", "`y"]));
     else if (k < 0.78) pieces.push("code line <div>x</div> Array<string> a < b");

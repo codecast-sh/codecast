@@ -10,8 +10,10 @@
 //   drawing, and the CLI's own API error rows. Those blocks come out of the
 //   WHOLE message before the length cut, so one whose end lies past the cut is
 //   not read, and a block that never closes takes the rest of the message
-//   (when unsure, less is said). A tag only mentioned in inline code or a
-//   fence leaves the prose around it. A fence with a
+//   (when unsure, less is said). A closing machine tag with no opener
+//   drops what came before it. A tag only mentioned in inline code or a fence
+//   is a tag too. Words dropped from the start or the end are said
+//   (READ_ALOUD_START_NOTE, READ_ALOUD_CUT_NOTE). A fence with a
 //   closer ahead stays open to it whatever its body's indent, and the closer
 //   counts only at the opener's quote depth and at most three spaces deeper;
 //   an unclosed fence runs to the end of its quote or list item, or of the
@@ -41,7 +43,7 @@
 
 import { isApiErrorBanner } from "./apiErrorBanner";
 import { ANSI_RE } from "./plainText";
-import { stripMachineBlocks } from "./readAloudBlocks";
+import { scanMachineBlocks } from "./readAloudBlocks";
 
 export { MACHINE_BLOCK_NAMES } from "./readAloudBlocks";
 
@@ -78,54 +80,82 @@ const LINK_DEFINITION = /^\s{0,3}\[[^\]]+\]:\s+\S+.*$/;
 const LIST_ITEM = /^\s*(?:([-*+])|(\d{1,3})[.)])\s+(.*)$/;
 const TASK_MARK = /^\[[ xX]\]\s+/;
 const HTML_TAG = /<\/?[A-Za-z][\w:-]*(?:\s[^<>]*)?\/?>/g;
-/** An insight box: its header line, and the closing rule after its body. */
-const INSIGHT_OPEN = /`?[★⭐]\s*Insight[^\n]*\n/g;
+/** An insight box: its header (the rest of its line is found by `cutInsights`), and the closing rule after its body. */
+const INSIGHT_MARK = /`?[★⭐]\s*Insight/g;
 const INSIGHT_CLOSE = /\n`?─{5,}`?/g;
 const BOX_DRAWING = /[─-╿]/g;
 /** Pictographs, dingbats, regional flags and the joiners that glue them. */
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}\u{20E3}]/gu;
 
 /**
- * Cut each block that starts at `open` and ends at the first `close(match)`
- * after it, putting `replace` there. An opener with no closer is left as it is
- * (or, `toEnd`, runs to the end). Once a closer is missing for an opener it is
- * missing for every later one, so the text is searched to its end once per
- * kind, not once per opener.
+ * Cut each insight box: from its header line to the closing rule after its
+ * body. A header with no closing rule is left as it is. The header's line end
+ * and the closing rule are each looked for once past the last place they were
+ * not found, so a run of headers with no newline or no rule costs a pass over
+ * the text, not one per header.
  */
-function cutBlocks(text: string, open: RegExp, close: (m: RegExpExecArray) => RegExp, replace: string, toEnd = false): string {
+function cutInsights(text: string): string {
   const parts: string[] = [];
-  const missing = new Set<string>();
   let copied = 0;
   let from = 0;
+  let newline = -2;
+  let noRule = false;
   for (;;) {
-    open.lastIndex = from;
-    const m = open.exec(text);
+    INSIGHT_MARK.lastIndex = from;
+    const m = INSIGHT_MARK.exec(text);
     if (!m) break;
-    const end = m.index + m[0].length;
-    const c = close(m);
-    const key = c.source;
-    let cm: RegExpExecArray | null = null;
-    if (!missing.has(key)) {
-      c.lastIndex = end;
-      cm = c.exec(text);
-      if (!cm) missing.add(key);
-    }
-    if (!cm && toEnd) {
-      parts.push(text.slice(copied, m.index), replace);
-      return parts.join("");
-    }
+    const at = m.index + m[0].length;
+    if (newline !== -1 && newline < at) newline = text.indexOf("\n", at);
+    // No line end ahead: no header is complete from here on.
+    if (newline < 0) break;
+    const end = newline + 1;
+    from = end;
+    if (noRule) continue;
+    INSIGHT_CLOSE.lastIndex = end;
+    const cm = INSIGHT_CLOSE.exec(text);
     if (!cm) {
-      from = end;
+      noRule = true;
       continue;
     }
-    parts.push(text.slice(copied, m.index), replace);
+    parts.push(text.slice(copied, m.index));
     copied = from = cm.index + cm[0].length;
   }
   parts.push(text.slice(copied));
   return parts.join("");
 }
 
-/** A line cut into pieces of at most `max`, at a space when there is one. */
+/**
+ * The start of an inline code span that begins before `to` and is not closed
+ * before it (a run of backticks, then the next run of the same length), or -1.
+ * Only spans that have a closer anywhere in `line` count: a lone backtick is text.
+ */
+function openSpanAt(line: string, from: number, to: number): { at: number; len: number } | -1 {
+  let open: { at: number; len: number } | null = null;
+  const ticks = /`+/g;
+  ticks.lastIndex = from;
+  for (let m = ticks.exec(line); m && m.index < to; m = ticks.exec(line)) {
+    if (open && m[0].length === open.len) open = null;
+    else if (!open) open = { at: m.index, len: m[0].length };
+  }
+  if (!open) return -1;
+  return spanCloser(line, open.at, open.len) >= 0 ? open : -1;
+}
+
+/** The index after the run of exactly `len` backticks that closes the span opened at `at`, or -1. */
+function spanCloser(line: string, at: number, len: number): number {
+  const ticks = /`+/g;
+  ticks.lastIndex = at + len;
+  for (let m = ticks.exec(line); m; m = ticks.exec(line)) if (m[0].length === len) return m.index + len;
+  return -1;
+}
+
+/**
+ * A line cut into pieces of at most `max`, at a space when there is one, and
+ * never inside an inline code span: each piece is read on its own, and half a
+ * span has no pair for its backtick, so its words would be read as prose. A cut
+ * that would fall in one moves before the span. A span longer than a piece is
+ * code and is dropped whole.
+ */
 function cutLong(line: string, max: number): string[] {
   if (line.length <= max) return [line];
   const pieces: string[] = [];
@@ -137,6 +167,16 @@ function cutLong(line: string, max: number): string[] {
       // Never between the halves of a surrogate pair.
       const c = line.charCodeAt(cut - 1);
       if (c >= 0xd800 && c <= 0xdbff) cut -= 1;
+    }
+    const span = openSpanAt(line, at, cut);
+    if (span !== -1) {
+      if (span.at > at) cut = span.at;
+      else {
+        // The span starts the piece and runs past it: it is code, and none of it is read.
+        at = spanCloser(line, span.at, span.len);
+        while (line[at] === " ") at++;
+        continue;
+      }
     }
     pieces.push(line.slice(at, cut));
     at = cut;
@@ -354,8 +394,8 @@ export function speakableText(content: string | null | undefined): string {
   if (isApiErrorBanner(raw.length > INPUT_MAX ? raw.slice(0, INPUT_MAX) : raw)) return "";
   let text = raw.replace(/\r\n?/g, "\n").replace(ANSI_RE, "");
   // Blocks a machine wrote come out of the whole message first, so none of one that closes past the cut is read.
-  text = stripMachineBlocks(text);
-  text = cutBlocks(text, INSIGHT_OPEN, () => INSIGHT_CLOSE, "");
+  const scan = scanMachineBlocks(text);
+  text = cutInsights(scan.text);
   // Only the start of what is left is looked at; the rest is said to be left out.
   const cut = text.length > INPUT_MAX;
   if (cut) {
@@ -378,6 +418,8 @@ export function speakableText(content: string | null | undefined): string {
   const out: string[] = [];
   let para: string[] = [];
   let paraChars = 0;
+  /** Runs of backticks in the paragraph: an odd number is a code span still open, which a flush would cut in two. */
+  let paraTicks = 0;
   let fence: Fence | null = null;
   let above: Above = "blank";
   /** Inside a list item: the column its text starts at, else -1. */
@@ -389,6 +431,7 @@ export function speakableText(content: string | null | undefined): string {
     if (t) out.push(t);
     para = [];
     paraChars = 0;
+    paraTicks = 0;
   };
   const unit = (s: string, sentence = true) => {
     flush();
@@ -482,11 +525,14 @@ export function speakableText(content: string | null | undefined): string {
     if (!leading(line)) listColumn = -1;
     para.push(line.trim());
     paraChars += line.length;
-    if (paraChars > PARA_MAX) flush();
+    paraTicks += line.match(/`+/g)?.length ?? 0;
+    if (paraChars > PARA_MAX && (paraTicks % 2 === 0 || paraChars > 2 * PARA_MAX)) flush();
     above = "text";
   }
   flush();
-  if (cut && out.length) out.push(READ_ALOUD_CUT_NOTE);
+  // Words dropped from the start (a closer with no opener) or the end (a tag with no end) are said to be left out.
+  if (scan.head && out.length) out.unshift(READ_ALOUD_START_NOTE);
+  if ((cut || scan.tail) && out.length) out.push(READ_ALOUD_CUT_NOTE);
   return out.join("\n");
 }
 
@@ -553,6 +599,8 @@ function sentencesOf(line: string): string[] {
 
 /** Said after the last chunk of a reply that was cut: the listener is told. */
 export const READ_ALOUD_CUT_NOTE = "The rest of this reply was not read.";
+/** Said first when words before a closing machine tag were dropped. */
+export const READ_ALOUD_START_NOTE = "The start of this reply was not read.";
 
 /**
  * The text cut into pieces a voice takes one at a time: whole sentences packed
@@ -601,7 +649,7 @@ export function speakChunks(
 export function readAloudChunks(content: string | null | undefined): { chunks: string[]; truncated: boolean } {
   const text = speakableText(content);
   const { chunks, truncated } = speakChunks(text);
-  return { chunks, truncated: truncated || text.endsWith(READ_ALOUD_CUT_NOTE) };
+  return { chunks, truncated: truncated || text.endsWith(READ_ALOUD_CUT_NOTE) || text.startsWith(READ_ALOUD_START_NOTE) };
 }
 
 // ── The server's answer ───────────────────────────────────────────────────
