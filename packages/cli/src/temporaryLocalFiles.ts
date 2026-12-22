@@ -254,7 +254,7 @@ export function createRemover(deps: FileDeps): Remover {
       outcomes.push(...refusedDirs);
       if (index) for (const file of rollouts) outcomes.push((await removeFile(index.root, file, "codex", ctx)) ?? { agent: "codex", action: "none", target: file });
       if (opencode) {
-        const outcome = await deleteOpencodeSession(sessionId, deps, ctx.now, RECENT_WRITE_MS);
+        const outcome = await deleteOpencodeSession(sessionId, deps, ctx.now, RECENT_WRITE_MS, ctx.cutoff);
         if (outcome) outcomes.push(outcome);
       }
       return [...other, ...outcomes.filter((o) => o.action !== "none")];

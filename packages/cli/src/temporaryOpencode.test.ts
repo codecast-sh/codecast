@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { RECENT_WRITE_MS, createRemover, type FileDeps } from "./temporaryLocalFiles.js";
+import { CLOCK_SKEW_MS, RECENT_WRITE_MS, createRemover, type FileDeps, type SessionInfo } from "./temporaryLocalFiles.js";
 import type { OpencodeStore } from "./temporaryOpencode.js";
 
 // Every store here is a SQLite file in a temp dir, read by the real code. The `opencode` command is a stub that
@@ -46,7 +46,11 @@ beforeEach(() => {
   profile = makeStore(path.join(root, "profile", "opencode.db"));
 });
 
-function run(extra: Partial<FileDeps> = {}) {
+/** The session expired 10 minutes ago: OLD (30 minutes ago) is before the expiry bound, so only the other checks decide. */
+const EXPIRED: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS };
+const touch = (file: string, id: string, at: number) => { const db = new Database(file); db.run("UPDATE session SET time_updated = ? WHERE id = ?", [at, id]); db.close(); };
+
+function run(extra: Partial<FileDeps> = {}, info: SessionInfo = EXPIRED) {
   const calls: string[][] = [];
   const stores = (): OpencodeStore[] => [{ path: machine, profile: null }, { path: profile, profile: "work" }];
   const deps: FileDeps = {
@@ -66,7 +70,7 @@ function run(extra: Partial<FileDeps> = {}) {
     },
     ...extra,
   };
-  return { calls, remove: () => createRemover(deps).remove(OC) };
+  return { calls, remove: () => createRemover(deps).remove(OC, info) };
 }
 
 describe("an OpenCode session of the machine store", () => {
@@ -160,7 +164,8 @@ describe("a profile store is never touched", () => {
 describe("a session OpenCode wrote lately is waited on", () => {
   test("a recent message in the store holds it back, a recent session row too, and an old one does not", async () => {
     addSession(machine, OC, { messageUpdated: Date.now() - 1000 });
-    const first = run();
+    const AHEAD = { expired_at: Date.now() + 3_600_000 }; // the expiry is still ahead of the write, so only the recent write holds it
+    const first = run({}, AHEAD);
     expect(await first.remove()).toEqual([expect.objectContaining({ action: "busy" })]);
     expect(first.calls).toEqual([]);
 
@@ -168,12 +173,12 @@ describe("a session OpenCode wrote lately is waited on", () => {
     db.run("DELETE FROM message");
     db.run("UPDATE session SET time_updated = ?", [Date.now() - 1000]);
     db.close();
-    expect(await run().remove()).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(await run({}, AHEAD).remove()).toEqual([expect.objectContaining({ action: "busy" })]);
 
     const aged = new Database(machine);
     aged.run("UPDATE session SET time_updated = ?", [OLD]);
     aged.close();
-    expect(await run().remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
+    expect(await run({}, AHEAD).remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
   });
 
   test("any opencode process keeps its sessions, since no process carries a session id", async () => {
@@ -189,6 +194,96 @@ describe("a session OpenCode wrote lately is waited on", () => {
     addSession(machine, OC);
     const { calls, remove } = run({ isRunning: (id) => id === OC });
     expect(await remove()).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("a session written after the expiry holds work the server never took", () => {
+  test("no known expiry or delete time leaves the session, and the command never runs", async () => {
+    addSession(machine, OC);
+    const { calls, remove } = run({}, {});
+    expect(await remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "left", reason: expect.stringContaining("expiry unknown") })]);
+    expect(calls).toEqual([]);
+    expect(has(machine, OC)).toBe(true);
+  });
+
+  test("a session row, a message or a part written after the expiry bound is left, one written before it goes", async () => {
+    const expiredAt = Date.now() - 10 * RECENT_WRITE_MS;
+    const info = { expired_at: expiredAt };
+    addSession(machine, OC, { updated: expiredAt + 60_000 });
+    expect(await run({}, info).remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("after the session expired") })]);
+    // 23 hours after the expiry, the case the review reproduced.
+    touch(machine, OC, expiredAt + 23 * 3_600_000 - RECENT_WRITE_MS);
+    const late = run({}, { expired_at: expiredAt - 24 * 3_600_000 });
+    expect(await late.remove()).toEqual([expect.objectContaining({ action: "left" })]);
+    expect(late.calls).toEqual([]);
+    // Only a message is late.
+    touch(machine, OC, expiredAt - 2 * CLOCK_SKEW_MS);
+    const db = new Database(machine);
+    db.run("INSERT INTO message (id, session_id, time_updated) VALUES ('m1', ?, ?)", [OC, expiredAt + 60_000]);
+    db.close();
+    expect(await run({}, info).remove()).toEqual([expect.objectContaining({ action: "left" })]);
+    const aged = new Database(machine);
+    aged.run("DELETE FROM message");
+    aged.run("INSERT INTO part (id, session_id, time_updated) VALUES ('p1', ?, ?)", [OC, expiredAt + 60_000]);
+    aged.close();
+    expect(await run({}, info).remove()).toEqual([expect.objectContaining({ action: "left" })]);
+    const clean = new Database(machine);
+    clean.run("DELETE FROM part");
+    clean.close();
+    expect(await run({}, info).remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
+  });
+
+  test("a tombstone with only the delete time bounds it by the day of grace, and says the bound is an estimate", async () => {
+    const deletedAt = Date.now() - 2 * RECENT_WRITE_MS;
+    addSession(machine, OC, { updated: deletedAt - 3_600_000 });
+    expect(await run({}, { deleted_at: deletedAt }).remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("estimated from the delete time") })]);
+    touch(machine, OC, deletedAt - 3 * 24 * 3_600_000);
+    expect(await run({}, { deleted_at: deletedAt }).remove()).toEqual([expect.objectContaining({ action: "deleted" })]);
+  });
+});
+
+describe("the store is read again right before the delete command", () => {
+  test("a write that lands while the process check runs stops the delete", async () => {
+    addSession(machine, OC);
+    const { calls, remove } = run({ opencodeRunning: async () => { touch(machine, OC, Date.now()); return false; } });
+    expect(await remove()).toEqual([expect.objectContaining({ agent: "opencode", action: "busy", reason: expect.stringContaining("changed") })]);
+    expect(calls).toEqual([]);
+    expect(has(machine, OC)).toBe(true);
+  });
+
+  test("a message that lands while the process check runs stops it too, even with the session row untouched", async () => {
+    addSession(machine, OC);
+    const { calls, remove } = run({ opencodeRunning: async () => { const db = new Database(machine); db.run("INSERT INTO message (id, session_id, time_updated) VALUES ('m9', ?, ?)", [OC, OLD + 1000]); db.close(); return false; } });
+    expect(await remove()).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(calls).toEqual([]);
+  });
+
+  test("a child session that appears meanwhile stops it", async () => {
+    addSession(machine, OC);
+    const { calls, remove } = run({ opencodeRunning: async () => { addSession(machine, "ses_child0000000000000000", { parent: OC }); return false; } });
+    expect(await remove()).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(calls).toEqual([]);
+    expect(has(machine, OC)).toBe(true);
+  });
+
+  test("a copy that shows up in a profile store, or a row that is gone, stops it", async () => {
+    addSession(machine, OC);
+    const copied = run({ opencodeRunning: async () => { addSession(profile, OC); return false; } });
+    expect(await copied.remove()).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(copied.calls).toEqual([]);
+    const cleared = new Database(profile);
+    cleared.run("DELETE FROM session");
+    cleared.close();
+    const gone = run({ opencodeRunning: async () => { const db = new Database(machine); db.run("DELETE FROM session"); db.close(); return false; } });
+    expect(await gone.remove()).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(gone.calls).toEqual([]);
+  });
+
+  test("a store that cannot be read at that point stops it", async () => {
+    addSession(machine, OC);
+    const { calls, remove } = run({ opencodeRunning: async () => { fs.rmSync(machine); fs.mkdirSync(machine); return false; } });
+    expect(await remove()).toEqual([expect.objectContaining({ action: "left", reason: expect.stringContaining("could not be read") })]);
     expect(calls).toEqual([]);
   });
 });

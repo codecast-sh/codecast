@@ -6,14 +6,21 @@
 //   - the session sits in the machine store alone (a profile store, #496, belongs to
 //     its profile: left, and the log says so),
 //   - it has no child session (the command also deletes children, which nobody asked for),
+//   - nothing in it (the session row, a message, a part) was written after the session expired:
+//     the server revives an expired session on a write newer than its expiry, so such a write is
+//     work it never took. The bound is the same one the files use (`Cutoff`), and with no bound
+//     known the session is left,
 //   - no OpenCode process runs (its args never carry the id, so any one counts), and
 //     nothing in it moved lately (a write in the store is the other sign that a TUI holds
 //     the session).
+// The stores are read again right before the delete command, after the process check, and a
+// change (a write, a child, a copy in another store, a row gone) stops it. The window left is the
+// command itself: the store is read, then `opencode session delete` opens it.
 // The deletion counts as done only once the row is gone from the store when read back.
 
 import * as fs from "node:fs";
 import { openOpencodeDb } from "./opencodeStorageQuery.js";
-import type { FileDeps, Outcome } from "./temporaryLocalFiles.js";
+import type { Cutoff, FileDeps, Outcome } from "./temporaryLocalFiles.js";
 
 export interface OpencodeStore {
   path: string;
@@ -53,8 +60,12 @@ function holdersOf(id: string, stores: OpencodeStore[]): Holding[] {
 
 const storeName = (store: OpencodeStore) => (store.profile === null ? "opencode machine store" : `opencode profile store ${store.profile}`);
 
-/** Deal with one OpenCode session id. Null: no store holds it, so there is nothing to do. */
-export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "opencodeStores" | "runAgent" | "opencodeRunning">, now: number, recentMs: number): Promise<Outcome | null> {
+/** What a read of the stores says now, to compare with the one the decision was made on. */
+const signature = (holding: Holding[]) => JSON.stringify(holding.map((h) => [h.store.path, h.store.profile, h.updated, h.children]));
+
+/** Deal with one OpenCode session id. Null: no store holds it, so there is nothing to do. `cutoff` is the bound after which a
+ *  write holds work the server never took (null: none can be named, so the session is left). */
+export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "opencodeStores" | "runAgent" | "opencodeRunning">, now: number, recentMs: number, cutoff: Cutoff | null): Promise<Outcome | null> {
   const agent = "opencode" as const;
   if (!deps.opencodeStores) return { agent, action: "left", target: "opencode session store", reason: "the stores are not known here, so the session is left in its database" };
   let holding: Holding[];
@@ -66,9 +77,17 @@ export async function deleteOpencodeSession(id: string, deps: Pick<FileDeps, "op
   if (profile) return { agent, action: "left", target: storeName(profile.store), reason: "a profile store belongs to its profile and is not touched" };
   const machine = holding[0];
   if (machine.children) return { agent, action: "left", target: storeName(machine.store), reason: "the session has child sessions and the delete command would remove them too" };
+  if (!cutoff) return { agent, action: "left", target: storeName(machine.store), reason: "expiry unknown, so it may hold work the server never took" };
+  if (machine.updated > cutoff.after) return { agent, action: "left", target: storeName(machine.store), reason: cutoff.estimated ? "may have been written after the session expired (expiry estimated from the delete time), so it may hold work the server never took" : "written after the session expired, so it may hold work the server never took" };
   if (await deps.opencodeRunning()) return { agent, action: "busy", target: storeName(machine.store), reason: "an opencode process runs, or that could not be checked" };
   if (now - machine.updated < recentMs) return { agent, action: "busy", target: storeName(machine.store), reason: "the session was written a moment ago" };
   if (!deps.runAgent) return { agent, action: "left", target: storeName(machine.store), reason: "holds many sessions in one database and the delete command is not available" };
+  // The process check above can take a while: read the stores again, and stop when anything moved since the decision.
+  try {
+    if (signature(holdersOf(id, deps.opencodeStores())) !== signature(holding)) return { agent, action: "busy", target: storeName(machine.store), reason: "the session changed while it was checked" };
+  } catch {
+    return { agent, action: "left", target: storeName(machine.store), reason: "the store could not be read again before the delete" };
+  }
   try {
     const result = await deps.runAgent("opencode", ["session", "delete", id]);
     if (result.code !== 0) return { agent, action: "left", target: storeName(machine.store), reason: `opencode session delete exited ${result.code ?? "without a code"}` };
