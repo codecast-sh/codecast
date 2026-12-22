@@ -17,6 +17,14 @@ export class RetiredConversationHoldError extends PendingDeliveryHeldError {
   }
 }
 
+// Its session's saved start is running again (accountStartHold.ts) and takes the message once it is up.
+export class StartUnderWayHoldError extends PendingDeliveryHeldError {
+  constructor() {
+    super();
+    this.message = "the session is already starting";
+  }
+}
+
 type ClaimService = { claimPendingMessageForDelivery(messageId: string, conversationId?: string, use?: "scan" | "paste"): Promise<unknown> };
 
 export async function requirePendingDeliveryAdmission(

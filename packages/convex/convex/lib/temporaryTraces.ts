@@ -63,6 +63,8 @@ async function seatTrace(ctx: Ctx, conv: Doc<"conversations">): Promise<Permanen
 
 export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessionIds: ReadonlyArray<string> = []): Promise<PermanentReason | null> {
   const id = conv._id;
+  // A row that stored the session's id where no index reaches said so on the session itself (nameOutside).
+  if (conv.named_outside) return conv.named_outside as PermanentReason;
   if (await teammateTrace(ctx, conv)) return "teammate";
   const seat = await seatTrace(ctx, conv);
   if (seat) return seat;

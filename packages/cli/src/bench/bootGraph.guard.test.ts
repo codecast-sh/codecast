@@ -40,7 +40,7 @@ const GRAPH_WALK_TIMEOUT = 60_000;
 type Ceiling = { ceiling: number; step: number };
 const INDEX_FILES: Ceiling = { ceiling: 450, step: 50 }; // 2026-12-16: main sat at 400; bunIsolation.ts, the import-free leaf every entry loads first so a checkout's bunfig.toml and .env stay out (ct-95521)
 const INDEX_KB: Ceiling = { ceiling: 5500, step: 250 }; // 2026-12-21: main sat at 5250.49, a rounding edge, and the OpenRouter vendor entry in contracts/vendorCoverage (reached through the contracts barrel) is real growth (ct-115365)
-const DAEMON_FILES: Ceiling = { ceiling: 700, step: 100 };
+const DAEMON_FILES: Ceiling = { ceiling: 800, step: 100 }; // 2026-12-22: main sat at 700; memoryScope.ts, which every agent launch on Linux goes through, is real growth (ct-116426)
 
 function expectUnderCeiling(measured: number, what: string, { ceiling, step }: Ceiling) {
   expect(ceiling % step, `${what}: a ceiling moves in whole steps of ${step}`).toBe(0);

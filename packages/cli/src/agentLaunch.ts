@@ -134,7 +134,7 @@ export function definitionLaunchFragment(
     if (agent === "claude" || agent === "pi") {
       parts.push(`${flags.systemPrompt ? "--system-prompt" : "--append-system-prompt"} ${promptFileShellWord(io.dir, io.key, prompt)}`);
     } else {
-      dropped.push(`system prompt (${agent} has no system prompt flag; the spawn seeds it into the first turn)`);
+      dropped.push(`system prompt (${agent} has no system prompt flag; only a spawn on ${agent} gets it, in its first turn)`);
     }
   }
   const warning = describeDropped(def.name, dropped) ?? undefined;
