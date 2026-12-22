@@ -18,6 +18,7 @@ import { createAuthConfig } from "@platform/auth/convex";
 import { GITHUB_SIGN_IN_SCOPES, parseGithubScopes } from "@codecast/shared/contracts/githubScopes";
 import { internal } from "./_generated/api";
 import { advanceCurrentUserViewRevision } from "./principalViewRevisions";
+import { clearAddressName } from "./lib/personNaming";
 import { deliver } from "./emails/send";
 import { passwordReset, verifyEmail } from "./emails/templates";
 
@@ -90,6 +91,8 @@ export function codecastAuthConfig() {
       if ("github_scopes" in patch && !("github_access_token" in patch)) {
         await ctx.db.patch(userId, { github_scopes: undefined });
       }
+      // A sign-in fills an empty name with what the provider says, which can be the address of a person who hides it.
+      await clearAddressName(ctx, userId);
       await advanceCurrentUserViewRevision(ctx.db as any, userId as any);
     },
   });
