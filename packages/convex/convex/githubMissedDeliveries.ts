@@ -19,6 +19,9 @@ const RESEND_MAX = 250;
 // Safe to arrive hours late. The rest are counted and left alone: a late
 // check_run or workflow_run overwrites the newer state of the same check, and
 // a late synchronize or edit does the same to a pull request.
+// A late `opened` leaves newer facts alone (processPROpenedEvent). One case is
+// left: a pull request closed without merging and reopened since, whose close
+// failed, is closed here again until its next close or reopen.
 const SAFE_LATE = new Set([
   "push",
   "pull_request.opened",
