@@ -143,3 +143,15 @@ describe("the account a review ran under", () => {
     expect((await w.t.run(async (ctx) => (await accountOfRunFor(ctx as any, w.max as any))({ claim_device: "max-box" })))).toBeNull();
   });
 });
+
+describe("the git identity on a team machine", () => {
+  test("a person who hides gets her display name and the setup's fallback address, and only her own daemon is told the address to replace", async () => {
+    const hidden = await hideWorld(true);
+    const mine: any = await hidden.as(hidden.mia).query((api as any).teamHosts.memberGitIdentity, {});
+    expect(mine).toEqual({ name: "Teammate", email: "codecast@local", replace_email: MIA });
+    const shown = await hideWorld(false);
+    const open: any = await shown.as(shown.mia).query((api as any).teamHosts.memberGitIdentity, {});
+    expect(open.email).toBe(MIA);
+    expect(open.replace_email).toBeUndefined();
+  });
+});
