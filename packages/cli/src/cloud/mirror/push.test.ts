@@ -439,7 +439,7 @@ describe("the change ledger between ticks", () => {
     // Both hosts of one tick share one collection.
     expect(t.builds[0]!.sources).toBeInstanceOf(MirrorSourceCache);
     expect(t.builds[1]!.sources).toBe(t.builds[0]!.sources);
-    expect(await t.builds[0]!.sources!.inventory).toBeDefined();
+    expect(t.builds[0]!.sources!.inventories.size).toBe(1);
 
     // Nothing changed: the hash is answered from the ledger, so no build, no push, and the hosts are in step.
     expect(await tick()).toEqual({ pushed: [], skipped: ["ubuntu@a.invalid", "codecast@b.invalid"], failed: [] });
