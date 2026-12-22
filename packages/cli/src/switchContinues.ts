@@ -27,7 +27,7 @@
 //     moves the fleet, and each waiting entry resumes on whatever account the
 //     fleet is on when it goes out. The account gate (accountLifecycleGate)
 //     already makes a switch wait for an in-flight launch to spawn.
-import { trackSwitchQueue, untrackSwitchQueue } from "./switchContinueStatus.js";
+import { trackSwitchQueue, untrackSwitchQueue } from "./ccAccounts.js";
 import fs from "node:fs";
 import { roomOf, RESUME_BURST_SPACING_MS, type QueueSample } from "@codecast/shared/contracts";
 import { writeFileAtomic } from "./fsAtomic.js";
