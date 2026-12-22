@@ -29,6 +29,11 @@
 //
 // The DB path stays authoritative for transcript CONTENT in every case: this module
 // never syncs message bodies. SSE carries STATE (working / idle / permission) only.
+//
+// OpenCode 2.x serves a different HTTP API (under /api, answers wrapped in {data}, other
+// events). Once per started server the sidecar asks which one it got, and every call goes
+// through that dialect (opencodeServerDialect.ts, loaded then, off the daemon's boot graph).
+// Callers here never branch on it.
 
 import { parseSseStream, readSse, type SseFrame } from "./sse.js";
 import { EventEmitter } from "events";
@@ -36,6 +41,7 @@ import { spawn, type ChildProcess } from "./proc.js";
 import * as readline from "readline";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { randomBytes } from "crypto";
+import type { OpencodeCall, OpencodeDialect } from "./opencodeServerDialect.js";
 
 /** Coarse work-state the daemon's `sendAgentStatus` understands. The SSE stream is
  *  mapped down to this; content deltas are ignored (the DB path owns content). */
@@ -45,7 +51,10 @@ export type OpencodeWorkState = "working" | "idle" | "permission_blocked";
 export interface OpencodeRawEvent {
   id?: string;
   type: string;
+  /** 1.x carries an event's fields here. */
   properties?: Record<string, unknown>;
+  /** 2.x carries them here. */
+  data?: Record<string, unknown>;
 }
 
 /** A raw event enriched with the session it concerns and, when the event is
@@ -69,7 +78,7 @@ export interface OpencodeApiSession {
 }
 
 export interface OpencodeForkOptions {
-  /** Fork at a specific message; omit to fork at the tip. */
+  /** Fork before a specific message: the fork keeps everything strictly before it. Omit to fork at the tip. */
   messageID?: string;
   /** Override the forked session's working directory (defaults to the parent's). */
   directory?: string;
@@ -233,6 +242,8 @@ export class OpencodeServer extends EventEmitter {
    *  OPENCODE_SERVER_PASSWORD is set, and codecast is its only client, so any
    *  other local process or page that finds the port is refused. */
   private password = "";
+  /** The API this launch speaks, asked of the server once it is up. */
+  private dialect: OpencodeDialect | null = null;
 
   constructor(opts: OpencodeServerOptions) {
     super();
@@ -295,6 +306,7 @@ export class OpencodeServer extends EventEmitter {
     // a restarted process's announce, leaving the respawned sidecar never marked ready
     // (matters for the idle-stop → next-fork restart path).
     this.resolvedPort = 0;
+    this.dialect = null;
     this.password = randomBytes(24).toString("base64url");
 
     let child: ChildProcess;
@@ -307,6 +319,8 @@ export class OpencodeServer extends EventEmitter {
           PATH: agentSpawnPath(process.env.HOME && `${process.env.HOME}/.opencode/bin`),
           OPENCODE_SERVER_USERNAME: OPENCODE_USERNAME,
           OPENCODE_SERVER_PASSWORD: this.password,
+          // OpenCode 2.x reads OPENCODE_PASSWORD first: one exported by a login shell would otherwise lock this client out.
+          OPENCODE_PASSWORD: this.password,
         },
       });
     } catch (err: any) {
@@ -386,39 +400,33 @@ export class OpencodeServer extends EventEmitter {
     }
   }
 
-  /** Poll /global/health until it answers healthy (bounded by healthTimeoutMs),
-   *  then mark ready, reset backoff, and open the SSE stream. */
+  /** Ask the server which API it speaks until it answers (bounded by healthTimeoutMs), then
+   *  mark ready, reset backoff, and open the SSE stream. */
   private async confirmHealthy(): Promise<void> {
     const deadline = Date.now() + this.healthTimeoutMs;
+    const { probeOpencodeDialect } = await import("./opencodeServerDialect.js");
+    let why = "";
     while (Date.now() < deadline && !this.stopped && this.process) {
-      try {
-        const resp = await this.fetchImpl(`${this.baseUrl}/global/health`, {
-          headers: this.headers(),
-          signal: AbortSignal.timeout(2000),
-        });
-        if (resp.ok) {
-          const body = (await resp.json()) as { healthy?: boolean };
-          if (body?.healthy) {
-            this.healthy = true;
-            this.restartDelay = 1000;
-            this.consecutiveQuickExits = 0;
-            this.log(`[opencode-server] ready on ${this.baseUrl}`);
-            this.emit("ready", this.resolvedPort);
-            this.subscribeEvents();
-            // A sidecar that becomes ready but is never forked through must still
-            // tear itself down — arm the idle countdown now, fork() re-arms it.
-            this.armIdleTimer();
-            return;
-          }
-        }
-      } catch {
-        /* not up yet — retry */
+      const probe = await probeOpencodeDialect(this.fetchImpl, this.baseUrl, this.headers());
+      if (probe.kind === "ready") {
+        this.dialect = probe.dialect;
+        this.healthy = true;
+        this.restartDelay = 1000;
+        this.consecutiveQuickExits = 0;
+        this.log(`[opencode-server] ready on ${this.baseUrl} (${probe.dialect.name} API)`);
+        this.emit("ready", this.resolvedPort);
+        this.subscribeEvents();
+        // A sidecar that becomes ready but is never forked through must still
+        // tear itself down — arm the idle countdown now, fork() re-arms it.
+        this.armIdleTimer();
+        return;
       }
+      why = probe.why;
       await new Promise((r) => setTimeout(r, 250));
     }
     if (!this.healthy && !this.stopped) {
       this.log("[opencode-server] health check timed out — killing unhealthy process");
-      this.emit("error", new Error("opencode serve health check timed out"));
+      this.emit("error", new Error(`opencode serve health check timed out${why ? ` (answered neither the 1.x nor the 2.x API: ${why})` : ""}`));
       // Don't leak a spawned-but-never-healthy child: kill it. Its `close`
       // handler then schedules a backoff restart (self-recovery), the same
       // shape every other failure path here uses. (The prior code emitted
@@ -428,21 +436,21 @@ export class OpencodeServer extends EventEmitter {
   }
 
   /**
-   * Open GET /event and stream typed events until the process stops. Reconnects on
+   * Open the dialect's event stream and stream typed events until the process stops. Reconnects on
    * a dropped stream while the server is still running. Because opencode's bus is
    * per-process, this only carries events for sessions driven through THIS server.
    */
   private async subscribeEvents(): Promise<void> {
-    if (this.sseController || this.stopped || !this.process) return;
+    if (this.sseController || this.stopped || !this.process || !this.dialect) return;
     const controller = new AbortController();
     this.sseController = controller;
     try {
-      const resp = await this.fetchImpl(`${this.baseUrl}/event`, {
+      const resp = await this.fetchImpl(`${this.baseUrl}${this.dialect.eventPath}`, {
         headers: this.headers({ accept: "text/event-stream" }),
         signal: controller.signal,
       });
       if (!resp.ok || !resp.body) {
-        this.log(`[opencode-server] /event returned ${resp.status}`);
+        this.log(`[opencode-server] ${this.dialect.eventPath} returned ${resp.status}`);
         return;
       }
       for await (const frame of readSse(resp.body)) {
@@ -451,7 +459,7 @@ export class OpencodeServer extends EventEmitter {
       }
     } catch (err: any) {
       if (controller.signal.aborted) return; // deliberate stop
-      this.log(`[opencode-server] /event stream error: ${err?.message ?? err}`);
+      this.log(`[opencode-server] event stream error: ${err?.message ?? err}`);
     } finally {
       if (this.sseController === controller) this.sseController = null;
     }
@@ -465,7 +473,7 @@ export class OpencodeServer extends EventEmitter {
   }
 
   private dispatchEvent(raw: OpencodeRawEvent): void {
-    const mapped = mapOpencodeEvent(raw);
+    const mapped = (this.dialect?.mapEvent ?? mapOpencodeEvent)(raw);
     if (!mapped) return;
     this.emit("event", mapped);
     if (mapped.workState && mapped.sessionId) {
@@ -540,11 +548,11 @@ export class OpencodeServer extends EventEmitter {
 
   // ── HTTP API ────────────────────────────────────────────────────────────────
 
-  private async apiRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
+  private readonly call: OpencodeCall = async <T>(method: string, path: string, body?: unknown, extra?: Record<string, string>): Promise<T> => {
     if (!this.resolvedPort) throw new Error("opencode server not ready");
     const resp = await this.fetchImpl(`${this.baseUrl}${path}`, {
       method,
-      headers: this.headers(body !== undefined ? { "content-type": "application/json" } : undefined),
+      headers: this.headers({ ...(body !== undefined ? { "content-type": "application/json" } : {}), ...extra }),
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(30_000),
     });
@@ -553,23 +561,34 @@ export class OpencodeServer extends EventEmitter {
       throw new Error(`opencode ${method} ${path} → ${resp.status} ${text.slice(0, 200)}`);
     }
     return (await resp.json()) as T;
+  };
+
+  /** The API of this launch: asked of the server when it came up, so a call before that is refused rather than guessed. */
+  private api(): OpencodeDialect {
+    if (!this.dialect) throw new Error("opencode server not ready");
+    return this.dialect;
+  }
+
+  /** Which API this launch speaks ("v1" or "v2"), or null before the server answered. */
+  get apiVersion(): "v1" | "v2" | null {
+    return this.dialect?.name ?? null;
   }
 
   /**
-   * Fork a session by id (optionally at a message), returning the new session with
+   * Fork a session by id (optionally before a message), returning the new session with
    * its REAL `ses_*` id. This is the verified cross-process capability: the parent
    * need not have been created by this server — the shared DB makes any session
    * forkable, and the minted id is one `opencode -s <id>` can actually resume
-   * (unlike a synthetic copy id).
+   * (unlike a synthetic copy id). `messageID` is the first message the fork must not
+   * hold, on both APIs. OpenCode 2.x gives the copied messages new ids.
    */
   async fork(sessionId: string, opts: OpencodeForkOptions = {}): Promise<OpencodeApiSession> {
-    const query = directoryQuery(opts.directory);
-    const body = opts.messageID ? { messageID: opts.messageID } : {};
+    const api = this.api();
     // Re-arm at the START too so the idle timer can't fire mid-fork (a fork is
     // bounded well under the idle window); the finally re-arms from completion.
     this.armIdleTimer();
     try {
-      return await this.apiRequest<OpencodeApiSession>("POST", `/session/${sessionId}/fork${query}`, body);
+      return await api.fork(this.call, sessionId, opts);
     } finally {
       // Fork is the only activity that keeps the sidecar alive — restart the idle
       // countdown from the end of each fork so a burst holds the server open but a
@@ -580,37 +599,32 @@ export class OpencodeServer extends EventEmitter {
 
   /** Sessions in this sidecar's project scope. */
   async listSessions(): Promise<OpencodeApiSession[]> {
-    return this.apiRequest<OpencodeApiSession[]>("GET", "/session");
+    return this.api().listSessions(this.call);
   }
 
-  /** Create a session driven through this server (its turns WILL stream on /event).
+  /** Create a session driven through this server (its turns WILL stream on the event route).
    *  `directory` scopes it to that project (the session's cwd); the sidecar's own
    *  cwd otherwise. */
   async createSession(body: { title?: string; parentID?: string } = {}, opts: { directory?: string } = {}): Promise<OpencodeApiSession> {
-    return this.apiRequest<OpencodeApiSession>("POST", `/session${directoryQuery(opts.directory)}`, body);
+    return this.api().createSession(this.call, body, opts.directory);
   }
 
   /**
-   * Append a user message WITHOUT starting a model turn (`noReply`). This is the
-   * import channel: opencode exposes no history import, but a session's model
-   * context is its messages, so a rebuilt conversation lands as one user message
-   * the next turn reads (verified live 2026-09-06: the TUI resumes and renders
-   * it, and no assistant turn runs). Returns the stored message's id.
+   * Put `text` in a session's history WITHOUT starting a model turn. This is the import
+   * channel: opencode exposes no history import, but a session's model context is its
+   * messages, so a rebuilt conversation lands as one message the next turn reads. On 1.x
+   * that is a `noReply` user message (verified live 2026-09-06: the TUI resumes and renders
+   * it, and no assistant turn runs). On 2.x there is no `noReply`: it is a synthetic inbox
+   * item that starts nothing and reaches the model with the person's next message.
+   * Returns the stored item's id.
    */
   async appendUserMessage(sessionId: string, text: string, opts: { directory?: string } = {}): Promise<{ info: { id: string } }> {
+    const api = this.api();
     this.armIdleTimer();
     try {
-      return await this.apiRequest<{ info: { id: string } }>(
-        "POST",
-        `/session/${sessionId}/message${directoryQuery(opts.directory)}`,
-        { noReply: true, parts: [{ type: "text", text }] },
-      );
+      return await api.seedHistory(this.call, sessionId, text, opts.directory);
     } finally {
       this.armIdleTimer();
     }
   }
-}
-
-function directoryQuery(directory?: string): string {
-  return directory ? `?directory=${encodeURIComponent(directory)}` : "";
 }

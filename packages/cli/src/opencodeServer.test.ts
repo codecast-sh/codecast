@@ -23,6 +23,7 @@ import {
   OpencodeServer,
   type OpencodeRawEvent,
 } from "./opencodeServer.js";
+import { OPENCODE_V1 } from "./opencodeServerDialect.js";
 
 // ── parseListeningPort ────────────────────────────────────────────────────────
 
@@ -485,6 +486,7 @@ describe("OpencodeServer rebuild calls", () => {
     const { fetchImpl, calls } = makeFetch();
     const server = new OpencodeServer({ log: () => {}, fetchImpl, spawnFn: (() => { throw new Error("no spawn"); }) as any });
     (server as any).resolvedPort = 4096;
+    (server as any).dialect = OPENCODE_V1; // skips the start, so says which API it fakes
     const created = await server.createSession({ title: "Rebuilt" }, { directory: "/tmp/my project" });
     expect(created.id).toBe("ses_created");
     const appended = await server.appendUserMessage("ses_created", "[Codecast import] …", { directory: "/tmp/my project" });
