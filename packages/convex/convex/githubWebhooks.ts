@@ -25,6 +25,7 @@ import { internalMutation, internalAction, internalQuery } from "./functions";
 import { internal, api } from "./_generated/api";
 import { enqueueFromWebhook } from "./ciLeases";
 import { Doc, Id } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
 import { recordPRMergedActivity, resolveActorUserIdForTeam } from "./pull_requests";
 import { authorFieldsToWrite, authorFromPayloadUser } from "./lib/pullRequestAuthorFields";
 import { recordExternalEvent } from "./externalEvents";
@@ -271,104 +272,110 @@ export const storeWebhookEvent = internalMutation({
     action: v.optional(v.string()),
     payload: v.string(),
   },
-  handler: async (ctx, args) => {
-    const existing = await ctx.db
-      .query("github_webhook_events")
-      .withIndex("by_delivery_id", (q) => q.eq("delivery_id", args.delivery_id))
-      .first();
-
-    if (existing) {
-      return { success: true, duplicate: true };
-    }
-
-    let payload: any = null;
-    try {
-      payload = JSON.parse(args.payload);
-    } catch {}
-    const repository: string | undefined = normalizeRepository(payload?.repository?.full_name);
-
-    const handled = HANDLED_EVENT_TYPES.has(args.event_type);
-    const ciRepository = CI_EVENT_TYPES.has(args.event_type) ? repository : undefined;
-    if (ciRepository && await claimDrain(ctx, ciDrainKey(ciRepository), { staleMs: CI_DRAIN_STALE_MS })) {
-      await ctx.scheduler.runAfter(CI_DRAIN_DELAY_MS, internal.githubWebhooks.drainCiEvents, { repository: ciRepository });
-    }
-    const stored = fitWebhookPayload(args.payload);
-    if (stored !== args.payload) {
-      console.warn(`[githubWebhooks] ${args.event_type} ${args.delivery_id}: payload of ${args.payload.length} chars shortened to ${stored.length} to fit a document`);
-    }
-    const eventId = await ctx.db.insert("github_webhook_events", {
-      delivery_id: args.delivery_id,
-      event_type: args.event_type,
-      action: args.action,
-      payload: stored,
-      processed: !handled,
-      created_at: Date.now(),
-      ...(ciRepository ? { ci_repository: ciRepository } : {}),
-    });
-    const prNumber: number | undefined = payload?.pull_request?.number ?? payload?.issue?.number;
-
-    if (args.event_type === "pull_request") {
-      if (args.action === "opened") {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPROpenedEvent, { event_id: eventId });
-      } else if (args.action === "synchronize") {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRSynchronizeEvent, { event_id: eventId });
-      } else if (args.action === "closed") {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRClosedEvent, { event_id: eventId });
-      } else {
-        void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRMetaEvent, { event_id: eventId });
-      }
-    } else if (args.event_type === "push") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPushEvent, { event_id: eventId });
-    } else if (args.event_type === "pull_request_review") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewEvent, { event_id: eventId });
-    } else if (args.event_type === "pull_request_review_comment") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewCommentEvent, { event_id: eventId });
-    } else if (args.event_type === "status") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processStatusEvent, { event_id: eventId });
-    } else if (args.event_type === "deployment_status") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processDeploymentStatusEvent, { event_id: eventId });
-    } else if (args.event_type === "pull_request_review_thread") {
-      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewThreadEvent, { event_id: eventId });
-    }
-
-    // Issue sync (docs/architecture/issue-sync.md S6). Deliberately its own
-    // statement rather than another arm of the chain above: that chain is the
-    // pull-request pipeline, and an issue is a task's twin, not a PR event.
-    //
-    // GitHub sends PR comments as `issue_comment` too, told apart only by
-    // `issue.pull_request` being present. Those belong to the review pipeline
-    // (handleIssueCommentCreated), so only a comment on a REAL issue is handed
-    // to issue sync. Both consumers see the same row, so issueSync's handler
-    // must not assume it is the one that flips `processed`.
-    if (args.event_type === "issues") {
-      void ctx.scheduler.runAfter(0, internal.issueSync.onGithubIssue, { event_id: eventId });
-    } else if (args.event_type === "issue_comment" && payload?.issue && !payload.issue.pull_request) {
-      void ctx.scheduler.runAfter(0, internal.issueSync.onGithubIssueComment, { event_id: eventId });
-    }
-
-    // The raw GitHub shorthands ("pull_request" + action), kept working for
-    // triggers armed before the derived names existed. The team comes from the
-    // installation that sent the delivery, so these are scoped like the derived
-    // events; a repository we have no installation for resolves to nothing and
-    // matches as it always did.
-    const teamId = repository ? ((await resolveTeamForRepository(ctx, repository)) ?? undefined) : undefined;
-    await scheduleTriggerMatch(ctx, {
-      event_type: args.event_type,
-      action: args.action,
-      repository,
-      pr_number: prNumber,
-      team_id: teamId,
-    });
-
-    // Our own CI pool's queue (ciLeases.ts): a push to the pool's branch, or a pull request head, waits for a host
-    // here even while every pool host is asleep. One index read for a repository without a pool.
-    if (args.event_type === "push" || args.event_type === "pull_request") {
-      await enqueueFromWebhook(ctx, args.event_type, args.action, payload, teamId ?? null);
-    }
-
-    return { success: true, duplicate: false };
-  },
+  handler: (ctx, args) => storeDelivery(ctx, args),
 });
+
+/** Store one delivery, once per delivery id, and schedule what reads it. A batch calls it per delivery (githubIntake.ts). */
+export async function storeDelivery(
+  ctx: MutationCtx,
+  args: { delivery_id: string; event_type: string; action?: string; payload: string },
+): Promise<{ success: boolean; duplicate: boolean }> {
+  const existing = await ctx.db
+    .query("github_webhook_events")
+    .withIndex("by_delivery_id", (q) => q.eq("delivery_id", args.delivery_id))
+    .first();
+
+  if (existing) {
+    return { success: true, duplicate: true };
+  }
+
+  let payload: any = null;
+  try {
+    payload = JSON.parse(args.payload);
+  } catch {}
+  const repository: string | undefined = normalizeRepository(payload?.repository?.full_name);
+
+  const handled = HANDLED_EVENT_TYPES.has(args.event_type);
+  const ciRepository = CI_EVENT_TYPES.has(args.event_type) ? repository : undefined;
+  if (ciRepository && await claimDrain(ctx, ciDrainKey(ciRepository), { staleMs: CI_DRAIN_STALE_MS })) {
+    await ctx.scheduler.runAfter(CI_DRAIN_DELAY_MS, internal.githubWebhooks.drainCiEvents, { repository: ciRepository });
+  }
+  const stored = fitWebhookPayload(args.payload);
+  if (stored !== args.payload) {
+    console.warn(`[githubWebhooks] ${args.event_type} ${args.delivery_id}: payload of ${args.payload.length} chars shortened to ${stored.length} to fit a document`);
+  }
+  const eventId = await ctx.db.insert("github_webhook_events", {
+    delivery_id: args.delivery_id,
+    event_type: args.event_type,
+    action: args.action,
+    payload: stored,
+    processed: !handled,
+    created_at: Date.now(),
+    ...(ciRepository ? { ci_repository: ciRepository } : {}),
+  });
+  const prNumber: number | undefined = payload?.pull_request?.number ?? payload?.issue?.number;
+
+  if (args.event_type === "pull_request") {
+    if (args.action === "opened") {
+      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPROpenedEvent, { event_id: eventId });
+    } else if (args.action === "synchronize") {
+      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRSynchronizeEvent, { event_id: eventId });
+    } else if (args.action === "closed") {
+      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRClosedEvent, { event_id: eventId });
+    } else {
+      void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPRMetaEvent, { event_id: eventId });
+    }
+  } else if (args.event_type === "push") {
+    void ctx.scheduler.runAfter(0, internal.githubWebhooks.processPushEvent, { event_id: eventId });
+  } else if (args.event_type === "pull_request_review") {
+    void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewEvent, { event_id: eventId });
+  } else if (args.event_type === "pull_request_review_comment") {
+    void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewCommentEvent, { event_id: eventId });
+  } else if (args.event_type === "status") {
+    void ctx.scheduler.runAfter(0, internal.githubWebhooks.processStatusEvent, { event_id: eventId });
+  } else if (args.event_type === "deployment_status") {
+    void ctx.scheduler.runAfter(0, internal.githubWebhooks.processDeploymentStatusEvent, { event_id: eventId });
+  } else if (args.event_type === "pull_request_review_thread") {
+    void ctx.scheduler.runAfter(0, internal.githubWebhooks.processReviewThreadEvent, { event_id: eventId });
+  }
+
+  // Issue sync (docs/architecture/issue-sync.md S6). Deliberately its own
+  // statement rather than another arm of the chain above: that chain is the
+  // pull-request pipeline, and an issue is a task's twin, not a PR event.
+  //
+  // GitHub sends PR comments as `issue_comment` too, told apart only by
+  // `issue.pull_request` being present. Those belong to the review pipeline
+  // (handleIssueCommentCreated), so only a comment on a REAL issue is handed
+  // to issue sync. Both consumers see the same row, so issueSync's handler
+  // must not assume it is the one that flips `processed`.
+  if (args.event_type === "issues") {
+    void ctx.scheduler.runAfter(0, internal.issueSync.onGithubIssue, { event_id: eventId });
+  } else if (args.event_type === "issue_comment" && payload?.issue && !payload.issue.pull_request) {
+    void ctx.scheduler.runAfter(0, internal.issueSync.onGithubIssueComment, { event_id: eventId });
+  }
+
+  // The raw GitHub shorthands ("pull_request" + action), kept working for
+  // triggers armed before the derived names existed. The team comes from the
+  // installation that sent the delivery, so these are scoped like the derived
+  // events; a repository we have no installation for resolves to nothing and
+  // matches as it always did.
+  const teamId = repository ? ((await resolveTeamForRepository(ctx, repository)) ?? undefined) : undefined;
+  await scheduleTriggerMatch(ctx, {
+    event_type: args.event_type,
+    action: args.action,
+    repository,
+    pr_number: prNumber,
+    team_id: teamId,
+  });
+
+  // Our own CI pool's queue (ciLeases.ts): a push to the pool's branch, or a pull request head, waits for a host
+  // here even while every pool host is asleep. One index read for a repository without a pool.
+  if (args.event_type === "push" || args.event_type === "pull_request") {
+    await enqueueFromWebhook(ctx, args.event_type, args.action, payload, teamId ?? null);
+  }
+
+  return { success: true, duplicate: false };
+}
 
 // ── Pull requests ──
 
