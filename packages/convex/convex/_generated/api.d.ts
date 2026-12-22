@@ -281,7 +281,6 @@ import type * as ingestSchema from "../ingestSchema.js";
 import type * as initiatives from "../initiatives.js";
 import type * as integrations from "../integrations.js";
 import type * as ipRateLimit from "../ipRateLimit.js";
-import type * as issueFeedWorkspaceBackfill from "../issueFeedWorkspaceBackfill.js";
 import type * as issuePush from "../issuePush.js";
 import type * as issueSync from "../issueSync.js";
 import type * as issueSyncSchema from "../issueSyncSchema.js";
@@ -1486,7 +1485,6 @@ declare const fullApi: ApiFromModules<{
   initiatives: typeof initiatives;
   integrations: typeof integrations;
   ipRateLimit: typeof ipRateLimit;
-  issueFeedWorkspaceBackfill: typeof issueFeedWorkspaceBackfill;
   issuePush: typeof issuePush;
   issueSync: typeof issueSync;
   issueSyncSchema: typeof issueSyncSchema;
