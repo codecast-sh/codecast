@@ -17,15 +17,25 @@ const COMMENT_LINK_WINDOW_MS = 5 * 60 * 1000;
  */
 export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: NormalizedComment): Promise<boolean> {
   if (!comment.id) return false;
-  const existing = await ctx.db
+  const named = ctx.db
     .query("task_comments")
     .withIndex("by_external", (q: any) =>
-      q.eq("external.provider", comment.provider).eq("external.id", comment.id))
-    .first();
+      q.eq("external.provider", comment.provider).eq("external.id", comment.id));
+  // Where one id may be held in several workspaces, the comment is the one of this task: another workspace's copy is not ours to touch.
+  const existing = adapterFor(comment.provider).idsSharedAcrossWorkspaces
+    ? (await named.collect()).find((c: any) => c.task_id === taskId)
+    : await named.first();
 
   const same = adapterFor(comment.provider).sameComment ?? ((x: string, y: string) => x === y);
   if (existing) {
-    if (comment.restricted) { if (!existing.external?.ours) await ctx.db.delete(existing._id); return false; }
+    if (comment.restricted) {
+      if (existing.external?.ours) return false;
+      await ctx.db.delete(existing._id);
+      // As every deletion of a comment: a replica refetches the thread when the task says it moved.
+      const now = Date.now();
+      await ctx.db.patch(taskId, { updated_at: now, last_comment_at: now });
+      return false;
+    }
     if (comment.deleted) return false;
     if (!same(existing.text, comment.body)) await ctx.db.patch(existing._id, { text: comment.body });
     return false;
