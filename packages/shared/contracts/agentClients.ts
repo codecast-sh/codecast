@@ -19,6 +19,8 @@
 
 import type { CapabilityKind } from "./capabilities";
 import type { DynamicKeyShape, ModelOption } from "./modelOptions";
+import type { ClientModelPreference } from "./modelPreferences";
+import { featuredWithPreference } from "./modelRail";
 import { ANTIGRAVITY_CLIENT } from "./antigravityClient";
 import { CLOUD_AGENT_PROVIDERS, cloudAgentLaunchModelOptions } from "./cloudAgents";
 import {
@@ -231,11 +233,12 @@ export function isDynamicKeyFor(agentType: string | undefined, key: string): boo
   return !!shape && isDynamicKeyOfShape(key, shape);
 }
 
-/** The featured head of a dynamic client's picker from a device inventory. */
-export function featuredModelsFor(agentType: string | undefined, inventory: string[]): ModelOption[] {
+/** The featured head of a dynamic client's picker from a device inventory, as
+ *  the person arranged it (`pref`: modelPreferences.ts; `keep`: keys that stay). */
+export function featuredModelsFor(agentType: string | undefined, inventory: string[], pref?: ClientModelPreference | null, keep?: readonly string[]): ModelOption[] {
   const cfg = AGENT_MODEL_CONFIG[modelAgentKey(agentType)];
   const shape = dynamicShape(cfg);
-  return shape ? featuredModelOptions(inventory, shape, cfg?.models ?? []) : [];
+  return shape ? featuredWithPreference(featuredModelOptions(inventory, shape, cfg?.models ?? []), inventory, shape, cfg?.models ?? [], pref, keep) : [];
 }
 
 /** How the daemon tails a client's transcripts on disk. `json-store` is reserved
@@ -1280,26 +1283,7 @@ export function agentDisplayName(agentType: string | null | undefined): string {
   return AGENT_CLIENTS[fromConvexAgentType(agentType)].displayName;
 }
 
-/** The launch-time model/effort rail for a blank session: effort gains the
- *  "default" stop (= omit the flag, the agent's saved default wins). One
- *  definition for the web menu, the mobile switcher chip, and the mobile
- *  new-session sheet; a live session's is liveRailOptions. */
-export function launchRailOptions(cfg: AgentModelConfig): { models: ModelOption[]; efforts: string[] } {
-  return {
-    models: listedModels(cfg),
-    efforts: ["default", ...cfg.efforts],
-  };
-}
-
-/** The model/effort rail for a live session (mid-session switching): no "default" effort stop. The web menu and the mobile chip. */
-export function liveRailOptions(cfg: AgentModelConfig): { models: ModelOption[]; efforts: string[] } {
-  return { models: listedModels(cfg), efforts: [...cfg.efforts] };
-}
-
-/** The options a picker lists: every catalog entry but the hidden ones (ModelOption.hidden). */
-export function listedModels(cfg: Pick<AgentModelConfig, "models">): ModelOption[] {
-  return cfg.models.filter((m) => !m.hidden);
-}
+export { hiddenInventoryModels, launchRailOptions, liveRailOptions, listedModels, type ModelRail } from "./modelRail";
 
 /** Web/conversation agent_type → registry client id (claude_code → claude). */
 export function modelAgentKey(agentType: string | undefined): AgentClientId {

@@ -109,4 +109,12 @@ export const conversationZhCN: Record<string, string> = {
   "Always": "始终",
   "From N new": "新消息达到 N 条时",
   "New messages": "新消息数",
+  // Model picker: star, hide and search the models
+  "Star": "星标",
+  "Unstar": "取消星标",
+  "Hide": "隐藏",
+  "Show": "显示",
+  "Hidden models": "已隐藏的模型",
+  "Search {count} models…": "搜索 {count} 个模型…",
+  "No models match \"{search}\"": "没有匹配“{search}”的模型",
 };

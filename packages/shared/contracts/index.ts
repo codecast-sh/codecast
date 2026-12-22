@@ -17,6 +17,7 @@ export * from "./joinedModelStamp";
 export * from "./agentPins";
 export * from "./executionBinding";
 export * from "./modelOptions";
+export * from "./modelPreferences";
 export * from "./agentDefinitions";
 export * from "./workState";
 // The needs-input digest: the window, the wording and the row grouping, shared
