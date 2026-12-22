@@ -1,0 +1,80 @@
+{
+ "slug": "queue",
+ "label": "Queue",
+ "description": null,
+ "nodes": [
+  {
+   "id": "start",
+   "label": "start",
+   "shape": "Mdiamond",
+   "type": "start"
+  },
+  {
+   "id": "queue",
+   "label": "Queue",
+   "shape": "parallelogram",
+   "type": "command",
+   "script": "echo wait"
+  },
+  {
+   "id": "build",
+   "label": "Build",
+   "shape": "box",
+   "type": "agent",
+   "prompt": "Fix the problem."
+  },
+  {
+   "id": "watch",
+   "label": "Watch",
+   "shape": "parallelogram",
+   "type": "command",
+   "script": "# Watches production until the harm is gone\necho watch"
+  },
+  {
+   "id": "stopped",
+   "label": "Stopped",
+   "shape": "parallelogram",
+   "type": "command",
+   "script": "echo stopped"
+  },
+  {
+   "id": "exit",
+   "label": "Exit",
+   "shape": "Msquare",
+   "type": "exit"
+  }
+ ],
+ "edges": [
+  {
+   "from": "start",
+   "to": "queue"
+  },
+  {
+   "from": "queue",
+   "to": "build",
+   "label": "a place is free",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "queue",
+   "to": "stopped"
+  },
+  {
+   "from": "build",
+   "to": "watch",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "build",
+   "to": "stopped"
+  },
+  {
+   "from": "watch",
+   "to": "exit"
+  },
+  {
+   "from": "stopped",
+   "to": "exit"
+  }
+ ]
+}

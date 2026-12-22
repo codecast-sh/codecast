@@ -27,6 +27,7 @@ import { CodeBlock } from "../../CodeBlock";
 import { lineWorkspaceHref } from "../../../lib/line/lineWorkspaceUrl";
 import { useInboxStore } from "../../../store/inboxStore";
 import { FlowExplorer } from "./FlowStationPanel";
+import { FlowReader } from "./FlowOutline";
 import { FlowEditCard } from "./FlowEditCard";
 import { FlowPipelineCard } from "./FlowPipelineCard";
 import { ShipAgainButton } from "./RunThroughFlow";
@@ -83,7 +84,7 @@ export const FlowCard = memo(function FlowCard({ slug, title, conversationId = n
   return (
     <div className="lw-widget lw-flow" data-flow-card={flow.slug}>
       <FlowHead flow={flow} title={title} library={library} />
-      <FlowExplorer flow={flow} />
+      <FlowReader flow={flow} />
     </div>
   );
 });
