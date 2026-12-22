@@ -21,7 +21,7 @@ const agentSrc = (name = "mine", agent = "codex") => src(name, { kind: "agent", 
 const profSrc = (name: string, profile: string) => src(name, { kind: "profile", id: profile });
 const good = (accounts: ExternalReading["accounts"], fetched_at = now - M): ExternalReading => ({ fetched_at, accounts });
 const inputs = (o: Partial<ExternalRowInputs>): ExternalRowInputs => ({ sources: [], cache: {}, profileIds: new Set(), keyedProfiles: new Set(), ...o });
-const acct = (id: string, label: string, percent = 30) => ({ id, label, session: { percent, resets_at: now + 2 * H }, weekly: { percent: 10, resets_at: now + 50 * H } });
+const acct = (id: string, label: string, percent = 30, at = now) => ({ id, label, session: { percent, resets_at: at + 2 * H }, weekly: { percent: 10, resets_at: at + 50 * H } });
 
 describe("rows for an agent source", () => {
   test("one known row per account, under the agent, tagged with the source and named by the label", () => {
@@ -263,7 +263,7 @@ describe("from this machine's files", () => {
 
   const register = (fetched_at: number) => {
     fs.writeFileSync(path.join(dir, "usage-sources.json"), JSON.stringify({ version: 1, sources: { mine: { url: "https://usage.example.com/v1", key: ["usage", "source", "key", "0123456789"].join("-"), maps_to: { kind: "agent", id: "codex" }, set_at: fetched_at - H } } }));
-    fs.writeFileSync(path.join(dir, "external-usage.json"), JSON.stringify({ version: 1, sources: { mine: { fetched_at, accounts: [acct("a", "Team seat")] } } }));
+    fs.writeFileSync(path.join(dir, "external-usage.json"), JSON.stringify({ version: 1, sources: { mine: { fetched_at, accounts: [acct("a", "Team seat", 30, fetched_at)] } } }));
   };
 
   test("cast usage --all lists a registered source's rows beside the built-in ones, and no key reaches them", async () => {
