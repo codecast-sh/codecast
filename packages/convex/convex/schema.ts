@@ -9,6 +9,7 @@ import { pushReceiptTables } from "./pushReceiptsSchema";
 import { projectRepoLinkTables } from "./projectRepoLinksSchema";
 import { conversationPageTables } from "./conversationPagesSchema";
 import { temporarySessionTables } from "./temporarySessionsSchema";
+import { pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -4210,7 +4211,7 @@ export default defineSchema({
       v.literal("closed"),
       v.literal("merged")
     ),
-    author_github_username: v.string(),
+    ...pullRequestAuthorFields,
     head_ref: v.optional(v.string()),
     base_ref: v.optional(v.string()),
     linked_session_ids: v.array(v.id("conversations")),
@@ -4238,7 +4239,6 @@ export default defineSchema({
     head_sha: v.optional(v.string()),
     base_sha: v.optional(v.string()),
     draft: v.optional(v.boolean()),
-    author_avatar_url: v.optional(v.string()),
     // GitHub's mergeable / mergeable_state ("clean", "behind", "dirty",
     // "blocked", "unstable", "unknown", "draft"). behind_by is the compare
     // API's count of base commits the head lacks.

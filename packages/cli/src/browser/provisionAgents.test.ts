@@ -56,7 +56,7 @@ describe("agentCliInstallScript", () => {
   test("runs to AGENT-CLIS-OK in a fresh HOME with no ~/.local, node 18, no network, and a CLI whose --version fails", () => {
     // The spec's scratch-HOME dry run, offline: every network call and sudo is a stub on PATH.
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "agent-clis-"));
-    // ~/.bun/bin is first on the script's PATH, ahead of /usr/local/bin where this box has real CLIs; ~/.local must not exist.
+    // ~/.bun/bin is first on the script's PATH; ~/.local must not exist.
     const stubs = path.join(home, ".bun", "bin");
     fs.mkdirSync(stubs, { recursive: true });
     const stub = (name: string, body: string) => fs.writeFileSync(path.join(stubs, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -70,7 +70,8 @@ describe("agentCliInstallScript", () => {
     stub("grok", "echo 1.2.3");
     try {
       const r = spawnSync("bash", ["-s"], {
-        input: agentCliInstallScript({ codex: "0.153.4", gemini: "0.58.0" }), encoding: "utf-8", timeout: 60_000,
+        // Without /usr/local/bin on its PATH: a machine with real agent CLIs there would report those as installed.
+        input: agentCliInstallScript({ codex: "0.153.4", gemini: "0.58.0" }).replace(":/usr/local/bin:$PATH", ":$PATH"), encoding: "utf-8", timeout: 60_000,
         env: { HOME: home, PATH: "/usr/bin:/bin", BUN_INSTALL: path.join(home, ".bun") },
       });
       expect(r.stderr).toBe("");
