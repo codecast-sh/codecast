@@ -41,6 +41,8 @@ async function git(cwd: string, args: string[]): Promise<string> {
 }
 
 const isRepo = (dir: string) => fs.existsSync(path.join(dir, ".git"));
+/** Whether `p` is a directory now: one listed a moment ago may be gone, since runs and acquires remove worktrees while a sweep reads. */
+const isDir = (p: string) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 const inUse = (dir: string, paths: readonly string[]) => paths.some((p) => p === dir || p.startsWith(`${dir}/`));
 
 /**
@@ -157,7 +159,7 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
   for (const name of names) {
     if (name.startsWith(TRASH_PREFIX)) continue;
     const wt = path.join(root, name);
-    if (!fs.statSync(wt).isDirectory() || !isRepo(wt) || inUse(wt, opts.inUsePaths)) continue;
+    if (!isDir(wt) || !isRepo(wt) || inUse(wt, opts.inUsePaths)) continue;
     const using = await workspaceUseReason(repo, wt, opts).catch((err) => `could not tell who uses it: ${String(err).slice(0, 80)}`);
     if (using) {
       result.kept.push({ path: wt, reason: using });
