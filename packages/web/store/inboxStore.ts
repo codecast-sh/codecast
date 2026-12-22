@@ -10014,9 +10014,7 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   const fieldAt = key.lastIndexOf(":");
   const storeAt = key.indexOf(":");
   if (storeAt < 0 || fieldAt <= storeAt) return;
-  // A singleton's key has no row id (currentUser::model_preferences): the store is the row.
-  const rowId = key.slice(storeAt + 1, fieldAt);
-  const row = rowId === "" ? draft[key.slice(0, storeAt)] : draft[key.slice(0, storeAt)]?.[rowId];
+  const row = draft[key.slice(0, storeAt)]?.[key.slice(storeAt + 1, fieldAt)];
   const field = key.slice(fieldAt + 1);
   if (!row || typeof row !== "object" || !sameShape(row[field], entry.value)) return;
   if (newest === undefined) delete row[field];
@@ -10059,10 +10057,6 @@ function settleAckedLocksInDraft(draft: any, lockIds: ReadonlySet<string>, sent?
     settled.push({ key, value: entry.value });
     draft.pending[key] = { ...entry, acked: true };
     noteAckedLock();
-    // A singleton's lock (currentUser::model_preferences) whose server value already came: Convex delivers the
-    // query update a write produced before it resolves the write, so that value is the server's answer to this
-    // write and nothing pushes it again. The row takes it now, as for a lock retired by its sync-log ack.
-    if (key.indexOf(":") + 1 === key.lastIndexOf(":") && entry.seen?.length) retireAckedLockInDraft(draft, key);
   }
   // A late answer to a decision that had already settled: the answer on record
   // reached the row while this one was in flight, and it lands now.
