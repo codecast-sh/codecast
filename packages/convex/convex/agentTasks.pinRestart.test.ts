@@ -13,7 +13,7 @@ describe("a restart of a pinned trigger run", () => {
     await w.as.mutation(api.conversations.switchSessionProject, { conversation_id: w.ids.convs[0], project_path: "/other" });
     const starts = await w.starts();
     expect(starts).toHaveLength(1);
-    expect(starts[0]).toMatchObject({ cc_account: "work", cc_account_required: true });
+    expect(starts[0]).toMatchObject({ cc_account: "work", cc_account_required: true, cc_pin_fixed: true });
     expect(starts[0].cc_account_auto).toBeUndefined();
     const row = await w.row(w.ids.convs[0]);
     expect({ a: row.cc_account, auto: row.cc_account_auto, fixed: row.cc_pin_fixed }).toEqual({ a: "work", auto: undefined, fixed: true });
@@ -34,7 +34,7 @@ describe("a restart of a pinned trigger run", () => {
     await w.as.mutation(api.conversations.reconfigureSession, { conversation_id: w.ids.convs[0], project_path: "/other" });
     const starts = await w.starts();
     expect(starts).toHaveLength(1);
-    expect(starts[0]).toMatchObject({ cc_account: "work", cc_account_required: true });
+    expect(starts[0]).toMatchObject({ cc_account: "work", cc_account_required: true, cc_pin_fixed: true });
     expect((await w.row(w.ids.convs[0])).cc_account).toBe("work");
   });
 
@@ -48,10 +48,15 @@ describe("a restart of a pinned trigger run", () => {
 
   test("an agent that cannot hold the pin is refused, with the reason", async () => {
     const w = await pinWorld([{ session_id: "run", cc_account: "work", cc_pin_fixed: true, message_count: 0 }, { session_id: "used", claude_profile: "claude-go", cc_pin_fixed: true }]);
-    await expect(w.as.mutation(api.conversations.reconfigureSession, { conversation_id: w.ids.convs[0], agent_type: "codex" })).rejects.toThrow(/pinned to its trigger's account work/);
-    await expect(w.as.mutation(api.conversations.switchSessionAgent, { conversation_id: w.ids.convs[1], agent_type: "codex" })).rejects.toThrow(/pinned to its trigger's profile claude-go/);
+    await expect(w.as.mutation(api.conversations.reconfigureSession, { conversation_id: w.ids.convs[0], agent_type: "codex" })).rejects.toThrow(/pinned to the account or profile its trigger names/);
+    await expect(w.as.mutation(api.conversations.switchSessionAgent, { conversation_id: w.ids.convs[1], agent_type: "codex" })).rejects.toThrow(/pinned to the account or profile its trigger names/);
     expect((await w.cmds()).length).toBe(0);
     expect((await w.row(w.ids.convs[0])).agent_type).toBe("claude_code");
+    // The error is read by whoever may see the session: it names neither the account nor the profile.
+    for (const [mutation, args] of [[api.conversations.reconfigureSession, { conversation_id: w.ids.convs[0] }], [api.conversations.switchSessionAgent, { conversation_id: w.ids.convs[1] }]] as const) {
+      const err = await w.as.mutation(mutation as any, { ...args, agent_type: "codex" }).catch((e: Error) => e.message);
+      expect(err).not.toMatch(/work|claude-go/);
+    }
   });
 
   test("a context recovery restart keeps the pin", async () => {
@@ -60,7 +65,7 @@ describe("a restart of a pinned trigger run", () => {
     await w.t.mutation(internal.handoff.applyContextRecovery, { conversation_id: w.ids.convs[0], prompt: "recover", mode: "brief", parked_at: parkedAt });
     const starts = await w.starts();
     expect(starts).toHaveLength(1);
-    expect(starts[0]).toMatchObject({ cc_account: "work", cc_account_required: true });
+    expect(starts[0]).toMatchObject({ cc_account: "work", cc_account_required: true, cc_pin_fixed: true });
     expect(starts[0].cc_account_auto).toBeUndefined();
   });
 });
@@ -75,7 +80,8 @@ describe("the start queue", () => {
     const w = await pinWorld([{ session_id: "run", cc_account: "work", cc_pin_fixed: true }, { session_id: "free", cc_account: "work" }]);
     expect(await start(w, "codex", w.ids.convs[0])).toBeNull();
     expect(await w.cmds()).toEqual([]);
-    expect((await w.row(w.ids.convs[0])).session_error).toMatch(/pinned to its trigger's account work/);
+    expect((await w.row(w.ids.convs[0])).session_error).toMatch(/pinned to the account or profile its trigger names/);
+    expect((await w.row(w.ids.convs[0])).session_error).not.toContain("work");
     // A pin a person chose is not held that way, and claude takes the held one.
     expect(await start(w, "codex", w.ids.convs[1])).not.toBeNull();
     expect(await start(w, "claude", w.ids.convs[0])).not.toBeNull();

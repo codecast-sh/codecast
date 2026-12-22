@@ -107,6 +107,16 @@ describe("a once spawn run and its owner", () => {
     expect(wakes(tables)[0].content).toContain("ended without reporting");
   });
 
+  test("a failure that names the trigger's account or the accounts saved reaches the owner's session without them", async () => {
+    // The arming session may be seen by a team: the names are the trigger owner's, and stay in the trigger's own log.
+    const { ctx, tables } = await world({ cc_account: "work-acct", retry_count: 3 });
+    await fail(ctx, { error: 'no saved account named "work-acct" on this machine (saved: spare-one, work-acct). Sign into it, then run: cast accounts save work-acct' });
+    expect(wakes(tables)).toHaveLength(1);
+    expect(wakes(tables)[0].content).toContain("failed");
+    for (const name of ["work-acct", "spare-one", "saved:"]) expect(wakes(tables)[0].content).not.toContain(name);
+    expect(tables.agent_tasks[0].last_run_summary).toContain("work-acct");
+  });
+
   test("the terminal failure wakes the owner; the retries before it do not", async () => {
     const { ctx, tables } = await world({ retry_count: 1 });
     await fail(ctx, { error: "Exceeded max runtime (10min)" });

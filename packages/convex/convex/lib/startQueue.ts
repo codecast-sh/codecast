@@ -545,7 +545,7 @@ export async function enqueueStartSession(
     }
   }
   if (ccAccount) args.cc_account = ccAccount;
-  if (pinnedAccount) args.cc_account_required = true;
+  if (pinnedAccount) Object.assign(args, { cc_account_required: true, cc_pin_fixed: true }); // fixed: the daemon words a refusal without the account's name
   else if (ccAccount && (opts.ccAccountAuto || ccAccount !== opts.ccAccount)) args.cc_account_auto = true;
   else if (ccAccount && opts.ccAccountRequired && opts.agentType === "claude") args.cc_account_required = true;
   if (opts.stableMode) args.stable_mode = opts.stableMode;
@@ -572,7 +572,7 @@ export function fixedPinOf(conv: Pick<Doc<"conversations">, "cc_pin_fixed" | "cl
 /** Why a run held to its trigger's pin cannot start as `agentType`, or null. Only Claude can take the pin. */
 export function fixedPinRefusal(conv: Parameters<typeof fixedPinOf>[0], agentType: string): string | null {
   const pin = fixedPinOf(conv);
-  return pin && agentType !== "claude" ? `This run is pinned to its trigger's ${pin}, which only Claude can use. Keep it on claude, or change the trigger's pin` : null;
+  return pin && agentType !== "claude" ? `This run is pinned to the account or profile its trigger names, which only Claude can use. Keep it on claude, or change the trigger's pin` : null;
 }
 
 /** Each queued row's place (1 = next), by conversation id. */

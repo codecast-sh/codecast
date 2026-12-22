@@ -108,6 +108,21 @@ describe("a teammate reads no account or profile name of a trigger", () => {
   });
 });
 
+describe("the inbox rows of a session another person runs", () => {
+  test("a teammate who owns the session reads no Claude or Codex account on its row, and the runner reads both", async () => {
+    const { w } = await world();
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.ids.convs[0], { cc_account: "work-account", cc_pin_fixed: true, codex_account: "work-account" });
+      await ctx.db.insert("session_owners", { conversation_id: w.ids.convs[0], user_id: w.ids.mate, added_by: w.ids.user, added_at: Date.now() });
+    });
+    const mate: any = await w.asMate.query(api.conversations.getInboxSessionsByIds, { ids: [String(w.ids.convs[0])] });
+    expect(mate.sessions).toHaveLength(1);
+    expect([mate.sessions[0].cc_account, mate.sessions[0].codex_account]).toEqual([null, null]);
+    const own: any = await w.as.query(api.conversations.getInboxSessionsByIds, { ids: [String(w.ids.convs[0])] });
+    expect([own.sessions[0].cc_account, own.sessions[0].codex_account]).toEqual(["work-account", "work-account"]);
+  });
+});
+
 describe("the raw reads a pinned run's conversation has", () => {
   test("getProjectInfo gives a teammate no account for a fixed pin, and the owner gets it", async () => {
     const { w } = await world();

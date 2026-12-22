@@ -8637,6 +8637,9 @@ export async function stampInboxViewerFields(
     const author = await getDoc(conv.user_id);
     row.author_name = author?.name ?? author?.email ?? null;
     row.author_email = author?.email ?? null;
+    // The accounts a session runs on are the runner's (a trigger's pin is their choice of who pays), like its profile below.
+    row.cc_account = null;
+    row.codex_account = null;
   }
   row.owned_by_me = !!myOwnerRow;
   // The profile is the runner's machine setup: only their row carries it (INBOX_OWNER_ROW_FIELDS), and a session with none keeps the row it always had.
