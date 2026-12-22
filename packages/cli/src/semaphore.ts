@@ -6,6 +6,8 @@
 
 export type Semaphore = {
   run<T>(fn: () => Promise<T>, opts?: { front?: boolean }): Promise<T>;
+  /** How many callers are queued for a slot right now. */
+  waiting(): number;
 };
 
 export function countingSemaphore(limit: number): Semaphore {
@@ -37,5 +39,5 @@ export function countingSemaphore(limit: number): Semaphore {
       release();
     }
   };
-  return { run };
+  return { run, waiting: () => waiters.length };
 }

@@ -4,7 +4,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
-  git as snapshotGit,
   buildSnapshotMessage,
   CLOUD_SEED_EXCLUDES,
   createWipSnapshot,
@@ -17,6 +16,8 @@ import {
   knownValuesInPush,
   pushWipSnapshot,
   restoreWipSnapshot,
+  snapshotAdd,
+  snapshotAdds,
   snapshotTree,
   wipRef,
 } from "./wipSnapshot.js";
@@ -771,19 +772,65 @@ describe("knownValuesInPush", () => {
   });
 });
 
-test("concurrent snapshot adds bound Git workers and keep separate indexes", async () => {
-  const { cwd } = repo();
-  const dir = tmpdir("indexes");
-  const before = git(cwd, ["write-tree"]);
-  await Promise.all(Array.from({ length: 4 }, async (_, i) => {
-    const trace = path.join(dir, "trace-" + i);
-    const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "index-" + i),
-      GIT_TRACE2_EVENT: trace, GIT_TRACE2_CONFIG_PARAMS: "core.preloadindex,index.threads" };
-    await snapshotGit(cwd, ["add", "-A", "--", "."], env);
-    expect(await snapshotGit(cwd, ["write-tree"], env)).toBe(before);
-    const events = fs.readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line));
-    const settings = Object.fromEntries(events.filter(e => e.event === "def_param" && e.scope === "command").map(e => [e.param, e.value]));
-    expect(settings).toMatchObject({ "core.preloadindex": "false", "index.threads": "1" });
-  }));
-  expect(git(cwd, ["write-tree"])).toBe(before);
-}, 120_000);
+/** Take both snapshot slots; the returned call gives them back. */
+function holdSlots(): () => Promise<unknown> {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const held = [snapshotAdds.run(() => gate), snapshotAdds.run(() => gate)];
+  return () => { release(); return Promise.all(held); };
+}
+async function untilQueued(count: number): Promise<void> {
+  while (snapshotAdds.waiting() < count) await Bun.sleep(5);
+}
+
+describe("snapshot adds share two slots", () => {
+  test("an add past the second waits for a slot, and each runs single-threaded on its own index", async () => {
+    const { cwd } = repo();
+    const dir = tmpdir("indexes");
+    const before = git(cwd, ["write-tree"]);
+    const trace = (i: number) => path.join(dir, `trace-${i}`);
+    const release = holdSlots();
+    const adds = [0, 1].map(async (i) => {
+      const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, `index-${i}`), GIT_TRACE2_EVENT: trace(i), GIT_TRACE2_CONFIG_PARAMS: "core.preloadindex,index.threads" };
+      await snapshotAdd(cwd, ["add", "-A", "--", "."], env);
+      return execFileSync("git", ["-C", cwd, "write-tree"], { encoding: "utf-8", env: { ...process.env, GIT_INDEX_FILE: env.GIT_INDEX_FILE } }).trim();
+    });
+    try {
+      await untilQueued(2);
+      await Bun.sleep(100);
+      // Neither git has started: no trace, and both still queued.
+      expect([0, 1].map((i) => fs.existsSync(trace(i)))).toEqual([false, false]);
+      expect(snapshotAdds.waiting()).toBe(2);
+    } finally {
+      await release();
+    }
+    expect(await Promise.all(adds)).toEqual([before, before]);
+    for (const i of [0, 1]) {
+      const events = fs.readFileSync(trace(i), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      const settings = Object.fromEntries(events.filter((e) => e.event === "def_param" && e.scope === "command").map((e) => [e.param, e.value]));
+      expect(settings).toMatchObject({ "core.preloadindex": "false", "index.threads": "1" });
+    }
+    expect(git(cwd, ["write-tree"])).toBe(before);
+  });
+
+  // The daemon stops a checkout's turn snapshots for 10 minutes when one took over 5 s (noteSnapshotCost).
+  for (const paths of [undefined, ["tracked.txt"]]) test(`a queued turn snapshot of ${paths ? "named paths" : "the whole tree"} leaves the wait out of its cost`, async () => {
+    const { cwd } = repo();
+    fs.writeFileSync(path.join(cwd, "tracked.txt"), "v2\n");
+    const release = holdSlots();
+    const started = Date.now();
+    const pending = createTurnSnapshot(cwd, { paths });
+    let waited = 0;
+    try {
+      await untilQueued(1);
+      const queuedAt = Date.now();
+      await Bun.sleep(500);
+      waited = Date.now() - queuedAt;
+    } finally {
+      await release();
+    }
+    const snap = (await pending)!;
+    expect(snap.changedPaths).toEqual(["tracked.txt"]);
+    expect(snap.tookMs).toBeLessThanOrEqual(Date.now() - started - waited);
+  });
+});

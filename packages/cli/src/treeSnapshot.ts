@@ -39,6 +39,7 @@ import {
   git,
   gitTry,
   parseSnapshotTrailer,
+  snapshotAdd,
 } from "./wipSnapshot.js";
 import { keyedSerial } from "./invalidateSync.js";
 
@@ -67,6 +68,7 @@ export interface TurnSnapshot {
   /** True when the tree equals the previous snapshot's: `sha` is that snapshot, nothing new was written. */
   unchanged: boolean;
   takenAt: number;
+  /** This checkout's own work: the time its add queued behind other checkouts' is left out. */
   tookMs: number;
 }
 
@@ -241,6 +243,7 @@ export async function createTurnSnapshot(
     const env = { ...process.env, GIT_INDEX_FILE: idx };
     const excludes = (opts.exclude ?? []).map((p) => `:(exclude)${p}`);
     await dropUnwanted(top, head, env, { ignored: true });
+    let queuedMs = 0;
     if (opts.paths?.length) {
       // `add -A` on a pathspec stages adds, edits and deletions of just those
       // paths, but it refuses the whole call for a path that matches nothing
@@ -249,9 +252,9 @@ export async function createTurnSnapshot(
       // created then deleted in one turn; a .env it wrote), so filter first:
       // keep a path that is on disk or in the index, and drop the ignored.
       const named = await namedPathsToAdd(cwd, opts.paths, env);
-      if (named.length) await git(cwd, ["add", "-A", "--", ...named, ...excludes], env);
+      if (named.length) queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ...named, ...excludes], env);
     } else {
-      await git(cwd, ["add", "-A", "--", ".", ...excludes], env);
+      queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ".", ...excludes], env);
     }
     await dropUnwanted(top, head, env, { ignored: false });
     const tree = await git(cwd, ["write-tree"], env);
@@ -266,7 +269,7 @@ export async function createTurnSnapshot(
     if (prev && prev.tree === tree) {
       return {
         sha: prev.sha, tree, base: head, branch, depth: prev.depth,
-        changedPaths: [], changedCount: 0, dirty, unchanged: true, takenAt, tookMs: Date.now() - started,
+        changedPaths: [], changedCount: 0, dirty, unchanged: true, takenAt, tookMs: Date.now() - started - queuedMs,
       };
     }
 
@@ -295,7 +298,7 @@ export async function createTurnSnapshot(
     return {
       sha, tree, base: head, branch, prev: chain?.sha, depth,
       changedPaths: changed.slice(0, CHANGED_PATHS_CAP), changedCount: changed.length,
-      dirty, unchanged: false, takenAt, tookMs: Date.now() - started,
+      dirty, unchanged: false, takenAt, tookMs: Date.now() - started - queuedMs,
     };
   });
 }
