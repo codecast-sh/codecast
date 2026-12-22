@@ -5,7 +5,9 @@
 // Nothing here is stored twice: the expiry time of an active session is its last activity plus the person's idle limit.
 import type { TranslateFn } from "../i18n/translate";
 
-export type TemporaryPhase = "active" | "expired" | "permanent";
+/** `kept` is a session the person kept: it has no countdown and no notice, and holds only the stamp of its Keep, which a Make temporary
+ *  names (convex lib/temporaryPress). It is a stamp the window holds, never a state a screen draws. */
+export type TemporaryPhase = "active" | "expired" | "permanent" | "kept";
 
 export type TemporaryRow = {
   _id: string;
@@ -18,6 +20,10 @@ export type TemporaryRow = {
   title?: string | null;
   agent_type?: string;
   message_count?: number;
+  /** The stamp of the Keep (phase kept): the server's own value, a Make temporary names it. */
+  kept_at?: number;
+  /** The stamp of the last revival of an active session: a Delete now names it. */
+  revived_at?: number;
 };
 
 export const DEFAULT_TEMPORARY_IDLE_MS = 60 * 60_000;
@@ -130,7 +136,7 @@ export function temporaryRefusalText(t: TranslateFn, message: string): string {
     case "This session is already being deleted": return t("This session is already being deleted");
     case "Not a temporary session of yours": return t("Not a temporary session of yours");
     case "Conversation not found": return t("Conversation not found");
-    case "it was kept a moment ago. Try again.": return t("it was kept a moment ago. Try again.");
+    case "it was kept on another device": return t("it was kept on another device");
     case "Idle time must be between a minute and 30 days": return t("Idle time must be between a minute and 30 days");
     default: return message;
   }

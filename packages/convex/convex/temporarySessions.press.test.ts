@@ -140,6 +140,10 @@ describe("Make temporary after a Keep", () => {
     const { makePermanent } = await import("./lib/accessKeys");
     await w.t.run((ctx: any) => makePermanent(ctx, conv, "decision"));
     await expect(send(w, "markTemporary", conv, { id: "M1", kept: null })).rejects.toThrow(/decision/);
+    // Only the person's own Keep is a stamp a window names: a session something else keeps is not fed as one.
+    expect((await w.as(w.me).query(api.sessionDelete.listTemporary, {})).filter((r: any) => r.conversation_id === conv && r.phase === "kept")).toEqual([]);
+    expect(await send(w, "keepTemporary", conv, { id: "K1" })).not.toHaveProperty("kept_at");
+    expect((await seen(w, conv)).kept).toBeNull();
   });
 });
 

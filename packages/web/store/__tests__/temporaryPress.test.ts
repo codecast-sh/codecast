@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
-import { markWhenCreated, setTemporaryMarkFailureReporter } from "../temporarySlice";
+import { markPostCreate, markWhenCreated, setTemporaryMarkFailureReporter } from "../temporarySlice";
 import { makeDispatchBinding } from "../../lib/dispatchBinding";
 import { temporaryErrorText } from "../../lib/temporaryErrors";
 import { setFollowerTee } from "../syncReplication";
@@ -27,22 +27,57 @@ describe("the press travels with the write", () => {
   });
   afterEach(() => st()._clearDispatch(owner));
 
-  it("Make temporary, Keep and Delete now each send the time of the press and an id of its own", async () => {
+  it("Make temporary, Keep and Delete now each send an id of their own and no time", async () => {
     useInboxStore.setState({ temporarySessions: {} } as any);
-    const before = Date.now();
     await st().markTemporary(ID);
     useInboxStore.setState({ temporarySessions: { [ID]: row() } } as any);
     await st().deleteTemporaryNow(ID);
     await st().keepTemporary(ID);
-    const after = Date.now();
     expect(sent.map((s) => s.action)).toEqual(["markTemporary", "deleteTemporaryNow", "keepTemporary"]);
     for (const s of sent) {
-      expect(s.result.press.at).toBeGreaterThanOrEqual(before);
-      expect(s.result.press.at).toBeLessThanOrEqual(after);
       expect(typeof s.result.press.id).toBe("string");
+      expect(s.result.press).not.toHaveProperty("at");
     }
     expect(new Set(sent.map((s) => s.result.press.id)).size).toBe(3);
   });
+
+  it("each names the server values the window holds: the Keep it saw, the messages and the revival", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { ...row({ phase: "kept" }), kept_at: 4242 } }, sessions: { [ID]: { _id: ID, message_count: 9 } } } as any);
+    await st().markTemporary(ID);
+    expect(sent[0].result.press).toMatchObject({ kept: 4242 });
+    useInboxStore.setState({ temporarySessions: { [ID]: row({ revived_at: 777 }) } } as any);
+    await st().deleteTemporaryNow(ID);
+    expect(sent[1].result.press).toMatchObject({ messages: 9, revived: 777 });
+  });
+
+  it("a value the window does not hold is sent as none, never as a number that could pass for 'nothing changed'", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, sessions: {}, conversations: {} } as any);
+    await st().deleteTemporaryNow(ID);
+    expect(sent[0].result.press).toMatchObject({ messages: null, revived: null });
+    // A session row without a count holds none yet: 0, which the server reads as less than it has.
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, sessions: { [ID]: { _id: ID } } } as any);
+    await st().deleteTemporaryNow(ID);
+    expect(sent[1].result.press).toMatchObject({ messages: 0 });
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    await st().markTemporary(ID);
+    expect(sent[2].result.press).toMatchObject({ kept: null });
+  });
+
+  // A press carries no time, so a device clock that is right, fast or slow makes the same press: only its id differs.
+  for (const [label, skew] of [["right", 0], ["10 s fast", 10_000], ["3 h fast", 3 * 3600_000], ["3 h slow", -3 * 3600_000]] as const) {
+    it(`the press is the same on a clock that is ${label}`, async () => {
+      const real = Date.now;
+      Date.now = () => real() + skew;
+      try {
+        useInboxStore.setState({ temporarySessions: { [ID]: { ...row({ phase: "kept" }), kept_at: 4242 } }, sessions: { [ID]: { _id: ID, message_count: 9 } } } as any);
+        await st().markTemporary(ID);
+        useInboxStore.setState({ temporarySessions: { [ID]: row({ revived_at: 777 }) } } as any);
+        await st().deleteTemporaryNow(ID);
+      } finally { Date.now = real; }
+      const strip = (p: any) => { const { id: _id, after: _after, ...rest } = p; return rest; };
+      expect(sent.map((s) => strip(s.result.press))).toEqual([{ kept: 4242 }, { messages: 9, revived: 777 }]);
+    });
+  }
 
   it("a Delete now with nothing to expire still sends its press, so the server can tell a replay from a new press", async () => {
     useInboxStore.setState({ temporarySessions: {} } as any);
@@ -147,6 +182,21 @@ describe("a Temporary intent turned off in a follower window", () => {
     expect(marks()).toEqual([]);
   });
 
+  it("a host row with a newer title keeps it: the follower sends the two intent fields of the session row, never the row", async () => {
+    const muts = await followerDoes(() => st().setStubTemporary(STUB, false));
+    const sessionsMut = muts.flatMap((m) => m.updates).find((u: any) => u.key === "sessions");
+    expect(sessionsMut.fields).toEqual({ [STUB]: { _temporary: false, _postCreateTemporary: false } });
+    seed();
+    useInboxStore.setState({
+      sessions: { [STUB]: { _id: STUB, session_id: STUB, agent_type: "claude_code", _temporary: true, _postCreateTemporary: true, title: "the newer title" } },
+    } as any);
+    for (const m of muts) applyMutAsHost(m.updates);
+    expect((st().sessions[STUB] as any).title).toBe("the newer title");
+    expect(flags()[0]).toEqual({ t: false, p: false });
+    // The conversations list is a meta key: the engine mirrors it as a whole value by design, so its row is not field by field.
+    expect(flags()[1]).toEqual({ t: undefined, p: false });
+  });
+
   it("nothing was on: a follower tells the host nothing", async () => {
     useInboxStore.setState({ sessions: { [STUB]: { _id: STUB, session_id: STUB, agent_type: "claude_code" } }, conversations: { [STUB]: { _id: STUB } } } as any);
     const muts: any[] = [];
@@ -244,11 +294,22 @@ describe("a Make temporary the server ignored", () => {
   afterEach(() => { st()._clearDispatch(owner); setTemporaryMarkFailureReporter(() => {}); });
   const answers = (answer: unknown) => st()._setDispatch(makeDispatchBinding(async () => answer), { owner });
 
-  it("for its time: the painted row goes and the person reads one line", async () => {
-    answers({ phase: "permanent", ignored: true, reason: "time" });
+  it("kept again since the person looked: the row holds that Keep, the person reads one line, and the next press names it", async () => {
+    answers({ phase: "permanent", ignored: true, reason: "kept", kept_at: 777 });
     await st().markTemporary(ID);
-    expect(st().temporarySessions[ID]).toBeUndefined();
-    expect(told).toEqual(["it was kept a moment ago. Try again."]);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "kept", kept_at: 777 });
+    expect(told).toEqual(["it was kept on another device"]);
+    const sent: any[] = [];
+    st()._setDispatch(async (_a: string, _args: any[], _p: any, result: any) => { sent.push(result); return { phase: "active" }; }, { owner });
+    await st().markTemporary(ID);
+    expect(sent[0].press.kept).toBe(777);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
+  });
+
+  it("the server holds the session in another phase: the painted row stays, whatever the reason", async () => {
+    answers({ phase: "active", ignored: true, reason: "kept", kept_at: 777 });
+    await st().markTemporary(ID);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
   });
 
   it("as a replay: the painted row goes and nobody is told", async () => {
@@ -263,5 +324,35 @@ describe("a Make temporary the server ignored", () => {
     await st().markTemporary(ID);
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
     expect(told).toEqual([]);
+  });
+});
+
+// The mark after a create, once however many paths reach the real id: its intent is spent on every row that held it, the stub's too
+// (a switch turned off before the rekey cleared it there), whether the mark applied or was refused.
+describe("markPostCreate clears the intent on the stub's row", () => {
+  const STUB = "stubrow01";
+  const rows = () => [st().sessions[STUB] as any, st().sessions[ID] as any, st().conversations[STUB] as any, st().conversations[ID] as any].map((r) => r?._postCreateTemporary);
+  beforeEach(() => {
+    useInboxStore.setState({
+      temporarySessions: {}, pending: {},
+      sessions: { [STUB]: { _id: STUB, _postCreateTemporary: true }, [ID]: { _id: ID } },
+      conversations: { [STUB]: { _id: STUB, _postCreateTemporary: true }, [ID]: { _id: ID } },
+    } as any);
+  });
+  afterEach(() => { st()._clearDispatch(owner); setTemporaryMarkFailureReporter(() => {}); });
+
+  it("after the mark applied", async () => {
+    st()._setDispatch(async () => ({ phase: "active" }), { owner });
+    await markPostCreate(st(), ID, [STUB]);
+    expect(rows()).toEqual([false, undefined, false, undefined]);
+  });
+
+  it("after it was refused, which is told", async () => {
+    const told: unknown[] = [];
+    setTemporaryMarkFailureReporter((e) => told.push(temporaryErrorText(e)));
+    st()._setDispatch(async () => { throw new Error("Uncaught Error: Only a private session can be temporary"); }, { owner });
+    await markPostCreate(st(), ID, [STUB]);
+    expect(rows()).toEqual([false, undefined, false, undefined]);
+    expect(told).toHaveLength(1);
   });
 });

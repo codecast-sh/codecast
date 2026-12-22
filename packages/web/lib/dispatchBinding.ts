@@ -97,8 +97,9 @@ export function makeDispatchBinding(
         if (action === "markTemporary" && res?.ignored && typeof args?.[0] === "string") {
           useInboxStore.getState().settleMarkIgnored(args[0], res);
           offerRowsToHost(action, "temporarySessions", [args[0]]);
-          // Ignored for its time, not as a replay: the person pressed it and nothing happened, so they read why.
-          if (res.reason === "time") reportMarkIgnored();
+          // Ignored because the session was kept again since the person looked, not as a replay: they pressed it and nothing
+          // happened, so they read why.
+          if (res.reason === "kept") reportMarkIgnored();
         }
         return res;
       },

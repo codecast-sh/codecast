@@ -18,7 +18,7 @@ export function SessionLifecycleItems({ id, session }: { id: string; session: Se
   const mine = useInboxStore((s) => !!s.currentUser?._id && String(s.currentUser._id) === String(session.user_id ?? ""));
   const fail = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); };
   const store = useInboxStore.getState;
-  const offerMake = offersMakeTemporary(id, !!row, mine, session);
+  const offerMake = offersMakeTemporary(id, !!row && row.phase !== "kept", mine, session);
   return (
     <>
       <HandoffToDeviceItem id={id} />

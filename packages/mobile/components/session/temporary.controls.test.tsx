@@ -237,11 +237,14 @@ describe('a Delete now sent again with no press waiting', () => {
     settleDeleteNowAnswer(bus, ID, { status: 'permanent', reason: 'kept' });
     expect(alerts.at(-1)!.message).toBe('Kept: you chose to keep it, so it no longer expires.');
     settleDeleteNowAnswer(bus, ID, { status: 'revived' });
-    expect(alerts.at(-1)!.message).toContain('new message came in');
+    expect(alerts.at(-1)!.message).toBe('A new message came in, so this session was not deleted');
+    const afterRevived = alerts.length;
+    settleDeleteNowAnswer(bus, ID, { status: 'revived', replay: true });
+    expect(alerts).toHaveLength(afterRevived);
     const told = alerts.length;
     settleDeleteNowAnswer(bus, ID, { status: 'expired' });
     expect(alerts).toHaveLength(told);
-    expect(settled).toHaveLength(5);
+    expect(settled).toHaveLength(6);
   });
 
   test('a press that is waiting tells its own refusal, so the alert is not told twice', async () => {
@@ -376,18 +379,18 @@ describe('a refused mark after the create', () => {
   });
 });
 
-describe('a mark the server ignored for its time', () => {
+describe('a mark the server ignored because the session was kept on another device', () => {
   test('is told in an alert, in the person\'s language', async () => {
     const { reportMarkIgnored } = await import('@codecast/web/store/temporarySlice');
     alerts.length = 0;
     reportMarkIgnored();
-    expect(alerts).toEqual([{ title: 'Could not make this session temporary', message: 'it was kept a moment ago. Try again.', buttons: undefined }]);
+    expect(alerts).toEqual([{ title: 'Could not make this session temporary', message: 'it was kept on another device', buttons: undefined }]);
     LOCALE = 'zh-CN';
     setActiveLocale('zh-CN');
     try {
       alerts.length = 0;
       reportMarkIgnored();
-      expect(alerts[0].message).toBe('它刚刚被保留了，请再试一次。');
+      expect(alerts[0].message).toBe('它已在另一台设备上被保留');
     } finally { LOCALE = 'en'; setActiveLocale('en'); }
   });
 });

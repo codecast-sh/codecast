@@ -131,6 +131,28 @@ describe("Delete now sent again with no press waiting", () => {
     expect(told).toEqual([{ status: "revived" }]);
   });
 
+  it("revived, answered to a press the server already applied (a replay): the session goes back and nobody is told again", async () => {
+    answer = () => ({ status: "revived", replay: true });
+    await st().deleteTemporaryNow(ID);
+    expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
+    expect(hiddenAt()).toEqual({ session: null, conversation: null });
+    expect(told).toEqual([]);
+  });
+
+  it("a press waiting on a replay's answer is not rejected with a refusal either", async () => {
+    answer = () => ({ status: "revived", replay: true });
+    await expect(settledDeleteNow(st(), ID)).resolves.toMatchObject({ status: "revived", replay: true });
+  });
+
+  it("a lost busy answer sent again says busy, not revived", async () => {
+    answer = () => ({ status: "busy" });
+    await st().deleteTemporaryNow(ID);
+    baseline();
+    await st().deleteTemporaryNow(ID);
+    expect(told).toEqual([{ status: "busy" }, { status: "busy" }]);
+    expect(refusalWords({ status: "busy" })).toMatch(/still running/);
+  });
+
   it("kept by the person elsewhere: told in words of its own, not the generic one", async () => {
     answer = () => ({ status: "permanent", reason: "kept" });
     await st().deleteTemporaryNow(ID);
@@ -139,7 +161,7 @@ describe("Delete now sent again with no press waiting", () => {
     expect(refusalWords({ status: "permanent", reason: "kept" })).toMatch(/you chose to keep it/);
     expect(refusalWords({ status: "permanent", reason: "kept" })).not.toMatch(/something outside it/);
     expect(refusalWords({ status: "permanent", reason: "plan" })).toMatch(/created a plan/);
-    expect(refusalWords({ status: "revived" })).toMatch(/new message/);
+    expect(refusalWords({ status: "revived" })).toBe("A new message came in, so this session was not deleted");
   });
 
   it("permanent: the row becomes the notice and the person is told once", async () => {

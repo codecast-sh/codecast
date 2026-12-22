@@ -66,7 +66,8 @@ export function useTemporaryRows(conversationId: string | null | undefined, sess
   const row = useInboxStore((s) => (id ? s.temporarySessions?.[id] : undefined));
   const me = useInboxStore((s) => s.currentUser?._id);
   if (row?.phase === 'active') return [{ key: 'temporary', label: t('Keep this session'), icon: 'clock' as const, onPress: () => { void keepSession(t, id); } }];
-  if (!canMakeTemporary(id, !!row, session, me)) return [];
+  // A kept session's row is only the stamp of its Keep: it is an ordinary session to offer Make temporary on.
+  if (!canMakeTemporary(id, !!row && row.phase !== 'kept', session, me)) return [];
   return [{ key: 'temporary', label: t('Make temporary'), icon: 'clock' as const, onPress: () => { void makeTemporary(t, id); } }];
 }
 

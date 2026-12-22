@@ -22,3 +22,15 @@ export function offerRows(state: any, actionName: string, key: string, ids: read
     : [{ op: "replace", path: [key], value: state[key] }];
   if (patches.length > 0) followerTee(actionName, patches, state, {});
 }
+
+/**
+ * `offerRows` for named fields of one row: this window's copy of the row can be older than the host's in every other field (the host
+ * took a push this window has not yet), and a whole row would put those back. A no-op unless this window follows a host.
+ */
+export function offerFields(state: any, actionName: string, key: string, id: string, fields: readonly string[]): void {
+  const followerTee = state?._setActionTee ? followerTees.get(state._setActionTee) : undefined;
+  const row = state?.[key]?.[id];
+  if (!followerTee || !row) return;
+  const patches: any[] = fields.filter((field) => field in row).map((field) => ({ op: "replace", path: [key, id, field], value: row[field] }));
+  if (patches.length > 0) followerTee(actionName, patches, state, {});
+}

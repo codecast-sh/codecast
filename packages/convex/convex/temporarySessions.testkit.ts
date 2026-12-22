@@ -116,7 +116,7 @@ export async function seen(w: World, conv: unknown): Promise<{ kept: number | nu
   return w.t.run(async (ctx: any) => {
     const c = await ctx.db.get(conv);
     const r = await ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first();
-    return { kept: r?.kept_at ?? r?.permanent_at ?? null, messages: c?.message_count ?? 0, revived: r?.revived_at ?? null };
+    return { kept: r?.kept_at ?? (r?.permanent_reason === "kept" ? r.permanent_at : undefined) ?? null, messages: c?.message_count ?? 0, revived: r?.revived_at ?? null };
   });
 }
 let pressSeq = 0;

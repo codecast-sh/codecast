@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { tActive } from "@codecast/shared/i18n";
 import { afterCommit } from "@platform/engine";
 import { asyncAction, isParkedDispatchError, sync } from "./mutativeMiddleware";
-import { offerRows } from "./hostOffer";
+import { offerFields } from "./hostOffer";
 import { isConvexId } from "../lib/entityLinks";
 import { temporaryErrorText } from "../lib/temporaryErrors";
 import type { DeleteNowOutcome } from "./temporaryDelete";
@@ -36,8 +36,9 @@ export type TemporarySliceActions = {
    *  window (ackSettledLocks), which retires them on the first push after it. Written by makeDispatchBinding through
    *  settleDeleteNowAnswer, never dispatched. */
   settleDeleteNow: (id: string, outcome: DeleteNowOutcome) => void;
-  /** The server ignored a Make temporary that was sent again, and holds the session ordinary: the painted row goes. Never dispatched. */
-  settleMarkIgnored: (id: string, held: { phase?: string }) => void;
+  /** The server ignored a Make temporary (sent again, or the session was kept again since the person looked) and holds the session
+   *  ordinary: the painted row goes, and the Keep it names is held. Never dispatched. */
+  settleMarkIgnored: (id: string, held: { phase?: string; kept_at?: number }) => void;
   /** The Temporary switch's intent on a new session's own row, kept until its create has a real id and the mark has been sent. */
   stampPostCreateTemporary: (id: string) => void;
   clearPostCreateTemporary: (id: string) => void;
@@ -72,7 +73,9 @@ export function dropTemporaryIntent(d: { sessions: Record<string, any>; conversa
  *  through its tee, which a sync() action has none of, and a host that kept the intent marks the session when its row arrives. */
 export function dropTemporaryIntentEverywhere(d: { sessions: Record<string, any>; conversations: Record<string, any> }, id: string, action: string, read: () => unknown): void {
   const held = (["sessions", "conversations"] as const).filter((key) => d[key][id]);
-  if (dropTemporaryIntent(d, id)) afterCommit(() => { for (const key of held) offerRows(read(), action, key, [id]); });
+  // Only the two intent fields go to the host, never the row: this window's copy of a row can be older than the host's (a newer title
+  // that came in since), and a whole row sent over it would put the old one back.
+  if (dropTemporaryIntent(d, id)) afterCommit(() => { for (const key of held) offerFields(read(), action, key, id, ["_temporary", "_postCreateTemporary"]); });
 }
 
 /** The conversation's own hiding (temporary_expired_at) on the rows the lists read, so a Keep or a Delete now moves the lists at once. */
@@ -143,16 +146,22 @@ export function markWhenCreated<T>(store: Pick<TemporarySliceActions, "markTempo
 }
 
 /** The last press this window sent for each session (an id). A press names it as `after`, so the server can tell a press that came
- *  after the window's own Keep (or mark) from an old one, with no clock (convex lib/temporaryPress). A reload forgets it, and the
- *  server's time then decides. Bounded: the oldest forgets first. */
+ *  after the window's own Keep (or mark) from an old one, with no clock (convex lib/temporaryPress). A reload forgets it for new
+ *  presses, and the presses already in the outbox keep theirs. Bounded: the oldest forgets first. */
 const lastPressOf = new Map<string, string>();
 const PRESS_MEMORY = 200;
 
-/** The press of a button (convex lib/temporaryPress): made when it is pressed and returned from the action, which the engine keeps
- *  unchanged in the outbox and hands the server on every send, so a write sent again is told from a new press. */
-function newPress(session: string): { id: string; at: number; after?: string } {
+/** What a press names of what the person was looking at (convex lib/temporaryPress): server-written values the window holds, never a
+ *  time. A value the window does not hold is sent as null, which the server reads as "saw nothing", so a missing value can only make
+ *  the press ignored and told, never apply over something unseen. */
+export type PressWitness = { kept?: number | null; messages?: number | null; revived?: number | null };
+export type Press = PressWitness & { id: string; after?: string };
+
+/** The press of a button: made when it is pressed and returned from the action, which the engine keeps unchanged in the outbox and
+ *  hands the server on every send, so a write sent again is told from a new press. */
+function newPress(session: string, witness: PressWitness): Press {
   const after = lastPressOf.get(session);
-  const press = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`, at: Date.now(), ...(after ? { after } : {}) };
+  const press: Press = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`, ...(after ? { after } : {}), ...witness };
   lastPressOf.delete(session);
   lastPressOf.set(session, press.id);
   if (lastPressOf.size > PRESS_MEMORY) lastPressOf.delete(lastPressOf.keys().next().value as string);
@@ -169,29 +178,42 @@ export function __temporarySimSlots() {
   };
 }
 
-/** A Make temporary the server ignored for its time (kept a moment ago, or older than the Keep): said in one line, where a refused
+/** A Make temporary the server ignored because the session was kept again since the person looked: said in one line, where a refused
  *  mark is said. A replay it ignored by id is silent. */
 export function reportMarkIgnored(): void {
-  reportMarkFailure(new Error("it was kept a moment ago. Try again."));
+  reportMarkFailure(new Error("it was kept on another device"));
+}
+
+/** The message count a window holds of a session, from whichever list has its row (a row with no count holds none yet: 0, which the
+ *  server reads as less than it has, so Delete now is ignored rather than applied over a message the window has not got). */
+function messagesSeen(d: Draft, id: string): number | null {
+  const row = d.sessions[id] ?? d.conversations[id];
+  if (row) return typeof row.message_count === "number" ? row.message_count : 0;
+  const temporary = d.temporarySessions[id];
+  return typeof temporary?.message_count === "number" ? temporary.message_count : null;
 }
 
 export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: string) => void; read: () => { sessions: Record<string, any>; conversations: Record<string, any> } }): TemporarySliceActions {
   return {
     markTemporary: asyncAction(function (this: Draft, id: string) {
-      const press = newPress(id);
-      if (!this.temporarySessions[id]) this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "active", created_at: press.at };
+      // The Keep this window saw: a kept row holds its stamp (the feed's, or the answer of a Make temporary it ignored).
+      const held = this.temporarySessions[id];
+      const press = newPress(id, { kept: held?.phase === "kept" && typeof held.kept_at === "number" ? held.kept_at : null });
+      // The painted row has no clock to show: it is the person's own mark, until the feed brings the server's row.
+      if (!held || held.phase === "kept") this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "active", created_at: held?.created_at ?? Date.now() };
       return { press };
     }) as unknown as TemporarySliceActions["markTemporary"],
     keepTemporary: asyncAction(function (this: Draft, id: string) {
       delete this.temporarySessions[id];
       setHidden(this, id, null);
-      return { press: newPress(id) };
+      return { press: newPress(id, {}) };
     }) as unknown as TemporarySliceActions["keepTemporary"],
     deleteTemporaryNow: asyncAction(function (this: Draft, id: string) {
-      const press = newPress(id);
       const row = this.temporarySessions[id];
+      // What the person was looking at: the messages of the session, and the last time a message revived it (null: never).
+      const press = newPress(id, { messages: messagesSeen(this, id), revived: typeof row?.revived_at === "number" ? row.revived_at : null });
       if (!row || row.phase !== "active") return { press };
-      const now = press.at;
+      const now = Date.now();
       row.phase = "expired";
       row.expired_at = now;
       row.delete_at = now + GRACE_MS;
@@ -216,10 +238,12 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
         row.phase = "active";
       }
     }) as unknown as TemporarySliceActions["settleDeleteNow"],
-    settleMarkIgnored: sync(function (this: Draft, id: string, held: { phase?: string }) {
-      // The server ignored a Make temporary sent again and holds the session as an ordinary one: the row this window painted goes.
+    settleMarkIgnored: sync(function (this: Draft, id: string, held: { phase?: string; kept_at?: number }) {
+      // The server ignored a Make temporary and holds the session as an ordinary one: the row this window painted goes, and a Keep
+      // the answer names is the one the next press names (the feed brings the same row).
       if (held.phase !== "permanent" || this.temporarySessions[id]?.phase !== "active") return;
-      delete this.temporarySessions[id];
+      if (typeof held.kept_at === "number") this.temporarySessions[id] = { _id: id, conversation_id: id, phase: "kept", created_at: this.temporarySessions[id].created_at, kept_at: held.kept_at };
+      else delete this.temporarySessions[id];
       // The mark's own lock on the row it created: no row of the server's will ever come to retire it.
       delete this.pending[`temporarySessions:${id}`];
     }) as unknown as TemporarySliceActions["settleMarkIgnored"],

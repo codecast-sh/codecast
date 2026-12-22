@@ -39,7 +39,8 @@ export function useTemporaryMark(conversationId: string | undefined | null): Tem
   const idleMs = useTemporaryIdleMs();
   const now = useCoarseNow(30_000);
   return useMemo(() => {
-    if (!row) return null;
+    // A kept session holds only the stamp of its Keep: it has no marker, no clock and no notice.
+    if (!row || row.phase === "kept") return null;
     const expiresAt = temporaryExpiresAt(lastActive, row.created_at, idleMs);
     return { row, expiresAt, line: temporaryStateLine(t, row, expiresAt, now, idleMs) };
   }, [row, lastActive, idleMs, now, t]);
