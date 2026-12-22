@@ -2,7 +2,7 @@
 // who can see the project, and the team is those people and more, so such an issue is not imported, and one already held stops
 // syncing and is taken out of every copy that holds what Jira said. Plain functions over `ctx.db`, no Convex function of their own.
 
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { parseStoredList, storeList } from "@codecast/shared/tasks";
 import { digestsOfSeen, labelsSeen, textHash } from "./issueProviders/jiraMapping";
 import { internal } from "../_generated/api";
@@ -14,6 +14,8 @@ export const restrictedTitle = (identifier: string): string => `${identifier} (r
 const CONTENT_FIELDS = ["title", "description", "labels"] as const;
 type Content = (typeof CONTENT_FIELDS)[number];
 
+/** A list of digests with `add` on its end, the oldest dropped past `cap`. */
+const remember = (list: string | undefined, add: string[], cap: number): string => [...new Set([...(list ? list.split(" ") : []), ...add])].filter(Boolean).slice(-cap).join(" ");
 const textDigest = (value: unknown): string => textHash(typeof value === "string" ? value : "");
 const labelList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((l): l is string => typeof l === "string") : []);
 
@@ -31,7 +33,11 @@ export function readWrote(
 ): Record<string, string> | undefined {
   if (provider !== "jira") return prev;
   const out: Record<string, string> = { ...prev };
-  if (values.title !== undefined) out.title = textDigest(values.title);
+  if (values.title !== undefined) {
+    out.title = textDigest(values.title);
+    // Every title a read wrote, and the title as a session cuts it, to find the copies a later read of another title left behind.
+    out.titles_ever = remember(prev?.titles_ever, [textDigest(values.title), textDigest(values.title.slice(0, SESSION_TITLE_CHARS))], 60);
+  }
   if (values.description !== undefined) out.description = textDigest(values.description);
   if (values.labels !== undefined) {
     const known = digestsOfSeen(prev?.labels);
@@ -41,6 +47,9 @@ export function readWrote(
     const labels = [...new Set(wrote)].sort().join(" ");
     if (labels) out.labels = labels;
     else delete out.labels;
+    // Every label a read added, kept when it leaves the task (a row a person wrote may name it).
+    const ever = remember(prev?.labels_ever, wrote, 200);
+    if (ever) out.labels_ever = ever;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -74,8 +83,10 @@ export async function keepReplaced(ctx: any, task: Doc<"tasks">, diff: { title?:
   if (diff.title !== undefined && task.title && task.title !== placeholder && wrote.title !== textDigest(task.title)) kept.push(["title", task.title]);
   if (diff.description !== undefined && task.description && wrote.description !== textDigest(task.description)) kept.push(["description", task.description]);
   if (diff.labels !== undefined) {
-    const mine = labelList(task.labels).filter((l) => !record.has(textHash(l)));
-    if (mine.length > 0) kept.push(["labels", storeList(mine)]);
+    // Only a label of a person's that the read takes off: one that stays needs no row.
+    const staying = new Set(diff.labels);
+    const lost = labelList(task.labels).filter((l) => !record.has(textHash(l)) && !staying.has(l));
+    if (lost.length > 0) kept.push(["labels", storeList(lost)]);
   }
   for (const [field, old_value] of kept) await ctx.db.insert("task_history", { task_id: task._id, actor_type: "system", action: KEPT_ACTION, field, old_value, created_at: now });
 }
@@ -94,15 +105,31 @@ export function restrictionAfter(issue: { deleted?: boolean; remote_updated_at: 
   return prev?.lifted_at !== undefined ? { lifted_at: prev.lifted_at } : {};
 }
 
+/** The titles a session is named after the task's: `spawnSessionForTask` cuts the title at this many characters. */
+const SESSION_TITLE_CHARS = 80;
+/** Rows one step of the cleaning reads, so that a task with a long history is cleaned in several short transactions (docs S14). */
+export const SWEEP_ROWS = 2000;
+/** The people whose notifications one step of the cleaning goes through. */
+const SWEEP_RECIPIENTS = 10;
+
+/** Digests of the titles and of the labels a read ever wrote into the task, kept past the restriction to clean copies with. */
+const titlesOf = (ext: any): Set<string> => new Set([...(ext?.from_jira?.title !== undefined ? [ext.from_jira.title] : []), ...digestsOfSeen(ext?.from_jira?.titles_ever)]);
+const labelsOf = (ext: any): Set<string> => new Set([...digestsOfSeen(ext?.from_jira?.labels), ...digestsOfSeen(ext?.from_jira?.labels_ever)]);
+
 /**
  * Take a held task's synced content out, and mark it so nothing is read into or pushed from it until Jira lifts the level. The
  * mark carries the time of the read that found the level (`restricted_at`): a read of the issue that was fetched before it is
  * older news and is skipped, as is any read at that same time.
- * What stays is the key, the link, the status, our own comments and everything the person made here (see `contentOf`). The comments
- * Jira brought in go (the ones posted from here stay), as do the history rows of the fields that went (the rows that kept a text a
- * person wrote stay), the Jira activity rows (a commit or a pull request linked to the task is not Jira's), the names derived from
- * the title, the title of a session started from the task, and a notification that quoted the title.
+ *
+ * Two rules decide what goes. The task's own fields (title, description, labels) keep what a person or an agent wrote here (see
+ * `contentOf`). A copy of them goes whenever it may hold what Jira said, without asking whose text it is, because a person's own text is
+ * safe in the task field or in the row `keepReplaced` writes: the comments Jira brought in (the ones posted from here stay), the history
+ * rows of the fields that went, the Jira activity rows (a commit or a pull request linked to the task is not Jira's), the title of a
+ * session started from the task and its short title, and every notification about the task once a read wrote its title.
  * What was waiting to be pushed is held for the lift and sent then. Safe to run again: a task already marked only moves its time forward.
+ *
+ * What is bounded stays in this transaction (the task, its sessions). The rest is read in pages (`sweepRestricted`): the first runs here, and a
+ * task with more rows than `SWEEP_ROWS` goes on in scheduled steps that stop when the level is lifted.
  */
 export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number, now: number): Promise<{ redacted: boolean }> {
   const ext: any = task.external;
@@ -117,14 +144,23 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
   // What Jira held per field goes with the content that went, and so does the time of our last push of it: once the level is lifted,
   // a text Jira still holds applies like a first read (a digest of it would call the placeholder ours and leave it), and a push of the
   // field is not judged against a value that is no longer here. A field that stays keeps its record, so a lifted read applies it only
-  // when Jira moved off what we last saw.
+  // when Jira moved off what we last saw. The labels that stay keep their digests of what Jira held, so that a label Jira drops
+  // meanwhile is told from one that was only ever put on here.
   const without = (rec: Record<string, any> | undefined) => Object.fromEntries(Object.entries(rec ?? {}).filter(([f]) => !goneFields.has(f)));
-  const seen = without(ext.seen);
-  const from_jira = without(ext.from_jira);
+  const seen: Record<string, string> = without(ext.seen);
+  if (gone.labels.length) {
+    const held = digestsOfSeen(ext.seen?.labels);
+    const stays = labelList(task.labels).filter((l) => !gone.labels.includes(l) && held.has(textHash(l)));
+    if (stays.length) seen.labels = labelsSeen(stays);
+  }
+  // The titles and labels that ever came from Jira stay on record: a copy made earlier may hold one that a later read replaced.
+  const labelsEver = [...labelsOf(ext)].join(" ");
+  const titlesEver = [...titlesOf(ext)].join(" ");
+  const from_jira: Record<string, string> = { ...without(ext.from_jira), ...(labelsEver ? { labels_ever: labelsEver } : {}), ...(titlesEver ? { titles_ever: titlesEver } : {}) };
   const field_ts = without(ext.field_ts);
   // What waited to be pushed is sent after the lift: not a field that went, whose value is no longer here to send.
   const waiting = [...new Set<string>([...(ext.push_fields ?? []), ...(ext.push_queued ?? []), ...(ext.push_after_lift ?? [])])].filter((f) => !goneFields.has(f));
-  const { assignee_label: _a, state_name: _s, seen: _n, from_jira: _j, last_error: _e, field_ts: _t, push_lease: _l, push_fields: _f, push_queued: _q, push_after_lift: _w, lifted_at: _u, ...rest } = ext;
+  const { assignee_label: _a, state_name: _s, seen: _n, from_jira: _j, last_error: _e, field_ts: _t, pushed_over: _o, push_lease: _l, push_fields: _f, push_queued: _q, push_after_lift: _w, lifted_at: _u, ...rest } = ext;
   await ctx.db.patch(task._id, {
     ...(gone.title ? { title: placeholder } : {}),
     ...(gone.description ? { description: undefined } : {}),
@@ -145,69 +181,122 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
     last_comment_at: now,
   });
 
-  const comments = await ctx.db.query("task_comments").withIndex("by_task_created", (q: any) => q.eq("task_id", task._id)).collect();
-  for (const c of comments) if (c.external && !c.external.ours) await ctx.db.delete(c._id);
+  // A session started from the task is named after it, and its short title is made from that name. Whatever session holds a title
+  // that ever came from Jira (the title cut where a session cuts it, one a later read replaced, one the person has retitled the task
+  // from since) takes the placeholder, and every session of the task loses a short title made from them.
+  const titles = titlesOf(ext);
+  if (titles.size > 0) {
+    const same = (t: unknown) => typeof t === "string" && titles.has(textDigest(t));
+    const byTask = await ctx.db.query("conversations").withIndex("by_active_task", (q: any) => q.eq("active_task_id", task._id)).take(200);
+    const ids = new Set<string>([...(task.conversation_ids ?? []), ...(task.first_linked_conversation ? [task.first_linked_conversation] : []), ...byTask.map((c: any) => c._id)].map(String));
+    for (const id of ids) {
+      const conversation = await ctx.db.get(id as Id<"conversations">);
+      if (!conversation) continue;
+      const earlier: string[] = conversation.earlier_titles ?? [];
+      await ctx.db.patch(conversation._id, {
+        ...(same(conversation.title) ? { title: placeholder } : {}),
+        ...(earlier.some(same) ? { earlier_titles: earlier.filter((t) => !same(t)) } : {}),
+        ...(conversation.short_title ? { short_title: undefined } : {}),
+      });
+    }
+  }
 
-  // The rows of the content fields. What a read of Jira wrote goes, whichever field it was: the row of a read, and the labels of a
-  // row a person wrote that a read added. A row a person or an agent wrote stays, without the value it replaced when that was
-  // Jira's (the row after a read, or the first row of an imported task). The row that kept a text a read replaced is not touched.
-  const rows = await ctx.db.query("task_history").withIndex("by_task_id", (q: any) => q.eq("task_id", task._id)).collect();
-  const record = digestsOfSeen(ext.from_jira?.labels);
+  await ctx.db.insert("task_history", { task_id: task._id, actor_type: "system", action: "sync_restricted", created_at: now });
+  const next = await sweepRestricted(ctx, { ...task, external: { ...rest, restricted: true, restricted_at: at, from_jira, ...(seen ? { seen } : {}) } } as Doc<"tasks">, { stage: "comments", title: titles.size > 0, before: task.source === "import" ? { title: true, description: true, labels: true } : {} });
+  if (next) await ctx.scheduler.runAfter(0, internal.issuePush.sweepCopies, { task_id: task._id, sweep: next });
+  return { redacted: true };
+}
+
+/** Where the cleaning of the copies of a restricted task stands: the table it is in, the page it reached, and what it carries between pages. */
+export type Sweep = { stage: "comments" | "history" | "events" | "notifications"; cursor?: number; strict?: boolean; before?: Record<string, boolean>; recipient?: number; title?: boolean };
+const STAGES: Sweep["stage"][] = ["comments", "history", "events", "notifications"];
+
+/**
+ * One step of the cleaning of the copies a restricted task has (docs S14), reading at most `rows` (`SWEEP_ROWS`) rows, and the state to go on
+ * from, or null when it is done. Every action is safe to repeat. It does nothing for a task that is no longer restricted: a level
+ * lifted meanwhile has had its comments and fields read in again, and those are not for this step to take out.
+ */
+export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep, rows = SWEEP_ROWS): Promise<Sweep | null> {
+  const ext: any = task.external;
+  if (!ext?.restricted) return null;
+  const placeholder = restrictedTitle(ext.identifier);
+  const record = labelsOf(ext);
   const fromJira = (list: string | undefined) => {
     const all = parseStoredList(list);
     const mine = all.filter((l) => !record.has(textHash(l)));
     return mine.length === all.length ? undefined : storeList(mine);
   };
-  const before = new Map<string, boolean>(task.source === "import" ? CONTENT_FIELDS.map((f) => [f, true] as [string, boolean]) : []);
-  for (const h of rows) {
-    if (h.action !== "updated" || !CONTENT_FIELDS.includes(h.field as Content)) continue;
-    if (h.actor_type === "system") {
-      await ctx.db.delete(h._id);
-      before.set(h.field, true);
-      continue;
+  let budget = rows;
+  let state: Sweep = sweep;
+  while (budget > 0) {
+    const { stage } = state;
+    const advance = (): Sweep | null => {
+      const { cursor: _c, strict: _s, ...keep } = state;
+      return STAGES.indexOf(stage) + 1 < STAGES.length ? { ...keep, stage: STAGES[STAGES.indexOf(stage) + 1] } : null;
+    };
+    if (stage === "notifications") {
+      // A notification that quoted a title that ever came from Jira goes for everyone who could have been sent one: the owner, the
+      // assignee, whoever follows the task and the members of the team it is routed to. Each is replaced, whatever it says.
+      if (!state.title) return null;
+      const source = ext.source_id ? await ctx.db.get(ext.source_id) : null;
+      const teamId = task.team_id ?? source?.team_id;
+      const members = teamId ? await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect() : [];
+      const followers = await ctx.db.query("entity_subscriptions").withIndex("by_entity", (q: any) => q.eq("entity_type", "task").eq("entity_id", String(task._id))).collect();
+      const assignee = task.assignee ? ctx.db.normalizeId("users", task.assignee) : null;
+      const people = [...new Set([task.user_id, assignee, ...members.map((m: any) => m.user_id), ...followers.map((f: any) => f.user_id)].filter(Boolean).map(String))].sort();
+      const from = state.recipient ?? 0;
+      for (const recipient of people.slice(from, from + SWEEP_RECIPIENTS)) {
+        const quoted = await ctx.db.query("notifications").withIndex("by_recipient_entity", (q: any) => q.eq("recipient_user_id", recipient).eq("entity_id", String(task._id))).collect();
+        budget -= quoted.length + 1;
+        for (const n of quoted) if (n.entity_type === "task" && n.message !== placeholder) await ctx.db.patch(n._id, { message: placeholder });
+      }
+      return from + SWEEP_RECIPIENTS < people.length ? { ...state, recipient: from + SWEEP_RECIPIENTS } : null;
     }
-    if (h.field === "labels") {
-      const [old_value, new_value] = [fromJira(h.old_value), fromJira(h.new_value)];
-      if (old_value !== undefined || new_value !== undefined) await ctx.db.patch(h._id, { old_value: old_value ?? h.old_value, new_value: new_value ?? h.new_value });
-    } else if (before.get(h.field) && h.old_value) await ctx.db.patch(h._id, { old_value: "" });
-    before.set(h.field, false);
-  }
-
-  // Only what Jira's own activity quoted: a commit or a pull request that names the task says nothing of the issue.
-  const events = await ctx.db.query("external_events").withIndex("by_task_created", (q: any) => q.eq("task_id", task._id)).collect();
-  for (const e of events) {
-    if (e.source !== "jira") continue;
-    await ctx.db.patch(e._id, { title: placeholder, summary: undefined, ...(e.issue ? { issue: { ...e.issue, title: undefined } } : {}) });
-  }
-
-  // A session started from the task is named after it: one still holding the title that went takes the placeholder.
-  if (gone.title) {
-    for (const id of new Set([...(task.conversation_ids ?? []), ...(task.first_linked_conversation ? [task.first_linked_conversation] : [])])) {
-      const conversation = await ctx.db.get(id);
-      if (conversation && conversation.title === task.title) await ctx.db.patch(id, { title: placeholder, earlier_titles: (conversation.earlier_titles ?? []).filter((t: string) => t !== task.title) });
-    }
-  }
-
-  // A notification that quoted a title that came from Jira goes for everyone who could have been sent one: the owner, the assignee
-  // and the members of the team the task is routed to (a former assignee keeps what it said). It is cleaned whenever a read ever wrote
-  // the title, whatever the title is now: one that names the title the person typed here stays, any other is what Jira's title was.
-  if (ext.from_jira?.title !== undefined) {
-    const source = ext.source_id ? await ctx.db.get(ext.source_id) : null;
-    const teamId = task.team_id ?? source?.team_id;
-    const members = teamId ? await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", teamId)).collect() : [];
-    const assignee = task.assignee ? ctx.db.normalizeId("users", task.assignee) : null;
-    for (const recipient of new Set([task.user_id, assignee, ...members.map((m: any) => m.user_id)].filter(Boolean))) {
-      const quoted = await ctx.db.query("notifications").withIndex("by_recipient_entity", (q: any) => q.eq("recipient_user_id", recipient).eq("entity_id", String(task._id))).collect();
-      for (const n of quoted) {
-        if (n.entity_type !== "task") continue;
-        if (!gone.title && task.title && String(n.message ?? "").includes(task.title)) continue;
-        await ctx.db.patch(n._id, { message: placeholder });
+    const table = stage === "comments" ? "task_comments" : stage === "history" ? "task_history" : "external_events";
+    const index = stage === "history" ? "by_task_id" : "by_task_created";
+    // Convex allows one paginated query to a function, so a page is a `take` from where the last one ended: by the time a row was
+    // created (`_creationTime` for the history, which is unique), and from the same time again when a page ended inside rows of one time.
+    const { cursor, strict } = state;
+    const want = budget;
+    const rows: any[] = await ctx.db.query(table).withIndex(index, (q: any) => {
+      const own = q.eq("task_id", task._id);
+      if (cursor === undefined) return own;
+      return stage === "history" ? own.gt("_creationTime", cursor) : strict ? own.gt("created_at", cursor) : own.gte("created_at", cursor);
+    }).take(want);
+    budget -= rows.length + 1;
+    const stamp = (row: any): number => (stage === "history" ? row._creationTime : row.created_at);
+    const done = rows.length < want;
+    const end = rows.length ? stamp(rows[rows.length - 1]) : cursor;
+    const before: Record<string, boolean> = { ...(state.before ?? {}) };
+    for (const row of rows) {
+      if (stage === "comments") {
+        // The comments Jira brought in go. Those posted from here stay.
+        if (row.external && !row.external.ours) await ctx.db.delete(row._id);
+      } else if (stage === "events") {
+        // Only what Jira's own activity quoted: a commit or a pull request that names the task says nothing of the issue.
+        if (row.source === "jira") await ctx.db.patch(row._id, { title: placeholder, summary: undefined, ...(row.issue ? { issue: { ...row.issue, title: undefined } } : {}) });
+      } else if (row.action === "updated" && CONTENT_FIELDS.includes(row.field as Content)) {
+        // The rows of the content fields. What a read of Jira wrote goes, whichever field it was: the row of a read, and the labels of a
+        // row a person wrote that a read added. A row a person or an agent wrote stays, without the value it replaced when that was
+        // Jira's (the row after a read, or the first row of an imported task). The row that kept a text a read replaced is not touched.
+        if (row.actor_type === "system") {
+          await ctx.db.delete(row._id);
+          before[row.field] = true;
+          continue;
+        }
+        if (row.field === "labels") {
+          const [old_value, new_value] = [fromJira(row.old_value), fromJira(row.new_value)];
+          if (old_value !== undefined || new_value !== undefined) await ctx.db.patch(row._id, { old_value: old_value ?? row.old_value, new_value: new_value ?? row.new_value });
+        } else if (before[row.field] && row.old_value) await ctx.db.patch(row._id, { old_value: "" });
+        before[row.field] = false;
       }
     }
+    if (!done) return { ...state, before, cursor: end, strict: stage !== "history" && end === cursor };
+    const next = advance();
+    if (!next) return null;
+    state = { ...next, before };
   }
-
-  await ctx.db.insert("task_history", { task_id: task._id, actor_type: "system", action: "sync_restricted", created_at: now });
-  return { redacted: true };
+  return state;
 }
 
 /**
@@ -225,4 +314,24 @@ export async function afterLift(ctx: any, before: Doc<"tasks">, after: Doc<"task
     await ctx.db.patch(after._id, { external: rest });
   }
   if (fields.size > 0) await ctx.scheduler.runAfter(0, internal.issueSync.pushTask, { task_id: after._id, fields: [...fields] });
+  // The comments written here meanwhile were not sent (a restricted task sends nothing): they go now, the oldest first, a few at a time.
+  const written = await ctx.db.query("task_comments").withIndex("by_task_created", (q: any) => q.eq("task_id", after._id).gte("created_at", before.external?.synced_at ?? 0)).take(LIFT_COMMENTS + 1);
+  const unsent = written.filter((c: Doc<"task_comments">) => !c.external).slice(0, LIFT_COMMENTS);
+  for (const [i, comment] of unsent.entries()) await ctx.scheduler.runAfter(i * 1000, internal.issueSync.pushComment, { comment_id: comment._id });
+}
+
+/** How many comments written while a task was restricted go out when it is lifted. */
+const LIFT_COMMENTS = 50;
+
+/**
+ * An event of Jira's activity that was scheduled before the level and runs after it: it carries the issue's title, and a task that is
+ * restricted when it runs takes the placeholder in its place, as the rows written before it did.
+ */
+export async function withheldEvent<A extends { source: string; title: string; summary?: string; task_ids?: Id<"tasks">[]; issue?: { provider: string; key: string; url?: string; title?: string } }>(ctx: any, args: A): Promise<A> {
+  if (args.source !== "jira") return args;
+  for (const id of args.task_ids ?? []) {
+    const task = await ctx.db.get(id);
+    if (task?.external?.restricted) return { ...args, title: restrictedTitle(task.external.identifier), summary: undefined, ...(args.issue ? { issue: { ...args.issue, title: undefined } } : {}) };
+  }
+  return args;
 }

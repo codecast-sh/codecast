@@ -4,6 +4,7 @@ import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import { LEASE_MS, beginPush, endPush, lostStamp } from "./lib/pushLease";
 import { pendingFields } from "./lib/pushRetry";
+import { redactRestricted, sweepRestricted } from "./lib/issueRestricted";
 
 export { pushStateOf, pushesInOrder } from "./lib/pushLease";
 
@@ -15,13 +16,41 @@ export async function handOff(ctx: any, taskId: any, next: { lease: number; fiel
   await ctx.scheduler.runAfter(0, internal.issueSync.pushTask, { task_id: taskId, fields: next.fields, lease: next.lease });
 }
 
-/** A push of a restricted task: nothing is sent, and what was asked for waits for the lift (lib/issueRestricted `afterLift`). */
+/**
+ * A push of a restricted task: nothing is sent, and what was asked for waits for the lift (lib/issueRestricted `afterLift`). A push that
+ * finds the level before any read has (`restricted_at`: the time Jira gives the issue's last change) takes the task out at once, with
+ * the fields it was sending held, and the time puts that against the reads still to come as a read of the level would.
+ */
 export const holdForLift = internalMutation({
-  args: { task_id: v.id("tasks"), fields: v.array(v.string()) },
+  args: { task_id: v.id("tasks"), fields: v.array(v.string()), restricted_at: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.task_id);
-    if (!task?.external?.restricted) return;
-    await ctx.db.patch(args.task_id, { external: { ...task.external, push_after_lift: [...new Set([...(task.external.push_after_lift ?? []), ...args.fields])] } });
+    const ext: any = task?.external;
+    if (!task || !ext) return;
+    if (!ext.restricted && (args.restricted_at === undefined || ext.provider !== "jira" || args.restricted_at <= (ext.lifted_at ?? 0))) return;
+    const held = { ...ext, push_after_lift: [...new Set([...(ext.push_after_lift ?? []), ...args.fields])] };
+    await ctx.db.patch(args.task_id, { external: held });
+    if (!ext.restricted) await redactRestricted(ctx, { ...task, external: held }, args.restricted_at!, Date.now());
+  },
+});
+
+const sweepValidator = v.object({
+  stage: v.union(v.literal("comments"), v.literal("history"), v.literal("events"), v.literal("notifications")),
+  cursor: v.optional(v.number()),
+  strict: v.optional(v.boolean()),
+  before: v.optional(v.record(v.string(), v.boolean())),
+  recipient: v.optional(v.number()),
+  title: v.optional(v.boolean()),
+});
+
+/** A step of the cleaning of a restricted task's copies, past the first (lib/issueRestricted `sweepRestricted`): reads a bounded number of rows and schedules the next. */
+export const sweepCopies = internalMutation({
+  args: { task_id: v.id("tasks"), sweep: sweepValidator },
+  handler: async (ctx, args) => {
+    const task = await ctx.db.get(args.task_id);
+    if (!task) return;
+    const next = await sweepRestricted(ctx, task, args.sweep);
+    if (next) await ctx.scheduler.runAfter(0, internal.issuePush.sweepCopies, { task_id: args.task_id, sweep: next });
   },
 });
 
