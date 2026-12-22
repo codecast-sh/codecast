@@ -102,8 +102,13 @@ describe("the Codex profile homes", () => {
     fs.utimesSync(copy, old, old);
     // The proof is the machine's own record of which conversation each session id synced into, read from the codecast dir.
     fs.writeFileSync(path.join(isolated.dir, "conversations.json"), JSON.stringify({ [id]: "conv-purged" }));
+    // And the link must be one the machine knows (proven-links.json).
+    const { recordProvenLink, flushProvenLinks, resetProvenLinks } = await import("./provenLinks.js");
+    resetProvenLinks();
+    recordProvenLink(id, "conv-purged");
+    flushProvenLinks();
     const { createRemover } = await import("./temporaryLocalFiles.js");
-    const out = await createRemover({ ...deps.files, claudeConfigDirs: () => [], codexHome: () => path.join(scratch, "no-codex") }).remove(id, { conversation_id: "conv-purged", expired_at: Date.now() - 1_800_000 });
+    const out = await createRemover({ ...deps.files, claudeConfigDirs: () => [], codexHome: () => path.join(scratch, "no-codex") }).remove(id, { conversation_id: "conv-purged", expired_at: Date.now() - 1_800_000, last_message_at: Date.now() - 3_600_000 });
     expect(out).toEqual([expect.objectContaining({ agent: "codex", action: "deleted", target: copy })]);
   });
 });
