@@ -1881,7 +1881,7 @@ export const cliQueue = query({
       .withIndex("by_conversation_id", (q) => q.eq("conversation_id", conv._id))
       .collect();
     const level = await checkConversationAccess(ctx, userId, conv as any);
-    const names = await pendingAuthors(ctx, rows, level);
+    const names = await pendingAuthors(ctx, rows, level, userId);
     const readAs = await publicTranscriptOf(ctx, conv, level, rows.map((m) => m.content), rows.map((m) => m.from_user_id));
     const shown = (m: (typeof rows)[number]) => ({
       message_id: m._id, created_at: m.created_at, status: m.status as string, content: readAs(m.content),
@@ -1935,7 +1935,7 @@ export const getConversationPendingMessage = query({
     // message the transcript does not hold yet, and each must render. A
     // session that stays down queues several; showing only the oldest hid
     // the rest for 33 hours on 2026-09-30.
-    const authors = await pendingAuthors(ctx, msgs, level);
+    const authors = await pendingAuthors(ctx, msgs, level, authUserId);
     const readAs = conversation ? await publicTranscriptOf(ctx, conversation, level, msgs.map((m) => m.content), msgs.map((m) => m.from_user_id)) : (t: any) => t;
     const shown = (m: (typeof msgs)[number]) => ({
       message_id: m._id, client_id: m.client_id, created_at: m.created_at, delivered_at: m.delivered_at, queue_at: m.queue_at, retry_count: m.retry_count,

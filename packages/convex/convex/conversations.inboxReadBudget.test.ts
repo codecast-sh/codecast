@@ -277,8 +277,10 @@ describe("listInboxSessions read budget on a full account", () => {
       // Team membership is read once per team, not once per escalated row
       // (every escalation here lives in one team and runs on one account):
       // the viewer's teams for the flag, then the window's access check, the
-      // viewer's membership and the runner's.
-      expect(queriesOf("team_memberships")).toBe(3);
+      // viewer's membership and the runner's, then the namer's proof that the
+      // viewer and the author share a team: the viewer's teams and the author's,
+      // once for the whole request (never once per row).
+      expect(queriesOf("team_memberships")).toBe(5);
       // One execution reads a conversation once: the enrichment shares the
       // owners read's memo (inboxMemoGet), so a parent the owners rule read
       // for its child is not read again.

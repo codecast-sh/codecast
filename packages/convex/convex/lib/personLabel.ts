@@ -1,7 +1,7 @@
 // How a person reads on a call surface, in two audiences.
 //
-// A TEAMMATE sees a teammate the way the rest of the product shows them:
-// their name, else the address they signed up with. Somebody OUTSIDE the
+// A TEAMMATE is named through `personNamer` (lib/personNaming), which proves the
+// reader shares a team with the person. Somebody OUTSIDE the
 // team (a guest holding a link, which anybody it was forwarded to may hold)
 // sees a name the person chose to show, and never an address: an email on a
 // page anybody can open is a gift to whoever harvests them. A leaf module, so
@@ -14,11 +14,6 @@ type PersonRow = {
   image?: string | null;
   github_avatar_url?: string | null;
 } | null | undefined;
-
-/** A teammate as other teammates see them. */
-export function teammateLabel(u: PersonRow): string {
-  return u?.name?.trim() || u?.email || "A teammate";
-}
 
 /** The name somebody outside the team sees for a person, or null when they have shown none. */
 export function publicPersonName(u: PersonRow): string | null {
