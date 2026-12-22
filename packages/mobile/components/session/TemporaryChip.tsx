@@ -8,7 +8,7 @@ import { showActionSheet } from '@/lib/popups';
 import { useI18n } from '@codecast/web/hooks/useI18n';
 import { confirmDeleteNow, keepSession, useTemporaryMark } from './temporaryControls';
 
-export function TemporaryChip({ conversationId, title }: { conversationId: string | null; title: string }) {
+export function TemporaryChip({ conversationId, title, onDeleted }: { conversationId: string | null; title: string; onDeleted?: () => void }) {
   const Theme = useTheme();
   const { t } = useI18n();
   const mark = useTemporaryMark(conversationId);
@@ -18,7 +18,7 @@ export function TemporaryChip({ conversationId, title }: { conversationId: strin
     <Pressable
       onPress={() => showActionSheet(line, [
         { label: t('Keep'), icon: 'check', onPress: () => { void keepSession(t, conversationId); } },
-        { label: t('Delete now'), icon: 'trash-2', destructive: true, onPress: () => confirmDeleteNow(t, conversationId, title) },
+        { label: t('Delete now'), icon: 'trash-2', destructive: true, onPress: () => confirmDeleteNow(t, conversationId, title, undefined, onDeleted) },
       ])}
       style={styles.chip}
       hitSlop={6}

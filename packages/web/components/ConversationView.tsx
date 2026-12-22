@@ -38,6 +38,7 @@ import { getShareTokenScope, shareTokenArg } from "../lib/shareTokenScope";
 import { ReferenceScopeContext } from "../lib/entityDisplay";
 import { useRecordConversationOpen } from "../lib/accessLogOpen";
 import { SessionTitlePills } from "./temporary/SessionTitlePills";
+import { agentMustStop } from "./temporary/temporaryRules";
 import { SessionCanvasToggle } from "./conversation/SessionCanvasToggle";
 import { BrowserSessionContext } from "../hooks/useBrowserTabActions";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
@@ -4618,7 +4619,7 @@ const ConversationViewInner = (
                 onDoubleClick={() => { if (isOwner) useInboxStore.setState({ renamingSessionId: conversation!._id }); }}
               />
             )}
-        titlePills={conversation && !guest && <SessionTitlePills conversationId={conversation._id.toString()} title={conversation.title || "This session"} messages={conversation.message_count ?? 0} agentRunning={headerTurnRunning || isActiveAgentStatus(managedSession?.agent_status as LiveAgentStatus | undefined)} />}
+        titlePills={conversation && !guest && <SessionTitlePills conversationId={conversation._id.toString()} title={conversation.title || ""} messages={conversation.message_count ?? 0} agentRunning={agentMustStop(conversation.agent_type, headerTurnRunning || isActiveAgentStatus(managedSession?.agent_status as LiveAgentStatus | undefined))} />}
 
         // A hosted conversation says its state once, in the composer's status
         // line (HostedStatusLine) or its approval card, never as a header pill.

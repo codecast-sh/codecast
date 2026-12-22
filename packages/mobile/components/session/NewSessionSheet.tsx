@@ -33,6 +33,7 @@ import { sayIfStartUnlinked } from '@codecast/web/lib/priorityStartLink';
 import { StartLinkNotice } from './StartLinkNotice';
 import { NewSessionTemporaryRow } from './NewSessionTemporaryRow';
 import { startSharing } from './temporaryStart';
+import './temporaryControls'; // registers the alert a refused mark after the create shows (the phone has no toaster)
 import { markWhenCreated } from '@codecast/web/store/temporarySlice';
 import { watchSessionCreate } from './watchSessionCreate';
 import { shareKeyOf, sharesSummary } from '@/lib/startLinkShare';
@@ -359,7 +360,7 @@ function NewSessionSheet({ visible, seed, sharedImages, start, task, onClose, on
         ...startSharing(temporary, shareSummary),
       }), start, (message) => appAlert("Not on the priority", message));
       // Temporary switch on: the session is marked once its create has a real id (web: startedTemporary).
-      return temporary ? markWhenCreated(store, made) : made;
+      return temporary ? markWhenCreated(store, stubId, made) : made;
     };
     let stubId: string;
     try {

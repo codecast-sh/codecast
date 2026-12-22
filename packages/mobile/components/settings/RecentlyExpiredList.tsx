@@ -2,7 +2,7 @@
 // store's temporarySessions collection. Delete now is not offered: the rows already go when the day ends and the server never
 // shortens it.
 import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
-import { spanLabel } from '@codecast/shared/contracts/temporarySessions';
+import { graceLine } from '@codecast/shared/contracts/temporarySessions';
 import { useI18n } from '@codecast/web/hooks/useI18n';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useRecentlyExpired } from '@codecast/web/hooks/useTemporarySessions';
@@ -30,7 +30,7 @@ export function RecentlyExpiredList() {
         <RNView key={r._id} style={[settingsStyles.row, styles.row]} testID={`recently-expired-${r._id}`}>
           <RNView style={styles.text}>
             <RNText style={settingsStyles.label} numberOfLines={1}>{r.title || t('Untitled session')}</RNText>
-            <RNText style={settingsStyles.muted}>{t('Deleted in {span}', { span: spanLabel(t, (r.delete_at ?? now) - now) })}</RNText>
+            <RNText style={settingsStyles.muted}>{graceLine(t, r.delete_at, now)}</RNText>
           </RNView>
           <TouchableOpacity style={styles.keep} onPress={() => { void keepSession(t, r._id); }} accessibilityRole="button" accessibilityLabel={t('Keep')} testID={`recently-expired-keep-${r._id}`}>
             <RNText style={styles.keepText}>{t('Keep')}</RNText>

@@ -4613,7 +4613,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
                   </RNView>
                 ) : null}
                 <SessionPagesChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} />
-                <TemporaryChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} title={conversation.title || ''} />
+                <TemporaryChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} title={conversation.title || ''} onDeleted={() => (router.canGoBack() ? router.back() : goToTab(router, '/(tabs)/inbox'))} />
                 {!hosted ? (
                   <ModelSwitcherChip
                     conversationId={conversation._id}

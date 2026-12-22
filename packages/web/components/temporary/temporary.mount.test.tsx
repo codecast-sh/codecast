@@ -22,6 +22,7 @@ const { TemporaryPill } = await import("./TemporaryPill");
 const { TemporaryNotice } = await import("./TemporaryNotice");
 const { NewSessionTemporarySwitch } = await import("./NewSessionTemporarySwitch");
 const { TemporarySessionsSection } = await import("../settings/TemporarySessionsSection");
+const { agentMustStop, offersMakeTemporary } = await import("./temporaryRules");
 const { createRoot } = await import("react-dom/client");
 
 afterAll(() => {
@@ -124,11 +125,66 @@ describe("the header marker", () => {
     expect(await review(true)).toContain("Must be stopped");
   });
 
+  test("the review counts messages in the singular and says Messages deleted, not rows", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } } } as any);
+    const review = async (messages: number, title = "One-off") => {
+      const m = await mount(<TemporaryPill conversationId={ID} title={title} messages={messages} />);
+      await open(m.q("[data-temporary-pill]")!);
+      await act(async () => item("Delete now")!.click());
+      await tick();
+      const text = body("[data-switch-review]")!.textContent!;
+      const label = body("[data-switch-figures]")!.textContent!;
+      await act(async () => body("[data-switch-cancel]")!.click());
+      await m.unmount();
+      return { text, label };
+    };
+    const one = await review(1);
+    expect(one.label).toContain("1");
+    expect(one.label).toContain("message");
+    expect(one.label).not.toContain("messages");
+    expect(one.text).toContain("Messages deleted");
+    expect(one.text).not.toContain("Rows deleted");
+    expect((await review(4)).label).toContain("messages");
+    expect((await review(2, "")).text).toContain("This session");
+  });
+
+  test("Delete now moves the conversation on screen away", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } }, currentSessionId: null } as any);
+    const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} />);
+    await open(m.q("[data-temporary-pill]")!);
+    await act(async () => item("Delete now")!.click());
+    await tick();
+    await act(async () => body("[data-switch-confirm]")!.click());
+    await tick();
+    expect(st().currentSessionId).not.toBe(ID);
+    await m.unmount();
+  });
+
   test("an expired session's marker is not drawn in the header: it is hidden everywhere", async () => {
     useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "expired", created_at: 1, delete_at: Date.now() + HOUR } } } as any);
     const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} />);
     expect(m.container.innerHTML).toBe("");
     await m.unmount();
+  });
+});
+
+describe("the rules before anything is drawn", () => {
+  test("Make temporary is offered on the person's own private session only", () => {
+    expect(offersMakeTemporary(ID, false, true, {})).toBe(true);
+    expect(offersMakeTemporary(ID, false, true, { is_private: true, team_visibility: "private", team_id: "t1" })).toBe(true);
+    expect(offersMakeTemporary(ID, false, true, { is_private: false, team_id: "t1" })).toBe(false);
+    expect(offersMakeTemporary(ID, false, true, { is_private: true, team_visibility: "summary", team_id: "t1" })).toBe(false);
+    expect(offersMakeTemporary(ID, false, true, { team_visibility: "full" })).toBe(false);
+    expect(offersMakeTemporary(ID, true, true, {})).toBe(false);
+    expect(offersMakeTemporary(ID, false, false, {})).toBe(false);
+    expect(offersMakeTemporary("stub", false, true, {})).toBe(false);
+    expect(offersMakeTemporary(ID, false, true, { is_subagent: true })).toBe(false);
+  });
+
+  test("the review says the agent must be stopped only for one running on the person's machine, never for a hosted one", () => {
+    expect(agentMustStop("claude_code", true)).toBe(true);
+    expect(agentMustStop("claude_code", false)).toBe(false);
+    expect(agentMustStop("codecast", true)).toBe(false);
   });
 });
 
@@ -176,7 +232,7 @@ describe("the composer's switch", () => {
 describe("Settings › Temporary sessions", () => {
   test("the idle limit shows the person's own value and writes the pick", async () => {
     const m = await mount(<TemporarySessionsSection />);
-    const select = m.q('select[aria-label="Delete after idle for"]') as HTMLSelectElement;
+    const select = m.q('select[aria-label="Expire after idle for"]') as HTMLSelectElement;
     expect(select.value).toBe(String(HOUR));
     expect([...select.options].map((o) => o.textContent)).toEqual(["15 minutes", "1 hour", "4 hours", "1 day", "7 days"]);
     await act(async () => { select.value = String(4 * HOUR); select.dispatchEvent(new w.Event("change", { bubbles: true })); });

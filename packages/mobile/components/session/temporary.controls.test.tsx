@@ -5,7 +5,7 @@
 // the idle limit is picked from a sheet; the new-session switch toggles; the list row's clock draws only while active.
 import { beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
-import { translate } from '@codecast/shared/i18n';
+import { setActiveLocale, translate } from '@codecast/shared/i18n';
 
 const host = (name: string) => name;
 mock.module('react-native', () => ({
@@ -36,9 +36,10 @@ mock.module('@/lib/popups', () => ({
   appAlert: (title: string, message?: string, buttons?: never[]) => { alerts.push({ title, message, buttons }); },
 }));
 let LOCALE = 'en';
+mock.module('sonner', () => ({ toast: { error: () => { throw new Error('the phone mounts no toaster, so a failure must not go to one'); } } }));
 mock.module('@codecast/web/hooks/useI18n', () => ({ useI18n: () => ({ locale: LOCALE, t: (m: string, v?: Record<string, unknown>) => translate(LOCALE as 'en', m, v as never) }) }));
 mock.module('@codecast/web/hooks/useCoarseNow', () => ({ useCoarseNow: () => NOW }));
-mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false }));
+mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false, asyncAction: (f: unknown) => f, sync: (f: unknown) => f }));
 mock.module('@codecast/web/lib/errorCause', () => ({ serverErrorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
 mock.module('@codecast/web/lib/entityLinks', () => ({ isConvexId: (id: string) => id.length === 32 }));
 mock.module('@codecast/web/lib/sessionStatus', () => ({ sessionStatusOf: () => 'idle' }));
@@ -173,6 +174,28 @@ describe('temporary chip', () => {
     expect(alerts).toHaveLength(2);
   });
 
+  test('leaves the session screen once the delete is accepted, and stays when something kept it', async () => {
+    state.temporarySessions = { [ID]: active };
+    let left = 0;
+    const open = () => {
+      press(byId(render(<TemporaryChip conversationId={ID} title="t" onDeleted={() => { left += 1; }} />).root, 'temporary-chip')[0]);
+      TestRenderer.act(() => { sheets[sheets.length - 1].items[1].onPress(); });
+      TestRenderer.act(() => { alerts[alerts.length - 1].buttons![1].onPress?.(); });
+    };
+    state.deleteTemporaryNow = () => Promise.resolve({ status: 'expired', delete_at: NOW });
+    open();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(left).toBe(1);
+    state.settleDeleteNow = () => {};
+    state.deleteTemporaryNow = () => Promise.resolve({ status: 'permanent', reason: 'plan' });
+    open();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    state.deleteTemporaryNow = () => Promise.resolve({ status: 'busy' });
+    open();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    expect(left).toBe(1);
+  });
+
   test('a refusal from the server reads out in an alert', async () => {
     state.temporarySessions = { [ID]: active };
     state.deleteTemporaryNow = () => Promise.reject(new Error('This session\'s agent is still running'));
@@ -213,6 +236,12 @@ describe('more-actions rows', () => {
     TestRenderer.act(() => { row.onPress(); });
     expect(calls).toEqual([`mark ${ID}`]);
   });
+  test('offers nothing on a session the team can read, and still offers it on a private one', () => {
+    expect(rows(ID, { user_id: 'me', is_private: false, team_id: 't1' })).toEqual([]);
+    expect(rows(ID, { user_id: 'me', is_private: true, team_visibility: 'summary', team_id: 't1' })).toEqual([]);
+    expect(rows(ID, { user_id: 'me', team_visibility: 'full' })).toEqual([]);
+    expect(rows(ID, { user_id: 'me', is_private: true, team_visibility: 'private', team_id: 't1' }).map((r) => r.label)).toEqual(['Make temporary']);
+  });
   test('offers nothing on another person\'s, a subagent, a stub or no session', () => {
     expect(rows(ID, { user_id: 'someone' })).toEqual([]);
     expect(rows(ID, { user_id: 'me', is_subagent: true })).toEqual([]);
@@ -240,12 +269,18 @@ describe('recently expired', () => {
     press(byId(r.root, `recently-expired-keep-${ID}`)[0]);
     expect(calls).toEqual([`keep ${ID}`]);
   });
+
+  test('a fresh deletion reads a day at most, whatever the server time says', () => {
+    state.temporarySessions = { [ID]: { ...active, phase: 'expired', title: 'Old spike', delete_at: NOW + 2 * 24 * 3_600_000 } };
+    expect(textOf(byId(render(<RecentlyExpiredList />).root, `recently-expired-${ID}`)[0])).toContain('Deleted in 1 day');
+  });
 });
 
 describe('settings group', () => {
   test('the idle limit is picked from a sheet that marks the current one', () => {
     const r = render(<TemporarySessionsGroup />);
     const [idle, expired] = r.root.findAllByType('NavRow' as never);
+    expect(idle.props.label).toBe('Expire after idle for');
     expect(idle.props.detail).toBe('1 hour');
     idle.props.onPress();
     const labels = sheets[0].items.map((i) => i.label);
@@ -276,6 +311,28 @@ describe('what a new session carries for who sees it', () => {
     expect(startSharing(true, false)).toEqual({ private: true });
     expect(startSharing(false, true)).toEqual({ team_visibility: 'summary' });
     expect(startSharing(false, false)).toEqual({});
+  });
+});
+
+describe('a refused mark after the create', () => {
+  const stamped: string[] = [];
+  const store = (mark: () => Promise<unknown>) => ({ stampPostCreateTemporary: (id: string) => { stamped.push(id); }, clearPostCreateTemporary: () => {}, markTemporary: mark });
+  const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+
+  test('is told in an alert, in the person\'s language, since the phone mounts no toaster', async () => {
+    const { markWhenCreated } = await import('@codecast/web/store/temporarySlice');
+    await markWhenCreated(store(() => Promise.reject(new Error('Only a private session can be temporary: this one is shared or someone else can reach it'))), 'stub-1', Promise.resolve(ID));
+    await settle();
+    expect(stamped).toEqual(['stub-1']);
+    expect(alerts).toEqual([{ title: 'Could not make this session temporary', message: 'Only a private session can be temporary: this one is shared or someone else can reach it', buttons: undefined }]);
+    LOCALE = 'zh-CN';
+    setActiveLocale('zh-CN');
+    try {
+      alerts.length = 0;
+      await markWhenCreated(store(() => Promise.reject(new Error('Only a private session can be temporary: this one is shared or someone else can reach it'))), 'stub-2', Promise.resolve(ID));
+      await settle();
+      expect(alerts[0].message).toBe('只有私有会话才能设为临时：此会话已被分享，或其他人可以访问');
+    } finally { LOCALE = 'en'; setActiveLocale('en'); }
   });
 });
 

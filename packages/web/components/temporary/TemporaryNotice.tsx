@@ -7,7 +7,7 @@ import { permanentNotice } from "@codecast/shared/contracts/temporarySessions";
 import { useInboxStore } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { useT } from "../../hooks/useI18n";
-import { serverErrorText } from "../../lib/errorCause";
+import { temporaryErrorText } from "../../lib/temporaryErrors";
 
 export function TemporaryNotice({ conversationId }: { conversationId: string }) {
   const t = useT();
@@ -21,7 +21,7 @@ export function TemporaryNotice({ conversationId }: { conversationId: string }) 
           <button
             type="button"
             aria-label={t("Dismiss")}
-            onClick={() => useInboxStore.getState().dismissTemporaryNotice(conversationId).catch((e: unknown) => { if (!isParkedDispatchError(e)) toast.error(serverErrorText(e)); })}
+            onClick={() => useInboxStore.getState().dismissTemporaryNotice(conversationId).catch((e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); })}
             className="shrink-0 rounded p-1 text-sol-text-muted hover:bg-sol-bg-highlight hover:text-sol-text"
           >
             <X className="h-3.5 w-3.5" />

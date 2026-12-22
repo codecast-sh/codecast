@@ -1,20 +1,27 @@
 // What a person can do to a temporary session on the phone, kept free of React Native so the decisions test directly
 // (temporaryControls.test.ts). Keep is one press. Delete now asks first with a destructive button, since it hides the session at
-// once and its rows go a day later. A refusal from the server (the agent still runs) reads out in an alert.
+// once and its rows go a day later, and the screen of the session is left. A refusal from the server (the agent still runs) reads out
+// in an alert, as does a refused mark after a create (the phone mounts no toaster, so the store's default toast would show nothing).
+import { isPrivateForTemporary } from '@codecast/shared/contracts/temporarySessions';
 import { useI18n } from '@codecast/web/hooks/useI18n';
+import { setTemporaryMarkFailureReporter } from '@codecast/web/store/temporarySlice';
+import { tActive } from '@codecast/shared/i18n';
 import { useTemporaryMark } from '@codecast/web/hooks/useTemporarySessions';
-import { serverErrorText } from '@codecast/web/lib/errorCause';
+import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
 import { settledDeleteNow } from '@codecast/web/store/temporaryDelete';
 import { appAlert } from '@/lib/popups';
 
+type SessionLike = { user_id?: unknown; parent_conversation_id?: unknown; is_subagent?: boolean; is_private?: boolean; team_visibility?: string | null; team_id?: unknown };
 type Translate = ReturnType<typeof useI18n>['t'];
 type Store = Pick<ReturnType<typeof useInboxStore.getState>, 'keepTemporary' | 'deleteTemporaryNow' | 'settleDeleteNow' | 'markTemporary' | 'dismissTemporaryNotice'>;
 
+setTemporaryMarkFailureReporter((e) => appAlert(tActive('Could not make this session temporary'), temporaryErrorText(e)));
+
 const fail = (t: Translate) => (e: unknown) => {
-  if (!isParkedDispatchError(e)) appAlert(t('Could not change this session'), serverErrorText(e));
+  if (!isParkedDispatchError(e)) appAlert(t('Could not change this session'), temporaryErrorText(e, t));
 };
 
 export function keepSession(t: Translate, id: string, store: Store = useInboxStore.getState()) {
@@ -30,24 +37,24 @@ export function dismissNotice(t: Translate, id: string, store: Store = useInboxS
 }
 
 /** Delete now behind its confirm: nothing is written until the destructive button is pressed. */
-export function confirmDeleteNow(t: Translate, id: string, title: string, store: Store = useInboxStore.getState()) {
+export function confirmDeleteNow(t: Translate, id: string, title: string, store: Store = useInboxStore.getState(), onDeleted?: () => void) {
   appAlert(
     t('Delete this session now?'),
     t('"{title}" is hidden at once and its messages are deleted in a day. Keep works until then.', { title: title || t('Untitled session') }),
     [
       { text: t('Cancel'), style: 'cancel' },
-      { text: t('Delete now'), style: 'destructive', onPress: () => { void settledDeleteNow(store, id).catch(fail(t)); } },
+      { text: t('Delete now'), style: 'destructive', onPress: () => { void settledDeleteNow(store, id).then((outcome) => { if (outcome?.status !== 'permanent') onDeleted?.(); }, fail(t)); } },
     ],
   );
 }
 
-/** Whether a session can be made temporary from its menu: the person's own, a real conversation, not a subagent. */
-export function canMakeTemporary(id: string, hasRow: boolean, session: { user_id?: unknown; parent_conversation_id?: unknown; is_subagent?: boolean } | undefined, me: unknown): boolean {
-  return !!session && !hasRow && isConvexId(id) && !!me && String(me) === String(session.user_id ?? '') && !session.parent_conversation_id && !session.is_subagent;
+/** Whether a session can be made temporary from its menu: the person's own, a real conversation, not a subagent, and one the team cannot read (the server refuses the rest). */
+export function canMakeTemporary(id: string, hasRow: boolean, session: SessionLike | undefined, me: unknown): boolean {
+  return !!session && !hasRow && isConvexId(id) && !!me && String(me) === String(session.user_id ?? '') && !session.parent_conversation_id && !session.is_subagent && isPrivateForTemporary(session);
 }
 
 /** The More-actions rows of a session's lifecycle: Make temporary for an ordinary one, Keep this session for a temporary one. */
-export function useTemporaryRows(conversationId: string | null | undefined, session: { user_id?: unknown; parent_conversation_id?: unknown; is_subagent?: boolean } | undefined) {
+export function useTemporaryRows(conversationId: string | null | undefined, session: SessionLike | undefined) {
   const { t } = useI18n();
   const id = conversationId ?? '';
   const row = useInboxStore((s) => (id ? s.temporarySessions?.[id] : undefined));

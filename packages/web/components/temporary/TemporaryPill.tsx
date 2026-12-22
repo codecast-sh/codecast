@@ -10,7 +10,7 @@ import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { settledDeleteNow } from "../../store/temporaryDelete";
 import { useT } from "../../hooks/useI18n";
 import { useTemporaryMark } from "../../hooks/useTemporarySessions";
-import { serverErrorText } from "../../lib/errorCause";
+import { temporaryErrorText } from "../../lib/temporaryErrors";
 import { deleteTemporaryLedger } from "../consequential/temporaryLedgers";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
@@ -22,7 +22,7 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
   const mark = useTemporaryMark(conversationId);
   const [reviewing, setReviewing] = useState(false);
   if (!mark || mark.row.phase !== "active") return null;
-  const fail = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(serverErrorText(e)); };
+  const fail = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); };
   const store = useInboxStore.getState;
   return (
     <>

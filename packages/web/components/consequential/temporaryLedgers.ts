@@ -6,12 +6,12 @@ import type { SwitchLedger } from "./ConsequentialSwitch";
 export function deleteTemporaryLedger(t: TranslateFn, r: { title: string; messages: number; agentRunning?: boolean }): SwitchLedger {
   return {
     name: t("Delete temporary session"),
-    subject: r.title,
+    subject: r.title || t("This session"),
     shift: null,
-    figures: [{ value: String(r.messages), label: t("messages"), tone: "warn" }],
+    figures: [{ value: String(r.messages), label: t("{count, plural, one {message} other {messages}}", { count: r.messages }), tone: "warn" }],
     rows: [
       { k: t("Hidden"), v: t("At once, on every device") },
-      { k: t("Rows deleted"), v: t("In 24 hours"), tone: "warn" },
+      { k: t("Messages deleted"), v: t("In 24 hours"), tone: "warn" },
       { k: t("Undo"), v: t("Keep it from Recently expired") },
       // Only a session whose agent is running now has anything to stop: for any other the line would say what is not so.
       ...(r.agentRunning ? [{ k: t("Agent"), v: t("Must be stopped"), tone: "warn" as const }] : []),
