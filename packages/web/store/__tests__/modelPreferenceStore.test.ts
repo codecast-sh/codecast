@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
+import { AGENT_MODEL_CONFIG, listedModels } from "@codecast/shared/contracts";
+import { applyModelPreference, modelStepOp } from "@codecast/shared/contracts/modelPreferences";
 import { outboxCoalesceKeyFor } from "../mutativeMiddleware";
 import { makeDispatchBinding } from "../../lib/dispatchBinding";
 
@@ -122,6 +124,22 @@ describe("setModelPreference", () => {
     push({ claude: { starred: ["opus", "sonnet"], hidden: ["haiku"] } });
     expect(prefs().claude).toEqual({ starred: ["opus", "sonnet"], hidden: ["haiku"] });
     expect(idle()).toBe(true);
+  });
+
+  it("Move down on the last starred row, through the store action, reads as it was asked (the review's steps)", () => {
+    const list = () => applyModelPreference(listedModels(AGENT_MODEL_CONFIG.claude), prefs()?.claude).listed.map((m) => m.key).filter((k) => k !== "default");
+    const step = (key: string, dir: 1 | -1) => {
+      const op = modelStepOp(prefs()?.claude, list(), key, dir);
+      expect(op).toBeDefined();
+      useInboxStore.getState().setModelPreference("claude", op!);
+    };
+    step("opus", -1);
+    useInboxStore.getState().setModelPreference("claude", star("sonnet"));
+    useInboxStore.getState().setModelPreference("claude", star("haiku"));
+    expect(list()).toEqual(["sonnet", "haiku", "opus", "fable"]);
+    step("sonnet", 1);
+    expect(list()).toEqual(["haiku", "sonnet", "opus", "fable"]);
+    expect(modelStepOp(prefs().claude, list(), "sonnet", 1)).toBeUndefined();
   });
 
   it("an operation a full list refuses leaves the row alone and the server's refusal still reaches the store", async () => {

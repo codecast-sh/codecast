@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { AGENT_MODEL_CONFIG } from "./agentClients";
+import { AGENT_MODEL_CONFIG, listedModels } from "./agentClients";
 import { featuredModelsFor, launchRailOptions, liveRailOptions, modelInventoryIds, modelRail } from "./modelRail";
 import {
   MAX_MODEL_PREFERENCE_IDS,
@@ -312,8 +312,8 @@ describe("applying an operation to a stored preference", () => {
 
 describe("the client's move and step operations", () => {
   it("a move names the key, where it goes and the keys the person saw", () => {
-    expect(modelMoveOp(undefined, ["a", "b", "c"], "c", "a")).toEqual({ op: "move", key: "c", before: "a", shown: ["a", "b", "c"] });
-    expect(modelMoveOp(undefined, ["a", "b", "c"], "a", null)).toEqual({ op: "move", key: "a", before: null, shown: ["a", "b", "c"] });
+    expect(modelMoveOp(undefined, ["a", "b", "c"], "c", "a")).toEqual({ op: "move", key: "c", before: "a", shown: ["a", "b", "c"], after: null });
+    expect(modelMoveOp(undefined, ["a", "b", "c"], "a", null)).toEqual({ op: "move", key: "a", before: null, shown: ["a", "b", "c"], after: "c" });
   });
 
   it("does nothing when a move changes nothing", () => {
@@ -339,5 +339,163 @@ describe("the client's move and step operations", () => {
     expect(run(undefined, modelStepOp(undefined, shown, "b", 1)!)?.order).toEqual(["a", "c", "b"]);
     expect(modelStepOp(undefined, shown, "a", -1)).toBeUndefined();
     expect(modelStepOp(undefined, shown, "c", 1)).toBeUndefined();
+  });
+});
+
+// What the list reads for a client: the rows the picker draws without "default".
+const readList = (agent: string, pref: ClientModelPreference | undefined) =>
+  keys(applyModelPreference(listedModels(AGENT_MODEL_CONFIG[agent]), pref).listed).filter((k) => k !== "default");
+// The list after dragging `key` before `beforeKey` (null: last), worked out from the list alone.
+const expectedAfter = (shown: string[], key: string, beforeKey: string | null) => {
+  const rest = shown.filter((k) => k !== key);
+  const at = beforeKey === null ? rest.length : rest.indexOf(beforeKey);
+  return [...rest.slice(0, at), key, ...rest.slice(at)];
+};
+
+describe("a move does what the list showed", () => {
+  it("moving a starred model down, with the model above it moved earlier (the review's steps)", () => {
+    let pref: ClientModelPreference | undefined;
+    const apply = (op: ModelPreferenceOp | undefined) => { expect(op).toBeDefined(); pref = applyModelPreferenceOp(pref, op!); };
+    // Opus up once, then star Sonnet and Haiku.
+    apply(modelStepOp(pref, readList("claude", pref), "opus", -1));
+    expect(readList("claude", pref)).toEqual(["opus", "fable", "sonnet", "haiku"]);
+    apply(star("sonnet"));
+    apply(star("haiku"));
+    expect(readList("claude", pref)).toEqual(["sonnet", "haiku", "opus", "fable"]);
+    // Down puts Sonnet below Haiku, however many times it is pressed after that nothing is left to move.
+    apply(modelStepOp(pref, readList("claude", pref), "sonnet", 1));
+    expect(readList("claude", pref)).toEqual(["haiku", "sonnet", "opus", "fable"]);
+    expect(modelStepOp(pref, readList("claude", pref), "sonnet", 1)).toBeUndefined();
+  });
+
+  it("the operation names the row above the new place, and a client that sends only `before` still works", () => {
+    const op = modelMoveOp({ starred: ["a", "b"] }, ["a", "b", "c"], "a", "c") as Extract<ModelPreferenceOp, { op: "move" }>;
+    expect(op.after).toBe("b");
+    const old = { op: "move", key: "a", before: "b", shown: ["a", "b", "c"] } as ModelPreferenceOp;
+    expect(applyModelPreferenceOp(undefined, old)?.order).toEqual(["a", "b", "c"]);
+    expect(applyModelPreferenceOp(undefined, { ...old, before: null } as ModelPreferenceOp)?.order).toEqual(["b", "c", "a"]);
+    expect(() => validateModelPreferenceOp({ ...op, after: "zzz" })).toThrow(/did not show/);
+    expect(() => validateModelPreferenceOp({ ...op, after: "a" })).toThrow(/did not show/);
+    expect(() => validateModelPreferenceOp({ ...op, after: "x y" })).toThrow(/no model key/);
+  });
+
+  it("the first and the last row of each group, up and down, drag to the group's ends", () => {
+    const pref = { starred: ["s1", "s2"], order: ["s1", "s2", "u1", "u2", "u3"] };
+    const shown = ["s1", "s2", "u1", "u2", "u3"];
+    const after = (op: ModelPreferenceOp | undefined) => { expect(op).toBeDefined(); return readCustom(applyModelPreferenceOp(pref, op!), shown); };
+    expect(after(modelStepOp(pref, shown, "s1", 1))).toEqual(["s2", "s1", "u1", "u2", "u3"]);
+    expect(modelStepOp(pref, shown, "s2", 1)).toBeUndefined();
+    expect(modelStepOp(pref, shown, "u1", -1)).toBeUndefined();
+    expect(modelStepOp(pref, shown, "u3", 1)).toBeUndefined();
+    expect(after(modelStepOp(pref, shown, "u1", 1))).toEqual(["s1", "s2", "u2", "u1", "u3"]);
+    // Dragged to the end of its own group (before the first row of the next one, or last).
+    expect(after(modelMoveOp(pref, shown, "s1", "u1"))).toEqual(["s2", "s1", "u1", "u2", "u3"]);
+    expect(after(modelMoveOp(pref, shown, "u1", null))).toEqual(["s1", "s2", "u2", "u3", "u1"]);
+    expect(after(modelMoveOp(pref, shown, "u3", "u1"))).toEqual(["s1", "s2", "u3", "u1", "u2"]);
+    expect(after(modelMoveOp(pref, shown, "s2", "s1"))).toEqual(["s2", "s1", "u1", "u2", "u3"]);
+  });
+
+  // The order the list reads in for keys the pref knows, with the stars first, as applyModelPreference draws it.
+  function readCustom(pref: ClientModelPreference | undefined, shown: string[]) {
+    return keys(applyModelPreference(shown.map((key) => ({ key })) as any, pref).listed);
+  }
+
+  it("a few thousand seeded moves on every client's list always read the way they were asked", () => {
+    let seed = 20261222;
+    const rand = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n);
+    };
+    let moves = 0;
+    let refused = 0;
+    for (const agent of Object.keys(AGENT_MODEL_CONFIG)) {
+      const all = readList(agent, undefined);
+      if (all.length < 2) continue;
+      let pref: ClientModelPreference | undefined;
+      for (let i = 0; i < 4000; i++) {
+        const shown = readList(agent, pref);
+        const pick = () => all[rand(all.length)];
+        const roll = rand(10);
+        if (roll < 2) { pref = applyModelPreferenceOp(pref, star(pick())); continue; }
+        if (roll === 2) { pref = applyModelPreferenceOp(pref, unstar(pick())); continue; }
+        if (roll === 3) { pref = applyModelPreferenceOp(pref, hide(pick())); continue; }
+        if (roll === 4 || roll === 5) { pref = applyModelPreferenceOp(pref, show(pick())); continue; }
+        if (shown.length < 2) continue;
+        const key = shown[rand(shown.length)];
+        const step = roll < 8;
+        const dir = rand(2) ? 1 : -1;
+        const before = rand(shown.length + 1);
+        const beforeKey = before === shown.length ? null : shown[before];
+        const op = step ? modelStepOp(pref, shown, key, dir as 1 | -1) : modelMoveOp(pref, shown, key, beforeKey);
+        const starred = new Set(pref?.starred ?? []);
+        if (!op) {
+          // Refused only where nothing would change, or where the move would cross the line under the starred rows.
+          const at = shown.indexOf(key);
+          const want = step ? (dir === 1 ? expectedAfter(shown, key, shown[at + 2] ?? null) : expectedAfter(shown, key, shown[at - 1])) : expectedAfter(shown, key, beforeKey);
+          const same = (!step && beforeKey === key) || want.every((k, j) => k === shown[j]) || (step && (dir === 1 ? at === shown.length - 1 : at === 0));
+          const crosses = want.some((k, j) => j > 0 && starred.has(k) && !starred.has(want[j - 1]));
+          expect(same || crosses).toBe(true);
+          refused++;
+          continue;
+        }
+        const at = shown.indexOf(key);
+        const want = op.op === "move"
+          ? expectedAfter(shown, key, op.before)
+          : shown;
+        pref = applyModelPreferenceOp(pref, op);
+        expect(readList(agent, pref)).toEqual(want);
+        // Stepping moves one place exactly.
+        if (step) expect(want.indexOf(key)).toBe(at + dir);
+        moves++;
+      }
+    }
+    expect(moves).toBeGreaterThan(3000);
+    expect(refused).toBeGreaterThan(100);
+  });
+
+  it("two devices with old copies, moves among their operations, lose nothing (seeded)", () => {
+    let seed = 7;
+    const rand = (n: number) => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return Math.floor((seed / 4294967296) * n);
+    };
+    const agent = "claude";
+    const all = readList(agent, undefined);
+    for (let round = 0; round < 60; round++) {
+      let server: ClientModelPreference | undefined;
+      const copies: Array<ClientModelPreference | undefined> = [undefined, undefined];
+      // Each device owns the models at its parity: the last thing it did to one is what the server must hold.
+      const last = new Map<string, "star" | "hide" | "none">();
+      const moved = new Set<string>();
+      for (let i = 0; i < 40; i++) {
+        const d = rand(2);
+        if (rand(5) === 0) copies[d] = server;
+        const mine = all.filter((_, j) => j % 2 === d);
+        const key = mine[rand(mine.length)];
+        const shown = readList(agent, copies[d]);
+        const roll = rand(6);
+        let op: ModelPreferenceOp | undefined;
+        if (roll === 0) op = star(key);
+        else if (roll === 1) op = hide(key);
+        else if (roll === 2) op = unstar(key);
+        else if (roll === 3) op = show(key);
+        else if (shown.includes(key)) op = modelStepOp(copies[d], shown, key, rand(2) ? 1 : -1);
+        if (!op) continue;
+        copies[d] = applyModelPreferenceOp(copies[d], op);
+        server = applyModelPreferenceOp(server, op);
+        if (op.op === "star") last.set(key, "star");
+        else if (op.op === "hide") last.set(key, "hide");
+        else if (op.op === "unstar" && last.get(key) === "star") last.set(key, "none");
+        else if (op.op === "show" && last.get(key) === "hide") last.set(key, "none");
+        else if (op.op === "move") moved.add(key);
+      }
+      for (const [key, what] of last) {
+        expect(!!server?.starred?.includes(key)).toBe(what === "star");
+        expect(!!server?.hidden?.includes(key)).toBe(what === "hide");
+      }
+      for (const key of moved) expect(server?.order).toContain(key);
+    }
   });
 });

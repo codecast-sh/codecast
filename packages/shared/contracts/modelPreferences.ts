@@ -138,11 +138,18 @@ function compact(pref: ClientModelPreference): ClientModelPreference | undefined
  * change nothing). There is no toggle: a replayed toggle flips its result.
  *
  * A move carries the keys the person saw (`shown`, the picker's order without
- * "default"), because only the client knows the catalog order.
+ * "default"), because only the client knows the catalog order. It names where
+ * the model went twice: `before`, the row it now sits above (null: last), and
+ * `after`, the row of its own group (starred or not) it now sits below, null
+ * when it leads its group. `after` wins when it is a key, since a model dropped
+ * at the end of its group has a `before` on the other side of the star line,
+ * and "right before" that row stores a place the list does not show. A model
+ * that leads its group has the first row of that group as `before`. An older
+ * client sends `before` alone and gets the old rule.
  */
 export type ModelPreferenceOp =
   | { op: "star" | "unstar" | "hide" | "show"; key: string }
-  | { op: "move"; key: string; before: string | null; shown: string[] };
+  | { op: "move"; key: string; before: string | null; shown: string[]; after?: string | null };
 
 const OP_NAMES = ["star", "unstar", "hide", "show", "move"] as const;
 
@@ -156,13 +163,14 @@ export function validateModelPreferenceOp(input: unknown): ModelPreferenceOp {
     for (const k of Object.keys(raw)) if (k !== "op" && k !== "key") throw new Error(`Unknown model preference operation field: ${k}`);
     return { op: raw.op as "star", key: raw.key };
   }
-  for (const k of Object.keys(raw)) if (!["op", "key", "before", "shown"].includes(k)) throw new Error(`Unknown model preference operation field: ${k}`);
+  for (const k of Object.keys(raw)) if (!["op", "key", "before", "shown", "after"].includes(k)) throw new Error(`Unknown model preference operation field: ${k}`);
+  if (raw.after !== undefined && raw.after !== null && !isModelPreferenceId(raw.after)) throw new Error("Model preference move names no model key to go after");
   if (raw.before !== null && !isModelPreferenceId(raw.before)) throw new Error("Model preference move names no model key to go before");
   const shown = raw.shown;
   if (!Array.isArray(shown) || shown.length > MAX_MODEL_PREFERENCE_IDS) throw new Error(`Model preference move shows more than ${MAX_MODEL_PREFERENCE_IDS} ids`);
   if (!shown.every(isModelPreferenceId) || new Set(shown).size !== shown.length) throw new Error("Model preference move shows ids that are no model keys, or repeats one");
-  if (!shown.includes(raw.key) || (raw.before !== null && !shown.includes(raw.before))) throw new Error("Model preference move names a model it did not show");
-  return { op: "move", key: raw.key, before: raw.before as string | null, shown: [...shown] };
+  if (!shown.includes(raw.key) || (raw.before !== null && !shown.includes(raw.before)) || (typeof raw.after === "string" && (raw.after === raw.key || !shown.includes(raw.after)))) throw new Error("Model preference move names a model it did not show");
+  return { op: "move", key: raw.key, before: raw.before as string | null, shown: [...shown], ...(raw.after !== undefined ? { after: raw.after as string | null } : {}) };
 }
 
 /** Where `key` goes in the stored order: the shown keys the order lacks join it
@@ -204,8 +212,11 @@ export function applyModelPreferenceOp(pref: ClientModelPreference | undefined, 
   if (op.op === "show") return compact({ ...pref, hidden: without(pref?.hidden, key) });
   if (op.op !== "move") return pref;
   const order = orderWith(pref?.order ?? [], op.shown).filter((k) => k !== key);
+  // Right below the row the person saw above the new place, else right above the one below it.
+  const below = typeof op.after === "string" ? order.indexOf(op.after) : -1;
   const at = op.before === null ? -1 : order.indexOf(op.before);
-  if (at >= 0) order.splice(at, 0, key);
+  if (below >= 0) order.splice(below + 1, 0, key);
+  else if (at >= 0) order.splice(at, 0, key);
   else {
     // Last among the shown: right after the last shown key that is not this one.
     const lastShown = [...op.shown].reverse().find((k) => k !== key);
@@ -240,7 +251,10 @@ export function modelMoveOp(
   const at = beforeKey === null ? -1 : rest.indexOf(beforeKey);
   const next = at < 0 ? [...rest, key] : [...rest.slice(0, at), key, ...rest.slice(at)];
   if (next.every((k, i) => k === shown[i])) return undefined;
-  return { op: "move", key, before: beforeKey, shown: [...shown] };
+  // The row above the new place, when it is of the model's own group: "right below" a row of the other group
+  // would put a starred model under the line or an unstarred one above it.
+  const above = next[next.indexOf(key) - 1];
+  return { op: "move", key, before: beforeKey, shown: [...shown], after: above !== undefined && starred.has(above) === starred.has(key) ? above : null };
 }
 
 /** One step up (-1) or down (1) in the shown list: the keyboard path of a drag. */
