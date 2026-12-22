@@ -7,6 +7,8 @@ import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api } from "./_generated/api";
 import { allModules } from "./testModules.testkit";
+import { READ_ALOUD_CHUNKS_PER_DAY } from "./dictation";
+import { rateLimitShardKey, rateLimitShards } from "./rateLimit";
 import { vendorUncoveredMessage } from "@codecast/shared/contracts/vendorCoverage";
 
 const realFetch = globalThis.fetch;
@@ -189,5 +191,48 @@ describe("speakMessage", () => {
     respond = () => new Response(new Uint8Array([]), { status: 200 });
     const { ids, as } = await setup({ mode: "on" });
     expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.reply, chunk: 0 })).toMatchObject({ ok: false, reason: "failed" });
+  });
+});
+
+describe("the day's allowance", () => {
+  /** Every counter row of the person's allowance, as the limiter keeps them. */
+  const counts = (t: ReturnType<typeof convexTest>, user: string) =>
+    t.run(async (ctx) => {
+      const rows = await ctx.db.query("rate_limits").collect();
+      return rows.filter((r) => String(r.user_id) === user && r.endpoint.startsWith("readAloud.chunk")).reduce((n, r) => n + r.request_count, 0);
+    });
+
+  /** Fill every counter of the person's allowance to its share, so the next chunk is the first over. */
+  const useUpAllowance = (t: ReturnType<typeof convexTest>, user: string) =>
+    t.run(async (ctx) => {
+      const shards = rateLimitShards(READ_ALOUD_CHUNKS_PER_DAY);
+      for (let i = 0; i < shards; i++) {
+        await ctx.db.insert("rate_limits", { user_id: user as any, endpoint: rateLimitShardKey("readAloud.chunk", i), window_start: Date.now(), request_count: Math.ceil(READ_ALOUD_CHUNKS_PER_DAY / shards) });
+      }
+    });
+
+  test("each chunk spoken counts, and only a chunk that reaches the vendor", async () => {
+    const { t, ids, as } = await setup({ mode: "on" });
+    await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.long, chunk: 0 });
+    await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.long, chunk: 1 });
+    expect(await counts(t, ids.ann)).toBe(2);
+    // Refused for other reasons: the stranger's reply, a message with no prose, a chunk that is not there.
+    await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.bobsReply, chunk: 0 });
+    await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.codeOnly, chunk: 0 });
+    expect(await counts(t, ids.ann)).toBe(2);
+  });
+
+  test("past the allowance the vendor is not called and the line says why", async () => {
+    const { t, ids, as } = await setup({ mode: "on" });
+    await useUpAllowance(t, ids.ann);
+    const res = await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.reply, chunk: 0 });
+    expect(res).toMatchObject({ ok: false, reason: "limited", error: "Read aloud limit reached for today" });
+    expect(posted).toHaveLength(0);
+  });
+
+  test("one person's allowance is not another's", async () => {
+    const { t, ids, as } = await setup({ mode: "on" });
+    await useUpAllowance(t, ids.bob);
+    expect(await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.reply, chunk: 0 })).toMatchObject({ ok: true });
   });
 });
