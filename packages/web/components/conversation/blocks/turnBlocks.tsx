@@ -25,6 +25,7 @@ import { toast } from "sonner";
 import { InlineDiff, MessageIdentityProvider } from "../../InlineDiff";
 import { MessageReview } from "../../MessageReview";
 import { TOOLBAR_BTN, TOOLBAR_BTN_BASE, TOOLBAR_SHELL } from "../toolbarStyles";
+import { ReadAloudButton, ReadAloudMenuItem } from "../../readAloud/ReadAloudButton";
 import { isBackgroundBashToolCall } from "../../monitorRows";
 import { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { copyToClipboard } from "../../../lib/utils";
@@ -1373,6 +1374,7 @@ function AssistantBlockImpl({
           <>
             <CtxItem icon={CopyIcon} onSelect={handleCopy}>Copy message</CtxItem>
             <CtxItem icon={Link2} onSelect={handleCopyLink}>Copy link to message</CtxItem>
+            <ReadAloudMenuItem conversationId={conversationId?.toString()} messageId={messageId} content={content} />
             {chatOn && <CtxItem icon={Forward} onSelect={handleForwardToChat}>Send to chat…</CtxItem>}
             <CtxItem icon={BookmarkIcon} onSelect={handleToggleBookmark}>
               {isBookmarked ? "Remove bookmark" : "Bookmark message"}
@@ -1426,6 +1428,7 @@ function AssistantBlockImpl({
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
             </svg>
           </button>
+          <ReadAloudButton conversationId={conversationId?.toString()} messageId={messageId} content={content} />
           {commentsEnabled && (
             <button
               onClick={() => useInboxStore.getState().openCommentThread(messageId)}
