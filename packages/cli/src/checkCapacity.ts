@@ -391,6 +391,12 @@ export function runningColdBuilds(live = listWatchers()): Array<number | null> {
 
 export const queueDir = (): string => path.join(checkHome(), "queue");
 const BEHIND_CHECK_MS = 5_000;
+/**
+ * How long one try for capacity.lock lasts before the ask lets go of its program's start.lock and tries again. With the
+ * longest start (5 s for the old job, 30 s for the new watcher) it stays under the 75 s another ask for the same
+ * program waits for that start.lock.
+ */
+const CAPACITY_TRY_MS = 15_000;
 /** The longest an ask waits in the queue before it exits 75 (ask again; it keeps its place for QUEUE_PLACE_MS). */
 export const QUEUE_WAIT_MS = 3 * 60_000;
 
@@ -513,7 +519,7 @@ export async function startWhenSlotFrees(
   target: CheckProject,
   root: string,
   opts: {
-    start: WatcherStarter; note: (line: string) => void; kill: (pid: number) => void; maxWatchers?: number; deadline: number; protect?: ReadonlySet<string>; queueWaitMs?: number;
+    start: WatcherStarter; note: (line: string) => void; kill: (pid: number) => void; maxWatchers?: number; deadline: number; protect?: ReadonlySet<string>; queueWaitMs?: number; capacityTryMs?: number;
     /** Whether what `start` started is up; by default, a live watcher in the state file. A bun run (checkBun.ts) can finish before an ask sees it live. */
     isUp?: () => boolean;
     /** The line noted on starting, in place of the watcher's. */
@@ -554,12 +560,41 @@ export async function startWhenSlotFrees(
   /** As the first in line: the machine could not hold this project even with every watcher stopped. */
   let short: MemoryFloor | null = null;
   const queuedSince = Date.now();
+  /** Why this ask's last try could not take a lock other asks were using; null when it took them. */
+  let lockedOut: string | null = null;
+  // Another ask having a lock is one more thing to wait in line for, up to the queue's deadline. One start after another
+  // on a loaded host kept capacity.lock past a single 60 s wait, and that ended a landing (ct-116828). A lock file that
+  // cannot be created at all ends the ask at once.
+  const lockInQueue = async (file: string, describe: string, waitMs: number): Promise<(() => void) | null> => {
+    try {
+      return await lockFor(file, { describe, waitMs });
+    } catch (err) {
+      if (!(err instanceof CheckFailure) || err.kind !== "locked") throw err;
+      lockedOut = err.message;
+      return null;
+    }
+  };
+  const endPastDeadline = () => {
+    if (Date.now() <= queueDeadline) return;
+    const waited = Math.round((Date.now() - queuedSince) / 1000);
+    if (short) throw new CheckFailure(`this machine could not check ${project}: after ${waited}s in the queue, ${floorWords(project, short)}`, "no-room");
+    const why = lockedOut ? `other asks kept the lock it needs to start (${lockedOut})`
+      : coldRunning ? `${coldRunning} ${slots}${coldRunning === 1 ? " is" : "s are"} still running (${coldCap} at a time on this machine)`
+      : bunShort ? "the machine has not had the memory it needs free beside the bun check runs in flight"
+      : `the live watchers hold passes someone is waiting on or were asked in the last ${RECENT_ASK_MS / 60_000} min`;
+    throw new CheckFailure(`the ${project} typecheck is still queued after ${waited}s: ${why}`, "busy", { live: liveWords(listWatchers()) });
+  };
   try {
     for (;;) {
       // Every wait inside the queue is bounded by the queue's own deadline, so it answers on time.
       const left = () => Math.max(1_000, queueDeadline - Date.now());
       short = null;
-      const release = await lockFor(path.join(dir, "start.lock"), { describe: `cast check ${project}`, waitMs: left() });
+      lockedOut = null;
+      const release = await lockInQueue(path.join(dir, "start.lock"), `cast check ${project}`, left());
+      if (!release) {
+        endPastDeadline();
+        continue;
+      }
       try {
         const state = readWatchState(dir);
         if (state && isPidAlive(state.pid)) {
@@ -596,8 +631,10 @@ export async function startWhenSlotFrees(
           return makeRoom(withHeadNeed(capacity(), machineCapacity(head.root, head.project).needBytes ?? 0), () => {}, Date.now(), opts.protect, false) !== null;
         };
         if (ahead === 0 || (ahead > 0 && fitsBehind())) {
-          const releaseCapacity = await lockFor(path.join(checkHome(), "capacity.lock"), { describe: "cast check watcher start", waitMs: Math.min(60_000, left()) });
-          try {
+          // Held until the new watcher is up: other asks count it by the state file it writes then, and one that looked
+          // sooner would take the same slot and the same memory.
+          const releaseCapacity = await lockInQueue(path.join(checkHome(), "capacity.lock"), "cast check watcher start", Math.min(opts.capacityTryMs ?? CAPACITY_TRY_MS, left()));
+          if (releaseCapacity) try {
             // The order again, under the lock every start takes: ranks.json may have changed since the read above, and
             // two asks that each read themselves first in line must not both start as the first.
             queue = listQueue();
@@ -634,8 +671,8 @@ export async function startWhenSlotFrees(
             releaseCapacity();
           }
         }
-        if (`${ahead}:${coldRunning}:${bunShort}:${!!short}` !== lastNote) {
-          lastNote = `${ahead}:${coldRunning}:${bunShort}:${!!short}`;
+        if (`${ahead}:${coldRunning}:${bunShort}:${!!short}:${!!lockedOut}` !== lastNote) {
+          lastNote = `${ahead}:${coldRunning}:${bunShort}:${!!short}:${!!lockedOut}`;
           const live = listWatchers();
           const busy = live.map((w) => w.project).join(", ");
           if (ahead !== 0) cap = capacity();
@@ -643,7 +680,9 @@ export async function startWhenSlotFrees(
           // Name what actually blocks it: every slot taken, or memory.
           const room = cap.budgetBytes === undefined || live.length >= cap.maxWatchers ? `the ${cap.maxWatchers} typecheck slot${cap.maxWatchers === 1 ? "" : "s"}` : `typecheck memory (needs ${fmtGb(cap.needBytes ?? 0)} of ${fmtGb(cap.budgetBytes)})`;
           const cold = `waiting for ${coldRunning} ${slots}${coldRunning === 1 ? "" : "s"} to finish (${coldCap} ${opts.bunRun ? "" : `first pass${coldCap === 1 ? "" : "es"} `}at a time on this machine)`;
-          opts.note(short && ahead === 0 && !coldRunning
+          opts.note(lockedOut
+            ? `queued: other asks are starting watchers, one at a time (${lockedOut}); trying again`
+            : short && ahead === 0 && !coldRunning
             ? `queued for memory: ${floorWords(project, short)}; starting when memory frees, or after ${waitWords(queueDeadline - queuedSince)} exiting 2, this machine could not check (cast queue lists them)`
             : bunShort
             ? `queued: the machine has less memory free than the ${project} bun check needs beside the runs in flight; starting when it does (cast queue lists them)`
@@ -658,8 +697,7 @@ export async function startWhenSlotFrees(
       } finally {
         release();
       }
-      if (Date.now() > queueDeadline && short) throw new CheckFailure(`this machine could not check ${project}: after ${Math.round((Date.now() - queuedSince) / 1000)}s in the queue, ${floorWords(project, short)}`, "no-room");
-      if (Date.now() > queueDeadline) throw new CheckFailure(`the ${project} typecheck is still queued after ${Math.round((Date.now() - queuedSince) / 1000)}s: ${coldRunning ? `${coldRunning} ${slots}${coldRunning === 1 ? " is" : "s are"} still running (${coldCap} at a time on this machine)` : bunShort ? "the machine has not had the memory it needs free beside the bun check runs in flight" : `the live watchers hold passes someone is waiting on or were asked in the last ${RECENT_ASK_MS / 60_000} min`}`, "busy", { live: liveWords(listWatchers()) });
+      endPastDeadline();
       await sleep(1_000);
     }
   } finally {
