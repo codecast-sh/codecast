@@ -132,7 +132,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // With no verdict, every project still without one, on a line a script can read: the hint names one kind only.
   const unjudged = code !== 0 && code !== 1 ? unjudgedOf(outcomes) : [];
   if (unjudged.length && !o.json) console.error(`cast: unjudged: ${unjudged.join(" ")}`);
-  // No machine has the memory for these: flow-check.sh asks for minutes, not hours.
+  // No machine could hold these even when empty: flow-check.sh stops rather than wait for room.
   if (nowhere?.unfit) console.error(`cast: no fit: ${unfit.map((x) => x.project).join(" ")}`);
   process.exit(code);
 }

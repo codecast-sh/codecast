@@ -194,7 +194,7 @@ export async function currentCheckHosts(devices: () => Promise<HostDeviceRow[]> 
 }
 
 /**
- * One more host for a machine that has none, or whose every host is full, so its Check has somewhere to send a
+ * One more host for a machine that has none, or whose every host is full or silent, so its Check has somewhere to send a
  * typecheck: none of `have`, the ones it already looked at; a cloud host this same person's
  * account runs (listDevices returns no one else's), saved for checks alone (saveCheckHost). Nobody is watching, so the
  * host must be running already and its SSH already open: nothing is started, rebooted or opened to get in. With no AWS

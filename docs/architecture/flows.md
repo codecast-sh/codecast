@@ -790,7 +790,7 @@ watcher here already has their answer. The watcher here whose pass outlived the
 wait is then stopped, unless that pass ended meanwhile or someone else asked for
 it. A program this machine could not hold even with every watcher stopped waits in
 no line here: it goes to a host at once, while the rest are checked here. A
-machine with no host registered, or whose every host is full, adds one more, one
+machine with no host registered, or whose every host is full or silent, adds one more, one
 at a time until one has room (`adoptForCheck`): another machine of the same person, never a teammate's, that is a running AWS
 host with its SSH already open. Nothing is started, rebooted or opened for it.
 Each is saved for typechecks alone (`~/.codecast/browser/check-hosts.json`), not in
@@ -804,8 +804,8 @@ rather than ending the run (a watcher that died or a missing tool gets one more
 ask only). In codecast's own change flow it waits up to 3 hours
 (`direct_typecheck`), and says so on its station while it does (`cast flow
 waiting`): the run's page shows the wait and the asks so far, and the step's
-output ends with how long it waited. When no machine has the memory at all (more than this one could free, and
-more than each host has free), it stops after 10 minutes instead, with what the program needs beside what each had. When a queue stayed full, the line before
+output ends with how long it waited. The line names what the program needs beside what each
+machine has free. Only when no machine could hold it even when empty does it stop at once, with those numbers. When a queue stayed full, the line before
 the stop's says how many live watchers held it, how many were mid-pass, and how
 many were idle. At its own deadline, short of
 the station's timeout (an hour in the check segment), it stops any ask still running and exits 2 itself, because a

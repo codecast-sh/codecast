@@ -18,9 +18,8 @@
 # still running then is stopped here, since a Verify the runner kills exits
 # 124 and reads as a failed check. Then it ends as 2, and the stop's last line
 # repeats which machines the last ask tried, kept from its stderr as it streams.
-# A program no machine has the memory for (cast check's `cast: no fit:` line: more than this one could free with every
-# watcher stopped, and more than every host has free) is asked for FLOW_CHECK_NOFIT_S only, long enough for a short
-# squeeze to pass: the stop then says what it needs beside what each machine had.
+# A program too big for every machine even when empty (cast check's `cast: no fit:` line) stops it at once, with what it
+# needs beside what each has: no wait mends that. One that is only squeezed out now is waited for.
 # A project that passed stays passed: the tree does not change inside Verify, so
 # the next ask names only the projects still without a verdict. Asking for all of
 # them again let cast check stop this tree's idle watchers that had passed, to
@@ -28,7 +27,6 @@
 # at some point and the hour still ran out (ct-112332).
 wait_s="${FLOW_CHECK_WAIT_S:-3500}"
 pause_s="${FLOW_CHECK_PAUSE_S:-60}"
-nofit_s="${FLOW_CHECK_NOFIT_S:-600}"
 elsewhere=()
 cast check --help 2>/dev/null | grep -q -- "--elsewhere" && elsewhere=(--elsewhere)
 err="$(mktemp "${TMPDIR:-/tmp}/flow-check.XXXXXX")"
@@ -135,17 +133,14 @@ out_of_time() {
 # How long it has waited for room: from the end of the first ask no machine had room for. The run record keeps it (the
 # station's line while it waits, and the last line of its output), so a wait reads as one and not as a slow check.
 waiting_since=""
-# When the asks began to say no machine has the memory at all, while they still do.
-nofit_since=""
 waited() { [ -n "$waiting_since" ] && echo "waited $(((SECONDS - waiting_since) / 60)) min for a machine with room to typecheck ($tries asks)"; }
 # The line on the run's page while it waits. Asked for by the flow (FLOW_CHECK_STATION), and never worth failing over:
 # an older cast has no such command. In the foreground, so none lands after the station has ended.
 say_waiting() {
   [ -n "${FLOW_CHECK_STATION:-}" ] || return 0
-  local for_s=$wait_s
-  [ -n "$nofit_since" ] && for_s=$((nofit_since - began + nofit_s))
+  local machines="${tried#no machine could check }"
   # shellcheck disable=SC2086
-  cast flow waiting $FLOW_CHECK_STATION "Waiting for a machine with room to typecheck: none after $(((SECONDS - began) / 60)) min and $tries ask$([ "$tries" -eq 1 ] || echo s); it asks for up to $((for_s / 60)) min" >/dev/null 2>&1 || true
+  cast flow waiting $FLOW_CHECK_STATION "Waiting for a machine with room to typecheck: none after $(((SECONDS - began) / 60)) min and $tries ask$([ "$tries" -eq 1 ] || echo s); it asks for up to $((wait_s / 60)) min${tried:+. ${machines%%. *}}" >/dev/null 2>&1 || true
 }
 
 tries=1
@@ -172,12 +167,7 @@ while :; do
       echo "flow-check: cast check exited 70 with no verdict; asking once more" >&2
     fi
   elif no_room_yet "$code"; then
-    if grep -q '^cast: no fit: ' "$err"; then
-      [ -n "$nofit_since" ] || nofit_since=$SECONDS
-      [ $((SECONDS - nofit_since + pause_s)) -ge "$nofit_s" ] && out_of_time
-    else
-      nofit_since=""
-    fi
+    grep -q '^cast: no fit: ' "$err" && out_of_time
     [ "$(left)" -le "$pause_s" ] && out_of_time
     echo "flow-check: cast check exited $code with no verdict (no room yet); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
     [ -n "$waiting_since" ] || waiting_since=$SECONDS

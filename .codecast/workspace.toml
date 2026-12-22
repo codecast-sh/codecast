@@ -66,8 +66,8 @@ memory_gb = 12
 # 3 hours codecast's change flow gives it) it stops any ask still running and exits 2, which Check stops
 # as "Not checked here" (line-profile.md LP4), naming every machine tried. So
 # Check never hands a session a failure with no type error in it, and a full
-# machine waits rather than ending the run. A program no machine has the memory
-# for at all stops it after 10 minutes, with the memory needed and free.
+# machine waits rather than ending the run. A program too big
+# for every machine even when empty stops it at once, with the memory it needs.
 [verify]
 command = "bash scripts/flow-check.sh"
 

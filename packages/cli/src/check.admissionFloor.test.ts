@@ -156,7 +156,7 @@ describe("an ask on a machine short of memory (this machine's own capacity, memo
     for (const p of warm(5)) recordPeak(root, "cli", { ...p, root });
     for (const p of warm(3)) recordPeak(root, "web", { ...p, root });
     const cli = { name: "cli", tsconfig: "x" };
-    expect(shortHere(root, cli)).toEqual({ needBytes: 5 * GB, roomBytes: 4.7 * GB });
+    expect(shortHere(root, cli)).toEqual({ needBytes: 5 * GB, roomBytes: 4.7 * GB, wholeBytes: 14 * GB });
     expect(shortHere(root, { name: "web", tsconfig: "x" })).toBeNull();
     writeWatchState(watchDir(root, "cli"), { pid: process.pid, project: "cli", tsconfig: "x", root, startedAt: 1, inProgress: true });
     expect(shortHere(root, cli)).toBeNull();
