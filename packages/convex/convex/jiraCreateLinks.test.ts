@@ -123,6 +123,18 @@ describe("a task created in Jira from here", () => {
   });
 });
 
+describe("the first read of a task made here as open", () => {
+  test("applies a status moved in Jira before it, which the link's stamp must not hide", async () => {
+    const { w, a, id, create } = await made("open");
+    const j = jira();
+    await create();
+    j.state.status = { id: "9", name: "Done", statusCategory: { key: "done" } };
+    setSystemTime(Date.now() + 10 * 60_000);
+    for (let i = 0; i < 3; i++) await w.apply(a.source, issue({}, { summary: "Ship it", status: j.state.status, updated: jt(Date.now()) }));
+    expect((await w.task(id)).status).toBe("done");
+  });
+});
+
 describe("a write of a new task that is refused for a while", () => {
   test("the status set at create survives a 429 and the comment read after it, and the retry moves it", async () => {
     const { w, a, id, create } = await made();

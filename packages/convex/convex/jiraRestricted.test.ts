@@ -387,6 +387,21 @@ describe("an issue that moved to another project and got a level", () => {
     expect([now.title, now.external.gone, now.external.restricted]).toEqual([restrictedTitle("ENG-7"), true, true]);
   });
 
+  test("a reconcile dates the level by the update time Jira gives the issue, so a read before it cannot take it back", async () => {
+    const { w, row } = await held();
+    const at = Date.now() + 30_000;
+    const asked: string[][] = [];
+    globalThis.fetch = fakeJira(alive((c) => {
+      if (!c.path.endsWith("/search/jql")) return undefined;
+      if (!String(c.body.jql).includes("project !=")) return { body: { issues: [], isLast: true } };
+      asked.push(c.body.fields);
+      return { body: { issues: [issue({}, { project: { id: "10099", key: "HR" }, security: LEVEL, updated: jt(at) })], isLast: true } };
+    })).fetch;
+    await w.t.action(internal.issueSync.reconcileSources, {});
+    expect(asked[0]).toContain("updated");
+    expect((await row()).external.restricted_at).toBe(at);
+  });
+
   test("a deletion of a restricted issue leaves it restricted", async () => {
     const { w, a, restrict, row } = await held();
     await restrict();
@@ -433,7 +448,7 @@ describe("a push or a comment that was on its way when the level landed", () => 
     const info = { external: { ...(await w.task(task._id)).external }, title: "x", description: "", status: "open", labels: [], assignee_cleared: false, assignee_emails: [] } as any;
     const { jiraAdapter } = await import("./lib/issueProviders/jira");
     const { CONN } = await import("./lib/issueProviders/jira.testkit");
-    expect(await jiraAdapter.pushTask({}, CONN, info, new Set(["title"]))).toEqual({ skipped: "restricted" });
+    expect(await jiraAdapter.pushTask({}, CONN, info, new Set(["title"]))).toEqual({ skipped: "restricted", restricted_at: expect.any(Number) });
     expect(fake.calls.filter((c) => c.method === "PUT")).toEqual([]);
     const asked = String(fake.calls.find((c) => c.path === "/rest/api/3/issue/10001")!.query.get("fields"));
     expect(asked).toContain("issuerestriction");

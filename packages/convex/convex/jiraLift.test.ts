@@ -122,7 +122,7 @@ describe("what a restriction leaves of the title", () => {
     expect((await row()).title).toBe(restrictedTitle("ENG-7"));
   });
 
-  test("a notification is cleaned whenever a read wrote the title, one that quotes the title typed here stays", async () => {
+  test("every notification about the task is replaced once a read wrote its title, whatever it says", async () => {
     const { w, a, task } = await held();
     await w.t.run(async (ctx: any) => {
       const note = (message: string) => ctx.db.insert("notifications", { recipient_user_id: a.user, type: "task_assigned", entity_type: "task", entity_id: String(task._id), message, read: false, created_at: NOW });
@@ -133,6 +133,6 @@ describe("what a restriction leaves of the title", () => {
     tick();
     await w.apply(a.source, secret());
     const messages = ((await w.t.run(async (ctx: any) => await ctx.db.query("notifications").collect())) as any[]).map((n) => n.message).sort();
-    expect(messages).toEqual(["ENG-7 (restricted in Jira)", "assigned you to ct-1: My own name"]);
+    expect(messages).toEqual(["ENG-7 (restricted in Jira)", "ENG-7 (restricted in Jira)"]);
   });
 });

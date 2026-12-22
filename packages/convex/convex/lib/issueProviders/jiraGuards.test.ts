@@ -60,7 +60,7 @@ describe("a description Jira holds that Markdown cannot write back", () => {
 
   test("a description with nothing to lose is written, and the same push says nothing", async () => {
     const jira = holding({ description: adf("Plain words") });
-    expect(await jiraAdapter.pushTask({}, CONN, info({ description: "New **words**" }), new Set(["description"]))).toEqual({ pushed: true, seen: { description: textHash(canonicalDescription("New **words**")) } });
+    expect(await jiraAdapter.pushTask({}, CONN, info({ description: "New **words**" }), new Set(["description"]))).toEqual({ pushed: true, seen: { description: textHash(canonicalDescription("New **words**")) }, replaced: { description: textHash("Plain words") } });
     expect(jira.calls.find((c) => c.method === "PUT")!.body.fields.description.type).toBe("doc");
   });
 
@@ -73,7 +73,7 @@ describe("a description Jira holds that Markdown cannot write back", () => {
 
   test("a description that was cleared in Jira is empty to write over, not a loss", async () => {
     const jira = holding({ description: null });
-    expect(await jiraAdapter.pushTask({}, CONN, info({ description: "Fresh" }), new Set(["description"]))).toEqual({ pushed: true, seen: { description: textHash(canonicalDescription("Fresh")) } });
+    expect(await jiraAdapter.pushTask({}, CONN, info({ description: "Fresh" }), new Set(["description"]))).toEqual({ pushed: true, seen: { description: textHash(canonicalDescription("Fresh")) }, replaced: { description: textHash("") } });
     expect(writes(jira)).toEqual(["PUT /issue/10001"]);
   });
 });

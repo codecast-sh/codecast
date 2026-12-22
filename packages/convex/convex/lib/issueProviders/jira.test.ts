@@ -45,7 +45,7 @@ describe("pushTask", () => {
     const jira = play();
     const out = await jiraAdapter.pushTask({}, CONN, info({ title: "Fix\nthe sync", description: "Some **bold** words", labels: ["needs review", "bug"] }), new Set(["title", "description", "labels"]));
     // A push says what Jira holds of each field it wrote (docs S14), so the read that follows is no edit.
-    expect(out).toEqual({ pushed: true, seen: { title: textHash("Fix the sync"), description: textHash(canonicalDescription("Some **bold** words")), labels: labelsSeen(["bug", "needs-review"]) } });
+    expect(out).toEqual({ pushed: true, seen: { title: textHash("Fix the sync"), description: textHash(canonicalDescription("Some **bold** words")), labels: labelsSeen(["bug", "needs-review"]) }, replaced: { title: textHash("Fix the sync"), description: textHash("It drops events.") } });
     expect(writes(jira)).toEqual(["PUT /issue/10001"]);
     const body = jira.calls.find((c) => c.method === "PUT")!.body;
     const fields = body.fields;
@@ -72,7 +72,7 @@ describe("pushTask", () => {
 
   test("a status moves by the transition that leads to it, and only that one is run", async () => {
     const jira = play({ transitions: [transition("11", "Start", "In Progress", "indeterminate"), transition("31", "Finish", "Done", "done")] });
-    expect(await jiraAdapter.pushTask({}, CONN, info({ status: "done" }), new Set(["status"]))).toEqual({ pushed: true, seen: { status: "s-31" } });
+    expect(await jiraAdapter.pushTask({}, CONN, info({ status: "done" }), new Set(["status"]))).toEqual({ pushed: true, seen: { status: "s-31" }, replaced: { status: "1" } });
     expect(writes(jira)).toEqual(["POST /issue/10001/transitions"]);
     expect(jira.calls.find((c) => c.method === "POST")!.body).toEqual({ transition: { id: "31" } });
   });
@@ -263,14 +263,14 @@ describe("pull", () => {
     expect(jira.calls.find((c) => c.path.endsWith("/comment"))!.query.get("startAt")).toBe("0");
   });
 
-  test("a rate limit that does not clear is thrown, after what was read has been applied", async () => {
+  test("a rate limit that does not clear ends the pull with the page to go on from and the wait Jira asks for, after what was read has been applied", async () => {
     let n = 0;
     globalThis.fetch = fakeJira(alive(() => (++n === 1 ? { body: { issues: [issue()], isLast: false, nextPageToken: "t1" } } : { status: 429, body: {}, headers: { "Retry-After": "90" } }))).fetch;
     const got: string[] = [];
-    const error = await jiraAdapter.pull(CONN, source, { resume: {}, maxPages: 5 }, async (i) => { got.push(i.id); }).catch((e) => e);
+    const out: any = await jiraAdapter.pull(CONN, source, { resume: {}, maxPages: 5 }, async (i) => { got.push(i.id); });
     expect(got).toEqual([sid("10001")]);
-    expect(error.status).toBe(429);
-    expect(error.message).toContain("retry in 90s");
+    expect(out.next).toEqual({ after: "t1" });
+    expect(out.wait).toBe(90_000);
   });
 
   test("a token that stops working fails the pull with the status in the message, which parks the source", async () => {

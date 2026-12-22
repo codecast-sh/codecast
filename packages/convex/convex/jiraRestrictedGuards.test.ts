@@ -38,12 +38,12 @@ describe("what a restriction drops from the task's external record, and what it 
     const { w, a, task, row } = await held();
     await w.patch(task._id, { description: "Typed here" });
     const before = (await row()).external;
-    expect(Object.keys(before.from_jira).sort()).toEqual(["description", "labels", "title"]);
+    expect(Object.keys(before.from_jira).sort()).toEqual(["description", "labels", "labels_ever", "title", "titles_ever"]);
     tick();
     await w.apply(a.source, secret());
     const after = (await row()).external;
-    // The title and the labels were Jira's and went: nothing of them is recorded. The description is the person's, and its record stays.
-    expect(Object.keys(after.from_jira ?? {})).toEqual(["description"]);
+    // The title and the labels were Jira's and went: nothing of them is recorded but the digests that find a copy of them. The description is the person's, and its record stays.
+    expect(Object.keys(after.from_jira ?? {}).sort()).toEqual(["description", "labels_ever", "titles_ever"]);
     expect(Object.keys(after.seen ?? {}).sort()).toEqual(["assignee", "description", "status"]);
   });
 
@@ -141,13 +141,17 @@ describe("what a read of Jira edits of ours, and what a push leaves of Jira's", 
 
   test("a description edited in Jira since the last read is not overwritten by a push, and the next read brings it in", async () => {
     const { w, a, task, row } = await held();
+    // Jira's edit is older than the push, as it is when the person edits here before the read comes: the push must not stamp the field.
+    tick();
+    const editedAt = jt(Date.now());
     const j = jira({ summary: SECRET, description: adf("Edited in Jira meanwhile"), labels: ["hr"] });
+    tick();
     await w.patch(task._id, { description: "Typed here" });
     await w.t.action(internal.issueSync.pushTask, { task_id: task._id, fields: ["description"] });
     expect(j.puts).toEqual([]);
     expect((await row()).external.last_error).toContain("changed in Jira");
     tick();
-    await w.apply(a.source, open({ description: adf("Edited in Jira meanwhile") }));
+    await w.apply(a.source, open({ description: adf("Edited in Jira meanwhile"), updated: editedAt }));
     expect((await row()).description).toBe("Edited in Jira meanwhile");
     expect((await row()).external.last_error).toBeUndefined();
   });

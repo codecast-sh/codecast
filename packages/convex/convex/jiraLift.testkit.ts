@@ -2,7 +2,10 @@
 // loses it again, and a small Jira that keeps its own clock and applies the writes it is sent.
 import { expect, setSystemTime } from "bun:test";
 import { adf, alive, fakeJira, issue, transition } from "./lib/issueProviders/jira.testkit";
-import { jt, world } from "./jira.world.testkit";
+import { NOW, jt, world } from "./jira.world.testkit";
+import { internal } from "./_generated/api";
+import { byUser, recordTaskChange } from "./lib/taskHistory";
+import schema from "./schema";
 
 export const SECRET = "Quarterly layoffs plan";
 export const LEVEL = { id: "10200", name: "Staff only" };
@@ -19,7 +22,7 @@ export async function held(o: any = {}) {
   return { w, a, task, row: () => w.task(task._id) };
 }
 
-export type FakeState = { f: Record<string, any>; puts: any[]; fail: boolean };
+export type FakeState = { f: Record<string, any>; puts: any[]; fail: boolean; noAccount?: boolean };
 
 /** Jira with state: a PUT is applied and stamps `updated` at the time it arrives, as Jira does. */
 export function jira(f: Record<string, any>, o: Partial<FakeState> = {}): FakeState {
@@ -27,6 +30,7 @@ export function jira(f: Record<string, any>, o: Partial<FakeState> = {}): FakeSt
   const fake = fakeJira(alive((c) => {
     if (c.method === "GET" && c.path === "/rest/api/3/issue/10001") return { body: issue({}, st.f) };
     if (c.method === "GET" && c.path.endsWith("/transitions")) return { body: { transitions: [transition("31", "Start", "In Progress", "indeterminate")] } };
+    if (c.method === "GET" && c.path === "/rest/api/3/user/assignable/search" && st.noAccount) return { body: [] };
     if (st.fail) return { status: 429, body: {} };
     if (c.method === "PUT" && c.path === "/rest/api/3/issue/10001") {
       st.puts.push(c.body);
@@ -52,19 +56,51 @@ export function jira(f: Record<string, any>, o: Partial<FakeState> = {}): FakeSt
   return st;
 }
 
-/** Every copy codecast keeps of the task, as one string: for "this text is nowhere". */
-export async function everywhere(w: Awaited<ReturnType<typeof world>>, taskId: any): Promise<string> {
-  return JSON.stringify({
-    task: await w.task(taskId),
-    comments: await w.comments(),
-    history: await w.history(),
-    events: await w.t.run(async (ctx: any) => await ctx.db.query("external_events").collect()),
-    notes: await w.t.run(async (ctx: any) => await ctx.db.query("notifications").collect()),
-    conversations: await w.t.run(async (ctx: any) => await ctx.db.query("conversations").collect()),
+/** Every table of the database, as one string: for "this text is nowhere". The records Convex keeps of a scheduled job's arguments are the system's own and not in it (issue-sync.md S14, "Not reached"). */
+export async function everywhere(w: Awaited<ReturnType<typeof world>>, _taskId?: any): Promise<string> {
+  return await w.t.run(async (ctx: any) => {
+    const out: Record<string, unknown> = {};
+    for (const name of Object.keys((schema as any).tables)) {
+      const rows = await ctx.db.query(name).collect();
+      if (rows.length > 0) out[name] = rows;
+    }
+    return JSON.stringify(out);
   });
 }
 
 export const expectNowhere = async (w: Awaited<ReturnType<typeof world>>, taskId: any, words: string[]) => {
   const all = await everywhere(w, taskId);
   for (const word of words) expect(all).not.toContain(word);
+};
+
+const refs = () => (internal as any).kaneoWebhooks;
+type World = Awaited<ReturnType<typeof world>>;
+
+/** A local edit as the task mutations write it: the history row of a person, then the patch. */
+export const edit = (w: World, a: { user: any }, id: any, field: string, value: any) => w.t.run(async (ctx: any) => {
+  const task = await ctx.db.get(id);
+  await recordTaskChange(ctx, id, byUser(a.user), [[field, task[field], value]] as any);
+  await ctx.db.patch(id, { [field]: value });
+});
+
+/** A push of the fields, as the engine runs it. */
+export const push = (w: World, id: any, fields: string[]) => w.t.action(internal.issueSync.pushTask, { task_id: id, fields });
+
+/** A webhook delivery for the issue. */
+export const deliver = (w: World, a: { source: any }, event = "jira:issue_updated", extra: Record<string, unknown> = {}) => w.t.action(refs().onJiraDelivery, { source_id: a.source, event, issue_id: "10001", ...extra });
+
+/** A session started on the task, named after it as `spawnSessionForTask` names one. */
+export const session = (w: World, a: { user: any; team: any }, task: any, over: Record<string, unknown> = {}) => w.t.run(async (ctx: any) => {
+  const conversation = await ctx.db.insert("conversations", { user_id: a.user, team_id: a.team, session_id: `s${Math.random()}`, agent_type: "claude_code", status: "active", started_at: NOW, updated_at: NOW, message_count: 0, is_private: false, team_visibility: "full", ...over });
+  const now = await ctx.db.get(task._id);
+  await ctx.db.patch(task._id, { conversation_ids: [...(now.conversation_ids ?? []), conversation], first_linked_conversation: now.first_linked_conversation ?? conversation });
+  return conversation;
+});
+
+export const conversation = (w: World, id: any) => w.t.run(async (ctx: any) => await ctx.db.get(id)) as Promise<any>;
+
+/** Let the sync log catch up with the writes so far: it is written 25 ms after a save. */
+export const flushLog = async (w: World) => {
+  await new Promise((done) => setTimeout(done, 30));
+  await w.t.finishInProgressScheduledFunctions();
 };
