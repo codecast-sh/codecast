@@ -1,5 +1,5 @@
 import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
-import { isExpiredTemporary, makePermanent, reviveOnActivity } from "./lib/accessKeys";
+import { PLAN_MENTION, TASK_MENTION, isExpiredTemporary, makePermanent, reviveForWrite } from "./lib/accessKeys";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { listSessionPartyIds } from "./sessionOwners";
@@ -64,7 +64,6 @@ import { trustedImageOrigin, latestImagePreviewUrl, listConversationFileChanges 
 import { noteWatchedActivity } from "./lib/sessionWatchers";
 import { publicPersonLabel } from "./lib/personLabel";
 import { publicPersonName, publicTranscriptMessages } from "./sendAttribution";
-import { PLAN_MENTION, TASK_MENTION } from "./lib/workItemMentions";
 import { limitResetsPatch } from "./lib/spendCaps";
 export { latestImagePreviewUrl, listConversationFileChanges };
 
@@ -1107,11 +1106,8 @@ export const addMessage = mutation({
       throw new Error("Unauthorized: can only add messages to your own conversations");
     }
     refuseHostedTranscriptWrite(conversation);
-    // A message newer than the expiry ends the hiding; an older one is stored hidden; none once the delete began (lib/accessKeys reviveOnActivity).
-    if (isExpiredTemporary(conversation)) {
-      if (!(await reviveOnActivity(ctx, conversation, args.timestamp || Date.now()))) throw new Error("Session deleted by its owner");
-      conversation = (await ctx.db.get(conversation._id)) ?? conversation;
-    }
+    // A message newer than the expiry ends the hiding, an older one is stored hidden, none once the delete began.
+    conversation = await reviveForWrite(ctx, conversation, args.timestamp || Date.now());
 
     const msgTimestamp = args.timestamp || Date.now();
 
@@ -1745,12 +1741,8 @@ export const writeHostedMessages = internalMutation({
 // settle, the conversation patch (counts, previews, usage rollup, banners),
 // and the scheduled projections (agent status, title, docs, needs input).
 export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"conversations">, args: MessageBatch) {
-  // An expired temporary session stores an old message hidden and revives on a newer one; one being deleted refuses, as addMessage does.
-  if (isExpiredTemporary(conversation)) {
-    const newest = Math.max(0, ...args.messages.map((m) => m.timestamp ?? 0));
-    if (!(await reviveOnActivity(ctx, conversation, newest))) throw new Error("Session deleted by its owner");
-    conversation = (await ctx.db.get(conversation._id)) ?? conversation;
-  }
+  // As in addMessage: an expired temporary session revives on a newer message, and one being deleted refuses the batch.
+  conversation = await reviveForWrite(ctx, conversation, Math.max(0, ...args.messages.map((m) => m.timestamp ?? 0)));
   // Only a hosted conversation's turn engine writes here with thinking
   // signatures and approvable tool calls (client writers refuse hosted rows).
   const hosted = isHostedAgentType(conversation.agent_type);

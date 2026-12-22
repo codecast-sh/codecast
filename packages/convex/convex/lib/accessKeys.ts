@@ -390,4 +390,24 @@ export async function reviveOnActivity(ctx: Ctx, conv: { _id: unknown; temporary
   return true;
 }
 
+/** The conversation a message write goes on with: an expired temporary session revives on a write newer than its expiry
+ *  (reviveOnActivity) and is read again, and one whose delete has begun refuses the write. Any other row comes back as is. */
+export async function reviveForWrite<C extends { _id: any; temporary_expired_at?: number }>(ctx: Ctx, conv: C, newestTimestamp: number): Promise<C> {
+  if (!isExpiredTemporary(conv)) return conv;
+  if (!(await reviveOnActivity(ctx, conv, newestTimestamp))) throw new Error("Session deleted by its owner");
+  return ((await ctx.db.get(conv._id)) as C | null) ?? conv;
+}
+
+// The short ids of tasks (`ct-`) and plans (`pl-`) a person's words name. messages.addMessage appends the session to any
+// task or plan a user message names (and makes it permanent), and the delete's last check (lib/temporaryFullTrace) reads
+// the session's own words for the same ids, so both use one pattern. Here rather than in a leaf of their own, because
+// messages.ts loads this file already and a new file would grow its static closure.
+export const PLAN_MENTION = /\bpl-[a-z0-9]{3,8}\b/gi;
+export const TASK_MENTION = /\bct-[a-z0-9]{3,8}\b/gi;
+
+/** The distinct ids `re` finds in `content`, lowercased. */
+export function mentionsOf(content: string, re: RegExp): string[] {
+  return [...new Set((content.match(re) ?? []).map((m) => m.toLowerCase()))];
+}
+
 // Loaded by functions.ts on every entry; keep this file free of function definitions.

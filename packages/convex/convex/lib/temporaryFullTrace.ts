@@ -14,10 +14,9 @@
 // A row of a teammate's that lists the session is found through entity_conversations (indexed by conversation), not by reading the team.
 // Everything resumes from `trace_scan` on the temporary row.
 import type { Doc } from "../_generated/dataModel";
-import type { PermanentReason } from "./accessKeys";
+import { PLAN_MENTION, TASK_MENTION, mentionsOf, type PermanentReason } from "./accessKeys";
 import type { PurgeBudget } from "./purgeTree";
 import { PAGE, readPage, type Range, type ScanPlace } from "./temporaryScan";
-import { PLAN_MENTION, TASK_MENTION, mentionsOf } from "./workItemMentions";
 import { traceOf } from "./temporaryTraces";
 
 type Ctx = { db: any };
