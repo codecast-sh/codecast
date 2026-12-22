@@ -108,7 +108,6 @@ test('leaving the conversation stops its voice, another conversation leaves it a
 test('no huddle, no voice', async () => {
   callPhase = 'connected';
   expect(player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' })).toBe('Not during a huddle');
-  player.enqueueReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
   await flush();
   expect(log).toEqual([]);
   expect(player.readAloudState().phase).toBe('idle');
@@ -118,7 +117,6 @@ test('a binary without the audio or file module says to update and sends nothing
   native = false;
   expect(readAloudAvailable()).toBe(false);
   expect(player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' })).toBe('Read aloud needs a newer app version');
-  player.enqueueReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
   await flush();
   expect(player.readAloudState().phase).toBe('idle');
 });
@@ -140,11 +138,10 @@ test('a team the vendor may not receive: one line, nothing played', async () => 
 
 // A room recording is the audio session's owner: setting the mode for playback
 // ends it, so nothing here touches the audio session while one runs.
-test('a running recording refuses a press and a new reply, and the audio mode is never set', async () => {
+test('a running recording refuses a press, and the audio mode is never set', async () => {
   for (const phase of ['starting', 'recording', 'finishing']) {
     recorderPhase = phase;
     expect(player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' })).toBe('Not while recording');
-    player.enqueueReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
   }
   await flush();
   expect(log).toEqual([]);
@@ -163,12 +160,11 @@ test('a recording that starts while the clip is on its way never gets the audio 
   expect(player.readAloudState().phase).toBe('idle');
 });
 
-test('an open dictation refuses a press and a new reply', async () => {
+test('an open dictation refuses a press', async () => {
   const field = { getValue: () => '', getSelection: () => null, setValue() {} };
   const d = createDictation(field as never, { open: () => new Promise(() => {}) } as never, () => {});
   d.start();
   expect(player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' })).toBe('Not while dictating');
-  player.enqueueReadAloud({ conversationId: 'c', messageId: 'm2', text: 'Hi.' });
   await flush();
   expect(log).toEqual([]);
   d.dispose();

@@ -35,7 +35,7 @@ afterEach(() => {
   else process.env.OPENAI_API_KEY = realKey;
 });
 
-async function setup(opts: { mode?: "on" | "auto"; regulated?: boolean } = {}) {
+async function setup(opts: { mode?: "on"; regulated?: boolean } = {}) {
   const t = convexTest(schema, allModules);
   const ids = await t.run(async (ctx) => {
     const ann = await ctx.db.insert("users", { name: "Ann", email: "ann@x.dev", ...(opts.mode ? { read_aloud: opts.mode } : {}) } as any);
@@ -80,18 +80,24 @@ async function setup(opts: { mode?: "on" | "auto"; regulated?: boolean } = {}) {
 describe("setReadAloud", () => {
   test("writes the caller's own row, and off clears it", async () => {
     const { t, ids, as } = await setup();
-    await as(ids.ann).mutation(api.dictation.setReadAloud, { mode: "auto" });
+    await as(ids.ann).mutation(api.dictation.setReadAloud, { enabled: true });
     let rows = await t.run(async (ctx) => [await ctx.db.get(ids.ann), await ctx.db.get(ids.bob)]);
-    expect(rows[0]!.read_aloud).toBe("auto");
+    expect(rows[0]!.read_aloud).toBe("on");
     expect(rows[1]!.read_aloud).toBe("on");
-    await as(ids.ann).mutation(api.dictation.setReadAloud, { mode: "off" });
+    await as(ids.ann).mutation(api.dictation.setReadAloud, { enabled: false });
     rows = await t.run(async (ctx) => [await ctx.db.get(ids.ann)]);
     expect(rows[0]!.read_aloud).toBeUndefined();
   });
 
+  test("the field holds nothing but on", async () => {
+    const { t, ids } = await setup();
+    await expect(t.run((ctx) => ctx.db.patch(ids.ann, { read_aloud: "auto" } as any))).rejects.toThrow();
+    await expect(t.run((ctx) => ctx.db.patch(ids.ann, { read_aloud: "off" } as any))).rejects.toThrow();
+  });
+
   test("refuses a signed-out caller", async () => {
     const { t } = await setup();
-    await expect(t.mutation(api.dictation.setReadAloud, { mode: "on" })).rejects.toThrow("Not authenticated");
+    await expect(t.mutation(api.dictation.setReadAloud, { enabled: true })).rejects.toThrow("Not authenticated");
   });
 });
 

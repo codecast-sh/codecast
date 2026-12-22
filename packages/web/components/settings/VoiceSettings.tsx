@@ -6,7 +6,7 @@
 // "Turn off · delete N"), with none it is one press. Writes are store actions
 // (setVoiceIdEnabled, deleteMyVoiceprints); counts come from useMyVoiceprint.
 // Beside it, Read aloud (currentUser.read_aloud, store setReadAloud): the action
-// on an agent reply, and a second switch that reads new replies as they arrive.
+// on an agent reply.
 // Above it, the Dictation switch (currentUser.dictation_enabled, store
 // setDictationEnabled) shows the composer mic. When any of the person's teams
 // has no OpenAI BAA, the row names that team (openAiBlock, the line the mic
@@ -25,14 +25,14 @@ import { SettingsRow, SettingsSection } from "./ui";
 import { voiceIdLedger } from "./voiceIdLedger";
 import { openAiBlock } from "../../lib/dictation/teamBlock";
 import { useT } from "../../hooks/useI18n";
-import { useReadAloudMode } from "../../lib/readAloud/useReadAloud";
+import { useReadAloudOn } from "../../lib/readAloud/useReadAloud";
 
 export function VoiceSettings({ pad }: { pad?: string }) {
   const enabled = useInboxStore((s) => (s.currentUser as { voice_id_enabled?: boolean } | null | undefined)?.voice_id_enabled === true);
   const dictation = useInboxStore((s) => (s.currentUser as { dictation_enabled?: boolean } | null | undefined)?.dictation_enabled === true);
   const dictationBlocked = useInboxStore(openAiBlock);
   const t = useT();
-  const readAloud = useReadAloudMode();
+  const readAloud = useReadAloudOn();
   const mine = useMyVoiceprint();
   const ago = useRelativeTime();
   const [arming, setArming] = useState<null | "delete" | "off">(null);
@@ -66,12 +66,8 @@ export function VoiceSettings({ pad }: { pad?: string }) {
       <SettingsRow label="Dictation" description={dictationBlocked ?? undefined} className={pad}>
         <Switch checked={dictation} onCheckedChange={(on) => settleSpeakerWrite(useInboxStore.getState().setDictationEnabled(on))} aria-label="Dictation" />
       </SettingsRow>
-      {/* Two switches: the action on a reply, and reading new replies as they arrive (needs the first). */}
       <SettingsRow label={t("Read aloud")} className={pad}>
-        <Switch checked={readAloud !== null} onCheckedChange={(on) => settleSpeakerWrite(useInboxStore.getState().setReadAloud(on ? "on" : "off"))} aria-label={t("Read aloud")} />
-      </SettingsRow>
-      <SettingsRow label={t("Read new replies")} disabled={readAloud === null} className={pad}>
-        <Switch checked={readAloud === "auto"} disabled={readAloud === null} onCheckedChange={(on) => settleSpeakerWrite(useInboxStore.getState().setReadAloud(on ? "auto" : "on"))} aria-label={t("Read new replies")} />
+        <Switch checked={readAloud} onCheckedChange={(on) => settleSpeakerWrite(useInboxStore.getState().setReadAloud(on))} aria-label={t("Read aloud")} />
       </SettingsRow>
       <SettingsRow label="Recognize my voice in recordings" className={pad}>
         <ConsequentialSwitch

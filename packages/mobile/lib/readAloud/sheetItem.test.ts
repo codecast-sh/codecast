@@ -44,11 +44,6 @@ test('on: a row that reads the message from its words', () => {
   expect(started).toEqual([{ conversationId: 'c', messageId: 'm', text: 'All done. See docs.' }]);
 });
 
-test('auto includes the row too', () => {
-  currentUser = { _id: 'u', read_aloud: 'auto' };
-  expect(readAloudSheetItem(args)?.label).toBe('Read aloud');
-});
-
 test('nothing to say, no conversation, or no player: no row', () => {
   expect(readAloudSheetItem({ ...args, content: '```\ncode\n```' })).toBeNull();
   expect(readAloudSheetItem({ ...args, content: undefined })).toBeNull();

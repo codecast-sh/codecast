@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { READ_ALOUD_CHUNK_CHARS, READ_ALOUD_MAX_CHUNKS, hasSpeakableText, readAloudChunks, speakChunks, speakableText } from "./readAloud";
+import { READ_ALOUD_CHUNK_CHARS, READ_ALOUD_MAX_CHUNKS, readAloudChunks, speakChunks, speakableText } from "./readAloud";
 
 const FENCE = "`".repeat(3);
 const fenced = (body: string, lang = "ts") => `${FENCE}${lang}\n${body}\n${FENCE}`;
@@ -111,8 +111,6 @@ describe("speakableText: code", () => {
 
   test("a message that is only code has nothing to say", () => {
     expect(speakableText(fenced("x"))).toBe("");
-    expect(hasSpeakableText(fenced("x"))).toBe(false);
-    expect(hasSpeakableText("hi")).toBe(true);
   });
 
   test("short inline code reads as a word", () => {

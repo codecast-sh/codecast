@@ -48,8 +48,8 @@ export function SettingsGroup({ title, footnote, children }: { title?: string; f
   );
 }
 
-export function ToggleRow({ label, description, value, onValueChange, disabled }: {
-  label: string; description?: string; value: boolean; onValueChange: (v: boolean) => void; disabled?: boolean;
+export function ToggleRow({ label, description, value, onValueChange }: {
+  label: string; description?: string; value: boolean; onValueChange: (v: boolean) => void;
 }) {
   useTheme();
   return (
@@ -58,13 +58,13 @@ export function ToggleRow({ label, description, value, onValueChange, disabled }
         <RNText style={styles.label}>{label}</RNText>
         {description ? <RNText style={styles.description}>{description}</RNText> : null}
       </RNView>
-      <SettingsSwitch value={value} onValueChange={onValueChange} accessibilityLabel={label} disabled={disabled} />
+      <SettingsSwitch value={value} onValueChange={onValueChange} accessibilityLabel={label} />
     </RNView>
   );
 }
 
-export function SettingsSwitch({ value, onValueChange, accessibilityLabel, disabled }: {
-  value: boolean; onValueChange: (v: boolean) => void; accessibilityLabel?: string; disabled?: boolean;
+export function SettingsSwitch({ value, onValueChange, accessibilityLabel }: {
+  value: boolean; onValueChange: (v: boolean) => void; accessibilityLabel?: string;
 }) {
   const Theme = useTheme();
   const on = Theme.accent;
@@ -76,7 +76,6 @@ export function SettingsSwitch({ value, onValueChange, accessibilityLabel, disab
       thumbColor="#fff"
       ios_backgroundColor={Theme.bgHighlight}
       accessibilityLabel={accessibilityLabel}
-      disabled={disabled}
     />
   );
 }

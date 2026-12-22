@@ -402,11 +402,6 @@ export function readAloudChunks(content: string | null | undefined): { chunks: s
   return speakChunks(speakableText(content));
 }
 
-/** Whether a message has anything a voice could say. */
-export function hasSpeakableText(content: string | null | undefined): boolean {
-  return speakableText(content).length > 0;
-}
-
 // ── The server's answer ───────────────────────────────────────────────────
 
 /** Why the vendor voice gave no audio for a message. */
