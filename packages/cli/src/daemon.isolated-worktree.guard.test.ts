@@ -39,8 +39,16 @@ describe("an isolated start never falls back to the main checkout", () => {
   });
 
   test("a resume places an isolated conversation only inside its own worktree", () => {
-    // The server rules' check of the resolved folder (servers/boot.ts placeRefusal) follows the worktree check on the same line.
-    expect(functionBlock(daemon, "resolveResumeCwdOrRefuse").text).toContain("if (local) return resumableIn(conversationId, local) && !(await");
+    // The server rules' check of the resolved folder (servers/boot.ts placeRefusal) follows the worktree check.
+    expect(functionBlock(daemon, "resolveResumeCwdOrRefuse").text).toMatch(/const local = await isolatedResumeCwd\([^\n]*\n\s*return local && !\(await [^\n]* \? local : null;/);
+  });
+
+  test("a worktree that could not be made again is the reason shown, before any advice to clone the repo", () => {
+    const refuse = functionBlock(daemon, "refuseResumeNoLocalCheckout").text;
+    const shown = refuse.indexOf("setSessionError(conversationId, unmade)");
+    expect(refuse.indexOf("const unmade = remakeFailure(conversationId);")).toBeGreaterThan(0);
+    expect(shown).toBeGreaterThan(0);
+    expect(shown).toBeLessThan(refuse.indexOf("noLocalCheckoutError("));
   });
 
   test("createWorktree reports why it failed instead of null", () => {
