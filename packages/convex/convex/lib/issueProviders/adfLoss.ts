@@ -16,7 +16,7 @@ import { markdownToAdf } from "./markdownToAdf";
 /** Nodes and marks the Markdown writer produces: any other kind in Jira's document is lost by a rewrite. */
 const KNOWN_NODES = new Set([
   "doc", "paragraph", "text", "hardBreak", "heading", "bulletList", "orderedList", "listItem", "codeBlock", "blockquote", "rule",
-  "table", "tableRow", "tableHeader", "tableCell", "taskList", "taskItem", "mention", "media", "mediaInline", "mediaSingle", "mediaGroup",
+  "table", "tableRow", "tableHeader", "tableCell", "taskList", "taskItem", "mention", "media", "mediaInline", "mediaSingle", "mediaGroup", "inlineCard",
 ]);
 const KNOWN_MARKS = new Set(["strong", "em", "strike", "code", "link"]);
 
@@ -36,27 +36,60 @@ function shapeAttrs(attrs: unknown): Record<string, unknown> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
-/** A node in the form two documents are compared in: cosmetic attributes and empty ones gone, runs of text with the same marks joined. */
-function shape(node: AdfNode): Shaped {
+const BLOCKS_WITH_TEXT = new Set(["paragraph", "heading", "tableHeader", "tableCell"]);
+
+/** A run of text with its edge spaces taken out of the marks: `**a **b` and `**a** b` are the same words. */
+function spaced(node: Shaped): Shaped[] {
+  if (!node.marks?.length || node.type !== "text") return [node];
+  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(node.text ?? "")!;
+  const out: Shaped[] = [];
+  if (m[1]) out.push({ type: "text", text: " " });
+  if (m[2]) out.push({ ...node, text: m[2] });
+  if (m[3]) out.push({ type: "text", text: " " });
+  return out;
+}
+
+/**
+ * A node in the form two documents are compared in: cosmetic attributes and empty ones gone, runs of text with the same
+ * marks joined, and whitespace that only sits there (a trailing space, a blank paragraph, a break at the end of a line,
+ * a space inside a bold run's edge) not counted, since Markdown does not keep it and nobody reads it. A smart link
+ * (`inlineCard`) is compared as the link its address comes back as.
+ */
+function shape(node: AdfNode, inCode = false): Shaped {
+  if (node.type === "inlineCard" && typeof node.attrs?.url === "string") {
+    return shape({ type: "text", text: node.attrs.url, marks: [{ type: "link", attrs: { href: node.attrs.url } }] }, inCode);
+  }
   const out: Shaped = { type: node.type };
   if (node.type === "text") {
-    out.text = node.text ?? "";
+    out.text = inCode ? node.text ?? "" : (node.text ?? "").replace(/[ \t]+/g, " ");
     const marks = (node.marks ?? []).map((m) => JSON.stringify([m.type, shapeAttrs(m.attrs)])).sort();
     if (marks.length) out.marks = marks;
     return out;
   }
   const attrs = shapeAttrs(node.attrs);
   if (attrs) out.attrs = attrs;
-  const content: Shaped[] = [];
+  const code = inCode || node.type === "codeBlock";
+  let content: Shaped[] = [];
   for (const child of node.content ?? []) {
-    const c = shape(child);
-    const last = content[content.length - 1];
-    if (c.type === "text" && c.text === "") continue;
-    if (c.type === "text" && last?.type === "text" && JSON.stringify(last.marks) === JSON.stringify(c.marks)) last.text += c.text ?? "";
-    else content.push(c);
+    for (const c of code ? [shape(child, true)] : spaced(shape(child))) {
+      const last = content[content.length - 1];
+      if (c.type === "text" && c.text === "") continue;
+      if (c.type === "text" && last?.type === "text" && JSON.stringify(last.marks) === JSON.stringify(c.marks)) last.text = (last.text + (c.text ?? "")).replace(/[ \t]+/g, " ");
+      else content.push(c);
+    }
   }
-  // A trailing empty paragraph is what a document ends with while someone types: not content.
-  while (content.length > 1 && content[content.length - 1].type === "paragraph" && !content[content.length - 1].content) content.pop();
+  if (BLOCKS_WITH_TEXT.has(node.type)) {
+    // A line starts and ends on a word: no space, no break at either edge.
+    while (content[0]?.type === "hardBreak" || (content[0]?.type === "text" && !content[0].marks && content[0].text === " ")) content.shift();
+    while (content[content.length - 1]?.type === "hardBreak" || (content[content.length - 1]?.type === "text" && !content[content.length - 1].marks && content[content.length - 1].text === " ")) content.pop();
+    const first = content[0];
+    if (first?.type === "text") first.text = (first.text ?? "").replace(/^ +/, "");
+    const last = content[content.length - 1];
+    if (last?.type === "text") last.text = (last.text ?? "").replace(/ +$/, "");
+    content = content.filter((c) => !(c.type === "text" && c.text === ""));
+  }
+  // A blank paragraph between blocks (or ending a document, as one does while someone types) is not content.
+  if (node.type === "doc" || node.type === "blockquote") content = content.filter((c) => !(c.type === "paragraph" && !c.content));
   if (content.length) out.content = content;
   return out;
 }
