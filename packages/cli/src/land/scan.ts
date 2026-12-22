@@ -35,6 +35,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { isUnsupportedMergeTreeWriteTreeError } from "../gitCapability.js";
 import { execFileAsync, spawn } from "../proc.js";
 import { readHold } from "./hold.js";
 import type { RunTreesInUse } from "../worktreeGc.js";
@@ -157,40 +158,119 @@ export async function mainRefOf(root: string): Promise<string> {
 /** Reflog actions that wrote a commit in the tree, against those that moved it to one made elsewhere (a reset, a checkout, a fast-forward, a rebase's start and finish). */
 const COMMITTED = /^(commit|cherry-pick|revert|am)\b|^(rebase|pull)\b.*\((pick|reword|edit|squash|fixup|continue|merge)\)/;
 
+/** Fixed, so that one tree scanned twice is measured from one and the same commit. */
+const BASE_IDENTITY = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "codecast"], [`GIT_${who}_EMAIL`, "land@codecast.sh"], [`GIT_${who}_DATE`, "@0 +0000"]]));
+
+/** Merge commit `theirs` into `ours` without touching any checkout, and commit the result. A file they conflict on takes `theirs`'s version, whole. */
+async function mergeCommits(cwd: string, ours: string, theirs: string, mergeBase?: string): Promise<string> {
+  const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ...(mergeBase ? [`--merge-base=${mergeBase}`] : []), ours, theirs];
+  // Exit 1 is a merge with conflicts: the tree and the conflicted paths are on stdout all the same.
+  const out = await git(cwd, args).catch((err) => { if (err?.code === 1 && err.stdout) return String(err.stdout); throw err; });
+  let [tree, ...conflicted] = out.split("\0").filter(Boolean);
+  if (conflicted.length) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cast-land-base-"));
+    try {
+      const env = { GIT_INDEX_FILE: path.join(tmp, "index") };
+      await git(cwd, ["read-tree", tree], { env });
+      await git(cwd, ["update-index", "--force-remove", "--", ...conflicted], { env });
+      const kept = (await git(cwd, ["ls-tree", "-r", "-z", "--full-tree", theirs, "--", ...conflicted.map((p) => `:(literal)${p}`)])).split("\0").filter(Boolean);
+      for (const row of kept) {
+        const [, mode, sha, file] = /^(\d+) \w+ ([0-9a-f]+)\t([\s\S]+)$/.exec(row)!;
+        await git(cwd, ["update-index", "--add", "--cacheinfo", `${mode},${sha},${file}`], { env });
+      }
+      tree = (await git(cwd, ["write-tree"], { env })).trim();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+  return (await git(cwd, ["commit-tree", tree, "-p", ours, "-p", theirs, "-m", "the base a tree's own work is measured from"], { env: BASE_IDENTITY })).trim();
+}
+
+/**
+ * Whether the tree's files stand on the main at `fork`, not only its branch. A
+ * mixed reset, or a rebase made in another worktree, moves the branch and
+ * leaves the files behind; main's newer changes would then read as the tree
+ * undoing them. Judged on the files main changed between the two that `at`
+ * (the tree's commit) holds as main has them: more must be main's than old.
+ */
+async function filesStandOn(fork: string, cutFork: string, at: string, tree: string, working: ReadonlyMap<string, string>): Promise<boolean> {
+  const committed = await treeBlobs(tree, at);
+  let taken = 0, old = 0;
+  for (const r of parseRawDiff(await git(tree, ["diff-tree", "-r", "--raw", "--no-renames", "--no-abbrev", cutFork, fork]))) {
+    const blob = (sha: string | undefined) => sha ?? ZERO_BLOB;
+    const [was, now] = [r.src, r.dst].map((sha) => (ZERO.test(sha) ? ZERO_BLOB : sha));
+    if (blob(committed.get(r.path)) !== now) continue;
+    const held = blob(working.get(r.path));
+    if (held === now) taken++;
+    else if (held === was) old++;
+  }
+  return taken >= old;
+}
+
 /**
  * The commit a tree's own work is measured from. That is the one it was cut
  * at (the first entry of its branch's reflog, else of its own HEAD reflog)
- * for as long as the branch stands on the main it was cut from. A branch that
- * has since taken a newer main (a rebase, a merge, a reset) is measured from
- * where it now leaves main: from its cut, main's own commits would read as
- * the tree's work, and pruning 52 such trees wrote 38 GB of patches holding
- * 8 MB of it (union-line-1, 2026-12-18).
+ * for as long as it stands on the main it was cut from. A tree that has since
+ * taken a newer main (a rebase, a merge, a reset) is measured from what it
+ * would be had it done no work: what it was cut with, on that main. From its
+ * cut alone, main's own commits would read as the tree's work, and pruning 52
+ * such trees wrote 38 GB of patches holding 8 MB of it (union-line-1,
+ * 2026-12-18). Where no commit holds that content, one is written (it has no
+ * ref; pruneTree gives it one).
  *
  * Commits the tree itself made that main now has by the same id stay its
- * work, so it is measured from before the first of them: main may have
- * reverted them since, and only their content says whether they landed.
+ * work, so they are taken back out of the base: main may have reverted them
+ * since, and only their content says whether they landed.
  *
  * For the main checkout, and when the reflog is gone, it is the merge base.
  * `mainRef` must not name the tree's own HEAD (mainRefOf).
  */
 export async function worktreeBase(entry: WorktreeEntry, mainRef: string): Promise<string> {
-  const fork = await tryGit(entry.path, ["merge-base", "HEAD", mainRef]);
+  const tree = entry.path;
+  const forkOf = (at: string) => tryGit(tree, ["merge-base", at, mainRef]);
+  const fork = await forkOf("HEAD");
   if (entry.primary) return fork;
   let cut = "";
   const own = new Set<string>();
+  const stood = [await tryGit(tree, ["rev-parse", "HEAD"])];
   for (const ref of [entry.branch, "HEAD"].filter(Boolean)) {
-    const log = (await tryGit(entry.path, ["reflog", "show", "--format=%H %gs", ref])).split("\n").filter(Boolean);
-    for (const line of log) if (COMMITTED.test(line.slice(line.indexOf(" ") + 1).split(":")[0])) own.add(line.split(" ")[0]);
-    const first = log.pop()?.split(" ")[0];
-    if (!cut && first && (await git(entry.path, ["cat-file", "-e", `${first}^{commit}`]).then(() => true, () => false))) cut = first;
+    const log = (await tryGit(tree, ["reflog", "show", "--format=%H %gs", ref])).split("\n").filter(Boolean).map((l) => ({ sha: l.slice(0, l.indexOf(" ")), action: l.slice(l.indexOf(" ") + 1).split(":")[0] }));
+    for (const e of log) if (COMMITTED.test(e.action)) own.add(e.sha);
+    if (ref === "HEAD") stood.push(...log.map((e) => e.sha));
+    const first = log.pop()?.sha;
+    if (!cut && first && (await git(tree, ["cat-file", "-e", `${first}^{commit}`]).then(() => true, () => false))) cut = first;
   }
   if (!cut || !fork) return cut || fork;
-  const cutFork = await tryGit(entry.path, ["merge-base", cut, mainRef]);
+  const cutFork = await forkOf(cut);
   if (cutFork === fork) return cut;
-  // Parents come after their children, so the last of the tree's commits here is its earliest.
-  const taken = (await git(entry.path, ["rev-list", "--topo-order", "--parents", fork, ...(cutFork ? [`^${cutFork}`] : [])])).split("\n").map((l) => l.split(" "));
-  const earliest = taken.filter(([sha]) => own.has(sha)).pop();
-  return earliest ? earliest[1] ?? cut : fork;
+  if (!cutFork) return fork; // cut from a history main no longer has
+  // The newest main the files themselves stand on: HEAD's, else that of an earlier commit this tree had checked out.
+  const working = await withWorkingIndex(tree, async (env) => {
+    const rows = (await git(tree, ["ls-files", "-s"], { env })).split("\n").map((l) => /^\d+ ([0-9a-f]+) \d\t(.+)$/.exec(l));
+    return new Map(rows.flatMap((m) => (m ? [[m[2], m[1]] as const] : [])));
+  });
+  const seen = new Set<string>();
+  for (const at of new Set(stood)) {
+    const main = await forkOf(at);
+    if (main === cutFork) return cut;
+    if (!main || seen.has(main)) continue;
+    seen.add(main);
+    if (!(await filesStandOn(main, cutFork, at, tree, working))) continue;
+    try {
+      let base = cut === cutFork && (await git(tree, ["merge-base", "--is-ancestor", cut, main]).then(() => true, () => false)) ? main : await mergeCommits(tree, cut, main);
+      // Newest first, so each comes out of a base that no longer holds what was built on it.
+      for (const line of (await git(tree, ["rev-list", "--topo-order", "--parents", main, `^${cutFork}`])).split("\n")) {
+        const [sha, parent, merged] = line.split(" ");
+        if (parent && !merged && own.has(sha)) base = await mergeCommits(tree, base, parent, sha);
+      }
+      return base;
+    } catch (err) {
+      // An older git: more than the tree's own work, never less. Any other failure leaves the tree unjudged, and so kept.
+      if (isUnsupportedMergeTreeWriteTreeError(err)) return cut;
+      throw err;
+    }
+  }
+  return cut;
 }
 
 /**
@@ -212,6 +292,7 @@ export function parseRawDiff(out: string): Array<{ path: string; src: string; ds
 }
 
 const ZERO = /^0+$/;
+const ZERO_BLOB = "0".repeat(40);
 
 /**
  * Classify one changed file against main's blob for the same path (undefined =
