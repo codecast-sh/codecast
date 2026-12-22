@@ -30,7 +30,7 @@
 }
 
 convex.codecast.sh {
-	@http_actions path /.well-known/* /api/auth/* /api/github-app/* /api/webhooks/* /cli/*
+	@http_actions path /.well-known/* /api/auth/* /api/github-app/* /api/webhooks/* /cli/* /calls/scribe
 	handle @http_actions {
 		rewrite * /http{uri}
 		reverse_proxy 127.0.0.1:3210
