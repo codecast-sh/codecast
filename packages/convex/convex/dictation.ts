@@ -6,9 +6,9 @@
 // The switch is `users.dictation_enabled`, off until the person turns it on.
 //
 // Read aloud lives here too: the same vendor path in the other direction. Its
-// switch is `users.read_aloud` ("on": the action on a reply, "auto": also new
-// replies as they arrive), off until the person turns it on. The audio is made from a STORED message the
-// caller may read, never from text a client sends, and is returned, not kept.
+// switch is `users.read_aloud` ("on": the action on a reply), off until the
+// person turns it on. The audio is made from a STORED message the caller may
+// read, never from text a client sends, and is returned, not kept.
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { action, internalMutation, internalQuery, mutation } from "./functions";
@@ -104,22 +104,21 @@ export const mintDictationToken = action({
   },
 });
 
-/** Settings › Voice: Read aloud (the action on a reply) and Read new replies
- *  (auto, which needs the first). Off clears the field. */
+/** Settings › Voice: Read aloud (the action on a reply). Off clears the field. */
 export const setReadAloud = mutation({
-  args: { mode: v.union(v.literal("off"), v.literal("on"), v.literal("auto")) },
+  args: { enabled: v.boolean() },
   handler: async (ctx, args) => {
     const userId = await requireUser(ctx);
-    await ctx.db.patch(userId, { read_aloud: args.mode === "off" ? undefined : args.mode });
+    await ctx.db.patch(userId, { read_aloud: args.enabled ? "on" : undefined });
   },
 });
 
 const READ_ALOUD_MODEL = "gpt-4o-mini-tts";
 const READ_ALOUD_VOICE = "alloy";
 const READ_ALOUD_MIME = "audio/mpeg";
-/** Chunks of speech one person may have made in a day, whoever asked (a press or a new reply).
- *  A chunk is up to 1200 characters, about a minute of speech, so this is roughly 200 replies:
- *  more than an ordinary heavy day reads, and a ceiling on what an unattended session or a loop can spend. */
+/** Chunks of speech one person may have made in a day. A chunk is up to 1200
+ *  characters, about a minute of speech, so this is roughly 200 replies: more
+ *  than an ordinary heavy day reads, and a ceiling on what a runaway loop can spend. */
 export const READ_ALOUD_CHUNKS_PER_DAY = 500;
 const READ_ALOUD_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** A clip larger than this is a vendor fault, not a reply (Convex returns at most 8 MiB). */

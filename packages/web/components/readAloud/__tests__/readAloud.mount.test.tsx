@@ -19,8 +19,8 @@ import { _resetReadAloudForTests, readAloudState, stopReadAloud } from "../../..
 import { ReadAloudButton } from "../ReadAloudButton";
 import { ReadAloudRuntime } from "../ReadAloudRuntime";
 
-// Read aloud on the web: the action on a reply, the Stop control, new replies
-// read once and never as history, and what silences the voice.
+// Read aloud on the web: the action on a reply, the Stop control, and what
+// silences the voice.
 // Run: bun test components/readAloud/__tests__/readAloud.mount.test.tsx
 
 afterAll(() => {
@@ -98,7 +98,7 @@ const NO_KEY = { ok: false, reason: "unconfigured", error: "Read aloud is not co
 type Msg = { _id: string; role: string; timestamp: number; content?: string };
 const reply = (n: number, content: string, timestamp = Date.now() + 10_000 + n): Msg => ({ _id: mid(n), role: "assistant", timestamp, content });
 
-function seed(mode: "on" | "auto" | null, messages: Msg[], extra: object = {}) {
+function seed(mode: "on" | null, messages: Msg[], extra: object = {}) {
   useInboxStore.setState({
     currentUser: { _id: "u1", name: "Tester", ...(mode ? { read_aloud: mode } : {}) },
     messages: { [CONV]: messages },
@@ -266,43 +266,6 @@ test("in a huddle nothing is spoken, and a huddle starting stops it", async () =
   await ui.unmount();
 }, 30_000);
 
-test("new replies: history is never read, a new reply is read once, only while open and visible", async () => {
-  const old = reply(1, "An old reply from before.", 1);
-  seed("auto", [old]);
-  const ui = await mount(<Surface message={old} />);
-  await settle(100);
-  expect(spoken).toEqual([]);
-
-  // A hidden window reads nothing new.
-  Object.defineProperty(w.document, "visibilityState", { value: "hidden", configurable: true });
-  const hiddenOne = reply(2, "Arrived while hidden.");
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [old, hiddenOne] } } as any));
-  await settle(2600);
-  expect(spoken).toEqual([]);
-
-  // Visible again: the next reply is read, once, and the missed one never is.
-  Object.defineProperty(w.document, "visibilityState", { value: "visible", configurable: true });
-  const fresh = reply(3, "A fresh reply.");
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [old, hiddenOne, fresh] } } as any));
-  await until(() => spoken.length > 0, "the fresh reply is read");
-  expect(spoken).toEqual(["A fresh reply."]);
-  // Still the same reply after more store churn: not read again.
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [old, hiddenOne, { ...fresh }] } } as any));
-  await settle(2600);
-  expect(spoken).toEqual(["A fresh reply."]);
-  await ui.unmount();
-}, 30_000);
-
-test("with the second switch off, replies are not read as they arrive", async () => {
-  const old = reply(1, "An old reply from before.", 1);
-  seed("on", [old]);
-  const ui = await mount(<Surface message={old} />);
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [old, reply(2, "Brand new.")] } } as any));
-  await settle(2600);
-  expect(spoken).toEqual([]);
-  await ui.unmount();
-}, 30_000);
-
 test("with a key, the vendor voice plays the server's audio and the device voice stays quiet", async () => {
   const m = reply(1, "All done.");
   seed("on", [m]);
@@ -336,32 +299,6 @@ test("Stop pauses the clip and drops what was fetched ahead", async () => {
   await ui.unmount();
 }, 30_000);
 
-test("the first reply of a conversation with no Read aloud button yet is read", async () => {
-  seed("auto", []);
-  const ui = await mount(<ReadAloudRuntime />);
-  await settle(100);
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(1, "The very first reply.")] } } as any));
-  await until(() => spoken.length > 0, "the first reply is read");
-  expect(spoken).toEqual(["The very first reply."]);
-  await ui.unmount();
-}, 30_000);
-
-test("while the agent works nothing is read, and when its turn ends only the answer is", async () => {
-  seed("auto", [], { sessions: { [CONV]: { _id: CONV, has_pending: true, updated_at: Date.now() } } });
-  const ui = await mount(<ReadAloudRuntime />);
-  await settle(100);
-  const steps = [1, 2, 3].map((n) => reply(n, `Checking file number ${n}.`));
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: steps } } as any));
-  await settle(2600);
-  expect(spoken).toEqual([]);
-  const answer = reply(4, "All done, the tests pass.");
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [...steps, answer] }, sessions: { [CONV]: { _id: CONV, has_pending: false, agent_status: "idle", last_role_is_user: false, updated_at: Date.now() } } } as any));
-  await until(() => spoken.length > 0, "the answer is read");
-  await settle(2600);
-  expect(spoken).toEqual(["All done, the tests pass."]);
-  await ui.unmount();
-}, 30_000);
-
 /** A dictation that is open: its microphone has not answered yet. */
 function openDictation() {
   const field = { getValue: () => "", getSelection: () => null, setValue() {} };
@@ -370,46 +307,16 @@ function openDictation() {
   return d;
 }
 
-test("an open dictation refuses a press and hears no new reply", async () => {
+test("an open dictation refuses a press", async () => {
   const old = reply(1, "An old reply from before.", 1);
-  seed("auto", [old]);
+  seed("on", [old]);
   const ui = await mount(<Surface message={old} />);
   const d = openDictation();
   await act(async () => btn(ui.container)!.click());
   expect(toasts).toEqual(["Not while dictating"]);
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [old, reply(2, "Arrived mid dictation.")] } } as any));
-  await settle(2600);
   expect(spoken).toEqual([]);
   expect(vendorCalls).toEqual([]);
   d.dispose();
-  await ui.unmount();
-}, 30_000);
-
-test("sound the browser refuses says so once and new replies wait for a press", async () => {
-  (globalThis as any).Audio = class {
-    onended: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    constructor(public src: string) {}
-    play() {
-      return Promise.reject(Object.assign(new Error("play() failed because the user didn't interact with the document first"), { name: "NotAllowedError" }));
-    }
-    pause() {}
-  };
-  const old = reply(1, "An old reply from before.", 1);
-  seed("auto", [old]);
-  const audio = new Uint8Array([1]).buffer;
-  const ui = await mount(<Surface message={old} />, fakeConvex({ ok: true, chunk: 0, chunks: 1, truncated: false, mime: "audio/mpeg", audio }));
-  await settle(100);
-  const first = reply(2, "A reply the browser will not play.");
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [old, first] } } as any));
-  await until(() => toasts.length > 0, "the plain line is shown");
-  expect(toasts).toEqual(["Press Read aloud once to allow sound"]);
-  expect(vendorCalls).toHaveLength(1);
-  // The next reply is not even asked for: nothing is paid for sound that cannot play.
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [old, first, reply(3, "A second reply.")] } } as any));
-  await settle(2600);
-  expect(vendorCalls).toHaveLength(1);
-  expect(toasts).toHaveLength(1);
   await ui.unmount();
 }, 30_000);
 

@@ -4,7 +4,7 @@
 // (@codecast/shared/contracts/readAloudPlayer).
 import { api } from "@codecast/convex/convex/_generated/api";
 import type { SpeakChunkResult } from "@codecast/shared/contracts/readAloud";
-import { ReadAloudBlocked, type ReadAloudHost, type ReadAloudPlayback } from "@codecast/shared/contracts/readAloudPlayer";
+import type { ReadAloudHost, type ReadAloudPlayback } from "@codecast/shared/contracts/readAloudPlayer";
 
 export type ConvexAction = { action: (fn: any, args: any) => Promise<any> };
 
@@ -36,10 +36,9 @@ export function playClip(audio: ArrayBuffer, mime: string, limitMs: number = PLA
     release();
     settle.reject(new Error("Read aloud stopped"));
   };
-  el.play().catch((e: unknown) => {
+  el.play().catch(() => {
     release();
-    // The browser's autoplay rule: say what to do, not the browser's own words.
-    settle.reject(e instanceof Error && e.name === "NotAllowedError" ? new ReadAloudBlocked() : new Error("Read aloud stopped"));
+    settle.reject(new Error("Read aloud stopped"));
   });
   return {
     done,
@@ -72,7 +71,7 @@ export function sayText(text: string, limitMs: number = PLAYBACK_LIMIT_MS): Read
   utterance.onerror = (e) => {
     clearTimeout(watchdog);
     if (stopped || e.error === "canceled" || e.error === "interrupted") settle.resolve();
-    else settle.reject(e.error === "not-allowed" ? new ReadAloudBlocked() : new Error("Read aloud stopped"));
+    else settle.reject(new Error("Read aloud stopped"));
   };
   synth.speak(utterance);
   return {

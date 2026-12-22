@@ -33,14 +33,3 @@ export function viewedConversationIds(s: Viewing): string[] {
     : [tabSessionId(tab) ?? (isInbox(tab.path) ? s.currentSessionId : null)];
   return [...new Set(ids.filter((id): id is string => !!id))];
 }
-
-/**
- * The conversation the person is in: the focused pane's, falling back to the
- * focused session when that pane is an inbox. Null when none is open.
- */
-export function focusedConversationId(s: Viewing & { tabs: readonly AppTab[] }): string | null {
-  const tab = activeTab(s);
-  if (!tab?.layout) return s.currentSessionId;
-  const leaf = leavesOf(tab.layout).find((l) => l.id === tab.focusedLeafId);
-  return leaf ? paneSession(leaf.path, s.currentSessionId) : s.currentSessionId;
-}

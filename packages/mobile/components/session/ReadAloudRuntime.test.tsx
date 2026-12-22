@@ -1,6 +1,6 @@
 // The conversation screen's Read aloud runtime: a screen under a pushed one
-// stays mounted, so losing focus counts as leaving (the voice stops, no new
-// reply is read, no pill), and screens that stack share the client.
+// stays mounted, so losing focus counts as leaving (the voice stops, no pill),
+// and screens that stack share the client.
 import { beforeAll, beforeEach, expect, mock, test } from 'bun:test';
 import React from 'react';
 
@@ -12,25 +12,21 @@ const setFocus = (v: boolean) => {
   focusListeners.forEach((l) => l());
 };
 const calls: string[] = [];
-let state = { messageId: null as string | null, phase: 'idle', voice: null, queued: 0, error: null as string | null };
+let state = { messageId: null as string | null, phase: 'idle', voice: null, error: null as string | null };
 const stateListeners = new Set<() => void>();
 const setState = (next: Partial<typeof state>) => {
   state = { ...state, ...next };
   stateListeners.forEach((l) => l());
 };
 const alerts: string[] = [];
-let appState = 'active';
-const appListeners = new Set<(s: string) => void>();
-let messages: Array<{ _id: string; role: string; timestamp: number; content: string }> = [];
-const enqueued: string[] = [];
+let on = true;
+const userListeners = new Set<() => void>();
+const setOn = (v: boolean) => {
+  on = v;
+  userListeners.forEach((l) => l());
+};
 
 mock.module('react-native', () => ({
-  AppState: {
-    get currentState() {
-      return appState;
-    },
-    addEventListener: (_: string, l: (s: string) => void) => (appListeners.add(l), { remove: () => appListeners.delete(l) }),
-  },
   StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 },
   TouchableOpacity: host('TouchableOpacity'),
   View: host('View'),
@@ -45,18 +41,15 @@ mock.module('@/constants/Theme', () => ({ Theme: { textMuted: '#999', text: '#00
 mock.module('@/lib/popups', () => ({ appAlert: (t: string) => void alerts.push(t) }));
 mock.module('@/lib/calls/callManager', () => ({ subscribeCall: () => () => {} }));
 mock.module('@/lib/recorder', () => ({ subscribeRecorder: () => () => {} }));
-mock.module('@codecast/web/hooks/useReplyTurn', () => ({ useReplyTurn: () => 'over' }));
-mock.module('@codecast/web/lib/readAloud/tailSig', () => ({ tailSig: (rows: unknown[] | undefined) => (rows ?? []).length }));
 mock.module('@codecast/web/store/inboxStore', () => ({
-  isConvexId: () => true,
-  useInboxStore: Object.assign((selector: (s: unknown) => unknown) => selector({ currentUser: { read_aloud: 'auto' }, messages: { c1: messages } }), { getState: () => ({ messages: { c1: messages } }) }),
+  useInboxStore: (selector: (s: unknown) => unknown) =>
+    React.useSyncExternalStore((l) => (userListeners.add(l), () => userListeners.delete(l)), () => selector({ currentUser: on ? { read_aloud: 'on' } : {} })),
 }));
 mock.module('@/lib/readAloud/player', () => ({
   bindReadAloudConvex: () => {
     calls.push('bind');
     return () => calls.push('release');
   },
-  enqueueReadAloud: (req: { messageId: string }) => void (calls.push('enqueue'), enqueued.push(req.messageId)),
   readAloudBusy: () => null,
   readAloudState: () => state,
   stopReadAloud: () => void calls.push('stop'),
@@ -75,13 +68,10 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   focus = true;
-  appState = 'active';
-  appListeners.clear();
-  messages = [];
-  enqueued.length = 0;
+  on = true;
   calls.length = 0;
   alerts.length = 0;
-  state = { messageId: null, phase: 'idle', voice: null, queued: 0, error: null };
+  state = { messageId: null, phase: 'idle', voice: null, error: null };
 });
 
 async function mount() {
@@ -122,25 +112,10 @@ test('an error is shown on the screen in front only', async () => {
   r.unmount();
 });
 
-const until = async (cond: () => boolean, label: string, ms = 8000) => {
-  const t0 = Date.now();
-  while (!cond()) {
-    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for: ${label}`);
-    await TestRenderer.act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-  }
-};
-
-test('a reply that arrived while the app was in the background is read when the app is back', async () => {
+test('the switch going off stops the voice', async () => {
   const r = await mount();
-  await TestRenderer.act(async () => { await new Promise((res) => setTimeout(res, 50)); });
-  appState = 'background';
-  messages = [{ _id: 'm1', role: 'assistant', timestamp: Date.now() + 10, content: 'Done while you were away.' }];
-  await TestRenderer.act(async () => r.update(<ReadAloudRuntime conversationId="c1" />));
-  await TestRenderer.act(async () => { await new Promise((res) => setTimeout(res, 2200)); });
-  expect(enqueued).toEqual([]);
-  appState = 'active';
-  await TestRenderer.act(async () => appListeners.forEach((l) => l('active')));
-  await until(() => enqueued.length > 0, 'the waiting reply is read');
-  expect(enqueued).toEqual(['m1']);
+  calls.length = 0;
+  await TestRenderer.act(async () => setOn(false));
+  expect(calls).toContain('stop');
   r.unmount();
 });

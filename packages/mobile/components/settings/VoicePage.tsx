@@ -40,9 +40,8 @@ export function VoicePage() {
   const dictationBlocked = useInboxStore(vendorBlockOf);
   const setDictation = (v: boolean) => void useInboxStore.getState().setDictationEnabled(v).catch(failed);
 
-  // Two switches: the action on a reply, and reading new replies as they arrive (which needs the first).
-  const readAloud = user?.read_aloud === 'on' || user?.read_aloud === 'auto' ? (user.read_aloud as 'on' | 'auto') : null;
-  const setReadAloud = (mode: 'off' | 'on' | 'auto') => void useInboxStore.getState().setReadAloud(mode).catch(failed);
+  const readAloud = user?.read_aloud === 'on';
+  const setReadAloud = (v: boolean) => void useInboxStore.getState().setReadAloud(v).catch(failed);
 
   const set = (v: boolean) => void useInboxStore.getState().setVoiceIdEnabled(v).catch(failed);
   const flip = (v: boolean) => {
@@ -76,11 +75,10 @@ export function VoicePage() {
       <SettingsGroup footnote={dictationBlocked ?? 'A mic in the message boxes types what you say.'}>
         <ToggleRow label="Dictation" value={dictation} onValueChange={setDictation} />
       </SettingsGroup>
-      {/* Where this binary cannot play a clip the switches would do nothing here (they stay for someone who already turned them on). */}
-      {readAloudAvailable() || readAloud !== null ? (
+      {/* Where this binary cannot play a clip the switch would do nothing here (it stays for someone who already turned it on). */}
+      {readAloudAvailable() || readAloud ? (
         <SettingsGroup>
-          <ToggleRow label="Read aloud" value={readAloud !== null} onValueChange={(v) => setReadAloud(v ? 'on' : 'off')} />
-          <ToggleRow label="Read new replies" value={readAloud === 'auto'} disabled={readAloud === null} onValueChange={(v) => setReadAloud(v ? 'auto' : 'on')} />
+          <ToggleRow label="Read aloud" value={readAloud} onValueChange={setReadAloud} />
         </SettingsGroup>
       ) : null}
       <SettingsGroup footnote="Stores samples of your voice. Only you see them.">

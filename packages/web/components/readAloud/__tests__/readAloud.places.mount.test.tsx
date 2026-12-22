@@ -12,10 +12,8 @@ import { ConvexProvider } from "convex/react";
 import { useInboxStore } from "../../../store/inboxStore";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
 import { offlineConvexClient } from "../../../test-helpers/offlineConvex";
-import { dictationHost } from "../../../lib/dictation/host";
-import { _resetDictationForTests, createDictation } from "@codecast/shared/contracts/dictation";
-import { playClip, sayText } from "../../../lib/readAloud/host";
-import { _resetReadAloudForTests, enqueueReadAloud, readAloudState, startReadAloud, stopReadAloud } from "../../../lib/readAloud/player";
+import { _resetDictationForTests } from "@codecast/shared/contracts/dictation";
+import { _resetReadAloudForTests, readAloudState, stopReadAloud } from "../../../lib/readAloud/player";
 import { holdsMicrophoneWhile } from "../../../lib/dictation/crossWindow";
 import { applyVoiceMirror } from "../../../lib/calls/walkie";
 import { installWindowRoleTracker } from "../../../lib/desktop";
@@ -35,7 +33,6 @@ afterAll(() => {
 
 const CONV = "jx7readaloud".padEnd(32, "0"); // 32 chars of [a-z0-9] => isConvexId
 const mid = (n: number) => `kx7msg${String(n).padStart(3, "0")}`.padEnd(32, "0");
-const FENCE = "`".repeat(3);
 
 let spoken: string[];
 let cancels: number;
@@ -103,7 +100,7 @@ const NO_KEY = { ok: false, reason: "unconfigured", error: "Read aloud is not co
 type Msg = { _id: string; role: string; timestamp: number; content?: string };
 const reply = (n: number, content: string, timestamp = Date.now() + 10_000 + n): Msg => ({ _id: mid(n), role: "assistant", timestamp, content });
 
-function seed(mode: "on" | "auto" | null, messages: Msg[], extra: object = {}) {
+function seed(mode: "on" | null, messages: Msg[], extra: object = {}) {
   useInboxStore.setState({
     currentUser: { _id: "u1", name: "Tester", ...(mode ? { read_aloud: mode } : {}) },
     messages: { [CONV]: messages },
@@ -141,7 +138,6 @@ async function until(cond: () => boolean, label: string, ms = 8000) {
   }
 }
 const btn = (c: HTMLElement) => c.querySelector("button[aria-label='Read aloud'], button[aria-label='Stop reading']") as HTMLButtonElement | null;
-const stopBar = () => w.document.querySelector("[role=status] button[aria-label='Stop reading']") as HTMLButtonElement | null;
 
 beforeEach(() => {
   // A fresh window reports "prerender"; a person is looking at this one.
@@ -267,39 +263,20 @@ test("a message's context menu reads for the message it was opened on", async ()
   await runtime.unmount();
 }, 30_000);
 
-test("the playing message is judged by its own conversation, not the last reply queued", async () => {
-  const m = reply(1, LONG);
-  seed("on", [], { messages: { [CONV]: [], [OTHER]: [m] } });
-  const runtime = await mount(<ReadAloudRuntime />);
-  await act(async () => void st().stageInsertLeaf("root" as any, "right" as any, `/conversation/${OTHER}`, { focus: false }));
-  const second = leavesOf(st().tabs[0]!.layout).find((l) => l.path === `/conversation/${OTHER}`)!;
-  await act(async () => {
-    startReadAloud({ conversationId: OTHER, messageId: m._id, text: LONG });
-  });
-  await until(() => spoken.length > 0, "speaking");
-  await act(async () => enqueueReadAloud({ conversationId: CONV, messageId: mid(9), text: "A reply of the focused conversation." }));
-  await act(async () => st().stageCloseLeaf(second.id));
-  await until(() => readAloudState().phase === "idle", "the first message's conversation is gone");
-  expect(spoken).toEqual([LONG]);
-  await runtime.unmount();
-}, 30_000);
-
 function recordingHere() {
   const mic = { on: true };
   holdsMicrophoneWhile(() => (mic.on ? "A recording is using the mic" : null));
   return mic;
 }
 
-test("a room recording in this window refuses a press and hears no new reply", async () => {
+test("a room recording in this window refuses a press", async () => {
   const mic = recordingHere();
   const old = reply(1, "An old reply from before.", 1);
-  seed("auto", [old]);
+  seed("on", [old]);
   const runtime = await mount(<ReadAloudRuntime />);
   const block = await mount(<Block conversationId={CONV} message={old} />);
   await pressed(block);
   expect(toasts).toEqual(["Not while the microphone is in use"]);
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [old, reply(2, "Arrived mid recording.")] } } as any));
-  await settle(2600);
   expect(spoken).toEqual([]);
   expect(vendorCalls).toEqual([]);
   mic.on = false;
@@ -372,35 +349,9 @@ test("a hold-to-talk voice message stops the read and refuses a press", async ()
   await runtime.unmount();
 }, 30_000);
 
-test("a new reply never takes the voice from a read another window's press is playing", async () => {
+test("a press takes the voice from the other windows", async () => {
   const peer = new BroadcastChannel("codecast.readAloud");
-  const got: unknown[] = [];
-  peer.onmessage = (e) => got.push(e.data);
-  seed("auto", []);
-  const runtime = await mount(<ReadAloudRuntime />);
-  await settle(50);
-  // Another window's press is playing.
-  peer.postMessage({ claim: "peer-window" });
-  await settle(50);
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "Arrived while another window reads.")] } } as any));
-  await settle(1800);
-  await settle(1800);
-  expect(spoken).toEqual([]);
-  expect(got).toEqual([]);
-  // It ended: replies are read again, and a reply claims nothing.
-  peer.postMessage({ release: "peer-window" });
-  await settle(50);
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "Arrived while another window reads."), reply(6, "Arrived after it ended.")] } } as any));
-  await until(() => spoken.length > 0, "the next reply is read", 12_000);
-  expect(spoken).toEqual(["Arrived after it ended."]);
-  expect(got).toEqual([]);
-  peer.close();
-  await runtime.unmount();
-}, 40_000);
-
-test("a press takes the voice from the other windows and gives it back when it ends", async () => {
-  const peer = new BroadcastChannel("codecast.readAloud");
-  const got: Array<{ claim?: string; release?: string }> = [];
+  const got: Array<{ claim?: string }> = [];
   peer.onmessage = (e) => got.push(e.data);
   const m = reply(1, "Short.");
   seed("on", [m]);
@@ -409,17 +360,15 @@ test("a press takes the voice from the other windows and gives it back when it e
   await pressed(block);
   await until(() => spoken.length > 0, "speaking");
   await until(() => got.some((g) => g.claim), "the claim");
-  await act(async () => { for (const e of ended.splice(0)) e(); });
-  await until(() => got.some((g) => g.release), "the release");
   peer.close();
   await block.unmount();
   await runtime.unmount();
 }, 30_000);
 
-test("at the day's limit a press is read by the browser voice and says so, and a new reply is not read", async () => {
+test("at the day's limit a press is read by the browser voice and says so", async () => {
   const limited = { ok: false, reason: "limited", error: "Read aloud limit reached for today" };
   const m = reply(1, "Press this one.");
-  seed("auto", [m]);
+  seed("on", [m]);
   const runtime = await mount(<ReadAloudRuntime />, fakeConvex(limited));
   const block = await mount(<Block conversationId={CONV} message={m} />, fakeConvex(limited));
   await pressed(block);
@@ -428,68 +377,8 @@ test("at the day's limit a press is read by the browser voice and says so, and a
   await until(() => toasts.includes("Read aloud limit reached for today"), "the limit is said");
   await act(async () => { for (const e of ended.splice(0)) e(); });
   await until(() => readAloudState().phase === "idle", "done");
-  spoken.length = 0;
-  toasts.length = 0;
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [m, reply(2, "A new reply at the limit.")] } } as any));
-  await until(() => vendorCalls.length === 2, "the new reply asks the vendor");
-  await settle(300);
-  expect(spoken).toEqual([]);
-  expect(toasts).toEqual([]);
   await block.unmount();
   await runtime.unmount();
 }, 40_000);
 
-const sessionRow = (o: object) => ({ _id: CONV, message_count: 5, updated_at: Date.now(), last_heartbeat: Date.now(), agent_type: "claude_code", status: "active", last_role_is_user: false, agent_status: "idle", agent_status_updated_at: Date.now(), ...o });
 
-test("a daemon session that just went idle is not finished: the narration line is not read, the final answer is", async () => {
-  seed("auto", []);
-  useInboxStore.setState({ sessions: { [CONV]: sessionRow({ agent_status: "working" }) } } as any);
-  const runtime = await mount(<ReadAloudRuntime />);
-  await settle(100);
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "Let me check the next file.")] } } as any));
-  await act(async () => useInboxStore.setState({ sessions: { [CONV]: sessionRow({ agent_status: "idle", agent_status_updated_at: Date.now() }) } } as any));
-  // Past the settle time of the line itself, the status already says idle, and the final answer has not synced yet.
-  await settle(2200);
-  expect(spoken).toEqual([]);
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "Let me check the next file."), reply(6, "All done, the tests pass.")] } } as any));
-  await until(() => spoken.length > 0, "the final answer is read", 15_000);
-  expect(spoken).toEqual(["All done, the tests pass."]);
-  await runtime.unmount();
-}, 40_000);
-
-test("a turn that waits on a permission reads nothing", async () => {
-  seed("auto", []);
-  useInboxStore.setState({ sessions: { [CONV]: sessionRow({ agent_status: "permission_blocked" }) } } as any);
-  const runtime = await mount(<ReadAloudRuntime />);
-  await settle(100);
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "I need to run a command. May I?")] } } as any));
-  await settle(2800);
-  expect(spoken).toEqual([]);
-  expect(vendorCalls).toEqual([]);
-  await runtime.unmount();
-}, 30_000);
-
-test("a reply that arrived while the window was hidden is read when it is back", async () => {
-  seed("auto", []);
-  const runtime = await mount(<ReadAloudRuntime />);
-  await settle(100);
-  Object.defineProperty(w.document, "visibilityState", { value: "hidden", configurable: true });
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "Done while you were away.")] } } as any));
-  await settle(2600);
-  expect(spoken).toEqual([]);
-  Object.defineProperty(w.document, "visibilityState", { value: "visible", configurable: true });
-  await act(async () => void w.document.dispatchEvent(new w.Event("visibilitychange")));
-  await until(() => spoken.length > 0, "the waiting reply is read");
-  expect(spoken).toEqual(["Done while you were away."]);
-  await runtime.unmount();
-}, 30_000);
-
-test("a client clock ahead of the agent's machine does not hide a new reply", async () => {
-  seed("auto", []);
-  const runtime = await mount(<ReadAloudRuntime />);
-  await settle(100);
-  await act(async () => useInboxStore.setState({ messages: { [CONV]: [reply(5, "Stamped a minute behind.", Date.now() - 60_000)] } } as any));
-  await until(() => spoken.length > 0, "the reply is read", 12_000);
-  expect(spoken).toEqual(["Stamped a minute behind."]);
-  await runtime.unmount();
-}, 30_000);

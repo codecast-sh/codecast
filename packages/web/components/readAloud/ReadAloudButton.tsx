@@ -8,7 +8,7 @@ import { useT } from "../../hooks/useI18n";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { CtxItem } from "../ui/context-menu";
 import { TOOLBAR_BTN } from "../conversation/toolbarStyles";
-import { recheckReadAloudPlace, toggleReadAloud, useReadAloudMode, useReadingThis } from "../../lib/readAloud/useReadAloud";
+import { recheckReadAloudPlace, toggleReadAloud, useReadAloudOn, useReadingThis } from "../../lib/readAloud/useReadAloud";
 
 type Props = { conversationId: string | undefined; messageId: string; content: string | undefined };
 
@@ -39,10 +39,10 @@ function MenuItem({ conversationId, messageId, content }: Props) {
 
 /** The toolbar button, or nothing while Read aloud is off. */
 export function ReadAloudButton(props: Props) {
-  return useReadAloudMode() ? <Toolbar {...props} /> : null;
+  return useReadAloudOn() ? <Toolbar {...props} /> : null;
 }
 
 /** The context menu's item, or nothing while Read aloud is off. */
 export function ReadAloudMenuItem(props: Props) {
-  return useReadAloudMode() ? <MenuItem {...props} /> : null;
+  return useReadAloudOn() ? <MenuItem {...props} /> : null;
 }

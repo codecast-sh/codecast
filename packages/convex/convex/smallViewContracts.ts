@@ -63,7 +63,7 @@ const CURRENT_USER_METADATA_FIELDS = [
   "voice_id_enabled",
   // Dictation switch (dictation.ts): the mic reads it off currentUser.
   "dictation_enabled",
-  // Read aloud (dictation.ts): the reply action and auto-read read it off currentUser. Absent is off.
+  // Read aloud (dictation.ts): the reply action reads it off currentUser. Absent is off.
   "read_aloud",
   // The ask observer opt-in, read by Settings > Agents. Absent is off.
   "ask_observer_enabled",

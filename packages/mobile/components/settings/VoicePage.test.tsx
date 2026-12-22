@@ -41,14 +41,14 @@ let storeState: any = {};
 const listeners = new Set<() => void>();
 const setStore = (next: any) => { storeState = { ...storeState, ...next }; listeners.forEach((l) => l()); };
 const writes: boolean[] = [];
-const readWrites: string[] = [];
+const readWrites: boolean[] = [];
 mock.module('@codecast/web/store/inboxStore', () => {
   const useInboxStore = (selector: (s: any) => unknown) =>
     React.useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => selector(storeState));
   useInboxStore.getState = () => ({
-    setReadAloud: async (mode: string) => {
-      readWrites.push(mode);
-      setStore({ currentUser: { ...storeState.currentUser, read_aloud: mode === 'off' ? undefined : mode } });
+    setReadAloud: async (v: boolean) => {
+      readWrites.push(v);
+      setStore({ currentUser: { ...storeState.currentUser, read_aloud: v ? 'on' : undefined } });
     },
     setDictationEnabled: async (v: boolean) => {
       writes.push(v);
@@ -105,26 +105,21 @@ test('no blocking team: the ordinary line, and it follows the teams live', async
   expect(m.line()).toBe('A mic in the message boxes types what you say.');
 });
 
-test('Read aloud and Read new replies are two switches: off by default, the second needs the first, off clears both', async () => {
+test('Read aloud is a switch: off by default, one write each way', async () => {
   const m = await mount();
-  const toggle = (label: string) => m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === label)[0]!;
-  expect([toggle('Read aloud').props.value, toggle('Read new replies').props.value, toggle('Read new replies').props.disabled]).toEqual([false, false, true]);
-  await TestRenderer.act(async () => { toggle('Read aloud').props.onValueChange(true); });
-  expect([readWrites, toggle('Read aloud').props.value, toggle('Read new replies').props.value, toggle('Read new replies').props.disabled]).toEqual([['on'], true, false, false]);
-  await TestRenderer.act(async () => { toggle('Read new replies').props.onValueChange(true); });
-  expect([readWrites, toggle('Read new replies').props.value]).toEqual([['on', 'auto'], true]);
-  await TestRenderer.act(async () => { toggle('Read new replies').props.onValueChange(false); });
-  expect(readWrites).toEqual(['on', 'auto', 'on']);
-  await TestRenderer.act(async () => { toggle('Read aloud').props.onValueChange(false); });
-  expect([readWrites.at(-1), toggle('Read aloud').props.value, toggle('Read new replies').props.value]).toEqual(['off', false, false]);
+  const toggle = () => m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === 'Read aloud')[0]!;
+  expect(toggle().props.value).toBe(false);
+  await TestRenderer.act(async () => { toggle().props.onValueChange(true); });
+  expect([readWrites, toggle().props.value]).toEqual([[true], true]);
+  await TestRenderer.act(async () => { toggle().props.onValueChange(false); });
+  expect([readWrites, toggle().props.value]).toEqual([[true, false], false]);
 });
 
-test('on a binary that cannot play a clip the Read aloud switches are not offered, unless they are already on', async () => {
+test('on a binary that cannot play a clip the Read aloud switch is not offered, unless they are already on', async () => {
   canPlay = false;
   const m = await mount();
   const toggles = () => m.r.root.findAll((n) => n.type === ('ToggleRow' as any)).map((n) => n.props.label);
   expect(toggles()).not.toContain('Read aloud');
-  expect(toggles()).not.toContain('Read new replies');
   // Someone who turned it on before can still turn it off.
   await TestRenderer.act(async () => setStore({ currentUser: { _id: 'u1', dictation_enabled: true, read_aloud: 'on' } }));
   expect(toggles()).toContain('Read aloud');

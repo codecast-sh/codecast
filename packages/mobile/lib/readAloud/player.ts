@@ -1,5 +1,5 @@
 // The phone's one Read aloud player: the shared controller (what plays when,
-// the queue, one voice at a time) over the server's vendor voice, played with
+// one voice at a time) over the server's vendor voice, played with
 // the audio player the app already ships (expo-audio). The clip is written to
 // the cache folder only for as long as it plays (expo-file-system, which
 // arrives with expo), then deleted. Both modules load through optionalNative:
@@ -118,7 +118,7 @@ export function subscribeReadAloud(fn: () => void): () => void {
 }
 
 /** Whether a huddle is on: connecting or connected, muted or not. */
-export function readAloudCallBusy(): boolean {
+function readAloudCallBusy(): boolean {
   const phase = getCallSnapshot().phase;
   return phase === 'connecting' || phase === 'connected';
 }
@@ -140,13 +140,6 @@ export function startReadAloud(req: ReadAloudRequest & { conversationId: string 
   slot.conversationId = req.conversationId;
   player().start({ ...req, scope: req.conversationId });
   return null;
-}
-
-/** A new reply, after what plays now. Nothing while the microphone is busy or where nothing can play. */
-export function enqueueReadAloud(req: ReadAloudRequest & { conversationId: string }): void {
-  if (readAloudBusy() || !readAloudAvailable()) return;
-  slot.conversationId = req.conversationId;
-  player().enqueue({ ...req, scope: req.conversationId });
 }
 
 export function stopReadAloud(): void {

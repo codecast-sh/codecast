@@ -9,9 +9,9 @@ import { messageElement } from "./place";
 import { readAloudState, startReadAloud, stopReadAloud, stopReadAloudUnlessFor, subscribeReadAloud } from "./player";
 import { viewedConversationIds } from "./viewing";
 
-/** The person's switch: null off, "on" the action, "auto" also new replies. */
-export function useReadAloudMode(): "on" | "auto" | null {
-  return useInboxStore((s) => ((s.currentUser as { read_aloud?: "on" | "auto" } | null | undefined)?.read_aloud ?? null));
+/** The person's switch in Settings › Voice. */
+export function useReadAloudOn(): boolean {
+  return useInboxStore((s) => (s.currentUser as { read_aloud?: "on" } | null | undefined)?.read_aloud === "on");
 }
 
 /** True while this message is the one being read (loading or playing). */
