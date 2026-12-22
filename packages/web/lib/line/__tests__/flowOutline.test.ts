@@ -78,6 +78,36 @@ describe("flowOutline", () => {
     expect(change.ends.find((e) => e.label === "Deploy failed")!.from).toEqual(["Deploy"]);
   });
 
+  test("a segment's stop the flow sends on only in some cases is an end of the run as well", () => {
+    const change = shippedOutline(SHIPPED_FLOWS.find((f) => f.slug === "change"));
+    const from = (label: string) => change.ends.find((e) => e.label === label)?.from ?? [];
+    // Land goes back for a red CI alone; Check only for a failed check, with a session to fix it.
+    for (const label of ["Not merged", "Still in line", "Conflict"]) expect(from(label)).toContain("Land");
+    for (const label of ["No check command", "Not checked here", "Checks failed"]) expect(from(label)).toEqual(["Check"]);
+    // Decide's stops are each routed whatever they say, so none ends the run there under its own name.
+    expect(from("Not presented")).toEqual([]);
+    expect(from("No person needed")).toEqual([]);
+  });
+
+  test("a stage on the path with one other route says it is a choice; one off the path just goes there", () => {
+    const of = (slug: string, label: string) => { const o = shippedOutline(SHIPPED_FLOWS.find((f) => f.slug === slug)); return everyStage(o).find((s) => s.label === label)!.routes.map((r: any) => [r.when, r.to]); };
+    expect(of("intent", "Read")).toEqual([["otherwise", "Verify card"]]);
+    expect(of("climb", "Mode")).toEqual([["otherwise", "Promote"]]);
+    expect(of("change", "Branch moved")).toEqual([["", "PR"]]);
+  });
+
+  test("a person's card offers its options, never the fallback beside them as an answer", () => {
+    const of = (slug: string) => everyStage(shippedOutline(SHIPPED_FLOWS.find((f) => f.slug === slug))).find((s) => s.label === "Decide")!.routes.map((r: any) => [r.when, r.to]);
+    expect(of("line")).toEqual([["Revise", "Reopen"]]);
+    expect(of("prototype")).toEqual([["Revise", "Reopen"]]);
+    expect(of("climb")).toContainEqual(["otherwise", "Promote"]);
+  });
+
+  test("a stage the flow has twice keeps its sentence: only words other stages share are boilerplate", () => {
+    const reviews = everyStage(shippedOutline(SHIPPED_FLOWS.find((f) => f.slug === "change"))).filter((s) => /^Review\b/.test(s.label));
+    expect(reviews.map((s) => s.does)).toEqual(Array(2).fill("Its verdict decides whether this branch reaches a person as a change worth shipping."));
+  });
+
   test("a way the start itself chooses is read on its own, each stage said with what leads there", () => {
     const o = shippedOutline(SHIPPED_FLOWS.find((f) => f.slug === "change"));
     expect(o.ways.map((w) => w.when)).toEqual(["straight to main"]);
