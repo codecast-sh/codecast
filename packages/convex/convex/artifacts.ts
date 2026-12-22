@@ -442,6 +442,7 @@ export const ownerPanel = internalQuery({
       .collect();
     const teammates = await teammatesWhoCanSee(ctx, artifact);
     const [hiding, hidingViewers] = [await hidingNow(ctx, comments.map((c) => c.author_user_id)), await hidingAddresses(ctx, viewers.map((w) => w.email))]; // today's setting, not the row's
+    const hidingTyped = await hidingAddresses(ctx, comments.filter((c) => !c.author_user_id && c.author_email).map((c) => c.author_email!));
     return {
       artifact_id: artifact._id,
       slug: artifact.slug,
@@ -469,7 +470,7 @@ export const ownerPanel = internalQuery({
         .map((c) => ({
           id: c._id,
           author_name: c.author_name,
-          author_email: keptAddress(c.author_email, c.author_user_id, hiding, artifact.user_id),
+          author_email: keptAddress(c.author_email, c.author_user_id, hiding, artifact.user_id, hidingTyped),
           verified: !!c.author_user_id,
           parent_id: c.parent_comment_id ?? null,
           text: c.text,
@@ -1554,9 +1555,11 @@ export const submitComments = mutation({
     const budget = await bumpWindow(ctx.db, `artifact-comment:${artifact._id}`, MAX_COMMENTS_PER_MINUTE, 60_000);
     if (!budget.ok) return { error: "Too many comments on this page — try again shortly." };
     const author = identity ? identity.name : args.author_name.trim().slice(0, 80) || "anonymous";
+    const typed = args.author_email?.trim().toLowerCase().slice(0, 254);
+    // An address typed without signing in that belongs to an account that hides it is not kept or sent on.
     const email = identity
       ? (emailHidden(identity.user) ? undefined : identity.user.email?.toLowerCase())
-      : args.author_email?.trim().toLowerCase().slice(0, 254);
+      : typed && !(await hidingAddresses(ctx, [typed])).has(typed) ? typed : undefined;
     const now = Date.now();
     const batchId = newSlug(10);
     const version = args.version ?? artifact.version;
@@ -1674,10 +1677,11 @@ export const deliverPendingComments = mutation({
       .slice(0, 40);
     if (!pending.length) return { delivered: false, count: 0 };
     const hiding = await hidingNow(ctx, pending.map((c) => c.author_user_id));
+    const hidingTyped = await hidingAddresses(ctx, pending.filter((c) => !c.author_user_id && c.author_email).map((c) => c.author_email!));
     const sent = await sendCommentsToSession(
       ctx,
       artifact,
-      pending.map((c) => ({ text: c.text, anchor: c.anchor, author_name: c.author_name, author_email: keptAddress(c.author_email, c.author_user_id, hiding, artifact.user_id) ?? undefined, author_role: sendableRole(c, artifact.user_id, teammates)! })),
+      pending.map((c) => ({ text: c.text, anchor: c.anchor, author_name: c.author_name, author_email: keptAddress(c.author_email, c.author_user_id, hiding, artifact.user_id, hidingTyped) ?? undefined, author_role: sendableRole(c, artifact.user_id, teammates)! })),
       await liveCardsOnPage(ctx, artifact),
     );
     if (!sent.ok) {
