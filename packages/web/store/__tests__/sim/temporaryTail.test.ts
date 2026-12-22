@@ -21,17 +21,21 @@ async function start(live = true) {
   const add = (messages: any[]) => user.mutation(api.messages.addMessages, { conversation_id: k.ID, messages });
   // What useConversationMessages registers: one more read of the newest page, which replaces the window.
   const reads: number[] = [];
-  await w.run(async () => {
+  let unmount: (() => void) | null = null;
+  // The session's view opening (the hook registers) and closing (it unregisters): a window that opens it again registers again.
+  const open = () => w.run(async () => {
     const { registerTailRefetcher } = await import("../../temporarySlice");
     const { useInboxStore } = await import("../../inboxStore");
-    registerTailRefetcher(k.ID, () => {
+    unmount = registerTailRefetcher(k.ID, () => {
       reads.push(1);
       void user.query(api.conversations.listMessages, { conversation_id: k.ID, paginationOpts: { numItems: 50, cursor: null } } as any).then((res: any) => {
         useInboxStore.getState().setMessages(k.ID, [...(res?.page ?? [])].reverse(), { hasMoreAbove: res ? !res.isDone : false, initialized: true });
       });
     });
   });
-  return { k, w, add, reads };
+  const close = () => { unmount?.(); unmount = null; };
+  await open();
+  return { k, w, add, reads, open, close };
 }
 
 describe("a Delete now refused because the window's messages differ from the server's, with nothing new", () => {
@@ -60,6 +64,30 @@ describe("a Delete now refused because the window's messages differ from the ser
     const cached = k.backend.db._tables.messages.filter((m: any) => m.conversation_id === k.ID).map((m: any) => ({ ...m }));
     await add([{ ...old[0], content: "I looked at it and it is fine" }]);
     await w.run(() => (w.store.getState() as any).setMessages(k.ID, cached, { hasMoreAbove: false, initialized: true, lastTimestamp: t }));
+    await k.net.drain();
+    await k.press(w, "mark");
+    await k.net.drain({ horizonMs: 5000 });
+    await k.press(w, "del");
+    await k.net.drain({ horizonMs: 5000 });
+    expect(k.server()).toBe("active");
+    expect(reads.length).toBe(1);
+    await k.press(w, "del");
+    await k.net.drain({ horizonMs: 5000 });
+    expect(k.server()).toBe("expired");
+  }, 60_000);
+
+  // The first press after the session is opened again: the window's store still holds the stale copy (nothing in the hook heals a
+  // cache that the tail does not cross), and the refusal reads the end of the session through the view's new registration.
+  test("a row just behind the newest edited while the session was closed: opened again, the first press is refused and reads, the next applies", async () => {
+    const { k, w, add, reads, open, close } = await start(false);
+    const t = now();
+    const old = [{ message_uuid: "a1", role: "assistant", content: "I", timestamp: t - 5000 }, { message_uuid: "a2", role: "assistant", content: "done", timestamp: t }];
+    await add(old);
+    const cached = k.backend.db._tables.messages.filter((m: any) => m.conversation_id === k.ID).map((m: any) => ({ ...m }));
+    close();
+    await add([{ ...old[0], content: "I looked at it and it is fine" }]);
+    await w.run(() => (w.store.getState() as any).setMessages(k.ID, cached, { hasMoreAbove: false, initialized: true, lastTimestamp: t }));
+    await open();
     await k.net.drain();
     await k.press(w, "mark");
     await k.net.drain({ horizonMs: 5000 });

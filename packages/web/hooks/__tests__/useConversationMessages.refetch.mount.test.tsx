@@ -61,3 +61,17 @@ test("a refused Delete now makes the mounted hook read the end of the session ag
   await flush();
   expect(reads.length).toBe(after);
 });
+
+test("the session opened again: the new view reads on a refusal (the first one left no registration behind)", async () => {
+  useInboxStore.getState().setMessages(CONV, [msg("m1", 100, "old"), msg("m2", 200)] as any, { hasMoreAbove: false, initialized: true });
+  const second = createRoot(document.getElementById("root")!);
+  await act(async () => { second.render(h(Probe)); });
+  await flush();
+  const before = reads.length;
+  requestTailRefetch(CONV);
+  await flush();
+  await flush();
+  expect(reads.length).toBeGreaterThan(before);
+  expect((useInboxStore.getState().messages[CONV] ?? []).map((m: any) => m.content)).toEqual(["edited while this window was closed", "m2"]);
+  await act(async () => { second.unmount(); });
+});

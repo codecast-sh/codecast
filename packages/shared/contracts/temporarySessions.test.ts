@@ -127,6 +127,16 @@ describe("the tail signature", () => {
     expect(tailSignature([])).not.toBe(tailSignature([msg("a", T)]));
   });
 
+  // The server reads its rows newest first and the window holds them oldest first: rows that share a timestamp come in opposite orders,
+  // and only their ids can settle which is first, or the two sides never sign the same tail.
+  test("rows that share a timestamp are signed in the same order whichever order they are given in", () => {
+    const rows = [msg("a", T), msg("b", T), msg("c", T), msg("d", T - 5)];
+    const orders = [rows, [...rows].reverse(), [rows[2], rows[0], rows[3], rows[1]], [rows[1], rows[3], rows[2], rows[0]]];
+    for (const order of orders) expect(tailSignature(order)).toBe(tailSignature(rows));
+    // ...and the order is part of what is signed: two rows that swapped ids are not the same tail.
+    expect(tailSignature([msg("a", T, { content: "x" }), msg("b", T, { content: "yy" })])).not.toBe(tailSignature([msg("a", T, { content: "yy" }), msg("b", T, { content: "x" })]));
+  });
+
   test("reads at most TAIL_ROWS messages and cuts between timestamps, never through a group that shares one", () => {
     const many = Array.from({ length: TAIL_ROWS + 5 }, (_, i) => msg(`m${i}`, T - (TAIL_ROWS + 5 - i)));
     // The oldest five are outside the cut: editing them changes nothing, editing the sixth does.
