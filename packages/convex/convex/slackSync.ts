@@ -41,7 +41,7 @@ import {
   wakeMentionedParties,
 } from "./chat";
 import { externalAuthorValidator } from "./lib/externalAuthor";
-import { emailHidden, hidingAddresses, personNamer } from "./lib/personNaming";
+import { emailHidden, hidingAddresses, personNameFor, personNamer } from "./lib/personNaming";
 import { chatAttachmentValidator, type ChatAttachment } from "./lib/chatAttachment";
 import { mirrorFiles, recoverLinkedFiles, slackFileLinkLines } from "./lib/slackFiles";
 import { slackApi } from "./lib/slackApi";
@@ -1596,9 +1596,9 @@ export const listSlackPeople = query({
     }
     const people = [];
     const namer = personNamer(ctx, userId);
-    const hiding = await hidingAddresses(ctx, rows.map((r) => r.email).filter((e: unknown): e is string => !!e));
-    for (const r of rows) {
-      if (r.is_bot || r.deleted) continue;
+    const live = rows.filter((r) => !r.is_bot && !r.deleted);
+    const hiding = await hidingAddresses(ctx, live.filter((r) => !r.codecast_user_id).map((r) => r.email).filter((e: unknown): e is string => !!e));
+    for (const r of live) {
       const teammate = r.codecast_user_id ? await ctx.db.get(r.codecast_user_id) : null;
       people.push({
         slack_user_id: r.slack_user_id,
@@ -2978,7 +2978,7 @@ export const pushContext = internalQuery({
       if (person) handleToSlack[written] = person.slack_user_id;
     }
     let via: string | null = null;
-    let name = author?.name || author?.github_username || (emailHidden(author) ? undefined : author?.email) || "Someone";
+    let name = author ? personNameFor(author, null) : "Someone"; // sent to Slack: no address, ever
     if (message.origin === "agent" && message.origin_session_title) {
       via = name;
       name = message.origin_session_title;

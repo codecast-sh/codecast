@@ -373,7 +373,7 @@ export async function addTeamMember(
     });
   }
 
-  const actorName = user?.name || (emailHidden(user) ? user?.github_username : user?.email) || "A member"; // stored for the whole team: no address for a person who hides it
+  const actorName = personNameFor(user, null); // stored on the activity row: no address, ever
   await ctx.scheduler.runAfter(0, internal.teamActivity.recordTeamActivity, {
     team_id: team._id,
     actor_user_id: userId,
