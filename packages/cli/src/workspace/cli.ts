@@ -61,7 +61,7 @@ function findRepoRoot(): string {
 }
 
 /** The repository's other checkouts (git worktree list), main one first; none outside a repository. */
-function linkedCheckouts(repoRoot: string): string[] {
+export function linkedCheckouts(repoRoot: string): string[] {
   try {
     const self = fs.realpathSync(repoRoot);
     return execSync("git worktree list --porcelain", { cwd: repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] })
