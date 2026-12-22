@@ -369,7 +369,7 @@ import { restoreMissingConversations } from "./conversationCacheRestore.js";
 import { folderOnThisMachine } from "@codecast/shared/team/folderLists";
 import { parseOrphanProcessIdentity } from "./orphanProcessIdentity.js";
 import { TaskScheduler } from "./taskScheduler.js";
-import { awaitsRunTranscript, forgetTriggerRun, runLink, runningTriggerRuns, triggerRunTaskId } from "./triggerPane.js";
+import { awaitsRunTranscript, createRunConversation, forgetTriggerRun, runningTriggerRuns, triggerRunTaskId } from "./triggerPane.js";
 import { hasTmux, isTmuxSessionMissingError, joinText, listCodecastPanesAsync, runTmux, runTmuxSync, tmuxRunAsync } from "./tmux.js";
 import { classifyTmuxLiveness } from "./tmuxLiveness.js";
 import { hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketName, socketOfTmuxEnv, withTmuxSession } from "./tmuxRoute.js";
@@ -13515,11 +13515,11 @@ async function processCursorSessionPass(
       const title = firstUserMessage ? ingestMessageTitle(firstUserMessage) : undefined;
 
       const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-      conversationId = await syncService.createConversation({
+      conversationId = await createRunConversation(syncService, messages, {
         userId,
         teamId,
         sessionId,
-        agentType: "cursor", ...runLink(sessionId, messages),
+        agentType: "cursor",
         projectPath: workspacePath,
         title,
         startedAt: firstMessageTimestamp,
@@ -13578,11 +13578,11 @@ async function processCursorSessionPass(
 
     try {
       const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-      conversationId = await syncService.createConversation({
+      conversationId = await createRunConversation(syncService, messages, {
         userId,
         teamId,
         sessionId,
-        agentType: "cursor", ...runLink(sessionId, messages),
+        agentType: "cursor",
         projectPath: workspacePath,
         title,
         startedAt: firstMessageTimestamp,
@@ -13684,11 +13684,11 @@ async function processCursorTranscriptFilePass(
 
       try {
         const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-        conversationId = await syncService.createConversation({
+        conversationId = await createRunConversation(syncService, messages, {
           userId,
           teamId,
           sessionId,
-          agentType: "cursor", ...runLink(sessionId, messages),
+          agentType: "cursor",
           projectPath,
           slug: undefined,
           title,
@@ -13753,11 +13753,11 @@ async function processCursorTranscriptFilePass(
         const gitInfo = projectPath ? await getGitInfo(projectPath) : undefined;
 
         const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-        conversationId = await syncService.createConversation({
+        conversationId = await createRunConversation(syncService, messages, {
           userId,
           teamId,
           sessionId,
-          agentType: "cursor", ...runLink(sessionId, messages),
+          agentType: "cursor",
           projectPath,
           slug: undefined,
           title,
@@ -14103,11 +14103,11 @@ async function processCodexSessionPass(
 
       try {
         const finishCreate = captureTranscriptMapping(sessionId,conversationCache,lineageKeys);
-        conversationId = await syncService.createConversation({
+        conversationId = await createRunConversation(syncService, messages, {
           userId,
           teamId,
           sessionId,
-          agentType: "codex", ...runLink(sessionId, messages),
+          agentType: "codex",
           title,
           startedAt: firstMsgTimestamp,
         });
@@ -14224,11 +14224,11 @@ async function processGeminiSessionPass(
         const startTime = allMessages[0]?.timestamp;
 
         const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-        conversationId = await syncService.createConversation({
+        conversationId = await createRunConversation(syncService, allMessages, {
           userId,
           teamId,
           sessionId,
-          agentType: "gemini", ...runLink(sessionId, allMessages),
+          agentType: "gemini",
           projectPath: undefined,
           slug: undefined,
           title,
@@ -14297,11 +14297,11 @@ async function processGeminiSessionPass(
 
       try {
         const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-        conversationId = await syncService.createConversation({
+        conversationId = await createRunConversation(syncService, allMessages, {
           userId,
           teamId,
           sessionId,
-          agentType: "gemini", ...runLink(sessionId, allMessages),
+          agentType: "gemini",
           title,
           startedAt: allMessages[0]?.timestamp,
         });
@@ -14514,11 +14514,11 @@ async function processOpencodeSessionPass(
         }
         try {
           const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-          conversationId = await syncService.createConversation({
+          conversationId = await createRunConversation(syncService, allMessages, {
             userId,
             teamId,
             sessionId,
-            agentType: "opencode", ...runLink(sessionId, allMessages),
+            agentType: "opencode",
             projectPath: cwd,
             slug: undefined,
             title,
@@ -14905,11 +14905,11 @@ async function processTranscriptDeltaSessionPass(
           }
           const forkPoint = forkedFrom ? allMessages.findIndex((m) => m.uuid === ingest.metadata.forkAtUuid) : -1;
           const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-          conversationId = await syncService.createConversation({
+          conversationId = await createRunConversation(syncService, allMessages, {
             userId,
             teamId,
             sessionId,
-            agentType: client, ...runLink(sessionId, allMessages),
+            agentType: client,
             projectPath,
             slug: undefined,
             ...(parentConversationId ? { title: ingest.metadata.agentName } : deltaSessionTitle(ingest.metadata, allMessages, mirror)),
@@ -14979,8 +14979,8 @@ async function processTranscriptDeltaSessionPass(
 
         try {
           const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
-          conversationId = await syncService.createConversation({
-            userId, teamId, sessionId, agentType: client, ...runLink(sessionId, allMessages), ...deltaSessionTitle(ingest.metadata, allMessages, mirror), startedAt: allMessages[0]?.timestamp,
+          conversationId = await createRunConversation(syncService, allMessages, {
+            userId, teamId, sessionId, agentType: client, ...deltaSessionTitle(ingest.metadata, allMessages, mirror), startedAt: allMessages[0]?.timestamp,
           });
           conversationId = finishCreate(conversationId);
           conversationCache[sessionId] = conversationId;
