@@ -245,6 +245,8 @@ export default defineSchema({
     voice_id_enabled: v.optional(v.boolean()),
     // Whether this person may dictate into text boxes (dictation.ts). Absent is off.
     dictation_enabled: v.optional(v.boolean()),
+    // Read aloud (dictation.ts): "on" shows the action on a reply, "auto" also reads new replies as they arrive. Absent is off.
+    read_aloud: v.optional(v.union(v.literal("on"), v.literal("auto"))),
     // "anchor" is an anchor's synthetic identity. "slack" is the bridge identity
     // a Slack workspace speaks through when a Slack person has no codecast
     // account (slackSync): one per installation, named after the workspace, and

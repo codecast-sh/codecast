@@ -17,9 +17,13 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   deleteMyVoiceprints: async (ctx) => ctx.runMutation!(api.voiceprints.deleteMyVoiceprints, {}),
   // The dictation switch (store setDictationEnabled).
   setDictationEnabled: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.dictation.setDictationEnabled, { enabled: !!enabled }),
-  // Older tabs may still send these actions.
-  setAskObserverEnabled: async () => undefined,
-  dismissObserverSuggestion: async () => ({ ok: false }),
+  // Read aloud (store setReadAloud): off, the action on a reply, or also new replies.
+  setReadAloud: async (ctx, _userId, [mode]: [string]) => ctx.runMutation!(api.dictation.setReadAloud, { mode: mode === "auto" || mode === "on" ? mode : "off" }),
+  // The opt-in ask observer and its owner-only Dismiss.
+  setAskObserverEnabled: async (ctx, userId, [enabled]: [boolean]) => {
+    if (await setAskObserverFor(ctx, userId as Id<"users">, enabled === true)) await ctx.scheduler.runAfter(0, internal.idleSummary.closeAskObserverSuggestions, { user_id: userId as Id<"users"> });
+  },
+  dismissObserverSuggestion: async (ctx, userId, [decisionId]: [string]) => dismissObserverSuggestionCore(ctx, userId as Id<"users">, String(decisionId)),
   // Settings › Phone (store phoneSettingsSlice). Pairing returns the 6-digit
   // code to the pressing window and nowhere else.
   startPhonePairing: async (ctx, _userId, [handle]: [string]) => ctx.runMutation!(api.channels.linqInbound.startPairing, { handle }),
