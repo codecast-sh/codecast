@@ -1,4 +1,4 @@
-import { personNamer } from "./lib/personNaming";
+import { namerFor } from "./lib/personNaming";
 import { closeReturnsOnDone, FINISHED_HISTORY_CAP } from "@codecast/shared/contracts";
 import { v } from "convex/values";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
@@ -1727,12 +1727,11 @@ async function tasksAnchoredToConversations(
     }
   }
   const enriched = await withResolvedRunConversations(ctx, userId, tasks);
-  const namer = personNamer(ctx, userId);
   return await Promise.all(
     enriched.map(async (t) => {
       const is_own = t.user_id.toString() === userId.toString();
       const owner = is_own ? null : await ctx.db.get(t.user_id);
-      return { ...t, is_own, owner_name: owner ? await namer.name(owner) : undefined };
+      return { ...t, is_own, owner_name: owner ? await namerFor(ctx, userId).name(owner) : undefined };
     })
   );
 }
@@ -1802,11 +1801,10 @@ export const webGet = query({
     }
     if (!task || !(await canViewTask(ctx, userId, task))) return null;
 
-    const [enriched] = await withResolvedRunConversations(ctx, userId, [task]);
-    const row = enriched ?? task;
+    const row = (await withResolvedRunConversations(ctx, userId, [task]))[0] ?? task;
     const is_own = task.user_id.toString() === userId.toString();
     const owner = is_own ? null : await ctx.db.get(task.user_id);
-    return { ...row, is_own, owner_name: owner ? await personNamer(ctx, userId).name(owner) : undefined };
+    return { ...row, is_own, owner_name: owner ? await namerFor(ctx, userId).name(owner) : undefined };
   },
 });
 
@@ -2484,11 +2482,10 @@ async function listTaskRevisions(ctx: { db: any }, userId: Id<"users">, taskId: 
     .collect();
   revisions.sort((a: any, b: any) => a.revision - b.revision);
   const actorNames = new Map<string, string>();
-  const namer = personNamer(ctx, userId);
   await Promise.all(
     [...new Set(revisions.map((r: any) => r.actor_user_id.toString()))].map(async (id) => {
       const user = await ctx.db.get(id);
-      if (user) actorNames.set(id as string, await namer.name(user));
+      if (user) actorNames.set(id as string, await namerFor(ctx, userId).name(user));
     })
   );
   // Routing fields are conversation ids, and a 32-char id in a history line is
