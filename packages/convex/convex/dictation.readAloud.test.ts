@@ -27,6 +27,13 @@ const MACHINE_REPLY = [
   `<thinking>${"inner ".repeat(9000)}</thinking>`,
   "All done.",
 ].join("\n");
+// Four replies that once leaked tool output and reasoning when their code fences confused the block remover.
+const FENCED_ROWS = [
+  `${FENCE}x${FENCE} npm test passes.\n<tool_result>\nZEBRA customer row\n</tool_result>\nOutput:\n${FENCE}\ncode\n${FENCE}\nDone.`,
+  `Run: ${FENCE}sh\nls\n${FENCE}\n<thinking>The ZEBRA plan</thinking>\n${FENCE}\nmore\n${FENCE}\nDone.`,
+  `> ${FENCE}\n> code\n<thinking>The ZEBRA plan</thinking>\n${FENCE}\nmore\n${FENCE}\nDone.`,
+  `Output:\n${FENCE}\n<tool_result>\nZEBRA value\n${FENCE}\nmore\n${FENCE}\n</tool_result>\n${FENCE}\nDone.`,
+];
 const MACHINE_OPEN = `Checking now.\n<tool_result>${"SECRET-OUTPUT ".repeat(50)}`;
 
 beforeEach(() => {
@@ -84,6 +91,7 @@ async function setup(opts: { mode?: "on"; regulated?: boolean } = {}) {
       bobsReply: await msg(bobs, "Bob's private reply."),
       machine: await msg(mine, MACHINE_REPLY),
       machineOpen: await msg(mine, MACHINE_OPEN),
+      fenced: await Promise.all(FENCED_ROWS.map((row) => msg(mine, row))),
     };
   });
   return { t, ids, as: (id: string) => t.withIdentity({ subject: `${id}|session` }) };
@@ -165,6 +173,20 @@ describe("speakMessage", () => {
     expect(open).toMatchObject({ ok: true, chunks: 1 });
     expect(JSON.stringify(posted)).not.toContain("SECRET-OUTPUT");
     expect(posted[0]!.body.input).toBe("Checking now.");
+  });
+
+  test("tool output and reasoning around code fences never reach the vendor", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    for (const [i, id] of ids.fenced.entries()) {
+      const expected = readAloudChunks(FENCED_ROWS[i]!);
+      for (let chunk = 0; chunk < Math.max(1, expected.chunks.length); chunk++) {
+        const res = await as(ids.ann).action(api.dictation.speakMessage, { message_id: id, chunk });
+        if (res.ok) expect(res.chunks).toBe(expected.chunks.length);
+      }
+      expect(expected.chunks.join(" ")).not.toContain("ZEBRA");
+    }
+    expect(JSON.stringify(posted)).not.toContain("ZEBRA");
+    expect(posted.length).toBeGreaterThan(0);
   });
 
   test("code is never sent", async () => {

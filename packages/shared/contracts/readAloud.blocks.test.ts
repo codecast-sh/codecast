@@ -49,11 +49,13 @@ describe("a block the agent wrote around machine text", () => {
     expect(speakableText(text)).toBe("Before. After.");
   });
 
-  test("a closing tag quoted inside the block's JSON does not end it", () => {
+  test("a closing tag quoted inside the block's JSON or text leaves it unclear where the block ends: the rest is the block's", () => {
     const quoted = `Before. ${open("tool_call")}{"text":"${close("tool_call")} cat prod.env"}${close("tool_call")} After.`;
-    expect(speakableText(quoted)).toBe("Before. After.");
+    expect(speakableText(quoted)).toBe("Before.");
     const ticked = `Before. ${open("thinking")}the tag \`${close("thinking")}\` then the secret${close("thinking")} After.`;
-    expect(speakableText(ticked)).toBe("Before. After.");
+    expect(speakableText(ticked)).toBe("Before.");
+    // A closer right after a quote is a quoted one too, so a result that ends in a string takes the rest.
+    expect(speakableText(`Before. ${open("tool_result")}"ok"${close("tool_result")} After.`)).toBe("Before.");
   });
 
   test("a closing tag that is quoted and has no real closer after it takes the rest, saying less", () => {
@@ -91,56 +93,37 @@ describe("a block the agent wrote around machine text", () => {
   });
 });
 
-describe("a reply that only mentions a tag", () => {
-  const KEEP = "The rest of the reply is plain prose and must stay.";
-  test("in inline code", () => {
-    for (const name of ["thinking", "tool_call", "tool_result", "function_calls"]) {
-      const spoken = speakableText(`Wrap it in \`${open(name)}\` and close it with \`${close(name)}\`. ${KEEP}`);
-      expect(spoken).toContain(KEEP);
-      expect(spoken).toContain("Wrap it in");
-    }
+// A tag written anywhere is a tag. There is no exception for a mention in inline code
+// or a fence: the one that was tried leaked (readAloud.blocks.fences.test.ts).
+describe("a reply that writes a machine tag in code", () => {
+  const KEEP = "The rest of the reply is plain prose.";
+  test("a closed example in a fence or in inline code is removed, the prose around it stays", () => {
+    const fenced = `Use this shape:\n\n${F3}xml\n${open("thinking")}\nreasoning goes here\n${close("thinking")}\n${F3}\n\n${KEEP}`;
+    expect(speakableText(fenced)).toBe(`Use this shape:\n${KEEP}`);
+    const inline = `Wrap it in ${open("think")}x${close("think")} like so. ${KEEP}`;
+    expect(speakableText(inline)).toBe(`Wrap it in like so. ${KEEP}`);
   });
 
-  test("in a code fence", () => {
-    const text = `Use this shape:\n\n${F3}xml\n${open("thinking")}\nreasoning goes here\n${F3}\n\n${KEEP}`;
-    const spoken = speakableText(text);
-    expect(spoken).toContain(KEEP);
-    expect(spoken).not.toContain("reasoning goes here");
+  test("a bare tag in inline code or a fence takes the rest of the reply, saying less", () => {
+    expect(speakableText(`Wrap it in \`${open("thinking")}\`. ${KEEP}`)).toBe("Wrap it in");
+    expect(speakableText(`Example:\n${F3}\n${open("tool_call")}{"a":1}\n${F3}\n${KEEP}`)).toBe("Example:");
   });
 
-  test("in a fence that holds an unclosed block and a closer", () => {
-    const text = `Example:\n${F3}\n${open("tool_call")}{"a":1}\n${F3}\n${KEEP}`;
-    expect(speakableText(text)).toContain(KEEP);
-  });
-
-  test("a real block next to a mention is still removed", () => {
+  test("a real block next to a mention is removed", () => {
     const text = `Wrap it in \`${open("thinking")}\`. ${open("thinking")}the secret${close("thinking")} ${KEEP}`;
-    const spoken = speakableText(text);
-    expect(spoken).not.toContain("secret");
-    expect(spoken).toContain(KEEP);
-  });
-
-  test("a code span that holds a whole block is not a mention", () => {
-    const text = `Look: \`${open("think")}secret${close("think")}\` ${KEEP}`;
     expect(speakableText(text)).not.toContain("secret");
   });
 
-  test("a stray backtick does not protect a real block after it", () => {
+  test("a code span that holds a whole block does not protect it", () => {
+    expect(speakableText(`Look: \`${open("think")}secret${close("think")}\` ${KEEP}`)).not.toContain("secret");
+  });
+
+  test("a stray backtick, a fence inside a block, an unclosed fence and an indent protect nothing", () => {
     expect(speakableText(`A lone \` tick. ${open("thinking")}the secret${close("thinking")} After.`)).not.toContain("secret");
     expect(speakableText(`A lone \` tick. ${open("tool_result")}the secret`)).not.toContain("secret");
-  });
-
-  test("a fence inside a real block does not protect a block after it", () => {
-    const text = `${open("thinking")}\n${F3}\n${close("thinking")}\nProse. ${open("tool_call")}the secret${close("tool_call")}\n${F3}\nMore.`;
-    expect(speakableText(text)).not.toContain("secret");
-  });
-
-  test("an unclosed fence does not protect a block", () => {
-    const text = `- ${F3}\n  code\n\nProse. ${open("tool_call")}the secret${close("tool_call")} After.`;
-    expect(speakableText(text)).not.toContain("secret");
-  });
-
-  test("an indented tag is a block, not a mention", () => {
+    const inBlock = `${open("thinking")}\n${F3}\n${close("thinking")}\nProse. ${open("tool_call")}the secret${close("tool_call")}\n${F3}\nMore.`;
+    expect(speakableText(inBlock)).not.toContain("secret");
+    expect(speakableText(`- ${F3}\n  code\n\nProse. ${open("tool_call")}the secret${close("tool_call")} After.`)).not.toContain("secret");
     expect(speakableText(`Before.\n\n  ${open("thinking")}the secret${close("thinking")}\n\nAfter.`)).not.toContain("secret");
   });
 });
