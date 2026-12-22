@@ -184,6 +184,13 @@ export const SNAPSHOT_IDENTITY = {
   GIT_COMMITTER_EMAIL: "codecast@localhost",
 } as const;
 
+export interface SnapshotOptions {
+  /** Pathspec excludes. */
+  exclude?: string[];
+  /** A person is waiting on this snapshot, so it waits for no other checkout's. */
+  hurry?: boolean;
+}
+
 /**
  * Capture the working tree as a dangling commit — the strict variant. Returns
  * null ONLY when `cwd` has no HEAD to parent onto (not a repo, or no commits);
@@ -199,12 +206,12 @@ export const SNAPSHOT_IDENTITY = {
  * conditional at the restore end. A clean snapshot is cheap — it reuses HEAD's
  * existing tree object.
  */
-export async function createWipSnapshotStrict(cwd: string, opts: { exclude?: string[] } = {}): Promise<WipSnapshot | null> {
+export async function createWipSnapshotStrict(cwd: string, opts: SnapshotOptions = {}): Promise<WipSnapshot | null> {
   const head = await gitTry(cwd, ["rev-parse", "--verify", "HEAD"]);
   if (!head) return null; // not a repo, or no commits yet
 
   const branch = (await gitTry(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])) ?? "HEAD";
-  const tree = await snapshotTree(cwd, opts.exclude);
+  const tree = await snapshotTree(cwd, opts);
   // Dirty is what the SNAPSHOT carries beyond HEAD, not what `git status`
   // lists: untracked content under an excluded dir never reaches the
   // destination, so it must not claim uncommitted work either.
@@ -245,13 +252,14 @@ export async function createWipSnapshotStrict(cwd: string, opts: { exclude?: str
  * change in it — is untouched. Writes only the tree (and its blobs), never a
  * commit: the worktree GC compares trees and needs nothing more.
  */
-export async function snapshotTree(cwd: string, exclude: string[] = []): Promise<string> {
+export async function snapshotTree(cwd: string, { exclude = [], hurry }: SnapshotOptions = {}): Promise<string> {
+  const jump = hurry ? AbortSignal.abort() : undefined;
   const indexDir = fs.mkdtempSync(path.join(os.tmpdir(), "codecast-wip-"));
   try {
     const env = { ...process.env, GIT_INDEX_FILE: path.join(indexDir, "index") };
     await git(cwd, ["read-tree", "HEAD"], env);
     const pathspecs = [".", ...exclude.map((p) => `:(exclude)${p}`)];
-    await snapshotAdd(cwd, ["add", "-u", "--", ...pathspecs], env);
+    await snapshotAdd(cwd, ["add", "-u", "--", ...pathspecs], env, jump);
     const { stdout: others } = await execFileAsync("git", ["-C", cwd, "ls-files", "--others", "--exclude-standard", "-z", "--", ...pathspecs], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     // Without --directory the only entries ending in "/" are directories
     // holding a .git (a worktree or clone nested under an untracked dir).
@@ -261,7 +269,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
     if (paths) {
       const pathspec = path.join(indexDir, "paths");
       fs.writeFileSync(pathspec, paths, { mode: 0o600 });
-      await snapshotAdd(cwd, ["--literal-pathspecs", "add", "-A", `--pathspec-from-file=${pathspec}`, "--pathspec-file-nul"], env);
+      await snapshotAdd(cwd, ["--literal-pathspecs", "add", "-A", `--pathspec-from-file=${pathspec}`, "--pathspec-file-nul"], env, jump);
     }
     return await git(cwd, ["write-tree"], env);
   } finally {
@@ -276,7 +284,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
  * null (the caller keeps the plain clone). See createWipSnapshotStrict for
  * the recipe and its properties.
  */
-export async function createWipSnapshot(cwd: string, opts: { exclude?: string[] } = {}): Promise<WipSnapshot | null> {
+export async function createWipSnapshot(cwd: string, opts: SnapshotOptions = {}): Promise<WipSnapshot | null> {
   try {
     return await createWipSnapshotStrict(cwd, opts);
   } catch {

@@ -695,7 +695,7 @@ describe("createWipSnapshotStrict (the cloud seed, ct-49433)", () => {
     const snap = (await createWipSnapshotStrict(cwd, { exclude: CLOUD_SEED_EXCLUDES }))!;
     expect(snap.tree).toBe(git(cwd, ["rev-parse", "HEAD^{tree}"]));
     expect(snap.dirty).toBe(false);
-    expect(await snapshotTree(cwd, CLOUD_SEED_EXCLUDES)).toBe(snap.tree);
+    expect(await snapshotTree(cwd, { exclude: CLOUD_SEED_EXCLUDES })).toBe(snap.tree);
     // Without the excludes the same tree is dirty, and a staged change counts too.
     expect((await createWipSnapshotStrict(cwd))!.dirty).toBe(true);
     fs.writeFileSync(path.join(cwd, "tracked.txt"), "staged\n");
