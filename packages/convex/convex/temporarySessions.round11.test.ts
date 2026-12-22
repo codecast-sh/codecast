@@ -1,0 +1,84 @@
+// Follow-ups owed after the server PR. A review verdict given before the mark on a teammate's team task names the session, so the
+// full check reads the team's tasks written since the session began, and a plan entry written with the session's short id is
+// recognised, compared only with the entry's writer.
+import { describe, expect, test } from "bun:test";
+import { api } from "./_generated/api";
+import { hashToken } from "./apiTokens";
+import { fullTraceCheck } from "./lib/temporaryFullTrace";
+import { HOUR, convOf, row, rowOf, setup, sweep, temporary, due, type World } from "./temporarySessions.testkit";
+
+const bare = (w: World, extra: Record<string, unknown> = {}) =>
+  w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: Date.now(), message_count: 1, status: "active", is_private: true, ...extra }));
+const mark = (w: World, conv: any) => w.as(w.me).mutation(api.sessionDelete.markTemporary, { conversation_id: conv });
+const token = async (w: World) => {
+  const t = "7".repeat(64);
+  await w.t.run(async (ctx: any) => ctx.db.insert("api_tokens", { user_id: w.me, token_hash: await hashToken(t), name: "cli", created_at: 1, last_used_at: 1 }));
+  return t;
+};
+const check = (w: World, conv: any, budget = { left: 1000 }) =>
+  w.t.run(async (ctx: any) => fullTraceCheck(ctx, await ctx.db.get(conv), [(await ctx.db.get(conv)).session_id], budget, undefined));
+const teamTask = (w: World, extra: Record<string, unknown> = {}) =>
+  w.t.run((ctx: any) => row(ctx, "tasks", { user_id: w.mate, team_id: w.team, workspace: `team:${w.team}`, short_id: "ct-verdict", title: "T", status: "in_review", updated_at: 1, created_at: 1, ...extra }));
+const teamPlan = (w: World, extra: Record<string, unknown> = {}) =>
+  w.t.run((ctx: any) => row(ctx, "plans", { user_id: w.mate, team_id: w.team, workspace: `team:${w.team}`, short_id: "pl-short1", title: "Plan", updated_at: Date.now() + 10, ...extra }));
+
+describe("a review verdict given before the mark on a teammate's team task", () => {
+  test("tasks.update stamps the task, and marking the session is refused", async () => {
+    const w = await setup();
+    const t = await token(w);
+    const conv = await bare(w, { session_id: "sess-v1" });
+    await Bun.sleep(5);
+    const task = await teamTask(w);
+    await w.t.mutation(api.tasks.update, { api_token: t, short_id: "ct-verdict", conversation_id: String(conv), review_verdict: "approve" } as any);
+    const after = await w.t.run((ctx: any) => ctx.db.get(task));
+    expect(after.review_verdict).toMatchObject({ verdict: "approve", by_conversation_id: conv });
+    expect(after.updated_at).toBeGreaterThan(1);
+    await expect(mark(w, conv)).rejects.toThrow(/Something already points at this session \(task\)/);
+  });
+
+  test("the delete's last check finds it when no hook ran, and the session comes back", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 3 * HOUR, { session_id: "sess-v2" });
+    await sweep(w.t);
+    await teamTask(w, { updated_at: Date.now() + 10, review_verdict: { verdict: "approve", at: 1, by_conversation_id: conv } });
+    await due(w.t);
+    await sweep(w.t);
+    expect(await rowOf(w.t, conv)).toMatchObject({ phase: "permanent", permanent_reason: "task" });
+    expect(await convOf(w.t, conv)).not.toBeNull();
+  });
+
+  test("a team task last written before the session began costs nothing to read", async () => {
+    const w = await setup();
+    await w.t.run(async (ctx: any) => { for (let i = 0; i < 40; i++) await row(ctx, "tasks", { user_id: w.mate, team_id: w.team, workspace: `team:${w.team}`, short_id: `ct-old${i}`, title: "Old", status: "open", updated_at: 1, created_at: 1 }); });
+    await Bun.sleep(5);
+    const conv = await temporary(w, 3 * HOUR);
+    await teamTask(w, { short_id: "ct-new", updated_at: Date.now() + 10 });
+    const budget = { left: 3000 };
+    const result = await check(w, conv, budget);
+    expect(result.trace).toBeNull();
+    expect(3000 - budget.left).toBeLessThan(200);
+  });
+});
+
+describe("a plan entry written with the session's short id", () => {
+  test("is found, through the real writer, and marking is refused", async () => {
+    const w = await setup();
+    const t = await token(w);
+    const conv = await bare(w, { short_id: "abc1234", session_id: "sess-s1" });
+    await Bun.sleep(5);
+    await teamPlan(w);
+    await w.t.mutation(api.plans.addComment, { api_token: t, short_id: "pl-short1", content: "a note", session_id: "abc1234" } as any);
+    expect(((await w.t.run((ctx: any) => ctx.db.query("plans").withIndex("by_short_id", (q: any) => q.eq("short_id", "pl-short1")).first())) as any).entries[0].session_id).toBe("abc1234");
+    expect((await check(w, conv)).trace).toBe("plan");
+    await expect(mark(w, conv)).rejects.toThrow(/Something already points at this session \(plan\)/);
+  });
+
+  test("is compared only with the entry's writer, never with a short id in a log", async () => {
+    const w = await setup();
+    const conv = await bare(w, { short_id: "abc1234" });
+    const plan = await teamPlan(w, { progress_log: [{ session_id: "abc1234", at: 1 }], decision_log: [{ session_id: "abc1234", at: 1 }], entries: [{ type: "progress", timestamp: 1, content: "x", session_id: "other-session" }] });
+    expect((await check(w, conv)).trace).toBeNull();
+    await w.t.run((ctx: any) => ctx.db.patch(plan, { entries: [{ type: "progress", timestamp: 1, content: "x", session_id: "abc1234" }] }));
+    expect((await check(w, conv)).trace).toBe("plan");
+  });
+});
