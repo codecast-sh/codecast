@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test, setSystemTime } from "bun:test";
 import { convexTest } from "convex-test";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
@@ -92,4 +92,42 @@ test("a lost claim on an offline machine still alerts once, while a live lease d
   await sweep();
   await sweep();
   expect(await notices()).toHaveLength(1);
+});
+
+test("lost claims on an online device do not postpone the overdue threshold", async () => {
+  const { t, id, claim, sweep, notices, row, owner } = await fixture();
+  const slot = Date.now();
+  const device = await t.run(async (ctx) => {
+    await ctx.db.patch(id, { interval_ms: 5 * minute, run_at: slot });
+    return ctx.db.insert("devices", { user_id: owner, device_id: "offline", last_seen: slot, label: "Test", platform: "linux" });
+  });
+  try {
+    for (let lapse = 1; lapse <= 6; lapse++) {
+      expect(await t.mutation(api.agentTasks.claimTask, claim)).toBeTruthy();
+      const now = slot + lapse * 6 * minute;
+      setSystemTime(now);
+      await t.run((ctx) => ctx.db.patch(device, { last_seen: now }));
+      await sweep();
+      expect((await row())?.cadence_slot_at).toBe(slot);
+      expect(await notices()).toHaveLength(lapse < 3 ? 0 : 1);
+    }
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a future cadence slot does not hide an overdue manual firing", async () => {
+  const { t, id, sweep, notices } = await fixture();
+  const now = Date.now();
+  try {
+    setSystemTime(now);
+    await t.run((ctx) => ctx.db.patch(id, { requested_run_source: "manual", run_at: now - 3 * minute, cadence_slot_at: now + minute }));
+    await sweep();
+    expect(await notices()).toHaveLength(0);
+    setSystemTime(now + 1);
+    await sweep();
+    expect(await notices()).toHaveLength(1);
+  } finally {
+    setSystemTime();
+  }
 });

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { makeFakeDb } from "./testDb";
 import { hashToken } from "./apiTokens";
-import { claimTask, getDueTasks } from "./agentTasks";
+import { claimTask, getDueTasks, reclaimStaleTasks } from "./agentTasks";
 
 // A role's trigger waits while its team has the Org feature off, and fires
 // again, untouched, once Org is back on. A plain trigger never notices.
@@ -31,4 +31,14 @@ test("a role's trigger waits while Org is off and fires once it is back on", asy
   tables.teams[0].features = { org: true };
   expect((await due()).sort()).toEqual(["agent_tasks_plain", "agent_tasks_role"]);
   expect((await (claimTask as any)._handler(ctx, { api_token: "test", task_id: "agent_tasks_role", daemon_id: "d" }))?.status).toBe("running");
+});
+
+test("a role watch stays quiet while its workspace has Org off", async () => {
+  const { ctx, tables } = await fixture();
+  Object.assign(tables.agent_tasks[0], { watch: true, precheck: "exit 1" });
+  await (reclaimStaleTasks as any)._handler(ctx, {});
+  expect(tables.agent_tasks[0].watch_alert_id).toBeUndefined();
+  tables.teams[0].features = { org: true };
+  await (reclaimStaleTasks as any)._handler(ctx, {});
+  expect(tables.agent_tasks[0].watch_alert_id).toBeDefined();
 });
