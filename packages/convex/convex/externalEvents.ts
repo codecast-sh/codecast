@@ -19,6 +19,7 @@ import { internalMutation, query } from "./functions";
 import { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
 import { normalizeRepository } from "./lib/gitRefs";
+import { plainNameOf } from "./lib/personNaming";
 import { markEventDirty } from "./lib/changesDirty";
 import { lateMadeAt } from "./lib/lateNews";
 import { externalEventDataValidator } from "./ingestSchema";
@@ -170,7 +171,7 @@ export async function recordExternalEventOnce(ctx: { db: any }, args: RecordArgs
     source: args.source,
     repository: normalizeRepository(args.repository),
     kind: args.kind,
-    actor_login: args.actor_login ?? user?.github_username ?? user?.name,
+    actor_login: args.actor_login ?? user?.github_username ?? plainNameOf(user),
     actor_avatar_url: args.actor_avatar_url ?? user?.github_avatar_url ?? user?.image,
     actor_user_id: args.actor_user_id,
     title: args.title,

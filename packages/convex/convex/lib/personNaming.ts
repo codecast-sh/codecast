@@ -106,6 +106,13 @@ export function personNameFor(person: PersonRow, viewer: EmailViewer): string {
   return shown || person?.github_username || address || NEUTRAL_TEAMMATE;
 }
 
+/** A person's name for text that is stored in a row or sent to others: their name unless it is an address (sign-in fills
+ *  some with one), else their GitHub login, else `fallback`. Never an address and never the part before the @. */
+export function plainNameOf(person: PersonRow | null | undefined, fallback?: string): string | undefined {
+  const name = person?.name?.trim();
+  return (name && !ADDRESS.test(name) ? name : undefined) || person?.github_username || fallback;
+}
+
 async function membershipOf(ctx: { db: any }, userId: { toString(): string }, teamId: unknown) {
   return ctx.db
     .query("team_memberships")
