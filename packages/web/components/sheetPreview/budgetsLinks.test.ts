@@ -132,4 +132,14 @@ describe("style tables", () => {
     const { tables } = await readXlsxPreview(workbookOf([{ name: "S", xml }], { styles }), limits);
     expect(tables[0].grid[0]).toEqual(["1.5", "1.50"]);
   });
+
+  test("a date or percent code past 255 characters is not read at all, so a file full of long codes stays quick", async () => {
+    // The formatter has a cap of its own for a number code, so only a kind the style table names shows that the code was dropped there.
+    const long = (code: string) => `${code}&quot;${"x".repeat(300)}&quot;`;
+    const codes = [long("yyyy-mm-dd"), long("0%"), "yyyy-mm-dd", "0%"];
+    const styles = `<styleSheet><numFmts>${codes.map((c, i) => `<numFmt numFmtId="${200 + i}" formatCode="${c}"/>`).join("")}</numFmts><cellXfs>${xfs(4)}</cellXfs></styleSheet>`;
+    const xml = `<sheetData><row r="1"><c r="A1" s="0"><v>46000</v></c><c r="B1" s="1"><v>0.5</v></c><c r="C1" s="2"><v>46000</v></c><c r="D1" s="3"><v>0.5</v></c></row></sheetData>`;
+    const { tables } = await readXlsxPreview(workbookOf([{ name: "S", xml }], { styles }), limits);
+    expect(tables[0].grid[0]).toEqual(["46000", "0.5", "2025-12-09", "50%"]);
+  });
 });
