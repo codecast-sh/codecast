@@ -79,7 +79,8 @@ type Proof = { samples: Doc<"event_samples">[]; transitions: Doc<"external_event
 async function theirsAlone(ctx: Ctx, group: Doc<"event_groups">, userId: Id<"users">, keys: ReadonlySet<string>): Promise<{ proof: Proof | null; reads: number }> {
   let reads = 2;
   const live = await withTally(ctx, group);
-  if (group.kind !== "error" || !live.count || live.signal_task_id || live.fix_conversation_id || live.promotion_due || live.external) return { proof: null, reads };
+  // A group that counted more than the samples it keeps holds occurrences of others: no sample is read to find out (a full set of them is megabytes).
+  if (group.kind !== "error" || !live.count || live.count > GROUP_RULES.samples_per_group || live.signal_task_id || live.fix_conversation_id || live.promotion_due || live.external) return { proof: null, reads };
   const samples: Doc<"event_samples">[] = await ctx.db.query("event_samples").withIndex("by_group_at", (q: any) => q.eq("group_id", group._id)).take(GROUP_RULES.samples_per_group + 1);
   reads += samples.length;
   if (samples.length !== live.count || samples.some((s) => s.user?.id !== String(userId))) return { proof: null, reads };
