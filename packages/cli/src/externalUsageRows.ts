@@ -21,27 +21,19 @@
 //
 // Every row of a source carries `source`, the name it was registered under.
 
-import { LOCAL_AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { collectClaudeProviderProfileDirs } from "./claudeProfileInventory.js";
 import { GATEWAY_READING_STALE_MS, readingRow, unknownRow } from "./gatewayUsageRows.js";
 import { readExternalCache, type ExternalAccount, type ExternalReading } from "./externalUsage.js";
 import { listUsageKeys } from "./usageKeys.js";
 import { listUsageSources, type UsageSourceInfo } from "./usageSources.js";
+import { isKnownAgentClient, knownAgentClients, mappingProblem, sourceUse } from "./usageSourceUse.js";
 import type { AccountUsageRow } from "./usageCommand.js";
 
 const NOT_READ_YET = "not read by the daemon yet";
 /** The source answered with a window that had already reset: its own answer is old. */
 export const STALE_ANSWER = "the source reported a window that had already reset, so its answer is old";
 
-export const isKnownAgentClient = (id: string): boolean => Object.hasOwn(LOCAL_AGENT_CLIENTS, id);
-export const knownAgentClients = (): string[] => Object.keys(LOCAL_AGENT_CLIENTS);
-
-/** Why a source's mapping points at nothing on this machine, or null when it points at something. */
-export function mappingProblem(s: Pick<UsageSourceInfo, "maps_to">, profileIds: ReadonlySet<string>): string | null {
-  const { kind, id } = s.maps_to;
-  if (kind === "agent") return isKnownAgentClient(id) ? null : `unknown agent client "${id}" (known: ${knownAgentClients().join(", ")})`;
-  return profileIds.has(id) ? null : `provider profile "${id}" is not on this machine`;
-}
+export { isKnownAgentClient, knownAgentClients, mappingProblem };
 
 export interface ExternalRowInputs {
   sources: UsageSourceInfo[];
@@ -55,7 +47,6 @@ export interface ExternalRowInputs {
 }
 
 const tagged = (row: AccountUsageRow, source: string): AccountUsageRow => ({ ...row, source });
-const SOURCE_FIX = (name: string) => `cast usage source rm ${name}`;
 
 /**
  * The rows of every registered source, and the built-in rows with a profile's
@@ -72,29 +63,21 @@ export function buildExternalUsageRows(
   const extra: AccountUsageRow[] = [];
   if (inp.unreadable) extra.push(unknownRow("(usage sources)", "other", inp.unreadable, undefined, undefined));
   const builtInOf = (profile: string) => builtIn.find((r) => r.via === "claude-profile" && r.name === profile);
-  const claimed = new Set<string>();
+  const use = sourceUse(inp.sources, inp.profileIds, inp.keyedProfiles);
 
   for (const s of inp.sources) {
-    // A row about the source's own setup says how to remove it. A row about a reading that is missing or failed does not.
-    const unknown = (reason: string, provider = "other", via?: "claude-profile", name = s.name, fix = false): AccountUsageRow =>
-      tagged(unknownRow(name, provider, reason, fix ? SOURCE_FIX(s.name) : undefined, via), s.name);
-    if (s.problem) { extra.push(unknown(s.problem, "other", undefined, s.name, true)); continue; }
-    const gone = mappingProblem(s, inp.profileIds);
-    if (gone) { extra.push(unknown(gone, "other", undefined, s.name, true)); continue; }
-    if (ctx.remote) { extra.push(unknown("usage is not read on a remote device", s.maps_to.kind === "agent" ? s.maps_to.id : "other")); continue; }
+    // No row of a source carries a hint: the field is the command that would give the row a reading,
+    // and removing a source, or its key, is never that.
+    const unknown = (reason: string, provider = "other", via?: "claude-profile", name = s.name): AccountUsageRow =>
+      tagged(unknownRow(name, provider, reason, undefined, via), s.name);
+    const notRead = use.get(s.name);
     const profile = s.maps_to.kind === "profile" ? s.maps_to.id : null;
     const home = profile ? builtInOf(profile) : undefined;
     const provider = profile ? home?.provider ?? "other" : s.maps_to.id;
     const via = profile ? "claude-profile" as const : undefined;
-    if (profile && inp.keyedProfiles.has(profile)) {
-      extra.push(unknown(`profile "${profile}" is read through its own usage key, which wins: cast usage key rm ${profile} to read this source instead`, provider, via, s.name, true));
-      continue;
-    }
-    if (profile && claimed.has(profile)) {
-      extra.push(unknown(`another source already reads profile "${profile}"`, provider, via, s.name, true));
-      continue;
-    }
-    if (profile) claimed.add(profile);
+    if (notRead?.unusable) { extra.push(unknown(notRead.reason)); continue; }
+    if (ctx.remote) { extra.push(unknown("usage is not read on a remote device", s.maps_to.kind === "agent" ? s.maps_to.id : "other")); continue; }
+    if (notRead) { extra.push(unknown(notRead.reason, provider, via)); continue; }
     const r = inp.cache[s.name];
     const rowName = profile ?? s.name;
     const put = (row: AccountUsageRow) => (profile ? replaced.set(profile, row) : extra.push(row));

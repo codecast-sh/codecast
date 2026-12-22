@@ -75,7 +75,9 @@ describe("rows for an agent source", () => {
 
   test("an agent this build does not know says so, with the command that removes the source, instead of disappearing", () => {
     const [row] = buildExternalUsageRows([], inputs({ sources: [agentSrc("mine", "gpt-nine")], cache: { mine: good([acct("a", "Seat")]) } }), now, ctx);
-    expect(row).toMatchObject({ provider: "other", name: "mine", reading: "unknown", source: "mine", hint: "cast usage source rm mine" });
+    expect(row).toMatchObject({ provider: "other", name: "mine", reading: "unknown", source: "mine" });
+    // the hint field is the command that would give the row a reading: removing the source is not that
+    expect(row).not.toHaveProperty("hint");
     expect(row!.reason).toContain('unknown agent client "gpt-nine"');
     expect(row!.reason).toContain("codex");
     expect(row).not.toHaveProperty("session");
@@ -90,7 +92,7 @@ describe("rows for an agent source", () => {
     const rows = buildExternalUsageRows([], inputs({ sources: [{ ...agentSrc("bad"), url: "", problem: "http is only allowed for localhost, 127.x.x.x and [::1]: use https for any other host" }], unreadable: "usage-sources.json is not a usable usage sources file: fix it or remove it" }), now, ctx);
     expect(rows.map((r) => [r.name, r.reading])).toEqual([["(usage sources)", "unknown"], ["bad", "unknown"]]);
     expect(rows[1]!.reason).toContain("http is only allowed");
-    expect(rows[1]!.hint).toBe("cast usage source rm bad");
+    expect(rows[1]).not.toHaveProperty("hint");
   });
 });
 
@@ -127,7 +129,7 @@ describe("a source that serves an old answer", () => {
   test("a profile source whose one account is stale is unknown too", async () => {
     const fetchImpl = (async () => new Response(JSON.stringify({ version: 1, accounts: [answer.accounts[0]] }))) as unknown as typeof fetch;
     setUsageSource("gw", { url: "https://usage.example.com/v1", maps_to: { kind: "profile", id: "go" } }, now - H);
-    const cache = await pollExternalUsage({ now, fetchImpl });
+    const cache = await pollExternalUsage({ now, fetchImpl, profileIds: new Set(["go"]), keyedProfiles: new Set() });
     const [source] = (await import("./usageSources")).listUsageSources().sources;
     const builtIn = buildGatewayUsageRows([{ id: "go", provider: "opencode-go" }], {}, {}, now, ctx);
     const [row] = buildExternalUsageRows(builtIn, inputs({ sources: [source!], profileIds: new Set(["go"]), cache }), now + M, ctx);
@@ -157,14 +159,16 @@ describe("rows for a profile source", () => {
     expect(rows[0]).toMatchObject({ name: "go", reason: "not read by the daemon yet" });
     expect(rows[0]).not.toHaveProperty("source");
     const shadow = rows.find((r) => r.source === "s")!;
-    expect(shadow).toMatchObject({ name: "s", provider: "opencode-go", via: "claude-profile", reading: "unknown", worst: null, hint: "cast usage source rm s" });
+    expect(shadow).toMatchObject({ name: "s", provider: "opencode-go", via: "claude-profile", reading: "unknown", worst: null });
+    expect(shadow).not.toHaveProperty("hint");
     expect(shadow.reason).toContain("own usage key, which wins");
     expect(shadow).not.toHaveProperty("session");
   });
 
   test("a removed profile says so", () => {
     const [row] = buildExternalUsageRows([], inputs({ sources: [profSrc("s", "gone")], cache: { s: good([acct("a", "x")]) } }), now, ctx);
-    expect(row).toMatchObject({ name: "s", reading: "unknown", source: "s", hint: "cast usage source rm s" });
+    expect(row).toMatchObject({ name: "s", reading: "unknown", source: "s" });
+    expect(row).not.toHaveProperty("hint");
     expect(row!.reason).toBe('provider profile "gone" is not on this machine');
   });
 

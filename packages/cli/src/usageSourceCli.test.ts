@@ -6,6 +6,7 @@ import { Command } from "commander";
 import { pointCodecastDir } from "./test-helpers/codecastDir";
 import { usageSourceCommand } from "./usageCommand";
 import { UsageSourceError, runSourceAdd, runSourceLs, runSourceRm, type SourceCliDeps } from "./usageSourceCli";
+import { setUsageKey } from "./usageKeys";
 import { listUsageSources, readUsageSources, usageSourcesPath } from "./usageSources";
 
 const KEY = ["usage", "source", "key", "0123456789"].join("-");
@@ -102,6 +103,23 @@ describe("cast usage source", () => {
     await refused(runSourceAdd("b", URL1, { profile: "go" }, deps()), /already read by the source "a"/);
     await runSourceAdd("a", "https://other.example.com/u", { profile: "go" }, deps());
     expect(listUsageSources().sources.map((s) => s.url)).toEqual(["https://other.example.com/u"]);
+  });
+
+  test("add says a source is saved but not read when its profile has a usage key of its own, and ls shows it", async () => {
+    setUsageKey("go", "kimi", KEY);
+    await runSourceAdd("gw", URL1, { profile: "go", key: true }, deps());
+    expect(out.at(-1)).toContain("Saved the usage source gw with its key, but it is not read: profile \"go\" is read through its own usage key, which wins");
+    expect(out.join("\n")).not.toContain(KEY);
+    out.length = 0;
+    await runSourceLs(deps(), false);
+    expect(out[0]).toMatch(/^gw\s+https:\/\/usage\.example\.com\/v1\s+profile go\s+key set\s+\(profile "go" is read through its own usage key/);
+    out.length = 0;
+    await runSourceLs(deps(), true);
+    expect(JSON.parse(out.join("\n")).sources[0]).toMatchObject({ name: "gw", status: expect.stringContaining("own usage key") });
+    // and a source that is read says so as before
+    out.length = 0;
+    await runSourceAdd("team", URL1, { agent: "codex" }, deps());
+    expect(out[0]).toContain("The daemon reads it on its next poll");
   });
 
   test("an unreadable sources file is not overwritten by add or rm", async () => {

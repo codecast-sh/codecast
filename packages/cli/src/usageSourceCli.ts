@@ -6,11 +6,11 @@
 
 import * as fs from "fs";
 import { collectClaudeProviderProfileDirs } from "./claudeProfileInventory.js";
-import { isKnownAgentClient, knownAgentClients, mappingProblem } from "./externalUsageRows.js";
 import { promptHiddenSecret } from "./hiddenSecret.js";
 import { UsageKeyError } from "./usageKeyCli.js";
-import { isUsageKey } from "./usageKeys.js";
+import { isUsageKey, listUsageKeys } from "./usageKeys.js";
 import { checkUsageSourceUrl } from "./usageSourceUrl.js";
+import { isKnownAgentClient, knownAgentClients, mappingProblem, sourceUse } from "./usageSourceUse.js";
 import { MAX_USAGE_SOURCES, isSourceName, listUsageSources, removeUsageSource, setUsageSource, type SourceMapping } from "./usageSources.js";
 
 export { UsageKeyError as UsageSourceError };
@@ -71,7 +71,12 @@ export async function runSourceAdd(name: string, url: string, opts: SourceAddOpt
   } catch (err) {
     throw new UsageKeyError((err as Error).message);
   }
-  deps.log(`Saved the usage source ${name}${key ? " with its key" : ""}. The daemon reads it on its next poll (every few minutes).`);
+  // A source can be saved and still be set aside: say so now, since the daemon will not ask it.
+  const after = listUsageSources().sources;
+  const notRead = sourceUse(after, profileIds, new Set(listUsageKeys().map((k) => k.profile))).get(name);
+  deps.log(notRead
+    ? `Saved the usage source ${name}${key ? " with its key" : ""}, but it is not read: ${notRead.reason}.`
+    : `Saved the usage source ${name}${key ? " with its key" : ""}. The daemon reads it on its next poll (every few minutes).`);
 }
 
 export async function runSourceRm(name: string, deps: SourceCliDeps): Promise<void> {
@@ -90,15 +95,16 @@ export interface SourceRow {
   url: string;
   maps_to: SourceMapping;
   key_set: boolean;
-  /** "ok", or why the source reads nothing: a refused entry, an unknown agent, a removed profile. */
+  /** "ok", or why the source is not read: a refused entry, an unknown agent, a removed profile, a profile with its own usage key. */
   status: string;
 }
 
 export async function runSourceLs(deps: SourceCliDeps, json: boolean): Promise<void> {
   const { sources, unreadable } = listUsageSources();
   const profileIds = new Set((await deps.profiles()).map((p) => p.id));
+  const use = sourceUse(sources, profileIds, new Set(listUsageKeys().map((k) => k.profile)));
   const rows: SourceRow[] = sources.map((s) => ({
-    name: s.name, url: s.url, maps_to: s.maps_to, key_set: s.has_key, status: s.problem ?? mappingProblem(s, profileIds) ?? "ok",
+    name: s.name, url: s.url, maps_to: s.maps_to, key_set: s.has_key, status: use.get(s.name)?.reason ?? "ok",
   }));
   if (json) return deps.log(JSON.stringify({ sources: rows, ...(unreadable ? { problem: unreadable } : {}) }, null, 2));
   if (unreadable) deps.log(unreadable);
