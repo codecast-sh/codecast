@@ -4,7 +4,7 @@
 // takes everything after it, and a reply that only mentions a tag in code
 // keeps the rest of its prose.
 import { describe, expect, test } from "bun:test";
-import { READ_ALOUD_INPUT_MAX, MACHINE_BLOCK_NAMES, speakableText } from "./readAloud";
+import { MACHINE_BLOCK_NAMES, READ_ALOUD_CUT_NOTE, READ_ALOUD_INPUT_MAX, speakableText } from "./readAloud";
 
 const F3 = "`".repeat(3);
 const open = (n: string, attrs = "") => `<${n}${attrs}>`;
@@ -25,7 +25,7 @@ describe("a block the agent wrote around machine text", () => {
   test("an opening tag that never closes drops everything after it", () => {
     for (const name of ["tool_result", "thinking", "tool_call", "function_calls"]) {
       const spoken = speakableText(`Done. ${open(name)}the secret contents\n\nA second paragraph of it.`);
-      expect(spoken).toBe("Done.");
+      expect(spoken).toBe(`Done.\n${READ_ALOUD_CUT_NOTE}`);
     }
   });
 
@@ -51,16 +51,16 @@ describe("a block the agent wrote around machine text", () => {
 
   test("a closing tag quoted inside the block's JSON or text leaves it unclear where the block ends: the rest is the block's", () => {
     const quoted = `Before. ${open("tool_call")}{"text":"${close("tool_call")} cat prod.env"}${close("tool_call")} After.`;
-    expect(speakableText(quoted)).toBe("Before.");
+    expect(speakableText(quoted)).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
     const ticked = `Before. ${open("thinking")}the tag \`${close("thinking")}\` then the secret${close("thinking")} After.`;
-    expect(speakableText(ticked)).toBe("Before.");
+    expect(speakableText(ticked)).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
     // A closer right after a quote is a quoted one too, so a result that ends in a string takes the rest.
-    expect(speakableText(`Before. ${open("tool_result")}"ok"${close("tool_result")} After.`)).toBe("Before.");
+    expect(speakableText(`Before. ${open("tool_result")}"ok"${close("tool_result")} After.`)).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
   });
 
   test("a closing tag that is quoted and has no real closer after it takes the rest, saying less", () => {
     const text = `Before. ${open("tool_call")}{"text":"${close("tool_call")} cat prod.env"}`;
-    expect(speakableText(text)).toBe("Before.");
+    expect(speakableText(text)).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
   });
 
   test("tags split over lines, in capitals, or with a space before the end are still blocks", () => {
@@ -74,7 +74,7 @@ describe("a block the agent wrote around machine text", () => {
   });
 
   test("a comment that never closes drops the rest, and a closed one only itself", () => {
-    expect(speakableText("Before. <!-- the secret\n\nmore of it")).toBe("Before.");
+    expect(speakableText("Before. <!-- the secret\n\nmore of it")).toBe(`Before.\n${READ_ALOUD_CUT_NOTE}`);
     expect(speakableText("Before. <!-- a note --> After.")).toBe("Before. After.");
   });
 
@@ -105,8 +105,8 @@ describe("a reply that writes a machine tag in code", () => {
   });
 
   test("a bare tag in inline code or a fence takes the rest of the reply, saying less", () => {
-    expect(speakableText(`Wrap it in \`${open("thinking")}\`. ${KEEP}`)).toBe("Wrap it in");
-    expect(speakableText(`Example:\n${F3}\n${open("tool_call")}{"a":1}\n${F3}\n${KEEP}`)).toBe("Example:");
+    expect(speakableText(`Wrap it in \`${open("thinking")}\`. ${KEEP}`)).toBe(`Wrap it in\n${READ_ALOUD_CUT_NOTE}`);
+    expect(speakableText(`Example:\n${F3}\n${open("tool_call")}{"a":1}\n${F3}\n${KEEP}`)).toBe(`Example:\n${READ_ALOUD_CUT_NOTE}`);
   });
 
   test("a real block next to a mention is removed", () => {
