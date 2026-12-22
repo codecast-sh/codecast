@@ -799,8 +799,13 @@ are turned off, nothing is added or sent, and the stop gives that as the reason.
 flow-check waits a minute and asks again, so a full machine waits for room, and
 a slow pass (exit 75 with `--elsewhere`, 124 without) gets longer to finish,
 rather than ending the run (a watcher that died or a missing tool gets one more
-ask only). At its own deadline, short of
-Verify's hour, it stops any ask still running and exits 2 itself, because a
+ask only). In codecast's own change flow it waits up to 3 hours
+(`direct_typecheck`), and says so on its station while it does (`cast flow
+waiting`): the run's page shows the wait and the asks so far, and the step's
+output ends with how long it waited. When a queue stayed full, the line before
+the stop's says how many live watchers held it, how many were mid-pass, and how
+many were idle. At its own deadline, short of
+the station's timeout (an hour in the check segment), it stops any ask still running and exits 2 itself, because a
 Verify the runner kills reads as a failed check; the stop's last line names
 each host tried and why, so it says where the person would have to make room.
 
