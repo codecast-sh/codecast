@@ -10,8 +10,9 @@
 // New replies: the open conversation is the focused pane's session while it is
 // on screen (viewedConversationIds), button or no button. Its messages as they
 // stand when it opens are history and never read. Nothing is read while the
-// agent's turn is running (the app's own "working"), and then only the turn's
-// last reply, once it has held still. Each reply once, nothing in a hidden
+// agent's turn is open (running, or waiting on the person: lib/readAloud/turn),
+// and then only the turn's last reply, once it has held still and while it is
+// still new. Each reply once, nothing in a hidden
 // window unless the voice is already going, and one window reads a reply
 // (Web Locks).
 import { useRef, useState, useSyncExternalStore } from "react";
@@ -23,7 +24,7 @@ import { READ_ALOUD_IDLE, createReplyWatcher, type WatchedMessage } from "@codec
 import { tActive } from "@codecast/shared/i18n";
 import { isConvexId, useInboxStore } from "../../store/inboxStore";
 import { subscribeWalkie } from "../../lib/calls/walkie";
-import { useConversationWorking } from "../simple/useLane";
+import { useReplyTurn } from "../../hooks/useReplyTurn";
 import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { claimReply } from "../../lib/readAloud/crossWindow";
@@ -45,7 +46,7 @@ export function ReadAloudRuntime() {
   const viewedKey = useInboxStore((s) => viewedConversationIds(s).join(","));
   const open = !!focused && viewedKey.split(",").includes(focused);
   const active = mode === "auto" && open ? focused : null;
-  const working = useConversationWorking(active ?? "");
+  const turn = useReplyTurn(active ?? "");
   const sig = useInboxStore((s) => (active ? tailSig(s.messages[active] as Row[] | undefined) : 0));
   // A huddle (this window's or the voice host's), a recording, dictation, a voice message.
   useInboxStore((s) => s.call.phase); // this window's own call moves the store, not the walkie
@@ -87,9 +88,9 @@ export function ReadAloudRuntime() {
     if (opened.current?.id !== active) opened.current = { id: active, at: Date.now() };
     const rows = (useInboxStore.getState().messages[active] ?? []) as Row[];
     const messages: WatchedMessage[] = rows.map((m) => ({ id: m._id, role: m.role, timestamp: m.timestamp, content: m.content }));
-    const { read, recheckIn } = watcher.observe({ conversationId: active, ready: true, messages, notBefore: opened.current.at, working });
-    // A hidden window reads nothing new unless it is already talking.
+    // A hidden window reads nothing new unless it is already talking: the reply waits, and is read when the window is back.
     const mayStart = (document.visibilityState === "visible" || readAloudState().phase !== "idle") && !readAloudBusy();
+    const { read, recheckIn } = watcher.observe({ conversationId: active, ready: true, messages, notBefore: opened.current.at, working: turn === "open", quiet: turn === "live", canRead: mayStart });
     for (const id of mayStart ? read : []) {
       const row = rows.find((m) => m._id === id);
       if (!row || !isConvexId(id)) continue;
@@ -100,7 +101,14 @@ export function ReadAloudRuntime() {
     if (recheckIn == null) return;
     const h = setTimeout(() => setTick((n) => n + 1), recheckIn + 20);
     return () => clearTimeout(h);
-  }, [active, sig, tick, busy, working, watcher]);
+  }, [active, sig, tick, busy, turn, watcher]);
+
+  // Coming back to a window that was hidden: what waited is looked at again.
+  useWatchEffect(() => {
+    const back = () => document.visibilityState === "visible" && setTick((n) => n + 1);
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, []);
 
   if (state.phase === "idle") return null;
   return (
