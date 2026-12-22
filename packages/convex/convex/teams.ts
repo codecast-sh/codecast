@@ -1033,7 +1033,7 @@ export const sendInviteEmail = mutation({
     const inviter = await ctx.db.get(authUserId);
     await ctx.scheduler.runAfter(0, internal.emails.send.sendTeamInvite, {
       to: email,
-      inviter_name: personNameFor(inviter, { userId: authUserId }),
+      inviter_name: personNameFor(inviter, null), // the invitee is an outsider: the inviter's name, never his own address
       inviter_email: emailFor(inviter, { sharesTeam: true }) ?? undefined, // for the person this admin chose to invite: no address from one who hides it
       team_name: team.name,
       invite_url: `https://codecast.sh/join/${team.invite_code}`,
