@@ -386,8 +386,8 @@ function CallDetail({ id, preview, lead }: { id: string; preview?: any; lead?: R
   // object changes on every speaking report, and the page only asks which
   // room the viewer is seated in.
   const mySeatedRoom = useInboxStore((s) => (s.call.phase === "connected" ? s.call.roomKey : null));
-  // A recording has no room: nobody can join it, nobody else can see it, and
-  // the room chat those affordances open would have no second person in it.
+  // A recording has no room: nobody can join it, and it has no room chat for
+  // those affordances to open, whoever else may read it.
   const recording = isRecRoomKey(call?.room_key);
   // A recording with a picture: a screen recording somebody sent to a
   // session (convex screenRecordings). Its video is a call file like a
