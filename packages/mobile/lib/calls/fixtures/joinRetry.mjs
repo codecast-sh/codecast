@@ -6,6 +6,8 @@ process.exitCode = 1;
 globalThis.__DEV__ = false;
 
 const { RoomEvent, ConnectionError } = realLivekit;
+let audioStarts = 0;
+let occupancy = {};
 let failures = 0;
 let tries = 0;
 class Room {
@@ -28,7 +30,7 @@ class Room {
 }
 mock.module("livekit-client", () => ({ ...realLivekit, Room }));
 mock.module("../livekitNative", () => ({
-  getLivekit: () => ({ AudioSession: { startAudioSession: async () => {}, stopAudioSession: async () => {} } }),
+  getLivekit: () => ({ AudioSession: { startAudioSession: async () => { audioStarts++; }, stopAudioSession: async () => {} } }),
   ensureLivekitGlobals: () => true,
   callsNativeAvailable: () => true,
 }));
@@ -38,10 +40,10 @@ const { getFunctionName } = await import("convex/server");
 mock.module("../../convex", () => ({ convex: {
   mutation: async (fn, args) => { sent.push([getFunctionName(fn), args]); return {}; },
   action: async () => { if (refuse) throw new Error("Server Error"); return { url: "wss://sfu.example", token: "tok" }; },
-  query: async () => ({}),
+  query: async () => occupancy,
 } }));
 
-const { getCallSnapshot, joinCall, leaveCall, retryJoin, startHuddle } = await import("../callManager");
+const { acceptInvite, getCallSnapshot, joinCall, leaveCall, retryJoin, startHuddle } = await import("../callManager");
 
 // A handshake that fails is tried again and the join lands.
 failures = 1;
@@ -65,4 +67,27 @@ const invite = sent.find(([name]) => name.endsWith("invite"));
 assert.deepEqual(invite[1].to_users, ["them"]);
 assert.equal(invite[1].ring_channel, true);
 await leaveCall();
+// A ring answered on the lock screen: CallKit holds the audio session for the
+// first join and ends its call when that fails, so the next try starts ours.
+const answerAndFail = async () => {
+  refuse = true;
+  audioStarts = 0;
+  await acceptInvite("inv", "dm:a:b", { callKitManaged: true });
+  assert.equal(getCallSnapshot().phase, "error");
+  assert.equal(audioStarts, 0);
+  refuse = false;
+};
+await answerAndFail();
+occupancy = { "dm:a:b": [{ user_id: "a" }] };
+await retryJoin("dm:a:b");
+assert.equal(getCallSnapshot().phase, "connected");
+assert.equal(audioStarts, 1);
+await leaveCall();
+
+// The caller gave up meanwhile: the call is over, not a new one to sit in.
+await answerAndFail();
+occupancy = {};
+await retryJoin("dm:a:b");
+assert.equal(getCallSnapshot().phase, "error");
+assert.equal(getCallSnapshot().error, "That call already ended");
 process.exit(0);

@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "b
 import { getFunctionName } from "convex/server";
 import { RoomEvent } from "livekit-client";
 import { useInboxStore } from "../../store/inboxStore";
+import { CALL_OVER } from "../calls/joinRetry";
 import { JOIN_STALLED_MS } from "../calls/joinStall";
 import { FakeRoom } from "./fixtures/fakeRoom";
 
@@ -170,5 +171,19 @@ describe("Try again repeats the request that failed", () => {
       unregister();
       S().setCallFeed({ answered: false, caughtUp: true });
     }
+  });
+
+  test("an answered ring is joined again while the caller is there, and is over once they have gone", async () => {
+    let waiting = true;
+    const server = { ...convex, query: async () => (waiting ? { [ROOM]: [{ user_id: "them" }] } : {}) };
+    callManager.bindConvex({ ...server, action: refused } as any);
+    await callManager.acceptInvite("inv1", ROOM);
+    expect(S().call.phase).toBe("error");
+    waiting = false;
+    mutations = [];
+    callManager.bindConvex(server as any);
+    await callManager.retryJoin(ROOM);
+    expect(S().call).toMatchObject({ phase: "error", error: CALL_OVER });
+    expect(named("joinRoom")).toHaveLength(0);
   });
 });

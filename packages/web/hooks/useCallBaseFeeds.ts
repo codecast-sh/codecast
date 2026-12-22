@@ -35,7 +35,13 @@ export function useCallBaseFeeds(): { enabled: boolean } {
   // Every huddle running anywhere in my teams: what makes an open room
   // findable (Live now, Happening now) and carries the lock state. Ephemeral
   // like the rest of the call slice: never persisted, re-derived each load.
-  const { data: liveRooms } = useQueryNoThrow(api.calls.getLiveRooms, enabled ? {} : "skip");
+  const { data: liveRooms, error: liveRoomsError } = useQueryNoThrow(api.calls.getLiveRooms, enabled ? {} : "skip");
   useConvexSync(liveRooms, applyLiveRoomsPush);
+  // A refusal is an answer too: no list is coming, and a huddle button that
+  // waited for one would stay dead until a reload. A start stays safe without
+  // it, since calls.invite buzzes nobody in a room somebody is already in.
+  useWatchEffect(() => {
+    if (liveRoomsError) useInboxStore.getState().setCallFeed({ answered: true });
+  }, [liveRoomsError]);
   return { enabled };
 }

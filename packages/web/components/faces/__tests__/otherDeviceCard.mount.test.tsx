@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { CALL_OVER } from "../../../lib/calls/joinRetry";
 import type { FaceCard } from "../../../lib/faces/faceRow";
 import { EngagementCard, mount } from "./faceRowHarness";
 
@@ -47,6 +48,11 @@ describe("the card for a join the connection is holding up", () => {
     expect(h.all("[data-card-action]").map((el) => el.getAttribute("data-card-action"))).toEqual(["retry", "dismiss"]);
     await h.click(h.q('[data-card-action="retry"]')!);
     expect(log).toEqual([{ action: "retry", card }]);
+  });
+
+  test("a ring answered after the call ended has nothing to try again", async () => {
+    const h = await mount(<EngagementCard card={{ ...live, failed: CALL_OVER }} density="bar" actions={pressInto([])} />);
+    expect(h.all("[data-card-action]").map((el) => el.getAttribute("data-card-action"))).toEqual(["dismiss"]);
   });
 
   test("a ring that has not gone out yet does not claim to be ringing", async () => {
