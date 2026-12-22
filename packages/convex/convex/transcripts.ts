@@ -95,9 +95,8 @@ import { CATCH_UP_QUIET_MS, CONTEXT_MIN_GAP_MS, deliveryClientId, sessionDeliver
 export { deliveryClientId, type Route };
 import { routeScreen } from "./lib/shareFrames";
 import { unsentScreenEvents } from "./lib/shareFrameRows";
-import { claimRecording } from "./recordedWords";
-import { callSpeakerValidator, lineSpeakerNames } from "./lib/callSpeakers";
-import { segmentTime, callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
+import { callSpeakerValidator, lineSpeakerNames, ownSpeakerNames, storedParticipants, storedSpeakerName } from "./lib/callSpeakers";
+import { callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
 import { canReadCall } from "./lib/callReadAccess";
 import { campplusEngine, runSpeechPipeline, scribeWordsSource } from "./lib/speechPipeline";
 import { readersAfterCorrection, vetSpeakers, voiceReaders } from "./lib/speechPassSpeakers";
@@ -808,8 +807,9 @@ export async function writeSegments(
     guestNames.set(s.speaker_id, callSpeakerName(s.speaker_id, ours?.name ?? s.speaker_name));
     if (ours?.status === "admitted") await noteGuestAttendance(ctx, ours, t._id, t.started_at + s.t0);
   }
+  const ownNames = await ownSpeakerNames(ctx, segments);
   const nameOf = (s: { speaker_id: string; speaker_name: string }) =>
-    guestNames.get(s.speaker_id) ?? s.speaker_name;
+    guestNames.get(s.speaker_id) ?? ownNames.get(s.speaker_id) ?? storedSpeakerName(s.speaker_name);
   let seq = t.last_seq;
   for (const s of segments) {
     const text = s.text.trim();
@@ -1411,7 +1411,7 @@ export const getForSummary = internalQuery({
       status: t.status,
       started_at: t.started_at,
       ended_at: t.ended_at,
-      participants: t.participants ?? [],
+      participants: storedParticipants(t.participants),
       last_seq: t.last_seq,
       lines: segs.map((s) => ({ seq: s.seq, speaker: nameOf(s), text: s.text })),
     };
@@ -1987,7 +1987,7 @@ export const getLive = query({
       scribe_claim: t.scribe_claim ? { by: String(t.scribe_claim.by), at: t.scribe_claim.at, ...(t.scribe_claim.removed ? { removed: true } : {}) } : null,
       tail: segs.reverse().map((s: Doc<"transcript_segments">) => ({
         seq: s.seq,
-        speaker_name: s.speaker_name,
+        speaker_name: storedSpeakerName(s.speaker_name),
         text: s.text,
         // Wall-clock arrival, so clients can age captions out — someone who
         // joins an hour into a lulled transcript must not see stale lines.
@@ -2069,7 +2069,7 @@ async function callRefCore(
     started_at: row.started_at,
     ended_at: row.ended_at,
     title: row.title,
-    participants: row.participants,
+    participants: storedParticipants(row.participants),
     summary: row.summary,
     // The call's board: a board marks the objects this call made "new" on its frames.
     board: t.board_doc_id ? String(t.board_doc_id) : null,
@@ -2223,7 +2223,7 @@ export const webCallsForConversation = query({
         started_at: t.started_at,
         // What the header pill names an untitled call by (callTitle: the
         // people, a guest) and whether it marks it as filmed.
-        participants: t.participants ?? [],
+        participants: storedParticipants(t.participants),
         filmed: callFilmed(t),
         live: !!l.live,
         excerpts: l.excerpts ?? [],

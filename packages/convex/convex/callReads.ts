@@ -9,7 +9,7 @@ import { canAccessConversation, canAccessDoc, canAccessTask } from "./lib/access
 import { agentIdentity } from "./callChat";
 import { mayPublishCall } from "./lib/callRecordingRuns";
 import { callGuestsOnRecord } from "./lib/callGuestAdmission";
-import { speakerRoster, speakersForClient } from "./lib/callSpeakers";
+import { speakerRoster, speakersForClient, storedParticipants, storedSpeakerName } from "./lib/callSpeakers";
 import type { Route } from "./transcripts";
 import { notFound } from "./lib/auth";
 import { isOwnerOnlyRoom } from "./callRoomOwnership";
@@ -40,7 +40,7 @@ export function shapeCallRow(t: Doc<"transcripts">) {
     // When its summary landed: the calls page marks the people whose priorities pass has not read past it yet.
     summary_at: t.summary_at ?? null,
     title: t.title ?? null,
-    participants: t.participants ?? [],
+    participants: storedParticipants(t.participants),
     summary: t.summary ?? null,
     action_items: t.action_items ?? [],
     summary_status: t.summary_status ?? null,
@@ -260,7 +260,7 @@ export async function getCallCore(
     segments: segs.map((s: Doc<"transcript_segments">) => ({
       seq: s.seq,
       speaker_id: s.speaker_id,
-      speaker_name: s.speaker_name,
+      speaker_name: storedSpeakerName(s.speaker_name),
       text: s.text,
       t0: s.t0,
       t1: s.t1,
