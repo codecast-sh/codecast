@@ -31,6 +31,8 @@ const SHAPES: Record<string, (n: number) => string> = {
   manyLeftovers: (n) => "</think>".repeat(n / 8),
   bracketMarkers: (n) => "[THINK]a".repeat(n / 8),
   bracketCloseOnly: (n) => "[/THINK]".repeat(n / 8),
+  // An opener that is a block only with its closer, and never gets one: each used to look to the end of the text.
+  pairedOpens: (n) => "[REASONING]\n[SCRATCHPAD] ".repeat(n / 25),
   harmonyOpens: (n) => "<|channel|>analysis".repeat(n / 19),
   deepseekOpens: (n) => "<｜tool▁calls▁begin｜>".repeat(n / 21),
   specialTokens: (n) => "<|a|>".repeat(n / 5),
@@ -188,7 +190,7 @@ describe("a message cut at the limit says so", () => {
 
 describe("block removal, and the whole reading, are linear on 5 MB of the shapes a scanner can be fed", () => {
   const MB5 = 5_000_000;
-  for (const shape of ["bareOpeners", "openQuotes", "nestedOpeners", "nestedWithCloser", "quotedClosers", "escapedOpeners", "distinctNames", "insideTagLt", "backtickTags", "fencesAndTags", "leftoverClosers", "manyLeftovers", "bracketMarkers", "bracketCloseOnly", "harmonyOpens", "deepseekOpens", "specialTokens", "specialNoEnd", "longNameUnderscores", "longNameColons", "longNameHyphens", "longFamilyName", "manyLongNames", "barNames", "barLeftovers", "barTrailing", "barOpenThenMany", "harmonyNoEnd", "harmonyFunctionHeaders", "dsmlOpens", "dsmlClosed", "dsmlBars", "equalsNames", "kimiOpens", "kimiClosers", "cursorLines", "cursorIndentRun", "cursorBlankRun", "cursorThinking", "zeroWidth", "jsonEscapes", "doubleEscapes", "ampRuns", "strippedHarmony", "ctrlMarkers"]) {
+  for (const shape of ["bareOpeners", "openQuotes", "nestedOpeners", "nestedWithCloser", "quotedClosers", "escapedOpeners", "distinctNames", "insideTagLt", "backtickTags", "fencesAndTags", "leftoverClosers", "manyLeftovers", "bracketMarkers", "bracketCloseOnly", "pairedOpens", "harmonyOpens", "deepseekOpens", "specialTokens", "specialNoEnd", "longNameUnderscores", "longNameColons", "longNameHyphens", "longFamilyName", "manyLongNames", "barNames", "barLeftovers", "barTrailing", "barOpenThenMany", "harmonyNoEnd", "harmonyFunctionHeaders", "dsmlOpens", "dsmlClosed", "dsmlBars", "equalsNames", "kimiOpens", "kimiClosers", "cursorLines", "cursorIndentRun", "cursorBlankRun", "cursorThinking", "zeroWidth", "jsonEscapes", "doubleEscapes", "ampRuns", "strippedHarmony", "ctrlMarkers"]) {
     test(shape, () => {
       const text = SHAPES[shape]!(MB5);
       const t = performance.now();

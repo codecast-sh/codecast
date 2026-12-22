@@ -271,6 +271,24 @@ function markEnd(text: string, left: string, name: string, right: string, end: n
   return -1;
 }
 
+/**
+ * Where each `[NAME]` that has its `[/NAME]` ends, by the index after the
+ * opener: what markEnd says for every opener at once, in one pass. An opener
+ * that never closes is prose and the scan goes on, so asking markEnd for each
+ * would read the rest of the message again every time.
+ */
+function pairedEnds(text: string, name: string): Map<number, number> {
+  const ends = new Map<number, number>();
+  const open: number[] = [];
+  for (const m of text.matchAll(new RegExp(`\\[(/?)${name}\\]`, "g"))) {
+    const after = m.index + m[0].length;
+    if (m[1] !== "/") open.push(after);
+    else if (/["'`\\]/.test(text[m.index - 1] ?? "")) open.length = 0;
+    else if (open.length) ends.set(open.pop()!, after);
+  }
+  return ends;
+}
+
 /** Remove every machine-written block from `text`, and say whether words were dropped from before a closer or to the end. */
 export function scanMachineBlocks(text: string): MachineScan {
   if (!QUICK.test(text)) return { text, head: false, tail: false };
@@ -287,6 +305,8 @@ export function scanMachineBlocks(text: string): MachineScan {
   let tail = false;
   /** A gpt-oss final message is open: the end token after it closes that, not a block. */
   let finalOpen = false;
+  /** pairedEnds of each paired bracket the message holds. */
+  const paired = new Map<string, Map<number, number>>();
   const finish = (s: string): MachineScan => ({ text: decoded ? s.replaceAll(LT, "&lt;").replaceAll(GT, "&gt;") : s, head, tail });
   /** Everything from `at` on is gone: the rest of the message is the block's (`from`: where its own words start). */
   const takeRest = (at: number, from: number): MachineScan => {
@@ -353,14 +373,17 @@ export function scanMachineBlocks(text: string): MachineScan {
     }
     if (o[7]) {
       // A bracket marker: [THINK] ... [/THINK].
-      const paired = PAIRED.has(o[7]);
-      if (!BRACKETS.has(o[7]) && !paired) continue;
-      if (o[6]) {
-        if (!paired) dropBefore(o.index, afterName);
-      } else {
-        const e = markEnd(text, "[", o[7], "]", afterName);
-        if (paired && e < 0) continue;
-        const done = cut(o.index, e, afterName);
+      if (PAIRED.has(o[7])) {
+        if (o[6]) continue;
+        if (!paired.has(o[7])) paired.set(o[7], pairedEnds(text, o[7]));
+        const e = paired.get(o[7])!.get(afterName);
+        if (e !== undefined) cut(o.index, e, afterName);
+        continue;
+      }
+      if (!BRACKETS.has(o[7])) continue;
+      if (o[6]) dropBefore(o.index, afterName);
+      else {
+        const done = cut(o.index, markEnd(text, "[", o[7], "]", afterName), afterName);
         if (done) return done;
       }
       continue;
