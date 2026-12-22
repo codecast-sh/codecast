@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
-import { __temporarySimSlots, holdDeleteWitness, learnRev, listRowOf, markPostCreate, markWhenCreated, releaseDeleteWitness, setTemporaryMarkFailureReporter } from "../temporarySlice";
+import { __temporarySimSlots, holdDeleteWitness, learnRev, markPostCreate, markWhenCreated, releaseDeleteWitness, setTemporaryMarkFailureReporter } from "../temporarySlice";
 import { makeDispatchBinding } from "../../lib/dispatchBinding";
 import { temporaryErrorText } from "../../lib/temporaryErrors";
 import { setFollowerTee } from "../syncReplication";
@@ -15,6 +15,8 @@ const row = (over: Partial<TemporaryRow> = {}): TemporaryRow => ({ _id: ID, conv
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const later = async () => { for (let i = 0; i < 12; i++) await tick(); };
 const owner = {};
+/** What a read of the window's messages stamped: the count and revision they were in step with. */
+const stamped = (count: number, revision = 0, held = 0, id = ID) => ({ [id]: { witness: { count, revision, held } } });
 /** A window just loaded: its learned revisions and held dialog witnesses are gone (its seq counter and id are the page's). */
 const freshWindow = () => { const slots = __temporarySimSlots(); slots.set({ ...slots.fresh(), windowId: slots.get().windowId, lastSeq: slots.get().lastSeq }); };
 
@@ -25,7 +27,7 @@ describe("the press travels with the write", () => {
   beforeEach(() => {
     sent = [];
     freshWindow();
-    useInboxStore.setState({ temporarySessions: { [ID]: row() }, pending: {}, messages: {}, sessions: { [ID]: { _id: ID, title: "x" } }, conversations: { [ID]: { _id: ID } } } as any);
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, pending: {}, messages: {}, pagination: {}, sessions: { [ID]: { _id: ID, title: "x" } }, conversations: { [ID]: { _id: ID } } } as any);
     st()._setDispatch(async (action: string, args: any[], _patches: any, result: any) => { sent.push({ action, args, result }); return null; }, { owner });
   });
   afterEach(() => st()._clearDispatch(owner));
@@ -76,48 +78,46 @@ describe("the press travels with the write", () => {
     useInboxStore.setState({ temporarySessions: { [OTHER]: row({ _id: OTHER, conversation_id: OTHER }) }, sessions: {}, conversations: {} } as any);
     await st().deleteTemporaryNow(OTHER);
     expect(sent[0].result.press).toMatchObject({ rev: null, messages: null, transcript: null, tail: null });
-    // A list row without a count holds none yet: 0, which the server reads as less than it has.
-    useInboxStore.setState({ sessions: { [OTHER]: { _id: OTHER } } } as any);
+    // A list row with a count is not a read of the messages: no witness names none, whatever the row says.
+    useInboxStore.setState({ sessions: { [OTHER]: { _id: OTHER, message_count: 4, transcript_revision: 1 } } } as any);
     await st().deleteTemporaryNow(OTHER);
-    expect(sent[1].result.press).toMatchObject({ messages: 0, transcript: 0, tail: tailSignature([]) });
+    expect(sent[1].result.press).toMatchObject({ messages: null, transcript: null, tail: null });
+    // A read of an empty session is a witness of 0, which the server reads as less than it has.
+    useInboxStore.setState({ pagination: stamped(0, 0, 0, OTHER) } as any);
+    await st().deleteTemporaryNow(OTHER);
+    expect(sent[2].result.press).toMatchObject({ messages: 0, transcript: 0, tail: tailSignature([]) });
   });
 
   it("Delete now names the count, the transcript revision and the newest message the window holds", async () => {
     useInboxStore.setState({
-      sessions: { [ID]: { _id: ID, message_count: 9, transcript_revision: 2 } },
+      pagination: stamped(9, 2, 2),
       messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "abc" }, { _id: "m2", timestamp: 5, content: "hello", tool_calls: [{}] }, { _id: "mine", timestamp: 9, content: "unsent", _isOptimistic: true }] },
     } as any);
     await st().deleteTemporaryNow(ID);
     // The window holds two of the nine messages the session has, none older than the margin: it names no tail, which never matches.
     expect(sent[0].result.press).toMatchObject({ messages: 9, transcript: 2, tail: null });
     // Holding all of them, it names the tail of the two it holds as they are (the unsent one is not the server's).
-    useInboxStore.setState({ temporarySessions: { [ID]: row() }, sessions: { [ID]: { _id: ID, message_count: 2, transcript_revision: 2 } } } as any);
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, pagination: stamped(2, 2, 2) } as any);
     await st().deleteTemporaryNow(ID);
     expect(sent[1].result.press).toMatchObject({ messages: 2, transcript: 2, tail: tailSignature([{ _id: "m1", timestamp: 1, content: "abc" }, { _id: "m2", timestamp: 5, content: "hello", tool_calls: [{}] }]) });
   });
 
-  it("the open conversation's live count wins over a lagging sessions row, so a message the person saw is not told as new on every press", async () => {
-    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 3 } }, conversations: { [ID]: { _id: ID, message_count: 5 } } } as any);
-    expect(listRowOf(st() as any, ID)).toMatchObject({ message_count: 5 });
+  it("the live count never decides what the press names: the count the loaded messages were read at does, whatever the list rows say", async () => {
+    const rows = [{ _id: "m1", timestamp: 1, content: "a" }, { _id: "m2", timestamp: 2, content: "b" }];
+    // Two messages came that the window never loaded (they landed below its newest row): the live row says 4, the read said 2.
+    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 4, transcript_revision: 1 } }, conversations: { [ID]: { _id: ID, message_count: 4, transcript_revision: 1 } }, messages: { [ID]: rows }, pagination: stamped(2, 0, 2) } as any);
     await st().deleteTemporaryNow(ID);
-    expect(sent[0].result.press).toMatchObject({ messages: 5 });
-    // A count that fell (a message deleted, a banner superseded) is the live one: the sessions row has not caught up.
-    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 7 } }, conversations: { [ID]: { _id: ID, message_count: 5 } } } as any);
-    expect(listRowOf(st() as any, ID)).toMatchObject({ message_count: 5 });
-    useInboxStore.setState({ temporarySessions: { [ID]: row() } } as any);
+    expect(sent[0].result.press).toMatchObject({ messages: 2, transcript: 0, tail: tailSignature(rows) });
+    // A window with no witness names nothing: the server reads "saw nothing" and the window reads again.
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, pagination: {} } as any);
     await st().deleteTemporaryNow(ID);
-    expect(sent[1].result.press).toMatchObject({ messages: 5 });
-    // No count on the conversation yet: the sessions row's.
-    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 7, transcript_revision: 2 } }, conversations: { [ID]: { _id: ID } } } as any);
-    expect(listRowOf(st() as any, ID)).toMatchObject({ message_count: 7, transcript_revision: 2 });
-    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 5, transcript_revision: 1 } }, conversations: { [ID]: { _id: ID, message_count: 5, transcript_revision: 3 } } } as any);
-    expect(listRowOf(st() as any, ID)).toMatchObject({ transcript_revision: 3 });
+    expect(sent[1].result.press).toMatchObject({ messages: null, transcript: null, tail: null });
   });
 
   it("the dialog's witness is what the press names: a message that arrives behind the open dialog is not seen", async () => {
-    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 1 } }, messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "a" }] } } as any);
+    useInboxStore.setState({ pagination: stamped(1, 0, 1), messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "a" }] } } as any);
     holdDeleteWitness(st() as any, ID);
-    useInboxStore.setState({ sessions: { [ID]: { _id: ID, message_count: 2 } }, messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "a" }, { _id: "m2", timestamp: 2, content: "new" }] } } as any);
+    useInboxStore.setState({ pagination: stamped(2, 0, 2), messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "a" }, { _id: "m2", timestamp: 2, content: "new" }] } } as any);
     await st().deleteTemporaryNow(ID);
     expect(sent[0].result.press).toMatchObject({ messages: 1, tail: tailSignature([{ _id: "m1", timestamp: 1, content: "a" }]) });
     // The witness is used once: the next press names what the window holds then.
@@ -127,7 +127,7 @@ describe("the press travels with the write", () => {
     // A dialog closed without a press lets go of its witness.
     holdDeleteWitness(st() as any, ID);
     releaseDeleteWitness(ID);
-    useInboxStore.setState({ temporarySessions: { [ID]: row() }, sessions: { [ID]: { _id: ID, message_count: 4 } } } as any);
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, pagination: stamped(4, 0, 2) } as any);
     await st().deleteTemporaryNow(ID);
     expect(sent[2].result.press).toMatchObject({ messages: 4 });
   });
@@ -138,7 +138,7 @@ describe("the press travels with the write", () => {
       const real = Date.now;
       Date.now = () => real() + skew;
       try {
-        useInboxStore.setState({ temporarySessions: { [ID]: row({ phase: "kept", rev: 4 }) }, sessions: { [ID]: { _id: ID, message_count: 9 } } } as any);
+        useInboxStore.setState({ temporarySessions: { [ID]: row({ phase: "kept", rev: 4 }) }, pagination: stamped(9) } as any);
         await st().markTemporary(ID);
         useInboxStore.setState({ temporarySessions: { [ID]: row({ rev: 5 }) } } as any);
         await st().deleteTemporaryNow(ID);

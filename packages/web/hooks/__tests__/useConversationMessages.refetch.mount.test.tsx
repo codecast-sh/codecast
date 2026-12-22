@@ -1,7 +1,7 @@
 // A Delete now the server refused because this window's messages differ from its own asks the mounted hook for one more read of the
 // end of the session (store temporarySlice requestTailRefetch): the snapshot replaces the window with what the server holds.
 // Run: bun test --timeout 240000 hooks/__tests__/useConversationMessages.refetch.mount.test.tsx
-import { afterAll, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, expect, mock, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
 const { JSDOM } = await import("jsdom");
@@ -12,9 +12,18 @@ for (const key of ["window", "document", "navigator", "HTMLElement", "Element", 
 }
 (globalThis as any).ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-afterAll(() => closeDomWindow(dom));
+const realMocked = { query: { ...(await import("../useQueryNoThrow")) }, sync: { ...(await import("../useConvexSync")) } };
+// A mock outlives its file when files share a process: put the real modules back.
+afterAll(() => {
+  mock.module("convex/react", () => convexReal);
+  mock.module("../useQueryNoThrow", () => realMocked.query);
+  mock.module("../useConvexSync", () => realMocked.sync);
+  mock.module("../inboxWarm", () => realInboxWarm);
+  closeDomWindow(dom);
+});
 
 const React = await import("react");
+const realInboxWarm = { ...(await import("../inboxWarm")) };
 const h = React.createElement;
 
 const CONV = "k57abcdefghijklmnopqrstuvwxyz012";
@@ -23,12 +32,14 @@ const msg = (id: string, timestamp: number, content = id) => ({ _id: id, role: "
 let page = [msg("m2", 200), msg("m1", 100, "edited while this window was closed")];
 const reads: unknown[] = [];
 
-const convexReal = await import("convex/react");
-mock.module("convex/react", () => ({ ...convexReal, useConvex: () => ({ query: async (_fn: unknown, args: any) => { reads.push(args); return { page, isDone: true, continueCursor: null, messages: [], has_more: false }; } }) }));
-mock.module("../useQueryNoThrow", () => ({ useQueryNoThrow: () => ({ data: undefined }) }));
-mock.module("../useConvexSync", () => ({ useConvexSync: () => {} }));
-const realInboxWarm = { ...(await import("../inboxWarm")) };
-mock.module("../inboxWarm", () => ({ ...realInboxWarm, WARM_DEEP_ROWS: 50, deepenConversation: async () => {}, fetchOlderPage: async () => {} }));
+const convexReal = { ...(await import("convex/react")) };
+// Live only while this file's tests run (beforeAll to afterAll), so a file that shares the process never sees them.
+beforeAll(() => {
+  mock.module("convex/react", () => ({ ...convexReal, useConvex: () => ({ query: async (_fn: unknown, args: any) => { reads.push(args); return { page, isDone: true, continueCursor: null, messages: [], has_more: false }; } }) }));
+  mock.module("../useQueryNoThrow", () => ({ useQueryNoThrow: () => ({ data: undefined }) }));
+  mock.module("../useConvexSync", () => ({ useConvexSync: () => {} }));
+  mock.module("../inboxWarm", () => ({ ...realInboxWarm, WARM_DEEP_ROWS: 50, deepenConversation: async () => {}, fetchOlderPage: async () => {} }));
+});
 
 const { useConversationMessages } = await import("../useConversationMessages");
 const { useInboxStore } = await import("../../store/inboxStore");

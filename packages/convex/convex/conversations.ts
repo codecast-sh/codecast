@@ -2314,6 +2314,14 @@ export const getMessagesAroundTimestamp = query({
   },
 });
 
+// The count and revision the rows of an answer stand beside. A read of messages carries them from the same transaction as the rows,
+// so a window that stores both knows which count its rows were in step with: the live watermark runs ahead of a window whenever a
+// message lands below the newest row the window holds (a machine with a fast clock), and Delete now must name the former (see
+// messagesWitness in shared/contracts/temporarySessions).
+function transcriptWitnessOf(conversation: { message_count?: number; transcript_revision?: number }) {
+  return { message_count: conversation.message_count ?? 0, transcript_revision: conversation.transcript_revision ?? 0 };
+}
+
 export const getNewMessages = query({
   args: {
     conversation_id: v.string(),
@@ -2354,6 +2362,7 @@ export const getNewMessages = query({
       has_more: hasMore,
       updated_at: conversation.updated_at,
       title: conversation.title,
+      ...transcriptWitnessOf(conversation),
     });
   },
 });
@@ -2402,6 +2411,7 @@ export const listMessagesTail = query({
       messages: await attachSenderIdentities(ctx, conversation, messages, accessLevel),
       last_timestamp: messages.length > 0 ? messages[messages.length - 1].timestamp : null,
       has_more: hasMore,
+      ...transcriptWitnessOf(conversation),
     });
   },
 });
@@ -2425,10 +2435,7 @@ export const getTranscriptWatermark = query({
     if ((await checkConversationAccess(ctx, authUserId, conversation, args.share_token)) === "denied") {
       return null;
     }
-    return {
-      message_count: conversation.message_count ?? 0,
-      transcript_revision: conversation.transcript_revision ?? 0,
-    };
+    return transcriptWitnessOf(conversation);
   },
 });
 
@@ -2510,7 +2517,7 @@ export const listMessages = query({
       .order("desc")
       .paginate(args.paginationOpts);
     const page = await attachSenderIdentities(ctx, conversation, result.page, accessLevel);
-    return { ...result, page: sanitizeConvexObjectKeys(page) };
+    return { ...result, page: sanitizeConvexObjectKeys(page), ...transcriptWitnessOf(conversation) };
   },
 });
 

@@ -92,23 +92,56 @@ export function tailSignatureWithoutReplays(rows: readonly TailMessage[]): strin
 
 type HeldMessage = TailMessage & { _isOptimistic?: boolean; _isQueued?: boolean; _isLocalQueue?: boolean; _isFailed?: boolean; _isSettled?: boolean };
 
-/** What a Delete now names of the messages a window holds (convex lib/temporaryPress messagesSame): the list row's count and transcript
- *  revision, and the signature of the tail the window has loaded. A streaming message grows under one id, a deleted message can be
- *  replaced by another without the count moving, and an edit near the head bumps no revision, so the count alone is not enough. A
- *  window with no list row names nothing, which the server reads as "saw nothing". A window that holds only part of the tail (it
- *  loaded neither everything nor rows older than the margin, such as one opened on a search hit) cannot say what the end holds and
- *  names no tail, which never matches. */
-export function messagesWitness(listRow: { message_count?: number; transcript_revision?: number } | null | undefined, loaded: readonly HeldMessage[] | undefined, replaysDropped = 0): { messages: number | null; transcript: number | null; tail: string | null } {
-  if (!listRow) return { messages: null, transcript: null, tail: null };
+/** What a window's loaded messages were last in step with: the count and transcript revision one server answer carried together with the
+ *  rows it described, and how many rows the window held then (the rest of the count is older than the window). Only a read that
+ *  carries them stamps one (stampWitness), and a later read moves it on only when the window grew by as many rows as the count did at
+ *  the same revision (moveWitness). The list row's live count is never one: it runs ahead of the rows a window holds whenever a message
+ *  lands below the newest row it has (a machine whose clock runs ahead), and a press that named it deleted work the window never showed. */
+export type TranscriptWitness = { count: number; revision: number; held: number };
+
+/** The count and revision a server answer about a session's messages carries (listMessages, listMessagesTail, getNewMessages). */
+export type TranscriptAnswer = { message_count?: number; transcript_revision?: number } | null | undefined;
+
+/** The witness of a read that replaced the window: `held` is how many rows the read returned. Undefined when the answer carries no
+ *  count (an older server): the window then has no witness and a Delete now on it is refused as "not loaded". */
+export function stampWitness(answer: TranscriptAnswer, held: number): TranscriptWitness | undefined {
+  if (typeof answer?.message_count !== "number" || typeof answer.transcript_revision !== "number") return undefined;
+  return { count: answer.message_count, revision: answer.transcript_revision, held };
+}
+
+/** The witness after a read that added to the window, which now holds `held` rows. At one revision the count only grows by messages
+ *  added, so the window is in step with the answer when it grew by as many rows as the count did; a message added below the rows the
+ *  window holds (a clock ahead) or sent twice, a removal (the revision moves) and a partial page leave the witness where it was, behind
+ *  the live row, and the press names that. */
+export function moveWitness(witness: TranscriptWitness | undefined, answer: TranscriptAnswer, held: number): TranscriptWitness | undefined {
+  const next = stampWitness(answer, held);
+  if (!witness || !next) return witness;
+  if (next.revision !== witness.revision || held - witness.held !== next.count - witness.count) return witness;
+  return next;
+}
+
+/** Whether the window's loaded messages are not in step with the live count and revision (or were never read with them). */
+export function witnessBehind(witness: TranscriptWitness | undefined, count: number, revision: number): boolean {
+  return !witness || witness.count !== count || witness.revision !== revision;
+}
+
+/** What Delete now names of the messages a window holds (convex lib/temporaryPress messagesSame): the count and revision its loaded
+ *  messages were last in step with, and the signature of the tail it has loaded. A streaming message grows under one id, a deleted
+ *  message can be replaced by another without the count moving, and an edit near the head bumps no revision, so the count alone is
+ *  not enough. A window with no witness names nothing, which the server reads as "saw nothing". A window that holds only part of the
+ *  tail (it loaded neither everything nor rows older than the margin, such as one opened on a search hit) cannot say what the end
+ *  holds and names no tail, which never matches. */
+export function messagesWitness(witness: Pick<TranscriptWitness, "count" | "revision"> | null | undefined, loaded: readonly HeldMessage[] | undefined, replaysDropped = 0): { messages: number | null; transcript: number | null; tail: string | null } {
+  if (!witness) return { messages: null, transcript: null, tail: null };
   // A message the window wrote and the server has not echoed has no row of the server's to compare.
   const held = (loaded ?? []).filter((m) => !m._isOptimistic && !m._isQueued && !m._isLocalQueue && !m._isFailed && !m._isSettled);
-  const count = listRow.message_count ?? 0;
+  const count = witness.count;
   const newest = held.reduce((t, m) => Math.max(t, m.timestamp), -Infinity);
   const older = held.filter((m) => m.timestamp < newest - TAIL_MARGIN_MS).length;
   // Whole: everything the session has, or a row beyond the margin (so nothing inside it is missing), or more rows inside it than a tail reads.
-  // `replaysDropped`: rows of the last full read the window dropped as sent twice (the list row's count still has them).
+  // `replaysDropped`: rows of the last full read the window dropped as sent twice (the count still has them).
   const whole = held.length + replaysDropped >= count || older > 0 || held.length - older > TAIL_ROWS;
-  return { messages: count, transcript: listRow.transcript_revision ?? 0, tail: whole ? tailSignature(held) : null };
+  return { messages: count, transcript: witness.revision, tail: whole ? tailSignature(held) : null };
 }
 
 /** The revision of a row a press names: the larger of the row's own and the one an answer of the server carried (a row the feed

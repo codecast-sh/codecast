@@ -57,13 +57,19 @@ const wire = (parsed: any[]) => JSON.parse(JSON.stringify(beginMessagePreparatio
 const send = (w: World, action: string, conv: unknown, p: unknown) =>
   w.as(w.me).mutation(api.dispatch.dispatch, { action, args: [String(conv)], result: { press: p } } as any) as Promise<any>;
 
-/** What a window holds after the live tail delivered the conversation: the rows as the server served them, applied by the store. */
+/** What a window holds after it opened the session: the newest page as the server served it (which stamps the witness a press names),
+ *  then the live tail from the start, applied by the store as it applies one. */
 async function windowHolds(w: World, conv: any) {
-  const served: any = await w.as(w.me).query(api.conversations.listMessagesTail, { conversation_id: String(conv), after_timestamp: 0 });
-  const store = useInboxStore.getState();
-  store.applyTailMessages(String(conv), 0, served.messages, served.last_timestamp);
-  return { served: served.messages as any[], held: useInboxStore.getState().messages[String(conv)] as any[] };
+  const id = String(conv);
+  // A new window: another test's session of the same id left rows in the store.
+  useInboxStore.setState({ messages: {}, pagination: {} } as any);
+  const page: any = await w.as(w.me).query(api.conversations.listMessages, { conversation_id: id, paginationOpts: { numItems: 200, cursor: null } });
+  useInboxStore.getState().setMessages(id, [...page.page].reverse(), { hasMoreAbove: !page.isDone, initialized: true, answered: page });
+  const served: any = await w.as(w.me).query(api.conversations.listMessagesTail, { conversation_id: id, after_timestamp: 0 });
+  useInboxStore.getState().applyTailMessages(id, 0, served.messages, served.last_timestamp, served);
+  return { served: served.messages as any[], held: useInboxStore.getState().messages[id] as any[], witness: useInboxStore.getState().pagination[id]?.witness };
 }
+const liveOf = (c: any) => ({ count: c.message_count ?? 0, revision: c.transcript_revision ?? 0 });
 
 describe("the tail a window signs is the tail the server signs", () => {
   for (const { agent, name, make } of sessions) {
@@ -80,7 +86,7 @@ describe("the tail a window signs is the tail the server signs", () => {
       expect(parts.calls && parts.results).toBe(true);
       expect(parts.thinking).toBe(true);
       if (agent === "claude_code") expect(stored.some((m: any) => m.tool_results?.some((r: any) => r.content.includes("[truncated")))).toBe(true);
-      const { served, held } = await windowHolds(w, conv);
+      const { served, held, witness: stamped } = await windowHolds(w, conv);
       expect(held.length).toBe(stored.length);
       // The rows the window holds are equal, in every length the signature reads, to the rows stored.
       const byId = new Map(stored.map((m: any) => [String(m._id), m]));
@@ -89,8 +95,7 @@ describe("the tail a window signs is the tail the server signs", () => {
         expect([m.content?.length ?? 0, m.thinking?.length ?? 0, m.tool_calls?.map((c: any) => c.input.length), m.tool_results?.map((r: any) => r.content.length)])
           .toEqual([s.content?.length ?? 0, s.thinking?.length ?? 0, s.tool_calls?.map((c: any) => c.input.length), s.tool_results?.map((r: any) => r.content.length)]);
       }
-      const conversation: any = await w.t.run((ctx: any) => ctx.db.get(conv));
-      const witness = messagesWitness(conversation, held);
+      const witness = messagesWitness(stamped, held);
       expect(witness.tail).not.toBeNull();
       expect(witness.tail).toBe(tailSignature(stored));
       // And through the real mutation: the press the window would send applies.
@@ -112,12 +117,12 @@ describe("the tail a window signs is the tail the server signs", () => {
     const { served } = await windowHolds(w, conv);
     const conversation: any = await w.t.run((ctx: any) => ctx.db.get(conv));
     for (const loaded of [[], served.slice(-3)]) {
-      const witness = messagesWitness(conversation, loaded);
+      const witness = messagesWitness(liveOf(conversation), loaded);
       expect(witness.tail).toBeNull();
       expect(await send(w, "deleteTemporaryNow", conv, { ...(await pressNow(w, conv)), ...witness })).toMatchObject({ status: "changed", unloaded: true });
     }
     // A run that reaches beyond the margin back from the end holds the tail whole.
-    const whole = messagesWitness(conversation, served.slice(-(TAIL_ROWS + 2)));
+    const whole = messagesWitness(liveOf(conversation), served.slice(-(TAIL_ROWS + 2)));
     expect(whole.tail).toBe(tailSignature(served));
     expect(await send(w, "deleteTemporaryNow", conv, { ...(await pressNow(w, conv)), ...whole })).toMatchObject({ status: "expired" });
   });
@@ -127,10 +132,10 @@ describe("the tail a window signs is the tail the server signs", () => {
     const conv = await temporary(w, 10 * 60_000, { agent_type: "claude_code", message_count: 0 });
     const t = Date.now();
     await w.as(w.me).mutation(api.messages.addMessages, { conversation_id: conv, messages: [{ message_uuid: "a", role: "user", content: "hi", timestamp: t - 5000 }, { message_uuid: "b", role: "assistant", content: "hello", timestamp: t - 4000 }] } as any);
-    const { held } = await windowHolds(w, conv);
+    const { held, witness } = await windowHolds(w, conv);
     await w.as(w.me).mutation(api.messages.addMessages, { conversation_id: conv, messages: [{ message_uuid: "c", role: "assistant", content: "one more", timestamp: t }] } as any);
-    // The count a window holds is the list row's, which a visit's cache holds as it was.
-    const stale = messagesWitness({ message_count: 2, transcript_revision: 0 }, held);
+    // The count a window names is the one its messages were read at, which a visit's cache holds as it was.
+    const stale = messagesWitness(witness, held);
     expect(stale.tail).not.toBeNull();
     expect(await send(w, "deleteTemporaryNow", conv, { ...(await pressNow(w, conv)), ...stale })).toMatchObject({ status: "revived" });
   });

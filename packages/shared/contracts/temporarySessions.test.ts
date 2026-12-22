@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createTranslator } from "../i18n/translate";
-import { TAIL_MARGIN_MS, TAIL_ROWS, graceLine, heldRev, isPrivateForTemporary, limitLabel, messagesWitness, messageSig, permanentNotice, shortSpanLabel, spanLabel, tailSignature, tailSignatureWithoutReplays, temporaryChipLine, temporaryComposerWords, temporaryDeleteWords, temporaryExpiresAt, temporaryStateLine } from "./temporarySessions";
+import { moveWitness, stampWitness, TAIL_MARGIN_MS, TAIL_ROWS, graceLine, heldRev, isPrivateForTemporary, limitLabel, messagesWitness, messageSig, permanentNotice, shortSpanLabel, spanLabel, tailSignature, tailSignatureWithoutReplays, temporaryChipLine, temporaryComposerWords, temporaryDeleteWords, temporaryExpiresAt, temporaryStateLine } from "./temporarySessions";
 
 const t = createTranslator("en");
 const MIN = 60_000;
@@ -204,25 +204,59 @@ describe("the tail signature", () => {
   });
 
   test("a window names its tail only when it holds all of it: every message, one beyond the margin, or more than a tail reads", () => {
-    const row = { message_count: 3, transcript_revision: 1 };
+    const row = { count: 3, revision: 1 };
     const three = [msg("a", T - 3), msg("b", T - 2), msg("c", T - 1)];
     expect(messagesWitness(row, three).tail).toBe(tailSignature(three));
     expect(messagesWitness(row, three.slice(1)).tail).toBeNull();
     expect(messagesWitness(row, []).tail).toBeNull();
-    expect(messagesWitness({ message_count: 0 }, []).tail).toBe(tailSignature([]));
+    expect(messagesWitness({ count: 0, revision: 0 }, []).tail).toBe(tailSignature([]));
     const beyond = [msg("old", T - TAIL_MARGIN_MS - 5), msg("b", T - 2), msg("c", T - 1)];
-    expect(messagesWitness({ message_count: 90 }, beyond).tail).toBe(tailSignature(beyond));
+    expect(messagesWitness({ count: 90, revision: 0 }, beyond).tail).toBe(tailSignature(beyond));
     const many = Array.from({ length: TAIL_ROWS + 1 }, (_, i) => msg(`m${i}`, T - i));
-    expect(messagesWitness({ message_count: 900 }, many).tail).toBe(tailSignature(many));
-    expect(messagesWitness({ message_count: 900 }, many.slice(1)).tail).toBeNull();
+    expect(messagesWitness({ count: 900, revision: 0 }, many).tail).toBe(tailSignature(many));
+    expect(messagesWitness({ count: 900, revision: 0 }, many.slice(1)).tail).toBeNull();
     expect(messagesWitness(null, three)).toEqual({ messages: null, transcript: null, tail: null });
   });
 
   test("a message the window wrote and the server has not echoed is not part of what it saw", () => {
-    const row = { message_count: 2 };
+    const row = { count: 2, revision: 0 };
     const held = [msg("a", T - 3), msg("b", T - 2)];
     const withUnsent = [...held, msg("mine", T, { _isOptimistic: true }), msg("queued", T, { _isQueued: true }), msg("failed", T, { _isFailed: true })];
     expect(messagesWitness(row, withUnsent)).toEqual(messagesWitness(row, held));
+  });
+});
+
+describe("the count and revision a window's messages were last in step with", () => {
+  const T = 1_000_000;
+  const msg = (id: string, timestamp: number) => ({ _id: id, timestamp, content: "text" });
+  const answer = (count: number, revision = 0) => ({ message_count: count, transcript_revision: revision });
+
+  test("a read stamps what its own answer carried, and an answer with no count leaves the window with none", () => {
+    expect(stampWitness(answer(4, 2), 4)).toEqual({ count: 4, revision: 2, held: 4 });
+    expect(stampWitness({ message_count: 4 }, 4)).toBeUndefined();
+    expect(stampWitness(null, 4)).toBeUndefined();
+    expect(stampWitness(undefined, 4)).toBeUndefined();
+  });
+
+  test("a later read moves it only when the window grew by as many rows as the count did, at one revision", () => {
+    const at = stampWitness(answer(2), 2);
+    expect(moveWitness(at, answer(4), 4)).toEqual({ count: 4, revision: 0, held: 4 });
+    // Two messages came and the window got none of them (they landed below the newest row it holds): it stays where it was.
+    expect(moveWitness(at, answer(4), 2)).toBe(at);
+    expect(moveWitness(at, answer(4), 3)).toBe(at);
+    // The revision moved (a removal): the rows it holds are not in step with anything newer.
+    expect(moveWitness(at, answer(4, 1), 4)).toBe(at);
+    // An answer older than the witness, one without a count, and a window that has none.
+    const later = stampWitness(answer(4), 4);
+    expect(moveWitness(later, answer(2), 4)).toBe(later);
+    expect(moveWitness(at, {}, 4)).toBe(at);
+    expect(moveWitness(undefined, answer(4), 4)).toBeUndefined();
+  });
+
+  test("a press on a window with no witness names nothing, and one with a witness names it and not the live count", () => {
+    const three = [msg("a", T - 3), msg("b", T - 2), msg("c", T - 1)];
+    expect(messagesWitness(undefined, three)).toEqual({ messages: null, transcript: null, tail: null });
+    expect(messagesWitness({ count: 3, revision: 5 }, three)).toEqual({ messages: 3, transcript: 5, tail: tailSignature(three) });
   });
 });
 
@@ -251,7 +285,7 @@ describe("a batch sent twice with no uuids", () => {
 
   test("a window that dropped rows from its last full read can still hold the whole session", () => {
     const rows = [{ _id: "a", timestamp: T, content: "one" }, { _id: "c", timestamp: T + 10, content: "two" }];
-    expect(messagesWitness({ message_count: 3 }, rows).tail).toBeNull();
-    expect(messagesWitness({ message_count: 3 }, rows, 1).tail).toBe(tailSignature(rows));
+    expect(messagesWitness({ count: 3, revision: 0 }, rows).tail).toBeNull();
+    expect(messagesWitness({ count: 3, revision: 0 }, rows, 1).tail).toBe(tailSignature(rows));
   });
 });

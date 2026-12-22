@@ -201,12 +201,12 @@ describe('temporary chip', () => {
     const { __temporarySimSlots } = await import('@codecast/web/store/temporarySlice');
     const held = () => __temporarySimSlots().get().heldDelete.get(ID);
     state.temporarySessions = { [ID]: active };
-    state.sessions = { [ID]: { _id: ID, message_count: 2 } };
+    state.pagination = { [ID]: { witness: { count: 2, revision: 0, held: 2 } } };
     state.messages = { [ID]: [{ _id: 'm1', timestamp: 1, content: 'a' }, { _id: 'm2', timestamp: 2, content: 'b' }] };
     press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
     TestRenderer.act(() => { sheets[0].items[1].onPress(); });
     expect(held()).toMatchObject({ messages: 2, tail: tailSignature(state.messages[ID]) });
-    state.sessions = { [ID]: { _id: ID, message_count: 3 } };
+    state.pagination = { [ID]: { witness: { count: 3, revision: 0, held: 3 } } };
     expect(held()).toMatchObject({ messages: 2 });
     TestRenderer.act(() => { alerts[0].buttons![0].onPress?.(); });
     expect(held()).toBeUndefined();

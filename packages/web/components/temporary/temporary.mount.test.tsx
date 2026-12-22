@@ -211,6 +211,7 @@ describe("the header marker", () => {
       temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } },
       sessions: { [ID]: { _id: ID, message_count: 2, updated_at: Date.now() } }, conversations: { [ID]: { _id: ID, message_count: 2 } },
       messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "first" }, { _id: "m2", timestamp: 2, content: "second" }] },
+      pagination: { [ID]: { witness: { count: 2, revision: 0, held: 2 } } },
     } as any);
     const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={2} />);
     await open(m.q("[data-temporary-pill]")!);
@@ -219,6 +220,7 @@ describe("the header marker", () => {
     useInboxStore.setState({
       sessions: { [ID]: { _id: ID, message_count: 3, updated_at: Date.now() } }, conversations: { [ID]: { _id: ID, message_count: 3 } },
       messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "first" }, { _id: "m2", timestamp: 2, content: "second" }, { _id: "m3", timestamp: 3, content: "arrived behind the dialog" }] },
+      pagination: { [ID]: { witness: { count: 3, revision: 0, held: 3 } } },
     } as any);
     await act(async () => body("[data-switch-confirm]")!.click());
     await tick();

@@ -29,7 +29,7 @@ async function start(live = true) {
     unmount = registerTailRefetcher(k.ID, () => {
       reads.push(1);
       void user.query(api.conversations.listMessages, { conversation_id: k.ID, paginationOpts: { numItems: 50, cursor: null } } as any).then((res: any) => {
-        useInboxStore.getState().setMessages(k.ID, [...(res?.page ?? [])].reverse(), { hasMoreAbove: res ? !res.isDone : false, initialized: true });
+        useInboxStore.getState().setMessages(k.ID, [...(res?.page ?? [])].reverse(), { hasMoreAbove: res ? !res.isDone : false, initialized: true, answered: res });
       });
     });
   });

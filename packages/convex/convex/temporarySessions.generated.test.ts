@@ -2,24 +2,29 @@
 // (the press goes again), reloads, resends in between and every order of arrival the engine can produce: its sends overtake a retrying
 // one (the store's outbox orders by the cells a write touches, and these presses touch none), so any order is allowed here.
 // The windows build their presses with the same functions the store does (shared contracts/temporarySessions: heldRev and
-// messagesWitness) from a view they refresh the way the feed and the message list do. Any throw fails the run: the world has no
+// messagesWitness) from a view they refresh the way the feed and the message list do: each window keeps its messages in the real store,
+// reads the newest page (a snapshot) when it opens, a revision moves or a count is not explained, and otherwise only the tail past the
+// newest row it held when it opened, so a message dated below that row (the runs with a clock ahead) never reaches it by itself. Any throw fails the run: the world has no
 // refusal a press may expect.
 import { afterAll, describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { heldRev, messagesWitness, tailSignature } from "@codecast/shared/contracts/temporarySessions";
+import { useInboxStore } from "../../web/store/inboxStore";
 import { HOUR, convOf, rowOf, setup, temporary, type World } from "./temporarySessions.testkit";
 
 type P = { window: string; seq: number; rev: number | null; messages?: number | null; transcript?: number | null; tail?: string | null };
 type Entry = { id: string; action: string; press: P; told?: "told" | "silent"; held?: string };
 type Win = {
   name: string; windowId: string; seq: number; learned?: number; online: boolean; loaded: boolean;
-  view: { row?: { phase: string; rev: number }; list?: { message_count?: number; transcript_revision?: number }; messages: any[] };
+  view: { row?: { phase: string; rev: number } };
+  /** The window's messages and their pagination (the witness among them), as the store holds them for this window. */
+  msgs: any[]; pag?: any; anchor: number; seenRev: number; snapshotAt?: number;
   queue: Entry[]; lost: Entry[];
 };
 
 /** What the runs did, so a pass that exercised nothing fails: every kind of answer and of write happens often enough. */
 const SEEDS = 240;
-const stats = { endedKept: 0, applied: 0, told: 0, silent: 0, deleteApplied: 0, deleteTold: 0, keepNoRow: 0, countFell: 0, grew: 0, fastRows: 0, banners: 0, bannersGone: 0, markAfterKeep: 0, expiredEnd: 0, sameWindowEnd: 0 };
+const stats = { unseenRefused: 0, snapshots: 0, endedKept: 0, applied: 0, told: 0, silent: 0, deleteApplied: 0, deleteTold: 0, keepNoRow: 0, countFell: 0, grew: 0, fastRows: 0, banners: 0, bannersGone: 0, markAfterKeep: 0, expiredEnd: 0, sameWindowEnd: 0 };
 
 const rng = (seed: number) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const ordinary = (w: World) => w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: Date.now() - 3 * HOUR, message_count: 0, status: "active", is_private: true, team_visibility: "private", title: "One-off" })) as Promise<any>;
@@ -33,7 +38,7 @@ async function run(seed: number, unmarked: boolean) {
   const ts = (() => { let n = Date.now(); return () => ++n; })();
   const say = (uuid: string, content: string, timestamp = ts()) => w.as(w.me).mutation(api.messages.addMessages, { conversation_id: conv, messages: [{ message_uuid: uuid, role: "assistant", content, timestamp }] } as any);
   const drop = (uuid: string) => w.as(w.me).mutation(api.messages.deleteMessagesByUuid, { conversation_id: conv, message_uuids: [uuid] } as any);
-  const wins: Win[] = ["A", "B"].map((name) => ({ name, windowId: `w-${seed}-${name}-0`, seq: 0, online: true, loaded: true, view: { messages: [] }, queue: [], lost: [] }));
+  const wins: Win[] = ["A", "B"].map((name) => ({ name, windowId: `w-${seed}-${name}-0`, seq: 0, online: true, loaded: true, view: {}, msgs: [], anchor: 0, seenRev: 0, queue: [], lost: [] }));
   let uuids: Array<{ id: string; len: number }> = [];
   let n = 0;
   // The row as the person could see it. A silent press records its seq, so the seqs are compared apart.
@@ -42,17 +47,56 @@ async function run(seed: number, unmarked: boolean) {
   /** Which rows a list of them is: what a window held is compared with what the server has by this, never by the count or the tail. */
   const idsOf = (rows: readonly any[]) => rows.map((m) => String(m._id)).sort().join();
 
-  /** What a window shows after it reads the feed, its list row and the messages (the sync of a real window). */
+  const cid = String(conv);
+  /** Runs one read of a window with that window's messages in the real store, and takes them back out. */
+  async function inWindow<T>(d: Win, fn: () => Promise<T>): Promise<T> {
+    useInboxStore.setState({ messages: { [cid]: d.msgs }, pagination: d.pag ? { [cid]: d.pag } : {} } as any);
+    try { return await fn(); } finally { const st = useInboxStore.getState(); d.msgs = st.messages[cid] ?? []; d.pag = st.pagination[cid]; }
+  }
+  const query = (fn: any, args: any) => w.as(w.me).query(fn, { conversation_id: cid, ...args });
+  /** The newest page, which replaces the window's messages and stamps what they are in step with (the hook's fetchSnapshot). */
+  const snapshotOf = (d: Win) => inWindow(d, async () => {
+    const res: any = await query(api.conversations.listMessages, { paginationOpts: { numItems: 50, cursor: null } });
+    const page = [...(res?.page ?? [])].reverse();
+    useInboxStore.getState().setMessages(cid, page, { hasMoreAbove: !res?.isDone, initialized: true, answered: res });
+    d.anchor = page.length ? page[page.length - 1].timestamp - 1 : 0;
+    d.snapshotAt = (await convOf(w.t, conv))?.message_count;
+    stats.snapshots++;
+  });
+  /** The live tail past the anchor the window opened with. */
+  const tailOf = (d: Win) => inWindow(d, async () => {
+    const res: any = await query(api.conversations.listMessagesTail, { after_timestamp: d.anchor });
+    if (res) useInboxStore.getState().applyTailMessages(cid, d.anchor, res.messages ?? [], res.last_timestamp ?? null, res);
+  });
+  /** One pass of the recovery poll: a revision that moved reads the newest page, and so does a count the window could not explain
+   *  once the read forward from its newest row found nothing newer. */
+  async function recover(d: Win) {
+    const c = await convOf(w.t, conv);
+    if (!c || !d.msgs.length) return;
+    const revision = c.transcript_revision ?? 0;
+    if (revision > d.seenRev) { d.seenRev = revision; await snapshotOf(d); return; }
+    const count = c.message_count ?? 0;
+    if (d.msgs.length >= count) return;
+    await inWindow(d, async () => {
+      const res: any = await query(api.conversations.getNewMessages, { after_timestamp: d.msgs[d.msgs.length - 1].timestamp - 1 });
+      if (res?.messages?.length) useInboxStore.getState().mergeMessages(cid, res.messages, "append", { initialized: true, answered: res });
+    });
+    const witness = d.pag?.witness;
+    if ((!witness || witness.count !== count || witness.revision !== revision) && d.snapshotAt !== count) await snapshotOf(d);
+  }
+  /** What a window shows after it reads the feed and its messages (the sync of a real window). */
   async function sync(d: Win) {
     const feed = (await w.as(w.me).query(api.sessionDelete.listTemporary, {})).find((r: any) => r.conversation_id === conv) as any;
-    const c = await convOf(w.t, conv);
-    d.view = { row: feed ? { phase: feed.phase, rev: feed.rev } : undefined, list: c ? { message_count: c.message_count, transcript_revision: c.transcript_revision } : undefined, messages: d.loaded ? await all() : [] };
+    d.view = { row: feed ? { phase: feed.phase, rev: feed.rev } : undefined };
+    if (!d.loaded) { d.msgs = []; d.pag = undefined; return; }
+    if (!d.msgs.length) await snapshotOf(d); else await tailOf(d);
+    if (rand() < 0.6) await recover(d);
   }
   const build = (d: Win, action: string): P => {
     const base = { window: d.windowId, seq: ++d.seq, rev: heldRev(d.view.row, d.learned) };
     // A Keep takes the row out of the window's store (the real client deletes it), so its next press names only what the window learned.
     if (action === "keepTemporary") d.view = { ...d.view, row: undefined };
-    return action === "deleteTemporaryNow" ? { ...base, ...messagesWitness(d.view.list, d.view.messages) } : base;
+    return action === "deleteTemporaryNow" ? { ...base, ...messagesWitness(d.pag?.witness, d.msgs, d.pag?.replaysDropped ?? 0) } : base;
   };
   // What the test knows of the server without asking it: told answers, per press.
   const toldWhen = new Map<string, string>();
@@ -83,6 +127,8 @@ async function run(seed: number, unmarked: boolean) {
     stats[kind]++;
     if (e.action === "deleteTemporaryNow" && kind === "applied") stats.deleteApplied++;
     if (e.action === "deleteTemporaryNow" && kind === "told") stats.deleteTold++;
+    // A window that never saw what the session holds is refused: the press that deletes only ever names rows the window read.
+    if (e.action === "deleteTemporaryNow" && kind === "told" && e.held !== idsBefore) stats.unseenRefused++;
     if (e.action === "keepTemporary" && !rowBefore && kind === "applied") stats.keepNoRow++;
     if (kind !== "applied") expect(await snapshot()).toBe(before);
     // ...and an ignored one that was told is not remembered, so its resend gets the same answer.
@@ -170,7 +216,7 @@ async function run(seed: number, unmarked: boolean) {
     // Delete now is offered by a window that shows a temporary row (a session with none has nothing to delete).
     const action = pick(d.view.row ? ["markTemporary", "markTemporary", "keepTemporary", "deleteTemporaryNow"] as const : ["markTemporary", "markTemporary", "keepTemporary"] as const);
     if (d.online && rand() < 0.5) await sync(d); // a window that is online has usually heard the server's last push
-    const e: Entry = { id: `${d.name}${++n}`, action, press: build(d, action), held: idsOf(d.view.messages) };
+    const e: Entry = { id: `${d.name}${++n}`, action, press: build(d, action), held: idsOf(d.msgs) };
     if (d.online && rand() < 0.4) await writeOne(true); // a write lands between the press being made and arriving
     if (d.online) await deliver(d, e, true); else d.queue.push(e);
   }
@@ -214,6 +260,8 @@ afterAll(() => {
   expect(stats.told).toBeGreaterThan(30);
   expect(stats.deleteApplied).toBeGreaterThan(10);
   expect(stats.deleteTold).toBeGreaterThan(10);
+  expect(stats.unseenRefused).toBeGreaterThan(10);
+  expect(stats.snapshots).toBeGreaterThan(100);
   expect(stats.keepNoRow).toBeGreaterThan(5);
   expect(stats.countFell).toBeGreaterThan(10);
   expect(stats.grew).toBeGreaterThan(10);

@@ -14,6 +14,7 @@ import { HOSTED_AGENT_TYPE } from "@codecast/shared/contracts/assistant";
 import { conversationRenderEqual, metaWakeSig } from "./conversationRenderSig";
 import { withClearedInboxStamps } from "../store/syncProtocol";
 import { registerTailRefetcher } from "../store/temporarySlice";
+import { witnessBehind } from "@codecast/shared/contracts/temporarySessions";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { aroundWindowArgs, primedAroundWindow, deepenConversation, fetchMessagesAround, fetchOlderMessages, fetchOlderPage, readForward, rereadAnchor, WARM_DEEP_ROWS } from "./inboxWarm";
 
@@ -246,6 +247,7 @@ export function useConversationMessages(
       state.setMessages(conversationId, page, {
         hasMoreAbove: res ? !res.isDone : false,
         initialized: true,
+        answered: res,
       });
       setTailState({
         id: conversationId,
@@ -332,7 +334,7 @@ export function useConversationMessages(
     const anchor = tailAnchorRef.current;
     if (anchor === null) return;
     if (forkCopying && (useInboxStore.getState().messages[conversationId]?.length ?? 0) > 0) return;
-    useInboxStore.getState().applyTailMessages(conversationId, anchor, res.messages ?? [], res.last_timestamp ?? null);
+    useInboxStore.getState().applyTailMessages(conversationId, anchor, res.messages ?? [], res.last_timestamp ?? null, res);
     // A burst past the server cap: advance the anchor so the next subscription
     // continues from where this result ended.
     if (res.has_more && res.last_timestamp != null) {
@@ -439,6 +441,7 @@ export function useConversationMessages(
   const countMismatchRef = useRef<{ id: string; ticks: number }>({ id: conversationId, ticks: 0 });
   const lastRevisionRef = useRef<{ id: string; rev: number } | null>(null);
   const settledRef = useRef<{ id: string; count: number } | null>(null);
+  const snapshottedRef = useRef<string | null>(null);
   // eslint-disable-next-line no-restricted-syntax -- polled recovery; effect manages its own interval
   useEffect(() => {
     if (!canQuery || targetMode) return; // recovery only applies to live normal-mode view
@@ -492,7 +495,13 @@ export function useConversationMessages(
         const before = local.length;
         const fetched = await readForward(convex, convId, rereadAnchor(local, (meta as any)?.agent_type) ?? 0);
         const after = (useInboxStore.getState().messages[conversationId] ?? []).length;
-        if (fetched !== null && after <= before) settledRef.current = { id: conversationId, count: serverCount };
+        if (fetched !== null && after <= before) {
+          settledRef.current = { id: conversationId, count: serverCount };
+          // Nothing newer, yet the loaded rows are not in step with the count (a message landed below the newest row this window holds, as with
+          // a clock ahead): one snapshot per count that was not explained, also when it does not close the gap (a count one too high).
+          const key = `${conversationId}.${serverCount}`;
+          if (witnessBehind(useInboxStore.getState().pagination[conversationId]?.witness, serverCount, revision) && snapshottedRef.current !== key) { snapshottedRef.current = key; void fetchSnapshot(); }
+        }
         // null is unauth/no-access: a transient failure, logged so it doesn't
         // silently strand the UI in the loading state.
         if (fetched === null) console.warn("[useConversationMessages] recovery got null (auth not ready?)", { conversationId });

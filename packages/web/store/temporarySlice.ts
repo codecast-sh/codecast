@@ -10,7 +10,7 @@ import { offerFields } from "./hostOffer";
 import { isConvexId } from "../lib/entityLinks";
 import { temporaryErrorText } from "../lib/temporaryErrors";
 import type { DeleteNowOutcome } from "./temporaryDelete";
-import { DEFAULT_TEMPORARY_IDLE_MS, heldRev, messagesWitness, type KeepAnswer, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
+import { DEFAULT_TEMPORARY_IDLE_MS, heldRev, messagesWitness, type KeepAnswer, type TemporaryRow, type TranscriptWitness } from "@codecast/shared/contracts/temporarySessions";
 
 const GRACE_MS = 24 * 60 * 60_000;
 
@@ -231,20 +231,12 @@ export function learnRev(id: string, rev: unknown): void {
   if (learnedRev.size > LEARNED_MEMORY) learnedRev.delete(learnedRev.keys().next().value as string);
 }
 
-type WitnessState = { temporarySessions: Record<string, TemporaryRow>; sessions: Record<string, any>; conversations: Record<string, any>; messages?: Record<string, any[]>; pagination?: Record<string, { replaysDropped?: number } | undefined> };
+type WitnessState = { temporarySessions: Record<string, TemporaryRow>; messages?: Record<string, any[]>; pagination?: Record<string, { replaysDropped?: number; witness?: TranscriptWitness } | undefined> };
 
-/** The list row that knows the session best: the open conversation's live count updates `conversations` only and the sessions list
- *  row can lag behind it, so the conversation's own count is what the person is looking at when it has one (a count that fell is
- *  still the live one: a larger one is a row that has not caught up). Its transcript revision too, else the sessions row's. */
-export function listRowOf(state: Pick<WitnessState, "sessions" | "conversations">, id: string): Record<string, any> | undefined {
-  const [a, b] = [state.sessions?.[id], state.conversations?.[id]];
-  if (typeof b?.message_count !== "number") return a ?? b;
-  return { ...a, ...b, transcript_revision: b.transcript_revision ?? a?.transcript_revision };
-}
-
-/** What a Delete now names right now, from a store state. */
+/** What a Delete now names right now, from a store state: the count and revision the loaded messages were last in step with (the
+ *  witness their read stamped), never the live row's, which runs ahead of what the window shows. */
 export function deleteWitness(state: WitnessState, id: string): DeleteWitness {
-  return { rev: heldRev(state.temporarySessions?.[id], learnedRev.get(id)), ...messagesWitness(listRowOf(state, id), state.messages?.[id], state.pagination?.[id]?.replaysDropped ?? 0) };
+  return { rev: heldRev(state.temporarySessions?.[id], learnedRev.get(id)), ...messagesWitness(state.pagination?.[id]?.witness, state.messages?.[id], state.pagination?.[id]?.replaysDropped ?? 0) };
 }
 
 /** The dialog of Delete now opened: what the person sees now is what its press names, whenever they confirm. */
