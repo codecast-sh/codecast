@@ -176,6 +176,7 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
     import("./codexAuthDecode.js"),
     import("./remote/convexClient.js"),
   ]);
+  const { defaultConfigDir } = await import("./config/configDir.js");
   const clientOf = probes.client ?? (() => convexClient({ timeoutMs: 30_000 }));
   const { registeredOpencodeStores, opencodeDbPath } = await import("./opencodeStorage.js");
   const isRunning = createIsRunning({
@@ -194,6 +195,8 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
     files: {
       claudeConfigDirs: () => claudeConfigDirs(),
       codexHome: () => machineCodexHome(),
+      // Where codexAccounts.ts keeps each saved profile's home (`codex-accounts/<name>`), which a thread copied for resume (codexThreadHome.ts) also lands in.
+      codexProfilesDir: () => path.join(defaultConfigDir(), "codex-accounts"),
       isRunning,
       isHeld: createFileHeld(probes.lsof ?? lsofOf),
       opencodeRunning: createOpencodeRunning({ psLines: ps }),

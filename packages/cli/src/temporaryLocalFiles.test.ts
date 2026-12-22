@@ -14,10 +14,10 @@ const OTHER = "99999999-8888-4777-8666-555555555555";
 const OLD = new Date(Date.now() - 2 * RECENT_WRITE_MS);
 
 let n = 0;
-let world: { claude: string; codex: string; outside: string };
+let world: { claude: string; codex: string; outside: string; profiles: string };
 beforeEach(() => {
   const root = path.join(scratch, `w${n++}`);
-  world = { claude: path.join(root, ".claude"), codex: path.join(root, ".codex"), outside: path.join(root, "elsewhere") };
+  world = { claude: path.join(root, ".claude"), codex: path.join(root, ".codex"), outside: path.join(root, "elsewhere"), profiles: path.join(root, "codex-accounts") };
   for (const dir of [path.join(world.claude, "projects", "proj"), path.join(world.codex, "sessions", "2026", "12", "21"), world.outside]) fs.mkdirSync(dir, { recursive: true });
 });
 
@@ -31,7 +31,7 @@ const transcript = (id = ID, project = "proj") => put(path.join(world.claude, "p
 const rollout = (id = ID) => put(path.join(world.codex, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
 
 function deps(extra: Partial<FileDeps> = {}): FileDeps {
-  return { claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra };
+  return { claudeConfigDirs: () => [world.claude], codexHome: () => world.codex, codexProfilesDir: () => world.profiles, isRunning: () => false, isHeld: async () => false, opencodeRunning: async () => false, ...extra };
 }
 /** A session that expired after its files were last written (they are 20 minutes old), the way a recorded tombstone says so. */
 const EXPIRED_AFTER_WRITES: SessionInfo = { expired_at: Date.now() - RECENT_WRITE_MS };
@@ -643,5 +643,72 @@ describe("Delete now soon after a message: the last message the server held boun
     expect(writeCutoff({ expired_at: expiredAt, last_message_at: Number.NaN })).toEqual({ after: base, estimated: false });
     // Without an expiry the field is no bound at all: the estimate from the delete time stands.
     expect(writeCutoff({ deleted_at: 5_000_000_000, last_message_at: 4_999_000_000 })).toEqual({ after: 5_000_000_000 - SERVER_GRACE_MS - PURGE_LAG_MS - CLOCK_SKEW_MS, estimated: true });
+  });
+});
+
+describe("a Codex profile's home holds copies of a thread, and they go like the machine's", () => {
+  const profileRollout = (name: string, id = ID) => put(path.join(world.profiles, name, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`));
+
+  test("a copy in a profile home goes with the machine home's, and each has its own line", async () => {
+    const machine = rollout();
+    const work = profileRollout("work");
+    const home = profileRollout("home");
+    const out = await remove(ID);
+    expect(out.map((o) => `${o.agent}:${o.action}:${o.target}`).sort()).toEqual([`codex:deleted:${machine}`, `codex:deleted:${work}`, `codex:deleted:${home}`].sort());
+    expect([machine, work, home].some((f) => fs.existsSync(f))).toBe(false);
+  });
+
+  test("a copy only a profile home holds is found and deleted", async () => {
+    const work = profileRollout("work");
+    expect(await remove(ID)).toEqual([expect.objectContaining({ agent: "codex", action: "deleted", target: work })]);
+  });
+
+  test("every check applies to it: a recent write waits, a message after the expiry stays, a holder waits, and the machine's copy still goes", async () => {
+    const machine = rollout();
+    const recent = put(path.join(world.profiles, "recent", "sessions", `rollout-2026-12-21T10-00-00-${ID}.jsonl`), "{}\n", null);
+    const out = await remove(ID, {}, { expired_at: Date.now() + 3_600_000 }); // the expiry is ahead, so only the recent write holds it
+    expect(out).toEqual(expect.arrayContaining([expect.objectContaining({ action: "deleted", target: machine }), expect.objectContaining({ action: "busy", target: recent, reason: "written a moment ago" })]));
+    expect(fs.existsSync(recent)).toBe(true);
+    const held = profileRollout("held");
+    fs.rmSync(recent);
+    const heldOut = await remove(ID, { isHeld: async (file) => file === held });
+    expect(heldOut).toEqual([expect.objectContaining({ action: "busy", target: held, reason: expect.stringContaining("holds it open") })]);
+    expect(fs.existsSync(held)).toBe(true);
+    const late = put(path.join(world.profiles, "late", "sessions", `rollout-2026-12-21T10-00-00-${ID}.jsonl`), `${JSON.stringify({ timestamp: new Date().toISOString(), type: "response_item", payload: { type: "message", role: "user", content: [] } })}\n`);
+    fs.rmSync(held);
+    expect(await remove(ID)).toEqual([expect.objectContaining({ action: "left", target: late, reason: expect.stringContaining("written after the session expired") })]);
+  });
+
+  test("a running agent for the session holds the profile copies too", async () => {
+    const work = profileRollout("work");
+    expect(await remove(ID, { isRunning: () => true })).toEqual([expect.objectContaining({ action: "busy" })]);
+    expect(fs.existsSync(work)).toBe(true);
+  });
+
+  test("a profile home that is a symlink is refused and its target stays, a profile folder that is not there is nothing", async () => {
+    const outside = put(path.join(world.outside, "sessions", `rollout-2026-12-21T10-00-00-${ID}.jsonl`), "keep\n");
+    fs.mkdirSync(world.profiles, { recursive: true });
+    fs.symlinkSync(world.outside, path.join(world.profiles, "linked"));
+    expect(await remove(ID)).toEqual([expect.objectContaining({ agent: "codex", action: "refused", target: path.join(world.profiles, "linked"), reason: expect.stringContaining("symlink") })]);
+    expect(fs.readFileSync(outside, "utf8")).toBe("keep\n");
+    fs.rmSync(world.profiles, { recursive: true });
+    expect(await remove(ID)).toEqual([]);
+  });
+
+  test("the same home reached twice (CODEX_HOME names a profile's folder) is dealt with once", async () => {
+    const work = profileRollout("work");
+    const out = await remove(ID, { codexHome: () => path.join(world.profiles, "work") });
+    expect(out).toEqual([expect.objectContaining({ action: "deleted", target: work })]);
+  });
+
+  test("a profile home that cannot be read keeps the session busy: a copy may be behind it", async () => {
+    const work = profileRollout("work");
+    const sessions = path.dirname(path.dirname(path.dirname(path.dirname(work))));
+    if (process.getuid?.() !== 0) {
+      const out = await locked([sessions], () => remove(ID));
+      expect(out.length).toBeGreaterThan(0);
+      for (const o of out) expect(o).toMatchObject({ agent: "codex", action: "busy" });
+      expect(fs.existsSync(work)).toBe(true);
+    }
   });
 });

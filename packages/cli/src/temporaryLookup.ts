@@ -106,3 +106,22 @@ export async function buildCodexIndex(home: string, maxFiles = MAX_WALK_FILES): 
   if (truncated) index.notes.push({ agent: "codex", action: "busy", target: root, reason: `the walk stopped at its file limit (${maxFiles}), so a rollout may be past it and the session is tried again` });
   return index;
 }
+
+/** The saved Codex profiles' homes (`<codecast dir>/codex-accounts/<name>`): a thread that ran under a profile is copied into the home the profile runs in
+ *  (codexThreadHome.ts copyThreadRollouts), so a deleted session's rollout can sit there beside the machine home's. Only real directories are homes. A
+ *  profile folder that is a symlink is refused and said, and a folder of profiles that cannot be read is busy: both may hide a copy. */
+export function codexProfileHomes(profilesDir: string): { homes: string[]; notes: Outcome[] } {
+  const out = { homes: [] as string[], notes: [] as Outcome[] };
+  const seen = look(profilesDir);
+  if (seen.kind === "absent") return out;
+  if (seen.kind === "unreadable") { out.notes.push(busy("codex", profilesDir, seen.err)); return out; }
+  if (!seen.stat.isDirectory()) { out.notes.push(refused("codex", profilesDir, "the profiles folder is not a real directory, never followed")); return out; }
+  let entries: fs.Dirent[];
+  try { entries = fs.readdirSync(profilesDir, { withFileTypes: true }); } catch (err) { if (!isGone(err)) out.notes.push(busy("codex", profilesDir, err)); return out; }
+  for (const entry of entries) {
+    const home = path.join(profilesDir, entry.name);
+    if (entry.isSymbolicLink()) out.notes.push(refused("codex", home, "a profile home that is a symlink is never followed"));
+    else if (entry.isDirectory()) out.homes.push(home);
+  }
+  return out;
+}

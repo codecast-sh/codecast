@@ -31,7 +31,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { deleteOpencodeSession, type OpencodeStore } from "./temporaryOpencode.js";
 import { lastWorkTime } from "./temporaryMessageTime.js";
-import { buildCodexIndex, claudeCandidates, code, isGone, within } from "./temporaryLookup.js";
+import { buildCodexIndex, claudeCandidates, code, codexProfileHomes, isGone, within, type CodexIndex } from "./temporaryLookup.js";
 
 export type Action = "deleted" | "left" | "refused" | "busy" | "none";
 export type Agent = "claude" | "codex" | "opencode";
@@ -62,6 +62,8 @@ export interface RunResult {
 export interface FileDeps {
   claudeConfigDirs: () => string[];
   codexHome: () => string;
+  /** The folder of saved Codex profiles, each profile's home a folder in it. Its homes are searched like the machine's. Absent: none. */
+  codexProfilesDir?: () => string;
   /** An agent for this session runs on this machine. */
   isRunning: (sessionId: string) => boolean | Promise<boolean>;
   /** A process holds this file open. Also true when that cannot be told (`lsof` missing or failing): fail closed. */
@@ -188,8 +190,21 @@ export interface Remover {
 /** A remover for one pass over several sessions: the Codex tree is walked once, lazily. */
 export function createRemover(deps: FileDeps): Remover {
   const now = () => (deps.now ?? Date.now)();
-  let codex: ReturnType<typeof buildCodexIndex> | undefined;
-  const codexIndex = () => (codex ??= buildCodexIndex(deps.codexHome(), deps.maxWalkFiles));
+  // The machine's Codex home and each profile's, each walked once. Two homes that are one folder count once.
+  let codex: Promise<{ indexes: CodexIndex[]; notes: Outcome[] }> | undefined;
+  const codexIndexes = () => (codex ??= (async () => {
+    const profiles = deps.codexProfilesDir ? codexProfileHomes(deps.codexProfilesDir()) : { homes: [], notes: [] };
+    const indexes: CodexIndex[] = [];
+    const notes = [...profiles.notes];
+    for (const home of [deps.codexHome(), ...profiles.homes]) {
+      const index = await buildCodexIndex(home, deps.maxWalkFiles);
+      if (!index) continue;
+      if (indexes.some((known) => known.root === index.root)) continue;
+      indexes.push(index);
+      notes.push(...index.notes);
+    }
+    return { indexes, notes };
+  })());
 
   return {
     async remove(sessionId, info = {}) {
@@ -202,9 +217,9 @@ export function createRemover(deps: FileDeps): Remover {
       const opencode = OPENCODE_ID.test(sessionId);
       if (!uuid && !opencode) return other.length ? other : [{ agent: "unknown", action: "refused", reason: "the id is neither a UUID nor an OpenCode session id, so it names no file of an agent this cleanup handles" }];
       const claude = uuid ? claudeCandidates(sessionId, deps.claudeConfigDirs()) : [];
-      const index = uuid ? await codexIndex() : null;
-      const rollouts = index?.files.get(sessionId.toLowerCase()) ?? [];
-      const notes = index?.notes ?? [];
+      const codexHomes = uuid ? await codexIndexes() : null;
+      const rollouts = (codexHomes?.indexes ?? []).flatMap((index) => (index.files.get(sessionId.toLowerCase()) ?? []).map((file) => ({ root: index.root, file })));
+      const notes = codexHomes?.notes ?? [];
       if (!claude.length && !rollouts.length && !notes.length && !opencode) return other;
       if (await deps.isRunning(sessionId)) return [...other, { agent: "unknown", action: "busy", reason: "an agent for this session runs on this machine" }];
       const ctx: FileContext = { now: now(), cutoff: writeCutoff(info), sessionId, isHeld: deps.isHeld, isRunning: deps.isRunning };
@@ -214,7 +229,7 @@ export function createRemover(deps: FileDeps): Remover {
         if (outcome) outcomes.push(outcome);
       }
       outcomes.push(...notes);
-      if (index) for (const file of rollouts) outcomes.push((await removeFile(index.root, file, "codex", ctx)) ?? { agent: "codex", action: "none", target: file });
+      for (const { root, file } of rollouts) outcomes.push((await removeFile(root, file, "codex", ctx)) ?? { agent: "codex", action: "none", target: file });
       if (opencode) {
         const outcome = await deleteOpencodeSession(sessionId, deps, ctx.now, RECENT_WRITE_MS, ctx.cutoff);
         if (outcome) outcomes.push(outcome);

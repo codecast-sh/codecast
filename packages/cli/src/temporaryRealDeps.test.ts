@@ -87,6 +87,22 @@ describe("the OpenCode stores", () => {
   });
 });
 
+describe("the Codex profile homes", () => {
+  test("the real dependencies search the saved profiles' folder in the codecast dir, and the machine home as before", async () => {
+    const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }) });
+    expect(deps.files.codexProfilesDir?.()).toBe(path.join(isolated.dir, "codex-accounts"));
+    const id = "11111111-2222-4333-8444-555555555555";
+    const copy = path.join(isolated.dir, "codex-accounts", "work", "sessions", `rollout-2026-12-21T10-00-00-${id}.jsonl`);
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.writeFileSync(copy, "{}\n");
+    const old = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(copy, old, old);
+    const { createRemover } = await import("./temporaryLocalFiles.js");
+    const out = await createRemover({ ...deps.files, claudeConfigDirs: () => [], codexHome: () => path.join(scratch, "no-codex") }).remove(id, { expired_at: Date.now() - 1_800_000 });
+    expect(out).toEqual([expect.objectContaining({ agent: "codex", action: "deleted", target: copy })]);
+  });
+});
+
 describe("the ps call", () => {
   test("is a shape the worker protocol carries, so it runs off the loop and does not use up the one-time env warning", () => {
     expect(probeForExec("ps", PS_ARGS, PS_OPTIONS)).not.toBeNull();
