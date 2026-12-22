@@ -63,15 +63,32 @@ describe("an editor import of money", () => {
 });
 
 describe("hostile format codes", () => {
-  test("a code past Excel's 255 characters imports as plain numbers", async () => {
-    const t = await readXlsx(book(`0${"[$a".repeat(100)}0`));
-    expect(t[0].grid[0].slice(0, 3)).toEqual(["1234.5", "-10.5", "0"]);
+  test("a code past Excel's 255 characters is read as a shorter one is", async () => {
+    for (const n of [10, 100]) expect((await readXlsx(book(`0${"[$a".repeat(n)}0`)))[0].grid[0].slice(0, 3)).toEqual(["$1234.5", "-$10.5", "$0"]);
   });
 
-  test("a code of unclosed brackets costs the same at 100 and at 40,000 repeats", async () => {
+  test("a long code shared by thousands of styles is read once, not once a style", async () => {
+    const bytes = workbookOf([{ name: "S", xml: '<sheetData><row r="1"><c r="A1" s="1"><v>1</v></c></row></sheetData>' }], {
+      styles: `<styleSheet><numFmts><numFmt numFmtId="170" formatCode="0.0${"[".repeat(1_000_000)}"/></numFmts><cellXfs>${'<xf numFmtId="170"/>'.repeat(20_000)}</cellXfs></styleSheet>`,
+    });
+    let reads = 0;
+    const real = String.prototype.split;
+    String.prototype.split = function (this: string, ...args: any[]) {
+      if (args[0] === ";" && this.length > 1_000_000) reads++;
+      return (real as any).apply(this, args);
+    } as typeof real;
+    try {
+      expect((await readXlsx(bytes))[0].styles![0].style.code).toHaveLength(1_000_003);
+    } finally {
+      String.prototype.split = real;
+    }
+    expect(reads).toBe(1);
+  });
+
+  test("a code of a million unclosed brackets is read in one pass", async () => {
     const time = async (n: number) => { const b = book(`0${"[$a".repeat(n)}0`); const t0 = performance.now(); await readXlsx(b); return performance.now() - t0; };
     await time(100);
-    expect(await time(40_000)).toBeLessThan(500);
+    expect(await time(1_000_000)).toBeLessThan(3_000);
   });
 });
 
