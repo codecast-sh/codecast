@@ -90,6 +90,11 @@ test("--only takes an unproven file by its exact path, never by a glob", async (
   expect((await previewSessionChange(root, ME, ["web/theirs.ts"], { fetch: false })).paths).toEqual(["web/theirs.ts"]);
   const glob = await previewSessionChange(root, ME, ["web/*.ts"], { fetch: false });
   expect([glob.paths, glob.unmatched]).toEqual([[], ["web/*.ts"]]);
+  // Its glob takes the session's own file, so nothing is unmatched: the one it leaves out is said by name, and no file outside it.
+  put("infra/mine.ts", "new\n", now - 80 * MIN + 2_000);
+  const both = await previewSessionChange(root, ME, ["web/**"], { fetch: false });
+  expect([both.paths, both.unmatched, both.leftOut.map((l) => l.path)]).toEqual([FILES, [], ["web/theirs.ts"]]);
+  expect((await previewSessionChange(root, ME, ["web/**", "web/theirs.ts"], { fetch: false })).paths).toEqual([...FILES, "web/theirs.ts"].sort());
 });
 
 test("a file with another session's uncommitted line beside this session's stays out, with why", async () => {
@@ -211,6 +216,10 @@ const cases: Case[] = [
   ...["sed -i 's/a/b/' gen/*.txt", "sed -i '' 's/a/b/' $(grep -rl a gen)", "for f in gen/out.txt; do sed -i 's/a/b/' \"$f\"; done", "find gen -name '*.txt' -exec sed -i 's/a/b/' {} +",
     "perl -pi -e 's/a/b/' $(grep -rl a gen)", "perl -pi -e 's/a/b/' gen/*.txt", "grep -rl a gen | xargs sed -i 's/a/b/'", "cp -r x/. gen/", "cp x/*.txt gen/", "cp x/out.txt gen", "echo 1 > gen/$f.txt",
     "bash -c 'sed -i s/a/b/ gen/*'", "tar -xzf gen.tgz"].map((c): Case => [`a file saved while \`${c}\` ran is left out by name`, c, ["gen/out.txt"], ["own.ts"], ["gen/out.txt"]]),
+  // A test run writes a new snapshot unasked.
+  ...["bun test gen/a.test.ts", "cd gen && bun test ./a.test.ts", "npx vitest run gen/a.test.ts", "bun test -u gen/a.test.ts"].map((c): Case => [`the snapshot of the test file \`${c}\` ran is the session's`, c, ["gen/__snapshots__/a.test.ts.snap"], ["gen/__snapshots__/a.test.ts.snap", "own.ts"], []]),
+  ...["bun test", "bun test gen", "npm test"].map((c): Case => [`a snapshot saved while \`${c}\` ran is left out by name`, c, ["gen/__snapshots__/a.test.ts.snap", "gen/out.txt"], ["own.ts"], ["gen/__snapshots__/a.test.ts.snap"]]),
+  ["a snapshot saved while a test ran in CI is nothing to name", "npx jest --ci gen/a.test.ts", ["gen/__snapshots__/a.test.ts.snap"], ["own.ts"], []],
   ["a file curl was told to write is the session's", "curl -fsSLo gen/out.txt https://example.com/x", ["gen/out.txt"], ["gen/out.txt", "own.ts"], []],
   ...["sleep 4", "grep -rn x .", "bun test", "cat gen/*.txt > /tmp/$f", "for f in gen/*; do cat $f; done"].map((c): Case => [`a file saved while \`${c}\` ran is nothing to name`, c, ["gen/out.txt"], ["own.ts"], []]),
 ];

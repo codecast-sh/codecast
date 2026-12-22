@@ -198,7 +198,8 @@ export async function previewSessionChange(root: string, session: string, only?:
   const accounted = new Set([...paths, ...held.map((h) => h.path), ...unchanged]);
   const leftOut = changed.filter((p) => mine.edits.has(p) && !accounted.has(p)).sort()
     .map((p) => ({ path: p, why: leftOutWhy(named(mine, p), claimed.has(p) ? `${CLAIMED_BY} ${claimed.get(p)}` : null) }));
-  if (!entries.length) leftOut.push(...unproven.filter((p) => !accounted.has(p)).map((p) => ({ path: p, why: UNPROVEN })));
+  // A glob takes no unproven file, so one it matches is said too: its exact path takes it.
+  leftOut.push(...unproven.filter((p) => !accounted.has(p) && (!entries.length || entries.some((entry) => names(entry, p)))).map((p) => ({ path: p, why: UNPROVEN })));
   const landed = await landedOn(root, cut, upstream, paths);
   const unpushed = await shippingUnpushed(root, frozen.base, upstream);
   return { frozen: cut, upstream, session: idOf(mine), conversation: mine.conversationId ?? null, agentSession: mine.sessionId, paths, shared, held, leftOut, landed, unmatched, unpushed };

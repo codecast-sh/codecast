@@ -89,10 +89,15 @@ describe("the programs a command runs", () => {
     expect(runs("FOO=1 python3 tools/x.py; ./gen.sh; bun run gen; npx tsx y.ts")).toEqual([`file ${W} tools/x.py`, `file ${W} ./gen.sh`, `package ${W} gen`, `file ${W} y.ts`]);
     expect(runs("bunx prettier --write a.ts; npx eslint --fix src; ruff format lib")).toEqual([`formatter ${W} prettier a.ts`, `formatter ${W} eslint src`, `formatter ${W} ruff format lib`]);
   });
-  test("a wait, a test run, a check, inline code and a cast command are none", () => {
-    expect(runs("sleep 540; bun test src/a.test.ts; cast check web; bun -e 'x'; prettier --check a.ts; git status; cat gen.ts")).toEqual([]);
+  test("a wait, a check, inline code and a cast command are none", () => {
+    expect(runs("sleep 540; cast check web; bun -e 'x'; prettier --check a.ts; git status; cat gen.ts")).toEqual([]);
     expect(runs("for i in $(seq 1 38); do ps -p 82476 >/dev/null || break; sleep 15; done; tail -30 /tmp/out; if [ -f x ]; then echo y; fi; tsc --noEmit; make --version")).toEqual([]);
     expect(runs("python3 - <<'EOF'\nprint(open('a').read())\nEOF")).toEqual([]);
+  });
+  test("a test run, with the files it was given; in CI it writes no new snapshot", () => {
+    expect(runs("bun test src/a.test.ts; npx vitest run b.test.ts; cd web && npm test")).toEqual([`test ${W} bun test src/a.test.ts`, `test ${W} vitest run b.test.ts`, `test ${W}/web npm test`]);
+    expect(runs("bun test -u a.test.ts")).toEqual([`test ${W} bun test a.test.ts`, `tool ${W} bun`]);
+    expect(runs("npx jest --ci a.test.ts")).toEqual([]);
   });
   test("a package manager changing dependencies, with what it was asked", () => {
     expect(runs("bun install; cd web && bun add -d zod; npm i; yarn; go mod tidy; cargo add serde")).toEqual([
@@ -113,7 +118,7 @@ describe("the programs a command runs", () => {
   });
   test("any other tool that may write, inside a loop or a nested shell too", () => {
     expect(runs("bun test -u; RATCHET_WRITE=prune bun test r.test.ts; cargo fmt; make gen; npx convex codegen; cast flow edit change add lint; git apply x.patch"))
-      .toEqual(["bun", "bun", "cargo", "make", "convex", "cast", "git"].map((t) => `tool ${W} ${t}`));
+      .toEqual([`test ${W} bun test`, `tool ${W} bun`, `test ${W} bun test r.test.ts`, ...["bun", "cargo", "make", "convex", "cast", "git"].map((t) => `tool ${W} ${t}`)]);
     expect(runs("for f in a b; do bun gen.ts $f; done; bash -c 'bun x.ts'")).toEqual([`file ${W} gen.ts $f`, `file ${W} x.ts`]);
     expect(runs("python3 - <<'EOF'\nopen(sys.argv[1], 'w').write(s)\nEOF")).toEqual([`tool ${W} python3`]);
     expect(runs("python3 - <<'EOF'\np='a.ts'; s=open(p).read()\nopen(p,'w').write(s)\nEOF")).toEqual([]);

@@ -13,6 +13,8 @@
  *   a dependency change   `bun add` and its kind write the nearest manifest; a lockfile goes with a manifest of its
  *                         own that the session changed, unless another session changed one too: it holds both
  *
+ *   a test run            the snapshot of a test file it was given
+ *
  * A run whose output says it wrote a path is read with the transcript (saidWritten), and needs no save time.
  */
 import * as fs from "node:fs";
@@ -145,9 +147,19 @@ function managerWrote(root: string, run: ProgramRun, rel: string, changed: Chang
   return at === dir;
 }
 
+/** The test file a snapshot belongs to (`a/__snapshots__/x.test.ts.snap` is `a/x.test.ts`'s), or null for any other file. */
+const snapshotOf = (rel: string) => /^(.*\/)?__snapshots__\/([^/]+)\.snap$/.exec(rel)?.slice(1).map((s) => s ?? "").join("") ?? null;
+
+/** Whether `run` could have written `rel` at all: a test run writes snapshots, and says nothing of any other file. */
+export const couldWrite = (run: ProgramRun, rel: string): boolean => run.kind !== "test" || snapshotOf(rel) !== null;
+
 /** Whether `run` is tied to `rel` (the header). The caller has checked that the file was saved while it ran. */
 export function runWrote(root: string, run: ProgramRun, rel: string, changed: Changed = { mine: [], theirs: [] }, depth = 0): boolean {
   if (run.kind === "tool") return false;
+  if (run.kind === "test") {
+    const test = snapshotOf(rel);
+    return test !== null && run.args.some((a) => path.resolve(run.dir, a) === path.join(root, test));
+  }
   if (run.kind === "manager") return managerWrote(root, run, rel, changed);
   if (run.kind === "file") return scriptWrote(root, path.resolve(run.dir, run.script), run.dir, run.args, rel);
   if (run.kind === "formatter") {
