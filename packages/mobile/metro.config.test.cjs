@@ -120,7 +120,7 @@ const appDeps = Object.keys(require('./package.json').dependencies).filter(
 );
 
 test('package.json names the packages that were doubled in a real bundle', () => {
-  for (const name of ['react-native-screens', '@sentry/react-native', 'posthog-react-native', '@react-navigation/native', 'expo']) {
+  for (const name of ['react-native-screens', '@sentry/react-native', 'posthog-react-native', '@react-navigation/native', 'expo', 'expo-file-system']) {
     expect(appDeps).toContain(name);
   }
 });
@@ -148,10 +148,13 @@ for (const name of appDeps) {
 
 // What expo provides arrives through several parents, each with its own copy
 // (two expo-asset installs shipped in one release bundle). Those resolve from
-// the app's own expo install, whoever imports them.
+// the app's own expo install, whoever imports them. A package the app names
+// itself (expo-file-system, for Read aloud) is the app's copy instead, and the
+// loop above covers it.
 const expoRoot = fs.realpathSync(path.join(__dirname, 'node_modules', 'expo'));
-for (const name of ['expo-asset', 'expo-modules-core', 'expo-file-system']) {
+for (const name of ['expo-asset', 'expo-modules-core']) {
   test(`a nested copy of ${name} resolves to the copy expo provides`, () => {
+    expect(appDeps).not.toContain(name);
     const expected = resolve(context(path.join(expoRoot, 'package.json')), name, 'ios');
     const peer = path.join(fixture, 'node_modules', name);
     if (!fs.existsSync(path.join(peer, 'package.json'))) {

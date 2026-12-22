@@ -44,8 +44,9 @@ const singletonPackages = ['react', 'react-native', 'react-dom'];
 // their parent is ever on the graph.
 // The origin a package must resolve from, or null to leave it alone: the app
 // root for what package.json names, the app's own `expo` install for what expo
-// provides (expo-asset, expo-modules-core, expo-file-system arrive through
-// several parents, each with its own copy).
+// provides (expo-asset and expo-modules-core arrive through several parents,
+// each with its own copy). expo-file-system is named by the app itself, so it
+// is the app's copy.
 const appOrigin = path.join(projectRoot, 'index.ts');
 const expoRoot = fs.realpathSync(path.join(mobileModules, 'expo'));
 const expoOrigin = path.join(expoRoot, 'package.json');
