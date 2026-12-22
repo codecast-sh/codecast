@@ -2,13 +2,15 @@
 // rules consult, and the small syntax helpers around registered functions. A testkit (two dots), so the Convex bundler
 // does not deploy it. emailLeaks.rows.testkit.ts holds the analysis itself and re-exports what the scan driver reads.
 import ts from "typescript";
-import { type Source, tablesInType, unwrap } from "./emailLeaks.tree.testkit";
+import { type Source, type Tables, tablesInType, unwrap } from "./emailLeaks.tree.testkit";
 
 /** What a value is: a users row or a list of them (R), something that holds one (H), something that may be one (U), or neither. */
 export type V = "R" | "H" | "U" | null;
 export const rank = (v: V) => (v === "R" ? 3 : v === "H" ? 2 : v === "U" ? 1 : 0);
 /** A row placed inside an object or an array literal is held. */
 export const hold = (v: V): V => (v === "R" ? "H" : v);
+/** What a declared `Doc<...>` type says of a value: undefined when no such type is declared. */
+export const typedV = (doc: Tables): V | undefined => (doc?.has("users") ? (doc.size === 1 ? "R" : "U") : doc && null);
 export const joinV = (...vs: V[]): V => vs.reduce<V>((a, b) => (rank(b) > rank(a) ? b : a), null);
 
 export type Def =

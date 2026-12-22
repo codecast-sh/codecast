@@ -42,7 +42,7 @@
 // internal.x, ...)`) or declares its parameter as a users row, in which case its own scan sees what it does.
 //
 // What it cannot see. Every shape below was written as a probe and stays silent (one test in this file pins
-// them), so this list is what is known, not a guess:
+// them). It is what is known today, not a proof that nothing else is silent:
 //   - an address read through a computed key off something it does not know to be a row (`other["em" + "ail"]`).
 //     A literal `["email"]` is a read, and a computed key on a known row is reported as the row.
 //   - an object that holds a row and is passed whole to a call (`makeThing(scope)`) or is the receiver of one
@@ -53,6 +53,11 @@
 //   - a row pushed into a variable declared outside the function and not defined by it (`declare const sink`).
 //   - a row copied through more than twelve variables in a row (`const a1 = a0; const a2 = a1; ...`, probed with
 //     sixteen). The scan stops following at that depth and says nothing. Six are followed.
+//   - what a function called where it is written returns (`(async () => await ctx.db.get(id))()`).
+//   - a row pushed into a list that is not a name (`(groups[key] ??= []).push(u)`).
+//   - what a helper from an npm package hands back (`asyncMap(ids, (id) => ctx.db.get(id))` of convex-helpers).
+//   - a function registered through an object (`b.query({ ... })`): only a `query`, `mutation` or `action` called by
+//     its name is a public function here.
 //   - an id of a table the scan cannot tell because the argument is `v.any()`. A row got with it is only
 //     "maybe a row", and a maybe-row handed to a call is not reported.
 //   - a row passed in the args of `ctx.runMutation`, `ctx.runQuery` or `ctx.runAction` and `ctx.scheduler.runAfter`
@@ -189,6 +194,10 @@ Object.assign(PROBES, {
 
 // The fourth review: four ordinary shapes the scan missed, and the general rule that ends the hunt for shapes.
 const CALL_HEAD = `${HEAD}import { personNameFor } from "./lib/personNaming";\n`;
+const DEEP_LOAD = `${HEAD}async function load(ctx: any, id: Id<"users">) { return await ctx.db.get(id); }\n`;
+/** The query of the fifth review: a row got in a mapped callback, then filtered and sliced inside the returned object. */
+const deep = (get: string) =>
+  `export const f = query({ args: {}, handler: async (ctx) => {\nconst memberships = await ctx.db.query("team_memberships").collect();\nconst rows = await Promise.all(memberships.map(async (m) => {\n${get}\nreturn { role: m.role, user };\n}));\nreturn { members: rows.filter((r) => r.user).slice(0, 20) };\n} });\n`;
 const USERS_ALL = 'const users = await ctx.db.query("users").collect();';
 Object.assign(PROBES, {
   // `.page` of a users query is rows.
@@ -232,6 +241,19 @@ Object.assign(PROBES, {
   silentRunAfterRow: fn('const user = await ctx.db.get(args.id);\nawait ctx.scheduler.runAfter(0, internal.things.keep, { user });\nreturn 1;'),
   silentPickFromHolder: fn('const scope = { who: await ctx.db.get(args.id), n: 1 };\nconst pick = (s: any) => s.who;\nreturn pick(scope);'),
   silentSink: `${HEAD}declare const sink: any;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nsink.push(user);\nreturn 1;\n} });\n`,
+  // The fifth review: a call nested deep in the expression, through one function and through three.
+  deepCall: `${DEEP_LOAD}${deep("const user = await load(ctx, m.user_id);")}`,
+  deepCallNested: `${DEEP_LOAD}const outer = async (ctx: any, id: Id<"users">) => { const one = await load(ctx, id); return one; };\n${deep("const user = await outer(ctx, m.user_id);")}`,
+  deepCallOther: `${DEEP_LOAD.replace('Id<"users">', 'Id<"tasks">')}${deep("const user = await load(ctx, m.user_id as any);")}`,
+  deepCallWithRow: `${HEAD}const s1 = (u: any) => ({ u });\nconst s2 = (u: any) => { const k = s1(u); return k; };\nconst s3 = (u: any) => { const k = s2(u); return { k }; };\n${deep("const user = s3(await ctx.db.get(m.user_id));")}`,
+  deepNamespace: `${HEAD}import * as Users from "./nsTarget.probe";\n${deep("const user = await Users.loadUser(ctx, m.user_id);")}`,
+  deepMapper: `${HEAD}const s1 = (u: any) => ({ u });\nconst s2 = (u: any) => { const k = s1(u); return k; };\n${deep("const user = [await ctx.db.get(m.user_id)].map(s2);")}`,
+  localCycle: fn("const a = async (n: number): Promise<any> => { const r = n ? await b(n - 1) : null; return r ?? (await ctx.db.get(args.id)); };\nconst b = async (n: number): Promise<any> => { const s = await a(n); return s; };\nconst first = { ...(await a(1)) };\nreturn { second: await b(1) };"),
+  localCycleB: fn("const a = async (n: number): Promise<any> => { const r = n ? await b(n - 1) : null; return r ?? (await ctx.db.get(args.id)); };\nconst b = async (n: number): Promise<any> => { const s = await a(n); return s; };\nconst first = { ...(await b(1)) };\nreturn { second: await a(1) };"),
+  silentCalledInPlace: fn("return await (async () => await ctx.db.get(args.id))();"),
+  silentPushIntoGroup: fn('const g: any = {};\nconst u = await ctx.db.get(args.id);\n(g["k"] ??= []).push(u);\nreturn g;'),
+  silentPackageHelper: fn('return await asyncMap(args.ids, (id) => ctx.db.get(id));', '{ ids: v.array(v.id("users")) }').replace(HEAD, `${HEAD}import { asyncMap } from "convex-helpers";\n`),
+  silentBuilderObject: `${HEAD}const b = { query };\nexport const f = b.query({ args: { id: v.id("users") }, handler: async (ctx, args) => await ctx.db.get(args.id) });\n`,
   cycleOrder: fn('let x: any = null;\nlet y: any = await ctx.db.get(args.id);\ny = x;\nx = y;\nconst first = { ...y };\nreturn { ...x };'),
   cycleOrderB: fn('let x: any = null;\nlet y: any = await ctx.db.get(args.id);\ny = x;\nx = y;\nconst first = { ...x };\nreturn { ...y };'),
   silentLongChain: fn('const a0 = await ctx.db.get(args.id);\nconst a1 = a0;\nconst a2 = a1;\nconst a3 = a2;\nconst a4 = a3;\nconst a5 = a4;\nconst a6 = a5;\nconst a7 = a6;\nconst a8 = a7;\nconst a9 = a8;\nconst a10 = a9;\nconst a11 = a10;\nconst a12 = a11;\nconst a13 = a12;\nconst a14 = a13;\nconst a15 = a14;\nconst a16 = a15;\nreturn { ...a16 };'),
@@ -500,8 +522,15 @@ test("an id is no row, a type that indexes a row is no row, and a held member an
   expect(kinds("cycleOrderB")).toEqual(["return", "spread", "spread"]);
 });
 
+test("a function called deep inside an expression is followed, whatever wraps it, and two local functions that call each other are judged in any order", () => {
+  for (const probe of ["deepCall", "deepCallNested", "deepCallWithRow", "deepNamespace", "deepMapper"]) expect({ probe, found: kinds(probe).includes("return") }).toEqual({ probe, found: true });
+  expect(kinds("deepCallOther")).toEqual([]);
+  expect(kinds("localCycle")).toEqual(["return", "spread"]);
+  expect(kinds("localCycleB")).toEqual(["return", "spread"]);
+});
+
 test("what stays silent is exactly what the header names, and nothing else is claimed", () => {
-  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "silentLongChain", "anyParameterStore"]) {
+  for (const name of ["silentComputedKey", "silentHolderIntoCall", "silentHolderReceiver", "silentAnyValidator", "silentRunWithRow", "silentRunAfterRow", "silentPickFromHolder", "silentSink", "silentLongChain", "silentCalledInPlace", "silentPushIntoGroup", "silentPackageHelper", "silentBuilderObject", "anyParameterStore"]) {
     expect({ name, kinds: kinds(name) }).toEqual({ name, kinds: [] });
   }
 });
