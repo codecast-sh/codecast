@@ -67,7 +67,7 @@ import { connectionReaches, githubDeliveryServesSource, hasPersonalConnection, l
 import { teamTaskStatuses } from "@codecast/shared/tasks";
 import { mintProjectShortId } from "./lib/projectShortId";
 import { fireTriggers, maybeDelegate, recordFeedEvent } from "./lib/issueSyncDelegation";
-import { finishPull, importWaits } from "./lib/issueImport";
+import { finishPull, importWaits, recordSynced } from "./lib/issueImport";
 
 /** A provider issue normalized to one shape before it touches a task (S2). */
 export const normalizedIssueValidator = v.object({
@@ -551,9 +551,10 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   let diff: TaskDiff = {};
   // A comment on a task whose level this read no longer finds is the first news of the lift: the read takes the issue in whole (a
   // comment-only read leaves the task marked, and what it wrote would then outlive the next level, which finds the mark set).
-  // A Jira read older than the one the task already holds (two fetches landing out of order) puts nothing back: only its comments count. Equal times are applied.
-  const stale = issue.provider === "jira" && !issue.deleted && !!task?.external && issue.remote_updated_at < (task.external.remote_updated_at ?? 0);
-  const commentOnly = (args.comment_only || stale) && !task?.external?.restricted;
+  // A Jira read older than the one the task already holds (two fetches landing out of order) brings nothing, a comment included: the
+  // newer one saw the issue as it is, and what only the older one saw (a comment limited since) is not the team's. Equal times apply.
+  if (issue.provider === "jira" && !issue.deleted && task?.external && issue.remote_updated_at < (task.external.remote_updated_at ?? 0)) return { skipped: "stale" };
+  const commentOnly = args.comment_only && !task?.external?.restricted;
 
   if (!task) {
     // Nothing to attach a comment or a deletion to, and no home to create in.
@@ -704,6 +705,8 @@ async function updateTaskFromIssue(
     ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels }, task.labels ?? [])),
   };
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
+    // The clock of the newest read moves though nothing changed, or an older read that lands later would not be known for one.
+    if (issue.provider === "jira" && external.remote_updated_at > (task.external?.remote_updated_at ?? 0)) await ctx.db.patch(task._id, { external });
     return diff;
   }
 
@@ -757,6 +760,7 @@ export const taskPushContext = internalQuery({
 
     const { assignee_emails, assignee_login } = await providerAssignee(ctx, task.assignee);
     return {
+      task_id: task._id,
       external: task.external,
       parent_issue_id: await parentIssueId(ctx, task),
       title: task.title,
@@ -1096,31 +1100,12 @@ export const markSourceSynced = internalMutation({
     auth_failed: v.optional(v.boolean()),
     /** The round the pull read (`comment_round`): pulls that read the same one step it once. */
     round: v.optional(v.number()),
-    /** An import that waits out a rate limit: the source's one chain. A sync that ends normally or in an error clears it. */
+    /** An import that waits out a rate limit (or goes on after it): the source's one chain, which only that chain ends or renews. */
     import_wait: v.optional(v.object({ chain: v.string(), until: v.number() })),
+    /** The chain the run belongs to, for the end of a run that is not waiting. */
+    chain: v.optional(v.string()),
   },
-  handler: async (ctx, args): Promise<{ held: boolean }> => {
-    const now = Date.now();
-    const source = await ctx.db.get(args.source_id);
-    if (!source) return { held: false };
-    // Another chain waits already: this one is the duplicate and leaves the record as it is.
-    if (args.import_wait && importWaits(source, now) && source.import_wait?.chain !== args.import_wait.chain) return { held: false };
-    const patch: Record<string, any> = { updated_at: now, last_error: args.error, import_wait: args.import_wait };
-    if (!args.error) {
-      patch.last_synced_at = now;
-      if (args.round !== undefined) patch.comment_round = Math.max(source.comment_round ?? 0, args.round + 1);
-      // A parked source that syncs again is healthy again (a refreshed token,
-      // a reconnect): flip it back without a manual resume.
-      if (source.status === "error") patch.status = "active";
-    }
-    // Only an auth failure parks the source: a transient 500 must not stop the
-    // next reconcile from trying again. A pause is the user's word and wins
-    // over a failure that lands late from a sync already running: the error
-    // is recorded, the status stays paused.
-    if (args.auth_failed && source.status !== "paused") patch.status = "error";
-    await ctx.db.patch(args.source_id, patch);
-    return { held: true };
-  },
+  handler: async (ctx, args): Promise<{ held: boolean }> => await recordSynced(ctx, args),
 });
 
 function isAuthFailure(message: string): boolean {
@@ -1202,6 +1187,7 @@ export const importSource = internalAction({
         source_id: args.source_id,
         error: message.slice(0, 500),
         auth_failed: isAuthFailure(message),
+        chain: args.chain,
       });
       return { error: message };
     }
@@ -1212,8 +1198,10 @@ export const reconcileSources = internalAction({
   args: {},
   handler: async (ctx): Promise<{ sources: number }> => {
     const sources: any[] = await ctx.runQuery(internal.issueSync.listActiveSources, {});
-    for (const source of sources) {
-      if (importWaits(source)) continue;   // its import waits out a rate limit and goes on by itself
+    for (const listed of sources) {
+      // Each is read again at its turn: an import may have begun to wait, or the source been paused, since the list was made.
+      const source: any = await ctx.runQuery(internal.issueSync.getSource, { source_id: listed._id });
+      if (!source || source.status === "paused" || importWaits(source)) continue;   // an import that waits out a rate limit goes on by itself
       try {
         const since = source.last_synced_at ? source.last_synced_at - RECONCILE_OVERLAP_MS : undefined;
         const { next, wait } = await pullSource(ctx, source, since);

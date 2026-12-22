@@ -427,14 +427,28 @@ export function linearStateFor(
  * field's record. Only reads move it, never a push's stamp, so a push can tell
  * whether a read came in between (see `stampSeen`).
  */
-export function readAfter(issue: NormalizedIssue, prev?: any): { seen?: Record<string, string>; read_n?: Record<string, number> } {
-  if (!issue.seen) return { seen: prev?.seen, read_n: prev?.read_n };
+export function readAfter(issue: NormalizedIssue, prev?: any): { seen?: Record<string, string>; read_n?: Record<string, number>; sent?: Record<string, string[]> } {
+  if (!issue.seen) return { seen: prev?.seen, read_n: prev?.read_n, sent: prev?.sent };
   const fieldTs: Record<string, number> = prev?.field_ts ?? {};
   const busy = pushingFields(prev);
   const judged = Object.entries(issue.seen).filter(([field]) => !busy.has(field) && issue.remote_updated_at >= (fieldTs[field] ?? 0) && !overtaken(prev, issue, field));
   const moved = judged.filter(([field, value]) => prev?.seen?.[field] !== value).map(([field]) => [field, (prev?.read_n?.[field] ?? 0) + 1]);
-  return { seen: { ...prev?.seen, ...Object.fromEntries(judged) }, read_n: { ...prev?.read_n, ...Object.fromEntries(moved) } };
+  // The writes whose answer never came (`sent`): a read that shows one of them is the write landing, and those before it are history; a read
+  // that shows something else than the record held is Jira moving on, and none of them can still land as the last word.
+  const sent: Record<string, string[]> = { ...prev?.sent };
+  for (const [field, value] of judged) {
+    const at = sent[field]?.indexOf(value) ?? -1;
+    if (at >= 0) sent[field] = sent[field].slice(at + 1);
+    else if (value !== prev?.seen?.[field]) delete sent[field];
+    if (sent[field]?.length === 0) delete sent[field];
+  }
+  return { seen: { ...prev?.seen, ...Object.fromEntries(judged) }, read_n: { ...prev?.read_n, ...Object.fromEntries(moved) }, ...(Object.keys(sent).length ? { sent } : {}) };
 }
+
+/** How many unanswered writes of one field are kept: enough for a few in a row, few enough that a coincidence stays a coincidence. */
+export const SENT_KEPT = 4;
+/** Whether `digest` is something this task wrote to the provider and never heard back of: a read of it is our own write, not an edit. */
+export const wasSent = (ext: any, field: string, digest: string | undefined): boolean => digest !== undefined && !!ext?.sent?.[field]?.includes(digest);
 
 /** What `external` says of a task the provider no longer holds where we hold it (Kaneo only, whose pushes check it). */
 export const goneAfter = (issue: NormalizedIssue): { gone?: true } => ((issue.provider === "kaneo" || issue.provider === "jira") && issue.deleted ? { gone: true } : {});
@@ -498,17 +512,17 @@ export function dropUnmoved<D extends TaskDiff>(diff: D, task: DiffableTask, iss
   for (const field of pushingFields(task.external)) delete (diff as Record<string, unknown>)[field];
   for (const field of Object.keys(diff)) if (overtaken(task.external, issue, field)) delete (diff as Record<string, unknown>)[field];
   const seen = task.external?.seen;
-  if (!seen || !issue.seen) return diff;
+  if ((!seen && !task.external?.sent) || !issue.seen) return diff;
   const out: Record<string, unknown> = { ...diff };
   const ours = task.external?.field_ts ?? {};
   for (const field of Object.keys(out)) {
     if (keep.has(field) || issue.seen[field] === undefined) continue;
-    if (issue.seen[field] === seen[field]) delete out[field];
+    if (issue.seen[field] === seen?.[field] || wasSent(task.external, field, issue.seen[field])) delete out[field];
     // A field the record holds nothing of, that we have written or are about to (a status set at create, whose push was refused):
     // this read only records it. What it shows is how the provider was left, and the next read judges by it.
     // The status of a task still open is the exception: the issue starts in the provider's first status, which a task made here calls
     // open, so a status that differs there was moved at the provider, and nothing local is waiting that this read would undo.
-    else if (seen[field] === undefined && ours[field] !== undefined && !(field === "status" && task.status === "open")) delete out[field];
+    else if (seen?.[field] === undefined && ours[field] !== undefined && !(field === "status" && task.status === "open")) delete out[field];
   }
   return out as D;
 }
@@ -530,5 +544,7 @@ export function stampSeen(ext: any, args: { fields: string[]; seen?: Record<stri
   const keep = Object.keys(seen).filter((f) => !built || (ext.read_n?.[f] ?? 0) === (built.marks[f] ?? 0));
   // What the holder has stamped is no longer in flight: only the fields it has yet to write stay guarded.
   const settled = built?.lease !== undefined && ext.push_fields ? { push_fields: ext.push_fields.filter((f: string) => !args.fields.includes(f)) } : {};
-  return { seen: { ...ext.seen, ...Object.fromEntries(keep.map((f) => [f, seen[f]])) }, ...settled };
+  // What the answer settled needs no memory of unanswered writes.
+  const sent = ext.sent ? Object.fromEntries(Object.entries(ext.sent).filter(([f]) => !keep.includes(f))) : undefined;
+  return { seen: { ...ext.seen, ...Object.fromEntries(keep.map((f) => [f, seen[f]])) }, ...settled, ...(ext.sent ? { sent: sent && Object.keys(sent).length ? sent : undefined } : {}) };
 }

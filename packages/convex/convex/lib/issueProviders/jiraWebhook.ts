@@ -94,13 +94,13 @@ export async function handleJiraDelivery(ctx: any, args: JiraDelivery): Promise<
       return await gone(ctx, String(source._id), held, isRestrictedIssue(raw.fields) ? normalizeJiraIssue(raw, { site: conn.endpoint?.base_url }).remote_updated_at : undefined);
     }
 
-    const commented = args.event.startsWith("comment_");
     const read = await withComments(conn, raw);
     // A comment that was deleted is absent from the read, so the delivery's own id says which one to take away.
     const comments = args.event === "comment_deleted" && commentId ? [normalizeJiraComment({ id: args.comment_id }, read.issue.id, { deleted: true })] : read.comments;
     // No event kind is passed: what the diff changed names it (issueMapping.kindFromDiff), so an echo of
     // our own push or a replayed delivery changes nothing and fires nothing.
-    await ctx.runMutation(internal.issueSync.applyRemote, { source_id: source._id, issue: read.issue, comments, comment_only: commented || undefined });
+    // A comment delivery applies the whole issue it read, as any other: an older read than the task holds brings nothing (the engine skips it).
+    await ctx.runMutation(internal.issueSync.applyRemote, { source_id: source._id, issue: read.issue, comments });
     return { applied: true };
   } catch (error) {
     const message = scrubEndpoint(error instanceof Error ? error.message : String(error), conn?.endpoint, conn?.token ? [conn.token] : []);

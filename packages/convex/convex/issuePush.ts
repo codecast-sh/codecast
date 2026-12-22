@@ -4,6 +4,7 @@ import type { Id } from "./_generated/dataModel";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import { LEASE_MS, beginPush, endPush, lostStamp } from "./lib/pushLease";
+import { SENT_KEPT } from "./lib/issueMapping";
 import { pendingFields } from "./lib/pushRetry";
 import { redactRestricted, sweepRestricted } from "./lib/issueRestricted";
 
@@ -82,6 +83,18 @@ export const sweepCopies = internalMutation({
     if (!task) return;
     const next = await sweepRestricted(ctx, task, args.sweep);
     if (next) await ctx.scheduler.runAfter(0, internal.issuePush.sweepCopies, { task_id: args.task_id, sweep: next });
+  },
+});
+
+/** What a push is about to write, recorded before the write: a write whose answer never comes (a 502, a dropped connection, an action that died after it) is known for ours when Jira shows it. */
+export const noteSent = internalMutation({
+  args: { task_id: v.id("tasks"), sent: v.record(v.string(), v.string()) },
+  handler: async (ctx, args) => {
+    const task = await ctx.db.get(args.task_id);
+    if (!task?.external || task.external.restricted) return;
+    const kept: Record<string, string[]> = { ...task.external.sent };
+    for (const [field, digest] of Object.entries(args.sent)) kept[field] = [...(kept[field] ?? []).filter((d) => d !== digest), digest].slice(-SENT_KEPT);
+    await ctx.db.patch(task._id, { external: { ...task.external, sent: kept } });
   },
 });
 

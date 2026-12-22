@@ -69,6 +69,8 @@ export type AdapterExternal = {
 
 /** What `issueSync.taskPushContext` hands a push: our task, in the provider's terms. */
 export type TaskPushInfo = {
+  /** The task, for a push that must say something to it before the write (what it is about to send). */
+  task_id?: Id<"tasks">;
   external: AdapterExternal;
   parent_issue_id?: string | null;
   title: string;
@@ -83,7 +85,7 @@ export type TaskPushInfo = {
 };
 
 /** What `issueSync.newTaskPushContext` hands a create. */
-export type NewTaskInfo = Omit<TaskPushInfo, "external" | "assignee_cleared" | "status_name"> & {
+export type NewTaskInfo = Omit<TaskPushInfo, "task_id" | "external" | "assignee_cleared" | "status_name"> & {
   parent_issue_id?: string;
 };
 

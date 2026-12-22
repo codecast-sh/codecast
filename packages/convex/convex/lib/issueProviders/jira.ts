@@ -36,7 +36,7 @@ import { verifyHmacHex } from "../hmac";
 import { scrubEndpoint, scrubbingErrors } from "../issueEndpoint";
 import { OutboundUrlError } from "../outboundUrlGuard";
 import { MAX_PUSH_RETRIES, retryDelay } from "../pushRetry";
-import { diffAgainstTask, dropUnmoved, type NormalizedComment, type NormalizedIssue } from "../issueMapping";
+import { diffAgainstTask, dropUnmoved, wasSent, type NormalizedComment, type NormalizedIssue } from "../issueMapping";
 import { adfLoss } from "./adfLoss";
 import { adfToMarkdown } from "./adfToMarkdown";
 import * as api from "./jiraApi";
@@ -214,7 +214,7 @@ export const jiraAdapter: IssueProviderAdapter = {
   // Jira rewrites a comment we post (a one-line summary, a list as Jira writes it): the same text in its spelling is the same comment.
   sameComment: (local, remote) => local === remote || canonicalDescription(local) === remote,
 
-  async pushTask(_ctx, conn, info, want) {
+  async pushTask(ctx, conn, info, want) {
     const ext = info.external;
     if (!ext.id) return { skipped: "no_issue" };
     // An issue that left the project we hold it under is not ours to write to.
@@ -239,7 +239,7 @@ export const jiraAdapter: IssueProviderAdapter = {
     const seen: Record<string, string> = {};
     const summary = head?.fields?.summary;
     if (want.has("title") && canonicalTitle(info.title)) {
-      if (ext.seen?.title !== undefined && typeof summary === "string" && textHash(summary) !== ext.seen.title && canonicalTitle(info.title) !== summary) {
+      if (ext.seen?.title !== undefined && typeof summary === "string" && textHash(summary) !== ext.seen.title && !wasSent(ext, "title", textHash(summary)) && canonicalTitle(info.title) !== summary) {
         // Jira's title moved off the one we last read: the usual rule gives it the win, and the next read brings it in.
         notes.push(movedNote(key, "title"));
         unsent.push("title");
@@ -262,7 +262,7 @@ export const jiraAdapter: IssueProviderAdapter = {
       // What Jira holds is recorded only where nothing is: a description it holds now that the last read did not see (an edit made
       // there since) stays unrecorded, so the next read brings it in instead of calling it known.
       if (ext.seen?.description === undefined) seen.description = textHash(jiraHolds);
-    } else if (want.has("description") && ext.seen?.description !== undefined && differs && textHash(jiraHolds) !== ext.seen.description) {
+    } else if (want.has("description") && ext.seen?.description !== undefined && differs && textHash(jiraHolds) !== ext.seen.description && !wasSent(ext, "description", textHash(jiraHolds))) {
       // Jira's description moved off the one we last read: the usual rule gives it the win, and the next read brings it in.
       notes.push(movedNote(key, "description"));
       unsent.push("description");
@@ -287,13 +287,17 @@ export const jiraAdapter: IssueProviderAdapter = {
     // From here the issue is written: a failure past a write carries what landed (`withLanded`), so the engine stamps it and retries only the rest.
     const held = seenOf(head?.fields ?? {});
     // What Jira held of each field that went through, as this push's own first read showed it: what a read fetched meanwhile can still show.
-    const only = (record: Record<string, string> | undefined) => {
-      const out = Object.fromEntries(landed.filter((f) => record?.[f] !== undefined).map((f) => [f, record![f]]));
+    // Labels go out as additions and removals: a push that sent none replaced nothing, and a read of what Jira held is still news.
+    const only = (record: Record<string, string> | undefined, replacing = false) => {
+      const out = Object.fromEntries(landed.filter((f) => record?.[f] !== undefined && !(replacing && f === "labels" && !update)).map((f) => [f, record![f]]));
       return Object.keys(out).length > 0 ? out : undefined;
     };
     try {
       let wrote = false;
       if (Object.keys(fields).length > 0 || update) {
+        // Said before it is written: an answer that never comes must not make the next edit look like Jira's change.
+        const sent = Object.fromEntries((["title", "description"] as const).filter((f) => (f === "title" ? "summary" : f) in fields).map((f) => [f, seen[f]]));
+        if (info.task_id && Object.keys(sent).length > 0) await ctx.runMutation(internal.issuePush.noteSent, { task_id: info.task_id, sent });
         await api.updateIssue(conn, id, fields, {}, update);
         wrote = true;
         if ("summary" in fields) landed.push("title");
@@ -341,14 +345,14 @@ export const jiraAdapter: IssueProviderAdapter = {
         else if (ext.seen?.status === undefined && was !== undefined) seen.status = String(was);
       }
       const recorded = Object.keys(seen).length > 0 ? seen : undefined;
-      const replaced = only(held);
+      const replaced = only(held, true);
       const note = notes.join(" ").slice(0, 480);
       const rest = { seen: recorded, ...(unsent.length ? { unsent } : {}), ...(replaced ? { replaced } : {}) };
       if (note) return { pushed: true, refused: { labels: [], note: scrubEndpoint(note, conn.endpoint, [conn.token]) }, ...rest };
       // A push that wrote nothing still says what Jira holds when that is what the task asked for (a status the issue is already in).
       return wrote || recorded ? { pushed: true, ...rest } : { skipped: "nothing_to_push" };
     } catch (error) {
-      throw withLanded(error, { fields: landed, seen: only(seen), replaced: only(held) });
+      throw withLanded(error, { fields: landed, seen: only(seen), replaced: only(held, true) });
     }
   },
 
