@@ -167,7 +167,7 @@ export function AccountUsageBars({ usage, now }: { usage?: CcUsage | null; now: 
   );
 }
 
-type SignInProfile = { name: string; email?: string; login_expired_at?: number | null; setup_token?: { expires_at: number } };
+type SignInProfile = { name: string; email?: string; pool_share_id?: string; login_expired_at?: number | null; setup_token?: { expires_at: number } };
 
 /** "login expired" next to a profile whose saved login the daemon could not
  * refresh: switching there lands on a dead credential until that account
@@ -224,7 +224,7 @@ export function ProfileSignInButton({
 }) {
   const openSignIn = useInboxStore((s) => s.openProfileSignIn);
   const now = useCoarseNowLocal();
-  if ((!force && !profileNeedsSignIn(profile, now)) || device.is_remote || device.online === false) return null;
+  if ((!force && !profileNeedsSignIn(profile, now)) || device.is_remote || device.online === false || profile.pool_share_id) return null; // a pool copy is a teammate's: no sign-in of its own
   const phase = profileFlowPhase(device, profile.name, now);
   const machine = device.label || "the selected machine";
   const open = (start: boolean) => openSignIn({ deviceId: device.device_id, profile: profile.name, start });
