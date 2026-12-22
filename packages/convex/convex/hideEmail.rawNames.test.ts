@@ -3,7 +3,7 @@
 // mention lookups) read it through `nameColumn` now. An ordinary name is the same for everybody, a missing name stays
 // missing, and the person reads her own name as she stored it.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { computeScopeFeed } from "./org";
 import { nameColumn, nameColumnFor, namerFor } from "./lib/personNaming";
 import { hideWorld, MIA } from "./hideEmail.testkit";
@@ -112,5 +112,86 @@ describe("the org feed", () => {
     expect(await actors(await world(true, MIA))).toEqual(["Teammate"]);
     expect(await actors(await world(true, "Mia"))).toEqual(["Mia"]);
     expect(await actors(await world(false, MIA))).toEqual([MIA]);
+  });
+});
+
+describe("a doc list", () => {
+  const authors = async (w: any, who: any) => {
+    const id = (w.doc ??= await w.t.run((ctx: any) => ctx.db.insert("docs", { user_id: w.mia, team_id: w.team, workspace: `team:${w.team}`, title: "Notes", content: "# Notes", doc_type: "note", source: "human", created_at: 1, updated_at: 1 })));
+    const client = w.as(who);
+    const listed = await client.query(api.docs.webList, { workspace: "team", team_id: w.team });
+    const paged = await client.query(api.docs.webListPaginated, { workspace: "team", team_id: w.team, paginationOpts: { numItems: 10, cursor: null } });
+    const byId = await client.query(api.docs.webGetByIds, { ids: [String(id)] });
+    return { listed: listed.docs.map((d: any) => d.author_name), paged: paged.page.map((d: any) => d.author_name), byId: byId.docs.map((d: any) => d.author_name) };
+  };
+
+  test("signs her docs by the neutral word in the list, the page and the change feed, and she reads her own name", async () => {
+    const w = await world(true, MIA);
+    expect(await authors(w, w.max)).toEqual({ listed: ["Teammate"], paged: ["Teammate"], byId: ["Teammate"] });
+    expect(await authors(w, w.mia)).toEqual({ listed: [MIA], paged: [MIA], byId: [MIA] });
+  });
+
+  test("signs an ordinary name as it is", async () => {
+    const w = await world(true, "Mia");
+    expect(await authors(w, w.max)).toEqual({ listed: ["Mia"], paged: ["Mia"], byId: ["Mia"] });
+  });
+});
+
+describe("a session's tag requests", () => {
+  test("name the person who tagged by the neutral word to the owner, and the owner by it to the tagger", async () => {
+    const w = await world(true, MIA);
+    const now = Date.now();
+    const conv = await w.t.run(async (ctx: any) => {
+      const id = await ctx.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "s-collab", short_id: "cabcdef", started_at: now, updated_at: now, message_count: 1, status: "active" } as any);
+      await ctx.db.insert("collab_grants", { conversation_id: id, grantee_user_id: w.cat, grantee_name: "Cat", owner_user_id: w.max, status: "requested", tagged_by: w.mia, created_at: now, updated_at: now });
+      return id;
+    });
+    const asOwner: any[] = await w.as(w.max).query(api.collab.collabRequests, { conversation_id: String(conv) });
+    expect(asOwner.map((g) => g.tagged_by_name)).toEqual(["Teammate"]);
+    expect(JSON.stringify(asOwner)).not.toMatch(/mia\.cole/i);
+  });
+
+  test("name the owner by the neutral word to the person who tagged", async () => {
+    const w = await world(true, MIA);
+    const now = Date.now();
+    await w.t.run((ctx: any) => ctx.db.patch(w.max, { name: MIA.replace("mia.cole", "max.viewer"), email: MIA.replace("mia.cole", "max.viewer"), hide_email: true }));
+    const conv = await w.t.run(async (ctx: any) => {
+      const id = await ctx.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "s-collab", short_id: "cabcdef", started_at: now, updated_at: now, message_count: 1, status: "active" } as any);
+      await ctx.db.insert("collab_grants", { conversation_id: id, grantee_user_id: w.cat, grantee_name: "Cat", owner_user_id: w.max, status: "requested", tagged_by: w.mia, created_at: now, updated_at: now });
+      return id;
+    });
+    const asTagger: any[] = await w.as(w.mia).query(api.collab.collabRequests, { conversation_id: String(conv) });
+    expect(asTagger.map((g) => g.runner_name)).toEqual(["Teammate"]);
+  });
+});
+
+describe("a public repository's sessions", () => {
+  test("name the owner of a public session by no address", async () => {
+    for (const [name, expected] of [[MIA, "Teammate"], ["Mia", "Mia"]] as const) {
+      const w = await world(true, name);
+      const now = Date.now();
+      await w.t.run(async (ctx: any) => {
+        const id = await ctx.db.insert("conversations", { user_id: w.mia, session_id: "s-pub", short_id: "pabcdef", started_at: now, updated_at: now, message_count: 1, status: "active", share_token: "pubtok-1", profile_pinned_at: now, git_root: "/r" } as any);
+        await ctx.db.insert("commits", { conversation_id: id, user_id: w.mia, sha: "abc123", repository: "acme/widgets", timestamp: now, message: "m", files: [] } as any);
+      });
+      const rows: any[] = await w.t.query(internal.repoSessions.publicSessions, { repository: "acme/widgets" });
+      expect(rows.map((r) => r.author_name)).toEqual([expected]);
+    }
+  });
+});
+
+describe("an agent box", () => {
+  test("names the bot that runs it and the machine's owner by no address", async () => {
+    const w = await world(true, MIA);
+    const now = Date.now();
+    await w.t.run(async (ctx: any) => {
+      const bot = await ctx.db.insert("users", { email: "box.bot@example.dev", name: "box.bot@example.dev", is_bot: true, hide_email: true, team_id: w.team } as any);
+      await ctx.db.insert("devices", { user_id: bot, device_id: "boxdev", label: "Box", platform: "linux", last_seen: now, cli_version: "1.0.0" } as any);
+      await ctx.db.insert("devices", { user_id: w.mia, device_id: "miadev", label: "Mia laptop", platform: "darwin", last_seen: now, cli_version: "1.0.0" } as any);
+      await ctx.db.insert("device_shares", { user_id: w.mia, device_id: "miadev", team_id: w.team } as any);
+    });
+    const boxes: any[] = await w.as(w.max).query(api.devices.listAgentBoxes, {});
+    expect(boxes.map((b) => [b.device_id, b.bot_name, b.runner_name].join("|")).sort()).toEqual(["boxdev|Teammate|Teammate", "miadev||Teammate"]);
+    expect(JSON.stringify(boxes)).not.toMatch(/mia\.cole|box\.bot/i);
   });
 });
