@@ -2826,11 +2826,11 @@ export class SyncService {
   }
 
   /** null when the server refuses the claim; throws when it does not answer (the claim may have landed). */
-  async claimTask(taskId: string, daemonId: string): Promise<any> {
+  async claimTask(taskId: string, daemonId: string, requireWatch = false): Promise<any> {
     if (!this.apiToken) return null;
     return await this.mutate(
       "agentTasks:claimTask" as any,
-      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId }
+      { api_token: this.apiToken, task_id: taskId, daemon_id: daemonId, ...(requireWatch ? { require_watch: true } : {}) }
     );
   }
 

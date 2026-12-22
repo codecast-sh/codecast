@@ -220,6 +220,7 @@ describe("every agent_tasks writer restamps the home (exhaustive)", () => {
     // (created_by backlinks, short ids, display fields, event run_at pokes).
     const targets = patchCalls.map((c) => c.slice("ctx.db.patch(".length).split(",")[0].trim()).sort();
     expect([...new Set(targets)].sort()).toEqual([
+      "alert._id",          // a recovered watch marks its overdue notification read
       "args.task_id",       // created_by backlink repair + display summary (inert fields)
       "conv._id",           // conversation rows: agent_task_id backlink / un-stash
       "conversationId",     // refreshArmedTriggerKind's own conversation stamp

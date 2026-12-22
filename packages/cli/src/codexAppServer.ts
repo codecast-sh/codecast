@@ -658,6 +658,12 @@ export class CodexAppServer extends EventEmitter {
     return this.sendRequest("account/rateLimits/read", {}, 20_000).then((result) => result ?? null, () => null);
   }
 
+  /** The provider Codex's config names for `cwd`, null for none. Rejects when not running or older than config/read. */
+  async configuredProvider(cwd?: string): Promise<string | null> {
+    const response = await this.sendRequest("config/read", cwd ? { cwd } : {}, 5_000) as { config: { model_provider?: string | null } };
+    return response.config.model_provider ?? null;
+  }
+
   async turnInterrupt(threadId: string, turnId: string): Promise<void> {
     await this.sendRequest("turn/interrupt", { threadId, turnId }, DEFAULT_TIMEOUT_MS);
   }

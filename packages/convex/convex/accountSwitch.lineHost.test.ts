@@ -120,7 +120,7 @@ describe("a line host on its own fleet store", () => {
     const res = await f.run();
     expect(res.acted).toBe("nothing_blocked");
     expect(f.tables.daemon_commands).toHaveLength(0);
-    expect(f.scheduled).toContainEqual({ user_id: "users_owner", device_id: "line-host" });
+    expect(f.scheduled).toContainEqual({ user_id: "users_owner", device_id: "line-host", due_at: expect.any(Number) });
   });
 
   test("runs while the laptop sleeps, and not at all when the person turned recovery off", async () => {

@@ -45,17 +45,20 @@ trap release_lock EXIT
 # Freshness is judged against codecast-sh/codecast's main, not a fork's
 # origin (see scripts/convex-base-remote.sh).
 BASE_REMOTE="$("$ROOT/scripts/convex-base-remote.sh")"
-if ! git fetch "$BASE_REMOTE" --quiet; then
-    echo "REFUSING to deploy: 'git fetch $BASE_REMOTE' failed, so freshness against $BASE_REMOTE/main cannot be verified." >&2
-    exit 1
-fi
-if ! git merge-base --is-ancestor "$BASE_REMOTE/main" HEAD; then
-    echo "REFUSING to deploy: this tree is BEHIND $BASE_REMOTE/main." >&2
-    echo "Commits it is missing:" >&2
-    git log --oneline "HEAD..$BASE_REMOTE/main" >&2
-    echo "Pull or rebase onto $BASE_REMOTE/main, then retry." >&2
-    exit 1
-fi
+require_fresh() {
+    if ! git fetch "$BASE_REMOTE" --quiet; then
+        echo "REFUSING to deploy: 'git fetch $BASE_REMOTE' failed, so freshness against $BASE_REMOTE/main cannot be verified." >&2
+        exit 1
+    fi
+    if ! git merge-base --is-ancestor "$BASE_REMOTE/main" HEAD; then
+        echo "REFUSING to deploy: this tree is BEHIND $BASE_REMOTE/main." >&2
+        echo "Commits it is missing:" >&2
+        git log --oneline "HEAD..$BASE_REMOTE/main" >&2
+        echo "Pull or rebase onto $BASE_REMOTE/main, then retry." >&2
+        exit 1
+    fi
+}
+require_fresh
 
 # Reaching self-hosted prod: the env files that would hijack the CLI are held
 # aside for the deploy and always restored, and the admin key comes from the
@@ -102,6 +105,10 @@ if ! bun scripts/typecheck.ts; then
     echo "REFUSING to deploy: the convex typecheck is red, or cast check had no room to run it (above)." >&2
     exit 1
 fi
+
+# The typecheck can wait a long time for its turn, and main moves meanwhile:
+# the tree that was fresh above may now delete what landed since.
+require_fresh
 
 ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable "$@"
 restore_convex_env

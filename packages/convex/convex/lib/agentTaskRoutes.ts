@@ -420,6 +420,7 @@ export function registerAgentTaskRoutes(http: HttpRouter): void {
           model: body.model,
           project_path: body.project_path,
           max_runtime_ms: body.max_runtime_ms,
+          watch: body.watch,
           precheck: body.precheck,
           precheck_mode: body.precheck_mode,
           originating_conversation_id: body.originating_conversation_id,

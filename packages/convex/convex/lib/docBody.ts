@@ -3,7 +3,7 @@ import { draftTextNodes } from "@codecast/shared/docs";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { packSnapshotContent } from "./docSnapshot";
-import { makePermanent, resolveSessionConversation } from "./access";
+import { nameOutside, resolveSessionConversation } from "./access";
 import { resolveActor } from "./actor";
 
 // ── Whole-body writes ───────────────────────────────────────────────────────
@@ -101,7 +101,7 @@ export async function cliDocWriter(ctx: MutationCtx, userId: Id<"users">, sessio
   const conv = sessionRef ? await resolveSessionConversation(ctx, userId, sessionRef) : null;
   const actor = await resolveActor(ctx, userId, conv);
   // The doc is about to name the session as its writer (content_writer.session), a pointer nothing indexes.
-  if (conv) await makePermanent(ctx, (conv as any)._id, "doc");
+  if (conv) await nameOutside(ctx, userId, undefined, conv as any, "doc");
   return { name: actor.name ?? "Someone", session: (conv as any)?.short_id ?? undefined };
 }
 

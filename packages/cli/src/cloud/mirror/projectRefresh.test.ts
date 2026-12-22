@@ -2,8 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { applyMirrorBundle, mirrorVerifyAnswer, readStamp, verifyMirrorStamp, withMirrorLock } from "./apply";
-import { buildMirrorBundle, parseMirrorBundle } from "./bundle";
+import { MIRROR_STAMP_REL, applyMirrorBundle, mirrorVerifyAnswer, readStamp, verifyMirrorStamp, withMirrorLock } from "./apply";
+import { buildMirrorBundle, parseMirrorBundle, sha256 } from "./bundle";
 import { AGENT_RUNTIME_ROOTS } from "./discovery";
 import { buildHomeMirror, mirrorHomeToHost, runMirrorTick, type LocalMirrorStamps, type MirrorDeps } from "./push";
 import { CODECAST_OWNED_HOME_PATHS } from "../../codecastOwned";
@@ -48,6 +48,13 @@ test("next generation releases unchanged and drifted Claude catalogs while ordin
   const initial = buildMirrorBundle(entries, { source: { device_id: "d", user_id: "u", home: local, platform: process.platform, cast_version: "test" }, target_home: remote, managed_roots: [".claude"] });
   const apply = async (bytes: Buffer) => applyMirrorBundle(await parseMirrorBundle(bytes), { home: remote, configUserId: "u", previousStamp: readStamp(remote), refresh: () => {} });
   expect((await apply(initial.bytes)).errors).toEqual([]);
+  // The receiver leaves the catalogs alone now; one from before that wrote them and stamped them as the mirror's.
+  const stamp = readStamp(remote)!;
+  for (const entry of entries.filter((e) => catalogPaths.includes(e.path))) {
+    write(remote, entry.path, entry.bytes.toString());
+    stamp.files[entry.path] = { sha: sha256(entry.bytes), written: sha256(entry.bytes), kind: entry.kind, mode: entry.mode };
+  }
+  write(remote, MIRROR_STAMP_REL, JSON.stringify(stamp));
   write(remote, catalogPaths[0]!, "host refreshed catalog\n");
   write(remote, catalogPaths[2]!, '{"plugins":{}}');
   expect(verifyMirrorStamp(remote)?.complete).toBe(false);

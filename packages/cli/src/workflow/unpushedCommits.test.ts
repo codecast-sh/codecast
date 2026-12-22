@@ -87,9 +87,13 @@ describe("the checkout's unpushed commits", () => {
   });
 
   test("past the commits read whole, every one is still counted, and the words agree with the count", async () => {
-    const tree = run(root, "rev-parse", "HEAD^{tree}");
-    let tip = run(root, "rev-parse", "HEAD");
-    for (let i = 0; i < 205; i++) tip = run(root, "commit-tree", tree, "-p", tip, "-m", `empty ${i}`);
+    // One git process for all 205: a process each outlasts the test's time limit on a slow Mac.
+    const head = run(root, "rev-parse", "HEAD");
+    const stream = Array.from({ length: 205 }, (_, i) =>
+      `commit refs/heads/many\ncommitter t <t@t> ${1_700_000_000 + i} +0000\ndata <<END\nempty ${i}\nEND\n${i ? "" : `from ${head}\n`}\n`).join("");
+    const made = spawnSync("git", ["-C", root, "fast-import", "--quiet"], { input: stream, encoding: "utf8" });
+    if (made.status !== 0) throw new Error(made.stderr);
+    const tip = run(root, "rev-parse", "refs/heads/many");
     const got = await unpushedCommits(root, tip, "origin/main");
     expect(got).toHaveLength(206);
     expect(got[0].subject).toBe("empty 204");

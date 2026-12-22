@@ -178,10 +178,18 @@ function normalize(p: string): string {
   return `/${parts.join("/")}`;
 }
 
-/** The words after env assignments and prefixes like sudo: what runs, then its arguments. */
+/** Shell words before the command they open: `do sed -i ...` runs sed. */
+const KEYWORDS = /^(?:do|then|else|elif|if|while|until|!|\{|\})$/;
+/** The words after those, env assignments and prefixes like sudo: what runs, then its arguments. */
 function commandArgs(words: string[]): string[] {
   let k = 0;
-  while (k < words.length && (/^\w+=/.test(words[k]) || PREFIXES.has(words[k]))) k++;
+  while (k < words.length) {
+    if (/^\w+=/.test(words[k]) || PREFIXES.has(words[k]) || KEYWORDS.test(words[k])) { k++; continue; }
+    if (words[k] !== "timeout" && words[k] !== "gtimeout") break;
+    // `timeout [-k 5] [-s KILL] 300 bun x.ts`: its options and the duration come before what runs.
+    for (k++; k < words.length && isOpt(words[k]); k++) if (/^-[ks]$|^--(?:kill-after|signal)$/.test(words[k])) k++;
+    k++;
+  }
   return words.slice(k);
 }
 
@@ -279,17 +287,25 @@ export function scriptWrites(code: string): string[] {
   return out;
 }
 
-/** Every path a command writes, with the directory it stood in when it did. */
-export function shellWritePaths(text: string, cwd: string, home = process.env.HOME ?? "~"): ShellWrite[] {
+/** What only the shell can work out: a variable, a `$(...)` (\u0000), a glob, a brace list. */
+const WORKED_OUT = /[\u0000$*?[{]/;
+const SCRATCH = /^["']?\$\{?TMPDIR\b|\/\$\{?TMPDIR\b/;
+
+/** One simple command's writes, and the directories of those whose target its words do not give (`sed -i ... src/*.ts`, `cp -r x/. src/`). */
+function commandWrites(cmd: Cmd, home: string): { writes: ShellWrite[]; unread: string[] } {
   const out: ShellWrite[] = [];
+  const unread: string[] = [];
   const keep = (p: string | undefined, dir: string) => {
-    if (!p || p.includes("\u0000") || p.startsWith("/dev/") || p === "-" || /\$/.test(p)) return;
-    out.push({ path: p, dir });
+    if (!p || p.startsWith("/dev/") || p === "-") return;
+    const whole = p.startsWith("/") ? p : `${dir}/${p}`;
+    const at = whole.search(WORKED_OUT);
+    // As far as the path is written out, which says whether it can be in the checkout.
+    if (at >= 0 && !SCRATCH.test(whole) && !SCRATCH.test(p)) unread.push(normalize(whole.slice(0, whole.lastIndexOf("/", at))));
+    if (!/[\u0000$]/.test(p)) out.push({ path: p, dir });
   };
-  for (const cmd of parseCommands(text, cwd, home)) {
-    for (const r of cmd.redirects) keep(r, cmd.dir);
-    const [prog, ...args] = commandArgs(cmd.words);
-    if (!prog) continue;
+  for (const r of cmd.redirects) keep(r, cmd.dir);
+  const [prog, ...args] = commandArgs(cmd.words);
+  if (prog) {
     const name = base(prog);
     const code = (flag: string) => { const k = args.indexOf(flag); return k >= 0 ? args[k + 1] : undefined; };
     let paths: string[] = [];
@@ -301,6 +317,11 @@ export function shellWritePaths(text: string, cwd: string, home = process.env.HO
     else if (name === "cp" || name === "install" || name === "ln" || name === "rsync") paths = copyWrites(args, false);
     else if (name === "rm" || name === "unlink" || name === "rmdir" || name === "shred") paths = operands(args);
     else if (name === "touch") paths = operands(args);
+    else if (name === "curl") {
+      args.forEach((a, k) => { if (/^(?:-[a-zA-Z]*o|--output)$/.test(a)) paths.push(args[k + 1]); else if (a.startsWith("--output=")) paths.push(a.slice(9)); });
+      if (args.some((a) => /^(?:-[a-zA-Z]*O[a-zA-Z]*|--remote-name|--remote-name-all)$/.test(a))) unread.push(cmd.dir);
+    } else if (name === "tar" && args.some((a, k) => /^(?:-[a-zA-Z]*x[a-zA-Z]*|--extract)$/.test(a) || (k === 0 && /^[a-zA-Z]*x[a-zA-Z]*$/.test(a)))) unread.push(cmd.dir);
+    else if (/^g?awk$/.test(name) && args.some((a) => a === "inplace" || />\s*["$\w]/.test(a) && /\bprintf?\b[^;}]*>/.test(a))) unread.push(cmd.dir);
     else if (name === "truncate") paths = operands(args.filter((a, k) => !(args[k - 1] === "-s" || args[k - 1] === "--size")));
     else if (name === "git") {
       // Global options before the subcommand: -C <dir> moves where its paths are read from; -c takes a value.
@@ -320,9 +341,134 @@ export function shellWritePaths(text: string, cwd: string, home = process.env.HO
     } else if (name === "node" || name === "bun" || name === "deno" || name === "tsx") {
       for (const body of [...cmd.heredocs, code("-e"), code("--eval")]) if (body) paths.push(...scriptWrites(body));
     } else if (name === "bash" || name === "sh" || name === "zsh") {
-      for (const body of [...cmd.heredocs, code("-c")]) if (body) for (const w of shellWritePaths(body, cmd.dir, home)) out.push(w);
+      for (const body of [...cmd.heredocs, code("-c")]) if (body) for (const c of parseCommands(body, cmd.dir, home)) {
+        const inner = commandWrites(c, home);
+        out.push(...inner.writes);
+        unread.push(...inner.unread);
+      }
     }
+    // A copy of a directory, or into one, lands as names its words do not give.
+    if (/^(?:cp|mv|install|ln|rsync)$/.test(name)) {
+      const dest = operands(args).at(-1) ?? "";
+      if (dest && (name === "rsync" || args.some((a) => /^-[a-zA-Z]*[aRr]/.test(a) || a === "--recursive") || !/\.\w+$/.test(dest)) && !WORKED_OUT.test(dest)) unread.push(resolveDir(cmd.dir, dest, home));
+    }
+    const removes = /^(?:rm|unlink|rmdir|shred)$/.test(name);
+    const before = unread.length;
     for (const p of paths) keep(p, at);
+    // A file that is gone has no save time to go by.
+    if (removes) unread.length = before;
   }
-  return out;
+  return { writes: out, unread };
+}
+
+/** Every path a command writes, with the directory it stood in when it did. */
+export function shellWritePaths(text: string, cwd: string, home = process.env.HOME ?? "~"): ShellWrite[] {
+  return parseCommands(text, cwd, home).flatMap((cmd) => commandWrites(cmd, home).writes);
+}
+
+/**
+ * A program a command ran that can write files its call does not name: a script file (`bun gen.ts`, `./gen.sh`), a
+ * package script (`bun run gen`), a formatter told to write, a package manager changing dependencies (`args`: what it
+ * was asked to do, then its operands), or any other tool not known to only read (`make gen`, `bun test -u`, a `sed -i`
+ * over a glob), which nothing here can tie to a file. A test run (`test`) counts for snapshots alone: it writes a new
+ * one unasked. `script` is the file, the package script's name or the program; `args` its operands.
+ */
+export type ProgramRun = { kind: "file" | "package" | "formatter" | "manager" | "test" | "tool"; script: string; args: string[]; dir: string };
+
+const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?|py|rb|pl|sh|bash|zsh)$/;
+const RUNTIMES = /^(?:bun|node|deno|tsx|ts-node|python[\d.]*|ruby|perl|bash|sh|zsh)$/;
+/** What makes each formatter write; null when it always does. */
+const FORMATTERS: Record<string, RegExp | null> = {
+  prettier: /^(?:--write|-w)$/, eslint: /^--fix$/, biome: /^--(?:write|fix|apply|apply-unsafe)$/, gofmt: /^-w$/, goimports: /^-w$/,
+  ruff: /^(?:format|--fix)$/, black: null, rustfmt: null, jscodeshift: null,
+};
+const MANAGERS = new Set(["bun", "npm", "pnpm", "yarn", "cargo", "bundle", "poetry", "uv", "go"]);
+const DEPENDENCY_VERBS = /^(?:install|i|sync|lock|add|remove|rm|uninstall|update|upgrade|up|get|tidy)$/;
+/** An option that installs somewhere else than where the command stood, or nothing at all. */
+const INSTALLS_ELSEWHERE = /^(?:--cwd|-C|--dir|--prefix|--filter|-F|-w|--workspace|--manifest-path|--project|--directory|-g|--global)(?:=|$)/;
+const INSTALLS_NOTHING = /^(?:--frozen-lockfile|--immutable|--locked|--frozen|--no-save|--dry-run)$/;
+/** Programs that write no file their call does not name (shellWritePaths reads what these name), and shell words that run nothing. */
+const READERS = new Set(("[ [[ awk basename break cal cast cat cd chmod chown clear cmp column comm continue cp curl cut date declare df diff dig dirname du echo env exit export expr "
+  + "false fg fd file find for functions git gh grep egrep fgrep gsed head help history hostname id install ip jobs jq kill killall less ln local ls lsof man md5 md5sum mkdir mktemp more mv nc "
+  + "open paste pgrep ping pkill printenv printf ps pwd read readlink realpath return rev rg rm rmdir rsync sed seq set shasum sha256sum shift shred sips sleep sort source . ssh stat strings sysctl "
+  + "tac tail tar tee test tmux top touch tr trap tree true truncate type typeset ulimit uname uniq unlink unset uptime vm_stat vmstat w wait watch wc which who whoami xxd yes : case esac fi done function select").split(" "));
+/** The calls that write a file in code given inline. */
+const INLINE_WRITES = /\bopen\([^)\n]*,\s*(?:mode\s*=\s*)?["'][wax]|write_(?:text|bytes)\(|writeFile|appendFile|Bun\.write/g;
+
+/** The programs a command ran, each with the directory it stood in. A check, a wait, a search or a `cast` command is none. */
+export function programRuns(text: string, cwd: string, home = process.env.HOME ?? "~"): ProgramRun[] {
+  const out: ProgramRun[] = [];
+  const cmds = parseCommands(text, cwd, home);
+  for (const cmd of cmds) {
+    let k = 0;
+    while (KEYWORDS.test(cmd.words[k] ?? "")) k++;
+    // A write whose target only the shell could work out: a tool that wrote somewhere there.
+    const { unread } = commandWrites(cmd, home);
+    for (const dir of new Set(unread)) out.push({ kind: "tool", script: base(commandArgs(cmd.words)[0] ?? ">"), args: [], dir });
+    const typed = cmd.words.slice(k);
+    const add = (kind: ProgramRun["kind"], script: string, args: string[] = []) => { out.push({ kind, script, args, dir: cmd.dir }); };
+    let words = commandArgs(typed);
+    const runner = /^(?:bunx|npx)$/.test(words[0] ?? "") ? 1 : /^(?:pnpm|yarn|npm)$/.test(words[0] ?? "") && /^(?:exec|dlx)$/.test(words[1] ?? "") || (words[0] === "bun" && words[1] === "x") ? 2 : 0;
+    if (runner) words = words.slice(runner).filter((w, n, all) => !isOpt(w) || all.slice(0, n).some((x) => !isOpt(x)));
+    if (!words.length) continue;
+    const [prog, ...args] = words;
+    const name = base(prog);
+    if (name in FORMATTERS) {
+      const flag = FORMATTERS[name];
+      if (!flag || args.some((a) => flag.test(a))) add("formatter", name, operands(args));
+      continue;
+    }
+    if (prog.includes("/") && SCRIPT_FILE.test(prog)) { add("file", prog, operands(args)); continue; }
+    if (name === "find") {
+      if (args.includes("-delete") || args.some((a) => /^-f(?:print0?|printf|ls)$/.test(a))) add("tool", name);
+      // What `-exec` runs, over files find names as it goes.
+      args.forEach((a, n) => { if (/^-(?:exec|ok)(?:dir)?$/.test(a)) cmds.push({ words: args.slice(n + 1, args.findIndex((x, m) => m > n && (x === ";" || x === "+")) >>> 0), redirects: [], heredocs: [], dir: cmd.dir }); });
+      continue;
+    }
+    if (READERS.has(name)) {
+      if ((name === "git" && args.includes("apply")) || (name === "cast" && args[0] === "flow" && args[1] === "edit")) add("tool", name);
+      continue;
+    }
+    // Asked for its version, its help or a check alone, a tool writes nothing.
+    if (args.some((a) => /^(?:--version|--help|--noEmit|--check|--list)$/.test(a))) continue;
+    const code = args.findIndex((a) => /^-(?:c|e|-eval)$/.test(a));
+    let at = 0;
+    while (at < args.length && isOpt(args[at]) && at !== code) at++;
+    if (RUNTIMES.test(name) && (at === code || cmd.heredocs.length || at >= args.length)) {
+      const bodies = [...cmd.heredocs, ...(code >= 0 ? [args[code + 1] ?? ""] : [])];
+      if (/^(?:ba|z)?sh$/.test(name)) for (const b of bodies) out.push(...programRuns(b, cmd.dir, home));
+      // A path the code writes out is shellWritePaths' to name; one worked out as it runs is nobody's.
+      else if (bodies.some((b) => (b.match(INLINE_WRITES)?.length ?? 0) > (name.startsWith("python") ? pythonWrites(b) : scriptWrites(b)).length)) add("tool", name);
+      continue;
+    }
+    const verb = args[at] ?? "";
+    if (MANAGERS.has(name)) {
+      if (name === "yarn" && !verb && !args.length) { add("manager", name, ["install"]); continue; }
+      const sub = name === "go" && verb === "mod" ? args[at + 1] ?? "" : verb;
+      if (DEPENDENCY_VERBS.test(sub)) {
+        if (!args.some((a) => INSTALLS_NOTHING.test(a))) add(args.some((a) => INSTALLS_ELSEWHERE.test(a)) ? "tool" : "manager", name, [sub, ...operands(args.slice(args.indexOf(sub) + 1))]);
+        continue;
+      }
+      if (/^(?:ci|ls|list|view|info|why|outdated|audit|pm|check|clippy|vet|config|whoami)$/.test(verb)) continue;
+    }
+    // A test run writes the snapshots it has none of yet (never in CI), and more only when told to update what it
+    // compares with, or through what its environment asks.
+    if (/^(?:vitest|jest|pytest|mocha)$/.test(name) || verb === "test") {
+      if (!typed.some((w) => /^(?:CI=(?:1|true)|--ci(?:=true)?)$/.test(w))) add("test", name, operands(args));
+      if (args.some((a) => /^(?:-u|--update|--update-snapshots?|--snapshot-update)$/.test(a)) || /^\w+=/.test(typed[0] ?? "")) add("tool", name);
+      continue;
+    }
+    if (RUNTIMES.test(name) || /^(?:npm|pnpm|yarn)$/.test(name)) {
+      const ran = verb === "run";
+      if (ran) for (at++; at < args.length && isOpt(args[at]);) at++;
+      const script = args[at] ?? "";
+      if (SCRIPT_FILE.test(script)) add("file", script, operands(args.slice(at + 1)));
+      else if (ran && script) add("package", script, operands(args.slice(at + 1)));
+      else if (script) add("tool", name);
+      continue;
+    }
+    add("tool", name);
+  }
+  // What a tool writes from scratch space stays there, as far as its words say.
+  return out.filter((r) => r.kind !== "tool" || !SCRATCH.test(r.dir));
 }

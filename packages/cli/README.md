@@ -40,6 +40,8 @@ cast herd                         # live agents in herdr: a tab each, live state
 cast fork --from 15               # branch a conversation from a message
 cast tree <id>                    # show a conversation's fork tree
 cast accounts                     # save/switch/remove Claude Code account profiles
+cast usage --all                  # every account's usage windows, any provider
+cast usage source add team https://usage.example.com/v1 --agent codex   # read usage from an HTTP source you run
 ```
 
 ### Analysis

@@ -50,6 +50,7 @@
  * in it, and every tab still needs its own attach.
  */
 
+import { spawnScoped } from "../../memoryScope.js";
 import { entryArgv } from "../../bunIsolation.js";
 import { launchdJobPlistXml, startLaunchdJob } from "../../launchdJob.js";
 import * as fs from "node:fs";
@@ -58,7 +59,7 @@ import * as crypto from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { WebSocket } from "ws";
 import { serveBridge, type BridgeSocket } from "./transport.js";
-import { spawn, spawnSync } from "../../proc.js";
+import { spawnSync } from "../../proc.js";
 import { isPidAlive } from "../../workspace/chrome.js";
 import { browserHome } from "../profile.js";
 import { isRemoteDevice } from "../../remote/device.js";
@@ -485,7 +486,7 @@ const respawnDetached: BridgeHostStarter = (state) => {
   if (startLaunchdJob({ label: `sh.codecast.bridge-host.${state.port}`, argv: [command!, ...args], plistPath: path.join(browserHome(), "bridge-host.plist"), logPath: bridgeHostLogPath() })) return;
   const log = fs.openSync(bridgeHostLogPath(), "a", 0o600);
   try {
-    const child = spawn(command!, args, { detached: true, stdio: ["ignore", log, log] });
+    const child = spawnScoped("shared", command!, args, { detached: true, stdio: ["ignore", log, log] });
     child.unref();
   } finally {
     fs.closeSync(log);

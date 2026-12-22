@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
 import { FINISHED_HISTORY_CAP } from "@codecast/shared/contracts";
 import { applyCollectionFeed } from "../useSyncCollection";
-import { cappedHistorySince, historySyncOpts, isHistoryCut, verifyMissingArmed } from "../useSyncTriggers";
+import { cappedHistorySince, historySyncOpts, isHistoryCut, triggerSig, verifyMissingArmed } from "../useSyncTriggers";
 
 // The app-wide trigger feed asks for armed triggers and a recent tail of
 // finished ones, so a run no longer re-sends the whole history. An armed row
@@ -100,4 +100,12 @@ describe("the triggers page's history feed", () => {
     expect(tasks()[id(1)]).toBeUndefined();
     expect(Object.keys(tasks())).toHaveLength(3);
   });
+});
+
+it("refreshes watch labels when only the watch or its alert changes", () => {
+  const trigger = row(1, "scheduled");
+  const watching = { ...trigger, watch: true };
+  const overdue = { ...watching, watch_alert_id: "notice" };
+  expect(triggerSig(watching)).not.toBe(triggerSig(trigger));
+  expect(triggerSig(overdue)).not.toBe(triggerSig(watching));
 });

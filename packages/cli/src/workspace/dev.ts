@@ -15,6 +15,7 @@
  * State lives under the CLI directory (never in the repo), keyed by checkout.
  */
 
+import { spawnScoped } from "../memoryScope.js";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -429,7 +430,7 @@ export async function ensureService(svc: DevService, opts: StartOptions): Promis
   const fd = fs.openSync(log, "w");
   const command = svc.spec.start!;
   const oomBefore = oomKillCount();
-  const child = spawn("bash", ["-c", command], {
+  const child = spawnScoped("shared", "bash", ["-c", command], {
     cwd: opts.checkout,
     env: { ...runEnv, ...secrets } as NodeJS.ProcessEnv,
     detached: true,
