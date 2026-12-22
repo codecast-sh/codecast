@@ -19,11 +19,13 @@ export function bucketEnv(): void {
 const made: Array<ReturnType<typeof convexTest>> = [];
 
 /**
- * Lets every job an earlier test's backend still has due finish (its delete jobs reach the stand-in bucket of the world
- * that scheduled them, and a page schedules the next), so nothing of it lands in the next test's bucket. Files that
- * share one process (`bun test` over several of them) would otherwise see each other's deletes.
+ * Lets every job an earlier test's backend still has due finish (a page schedules the next), so nothing of it lands in
+ * the next test's bucket. Files that share one process (`bun test` over several of them) would otherwise see each
+ * other's deletes. Each file's afterEach has put the real fetch back by now, so these jobs get a bucket that answers
+ * and records nothing, and none of their deletes goes to the network.
  */
 async function settleEarlier(): Promise<void> {
+  globalThis.fetch = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
   for (const t of made.splice(0)) {
     for (let i = 0; i < 50; i++) {
       await new Promise((r) => setTimeout(r, 5));
