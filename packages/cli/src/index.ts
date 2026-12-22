@@ -11535,11 +11535,12 @@ program
     "  cast decisions add \"Breadth gets 30%\" --reason \"...\" --supersedes qd776aw   # reverse an earlier one\n" +
     "  cast decisions --touching main...HEAD    # decisions a change could break: the paths it changes and the sessions that wrote the lines it changes\n" +
     "  cast decisions --touching                # the same for uncommitted work\n" +
-    "  cast decisions delete qd7c4py             # delete one by the id the list prints as [decision qd7c4py]\n\n" +
+    "  cast decisions show qd7c4py               # one decision by the id the list prints as [decision qd7c4py]\n" +
+    "  cast decisions delete qd7c4py             # delete one by that id\n\n" +
     "These are recorded architecture decisions. They are not cast decide's sd-N cards, which are questions put to a person."
   )
-  .argument("[action]", "Action: add, delete, or list (the default)")
-  .argument("[title-or-id]", "Title for add; for delete, the id the list prints as [decision <id>]")
+  .argument("[action]", "Action: add, show, search, delete, or list (the default)")
+  .argument("[title-or-id]", "Title for add; words for search; for show and delete, the id the list prints as [decision <id>]")
   .option("--touching [range]", "List the standing decisions a change bears on: a git range (main...HEAD), a ref, or nothing for uncommitted work")
   .option("--files <paths>", "With add: comma-separated files or directories (dir/) the decision governs")
   .option("--supersedes <id>", "With add: the decision this one reverses; it stops binding")
@@ -11559,10 +11560,53 @@ program
 
     const siteUrl = config.convex_url.replace(".cloud", ".site");
     if (action === "list") action = undefined;
-    const unknown = unknownActionError("decisions", action, ["add", "delete", "list"]);
+    const unknown = unknownActionError("decisions", action, ["add", "show", "search", "delete", "list"]);
     if (unknown) {
       console.error(unknown);
       process.exit(1);
+    }
+    const decisionById = async (id: string) => {
+      const found = await (await cliFetchRead(`${siteUrl}/cli/decisions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_token: config.auth_token, id }),
+      })).json();
+      if (found.error) {
+        console.error(`Error: ${cliErrorMessage(found.error)}`);
+        process.exit(1);
+      }
+      // A server that does not know the id argument answers with its latest rows: never take one of those for this id.
+      const hit = (found.decisions ?? []).find((d: { id: string }) => String(d.id).startsWith(id));
+      if (!hit) {
+        console.error(`Error: No decision ${id} you can read`);
+        process.exit(1);
+      }
+      return hit;
+    };
+
+    if (action === "show") {
+      if (!titleOrId) {
+        console.error("Usage: cast decisions show <decision-id>");
+        process.exit(1);
+      }
+      try {
+        const result = { decisions: [await decisionById(titleOrId)], count: 1 };
+        if (options.json) { console.log(JSON.stringify(result)); return; }
+        const { formatDecisionsResults } = await import("./formatKnowledge.js");
+        console.log(formatDecisionsResults(result));
+      } catch (error) {
+        console.error("Show failed:", error instanceof Error ? error.message : error);
+        process.exit(1);
+      }
+      return;
+    }
+
+    if (action === "search") {
+      if (!titleOrId) {
+        console.error("Usage: cast decisions search \"<words>\"");
+        process.exit(1);
+      }
+      options.search = titleOrId;
     }
 
     if (action === "add") {
@@ -11628,22 +11672,7 @@ program
 
       try {
         // The list prints a 7-character id; the server deletes by the full one.
-        let decisionId: string = titleOrId;
-        if (decisionId.length < 32) {
-          const listed = await (await cliFetchRead(`${siteUrl}/cli/decisions`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ api_token: config.auth_token, limit: 200, offset: 0 }),
-          })).json();
-          const hits = (listed.decisions ?? []).filter((d: any) => String(d.id).startsWith(decisionId));
-          if (hits.length !== 1) {
-            console.error(hits.length
-              ? `Error: ${decisionId} matches ${hits.length} decisions; pass more of the id.`
-              : `Error: no decision ${decisionId} among your latest 200. \`cast decisions --search "<words>"\` lists ids.`);
-            process.exit(1);
-          }
-          decisionId = String(hits[0].id);
-        }
+        const decisionId: string = titleOrId.length < 32 ? (await decisionById(titleOrId)).id : titleOrId;
         const response = await cliFetch(`${siteUrl}/cli/decisions/delete`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
