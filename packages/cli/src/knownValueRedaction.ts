@@ -13,7 +13,8 @@
 //    tracked cwd (and its git root) are read.
 //  - Length floors keep words from being "secrets": 8 chars, 12 if all digits,
 //    16 if letters only (`development`, `postgres_user`). A Vault value needs
-//    only SECRET_REDACTION_MIN: a person put it there.
+//    only SECRET_REDACTION_MIN: a person put it there. The word a program
+//    writes for a missing value (isMissingValue) never counts.
 //  - Each value matches as written and JSON-escaped once and twice (tool input
 //    syncs stringified). A Vault value also matches base64 and base64url at
 //    each byte alignment (Basic auth) and percent-encoded (URL userinfo), as
@@ -29,7 +30,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { mapLimit } from "@codecast/shared/async";
-import { SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv } from "@codecast/shared/contracts/secretRules";
+import { SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, isMissingValue, parseDotenv } from "@codecast/shared/contracts/secretRules";
 
 export const extraSecrets: { of: (() => string[]) | null } = { of: null };
 
@@ -46,12 +47,15 @@ const MAX_LENGTH = SECRET_REDACTION_MAX;
 
 /** True if `value` is long and varied enough to be redacted wherever it appears. A Vault value only needs SECRET_REDACTION_MIN (below it even a Vault value would blank ordinary text; the matcher's prefix hash also needs 4 chars). */
 export function qualifiesAsKnownValue(value: string, vault = false): boolean {
+  if (isMissingValue(value)) return false;
   if (vault) return value.length >= SECRET_REDACTION_MIN && value.length <= MAX_LENGTH;
   if (value.length < MIN_LENGTH || value.length > MAX_LENGTH) return false;
   if (/^\d+$/.test(value)) return value.length >= MIN_DIGITS_ONLY;
   if (/^[A-Za-z_.-]+$/.test(value)) return value.length >= MIN_LETTERS_ONLY;
   // Paths, booleans-with-padding and the like are configuration, not secrets.
   if (/^(?:\/|~\/|\.\.?\/)/.test(value)) return false;
+  // So is a bare site address (BETTER_AUTH_URL): a URL can only hide a secret in its userinfo, path or query.
+  if (/^https?:\/\/[^/@?#\s]+\/?$/i.test(value)) return false;
   return true;
 }
 
