@@ -500,6 +500,7 @@ import { classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMe
 import { DAEMON_LAUNCHD_LABEL, isManagedByLaunchd, isManagedByLaunchdAsync, readLaunchdDaemonJob, readLaunchdDaemonJobAsync } from "./launchdDaemonJob.js";
 export { parseLaunchdPrintPid } from "./launchdDaemonJob.js";
 import { ensureKeepSessionsDropIn, findSystemDaemonUnit, supervisedBySystemdUnit } from "./systemdDaemonUnit.js";
+import { osUserName } from "./osUser.js";
 import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { ensureMemberGit } from "./hosts/memberGit.js";
 import { type Config, getAgentArgs, isCloudMirrorEnabled, isOpencodeServerEnabled, opencodeServerPort } from "./config/types.js";
@@ -31198,6 +31199,9 @@ async function main(): Promise<void> {
   // On the host, every git/ssh the daemon itself runs (the gitPlane sweep, WIP snapshot pushes) looks for the laptop's forwarded
   // agent at the path the bridge links (cloud/agentBridge.ts). A dangling path is ignored by ssh, which falls through to the ssh config block's IdentityFile.
   if (isRemoteDevice() && !process.env.SSH_AUTH_SOCK) process.env.SSH_AUTH_SOCK = HOST_AGENT_SOCK;
+
+  // Cron starts a process with no USER, and every session this daemon starts would inherit the gap.
+  if (!process.env.USER && process.platform !== "win32") process.env.USER = osUserName();
 
   if (!acquireLock()) {
     const existingPid = fs.readFileSync(PID_FILE, "utf-8").trim();

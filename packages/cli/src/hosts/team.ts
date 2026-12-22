@@ -31,6 +31,7 @@ import {
   sharedHostSetupScript,
   userToolPath,
 } from "../browser/sharedHost.js";
+import { osUserName } from "../osUser.js";
 
 const OK = fmt.success(icons.check);
 
@@ -364,7 +365,7 @@ export function registerHostTeamCommand(hosts: Command): void {
         die(`shared host setup failed: ${(err as Error).message}`);
       }
       const existing = readTeamHostMarker() ?? {};
-      const linuxUser = os.userInfo().username;
+      const linuxUser = osUserName();
       const name = o.name ?? process.env.CODECAST_DEVICE_LABEL ?? os.hostname();
       const address = o.address ?? await ec2PublicAddress();
       const r = await b.client.mutation(b.api.teamHosts.register, {
