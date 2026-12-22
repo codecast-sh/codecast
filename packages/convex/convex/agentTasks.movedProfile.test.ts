@@ -37,9 +37,9 @@ describe("a person asks for another account for a parked run on a provider profi
     expect(await w.cmds()).toEqual([]);
   });
 
-  test("and a plain continue of that run never writes an account beside the profile", async () => {
+  test("and a fleet-wide switch that restarts it never writes an account beside the profile", async () => {
     const w = await pinWorld([{ ...parkedOnProfile, cc_pin_fixed: undefined }], { device: { claude_profiles: profiles } });
-    await w.as.mutation(api.accountSwitch.requestAccountSwitch, { conversation_ids: [w.ids.convs[0]] });
+    await w.as.mutation(api.accountSwitch.requestAccountSwitch, { profile: "spare" });
     expect(await w.row(w.ids.convs[0])).toMatchObject({ claude_profile: "claude-go" });
     expect((await w.row(w.ids.convs[0])).cc_account).toBeUndefined();
   });
