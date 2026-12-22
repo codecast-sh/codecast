@@ -54,7 +54,7 @@ describe("TelemetryOptOutSection", () => {
   test("off by default, and says what stays on", async () => {
     const m = await mount(undefined);
     expect(m.sw().getAttribute("aria-checked")).toBe("false");
-    expect(m.container.textContent).toContain("Deletes your stored replays, error reports and daemon logs. Sync and heartbeats stay on.");
+    expect(m.container.textContent).toContain("Deletes your stored replays, error reports and daemon logs. Sync, heartbeats and what the product needs to work stay on.");
     await m.unmount();
   });
 

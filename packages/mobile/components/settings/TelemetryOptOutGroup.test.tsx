@@ -52,7 +52,7 @@ async function mount() {
 test('off by default, and the row says what stays on', async () => {
   const rows = await mount();
   expect(rows().map((n) => [n.props.label, n.props.value])).toEqual([['Turn off telemetry', false]]);
-  expect(rows()[0].props.description).toBe('Deletes your stored replays, error reports and daemon logs. Sync and heartbeats stay on.');
+  expect(rows()[0].props.description).toBe('Deletes your stored replays, error reports and daemon logs. Sync, heartbeats and what the product needs to work stay on.');
 });
 
 test('turning it on asks first, naming what is deleted, and only the delete button writes', async () => {

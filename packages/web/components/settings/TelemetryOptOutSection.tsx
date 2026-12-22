@@ -16,7 +16,7 @@ export function TelemetryOptOutSection() {
   const label = t("Turn off telemetry");
   return (
     <SettingsSection title={t("Privacy")} icon={ShieldOff}>
-      <SettingsRow label={label} description={t("Deletes your stored replays, error reports and daemon logs. Sync and heartbeats stay on.")}>
+      <SettingsRow label={label} description={t("Deletes your stored replays, error reports and daemon logs. Sync, heartbeats and what the product needs to work stay on.")}>
         <ConsequentialSwitch
           on={on}
           ledger={telemetryOptOutLedger()}

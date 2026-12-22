@@ -10,7 +10,7 @@ export function telemetryOptOutLedger(): SwitchLedger {
     figures: [],
     rows: [
       { k: "Deletes", v: "Stored replays, error reports and daemon logs", tone: "warn" },
-      { k: "Stays on", v: "Sync, heartbeats and what the product needs" },
+      { k: "Stays on", v: "Sync, heartbeats and what the product needs to work" },
     ],
     stop: "Turn it off here",
     confirm: "Turn off and delete",

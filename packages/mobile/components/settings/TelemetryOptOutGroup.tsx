@@ -14,11 +14,11 @@ export function TelemetryOptOutGroup() {
     <SettingsGroup title="Privacy">
       <ToggleRow
         label="Turn off telemetry"
-        description="Deletes your stored replays, error reports and daemon logs. Sync and heartbeats stay on."
+        description="Deletes your stored replays, error reports and daemon logs. Sync, heartbeats and what the product needs to work stay on."
         value={on}
         onValueChange={(next) => {
           if (!next) return set(false);
-          appAlert('Turn off telemetry?', 'Deletes your stored replays, error reports and daemon logs. Sync and heartbeats stay on. This can\'t be undone.', [
+          appAlert('Turn off telemetry?', 'Deletes your stored replays, error reports and daemon logs. Sync, heartbeats and what the product needs to work stay on. This can\'t be undone.', [
             { text: 'Not now', style: 'cancel' },
             { text: 'Turn off and delete', style: 'destructive', onPress: () => set(true) },
           ]);
