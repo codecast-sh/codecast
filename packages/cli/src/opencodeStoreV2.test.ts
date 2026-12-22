@@ -620,6 +620,12 @@ describe("which failures show, and how often", () => {
     expect(sent).toEqual(["msg_tu:go", "msg_f1:half an answ", `msg_f1_failed:${shown(limit.message)}`]);
   });
 
+  test("a turn the person stopped keeps its output and shows no failure", () => {
+    const stopped = { type: "aborted", message: "Step interrupted" };
+    const sent = turn([assistant(1, { error: stopped }), { id: "msg_fi", type: "idle", seq: 2, data: { outcome: "interrupted", time: { created: 5 } } }], [["msg_f1", "half an answ"]]);
+    expect(sent).toEqual(["msg_tu:go", "msg_f1:half an answ"]);
+  });
+
   test("partial output that is retried afterwards shows no failure", () => {
     const sent = turn([assistant(1, { error: limit }), assistant(2, {})], [["msg_f1", "half"], ["msg_f2", "whole"]]);
     expect(sent).toEqual(["msg_tu:go", "msg_f1:half", "msg_f2:whole"]);

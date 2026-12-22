@@ -271,7 +271,8 @@ export function convertV2Rows(
         // The parser shows an error only for a message with nothing else to show, so the failure of a message that
         // got as far as writing output is its own message after it.
         push(row.id, info, bodies);
-        pending = banner(`${row.id}_failed`, millis(data.time?.completed) ?? created, failed);
+        // A person who stopped the turn sees the output end there, as in 1.x: that is no failure to report.
+        if (failed.name !== "aborted") pending = banner(`${row.id}_failed`, millis(data.time?.completed) ?? created, failed);
       } else {
         pending = { id: row.id, info };
       }
