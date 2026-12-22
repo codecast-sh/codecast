@@ -1,6 +1,6 @@
 import { parseCursorChatData } from '../cursorChatParser.js';
 import type { TranscriptEmissionObserver } from '../parser.js';
-import { assembleOpencodeRows, type SessionRow } from '../opencodeTranscriptAssembly.js';
+import { OpencodeStoreUnreadableError, readOpencodeSession, warnUnreadableOpencodeStore } from '../opencodeStorageQuery.js';
 import { OPENCODE_SESSION_ID_RE } from '../resumeCommand.js';
 import { INGEST_MAX_BYTES } from './ingestTypes.js';
 import { antigravityCwdFromWorkspaceUris } from '../antigravityPaths.js';
@@ -37,19 +37,13 @@ export async function readOpencodeIngest(file: string, sessionId: string) {
   const db = await open(file);
   try {
     db.exec('BEGIN');
-    const session = db.query('SELECT id,directory,title,version,project_id,slug,time_created,time_updated FROM session WHERE id = ?').get(sessionId) as SessionRow | undefined;
-    if (!session) return {content:'',sessionExists:false};
-    let bytes = 0;
-    for (const table of ['message','part']) {
-      const size = db.query(`SELECT count(*) AS rows,coalesce(sum(length(CAST(data AS BLOB))),0) AS bytes FROM ${table} WHERE session_id = ?`).get(sessionId);
-      bytes += size.bytes;
-      if (size.rows > 100_000 || bytes > INGEST_MAX_BYTES) throw new Error('Opencode rows resource limit');
-    }
-    const messages = db.query('SELECT id,data FROM message WHERE session_id = ? ORDER BY time_created,id').all(sessionId);
-    const parts = db.query('SELECT message_id,id,data FROM part WHERE session_id = ? ORDER BY message_id,id').all(sessionId);
-    const columns = new Set(db.query('PRAGMA table_info(session)').all().map(row=>row.name));
-    const lineage = columns.has('parent_id') && columns.has('agent') ? db.query('SELECT parent_id,agent FROM session WHERE id = ?').get(sessionId) : undefined;
-    return {sessionExists:true,content:assembleOpencodeRows(session,messages,parts,true) ?? '',cwd:session.directory ?? undefined,parentSessionId:lineage?.parent_id && OPENCODE_SESSION_ID_RE.test(lineage.parent_id) ? lineage.parent_id : undefined,agentName:lineage?.agent ?? undefined};
+    // Either generation's tables, one transaction: a file with neither throws, because a store this reader cannot read
+    // is not a store without the session (the caller drops what it synced on sessionExists false).
+    let read;
+    try { read = readOpencodeSession(db,sessionId,{dbPath:file,strict:true,limits:{rows:100_000,bytes:INGEST_MAX_BYTES}}); }
+    catch (error) { if (error instanceof OpencodeStoreUnreadableError) warnUnreadableOpencodeStore(file); throw error; }
+    if (!read) return {content:'',sessionExists:false};
+    return {sessionExists:true,storeSource:read.source,content:read.content ?? '',cwd:read.directory ?? undefined,parentSessionId:read.parentId && OPENCODE_SESSION_ID_RE.test(read.parentId) ? read.parentId : undefined,agentName:read.agent ?? undefined};
   } finally { db.close(); }
 }
 /**
