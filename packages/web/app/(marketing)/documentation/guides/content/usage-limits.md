@@ -118,4 +118,4 @@ createServer((req, res) => {
 }).listen(8787, "127.0.0.1");
 ```
 
-If a profile has its own usage key (`cast usage key set`), that built-in reader is used. The source is listed as not used, `cast usage source add` and `ls` say so, and the daemon never asks it, so its key is not sent anywhere. The same goes for a source whose profile or agent no longer exists. Without one, the source's reading replaces the profile's "no usage key set" row. A source for an agent or profile that no longer exists is still listed, with the reason, until you remove it with `cast usage source rm`.
+If a profile has its own usage key (`cast usage key set`), that built-in reader is used. The source is listed as not used, `cast usage source add` and `ls` say so, and the daemon never asks it, so its key is not sent anywhere. If the profile has no usage key, the source's reading replaces its "no usage key set" row. The daemon also never asks a source whose agent or profile no longer exists. That source is still listed, with the reason, until you remove it with `cast usage source rm`.
