@@ -43,7 +43,7 @@ export function SheetPreview({ url, name, size, height = 448, actions, failure }
   const retry = () => setAttempt((n) => n + 1);
   /** A failed read, in the caller's own style or as one line with `actions`. */
   const failed = (f: SheetPreviewFailure) => {
-    const message = failureText(t, f.code);
+    const message = failureText(t, f);
     if (failure) return <>{failure({ failure: f, message, retry })}</>;
     return (
       <div className="flex items-center gap-3 px-3 py-2 text-xs text-sol-text-dim" role="status">

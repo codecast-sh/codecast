@@ -1,7 +1,9 @@
 // Which files the spreadsheet preview opens. It imports only the plain
 // numbers in limits.ts on purpose: callers in the main bundle ask this before
 // they load the reader, and asking must not pull the reader in.
+import { formatFileSize } from "@codecast/shared/files";
 import { SHEET_PREVIEW_MAX_FILE_BYTES } from "./limits";
+import type { SheetPreviewFailure } from "./parse";
 
 export function isWorkbookName(name: string): boolean {
   return /\.xlsx$/i.test(name);
@@ -20,12 +22,12 @@ export function isSheetPreviewable(name: string, mediaType?: string, size?: numb
   return delimited && !(size !== undefined && size > SHEET_PREVIEW_MAX_FILE_BYTES);
 }
 
-type Translate = (message: string) => string;
+type Translate = (message: string, values?: Record<string, string>) => string;
 
 /** What a failed preview says, by what went wrong; the file's own words never reach the screen. */
-export function failureText(t: Translate, code: "encrypted" | "too-large" | "timeout" | "invalid"): string {
+export function failureText(t: Translate, { code, limitBytes }: Pick<SheetPreviewFailure, "code" | "limitBytes">): string {
   if (code === "encrypted") return t("This workbook is password protected");
-  if (code === "too-large") return t("Too large to preview");
+  if (code === "too-large") return limitBytes ? t("Too large to preview (over {size})", { size: formatFileSize(limitBytes) }) : t("Too large to preview");
   if (code === "timeout") return t("Took too long to open");
   return t("Can't read this file");
 }

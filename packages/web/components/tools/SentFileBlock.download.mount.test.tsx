@@ -62,3 +62,16 @@ test("pressing Download reports the file and the conversation it left", async ()
   expect(saved).toEqual(["report.pdf"]);
   act(() => root.unmount());
 });
+
+test("a spreadsheet too large to preview says the limit, and the card has one Download", async () => {
+  const { LazySheetPreview } = await import("../sheetPreview/LazySheetPreview");
+  await import("../sheetPreview/SheetPreview");
+  expect(LazySheetPreview).toBeDefined();
+  const root = createRoot(document.getElementById("root")!);
+  const file = { name: "export.xlsx", media_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 42_000_000, storage_id: "st_1", tool_use_id: "toolu_1", display: "render" as const };
+  await act(async () => root.render(<SentFileBlock files={[file]} />));
+  await act(async () => void (await new Promise((done) => setTimeout(done, 20))));
+  expect(document.body.textContent).toContain("Too large to preview (over 10 MB)");
+  expect([...document.querySelectorAll("button")].filter((b) => b.textContent === "Download")).toHaveLength(1);
+  act(() => root.unmount());
+});

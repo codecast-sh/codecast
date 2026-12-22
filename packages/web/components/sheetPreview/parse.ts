@@ -38,8 +38,11 @@ export type SheetPreviewTab = {
 /** `omittedSheets` counts the sheets left out because the workbook has more than a preview keeps. */
 export type SheetPreviewData = { tabs: SheetPreviewTab[]; omittedSheets: number };
 
-/** Why a preview failed, in words a person can act on. `code` tells a file we refused from one we could not read. */
-export type SheetPreviewFailure = { message: string; code: "encrypted" | "too-large" | "timeout" | "invalid" };
+/**
+ * Why a preview failed, in words a person can act on. `code` tells a file we refused from one we could not read.
+ * `limitBytes` is the file size it went past; a file can also be too large in what it unpacks to, which names none.
+ */
+export type SheetPreviewFailure = { message: string; code: "encrypted" | "too-large" | "timeout" | "invalid"; limitBytes?: number };
 
 export function isDelimitedName(name: string): boolean {
   return /\.(csv|tsv|txt)$/i.test(name);

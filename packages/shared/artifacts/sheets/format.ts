@@ -193,7 +193,8 @@ function formatCoded(v: number, code: string): string {
   const n = useAbs ? Math.abs(v) : v;
   // A section with no digit placeholder is plain text: it shows as written.
   if (!/[0#?]/.test(bare) && !/[ymdhs]/i.test(bare)) return strip(section);
-  if (/[ymdhs]/i.test(bare) && !/[0#]/.test(bare)) return formatDateCode(n, section);
+  // Zeros after seconds are parts of a second (mm:ss.0), not a number.
+  if (/[ymdhs]/i.test(bare) && !/[0#]/.test(bare.replace(SECOND_PARTS, "s"))) return formatDateCode(n, section);
   // A ? holds a digit's place when there is none to show, as # does.
   section = section.replace(/"[^"]*"|\\.|\?/g, (m) => (m === "?" ? "#" : m));
   const literalPrefix = section.match(/^(?:"[^"]*"|\\.|[^0#.,%"\\])*/)?.[0] ?? "";
@@ -255,11 +256,18 @@ function strip(s: string): string {
   return s.replace(/"/g, "").replace(/\\(.)/g, "$1");
 }
 
+/** Seconds with decimals in a date code: ss.0, s.000, [ss].00. */
+const SECOND_PARTS = /s\]?\.0+/gi;
+
 function formatDateCode(serial: number, code: string): string {
+  const parts = clampDp((code.replace(/"[^"]*"|\\./g, "").match(SECOND_PARTS)?.[0].split(".")[1] ?? "").length);
+  // The parts are rounded, so the seconds are read from the rounded time: 28.96 with one place is 29.0.
+  const ticks = parts ? Math.round(serial * 86400 * 10 ** parts) : 0;
+  if (parts) serial = Math.floor(ticks / 10 ** parts) / 86400;
   const d = serialToDate(serial);
   const ampm = /AM\/PM/i.test(code);
   // [h], [mm], [ss]: elapsed time that keeps counting past a day (a 29:45 timesheet total).
-  const tokens = code.match(/"[^"]*"|\\.|_.|\*.|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|AM\/PM|./gi) ?? [];
+  const tokens = code.match(/"[^"]*"|\\.|_.|\*.|\[h+\]|\[m+\]|\[s+\]|yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|\.0+|AM\/PM|./gi) ?? [];
   let out = "";
   let lastWasHour = false;
   for (let i = 0; i < tokens.length; i++) {
@@ -292,6 +300,7 @@ function formatDateCode(serial: number, code: string): string {
       out += lower === "hh" ? String(h).padStart(2, "0") : String(h);
     } else if (lower === "ss") out += String(d.s).padStart(2, "0");
     else if (lower === "s") out += String(d.s);
+    else if (parts && /^\.0+$/.test(t)) out += `.${String(ticks % 10 ** parts).padStart(parts, "0")}`;
     else if (lower === "am/pm") out += d.h < 12 ? "AM" : "PM";
     else out += t;
     if (/^\[?h+\]?$/.test(lower)) lastWasHour = true;

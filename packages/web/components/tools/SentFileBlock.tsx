@@ -168,7 +168,7 @@ const FileCard = memo(function FileCard({ file, soloFile }: { file: SentFileData
       {open && url && asSheet && (
         <div className="border-t border-sol-border bg-sol-bg-alt">
           <Suspense fallback={null}>
-            <LazySheetPreview url={url} name={file.name} size={file.size} height={448} actions={<DownloadButton url={url} name={file.name} />} />
+            <LazySheetPreview url={url} name={file.name} size={file.size} height={448} />
           </Suspense>
         </div>
       )}

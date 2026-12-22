@@ -23,8 +23,8 @@ mock.module("./useSheetPreview", () => ({ useSheetPreview: () => (failed ? { sta
 beforeAll(async () => {
   const { JSDOM } = await import("jsdom");
   dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh", pretendToBeVisual: true });
-  for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "getSelection"]) {
-    Object.defineProperty(globalThis, key, { value: key === "getSelection" ? dom.window.getSelection.bind(dom.window) : (dom.window as any)[key], configurable: true, writable: true });
+  for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "KeyboardEvent", "MouseEvent", "MutationObserver", "getComputedStyle", "getSelection"]) {
+    Object.defineProperty(globalThis, key, { value: key.startsWith("get") ? (dom.window as any)[key].bind(dom.window) : (dom.window as any)[key], configurable: true, writable: true });
   }
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   (globalThis as any).ResizeObserver = class { observe() {} disconnect() {} unobserve() {} };
@@ -222,15 +222,86 @@ test("the count of sheets not shown says one sheet and many sheets", () => {
 });
 
 test("a parse that ran out of time says so, and a file that is too big says that", () => {
-  const text = (code: import("./parse").SheetPreviewFailure["code"]) => {
-    failed = { message: "x", code };
+  const text = (code: import("./parse").SheetPreviewFailure["code"], limitBytes?: number) => {
+    failed = { message: "x", code, limitBytes };
     mount(<SheetPreview url="https://example.com/a.xlsx" name="a.xlsx" />);
     failed = null;
     return document.body.textContent ?? "";
   };
   expect(text("timeout")).toContain("Took too long to open");
   expect(text("timeout")).not.toContain("Too large to preview");
+  expect(text("too-large", 10 * 1024 * 1024)).toContain("Too large to preview (over 10 MB)");
+  // Too large in what it unpacks to: the file itself is under the limit, so the limit is not what to name.
   expect(text("too-large")).toContain("Too large to preview");
+  expect(text("too-large")).not.toContain("over");
+});
+
+const over = (el: Element) => act(() => void el.dispatchEvent(new (window as any).MouseEvent("pointerover", { bubbles: true })));
+/** jsdom lays nothing out: what a cell or the scroller measures is what the test says. */
+const measures = (el: Element, sizes: Record<string, number>) => {
+  for (const [k, v] of Object.entries(sizes)) Object.defineProperty(el, k, { value: v, configurable: true, writable: true });
+};
+
+test("a cell cut short says its whole value on hover, a cell that fits says nothing", () => {
+  mount(<SheetPreviewGrid tab={tab({ rows: [["12/31/2027", "short", "z".repeat(3_000)]], totalRows: 1 })} height={300} />);
+  measures(cellAt(1, 1), { scrollWidth: 90, clientWidth: 60 });
+  measures(cellAt(1, 2), { scrollWidth: 60, clientWidth: 60 });
+  for (const c of [1, 2, 3]) over(cellAt(1, c));
+  expect(cellAt(1, 1).title).toBe("12/31/2027");
+  expect(cellAt(1, 2).hasAttribute("title")).toBe(false);
+  expect(cellAt(1, 3).title).toBe("z".repeat(3_000));
+  // The column grew: the same cell fits now and stops saying it.
+  measures(cellAt(1, 1), { clientWidth: 90 });
+  over(cellAt(1, 1));
+  expect(cellAt(1, 1).hasAttribute("title")).toBe(false);
+});
+
+test("the right edge is marked while columns continue past it, and not at the end", async () => {
+  mount(<SheetPreviewGrid tab={tab()} height={300} />);
+  const scroll = document.querySelector(".sheet-preview-scroll")!;
+  const frame = document.querySelector(".sheet-preview-frame")!;
+  expect(frame.hasAttribute("data-more-right")).toBe(false);
+  const scrollTo = async (left: number) => {
+    measures(scroll, { scrollWidth: 340, clientWidth: 200, scrollLeft: left });
+    scroll.dispatchEvent(new (window as any).Event("scroll", { bubbles: true }));
+    await act(async () => void (await new Promise((done) => setTimeout(done, 5))));
+  };
+  await scrollTo(0);
+  expect(frame.hasAttribute("data-more-right")).toBe(true);
+  await scrollTo(140);
+  expect(frame.hasAttribute("data-more-right")).toBe(false);
+});
+
+test("a sheet a few px wider than its card is fitted to it, a wider one scrolls at the widths the file set", () => {
+  // Three 104 px columns and a 24 px row number: 336 px.
+  const widthIn = (card: number) => {
+    const proto = dom.window.HTMLElement.prototype;
+    Object.defineProperty(proto, "clientWidth", { get: () => card, configurable: true });
+    mount(<SheetPreviewGrid tab={tab()} height={300} />);
+    delete (proto as any).clientWidth;
+    return parseInt((document.querySelector("table") as HTMLElement).style.width, 10);
+  };
+  expect([330, 331].map(widthIn)).toEqual([330, 331]);
+  expect(widthIn(336)).toBe(336);
+  expect(widthIn(400)).toBe(336);
+  expect(widthIn(300)).toBe(336);
+});
+
+test("text that does not read on its fill takes the page's color, and is asked again when the theme changes", async () => {
+  const root = document.documentElement;
+  const theme = (vars: Record<string, string>) => { for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v); };
+  theme({ "--sol-bg": "#20252e", "--sol-magenta": "#c896b8", "--sol-green": "#a3be8c", "--sol-blue": "#81a1c1" });
+  const looks = [{ fill: "magenta", color: "magenta" }, { fill: "green", color: "green" }, { color: "magenta" }, { fill: "blue" }] as const;
+  mount(<SheetPreviewGrid tab={tab({ rows: [["Item", "On track", "plain", "site"]], totalRows: 1, totalCols: 4, looks: [...looks], lookRows: [Uint16Array.of(1, 2, 3, 4)], links: [{ col: 4, row: 1, href: "https://example.com" }] })} height={300} />);
+  const colorAt = (c: number) => cellAt(1, c).style.color;
+  // The fill stays either way.
+  expect(cellAt(1, 1).style.backgroundImage).toContain("--sol-magenta");
+  expect([1, 2, 3].map(colorAt)).toEqual(["", "var(--sol-green)", "var(--sol-magenta)"]);
+  expect(document.querySelector("td a")!.getAttribute("style")).toContain("inherit");
+  await act(async () => { theme({ "--sol-magenta": "#ffe0f4", "--sol-green": "#4a6a3a", "--sol-blue": "#e0f0ff" }); });
+  expect([1, 2, 3].map(colorAt)).toEqual(["var(--sol-magenta)", "", "var(--sol-magenta)"]);
+  expect(document.querySelector("td a")!.getAttribute("style") ?? "").not.toContain("inherit");
+  root.removeAttribute("style");
 });
 
 test("a cut-off sheet carries the caller's way to the whole file beside what it says is missing", () => {

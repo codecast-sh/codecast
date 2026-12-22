@@ -13,7 +13,7 @@ export type SheetPreviewState =
   | { status: "ready"; data: SheetPreviewData }
   | { status: "failed"; failure: SheetPreviewFailure };
 
-const tooLarge = (): SheetPreviewFailure => ({ message: "Too large to preview", code: "too-large" });
+const tooLarge = (): SheetPreviewFailure => ({ message: "Too large to preview", code: "too-large", limitBytes: SHEET_PREVIEW_MAX_FILE_BYTES });
 const tookTooLong = (): SheetPreviewFailure => ({ message: "Took too long to open", code: "timeout" });
 
 /** The body of a response, read up to the cap; null when it is longer than that. `onChunk` hears of every piece that arrives. */
