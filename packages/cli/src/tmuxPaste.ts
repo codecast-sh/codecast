@@ -10,7 +10,15 @@ import * as fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import * as os from "node:os";
 import * as path from "node:path";
+import { shellQuote } from "./shellQuote.js";
 import { targetSession, withTmuxSession } from "./tmuxRoute.js";
+
+// Only for fresh agent panes. Keep the login shell's functions and exports.
+// Shells expand aliases while parsing the entire line, so defer parsing the
+// launch until after unalias. Quote it as one argument to avoid expanding twice.
+export function agentLaunchLine(command: string): string {
+  return `\\unalias -a 2>/dev/null || true; \\eval ${shellQuote(command)}`;
+}
 
 /**
  * Literal text as the argument of `send-keys -l`.
