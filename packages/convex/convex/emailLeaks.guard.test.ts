@@ -193,6 +193,13 @@ Object.assign(PROBES, {
   anyParameter: `${HEAD}const show = (u: any) => u;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn show(user);\n} });\n`,
   anyParameterSpread: `${HEAD}const copy = (u: any) => ({ ...u });\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn copy(user);\n} });\n`,
   anyParameterStore: `${HEAD}declare const sink: any;\nconst keep = (u: any) => { sink.push(u); return 1; };\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn keep(user);\n} });\n`,
+  idField: fn('const scope = { who: await ctx.db.get(args.id), n: 1 };\nreturn makeThing({ id: scope._id });'),
+  indexedType: fn('const tell = async (from: Doc<"users">["_id"]) => { await enqueueIt(from); };\nawait tell(args.id as any);\nreturn 1;'),
+  indexedTypeRow: fn('const tell = async (from: Doc<"users">) => { await enqueueIt(from); };\nawait tell(await ctx.db.get(args.id) as any);\nreturn 1;'),
+  destructuredScalar: fn('const scope = { people: await ctx.db.query("users").collect(), ids: [1] };\nconst { ids } = scope;\nreturn makeThing({ ids });'),
+  destructuredRows: fn('const scope = { people: await ctx.db.query("users").collect(), ids: [1] };\nconst { people } = scope;\nreturn makeThing({ people });'),
+  annotatedHelper: fn('const armed = async (): Promise<Doc<"tasks">[]> => (args.id ? [] : mystery(ctx).collect());\nreturn [...(await armed())];'),
+  annotatedHelperUsers: fn('const armed = async (): Promise<Doc<"users">[]> => (args.id ? [] : mystery(ctx).collect());\nreturn [...(await armed())];'),
   typedParameter: `${HEAD}const show = (u: Doc<"users">) => ({ name: u.name });\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn show(user);\n} });\n`,
   rowIntoNew: fn("const user = await ctx.db.get(args.id);\nreturn new Response(user as any);"),
   rowIntoMethod: fn("const user = await ctx.db.get(args.id);\nreturn (await fetch('x', { body: user as any })).ok;"),
@@ -387,9 +394,12 @@ test("what reached another person, another person's machine or a connected produ
     "issueSync.ts:providerAssignee", // sent to the connected tracker to find the person: an exception
     "issueSync.ts:taskPushContext",
     "issueSync.ts:newTaskPushContext",
-    "http.ts:(top level)", // /cli/search and /cli/feed answer with what the namer gives the caller
-    "accountSwitch.ts:recoveryDecision", // the switch notice names the logins to the device's owner only
-    "lineTrial.ts:trialQuota", // the trial's login goes to the person who turned the trial on only
+    "orgProposals.ts:get", // enrichAuthor's name falls back to the address
+    "orgProposals.ts:readProposal",
+    "conversations.ts:searchForCLI", // the rows /cli/search answers with carry owner_email and author_email
+    "conversations.ts:feedForCLI", // the rows /cli/feed answers with carry them too
+    "accountSwitch.ts:recoveryDecision", // the switch notice names the device owner's login to every owner of the session
+    "lineTrial.ts:trialQuota", // the trial page and the stored hold text name the trial owner's login
   ];
   for (const unit of closed) expect({ unit, kind: ALLOWED.get(unit)?.kind }).not.toEqual({ unit, kind: "next" });
   for (const unit of closed) expect({ unit, listed: ALLOWED.has(unit) }).toEqual({ unit, listed: true });
@@ -427,6 +437,20 @@ test("a users row into a call the scan cannot follow is unresolved, and a call i
   expect(kinds("rowIntoNew")).toEqual(["unresolved"]);
   expect(kinds("rowIntoMethod")).toEqual(["unresolved"]);
   expect(kinds("harmlessCalls")).toEqual([]);
+});
+
+test("an id is no row, a type that indexes a row is no row, and a held member and a helper's declared type say what they are", () => {
+  // The id of a holder's row is an id: it goes into a call without making the call a row's.
+  expect(kinds("idField")).toEqual([]);
+  // Doc<"users">["_id"] is one field of a row. A parameter typed as the row itself is a row.
+  expect(kinds("indexedType")).toEqual([]);
+  expect(kinds("indexedTypeRow")).toEqual(["unresolved"]);
+  // A member picked out of an object spelled out here is what that member is.
+  expect(kinds("destructuredScalar")).toEqual([]);
+  expect(kinds("destructuredRows")).toEqual(["unresolved"]);
+  // A helper that declares what it hands back is taken at its word, for users as for any other table.
+  expect(kinds("annotatedHelper")).toEqual([]);
+  expect(kinds("annotatedHelperUsers")).toEqual(["return", "spread"]);
 });
 
 test("a concat, allSettled, an alias of ctx.db, a registration without handler and a namespace import are followed", () => {

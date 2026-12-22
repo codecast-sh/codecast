@@ -177,6 +177,7 @@ export function tablesInType(node: ts.TypeNode | undefined, ctor: "Id" | "Doc", 
   };
   const found: Tables[] = [];
   const walk = (n: ts.Node) => {
+    if (ts.isIndexedAccessTypeNode(n)) return; // Doc<"users">["_id"] is one field of a row, not a row
     if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && n.typeName.text === ctor && n.typeArguments?.[0]) found.push(literals(n.typeArguments[0], 0));
     ts.forEachChild(n, walk);
   };
