@@ -213,6 +213,19 @@ test("a title or description Jira said while the task held its own is still Jira
   expect((await row()).title).toBe("ENG-7 (restricted in Jira)");
 });
 
+test("a title that Jira holds only because we wrote it is the person's: a level later leaves it", async () => {
+  const { w, a, task, row, away } = await home();
+  await away();
+  await edit(w, a, task._id, "title", "Mine");
+  await push(w, task._id, ["title"]);
+  tick();
+  await w.apply(a.source, open({ summary: "Mine" }));
+  expect((await row()).title).toBe("Mine");
+  tick();
+  await w.apply(a.source, secret({ summary: "Mine" }));
+  expect((await row()).title).toBe("Mine");
+});
+
 /* ---------------- every send goes through taskMaySync ---------------- */
 
 test("a push of fields is not sent from a task filed elsewhere, and is sent from one filed in the source's workspace", async () => {

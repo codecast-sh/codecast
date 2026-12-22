@@ -189,6 +189,9 @@ async function run(seed: number, steps: number) {
     count("f: first reads of a start in another status checked");
   }
   const snapshots: Jira[] = [{ ...j, labels: [...j.labels] }];
+  // The titles and descriptions of Jira's that the task held at the end of a step: a person who undoes an edit puts back one of these. A text the
+  // task never held (Jira had it while the issue was restricted, or between two reads) is one nobody here could have typed back from the task.
+  const taken = new Set<string>();
   const row = () => w.task(id);
   const asUser = w.t.withIdentity({ subject: `${a.user}|s` });
   const importJobs = async () => (await w.t.run(async (ctx: any) => await ctx.db.system.query("_scheduled_functions").collect())).filter((f: any) => f.name.includes("importSource") && f.state.kind === "pending");
@@ -269,6 +272,7 @@ async function run(seed: number, steps: number) {
 
   const check = async (step: number, op: string) => {
     const task = await row();
+    for (const text of [task.title, task.description]) if (jiraTokens.has(text)) taken.add(text);
     // The tables a task's content reaches. The records Convex keeps of a scheduled job's arguments are not here: they are the system's own
     // and expire by themselves (issue-sync.md S14, "Not reached").
     const dump = await everywhere(w, id);
@@ -312,7 +316,7 @@ async function run(seed: number, steps: number) {
       else if (which === 0 || which === 1) {
         const [field, key] = which === 0 ? (["title", "summary"] as const) : (["description", "description"] as const);
         // Now and then, while the task is not held, a person puts back a text Jira had earlier (an undo): it is Jira's whoever typed it last, and goes with a level.
-        const earlier = snapshots.map((x) => x[key]).filter((x) => jiraTokens.has(x));
+        const earlier = [...taken].filter((x) => x.startsWith(which === 0 ? "jt" : "jd"));
         const back = earlier.length > 0 && !modelRestricted && r.chance(0.35) ? earlier[r.below(earlier.length)] : undefined;
         const t = back ?? ptoken(which === 0 ? "t" : "d");
         await edit(field, t);

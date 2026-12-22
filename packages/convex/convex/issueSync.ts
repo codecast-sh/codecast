@@ -706,7 +706,7 @@ async function updateTaskFromIssue(
 
   const external = {
     ...externalFor(issue, source, now, task.external),
-    ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels }, task.labels ?? [], { title: held.includes("title") ? issue.title : undefined, description: held.includes("description") ? issue.description : undefined })),
+    ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels }, task.labels ?? [], { title: held.includes("title") && issue.title !== task.title ? issue.title : undefined, description: held.includes("description") && issue.description !== task.description ? issue.description : undefined })),
   };
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
     // The clock of the newest read moves though nothing changed, or an older read that lands later would not be known for one.
