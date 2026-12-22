@@ -130,6 +130,16 @@ describe("the id OpenCode 2.x knows for an id codecast holds", () => {
     db.close();
   });
 
+  test("a summary only 1.x holds whose parent is an ordinary 2.x message, not a compaction: only 1.x holds it, and it is not the compaction's summary", () => {
+    const { db } = upgraded();
+    // msg_p2 is a user message in 2.x. A summary built on it, typed in 1.x after the import, is no compaction's summary.
+    v1Row(db, "msg_late", 8100, { role: "assistant", parentID: "msg_p2", summary: true }, "late reply");
+    expect(ref(db, "msg_late")).toEqual({ kind: "v1-only" });
+    // the same shape with a compaction for a parent is the folded summary
+    expect(ref(db, "msg_cs")).toEqual({ kind: "compaction", id: "msg_cu" });
+    db.close();
+  });
+
   test("an id neither set holds, another session's id, and a banner of a message 2.x does not hold: unknown or v1-only, never a guess", () => {
     const { db } = upgraded();
     expect(ref(db, "msg_nope")).toEqual({ kind: "unknown" });
