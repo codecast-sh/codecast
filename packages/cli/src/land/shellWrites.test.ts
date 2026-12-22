@@ -100,6 +100,17 @@ describe("the programs a command runs", () => {
     expect(runs("bun install --frozen-lockfile; npm ci; bun pm ls")).toEqual([]);
     expect(runs("bun add zod --cwd web")[0]).toStartWith("tool");
   });
+  test("a write whose target only the shell works out, where its path is written out to", () => {
+    const at = (cmd: string) => programRuns(cmd, W, "/home/me").map((r) => `${r.script} ${r.dir}`);
+    expect(at("sed -i 's/a/b/' src/*.ts")).toEqual([`sed ${W}/src`]);
+    expect(at("cd /tmp && sed -i 's/a/b/' /work/app/src/*.ts; cp a.ts /work/app/lib")).toEqual([`sed ${W}/src`, `cp ${W}/lib`]);
+    expect(at("cd $(git rev-parse --show-toplevel) && echo 1 > a.ts")).toEqual([`echo ${W}`]);
+    // Scratch space, a read and a removal are no file of the checkout's to name.
+    expect(at('echo 1 > "$TMPDIR/$f"; cd $TMPDIR && echo 2 > b; grep -n x src/*.ts; rm -f src/*.js; sed -n 1p src/*.ts; find src -name "*.ts" -exec grep -l x {} +; tar -tf a.tgz; curl -s "$URL"')).toEqual([]);
+  });
+  test("a write inside a loop or a branch is read past the word before it", () => {
+    expect(writes("for f in 1 2; do sed -i 's/a/b/' x.ts; done; if true; then echo hi > y.ts; fi")).toEqual([`${W}:x.ts`, `${W}:y.ts`]);
+  });
   test("any other tool that may write, inside a loop or a nested shell too", () => {
     expect(runs("bun test -u; RATCHET_WRITE=prune bun test r.test.ts; cargo fmt; make gen; npx convex codegen; cast flow edit change add lint; git apply x.patch"))
       .toEqual(["bun", "bun", "cargo", "make", "convex", "cast", "git"].map((t) => `tool ${W} ${t}`));
