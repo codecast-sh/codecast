@@ -4,7 +4,7 @@
 import ts from "typescript";
 import { join } from "node:path";
 import { ROOT, Tree, type Source, type Tables, tablesInType, unionOf, unwrap, validatorTable } from "./emailLeaks.tree.testkit";
-import { type Def, type Seed, type V, ADDERS, ASSIGNMENTS, CALLBACK_METHODS, COPIERS, DB_ONLY, DB_READERS, HARMLESS_CONSTRUCTORS, HARMLESS_FUNCTIONS, HARMLESS_OBJECTS, KNOWN_ID_SOURCES, KNOWN_METHODS, LIST_KEEPERS, MAX_DEPTH, PREDICATE_METHODS, QUERY_METHODS, STRING_METHODS, fnOf, isFunctionLiteral, isFunctionNode, hold, joinV, literalHandler, paramTakesRow, rank, registrationOf, returnsOf, rootIdentifier } from "./emailLeaks.names.testkit";
+import { type Def, type Seed, type V, ADDERS, ASSIGNMENTS, CALLBACK_METHODS, COPIERS, DB_ONLY, DB_READERS, HARMLESS_CONSTRUCTORS, HARMLESS_FUNCTIONS, HARMLESS_OBJECTS, KNOWN_ID_SOURCES, KNOWN_METHODS, LIST_KEEPERS, MAX_DEPTH, PREDICATE_METHODS, QUERY_METHODS, STRING_METHODS, fnOf, isFunctionDecl, isFunctionLiteral, isFunctionNode, hold, joinV, literalHandler, paramTakesRow, rank, registrationOf, returnsOf, rootIdentifier } from "./emailLeaks.names.testkit";
 
 /** The facts of one file's unit (a top-level statement) the analysis reads: definitions by name and the args validators. */
 export class Analysis {
@@ -666,7 +666,7 @@ export class Analysis {
   private leakMemo = new Map<string, boolean>();
   /** Whether a function called with these parameter verdicts hands a row back, spreads or copies one, or passes one to a call the scan cannot follow. */
   private leaksParams(fn: ts.Node, src: Source, seeds: Seed[], depth: number): boolean {
-    if (!ts.isFunctionLike(fn) || !fn.body || this.depth + depth >= MAX_DEPTH + 4) return true;
+    if (!isFunctionDecl(fn) || !fn.body || this.depth + depth >= MAX_DEPTH + 4) return true;
     const key = `${src.path}:${fn.pos}:${seeds.map((s) => s.v + (s.fields ? JSON.stringify([...s.fields]) + s.rest : "")).join(",")}`;
     const known = this.leakMemo.get(key);
     if (known !== undefined) return known;
@@ -732,7 +732,7 @@ export class Analysis {
     const seeds = args.map((a, i): Seed => (rowAt.includes(i) ? this.seedOf(a) : { v: null }));
     // A function of the tree is followed when its own scan sees the row (the parameter is declared as one) or
     // when, called with the row, it hands none back, spreads none and passes none to a call the scan cannot follow.
-    const takes = (fn: ts.Node, src: Source) => ts.isFunctionLike(fn) && (rowAt.every((i) => paramTakesRow(fn, i, src)) || !this.leaksParams(fn, src, seeds, 1));
+    const takes = (fn: ts.Node, src: Source) => isFunctionDecl(fn) && (rowAt.every((i) => paramTakesRow(fn, i, src)) || !this.leaksParams(fn, src, seeds, 1));
     if (ts.isNewExpression(call)) return ts.isIdentifier(callee) && HARMLESS_CONSTRUCTORS.has(callee.text) ? null : "a constructor";
     if (ts.isIdentifier(callee)) {
       if (HARMLESS_FUNCTIONS.has(callee.text)) return null;
