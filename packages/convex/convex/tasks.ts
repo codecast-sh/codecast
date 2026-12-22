@@ -100,6 +100,7 @@ import {
   makePermanent,
 } from "./lib/access";
 import { forbidden, notFound } from "./lib/auth";
+import { reviewVerdictOf } from "./lib/reviewVerdictStamp";
 import { boundSessionsOf, changeSessionOf, claimTaskOwnership, isSessionWorking, type TaskOwnerRef } from "./lib/taskOwner";
 import { changeGuideInputValidator } from "./lib/changeGuideValidator";
 import { runWorkflowOf } from "./lib/runGraph";
@@ -2334,12 +2335,7 @@ export const update = mutation({
     let startedForRole: any | null = null;
     let releasedOwners: TaskOwnerRef[] = [];
     if (args.review_verdict) {
-      updates.review_verdict = {
-        verdict: args.review_verdict,
-        ...(conv ? { by_conversation_id: conv._id } : {}),
-        at: now,
-        ...(args.review_note ? { note: args.review_note } : {}),
-      };
+      updates.review_verdict = await reviewVerdictOf(ctx, args.review_verdict, args.review_note, conv, now);
     }
     // The hold (the-line.md L5): a session is refused; a person moves past it
     // and the note below names the decision.
