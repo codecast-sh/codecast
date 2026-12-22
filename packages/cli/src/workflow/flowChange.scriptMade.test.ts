@@ -207,7 +207,12 @@ const cases: Case[] = [
   ["an install after both sessions' manifest edits leaves the lockfile out", "bun install", ["bun.lock", "package.json", "web/package.json"], ["own.ts", "package.json"], ["bun.lock"], { mine: ["package.json"], theirs: ["web/package.json"] }],
   ["an install after nobody's manifest edit leaves the lockfile out", "bun install", ["bun.lock"], ["own.ts"], ["bun.lock"]],
   ...["bun test -u", "make gen", "cargo fmt", "npx convex codegen"].map((c): Case => [`a file saved while \`${c}\` ran is left out by name`, c, ["__snapshots__/a.snap", "gen/out.txt"], ["own.ts"], ["__snapshots__/a.snap", "gen/out.txt"]]),
-  ...["sleep 4", "grep -rn x .", "bun test"].map((c): Case => [`a file saved while \`${c}\` ran is nothing to name`, c, ["gen/out.txt"], ["own.ts"], []]),
+  // A shell edit whose targets only the shell works out.
+  ...["sed -i 's/a/b/' gen/*.txt", "sed -i '' 's/a/b/' $(grep -rl a gen)", "for f in gen/out.txt; do sed -i 's/a/b/' \"$f\"; done", "find gen -name '*.txt' -exec sed -i 's/a/b/' {} +",
+    "perl -pi -e 's/a/b/' $(grep -rl a gen)", "perl -pi -e 's/a/b/' gen/*.txt", "grep -rl a gen | xargs sed -i 's/a/b/'", "cp -r x/. gen/", "cp x/*.txt gen/", "cp x/out.txt gen", "echo 1 > gen/$f.txt",
+    "bash -c 'sed -i s/a/b/ gen/*'", "tar -xzf gen.tgz"].map((c): Case => [`a file saved while \`${c}\` ran is left out by name`, c, ["gen/out.txt"], ["own.ts"], ["gen/out.txt"]]),
+  ["a file curl was told to write is the session's", "curl -fsSLo gen/out.txt https://example.com/x", ["gen/out.txt"], ["gen/out.txt", "own.ts"], []],
+  ...["sleep 4", "grep -rn x .", "bun test", "cat gen/*.txt > /tmp/$f", "for f in gen/*; do cat $f; done"].map((c): Case => [`a file saved while \`${c}\` ran is nothing to name`, c, ["gen/out.txt"], ["own.ts"], []]),
 ];
 for (const [name, command, wrote, paths, leftOut, by] of cases) test(name, async () => {
   const edits = (rels: string[] = []) => rels.flatMap((rel, k) => edited(`p${k}`, rel));
