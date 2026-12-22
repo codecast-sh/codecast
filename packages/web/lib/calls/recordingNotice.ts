@@ -21,7 +21,7 @@ const NOTICE_POLL_MS = 1_500;
 type Convex = { query?: (ref: any, args: any) => Promise<any>; mutation: (ref: any, args: any) => Promise<any> };
 
 export type OfferedStart =
-  | { kind: "started"; transcriptId: string; announcedIn: string | null }
+  | { kind: "started"; transcriptId: string }
   | { kind: "ask"; question: string }
   | { kind: "failed" };
 
@@ -35,11 +35,11 @@ export type OfferedStart =
 export async function startOfferedRecording(convex: Convex | null, app: string, confirmed = false): Promise<OfferedStart> {
   if (app !== "slack" || confirmed) {
     const id = await startRecording();
-    return id ? { kind: "started", transcriptId: id, announcedIn: null } : { kind: "failed" };
+    return id ? { kind: "started", transcriptId: id } : { kind: "failed" };
   }
   // A lookup that has not answered in LOOKUP_MS is a huddle nobody can be
   // told about: the person is in the huddle now, so ask rather than wait.
-  const huddle: { huddle_id: string; channel_name: string | null } | null = convex?.query
+  const huddle: { huddle_id: string } | null = convex?.query
     ? await within(convex.query(api.slackHuddles.myActiveHuddle, {}).catch(() => null), LOOKUP_MS)
     : null;
   if (!huddle) return { kind: "ask", question: HUDDLE_ASK };
@@ -49,7 +49,7 @@ export async function startOfferedRecording(convex: Convex | null, app: string, 
   // happens to the notice; a notice that did not post shows on the recording
   // itself, so the person can tell the huddle or stop.
   void watchNotice(convex!, id, huddle.huddle_id);
-  return { kind: "started", transcriptId: id, announcedIn: huddle.channel_name };
+  return { kind: "started", transcriptId: id };
 }
 
 /** Announce, then wait for Slack's answer; anything short of "posted" in

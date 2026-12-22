@@ -61,13 +61,13 @@ async function tellableLink(ctx: any, huddle: Doc<"slack_huddles">): Promise<Doc
  *  it and tell it: a connected channel, not ended, with this person in it. */
 export const myActiveHuddle = query({
   args: {},
-  handler: async (ctx): Promise<{ huddle_id: Id<"slack_huddles">; channel_name: string | null } | null> => {
+  handler: async (ctx): Promise<{ huddle_id: Id<"slack_huddles"> } | null> => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return null;
     const huddle = await activeHuddleFor(ctx, userId, Date.now());
     const link = huddle ? await tellableLink(ctx, huddle) : null;
     if (!huddle || !link) return null;
-    return { huddle_id: huddle._id, channel_name: link.slack_channel_name ?? null };
+    return { huddle_id: huddle._id };
   },
 });
 

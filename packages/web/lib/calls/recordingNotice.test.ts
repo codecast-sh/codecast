@@ -35,8 +35,8 @@ beforeEach(() => {
 
 describe("startOfferedRecording for a Slack huddle", () => {
   test("a huddle codecast can tell starts and is announced", async () => {
-    const out = await startOfferedRecording(fakeConvex({ huddle: { huddle_id: "h1", channel_name: "general" } }), "slack");
-    expect(out).toEqual({ kind: "started", transcriptId: "t1", announcedIn: "general" });
+    const out = await startOfferedRecording(fakeConvex({ huddle: { huddle_id: "h1" } }), "slack");
+    expect(out).toEqual({ kind: "started", transcriptId: "t1" });
     expect(starts).toBe(1);
   });
   test("a huddle it cannot find asks and starts nothing", async () => {

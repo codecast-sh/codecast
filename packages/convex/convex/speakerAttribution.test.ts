@@ -456,6 +456,7 @@ describe("runSpeechPipeline", () => {
     const levelsId = await t.run((ctx) => ctx.storage.store(levelsBlob));
     await t.run(async (ctx) => {
       await ctx.db.patch(ids.rec, { recording_storage_id: storageId, track_levels_storage_id: levelsId, speakers: undefined });
+      await ctx.db.patch(ids.owner, { voice_id_enabled: true });
       await ctx.db.insert("voiceprints", {
         user_id: ids.mate, engine: "fake", vector: [1, 0], seconds: 5,
         source: { transcript_id: ids.rec, key: "spk:0", kind: "assigned" }, created_at: 1,
@@ -485,13 +486,14 @@ describe("runSpeechPipeline", () => {
       },
     };
     expect(await runSpeechPipeline(ctx, { _id: ids.rec }, { words, speakers, deadline: Date.now() + 600_000 })).toBe(true);
-    // Ann never turned recognition on: naming her own microphone needs no voiceprint.
     expect((await t.run((c) => c.db.get(ids.rec)))!.speakers).toEqual([
       { key: "spk:0", source: "voice" },
       { key: "spk:1", user_id: ids.owner, source: "track" },
     ]);
     const call: any = await t.withIdentity({ subject: `${ids.owner}|session` }).query(api.transcripts.webGetCall, { transcript_id: ids.rec });
     expect(call.speakers[1]).toEqual({ key: "spk:1", user_id: ids.owner, source: "track" });
+    // The log can name someone sitting beside her, so her recognition being on learns nothing from it.
+    expect(await t.run(async (c) => (await c.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("enrollFromSpeaker")))).toEqual([]);
   });
   test("a solo dictation enrolls its recorder only once they turned recognition on; never set is off", async () => {
     const { t, ids } = await world();
@@ -505,14 +507,19 @@ describe("runSpeechPipeline", () => {
       storage: { get: async (id: Id<"_storage">) => (id === storageId ? audio : null), getUrl: async () => "https://storage.test/audio" },
     };
     const selfEnrolls = () =>
-      t.run(async (c) => (await c.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("enrollFromSpeaker")).length);
+      t.run(async (c) => (await c.db.system.query("_scheduled_functions").collect()).filter((f: any) => f.name.includes("enrollFromSpeaker")).map((f: any) => f.args[0].match_required));
     // Ann never touched the switch (no voice_id_enabled field at all).
     await t.run((c) => c.db.patch(ids.rec, { recording_storage_id: storageId, speakers: undefined }));
     expect(await runSpeechPipeline(ctx, { _id: ids.rec }, { words, speakers, deadline: Date.now() + 600_000 })).toBe(true);
-    expect(await selfEnrolls()).toBe(0);
+    expect(await selfEnrolls()).toEqual([]);
     // The same dictation recorded by Bob, who turned it on, gives him a first sample.
     await t.run((c) => c.db.patch(ids.rec, { started_by: ids.mate, speakers: undefined }));
     expect(await runSpeechPipeline(ctx, { _id: ids.rec }, { words, speakers, deadline: Date.now() + 600_000 })).toBe(true);
-    expect(await selfEnrolls()).toBe(1);
+    expect(await selfEnrolls()).toEqual([false]);
+    // One voice in a recording that also took the computer's audio may be the far end's: never a first sample.
+    const levelsId = await t.run((ctx) => ctx.storage.store(new Blob(["{}"])));
+    await t.run((c) => c.db.patch(ids.rec, { track_levels_storage_id: levelsId, speakers: undefined }));
+    expect(await runSpeechPipeline(ctx, { _id: ids.rec }, { words, speakers, deadline: Date.now() + 600_000 })).toBe(true);
+    expect(await selfEnrolls()).toEqual([false, true]);
   });
 });
