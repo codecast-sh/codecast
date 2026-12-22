@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { internalMutation, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
@@ -198,7 +199,7 @@ export async function announceSeating(ctx: any, conversationId: Id<"conversation
   const host = await ctx.db.get(hostUserId);
   const conversation = await ctx.db.get(conversationId);
   await enqueuePendingMessage(ctx, conversation, hostUserId, {
-    content: formatSessionMessage("unknown", announce, { name: host?.name || host?.github_username || host?.email?.split("@")[0] || undefined }),
+    content: formatSessionMessage("unknown", announce, { name: host ? personNameFor(host, null) : undefined }),
     client_id: `seat:${conversationId}:${Date.now()}`,
   });
 }
@@ -247,7 +248,7 @@ export async function provisionStandingAgent(
     scopeLabel = "your personal workspace";
   }
   const host = await ctx.db.get(hostUserId);
-  const ownerName = host?.name || host?.github_username || host?.email?.split("@")[0] || undefined;
+  const ownerName = host ? personNameFor(host, null) : undefined;
 
   // Idempotent: one anchor per scope, one standing agent per role.
   const existing = await findExistingAnchor(ctx, {
@@ -514,7 +515,7 @@ export async function briefingFor(ctx: { db: any }, anchor: any): Promise<string
     scopeLabel: anchor.scope_type === "team"
       ? `the ${team?.name ?? "team"} workspace`
       : `${owner?.name ?? "their"}'s personal workspace`,
-    ownerName: owner?.name || owner?.github_username || owner?.email?.split("@")[0] || undefined,
+    ownerName: owner ? personNameFor(owner, null) : undefined,
     teamName: team?.name ?? undefined,
     persona: anchor.persona,
     sharedWithTeam: await sharedTeamOf(ctx, anchor.scope_type, conversation),

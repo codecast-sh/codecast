@@ -12,6 +12,7 @@
 // answers a recording with its creator and the teammates it identified; and the row carries
 // its own liveness (`last_beat`) because there are no seat leases to read it
 // off, plus the audio file it uploads when it stops.
+import { personNamer } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import {
@@ -2485,11 +2486,11 @@ async function callPlaceNames(
     if (channel?.name) place.channel_name = channel.name;
   } else if (parsed?.kind === "dm") {
     const names: string[] = [];
+    const namer = personNamer(ctx, userId);
     for (const id of parsed.users) {
       if (id === String(userId)) continue;
       const u = await get("users", id);
-      const name = u?.name?.trim() || u?.email;
-      if (name) names.push(name);
+      if (u) names.push(await namer.name(u));
     }
     if (names.length) place.peer_name = names.join(", ");
   }
