@@ -254,11 +254,13 @@ export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: st
     const mine = blob(landing, file);
     if (mine === blob(onto, file)) continue;
     const changes = lines(git("log", "--format=%H", "-n", String(depth), onto, "--", `:(top,literal)${file}`).stdout);
-    const commit = changes.find((c) => blob(`${c}^`, file) === mine);
-    // A revert excuses its commit only while that commit is still the file's newest change on main: setting the
-    // file back past it would also erase what main changed there since, so that newest change is named instead.
-    if (commit && reverted.has(commit) && commit === changes[0]) continue;
-    if (commit) (mine ? setBack : dropped).push({ file, commit: reverted.has(commit) ? changes[0] : commit });
+    const at = changes.findIndex((c) => blob(`${c}^`, file) === mine);
+    if (at < 0) continue;
+    // Setting the file back undoes that commit and every newer change main made to it, so the branch must revert
+    // each of them. The newest one it does not revert is named otherwise.
+    const commit = reverted.has(changes[at]) ? changes.slice(0, at).find((c) => !reverted.has(c)) : changes[at];
+    if (!commit) continue;
+    (mine ? setBack : dropped).push({ file, commit });
     if (setBack.length >= most) break;
   }
   if (!setBack.length && !dropped.length) return [];
@@ -270,8 +272,8 @@ export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: st
 
 /** The commits the branch's own commits revert on purpose, from where `head` left `onto`: `git revert` names each in
  *  its message ("This reverts commit <sha>."). Setting a file back to before one of them is the branch's point, not a
- *  stale tree, so the guard lets that one commit's undoing through, while it is still the file's newest change on
- *  main, and still reads every other file. */
+ *  stale tree, so the guard lets the undoing through while the branch reverts every change main made to the file from
+ *  that commit on, and still reads every other file. */
 function branchReverts(git: (...args: string[]) => ReturnType<Exec>, onto: string, head: string): Set<string> {
   const base = git("merge-base", onto, head).stdout.trim();
   if (!base) return new Set();
