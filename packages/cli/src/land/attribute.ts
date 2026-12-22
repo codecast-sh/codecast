@@ -43,7 +43,7 @@ import { claudeProjectDirName } from "../projectPathResolver.js";
 import { getAllSyncRecords } from "../syncLedger.js";
 import { readLocalConversationMap } from "../localConversationMap.js";
 import { programRuns, shellWritePaths, type ProgramRun } from "./shellWrites.js";
-import { LOCKFILES, runWrote, saidWritten } from "./scriptRuns.js";
+import { couldWrite, LOCKFILES, runWrote, saidWritten } from "./scriptRuns.js";
 import { readSessionWrites } from "./writeLedger.js";
 
 export interface SessionEdits {
@@ -91,7 +91,7 @@ export const CACHE_VERSION = 6;
  * The hash of the code that decides what a cached line credits (attributeCacheRules.test.ts). A change that moves it
  * bumps CACHE_VERSION, or, when it cannot change a credit, only this pin.
  */
-export const CACHE_RULES_HASH = "d2d86ba4d6e74560";
+export const CACHE_RULES_HASH = "6c4dcddb6f1a2ba4";
 
 export function isMidTurn(s: Pick<SessionEdits, "status">): boolean {
   return !!s.status && MID_TURN.has(s.status);
@@ -316,7 +316,7 @@ export function scanChunk(chunk: string, root: string, state: ScanState): void {
     if (cmd === undefined) return;
     delete state.open![id];
     if (cmd.programs) for (const said of saidWritten(output)) {
-      const abs = cmd.programs.map((r) => path.resolve(r.dir, said)).find((p) => nearRoot(root, p) && checkoutOf(path.dirname(p)) === namesOf(root).real && statOf(p)?.isFile());
+      const abs = cmd.programs.filter((r) => r.kind !== "test").map((r) => path.resolve(r.dir, said)).find((p) => nearRoot(root, p) && checkoutOf(path.dirname(p)) === namesOf(root).real && statOf(p)?.isFile());
       if (abs) note(relIn(root, abs), at);
     }
     if (at < cmd.at || at - cmd.at > SPAN_LONGEST_MS) return;
@@ -626,7 +626,7 @@ export function attributeEdits(root: string, paths: Iterable<string>, opts: { si
     try { mtime = fs.lstatSync(path.join(root, p)).mtimeMs; } catch { continue; }
     if (mtime < opts.since) continue;
     const during = [...spansOf].filter(([, v]) => inSpans(v.spans, mtime));
-    const ran = during.map(([key, v]) => ({ key, programs: v.runs.filter((r) => inSpans([r.from, r.to], mtime)).flatMap((r) => r.programs) })).filter((r) => r.programs.length);
+    const ran = during.map(([key, v]) => ({ key, programs: v.runs.filter((r) => inSpans([r.from, r.to], mtime)).flatMap((r) => r.programs).filter((r) => couldWrite(r, p)) })).filter((r) => r.programs.length);
     const tied = ran.filter((r) => { const changed = changedBy(r.key); return r.programs.some((prog) => runWrote(root, prog, p, changed)); });
     const vouched = opts.vouched?.paths.includes(p) ? during.find(([, v]) => opts.vouched!.by(v.src)) : undefined;
     const writer = tied.length === 1 ? tied[0].key : vouched && (!tied.length || tied.some((r) => r.key === vouched[0])) ? vouched[0] : alone && during.length ? during[0][0] : null;

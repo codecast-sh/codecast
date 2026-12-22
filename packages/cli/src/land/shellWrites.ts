@@ -370,9 +370,10 @@ export function shellWritePaths(text: string, cwd: string, home = process.env.HO
  * A program a command ran that can write files its call does not name: a script file (`bun gen.ts`, `./gen.sh`), a
  * package script (`bun run gen`), a formatter told to write, a package manager changing dependencies (`args`: what it
  * was asked to do, then its operands), or any other tool not known to only read (`make gen`, `bun test -u`, a `sed -i`
- * over a glob), which nothing here can tie to a file. `script` is the file, the package script's name or the program; `args` its operands.
+ * over a glob), which nothing here can tie to a file. A test run (`test`) counts for snapshots alone: it writes a new
+ * one unasked. `script` is the file, the package script's name or the program; `args` its operands.
  */
-export type ProgramRun = { kind: "file" | "package" | "formatter" | "manager" | "tool"; script: string; args: string[]; dir: string };
+export type ProgramRun = { kind: "file" | "package" | "formatter" | "manager" | "test" | "tool"; script: string; args: string[]; dir: string };
 
 const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?|py|rb|pl|sh|bash|zsh)$/;
 const RUNTIMES = /^(?:bun|node|deno|tsx|ts-node|python[\d.]*|ruby|perl|bash|sh|zsh)$/;
@@ -394,7 +395,7 @@ const READERS = new Set(("[ [[ awk basename break cal cast cat cd chmod chown cl
 /** The calls that write a file in code given inline. */
 const INLINE_WRITES = /\bopen\([^)\n]*,\s*(?:mode\s*=\s*)?["'][wax]|write_(?:text|bytes)\(|writeFile|appendFile|Bun\.write/g;
 
-/** The programs a command ran, each with the directory it stood in. A plain test run, a check, a wait, a search or a `cast` command is none. */
+/** The programs a command ran, each with the directory it stood in. A check, a wait, a search or a `cast` command is none. */
 export function programRuns(text: string, cwd: string, home = process.env.HOME ?? "~"): ProgramRun[] {
   const out: ProgramRun[] = [];
   const cmds = parseCommands(text, cwd, home);
@@ -450,8 +451,10 @@ export function programRuns(text: string, cwd: string, home = process.env.HOME ?
       }
       if (/^(?:ci|ls|list|view|info|why|outdated|audit|pm|check|clippy|vet|config|whoami)$/.test(verb)) continue;
     }
-    // A test run writes only when told to update what it compares with, or through what its environment asks.
+    // A test run writes the snapshots it has none of yet (never in CI), and more only when told to update what it
+    // compares with, or through what its environment asks.
     if (/^(?:vitest|jest|pytest|mocha)$/.test(name) || verb === "test") {
+      if (!typed.some((w) => /^(?:CI=(?:1|true)|--ci(?:=true)?)$/.test(w))) add("test", name, operands(args));
       if (args.some((a) => /^(?:-u|--update|--update-snapshots?|--snapshot-update)$/.test(a)) || /^\w+=/.test(typed[0] ?? "")) add("tool", name);
       continue;
     }
