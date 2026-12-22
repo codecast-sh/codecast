@@ -26,6 +26,7 @@ import { isSshRemote } from "../gitIdentity.js";
 import { gitTry } from "../gitPlane.js";
 import { parseOrigin } from "../cloud/gitOrigin.js";
 import { readTeamHostMarker } from "./teamMarker.js";
+import { osUserName } from "../osUser.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -129,7 +130,7 @@ export function ensureMemberGit(log: (m: string) => void, now = Date.now()): voi
   void applyMemberGit({
     platform: process.platform,
     marker,
-    user: os.userInfo().username,
+    user: osUserName(),
     home: os.homedir(),
     runScript: async (script) => (await execFileAsync("bash", ["-c", script], { encoding: "utf-8", timeout: 120_000, maxBuffer: 4 * 1024 * 1024 })).stdout,
     identity: async () => {

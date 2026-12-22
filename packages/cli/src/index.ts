@@ -251,6 +251,7 @@ import { defaultConfigDir } from "./config/configDir.js";
 import { readLocalConversationMap } from "./localConversationMap.js";
 import { clearTaskPulse, clearTaskPulseIfBound, readTaskPulseFor, recordTaskFiled, recordTaskStart, writeTaskPulse } from "./taskPulse.js";
 import type { MachineCapKey } from "./machineCaps.js";
+import { osUserName } from "./osUser.js";
 
 /**
  * How a daemon started outside launchd and systemd is spawned. It runs from the filesystem root, as a launchd daemon
@@ -9566,7 +9567,7 @@ function ensureWslAutostart(): boolean {
   if (!distro) return false;
   const { executablePath, args } = getExecutableInfo();
   if (args[0] !== "--") return false; // from-source dev install: skip Windows autostart
-  const run = buildWslAutostartTaskRun(distro, os.userInfo().username, executablePath);
+  const run = buildWslAutostartTaskRun(distro, osUserName(), executablePath);
   if (!run) return false;
   try {
     const res = spawnSync("schtasks.exe", [

@@ -49,6 +49,7 @@ import { teamHostHeartbeat } from "./hosts/teamMarker.js";
 import { submitAdoptJob } from "./ccAdoptLogin.js";
 import { canCarrySessions, chooseLaunchAccount, fallbackProfiles, usableAgainAt, type LaunchOption } from "@codecast/shared/contracts";
 import type { UsageRetryState } from "./usageRetry.js";
+import { osUserName } from "./osUser.js";
 
 const PROFILE_KEYCHAIN_PREFIX = "codecast-cc-account-";
 
@@ -449,7 +450,7 @@ function writeProfileSecret(name: string, content: string): void {
       "add-generic-password",
       "-U",
       "-a",
-      os.userInfo().username,
+      osUserName(),
       "-s",
       `${PROFILE_KEYCHAIN_PREFIX}${name}`,
       "-w",
@@ -1048,7 +1049,7 @@ export function writeProfileStoreCredentials(name: string, credentialJson: strin
       "add-generic-password",
       "-U",
       "-a",
-      os.userInfo().username,
+      osUserName(),
       "-s",
       profileStoreKeychainService(dir),
       "-w",
@@ -1578,7 +1579,7 @@ async function writeFleetStoreBlob(blob: string): Promise<void> {
     atomicWriteFile(storeCredentialFile(dir), blob, { mode: 0o600 });
   } else {
     await execFileAsync("/usr/bin/security", [
-      "add-generic-password", "-U", "-a", os.userInfo().username,
+      "add-generic-password", "-U", "-a", osUserName(),
       "-s", profileStoreKeychainService(dir), "-w", blob,
     ], { encoding: "utf-8", timeout: 30_000 }).then(undefined, () => {
       throw new CcAccountError("Could not write the fleet credential store");
