@@ -20,6 +20,8 @@ export interface TriggerAgentDeps {
   definition?: (name: string) => Promise<(TriggerDefinitionLimits & { agent?: string }) | undefined>;
   /** Why this machine has no such saved account, or null. */
   accountProblem?: (name: string) => string | null | Promise<string | null>;
+  /** Why this machine has no such Claude provider profile, or null. */
+  profileProblem?: (id: string) => string | null | Promise<string | null>;
 }
 
 /** The agent value to send (lowercased, `claude-code` read as claude; undefined when none was typed), or the reason it
@@ -56,6 +58,10 @@ export async function checkTriggerAgent(
     const problem = await deps.accountProblem(flags.account);
     if (problem) say(`warning: ${problem}. A run fails on a machine that lacks its pin, and never starts on another account`);
   }
+  if (flags.profile && !flags.device && deps.profileProblem) {
+    const problem = await deps.profileProblem(flags.profile);
+    if (problem) say(`warning: ${problem}. A run fails on a machine that lacks its pin, and never starts on the fleet account`);
+  }
   return { agent };
 }
 
@@ -71,5 +77,13 @@ export function liveTriggerAgentDeps(): TriggerAgentDeps {
     },
     // Loaded here: the account store is not on the boot path of a command that pins nothing.
     accountProblem: async (name) => (await import("./ccAccounts.js")).pinnedAccountProblem(name),
+    profileProblem: async (id) => {
+      try {
+        await (await import("./claudeProfileLaunch.js")).claudeProfileLaunch({ id });
+        return null;
+      } catch (err) {
+        return (err as Error)?.name === "ClaudeProfileUnavailableError" ? `Claude provider profile "${id}" is not on this machine` : `Claude provider profile "${id}" could not be checked on this machine: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    },
   };
 }

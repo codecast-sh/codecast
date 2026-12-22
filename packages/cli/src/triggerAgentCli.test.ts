@@ -63,4 +63,11 @@ describe("cast trigger add: the agent and its pin", () => {
     expect((await run({ account: "work" }, { accountProblem: problem })).said.join("\n")).toContain("warning: no saved account named");
     expect((await run({ account: "work", device: "studio" }, { accountProblem: problem })).said).toEqual([]);
   });
+
+  it("warns when this machine lacks the profile, but only for a trigger bound to this machine", async () => {
+    const problem = () => 'Claude provider profile "claude-go" is not on this machine';
+    expect((await run({ profile: "claude-go" }, { profileProblem: problem })).said.join("\n")).toContain("warning: Claude provider profile");
+    expect((await run({ profile: "claude-go", device: "studio" }, { profileProblem: problem })).said).toEqual([]);
+    expect((await run({ profile: "" }, { profileProblem: problem })).said).toEqual([]);
+  });
 });

@@ -16777,7 +16777,13 @@ withMessageEventOptions(trigger.command("update"))
     if (options.safe) body.mode = "propose";
     else if (options.mode !== undefined) body.mode = options.mode;
     if ((options.projectPath ?? options.project) !== undefined) body.project_path = options.projectPath ?? options.project;
-    if (options.agent !== undefined) body.agent_type = options.agent;
+    // The same check as `cast trigger add`, so an edit cannot save what an add would refuse.
+    const agentChoice = await checkTriggerAgent({ ...options, safe: body.mode === "propose" }, (line) => console.error(line), liveTriggerAgentDeps());
+    if (agentChoice.error) {
+      console.error(agentChoice.error);
+      process.exit(1);
+    }
+    if (options.agent !== undefined) body.agent_type = agentChoice.agent ?? options.agent;
     if (options.account !== undefined) body.cc_account = options.account;
     if (options.profile !== undefined) body.claude_profile = options.profile;
     if (options.model !== undefined) body.model = options.model;

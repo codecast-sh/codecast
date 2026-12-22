@@ -93,6 +93,40 @@ test('trigger update sets and clears a pin, and sends nothing for it when it is 
   expect('cc_account' in other.sent[0].body).toBe(false);
 });
 
+test('trigger update runs the checks trigger add runs, before it asks the backend anything', async () => {
+  const claudeCode = await cast(['update', TASK_ID, '--agent', 'Claude-Code']);
+  expect(claudeCode.code).toBe(0);
+  expect(claudeCode.sent[0].body.agent_type).toBe('claude');
+  const unknown = await cast(['update', TASK_ID, '--agent', 'nope']);
+  expect(unknown.code).toBe(1);
+  expect(unknown.err).toContain('Unknown agent "nope"');
+  expect(unknown.sent).toEqual([]);
+  const gemini = await cast(['update', TASK_ID, '--agent', 'gemini', '--account', 'work']);
+  expect(gemini.code).toBe(1);
+  expect(gemini.err).toContain('gemini runs take no Claude account');
+  const both = await cast(['update', TASK_ID, '--account', 'work', '--profile', 'claude-go']);
+  expect(both.err).toContain('one of --account and --profile');
+  expect(both.sent).toEqual([]);
+  const safe = await cast(['update', TASK_ID, '--agent', 'gemini', '--safe']);
+  expect(safe.code).toBe(1);
+  expect(safe.sent).toEqual([]);
+});
+
+test('trigger update and add warn when this machine lacks the account or profile, and still save', async () => {
+  const account = await cast(['update', TASK_ID, '--account', 'ghost-account']);
+  expect(account.code).toBe(0);
+  expect(account.err).toContain('warning: no saved account named "ghost-account"');
+  expect(account.sent[0].body.cc_account).toBe('ghost-account');
+  const profile = await cast(['update', TASK_ID, '--profile', 'ghost-profile']);
+  expect(profile.code).toBe(0);
+  expect(profile.err).toContain('warning: Claude provider profile "ghost-profile" is not on this machine');
+  expect(profile.sent[0].body.claude_profile).toBe('ghost-profile');
+  const added = await add('--profile', 'ghost-profile');
+  expect(added.err).toContain('warning: Claude provider profile "ghost-profile" is not on this machine');
+  const cleared = await cast(['update', TASK_ID, '--profile', '']);
+  expect(cleared.err).not.toContain('warning');
+});
+
 test('trigger ls and show say the agent and its pin', async () => {
   const ls = await cast(['ls', '--all']);
   expect(ls.out).toContain('claude/opus (account work)');
