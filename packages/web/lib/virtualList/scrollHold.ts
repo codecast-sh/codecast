@@ -75,16 +75,22 @@ export function createScrollHold(v: HoldVirtualizer, getEl: () => HTMLElement | 
     const sc = getEl();
     if (!h || !sc) return;
     if (!charge(h) || h.bail?.()) { stop(); return; }
-    if (holdSatisfied(sc, v, h.target)) return;
     const count = v.options.count;
     if (h.target === "bottom") {
+      // Read scrollHeight once before writing scrollTop: avoids a back-to-back
+      // forced layout between `holdSatisfied` and `sc.scrollTop = sc.scrollHeight`.
+      const sh = sc.scrollHeight;
+      if (sh - sc.scrollTop - sc.clientHeight <= 1) return;
       if (count > 0) v.scrollToIndex(count - 1, { align: "end" });
-      sc.scrollTop = sc.scrollHeight;
-    } else if (h.target === "top") {
-      if (count > 0) v.scrollToIndex(0, { align: "start" });
-      sc.scrollTop = 0;
+      sc.scrollTop = sh;
     } else {
-      v.scrollToIndex(Math.min(h.target.index, Math.max(0, count - 1)), { align: h.target.align });
+      if (holdSatisfied(sc, v, h.target)) return;
+      if (h.target === "top") {
+        if (count > 0) v.scrollToIndex(0, { align: "start" });
+        sc.scrollTop = 0;
+      } else {
+        v.scrollToIndex(Math.min(h.target.index, Math.max(0, count - 1)), { align: h.target.align });
+      }
     }
     // A programmatic write does not reliably emit a scroll event (same value
     // writes, batching), so the virtualizer could paint a frame of the range it
