@@ -126,3 +126,14 @@ export function paramTakesRow(fn: ts.FunctionLikeDeclaration, index: number, src
 
 /** A function with a body: a declaration, an arrow, a function expression or a method. */
 export const isFunctionDecl = (n: ts.Node): n is ts.FunctionLikeDeclaration => ts.isFunctionDeclaration(n) || isFunctionNode(n);
+
+/** The functions a name's definitions are when all of them are (`const load = async (id) => ...`, `function load(id) {...}`), or null. */
+export function localFunctionsIn(defs: Def[]): ts.FunctionLikeDeclaration[] | null {
+  const out: ts.FunctionLikeDeclaration[] = [];
+  for (const d of defs) {
+    if (d.kind === "fn") out.push(d.node);
+    else if (d.kind === "init" && (ts.isArrowFunction(unwrap(d.expr)) || ts.isFunctionExpression(unwrap(d.expr)))) out.push(unwrap(d.expr) as ts.FunctionLikeDeclaration);
+    else return null;
+  }
+  return out.length ? out : null;
+}

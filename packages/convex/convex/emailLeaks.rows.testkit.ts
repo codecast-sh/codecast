@@ -4,7 +4,7 @@
 import ts from "typescript";
 import { join } from "node:path";
 import { ROOT, Tree, type Source, type Tables, tablesInType, unionOf, unwrap, validatorTable } from "./emailLeaks.tree.testkit";
-import { type Def, type Seed, type V, ADDERS, ASSIGNMENTS, CALLBACK_METHODS, COPIERS, DB_ONLY, DB_READERS, HARMLESS_CONSTRUCTORS, HARMLESS_FUNCTIONS, HARMLESS_OBJECTS, KNOWN_ID_SOURCES, KNOWN_METHODS, LIST_KEEPERS, MAX_DEPTH, PREDICATE_METHODS, QUERY_METHODS, STRING_METHODS, fnOf, isFunctionDecl, isFunctionLiteral, isFunctionNode, hold, joinV, literalHandler, paramTakesRow, rank, registrationOf, returnsOf, rootIdentifier } from "./emailLeaks.names.testkit";
+import { type Def, type Seed, type V, ADDERS, ASSIGNMENTS, CALLBACK_METHODS, COPIERS, DB_ONLY, DB_READERS, HARMLESS_CONSTRUCTORS, HARMLESS_FUNCTIONS, HARMLESS_OBJECTS, KNOWN_ID_SOURCES, KNOWN_METHODS, LIST_KEEPERS, MAX_DEPTH, PREDICATE_METHODS, QUERY_METHODS, STRING_METHODS, fnOf, isFunctionDecl, isFunctionLiteral, isFunctionNode, hold, localFunctionsIn, joinV, literalHandler, paramTakesRow, rank, registrationOf, returnsOf, rootIdentifier } from "./emailLeaks.names.testkit";
 
 /** The facts of one file's unit (a top-level statement) the analysis reads: definitions by name and the args validators. */
 export class Analysis {
@@ -14,6 +14,7 @@ export class Analysis {
   private handled = new Set<ts.Node>();
   private memo = new Map<string, V>();
   private busy = new Set<string>();
+  private cuts = 0;
   private fnMemo = new Map<ts.Node, V>();
 
   /** `registered`: the call that registers `unit` as its handler, when the unit is a function the call names by identifier. */
@@ -329,9 +330,15 @@ export class Analysis {
 
   // ---- rows ----
 
+  /** A cycle or a depth limit answers null, and whatever was computed on that answer is not final, so it is not kept. */
+  private cut(): null {
+    this.cuts++;
+    return null;
+  }
+
   /** What an expression is. */
   verdict(e: ts.Expression, depth = 0): V {
-    if (depth > 12) return null;
+    if (depth > 12) return this.cut();
     // `[] as Doc<"users">[]` says what it is, whatever it holds.
     if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) {
       const doc = tablesInType(e.type, "Doc", this.src);
@@ -447,10 +454,10 @@ export class Analysis {
   }
 
   private verdictOfName(name: string, depth: number): V {
-    const key = name;
-    if (this.memo.has(key)) return this.memo.get(key)!;
-    if (this.busy.has(key)) return null;
-    this.busy.add(key);
+    if (this.memo.has(name)) return this.memo.get(name)!;
+    if (this.busy.has(name)) return this.cut();
+    this.busy.add(name);
+    const cutsBefore = this.cuts;
     const vs: V[] = [];
     for (const d of this.defs.get(name) ?? []) {
       if (d.kind === "init") {
@@ -477,9 +484,9 @@ export class Analysis {
         vs.push(d.method === "for-of-entry" ? (base === "R" || base === "H" ? "H" : base) : base === "R" ? "R" : base);
       }
     }
-    this.busy.delete(key);
+    this.busy.delete(name);
     const v = joinV(...vs);
-    this.memo.set(key, v);
+    if (this.cuts === cutsBefore) this.memo.set(name, v);
     return v;
   }
 
@@ -619,14 +626,7 @@ export class Analysis {
 
   /** The functions a name stands for when it is declared inside the unit (`const load = async (id) => ...`, `function load(id) {...}`), or null. */
   private localFunctions(name: string): ts.FunctionLikeDeclaration[] | null {
-    const defs = this.defs.get(name) ?? [];
-    const out: ts.FunctionLikeDeclaration[] = [];
-    for (const d of defs) {
-      if (d.kind === "fn") out.push(d.node);
-      else if (d.kind === "init" && (ts.isArrowFunction(unwrap(d.expr)) || ts.isFunctionExpression(unwrap(d.expr)))) out.push(unwrap(d.expr) as ts.FunctionLikeDeclaration);
-      else return null;
-    }
-    return out.length ? out : null;
+    return localFunctionsIn(this.defs.get(name) ?? []);
   }
 
   private localBusy = new Set<string>();
