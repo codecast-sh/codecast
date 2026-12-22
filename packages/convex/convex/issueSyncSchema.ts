@@ -7,7 +7,7 @@
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
 
-export const issueProviderValidator = v.union(v.literal("linear"), v.literal("github"), v.literal("kaneo"));
+export const issueProviderValidator = v.union(v.literal("linear"), v.literal("github"), v.literal("kaneo"), v.literal("jira"));
 
 /** S1.1 */
 export const taskExternalValidator = v.object({
@@ -54,6 +54,7 @@ export const issueSyncSourceKindValidator = v.union(
   v.literal("linear_team"),
   v.literal("github_repo"),
   v.literal("kaneo_project"),
+  v.literal("jira_project"),
 );
 
 export const issueSyncTables = {

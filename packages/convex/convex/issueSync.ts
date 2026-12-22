@@ -1415,7 +1415,7 @@ async function removeSourceFor(ctx: any, userId: Id<"users">, id: Id<"issue_sync
  * project is ever deleted on the import's behalf.
  */
 async function isEmptyImportedProject(ctx: any, project: any): Promise<boolean> {
-  if (!/^Imported from (linear|github|kaneo)$/.test(project.description ?? "")) return false;
+  if (!/^Imported from (linear|github|kaneo|jira)$/.test(project.description ?? "")) return false;
   for (const [table, index] of [
     ["tasks", "by_project_id"],
     ["plans", "by_project_id"],

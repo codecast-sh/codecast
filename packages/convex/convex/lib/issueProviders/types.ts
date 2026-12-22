@@ -30,6 +30,8 @@ export type ProviderScope = {
 /** What a provider call needs: the credential, and where it goes when the connection overrides the default. */
 export type ProviderConn = {
   token: string;
+  /** The account the token belongs to, for a provider that signs in with a pair (Jira Cloud: the email beside the API token). */
+  user?: string;
   /** Set only for a connection whose adapter allows one (`customEndpoint`). Never sent to a client. */
   endpoint?: ConnectionEndpoint;
 };

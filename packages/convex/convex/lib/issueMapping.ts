@@ -11,7 +11,7 @@
 
 import { pushingFields } from "./pushLease";
 
-export type IssueProvider = "linear" | "github" | "kaneo";
+export type IssueProvider = "linear" | "github" | "kaneo" | "jira";
 
 /** A provider issue reduced to our vocabulary. Mirrors normalizedIssueValidator. */
 export type NormalizedIssue = {
