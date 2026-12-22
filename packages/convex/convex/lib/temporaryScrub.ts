@@ -132,6 +132,13 @@ const STEPS: ReadonlyArray<Step> = [
       return next;
     },
   },
+  paged("recovery_passes", (s) => ({ table: "recovery_passes", index: "by_user_device", eqs: [["user_id", s.conv.user_id]], key: "device_id" }), async (s, row) => {
+    if (!row.turns) return;
+    const turns = row.turns.filter((turn: { id: string }) => turn.id !== s.id);
+    if (turns.length === row.turns.length) return;
+    await s.ctx.db.patch(row._id, { turns });
+    addCount(s.counts, "recovery_passes_scrubbed");
+  }),
 ];
 
 export type Scrub = { outcome: "done" | "more"; place: ScanPlace | undefined };

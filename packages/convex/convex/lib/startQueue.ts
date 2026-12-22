@@ -7,7 +7,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { workspaceHasFeature } from "./teamFeatureGuard";
 import { startRank } from "./startQueueRank";
 import { DEVICE_ONLINE_MS, pickOwnerDevice, type RoutableDevice, pathUnderRoot } from "../deviceRouting";
-import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, isClosedSession, localAgentTypeOf, placeStart, queueKey, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
+import { type AgentClientId, type AgentDefinitionSpec, type QueueDevice, type QueueSample, type QueueStart, checkoutInUseMessage, deviceWakesOnUse, findModelOption, isClosedSession, localAgentTypeOf, modelAgentKey, placeStart, queueKey, splitJoinedModelEffort, QUEUED_RESUME_REFUSAL, startNowDevice } from "@codecast/shared/contracts";
 import { assertNotRegisterOnly } from "./registerOnly";
 import { cloudPlacementNeeded, parkOnCloudHost, findSharedCheckoutOccupant } from "../cloudPlacement";
 import { claudeProfileStart } from "../sessionLaunch";
@@ -304,6 +304,47 @@ export async function resolveOwnerDevice(
   return pickOwnerDevice(devices as RoutableDevice[], opts, Date.now());
 }
 
+// Which model a launch carries, and whether somebody chose it. A row's `model`
+// is a pick, the agent's own report, or the person's synced default
+// (users.default_models) that a launch stamped. Only the last is marked on the
+// commands that carry it: the daemon alone knows its Codex provider, and a
+// default may name a model that provider lacks (cli codexDefaultModel.ts).
+
+type Stamped = { model?: string; model_from_default?: string };
+
+/** The launch option key a conversation's stamped model names ("claude-opus"
+ *  → "opus"), or undefined when the stamp is no launchable option and the
+ *  launch should fall back to the user's default. */
+export function launchModelKeyOf(agentType: string | null | undefined, model: string | null | undefined): string | undefined {
+  if (!model) return undefined;
+  const agent = agentType || "claude_code";
+  const agentKey = modelAgentKey(agent);
+  const joined = splitJoinedModelEffort(agent, model);
+  const raw = joined ? joined.model : model;
+  const key = agentKey === "claude" && raw.startsWith("claude-") ? raw.slice("claude-".length) : raw;
+  const opt = findModelOption(agent, key);
+  return opt?.cliAlias ? opt.key : undefined;
+}
+
+/** Whether `model` (a stamp or its option key) is the row's model and got there
+ *  from the person's synced default, not from a pick or the agent's own report. */
+export function modelIsFromDefault(conv: Stamped, model: string | undefined): boolean {
+  if (!model || !conv.model_from_default || conv.model !== conv.model_from_default) return false;
+  return model === conv.model || `claude-${model}` === conv.model;
+}
+
+/** The row's model for a new row to start on: undefined when it is only the
+ *  synced default, so that start fills the default in, and marks it, itself. */
+export function carriedModel(conv: Stamped, fallback?: string): string | undefined {
+  return modelIsFromDefault(conv, conv.model) ? undefined : conv.model ?? fallback;
+}
+
+/** A command's `model`, with its mark. An undefined mark is written out so that
+ *  a named model merged over a queued default drops the default's. */
+export function commandModelArgs(conv: Stamped, model: string | undefined): { model?: string; model_default?: true } {
+  return model === undefined ? {} : { model, model_default: modelIsFromDefault(conv, model) ? true : undefined };
+}
+
 /**
  * Enqueue a `start_session` command routed to the device that owns the session,
  * and stamp that ownership on the conversation so it stays in sync with routing.
@@ -456,18 +497,20 @@ export async function enqueueStartSession(
   // it. Only launchable options qualify (cliAlias); resumes are unaffected —
   // the daemon re-derives a resumed session's model from its transcript.
   let model = profiled ? profiled.model : opts.model;
+  // A relaunch hands back the row's stamp: still the default if that is where it came from.
+  let modelIsDefault = !profiled && !!conv && modelIsFromDefault(conv, model);
   if (!model && !profiled) {
     const userRow = await ctx.db.get(userId);
     const preferred = userRow?.default_models?.[opts.agentType];
     if (preferred && findModelOption(opts.agentType, preferred)?.cliAlias) {
       model = preferred;
+      modelIsDefault = true;
       // Stamp the badge like dispatch does for explicit picks, but never
       // clobber a model the conversation already knows (an explicit pick's
       // stamp, or a prior session's rollup).
       if (conv && !conv.model) {
-        await ctx.db.patch(opts.conversationId, {
-          model: opts.agentType === "claude" ? `claude-${preferred}` : preferred,
-        });
+        const stamp = opts.agentType === "claude" ? `claude-${preferred}` : preferred;
+        await ctx.db.patch(opts.conversationId, { model: stamp, model_from_default: stamp });
       }
     }
   }
@@ -484,6 +527,9 @@ export async function enqueueStartSession(
   if (opts.homeOk) args.home_ok = true;
   if (opts.prompt) args.prompt = opts.prompt;
   if (model) args.model = model;
+  // The daemon alone knows its Codex provider, and a default may name a model
+  // that provider lacks (cli codexDefaultModel.ts). Older daemons ignore this.
+  if (model && modelIsDefault) args.model_default = true;
   if (opts.effort) args.effort = opts.effort;
   // A Claude launch that names no account is pinned to the profile covering
   // that machine's current login when it has a live setup-token. Stamped on

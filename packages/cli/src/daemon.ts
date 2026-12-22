@@ -15,7 +15,7 @@ import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryA
 import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from "./planHandoff.js";
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
-import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, findModelOption, fromConvexAgentType, modelOptionKey, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
+import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, fromConvexAgentType, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
 import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
@@ -7846,8 +7846,7 @@ async function executeRemoteCommand(
         // keeps the impure pieces: reading the config accessor + flag helpers, the
         // one-time codex-bypass notification, and the arg sanitizer.
         const binary = launchBinary(agentType, { warn: log });
-        // A start carries a picker key ("opus") or a stored model id ("claude-opus-5-5"); both name one option.
-        const requestedModelOpt = requestedModelKey ? findModelOption(agentType, requestedModelKey) ?? findModelOption(agentType, modelOptionKey(requestedModelKey, agentType)) : undefined;
+        const requestedModelOpt = await (await import("./codexDefaultModel.js")).launchOptionHere(agentType, parsed, cwd, codexAppServerInstance, log);
         const { binaryArgs: rawLaunchArgs, notifyCodexBypass } = buildLaunchArgs({
           agentType,
           configuredArgs: getConfiguredAgentArgs(agentType, config),
@@ -8953,9 +8952,10 @@ async function executeRemoteCommand(
         }
         const sessionId = parsed.session_id;
         const conversationId = parsed.conversation_id;
+        const resumeModel = await (await import("./codexDefaultModel.js")).launchModelHere(fromConvexAgentType(parsed.agent_type), parsed, parsed.project_path, codexAppServerInstance);
         const resumeOptions: ResumeOptions = {
           ...USER_RESUME,
-          ...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
+          ...(resumeModel !== undefined ? { model: resumeModel } : {}),
           ...(typeof parsed.effort === "string" ? { effort: parsed.effort } : {}),
           ...(fromConvexAgentType(parsed.agent_type) === "codex" ? { codexProfile: (await import("./codexProfileLaunch.js")).carriedCodexProfile(parsed) } : {}),
         };
@@ -27702,7 +27702,7 @@ async function recoverBlankCodexForDelivery(
   const unavailable = () => !server?.running || pendingSessionStarts.has(conversationId)
     || appServerConversations.has(conversationId) || persistedAppServerThreads.has(conversationId);
   if (unavailable()) return false;
-  const params = blankCodexRecoveryParams(data, projectPath, resolveCodexPermissionDefaults(config));
+  const params = blankCodexRecoveryParams({ ...data, conversation: { ...data.conversation, model: await (await import("./codexDefaultModel.js")).launchModelHere("codex", data.conversation, projectPath, server) } }, projectPath, resolveCodexPermissionDefaults(config));
   if (!params) return false;
   const builtContext = await buildCodexStableContext(config, projectPath!, {}, conversationId);
   if (unavailable()) return false;

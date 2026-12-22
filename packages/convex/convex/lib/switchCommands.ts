@@ -9,6 +9,8 @@ import { blockedContinueClientId } from "../inboxFilters";
 import {
   resolveDeviceProfile,
   targetAccountEmail,
+  fleetAccount,
+  fallbackProfiles,
   tokenBackedProfile,
   continueTargetPin,
   continueNeedsRestart,
@@ -16,7 +18,8 @@ import {
   runsOwnFleet,
 } from "../ccAccountsShared";
 import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
-import { withSafetyBlock, isReservedDevice } from "@codecast/shared/contracts";
+import { poolUsageOverlay } from "../accountPool";
+import { withSafetyBlock, isReservedDevice, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 
 export async function hasUndeliveredContinue(ctx: { db: any }, conversationId: Id<"conversations">): Promise<boolean> {
   for (const status of ["pending", "injected"] as const) {
@@ -75,6 +78,8 @@ export async function insertSwitchCommands(
   // account on them would not help, so they are not unswitchable.
   waitingOnPrimaryDevices: string[];
   commandIds: Id<"daemon_commands">[];
+  sentIds: Id<"conversations">[];
+  restartIds: Map<Id<"conversations">, Id<"daemon_commands">>;
 }> {
   const onlineById = new Map(opts.online.map((d) => [d.device_id, d]));
   const deviceFor = (deviceId: string): Doc<"devices"> | undefined =>
@@ -95,6 +100,8 @@ export async function insertSwitchCommands(
   // caller's painted client id when it sent one (the server echo then
   // replaces that bubble) or the shared minute-bucketed id otherwise (a
   // racing CLI run and a double-click collapse into one send).
+  const restartIds = new Map<Id<"conversations">, Id<"daemon_commands">>();
+  const sentIds: Id<"conversations">[] = [];
   let messaged = 0;
   const sendContinue = async (conv: Doc<"conversations">) => {
     // An automatic continue still waiting to land already asks for the retry.
@@ -108,6 +115,7 @@ export async function insertSwitchCommands(
       content: "continue",
       client_id: opts.continueClientIds?.[conv._id] ?? blockedContinueClientId(conv._id, opts.now),
     });
+    sentIds.push(conv._id);
     messaged++;
   };
 
@@ -245,6 +253,7 @@ export async function insertSwitchCommands(
       }
     }
     if (restart.length === 0 && !(switchRequested && !isRemote)) continue;
+    sentIds.push(...restart.map((c) => c._id));
     restarted += restart.length;
     commandIds.push(
       await ctx.db.insert("daemon_commands", {
@@ -277,6 +286,7 @@ export async function insertSwitchCommands(
     // sends the same client id the daemon would, paced the same way.
     const paced = opts.continueBlocked ? restart : [];
     const commandId = commandIds[commandIds.length - 1];
+    if (!switchRequested) for (const c of restart) restartIds.set(c._id, commandId);
     // Callers that drive this with a fake db (the recovery tests) pass no
     // scheduler. A present runAfter is the production mutation ctx.
     const runAfter = (ctx as { scheduler?: { runAfter?: (delayMs: number, fn: any, args: any) => Promise<unknown> } }).scheduler?.runAfter;
@@ -294,5 +304,50 @@ export async function insertSwitchCommands(
       );
     }
   }
-  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds };
+  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds, sentIds, restartIds };
+}
+
+// A manual switch moves the whole fleet, the cloud hosts that draw the pool
+// included, so a switch onto an account with no room parks every session
+// again a turn later. On 2026-12-16 agents on several machines each picked a
+// target from a view that showed pool accounts as unmeasured, and one host's
+// fleet went claude@ (week full) -> nora@ (5-hour window full) -> claude7@
+// (week full) in 25 minutes, every hop a fresh round of limit banners. The
+// server holds the one meter that counts (poolUsageOverlay: a pool copy reads
+// its holder's), so it refuses the hop and names the accounts that have room.
+export async function spentTargetRefusal(
+  ctx: { db: any },
+  userId: Id<"users">,
+  online: Doc<"devices">[],
+  primary: Doc<"devices"> | undefined,
+  target: { profile?: string; email?: string },
+  now: number,
+  runningModels: () => Promise<string[]>,
+): Promise<string | null> {
+  const inventories = [primary, ...online.filter((d) => d.device_id !== primary?.device_id)].filter(Boolean) as Doc<"devices">[];
+  let email = target.email?.toLowerCase();
+  for (const d of inventories) {
+    if (email) break;
+    email = targetAccountEmail(d.cc_accounts, target)?.toLowerCase();
+  }
+  if (!email) return null;
+  const base = inventories.find((d) => d.cc_accounts?.profiles?.some((p: any) => p.email?.toLowerCase() === email)) ?? primary;
+  if (!base) return null;
+  const profiles = await poolUsageOverlay(ctx, userId, base.cc_accounts?.profiles ?? []);
+  const hit = profiles.find((p) => p.email?.toLowerCase() === email);
+  if (!hit) return null;
+  const models = await runningModels();
+  if (!isUsageExhausted(hit.usage, now, models)) return null;
+  const resetsAt = peggedWindow(hit.usage, now)?.resets_at;
+  const fleetEmail = fleetAccount(base.cc_accounts, now).email;
+  const room = fallbackProfiles(profiles, fleetEmail, now, models)
+    .filter((p) => p.email?.toLowerCase() !== email)
+    .slice(0, 3)
+    .map((p) => `${p.name} (${standingLabel(p.usage, now)})`);
+  return (
+    `${hit.email} has no room: ${exhaustedLabel(hit.usage, now)}` +
+    (resetsAt && resetsAt > now ? `, resets in ${formatCountdown(resetsAt - now)}` : "") +
+    `. ${room.length ? `Accounts with room: ${room.join(", ")}.` : "No saved account has room right now."}` +
+    " Switch anyway with --force."
+  );
 }

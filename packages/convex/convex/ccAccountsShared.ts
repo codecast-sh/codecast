@@ -549,6 +549,7 @@ export const ccAutoSwitchStateValidator = v.object({
       conversation_id: v.string(),
       at: v.number(),
       kind: v.string(),
+      staged: v.optional(v.array(v.id("conversations"))),
       // The client-id bucket the probe's continue was minted with; the
       // batches reuse it so a repeated tick cannot queue a second continue.
       bucket: v.number(),
