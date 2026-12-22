@@ -195,7 +195,12 @@ highest priority first, while all of these hold:
   heartbeat), the slots are those machines' `runs`, and each run goes to
   the one with the most free slots, in `root` plus the role's folder under
   its repository root, with `runner_device` set. The repository is matched
-  by `normalizeGitOrigin` of the origin in the runner's git plane.
+  by `normalizeGitOrigin` of the origin in the runner's git plane. When no
+  machine of the runner reports the role's folder (the machine that held it
+  is gone, or has no live session there), the repository is the one the
+  role's standing session recorded, else the one the runner's sessions in
+  that folder, or in a checkout holding it, recorded; if the recorded root does not contain the folder,
+  the run works at the checkout's root (`findLinePool`).
   Otherwise the runner's own machine takes at most `LINE_RUNS_PER_RUNNER`
   (4), counted across every line role that person runs, minus runs on pool
   machines.

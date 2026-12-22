@@ -35,7 +35,7 @@ import { orcaPane } from "../orca";
 import { unreachableTerminalOf } from "../../../shared/contracts/deliveryHold";
 import { isAccountCopyDialog } from "../accountCopyResume.js";
 import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR } from "../tmuxPaneState.js";
-import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, composerScrolledPastCaret, isClaudeRewindDialog } from "../tmuxPaneState.js";
+import { CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, CLAUDE_OVERPAINTED_RULE, CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE, composerScrolledPastCaret, isClaudeRewindDialog } from "../tmuxPaneState.js";
 import * as interactivePrompt from "../interactivePrompt";
 import { planSessionTeardown } from "../sessionProcessMatcher";
 import { planHandoffTarget } from "../planHandoff";
@@ -217,7 +217,7 @@ export function fixture(transport = "tmux", cached = true, sdk: unknown = null) 
     CLAUDE_OVERPAINTED_RULE, composerScrolledPastCaret,
     // An agent is alive in the pane and it is not a headless run: the unknown-screen path's two questions.
     panePresenceVerdict: async () => "live", paneHeadlessAgent: async () => null,
-    CLAUDE_TURN_STATUS_LINE,
+    CLAUDE_TURN_STATUS_LINE, CODEX_RESUMING_LINE,
     CLAUDE_COMPOSER_SCROLLED_ABOVE,
     CLAUDE_COMPOSER_SCROLLED_BELOW,
     log: () => {}, logDelivery: () => {}, logConvexFailure: fail("convex failure"),

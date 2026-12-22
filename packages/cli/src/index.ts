@@ -4526,7 +4526,7 @@ accountsCmd
   .description("Delete a saved account profile from this machine (the account itself is untouched; re-adding it takes one /login)")
   .action(async (name: string) => {
     try {
-      const meta = deleteProfile(name);
+      const meta = await deleteProfile(name);
       console.log(`${c.green}✓${c.reset} removed ${c.cyan}${name}${c.reset}${meta.email ? ` (${meta.email})` : ""}`);
       console.log(`${c.dim}  log into that account again anytime to re-enroll it${c.reset}`);
     } catch (err) {
@@ -4749,6 +4749,7 @@ accountsCmd
       process.exit(1);
       return;
     }
+    if (rows.some(r => r.repair === "removal-failed")) process.exitCode = 1;
     if (options.json) {
       console.log(JSON.stringify(rows, null, 2));
       return;
@@ -4766,7 +4767,9 @@ accountsCmd
         r.verdict === "unverifiable" ? `${c.dim}${r.reason ?? "could not verify"}${c.reset}` :
         `${c.yellow}holds ${r.actual_email ?? r.actual_uuid ?? "another account"}${c.reset}` +
           (r.verdict === "duplicate" ? `${c.dim} (already saved under its own name)${c.reset}` : "");
-      const repaired = r.repair ? ` ${c.dim}→ ${r.repair === "moved" ? `moved to ${r.moved_to}` : r.repair}${c.reset}` : "";
+      const repaired = r.repair === "removal-failed"
+        ? ` ${c.red}${r.moved_to ? `Saved to ${r.moved_to}. ` : ""}Could not remove the old login. Retry cast accounts verify --fix.${c.reset}`
+        : r.repair ? ` ${c.dim}→ ${r.repair === "moved" ? `moved to ${r.moved_to}` : r.repair}${c.reset}` : "";
       console.log(`${mark} ${c.cyan}${r.name.padEnd(16)}${c.reset} ${detail}${repaired}`);
     }
     const bad = rows.filter((r) => r.verdict === "mislabeled" || r.verdict === "duplicate");
@@ -8458,8 +8461,8 @@ async function convertAndLaunch(
   console.log(`  ${data.messages.length} messages exported`);
 
   if (targetAgent === "codex") {
-    const { jsonl, sessionId } = generateCodexJsonl(data);
-    writeCodexSession(jsonl, sessionId, "cc-import");
+    const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+    writeCodexSession(jsonl, sessionId);
     console.log(`  Written Codex session: ${sessionId}`);
     const resolvedArgs = extraArgs ?? getAgentArgs(config, "codex");
     launchCodex(sessionId, resolvedArgs, showArgsHint, projectPath);
@@ -12507,8 +12510,8 @@ program
         }
 
         if (targetAgent === "codex") {
-          const { jsonl, sessionId } = generateCodexJsonl(data);
-          writeCodexSession(jsonl, sessionId, "cc-import");
+          const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+          writeCodexSession(jsonl, sessionId);
           const resolvedArgs = options.claudeArgs ?? getAgentArgs(config, "codex") ?? "";
           const cmd = `codex resume ${sessionId}${resolvedArgs ? " " + resolvedArgs : ""}`;
           console.log(`\nResume command:\n  ${cmd}`);

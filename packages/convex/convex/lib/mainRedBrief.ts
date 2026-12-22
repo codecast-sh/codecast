@@ -8,6 +8,7 @@ import { commitRecordedBy, conversationFromSessionTrailer } from "./gitRefs";
 import { scheduleTriggerMatch } from "./triggerMatch";
 import { recordExternalEventOnce } from "../externalEvents";
 import { enqueuePendingMessage } from "../pendingMessages";
+import { SYSTEM_SENDER } from "../sendAttribution";
 import { createTaskAs } from "../tasks";
 import { commitBySha } from "../deployTargetsState";
 import { formatSessionMessage } from "@codecast/shared/contracts";
@@ -69,7 +70,7 @@ export async function announce(
 }
 
 async function tellSession(ctx: any, conv: Doc<"conversations">, text: string, clientId: string): Promise<void> {
-  await enqueuePendingMessage(ctx, conv, conv.user_id, { content: formatSessionMessage("unknown", text, { name: "codecast" }), client_id: clientId });
+  await enqueuePendingMessage(ctx, conv, conv.user_id, { content: formatSessionMessage("unknown", text, { name: SYSTEM_SENDER }), client_id: clientId });
 }
 
 /** The codecast user a GitHub login names, when the workspace admits them. */

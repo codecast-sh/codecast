@@ -54,7 +54,7 @@ import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendR
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
-import { composerSendContent, jointTurnVouched, pendingAuthors, publicTranscriptOf } from "./sendAttribution";
+import { composerSendContent, jointTurnVouched, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
 import { profileStamps, sameProfileStamps } from "./lib/pendingProfileStamps";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
@@ -750,7 +750,7 @@ export async function tellRole(
     const from = fields.from_conversation_id ? await ctx.db.get(fields.from_conversation_id) : null;
     rest.content = from
       ? formatSessionMessage(await distinctShortRef(ctx, from), fields.content)
-      : formatSessionMessage("unknown", fields.content, { name: "codecast" });
+      : formatSessionMessage("unknown", fields.content, { name: SYSTEM_SENDER });
   }
   return await enqueuePendingMessage(ctx, conversation, from_user_id ?? conversation.user_id, rest);
 }
