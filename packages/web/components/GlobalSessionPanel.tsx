@@ -688,7 +688,7 @@ export function BlockedSessionsBanner({
     }
     if (chosen.length === pickable.length && actionLanes.length === lanes.length) onClearForced?.();
   };
-  const dismissing = skippedWorkers.length > 0 && wholeIncident;
+  const dismissing = skippedWorkers.length > 0 && chosenContinue.length > 0 && wholeIncident;
   const dismissLabel = dismissing ? ` · dismiss ${skippedWorkers.length} worker${skippedWorkers.length === 1 ? "" : "s"}` : "";
   const dismissTitle = dismissing
     ? `; the ${skippedWorkers.length} skipped worker${skippedWorkers.length === 1 ? " is" : "s are"} dismissed from the blocked set, not continued (tick their rows to continue them instead)`
@@ -885,9 +885,9 @@ export function BlockedSessionsBanner({
       <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5">
         {(actionLanes.length > 0 || chosenCompact.length > 0) && (
           <Button variant="amber" size="xs" onClick={handleContinue} disabled={busy || !chosen.length} title={continueTitle}>
-            {busy ? t("Account change pending…") : chosenCompact.length > 0 && !chosenContinue.length
+            {busy ? (switchRow?.profile || switchRow?.email ? t("Account change pending…") : t("Continuing…")) : chosenCompact.length > 0 && !chosenContinue.length
               ? t("Compact {count}", { count: chosenCompact.length })
-              : t("Continue {count}", { count: chosen.length }) + dismissLabel}
+              : chosen.length ? t("Continue {count}", { count: chosen.length }) + dismissLabel : t("Continue")}
           </Button>
         )}
         <button
