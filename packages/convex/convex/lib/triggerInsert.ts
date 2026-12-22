@@ -15,7 +15,7 @@ import { type RoleEventSpec, findRoleEventTrigger } from "./orgRoutine";
 import { createDataContext } from "../data";
 import { triggerSourceName } from "./ingestScope";
 import { canAccessChannel } from "../chatAccess";
-import { pinsOf } from "./agentTaskPins";
+import { pinsOf, refusePinInSession } from "./agentTaskPins";
 
 export const DEFAULT_MAX_RETRIES = 3;
 
@@ -134,6 +134,7 @@ export async function insertTask(ctx: TaskCtx, userId: Id<"users">, args: NewTas
     const refusal = mainSessionRefusal(await mainSessionFor(ctx, project), userId);
     if (refusal) throw new Error(`${refusal}. Its runner can add this source, or --spawn runs fresh sessions instead`);
   }
+  refusePinInSession({ ...pinsOf(args), originating_conversation_id: projectInline ? undefined : args.originating_conversation_id, role_id: args.role_id, project_id: project?._id, project_spawn: args.project_spawn });
   const short_id = await nextShortId(ctx.db, "tr");
 
   const taskId = await ctx.db.insert("agent_tasks", {

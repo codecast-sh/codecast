@@ -38,7 +38,7 @@ import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { HOSTED_TITLE_MAX_CHARS } from "@codecast/shared/contracts/assistant";
 import { type TaskCtx, recordPrecheckSkip, rewriterOf, roleTriggerRunnerOf, handRoleTriggersToRunner, refreshArmedTriggerKind, patchTask, nextRecurringRun, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, tasksOriginatedBy, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill, projectRunsInline, scheduleProjectFire } from "./lib/agentTaskRows";
 import { claimRunSourceFields, triggerFrameFor, completedTaskRunFields, nextArmingAfterRun } from "./lib/roleRouteUp";
-import { pinsOf, refuseOldDaemonClaim, refuseTaskAgent } from "./lib/agentTaskPins";
+import { pinsOf, refuseOldDaemonClaim, refusePinInSession, refuseTaskAgent } from "./lib/agentTaskPins";
 import { triggerNeedsNewDaemon } from "@codecast/shared/contracts/triggerAgent";
 import { DEFAULT_MAX_RETRIES, assertRoutineAllowed, HostedThreads, NewTaskArgs, insertTask, ensureRoleEventTrigger, assertPrecheckModeFits, triggerWorkspaceKey, storedEventFilter, requireProjectMayWatch } from "./lib/triggerInsert";
 export { refreshArmedTriggerKind, patchTask, applyReactivate, stampRunConversation, cancelTasksBoundToConversation, cancelTasksOriginatingFrom, reactivateTasksCanceledOnKill }; // 10 min
@@ -2302,6 +2302,8 @@ export async function applyTaskUpdate(
     patch.target_conversation_id = args.target_conversation_id ?? undefined;
   }
   if (args.wake_creator !== undefined) patch.wake_creator = args.wake_creator || undefined;
+  // What the trigger will be after this edit: a pin on a trigger that runs inside a session is stored and ignored.
+  if ("originating_conversation_id" in patch || "cc_account" in patch || "claude_profile" in patch) refusePinInSession({ ...task, ...patch } as any);
 
   // The machine. A trigger runs only on the device it is bound to
   // (TaskScheduler.canServeTask), under its owner's account, so the new one

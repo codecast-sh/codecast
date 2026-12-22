@@ -4,7 +4,7 @@
 import { isHostedAgentType } from "@codecast/shared/contracts";
 import { OLD_DAEMON_PIN_ERROR, triggerAgentRefusal } from "@codecast/shared/contracts/triggerAgent";
 import type { Doc } from "../_generated/dataModel";
-import { type TaskCtx, patchTask } from "./agentTaskRows";
+import { type TaskCtx, patchTask, projectRunsInline } from "./agentTaskRows";
 
 /** Throws the reason this agent, mode and pin cannot run. A hosted routine's agent is not a local client, and a row
  *  that sets none of them has nothing to check. */
@@ -12,6 +12,24 @@ export function refuseTaskAgent(choice: { agent_type?: string | null; mode?: str
   if (isHostedAgentType(choice.agent_type)) return;
   const refusal = triggerAgentRefusal(choice);
   if (refusal) throw new Error(refusal);
+}
+
+/** A trigger that runs inside a session (bound with --for, a project's main session, a role's seat) is a turn of that
+ *  session, which keeps the account and profile it already runs on: a pin there would be stored and ignored. Throws
+ *  when the trigger has one. */
+export function refusePinInSession(t: {
+  cc_account?: string | null;
+  claude_profile?: string | null;
+  originating_conversation_id?: unknown;
+  role_id?: unknown;
+  project_id?: unknown;
+  project_spawn?: boolean | null;
+}): void {
+  if (!t.cc_account && !t.claude_profile) return;
+  const inSession = !!t.originating_conversation_id || !!t.role_id || projectRunsInline({ project_id: t.project_id as never, project_spawn: t.project_spawn ?? undefined });
+  if (inSession) {
+    throw new Error("A trigger that runs inside a session keeps the account that session runs on, so it takes no --account or --profile: add --spawn to start a fresh session for each run, or remove the pin");
+  }
 }
 
 /** The pins a write carries, with "" (the edit's way to clear one) read as none. */

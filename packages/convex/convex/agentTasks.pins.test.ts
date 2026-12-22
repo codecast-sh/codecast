@@ -138,3 +138,32 @@ describe("a daemon older than the pins", () => {
     }
   });
 });
+
+describe("a pin on a trigger that runs inside a session", () => {
+  const home = { _id: "conversations_home", user_id: ME, session_id: "home-uuid", agent_type: "claude_code" };
+  const inSession = /runs inside a session keeps the account.*add --spawn/;
+
+  test("is refused at create, whether the session is named by id or by ref", async () => {
+    const { ctx, tables } = await seed();
+    tables.conversations.push(home);
+    await expect((createTask as any)._handler(ctx, { ...base, cc_account: "work", originating_conversation_id: "conversations_home" })).rejects.toThrow(inSession);
+    await expect((createTask as any)._handler(ctx, { ...base, claude_profile: "claude-go", originating_session_ref: "home-uuid" })).rejects.toThrow(inSession);
+    expect(tables.agent_tasks).toHaveLength(0);
+    // The same trigger spawning its own sessions takes the pin, and an inject trigger without one is as before.
+    await (createTask as any)._handler(ctx, { ...base, cc_account: "work" });
+    await (createTask as any)._handler(ctx, { ...base, originating_conversation_id: "conversations_home" });
+    expect(tables.agent_tasks.map((t) => t.cc_account)).toEqual(["work", undefined]);
+  });
+
+  test("is refused on update, when the pin is set on one and when a pinned one is bound to a session", async () => {
+    const { ctx, tables } = await seed([scheduled({ originating_conversation_id: "conversations_home" }), scheduled({ _id: "agent_tasks_pinned", short_id: "tr-2", cc_account: "work" })]);
+    tables.conversations.push(home);
+    await expect((updateTask as any)._handler(ctx, { api_token: "me-token", task_id: "agent_tasks_check", cc_account: "work" })).rejects.toThrow(inSession);
+    await expect((updateTask as any)._handler(ctx, { api_token: "me-token", task_id: "agent_tasks_pinned", originating_conversation_id: "conversations_home" })).rejects.toThrow(inSession);
+    expect(tables.agent_tasks[0].cc_account).toBeUndefined();
+    expect(tables.agent_tasks[1].originating_conversation_id).toBeUndefined();
+    // Dropping the pin while binding it is one edit that leaves nothing stored and ignored.
+    await (updateTask as any)._handler(ctx, { api_token: "me-token", task_id: "agent_tasks_pinned", originating_conversation_id: "conversations_home", cc_account: "" });
+    expect(tables.agent_tasks[1].cc_account).toBeUndefined();
+  });
+});
