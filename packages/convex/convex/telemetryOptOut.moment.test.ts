@@ -1,6 +1,6 @@
 // The merge review of #628, on the moments a purge removes: a body uploaded for a moment that is already gone. The case fails without its fix.
 import { afterEach, describe, expect, test } from "bun:test";
-import { api, internal } from "./_generated/api";
+import { api } from "./_generated/api";
 import { setup } from "./moments.testkit";
 
 const realFetch = globalThis.fetch;
@@ -41,7 +41,8 @@ describe("a moment purged while its extraction uploads", () => {
       expect(await t.run(async (ctx) => await ctx.db.query("moments").collect())).toEqual([]);
       const queued = (await jobs(t, "deleteChunks")).flatMap((j) => (j.args[0] as any).keys as string[]);
       expect(queued).toEqual(puts);
-      for (const j of await jobs(t, "deleteChunks")) await t.action(internal.replays.deleteChunks, j.args[0] as any);
+      // convex-test runs the queued job on its own timer, so the test waits for it rather than running it a second time.
+      for (let i = 0; i < 1000 && (await jobs(t, "deleteChunks")).some((j) => j.state.kind === "pending" || j.state.kind === "inProgress"); i++) await new Promise((r) => setTimeout(r, 5));
       expect(deletes).toEqual(puts);
     } finally {
       globalThis.fetch = stubbed;
