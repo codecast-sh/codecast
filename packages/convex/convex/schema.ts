@@ -1445,6 +1445,7 @@ export default defineSchema({
     // alone, without its transcript loaded.
     hosted_stop: v.optional(v.string()),
     session_error: v.optional(v.string()),
+    held_start: v.optional(v.id("daemon_commands")), // the start_session refused for its account, while none has come up (daemonCommandUtils.ts)
     active_plan_id: v.optional(v.id("plans")),
     active_task_id: v.optional(v.id("tasks")),
     // Started to do that task, from a composer opened on it (createSession task_start): its first message carries

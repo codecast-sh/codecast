@@ -195,7 +195,7 @@ export async function performRegisterManagedSession(
           // before the session came up. Piggyback the clear on the ownership patch
           // we already write (no extra read/write). setSessionError handles the
           // reverse: refusing to WRITE such a banner while the session is live.
-          await ctx.db.patch(effectiveConversationId, { owner_device_id: stampDeviceId, session_error: undefined });
+          await ctx.db.patch(effectiveConversationId, { owner_device_id: stampDeviceId, session_error: undefined, held_start: undefined });
         }
         return existing._id;
       }
@@ -235,7 +235,7 @@ export async function performRegisterManagedSession(
     // any stale "no local checkout" banner — a fresh local process disproves it
     // (see the matching patch on the re-registration path above).
     if (stampDeviceId && effectiveConversationId) {
-      await ctx.db.patch(effectiveConversationId, { owner_device_id: stampDeviceId, session_error: undefined });
+      await ctx.db.patch(effectiveConversationId, { owner_device_id: stampDeviceId, session_error: undefined, held_start: undefined });
     }
 
     return id;

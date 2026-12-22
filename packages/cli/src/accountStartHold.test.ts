@@ -65,6 +65,7 @@ async function daemon(opts: { live?: object; worktree?: (root: string) => object
     log: () => {}, logDelivery: () => {}, logConvexFailure: () => {}, commandLogContext: () => "", dropClaim: () => {}, holdClaim: () => {},
     cloudAgents: { start: async () => null, forConversation: () => null }, refuseMissingAgent: async () => { await opts.missingAgent?.(); }, stableLaunchOptions: () => null,
     launchScopeRefusal: () => null, claudeProfileLaunchFor: async () => null, hasTmux: () => true, isRemoteDevice: () => false, codexAppServerInstance: null,
+    stopLocalSessionBackends: async () => {}, stopSessionProcessesOutsideTree: async () => [],
     teardownConversationBackendsLive: async (id: string) => { cut.startedSessionTmux.delete(id); return {}; },
     appServerConversations: threads, registerAppServerConversation: (id: string, thread: string) => { threads.set(id, thread); },
     readyCodexAppServer: async () => (opts.codexServer ? { threadStart: async () => ({ thread: { id: "thread-1" } }) } : null),
@@ -122,6 +123,8 @@ async function daemon(opts: { live?: object; worktree?: (root: string) => object
     start: (id: string, args: object) => batch([{ id, command: "start_session", args: JSON.stringify(args) }]),
     kill: (id: string, cause: string, ...others: string[]) => batch([conv, ...others].map((conversation_id, i) => (
       { id: i ? `${id}-${i}` : id, command: "kill_session", args: JSON.stringify({ conversation_id, session_id: SESSION, cause }) }))),
+    /** What the server sends the machine a session moved away from (sessionRelease.ts). */
+    release: (id: string, more: object = {}) => batch([{ id, command: "release_session", args: JSON.stringify({ conversation_id: conv, session_id: SESSION, ...more }) }]),
     blank: () => cut.launchBlankAgentPane({ conversationId: conv, agentType: "claude", cwd: repo, config: null }) as Promise<unknown>,
     /** The commands a Restart or a resume of the conversation sends (conversations.ts enqueueKillAndResume, daemonCommandUtils.ts). */
     resume: async (id: string, more: object = {}, kill = true, cause = "restart") => {
@@ -760,6 +763,15 @@ describe("the saved start", () => {
     expect(saved()[conv].id).toBe("cmd-1");
     await d.kill("cmd-3", "delete");
     expect(readFileSync(file(), "utf8")).not.toContain(conv);
+    expect(refusedStart(conv)).toBeNull();
+  });
+
+  test("is removed when the move away sends it to the new machine, and kept by a move that does not", async () => {
+    const d = await daemon();
+    await d.start("cmd-1", spawnArgs("work"));
+    await d.release("cmd-2");
+    expect(refusedStart(conv)?.id).toBe("cmd-1");
+    await d.release("cmd-3", { drop_start: true });
     expect(refusedStart(conv)).toBeNull();
   });
 

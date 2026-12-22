@@ -457,3 +457,47 @@ export async function reissueMissedKills(ctx: DbCtx, userId: Id<"users">, device
   }
   return sent;
 }
+
+// A start_session refused for its account is saved on the machine that refused it (cli accountStartHold.ts).
+// `conversations.held_start` names that command while the session has not come up.
+
+/** Read a start_session's answer: refused, the row keeps the command; up, it keeps none. */
+export async function noteHeldStart(ctx: any, command: { _id: any; args?: string }, error: string | undefined): Promise<void> {
+  const args = JSON.parse(command.args || "{}");
+  const id = args.conversation_id ? ctx.db.normalizeId("conversations", args.conversation_id) : null;
+  const conv = id ? await ctx.db.get(id) : null;
+  if (!conv) return;
+  const held = args.cc_account_required && error?.startsWith("Not started:") ? command._id : error ? conv.held_start : undefined;
+  if (held !== conv.held_start) await ctx.db.patch(conv._id, { held_start: held });
+}
+
+/** Send the refused start to the machine the session moved to, in place of a resume with nothing to resume. */
+export async function sendHeldStart(
+  ctx: any,
+  conv: { held_start?: any },
+  opts: { userId: any; deviceId: string; projectPath?: string; requestId?: string },
+): Promise<string | null> {
+  const start = conv.held_start ? await ctx.db.get(conv.held_start) : null;
+  if (!start?.args) return null;
+  const args = JSON.parse(start.args);
+  return ctx.db.insert("daemon_commands", {
+    user_id: opts.userId,
+    command: "start_session" as const,
+    request_id: opts.requestId,
+    args: JSON.stringify({ ...args, ...(opts.projectPath ? { project_path: opts.projectPath } : {}) }),
+    created_at: Date.now(),
+    target_device_id: opts.deviceId,
+  });
+}
+
+/** Before a held session's row is deleted: its kill has the machine drop the saved start, prompt and all. */
+export async function dropHeldStart(ctx: any, conv: any): Promise<void> {
+  if (!conv.held_start) return;
+  await ctx.db.insert("daemon_commands", {
+    user_id: conv.user_id,
+    command: "kill_session" as const,
+    args: JSON.stringify({ conversation_id: conv._id, session_id: conv.session_id, cause: "delete" }),
+    created_at: Date.now(),
+    target_device_id: conv.owner_device_id,
+  });
+}

@@ -21,6 +21,7 @@ import { temporaryPlan } from "./temporaryPurge";
 import { scrubDerived } from "./temporaryScrub";
 import { fullTraceCheck } from "./temporaryFullTrace";
 import { sessionIdsOf, shareTrace, teammateTrace, traceOf } from "./temporaryTraces";
+import { dropHeldStart } from "../daemonCommandUtils";
 
 export { TEMPORARY_KEPT } from "./temporaryTables";
 
@@ -215,6 +216,7 @@ export async function deleteTemporarySessionRows(ctx: Ctx, row: Doc<"temporary_s
     if (team) {
       await startDeletion(ctx, { team, actorId: row.user_id, kind: "session", targetId: String(conv._id), targetLabel: conv.title ?? undefined, shortId: conv.short_id, roots: [{ plan: "conversation" as const, id: String(conv._id) }] });
     }
+    await dropHeldStart(ctx, conv);
     await ctx.db.delete(conv._id);
   }
   const outcome = await purgeChildren(ctx, temporaryPlan(ids), { _id: row.conversation_id, user_id: row.user_id }, budget, counts);

@@ -10223,11 +10223,10 @@ async function executeRemoteCommand(
       }
       case "release_session": {
         // Ownership was reassigned AWAY from this device ("Run here" on another
-        // machine). Targeted at us — the previous owner — so we must NOT sit
-        // behind the SESSION_COMMANDS single-owner guard (which would skip this
-        // precisely because we no longer own the conversation). Reap every
-        // local backend so no stale tmux/agent copy keeps running here — the
-        // same teardown move_to_device runs on the source after a transfer.
+        // machine). Targeted at us, the previous owner, so it must NOT sit behind
+        // the SESSION_COMMANDS single-owner guard (which would skip it because we
+        // no longer own the conversation). Reap every local backend so no stale
+        // copy keeps running here, as move_to_device does after a transfer.
         const parsed = commandArgs ? JSON.parse(commandArgs) : {};
         const conversationId: string | undefined = parsed.conversation_id;
         const sessionId: string | undefined = parsed.session_id;
@@ -10248,6 +10247,7 @@ async function executeRemoteCommand(
           }
         } catch { /* fall through and release */ }
         log(`[RELEASE] releasing ${conversationId.slice(0, 12)} — ownership moved to another device`);
+        if (parsed.drop_start) await (await import("./accountStartHold.js")).killAccountStart(conversationId, "delete"); // the new machine was sent it
         await stopLocalSessionBackends(conversationId, sessionId).catch(() => {});
         const stopped = sessionId ? await stopSessionProcessesOutsideTree(sessionId) : [];
         await clearConversationDeliveryAndResumeState(conversationId, sessionId, "release_session").catch(() => {});
