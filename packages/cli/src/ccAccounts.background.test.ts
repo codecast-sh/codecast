@@ -2,8 +2,9 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { functionBlock } from "./test-helpers/sourceRegion.js";
 import * as proc from "./proc.js";
-import { accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials } from "./ccAccounts.js";
+import { refreshActiveCredential, refreshProfileCredential, accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials } from "./ccAccounts.js";
 
 let root: string;
 let savedEnv: Record<string, string | undefined>;
@@ -14,7 +15,8 @@ const index = () => path.join(root, "cc-accounts.json");
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "cc-background-"));
-  savedEnv = { HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR, CC_ACCOUNTS_FORCE_FILE: process.env.CC_ACCOUNTS_FORCE_FILE };
+  savedEnv = { CODECAST_CC_FLEET: process.env.CODECAST_CC_FLEET, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, HOME: process.env.HOME, CODECAST_DIR: process.env.CODECAST_DIR, CC_ACCOUNTS_FORCE_FILE: process.env.CC_ACCOUNTS_FORCE_FILE };
+  delete process.env.CLAUDE_CONFIG_DIR;
   process.env.HOME = root;
   process.env.CODECAST_DIR = root;
   process.env.CC_ACCOUNTS_FORCE_FILE = "1";
@@ -152,4 +154,346 @@ test.skipIf(process.platform !== "darwin")("a Keychain timeout never overwrites 
   await expect(ensureProfileStoreAsync("test")).rejects.toThrow("Keychain timed out");
   expect(commands).not.toHaveBeenCalled();
   expect(fs.existsSync(accountLaunchFilePath("test"))).toBe(false);
+});
+
+test.skipIf(process.platform !== "darwin")("a slow unlocked keychain saves a rotated profile in both stores", async () => {
+  const { setKeychainLockProbeForTests } = await import("./keychainLock.js");
+  process.env.CC_ACCOUNTS_FORCE_FILE = "0";
+  const security = path.join(root, "security");
+  fs.writeFileSync(security, '#!/bin/sh\nprintf "%s" "$8" > "$HOME/$6"\n', { mode: 0o755 });
+  const run = proc.execFileAsync;
+  spies.push(spyOn(proc, "execFileSync").mockImplementation(() => { throw new Error("unexpected sync write"); }));
+  spies.push(spyOn(proc, "keychainReadAsync").mockImplementation(async args =>
+    args.includes("codecast-cc-account-test") ? snapshot : credentials));
+  spies.push(spyOn(proc, "execFileAsync").mockImplementation(((file: string, args: string[], options: any) =>
+    run(path.basename(file) === "security" ? security : file, args, options)) as typeof run));
+  let exchanges = 0;
+  const fetchImpl = (async () => {
+    exchanges++;
+    return Response.json({ access_token: "new-access", refresh_token: "new-refresh", expires_in: 3600 });
+  }) as unknown as typeof fetch;
+  proc.refuseKeychainCallsWhileLocked();
+  setKeychainLockProbeForTests(() => [process.execPath, "-e", "Bun.sleepSync(2000); process.exit(0)"]);
+  try {
+    expect((await refreshProfileCredential("test", { fetchImpl })).refreshed).toBe(true);
+    expect(exchanges).toBe(1);
+    const read = (file: string) => JSON.parse(fs.readFileSync(path.join(root, file), "utf8"));
+    expect(read("codecast-cc-account-test").credentials.claudeAiOauth.refreshToken).toBe("new-refresh");
+    const store = fs.readdirSync(root).find(file => file.startsWith("Claude Code-credentials-"));
+    expect(read(store!).claudeAiOauth.refreshToken).toBe("new-refresh");
+  } finally {
+    proc.refuseKeychainCallsWhileLocked(false);
+    setKeychainLockProbeForTests(null);
+  }
+}, 30_000);
+
+test.skipIf(process.platform !== "darwin")("a refresh waits for account metadata and retries a failed save without another exchange", async () => {
+  process.env.CC_ACCOUNTS_FORCE_FILE = "0";
+  let lookupFails = true;
+  let exchanges = 0;
+  const fetchImpl = (async () => {
+    exchanges++;
+    return Response.json({ access_token: "renewed", refresh_token: "replacement", expires_in: 3600 });
+  }) as unknown as typeof fetch;
+  const sync = spyOn(proc, "execFileSync").mockImplementation(() => { throw new Error("unexpected sync read"); });
+  const reads = spyOn(proc, "keychainReadAsync").mockImplementation(async args => {
+    if (args.includes("-w")) return credentials;
+    if (lookupFails) throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+    return '"acct"<blob>="original-owner"';
+  });
+  const writes: string[][] = [];
+  const save = spyOn(proc, "execFileAsync").mockImplementation((async (_file: string, args: string[]) => {
+    writes.push(args);
+    if (writes.length === 1) throw new Error("unavailable");
+    return { stdout: "", stderr: "" };
+  }) as any);
+  spies.push(sync, reads, save);
+  expect((await refreshActiveCredential({ fetchImpl })).refreshed).toBe(false);
+  expect(exchanges).toBe(0);
+  lookupFails = false;
+  expect(await refreshActiveCredential({ fetchImpl })).toMatchObject({ refreshed: false, dead: false });
+  expect((await refreshActiveCredential({ fetchImpl })).refreshed).toBe(true);
+  expect(exchanges).toBe(1);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[1]![3]).toBe("original-owner");
+  expect(JSON.parse(writes[1]![7]!).claudeAiOauth.refreshToken).toBe("replacement");
+  expect(sync).not.toHaveBeenCalled();
+});
+
+test("a partial profile save retries the launch store without spending the new token", async () => {
+  let exchanges = 0;
+  const fetchImpl = (async () => {
+    exchanges++;
+    return Response.json({ access_token: "renewed", refresh_token: "replacement", expires_in: 7200 });
+  }) as unknown as typeof fetch;
+  const store = profileStoreDir("test");
+  fs.mkdirSync(path.dirname(store), { recursive: true });
+  fs.writeFileSync(store, "blocks mkdir");
+  expect(await refreshProfileCredential("test", { fetchImpl })).toMatchObject({ refreshed: false, dead: false });
+  const saved = JSON.parse(fs.readFileSync(path.join(root, "cc-accounts", "test.json"), "utf8"));
+  expect(saved.credentials.claudeAiOauth.refreshToken).toBe("replacement");
+  fs.unlinkSync(store);
+  expect((await refreshProfileCredential("test", { fetchImpl })).refreshed).toBe(true);
+  expect(exchanges).toBe(1);
+  expect(JSON.parse(fs.readFileSync(path.join(store, ".credentials.json"), "utf8"))).toEqual(saved.credentials);
+});
+
+function fakeLogins(slowSnapshot = false) {
+  process.env.CC_ACCOUNTS_FORCE_FILE = "0";
+  process.env.CODECAST_CC_FLEET = "0";
+  fs.writeFileSync(path.join(root, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "test-user" } }));
+  fs.writeFileSync(index(), JSON.stringify({ profiles: { test: { uuid: "test-user" }, other: { uuid: "other-user" } } }));
+  const other = { claudeAiOauth: { accessToken: "other", refreshToken: "other-refresh", expiresAt: Date.now() + 3600000 } };
+  const active = "Claude Code-credentials";
+  const items = new Map([
+    [active, credentials],
+    ["codecast-cc-account-test", snapshot],
+    ["codecast-cc-account-other", JSON.stringify({ credentials: other, oauthAccount: { accountUuid: "other-user" }, saved_at: 1 })],
+  ]);
+  const run = proc.execFileAsync;
+  const security = path.join(root, "security");
+  if (slowSnapshot) fs.writeFileSync(security, '#!/bin/sh\n/bin/sleep 2\nprintf "%s" "$8" > "$HOME/saved"\n', { mode: 0o755 });
+  const state = { unavailable: false, failRead: "", rotate: "", pending: 0, peak: 0, failWrite: "", writes: [] as string[], items, active };
+  spies.push(spyOn(proc, "execFileSync").mockImplementation(() => { throw new Error("sync keychain call"); }));
+  spies.push(spyOn(proc, "keychainReadAsync").mockImplementation(async args => {
+    state.peak = Math.max(state.peak, ++state.pending);
+    await Promise.resolve();
+    state.pending--;
+    if (args[2] === state.failRead) throw Object.assign(new Error("inaccessible"), { code: 36 });
+    if (state.unavailable) throw Object.assign(new Error("unavailable"), { code: "KEYCHAIN_LOCKED" });
+    const value = items.get(args[2]!);
+    if (!value) throw Object.assign(new Error("missing"), { code: 44 });
+    return args.includes("-w") ? value : '"acct"<blob>="test-owner"';
+  }));
+  spies.push(spyOn(proc, "execFileAsync").mockImplementation((async (file: string, args: string[], options: any) => {
+    if (file === "/usr/bin/id") return { stdout: "test-owner\n" };
+    if (args[0] === "delete-generic-password") return run(security, args, options);
+    const service = args[5]!;
+    if (state.failWrite === service) throw new Error("unavailable");
+    if (slowSnapshot && service === "codecast-cc-account-test") await run(security, args, options);
+    if (state.rotate && service === "codecast-cc-account-test") items.set(active, state.rotate);
+    state.writes.push(service);
+    items.set(service, args[7]!);
+    return { stdout: "" };
+  }) as any));
+  return state;
+}
+
+test.if(process.platform === "darwin")("a refused read never expires saved logins", async () => {
+  const { refreshUsageSnapshots } = await import("./ccUsagePoll.js");
+  const state = fakeLogins();
+  state.unavailable = true;
+  const result = await refreshUsageSnapshots({ fetchImpl: (async () => Response.json({})) as unknown as typeof fetch });
+  expect(result.expired).toEqual([]);
+  expect(fs.readFileSync(index(), "utf8")).not.toContain("login_expired_at");
+  state.unavailable = false;
+  const next = await refreshUsageSnapshots({ fetchImpl: (async () => Response.json({})) as unknown as typeof fetch });
+  expect(next.probed).toContain("other");
+});
+
+test.if(process.platform === "darwin")("a switch saves the outgoing login before replacing it", async () => {
+  const { switchFleetTo } = await import("./ccAccounts.js");
+  const state = fakeLogins(true);
+  state.failWrite = "codecast-cc-account-test";
+  await expect(switchFleetTo("other")).rejects.toThrow(/write/);
+  expect(state.items.get(state.active)).toBe(credentials);
+  state.failWrite = "";
+  expect(await switchFleetTo("other")).toMatchObject({ from: "test", to: "other" });
+  expect(JSON.parse(fs.readFileSync(path.join(root, "saved"), "utf8")).credentials).toEqual(JSON.parse(credentials));
+  expect(state.writes[0]).toBe("codecast-cc-account-test");
+  expect(state.writes.at(-1)).toBe(state.active);
+  expect(JSON.parse(state.items.get(state.active)!).claudeAiOauth.accessToken).toBe("other");
+}, 15_000);
+
+test.if(process.platform === "darwin")("browser sign-in saves the verified store asynchronously", async () => {
+  const { adoptProfileStoreCredential, profileStoreKeychainService } = await import("./ccAccounts.js");
+  const state = fakeLogins();
+  state.items.set(profileStoreKeychainService(profileStoreDir("test")), credentials);
+  const fetchImpl = (async () => Response.json({ account: { uuid: "test-user" } })) as unknown as typeof fetch;
+  await adoptProfileStoreCredential("test", { fetchImpl });
+  expect(state.writes).toContain("codecast-cc-account-test");
+});
+
+test.if(process.platform === "darwin")("a live rotation retries the active item even after its snapshot succeeded", async () => {
+  const { syncActiveProfileStore, profileStoreKeychainService } = await import("./ccAccounts.js");
+  const state = fakeLogins();
+  const rotated = JSON.stringify({ claudeAiOauth: { accessToken: "rotated", refreshToken: "new", expiresAt: Date.now() + 7200000 } });
+  state.items.set(profileStoreKeychainService(profileStoreDir("test")), rotated);
+  state.failWrite = state.active;
+  await expect(syncActiveProfileStore("test")).rejects.toThrow(/write/);
+  expect(JSON.parse(state.items.get("codecast-cc-account-test")!).credentials).toEqual(JSON.parse(rotated));
+  expect(state.items.get(state.active)).toBe(credentials);
+  state.failWrite = "";
+  expect(await syncActiveProfileStore("test")).toBe(true);
+  expect(state.items.get(state.active)).toBe(rotated);
+  expect(await syncActiveProfileStore("test")).toBe(false);
+});
+
+function addThirdProfile() {
+  const data = JSON.parse(fs.readFileSync(index(), "utf8"));
+  data.profiles.third = { uuid: "third-user" };
+  fs.writeFileSync(index(), JSON.stringify(data));
+  return "codecast-cc-account-third";
+}
+
+test.if(process.platform === "darwin")("a duplicate protects the outgoing login without allowing a duplicate save", async () => {
+  const { switchFleetTo, snapshotActiveCredential } = await import("./ccAccounts.js");
+  const state = fakeLogins();
+  const third = addThirdProfile();
+  state.items.set(third, snapshot.replace("test-refresh", "spent"));
+  await expect(switchFleetTo("other")).rejects.toThrow(/Refusing to save/);
+  expect(state.items.get(state.active)).toBe(credentials);
+  state.items.set(third, snapshot);
+  await expect(snapshotActiveCredential("test", credentials)).rejects.toThrow(/Refusing to save/);
+  expect(await switchFleetTo("other")).toMatchObject({ from: null, to: "other" });
+  expect(state.writes).toEqual([state.active]);
+});
+
+test.if(process.platform === "darwin")("a switch checks unrelated profiles together and preserves a rotation during save", async () => {
+  const { switchFleetTo } = await import("./ccAccounts.js");
+  const state = fakeLogins();
+  state.failRead = addThirdProfile();
+  state.rotate = credentials.replace("test-refresh", "rotated").replace("test-access", "new-access");
+  expect(await switchFleetTo("other")).toMatchObject({ from: "test", to: "other" });
+  expect(state.peak).toBeGreaterThan(1);
+  expect(JSON.parse(state.items.get("codecast-cc-account-test")!).credentials).toEqual(JSON.parse(state.rotate));
+});
+
+function fakeDeletes(services: string[]) {
+  const security = path.join(root, "security");
+  for (const service of services) fs.writeFileSync(path.join(root, service), "fake");
+  fs.writeFileSync(security, `#!/bin/sh
+[ -f "$HOME/$3" ] || exit 44
+[ -f "$HOME/fail-$3" ] && exit 36
+/bin/rm "$HOME/$3"
+`, { mode: 0o755 });
+}
+
+test.if(process.platform === "darwin")("removal waits for a slow keychain and keeps the index until both items are gone", async () => {
+  const { deleteProfile, profileStoreKeychainService } = await import("./ccAccounts.js");
+  const { setKeychainLockProbeForTests } = await import("./keychainLock.js");
+  fakeLogins();
+  const services = ["codecast-cc-account-other", profileStoreKeychainService(profileStoreDir("other"))];
+  fakeDeletes(services);
+  proc.refuseKeychainCallsWhileLocked();
+  setKeychainLockProbeForTests(() => [process.execPath, "-e", "Bun.sleepSync(2000); process.exit(0)"]);
+  try {
+    for (const service of [services[1]!, services[0]!]) {
+      const failure = path.join(root, "fail-" + service);
+      fs.writeFileSync(failure, "");
+      await expect(deleteProfile("other")).rejects.toThrow();
+      expect(JSON.parse(fs.readFileSync(index(), "utf8")).profiles.other).toBeDefined();
+      expect(fs.existsSync(path.join(root, service))).toBe(true);
+      fs.unlinkSync(failure);
+    }
+    await deleteProfile("other");
+    expect(JSON.parse(fs.readFileSync(index(), "utf8")).profiles.other).toBeUndefined();
+    for (const service of services) expect(fs.existsSync(path.join(root, service))).toBe(false);
+  } finally {
+    proc.refuseKeychainCallsWhileLocked(false);
+    setKeychainLockProbeForTests(null);
+  }
+}, 30_000);
+
+test.if(process.platform === "darwin")("an unreadable live profile does not block another snapshot or the active login", async () => {
+  const { absorbProfileStore, syncActiveProfileStore, profileStoreKeychainService } = await import("./ccAccounts.js");
+  const state = fakeLogins();
+  state.failRead = "codecast-cc-account-other";
+  const rotated = JSON.stringify({ claudeAiOauth: { accessToken: "rotated", refreshToken: "new", expiresAt: Date.now() + 7200000 } });
+  state.items.set(profileStoreKeychainService(profileStoreDir("test")), rotated);
+  const logs: string[] = [];
+  const deps = {
+    absorbProfileStore, syncActiveProfileStore,
+    activeProfileName: () => "test",
+    liveClaudeProfiles: () => ["other", "test"],
+    liveClaudeSessions: () => [{ account: "test" }],
+    log: (line: string) => logs.push(line),
+    pushCredentialToRemoteHosts: async () => {},
+  };
+  const absorb = daemonStoreFunction("absorbProfileStores", deps);
+  await absorb();
+  expect(logs.some(line => line.includes("other"))).toBe(true);
+  expect(logs.some(line => line.includes("absorbed") && line.includes("test"))).toBe(true);
+  expect(JSON.parse(state.items.get("codecast-cc-account-test")!).credentials).toEqual(JSON.parse(rotated));
+  expect(state.items.get(state.active)).toBe(rotated);
+});
+
+function daemonStoreFunction(name: string, deps: Record<string, unknown>) {
+  const source = fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+  const code = new Bun.Transpiler({ loader: "ts" }).transformSync(functionBlock(source, name).text);
+  return new Function(...Object.keys(deps), `${code}; return ${name};`)(...Object.values(deps));
+}
+
+async function refuseFirstStoreDelete() {
+  const { profileStoreKeychainService, writeProfileStoreCredentialsAsync } = await import("./ccAccounts.js");
+  fakeLogins();
+  const names = ["test", "other"];
+  for (const name of names) await writeProfileStoreCredentialsAsync(name, credentials);
+  const services = names.map(name => profileStoreKeychainService(profileStoreDir(name)));
+  fakeDeletes(services);
+  fs.writeFileSync(path.join(root, "fail-" + services[0]), "");
+  return services.map(service => path.join(root, service));
+}
+
+test.if(process.platform === "darwin")("unsupported stores lose all launch files even if the first delete is refused", async () => {
+  const { readProfileIndex } = await import("./ccAccounts.js");
+  const items = await refuseFirstStoreDelete();
+  const logs: string[] = [];
+  const ensure = daemonStoreFunction("ensureProfileStores", {
+    readProfileIndex, deleteProfileStoreAsync, profileStoresInFlight: false, secureStorageSupport: null,
+    isRemoteDevice: () => false, checkSecureStorageSupport: async () => "unsupported",
+    storeBeatAction: () => "delete", log: (line: string) => logs.push(line),
+  });
+  await ensure("heartbeat");
+  expect(items.map(item => fs.existsSync(item))).toEqual([true, false]);
+  expect(logs.some(line => line.includes("test"))).toBe(true);
+  for (const name of ["test", "other"]) {
+    expect(fs.existsSync(accountLaunchFilePath(name))).toBe(false);
+    expect(fs.existsSync(profileStoreDir(name))).toBe(false);
+  }
+});
+
+test.if(process.platform === "darwin")("wrong browser login cannot launch and names the mismatch after a refused delete", async () => {
+  const { adoptProfileStoreCredential } = await import("./ccAccounts.js");
+  await refuseFirstStoreDelete();
+  const fetchImpl = (async () => Response.json({ account: { uuid: "wrong", email: "wrong@example.com" } })) as unknown as typeof fetch;
+  await expect(adoptProfileStoreCredential("test", { fetchImpl })).rejects.toThrow(/signed into wrong@example.com, not test/);
+  expect(fs.existsSync(accountLaunchFilePath("test"))).toBe(false);
+  expect(fs.existsSync(profileStoreDir("test"))).toBe(false);
+});
+
+test.if(process.platform === "darwin")("verify keeps the recovered login and repairs later profiles after refused deletes", async () => {
+  const { repairProfileIdentities, readProfileIndex, profileStoreKeychainService, writeProfileStoreCredentialsAsync } = await import("./ccAccounts.js");
+  const { items } = fakeLogins();
+  const profiles = {
+    test: { uuid: "test-user" }, other: { uuid: "other-user" }, home: { uuid: "home-user", login_expired_at: 1 },
+    denied: { uuid: "denied-user" }, duplicate: { uuid: "duplicate-user" },
+  };
+  fs.writeFileSync(index(), JSON.stringify({ profiles }));
+  const snapshotKey = (name: string) => "codecast-cc-account-" + name;
+  const storeKey = (name: string) => profileStoreKeychainService(profileStoreDir(name));
+  const names = ["other", "denied", "duplicate"];
+  for (const name of names) {
+    if (name !== "other") items.set(snapshotKey(name), snapshot);
+    await writeProfileStoreCredentialsAsync(name, JSON.stringify(JSON.parse(items.get(snapshotKey(name))!).credentials));
+  }
+  fakeDeletes(names.flatMap(name => [storeKey(name), snapshotKey(name)]));
+  for (const key of [storeKey("other"), snapshotKey("denied")]) fs.writeFileSync(path.join(root, "fail-" + key), "");
+  const fetchImpl = (async (_url: string, opts: RequestInit) => {
+    const token = new Headers(opts.headers).get("Authorization");
+    return Response.json({ account: { uuid: token === "Bearer other" ? "home-user" : "test-user" } });
+  }) as unknown as typeof fetch;
+  const rows = await repairProfileIdentities({ fetchImpl });
+  expect(rows.find(row => row.name === "other")).toMatchObject({ repair: "removal-failed", moved_to: "home" });
+  expect(rows.find(row => row.name === "denied")?.repair).toBe("removal-failed");
+  expect(rows.find(row => row.name === "duplicate")?.repair).toBe("dropped-credential");
+  expect(fs.existsSync(path.join(root, snapshotKey("duplicate")))).toBe(false);
+  expect(readProfileIndex().profiles.home.login_expired_at).toBeUndefined();
+  expect(JSON.parse(items.get(snapshotKey("home"))!).credentials.claudeAiOauth.accessToken).toBe("other");
+  expect(await ensureProfileStoreAsync("home")).toBe("ready");
+  for (const name of ["other", "denied"]) {
+    expect(await ensureProfileStoreAsync(name)).toBe("login_expired");
+    expect(fs.existsSync(accountLaunchFilePath(name))).toBe(false);
+  }
 });

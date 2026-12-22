@@ -160,7 +160,7 @@ import {
   maintainFleetStore,
   switchFleetTo,
   fleetStoreDir,
-  saveProfile,
+  snapshotActiveCredential,
   getAccountsHeartbeatPayloadAsync,
   autoSaveActiveProfile,
   migrateLegacyProfileNames,
@@ -183,9 +183,8 @@ import {
   profileStoreDir,
   readProfileStoreCredentialsAsync,
   readProfileSecretCredentialsAsync,
-  writeActiveCredential,
-  credentialIsFresher,
-  readActiveOauth,
+  syncActiveProfileStore,
+  readActiveOauthAsync,
   ingestStatusLineUsage,
   extractSetupToken,
   fetchRateLimitFingerprint,
@@ -4842,7 +4841,13 @@ async function ensureProfileStores(reason: string): Promise<void> {
     if (action === "wait") return;
     if (action === "delete") {
       const dropped: string[] = [];
-      for (const name of profiles) if (await deleteProfileStoreAsync(name)) dropped.push(name);
+      for (const name of profiles) {
+        try {
+          if (await deleteProfileStoreAsync(name)) dropped.push(name);
+        } catch (err) {
+          log(`[CC-STORE] cleanup failed for "${name}": ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       // Deleting a store throws away a browser sign-in. Say so: the silence
       // here is what hid the poisoned probe for a day.
       if (dropped.length) log(`[CC-STORE] dropped the credential store for ${dropped.join(", ")} — this Claude Code cannot use them`);
@@ -4877,18 +4882,18 @@ async function ensureProfileStores(reason: string): Promise<void> {
 async function absorbProfileStores(): Promise<void> {
   const active = activeProfileName();
   for (const name of liveClaudeProfiles()) {
-    if (await absorbProfileStore(name)) log(`[CC-STORE] absorbed the pair a live session rotated for "${name}"`);
+    try {
+      if (await absorbProfileStore(name)) log(`[CC-STORE] absorbed the pair a live session rotated for "${name}"`);
+    } catch (err) {
+      log(`[CC-STORE] absorb failed for "${name}": ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   if (!active) return;
   const activeHeld = liveClaudeSessions().some((s) => s.account === active);
   if (!activeHeld) return;
-  if (await absorbProfileStore(active)) {
-    const [snapshot, keychain] = await Promise.all([readProfileSecretCredentialsAsync(active), readActiveCredentialAsync()]);
-    if (snapshot && credentialIsFresher(snapshot, keychain)) {
-      writeActiveCredential(snapshot);
-      log(`[CC-STORE] keychain updated from the pair a session pinned to "${active}" rotated`);
-      pushCredentialToRemoteHosts("token_refresh").catch(() => {});
-    }
+  if (await syncActiveProfileStore(active)) {
+    log(`[CC-STORE] keychain updated from the pair a session pinned to "${active}" rotated`);
+    pushCredentialToRemoteHosts("token_refresh").catch(() => {});
   }
 }
 
@@ -5293,7 +5298,7 @@ async function comparableAccessToken(profile: string): Promise<string | null> {
     if (((await activeCredentialExpiresAt()) ?? 0) <= now + 60_000) {
       await refreshActiveCredential().catch(() => null);
     }
-    const token = readActiveOauth()?.accessToken;
+    const token = (await readActiveOauthAsync())?.accessToken;
     return typeof token === "string" && token ? token : null;
   }
   const raw = await readProfileSecretCredentialsAsync(profile);
@@ -5809,7 +5814,7 @@ async function maybeAutoSaveAccount(): Promise<void> {
     // part (claude2). Rename still-auto-named profiles to the new form.
     profileNamesMigrated = true;
     try {
-      for (const r of migrateLegacyProfileNames()) {
+      for (const r of await migrateLegacyProfileNames()) {
         log(`[ACCOUNTS] Renamed profile "${r.from}" → "${r.to}" (names now use the email's local part)`);
       }
     } catch (err) {
@@ -5824,7 +5829,7 @@ async function maybeAutoSaveAccount(): Promise<void> {
     if (!key || autoSaveDecidedAccounts.has(key)) return;
     if (payload.active_email && payload.profiles.some((p) => p.email === payload.active_email)) return;
     autoSaveDecidedAccounts.add(key);
-    const saved = autoSaveActiveProfile();
+    const saved = await autoSaveActiveProfile();
     if (saved) {
       log(`[ACCOUNTS] Auto-saved active login as profile "${saved.name}"${saved.email ? ` (${saved.email})` : ""}`);
     }
@@ -8641,7 +8646,9 @@ async function executeRemoteCommand(
         if (typeof parsed.save_as === "string" && parsed.save_as) {
           try {
             await verifyActiveIdentity();
-            const meta = saveProfile(parsed.save_as);
+            const credential = await readActiveCredentialAsync(true);
+            if (!credential) throw new Error("No active Claude Code credential found");
+            const meta = await snapshotActiveCredential(parsed.save_as, credential);
             result = JSON.stringify({ saved: meta.name, email: meta.email ?? null });
             log(`[ACCOUNTS] Saved active account as profile "${meta.name}"${meta.email ? ` (${meta.email})` : ""}`);
             // Push the refreshed profile inventory upstream now — the Settings
@@ -8658,7 +8665,7 @@ async function executeRemoteCommand(
         // active login (auto-enroll would resurrect it a heartbeat later).
         if (typeof parsed.remove === "string" && parsed.remove) {
           try {
-            const meta = deleteProfile(parsed.remove);
+            const meta = await deleteProfile(parsed.remove);
             result = JSON.stringify({ removed: parsed.remove, email: meta.email ?? null });
             log(`[ACCOUNTS] Removed profile "${parsed.remove}"${meta.email ? ` (${meta.email})` : ""}`);
             // Confirm the shrunken inventory upstream now — the web already
