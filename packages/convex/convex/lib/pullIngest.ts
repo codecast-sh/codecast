@@ -71,7 +71,7 @@ export async function ingestPull(
     } catch (error) {
       console.error(`Files for ${repository}#${pull.number} failed:`, error);
     }
-    await syncPRCommits(ctx, result.pr_id, repository, pull.number, token, pull.author_github_id);
+    await syncPRCommits(ctx, result.pr_id, repository, pull.number, token);
   }
   await ctx.scheduler.runAfter(args.mergeStateDelayMs ?? 0, internal.prShepherd.refreshMergeState, {
     pr_id: result.pr_id,
