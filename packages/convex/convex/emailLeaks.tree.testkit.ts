@@ -15,10 +15,6 @@ export type Source = {
   sf: ts.SourceFile;
   /** imported name -> the file it comes from and the name it has there */
   imports: Map<string, { file: string; name: string }>;
-  /** `import * as Users from "./users"`: the name and the file it stands for */
-  namespaces: Map<string, string>;
-  /** `export * from "./x"`: the files whose exports this file has too */
-  stars: string[];
   /** top-level function or registered function by name */
   defs: Map<string, ts.Node>;
   /** top-level `type X = ...` by name */
@@ -32,10 +28,8 @@ export class Tree {
 
   /** The tree file a relative import points at, or null. */
   resolveImport(from: string, spec: string): string | null {
-    // `@codecast/shared/contracts/x` is the shared package's source next to this folder's package: read to follow, never scanned.
-    const shared = /^@codecast\/shared\/(.+)$/.exec(spec);
-    if (!shared && !spec.startsWith(".")) return null;
-    const base = shared ? resolve(ROOT, "../../shared", shared[1]) : resolve(dirname(from), spec);
+    if (!spec.startsWith(".")) return null;
+    const base = resolve(dirname(from), spec);
     for (const c of [`${base}.ts`, join(base, "index.ts"), base]) {
       if (this.virtual.has(c) || (c.endsWith(".ts") && existsSync(c) && statSync(c).isFile())) return c;
     }
@@ -55,22 +49,12 @@ export class Tree {
       }
     }
     const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-    const src: Source = { path, sf, imports: new Map(), namespaces: new Map(), stars: [], defs: new Map(), types: new Map() };
+    const src: Source = { path, sf, imports: new Map(), defs: new Map(), types: new Map() };
     this.sources.set(path, src);
     for (const st of sf.statements) {
-      if (ts.isImportDeclaration(st) && ts.isStringLiteralLike(st.moduleSpecifier) && st.importClause?.namedBindings && ts.isNamespaceImport(st.importClause.namedBindings)) {
-        const file = this.resolveImport(path, st.moduleSpecifier.text);
-        if (file) src.namespaces.set(st.importClause.namedBindings.name.text, file);
-      } else if (ts.isImportDeclaration(st) && ts.isStringLiteralLike(st.moduleSpecifier) && st.importClause?.namedBindings && ts.isNamedImports(st.importClause.namedBindings)) {
+      if (ts.isImportDeclaration(st) && ts.isStringLiteralLike(st.moduleSpecifier) && st.importClause?.namedBindings && ts.isNamedImports(st.importClause.namedBindings)) {
         const file = this.resolveImport(path, st.moduleSpecifier.text);
         if (file) for (const el of st.importClause.namedBindings.elements) src.imports.set(el.name.text, { file, name: (el.propertyName ?? el.name).text });
-      } else if (ts.isExportDeclaration(st) && st.moduleSpecifier && ts.isStringLiteralLike(st.moduleSpecifier) && !st.exportClause) {
-        const file = this.resolveImport(path, st.moduleSpecifier.text);
-        if (file) src.stars.push(file);
-      } else if (ts.isExportDeclaration(st) && st.moduleSpecifier && ts.isStringLiteralLike(st.moduleSpecifier) && st.exportClause && ts.isNamedExports(st.exportClause)) {
-        // `export { a as b } from "./x"`: b is a's function, found in x.
-        const file = this.resolveImport(path, st.moduleSpecifier.text);
-        if (file) for (const el of st.exportClause.elements) if (!src.imports.has(el.name.text)) src.imports.set(el.name.text, { file, name: (el.propertyName ?? el.name).text });
       } else if (ts.isTypeAliasDeclaration(st)) src.types.set(st.name.text, st.type);
       else if (ts.isFunctionDeclaration(st) && st.name) src.defs.set(st.name.text, st);
       else if (ts.isVariableStatement(st)) {
@@ -84,31 +68,25 @@ export class Tree {
 // ---------------------------------------------------------------------------------------------------------------------
 // Ids and tables
 
-/** `v.id("users")` anywhere in a validator expression: every table it can name, and whether it is a list of ids. */
-export function validatorTable(e: ts.Expression): { tables: Set<string>; list: boolean } | null {
+/** `v.id("users")` anywhere in a validator expression: the table, and whether it is a list of ids. */
+export function validatorTable(e: ts.Expression): { table: string; list: boolean } | null {
   e = unwrap(e);
   if (!ts.isCallExpression(e)) return null;
   const callee = e.expression;
   if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(callee.expression) || callee.expression.text !== "v") return null;
   const name = callee.name.text;
   const a0 = e.arguments[0];
-  if (name === "id") return a0 && ts.isStringLiteralLike(a0) ? { tables: new Set([a0.text]), list: false } : null;
+  if (name === "id") return a0 && ts.isStringLiteralLike(a0) ? { table: a0.text, list: false } : null;
   if (name === "array") {
     const inner = a0 ? validatorTable(a0) : null;
-    return inner ? { tables: inner.tables, list: true } : null;
+    return inner ? { table: inner.table, list: true } : null;
   }
   if (name === "optional" || name === "nullable") return a0 ? validatorTable(a0) : null;
   if (name === "union") {
-    // Every id of the union counts: `v.union(v.id("users"), v.id("teams"))` can be either table.
-    const tables = new Set<string>();
-    let list = false;
     for (const arg of e.arguments) {
       const t = validatorTable(arg);
-      if (!t) continue;
-      for (const table of t.tables) tables.add(table);
-      list ||= t.list;
+      if (t) return t;
     }
-    return tables.size ? { tables, list } : null;
   }
   return null;
 }
@@ -135,8 +113,7 @@ export function schemaFieldTables(tree: Tree): Map<string, Set<string>> {
             const t = validatorTable(m.initializer);
             if (t) {
               const key = (m.name as ts.Identifier).text;
-              const into = out.get(key) ?? out.set(key, new Set()).get(key)!;
-              for (const table of t.tables) into.add(table);
+              (out.get(key) ?? out.set(key, new Set()).get(key)!).add(t.table);
             }
           }
           ts.forEachChild(m, visit);
@@ -177,10 +154,10 @@ export function tablesInType(node: ts.TypeNode | undefined, ctor: "Id" | "Doc", 
   };
   const found: Tables[] = [];
   const walk = (n: ts.Node) => {
-    if (ts.isIndexedAccessTypeNode(n)) return; // Doc<"users">["_id"] is one field of a row, not a row
     if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && n.typeName.text === ctor && n.typeArguments?.[0]) found.push(literals(n.typeArguments[0], 0));
     ts.forEachChild(n, walk);
   };
   walk(node);
   return unionOf(found);
 }
+
