@@ -107,3 +107,13 @@ test("deleting an account removes its image files and rows, including stale rows
   expect(await exists(kept.storageId)).toBe(true);
   expect(await t.run(async ctx => (await ctx.db.query("image_uploads").collect()).map(r => r.storage_id))).toEqual([kept.storageId]);
 });
+
+test("a missing image still requires the uploader and removal clears its stale ownership row", async () => {
+  const { t, upload, post, other } = await setup();
+  const { storageId, url } = await (await upload()).json();
+  await t.run(ctx => ctx.storage.delete(storageId));
+  expect(await post("owned", url)).toBe(false);
+  expect((await post("remove", url, other.token)).error).toContain("recorded uploader");
+  expect(await post("remove", url)).toEqual({ storageId });
+  expect(await t.run(ctx => ctx.db.query("image_uploads").collect())).toEqual([]);
+});
