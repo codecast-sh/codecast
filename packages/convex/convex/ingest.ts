@@ -28,6 +28,7 @@ import { withCiRun } from "@codecast/shared/contracts/volumeWatch";
 import { announceDeploy, releaseSha } from "./ingestDeploys";
 import { withoutOptedOut } from "./lib/ingestOptOut";
 import { purgeOptedOutPage } from "./lib/optOutPurge";
+import { countKey, moveGroupCount, type GroupCounts } from "./lib/groupCounts";
 import { appSourceIn, refreshAppManifestSoon } from "./lib/appSource";
 import { markConnectionLost } from "./lib/sourceHealth";
 import { linkReplayToGroup, upsertReplayManifest } from "./lib/replayWrites";
@@ -1314,21 +1315,7 @@ export const dailyUpkeep = internalMutation({
 
 // ── Exact group counts per status ──
 
-type GroupCounts = { open: number; resolved: number; ignored: number };
-type GroupStatusName = Doc<"event_groups">["status"];
-
-/** Which count a status lands in: muted is a kind of ignored. */
-function countKey(status: GroupStatusName): keyof GroupCounts {
-  return status === "resolved" ? "resolved" : status === "ignored" || status === "muted" ? "ignored" : "open";
-}
-
-/** A person's triage moved one group from one status to another: the counts follow at once, and the next recount confirms them. */
-export function moveGroupCount(counts: GroupCounts, from: GroupStatusName, to: GroupStatusName): GroupCounts {
-  const a = countKey(from);
-  const b = countKey(to);
-  if (a === b) return counts;
-  return { ...counts, [a]: Math.max(0, counts[a] - 1), [b]: counts[b] + 1 };
-}
+export { moveGroupCount };
 
 /** Groups one recount page reads. */
 const RECOUNT_PAGE = 200;

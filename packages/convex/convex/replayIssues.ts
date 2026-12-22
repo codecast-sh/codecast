@@ -12,7 +12,7 @@
 // writing, so a person can judge the rules on real recordings first.
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
-import { patchSourceStats } from "./lib/sourceStats";
+import { deleteUntaskedSignals, dropGroupsFromStats } from "./lib/groupCounts";
 import { patchReplay } from "./lib/replayIndex";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -162,12 +162,10 @@ export const clearGroups = internalMutation({
     const clear = issues.filter((g) => !g.signal_task_id).slice(0, args.limit ?? 200);
     const ids = new Set(clear.map((g) => String(g._id)));
     if (!ids.size) return { cleared: 0, kept: kept.length };
-    const signalSource = `${source.provider}:${source.name}`;
     for (const g of clear) {
       for (const s of await ctx.db.query("event_samples").withIndex("by_group_at", (q) => q.eq("group_id", g._id)).collect()) await ctx.db.delete(s._id);
       for (const t of await ctx.db.query("event_group_tallies").withIndex("by_group", (q) => q.eq("group_id", g._id)).collect()) await ctx.db.delete(t._id);
-      const signals = await ctx.db.query("signals").withIndex("by_workspace_subject", (q) => q.eq("workspace", source.workspace).eq("subject", g.short_id)).collect();
-      for (const s of signals) if (s.source === signalSource && !s.task_id) await ctx.db.delete(s._id);
+      await deleteUntaskedSignals(ctx, source, g.short_id);
       await ctx.db.delete(g._id);
     }
     for (const e of await ctx.db.query("external_events").withIndex("by_source_created", (q) => q.eq("source_id", args.source_id)).collect()) {
@@ -177,8 +175,7 @@ export const clearGroups = internalMutation({
       const left = r.group_ids.filter((id) => !ids.has(String(id)));
       if (left.length !== r.group_ids.length) await patchReplay(ctx, r, { group_ids: left });
     }
-    const open = clear.filter((g) => g.status === "open").length;
-    if (open) await patchSourceStats(ctx, source, (s) => ({ groups_open: Math.max(0, (s.groups_open ?? 0) - open) }));
+    await dropGroupsFromStats(ctx, source, clear.map((g) => g.status));
     return { cleared: clear.length, kept: kept.length };
   },
 });
