@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import "./bunIsolation.js";
+import { scopePane } from "./memoryScope.js";
 import { LOGIN_PATH_FILENAME } from "./loginShellPath.js";
 import { parsePollMessage, pollDeclineText, pollMenuSteps, selectDialogOption } from "./pollMessage.js";
 import { ClaudeSdkBackend, SdkQuestionOpenError } from "./claudeSdk/backend.js";
@@ -16,7 +17,7 @@ import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from 
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
 import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, fromConvexAgentType, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
-import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, withoutDeliveryId } from "@codecast/shared/contracts";
+import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
@@ -110,7 +111,7 @@ import { readInputIdleMs } from "./inputIdle.js";
 import { folderFetchGate } from "./folderFetchGate.js";
 import { startHostWorkTicks } from "./hostWorkTicks.js";
 import { execGitIn, getCheckoutLocation, getGitLocation, repoCheckoutRoot } from "./gitLocation.js";
-import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, shq, type RemoteHost } from "./remote/session-move.js";
+import { copyAgentAuthToRemoteAsync, copyCredentialToRemoteAsync, copyProviderKeysToRemoteAsync, currentBranch, listScalewayHosts, readPushableCredentialAsync, remoteHome, type RemoteHost } from "./remote/session-move.js";
 import { AGENT_AUTH_WATCH_FILES, agentAuthHostKey, agentAuthPushGroups, keptLoginNote, agentAuthWatchDirs, assertNoLaptopPaths, bundleHash, collectAgentAuthBundle, describeBundle, laptopHome, planAgentAuthPush, primeGhToken } from "./remote/agentAuth.js";
 import { reachableCredentialHosts, dialRemoteHost, dialsWithoutWaking, hostForDevice, noteDialError, reachableRemoteHost, readHosts, sshReachable, toRemoteHost, type CloudHost } from "./browser/cloudHost.js";
 import {
@@ -262,7 +263,7 @@ import {
 } from "./daemonMarkers.js";
 import { agentSpawnPath } from "./agentSpawnPath.js";
 import { claudeMissingError } from "./stableClaudeBinary.js";
-import { deadStartedPaneShell, EXITED_AGENT_SHELLS, typeLineIntoShell, wholeSessionKillBlock } from "./paneLaunch.js";
+import { deadStartedPaneShell, EXITED_AGENT_SHELLS, paneLaunchLine, typeLineIntoShell, wholeSessionKillBlock } from "./paneLaunch.js";
 import { claudeBannerText, extractCwd, extractGrokCwd, extractMuseCwd, extractSummaryTitle, extractTeamInfo, isGrokInternalSession, parseSessionFile, parseTranscriptFor, type ParsedMessage } from "./parser.js";
 import { codexLaunchFlags, extractCodexCwd, extractCodexForkRoot, extractCodexSessionMetadata, isCodexProgramLaunch } from "./codexSessionMeta.js";
 import { headlessRunStaysOutOfInbox, inheritedConversationOfHeadless, repairLeakedHeadlessRunsOnStart } from "./headlessRuns.js";
@@ -590,23 +591,20 @@ function tmuxExecSync(args: string[], opts?: { timeout?: number; killSignal?: st
 }
 
 /** Type a launch line (typedLaunchLine) once the shell shows it whole, then Enter (typeLineIntoShell); a pane that never takes it closes. */
-async function typeIntoPane(target: string, command: string): Promise<void> {
+async function typeIntoPane(target: string, command: string, conversationId?: string): Promise<void> {
+  await scopePane(target, async (args) => (await tmuxExec(args)).stdout, (message) => {
+    log(message, "warn");
+    if (conversationId) syncServiceRef?.setSessionError(conversationId, message, { force: true }).catch(logConvexFailure);
+  });
   await typeLineIntoShell(target, typedLaunchLine(command), { tmux: async (args) => (await tmuxExec(args)).stdout }).catch(async (err) => {
     log(`[LAUNCH] ${err instanceof Error ? err.message : String(err)}; closing it`, "warn");
     await killTmuxSessionAndTree(target.split(":")[0], "launch-not-taken").catch(() => {});
     throw err;
   });
 }
-/** The line to type into a starting shell for `command`: the command itself when short, else a `. script` line (see typeIntoPane). Any terminal's line buffer is as small as a tmux pane's. */
 export function typedLaunchLine(command: string): string {
-  if (Buffer.byteLength(command) <= PANE_TYPED_LINE_MAX) return command;
-  const dir = path.join(CONFIG_DIR, LAUNCH_SCRIPTS_DIRNAME);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, `${randomUUID()}.sh`);
-  fs.writeFileSync(file, `rm -f ${shq(file)}\n${command}\n`, { mode: 0o600 });
-  return `. ${shq(file)}`;
+  return paneLaunchLine(command, path.join(CONFIG_DIR, LAUNCH_SCRIPTS_DIRNAME));
 }
-const PANE_TYPED_LINE_MAX = 512;
 // paneContentAfterLaunchEcho finds a script-launched command by this name in its echo.
 const LAUNCH_SCRIPTS_DIRNAME = "launch-scripts";
 
@@ -8129,7 +8127,7 @@ async function executeRemoteCommand(
               transcript: path.join(claudeProfile?.projectsDir ?? path.join(process.env.HOME || "", ".claude", "projects"), claudeProjectDirName(cwd), `${assignedClaudeSessionId}.jsonl`),
             }, launchPrompt.text);
           }
-          await typeIntoPane(tmuxSession, cmdText);
+          await typeIntoPane(tmuxSession, cmdText, conversationId);
           const resultObj: Record<string, any> = { tmux_session: tmuxSession, agent_type: agentType, project_path: cwd };
           if (worktreeResult) {
             resultObj.worktree_name = worktreeResult.worktreeName;
@@ -18919,11 +18917,12 @@ export function tmuxComposerPayloadMatcher(payload: string): ((pane: string) => 
   // reads exactly like two copies of itself, so it opts out of the count and
   // keeps the plain prefix match rather than failing every delivery.
   const countable = stripComposerChrome(payload).indexOf(prefix, prefix.length) === -1;
+  const opening = stripComposerChrome(stampedFrameOpening(payload)); // past the 40 characters two sends from one sender can share
   return (pane: string) => {
     const composer = tmuxComposerRegion(pane);
     if (composer === null) return false;
     const stripped = stripComposerChrome(composer);
-    return stripped.startsWith(prefix) && (!countable || stripped.indexOf(prefix, prefix.length) === -1);
+    return stripped.startsWith(prefix) && stripped.startsWith(opening) && (!countable || stripped.indexOf(prefix, prefix.length) === -1);
   };
 }
 
@@ -27077,7 +27076,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     const launchLine = resumeLaunchLine({ agentType, cwd, pane: tmuxSession, sessionId, resumeAccountPrefix, resumeCmd, profiled: !!opencodeProfile });
     const releaseSpawn = await accountLifecycleGate.acquireResume(agentType);
     try {
-      await typeIntoPane(tmuxSession, launchLine);
+      await typeIntoPane(tmuxSession, launchLine, conversationId);
       if (agentType === "claude") {
         await new Promise(resolve => setTimeout(resolve, CLAUDE_SPAWN_CREDENTIAL_GRACE_MS));
       }
@@ -27828,7 +27827,7 @@ async function launchBlankAgentPane(opts: {
     markClaudeSessionLive(tmuxSession, account.account); await setTmuxSessionOption(tmuxSession, FLEET_STORE_OPTION, fleetStoreStamp(account.prefix)).catch(() => {});
   }
   await stampCodexPaneAccount(agentType, tmuxSession, conversationId);
-  await typeIntoPane(tmuxSession, cmdText);
+  await typeIntoPane(tmuxSession, cmdText, conversationId);
   const entry: StartedSessionInfo = { tmuxSession, projectPath: cwd, startedAt: Date.now(), agentType, sessionId, ...(account.opencodeProfile ? { opencodeProfile: account.opencodeProfile } : {}) };
   startedSessionTmux.set(conversationId, entry);
   discoverAndLinkSession(conversationId, tmuxSession, cwd).catch(err => {
@@ -33400,6 +33399,7 @@ async function main(): Promise<void> {
         });
       });
     }),
+    memoryError: (id, message) => void syncService.setSessionError(id, message, { force: true }).catch(logConvexFailure),
     turnError: (convId, sessionId, err) => log(`[claude-sdk] turn for ${shortId(sessionId)} ended on ${err.kind}: ${err.message.slice(0, 200)}`),
     resumeAccount: async (convId, saved) => {
       // The same answer the tmux resume asks for (buildClaudeResumeCommand).
@@ -34151,8 +34151,8 @@ async function main(): Promise<void> {
               async setSessionOption({ tmuxSession, name, value }) {
                 await setTmuxSessionOption(tmuxSession, name, value);
               },
-              async launchLiteral({ tmuxSession, command }) {
-                await typeIntoPane(`${tmuxSession}:0.0`, command);
+              async launchLiteral({ tmuxSession, command, conversationId }) {
+                await typeIntoPane(`${tmuxSession}:0.0`, command, conversationId);
               },
               async listCandidates({ expectedTmuxSession }) {
                 let names: string[];

@@ -184,8 +184,9 @@ NEED=""
 # read an app's tree, libatk-adaptor bridges GTK3 apps onto the accessibility
 # bus, python3-xlib finds windows, carries pointer and keyboard input and takes
 # screenshots, and xclip carries paste. sshfs mounts the laptop folders the
-# human approved with cast hosts reach.
-for p in xvfb ffmpeg tmux git rsync curl jq fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
+# human approved with cast hosts reach. sqlite3 reads and writes Chrome's cookie
+# databases (credentials.ts, profile.ts).
+for p in xvfb ffmpeg tmux git rsync curl jq sqlite3 fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
   at-spi2-core libatk-adaptor python3-gi gir1.2-atspi-2.0 python3-xlib xclip sshfs; do dpkg -s "$p" >/dev/null 2>&1 || NEED="$NEED $p"; done
 if [ -n "$NEED" ]; then sudo apt-get update -qq && sudo apt-get install -y -qq $NEED; fi
 # Google ships Chrome for x86_64 Linux only: an arm64 host (Graviton) runs

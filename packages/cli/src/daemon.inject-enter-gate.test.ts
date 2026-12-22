@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { formatSessionMessage, stampDeliveryId } from "@codecast/shared/contracts";
 import { DRAIN_MAX_CYCLES, awaitTmuxComposerPayload, drainTmuxComposer, tmuxComposerHoldsPayload, tmuxComposerText, tmuxWatchablePrefix } from "./daemon.js";
 
 // ct-40212 / ct-47277: a painted composer does not prove stdin is being read,
@@ -539,6 +540,40 @@ describe("tmuxComposerHoldsPayload", () => {
     // answer here, not submitting a stranger's message under our id.
     expect(tmuxComposerHoldsPayload(CLAUDE_PASTED, MULTILINE)).toBe(false);
     expect(tmuxComposerHoldsPayload(GROK_PASTED, MULTILINE)).toBe(false);
+  });
+
+  describe("a framed send, whose first 40 characters end before its delivery id", () => {
+    const framed = (body: string, id: string) => stampDeliveryId(formatSessionMessage("sender-a", body), id);
+    const first = framed("first: stop the build", "delivery-1");
+    const second = framed("second: start the deploy", "delivery-2");
+    const atPrompt = (...drafts: string[]) => BOX(drafts.join("\n").replaceAll("\n", "\n  "));
+
+    test("another delivery from the same sender is not this payload", () => {
+      expect(tmuxWatchablePrefix(first)).toBe(tmuxWatchablePrefix(second));
+      expect(tmuxComposerHoldsPayload(atPrompt(first), first)).toBe(true);
+      expect(tmuxComposerHoldsPayload(atPrompt(first), second)).toBe(false);
+    });
+
+    test("an id that only starts with this one is another delivery", () => {
+      expect(tmuxComposerHoldsPayload(atPrompt(framed("first", "delivery-10")), first)).toBe(false);
+    });
+
+    test("two deliveries stacked at the prompt are neither one", () => {
+      for (const payload of [first, second]) {
+        expect(tmuxComposerHoldsPayload(atPrompt(first, second), payload)).toBe(false);
+        expect(tmuxComposerHoldsPayload(atPrompt(second, first), payload)).toBe(false);
+        expect(tmuxComposerHoldsPayload(atPrompt(payload, payload), payload)).toBe(false);
+      }
+    });
+
+    test("the Enter gate does not match over another delivery", async () => {
+      await expect(awaitTmuxComposerPayload("t:0.0", second, {
+        rePaste: async () => {},
+        allowRePaste: false,
+        exec: async () => ({ stdout: atPrompt(first), stderr: "" }),
+        budgetMs: 2_000,
+      })).rejects.toThrow("the original paste has not appeared intact");
+    });
   });
 
   test("a glyphless pane and an unwatchable payload answer no", () => {

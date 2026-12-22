@@ -532,7 +532,11 @@ export class TaskScheduler {
         // alive in the same pane name reports for nothing (ct-49532).
         launchToken: launchTokenLedger().issue(tmuxSession),
       },
-      { config: this.config, log: this.log },
+      { config: this.config, log: this.log, memoryError: (message) => {
+        this.log(message, "warn");
+        const id = liveRunTasks.get(runSessionUuid ?? promptKey)?.conversationId;
+        if (id) void this.syncService.setSessionError(id, message, { force: true }).catch(() => {});
+      } },
     );
     if (!spawn.ok) {
       markTriggerRun({ tmuxSession, runSessionUuid }, false);
