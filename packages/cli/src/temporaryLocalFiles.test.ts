@@ -450,12 +450,14 @@ describe("what happens while the checks run is looked at again right before the 
     expect(fs.readFileSync(target, "utf8")).toBe("keep\n");
   });
 
-  test("an agent that starts while lsof runs keeps the file: the running check is asked again after it", async () => {
+  test("an agent that starts while the checks run keeps the file: the running check is asked again before lsof, which then never runs", async () => {
     const t = transcript();
     const r = rollout();
     let asked = 0;
-    const out = await remove(ID, { isRunning: () => ++asked > 1 });
+    let lsofRan = 0;
+    const out = await remove(ID, { isRunning: () => ++asked > 1, isHeld: async () => (lsofRan++, false) });
     expect(out.map((o) => `${o.agent}:${o.action}`).sort()).toEqual(["claude:busy", "codex:busy"]);
+    expect(lsofRan).toBe(0);
     expect(fs.existsSync(t) && fs.existsSync(r)).toBe(true);
   });
 
@@ -476,12 +478,12 @@ describe("what happens while the checks run is looked at again right before the 
     expect(fs.existsSync(other)).toBe(true);
   });
 
-  test("with nothing changed it is removed, and the order is: held, running, the same file, unlink", async () => {
+  test("with nothing changed it is removed, and the order is: running, held (lsof, the slow one) last, the same file, unlink", async () => {
     const t = transcript();
     const order: string[] = [];
     const out = await remove(ID, { isRunning: () => (order.push("running"), false), isHeld: async () => (order.push("held"), false) });
     expect(out).toEqual([expect.objectContaining({ action: "deleted" })]);
-    expect(order).toEqual(["running", "held", "running"]);
+    expect(order).toEqual(["running", "running", "held"]);
     expect(fs.existsSync(t)).toBe(false);
   });
 });

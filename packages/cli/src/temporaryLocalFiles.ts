@@ -135,17 +135,20 @@ export async function removeFile(root: string, file: string, agent: Agent, ctx: 
   const written = lastWorkTime(file, agent === "codex" ? "codex" : "claude", mtimeMs);
   if (written > ctx.cutoff.after) return { agent, action: "left", target: file, reason: ctx.cutoff.estimated ? "may have been written after the session expired (expiry estimated from the delete time), so it may hold work the server never took" : "written after the session expired, so it may hold work the server never took" };
   if (ctx.now - mtimeMs < RECENT_WRITE_MS) return { agent, action: "busy", target: file, reason: "written a moment ago" };
-  if (await ctx.isHeld(file)) return { agent, action: "busy", target: file, reason: "a process holds it open, or that could not be checked" };
-  // lsof can take seconds, and an agent may start or write meanwhile. Ask whether one runs again, then look at the file again, and
-  // go straight to the unlink: nothing asynchronous sits between that lstat and the unlink. A failed check counts as running.
+  // Last of the checks, in this order: is an agent running, does a process hold the file, is it still the file seen at the start. `lsof` is the
+  // slow one (it walks every process, seconds on a loaded machine), so it goes last and what it leaves open is only the time from its answer
+  // to the unlink: the final lstat, then the unlink with nothing asynchronous between them. A failed running check counts as running.
   let running: boolean;
   try { running = await ctx.isRunning(ctx.sessionId); } catch { running = true; }
   if (running) return { agent, action: "busy", target: file, reason: "an agent for this session started while the file was checked" };
+  if (await ctx.isHeld(file)) return { agent, action: "busy", target: file, reason: "a process holds it open, or that could not be checked" };
   let again: fs.BigIntStats;
   try { again = fs.lstatSync(file, { bigint: true }); } catch (err) { return isGone(err) ? null : { agent, action: "busy", target: file, reason: `cannot inspect it again (${code(err) ?? "error"})` }; }
   if (fingerprint(again) !== fingerprint(stat)) return { agent, action: "busy", target: file, reason: "changed while it was checked" };
-  // What is left is the gap between this lstat and the unlink itself, a few microseconds, and a process of the same user that swaps the
-  // file in it: unlink then removes whatever is at the path, never a link's target. Nobody else can write here, so no lock is taken.
+  // What is left is the time from lsof's answer to the unlink: a process can open the file or write into it there. A write that has landed
+  // by the final lstat changes the size or the modified time and is seen. One that lands between that lstat and the unlink, microseconds, goes
+  // with the file. A swap of the file by a process of the user's own is seen the same way (a new inode), and unlink removes whatever is at the
+  // path, never a link's target. Nobody else can write here, so no lock is taken.
   try { fs.unlinkSync(file); } catch (err) { return { agent, action: "left", target: file, reason: `could not remove (${code(err) ?? "error"})` }; }
   return { agent, action: "deleted", target: file };
 }
