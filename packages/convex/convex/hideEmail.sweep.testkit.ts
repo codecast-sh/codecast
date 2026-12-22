@@ -25,8 +25,10 @@ export type Viewer = "teammate" | "former" | "stranger" | "anon" | "hider";
 export const QUERY_VIEWERS: Viewer[] = ["teammate", "former", "stranger", "anon"];
 export const MUTATION_VIEWERS: Viewer[] = ["hider", "teammate"];
 
-export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean } = {}) {
+export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; nameIsAddress?: boolean } = {}) {
   const w = await hideWorld(opts.hide !== false);
+  // Sign-in fills the display name with the address for some accounts: it is no name for anyone who may not read the address.
+  if (opts.nameIsAddress) await w.t.run((ctx: any) => ctx.db.patch(w.mia, { name: MIA }));
   const ids: Record<string, any> = { users: w.mia, teams: w.team };
   const ws = `team:${w.team}`;
   // Whose rows are being made: the hider's first (every field that names a person names her), then the viewer's own,
