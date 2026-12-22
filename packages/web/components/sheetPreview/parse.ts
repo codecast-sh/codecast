@@ -34,6 +34,8 @@ export type SheetPreviewTab = {
   lookRows?: Array<Uint16Array | null>;
   /** Cells that link out, only to http(s) and mailto addresses. */
   links?: Array<{ col: number; row: number; href: string }>;
+  /** Formulas the file holds no result for: they draw as blank cells, so the footer counts them. */
+  uncalculated?: number;
 };
 
 /** `omittedSheets` counts the sheets left out because the workbook has more than a preview keeps. */
@@ -125,6 +127,7 @@ export async function parseSheetPreview(bytes: Uint8Array, name: string): Promis
         ...(t.widths ? { widths: t.widths } : {}),
         ...(t.looks ? { looks: t.looks, lookRows: t.lookRows } : {}),
         ...(t.links ? { links: t.links } : {}),
+        ...(t.uncalculated ? { uncalculated: t.uncalculated } : {}),
       })),
     };
   }

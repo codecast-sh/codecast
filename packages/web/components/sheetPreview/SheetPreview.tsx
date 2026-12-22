@@ -69,7 +69,10 @@ export function SheetPreview({ url, name, size, height = 448, actions, failure }
   const tab = tabs[at];
   // The columns the grid draws are as wide as its widest row; the file may hold more past the cap.
   const drawnCols = tab.rows.reduce((n, r) => Math.max(n, r?.length ?? 0), 0);
+  const empty = tab.rows.length === 0 && tab.totalRows === 0;
+  const uncalculated = tab.uncalculated ? t("{count, plural, one {# formula has no saved result} other {# formulas have no saved results}}", { count: tab.uncalculated }) : "";
   const note = [
+    empty ? "" : uncalculated,
     omittedSheets > 0 ? t("{count, plural, one {# more sheet not shown} other {# more sheets not shown}}", { count: omittedSheets }) : "",
     tab.totalRows > tab.rows.length ? t("Showing {shown} of {total} rows", { shown: tab.rows.length.toLocaleString(), total: tab.totalRows.toLocaleString() }) : "",
     tab.totalCols > SHEET_PREVIEW_MAX_COLS ? t("Showing {shown} of {total} columns", { shown: drawnCols.toLocaleString(), total: tab.totalCols.toLocaleString() }) : "",
@@ -77,8 +80,8 @@ export function SheetPreview({ url, name, size, height = 448, actions, failure }
 
   return (
     <div className="sheet-preview flex min-h-0 flex-col" data-sheet-preview>
-      {tab.rows.length === 0 && tab.totalRows === 0 ? (
-        <div className="px-3 py-6 text-center text-xs text-sol-text-dim">{t("Empty sheet")}</div>
+      {empty ? (
+        <div className="px-3 py-6 text-center text-xs text-sol-text-dim">{uncalculated || t("Empty sheet")}</div>
       ) : (
         // A file the grid cannot draw (whatever it holds) takes down this card and nothing around it.
         <ErrorBoundary key={at} name="SheetPreview" level="inline" silent fallback={() => failed({ message: "This file couldn't be read", code: "invalid" })}>
@@ -94,7 +97,7 @@ export function SheetPreview({ url, name, size, height = 448, actions, failure }
           ))}
         </div>
       )}
-      {note && (
+      {(note || uncalculated) && (
         <div className="flex items-center gap-3 border-t border-sol-border px-3 py-1.5 text-meta text-sol-text-dim">
           <span className="min-w-0 flex-1 tabular-nums">{note}</span>
           {actions}

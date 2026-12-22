@@ -17,6 +17,20 @@ describe("workbook preview", () => {
     expect(await rowsOf(bytes, "a.xlsx")).toEqual([["20", "22", "42", "xy"]]);
   });
 
+  test("a formula the file holds no result for is counted, a text formula that came out empty is not", async () => {
+    // As openpyxl writes it: the formula with an empty value, no matter which spelling of empty.
+    const sums = `<row r="1"><c r="A1"><v>1200</v></c></row><row r="2"><c r="A2"><f>SUM(A1:A1)</f><v /></c><c r="B2"><f>A1*2</f><v></v></c><c r="C2"><f t="shared" si="0"/></c></row>`;
+    const blank = `<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="str"><f>IF(A1,"","x")</f><v></v></c><c r="C1" t="str"><f>""</f><v/></c><c r="D1"/></row>`;
+    const { tabs } = await parseSheetPreview(workbookOf([
+      { name: "Sums", xml: `<sheetData>${sums}</sheetData>` },
+      { name: "Only formulas", xml: `<sheetData><row r="1"><c r="A1"><f>Sums!A1</f><v/></c></row></sheetData>` },
+      { name: "Blank", xml: `<sheetData>${blank}</sheetData>` },
+      { name: "Far", xml: `<sheetData><row r="1"><c r="A1"><v>1</v></c></row><row r="900000"><c r="A900000"><f>A1</f></c></row></sheetData>` },
+    ]), "a.xlsx");
+    expect(tabs.map((t) => t.uncalculated)).toEqual([3, 1, undefined, 1]);
+    expect(tabs[1]).toMatchObject({ rows: [], totalRows: 0 });
+  });
+
   test("text that looks like a formula stays text, with no apostrophe added", async () => {
     const bytes = workbookOf([{ name: "S", xml: `<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row></sheetData>` }], { sharedStrings: ["=HYPERLINK(&quot;http://x&quot;)", "00123"] });
     expect(await rowsOf(bytes, "a.xlsx")).toEqual([['=HYPERLINK("http://x")', "00123"]]);
