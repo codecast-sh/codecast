@@ -1,11 +1,6 @@
-// A gate answered at the terminal (a run with no server): the key a label offers, and the prompts that read stdin.
+// A gate answered at the terminal (a run with no server): the prompts that read stdin. The key a label offers is
+// shared contracts/gateReply.ts gateEdgeKey.
 import * as readline from "readline";
-
-// Extract key from label like "[A] Approve" → "A"
-export function extractKey(label: string): string {
-  const m = label.match(/^\[(.)\]/);
-  return m ? m[1] : label[0];
-}
 
 export async function promptUser(question: string): Promise<string> {
   return new Promise(resolve => {
