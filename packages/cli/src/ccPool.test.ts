@@ -236,6 +236,24 @@ describe("the shared account pool on two machines", () => {
     });
   });
 
+  it("a copy keeps what the server says about its login, on arrival and when the sharer changes it", async () => {
+    const s = server();
+    use(holderHome);
+    await runPoolPass(s.holder, cfg(holderHome), NOW);
+    const said = (meta: Record<string, unknown>): PoolBackend => ({ ...s.drawer, state: async () => { const st = await s.drawer.state(); return { ...st, copies: st.copies.map((c) => ({ ...c, ...meta })) }; } });
+    use(drawerHome);
+    await runPoolPass(said({ hidden: true, label: "pool-dev-ab12cd" }), cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"]).toMatchObject({ pool_hidden: true, pool_label: "pool-dev-ab12cd" });
+    // The sharer shows the login: the next pass drops the label and the flag follows, with the token untouched.
+    await runPoolPass(said({ hidden: false }), cfg(drawerHome), NOW);
+    const shown = readProfileIndex().profiles["pool-claude4"]!;
+    expect(shown.pool_hidden).toBe(false);
+    expect(shown.pool_label).toBeUndefined();
+    expect(readAccountTokenValue("pool-claude4")).toBe(TOKEN);
+    await runPoolPass(said({ hidden: true, label: "pool-dev-ab12cd" }), cfg(drawerHome), NOW);
+    expect(readProfileIndex().profiles["pool-claude4"]).toMatchObject({ pool_hidden: true, pool_label: "pool-dev-ab12cd" });
+  });
+
   it("a re-minted token reaches the copies, and a name already taken gets a suffix", async () => {
     const s = server();
     use(drawerHome);
