@@ -5006,7 +5006,7 @@ export function placeInboxRows(
   for (const s of Object.values(mineAll)) {
     if (questionIds.has(s._id) || allIds.has(s._id)) continue;
     if (!askingOf(s)) continue;
-    if (s.inbox_killed_at || s.inbox_dismissed_at || s.inbox_snoozed_until) continue;
+    if (s.inbox_killed_at || s.inbox_dismissed_at || s.inbox_snoozed_until || s.temporary_expired_at) continue;
     if (rollupParentIdOf(s)) continue;
     // A role's session asks its role first: it rides the role's standing
     // session and never lifts itself in front of the person from outside the

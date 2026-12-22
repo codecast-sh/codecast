@@ -37,6 +37,7 @@ import { isRemoteImageSrc } from "../lib/trustedImageOrigins";
 import { getShareTokenScope, shareTokenArg } from "../lib/shareTokenScope";
 import { ReferenceScopeContext } from "../lib/entityDisplay";
 import { useRecordConversationOpen } from "../lib/accessLogOpen";
+import { useTemporaryComposerWords } from "../hooks/useTemporarySessions";
 import { SessionTitlePills } from "./temporary/SessionTitlePills";
 import { agentMustStop } from "./temporary/temporaryRules";
 import { SessionCanvasToggle } from "./conversation/SessionCanvasToggle";
@@ -4474,6 +4475,8 @@ const ConversationViewInner = (
   const [newSessionBelowSlot, setNewSessionBelowSlot] = useState<HTMLElement | null>(null);
   // The new-session page's send gate: a request to a role, or Ship it (hooks/useNewSessionGate).
   const { roleSend, gate: newSessionGate, placeholder: newSessionPlaceholder } = useNewSessionGate(conversation?._id, newSessionPage, (href) => codeRouter.push(href));
+  // An open session that expired and is not yet deleted: the composer says what sending does (it brings the session back, still temporary).
+  const expiredTemporaryWords = useTemporaryComposerWords(conversation?._id);
   const ownerComposerMounted = !!(showMessageInput && conversation && !runLogEnded && !permissionsHoldComposer && effectiveIsOwner);
   // The session control (model, effort, agent, fork, hand off) sits on the
   // composer's status row whenever that composer is up; the header strip
@@ -5680,7 +5683,7 @@ const ConversationViewInner = (
                 )}
                 <CollabRequestBanner conversationId={conversation._id.toString()} />
                 {composerNode}
-              </>} composerPlaceholder={newSessionPlaceholder ?? composerPlaceholder} skills={newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={onSendOverride ? undefined : threadStatePanel} branchControl={forkFamily && !newSessionPage && !onSendOverride ? (
+              </>} composerPlaceholder={newSessionPlaceholder ?? expiredTemporaryWords ?? composerPlaceholder} skills={newSessionPage || onSendOverride ? sessionSkills : composerSkills} filePaths={sessionFilePaths} mentionItemsRef={mentionItemsRef} onMentionQuery={handleMentionQuery} onSubmitWithIntent={onSubmitWithIntent} threadStateNode={onSendOverride ? undefined : threadStatePanel} branchControl={forkFamily && !newSessionPage && !onSendOverride ? (
                 <BranchMapButton heading={forkFamily.heading} count={forkFamily.count} open={treePopoverOpen} onToggle={toggleMap} />
               ) : undefined} branchMapNode={treePopoverOpen ? (
                 <ForkMapBox

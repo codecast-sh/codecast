@@ -241,6 +241,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   markTemporary: SETTINGS,
   keepTemporary: SETTINGS,
   deleteTemporaryNow: never("delete now: Keep, from Recently expired, brings the session back for a day; no other undo"),
+  leaveDeletedSession: never("moves the view off a session whose Delete now the server accepted, a navigation and not a write: nothing to undo"),
   settleDeleteNow: never("settle: takes Delete now's paint back for a refusal the server answered, so there is nothing to undo"),
   dismissTemporaryNotice: READ_STATE,
   setTemporaryIdle: SETTINGS,

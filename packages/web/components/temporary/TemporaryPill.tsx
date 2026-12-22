@@ -1,13 +1,14 @@
 "use client";
-// A temporary session's marker in its header: "Temporary" and how long until it expires, opening Keep and Delete now. Keep is one
-// press (it turns the session into an ordinary one). Delete now goes through the shared review, since it hides the session at once
-// and its rows go a day later. A session that is not temporary draws nothing.
+// A temporary session's marker in its header: how long until it expires ("14 min left"), or once it expired and until its rows go,
+// when it will be deleted ("Deleted in 23 hr"), opening Keep and Delete now. Keep is one press (it turns the session into an ordinary
+// one) and is offered in both states. Delete now goes through the shared review, since it hides the session at once and its rows go
+// a day later, and is offered while the session counts down. A session that is not temporary draws nothing.
 import { useState } from "react";
 import { Timer } from "lucide-react";
 import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
-import { settledDeleteNow } from "../../store/temporaryDelete";
+import { refusedTitle, settledDeleteNow } from "../../store/temporaryDelete";
 import { holdDeleteWitness, releaseDeleteWitness } from "../../store/temporarySlice";
 import { useT } from "../../hooks/useI18n";
 import { useTemporaryMark } from "../../hooks/useTemporarySessions";
@@ -16,7 +17,7 @@ import { deleteTemporaryLedger } from "../consequential/temporaryLedgers";
 import { SwitchReview } from "../consequential/ConsequentialSwitch";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../ui/dropdown-menu";
 
-const PILL = "inline-flex min-w-0 max-w-[220px] flex-shrink items-center gap-1 rounded-full bg-sol-bg-highlight px-2 py-0.5 text-meta leading-4 text-sol-yellow hover:text-sol-text";
+const PILL = "inline-flex min-w-0 max-w-[220px] flex-shrink-0 items-center gap-1 rounded-full bg-sol-bg-highlight px-2 py-0.5 text-meta leading-4 hover:text-sol-text";
 
 export function TemporaryPill({ conversationId, title, messages, agentRunning }: { conversationId: string; title: string; messages: number; agentRunning?: boolean }) {
   const t = useT();
@@ -24,33 +25,51 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
   // The session the review was opened for. The dialog asks about that session and deletes that one: a view that switches in place to
   // another conversation, or a parent that drops this component's key, never points it at a different session.
   const [reviewing, setReviewing] = useState<string | null>(null);
+  // The session whose Delete now is waiting for the server. The session stays on screen until it answers (as on the phone), so the
+  // pill says the delete is running and cannot be pressed again, and a refusal is read over the session it is about.
+  const [deleting, setDeleting] = useState<string | null>(null);
   const active = !!mark && mark.row.phase === "active";
+  // An expired session that is still open is going to be deleted: its marker stays, with Keep.
+  const expired = !!mark && mark.row.phase === "expired";
   // The session left its clock (expired, kept, deleted) while the dialog was open, or the view moved to another session: the dialog
   // goes and does not come back when the row turns active again (Make temporary on another device), which is a question nobody asked.
   if (reviewing && (!active || reviewing !== conversationId)) { setReviewing(null); releaseDeleteWitness(reviewing); }
-  if (!active) return null;
+  if (!mark || (!active && !expired)) return null;
   const fail = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); };
+  // A refused Delete now is told with the session's name, since the person may have walked to another session by the time it answers.
+  const failDelete = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(refusedTitle(title), { description: temporaryErrorText(e, t) }); };
+  const running = deleting === conversationId;
   const store = useInboxStore.getState;
   return (
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button type="button" className={PILL} data-temporary-pill title={mark.line ?? undefined}>
+          <button type="button" disabled={running} className={`${PILL} ${expired ? "text-sol-red" : "text-sol-yellow"}`} data-temporary-pill data-temporary-phase={mark.row.phase} data-temporary-deleting={running ? "" : undefined} title={mark.line ?? undefined}>
             <Timer className="h-2.5 w-2.5 shrink-0" />
-            <span className="truncate">{mark.line ?? t("Temporary")}</span>
+            <span className="whitespace-nowrap">{running ? t("Deleting…") : mark.chip ?? t("Temporary")}</span>
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           <DropdownMenuItem onSelect={() => store().keepTemporary(conversationId).catch(fail)}>{t("Keep")}</DropdownMenuItem>
           {/* What the dialog shows is what its press names: captured as it opens, so a message that arrives behind it is not "seen". */}
-          <DropdownMenuItem onSelect={() => { holdDeleteWitness(store(), conversationId); setReviewing(conversationId); }}>{t("Delete now")}</DropdownMenuItem>
+          {active && <DropdownMenuItem onSelect={() => { holdDeleteWitness(store(), conversationId); setReviewing(conversationId); }}>{t("Delete now")}</DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
       {reviewing === conversationId && (
         <SwitchReview
           ledger={deleteTemporaryLedger(t, { title, messages, agentRunning })}
           onClose={() => { setReviewing(null); releaseDeleteWitness(reviewing); }}
-          onConfirm={() => { settledDeleteNow(store(), reviewing).catch(fail); setReviewing(null); }}
+          onConfirm={() => {
+            const id = reviewing;
+            setReviewing(null);
+            setDeleting(id);
+            // Accepted: the view moves on, if it is still on this session. Refused: it stays, the tail is read again (the binding asks
+            // the open conversation for it) and the refusal names this session.
+            settledDeleteNow(store(), id)
+              .then((answer) => { if (!answer || answer.status === "expired") store().leaveDeletedSession(id); })
+              .catch(failDelete)
+              .finally(() => setDeleting((now) => (now === id ? null : now)));
+          }}
         />
       )}
     </>

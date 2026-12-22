@@ -29,8 +29,13 @@ export type TemporarySliceActions = {
   markTemporary: (id: string) => Promise<unknown>;
   /** Keep: the session is an ordinary one from now on, whether it was idle or inside its day after expiry. */
   keepTemporary: (id: string) => Promise<unknown>;
-  /** Delete now: hidden at once, its rows go a day later (Keep still works in that day). Rejects while its agent runs. */
+  /** Delete now: hidden at once, its rows go a day later (Keep still works in that day). Rejects while its agent runs. The session on
+   *  screen stays on screen: the press moves the view on (leaveDeletedSession) only once the server has accepted the delete, as the
+   *  phone does, so a refusal is read over the session it is about. */
   deleteTemporaryNow: (id: string) => Promise<DeleteNowOutcome>;
+  /** The server accepted Delete now: when the session is the one on screen, the view moves on, as Delete for good does. A view the
+   *  person has moved to another session meanwhile stays where it is. */
+  leaveDeletedSession: (id: string) => void;
   /** The server refused Delete now: busy puts the session back on its clock, permanent turns its row into the notice of what kept it
    *  (an answer of expired leaves the paint). The locks the write painted are not touched here: they settle on the answer in every
    *  window (ackSettledLocks), which retires them on the first push after it. Written by makeDispatchBinding through
@@ -307,11 +312,14 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
       row.phase = "expired";
       row.expired_at = now;
       row.delete_at = now + GRACE_MS;
-      // Gone from the lists, so the conversation on screen moves on, as Delete for good does.
-      deps.leaveSelection(this, id);
+      // Gone from the lists. The conversation on screen stays until the server answers (leaveDeletedSession), so a refusal lands on it.
       setHidden(this, id, now);
       return { press };
     }) as unknown as TemporarySliceActions["deleteTemporaryNow"],
+    leaveDeletedSession: sync(function (this: Draft, id: string) {
+      if ((this as unknown as { currentSessionId?: string | null }).currentSessionId !== id) return;
+      deps.leaveSelection(this, id);
+    }) as unknown as TemporarySliceActions["leaveDeletedSession"],
     settleDeleteNow: sync(function (this: Draft, id: string, outcome: DeleteNowOutcome) {
       if (!outcome || outcome.status === "expired") return;
       // The server did not expire it (busy, revived by a new message, or permanent), so the hiding this window painted goes first,

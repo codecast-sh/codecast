@@ -5,6 +5,9 @@ import { useMemo } from "react";
 import { api } from "@codecast/convex/convex/_generated/api";
 import {
   DEFAULT_TEMPORARY_IDLE_MS,
+  temporaryChipLine,
+  temporaryComposerWords,
+  temporaryDeleteWords,
   temporaryExpiresAt,
   temporaryStateLine,
   type TemporaryRow,
@@ -24,10 +27,27 @@ export function useTemporaryIdleMs(): number {
   return useInboxStore((s) => s.temporarySettings?.idle_ms ?? DEFAULT_TEMPORARY_IDLE_MS);
 }
 
+/** The words of the switch and the menu row that make a session temporary, from the person's own idle limit ("Delete after 1 hour
+ *  idle"). The setting is read as the store holds it, so a limit that has not loaded yet names no number. */
+export function useTemporaryDeleteWords(): string {
+  const t = useT();
+  const idleMs = useInboxStore((s) => s.temporarySettings?.idle_ms) as number | undefined;
+  return temporaryDeleteWords(t, idleMs);
+}
+
+/** The composer's words for an open session that expired and is not yet deleted: what sending into it does. Null for any other session. */
+export function useTemporaryComposerWords(conversationId: string | undefined | null): string | null {
+  const t = useT();
+  const phase = useInboxStore((s) => (conversationId ? s.temporarySessions?.[conversationId]?.phase : undefined));
+  return temporaryComposerWords(t, phase);
+}
+
 export type TemporaryMark = {
   row: TemporaryRow;
-  /** "Expires in 12 minutes" or "Deleted in 3 hours"; null for a notice (no clock). */
+  /** "Expires in 12 minutes" or "Deleted in 3 hours": the whole sentence, for a sheet's title or a tooltip. Null for a notice (no clock). */
   line: string | null;
+  /** The same time short enough to never be cut off ("12 min left", "Deleted in 3 hr"): the marker's own text. */
+  chip: string | null;
   expiresAt: number;
 };
 
@@ -42,7 +62,7 @@ export function useTemporaryMark(conversationId: string | undefined | null): Tem
     // A kept session holds only the stamp of its Keep: it has no marker, no clock and no notice.
     if (!row || row.phase === "kept") return null;
     const expiresAt = temporaryExpiresAt(lastActive, row.created_at, idleMs);
-    return { row, expiresAt, line: temporaryStateLine(t, row, expiresAt, now, idleMs) };
+    return { row, expiresAt, line: temporaryStateLine(t, row, expiresAt, now, idleMs), chip: temporaryChipLine(t, row, expiresAt, now, idleMs) };
   }, [row, lastActive, idleMs, now, t]);
 }
 

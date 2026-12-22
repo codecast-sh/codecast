@@ -232,7 +232,7 @@ describe("Delete now on the session that is open", () => {
   const owner = {};
   afterEach(() => st()._clearDispatch(owner));
 
-  it("moves the selection on at once, as Delete for good does", async () => {
+  it("stays on the session while the server has not answered, and moves on once it accepted, as Delete for good does", async () => {
     st()._setDispatch(async () => ({ status: "expired" }), { owner });
     const rows = (id: string, at: number) => ({ _id: id, session_id: id, title: id, agent_type: "claude_code", updated_at: at, started_at: at, message_count: 3, is_idle: true });
     useInboxStore.setState({
@@ -241,8 +241,24 @@ describe("Delete now on the session that is open", () => {
     } as any);
     open(ID);
     const write = st().deleteTemporaryNow(ID);
-    expect(st().currentSessionId).not.toBe(ID);
+    // Painted hidden, but the view is where it was: a refusal is read over this session.
+    expect(st().currentSessionId).toBe(ID);
+    expect(st().temporarySessions[ID].phase).toBe("expired");
     await write;
+    expect(st().currentSessionId).toBe(ID);
+    st().leaveDeletedSession(ID);
+    expect(st().currentSessionId).not.toBe(ID);
+  });
+
+  it("leaves nothing to move when the person has walked to another session by the time it was accepted", async () => {
+    st()._setDispatch(async () => ({ status: "expired" }), { owner });
+    useInboxStore.setState({ temporarySessions: { [ID]: row() }, pending: {}, sessions: { [ID]: { _id: ID }, [OTHER]: { _id: OTHER } }, conversations: {} } as any);
+    open(ID);
+    const write = st().deleteTemporaryNow(ID);
+    open(OTHER);
+    await write;
+    st().leaveDeletedSession(ID);
+    expect(st().currentSessionId).toBe(OTHER);
   });
 
   it("leaves the selection alone when another session is open", async () => {

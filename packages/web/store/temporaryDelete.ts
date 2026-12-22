@@ -15,7 +15,7 @@ export type DeleteNowOutcome = { status: "expired" | "busy" | "permanent" | "rev
 const stillRunning = () => tActive("This session's agent is still running, so it cannot be deleted yet");
 const revivedWords = () => tActive("A new message came in, so this session was not deleted");
 const changedWords = () => tActive("This session changed since you looked, so it was not deleted");
-const unloadedWords = () => tActive("This window has not loaded the end of this session, so it was not deleted. Jump to the latest message and try again");
+const unloadedWords = () => tActive("The latest messages haven't loaded");
 
 /** What a refusal says, to the press that waits for it and to the one nobody waits for. A session that turned permanent has its own
  *  words by what kept it, the person's own Keep included. */
@@ -35,18 +35,25 @@ function claim(id: string): () => void {
   };
 }
 
-const toastRefusal = (outcome: NonNullable<DeleteNowOutcome>) => {
-  toast.error(refusalWords(outcome));
+// Named for the session it is about: the refusal of a press the person has since walked away from lands over another session.
+const toastRefusal = (outcome: NonNullable<DeleteNowOutcome>, _id?: string, title?: string) => {
+  toast.error(refusedTitle(title), { description: refusalWords(outcome) });
 };
+
+/** The heading of a refused Delete now: titled for what was asked, and for the session it was asked of. */
+export function refusedTitle(title: string | undefined | null): string {
+  return tActive("Not deleted: {title}", { title: title || tActive("This session") });
+}
 let reportRefusal = toastRefusal;
 
 /** Where a refusal of a write nobody is waiting on is told (a press whose window closed before the answer, sent again from the
  *  outbox): a toast on the web, and the phone, which mounts no toaster, registers an alert. Null puts the toast back. */
-export function setDeleteNowRefusalReporter(report: ((outcome: NonNullable<DeleteNowOutcome>) => void) | null): void {
+export function setDeleteNowRefusalReporter(report: ((outcome: NonNullable<DeleteNowOutcome>, id?: string, title?: string) => void) | null): void {
   reportRefusal = report ?? toastRefusal;
 }
 
 type Settling = {
+  sessions?: Record<string, { title?: string | null } | undefined>;
   settleDeleteNow: (id: string, outcome: DeleteNowOutcome) => void;
   settleAckedLocks: (lockIds: string[]) => void;
 };
@@ -60,7 +67,7 @@ export function settleDeleteNowAnswer(store: Settling, id: string, outcome: Dele
   if (!outcome) return;
   store.settleDeleteNow(id, outcome);
   // A replay the server recognised by id is silent: the person read its answer, or the state it left, when the first send was made.
-  if (outcome.status !== "expired" && !outcome.replay && !awaited.has(id)) reportRefusal(outcome);
+  if (outcome.status !== "expired" && !outcome.replay && !awaited.has(id)) reportRefusal(outcome, id, store.sessions?.[id]?.title ?? undefined);
 }
 
 /** Delete now, as a press: the write's answer decides what the press gets. A session whose agent still runs (busy) goes back on its

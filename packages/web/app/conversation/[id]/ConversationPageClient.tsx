@@ -230,10 +230,10 @@ function RedirectToLogin({ id }: { id: string }) {
 }
 
 /** Deleted, private to someone else, or never existed: one honest note. */
-function UnavailableView({ onRetry }: { onRetry?: () => void }) {
+function UnavailableView({ id, onRetry }: { id?: string; onRetry?: () => void }) {
   return (
     <DashboardLayout>
-      <ConversationUnavailable failed={!!onRetry} actionLabel={onRetry ? "Try again" : undefined} onAction={onRetry} />
+      <ConversationUnavailable id={id} failed={!!onRetry} actionLabel={onRetry ? "Try again" : undefined} onAction={onRetry} />
     </DashboardLayout>
   );
 }
@@ -311,7 +311,7 @@ export default function ConversationPage() {
   }
   if (effective.access_level === "denied") {
     if (authGate === "guest") return <RedirectToLogin id={id} />;
-    return <UnavailableView />;
+    return <UnavailableView id={id} />;
   }
   if (effective.access_level === "not_found" || !effective.conversation_id) return <UnavailableView />;
 

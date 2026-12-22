@@ -11,11 +11,14 @@ export function deleteTemporaryLedger(t: TranslateFn, r: { title: string; messag
     figures: [{ value: String(r.messages), label: t("{count, plural, one {message} other {messages}}", { count: r.messages }), tone: "warn" }],
     rows: [
       { k: t("Hidden"), v: t("At once, on every device") },
-      { k: t("Messages deleted"), v: t("In 24 hours"), tone: "warn" },
+      // The key column is six characters wide, so the key is one word and the value says what goes.
+      { k: t("Deleted"), v: t("Messages, in 24 hours"), tone: "warn" },
       { k: t("Undo"), v: t("Keep it from Recently expired") },
       // Only a session whose agent is running now has anything to stop: for any other the line would say what is not so.
       ...(r.agentRunning ? [{ k: t("Agent"), v: t("Must be stopped"), tone: "warn" as const }] : []),
     ],
+    // The server's own check stays the authority: this only says it now, and lifts itself when the agent stops.
+    ...(r.agentRunning ? { blocked: t("Stop the agent first") } : {}),
     confirm: t("Delete now"),
     keep: t("Cancel"),
   };

@@ -774,7 +774,7 @@ describe("a Delete now the server refused because the window holds none of the e
   it("says so in words of its own, to the press that waits, and does not say a message came", async () => {
     useInboxStore.setState({ temporarySessions: { [ID]: row({ rev: 2 }) }, pending: {}, sessions: { [ID]: sessionRow() }, conversations: { [ID]: { _id: ID } }, currentSessionId: null } as any);
     st()._setDispatch(makeDispatchBinding(async () => ({ status: "changed", unloaded: true, rev: 2 })), { owner });
-    await expect(settledDeleteNow(st() as any, ID)).rejects.toThrow(/has not loaded the end of this session/);
+    await expect(settledDeleteNow(st() as any, ID)).rejects.toThrow(/latest messages haven't loaded/);
     expect(refusalWords({ status: "changed", unloaded: true })).not.toMatch(/new message/);
     expect(refusalWords({ status: "changed" })).toMatch(/changed since you looked/);
     // The paint is taken back, as for every refusal.

@@ -1,0 +1,107 @@
+// A temporary session that expired is denied to everyone by the server, its owner included, so a link to it lands on the "isn't
+// available" note. The owner's own temporary list holds the row (a feed only the owner gets), so for the owner the note reads what it
+// is: expired, when it will be deleted, with Keep. A teammate and a signed out viewer have no such row and read the old note, which
+// teaches them nothing about whether the session exists.
+// Run: cd packages/web && bun test --isolate components/temporary/unavailable.mount.test.tsx
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { act } from "react";
+import { JSDOM } from "jsdom";
+import { replaceGlobals } from "../../test-helpers/globals";
+import { closeDomWindow } from "../../test-helpers/domGlobals";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://codecast.sh/conversation/x", pretendToBeVisual: true });
+const w = dom.window as any;
+const restoreGlobals = replaceGlobals({
+  window: w, document: w.document, navigator: w.navigator, HTMLElement: w.HTMLElement, HTMLInputElement: w.HTMLInputElement, Element: w.Element, Node: w.Node,
+  Event: w.Event, KeyboardEvent: w.KeyboardEvent, MutationObserver: w.MutationObserver, getComputedStyle: w.getComputedStyle.bind(w),
+  DocumentFragment: w.DocumentFragment, CustomEvent: w.CustomEvent, NodeFilter: w.NodeFilter,
+  sessionStorage: w.sessionStorage, localStorage: w.localStorage, IS_REACT_ACT_ENVIRONMENT: true,
+  requestAnimationFrame: (f: any) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout,
+});
+
+const { useInboxStore } = await import("../../store/inboxStore");
+const { ConversationUnavailable } = await import("../ConversationUnavailable");
+const { createRoot } = await import("react-dom/client");
+const { readFileSync } = await import("node:fs");
+
+afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
+
+const ID = "k17temporaryconversationid000000";
+const HOUR = 3_600_000;
+const st = () => useInboxStore.getState();
+const owner = {};
+let calls: Array<{ action: string; args: any[] }>;
+const OLD_NOTE = "It was deleted, or it belongs to someone who hasn't shared it with you.";
+const expiredRow = { _id: ID, conversation_id: ID, phase: "expired", created_at: 1, expired_at: 2, delete_at: Date.now() + 23 * HOUR + 5 * 60_000, title: "Rename photos" };
+
+beforeEach(() => {
+  calls = [];
+  useInboxStore.setState({ temporarySessions: {}, temporarySettings: { idle_ms: HOUR, default_idle_ms: HOUR }, pending: {}, sessions: {}, conversations: {}, currentUser: { _id: "me", email: "person@example.com" }, clientState: { ui: { locale: "en" } } } as any);
+  st()._setDispatch(async (action: string, args: any[]) => { calls.push({ action, args }); return null; }, { owner });
+});
+afterEach(() => st()._clearDispatch(owner));
+
+async function mount(el: any) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(el));
+  return { container, unmount: async () => { await act(async () => root.unmount()); container.remove(); } };
+}
+
+describe("a link to a session that expired", () => {
+  test("the owner reads that it expired, when it will be deleted, and can keep it", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any);
+    const m = await mount(<ConversationUnavailable id={ID} actionLabel="Back to inbox" onAction={() => {}} />);
+    const text = m.container.textContent!;
+    expect(text).toContain("This session expired");
+    expect(text).toContain("Rename photos");
+    expect(text).toContain("Deleted in 23 hours");
+    expect(text).not.toContain("belongs to someone");
+    expect(text).toContain("Back to inbox");
+    await act(async () => (m.container.querySelector("[data-conversation-expired-keep]") as HTMLElement).click());
+    expect(calls).toEqual([{ action: "keepTemporary", args: [ID] }]);
+    await m.unmount();
+  });
+
+  test("a teammate has no such row and reads the old note", async () => {
+    useInboxStore.setState({ currentUser: { _id: "teammate", email: "mate@example.com" }, temporarySessions: {} } as any);
+    const m = await mount(<ConversationUnavailable id={ID} />);
+    expect(m.container.textContent).toContain(OLD_NOTE);
+    expect(m.container.textContent).not.toContain("expired");
+    expect(m.container.querySelector("[data-conversation-expired]")).toBeNull();
+    await m.unmount();
+  });
+
+  test("a signed out viewer reads the old note, with no account named", async () => {
+    useInboxStore.setState({ currentUser: null, temporarySessions: {} } as any);
+    const m = await mount(<ConversationUnavailable id={ID} />);
+    expect(m.container.textContent).toContain(OLD_NOTE);
+    expect(m.container.textContent).not.toContain("Signed in as");
+    await m.unmount();
+  });
+
+  test("the owner after the real delete, with the row gone from the feed, reads the old note", async () => {
+    useInboxStore.setState({ temporarySessions: {} } as any);
+    const m = await mount(<ConversationUnavailable id={ID} />);
+    expect(m.container.textContent).toContain(OLD_NOTE);
+    await m.unmount();
+  });
+
+  test("a session of the owner's that has not expired, or was kept, reads the old note too", async () => {
+    for (const phase of ["active", "kept", "permanent"]) {
+      useInboxStore.setState({ temporarySessions: { [ID]: { ...expiredRow, phase } } } as any);
+      const m = await mount(<ConversationUnavailable id={ID} />);
+      expect(m.container.textContent).toContain(OLD_NOTE);
+      await m.unmount();
+    }
+  });
+
+  test("every place that draws the note passes the conversation it was asked for", () => {
+    for (const [file, call] of [
+      ["../../app/conversation/[id]/ConversationPageClient.tsx", "<UnavailableView id={id} />"],
+      ["../../app/inbox/QueuePageClient.tsx", "id={unavailableId}"],
+      ["../stage/SessionPane.tsx", "<ConversationUnavailable id={sessionId}"],
+    ] as const) expect(readFileSync(new URL(file, import.meta.url), "utf8")).toContain(call);
+  });
+});

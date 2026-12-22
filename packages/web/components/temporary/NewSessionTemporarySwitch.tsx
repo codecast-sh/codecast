@@ -1,15 +1,15 @@
 "use client";
 // The new-session composer's Temporary switch, beside its other launch switches: off unless pressed. On, the session is made
-// temporary once it exists (store startedTemporary): it expires after it sits idle, and Keep turns it into an ordinary one.
+// temporary once it exists (store startedTemporary), and the switch says when it is deleted: "Delete after 1 hour idle".
 import { useInboxStore } from "../../store/inboxStore";
 import { isTemporaryStub } from "../../store/temporarySlice";
-import { useT } from "../../hooks/useI18n";
+import { useTemporaryDeleteWords } from "../../hooks/useTemporarySessions";
 import { isConvexId } from "../../lib/entityLinks";
 import { ModeSwitch } from "../SessionModeToggles";
 import type { ConversationData } from "../conversation/types";
 
 export function NewSessionTemporarySwitch({ conversation }: { conversation: ConversationData }) {
-  const t = useT();
+  const words = useTemporaryDeleteWords();
   const id = conversation._id;
   const on = useInboxStore((s) => isTemporaryStub(s.sessions[id]));
   if (isConvexId(id)) return null;
@@ -17,8 +17,8 @@ export function NewSessionTemporarySwitch({ conversation }: { conversation: Conv
     <ModeSwitch
       on={on}
       accent="cyan"
-      label={t("temporary")}
-      title={t("Temporary: the session is deleted after it sits idle, unless you keep it")}
+      label={words}
+      title={words}
       onClick={() => useInboxStore.getState().setStubTemporary(id, !on)}
     />
   );
