@@ -334,7 +334,7 @@ export async function callRecordingsCore<K extends boolean = false>(
   for (const r of rows) byRun.set(runIdOf(r), [...(byRun.get(runIdOf(r)) ?? []), r]);
   const admin = await isTeamAdmin(ctx, userId, call.team_id);
   const names = new Map<string, string>();
-  for (const r of rows) if (!names.has(String(r.started_by))) names.set(String(r.started_by), await runStarterName(ctx, r));
+  for (const r of rows) if (!names.has(String(r.started_by))) names.set(String(r.started_by), await runStarterName(ctx, r, userId));
   const recordings = [];
   for (const r of rows) {
     const signed = r.status === "ready" && opts.sign ? await opts.sign(r.r2_key) : null;
@@ -381,7 +381,7 @@ export async function callRecordingsCore<K extends boolean = false>(
     // the switch says who can rather than failing on the press.
     can_share_video: mayShareVideo(String(userId), publishableComposites(rows), admin),
     // The pictures of this call on public links, each with a way down.
-    frame_shares: await callFrameSharesView(ctx, call, rows),
+    frame_shares: await callFrameSharesView(ctx, call, rows, userId),
     // Whether the live frames were handed over (the CLI's refusal says why
     // when they were not); only asked with `keys`.
     ...(opts.keys ? { live_watch: !!opts.liveWatch } : {}),
@@ -744,7 +744,7 @@ export const cliNoteFrameShare = internalMutation({
  *  the share control, each with a way to take it down). Each names the
  *  moment and the view it shows, who shared it, and its public URL, which is
  *  what anyone holding the link sees. */
-async function callFrameSharesView(ctx: any, call: Doc<"transcripts">, rows: RecordingRow[]) {
+async function callFrameSharesView(ctx: any, call: Doc<"transcripts">, rows: RecordingRow[], readerId: Id<"users">) {
   const shares = await ctx.db
     .query("call_frame_shares")
     .withIndex("by_transcript", (q: any) => q.eq("transcript_id", call._id))
@@ -754,7 +754,7 @@ async function callFrameSharesView(ctx: any, call: Doc<"transcripts">, rows: Rec
   const out = [];
   for (const s of shares.sort((a: any, b: any) => b.created_at - a.created_at)) {
     const file = files.get(String(s.recording_id));
-    if (!names.has(String(s.user_id))) names.set(String(s.user_id), await teammateName(ctx, s.user_id));
+    if (!names.has(String(s.user_id))) names.set(String(s.user_id), await teammateName(ctx, s.user_id, readerId));
     out.push({
       _id: String(s._id),
       recording_id: String(s.recording_id),

@@ -39,7 +39,7 @@ import { resolveActor } from "./lib/actor";
 import { reroutePendingDecisionsForConversation } from "./sessionDecisions";
 import { movedFields } from "@codecast/shared/contracts/orgChange";
 import { findOwnableConversation, personName, roleMayHoldSession } from "./lib/sessionTell";
-import { reportsToLine, reportsToOf, tellOwnersMove, type ReportsTo } from "./lib/reportsTo";
+import { reportsToFor, reportsToLine, reportsToOf, tellOwnersMove, type ReportsTo } from "./lib/reportsTo";
 import { beginOwnersAudit, doorArgs, ownersAuditScope } from "./lib/ownersAudit";
 import { prepareReparentBatch, type ReparentBatch } from "./lib/reparentBatch";
 export { prepareReparentBatch, type ReparentBatch };
@@ -278,7 +278,7 @@ async function reparentSessionCore(
   // added or removed there is one of the role's managers (lib/seatOwnersChange).
   if ((args.target.kind === "user" || args.target.kind === "owners") && conversation.standing_role_id) {
     const { added, removed, row } = await changeSeatManagers(ctx, authUserId, conversation, args.target, note);
-    return { ok: true, short_id: conversation.short_id ?? conversation._id.toString().slice(0, 7), conversation_id: conversation._id, owners: await listOwnerInfos(ctx, conversation._id, namer), added, removed, team: null, shared_with: [], org_role_id: row?.org_role_id ?? null, reports_to: await reportsToOf(ctx, conversation._id, row?.org_role_id, { row }), told: { sessions: 0, roles: 0 } };
+    return { ok: true, short_id: conversation.short_id ?? conversation._id.toString().slice(0, 7), conversation_id: conversation._id, owners: await listOwnerInfos(ctx, conversation._id, namer), added, removed, team: null, shared_with: [], org_role_id: row?.org_role_id ?? null, reports_to: await reportsToFor(ctx, await reportsToOf(ctx, conversation._id, row?.org_role_id, { row }), namer), told: { sessions: 0, roles: 0 } };
   }
   // A session of another team keeps the older refusal below; this one is for a
   // session routed to the role's team that the team cannot see.
@@ -493,7 +493,7 @@ async function reparentSessionCore(
     team: await teamOwnerInfo(ctx, conversation._id),
     shared_with: sharedWith,
     org_role_id: roleId ?? null,
-    reports_to: after,
+    reports_to: await reportsToFor(ctx, after, namer),
     told,
   };
 }
