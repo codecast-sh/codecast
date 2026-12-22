@@ -90,6 +90,21 @@ describe("the system's own sender of a session-message", () => {
     expect(publicTranscriptText(SYSTEM, "shared", names)).toBe(SYSTEM);
   });
 
+  // The word is the system's only with from="unknown". A sender id of a real session with the same name is not.
+  const IMPOSTOR = `<session-message from="jx12345" name="${SYSTEM_SENDER}">\nbuild is green\n</session-message>`;
+
+  test("a session-message from a session id named codecast, with no account behind it, is not the system in a preview", async () => {
+    const { t, conv } = await world(undefined);
+    await t.run(async (ctx) => {
+      const row: any = { ...(await ctx.db.get(conv)), last_message_preview: IMPOSTOR, first_prompt: IMPOSTOR };
+      const out = await publicPreviewFields(ctx, row, "shared");
+      for (const text of [out.last_message_preview, out.first_prompt]) {
+        expect(text).toContain(`name="${NEUTRAL}"`);
+        expect(text).not.toContain(`name="${SYSTEM_SENDER}"`);
+      }
+    });
+  });
+
   test("the strict preview reader keeps it too, and the team reads the text as stored", async () => {
     const { t, conv } = await world(undefined);
     await t.run(async (ctx) => {
