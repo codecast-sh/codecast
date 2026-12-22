@@ -12,7 +12,10 @@
  * which a run wakes. Each is tried in turn until one gives a verdict (0 clean,
  * 1 type errors). A machine that answers anything else (it could not hold the
  * program either, its queue stayed full, the run failed) is noted and the next
- * one tried. With no verdict anywhere the exit says what asking again could do
+ * one tried. When every one of them is full, one more of this person's hosts is
+ * added (hosts/adopt.ts) and tried, until one has room or there is none left. A
+ * program this machine could not hold with every watcher stopped goes to them
+ * first, while the rest are checked here (sendUnfit). With no verdict anywhere the exit says what asking again could do
  * (checkRefusedElsewhere), and the words name every machine tried, why each
  * gave none, and what to do about it.
  */
@@ -20,7 +23,7 @@
 import { policyRefusal } from "./config/managedPolicy.js";
 import type { HostInfoWire } from "./run/hostRunner.js";
 import type { HostRoom } from "./run/cli.js";
-import { summarize, type CheckFailure, type FailureKind, type GivenUp } from "./checkOutcome.js";
+import { CheckFailure, summarize, type FailureKind, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import { EXIT_BUSY, EXIT_INFRA } from "./infraExit.js";
 
@@ -70,7 +73,14 @@ const MIN_HOST_WAIT_S = 120;
 /** The most one host's run may take before the next is tried. */
 const HOST_WAIT_S = 1500;
 
-export type Tried = { machine: string; why: string };
+export type Tried = {
+  machine: string;
+  why: string;
+  /** It has no room now: short of memory or disk, or its slots or queue are taken. Only when every host is full is another added. */
+  full?: true;
+  /** It has the memory, so asking it again may get a verdict: its slots or queue were taken, or the run was slow or failed. */
+  holds?: true;
+};
 
 export type ElsewhereResult =
   | { exit: 0 | 1; machine: string; tried: Tried[] }
@@ -81,8 +91,8 @@ export interface ElsewhereDeps {
   hosts: () => Promise<HostRoom[]>;
   /** Why this machine may send nothing to a cloud host (a profile or the team turned them off), or null. */
   refusal: () => string | null;
-  /** With none registered, register one of this person's own (hosts/adopt.ts adoptForCheck). */
-  adopt: () => Promise<{ adopted?: unknown; why?: string }>;
+  /** Add one of this person's own hosts for checks, none of `have` (hosts/adopt.ts adoptForCheck). */
+  adopt: (have: string[]) => Promise<{ adopted?: { id: string }; why?: string }>;
   /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`. */
   run: (host: string, projects: string[], maxWaitS: number) => Promise<{ code: number; /** Why it failed, as it said itself (failureSaid). */ said?: string }>;
   note: (line: string) => void;
@@ -140,35 +150,45 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
   // Asked before anything is added or sent: `cast run` refuses with exit 1, which would read as type errors.
   const refusal = deps.refusal();
   if (refusal) return { exit: 2, tried, none: `no other machine was asked: ${refusal.trim().split("\n")[0]!.replace(/\.$/, "")}` };
-  let hosts = await deps.hosts();
   let none: string | undefined;
-  if (!hosts.length) {
-    const { adopted, why } = await deps.adopt();
-    if (adopted) hosts = await deps.hosts();
-    if (why) none = `${NO_HOST}, and none was added: ${why}`;
-  }
-  const roomy: Array<{ id: string; info: HostInfoWire }> = [];
-  const stopped: string[] = [];
-  for (const h of hosts) {
-    if (h.stopped) stopped.push(h.id);
-    else if (!h.info) tried.push({ machine: h.id, why: `did not answer (${h.error ?? "no answer"})` });
-    else {
-      const why = noRoomWhy(h.info, needGb);
-      if (why) tried.push({ machine: h.id, why });
-      else roomy.push({ id: h.id, info: h.info });
+  const looked = new Set<string>();
+  const added = new Set<string>();
+  for (;;) {
+    const hosts = (await deps.hosts()).filter((h) => !looked.has(h.id));
+    for (const h of hosts) looked.add(h.id);
+    for (const id of added) if (!looked.has(id)) { looked.add(id); tried.push({ machine: id, why: "did not answer" }); }
+    const roomy: Array<{ id: string; info: HostInfoWire }> = [];
+    const stopped: string[] = [];
+    for (const h of hosts) {
+      if (h.stopped) stopped.push(h.id);
+      else if (!h.info) tried.push({ machine: h.id, why: `did not answer (${h.error ?? "no answer"})` });
+      else {
+        const why = noRoomWhy(h.info, needGb);
+        if (why) tried.push({ machine: h.id, why, full: true, ...(h.info.memAvailGb - needGb >= 1 ? { holds: true } : {}) });
+        else roomy.push({ id: h.id, info: h.info });
+      }
     }
-  }
-  // Least load per core first, then the most memory free: the order pickHost takes.
-  roomy.sort((a, b) => a.info.load1 / a.info.cpus - b.info.load1 / b.info.cpus || b.info.memAvailGb - a.info.memAvailGb);
-  const order = [...roomy.map((r) => ({ id: r.id, how: `${gb(r.info.memAvailGb)} free` })), ...stopped.map((id) => ({ id, how: "stopped, waking it" }))];
-  for (const { id, how } of order) {
-    // Every host shares one budget: one left with too little time is named as not tried rather than started.
-    const left = Math.floor(budgetS - elapsedS());
-    if (left < MIN_HOST_WAIT_S) { tried.push({ machine: id, why: `not tried: the ${Math.round(budgetS / 60)} min for checking elsewhere ran out` }); continue; }
-    deps.note(`checking ${projects.join(" ")} on ${id} (${how}), since this machine gave it no verdict`);
-    const { code, said } = await deps.run(id, projects, Math.min(HOST_WAIT_S, left));
-    if (code === 0 || code === 1) return { exit: code, machine: id, tried };
-    tried.push({ machine: id, why: exitWhy(code, said) });
+    // Least load per core first, then the most memory free: the order pickHost takes.
+    roomy.sort((a, b) => a.info.load1 / a.info.cpus - b.info.load1 / b.info.cpus || b.info.memAvailGb - a.info.memAvailGb);
+    const order = [...roomy.map((r) => ({ id: r.id, how: `${gb(r.info.memAvailGb)} free` })), ...stopped.map((id) => ({ id, how: "stopped, waking it" }))];
+    for (const { id, how } of order) {
+      // Every host shares one budget: one left with too little time is named as not tried rather than started.
+      const left = Math.floor(budgetS - elapsedS());
+      if (left < MIN_HOST_WAIT_S) { tried.push({ machine: id, why: `not tried: the ${Math.round(budgetS / 60)} min for checking elsewhere ran out`, holds: true }); continue; }
+      deps.note(`checking ${projects.join(" ")} on ${id} (${how}), since this machine gave it no verdict`);
+      const { code, said } = await deps.run(id, projects, Math.min(HOST_WAIT_S, left));
+      if (code === 0 || code === 1) return { exit: code, machine: id, tried };
+      tried.push({ machine: id, why: exitWhy(code, said), ...(code === 2 || code === EXIT_BUSY ? { full: true } : {}), ...(code !== 2 ? { holds: true } : {}) });
+    }
+    // One more only when every one it has is full, a single one at a time: each puts this machine's key on that host.
+    if (!tried.every((t) => t.full) || budgetS - elapsedS() < MIN_HOST_WAIT_S) break;
+    const { adopted, why } = await deps.adopt([...looked]);
+    if (!adopted && why) {
+      if (tried.length) deps.note(`every host is full, and no other was added: ${why}`);
+      else none = `${NO_HOST}, and none was added: ${why}`;
+    }
+    if (!adopted || looked.has(adopted.id)) break;
+    added.add(adopted.id);
   }
   return { exit: 2, tried, ...(none ? { none } : {}) };
 }
@@ -176,7 +196,7 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
 /** Why this machine gave a project no verdict, in the words a stop shows beside the machines tried. */
 function hereWhy({ kind, detail }: CheckFailure): string {
   switch (kind) {
-    case "no-room": return "no room for the typecheck";
+    case "no-room": return detail.short ? `can free ${gb(detail.short.roomBytes / 2 ** 30)}, needs ${gb(detail.short.needBytes / 2 ** 30)}` : "no room for the typecheck";
     case "busy": return "its typecheck queue stayed full";
     case "wait-elapsed": return detail.unasked ? "its time ran out before the typecheck's turn" : "its typecheck pass outlived the wait";
     case "heap": return "its typecheck watcher ran out of heap";
@@ -211,10 +231,11 @@ export const realDeps = (root: string, note: (line: string) => void): ElsewhereD
   hosts: async () => {
     const { checkHostRoom, runHostRoom } = await import("./run/cli.js");
     const hosts = await runHostRoom();
-    return hosts.length ? hosts : checkHostRoom();
+    if (process.env.CAST_RUN_LOCAL_HOST) return hosts;
+    return [...hosts, ...(await checkHostRoom()).filter((c) => !hosts.some((h) => h.id === c.id))];
   },
-  adopt: async () => {
-    const r = await (await import("./hosts/adopt.js")).adoptForCheck(note);
+  adopt: async (have) => {
+    const r = await (await import("./hosts/adopt.js")).adoptForCheck(note, have);
     // A line of its own, which flow-check.sh repeats where the run record keeps it.
     if (r.adopted) console.error(`cast: adopted: ${r.adopted.machine} may now send typechecks, and nothing else, to ${r.adopted.host} (undo there: \`cast hosts rm ${r.adopted.id}\`)`);
     return r;
@@ -263,6 +284,29 @@ export async function stopGivenUp(root: string, project: string, gaveUp: GivenUp
   }
 }
 
+/** No machine gave a verdict: the stop's words, the exit, and whether none has the memory for it at all (`unfit`). */
+export type Nowhere = { words: string; exit: number; unfit?: true };
+
+/**
+ * The projects this machine could not hold with every watcher stopped (`outcomes`, shortHere), sent to a host at once
+ * rather than after the ones checked here. `orEnd` waits on one of those meanwhile, and gives it up when no machine has
+ * the memory for the sent ones: the change gets no verdict without them, so the ask ends in seconds and says so. A
+ * watcher it started keeps its pass, which the next ask picks up.
+ */
+export function sendUnfit(root: string, outcomes: ProjectOutcome[], deps: ElsewhereDeps, needOf: (project: string) => number | null) {
+  const names = outcomes.map((x) => x.project).join(" ");
+  const ended = () => new CheckFailure(`not waited for, since no machine has the memory for ${names}`, "wait-elapsed", { unasked: true });
+  let over = false;
+  const done = checkRefusedElsewhere(root, outcomes, deps, needOf);
+  const end = done.then((nowhere) => {
+    if (!nowhere?.unfit) return new Promise<never>(() => {});
+    over = true;
+    throw ended();
+  });
+  end.catch(() => {});
+  return { done, orEnd: async <T>(ask: () => Promise<T>): Promise<T> => { if (over) throw ended(); return Promise.race([ask(), end]); } };
+}
+
 /**
  * The projects this machine gave no verdict another may (REFUSED_HERE), checked elsewhere. On a verdict their outcomes become that machine's
  * (so `summarize` reads them as checked) and the result is null. With none anywhere, the words naming every
@@ -273,10 +317,10 @@ export async function stopGivenUp(root: string, project: string, gaveUp: GivenUp
  */
 export async function checkRefusedElsewhere(
   root: string,
-  outcomes: import("./checkOutcome.js").ProjectOutcome[],
+  outcomes: ProjectOutcome[],
   deps: ElsewhereDeps,
   needOf: (project: string) => number | null,
-): Promise<{ words: string; exit: number } | null> {
+): Promise<Nowhere | null> {
   if (outcomes.some((x) => "errors" in x && x.errors > 0)) return null;
   const refused = outcomes.filter((x): x is Extract<typeof x, { failure: unknown }> => "failure" in x && REFUSED_HERE.has(x.failure.kind));
   if (!refused.length) return null;
@@ -300,7 +344,8 @@ export async function checkRefusedElsewhere(
       const hint = summarize(refused.filter((x) => x.failure.kind === kind)).hint;
       if (hint) remedies.push(hint[0]!.toUpperCase() + hint.slice(1));
     }
-    return { words: nowhereWords(projects, result.tried, here, remedies.join(". "), result.none), exit: noRoom ? 2 : busy || slow ? EXIT_BUSY : EXIT_INFRA };
+    const unfit = refused.every((x) => x.failure.detail.short) && !result.tried.some((t) => t.holds);
+    return { ...(unfit ? { unfit } : {}), words: nowhereWords(projects, result.tried, here, remedies.join(". "), result.none), exit: noRoom ? 2 : busy || slow ? EXIT_BUSY : EXIT_INFRA };
   }
   deps.note(`${result.machine} checked ${projects.join(" ")}: ${result.exit === 0 ? "clean" : "type errors (above)"}`);
   // A pass here that outlived the wait is stopped once another machine has judged it: a starved or wedged watcher

@@ -13,7 +13,7 @@ import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/cod
 import { machineMemoryProbe, recordPeak, type MachineMemory, type Peak } from "./watcherMemory.js";
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { evalCondition } from "./workflow/condition.js";
-import { liveWords } from "./checkCapacity.js";
+import { liveWords, shortHere } from "./checkCapacity.js";
 import { capacityFor, checkProject, COLD_BUILDS_ENV, listQueue, listWatchers, makeRoom, readWatchState, watchDir, watcherIdentity, writeWatchState, type WatchState } from "./check.js";
 
 const GB = 2 ** 30;
@@ -149,6 +149,20 @@ describe("an ask on a machine short of memory (this machine's own capacity, memo
     const r = await checkProject({ name: "web", tsconfig: "x" }, root, { budgetMs: 60_000, queueWaitMs: 20_000, start: startInto(starts), note: (l) => notes.push(l) });
     expect(r.started).toBe(true);
     expect(notes[0]).toMatch(/^queued for memory: .* the web typecheck needs 4\.0 GB \(the estimate for a program not measured here yet\); starting when memory frees, or after 20s exiting 2/);
+  });
+
+  test("shortHere: what a project needs against what could be freed, unless its watcher is up or it fits", () => {
+    machineMemoryProbe.read = () => ({ availableBytes: margin + 4.7 * GB, swapUsedBytes: 0, swapTotalBytes: 0 });
+    for (const p of warm(5)) recordPeak(root, "cli", { ...p, root });
+    for (const p of warm(3)) recordPeak(root, "web", { ...p, root });
+    const cli = { name: "cli", tsconfig: "x" };
+    expect(shortHere(root, cli)).toEqual({ needBytes: 5 * GB, roomBytes: 4.7 * GB });
+    expect(shortHere(root, { name: "web", tsconfig: "x" })).toBeNull();
+    writeWatchState(watchDir(root, "cli"), { pid: process.pid, project: "cli", tsconfig: "x", root, startedAt: 1, inProgress: true });
+    expect(shortHere(root, cli)).toBeNull();
+    machineMemoryProbe.platform = "darwin";
+    fs.rmSync(watchDir(root, "cli"), { recursive: true, force: true });
+    expect(shortHere(root, cli)).toBeNull();
   });
 
   test("a project above the whole machine is refused at once, with the size of machine it needs", async () => {

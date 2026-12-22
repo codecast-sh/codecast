@@ -12,7 +12,7 @@ import { checkProject, eventsPath, readWatchState, watchDir, watcherIdentity, wr
 import { QUEUE_PLACE_MS } from "./checkCapacity.js";
 import { CheckFailure, summarize, type GivenUp, type ProjectOutcome } from "./checkOutcome.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
-import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
+import { checkElsewhere, checkRefusedElsewhere, ELSEWHERE_BUDGET_S, failureSaid, HERE_BUDGET_MS, JOB_NEED_GB, noRoomWhy, remoteCheckArgv, sendUnfit, stopGivenUp, waitHere, type ElsewhereDeps } from "./checkElsewhere.js";
 import { parseRunArgs } from "./run/cli.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import type { HostRoom } from "./run/cli.js";
@@ -82,8 +82,8 @@ describe("a refusal here goes to a machine with room, and its verdict carries th
     const r = await checkElsewhere(["convex"], 6, deps);
     expect(runs.map((x) => x.host)).toEqual(["i-idle", "i-busy", "i-stopped"]);
     expect(r).toEqual({ exit: 0, machine: "i-stopped", tried: [
-      { machine: "i-idle", why: "could not hold the typecheck either (exit 2)" },
-      { machine: "i-busy", why: "its queue stayed full (exit 75)" },
+      { machine: "i-idle", why: "could not hold the typecheck either (exit 2)", full: true },
+      { machine: "i-busy", why: "its queue stayed full (exit 75)", full: true, holds: true },
     ] });
   });
 
@@ -255,7 +255,7 @@ describe("no machine has room: cast check names every machine tried", () => {
     const registered = added.deps.hosts;
     let adopted = false;
     added.deps.hosts = async () => (adopted ? registered() : []);
-    added.deps.adopt = async () => { adopted = true; return { adopted: { machine: "m", host: "i-mine" } }; };
+    added.deps.adopt = async () => { adopted = true; return { adopted: { id: "i-mine" } }; };
     expect(await checkRefusedElsewhere("/wt", [refusedHere("web")], added.deps, () => null)).toBeNull();
     expect(added.runs).toEqual([{ host: "i-mine", projects: ["web"] }]);
 
@@ -265,10 +265,39 @@ describe("no machine has room: cast check names every machine tried", () => {
     expect(r!.words).toContain("(`cast run hosts` lists none), and none was added: this machine has no AWS access to add one (no credentials). Free memory");
   });
 
-  test("a machine that has hosts adds none, even when all of them are full", async () => {
-    const { deps } = machines([{ id: "i-full", info: info({ active: 2, slots: 2 }) }], {});
+  // th7fsm1d (ct-116045): f68a7744's one host had 6.6 GB free of the 9.0 it needed, and no other was looked for.
+  test("when every host is full, one more is added at a time until one has room", async () => {
+    const mine: HostRoom[] = [{ id: "i-full", info: info({ memAvailGb: 6.6 }) }];
+    const m = machines(mine, { "i-c": 0 });
+    const more: HostRoom[] = [{ id: "i-b", info: info({ active: 2, slots: 2 }) }, { id: "i-c", info: info() }, { id: "i-d", info: info() }];
+    const asked: string[][] = [];
+    m.deps.adopt = async (have) => { asked.push(have); const h = more.shift()!; mine.push(h); return { adopted: { id: h.id } }; };
+    expect(await checkRefusedElsewhere("/wt", [refusedHere("web")], m.deps, () => null)).toBeNull();
+    expect(m.runs).toEqual([{ host: "i-c", projects: ["web"] }]);
+    // i-d is left alone: a key goes only where it is needed.
+    expect(asked).toEqual([["i-full"], ["i-full", "i-b"]]);
+  });
+
+  test("a full queue on the host counts as full; a slow run, a failed one or no answer does not, and adds nothing", async () => {
+    for (const [host, exit, adds] of [["i-queue", 75, 1], ["i-small", 2, 1], ["i-slow", 124, 0], ["i-broken", 70, 0]] as const) {
+      const { deps } = machines([{ id: host, info: info() }], { [host]: exit });
+      let asked = 0;
+      deps.adopt = async () => { asked++; return { why: "none of your other machines is another running AWS host open to checks" }; };
+      await checkRefusedElsewhere("/wt", [refusedHere("web")], deps, () => null);
+      expect([host, asked]).toEqual([host, adds]);
+    }
+    const { deps } = machines([{ id: "i-dead", error: "no answer in 5s" }, { id: "i-full", info: info({ memAvailGb: 1 }) }], {});
     deps.adopt = async () => { throw new Error("asked to adopt"); };
     expect((await checkRefusedElsewhere("/wt", [refusedHere("web")], deps, () => null))!.exit).toBe(2);
+  });
+
+  test("an added host that does not answer is named, and one offered again ends the search", async () => {
+    const m = machines([{ id: "i-full", info: info({ memAvailGb: 1 }) }], {});
+    m.deps.adopt = async () => ({ adopted: { id: "i-new" } });
+    expect((await checkRefusedElsewhere("/wt", [refusedHere("web")], m.deps, () => null))!.words).toContain("i-new (did not answer)");
+    const again = machines([{ id: "i-full", info: info({ memAvailGb: 1 }) }], {});
+    again.deps.adopt = async () => ({ adopted: { id: "i-full" } });
+    expect((await checkRefusedElsewhere("/wt", [refusedHere("web")], again.deps, () => null))!.exit).toBe(2);
   });
 
   test("where cloud hosts are turned off, nothing is added or sent, and the refusal is the reason, never type errors", async () => {
@@ -344,6 +373,46 @@ describe("no machine has room: cast check names every machine tried", () => {
       "i-b: not tried: the 20 min for checking elsewhere ran out",
       "i-c: not tried: the 20 min for checking elsewhere ran out",
     ]);
+  });
+});
+
+describe("a program this machine could not hold with every watcher stopped goes to a host at once", () => {
+  const short = { needBytes: 5.1 * GB, roomBytes: 4.7 * GB };
+  const tooBig = (): ProjectOutcome[] => [{ project: "cli", failure: new CheckFailure("this machine cannot hold the cli typecheck", "no-room", { short }) }];
+
+  test("the host's verdict is its answer, and the ones checked here are waited on as usual meanwhile", async () => {
+    const outcomes = tooBig();
+    const { deps, runs } = machines([{ id: "i-roomy", info: info() }], { "i-roomy": 0 });
+    const sent = sendUnfit("/wt", outcomes, deps, () => null);
+    expect(await sent.orEnd(async () => "sim's answer")).toBe("sim's answer");
+    expect(await sent.done).toBeNull();
+    expect(runs).toEqual([{ host: "i-roomy", projects: ["cli"] }]);
+    expect(outcomes).toEqual([{ project: "cli", errors: 0 }]);
+    expect(await sent.orEnd(async () => "evals")).toBe("evals");
+  });
+
+  test("with no host that has the memory, it says needed against free and gives up the ones being checked here", async () => {
+    const { deps } = machines([{ id: "i-a", info: info({ memAvailGb: 6.6 }) }], {});
+    const sent = sendUnfit("/wt", tooBig(), deps, () => null);
+    const slow = sent.orEnd(() => new Promise(() => {})).catch((e) => e);
+    const nowhere = await sent.done;
+    expect(nowhere!.unfit).toBe(true);
+    expect(nowhere!.words).toStartWith("no machine could check cli: this one (can free 4.7 GB, needs 5.1 GB); i-a (6.6 GB free, needs 9.0 GB). ");
+    expect(((await slow) as Error).message).toBe("not waited for, since no machine has the memory for cli");
+    // None is started after that.
+    let started = false;
+    await sent.orEnd(async () => { started = true; }).catch(() => {});
+    expect(started).toBe(false);
+  });
+
+  test("a host that has the memory and only its slots, queue or time short is worth waiting for", async () => {
+    for (const [over, exit] of [[{ active: 2, slots: 2 }, 0], [{}, 75], [{}, 124]] as const) {
+      const { deps } = machines([{ id: "i-a", info: info(over) }], { "i-a": exit });
+      expect((await sendUnfit("/wt", tooBig(), deps, () => null).done)!.unfit).toBeUndefined();
+    }
+    // Nor does a project that fits here, and only waits for memory, cut the wait short.
+    const { deps } = machines([{ id: "i-a", info: info({ memAvailGb: 1 }) }], {});
+    expect((await checkRefusedElsewhere("/wt", [refusedHere("web", "busy")], deps, () => null))!.unfit).toBeUndefined();
   });
 });
 

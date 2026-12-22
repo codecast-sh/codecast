@@ -234,6 +234,22 @@ describe("codecast's change-flow Check", () => {
     expect(verify([75, 0], { elsewhere: true, stderr: tried }).posted).toEqual([]);
   });
 
+  // th7fsm1d on f68a7744 (7.6 GB) waited out its hour for memory no machine had.
+  test("a program no machine has the memory for stops it in minutes, with needed against free; one that may fit keeps the long wait", () => {
+    const none = "cast: hint: no machine could check cli: this one (can free 4.7 GB, needs 5.1 GB); i-a (6.6 GB free, needs 9.0 GB). Free memory on one\ncast: unjudged: cli sim";
+    const nofit = `${none}\ncast: no fit: cli`;
+    const env = { FLOW_CHECK_NOFIT_S: "2", FLOW_CHECK_PAUSE_S: "1", FLOW_CHECK_WAIT_S: "10700", FLOW_CHECK_STATION: "--run r --node n" };
+    const r = verify([2], { elsewhere: true, stderr: nofit, env });
+    expect(r.exit).toBe(2);
+    expect(r.asks.length).toBeWithin(2, 4);
+    expect(r.stderr.trim().split("\n").pop()).toMatch(/^flow-check: could not check cli in 0 min \(\d asks\): this one \(can free 4\.7 GB, needs 5\.1 GB\); i-a \(6\.6 GB free, needs 9\.0 GB\)\. Free memory on one$/);
+    expect(r.posted[0]).toEndWith("it asks for up to 0 min");
+    // A squeeze that passes: the next ask gets a verdict.
+    expect(verify([2, 0], { elsewhere: true, said: [{ err: nofit }], env: { ...env, FLOW_CHECK_NOFIT_S: "5" } }).exit).toBe(0);
+    // The same stop without the line is only full: asked again past those minutes.
+    expect(verify([2, 2, 2, 2, 2, 0], { elsewhere: true, stderr: none, env }).exit).toBe(0);
+  }, 30_000);
+
   test("an ask still running at the deadline is stopped there, and the stop names the machines the ask before it tried", () => {
     // The first ask answers 75 naming the machines; the second would take 30 s, and the deadline is 3 s away.
     const began = Date.now();

@@ -59,11 +59,25 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const note = (line: string) => { beat?.said(line); if (!o.json) muted(line); };
   // This run needs all of these programs: making room for one never stops another.
   const protect = new Set(wanted.map((t) => watchDir(root, t.name)));
-  const { waitHere } = await import("./checkElsewhere.js");
+  const { checkRefusedElsewhere, realDeps, sendUnfit, waitHere } = await import("./checkElsewhere.js");
+  const { learnedP95, repoOf, shortHere } = await import("./checkCapacity.js");
+  const { readChecker } = await import("./checkConfig.js");
+  const needOf = (project: string) => learnedP95(repoOf(root), project);
   const { readWatchState } = await import("./check.js");
   const began = Date.now();
+  // What this machine could not hold even with every watcher stopped waits in no line here: it goes to a host now.
+  const unfit: import("./checkOutcome.js").ProjectOutcome[] = [];
+  if (o.elsewhere && !o.json && readChecker(root) !== "bun") {
+    for (const t of wanted) {
+      const short = shortHere(root, t);
+      if (short) unfit.push({ project: t.name, failure: new CheckFailure(`this machine cannot hold the ${t.name} typecheck`, "no-room", { short }) });
+    }
+  }
+  const sent = unfit.length ? sendUnfit(root, unfit, realDeps(root, note), needOf) : null;
+  const orEnd = sent?.orEnd ?? (<T>(ask: () => Promise<T>) => ask());
   for (const target of wanted) {
     const project = target.name;
+    if (unfit.some((x) => x.project === project)) continue;
     try {
       // With hosts to turn to, this machine gets a share of the time, not all of it (HERE_BUDGET_MS).
       let budgetMs: number | undefined;
@@ -73,7 +87,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
         if (wait === null) throw new CheckFailure(`${project} was not asked here: the projects before it took ${Math.round((Date.now() - began) / 60_000)} min`, "wait-elapsed", { unasked: true });
         budgetMs = wait;
       }
-      const r = await askCheck(target, root, { fresh: o.fresh, protect, note, budgetMs });
+      const r = await orEnd(() => askCheck(target, root, { fresh: o.fresh, protect, note, budgetMs }));
       results.push(r);
       // A watcher's first pass (whoever started it) was built from the tree as it is, so errors
       // that look phantom there are real: suggesting --fresh again would only restart it in a loop.
@@ -98,11 +112,15 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // --elsewhere: what this machine's admission refused, or could not finish (too slow, or its watcher died), goes to
   // a machine with room, and its verdict is the answer.
   // JSON stays this machine's own answer: another machine's output streams as text.
-  let nowhere: { words: string; exit: number } | null = null;
+  let nowhere: import("./checkElsewhere.js").Nowhere | null = null;
   if (o.elsewhere && !o.json) {
-    const { checkRefusedElsewhere, realDeps } = await import("./checkElsewhere.js");
-    const { learnedP95, repoOf } = await import("./checkCapacity.js");
-    nowhere = await checkRefusedElsewhere(root, outcomes, realDeps(root, note), (project) => learnedP95(repoOf(root), project));
+    nowhere = sent ? await sent.done : null;
+    // Type errors there are the verdict, and with no machine for those the rest cannot make one.
+    if (!nowhere?.unfit && !unfit.some((x) => "errors" in x && x.errors > 0)) {
+      const rest = await checkRefusedElsewhere(root, outcomes, realDeps(root, note), needOf);
+      nowhere = nowhere && rest ? { words: `${nowhere.words}. Also: ${rest.words}`, exit: nowhere.exit } : nowhere ?? rest;
+    }
+    outcomes.push(...unfit);
   }
   beat?.stop();
   const { exit, hint } = summarize(outcomes, phantomExamples);
@@ -114,5 +132,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // With no verdict, every project still without one, on a line a script can read: the hint names one kind only.
   const unjudged = code !== 0 && code !== 1 ? unjudgedOf(outcomes) : [];
   if (unjudged.length && !o.json) console.error(`cast: unjudged: ${unjudged.join(" ")}`);
+  // No machine has the memory for these: flow-check.sh asks for minutes, not hours.
+  if (nowhere?.unfit) console.error(`cast: no fit: ${unfit.map((x) => x.project).join(" ")}`);
   process.exit(code);
 }

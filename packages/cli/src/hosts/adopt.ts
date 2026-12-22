@@ -194,13 +194,13 @@ export async function currentCheckHosts(devices: () => Promise<HostDeviceRow[]> 
 }
 
 /**
- * One host for a machine that has none, so its Check has somewhere to send a typecheck: a cloud host this same person's
+ * One more host for a machine that has none, or whose every host is full, so its Check has somewhere to send a
+ * typecheck: none of `have`, the ones it already looked at; a cloud host this same person's
  * account runs (listDevices returns no one else's), saved for checks alone (saveCheckHost). Nobody is watching, so the
  * host must be running already and its SSH already open: nothing is started, rebooted or opened to get in. With no AWS
- * access here it stops and says so. `why` is what a stop shows; a machine with any host registered is left as it is.
+ * access here it stops and says so. `why` is what a stop shows.
  */
-export async function adoptForCheck(log: (line: string) => void, deps: CheckAdoptDeps = checkDeps): Promise<{ adopted?: { machine: string; host: string; id: string }; why?: string }> {
-  if (deps.registered().length) return {};
+export async function adoptForCheck(log: (line: string) => void, have: string[] = [], deps: CheckAdoptDeps = checkDeps): Promise<{ adopted?: { machine: string; host: string; id: string }; why?: string }> {
   const self = deps.self();
   let devices: HostDeviceRow[];
   try {
@@ -208,9 +208,9 @@ export async function adoptForCheck(log: (line: string) => void, deps: CheckAdop
   } catch {
     return { why: "your machines could not be listed" };
   }
-  const removed = deps.removed();
-  const cands = devices.filter((d) => d.device_id !== self && openToChecks(d) && d.cloud_host!.state === "running" && !removed.includes(d.cloud_host!.instance_id));
-  if (!cands.length) return { why: "none of your other machines is a running AWS host open to checks" };
+  const skip = new Set([...have, ...deps.registered().map((h) => h.id), ...deps.removed()]);
+  const cands = devices.filter((d) => d.device_id !== self && openToChecks(d) && d.cloud_host!.state === "running" && !skip.has(d.cloud_host!.instance_id));
+  if (!cands.length) return { why: `none of your other machines is ${have.length ? "another" : "a"} running AWS host open to checks` };
   const whys: string[] = [];
   for (const d of cands) {
     const { instance_id: id, region } = d.cloud_host!;

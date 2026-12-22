@@ -42,7 +42,7 @@ describe("adoptHostForDevice", () => {
   });
 });
 
-describe("adoptForCheck: a machine with no host registers one of the same person's", () => {
+describe("adoptForCheck: a machine with no host, or none with room, adds one of the same person's", () => {
   const row = (id: string, over: Partial<HostDeviceRow["cloud_host"] & {}> = {}, dev: Partial<HostDeviceRow> = {}): HostDeviceRow =>
     ({ device_id: id, label: id, cloud_host: { managed_by: "laptop", instance_id: `i-${id}`, provider: "aws", state: "running", ...over }, ...dev });
   function check(rows: HostDeviceRow[], over: Partial<CheckAdoptDeps> = {}) {
@@ -51,7 +51,7 @@ describe("adoptForCheck: a machine with no host registers one of the same person
       ...deps(calls), devices: async () => [{ device_id: "me", label: "home-mac" }, ...rows], self: () => "me", registered: () => [], removed: () => [],
       look: () => ({ state: "running", address: "1.2.3.4", mac: false, sshOpen: true }), grant: (h) => calls.push({ grant: h.id }), ...over,
     };
-    return { calls, run: () => adoptForCheck(() => {}, d), upserts: () => calls.filter((c) => c.upsert).map((c) => c.upsert.id) };
+    return { calls, run: (have?: string[]) => adoptForCheck(() => {}, have, d), upserts: () => calls.filter((c) => c.upsert).map((c) => c.upsert.id) };
   }
 
   test("registers one running host, and names the machine and the host", async () => {
@@ -60,6 +60,13 @@ describe("adoptForCheck: a machine with no host registers one of the same person
     expect(c.upserts()).toEqual(["i-a"]);
     // Reached where it already runs: never started or rebooted to get in.
     expect(c.calls.find((x) => x.opts).opts).toEqual({ grantKey: "ssh-ed25519 AAAA mine", runningAt: "1.2.3.4" });
+  });
+
+  test("one it already looked at, has registered or was told to drop is never offered again", async () => {
+    const rows = [row("a"), row("b"), row("c"), row("d")];
+    const c = check(rows, { registered: () => [{ id: "i-b" }] as any, removed: () => ["i-c"] });
+    expect((await c.run(["i-a"])).adopted?.id).toBe("i-d");
+    expect(await c.run(["i-a", "i-d"])).toEqual({ why: "none of your other machines is another running AWS host open to checks" });
   });
 
   test("with no AWS access it stops at the first host, touches nothing, and says so without AWS's own words", async () => {
@@ -178,9 +185,4 @@ describe("adoptForCheck: a machine with no host registers one of the same person
     expect((await check([row("a"), row("b")], { removed: removedNow }).run()).adopted).toBeUndefined();
     await expect(rm("i-none")).rejects.toThrow("no host i-none is registered");
   }));
-
-  test("a machine with any host registered is left as it is, without asking the server", async () => {
-    const c = check([row("a")], { registered: () => [{ id: "i-x" } as any], devices: async () => { throw new Error("asked"); } });
-    expect(await c.run()).toEqual({});
-  });
 });

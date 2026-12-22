@@ -92,6 +92,20 @@ export function neverFitsWords(project: string, f: MemoryFloor): string {
   return `this machine can never hold the ${project} typecheck: its ${fmtGb(f.totalBytes)} of memory leaves at most ${fmtGb(f.wholeBytes)} for one watcher once ${fmtGb(f.marginBytes)} is kept free, and ${project} needs ${fmtGb(f.needBytes)} (${BASIS[f.basis]}). Check it on a machine with at least ${fmtGb(machineFor(f.needBytes))} of memory`;
 }
 
+/**
+ * What a project needs against the most this machine could give it with every watcher stopped, when that is too little;
+ * null when it may fit, when its watcher is already up, or off Linux (MemoryFloor). `cast check --elsewhere` sends such
+ * a project to a host at once: queued here it only waited (f68a7744, 7.6 GB, stopped all 4 Ship runs it had; ct-113748).
+ */
+export function shortHere(root: string, target: CheckProject): { needBytes: number; roomBytes: number } | null {
+  const state = readWatchState(watchDir(root, target.name));
+  if (state && isPidAlive(state.pid)) return null;
+  const floor = machineCapacity(root, target.name).floor;
+  if (!floor) return null;
+  const roomBytes = Math.min(floor.wholeBytes, floor.roomBytes ?? floor.wholeBytes);
+  return floor.needBytes > roomBytes ? { needBytes: floor.needBytes, roomBytes } : null;
+}
+
 /** The repository a tree checks out: its main checkout, else itself. */
 const repos = new Map<string, string>();
 export function repoOf(root: string): string {
