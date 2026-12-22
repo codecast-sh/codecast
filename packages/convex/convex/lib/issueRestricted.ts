@@ -16,14 +16,23 @@ type Content = (typeof CONTENT_FIELDS)[number];
 
 /** A list of digests with `add` on its end, the oldest dropped past `cap`. */
 const remember = (list: string | undefined, add: string[], cap: number): string => [...new Set([...(list ? list.split(" ") : []), ...add])].filter(Boolean).slice(-cap).join(" ");
+/** How many digests of the texts a field ever had are kept (`EVER_KEPT`). Past it the oldest go and the field is marked (`over`): what is then unknown is taken for Jira's. */
+const EVER_KEPT = 200;
+/** `list` with `add` on its end, within `EVER_KEPT`, and whether a digest was dropped now or before. */
+const rememberTexts = (list: string | undefined, add: string[], dropped: string | undefined): { list: string; over: string | undefined } => {
+  const all = [...new Set([...(list ? list.split(" ") : []), ...add])].filter(Boolean);
+  return { list: all.slice(-EVER_KEPT).join(" "), over: dropped || all.length > EVER_KEPT ? "1" : undefined };
+};
 const textDigest = (value: unknown): string => textHash(typeof value === "string" ? value : "");
 const labelList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((l): l is string => typeof l === "string") : []);
 
 /**
  * The record of what reads of Jira wrote into a task (`external.from_jira`). It exists so that a restriction can take out what came
  * from Jira and leave what a person or an agent wrote here, and it never holds a text: a title and a description by a digest of
- * the value the last read put there (a field that still matches it was never changed since), the labels by the digests of the
- * labels reads added (a label that was already on the task, or that a push put on Jira, is the person's). Only Jira has the record.
+ * the value the last read put there and of every one a read ever put there (a text a person typed back is still what Jira said,
+ * wherever it sits and whoever typed it last), the labels by the digests of the labels reads added (a label that was already on the
+ * task, or that a push put on Jira, is the person's). Only Jira has the record. The digests are bounded (`EVER_KEPT` a field), and a
+ * field that went past the bound is marked: what the record cannot tell is then taken for Jira's.
  */
 export function readWrote(
   provider: string,
@@ -36,9 +45,19 @@ export function readWrote(
   if (values.title !== undefined) {
     out.title = textDigest(values.title);
     // Every title a read wrote, and the title as a session cuts it, to find the copies a later read of another title left behind.
-    out.titles_ever = remember(prev?.titles_ever, [textDigest(values.title), textDigest(values.title.slice(0, SESSION_TITLE_CHARS))], 60);
+    const ever = rememberTexts(prev?.titles_ever, [textDigest(values.title), textDigest(values.title.slice(0, SESSION_TITLE_CHARS))], prev?.titles_over);
+    out.titles_ever = ever.list;
+    if (ever.over) out.titles_over = ever.over;
   }
-  if (values.description !== undefined) out.description = textDigest(values.description);
+  if (values.description !== undefined) {
+    out.description = textDigest(values.description);
+    // Every description a read wrote: one a person put back later is still what Jira said.
+    if (values.description) {
+      const ever = rememberTexts(prev?.descriptions_ever, [textDigest(values.description)], prev?.descriptions_over);
+      out.descriptions_ever = ever.list;
+      if (ever.over) out.descriptions_over = ever.over;
+    }
+  }
   if (values.labels !== undefined) {
     const known = digestsOfSeen(prev?.labels);
     // Jira spells a label its own way (a space becomes a dash): the person's label and Jira's spelling of it are one.
@@ -65,9 +84,9 @@ function contentOf(task: Doc<"tasks">) {
   const wrote = task.external?.from_jira ?? {};
   const record = digestsOfSeen(wrote.labels);
   return {
-    // Any title Jira ever had: a person who put an earlier one back wrote nothing that Jira did not.
-    title: titlesOf(task.external).has(textDigest(task.title)),
-    description: wrote.description !== undefined && wrote.description === textDigest(task.description),
+    // Any title or description Jira ever had: a person who put an earlier one back wrote nothing that Jira did not.
+    title: isEver(task.external, "title", task.title),
+    description: isEver(task.external, "description", task.description),
     labels: labelList(task.labels).filter((l) => record.has(textHash(l))),
   };
 }
@@ -82,8 +101,8 @@ export async function keepReplaced(ctx: any, task: Doc<"tasks">, diff: { title?:
   const record = digestsOfSeen(wrote.labels);
   const placeholder = restrictedTitle(task.external?.identifier ?? "");
   const kept: Array<[Content, string]> = [];
-  if (diff.title !== undefined && task.title && task.title !== placeholder && !titlesOf(task.external).has(textDigest(task.title))) kept.push(["title", task.title]);
-  if (diff.description !== undefined && task.description && wrote.description !== textDigest(task.description)) kept.push(["description", task.description]);
+  if (diff.title !== undefined && task.title && task.title !== placeholder && !isEver(task.external, "title", task.title)) kept.push(["title", task.title]);
+  if (diff.description !== undefined && task.description && !isEver(task.external, "description", task.description)) kept.push(["description", task.description]);
   if (diff.labels !== undefined) {
     // Only a label of a person's that the read takes off: one that stays needs no row.
     const staying = new Set(diff.labels);
@@ -124,6 +143,13 @@ const SWEEP_RECIPIENTS = 10;
 
 /** Digests of the titles and of the labels a read ever wrote into the task, kept past the restriction to clean copies with. */
 const titlesOf = (ext: any): Set<string> => new Set([...(ext?.from_jira?.title !== undefined ? [ext.from_jira.title] : []), ...digestsOfSeen(ext?.from_jira?.titles_ever)]);
+const descriptionsOf = (ext: any): Set<string> => new Set([...(ext?.from_jira?.description !== undefined ? [ext.from_jira.description] : []), ...digestsOfSeen(ext?.from_jira?.descriptions_ever)]);
+/** Whether `text` is a title or a description that a read ever put on the task (or the field went past the bound, and nothing can be told from Jira's). */
+const isEver = (ext: any, field: "title" | "description", text: unknown): boolean => {
+  if (typeof text !== "string" || !text) return false;
+  if (ext?.from_jira?.[field === "title" ? "titles_over" : "descriptions_over"]) return true;
+  return (field === "title" ? titlesOf(ext) : descriptionsOf(ext)).has(textDigest(text));
+};
 const labelsOf = (ext: any): Set<string> => new Set([...digestsOfSeen(ext?.from_jira?.labels), ...digestsOfSeen(ext?.from_jira?.labels_ever)]);
 
 /**
@@ -170,7 +196,13 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
   // The titles and labels that ever came from Jira stay on record: a copy made earlier may hold one that a later read replaced.
   const labelsEver = [...labelsOf(ext)].join(" ");
   const titlesEver = [...titlesOf(ext)].join(" ");
-  const from_jira: Record<string, string> = { ...without(ext.from_jira), ...(labelsEver ? { labels_ever: labelsEver } : {}), ...(titlesEver ? { titles_ever: titlesEver } : {}) };
+  const descriptionsEver = [...descriptionsOf(ext)].join(" ");
+  const from_jira: Record<string, string> = {
+    ...without(ext.from_jira),
+    ...(labelsEver ? { labels_ever: labelsEver } : {}),
+    ...(titlesEver ? { titles_ever: titlesEver } : {}),
+    ...(descriptionsEver ? { descriptions_ever: descriptionsEver } : {}),
+  };
   const field_ts = without(ext.field_ts);
   // What waited to be pushed is sent after the lift: not a field that went, whose value is no longer here to send.
   const waiting = [...new Set<string>([...(ext.push_fields ?? []), ...(ext.push_queued ?? []), ...(ext.push_after_lift ?? [])])].filter((f) => !goneFields.has(f));
@@ -200,7 +232,7 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
   // from since) takes the placeholder, and every session of the task loses a short title made from them.
   const titles = titlesOf(ext);
   if (titles.size > 0) {
-    const same = (t: unknown) => typeof t === "string" && titles.has(textDigest(t));
+    const same = (t: unknown) => isEver(ext, "title", t);
     const byTask = await ctx.db.query("conversations").withIndex("by_active_task", (q: any) => q.eq("active_task_id", task._id)).take(200);
     const ids = new Set<string>([...(task.conversation_ids ?? []), ...(task.first_linked_conversation ? [task.first_linked_conversation] : []), ...byTask.map((c: any) => c._id)].map(String));
     for (const id of ids) {
@@ -239,6 +271,8 @@ export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep
   if (!ext?.restricted) return null;
   const placeholder = restrictedTitle(ext.identifier);
   const record = labelsOf(ext);
+  // A value of a title or a description row that is a text Jira ever had, whoever typed it last (a person who put it back is not its author).
+  const fromJiraText = (field: string, value: unknown): boolean => (field === "title" || field === "description") && isEver(ext, field, value);
   const fromJira = (list: string | undefined) => {
     const all = parseStoredList(list);
     const mine = all.filter((l) => !record.has(textHash(l)));
@@ -310,7 +344,12 @@ export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep
         if (row.field === "labels") {
           const [old_value, new_value] = [fromJira(row.old_value), fromJira(row.new_value)];
           if (old_value !== undefined || new_value !== undefined) await ctx.db.patch(row._id, { old_value: old_value ?? row.old_value, new_value: new_value ?? row.new_value });
-        } else if (before[row.field] && row.old_value) await ctx.db.patch(row._id, { old_value: "" });
+        } else {
+          // Both values of the row are checked against everything Jira ever said of the field, and the value a read replaced goes too.
+          const old_value = (before[row.field] || fromJiraText(row.field, row.old_value)) && row.old_value ? "" : undefined;
+          const new_value = fromJiraText(row.field, row.new_value) && row.new_value ? "" : undefined;
+          if (old_value !== undefined || new_value !== undefined) await ctx.db.patch(row._id, { ...(old_value !== undefined ? { old_value } : {}), ...(new_value !== undefined ? { new_value } : {}) });
+        }
         before[row.field] = false;
       }
     }
