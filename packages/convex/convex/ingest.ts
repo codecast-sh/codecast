@@ -282,7 +282,8 @@ export const removeSourcePreview = query({
     const open = groups.filter((g) => g.status === "open");
     const tasked = groups.filter((g) => g.signal_task_id);
     const watches = await ctx.db.query("metric_watches").withIndex("by_source", (q) => q.eq("source_id", row._id)).take(cap + 1);
-    const replays = await ctx.db.query("replays").withIndex("by_source_started", (q) => q.eq("source_id", row._id)).take(cap + 1);
+    // The stub of a recording dropped for an opted-out person is not a recording the source holds.
+    const replays = await ctx.db.query("replays").withIndex("by_source_started", (q) => q.eq("source_id", row._id)).filter((q) => q.eq(q.field("opted_out_at"), undefined)).take(cap + 1);
     const calls = await ctx.db.query("app_calls").withIndex("by_source_created", (q) => q.eq("source_id", row._id)).take(cap + 1);
     return {
       source: row.short_id,
@@ -992,7 +993,8 @@ export const applyReplayIssues = internalMutation({
   handler: async (ctx, args): Promise<{ groups: number; transitions: number }> => {
     const replay = await ctx.db.get(args.replay_id);
     const source = replay ? await ctx.db.get(replay.source_id) : null;
-    if (!replay || !source) return { groups: 0, transitions: 0 };
+    // A recording dropped for an opted-out person while its assembly ran stays a bare stub: no issue is filed on it.
+    if (!replay || !source || replay.opted_out_at !== undefined) return { groups: 0, transitions: 0 };
     return recordReplayIssues(ctx, source, replay, JSON.parse(args.issues_json) as ReplayIssue[], Date.now());
   },
 });
