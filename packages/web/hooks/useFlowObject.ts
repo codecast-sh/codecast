@@ -64,7 +64,7 @@ export function useRunFlow(run: RunRow | null | undefined): { flow: AppFlow | nu
  *  replaces the library's), in the session's workspace's pool; without it, the active workspace's pool. */
 export function useNamedFlow(slug: string | null, conversationId?: string | null): { flow: AppFlow | null | undefined; library: FlowLibraryState } {
   const { pool: checkoutPool, repository } = useSessionCheckoutPool(conversationId ?? null, !!slug);
-  const pool = useMemo(() => (repository ? namedForRepo(checkoutPool, repository) : checkoutPool), [checkoutPool, repository]);
+  const pool = useMemo(() => namedForRepo(checkoutPool, repository), [checkoutPool, repository]);
   const inPool = flowBySlug(pool, slug);
   const own = useWorkflowBySlug(inPool || !slug ? null : slug);
   const flow = useMemo(() => inPool ?? (own ? pushedFlow(own) : own === null ? null : undefined), [inPool, own]);

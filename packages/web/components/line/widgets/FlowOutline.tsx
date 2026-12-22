@@ -8,7 +8,7 @@ import { Bot, Hammer, Octagon, Sparkles, SquareTerminal, User, Workflow, Columns
 import type { AppFlow } from "../../../lib/line/flowPool";
 import { SHIPPED_FLOWS } from "../../../lib/line/shippedFlows.generated";
 import { useFlowStations } from "../../../lib/line/flowStations";
-import { flowOutline, SESSION_WORDS, type OutlineEnd, type OutlineRoute, type OutlineStage, type OutlineWho } from "../../../lib/line/flowOutline";
+import { flowOutline, loneStage, SESSION_WORDS, type OutlineEnd, type OutlineRoute, type OutlineStage, type OutlineWho } from "../../../lib/line/flowOutline";
 import { useT } from "../../../hooks/useI18n";
 import { FlowExplorer, FlowStationPanel } from "./FlowStationPanel";
 import "./flowOutline.css";
@@ -23,11 +23,15 @@ const WHO: Record<OutlineWho, { icon: LucideIcon; word: string }> = {
   segment: { icon: Workflow, word: "Segment" },
 };
 
-/** The outline, with the graph a press away. `pool`: the flows a segment's purpose is looked up in. */
-export const FlowReader = memo(function FlowReader({ flow, pool }: { flow: AppFlow; pool?: ReadonlyArray<AppFlow> }) {
+/** The outline, with the graph a press away. `pool`: the flows a segment's purpose is looked up in. `described`: says
+ *  the flow's description over it, except where its one stage says it. */
+export const FlowReader = memo(function FlowReader({ flow, pool, described = false }: { flow: AppFlow; pool?: ReadonlyArray<AppFlow>; described?: boolean }) {
   const t = useT();
   const [graph, setGraph] = useState(false);
+  const lone = useMemo(() => loneStage(flow), [flow]);
   return (
+    <>
+    {described && flow.description && (graph || !lone) ? <p className="flv-desc">{flow.description}</p> : null}
     <div className="fo-reader" data-flow-reader={flow.slug}>
       <div className="fo-mode" role="tablist" aria-label={t("How to show the flow")}>
         <button type="button" role="tab" aria-selected={!graph} onClick={() => setGraph(false)} data-flow-mode="outline">{t("Outline")}</button>
@@ -35,6 +39,7 @@ export const FlowReader = memo(function FlowReader({ flow, pool }: { flow: AppFl
       </div>
       {graph ? <div className="lw-flow flv-diagram"><FlowExplorer flow={flow} /></div> : <FlowOutlineView flow={flow} pool={pool} />}
     </div>
+    </>
   );
 });
 
