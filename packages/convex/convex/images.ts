@@ -1,8 +1,9 @@
 import { cleanupImages, pageUuids, requestedUuids, type CleanupCounts } from "./lib/legacyImages";
 import { MAX_IMAGE_SIZE, UPLOADABLE_IMAGE_TYPES } from "@codecast/shared/files";
 import { internal } from "./_generated/api";
-import { httpAction, internalAction, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
-import { mutation, query } from "./functions";
+import { httpAction, internalAction, internalQuery, type QueryCtx } from "./_generated/server";
+import { internalMutation, mutation, query } from "./functions";
+import { deleteImageUpload } from "./lib/imageUploads";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
@@ -179,8 +180,7 @@ export const remove = internalMutation({
   handler: async (ctx, args) => {
     const row = await ownedUpload(ctx, args);
     if (!row) throw new Error("Only the recorded uploader can delete this image");
-    await ctx.storage.delete(row.storage_id);
-    await ctx.db.delete(row._id);
+    await deleteImageUpload(ctx, row);
     return { storageId: row.storage_id };
   },
 });
