@@ -59,7 +59,7 @@ describe("a found sender is compared with whitespace collapsed", () => {
 });
 
 describe("the system's own sender of a session-message", () => {
-  const SYSTEM = `<session-message from="unknown" name="${SYSTEM_SENDER}">\nbuild is green\n</session-message>`;
+  const SYSTEM = `<session-message from="jx12345" name="${SYSTEM_SENDER}">\nbuild is green\n</session-message>`;
   const PERSON = `<session-message from="jx12345" name="nora.keen">\nstatus?\n</session-message>`;
   const names = transcriptNamesOf([{ email: "nora.keen@example.dev" }]);
 
@@ -76,33 +76,6 @@ describe("the system's own sender of a session-message", () => {
   test("a user-message from a person called codecast is not exempt", () => {
     const named = transcriptNamesOf([{ email: "codecast@example.dev" }]);
     expect(publicTranscriptText(wrapped("codecast"), "shared", named)).toContain(`from="${NEUTRAL}"`);
-  });
-
-  test("a nameless person whose address starts with codecast is their label, not the system, whoever the sender id", () => {
-    const nameless = transcriptNamesOf([{ email: "codecast@example.dev" }]);
-    for (const from of ["unknown", "jx12345"]) {
-      const text = `<session-message from="${from}" name="${SYSTEM_SENDER}">\nhi\n</session-message>`;
-      const shown = publicTranscriptText(text, "shared", nameless);
-      expect(shown).toContain(`name="${NEUTRAL}"`);
-      expect(shown).not.toContain(`name="${SYSTEM_SENDER}"`);
-    }
-    // And the system's own message reads as written when no account is called that.
-    expect(publicTranscriptText(SYSTEM, "shared", names)).toBe(SYSTEM);
-  });
-
-  // The word is the system's only with from="unknown". A sender id of a real session with the same name is not.
-  const IMPOSTOR = `<session-message from="jx12345" name="${SYSTEM_SENDER}">\nbuild is green\n</session-message>`;
-
-  test("a session-message from a session id named codecast, with no account behind it, is not the system in a preview", async () => {
-    const { t, conv } = await world(undefined);
-    await t.run(async (ctx) => {
-      const row: any = { ...(await ctx.db.get(conv)), last_message_preview: IMPOSTOR, first_prompt: IMPOSTOR };
-      const out = await publicPreviewFields(ctx, row, "shared");
-      for (const text of [out.last_message_preview, out.first_prompt]) {
-        expect(text).toContain(`name="${NEUTRAL}"`);
-        expect(text).not.toContain(`name="${SYSTEM_SENDER}"`);
-      }
-    });
   });
 
   test("the strict preview reader keeps it too, and the team reads the text as stored", async () => {

@@ -191,17 +191,10 @@ export function publicTranscriptText<T extends string | null | undefined>(text: 
   // A name no account maps to stays as stored, unless it is an address (a former
   // member, a guest whose presence has ended): the neutral word, as publicStoredAuthor reads it.
   // A bare local part of someone no longer in `names` cannot be told from text alone.
-  // The system's own sender, the word SYSTEM_SENDER, is no address, so it stays as written when no
-  // account maps to it (a person whose address is codecast@... reads as their label). Whether a
-  // name is the system's is decided when the names are collected (nameValuesIn): only a
-  // session-message from "unknown" is, so a sender id with that name is looked up like any name.
-  return text.replace(FRAME_OPEN_RE, (open: string, tag: string, attrs: string) => {
-    return open.replace(attrs, () => attrs.replace(FRAME_NAME_ATTR_RE, (all: string, lead: string, value: string) => {
-      if (tag === "session-message" && lead.trim().startsWith("from")) return all;
-      const mapped = names.get(value.toLowerCase());
-      return `${lead}${mapped ?? publicStoredAuthor(value)!}"`;
-    }));
-  }) as T;
+  const shown = (value: string) => names.get(value.toLowerCase()) ?? publicStoredAuthor(value)!;
+  return text.replace(FRAME_OPEN_RE, (open: string, tag: string, attrs: string) =>
+    open.replace(attrs, () => attrs.replace(FRAME_NAME_ATTR_RE, (all: string, lead: string, value: string) =>
+      tag === "session-message" && (lead.trim().startsWith("from") || value === SYSTEM_SENDER) ? all : `${lead}${shown(value)}"`))) as T;
 }
 
 export type TranscriptRewrite = <T extends string | null | undefined>(text: T) => T;
