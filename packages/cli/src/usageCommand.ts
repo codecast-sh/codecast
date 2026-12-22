@@ -318,6 +318,8 @@ export interface AccountUsageRow {
   provider: string;
   /** Set on a Claude provider profile's row: the account is the profile, not a saved login. */
   via?: "claude-profile";
+  /** Set on a row read through a registered usage source (`cast usage source`): the name it was registered under. */
+  source?: string;
   name: string;
   email?: string;
   active: boolean;
@@ -464,7 +466,8 @@ function accountLine(r: AccountUsageRow, width: number, now: number, c: Record<s
     }).join(`${c.dim} · ${c.reset}`);
   const tone = r.status === "active" ? c.cyan : r.status === "headroom" ? c.green : r.status === "exhausted" || r.status === "login expired" || r.status === "access refused" ? c.red : c.dim;
   const age = r.fetched_at ? ` ${c.dim}${formatAgo(now - r.fetched_at)}${c.reset}` : "";
-  return `${r.active ? "●" : "○"} ${pad(r.name, width)} ${windows}  ${tone}${r.status}${c.reset}${age}`;
+  const via = r.source ? ` ${c.dim}via ${r.source}${c.reset}` : "";
+  return `${r.active ? "●" : "○"} ${pad(r.name, width)} ${windows}  ${tone}${r.status}${c.reset}${age}${via}`;
 }
 
 /** The listing, grouped by provider with Claude first. Only the Claude group
@@ -516,7 +519,7 @@ export function renderAccountUsage(
 export async function buildAllProviderUsage(
   profiles: UsageProfile[],
   now: number,
-  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[] } = {},
+  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[]; external?: boolean } = {},
 ): Promise<AccountUsageRow[]> {
   return [...buildAccountUsage(profiles, now), ...(await buildOtherProviderUsage(now, opts))];
 }
@@ -524,17 +527,20 @@ export async function buildAllProviderUsage(
 /** The non-Claude rows alone: what `cast usage` appends under the active Claude account. */
 export async function buildOtherProviderUsage(
   now: number,
-  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[] } = {},
+  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[]; external?: boolean } = {},
 ): Promise<AccountUsageRow[]> {
   const { buildCodexUsageRows, loadLocalCodexUsageProfiles } = await import("./codexUsageRows.js");
+  const local = !opts.gateway;
   const gateway = opts.gateway ?? (await (await import("./gatewayUsageRows.js")).loadLocalGatewayUsageRows(now));
-  return [...buildCodexUsageRows(opts.codex ?? loadLocalCodexUsageProfiles(), now), ...gateway];
+  // The registered usage sources join the rows read from this machine, not rows a caller passed in.
+  const withSources = local && opts.external !== false ? await (await import("./externalUsageRows.js")).loadExternalUsageRows(gateway, now) : gateway;
+  return [...buildCodexUsageRows(opts.codex ?? loadLocalCodexUsageProfiles(), now), ...withSources];
 }
 
 /** The report with the other providers' accounts under `providers`, when this machine has any. */
 export async function withOtherProviders(
   report: UsageReport,
-  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[] } = {},
+  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[]; external?: boolean } = {},
 ): Promise<UsageReport> {
   const providers = await buildOtherProviderUsage(report.now, opts);
   return providers.length ? { ...report, providers } : report;
@@ -567,4 +573,37 @@ export function usageKeyCommand(deps?: import("./usageKeyCli.js").KeyCliDeps): C
   key.command("ls").description("Each provider profile, its provider and whether a usage key is set (never the key)").option("--json", "machine-readable").allowExcessArguments(false)
     .action((o: { json?: boolean }) => run((m, d) => m.runKeyLs(d, o.json === true))());
   return key;
+}
+
+/**
+ * `cast usage source add|rm|ls`: the HTTP usage sources the daemon reads
+ * (usageSources.ts), each mapped to an agent client or a provider profile.
+ * Mounted on `cast usage` from index.ts. The action code is loaded when a
+ * source command runs.
+ */
+export function usageSourceCommand(deps?: import("./usageSourceCli.js").SourceCliDeps): Command {
+  const run = (fn: (m: typeof import("./usageSourceCli.js"), d: import("./usageSourceCli.js").SourceCliDeps) => Promise<void>) => async () => {
+    const m = await import("./usageSourceCli.js");
+    try {
+      await fn(m, deps ?? m.defaultSourceCliDeps);
+    } catch (err) {
+      if (!(err instanceof m.UsageSourceError)) throw err;
+      console.error(err.message);
+      process.exitCode = 1;
+    }
+  };
+  const source = new Command("source").description("HTTP usage sources the daemon reads for an agent or a provider profile: add, rm, ls");
+  source.command("add <name> <url>")
+    .description("Register a usage source: https, or http://localhost for an adapter on this machine. The key is read from a hidden prompt, stdin or a file, never from an argument")
+    .option("--agent <client>", "the agent client its accounts belong to (codex, opencode, ...)")
+    .option("--profile <profile>", "the Claude provider profile it reads")
+    .option("--key", "read the key it needs from a hidden prompt or piped stdin")
+    .option("--key-file <path>", "read the key from the first line of a file")
+    .allowExcessArguments(false)
+    .action((name: string, url: string, o: import("./usageSourceCli.js").SourceAddOptions) => run((m, d) => m.runSourceAdd(name, url, o, d))());
+  source.command("rm <name>").description("Remove a usage source").allowExcessArguments(false)
+    .action((name: string) => run((m, d) => m.runSourceRm(name, d))());
+  source.command("ls").description("Each usage source, what it maps to and whether a key is set (never the key)").option("--json", "machine-readable").allowExcessArguments(false)
+    .action((o: { json?: boolean }) => run((m, d) => m.runSourceLs(d, o.json === true))());
+  return source;
 }
