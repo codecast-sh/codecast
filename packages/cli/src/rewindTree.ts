@@ -37,6 +37,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { TAKEN_AT_TRAILER, snapshotStateDir } from "./treeSnapshot.js";
+import { deepestRealPathSync } from "./realPath.js";
 import { ensureSnapshotLocal, type TurnSnapshotRow } from "./turns.js";
 import { SNAPSHOT_IDENTITY, defaultRemote, git, gitTry, parseSnapshotTrailer } from "./wipSnapshot.js";
 import { REWIND_ROWS_CAP } from "@codecast/shared/contracts";
@@ -221,17 +222,8 @@ async function workingBlobs(root: string, paths: string[], write = false): Promi
  * /var vs /private/var) or relative to its working folder.
  */
 function ownPaths(root: string, cwd: string, edited: OwnEdit[]): { paths: Map<string, number[] | null>; outside: string[] } {
-  const real = (p: string) => {
-    // The file may be gone (a delete); its folder, or the nearest one that exists, resolves the link.
-    let dir = p;
-    const rest: string[] = [];
-    for (let i = 0; i < 64 && dir !== path.dirname(dir); i++) {
-      try { return path.join(fs.realpathSync(dir), ...rest.reverse()); } catch {}
-      rest.push(path.basename(dir));
-      dir = path.dirname(dir);
-    }
-    return p;
-  };
+  // The file may be gone (a delete); its folder, or the nearest one that exists, resolves the link.
+  const real = (p: string) => deepestRealPathSync(p);
   const realRoot = real(root);
   const out = new Map<string, number[] | null>();
   const outside = new Set<string>();
