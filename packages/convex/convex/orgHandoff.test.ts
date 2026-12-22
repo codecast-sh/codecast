@@ -209,6 +209,23 @@ describe("split a role into two leads (S34)", () => {
     expect(() => partitionScopes(original, [{ handle: "a", items: [{ kind: "project", id: "projects_other" as any }] }, { handle: "b", items: [{ kind: "project", id: P2 as any }] }])).toThrow("not in the role's area");
   });
 
+  test("halves of a seat still on the synced default start on it as a default, not as a picked model", async () => {
+    const startsAfterSplit = async (fields: Record<string, unknown>) => {
+      const { ctx, tables } = world();
+      tables.users.find((u) => u._id === ME)!.default_models = { codex: "gpt-6.3-astra" };
+      const a = await seated(ctx, { name: "Growth lead", handle: "growth", scope: { project_ids: [P1, P2], plan_ids: [] }, reports_to: { kind: "user", user_id: PEER } }, "seatA");
+      Object.assign(tables.conversations.find((c) => c._id === "seatA")!, { agent_type: "codex", model: "gpt-6.3-astra", ...fields });
+      await performSplitRole(ctx, ME as any, {
+        role_id: String(a._id),
+        halves: [{ name: "Growth Web", handle: "growth-web", refs: ["project:Growth"] }, { name: "Growth Ads", handle: "growth-ads", refs: [P2] }],
+        human_decision: "yes",
+      });
+      return tables.daemon_commands.filter((c) => c.command === "start_session").map((c) => JSON.parse(c.args)).map((s) => [s.model, s.model_default]);
+    };
+    expect(await startsAfterSplit({ model_from_default: "gpt-6.3-astra" })).toEqual([["gpt-6.3-astra", true], ["gpt-6.3-astra", true]]);
+    expect(await startsAfterSplit({})).toEqual([["gpt-6.3-astra", undefined], ["gpt-6.3-astra", undefined]]);
+  });
+
   test("one gesture makes two roles reporting where the original did, each owning its half, with the handoff to each and the retire waiting", async () => {
     const { ctx, tables } = world();
     const a = await seated(ctx, { name: "Growth lead", handle: "growth", scope: { project_ids: [P1, P2], plan_ids: [] }, reports_to: { kind: "user", user_id: PEER } }, "seatA");

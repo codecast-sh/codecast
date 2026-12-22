@@ -514,9 +514,10 @@ async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string
 export async function flowsLine(cwd?: string, pushed: ReadonlyArray<PushedPoolRow> = [], defaultFlow?: string | null, undecided = false, retired: ReadonlyArray<string> = []): Promise<string> {
   try {
     // The pool's parser and templates load only here, so the CLI and the daemon don't carry them on every start.
-    const [{ poolFlows, unretired, workspaceDefaultFlow }, { CHANGE_FLOW_SLUG, flowPathWords, workspacePool }] = await Promise.all([import("./workflow/flowPool.js"), import("@codecast/shared/contracts/flowPool")]);
+    const [{ poolFlows, unretired, workspaceDefaultFlow }, { safeStartFactsAsync }, { CHANGE_FLOW_SLUG, flowPathWords, workspacePool }] = await Promise.all([import("./workflow/flowPool.js"), import("./workflow/startFacts.js"), import("@codecast/shared/contracts/flowPool")]);
+    const dir = cwd ?? process.cwd();
     // The team's pool: the personal Ship is never named here (the run decides it, directoryTeam.ts).
-    const pool = workspacePool(unretired(poolFlows(cwd ?? process.cwd(), null, pushed), retired), false).filter((f) => f.takes.includes("branch") && !f.errors.length);
+    const pool = workspacePool(unretired(poolFlows(dir, null, pushed, undefined, await safeStartFactsAsync(dir)), retired), false).filter((f) => f.takes.includes("branch") && !f.errors.length);
     // The flow a nameless `cast flow run` runs, by the same rule.
     const lead = workspaceDefaultFlow(pool, defaultFlow);
     if (!lead) return "";

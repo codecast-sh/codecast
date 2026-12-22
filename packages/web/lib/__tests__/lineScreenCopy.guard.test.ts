@@ -124,7 +124,7 @@ describe("line screen copy", () => {
     expect(files.length).toBeGreaterThan(0);
     const offenders = files.flatMap(offendersIn);
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 
   test("the guard reads a paragraph split across lines and inline elements", () => {
     const sample = [

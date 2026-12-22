@@ -25,7 +25,8 @@ import { NO_NODE_PREFIX, installNodeWords } from "./checkHeap.js";
 export type FailureKind = "no-room" | "heap" | "no-tsc" | "no-node" | "no-bun" | "died" | "stuck" | "infra" | "stale" | "wait-elapsed" | "busy" | "locked";
 /** The pass an ask stopped waiting on, as the watcher's state read then: what a later stop must find unchanged. */
 export type GivenUp = { pid: number; startedAt: number; passStartedAt?: number; askedAt?: number; at: number };
-export type FailureDetail = { /** wait-elapsed on a tsc watcher. */ gaveUp?: GivenUp; /** wait-elapsed before it was asked: the ask's time here ran out on others. */ unasked?: true; log?: string; command?: string; pid?: number; pgid?: number; lock?: string; /** busy: who held the watchers its queue waited on (liveWords). */ live?: string; /** no-room: the program is bigger than this whole machine. */ never?: boolean };
+export type ShortHere = { needBytes: number; roomBytes: number; wholeBytes: number };
+export type FailureDetail = { /** no-room: what the program needs, what this machine could give it now with every watcher stopped, and the most it ever could (shortHere). */ short?: ShortHere; /** wait-elapsed on a tsc watcher. */ gaveUp?: GivenUp; /** wait-elapsed before it was asked: the ask's time here ran out on others. */ unasked?: true; log?: string; command?: string; pid?: number; pgid?: number; lock?: string; /** busy: who held the watchers its queue waited on (liveWords). */ live?: string; /** no-room: the program is bigger than this whole machine. */ never?: boolean };
 
 export class CheckFailure extends Error {
   constructor(message: string, readonly kind: FailureKind, readonly detail: FailureDetail = {}) {
@@ -177,13 +178,16 @@ function hintFor(kind: FailureKind | "phantom" | "global-tsc", projects: string[
   }
 }
 
+/** Type errors that are a verdict: some do not name what exists on disk. The one test of it, for the exit and for what is done early on its account. */
+export const hasRealErrors = (o: ProjectOutcome): boolean => "errors" in o && o.errors > (o.phantom ?? 0);
+
 /**
  * Every project the run gave no verdict: a failure of any kind (no room, a dead watcher, a wait that ran out), or
  * errors that are all phantom. The one hint names only the worst kind, so this is what a caller asking again for
  * the rest reads (flow-check.sh, as the `cast: unjudged:` line).
  */
 export function unjudgedOf(outcomes: ProjectOutcome[]): string[] {
-  return outcomes.filter((o) => "failure" in o || (o.errors > 0 && Math.min(o.phantom ?? 0, o.errors) === o.errors)).map((o) => o.project);
+  return outcomes.filter((o) => "failure" in o || (o.errors > 0 && !hasRealErrors(o))).map((o) => o.project);
 }
 
 /**
@@ -208,9 +212,8 @@ export function summarize(outcomes: ProjectOutcome[], phantomExamples: string[] 
       add(o.failure.kind, o.project, o.failure.detail);
       continue;
     }
-    const phantom = Math.min(o.phantom ?? 0, o.errors);
-    if (phantom > 0) add("phantom", o.project);
-    if (o.errors > phantom) realErrors = true;
+    if (o.errors > 0 && o.phantom) add("phantom", o.project);
+    if (hasRealErrors(o)) realErrors = true;
     else if (o.errors > 0) noVerdictPhantom = true;
     if (o.globalTsc && o.errors > 0) add("global-tsc", o.project);
   }

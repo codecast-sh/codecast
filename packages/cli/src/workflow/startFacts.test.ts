@@ -8,8 +8,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { graphHash, parseWorkflowFile, parseWorkflowSource, validateWorkflow } from "./parser";
-import { repoFlowsReport } from "./repoFlowsReport";
-import { decideStart, factsFor, holdsItsFacts, keepStart, pinDirectCommands, reviewNodeOf, runGraph, shipModeOf, startFacts, StartFactsError } from "./startFacts";
+import { repoFlowsReport, reportRepoFlows } from "./repoFlowsReport";
+import { flowsLine } from "../stableContext";
+import { decideStart, factsFor, holdsItsFacts, keepStart, pinDirectCommands, reviewNodeOf, runGraph, safeStartFacts, safeStartFactsAsync, shipModeOf, startFacts, StartFactsError } from "./startFacts";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
 import { evalCondition } from "./condition";
 
@@ -255,4 +256,43 @@ describe("the picker's report", () => {
     onMain({ ".codecast/line.toml": `[line.commands]\ncheck = "make check"\n` });
     expect(repoFlowsReport(root, REMOTE)!.flows).toEqual([]);
   });
+});
+
+// ct-116256: the daemon asks for every folder it keeps warm, and on a loaded Mac each git read takes seconds.
+describe("the daemon's reads", () => {
+  test("give the same facts as a run's", async () => {
+    expect(await safeStartFactsAsync(tmp)).toEqual(safeStartFacts(tmp));
+    onMain(DIRECT);
+    expect(await safeStartFactsAsync(root)).toEqual(startFacts(root));
+    onMain({ ".github/workflows/ci.yaml": "on: push\n", ".codecast/line.toml": `[line.commands]\ncheck = "make check"\n` });
+    expect(await safeStartFactsAsync(root)).toEqual({ ship_mode: "pr" });
+    onMain({ ".codecast/workspace.toml": "not toml [" });
+    expect(await safeStartFactsAsync(root)).toEqual({});
+  });
+
+  test("leave the event loop free while git is slow", async () => {
+    onMain(DIRECT);
+    const bin = path.join(tmp, "bin");
+    fs.mkdirSync(bin);
+    const real = Bun.which("git")!;
+    fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh\nsleep 0.3\nexec ${real} "$@"\n`, { mode: 0o755 });
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}:${PATH}`;
+    let last = performance.now();
+    let longest = 0;
+    const beat = () => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; };
+    const timer = setInterval(beat, 10);
+    const began = performance.now();
+    try {
+      expect(await flowsLine(root)).toContain("<flows>");
+      await reportRepoFlows(root, async () => true, path.join(tmp, "marks"));
+    } finally {
+      beat();
+      clearInterval(timer);
+      process.env.PATH = PATH;
+    }
+    // The slow git was the one used, and no single read of it held the loop.
+    expect(performance.now() - began).toBeGreaterThan(1_500);
+    expect(longest).toBeLessThan(290);
+  }, 20_000);
 });

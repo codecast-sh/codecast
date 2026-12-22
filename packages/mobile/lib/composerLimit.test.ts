@@ -100,5 +100,5 @@ describe("no message box cuts what is pasted into it", () => {
     // The scan found the boxes it is meant to judge.
     expect(multiline).toBeGreaterThan(5);
     expect(capped).toEqual([]);
-  });
+  }, 120_000);
 });

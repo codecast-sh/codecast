@@ -75,9 +75,16 @@ export const INSTRUCTION_FILE_RE = /^(?:AGENTS(?:\.override)?|CLAUDE(?:\.local)?
 export const CLAUDE_RUNTIME_ROOTS: readonly string[] = [
   ".claude/plugins/marketplaces", ".claude/plugins/installed_plugins.json", ".claude/plugins/known_marketplaces.json",
 ];
+/**
+ * What an agent installs and updates for itself on each machine. The laptop
+ * never sends it, and the receiver neither writes nor removes it, so a laptop
+ * on an older cast that still sends one cannot reach the host's copy.
+ */
 export const AGENT_RUNTIME_ROOTS: readonly string[] = [
   ...CLAUDE_RUNTIME_ROOTS, ".codex/skills/.system", ".claude/skills/synced", ".claude/plugins/synced",
   ".claude/hooks/peon-ping/.last_update_check", ".claude/plugins/.last_inuse_sweep",
+  // Codex's own binaries, one build per platform, and the server it runs from them.
+  ".codex/packages", ".codex/app-server-daemon",
 ];
 export function isAgentRuntimePath(rel: string): boolean {
   return AGENT_RUNTIME_ROOTS.some((root) => rel === root || rel.startsWith(`${root}/`))

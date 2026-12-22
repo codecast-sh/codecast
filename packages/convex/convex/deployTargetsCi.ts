@@ -497,7 +497,8 @@ async function recordFallbackCut(ctx: any, t: Doc<"deploy_targets">, r: Workflow
  * whole diff, so a commit the push carried under a later head has no run of its own and would hold its target forever
  * (cli and mobile waited an hour on 2026-12-11, ct-108874). Such a commit takes its push's run, and a by-sha send goes
  * at that head (`send`), the tree the run tested. Only the push that delivered it speaks: a later push's run tests only
- * that push's diff (greenCommitHolding, ct-107558). A commit with a run of its own keeps it.
+ * that push's diff (greenCommitHolding, ct-107558). A commit with a run of its own keeps it. One whose push's head has
+ * no verdict yet still goes at that head, the commit CI will run.
  */
 export async function deliveredCi<C extends { sha: string; ci: CommitCiState }>(ctx: any, t: Doc<"deploy_targets">, waiting: C[]): Promise<Array<C & { send?: string }>> {
   const out: Array<C & { send?: string }> = [];
@@ -505,9 +506,23 @@ export async function deliveredCi<C extends { sha: string; ci: CommitCiState }>(
     const head = c.ci === "none" ? (await commitBySha(ctx, t.repository, c.sha))?.main_push : undefined;
     if (!head || head === c.sha) { out.push(c); continue; }
     const ci = (await ciOf(ctx, t.workspace, t.repository, head, t.ci_workflow)).state;
-    out.push(ci === "none" ? c : { ...c, ci, send: head });
+    out.push(ci === "none" ? { ...c, send: head } : { ...c, ci, send: head });
   }
   return out;
+}
+
+/**
+ * What a target that starts at merge sends: the newest waiting commit whose deciding CI is running or passed, or has not
+ * started, so a release never waits for the pool to pick its commit up (dp-7775 sat 10 minutes on 2026-12-21,
+ * ct-112573); the send waits for the verdict and stops on red. "none" also covers a run that ended saying nothing
+ * (cancelled, infra): such a commit is not sent, since no verdict may come.
+ */
+export async function mergePick<C extends { sha: string; ci: CommitCiState; send?: string }>(ctx: any, t: Doc<"deploy_targets">, waiting: C[]): Promise<C | undefined> {
+  for (const c of waiting) {
+    if (c.ci === "running" || c.ci === "passed") return c;
+    if (c.ci === "none" && !(await ciOf(ctx, t.workspace, t.repository, c.send ?? c.sha, t.ci_workflow)).runs.length) return c;
+  }
+  return undefined;
 }
 
 /** How many of main's newest commits greenCommitHolding reads, newest first. */

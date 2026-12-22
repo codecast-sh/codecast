@@ -42,7 +42,7 @@ import {
   type DeployLiveReader,
 } from "@codecast/shared/contracts/deployTargets";
 import { liveDeployOf } from "@codecast/shared/contracts/deploys";
-import { checkSuiteCi, ciOf, deliveredCi, greenCommitHolding, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, ciOf, deliveredCi, greenCommitHolding, mergePick, recordCommitCi, recordGithubDeployStatus, teamKey, workflowRunCi } from "./deployTargetsCi";
 import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, repositoryArg, targetDeploys, targetRows, targetState, upsertMainCommits } from "./deployTargetsState";
 import { requestTargetDeployCore } from "./deployTargetRequest";
 import { lastTriedDeploy, targetSending } from "./deploySendHold";
@@ -330,8 +330,8 @@ export const forDeploy = query({
  * has not ended (targetSending), so a target's sends never pile up.
  *
  * A target that starts at merge (`start = "merge"`) goes before its verdict: the newest waiting commit whose CI is
- * running or passed (not failed, not infra) is sent at once, and its send waits for the verdict itself. One send at
- * a time, as for every target.
+ * running, passed or not started yet (not failed, not infra) is sent at once (mergePick), and its send waits for the
+ * verdict itself. One send at a time, as for every target.
  */
 export async function autoDeployTargetsCore(ctx: any, repository?: string): Promise<Array<{ target: string; deploy?: string; why?: string }>> {
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
@@ -344,9 +344,9 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
     const merge = t.start === "merge" && bySha;
     if (s.open || !s.queue.known || !s.queue.commits) continue;
     const waiting = await deliveredCi(ctx, t, s.queue.groups.flatMap((g) => g.commits).sort((a, b) => b.at - a.at));
-    const pick = merge ? waiting.find((c) => c.ci === "running" || c.ci === "passed") ?? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha))
+    const pick = merge ? (await mergePick(ctx, t, waiting)) ?? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha))
       : bySha ? (await greenCommitHolding(ctx, t, waiting[waiting.length - 1]?.sha)) ?? waiting.find((c) => c.ci === "passed") : waiting[0]?.ci === "passed" ? waiting[0] : undefined;
-    if (!pick) { out.push({ target: t.name, why: merge ? `no waiting commit's CI is running or passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
+    if (!pick) { out.push({ target: t.name, why: merge ? `no waiting commit's CI is running, passed or not started (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : bySha ? `no waiting commit's CI passed (${waiting[0]?.sha.slice(0, 7)} is ${waiting[0]?.ci})` : `CI on ${waiting[0]?.sha.slice(0, 7)}, main's newest waiting commit, is ${waiting[0]?.ci}` }); continue; }
     const { last, cooling } = await lastTriedDeploy(ctx, s.history);
     // The failed deploy's commit, placed on main: it holds the pick when it is the pick or newer. A commit that is not
     // among the waiting ones (a tree-sending target records origin's head, a runner target can send a commit that

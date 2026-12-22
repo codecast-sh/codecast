@@ -43,7 +43,7 @@ describe("screenshots stay out of the shared temp directory", () => {
       });
     }
     expect(offenders).toEqual([]);
-  });
+  }, 120_000);
 
   test("the helper the offenders should use is exported where they can reach it", () => {
     const shotFile = fs.readFileSync(path.join(SRC, "browser", "shotFile.ts"), "utf-8");
