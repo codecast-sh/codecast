@@ -14,6 +14,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import Feather from '@expo/vector-icons/Feather';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { isConvexId } from '@codecast/shared/entities';
+import { triggerAgentLabel } from '@codecast/shared/contracts/triggerAgent';
 import { Text as RNText } from '@/components/Themed';
 import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { Mono, uiFace } from '@/constants/fonts';
@@ -96,7 +97,7 @@ export default function TriggerScreen() {
     cadence,
     schedule: t.schedule_type,
     intervalMs: t.interval_ms ?? null,
-    agent: t.agent_type ?? null,
+    agent: t.agent_type || t.agent_definition ? triggerAgentLabel(t) : null,
     project: projectName ?? null,
     applies: t.mode === 'apply',
     hosted: t.hosted_home === true,
@@ -205,7 +206,7 @@ export default function TriggerScreen() {
               </RNView>
             ) : <RNText style={styles.vitalValue}>never</RNText>}
           </Vital>
-          <Vital label="Where" sub={t.agent_type ? `agent: ${t.agent_type}` : undefined}>
+          <Vital label="Where" sub={t.agent_type || t.agent_definition ? `agent: ${triggerAgentLabel(t)}` : undefined}>
             <RNText style={[styles.vitalValue, projectName && styles.mono]} numberOfLines={1}>{projectName ?? (t.hosted_home ? 'Assistant' : 'none')}</RNText>
           </Vital>
         </RNView>

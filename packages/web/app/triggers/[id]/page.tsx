@@ -16,6 +16,7 @@
 import { useMemo, useState } from "react";
 import { ShareControl } from "../../../components/ShareControl";
 import { policyTeamOf } from "@codecast/shared/contracts";
+import { triggerAgentLabel } from "@codecast/shared/contracts/triggerAgent";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
@@ -277,7 +278,7 @@ export default function TriggerDetailPage() {
     cadence: describeTaskCadence(t),
     schedule: t.schedule_type,
     intervalMs: t.interval_ms ?? null,
-    agent: t.agent_type ?? null,
+    agent: t.agent_type || t.agent_definition ? triggerAgentLabel(t) : null,
     project: projectName ?? null,
     applies: t.mode === "apply",
     hosted: t.hosted_home === true,
@@ -599,7 +600,7 @@ export default function TriggerDetailPage() {
               </StatCell>
               <StatCell
                 label="Where"
-                sub={t.agent_type ? `agent: ${t.agent_type}` : undefined}
+                sub={t.agent_type || t.agent_definition ? `agent: ${triggerAgentLabel(t)}` : undefined}
               >
                 {projectName ? (
                   <span className="inline-flex items-center gap-1.5 font-mono text-xs">

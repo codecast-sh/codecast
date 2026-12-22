@@ -54,6 +54,7 @@ import { PageFrame, PageHeader } from "../../components/ui/page-header";
 import { TriggersLegacyHeader } from "./TriggersLegacyHeader";
 import { useMountEffect } from "../../hooks/useMountEffect";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { triggerClientOf } from "@codecast/shared/contracts/triggerAgent";
 import { FeatureUpsell } from "../../components/agentFeatures/FeatureUpsell";
 import { Button } from "../../components/ui/button";
 import { SwitchReview } from "../../components/consequential/ConsequentialSwitch";
@@ -198,7 +199,7 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
   const [duration, setDuration] = useState(init.duration);
   const [eventKey, setEventKey] = useState(init.eventKey);
   const [mode, setMode] = useState<"propose" | "apply">(init.mode);
-  const [agent, setAgent] = useState<"claude" | "codex">(init.agent);
+  const [agent, setAgent] = useState<string>(init.agent);
   const [project, setProject] = useState(init.project);
   const [submitting, setSubmitting] = useState(false);
   // A new trigger spends agent runs: Set trigger opens the shared review and
@@ -386,10 +387,11 @@ export function TriggerForm({ onClose, editTask, seedTask, embedded }: {
           <SegmentedToggle
             variant="bare"
             value={agent}
-            onChange={(a) => setAgent(a as "claude" | "codex")}
+            onChange={setAgent}
             items={[
               { key: "claude", label: "claude", disabled: runLocked, title: runLocked ? LOCKED_TITLE : undefined },
               { key: "codex", label: "codex", disabled: runLocked, title: runLocked ? LOCKED_TITLE : undefined },
+              ...(init.agent !== "claude" && init.agent !== "codex" ? [{ key: init.agent, label: init.agent, disabled: runLocked, title: runLocked ? LOCKED_TITLE : undefined }] : []),
             ]}
           />
           {readOnlyBox}
@@ -653,11 +655,11 @@ const TYPE_TOGGLES: { key: string; label: string; Icon: any; on: string }[] = [
 // draws its own box; the bar's rules are the only lines.
 type Grouping = "session" | "project" | "none";
 
-function FilterBar({ filters, update, projects, hasCodex, hasEvent, shown, total, grouping, setGrouping }: {
+function FilterBar({ filters, update, projects, agents, hasEvent, shown, total, grouping, setGrouping }: {
   filters: Filters;
   update: (patch: Partial<Filters>) => void;
   projects: string[];
-  hasCodex: boolean;
+  agents: string[];
   hasEvent: boolean;
   shown: number;
   total: string;
@@ -721,11 +723,11 @@ function FilterBar({ filters, update, projects, hasCodex, hasEvent, shown, total
             {projects.map((p) => <option key={p} value={p}>{projectName(p)}</option>)}
           </SelectBox>
         )}
-        {hasCodex && (
+        {agents.length > 0 && (
           <SelectBox variant="bare" className="text-meta" value={filters.agent} onChange={(e) => update({ agent: e.target.value })}>
             <option value="all">all agents</option>
             <option value="claude">claude</option>
-            <option value="codex">codex</option>
+            {agents.map((a) => <option key={a} value={a}>{a}</option>)}
           </SelectBox>
         )}
         {/* The same grouping the inbox roster uses — by the session each
@@ -1105,7 +1107,8 @@ function TriggersContent() {
     () => ([...new Set((tasks ?? []).map((t) => t.project_path).filter(Boolean))] as string[]).sort(),
     [tasks]
   );
-  const hasCodex = useMemo(() => (tasks ?? []).some((t) => t.agent_type === "codex"), [tasks]);
+  // The clients other than claude that some trigger runs on: the agent filter shows once there is one.
+  const agents = useMemo(() => [...new Set((tasks ?? []).map((t) => triggerClientOf(t.agent_type)).filter((a): a is NonNullable<typeof a> => !!a && a !== "claude"))].sort(), [tasks]);
   const hasEvent = useMemo(() => (tasks ?? []).some((t) => t.schedule_type === "event"), [tasks]);
 
   const activeSubtitle = useMemo(() => {
@@ -1196,7 +1199,7 @@ function TriggersContent() {
               filters={filters}
               update={update}
               projects={projects}
-              hasCodex={hasCodex}
+              agents={agents}
               hasEvent={hasEvent}
               shown={filtered.length}
               total={`${tasks.length}${more}`}

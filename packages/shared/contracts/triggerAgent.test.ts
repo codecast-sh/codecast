@@ -78,6 +78,7 @@ describe("triggerAgentLabel", () => {
     expect(triggerAgentLabel({ agent_type: "claude", cc_account: "work" })).toBe("claude/default (account work)");
     expect(triggerAgentLabel({ agent_type: "claude", claude_profile: "claude-go" })).toBe("claude/default (profile claude-go)");
     expect(triggerAgentLabel({ agent_definition: "scout" })).toBe("as scout/default");
+    expect(triggerAgentLabel({ agent_type: "codecast" })).toBe("codecast");
     expect(triggerPinLabel({})).toBeUndefined();
   });
 });

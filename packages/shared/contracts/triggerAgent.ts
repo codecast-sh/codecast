@@ -116,6 +116,8 @@ export function triggerPinLabel(t: { cc_account?: string | null; claude_profile?
 /** The agent a trigger's spawned runs start, for a row or a line: the client and its model, the definition that
  *  picks it when the trigger names none, and the pin. "claude/default", "opencode/default", "as scout/default". */
 export function triggerAgentLabel(t: { agent_type?: string | null; model?: string | null; agent_definition?: string | null; cc_account?: string | null; claude_profile?: string | null }): string {
+  // A hosted row (agent_type "codecast") has no local client, model or pin: its type is the whole label.
+  if (t.agent_type && triggerClientOf(t.agent_type) === null) return t.agent_type;
   const agent = t.agent_type || (t.agent_definition ? `as ${t.agent_definition}` : "claude");
   const pin = triggerPinLabel(t);
   return `${agent}/${t.model || "default"}${pin ? ` (${pin})` : ""}`;
