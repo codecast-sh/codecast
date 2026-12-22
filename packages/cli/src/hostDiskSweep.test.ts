@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -8,6 +8,11 @@ import { LANDED_REF } from "./remote/session-move.js";
 import { moveToTrash, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX } from "./workspace/trash.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
+
+// The slow-rm test leaves its delete running past its own end; a lock dir per test keeps it from holding the next one's.
+beforeEach(() => {
+  process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-lock-"));
+});
 
 function world() {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-"));
@@ -64,7 +69,7 @@ test("worktrees are swept in checkouts kept outside ~/work too", async () => {
   git(checkout, "commit", "-qm", "base");
   const wt = path.join(checkout, ".codecast", "worktrees", "done");
   git(checkout, "worktree", "add", "-q", "-b", "done", wt);
-  const r = await sweepHostDisk({ workDir: work, checkouts: [checkout], inUsePaths: [], log: () => {} });
+  const r = await sweepHostDisk({ workDir: work, checkouts: [checkout], inUsePaths: [], processCwds: async () => [], processArgs: async () => [], log: () => {} });
   expect(r.released.concat(r.kept.map((k) => k.path))).toContain(wt);
 });
 
@@ -84,7 +89,7 @@ test("a line run's worktree goes once no live run works in it; what it left unco
   const failed = tree("agentwatch-ct-1", "run_failed");
   const live = tree("agentwatch-ct-2", "run_live");
   const { runTreesInUseVia } = await import("./worktreeGc.js");
-  const r = await sweepHostDisk({ workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set(["run_live"])), log: () => {} });
+  const r = await sweepHostDisk({ workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set(["run_live"])), processCwds: async () => [], processArgs: async () => [], log: () => {} });
   expect(r.released).toEqual([failed]);
   // The released tree's trash is listed as kept while its detached rm still runs.
   expect(r.kept.filter((k) => !path.basename(k.path).startsWith(TRASH_PREFIX))).toEqual([{ path: live, reason: "a live run works in it" }]);
@@ -105,7 +110,7 @@ test("a tree the sweep releases counts as released while its idle-priority delet
     fs.mkdirSync(path.join(repo, ".git", "cast-line", "agentwatch-ct-3", "runs"), { recursive: true });
     fs.writeFileSync(path.join(repo, ".git", "cast-line", "agentwatch-ct-3", "runs", "run_done.json"), JSON.stringify({ run_id: "run_done", context: { worktree: "agentwatch-ct-3" } }));
     const { runTreesInUseVia } = await import("./worktreeGc.js");
-    const r = await sweepHostDisk({ workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set()), log: () => {} });
+    const r = await sweepHostDisk({ workDir: work, inUsePaths: [], runTreesInUse: runTreesInUseVia(async () => new Set()), processCwds: async () => [], processArgs: async () => [], log: () => {} });
     expect(r.released).toEqual([wt]);
     expect(fs.readdirSync(path.dirname(wt)).filter((n) => n.startsWith("_trash-"))).toHaveLength(1);
     expect(r.kept).toEqual([]);
@@ -158,6 +163,7 @@ test("a worktree that vanishes while the sweep reads its neighbours stops nothin
   // The names are read by the time the first tree asks who sits in it: whichever of the others comes next has gone.
   let vanished = "";
   const processCwds = async () => {
+    if (vanished) return [];
     const names = fs.readdirSync(root).filter((n) => !n.startsWith(TRASH_PREFIX));
     vanished = path.join(root, names[1]);
     fs.rmSync(vanished, { recursive: true });
@@ -222,7 +228,7 @@ test("a repository with a linked worktree beside it in the work folder has each 
   for (const tool of ["ionice", "taskpolicy"]) fs.writeFileSync(path.join(bin, tool), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   process.env.PATH = `${bin}:${PATH}`;
   try {
-    const r = await sweepHostDisk({ workDir: work, inUsePaths: [], log: () => {} });
+    const r = await sweepHostDisk({ workDir: work, inUsePaths: [], processCwds: async () => [], processArgs: async () => [], log: () => {} });
     expect(r.released).toEqual([done]);
     expect(r.kept.map((k) => k.path).sort()).toEqual([...fresh].sort());
   } finally {

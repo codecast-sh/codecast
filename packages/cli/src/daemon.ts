@@ -316,7 +316,7 @@ import { harnessRefreshDue, markHarnessRefreshed } from "./harnessRefreshStamp.j
 import { decideSourceRestart, type SourceRestartState } from "./sourceRestart.js";
 import { startShadowFsmonitorReaper } from "./shadowFsmonitorReap.js";
 import { diskFullHold, freeDiskShare } from "./diskFull.js";
-import { blankStartRefusal, isolatedWorktree, resumableIn } from "./isolatedStart.js";
+import { blankStartRefusal, isolatedResumeCwd, isolatedWorktree } from "./isolatedStart.js";
 import { createWorktreeLegacy, type WorktreeResult } from "./worktreeLegacy.js";
 import { BUILD_ID_VALUE_RE, daemonBuildUnchanged } from "./daemonBuildGate.js";
 import { decideEscape, turnLooksActive } from "./escapeInterrupt.js";
@@ -730,8 +730,11 @@ async function resolveResumeCwdOrRefuse(opts: {
         }
       : undefined,
   });
-  if (local) return resumableIn(conversationId, local) && !(await (await import("./servers/boot.js")).placeRefusal(conversationId, local, "resume_session", log)) ? local : null;
   const recorded = opts.cwdOverride || opts.recordedCwd;
+  if (local) {
+    const placed = await isolatedResumeCwd(conversationId, opts.recordedCwd || recorded, local, createWorktree, log);
+    return placed && !(await (await import("./servers/boot.js")).placeRefusal(conversationId, placed, "resume_session", log)) ? placed : null;
+  }
   return conversationId && recorded ? fetchFolderFromPeers(conversationId, recorded).then(async (dir) => dir && await (await import("./servers/boot.js")).placeRefusal(conversationId, dir, "resume_session", log) ? null : dir) : null;
 }
 
@@ -30270,13 +30273,16 @@ async function sweepHostDiskIfDue(): Promise<void> {
     hostSweeps ??= (await import("./hostSweepSchedule.js")).hostSweepSchedule(CONFIG_DIR);
     if (!(await hostSweeps.due(low))) return;
     await hostSweeps.mark();
-    const rows = await syncServiceRef.liveSessionsOnThisDevice();
-    const inUsePaths = rows.flatMap((r) => [r.project_path, r.cloud_checkout_path]).filter((p): p is string => !!p);
-    // The agent session ids behind the live conversations: a workspace records who acquired it by those.
-    const liveConvs = new Set(rows.map((r) => r.conversation_id));
-    const liveSessionIds = new Set(Object.entries(conversationCacheRef ?? readConversationCache()).filter(([, conv]) => liveConvs.has(conv)).map(([sid]) => sid));
+    const svc = syncServiceRef;
+    const readLive = async () => {
+      const rows = await svc.liveSessionsOnThisDevice();
+      const inUsePaths = rows.flatMap((r) => [r.project_path, r.cloud_checkout_path]).filter((p): p is string => !!p);
+      // The agent session ids behind the live conversations: a workspace records who acquired it by those.
+      const liveConvs = new Set(rows.map((r) => r.conversation_id));
+      return { inUsePaths, liveSessionIds: new Set(Object.entries(conversationCacheRef ?? readConversationCache()).filter(([, conv]) => liveConvs.has(conv)).map(([sid]) => sid)) };
+    };
     const { sweepHostDisk } = await import("./hostDiskSweep.js");
-    const r = await sweepHostDisk({ workDir, checkouts: await enumerateLocalRootsAsync(process.env.HOME || ""), inUsePaths, liveSessionIds, runTreesInUse: runTreesInUseVia(liveWorkflowRunIds), log });
+    const r = await sweepHostDisk({ workDir, checkouts: await enumerateLocalRootsAsync(process.env.HOME || ""), ...(await readLive()), readLive, runTreesInUse: runTreesInUseVia(liveWorkflowRunIds), log });
     log(`[DISK] sweep${low && free !== null ? ` (disk ${Math.round((1 - free) * 100)}% full)` : ""}: released ${r.released.length}, kept ${r.kept.length}${r.kept.length ? ` (${r.kept.slice(0, 5).map((k) => `${path.basename(k.path)}: ${k.reason}`).join("; ")})` : ""}`);
   } catch (err) {
     log(`[DISK] sweep failed: ${err instanceof Error ? err.message : String(err)}`);

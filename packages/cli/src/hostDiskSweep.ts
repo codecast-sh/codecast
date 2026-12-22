@@ -21,7 +21,11 @@
  * (jx7cs6z:998, 2026-12-10). A process works inside a tree when its working
  * directory is there or its command line names a path there: Union's Land runs
  * `bun <tree>/.../line.ts` from the change's worktree, and a clean tree of main
- * went from under a push station that way (ct-113015, 2026-12-16). A line run's
+ * went from under a push station that way (ct-113015, 2026-12-16). Those are
+ * read once as a sweep starts, and a sweep over 80 trees takes minutes, so a
+ * tree about to go is asked about again, and one made since the sweep began
+ * stays: a session started mid-sweep lost its new worktree 37 seconds after it
+ * was made (jx7f43r, 2026-12-21). A line run's
  * worktree is also in use while a live run works in it (`runTreesInUse`), and
  * goes once none does, whatever it holds (worktreeGc.ts). Only worktrees are
  * judged: in any other directory there (Union keeps its tree markers in one),
@@ -81,16 +85,26 @@ type SweepOpts = {
   /** Every process's command line, or null when that cannot be read (likewise). */
   processArgs?: () => Promise<string[] | null>;
   runTreesInUse?: RunTreesInUse;
+  /** Reads the live sessions again, for a tree about to go. */
+  readLive?: () => Promise<{ inUsePaths: readonly string[]; liveSessionIds: ReadonlySet<string> }>;
   log: (m: string) => void;
 };
 
 export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkouts?: readonly string[] }): Promise<SweepResult> {
   const result: SweepResult = { released: [], kept: [] };
+  const startedAt = Date.now();
   // Read once per sweep, and only when a worktree asks.
   let cwds: Promise<string[] | null> | null = null;
   let args: Promise<string[] | null> | null = null;
   const read = opts.processCwds ?? (async () => (await import("./land/scan.js")).readProcessCwds());
   const readArgs = opts.processArgs ?? (async () => (await import("./land/scan.js")).readProcessArgs());
+  const { inUsePaths, liveSessionIds } = opts;
+  // Who uses `wt` at this moment, asked just before it goes.
+  const usedNow = async (repo: string, wt: string): Promise<string | null> => {
+    const live = (await opts.readLive?.()) ?? { inUsePaths, liveSessionIds };
+    if (inUse(wt, live.inUsePaths)) return "a live session sits in it";
+    return workspaceUseReason(repo, wt, { ...opts, ...live, processCwds: () => read().catch(() => null), processArgs: () => readArgs().catch(() => null) }, startedAt);
+  };
   opts = { ...opts, processCwds: () => (cwds ??= read().catch(() => null)), processArgs: () => (args ??= readArgs().catch(() => null)) };
   let entries: string[] = [];
   try { entries = fs.readdirSync(opts.workDir); } catch { return result; }
@@ -106,7 +120,7 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
         trashRoots.set(real, root);
       } catch { /* its worktree went meanwhile */ }
     }
-    await sweepWorktrees(dir, opts, result);
+    await sweepWorktrees(dir, opts, result, startedAt, usedNow);
   };
   for (const name of entries) {
     const dir = path.join(opts.workDir, name);
@@ -137,11 +151,12 @@ export async function sweepHostDisk(opts: SweepOpts & { workDir: string; checkou
 }
 
 /** Why a worktree no live session sits in is still in use, or null. */
-async function workspaceUseReason(repo: string, wt: string, opts: SweepOpts): Promise<string | null> {
+async function workspaceUseReason(repo: string, wt: string, opts: SweepOpts, startedAt: number): Promise<string | null> {
   const { listStates } = await import("./workspace/contract.js");
   const state = listStates(repo).find((s) => path.resolve(s.path) === wt);
   // Kept between a target's deploys so a send needs no checkout and install (deployAtCommit.ts keptTree).
   if (state?.purpose?.kind === "deploy-tree") return "a deploy target's kept tree";
+  if (state && Date.parse(state.updatedAt) >= startedAt) return "set up or changed since the sweep began";
   if (state?.sessions?.some((s) => opts.liveSessionIds?.has(s))) return "a live session acquired it";
   const cwds = await opts.processCwds?.();
   if (cwds === null) return "could not read which processes sit in it";
@@ -152,7 +167,7 @@ async function workspaceUseReason(repo: string, wt: string, opts: SweepOpts): Pr
   return null;
 }
 
-async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult): Promise<void> {
+async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult, startedAt: number, usedNow: (repo: string, wt: string) => Promise<string | null>): Promise<void> {
   const root = path.join(repo, ".codecast", "worktrees");
   let names: string[] = [];
   try { names = fs.readdirSync(root); } catch { return; }
@@ -160,12 +175,12 @@ async function sweepWorktrees(repo: string, opts: SweepOpts, result: SweepResult
     if (name.startsWith(TRASH_PREFIX)) continue;
     const wt = path.join(root, name);
     if (!isDir(wt) || !isRepo(wt) || inUse(wt, opts.inUsePaths)) continue;
-    const using = await workspaceUseReason(repo, wt, opts).catch((err) => `could not tell who uses it: ${String(err).slice(0, 80)}`);
+    const using = await workspaceUseReason(repo, wt, opts, startedAt).catch((err) => `could not tell who uses it: ${String(err).slice(0, 80)}`);
     if (using) {
       result.kept.push({ path: wt, reason: using });
       continue;
     }
-    const verdict: GcVerdict = await releaseSessionWorktree(wt, opts.log, undefined, opts.runTreesInUse).catch((err) => ({ action: "kept" as const, name, path: wt, reason: String(err).slice(0, 120) }));
+    const verdict: GcVerdict = await releaseSessionWorktree(wt, opts.log, undefined, opts.runTreesInUse, () => usedNow(repo, wt)).catch((err) => ({ action: "kept" as const, name, path: wt, reason: String(err).slice(0, 120) }));
     if (verdict.action === "released") result.released.push(wt);
     else if (verdict.action === "kept") result.kept.push({ path: wt, reason: verdict.reason });
   }
