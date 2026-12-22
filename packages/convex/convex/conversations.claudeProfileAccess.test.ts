@@ -17,15 +17,15 @@ const PROFILE = { claude_profile: "claude-go", claude_profile_model: "glm-5.4" }
 const ACCOUNT = { cc_account: "ann.lee", codex_account: "ann.lee" };
 
 describe("conversationForAccess", () => {
-  const conversation = { _id: "c", title: "x", ...PROFILE };
+  const conversation = { _id: "c", user_id: "owner1", title: "x", ...PROFILE };
 
   test("the owner keeps the profile", () => {
-    expect(conversationForAccess(conversation, "owner")).toMatchObject(PROFILE);
+    expect(conversationForAccess(conversation, "owner", conversation.user_id)).toMatchObject(PROFILE);
   });
 
   test("a teammate, a summary viewer and a share link never get it", () => {
     for (const access of ["team", "summary", "shared"] as const) {
-      const seen = conversationForAccess(conversation, access) as Record<string, unknown>;
+      const seen = conversationForAccess(conversation, access, conversation.user_id) as Record<string, unknown>;
       expect(seen).not.toHaveProperty("claude_profile");
       expect(seen).not.toHaveProperty("claude_profile_model");
       expect(seen.title).toBe("x");
@@ -118,23 +118,34 @@ describe("the sync log's projection of a profile conversation", () => {
 
 describe("the account a session runs on (a profile named for the login's address)", () => {
   test("only the owner's copy of a conversation carries it", () => {
-    const conversation = { _id: "c", title: "x", ...ACCOUNT };
-    expect(conversationForAccess(conversation, "owner")).toMatchObject(ACCOUNT);
+    const conversation = { _id: "c", user_id: "owner1", title: "x", ...ACCOUNT };
+    expect(conversationForAccess(conversation, "owner", conversation.user_id)).toMatchObject(ACCOUNT);
     for (const access of ["team", "summary", "shared"] as const) {
-      const seen = conversationForAccess(conversation, access) as Record<string, unknown>;
+      const seen = conversationForAccess(conversation, access, conversation.user_id) as Record<string, unknown>;
       expect(seen).not.toHaveProperty("cc_account");
       expect(seen).not.toHaveProperty("codex_account");
     }
   });
 
+  test("a co-owner on another person's machine reads none of it, and no model pin either", () => {
+    const conversation = { _id: "c", user_id: "owner1", title: "x", ...ACCOUNT, ...PROFILE, cc_account_model_pin: { profile: "ann.lee", model: "m", at: 1, tried: [{ profile: "ann.lee", at: 1 }] } };
+    const seen = conversationForAccess(conversation, "owner", "coowner") as Record<string, unknown>;
+    for (const key of ["cc_account", "codex_account", "claude_profile", "claude_profile_model", "cc_account_model_pin"]) expect(seen).not.toHaveProperty(key);
+    expect(seen.title).toBe("x");
+    expect(conversationForAccess(conversation, "team", "mate")).not.toHaveProperty("cc_account_model_pin");
+    expect(conversationForAccess(conversation, "owner", "owner1")).toMatchObject({ cc_account: "ann.lee", cc_account_model_pin: conversation.cc_account_model_pin });
+  });
+
   test("a teammate's sync-log cargo carries neither, and the owner's carries both", () => {
+    const pin = { profile: "ann.lee", model: "m", at: 1, tried: [{ profile: "ann.lee", at: 1 }] };
     const row: any = {
-      position: 1, entity_type: "conversations", entity_id: "c1", op: "upsert", access_owner: "owner", access_grants: ["team:t1"], full: true,
-      patch: buildCargo("conversations", { _id: "c1", title: "x", user_id: "owner", ...ACCOUNT }, { full: true }).patch,
+      position: 1, entity_type: "conversations", entity_id: "c1", op: "upsert", access_owner: "owner", access_grants: ["team:t1", "user:coowner"], full: true,
+      patch: buildCargo("conversations", { _id: "c1", title: "x", user_id: "owner", ...ACCOUNT, cc_account_model_pin: pin }, { full: true }).patch,
     };
-    const seen = projectAction(row, { userId: "mate", heldKeys: new Set(["user:mate", "team:t1"]) });
-    expect(seen.patch).not.toHaveProperty("cc_account");
-    expect(seen.patch).not.toHaveProperty("codex_account");
-    expect(projectAction(row, { userId: "owner", heldKeys: new Set(["user:owner"]) }).patch).toMatchObject(ACCOUNT);
+    for (const viewer of [{ userId: "mate", heldKeys: new Set(["user:mate", "team:t1"]) }, { userId: "coowner", heldKeys: new Set(["user:coowner"]) }]) {
+      const seen = projectAction(row, viewer);
+      for (const key of ["cc_account", "codex_account", "cc_account_model_pin"]) expect(seen.patch).not.toHaveProperty(key);
+    }
+    expect(projectAction(row, { userId: "owner", heldKeys: new Set(["user:owner"]) }).patch).toMatchObject({ ...ACCOUNT, cc_account_model_pin: pin });
   });
 });

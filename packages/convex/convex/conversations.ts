@@ -1138,24 +1138,30 @@ function resolveUserSkills(userSkillsJson: string | undefined, projectPath: stri
  * for authenticated owner/team views, but never let a share token turn that
  * feed snapshot into public data.
  */
+/** Owner-only: the transfer row, and the provider profile, account and model pin named on the owner's machine (a profile is often named for the login's address). */
+function withoutOwnerSetup(conversation: Record<string, any>): Record<string, any> {
+  const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, cc_account: _ccAccount, codex_account: _codexAccount, cc_account_model_pin: _pin, ...rest } = conversation;
+  // Rows written before the write boundary normalized remotes can still hold userinfo.
+  return withNormalizedRemotes(rest);
+}
+
 export function conversationForAccess<T extends Record<string, any>>(
   conversation: T,
   // "summary": a teammate the session is shared with as a summary. They get
   // the share-link shape minus every field that quotes the conversation.
   access: AccessLevel | "summary",
+  // Who reads it. The owner level also covers a co-owner or an assigned owner, who runs on another person's machine
+  // and account: the machine setup below goes to the person the session belongs to, nobody else.
+  viewerId: unknown,
 ): T {
-  if (access === "owner") return conversation;
+  if (access === "owner" && viewerId != null && String(viewerId) === String(conversation.user_id)) return conversation;
+  if (access === "owner") return withoutOwnerSetup(conversation) as T;
   if (access === "summary") {
-    const summary: Record<string, any> = conversationForAccess(conversation, "shared");
+    const summary: Record<string, any> = conversationForAccess(conversation, "shared", null);
     for (const key of SUMMARY_HIDDEN_CONVERSATION_FIELDS) delete summary[key];
     return summary as T;
   }
-  if (access === "team") {
-    // Owner-only: the transfer row, and the provider profile and account named on the owner's machine (a profile is often named for the login's address).
-    const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, cc_account: _ccAccount, codex_account: _codexAccount, ...teamConversation } = conversation;
-    // Rows written before the write boundary normalized remotes can still hold userinfo.
-    return withNormalizedRemotes(teamConversation) as T;
-  }
+  if (access === "team") return withoutOwnerSetup(conversation) as T;
   const publicConversation: Record<string, any> = { ...conversation };
   for (const key of SHARE_HIDDEN_CONVERSATION_FIELDS) delete publicConversation[key];
   return withNormalizedRemotes(publicConversation) as T;
@@ -1171,7 +1177,7 @@ async function summaryOnlyConversation(ctx: QueryCtx, viewerId: Id<"users"> | nu
   if (!viewerId || !(await canTeamMemberReadSummary(ctx, viewerId, conversation))) return null;
   const owner = await ctx.db.get(conversation.user_id);
   return sanitizeConvexObjectKeys({
-    ...conversationForAccess(conversation, "summary"),
+    ...conversationForAccess(conversation, "summary", null),
     title: conversation.title || (conversation.slug ? formatSlugAsTitle(conversation.slug) : "New Session"),
     user: await conversationAuthorForAccess(owner, "shared", personNamer(ctx, null)),
     content_access: "summary" as const,
@@ -2098,7 +2104,7 @@ export const getConversation = query({
     }
 
     return sanitizeConvexObjectKeys({
-      ...conversationForAccess(conversation, accessLevel),
+      ...conversationForAccess(conversation, accessLevel, authUserId),
       ...(await publicPreviewFields(ctx, conversation, accessLevel)),
       title,
       messages: sortedMessages,
@@ -2624,7 +2630,7 @@ export const getConversationWithMeta = query({
     const {
       available_skills: _convSkills,
       ...conversationLight
-    } = { ...conversationForAccess(conversation, access), ...(await publicPreviewFields(ctx, conversation, access)) };
+    } = { ...conversationForAccess(conversation, access, authUserId), ...(await publicPreviewFields(ctx, conversation, access)) };
     if (args.strip_volatile) {
       for (const k of ["updated_at", "message_count", "last_message_at", "last_metrics_at", "last_active_at", "last_heartbeat"]) {
         delete (conversationLight as any)[k];
@@ -2658,7 +2664,7 @@ export const getConversationWithMeta = query({
       peer_transfer: isOwner ? (conversationLight as any).peer_transfer ?? null : null,
       // Explicit null for the owner too: a profile cleared on the server (a blank
       // session set back to Default) must clear it in an open tab's merged row.
-      ...(isOwner ? { claude_profile: conversation.claude_profile ?? null, claude_profile_model: conversation.claude_profile_model ?? null, codex_profile: conversation.codex_profile ?? null, codex_profile_model: conversation.codex_profile_model ?? null, opencode_profile: conversation.opencode_profile ?? null, opencode_profile_model: conversation.opencode_profile_model ?? null } : {}),
+      ...(isOwner && String(conversation.user_id) === String(authUserId) ? { claude_profile: conversation.claude_profile ?? null, claude_profile_model: conversation.claude_profile_model ?? null, codex_profile: conversation.codex_profile ?? null, codex_profile_model: conversation.codex_profile_model ?? null, opencode_profile: conversation.opencode_profile ?? null, opencode_profile_model: conversation.opencode_profile_model ?? null } : {}),
       is_own: !!isOwner,
       // A share-link viewer reads but may not fork or steer: forkFromMessage
       // admits owners and team members only, so the web hides those actions.
@@ -3676,7 +3682,7 @@ export const getConversationPublic = query({
     return sanitizeConvexObjectKeys({
       access_level: accessLevel,
       conversation: {
-        ...conversationForAccess(conversation, accessLevel),
+        ...conversationForAccess(conversation, accessLevel, authUserId),
         ...(await publicPreviewFields(ctx, conversation, accessLevel)),
         title,
         messages: sortedMessages,

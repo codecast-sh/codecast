@@ -640,7 +640,7 @@ export type RangeAction = {
 
 // A conversation's fields that name the owner's own setup and ride only the owner's
 // cargo: the provider profile is a machine-local id (see conversationForAccess).
-const OWNER_ONLY_CARGO_FIELDS: ReadonlySet<string> = new Set(["claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model", "cc_account", "codex_account"]);
+const OWNER_ONLY_CARGO_FIELDS: ReadonlySet<string> = new Set(["claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model", "cc_account", "codex_account", "cc_account_model_pin"]);
 
 // Per-caller projection (E4): the row as written for a reader who may see its
 // cargo; a bare `delete` for one who may not. A row with no stamp ships no
