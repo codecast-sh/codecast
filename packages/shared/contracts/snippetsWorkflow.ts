@@ -1,7 +1,8 @@
 // The sections of the agent instructions (snippets.ts) that take a change
 // through its gates: workflows and flows, the typecheck a flow's "check"
 // segment runs, the pull request a change is reviewed on, and the decision a
-// person answers at an approval gate. In their own module so snippets.ts stays
+// person answers at an approval gate, and the publish guide's reference text.
+// In their own module so snippets.ts stays
 // under its line pin; snippets.ts re-exports them.
 
 import type { SectionSpec } from "./snippets";
@@ -248,3 +249,161 @@ export const DECIDE_SECTION: SectionSpec = {
   headings: ["## Asking for a decision"],
   endMarker: DECIDE_SNIPPET_END,
 };
+
+/** What `cast guide publish` prints after the body: the detail an install leaves out of CLAUDE.md. */
+export const PUBLISH_REFERENCE = `
+\`\`\`bash
+cast publish report.html          # → https://codecast.sh/a/<slug>, stable per file
+cast publish notes.md             # markdown renders as a clean reading page
+cast publish dist/                # bundle: needs index.html; assets keep relative paths
+cast publish app.html --watch     # republish on every save; viewers on <url>?live=1 auto-reload
+cast publish report.html --task ct-N   # attach to the task as evidence at its current station
+cast publish ls | rm <target> | open <target>
+\`\`\`
+
+\`[caption](url)\` adds your own caption to an embedded page. An embed opens 420px tall, or shorter when the page is, and the reader can expand or drag it; when the page needs a set height to read (a dashboard that should show whole), declare it in the page's head: \`<meta name="codecast:height" content="640">\`. Video and audio in a bundle upload to media hosting and keep their relative paths; \`<video controls>\` plays in the styled cast player (\`cast publish video\` covers chapters and skinning).
+
+Versions are viewable (\`?v=N\`), diffable (\`?diff=A..B\`), restorable. \`--new\` mints a separate URL, \`--title\` overrides the title, \`--url\` prints only the page URL, and every command takes \`--json\`. The manage URL prints on the first publish only; \`cast publish links\` reprints it. Everything the page's owner panel does is also a command, so you need neither the file nor a browser (\`<target>\` is a slug or a path):
+
+\`\`\`bash
+cast publish versions <target>              # history + rollback/diff hints
+cast publish rollback <target> <n>          # restore version n as a new version
+cast publish comments <target>              # viewer comments (--resolve <id> | --resolve-all)
+cast publish viewers <target>               # view count + who opened it (email gate)
+cast publish links <target>                 # share / manage / edit / source / live URLs
+cast publish set <target> --password p      # change gates or --title without republishing
+\`\`\`
+
+Gates, on publish or \`set\`: \`--password <p>\` (\`--password-stdin\` keeps it out of the process list, \`--no-password\` clears), \`--email-gate\` / \`--no-email-gate\`, \`--expires 7d|24h|30m|never\`, \`--edit-mode owner|link|team\`, \`--no-session\` / \`--session\` (the link back to this session), \`--no-comments\`.
+
+In link edit mode the output also carries an edit URL that grants editing to whoever holds it; \`cast publish links\` reprints both. A comment reaches your session only when its author turns on "Send to agent": you (the owner link or your account) or a signed-in teammate who can see the page, whose words arrive marked as theirs; anonymous comments stay in the discussion. Each comment can name an element, a moment of the page's timeline and the page's view, and \`cast publish comments\` prints them. A page with several views (steps, tabs, screens of a flow) keeps the one showing in \`?view=<name>\`, set on the current query string (codecast's own params stay) with \`history.replaceState\` whenever it changes, and read at load: each comment attaches to the view it was made on and shows only there. The page shows viewers that you are working and reloads when you publish again, so answer a comment by republishing, then resolve it.
+
+### Dashboards
+
+A directory page can show live data. \`cast-data.json\` at its root names the queries; each runs as you, inside one workspace, and refreshes when someone views the page after its interval (at least 1m, default 15m). Publishing checks every query against the readers and your access and refuses with the reason.
+
+\`\`\`json
+{ "workspace": "team:<id>",
+  "queries": {
+    "spend": { "reader": "usage", "args": { "days": 30 }, "refresh": "1h", "title": "Spend" },
+    "done":  { "reader": "tasks", "args": { "view": "done_per_day", "days": 30 } } } }
+\`\`\`
+
+Without \`workspace\`, the publishing session's workspace is used; the publish output names it. Readers and their args:
+
+- \`tasks\` view status | project | assignee | done_per_day | created_per_day, days, project, board human | all
+- \`sessions\` days, group_by none | person | agent, subagents (team pages count only sessions the team can see)
+- \`usage\` tokens and USD spend per day: days, group_by none | person
+- \`prs\` opened and merged per day (team workspace): days, repository
+- \`signals\` days, group_by kind | source | none, source
+- \`events\` external events per day: days, group_by, kind, source
+- \`event_groups\` view series | top, bucket day | hour, days (up to 30), source, kind, status
+- \`metric\` watch mw-N: its recorded points
+- \`hogql\` source (a PostHog source), query: any HogQL, rows as PostHog returns them
+- \`connector\` source, reader, args: an app connector reader, called as you and audited
+- \`waiting\` what waits on you: your sessions the inbox files under Needs input (active in the last days, default 7, up to 30), open decisions asked of you, and tasks assigned to you in review or blocked; columns kind, ref, title, detail, since, url (a team page leaves out private sessions)
+
+In the page, \`<cast-stat query="spend" field="spend" agg="sum" format="usd" label="Spend, 30 days">\` shows one number (agg last | sum | avg | min | max | count; format number | usd | percent), and \`<cast-chart query="done" type="line" x="day" y="done" title="Done per day">\` draws a chart (type line | area | bar | table; series="<col>" splits it; height in px). Both carry an "Updated" time and a Query toggle showing what ran (the reader, its args and the workspace, re-runnable with \`cast publish data\`), follow the page theme, and update themselves. A rollback brings back the queries that version declared. Scripts read the same results with \`cast.data(id)\` and \`cast.subscribe(id, cb)\`.
+
+\`\`\`bash
+cast publish data <target> [id]             # each query's text, workspace, refresh time and rows
+cast publish data <target> --refresh        # run them now and wait: verify before sharing the link
+\`\`\`
+
+Team data on a page is readable by anyone with the link: say so when you share it, and gate it only when the human asks.
+
+### Pages as apps
+
+A page can be a working app with its own data, shared by everyone who opens it: a team tracker, an intake form, a poll, a planning board, a tool the human keeps using after you are gone. Every write reaches every open copy live. Declare its collections under \`"state"\` in \`cast-data.json\`; a single HTML file carries the same JSON in \`<script type="application/cast-data+json">\`.
+
+\`\`\`json
+{ "state": {
+    "items":   { "write": "editors" },
+    "votes":   { "write": "anyone" },
+    "answers": { "write": "anyone", "read": "owner" },
+    "notes":   { "write": "signed-in", "own": true } } }
+\`\`\`
+
+\`read\` is viewers (default) | editors | owner; \`write\` is anyone | signed-in | editors (default) | owner. Editors are you (the manage link or your account), edit-link holders in link mode, and teammates in team mode. With \`own\`, writers below editor change only rows they wrote. The page's gates stand in front of every read and write. Rows outlive republish and rollback, so you can keep improving the app while its data stays. Caps: 4 KB a row, 2000 rows and 1 MB a collection, 120 writes a minute per page from non-editors.
+
+In the page, \`cast.state("items")\` gives \`.subscribe(rows => …)\` (live), \`.list()\`, \`.get(key)\`, \`.watch(key, value => …)\`, \`.set(key, value)\`, \`.insert(value)\` (returns a key that sorts by time), \`.patch(key, partial)\`, \`.remove(key)\` and \`.clear()\` (editors). A row is \`{key, value, by, agent, mine, created_at, updated_at}\`; \`by\` is the signed-in author or null, \`agent\` the session that wrote it (\`{session, title}\`) or null. \`cast.me()\` says who the viewer is and what each collection lets them do. Refused calls reject with the reason, so show it.
+
+\`\`\`bash
+cast publish state <target> [collection]                 # rows, newest last, and who watches the page
+cast publish state <target> items --set seed='{"n":1}'   # write as your account: --insert <json> | --patch k=<json> | --delete k | --clear
+\`\`\`
+
+#### Sessions on a page
+
+A session can take part in a page: it wakes when people change the data and answers on the page itself. That makes a page the place a person hands work to an agent and sees the result: a request desk, a review queue, an approval board, a form whose answers an agent processes.
+
+\`\`\`bash
+cast publish watch <target> [collection...]   # wake this session on each change (--spawn: a fresh session per wake)
+cast publish unwatch <target>                 # stop
+\`\`\`
+
+Each burst of writes is one turn listing what changed (who, which row, the value), so a small row needs no read. Answer with \`cast publish state\`: the row shows in every open copy at once, marked as the session's, and a session's own writes never wake it. A watch is an event trigger (\`--on page_state --page <target>\` on \`cast trigger add\`), listed in \`cast trigger ls\`. Any session whose person can read the page may watch it, and writes what that person could write there. Give a page \`<cast-agent></cast-agent>\` to show viewers that an agent is watching and when it is working on their change; \`cast.agents(({watching, working}) => …)\` is the same signal for a page's own UI.
+
+### Pages as desktop apps
+
+Any page installs as an app on the person's Mac or Windows PC, from its Share menu (Install as app): its own name and icon in the Dock or taskbar, Launchpad and Spotlight or the Start menu, its own window, and live updates on every republish. Declare how it installs with an \`"app"\` block beside \`queries\` and \`state\` (a declaration may hold only \`app\`). Every field is optional:
+
+\`\`\`json
+{ "app": { "name": "Vitals", "icon": "icon.png",
+    "window": { "width": 420, "height": 640, "minWidth": 320, "minHeight": 400, "resizable": true, "titleBar": "default" },
+    "tray": { "icon": "tray.png", "width": 360, "height": 480, "tooltip": "Vitals" },
+    "permissions": ["notifications", "menu-bar"] } }
+\`\`\`
+
+\`icon\` is a square PNG of at least 512 px in the bundle (without one, a monogram tile is drawn); \`tray.icon\` a monochrome PNG; \`titleBar: "hidden"\` lets the page draw its own, with drag regions marked \`-webkit-app-region: drag\`. Publishing refuses an unknown field or permission with the reason. A page with an app block gets an \`app:\` line in the publish output naming the install command and what it asks for.
+
+What an app may do comes in three tiers. Every app gets what a browser tab gets plus \`cast.app.window.*\`, \`badge\`, \`info\`, \`permissions.*\` and \`on\`. App permissions are granted one at a time: \`notifications\`, \`menu-bar\` (a menu bar or tray item with a popover), \`shortcuts\` (global, two modifiers or more), \`overlay\` (always on top, every workspace, click-through), \`agent\` (ask the person's agent; runs as them and counts toward their usage), \`login\` (open at login). \`full-access\` adds files, programs and \`shell.open\`, and is offered only for the person's own pages or their team's, when the team allows it. Consent belongs to a version: after a republish, every non-default call answers \`needs-consent\` until the person approves again, in one tap when nothing new is asked.
+
+\`window.cast.app\` exists only inside an installed app; check for it, so the page still works in a tab or on the phone:
+
+\`\`\`js
+cast.app.info()                                   // {slug, name, version, surface: "window"|"tray", platform, grants, requested}
+cast.app.permissions.request(["notifications"])   // the person's consent sheet; resolves to the new grants
+cast.app.notify({title, body, tag})               // click fires on("notification-click", {tag})
+cast.app.tray.set({title, tooltip, badge})        // the popover shows this page at surface "tray"; tray.remove()
+cast.app.shortcuts.register("CmdOrCtrl+Shift+K")  // fires on("shortcut", {accelerator})
+cast.app.window.setAlwaysOnTop(true)              // overlay; setSize, setTitle, focus, minimize, close need no grant
+cast.app.badge(3)                                 // 0 clears it
+cast.app.agent.ask(prompt)                        // {answer}
+cast.app.login.set(true)
+cast.app.fs.readText(path) / writeText / list / stat / remove / watch(path, cb)   // full access; absolute or ~/ paths
+cast.app.process.run(cmd, args, {cwd, env, timeoutMs})  // full access; no shell; {code, stdout, stderr, timedOut}
+cast.app.shell.open(pathOrUrl)                    // full access
+cast.app.on(event, cb)                            // notification-click, shortcut, tray-click, surface, version, grants, fs-change
+\`\`\`
+
+A refused call rejects with an Error whose \`.code\` says why (\`needs-consent\`, \`denied\`, \`not-allowed-by-team\`, \`not-your-page\`, \`mixed-version\`, \`bad-args\`, \`failed\`): show it. Inside an app the page carries no publish bar, its user agent ends in \` CodecastApp/<version> (<slug>)\`, and \`localStorage\`, IndexedDB and cookies work and persist, kept apart for each install.
+
+Installing is the person's act. \`cast publish install\` opens Codecast's install sheet on this computer, where they choose the permissions and confirm; nothing is installed or granted until they do.
+
+\`\`\`bash
+cast publish install <target>     # open the install sheet in the desktop app (a URL's ?k= / ?m= keys go along)
+cast publish uninstall <target>   # ask Codecast to remove it; the person confirms
+cast publish apps                 # what is installed here, each with its granted version and permissions
+\`\`\`
+
+A menu bar app, as one file:
+
+\`\`\`html
+<title>Builds</title>
+<script type="application/cast-data+json">
+{ "app": { "name": "Builds", "tray": { "width": 320, "height": 400 }, "permissions": ["menu-bar"] } }
+</script>
+<main id="list">Open builds…</main>
+<script type="module">
+const app = window.cast?.app;
+const info = app && (await app.info());
+if (info?.surface === "window") {
+  try {
+    if (!info.grants.includes("menu-bar")) await app.permissions.request(["menu-bar"]);
+    await app.tray.set({ title: "3 ✓", tooltip: "Builds" });
+  } catch (e) { list.textContent = \`Menu bar off: \${e.code}\`; }
+}
+</script>
+\`\`\`
+`;

@@ -32,7 +32,7 @@ import { ingestRetainedWeight } from "./workers/ingestTransport.js";
 import { awaitDeliveryEcho, computeIngestSyncDelta, provenSyncedPrefix, samePersistedFile, transcriptSignatureWatermark, ingestIdentity, ingestMessageTitle, ingestRecord, ingestSource, readTranscriptIngest, retryOnIngestCapacity, sameIngestFile, serializeTranscript, validateTranscriptIngest } from "./workers/ingestClient.js";
 import { checkTranscriptDeadline, outsideTranscriptDeadline } from "./workers/ingestDeadline.js";
 import { commandOf, selfArgv, selfExecArgv, selfExecInfo } from "./selfExec.js";
-import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, readCompleteLinesSync, readIngestWindow, sessionMetaHeadCut } from "./transcriptWindow.js";
+import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, readIngestWindow, sessionMetaHeadCut } from "./transcriptWindow.js";
 export { sessionMetaHeadCut, readCodexSessionMetaHeadAsync } from "./transcriptWindow.js";
 export { readCompleteLines, readCompleteLinesSync, cursorPassBoundary, type PassBoundary, type ReadWindowOpts } from "./transcriptWindow.js";
 import { registerAppServerSpawnTracking, TmuxSpawnRegistry } from "./tmuxSpawns.js";
@@ -49,7 +49,6 @@ import { isProcessRunning, readPidFile, releasePidFileIfOwned, tryAcquirePidFile
 export { releasePidFileIfOwned, tryAcquirePidFileLock };
 import { setSlowSyncSink, timeSyncFs } from "./slowSync.js";
 import { raiseThreadToInteractiveQos } from "./threadQos.js";
-import { countingSemaphore } from "./semaphore.js";
 import { poolFile } from "./sim/pool.js";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { MAX_CODEX_RECOVERY_ATTEMPTS, applyPolicyInPlace, appendAppServerPartialDelta, buildAppServerPartialMessages, buildAppServerStreamingTailMessages, codexResumeParams, persistedPolicyFor, recoverCodexTurn, registerPolicyPersistenceHandlers, rememberAppServerPartialStart, removeAppServerPartial, settledCodexRecord, loadedThreadProfile, recordedCodexPin, type AppServerStreamingPartial, type AppServerTurnProgress, type PersistedCodexThread } from "./codexTurnRecovery.js";
@@ -65,7 +64,7 @@ import {
   parkSdkHostedSession, sdkHostedSessions, type HibernationGateIo,
 } from "./hibernation.js";
 export { IDLE_PARK_REQUEST_MAX_PASSES, reapSkipBucket, resetHibernationRefusalsForTests, resetIdleParkRequestForTests, summarizeReapSkips } from "./hibernation.js";
-import { scanOpenBackgroundTasksInto, type OpenTaskInfo, type OpenTaskTimes, type PendingTaskCall } from "./backgroundTaskScan.js";
+import { SCAN_CHUNK_BYTES, openBackgroundTasks, primeOpenTaskScan, type OpenTaskInfo } from "./backgroundTaskScan.js";
 import { parseWorkflowJournal, snapshotIsCurrent, workflowHostGone, workflowRunLastActivity } from "./workflowRunLive.js";
 import { HibernationWorkScan } from "./hibernationWork.js";
 import { ParkLedger } from "./parkLedger.js";
@@ -496,7 +495,7 @@ import type { AgentClientId, AgentDefinitionSpec, CloudSessionSource, HeartbeatT
 import { planGatedSnippets } from "./gatedSnippets";
 import { declaredPinStatus, readThreadStateStamp } from "./threadStateStamp.js";
 import { compactionVerdict, noteCompactionStatus, spendCompactionVerdict } from "./idleCompactionVerdict.js";
-import { jsonlMessageText, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
+import { classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMessage, transcriptTailEndsInterrupted, transcriptTailLastRealRole, transcriptTailLastRealTimestamp, transcriptTailTurnStartTs, transcriptTurnStartTs } from "./transcriptTurnStart.js";
 // The launchd job helpers live in launchdDaemonJob.ts; the parser stays importable from here for its tests.
 import { DAEMON_LAUNCHD_LABEL, isManagedByLaunchd, isManagedByLaunchdAsync, readLaunchdDaemonJob, readLaunchdDaemonJobAsync } from "./launchdDaemonJob.js";
 export { parseLaunchdPrintPid } from "./launchdDaemonJob.js";
@@ -10621,8 +10620,8 @@ export { generateTitleFromMessage } from "./workers/ingestMetadata.js";
 // Muse's tail classifier lives in the ingest worker module (the single home —
 // unlike the older pi/grok classifiers, which predate that seam and exist in
 // both places) and is wired into the daemon's classifier map below.
-import { classifyCursorTranscriptTail, classifyGrokTranscriptTail, classifyMuseTranscriptTail, classifyOpencodeTranscriptTail, classifyPiTranscriptTail } from "./workers/ingestMetadata.js";
-import { antigravityLastModel, classifyAntigravityTranscriptTail } from "./antigravityTranscript.js";
+import { classifyGrokTranscriptTail, classifyOpencodeTranscriptTail, classifyPiTranscriptTail } from "./workers/ingestMetadata.js";
+import { antigravityLastModel } from "./antigravityTranscript.js";
 import { ANTIGRAVITY_CONVERSATION_ID_RE, antigravityOpenFileCandidates, antigravitySessionIdFromPath } from "./antigravityPaths.js";
 export { classifyGrokTranscriptTail, classifyOpencodeTranscriptTail, classifyPiTranscriptTail };
 
@@ -16827,212 +16826,10 @@ function reconcileStatusFromPane(
   sendAgentStatus(syncService, conversationId, sessionId, target);
 }
 
-// Recognizes the synthetic control message Claude Code appends when the user
-// interrupts a turn (ESC / Ctrl-C): "[Request interrupted ...]" or
-// "[Request cancelled ...]". It is NOT a fresh prompt — the agent was stopped
-// and is now parked at the prompt waiting on the user. Mirrors the web's
-// isInterruptControlMessage and the server's isInterruptMsg so all three layers
-// agree that an interrupt is not "the agent's move."
-export function isInterruptControlMessage(text: string | null | undefined): boolean {
-  const t = text?.trim();
-  if (!t) return false;
-  return t.startsWith("[Request interrupted") || t.startsWith("[Request cancelled");
-}
-
-// Classifies the most recent *real* message in a JSONL tail. `system`/meta lines
-// (and any partially-written final line that won't parse) are skipped so we land
-// on the last genuine user/assistant turn. The signal is structural:
-//   - assistant + stop_reason end_turn/stop_sequence/max_tokens -> turn ended (idle)
-//   - assistant + stop_reason tool_use                          -> mid-turn (active)
-//   - user (fresh prompt or tool_result)                        -> agent's move (active)
-//   - assistant with no/streaming stop_reason, or nothing real  -> unknown (defer)
-// AskUserQuestion-blocked sessions read as `active` (their last assistant turn is a
-// pending tool_use), so they are never mistaken for idle; the open-poll/needs-input
-// path owns that case.
-// `skipLocalCommands` passes over slash commands run at the prompt (/model,
-// /exit), which start no turn: the turn claims ask whether the last TURN ended.
-export function classifyTranscriptTail(tailContent: string, opts: { skipLocalCommands?: boolean } = {}): TranscriptTurnState {
-  const lines = tailContent.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let d: { type?: string; message?: { role?: string; stop_reason?: string | null; content?: unknown } };
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue; // partial/corrupt line (e.g. mid-write tail) -> skip
-    }
-    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
-    if (role === "assistant") {
-      const sr = d.message?.stop_reason;
-      if (sr === "tool_use") return "active";
-      if (sr === "end_turn" || sr === "stop_sequence" || sr === "max_tokens") return "idle";
-      return "unknown"; // streaming / unrecognized stop_reason -> defer
-    }
-    if (role === "user") {
-      // A [Request interrupted]/[Request cancelled] control message is not a fresh
-      // prompt: the user stopped the agent mid-turn and it is now parked at the
-      // prompt. Reading it as "active" (the agent's move) is exactly what kept
-      // bare-terminal interrupted sessions latched in "working" — the reconcile
-      // heartbeat re-derived "active" every cycle, so reconciledStatus flipped a
-      // freshly-idle session back to working forever, and the server never saw an
-      // idle status to route into needs-input. An interrupt is turn-ended (idle),
-      // mirroring Codex's task_aborted. (tmux sessions self-heal via the pane
-      // reconcile; bare-terminal ones have only this transcript signal.)
-      const text = jsonlMessageText(d.message?.content);
-      if (opts.skipLocalCommands && isLocalCommandLine(text.trimStart())) continue;
-      if (isInterruptControlMessage(text)) return "idle";
-      return "active";
-    }
-    // system/meta entry -> keep scanning for the last real message
-  }
-  return "unknown";
-}
-
 export { openTaskStart } from "./backgroundTaskStart.js";
 export { openTaskStartId, scanOpenBackgroundTasks, type OpenTaskInfo, type OpenTaskTimes } from "./backgroundTaskScan.js";
-
-// Incremental wrapper for scanOpenBackgroundTasks. Turn-end and reconcile both
-// consult it, and reconcile runs on every heartbeat. The old version cached by
-// file size and re-read the WHOLE transcript on any size change — but the very
-// sessions this is called for ("waiting" on background work) are the ones whose
-// transcript grows on every tick, so the cache never hit and each heartbeat
-// re-materialized a multi-MB file as a JS string (+ its split() array). Measured
-// 2026-08-15: one 31MB transcript = +140MB RSS per scan; several live sessions
-// pushed daemon phys_footprint to a 934MB peak. JSONL is append-only, so keep the
-// scanner's `open` set plus the byte offset consumed and scan only the new
-// bytes — same verdict, O(delta) memory. The offset only advances past complete
-// lines, so a half-written tail is re-read (not skipped) on the next call. A
-// shrink (rotation/rewrite) resets to a full scan.
-export const SCAN_CHUNK_BYTES = 4 * 1024 * 1024;
-type OpenTaskScanState = {
-  offset: number;
-  open: Set<string>;
-  openedAt: OpenTaskTimes;
-  info: Map<string, OpenTaskInfo>;
-  pendingCalls: Map<string, PendingTaskCall>;
-  sessionId?: string;
-};
-const openTaskScanCache = new Map<string, OpenTaskScanState>();
-/** How far the open task scan has read a transcript (tests and diagnostics). */
-export function openTaskScanOffset(transcriptPath: string): number | undefined {
-  return openTaskScanCache.get(transcriptPath)?.offset;
-}
-// `notBefore` is the restart fence: a task armed before it belongs to a
-// replaced agent process and is dead however open the transcript says it is
-// (see OpenTaskTimes). Callers pass the agent's process start when known.
-export function openBackgroundTaskIds(transcriptPath: string, sessionId?: string, notBefore?: number): string[] {
-  return openBackgroundTasks(transcriptPath, sessionId, notBefore).map((t) => t.id);
-}
-
-// The open tasks with what the scanner knows about each (see OpenTaskInfo) —
-// the transcript's claim, fenced by process generation but NOT yet checked
-// against live processes (verifiedOpenTasks does that).
-// The scan state for a transcript, reset when the file shrank or the session
-// changed. Shared by the sync scan and the async prime so both advance the
-// same offset.
-function openTaskScanState(transcriptPath: string, size: number, sessionId?: string): OpenTaskScanState {
-  let state = openTaskScanCache.get(transcriptPath);
-  if (state && (state.offset > size || state.sessionId !== sessionId)) state = undefined;
-  if (!state) state = { offset: 0, open: new Set<string>(), openedAt: new Map<string, number>(), info: new Map(), pendingCalls: new Map(), sessionId };
-  return state;
-}
-
-function consumeOpenTaskChunk(state: OpenTaskScanState, content: string, bytesConsumed: number): void {
-  scanOpenBackgroundTasksInto(state.open, content, state.sessionId, state.openedAt, state.info, state.pendingCalls);
-  state.offset += bytesConsumed;
-}
-
-/**
- * Scan a transcript's unscanned bytes for open tasks off the loop, one
- * SCAN_CHUNK_BYTES window per step with a yield between. The heartbeat
- * maintenance path awaits this before the synchronous scan, so the sync scan
- * (which hook paths must keep, they cannot await) only ever covers the delta
- * since the last prime instead of a whole transcript after a restart.
- */
-// At most this many transcripts prime at once: each chunk in flight is one
-// SCAN_CHUNK_BYTES buffer plus its decoded string, and the warm restart scan
-// asks for every recovered session in one tick.
-const openTaskPrimeSlots = countingSemaphore(4);
-export async function primeOpenTaskScan(transcriptPath: string, sessionId?: string, opts?: { front?: boolean }): Promise<void> {
-  try {
-    const size = (await fs.promises.stat(transcriptPath)).size;
-    const state = openTaskScanState(transcriptPath, size, sessionId);
-    // Cached before the first read, so a synchronous scan that lands while a
-    // read is in flight shares this state instead of building its own.
-    openTaskScanCache.set(transcriptPath, state);
-    // The slot is only for the read. A primed transcript (one stat of work)
-    // must not queue behind the fleet's whole transcript reads: after a
-    // restart every recovered session is queued at once, and the prompt
-    // checks and question card path await a prime before they capture.
-    if (state.offset >= size) return;
-    await openTaskPrimeSlots.run(() => primeOpenTaskScanNow(transcriptPath, state, size), opts);
-  } catch {
-    // unreadable transcript: the sync scan makes the same (empty) claim
-  }
-}
-async function primeOpenTaskScanNow(transcriptPath: string, state: OpenTaskScanState, size: number): Promise<void> {
-  try {
-    while (state.offset < size) {
-      const at = state.offset;
-      const { content, bytesConsumed } = await readIngestWindow(transcriptPath, at, size - at, { step: SCAN_CHUNK_BYTES });
-      // A hook path scanned synchronously during the read: it replaced the
-      // state or moved the offset past this chunk, so the chunk is already
-      // covered. Applying it again replayed its lines after later ones (a
-      // task closed later came back open) and left the offset past EOF,
-      // which the next sync scan read as a shrink and rescanned in full.
-      if (openTaskScanCache.get(transcriptPath) !== state) return;
-      if (state.offset !== at) continue;
-      if (!bytesConsumed) break; // torn trailing line at EOF
-      consumeOpenTaskChunk(state, content, bytesConsumed);
-      await new Promise((resolve) => setImmediate(resolve));
-    }
-  } catch {
-    // unreadable transcript: the sync scan makes the same (empty) claim
-  }
-}
-
-export function openBackgroundTasks(transcriptPath: string, sessionId?: string, notBefore?: number): OpenTaskInfo[] {
-  try {
-    const size = fs.statSync(transcriptPath).size;
-    const state = openTaskScanState(transcriptPath, size, sessionId);
-    if (size > state.offset) {
-      // Chunked, not one read of (size - offset): the FIRST scan of a session
-      // covers the whole transcript, and at boot the daemon first-scans every
-      // waiting session back to back — one-shot reads made that a ~500MB burst.
-      // A window caps per-scan memory at SCAN_CHUNK_BYTES regardless of file
-      // size, and a line longer than the window grows it one window at a time
-      // (readCompleteLinesSync), never to the whole remaining file. Each pass
-      // consumes only complete lines; the partial tail is re-read next call.
-      timeSyncFs("openBackgroundTasks", transcriptPath, () => {
-        const fd = fs.openSync(transcriptPath, "r");
-        // One buffer for every window of this scan, not one per window.
-        const buffer = Buffer.allocUnsafe(Math.min(SCAN_CHUNK_BYTES, size - state.offset));
-        try {
-          while (state.offset < size) {
-            const { content, bytesConsumed } = readCompleteLinesSync(fd, state.offset, size - state.offset, { step: SCAN_CHUNK_BYTES, buffer });
-            if (!bytesConsumed) break; // torn trailing line at EOF -> defer to next call
-            consumeOpenTaskChunk(state, content, bytesConsumed);
-          }
-        } finally {
-          fs.closeSync(fd);
-        }
-      });
-      openTaskScanCache.set(transcriptPath, state);
-    }
-    const infoFor = (id: string): OpenTaskInfo => state!.info.get(id) ?? { id, kind: "background" };
-    if (notBefore === undefined) return [...state.open].map(infoFor);
-    // 60s of slack: the process start comes from ps etime (1s resolution) and
-    // the transcript stamps come from the agent's own clock.
-    const fence = notBefore - 60_000;
-    return [...state.open].filter((id) => {
-      const at = state!.openedAt.get(id);
-      return at === undefined || at >= fence;
-    }).map(infoFor);
-  } catch {
-    return []; // unreadable transcript -> no claim of open work
-  }
-}
+export { SCAN_CHUNK_BYTES, openBackgroundTaskIds, openBackgroundTasks, openTaskScanOffset, primeOpenTaskScan } from "./backgroundTaskScan.js";
+export { classifyCodexTranscriptTail, classifyTranscriptTail, classifyTranscriptTailFor, isInterruptControlMessage, transcriptTailEndsInterrupted, transcriptTailLastRealRole, transcriptTailLastRealTimestamp } from "./transcriptTurnStart.js";
 
 // ---- Process check for open tasks ----------------------------------------
 // The harness runs every shell-backed task (a background Bash, a command it
@@ -17237,141 +17034,6 @@ export function resolveTurnEndStatus(sessionId: string, transcript?: SessionFile
 }
 
 export { transcriptTailTurnStartTs }; // the turn-start readers live in transcriptTurnStart.ts
-
-// True when the newest real message in a Claude JSONL tail is the synthetic
-// "[Request interrupted ...]" control message — the user stopped the turn.
-// Mirrors classifyTranscriptTail's line-scanning (which deliberately maps an
-// interrupt to the same "idle" as a normal turn end, so it can't be used to
-// tell the two apart).
-export function transcriptTailEndsInterrupted(tailContent: string): boolean {
-  const lines = tailContent.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let d: { type?: string; message?: { role?: string; content?: unknown } };
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
-    if (role === "user") {
-      const text = jsonlMessageText(d.message?.content);
-      // A slash command run after the interrupt (/model, /exit) starts no
-      // turn: the interrupt is still the last word.
-      if (isLocalCommandLine(text.trimStart())) continue;
-      return isInterruptControlMessage(text);
-    }
-    if (role === "assistant") return false;
-  }
-  return false;
-}
-
-// Codex's rollout JSONL marks turn boundaries with `event_msg` records instead of
-// a per-message stop_reason. A turn ends with `task_complete` (and `turn_aborted`/
-// `task_aborted` for interrupted ones); a turn is in flight after `task_started`
-// or a fresh `user_message`. Everything else (`agent_message`, `token_count`,
-// `response_item` deltas) is intra-turn noise we scan past. We read the tail back
-// to front and decide on the first boundary event, mirroring classifyTranscriptTail
-// so reconciledStatus can treat both agent types identically.
-export function classifyCodexTranscriptTail(tailContent: string): TranscriptTurnState {
-  const lines = tailContent.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let d: { type?: string; payload?: { type?: string } };
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue; // partial/corrupt line (mid-write tail) -> skip
-    }
-    if (d.type !== "event_msg") continue;
-    const t = d.payload?.type;
-    if (t === "task_complete" || t === "turn_complete" || t === "task_aborted" || t === "turn_aborted") return "idle";
-    if (t === "task_started" || t === "user_message") return "active";
-    // token_count / agent_message / reasoning etc. -> intra-turn, keep scanning
-  }
-  return "unknown";
-}
-
-// The single client -> transcript-tail classifier mapping. claude, codex, pi, grok
-// and muse have a tail classifier; cursor/gemini return undefined, which every caller treats as
-// "this client's transcript format isn't classified — defer" (the old
-// `agentType !== "claude" && agentType !== "codex"` gate). A new jsonl client wires
-// its classifier in here rather than adding another branch at each reconcile site.
-// Kept daemon-side (not on the shared descriptor) so shared stays free of daemon
-// types. Mirrors the parser.ts parseTranscriptFor dispatch.
-const CLASSIFY_TRANSCRIPT_TAIL_BY_CLIENT: Partial<
-  Record<AgentClientId, (tailContent: string) => TranscriptTurnState>
-> = {
-  claude: classifyTranscriptTail,
-  codex: classifyCodexTranscriptTail,
-  opencode: classifyOpencodeTranscriptTail,
-  pi: classifyPiTranscriptTail,
-  grok: classifyGrokTranscriptTail,
-  muse: classifyMuseTranscriptTail,
-  cursor: classifyCursorTranscriptTail,
-  antigravity: classifyAntigravityTranscriptTail,
-};
-
-export function classifyTranscriptTailFor(
-  agentType: AgentClientId,
-): ((tailContent: string) => TranscriptTurnState) | undefined {
-  return CLASSIFY_TRANSCRIPT_TAIL_BY_CLIENT[agentType];
-}
-
-// The role of the most recent *real* (non-system/meta) message in a Claude JSONL
-// tail, or null if none parses. Mirrors classifyTranscriptTail's role logic so the
-// two stay consistent. Used to recover a stuck permission_blocked: an answered
-// prompt's tail ends in a USER turn (the AskUserQuestion answer / a permissioned
-// tool's tool_result is a type:"user" entry appended after the blocking assistant
-// tool_use), while a still-pending prompt ends in the assistant tool_use.
-export function transcriptTailLastRealRole(tailContent: string): "user" | "assistant" | null {
-  const lines = tailContent.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let d: { type?: string; message?: { role?: string } };
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue; // partial/corrupt line (mid-write tail) -> skip
-    }
-    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
-    if (role === "user" || role === "assistant") return role;
-    // system/meta entry -> keep scanning for the last real message
-  }
-  return null;
-}
-
-// The wall-clock timestamp of the most recent *real* message in a Claude JSONL
-// tail (epoch ms), or null when none parses or carries one. Same scan as
-// transcriptTailLastRealRole, reading the `timestamp` field real turns carry and
-// meta lines don't.
-//
-// This is the honest "when did anything actually happen" clock, and file mtime is
-// NOT: metadata touches rewrite mtime with no new content (2026-08-03 — two
-// transcripts whose last real message was 13 days old carried an mtime from that
-// morning). Any gate measured in days must use this, not fs.statSync.
-export function transcriptTailLastRealTimestamp(tailContent: string): number | null {
-  const lines = tailContent.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    let d: { type?: string; timestamp?: unknown; message?: { role?: string } };
-    try {
-      d = JSON.parse(line);
-    } catch {
-      continue; // partial/corrupt line (mid-write tail) -> skip
-    }
-    const role = d.message?.role ?? (d.type === "user" || d.type === "assistant" ? d.type : undefined);
-    if (role !== "user" && role !== "assistant") continue; // system/meta -> keep scanning
-    if (typeof d.timestamp !== "string") return null;
-    const ms = Date.parse(d.timestamp);
-    return Number.isFinite(ms) ? ms : null;
-  }
-  return null;
-}
 
 // permission_blocked is a latch with no other recovery path: the daemon doesn't
 // drive AskUserQuestion resolution, reconciledStatus deliberately skips it, and the
