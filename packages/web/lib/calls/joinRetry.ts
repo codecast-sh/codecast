@@ -36,3 +36,25 @@ export async function untilConnected<T>(step: () => Promise<T>, superseded: () =
     if (superseded()) return undefined;
   }
 }
+
+// What "Try again" repeats: the request that failed, whole. A start carries
+// who it rings and a private room its wall; joining by room key alone put the
+// person in an empty call believing somebody was being rung. Held where the
+// join runs (the voice host on a desktop, the app on a phone).
+let failedAsk: { roomKey: string; run: () => Promise<void> } | null = null;
+
+export function rememberFailedAsk(roomKey: string, run: () => Promise<void>): void {
+  failedAsk = { roomKey, run };
+}
+
+export function forgetFailedAsk(): void {
+  failedAsk = null;
+}
+
+/** Repeat the failed request, or plainly join when none is held. Always the
+ *  request itself, never the start dialog: that one offers a new call. */
+export function repeatFailedAsk(roomKey: string, join: () => Promise<void>): Promise<void> {
+  const ask = failedAsk?.roomKey === roomKey ? failedAsk : null;
+  failedAsk = null;
+  return ask ? ask.run() : join();
+}

@@ -26,6 +26,7 @@ import { ConnectionState, DisconnectReason, RoomEvent } from "livekit-client";
 import { useInboxStore } from "../../store/inboxStore";
 import { flushSyncPublishes } from "../../store/syncTransaction";
 import { RING_STUB_MS } from "../calls/ringStubs";
+import { FakeRoom } from "./fixtures/fakeRoom";
 
 // ── the world ───────────────────────────────────────────────────────────────
 //
@@ -35,44 +36,6 @@ import { RING_STUB_MS } from "../calls/ringStubs";
 
 const realLivekit = { ...await import("livekit-client") };
 afterAll(() => { mock.module("livekit-client", () => realLivekit); });
-
-/** A Room that remembers its listeners so a test can fire the SFU's events. */
-class FakeRoom {
-  static made: FakeRoom[] = [];
-  state: ConnectionState = ConnectionState.Disconnected;
-  private handlers = new Map<string, Array<(...args: any[]) => void>>();
-  remoteParticipants = new Map<string, any>();
-  localParticipant = {
-    identity: "me",
-    name: "Me",
-    metadata: undefined as string | undefined,
-    setMicrophoneEnabled: async () => {},
-    publishTrack: async (t: any) => ({ muted: false, track: t, mute: async () => {} }),
-    getTrackPublication: () => undefined,
-  };
-  constructor() {
-    FakeRoom.made.push(this);
-  }
-  on(event: string, cb: (...args: any[]) => void) {
-    const list = this.handlers.get(event) ?? [];
-    list.push(cb);
-    this.handlers.set(event, list);
-    return this;
-  }
-  emit(event: string, ...args: any[]) {
-    for (const cb of this.handlers.get(event) ?? []) cb(...args);
-  }
-  removeAllListeners() {
-    this.handlers.clear();
-    return this;
-  }
-  async connect() {
-    this.state = ConnectionState.Connected;
-  }
-  async disconnect() {
-    this.state = ConnectionState.Disconnected;
-  }
-}
 
 mock.module("livekit-client", () => ({ ...realLivekit, Room: FakeRoom }));
 
@@ -730,86 +693,4 @@ describe("a call handed to another window of mine still transcribes itself", () 
     expect(isDeliberateRoom(ROOM)).toBe(false);
     expect(verdict()).toBe("hold");
   });
-});
-
-// ── a join on a bad connection (ct-116786) ──────────────────────────────────
-
-describe("a join whose connection drops is asked again", () => {
-  const lostInFlight = () => new Error("[CONVEX A(calls:mintAccessToken)] Connection lost while action was in flight");
-  const until = async (ok: () => boolean, ms = 4_000) => {
-    for (const end = Date.now() + ms; !ok() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
-    expect(ok()).toBe(true);
-  };
-
-  test("a token request lost with the socket is sent again, and the join lands", async () => {
-    let asks = 0;
-    callManager.bindConvex({
-      ...convex,
-      action: async () => {
-        if (++asks < 3) throw lostInFlight();
-        return { url: "wss://sfu.example", token: "tok" };
-      },
-    } as any);
-    await callManager.joinCall(ROOM, { intent: "deliberate" });
-    expect(S().call).toMatchObject({ phase: "connected", roomKey: ROOM });
-    expect(asks).toBe(3);
-    // One seat, asked for once.
-    expect(named("joinRoom")).toHaveLength(1);
-    expect(named("leaveRoom")).toHaveLength(0);
-  });
-
-  test("a handshake that fails is tried again, though LiveKit reports it as a disconnect", async () => {
-    const real = FakeRoom.prototype.connect;
-    let tries = 0;
-    FakeRoom.prototype.connect = async function (this: FakeRoom) {
-      if (++tries === 1) {
-        this.emit(RoomEvent.Disconnected, undefined);
-        throw realLivekit.ConnectionError.serverUnreachable("could not establish signal connection");
-      }
-      return real.call(this);
-    };
-    try {
-      await callManager.joinCall(ROOM, { intent: "deliberate" });
-      expect(tries).toBe(2);
-      expect(S().call).toMatchObject({ phase: "connected", roomKey: ROOM });
-      expect(S().call.reconnecting).toBeFalsy();
-    } finally {
-      FakeRoom.prototype.connect = real;
-    }
-  });
-
-  test("a refusal is an answer: asked once, and the seat is freed", async () => {
-    let asks = 0;
-    callManager.bindConvex({ ...convex, action: async () => { asks++; throw new Error("Not authorized for this room"); } } as any);
-    await callManager.joinCall(ROOM, { intent: "deliberate" });
-    expect(asks).toBe(1);
-    expect(S().call.phase).toBe("error");
-    expect(named("leaveRoom")).toHaveLength(1);
-  });
-
-  test("leaving stops the retries", async () => {
-    let asks = 0;
-    callManager.bindConvex({ ...convex, action: async () => { asks++; throw lostInFlight(); } } as any);
-    const joining = callManager.joinCall(ROOM, { intent: "deliberate" });
-    await settle();
-    await callManager.leaveCall();
-    await joining;
-    const after = asks;
-    await new Promise((r) => setTimeout(r, 700));
-    expect(asks).toBe(after);
-    expect(S().call.phase).toBe("idle");
-  });
-
-  test("a join that waits on a dead connection says so after a few seconds, and stops saying so when it lands", async () => {
-    let answer!: (v: unknown) => void;
-    callManager.bindConvex({ ...convex, action: () => new Promise((r) => (answer = r)) } as any);
-    const joining = callManager.joinCall(ROOM, { intent: "deliberate" });
-    await settle();
-    expect(S().call.stalled).toBeFalsy();
-    await until(() => !!S().call.stalled, callManager.JOIN_STALLED_MS + 1_500);
-    expect(S().call.phase).toBe("connecting");
-    answer({ url: "wss://sfu.example", token: "tok" });
-    await joining;
-    expect(S().call).toMatchObject({ phase: "connected", stalled: false });
-  }, 10_000);
 });
