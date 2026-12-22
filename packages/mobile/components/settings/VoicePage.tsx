@@ -16,6 +16,7 @@ import { Text as RNText } from '@/components/Themed';
 import { appAlert } from '@/lib/popups';
 import { vendorBlockOf } from '@/lib/dictation';
 import { showNotice } from '@/lib/undoBar';
+import { readAloudAvailable } from '@/lib/readAloud/available';
 import { useSettingsUser } from './SettingsPages';
 import { SettingsScroll, SettingsGroup, ToggleRow, NavRow, settingsStyles } from './SettingsUI';
 
@@ -75,10 +76,13 @@ export function VoicePage() {
       <SettingsGroup footnote={dictationBlocked ?? 'A mic in the message boxes types what you say.'}>
         <ToggleRow label="Dictation" value={dictation} onValueChange={setDictation} />
       </SettingsGroup>
-      <SettingsGroup>
-        <ToggleRow label="Read aloud" value={readAloud !== null} onValueChange={(v) => setReadAloud(v ? 'on' : 'off')} />
-        <ToggleRow label="Read new replies" value={readAloud === 'auto'} disabled={readAloud === null} onValueChange={(v) => setReadAloud(v ? 'auto' : 'on')} />
-      </SettingsGroup>
+      {/* Where this binary cannot play a clip the switches would do nothing here (they stay for someone who already turned them on). */}
+      {readAloudAvailable() || readAloud !== null ? (
+        <SettingsGroup>
+          <ToggleRow label="Read aloud" value={readAloud !== null} onValueChange={(v) => setReadAloud(v ? 'on' : 'off')} />
+          <ToggleRow label="Read new replies" value={readAloud === 'auto'} disabled={readAloud === null} onValueChange={(v) => setReadAloud(v ? 'auto' : 'on')} />
+        </SettingsGroup>
+      ) : null}
       <SettingsGroup footnote="Stores samples of your voice. Only you see them.">
         <ToggleRow label="Recognize my voice" value={on} onValueChange={flip} />
       </SettingsGroup>

@@ -19,6 +19,8 @@ mock.module('@/components/Themed', () => ({ Text: host('Text') }));
 mock.module('@/components/sessionFormat', () => ({ formatRelativeTime: () => 'now' }));
 mock.module('@/lib/popups', () => ({ appAlert: () => {} }));
 mock.module('@/lib/undoBar', () => ({ showNotice: () => {} }));
+let canPlay = true;
+mock.module('@/lib/readAloud/available', () => ({ readAloudAvailable: () => canPlay }));
 mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false }));
 mock.module('@codecast/web/hooks/useSyncCalls', () => ({ useMyVoiceprint: () => null }));
 mock.module('@codecast/web/components/consequential/roleOnline', () => ({ ledgerLines: () => [] }));
@@ -68,6 +70,7 @@ beforeAll(async () => {
 beforeEach(() => {
   writes.length = 0;
   readWrites.length = 0;
+  canPlay = true;
   storeState = { currentUser: { _id: 'u1', dictation_enabled: true }, teams: [] };
 });
 
@@ -114,4 +117,15 @@ test('Read aloud and Read new replies are two switches: off by default, the seco
   expect(readWrites).toEqual(['on', 'auto', 'on']);
   await TestRenderer.act(async () => { toggle('Read aloud').props.onValueChange(false); });
   expect([readWrites.at(-1), toggle('Read aloud').props.value, toggle('Read new replies').props.value]).toEqual(['off', false, false]);
+});
+
+test('on a binary that cannot play a clip the Read aloud switches are not offered, unless they are already on', async () => {
+  canPlay = false;
+  const m = await mount();
+  const toggles = () => m.r.root.findAll((n) => n.type === ('ToggleRow' as any)).map((n) => n.props.label);
+  expect(toggles()).not.toContain('Read aloud');
+  expect(toggles()).not.toContain('Read new replies');
+  // Someone who turned it on before can still turn it off.
+  await TestRenderer.act(async () => setStore({ currentUser: { _id: 'u1', dictation_enabled: true, read_aloud: 'on' } }));
+  expect(toggles()).toContain('Read aloud');
 });
