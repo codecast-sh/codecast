@@ -608,8 +608,15 @@ describe("a pooled copy never prints the address its owner hides", () => {
     expect(rows[0].name).toBe("shared by Mia (ab12cd)");
   });
 
-  test("a name that is not built from the address stays, and an address kept by its person is untouched", () => {
-    expect(poolShown({ ...copy, name: "pool-teammate" })).toEqual({ name: "pool-teammate", email: undefined });
+  test("a copy whose sharer shows the login reads as it did, in the report and in the account rows", () => {
+    const shown = { ...copy, pool_hidden: false };
+    expect(renderUsageReport(buildUsageReport([shown], now, null), colors)).toContain("pool-mia.cole");
+    expect(buildAccountUsage([shown], now)[0].name).toBe("pool-mia.cole");
+  });
+
+  test("the server's label stands for a hidden copy, and a copy whose sharer shows the login is untouched", () => {
+    expect(poolShown({ ...copy, pool_hidden: true, pool_label: "pool-mia-ab12cd" })).toEqual({ name: "pool-mia-ab12cd", email: undefined });
+    expect(poolShown({ ...copy, pool_hidden: false })).toEqual({ name: "pool-mia.cole", email: "mia.cole@example.dev" });
     expect(poolShown({ name: "work", email: "w@x.com" })).toEqual({ name: "work", email: "w@x.com" });
     expect(poolShown({ ...copy, pool_contributor: "mia@example.dev" }).name).toBe("shared by a teammate (ab12cd)");
   });

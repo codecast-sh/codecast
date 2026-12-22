@@ -1594,7 +1594,7 @@ export const listSlackPeople = query({
         .withIndex("by_workspace_user", (q: any) => q.eq("workspace_id", install.workspace_id))
         .collect());
     }
-    const people = [], hiding = await hiddenAmong(ctx, await teamRoster(ctx, args.team_id), userId, rows.filter((r) => !r.codecast_user_id).map((r) => r.email).filter((x: unknown): x is string => !!x));
+    const people = [], hiding = await hiddenAmong(ctx, await teamRoster(ctx, args.team_id), userId, rows.filter((r) => !r.is_bot && !r.deleted && !r.codecast_user_id).map((r) => r.email).filter((x: unknown): x is string => !!x));
     for (const r of rows.filter((x) => !x.is_bot && !x.deleted)) {
       const teammate = r.codecast_user_id ? await ctx.db.get(r.codecast_user_id) : null;
       people.push({
