@@ -78,6 +78,8 @@ describe("item 4: only temporary tombstones are listed", () => {
     await sweep(w.t);
     expect(await convOf(w.t, conv)).toBeNull();
     expect((await allPages(w, 500)).deleted.map((d) => d.session_id)).toEqual(["real-held"]);
+    // Not hidden by the list: the purge never wrote a row for the held id at all.
+    expect((await w.t.run((ctx: any) => ctx.db.query("deleted_sessions").collect())).map((r: any) => r.session_id)).toEqual(["real-held"]);
     expect(await convOf(w.t, ordinary)).not.toBeNull();
   });
 
@@ -93,6 +95,7 @@ describe("item 4: only temporary tombstones are listed", () => {
     await sweep(w.t);
     expect(await convOf(w.t, conv)).toBeNull();
     expect((await allPages(w, 500)).deleted.map((d) => d.session_id)).toEqual(["real-crowd"]);
+    expect((await w.t.run((ctx: any) => ctx.db.query("deleted_sessions").collect())).map((r: any) => r.session_id)).toEqual(["real-crowd"]);
   });
 
   test("listing leaves out an id an ordinary conversation of the person holds now, whatever wrote the tombstone", async () => {

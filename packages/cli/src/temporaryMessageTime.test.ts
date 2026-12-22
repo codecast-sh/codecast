@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { execFileSync } from "./proc.js";
 import { TAIL_BYTES, lastWorkTime, type TranscriptKind } from "./temporaryMessageTime.js";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-message-time-"));
@@ -119,6 +120,11 @@ describe("a row that cannot be read or dated makes the file's modified time coun
     expect(lastWorkTime(path.join(scratch, "missing.jsonl"), "claude", MTIME)).toBe(MTIME);
     fs.mkdirSync(file);
     expect(lastWorkTime(file, "codex", MTIME)).toBe(MTIME);
+  });
+
+  test("a named pipe does not hang the read, and a folder is judged by its time", () => {
+    execFileSync("mkfifo", [file]);
+    expect(lastWorkTime(file, "claude", MTIME)).toBe(MTIME);
   });
 
   test("a symlink is not followed", () => {

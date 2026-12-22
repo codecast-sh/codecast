@@ -166,7 +166,7 @@ describe("symlinks are never followed", () => {
     const file = put(path.join(world.outside, "x.jsonl"), "keep\n");
     for (const id of ["../elsewhere/x", "a/b", "..", "a..b", "", `${ID}\0`]) {
       expect(isSafeSessionId(id)).toBe(false);
-      expect(await remove(id)).toEqual([expect.objectContaining({ action: "refused" })]);
+      expect(await remove(id)).toEqual([expect.objectContaining({ action: "refused", reason: "the id is not a plain file name" })]);
     }
     expect(fs.existsSync(file)).toBe(true);
   });
@@ -229,6 +229,45 @@ describe.skipIf(asRoot)("a folder that exists and cannot be read is busy, never 
 
   test("a Codex home that is not there is nothing", async () => {
     expect(await remove(ID, { codexHome: () => path.join(world.outside, "no-codex") })).toEqual([]);
+  });
+
+  test("a transcript inside a folder that cannot be read is busy when removeFile meets it", async () => {
+    const t = transcript();
+    const ctx = { now: Date.now(), cutoff: { after: Date.now() - 3_600_000, estimated: false }, sessionId: ID, isHeld: async () => false, isRunning: () => false };
+    const out = await locked([path.dirname(t)], () => removeFile(world.claude, t, "claude", ctx));
+    expect(out).toEqual(expect.objectContaining({ action: "busy", reason: expect.stringContaining("cannot be inspected") }));
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("a folder that closes while lsof runs keeps the file: the second look cannot read it", async () => {
+    const t = transcript();
+    const out = await remove(ID, { isHeld: async (file) => { fs.chmodSync(path.dirname(file), 0o000); return false; } }).finally(() => fs.chmodSync(path.dirname(t), 0o700));
+    expect(out).toEqual([expect.objectContaining({ agent: "claude", action: "busy" })]);
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("a file the unlink cannot remove is left, and the outcome says so", async () => {
+    const t = transcript();
+    const dir = path.dirname(t);
+    fs.chmodSync(dir, 0o500);
+    try {
+      expect(await remove(ID)).toEqual([expect.objectContaining({ agent: "claude", action: "left", reason: expect.stringContaining("EACCES") })]);
+    } finally { fs.chmodSync(dir, 0o700); }
+    expect(fs.existsSync(t)).toBe(true);
+  });
+
+  test("an agent root behind a folder that cannot be read is busy: the lookup cannot say there is nothing", async () => {
+    const parent = path.join(world.outside, "locked-parent");
+    fs.mkdirSync(path.join(parent, ".claude"), { recursive: true });
+    expect(await locked([parent], () => remove(ID, { claudeConfigDirs: () => [path.join(parent, ".claude")] }))).toEqual([BUSY("claude")]);
+  });
+
+  test("a Codex home behind a folder that cannot be read is busy", async () => {
+    const parent = path.join(world.outside, "locked-home");
+    fs.mkdirSync(path.join(parent, ".codex", "sessions"), { recursive: true });
+    const out = await locked([parent], () => remove(ID, { codexHome: () => path.join(parent, ".codex") }));
+    expect(out.length).toBeGreaterThan(0);
+    for (const o of out) expect(o).toEqual(BUSY("codex"));
   });
 
   test("one unreadable folder does not stop the rest: the readable transcript still goes", async () => {

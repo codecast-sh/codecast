@@ -190,6 +190,18 @@ describe("the daemon cleanup", () => {
     expect(fs.existsSync(file)).toBe(false);
   });
 
+  test("a list that never ends is not read as a finished one: nothing is pruned and no file goes", async () => {
+    const file = transcript(DELETED);
+    applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER }] });
+    let pages = 0;
+    const endless = setup(async () => { pages++; return { expired: [], deleted: [], next: JSON.stringify({ source: "deleted", cursor: `p${pages}` }) } as Page; });
+    expect(await runTemporaryCleanup(endless.deps)).toEqual({ refreshed: false, deleted: 0, left: 0, waiting: 0 });
+    expect(pages).toBeGreaterThan(100);
+    expect(isDeletedTombstone(DELETED)).toBe(true);
+    expect(fs.existsSync(file)).toBe(true);
+    expect(endless.lines.some((l) => l.includes("did not end"))).toBe(true);
+  });
+
   test("an id the server stopped listing (an ordinary session took it) is not touched, and its transcript syncs again", async () => {
     const file = transcript(DELETED);
     applyServerTombstones({ deleted: [{ session_id: DELETED, deleted_at: 98, expired_at: EXPIRED_AFTER }] });
