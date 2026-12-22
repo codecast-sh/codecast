@@ -36,6 +36,7 @@ import { cursorPassBoundary, readCodexSessionMetaHeadAsync, readCompleteLines, r
 export { sessionMetaHeadCut, readCodexSessionMetaHeadAsync } from "./transcriptWindow.js";
 export { readCompleteLines, readCompleteLinesSync, cursorPassBoundary, type PassBoundary, type ReadWindowOpts } from "./transcriptWindow.js";
 import { registerAppServerSpawnTracking, TmuxSpawnRegistry } from "./tmuxSpawns.js";
+import type { CachedProcessInfo, ClaudeSessionInfo } from "./sessionProcessInfo.js";
 import { countTrackedFleet, type FleetCounts } from "./fleetCounts.js";
 import { deadTranscriptBeats, strikeUnknownBeats } from "./heartbeatMembership.js";
 import * as fs from "fs";
@@ -10581,7 +10582,7 @@ function saveConversationCache(cache: ConversationCache): void {
     const stat = fs.statSync(cacheFile);
     conversationCacheMemo = { data: cache, mtimeMs: stat.mtimeMs, size: stat.size };
     // Sessions the cache gains belong to their conversation's server: pinned now, nothing on a single-server machine (servers/boot.ts).
-    void import("./servers/boot.js").then((m) => m.pinCachedSessions(cache)).catch(() => {}); void import("./provenLinks.js").then((m) => m.dropMovedLinks(cache)).catch(() => {});
+    void import("./servers/boot.js").then((m) => m.pinCachedSessions(cache)).catch(() => {});
   } catch {
     conversationCacheMemo = null;
   }
@@ -14712,7 +14713,8 @@ async function matchStartedStub(client: AgentClientId, sessionId: string, projec
   if (entries.length === 0) return null;
   const assigned = matchStartedConversation(entries, { sessionId });
   if (assigned) {
-    log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${assigned.slice(0, 12)} via assigned session id`); void import("./provenLinks.js").then((m) => m.recordProvenLink(sessionId, assigned)).catch(() => {}); // the daemon assigned the id
+    log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${assigned.slice(0, 12)} via assigned session id`);
+    void import("./provenLinks.js").then((m) => m.recordProvenLink(sessionId, assigned)).catch(() => {}); // the daemon assigned the id
     return { conversationId: assigned };
   }
   const proc = await findSessionProcess(sessionId, client).catch(() => null);
@@ -14729,7 +14731,9 @@ async function matchStartedStub(client: AgentClientId, sessionId: string, projec
   }
   const conversationId = matchStartedConversation(entries, { sessionId: client === "claude" ? sessionId : undefined, tmuxSessionName, projectPath: proc ? null : projectPath });
   if (!conversationId) return null;
-  log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${conversationId.slice(0, 12)} via ${tmuxSessionName ? `tmux ${tmuxSessionName}` : "projectPath fallback"}`); if (tmuxSessionName && !proc?.byFolder) void import("./provenLinks.js").then((m) => m.recordProvenLink(sessionId, conversationId)).catch(() => {}); // the agent runs in the pane this daemon opened for the conversation (a match by folder and start time is no proof)
+  log(`Matched ${client} session ${sessionId.slice(0, 8)} to conversation ${conversationId.slice(0, 12)} via ${tmuxSessionName ? `tmux ${tmuxSessionName}` : "projectPath fallback"}`);
+  // The agent runs in the pane this daemon opened for the conversation (a match by folder and start time is no proof).
+  if (tmuxSessionName && !proc?.byFolder) void import("./provenLinks.js").then((m) => m.recordProvenLink(sessionId, conversationId)).catch(() => {});
   return { conversationId };
 }
 
@@ -15053,13 +15057,6 @@ function getReconnectDelay(): number {
 
 function resetReconnectDelay(): void {
   reconnectAttempt = 0;
-}
-
-interface ClaudeSessionInfo {
-  pid: number;
-  tty: string;
-  sessionId: string;
-  termProgram?: string; byFolder?: boolean; // byFolder: found by its folder and start time, which is a guess
 }
 
 function normalizeTty(tty: string): string {
@@ -24949,18 +24946,6 @@ const subagentDescriptions = new Map<string, string>();
 // Track tmux sessions spawned by known parent sessions: tmuxSessionName -> parentConversationId
 const tmuxSpawnRegistry = new TmuxSpawnRegistry(path.join(CONFIG_DIR, "tmux-spawns.json"));
 
-interface CachedProcessInfo {
-  pid: number;
-  tty: string;
-  tmuxTarget?: string;
-  termProgram?: string; byFolder?: boolean;
-  lastVerified: number;
-  // When this mapping was FILLED (not last revalidated): the reference point a
-  // newer hook-written registry registration supersedes (see
-  // registrySupersedesCachedPid — the stale-pid self-heal).
-  filledAt: number;
-}
-
 const sessionProcessCache = new Map<string, CachedProcessInfo>();
 const PROCESS_CACHE_TTL_MS = 30_000;
 
@@ -25021,7 +25006,8 @@ export function cacheSessionProcess(sessionId: string, info: ClaudeSessionInfo, 
     pid: info.pid,
     tty: info.tty,
     tmuxTarget,
-    termProgram, byFolder: info.byFolder ?? (prior?.pid === info.pid ? prior.byFolder : undefined),
+    termProgram,
+    byFolder: info.byFolder ?? (prior?.pid === info.pid ? prior.byFolder : undefined),
     lastVerified: Date.now(),
     filledAt: Date.now(),
   });
