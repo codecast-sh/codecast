@@ -76,28 +76,40 @@ export function noteHeartbeat(reply: unknown, queueFile: string): boolean {
  * What `cast start`, `cast restart` and first-run onboarding do with the shell's CODECAST_TELEMETRY_DISABLED: save it in
  * the state file as `telemetryEnvDisabled` (the daemon's own environment may never hold it), or remove the field when
  * it is not set there. No other command calls this, and a heartbeat never touches the field. Turning it on also removes
- * `queueFile`, the persisted upload queue, and returns true so the caller can say so: lines logged before are not sent
- * after it. Best effort, like every state write.
+ * `queueFile`, the persisted upload queue: lines logged before are not sent after it. Returns which way the saved choice
+ * flipped ("on" for uploads off, "off" for uploads back on), or null when it did not, so the caller can say so.
+ * Best effort, like every state write.
  */
-export function saveEnvChoice(queueFile: string, env: NodeJS.ProcessEnv = process.env): boolean {
+export function saveEnvChoice(queueFile: string, env: NodeJS.ProcessEnv = process.env): "on" | "off" | null {
   const file = stateFile();
   const state = readState(file);
   const was = state.telemetryEnvDisabled === true;
   const now = envDisablesTelemetry(env);
-  if (now === was) return false;
+  if (now === was) return null;
   if (now) state.telemetryEnvDisabled = true;
   else delete state.telemetryEnvDisabled;
   try {
     fs.writeFileSync(file, JSON.stringify(state, null, 2), { mode: 0o600 });
   } catch {
-    return false;
+    return null;
   }
   memo = { file, at: Date.now(), stored: storedOff(state) };
-  if (!now) return false;
+  if (!now) return "off";
   try {
     fs.rmSync(queueFile, { force: true });
   } catch {}
-  return true;
+  return "on";
+}
+
+const ENV_CHOICE_NOTICE = {
+  on: "Log uploads are now off because CODECAST_TELEMETRY_DISABLED is set. Unset it and run cast restart to turn them back on.",
+  off: "Log uploads are back on because CODECAST_TELEMETRY_DISABLED is not set in this shell. To keep them off, export CODECAST_TELEMETRY_DISABLED=1 and run cast restart.",
+};
+
+/** Saves the shell's choice and prints one line when it flipped, so a restart from another shell never changes it silently. */
+export function saveEnvChoiceAndSay(queueFile: string, env: NodeJS.ProcessEnv = process.env, say: (line: string) => void = console.log): void {
+  const change = saveEnvChoice(queueFile, env);
+  if (change) say(ENV_CHOICE_NOTICE[change]);
 }
 
 export interface CliLogExtras {

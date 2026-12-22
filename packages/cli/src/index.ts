@@ -1070,10 +1070,11 @@ function ensureDaemonRunning(): void {
 }
 
 // A launchd or systemd daemon never sees this shell's CODECAST_TELEMETRY_DISABLED, so the commands that start it (cast start,
-// cast restart, first-run onboarding) save the choice in daemon.state for the daemon to read. No other command writes it.
+// cast restart, first-run onboarding) save the choice in daemon.state for the daemon to read, and say so when it flips.
+// No other command writes it.
 async function saveTelemetryEnvChoice(): Promise<void> {
   try {
-    (await import("./telemetrySwitch.js")).saveEnvChoice(path.join(CONFIG_DIR, "log-queue.json"));
+    (await import("./telemetrySwitch.js")).saveEnvChoiceAndSay(path.join(CONFIG_DIR, "log-queue.json"));
   } catch {}
 }
 
