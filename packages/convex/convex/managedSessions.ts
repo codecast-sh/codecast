@@ -1,6 +1,7 @@
 import { mutation, query, internalMutation, type MutationCtx } from "./functions";
 import { advanceReapWatermark, reapFrom, REAP_WATERMARK_KEY } from "./lib/reapWatermark";
 import { reapableRows } from "./lib/temporaryHold";
+import { setConversationSessionId } from "./lib/accessKeys";
 import { noteWriteCause } from "./lifecycleEvents";
 import { releaseQueuedRows } from "./pendingMessageWrites";
 import { v } from "convex/values";
@@ -366,9 +367,7 @@ export const updateManagedSessionId = mutation({
     if (session.conversation_id) {
       const conversation = await ctx.db.get(session.conversation_id);
       if (conversation && conversation.user_id.toString() === authUserId.toString() && conversation.session_id !== args.new_session_id) {
-        await ctx.db.patch(session.conversation_id, {
-          session_id: args.new_session_id,
-        });
+        await setConversationSessionId(ctx, conversation, args.new_session_id);
       }
     }
 

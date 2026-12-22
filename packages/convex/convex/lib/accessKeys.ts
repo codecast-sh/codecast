@@ -336,6 +336,24 @@ export async function dropDeadHeldRows(ctx: Ctx, conversationId: unknown, now: n
 }
 const DEAD_ROW_MS = 60 * 60 * 1000;
 
+/** A conversation takes another session id (a web or phone start's stub, then the daemon's real one, then a resume's): its temporary row
+ *  remembers the id it leaves, so the tombstone covers every id the session had and not only the first and the last. The row's own
+ *  `session_id` is the first, and the one the expiry stamps is the last. */
+export async function rememberSessionId(ctx: { db: any }, conversationId: unknown, leaving: string | undefined, arriving: string): Promise<void> {
+  if (!leaving || leaving === arriving) return;
+  const row = await temporaryRowOf(ctx, conversationId);
+  if (!row || row.never_temporary || row.phase === "permanent") return;
+  const earlier: string[] = row.earlier_session_ids ?? [];
+  if (leaving === row.session_id || earlier.includes(leaving)) return;
+  await ctx.db.patch(row._id, { earlier_session_ids: [...earlier, leaving] });
+}
+
+/** Give a conversation a new session id and keep its temporary row's list of earlier ones. */
+export async function setConversationSessionId(ctx: { db: any }, conversation: { _id: unknown; session_id?: string }, sessionId: string): Promise<void> {
+  await ctx.db.patch(conversation._id, { session_id: sessionId });
+  await rememberSessionId(ctx, conversation._id, conversation.session_id, sessionId);
+}
+
 /** A chat line that names a session: its mentions, the session that wrote it, the one it gives context from, a fork it
  *  started, or one it binds. Each such session stops being temporary. */
 export async function makePermanentFromChat(ctx: Ctx, row: { mentions?: unknown[]; origin_session_id?: unknown; context_session_id?: unknown; fork_conversation_id?: unknown; bound_session_id?: unknown }): Promise<void> {

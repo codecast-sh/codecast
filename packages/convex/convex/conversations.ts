@@ -125,7 +125,7 @@ import {
 import { sharingRulesFor } from "./lib/sharingRules";
 export { attachSenderIdentities, conversationAuthorForAccess };
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
-import { activeTeamMembershipFor, canAccessConversation, isExpiredTemporary } from "./lib/access";
+import { activeTeamMembershipFor, canAccessConversation, isExpiredTemporary, rememberSessionId } from "./lib/access";
 import { placement as linkPlacement } from "./lib/repoLinkPlacement";
 import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
@@ -13650,10 +13650,9 @@ export const updateSessionId = mutation({
     } else {
       await ctx.db.patch(args.conversation_id, patch);
     }
-    // A stable-context record posted under the REAL agent session id before
-    // this rebind (web-started sessions briefly carry the client stub id)
-    // is waiting in the spool — attach it now.
+    // A stable-context record posted under the real session id before this rebind (a web start carries a stub id) waits in the spool: attach it now.
     await consumeStableContextSpool(ctx, userId, args.session_id, args.conversation_id);
+    await rememberSessionId(ctx, args.conversation_id, conv.session_id, args.session_id);
     return { updated: true };
   },
 });
