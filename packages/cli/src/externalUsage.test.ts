@@ -81,12 +81,20 @@ describe("parseUsageSourceResponse", () => {
     for (const p of [0, 100, 99.99]) expect(parseUsageSourceResponse(body([{ id: "a", label: "x", windows: [win("session", p)] }]), now).ok).toBe(true);
   });
 
-  test("a reset must be ISO 8601 with an offset, not long past and not absurdly far ahead", () => {
-    const bad = ["2026-12-22T15:00:00", "2026-12-22", "1766000000", 1766000000000, "tomorrow", "2026-13-40T00:00:00Z", "2026-12-20T00:00:00Z", "2030-01-01T00:00:00Z", "", true];
+  test("a reset must be ISO 8601 with an offset and not absurdly far ahead", () => {
+    const bad = ["2026-12-22T15:00:00", "2026-12-22", "1766000000", 1766000000000, "tomorrow", "2026-13-40T00:00:00Z", "2030-01-01T00:00:00Z", "", true];
     for (const r of bad) expect(reason(body([{ id: "a", label: "x", windows: [win("session", 1, r)] }]))).toContain("bad resets_at");
-    // a reset a little in the past is a window that just rolled: the row logic handles it
-    expect(parseUsageSourceResponse(body([{ id: "a", label: "x", windows: [win("session", 1, new Date(now - H).toISOString())] }]), now).ok).toBe(true);
     expect(parseUsageSourceResponse(body([{ id: "a", label: "x", windows: [win("monthly", 1, "2027-01-20T00:00:00.000Z")] }]), now).ok).toBe(true);
+  });
+
+  test("an account with a window that had already reset is kept as stale, with no window and no percent", () => {
+    for (const at of [new Date(now - H).toISOString(), new Date(now - 10 * 24 * H).toISOString(), new Date(now).toISOString()]) {
+      const r = parseUsageSourceResponse(body([{ id: "a", label: "x", windows: [win("weekly", 100, at)] }, { id: "b", label: "y", windows: [win("session", 5, new Date(now + H).toISOString())] }]), now);
+      expect(r).toEqual({ ok: true, accounts: [{ id: "a", label: "x", stale: true }, { id: "b", label: "y", session: { percent: 5, resets_at: now + H } }] });
+    }
+    // one stale window spoils the account, even beside a live one
+    const mixed = parseUsageSourceResponse(body([{ id: "a", label: "x", windows: [win("session", 5, new Date(now + H).toISOString()), win("weekly", 100, new Date(now - H).toISOString())] }]), now);
+    expect(mixed).toEqual({ ok: true, accounts: [{ id: "a", label: "x", stale: true }] });
   });
 
   test("an unknown field or kind anywhere is unknown, and a refusal never repeats a value from the answer", () => {

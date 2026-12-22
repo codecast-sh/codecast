@@ -18,7 +18,9 @@
 // The answer, `{ "version": 1, "accounts": [{ "id", "label", "windows": [{ "kind", "percent", "resets_at" }] }] }`:
 // `kind` is "session", "weekly" or "monthly" (once each per account), `percent`
 // a number from 0 to 100, `resets_at` an ISO 8601 time with its offset (or left
-// out). Any other field, anywhere, makes the reading unknown.
+// out). Any other field, anywhere, makes the reading unknown. An account with a
+// window whose reset is not after the moment of the read is a source serving an
+// old answer: that account is kept as stale and shows as unknown.
 
 import * as fs from "fs";
 import * as path from "path";
@@ -34,13 +36,17 @@ const MAX_REDIRECTS = 3;
 export const MAX_ACCOUNTS = 20;
 export const MAX_LABEL_LENGTH = 80;
 export const MAX_ID_LENGTH = 64;
-/** A reset further back than this is not a window this reading describes (the daemon's own clock may differ a little). */
-const RESET_PAST_MS = 24 * 60 * 60 * 1000;
 const RESET_FUTURE_MS = 400 * 24 * 60 * 60 * 1000;
 
 export interface ExternalAccount {
   id: string;
   label: string;
+  /**
+   * One of its windows had already reset when the source was read, so the source
+   * is serving an old answer (a cache of its own). No window is kept: the
+   * percent was for a period that is over, and nothing here may read it as 0%.
+   */
+  stale?: true;
   session?: GatewayWindow;
   weekly?: GatewayWindow;
   monthly?: GatewayWindow;
@@ -89,6 +95,7 @@ export function parseUsageSourceResponse(body: unknown, now: number): ParsedSour
     if (typeof a.label !== "string" || !a.label.trim() || a.label.length > MAX_LABEL_LENGTH || UNSAFE_TEXT.test(a.label)) return bad(`${at} has a bad label`);
     if (!Array.isArray(a.windows) || !a.windows.length || a.windows.length > KINDS.length) return bad(`${at} has a bad windows list`);
     const account: ExternalAccount = { id: a.id, label: a.label.trim() };
+    let staleWindow = false;
     for (const [j, w] of a.windows.entries()) {
       const wat = `${at}.windows[${j}]`;
       if (!isObject(w)) return bad(`${wat} is not an object`);
@@ -100,12 +107,14 @@ export function parseUsageSourceResponse(body: unknown, now: number): ParsedSour
       let resets_at: number | undefined;
       if (w.resets_at !== undefined && w.resets_at !== null) {
         const t = typeof w.resets_at === "string" && ISO_WITH_OFFSET.test(w.resets_at) ? Date.parse(w.resets_at) : NaN;
-        if (!Number.isFinite(t) || t < now - RESET_PAST_MS || t > now + RESET_FUTURE_MS) return bad(`${wat} has a bad resets_at`);
+        if (!Number.isFinite(t) || t > now + RESET_FUTURE_MS) return bad(`${wat} has a bad resets_at`);
         resets_at = t;
       }
+      // A window that was over when it was read describes no period we can measure.
+      if (resets_at !== undefined && resets_at <= now) staleWindow = true;
       account[kind] = { percent: round2(w.percent), ...(resets_at !== undefined ? { resets_at } : {}) };
     }
-    accounts.push(account);
+    accounts.push(staleWindow ? { id: account.id, label: account.label, stale: true } : account);
   }
   return { ok: true, accounts };
 }
