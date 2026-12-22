@@ -240,7 +240,8 @@ const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boo
  *  ct-97881 replaced two files with one and was refused). A stale tree drops main's new files the same way, but it
  *  sets main's other recent changes back with them. So a deletion passes as the change's own when the branch's own
  *  commits, from where `head` left `onto`, deleted the file and the landing sets nothing else back. A file set back to
- *  before a commit the branch's own commits revert (branchReverts) is the branch's own too. */
+ *  before a commit the branch's own commits revert (branchReverts) is the branch's own too, and so is a generated
+ *  Convex api that only lost the lines of modules the branch deleted (ownApiFiles). */
 export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: string, opts: { head?: string; depth?: number; most?: number } = {}): Array<{ file: string; commit: string }> {
   const { head = landing, depth = 8, most = 5 } = opts;
   const git = (...args: string[]) => exec("git", args, cwd);
@@ -260,8 +261,10 @@ export function undoneChanges(exec: Exec, cwd: string, onto: string, landing: st
     if (commit) (mine ? setBack : dropped).push({ file, commit: reverted.has(commit) ? changes[0] : commit });
     if (setBack.length >= most) break;
   }
-  if (setBack.length || !dropped.length) return [...setBack, ...dropped].slice(0, most);
+  if (!setBack.length && !dropped.length) return [];
   const deleted = branchDeletions(git, onto, head);
+  const own = ownApiFiles(git, onto, landing, setBack.map((s) => s.file), deleted);
+  if (setBack.some((s) => !own.has(s.file))) return [...setBack, ...dropped].slice(0, most);
   return dropped.filter((d) => !deleted.has(d.file)).slice(0, most);
 }
 
@@ -281,6 +284,34 @@ function branchDeletions(git: (...args: string[]) => ReturnType<Exec>, onto: str
   const base = git("merge-base", onto, head).stdout.trim();
   if (!base) return new Set();
   return new Set(lines(git("log", "--format=", "--name-only", "--no-renames", "--diff-filter=D", `${base}..${head}`).stdout));
+}
+
+const CONVEX_API = /(^|\/)_generated\/api\.d\.ts$/;
+
+/** Those of `files` that are Convex's generated `api.d.ts` and differ from `onto` only by the lines of modules the
+ *  branch deleted: deleting a module that landed recently returns the file to its exact earlier content (ct-116574).
+ *
+ *  A branch squashed over a stale tree also reads as deleting what main added since, so none counts unless the tree
+ *  is shown to hold main as of the newest file the landing deletes: something main changed in the commit that added
+ *  that file, or after it, is still as main has it. */
+function ownApiFiles(git: (...args: string[]) => ReturnType<Exec>, onto: string, landing: string, files: string[], deleted: Set<string>): Set<string> {
+  const apis = files.filter((f) => CONVEX_API.test(f));
+  if (!apis.length) return new Set();
+  const changed = (from: string, to: string, ...only: string[]) => lines(git("diff", "--name-only", "--no-renames", ...only, from, to).stdout);
+  const gone = changed(onto, landing, "--diff-filter=D");
+  if (!gone.length || gone.some((f) => !deleted.has(f))) return new Set();
+  const added = git("log", "--format=%H", "-n", "1", "--no-renames", "--diff-filter=A", onto, "--", ...gone.map((f) => `:(top,literal)${f}`)).stdout.trim();
+  const landed = new Set(changed(onto, landing));
+  if (!added || !changed(`${added}^`, onto).some((f) => !landed.has(f))) return new Set();
+  return new Set(apis.filter((f) => git("show", `${landing}:${f}`).stdout === withoutModules(git("show", `${onto}:${f}`).stdout, f, gone)));
+}
+
+/** A generated Convex api (`text`, at `file`) without the import and the entry of each module in `gone`. */
+function withoutModules(text: string, file: string, gone: string[]): string {
+  const root = file.replace(CONVEX_API, "$1");
+  const modules = new Set(gone.map((f) => f.replace(/\.[jt]sx?$/, "")));
+  const names = new Set([...text.matchAll(/^import type \* as (\w+) from "\.\.\/(.+)\.js";$/gm)].filter((m) => modules.has(root + m[2])).map((m) => m[1]));
+  return text.split("\n").filter((l) => !names.has(/^import type \* as (\w+) from |^  \S+: typeof (\w+);$/.exec(l)?.slice(1).find(Boolean) ?? "")).join("\n");
 }
 
 const undoneReason = (branch: string, into: string, undone: Array<{ file: string; commit: string }>) =>
