@@ -1,8 +1,9 @@
 // Blocks a machine wrote inside an agent's reply (thinking, tool calls and
 // their output) are never said and never sent to the voice. They are removed
-// from the whole message before it is cut to length, one that never closes
-// takes everything after it, and a reply that only mentions a tag in code
-// keeps the rest of its prose.
+// from the whole message before it is cut to length, and one that never closes
+// takes everything after it. A reply that only mentions a tag in code is not
+// an exception: it loses the words from the tag to its closer (or the rest of
+// the reply), and the voice says so.
 import { describe, expect, test } from "bun:test";
 import { MACHINE_BLOCK_NAMES, READ_ALOUD_CUT_NOTE, READ_ALOUD_INPUT_MAX, speakableText } from "./readAloud";
 

@@ -30,7 +30,7 @@ describe("leaks found by the review", () => {
   for (const row of REVIEW_ROWS) {
     test(row.name, () => {
       expect(speakableText(row.text)).toBe(row.said);
-      expect(stripMachineBlocks(row.text)).not.toContain(SECRET);
+      expect(speakableText(row.text)).not.toContain(SECRET);
     });
   }
 
