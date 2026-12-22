@@ -14,32 +14,49 @@ const S = "ZEBRA";
 const F = "```";
 const CLOSERS = ["</think>", "</tool_result>", "<|end|>", "<|call|>", "<|return|>", "<tool_call|>", "<channel|>", "◁/think▷", "[/THINK]", "</｜DSML｜parameter>", "<|END_THINKING|>", "<|end_of_thought|>", "<｜tool▁calls▁end｜>", "<|/tool_call|>", "<ctrl95>", "</function>", "&lt;/think&gt;"];
 
+// A closer in a fence is a mention only as a string (a quote or a backtick before it, a quote, a backtick or a backslash after it). A bare one cannot be told from the closer a reasoning ended with when it left a fence open, so nothing is read and the voice says so.
+const Q = (c: string) => `const s = "${c}";`;
+
 describe("a closer in code is a mention", () => {
-  test("a fence that holds one, prose, then a fence with a command: the prose is read, the command is not", () => {
-    expect(speakableText(`${F}\n</think>\n${F}\n\nThen run it.\n\n${F}sh\nexport DB_PASSWORD=${S}\n${F}\n`)).toBe("Then run it.");
+  test("a fence that holds one as a string, prose, then a fence with a command: the prose is read, the command is not", () => {
+    expect(speakableText(`${F}\n${Q("</think>")}\n${F}\n\nThen run it.\n\n${F}sh\nexport DB_PASSWORD=${S}\n${F}\n`)).toBe("Then run it.");
   });
   test("a span that holds one, then a second span with a command", () => {
     const cmd = "curl -H 'X-Trace: ZEBRA1234' https://api.example.com/v1/things -d '{\"a\":1}'";
     expect(speakableText(`Close with \`</think>\` then run \`${cmd}\` now.`)).toBe("Close with then run now.");
     expect(speakableText("Use ``</think>`` here.")).toBe("Use here.");
   });
-  test("a fence that holds only one, then prose: the prose is read", () => {
-    expect(speakableText(`${F}\n</think>\n${F}\n\nProse after.`)).toBe("Prose after.");
-    expect(speakableText(`${F}\n[/THINK]\n${F}\n\nAfter the block.`)).toBe("After the block.");
+  test("a fence that holds only one as a string, then prose: the prose is read", () => {
+    expect(speakableText(`${F}\n${Q("</think>")}\n${F}\n\nProse after.`)).toBe("Prose after.");
+    expect(speakableText(`${F}\n'[/THINK]'\n${F}\n\nAfter the block.`)).toBe("After the block.");
   });
-  test("every form of closer, in a fence and in backticks", () => {
+  test("a bare closer in a fence: nothing before or after it is read, and the voice says so", () => {
+    expect(speakableText(`${F}\n</think>\n${F}\n\nProse after.`)).toBe(CUT);
+    expect(speakableText(`Plan ${S}.\n${F}\nls\n</think>\nRun this: ${F}bash\nnpm i\n${F}\nDone.`)).toBe(START);
+    expect(speakableText(`- [ ] Plan ${S} ${F}\nls\n</think>\n- run ${F}bash\nnpm i\n${F}\nDone.`)).toBe(START);
+  });
+  test("every form of closer, in a fence as a string and in backticks", () => {
     for (const c of CLOSERS) {
-      expect(speakableText(`${F}\n${c}\n${F}\n\nProse after.\n\n${F}\nrun ${S}\n${F}`)).toBe("Prose after.");
+      expect(speakableText(`${F}\n${Q(c)}\n${F}\n\nProse after.\n\n${F}\nrun ${S}\n${F}`)).toBe("Prose after.");
+      expect(speakableText(`${F}\n${c}\n${F}\n\nProse after.\n\n${F}\nrun ${S}\n${F}`)).not.toContain(S);
       expect(speakableText(`Use \`${c}\` first.\n\nThen \`a\` is done.`)).not.toContain(START);
       expect(speakableText(`Use \`${c}\` first. Then done.`)).toBe("Use first. Then done.");
     }
   });
   test("a ~~~ fence, a longer fence, an indented fence, a fence in a quote and in a list item", () => {
-    expect(speakableText(`~~~\n</think>\n~~~\n\nProse after.\n\n${F}\ncmd ${S}\n${F}`)).toBe("Prose after.");
-    expect(speakableText(`${"`".repeat(4)}\n</think>\n${"`".repeat(4)}\n\nProse after.`)).toBe("Prose after.");
-    expect(speakableText(`1. item\n\n   ${F}\n   </think>\n   ${F}\n\nProse after.`)).toBe("1. item.\nProse after.");
-    expect(speakableText(`> ${F}\n> </think>\n> ${F}\n\nProse after.`)).toBe("Prose after.");
-    expect(speakableText(`- item\n  ${F}\n  [/THINK]\n  ${F}\n- next`)).toBe("item.\nnext.");
+    expect(speakableText(`~~~\n${Q("</think>")}\n~~~\n\nProse after.\n\n${F}\ncmd ${S}\n${F}`)).toBe("Prose after.");
+    expect(speakableText(`${"`".repeat(4)}\n${Q("</think>")}\n${"`".repeat(4)}\n\nProse after.`)).toBe("Prose after.");
+    expect(speakableText(`1. item\n\n   ${F}\n   ${Q("</think>")}\n   ${F}\n\nProse after.`)).toBe("1. item.\nProse after.");
+    expect(speakableText(`> ${F}\n> ${Q("</think>")}\n> ${F}\n\nProse after.`)).toBe("Prose after.");
+    expect(speakableText(`- item\n  ${F}\n  '[/THINK]'\n  ${F}\n- next`)).toBe("item.\nnext.");
+  });
+  test("a string is a mention in a fence that never closes too, a bare closer there is not", () => {
+    expect(speakableText(`Use this:\n${F}\n${Q("</think>")}\nmore code`)).toBe(`Use this:`);
+    expect(speakableText(`Plan ${S}\n${F}\nls\n</think>`)).toBe(START);
+  });
+  test("a string with another closer on its line, or two marks side by side, is not a string", () => {
+    expect(speakableText(`Plan ${S}.\n${F}\nx = "</think>" </think>\n${F}\nDone words here.`)).toBe(START);
+    expect(speakableText(`Plan ${S}.\n${F}\nx = "</think></think>"\n${F}\nDone words here.`)).toBe(START);
   });
 });
 
@@ -51,7 +68,7 @@ describe("a closer that is real", () => {
     expect(speakableText(`plan ${S}\n${F}bash\nls ${S}\nmore ${S}\n</think>\nAnswer.`)).toBe(START);
   });
   test("closers in both places at once, and several closers", () => {
-    expect(speakableText(`Mention \`</think>\` here. ${S} reasoning\n${F}\n</think>\n${F}\n</think>\nAnswer.`)).toBe(`${START}\nAnswer.`);
+    expect(speakableText(`Mention \`</think>\` here. ${S} reasoning\n${F}\n"</think>"\n${F}\n</think>\nAnswer.`)).toBe(`${START}\nAnswer.`);
     expect(speakableText(`a ${S} </think> b ${S} </think> c ${S} </think> Answer.`)).toBe(`${START}\nAnswer.`);
   });
   test("in a quote, in a list item, with a stray backtick before it", () => {

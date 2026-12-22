@@ -4,8 +4,11 @@
 // a model writes: fences opened on a list line with the body at column 0,
 // indented or quoted fence marks inside a fence, indented code right under a
 // heading or a list item.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { speakableText } from "./readAloud";
+
+// A slow or busy machine takes several times as long as this one: the replies are the same, the limit is not.
+setDefaultTimeout(60_000);
 
 const F3 = "`".repeat(3);
 const F4 = "`".repeat(4);

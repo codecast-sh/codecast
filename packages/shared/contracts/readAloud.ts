@@ -69,8 +69,25 @@ const PARA_MAX = 1800;
 
 /** A fence opens on a line of its own or on a list item's line ("- ```"), at any indent: models nest them. */
 const FENCE_OPEN = /^((\s*)(?:(?:[-*+]|\d{1,3}[.)])\s+)?)(`{3,}|~{3,})(.*)$/;
-/** A line that ends in a run of backticks and an optional language word: a fence opening after words ("Here it is: ```ts", "- [ ] ```"). */
-const FENCE_AFTER_WORDS = /^(.*?\S)\s*(`{3,})\s*([\w+#.-]*)\s*$/;
+/**
+ * A line that ends in a run of backticks and an optional language word: a fence
+ * opening after words ("Here it is: ```ts", "- [ ] ```"). The words before the
+ * run, and its length. One scan from the end, because a pattern for it takes time
+ * cubic in the line.
+ */
+function fenceAfterWords(line: string): { words: string; len: number } | null {
+  const space = (k: number) => /\s/.test(line[k]!);
+  let e = line.length;
+  while (e > 0 && space(e - 1)) e--;
+  while (e > 0 && /[\w+#.-]/.test(line[e - 1]!)) e--;
+  while (e > 0 && space(e - 1)) e--;
+  let r = e;
+  while (r > 0 && line[r - 1] === "`") r--;
+  if (e - r < 3) return null;
+  let w = r;
+  while (w > 0 && space(w - 1)) w--;
+  return w > 0 ? { words: line.slice(0, w), len: e - r } : null;
+}
 /** What a list marker, a task box or a bullet leaves of the words before a fence. */
 const LEAD_MARK = /^(?:(?:[•◦▪‣·]|[A-Za-z][.)]|[-*+]|\d{1,3}[.)])(?:\s+|$))*(?:\[[ xX]\](?:\s+|$))?/;
 const QUOTE_PREFIX = /^(?:\s{0,3}>\s?)+/;
@@ -80,12 +97,17 @@ const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const HORIZONTAL_RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const SETEXT_UNDERLINE = /^\s{0,3}=+\s*$/;
-const LINK_DEFINITION = /^\s{0,3}\[[^\]]+\]:\s+\S+.*$/;
+/** `[label]: address "title"`: the address looks like one and only a title may follow it, so "[WARNING]: this deletes the table" is a sentence. */
+const LINK_DEFINITION = /^\s{0,3}\[(?!\^)[^\]]+\]:\s+(?:<[^>]*>|\S*[/#]\S*|\S+\.[A-Za-z]{2,6}(?:[?#]\S*)?)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/;
 const LIST_ITEM = /^\s*(?:([-*+])|(\d{1,3})[.)])\s+(.*)$/;
 const TASK_MARK = /^\[[ xX]\]\s+/;
 /** An insight box: its header line carries a run of the rule character, and its closing rule starts a line. */
 const INSIGHT_HEADER = /^\s*`?[★⭐]\s*Insight\b.*─{3,}/;
 const INSIGHT_RULE = /^\s*`?─{5,}/;
+/** A mark in a fence that is a string: the same quote or backtick on both sides, or a backslash after it, with no word character in front of the opening quote (`x`</think>`y` is two spans and a closer). */
+const STRING_MARK = /(?<!\w)(["'`])\u0004(?:\1|\\)/g;
+/** Whether a line in a fence holds a mark that is not a string: a closer the reasoning ended with cannot be told from it. */
+const bareMark = (line: string): boolean => line.replace(STRING_MARK, "").includes(CLOSER_MARK);
 /** A line that starts a fence of any length with any word after it: where code may begin or end. */
 const FENCE_START = /^\s*(?:(?:[-*+]|\d{1,3}[.)])\s+)?(?:`{3,}|~{3,})/;
 
@@ -137,8 +159,12 @@ function cutLong(line: string, max: number): string[] {
     if (span !== -1) {
       if (span.at > at) cut = span.at;
       else {
-        // The span starts the piece and runs past it: it is code, and none of it is read.
-        at = spanCloser(line, span.at, span.len);
+        // The span starts the piece and runs past it: it is code, and none of it is read. A mark in it is not code, and is kept with what follows it.
+        const end = spanCloser(line, span.at, span.len);
+        const mark = line.lastIndexOf(CLOSER_MARK, end - 1);
+        // The mark and the run that closes the span: the odd run says that the words after the mark are not known to be prose.
+        if (mark >= at) pieces.push(CLOSER_MARK + line.slice(end - span.len, end));
+        at = end;
         while (line[at] === " ") at++;
         continue;
       }
@@ -182,7 +208,7 @@ const leading = (s: string) => s.length - s.trimStart().length;
  * the line that closes it, or -1 when none does ahead: such a fence runs to the
  * end of its quote or list item.
  */
-type Fence = { ch: string; len: number; depth: number; listIndent: number; column: number; closer: number; from: number };
+type Fence = { ch: string; len: number; depth: number; listIndent: number; column: number; closer: number };
 
 /** What the closer searches have found out, so a message full of unclosed fences is looked through once. */
 type CloserSearch = { budget: number; missing: Map<string, number> };
@@ -251,7 +277,18 @@ export function speakableText(content: string | null | undefined): string {
   if (cut) {
     const at = text.lastIndexOf("\n", INPUT_MAX);
     const beyond = text.slice(at > INPUT_MAX / 2 ? at : INPUT_MAX);
-    if (beyond.includes(CLOSER_MARK)) lateCloser = beyond.split("\n").some((l) => lastRealMark(l) >= 0);
+    if (beyond.includes(CLOSER_MARK)) {
+      // The same check as the walk's, line by line, with the backtick runs of the paragraph above each.
+      let ticks = 0;
+      for (const l of beyond.split("\n")) {
+        if (!l.trim() || FENCE_START.test(l)) ticks = 0;
+        if (l.includes(CLOSER_MARK) && lastRealMark(l, ticks) >= 0) {
+          lateCloser = true;
+          break;
+        }
+        ticks += l.match(/`+/g)?.length ?? 0;
+      }
+    }
     text = text.slice(0, at > INPUT_MAX / 2 ? at : INPUT_MAX);
   }
   // Each line without its quote markers, and how deep the quote is: a fence
@@ -268,19 +305,18 @@ export function speakableText(content: string | null | undefined): string {
   }
   // What the marks need to know of the lines around them: where the next fence run starts, where the next paragraph break is, and the backtick runs up to each line.
   const n = lines.length;
-  const fenceAt: number[] = [];
   const breakAt: number[] = [];
   const paraAt: number[] = [0];
   const runsTo: number[] = [0];
   if (text.includes(CLOSER_MARK)) {
-    fenceAt[n] = breakAt[n] = n;
+    breakAt[n] = n;
     for (let j = n - 1; j >= 0; j--) {
-      const start = FENCE_START.test(lines[j]!);
-      fenceAt[j] = start ? j : fenceAt[j + 1]!;
+      const start = FENCE_START.test(lines[j]!) || fenceAfterWords(lines[j]!) !== null;
       breakAt[j] = start || !lines[j]!.trim() ? j : breakAt[j + 1]!;
     }
     for (let j = 0; j < n; j++) {
-      runsTo[j + 1] = runsTo[j]! + (lines[j]!.match(/`+/g)?.length ?? 0);
+      // The run that opens a fence after words is not a span's.
+      runsTo[j + 1] = runsTo[j]! + (lines[j]!.match(/`+/g)?.length ?? 0) - (fenceAfterWords(lines[j]!) ? 1 : 0);
       paraAt[j + 1] = breakAt[j] === j ? j + 1 : paraAt[j]!;
     }
   }
@@ -305,8 +341,8 @@ export function speakableText(content: string | null | undefined): string {
   let lostAfter = scan.tail;
   /** Lines up to here are the rest of a paragraph after a closer with an open backtick in it. */
   let skipUntil = 0;
-  let unclosedSeen = false;
-  let fenceMention = false;
+  /** The last line settled held a real closer: what follows it on that line is outside the table or the box the closer stood in. */
+  let closedHere = false;
   const words = (s: string) => /\S/.test(s);
   /** A closer stands in the line, after `before`: everything said so far, and the words before it, were inside a block that was never opened. */
   const dropEverything = (before: string) => {
@@ -325,19 +361,28 @@ export function speakableText(content: string | null | undefined): string {
   };
   /** A line with marks in it: what is before the last real one goes, the others are mentions and go alone. */
   const settle = (l: string, i: number): string => {
-    const at = lastRealMark(l);
-    // A mark becomes a space, so the backticks around it still pair as they did.
-    if (at < 0) return l.replaceAll(CLOSER_MARK, " ");
-    dropEverything(l.slice(0, at));
-    const rest = l.slice(at + 1).replaceAll(CLOSER_MARK, " ").trimStart();
-    // An odd number of backtick runs in the paragraph: which side is code is unknown, and the rest of it is not read.
     const end = breakAt[i + 1]!;
     const whole = runsTo[end]! - runsTo[paraAt[i]!]!;
-    const after = (rest.match(/`+/g)?.length ?? 0) + runsTo[end]! - runsTo[i + 1]!;
+    let at = lastRealMark(l, runsTo[i]! - runsTo[paraAt[i]!]!);
+    if (at < 0) {
+      // A mark becomes a space, so the backticks around it still pair as they did.
+      if (whole % 2 === 0) return l.replaceAll(CLOSER_MARK, " ");
+      // An odd number of backtick runs in the paragraph: which spans are which is unknown, and so is whether the mark is in one.
+      at = l.lastIndexOf(CLOSER_MARK);
+    }
+    dropEverything(l.slice(0, at));
+    closedHere = true;
+    const rest = l.slice(at + 1).replaceAll(CLOSER_MARK, " ").trimStart();
+    // A fence that opens after the mark is not a span: its run does not count.
+    const opens = FENCE_OPEN.test(rest);
+    const afterWords = opens ? null : fenceAfterWords(rest);
+    const after = (rest.match(/`+/g)?.length ?? 0) + runsTo[end]! - runsTo[i + 1]! - (opens || afterWords ? 1 : 0);
+    // An odd number of backtick runs in the paragraph: which side is code is unknown, and the rest of it is not read.
     if (whole % 2 === 0 && after % 2 === 0) return rest;
     skipUntil = end;
-    if (words(rest) || end > i + 1) lostAfter = true;
-    return "";
+    if (words(afterWords ? afterWords.words : opens ? "" : rest) || end > i + 1) lostAfter = true;
+    // A fence that opens there still opens, or every fence after it would pair the other way round.
+    return opens || afterWords ? rest : "";
   };
   const flush = () => {
     if (!para.length) return;
@@ -360,13 +405,10 @@ export function speakableText(content: string | null | undefined): string {
     if (fence) {
       if (fence.closer >= 0) {
         if (i < fence.closer) {
-          // A mark in a fence is a mention only when the pairing is certain: the fence closes, no fence run starts between the mark and its end, and the mark is not shallower than the fence. Whether the message has an unclosed fence anywhere is known at the end.
-          if (marked) {
-            if (depth[i]! < fence.depth || fenceAt[fence.from + 1] !== fence.closer) {
-              giveUp();
-              break;
-            }
-            fenceMention = true;
+          // A mark in a fence is a mention only as a string, whatever the fence is: where a fence opens and closes is a guess, and a reasoning's own closer cannot be told from one apart from how it is written.
+          if (marked && bareMark(line)) {
+            giveUp();
+            break;
           }
           continue;
         }
@@ -378,7 +420,7 @@ export function speakableText(content: string | null | undefined): string {
       // No closer: the quote or the list item holding the fence ended, and so did the fence.
       const blank = !rawLine.trim();
       if (blank || (depth[i]! >= fence.depth && (fence.listIndent <= 0 || leading(rawLine) >= fence.listIndent))) {
-        if (marked) {
+        if (marked && bareMark(line)) {
           giveUp();
           break;
         }
@@ -399,9 +441,13 @@ export function speakableText(content: string | null | undefined): string {
         giveUp();
         break;
       }
+      closedHere = false;
       line = settle(line, i);
+      if (closedHere && /[^|\s]/.test(line)) box = inTable = false;
     }
-    if (i < skipUntil && line.trim()) continue;
+    // Lines of the paragraph after a real mark are not read, but a fence in them still opens: skipping it would flip which lines are code.
+    const skipping = i < skipUntil && line.trim() !== "";
+    if (skipping && !FENCE_OPEN.test(line) && !fenceAfterWords(line)) continue;
     if (inTable) {
       if (rawLine.trim() && rawLine.includes("|")) continue;
       inTable = false;
@@ -432,26 +478,25 @@ export function speakableText(content: string | null | undefined): string {
       const ch = open[3]![0]!;
       const column = open[1]!.replace(/\t/g, "    ").length;
       const closer = findCloser(search, lines, depth, i + 1, ch, open[3]!.length, column, depth[i]!);
-      if (closer < 0) unclosedSeen = true;
-      fence = { ch, len: open[3]!.length, depth: depth[i]!, listIndent: listed ? column : 0, column, closer, from: i };
+      fence = { ch, len: open[3]!.length, depth: depth[i]!, listIndent: listed ? column : 0, column, closer };
       above = "other";
       continue;
     }
     // A fence that opens after words on its line, with its closer ahead: the words are said, the code is not.
-    const after = FENCE_AFTER_WORDS.exec(line);
-    if (after && !after[1]!.includes("```")) {
+    const after = fenceAfterWords(line);
+    if (after && !after.words.includes("```")) {
       const column = leading(line.replace(/\t/g, "    "));
-      const closer = findCloser(search, lines, depth, i + 1, "`", after[2]!.length, column, depth[i]!);
+      const closer = findCloser(search, lines, depth, i + 1, "`", after.len, column, depth[i]!);
       if (closer >= 0) {
-        const before = box ? "" : wordsBeforeFence(after[1]!);
+        const before = box || skipping ? "" : wordsBeforeFence(after.words);
         if (before) para.push(before);
         flush();
-        fence = { ch: "`", len: after[2]!.length, depth: depth[i]!, listIndent: 0, column, closer, from: i };
+        fence = { ch: "`", len: after.len, depth: depth[i]!, listIndent: 0, column, closer };
         above = "other";
         continue;
       }
     }
-    if (box) continue;
+    if (box || skipping) continue;
     // An indented code block: four spaces after a blank line (or another code line),
     // unless a list item's own continuation is what is indented.
     const indent = INDENTED.test(line) ? leading(line.replace(/\t/g, "    ")) : 0;
@@ -461,7 +506,7 @@ export function speakableText(content: string | null | undefined): string {
       continue;
     }
     // A table: a row of cells and a rule of dashes under it, said as its columns. Its other rows go one by one, each with its marks looked at.
-    if (line.includes("|") && i + 1 < n && TABLE_RULE.test(lines[i + 1]!) && lines[i + 1]!.includes("-")) {
+    if (line.includes("|") && i + 1 < n && TABLE_RULE.test(lines[i + 1]!)) {
       flush();
       const cols = tableCells(line).map(inlineText).filter(Boolean);
       out.push(cols.length ? `Table with columns ${joinWords(cols)}.` : "A table.");
@@ -486,7 +531,14 @@ export function speakableText(content: string | null | undefined): string {
     if (item) {
       listColumn = line.length - item[3]!.length;
       const body = item[3]!.replace(TASK_MARK, "");
-      unit(item[2] ? `${item[2]}. ${body}` : body);
+      const text = item[2] ? `${item[2]}. ${body}` : body;
+      // An item with a span still open at its end goes on in the lines under it: it is read with them, or the span would pair the other way round.
+      if (((body.match(/`+/g)?.length ?? 0) - (fenceAfterWords(body) ? 1 : 0)) % 2 === 1) {
+        flush();
+        para.push(text);
+        paraChars += line.length;
+        paraTicks += line.match(/`+/g)?.length ?? 0;
+      } else unit(text);
       above = "item";
       continue;
     }
@@ -498,7 +550,6 @@ export function speakableText(content: string | null | undefined): string {
     above = "text";
   }
   flush();
-  if (fenceMention && unclosedSeen) giveUp();
   if (lateCloser) dropEverything("");
   if (fence && proseInFence) lostAfter = true;
   // Whenever words were dropped, the voice says so, also when nothing else is left to read.
@@ -507,9 +558,7 @@ export function speakableText(content: string | null | undefined): string {
     if (lostAfter || cut || (fence && lostInFence)) out.push(READ_ALOUD_CUT_NOTE);
   } else if (lostBefore) out.push(READ_ALOUD_START_NOTE);
   else if (lostAfter) out.push(READ_ALOUD_CUT_NOTE);
-  const said = out.join("\n");
-  // No mark ever reaches the voice.
-  return said.includes(CLOSER_MARK) ? said.replaceAll(CLOSER_MARK, "") : said;
+  return out.join("\n");
 }
 
 // ── Chunks ────────────────────────────────────────────────────────────────

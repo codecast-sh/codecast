@@ -90,14 +90,22 @@ export type MachineScan = { text: string; head: boolean; tail: boolean };
 /**
  * The index of the last CLOSER_MARK in `line` that is a real closer, or -1.
  * A mark is a mention only when it stands alone in its own inline code span: a
- * run of backticks, then only marks and spaces, then a run of the same length.
- * Any other mark is real, whatever else is in the line: spans are never paired
- * up across it, because one stray backtick moves every pairing after it. One
- * linear pass over the line.
+ * run of backticks that opens a span (an even number of runs before it in the
+ * paragraph: `ticksBefore` is how many the lines above it hold), then only
+ * marks and spaces, then a run of the same length. Any other mark is real,
+ * whatever else is in the line: spans are never paired up across it, because
+ * one stray backtick moves every pairing after it, and a mark between two spans
+ * (`x`</think>`y`) is not in either. One linear pass over the line.
  */
-export function lastRealMark(line: string): number {
+export function lastRealMark(line: string, ticksBefore = 0): number {
   let last = -1;
   const n = line.length;
+  /** Backtick runs before the left run of the group in hand. */
+  let runs = ticksBefore;
+  let seen = 0;
+  const countRuns = (from: number, to: number) => {
+    for (let k = from; k < to; k++) if (line[k] === "`" && (k === 0 || line[k - 1] !== "`")) runs++;
+  };
   for (let i = line.indexOf(CLOSER_MARK); i >= 0 && i < n; ) {
     // The group of marks and spaces around this mark, and the runs of backticks on both sides.
     let a = i;
@@ -108,7 +116,11 @@ export function lastRealMark(line: string): number {
     while (l > 0 && line[l - 1] === "`") l--;
     let r = b;
     while (r < n && line[r] === "`") r++;
-    if (a === l || a - l !== r - b) last = line.lastIndexOf(CLOSER_MARK, b - 1);
+    countRuns(seen, l);
+    if (a === l || a - l !== r - b || runs % 2 !== 0) last = line.lastIndexOf(CLOSER_MARK, b - 1);
+    // The left and the right run are runs too.
+    runs += (a > l ? 1 : 0) + (r > b ? 1 : 0);
+    seen = r;
     i = line.indexOf(CLOSER_MARK, b);
   }
   return last;
@@ -164,12 +176,12 @@ export function machineName(name: string): boolean {
 export const MACHINE_BLOCK_NAMES: readonly string[] = [...EXACT];
 
 /** Characters that take no room in a tag and are removed first. */
-const INVISIBLE = /[\u200B-\u200D\u2060\uFEFF]/;
-const INVISIBLE_ALL = /[\u200B-\u200D\u2060\uFEFF]/g;
+const INVISIBLE = /[\u200B-\u200F\u2060\uFEFF]/;
+const INVISIBLE_ALL = /[\u200B-\u200F\u2060\uFEFF]/g;
 const ESCAPE_ON = /&(?:amp;)*(?:lt|#0*60|#x0*3c)(?:;|(?!\w))|\\u003c|\\x3c/i;
 const ESCAPES = /&(?:amp;)*(?:(lt|#0*60|#x0*3c)|(gt|#0*62|#x0*3e)|(quot|#0*34|#x0*22)|(apos|#0*39|#x0*27))(?:;|(?!\w))|\\(?:u003|x3)([ce])/gi;
 /** Whether anything in the message could start a block (the rest is returned as it is). */
-const QUICK = /[<\u0001\u0004&[◁\\\u200B-\u200D\u2060\uFEFF]|^\s*analysis[A-Za-z]/;
+const QUICK = /[<\u0001\u0004&[◁\\\u200B-\u200F\u2060\uFEFF]|^\s*analysis[A-Za-z]/;
 /** gpt-oss with its markers stripped: the analysis text, then `assistantfinal` and the answer. */
 const STRIPPED_HARMONY = /^\s*analysis(?=[A-Za-z])/;
 
@@ -180,7 +192,7 @@ const STRIPPED_HARMONY = /^\s*analysis(?=[A-Za-z])/;
  * bar of the special tokens (`<|channel|>`); a bracket marker (`[THINK]`); a
  * Kimi marker (`◁think▷`).
  */
-const OPEN = /(?<![^\n])[ \t]*\[(Thinking|Tool result|Tool call)\](?:(?<!\[Tool call\])|(?=[ \t]*(?:[\w.:-]+[ \t]*)?(?:\n|$)))|[<\u0001](?:(!--)|(\/\s*)?(?:[|｜]{1,2}[A-Za-z_]{1,12}[|｜]{1,2})?([A-Za-z][\w:.-]*)|([|｜]))|\[(\/?)([A-Z][A-Z_]{1,20})\]|◁(\/?)([a-z_]{2,20})▷/g;
+const OPEN = /(?<![^\n])[ \t]*\[(Thinking|Tool result|Tool call)\](?:(?<!\[Tool call\])|(?=[ \t]*(?:[\w:-](?:[\w.:-]*[\w:-])?[ \t]+){0,3}(?:[\w:-](?:[\w.:-]*[\w:-])?)?[ \t]*(?:\n|$)))|[<\u0001](?:(!--)|(\/\s*)?(?:[|｜]{1,2}[A-Za-z_]{1,12}[|｜]{1,2})?([A-Za-z][\w:.-]*)|([|｜]))|\[(\/?)([A-Z][A-Z_]{1,20})\]|◁(\/?)([a-z_]{2,20})▷/g;
 /** What may follow a tag's name. */
 const NAME_ENDS = /[\s>/=\\\u0002]/;
 
@@ -275,17 +287,30 @@ function markEnd(text: string, left: string, name: string, right: string, end: n
  * Where each `[NAME]` that has its `[/NAME]` ends, by the index after the
  * opener: what markEnd says for every opener at once, in one pass. An opener
  * that never closes is prose and the scan goes on, so asking markEnd for each
- * would read the rest of the message again every time.
+ * would read the rest of the message again every time. -1 means it is unclear
+ * where the block ends (the rest of the message is its): a closer right after a
+ * quote, a backtick or a backslash, for every opener still open, and an opener
+ * that holds another one and is not closed itself.
  */
 function pairedEnds(text: string, name: string): Map<number, number> {
   const ends = new Map<number, number>();
-  const open: number[] = [];
+  const open: Array<{ after: number; seq: number }> = [];
+  let seq = 0;
+  let lastPop = -1;
   for (const m of text.matchAll(new RegExp(`\\[(/?)${name}\\]`, "g"))) {
     const after = m.index + m[0].length;
-    if (m[1] !== "/") open.push(after);
-    else if (/["'`\\]/.test(text[m.index - 1] ?? "")) open.length = 0;
-    else if (open.length) ends.set(open.pop()!, after);
+    seq++;
+    if (m[1] !== "/") open.push({ after, seq });
+    else if (/["'`\\]/.test(text[m.index - 1] ?? "")) {
+      for (const o of open) ends.set(o.after, -1);
+      open.length = 0;
+    } else if (open.length) {
+      ends.set(open.pop()!.after, after);
+      lastPop = seq;
+    }
   }
+  // An opener still open that was there when another block closed holds it: unless its own closer came, it takes the rest.
+  for (const o of open) if (o.seq < lastPop) ends.set(o.after, -1);
   return ends;
 }
 
@@ -305,6 +330,8 @@ export function scanMachineBlocks(text: string): MachineScan {
   let tail = false;
   /** A gpt-oss final message is open: the end token after it closes that, not a block. */
   let finalOpen = false;
+  /** A block of the gpt-oss format, or its final message, has been seen. */
+  let harmony = false;
   /** pairedEnds of each paired bracket the message holds. */
   const paired = new Map<string, Map<number, number>>();
   const finish = (s: string): MachineScan => ({ text: decoded ? s.replaceAll(LT, "&lt;").replaceAll(GT, "&gt;") : s, head, tail });
@@ -334,18 +361,34 @@ export function scanMachineBlocks(text: string): MachineScan {
       return null;
     }
     OPEN.lastIndex = t.end;
-    if (t.kind === "final") finalOpen = true;
-    else if (t.kind === "open") return cut(at, tokenBlockEnd(text, t), t.end);
-    else if (t.kind === "close") {
+    if (t.kind === "final") {
+      // Words before the first final message, with no block of the format before them, were its analysis with the opener left out.
+      if (!harmony && /\S/.test(text.slice(copied, at))) {
+        out.push(text.slice(copied, at), CLOSER_MARK);
+        copied = at;
+      }
+      harmony = true;
+      finalOpen = true;
+    } else if (t.kind === "open") {
+      if (t.harmony) harmony = true;
+      // A block that opens ends the final message that was open, or the end token inside the block is the one that closes it.
+      finalOpen = false;
+      return cut(at, tokenBlockEnd(text, t), t.end);
+    } else if (t.kind === "close") {
+      harmony = true;
       if (t.generic && finalOpen) finalOpen = false;
-      else dropBefore(at, t.end);
+      else if (t.generic && !t.bare && !/\S/.test(text.slice(t.end))) {
+        // An end of turn (`<|im_end|>`) that is the last thing in the message closes nothing: it is taken out alone. The bare ends of gpt-oss close a block that was left open.
+        out.push(text.slice(copied, at));
+        copied = t.end;
+      } else dropBefore(at, t.end);
     }
     return null;
   };
   OPEN.lastIndex = 0;
   if (STRIPPED_HARMONY.test(text)) {
     // gpt-oss with its markers taken out: the analysis runs to `assistantfinal`, or to the end.
-    const i = text.indexOf("assistantfinal");
+    const i = text.lastIndexOf("assistantfinal");
     if (i < 0) return { text: "", head: false, tail: true };
     head = true;
     copied = OPEN.lastIndex = i + "assistantfinal".length;
@@ -374,10 +417,17 @@ export function scanMachineBlocks(text: string): MachineScan {
     if (o[7]) {
       // A bracket marker: [THINK] ... [/THINK].
       if (PAIRED.has(o[7])) {
-        if (o[6]) continue;
+        // A closer that no opener paired with is a leftover, as `</think>` is: what is before it was inside a block that was never opened.
+        if (o[6]) {
+          dropBefore(o.index, afterName);
+          continue;
+        }
         if (!paired.has(o[7])) paired.set(o[7], pairedEnds(text, o[7]));
         const e = paired.get(o[7])!.get(afterName);
-        if (e !== undefined) cut(o.index, e, afterName);
+        if (e !== undefined) {
+          const done = cut(o.index, e, afterName);
+          if (done) return done;
+        }
         continue;
       }
       if (!BRACKETS.has(o[7])) continue;

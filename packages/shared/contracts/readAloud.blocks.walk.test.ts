@@ -20,7 +20,8 @@ const ROWS: Array<[name: string, text: string, said: string]> = [
   ["5 a closer glued to a closing fence", `Plan ${Z}1.\n${F}sh\nls\n${F}</think>\n\nRun this:\n\n${F}sh\nrun ${Z}2\n${F}\n\nDone.`, `${START}\nRun this:\nDone.`],
   ["6 a fence left open in the reasoning", `Plan ${Z}1.\n${F}\nls\n</think>\nRun this:\n${F}\nrun ${Z}2\n${F}\nDone.`, START],
   ["7 the same in a quote", `Plan ${Z}1.\n> ${F}\n> ls\n</think>\nAnswer.\n\n> ${F}\n> x\n> ${F}`, START],
-  ["8 a fence left open at the end", `${F}\n</think>\n${F}\nprose\n${F}\ncode ${Z}1`, START],
+  ["8 a fence left open at the end", `Plan.\n${F}\n</think>\n${F}\nprose\n${F}\ncode ${Z}1`, START],
+  ["8 a string in a fence, then a fence left open", `${F}\n"</think>"\n${F}\nprose here\n${F}\ncode ${Z}1`, "prose here"],
   ["8 a fence that never closes", `${F}\n</think>\nexport ${Z}1`, CUT],
   ["9 an odd backtick before the closer", `${Z}1 calls \`foo\nbar\` first.</think>Use \`baz\` here.`, `${START}\nUse baz here.`],
   ["9 a lone backtick", `${Z}1 the \` char is odd.</think>Use \`baz\` here.`, START],
@@ -34,7 +35,8 @@ const ROWS: Array<[name: string, text: string, said: string]> = [
   ["A6 one span over several lines, the closer on its second", `The customer ${Z}1 churned.\n\nRun \`curl -H "X-Trace: ${Z}2"\n  </think> --data x\` link now.`, START],
   ["C a fence with a language inside another one", `${Z}1 plan.\n${F}\n${F}ts\n</think>\n${F}\n\nAnswer here.\n\n${F}sh\nrun ${Z}2\n${F}`, START],
   ["a mark alone in its span is a mention", "Use `</think>` then `run` now.", "Use then run now."],
-  ["a mark in a fence closed with a command after", `${F}\n</think>\n${F}\n\nThen run it.\n\n${F}sh\nrun ${Z}1\n${F}`, "Then run it."],
+  ["a string in a fence closed with a command after", `${F}\n"</think>"\n${F}\n\nThen run it.\n\n${F}sh\nrun ${Z}1\n${F}`, "Then run it."],
+  ["a bare mark in a fence closed with a command after", `${F}\n</think>\n${F}\n\nThen run it.\n\n${F}sh\nrun ${Z}1\n${F}`, CUT],
 ];
 
 describe("the walk", () => {
@@ -70,19 +72,24 @@ describe("a mark in inline code (rule B)", () => {
 });
 
 describe("a mark in a fence (rule C)", () => {
-  test("is a mention when the fence closes, nothing in it starts a fence and the message has no open fence", () => {
-    expect(speakableText(`${F}\n</think>\n${F}\n\nThen.`)).toBe("Then.");
-    expect(speakableText(`> ${F}\n> </think>\n> ${F}\n\nThen.`)).toBe("Then.");
+  test("is a mention only as a string: a quote or a backtick before it, a quote, a backtick or a backslash after it", () => {
+    expect(speakableText(`${F}\n"</think>"\n${F}\n\nThen.`)).toBe("Then.");
+    expect(speakableText(`> ${F}\n> '</think>'\n> ${F}\n\nThen.`)).toBe("Then.");
+    expect(speakableText(`${F}\necho \`</think>\`\n${F}\n\nThen.`)).toBe("Then.");
+    expect(speakableText(`${F}\nx = "</think>\\n"\n${F}\n\nThen.`)).toBe("Then.");
+    // the same with the fence never closed
+    expect(speakableText(`Use this:\n${F}\nx = "</think>"\nmore code`)).toBe("Use this:");
   });
-  test("is not when a line after it starts a fence of any word or length", () => {
+  test("is not when it is bare, however the fences around it pair up: nothing before or after is read", () => {
+    expect(speakableText(`${F}\n</think>\n${F}\n\nThen.`)).toBe(CUT);
+    expect(speakableText(`> ${F}\n> </think>\n> ${F}\n\nThen.`)).toBe(CUT);
+    // a fence run after it, of any word or length
     expect(speakableText(`${Z}1 plan.\n${F}\n</think>\n${F}ts\nrun ${Z}2\n${F}\nDone.`)).toBe(START);
     expect(speakableText(`${Z}1 plan.\n${F}\n</think>\n${"`".repeat(5)}\nrun ${Z}2\n${F}\nDone.`)).toBe(START);
     expect(speakableText(`${Z}1 plan.\n${F}\n</think>\n~~~\nrun ${Z}2\n${F}\nDone.`)).toBe(START);
-  });
-  test("is not when the mark is shallower than the fence", () => {
+    // shallower than the fence
     expect(speakableText(`${Z}1 plan.\n> ${F}\n> a\n</think>\nrun ${Z}2\n> ${F}\nDone.`)).toBe(START);
-  });
-  test("is not when the message has an open fence anywhere", () => {
+    // an open fence elsewhere in the message
     expect(speakableText(`${Z}1 plan.\n${F}\n</think>\n${F}\nSaid.\n${F}\nrun ${Z}2`)).toBe(START);
     expect(speakableText(`${F}\nrun ${Z}1\n${F}\nSaid.\n${F}\n</think>\n${F}\n${F}\nrun ${Z}2`)).toBe(START);
   });
@@ -149,7 +156,9 @@ describe("the smaller rules", () => {
   });
   test("[REASONING] and [SCRATCHPAD] are blocks with both ends, prose alone", () => {
     expect(speakableText(`A [REASONING] ${Z} [/REASONING] b. C [SCRATCHPAD] ${Z} [/SCRATCHPAD] d.`)).toBe("A b. C d.");
-    expect(speakableText("Use [REASONING] as a label, and [/SCRATCHPAD] too.")).toBe("Use [REASONING] as a label, and [/SCRATCHPAD] too.");
+    expect(speakableText("Use [REASONING] as a label in the config.")).toBe("Use [REASONING] as a label in the config.");
+    // A closer with no opener is a leftover, as </think> is: what is before it is not said.
+    expect(speakableText("Use it as a label, and [/SCRATCHPAD] too.")).toBe(`${START}\ntoo.`);
   });
 });
 

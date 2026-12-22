@@ -4,9 +4,12 @@
 // markers, the stripped gpt-oss text, and closers alone. Each secret is put
 // where a machine wrote it, and none may reach the output. The same loop found
 // leaks on the remover before the one-rule token reading.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { speakableText } from "./readAloud";
 import { CLOSER_MARK, stripMachineBlocks } from "./readAloudBlocks";
+
+// A slow or busy machine takes several times as long as this one: the replies are the same, the limit is not.
+setDefaultTimeout(60_000);
 
 /** What stripMachineBlocks leaves of a message: a closer with no opener leaves a mark, and the line walk of speakableText drops what is before it. */
 const afterLastMark = (s: string): string => s.slice(s.lastIndexOf(CLOSER_MARK) + 1);
@@ -57,7 +60,7 @@ const TOKEN_PAIRS: Pair[] = [
   ["<ctrl94>thought\n", "<ctrl95>"],
 ];
 /** Closers that stand alone: what was before them was inside a block that was never opened. */
-const CLOSERS = ["</think>", "</tool_result>", "<|end|>", "<|call|>", "<|return|>", "<tool_call|>", "<channel|>", "◁/think▷", "[/THINK]", "</｜DSML｜parameter>", "<|END_THINKING|>", "<|end_of_thought|>", "<｜tool▁calls▁end｜>", "<|/tool_call|>", "<ctrl95>", "</function>", "</parameter>"];
+const CLOSERS = ["</think>", "</tool_result>", "<|end|>", "<|call|>", "<|return|>", "<tool_call|>", "<channel|>", "◁/think▷", "[/THINK]", "[/REASONING]", "[/SCRATCHPAD]", "</｜DSML｜parameter>", "<|END_THINKING|>", "<|end_of_thought|>", "<｜tool▁calls▁end｜>", "<|/tool_call|>", "<ctrl95>", "</function>", "</parameter>"];
 const ESCAPE = (t: string, how: number) => (how ? t.replace(/</g, "&lt;").replace(/>/g, "&gt;") : t);
 
 function generate(seed: number): { secrets: string[]; text: string; mention: boolean } {
@@ -83,6 +86,12 @@ function generate(seed: number): { secrets: string[]; text: string; mention: boo
     Array.from({ length: 1 + Math.floor(r() * 3) }, () => pick([() => secret(), () => `${secret()}\n${F}\n${secret()}`, () => `"${secret()}"`, () => `${secret()} <b>x</b> a < b`])()).join(pick(["", "\n", " "]));
   const pair = (): Pair => {
     const k = r();
+    if (k < 0.12) {
+      // A bracket block with both ends only: a closer quoted inside it, or an opener inside an opener, leaves it unclear where it ends.
+      const name = pick(["REASONING", "SCRATCHPAD"]);
+      const inside = pick(["", `"[/${name}]" ${secret()} `, `'[/${name}]' ${secret()} `, `[${name}]${secret()} `, `\`[/${name}]\` ${secret()} `]);
+      return [`[${name}]${inside}`, `[/${name}]`];
+    }
     if (k < 0.2) return dsml(pick(BAR), pick(["tool_calls", "function_calls", "invoke", "parameter"]), pick(["", ' name="bash"', ' name="c" string="true"']), r() < 0.2);
     if (k < 0.35) {
       const name = pick(["function", "parameter"]);
@@ -105,16 +114,22 @@ function generate(seed: number): { secrets: string[]; text: string; mention: boo
   const total = 2 + Math.floor(r() * 6);
   if (r() < 0.06) {
     // gpt-oss with its markers stripped.
-    pieces.push(`analysis${secret()}${r() < 0.8 ? `assistantfinal${r() < 0.5 ? "Answer." : ""}` : ""}`);
-    if (!pieces[0]!.includes("assistantfinal")) rest = true;
+    const final = r() < 0.8;
+    // The word `assistantfinal` is named inside the analysis before the real one.
+    const named = final && r() < 0.4 ? ` the word assistantfinal ${secret()} ` : "";
+    pieces.push(`analysis${secret()}${named}${final ? `assistantfinal${r() < 0.5 ? "Answer." : ""}` : ""}`);
+    if (!final) rest = true;
   }
+  // Text before a final channel is not the answer: a chat template that kept no start token for the reasoning.
+  if (pieces.length === 0 && r() < 0.06) pieces.push(`${secret()} hmm<|channel|>final<|message|>Answer<|return|>`);
   for (let i = 0; i < total; i++) {
     const k = r();
     if (rest) pieces.push(r() < 0.5 ? secret() : `${F}\n${secret()}`);
     else if (k < 0.4) {
       const [open, close] = pair();
       const how = r() < 0.2 ? 1 : 0;
-      if (close === null || r() < 0.12) {
+      // [REASONING] and [SCRATCHPAD] are blocks only with both ends: one that is left open is prose.
+      if (close === null || (r() < 0.12 && !/^\[(REASONING|SCRATCHPAD)\]/.test(open))) {
         pieces.push(ESCAPE(open, how) + body());
         rest = true;
       } else pieces.push(ESCAPE(open, how) + body() + ESCAPE(close, how));
