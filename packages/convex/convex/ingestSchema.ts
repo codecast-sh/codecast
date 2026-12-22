@@ -540,6 +540,8 @@ export const ingestTables = {
     .index("by_source_external", ["source_id", "external_id"])
     .index("by_workspace_started", ["workspace", "started_at"])
     .index("by_source_started", ["source_id", "started_at"])
+    // The recordings that are not the stub of an opted-out person: the reads that skip stubs never walk them.
+    .index("by_source_live", ["source_id", "opted_out_at", "started_at"])
     .index("by_short_id", ["short_id"])
     .index("by_workspace_person", ["workspace", "person_key", "started_at"])
     .index("by_source_person", ["source_id", "person_key", "started_at"])

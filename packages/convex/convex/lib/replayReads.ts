@@ -289,7 +289,7 @@ export async function searchCore(ctx: Db, userId: Id<"users">, workspaceKey: str
  */
 export async function storedCore(ctx: Db, workspaceKey: string, sourceId: Id<"event_sources">) {
   // The stub of a recording dropped for an opted-out person is not a stored recording.
-  const byStart = () => ctx.db.query("replays").withIndex("by_source_started", (q: any) => q.eq("source_id", sourceId)).filter((q: any) => q.eq(q.field("opted_out_at"), undefined));
+  const byStart = () => ctx.db.query("replays").withIndex("by_source_live", (q: any) => q.eq("source_id", sourceId).eq("opted_out_at", undefined));
   const oldest: Doc<"replays"> | null = await byStart().order("asc").first();
   const newest: Doc<"replays"> | null = await byStart().order("desc").first();
   const tallies = await scopeTallies(ctx, workspaceKey, sourceId);

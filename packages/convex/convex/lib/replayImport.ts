@@ -112,7 +112,7 @@ export const importExternalArgs = {
 export async function importExternalCore(ctx: { runMutation: any }, args: ObjectType<typeof importExternalArgs>): Promise<{ replay_id: Id<"replays">; short_id: string; chunks: number; saved: boolean }> {
     const bucket = replaysBucketFromEnv();
     if (!bucket) throw new Error("Replays storage is not configured (REPLAYS_R2_*)");
-    const opened = await ctx.runMutation(internal.replays.openImport, { source_id: args.source_id, external_id: args.external_id, started_at: args.started_at, user_id: args.user?.id });
+    const opened = await ctx.runMutation(internal.replays.openImport, { source_id: args.source_id, external_id: args.external_id, started_at: args.started_at, user_id: args.user?.id, held_keys: [...(args.dom_chunk_keys ?? []), args.import_rest?.carry_key, args.read_to?.carry_key].filter((k): k is string => !!k) });
     if (opened.opted_out) return { replay_id: opened.replay_id, short_id: opened.short_id, chunks: 0, saved: false };
     const events = sortReplayEvents(parseReplayEvents(args.events));
     const chunks = chunkReplayEvents(events);
