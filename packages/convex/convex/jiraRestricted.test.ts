@@ -371,6 +371,7 @@ describe("an issue that moved to another project and got a level", () => {
     const { w, a, row } = await held();
     globalThis.fetch = fakeJira(alive((c) => (c.method === "GET" && c.path === "/rest/api/3/issue/10001" ? { body: secret({ project: { id: "10099", key: "HR" } }) } : undefined))).fetch;
     await w.t.action(refs().onJiraDelivery, { source_id: a.source, event: "jira:issue_updated", issue_id: "10001", deferred: true });
+    await w.sweep();
     const now = await row();
     expect([now.title, now.status, now.external.gone, now.external.restricted]).toEqual([restrictedTitle("ENG-7"), "dropped", true, true]);
     expect(JSON.stringify(await w.comments())).not.toContain("Jira side comment");

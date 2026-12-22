@@ -73,11 +73,11 @@ test("a task with 300 more comments than a step reads is clean after the steps t
     for (let i = 0; i < SWEEP_ROWS + 300; i++) await ctx.db.insert("task_comments", { task_id: task._id, author: "Bob", text: `${SECRET} ${i}`, comment_type: "note", created_at: NOW + i, external: { provider: "jira", id: `c${i}`, ours: false } });
   });
   tick();
-  await w.apply(a.source, secret());
-  // The first step ran inside the restriction, and the rest follows as scheduled steps.
-  const rest = await w.t.run(async (ctx: any) => (await ctx.db.query("task_comments").collect()).length);
-  expect(rest).toBeGreaterThan(0);
-  for (let i = 0; i < 6; i++) { await new Promise((done) => setTimeout(done, 5)); await w.t.finishInProgressScheduledFunctions(); }
+  await w.applyBare(a.source, secret());
+  // The restriction's own transaction marks and redacts the task alone: every copy is cleaned by the scheduled steps that follow.
+  expect(await w.comments()).toHaveLength(SWEEP_ROWS + 300);
+  expect((await w.task(task._id)).title).toBe(restrictedTitle("ENG-7"));
+  await w.sweep();
   expect(await w.comments()).toHaveLength(0);
   expect((await w.task(task._id)).title).toBe(restrictedTitle("ENG-7"));
 }, 60_000);
@@ -95,5 +95,34 @@ test("the notifications of more people than one step goes through are all replac
   let steps = 0;
   while (state && steps < 10) { state = await w.t.run(async (ctx: any) => await sweepRestricted(ctx, await ctx.db.get(task._id), state)); steps++; }
   expect(steps).toBe(2);
+  expect(await left(w, task._id)).toBe(0);
+});
+
+test("a step stops when the rows it has read weigh more than the bytes it is allowed, whatever their number", async () => {
+  const { w, a, task } = await held();
+  tick();
+  await w.apply(a.source, secret());
+  const big = "x".repeat(400_000);
+  await w.t.run(async (ctx: any) => {
+    for (let i = 0; i < 12; i++) await ctx.db.insert("task_comments", { task_id: task._id, author: "Bob", text: `${SECRET} ${big}`, comment_type: "note", created_at: NOW + i, external: { provider: "jira", id: `c${i}`, ours: false } });
+  });
+  const next = await w.t.run(async (ctx: any) => await sweepRestricted(ctx, await ctx.db.get(task._id), { stage: "comments", title: true, before: {} }));
+  // Twelve rows are far below the row budget, and the one step that read them has gone no further than the comments.
+  expect(next).not.toBeNull();
+  expect(next?.stage).toBe("history");
+  expect(await w.comments()).toHaveLength(0);
+}, 60_000);
+
+test("more rows of one time than a page holds are all cleaned: the page grows instead of going past them", async () => {
+  const { w, a, task } = await held();
+  tick();
+  await w.apply(a.source, secret());
+  // Events are changed, not deleted, so a page that ended inside one time reads the same rows again unless it is longer.
+  await w.t.run(async (ctx: any) => {
+    for (let i = 0; i < 130; i++) await ctx.db.insert("external_events", { team_id: a.team, source: "jira", kind: "issue_edited", title: `${SECRET} ${i}`, task_id: task._id, task_ids: [task._id], dedupe_key: `d${i}`, created_at: NOW });
+  });
+  let state: any = { stage: "events", title: true, before: {} };
+  for (let i = 0; i < 20 && state; i++) state = await w.t.run(async (ctx: any) => await sweepRestricted(ctx, await ctx.db.get(task._id), state));
+  expect(state).toBeNull();
   expect(await left(w, task._id)).toBe(0);
 });

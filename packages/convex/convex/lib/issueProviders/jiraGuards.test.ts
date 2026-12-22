@@ -109,12 +109,12 @@ describe("an issue created at Jira is never lost", () => {
   const types = (list: any[]) => (call: JiraCall) => (call.path === "/rest/api/3/project/10000" ? { body: { id: "10000", issueTypes: list } } : undefined);
   const created = (call: JiraCall) => (call.method === "POST" && call.path === "/rest/api/3/issue" ? { status: 201, body: { id: "10001", key: "ENG-7" } } : undefined);
 
-  test("the create ends with the id: no status move and no read-back stand between it and the link, and the status is left to a push", async () => {
+  test("the create ends with the id: no status move stands between it and the link, only one read of the status that cannot stop it, and the status is left to a push", async () => {
     const jira = holding({}, (call) => created(call) ?? types([{ id: "3", name: "Task", hierarchyLevel: 0 }])(call));
     const out: any = await jiraAdapter.createIssue({}, CONN, source, fresh({ description: "Body", labels: ["x"], assignee_emails: [] }));
     expect(out.issue).toMatchObject({ provider: "jira", id: sid("10001"), identifier: "ENG-7", team_key: "ENG", project_id: sid("10000"), title: "New thing", labels: ["x"] });
     expect(out.then).toEqual(["status"]);
-    expect(jira.calls.map((c) => `${c.method} ${c.path.replace("/rest/api/3", "")}`).filter((c) => !c.endsWith("/myself"))).toEqual(["GET /project/10000", "POST /issue"]);
+    expect(jira.calls.map((c) => `${c.method} ${c.path.replace("/rest/api/3", "")}`).filter((c) => !c.endsWith("/myself"))).toEqual(["GET /project/10000", "POST /issue", "GET /issue/10001"]);
     // What the create wrote is what the task has seen there, so the first read is no edit.
     expect(out.issue.seen).toMatchObject({ title: textHash("New thing"), labels: labelsSeen(["x"]) });
     // A status of "open" is what a new issue has: nothing is left to push.

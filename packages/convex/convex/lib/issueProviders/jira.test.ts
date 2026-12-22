@@ -45,7 +45,7 @@ describe("pushTask", () => {
     const jira = play();
     const out = await jiraAdapter.pushTask({}, CONN, info({ title: "Fix\nthe sync", description: "Some **bold** words", labels: ["needs review", "bug"] }), new Set(["title", "description", "labels"]));
     // A push says what Jira holds of each field it wrote (docs S14), so the read that follows is no edit.
-    expect(out).toEqual({ pushed: true, seen: { title: textHash("Fix the sync"), description: textHash(canonicalDescription("Some **bold** words")), labels: labelsSeen(["bug", "needs-review"]) }, replaced: { title: textHash("Fix the sync"), description: textHash("It drops events.") } });
+    expect(out).toEqual({ pushed: true, seen: { title: textHash("Fix the sync"), description: textHash(canonicalDescription("Some **bold** words")), labels: labelsSeen(["bug", "needs-review"]) }, replaced: { title: textHash("Fix the sync"), description: textHash("It drops events."), labels: labelsSeen([]) } });
     expect(writes(jira)).toEqual(["PUT /issue/10001"]);
     const body = jira.calls.find((c) => c.method === "PUT")!.body;
     const fields = body.fields;
@@ -55,6 +55,23 @@ describe("pushTask", () => {
     expect(body.update).toEqual({ labels: [{ add: "needs-review" }, { add: "bug" }] });
     expect(fields.description).toMatchObject({ version: 1, type: "doc" });
     expect(JSON.stringify(fields.description)).toContain('"strong"');
+  });
+
+  test("a push that fails after a write says what landed, with what Jira held of it before", async () => {
+    play({ transitions: [transition("31", "Start", "In Progress", "indeterminate")] });
+    const real = globalThis.fetch;
+    globalThis.fetch = ((i: any, init: any) => (init?.method === "POST" && String(i).endsWith("/transitions") ? Promise.resolve(new Response("{}", { status: 429, headers: { "retry-after": "60" } })) : real(i, init))) as any;
+    const error: any = await jiraAdapter.pushTask({}, CONN, info({ title: "Fix the sync", description: "Other words", status: "in_progress", status_name: "In Progress" }), new Set(["description", "status"])).catch((e) => e);
+    expect(error).toBeInstanceOf(JiraApiError);
+    expect(error.landed).toEqual({ fields: ["description"], seen: { description: textHash(canonicalDescription("Other words")) }, replaced: { description: textHash("It drops events.") } });
+  });
+
+  test("a push that fails before any write carries nothing", async () => {
+    play();
+    const real = globalThis.fetch;
+    globalThis.fetch = ((i: any, init: any) => (init?.method === "PUT" ? Promise.resolve(new Response("{}", { status: 429 })) : real(i, init))) as any;
+    const error: any = await jiraAdapter.pushTask({}, CONN, info({ title: "Another" }), new Set(["title"])).catch((e) => e);
+    expect(error.landed).toBeUndefined();
   });
 
   test("a cleared description is null, so Jira clears it too", async () => {

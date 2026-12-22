@@ -1,5 +1,6 @@
 // What a push stamps, what it does when it finds a level, and what waits across one (issue-sync.md S3, S14).
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { internal } from "./_generated/api";
 import { adf } from "./lib/issueProviders/jira.testkit";
 import { restrictedTitle } from "./lib/issueRestricted";
 import { KEY, NOW, jt } from "./jira.world.testkit";
@@ -166,7 +167,7 @@ describe("labels and comments across a level", () => {
     expect((await row()).labels?.sort()).toEqual(["hr", "new-here"]);
   });
 
-  test("the comments written here while the task was restricted are sent when it is lifted, and no others", async () => {
+  test("the comments a person asked to push while the task was restricted are sent when it is lifted, and no others", async () => {
     const { w, a, task } = await held();
     tick();
     await w.apply(a.source, secret());
@@ -174,9 +175,13 @@ describe("labels and comments across a level", () => {
       await ctx.db.insert("task_comments", { task_id: task._id, author: "Ana", text: "written while restricted", comment_type: "note", created_at: Date.now() + 10 }),
       await ctx.db.insert("task_comments", { task_id: task._id, author: "Ana", text: "already sent", comment_type: "note", created_at: Date.now() + 20, external: { provider: "jira", id: "c9", ours: true } }),
     ]);
+    // The push of a comment the person wrote finds the level and marks it for the lift. A note nobody asked to push is never marked.
+    const [, quiet] = await w.t.run(async (ctx: any) => [0, await ctx.db.insert("task_comments", { task_id: task._id, author: "codecast", text: "an internal note", comment_type: "note", created_at: Date.now() + 30 })]);
+    expect(await w.t.action(internal.issueSync.pushComment, { comment_id: mine })).toEqual({ skipped: "no_external" });
     tick();
     await holding(async () => { await w.apply(a.source, open()); });
     const jobs = (await w.scheduled()).filter((x) => x.name.includes("pushComment"));
+    expect(jobs.map((x) => x.args[0].comment_id)).not.toContain(quiet);
     expect(jobs.map((x) => x.args[0].comment_id)).toEqual([mine]);
     expect(jobs.map((x) => x.args[0].comment_id)).not.toContain(sent);
   });

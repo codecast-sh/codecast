@@ -23,11 +23,12 @@ afterEach(async () => {
 });
 
 /** A Jira that creates issue 10001 in project 10000, and moves it when it is asked to (unless `refuse`). */
-function jira(opts: { refuse?: boolean } = {}) {
+function jira(opts: { refuse?: boolean; unreadable?: boolean } = {}) {
   const state = { broken: false, description: null as any, status: { id: "1", name: "To Do", statusCategory: { key: "new" } } as any };
   const fake = fakeJira(alive((c) => {
     if (c.method === "GET" && c.path === "/rest/api/3/project/10000") return { body: { id: "10000", key: "ENG", issueTypes: [{ id: "10002", name: "Task", subtask: false, hierarchyLevel: 0 }] } };
     if (c.method === "POST" && c.path === "/rest/api/3/issue") return { status: 201, body: { id: "10001", key: "ENG-7" } };
+    if (c.method === "GET" && c.path === "/rest/api/3/issue/10001" && opts.unreadable) return { status: 500, body: {} };
     if (c.method === "GET" && c.path === "/rest/api/3/issue/10001") return { body: issue({}, { summary: "Ship it", description: state.description, status: state.status, updated: jt(Date.now()) }) };
     if (c.method === "GET" && c.path === "/rest/api/3/issue/10001/transitions") return { body: { transitions: opts.refuse ? [] : [transition("31", "Start", "In Progress", "indeterminate")] } };
     if (state.broken && (c.method === "PUT" || c.method === "POST")) return { status: 429, body: {} };
@@ -55,13 +56,30 @@ describe("a task created in Jira from here", () => {
     expect(await create()).toEqual({ created: "ENG-7" });
     const task = await w.task(id);
     expect(task.external).toMatchObject({ provider: "jira", identifier: "ENG-7" });
-    // The create makes the issue and reads nothing back: the status has not been moved yet.
-    expect(j.calls.filter((c) => !c.path.endsWith("/myself")).map((c) => `${c.method} ${c.path}`)).toEqual(["GET /rest/api/3/project/10000", "POST /rest/api/3/issue"]);
+    // The create reads the status and the time of the issue once, right after it: the status has not been moved yet.
+    expect(j.calls.filter((c) => !c.path.endsWith("/myself")).map((c) => `${c.method} ${c.path}`)).toEqual(["GET /rest/api/3/project/10000", "POST /rest/api/3/issue", "GET /rest/api/3/issue/10001"]);
     expect(task.status).toBe("in_progress");
     expect(task.external.field_ts.status).toBeGreaterThan(0);
     const queued = await pushes(w);
     expect(queued).toHaveLength(1);
     expect(queued[0].args[0]).toMatchObject({ task_id: id, fields: ["status"] });
+  });
+
+  test("a read of the new issue that fails does not stop the link", async () => {
+    const { w, id, create } = await made();
+    jira({ unreadable: true });
+    expect(await create()).toEqual({ created: "ENG-7" });
+    expect((await w.task(id)).external).toMatchObject({ provider: "jira", identifier: "ENG-7" });
+    expect(await pushes(w)).toHaveLength(1);
+  });
+
+  test("the status and the time the issue has are what the task records of it, as Jira says them", async () => {
+    const { w, id, create } = await made("open");
+    jira();
+    await create();
+    const task = await w.task(id);
+    expect(task.external.seen.status).toBe("1");
+    expect(task.external.remote_updated_at).toBeLessThanOrEqual(Date.now());
   });
 
   test("a read that comes before the status is moved finds the task and neither duplicates nor reverts it", async () => {

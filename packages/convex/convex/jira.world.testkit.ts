@@ -46,14 +46,32 @@ export async function world() {
   const patch = (id: any, p: any) => t.run(async (ctx: any) => { await ctx.db.patch(id, p); });
   const scheduled = async () => (await t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).map((x: any) => ({ name: x.name, args: x.args })))) as any[];
   const history = async () => (await t.run(async (ctx: any) => await ctx.db.query("task_history").collect())) as any[];
-  const apply = (source: any, raw: any, cs: any[] = [], base: string = ACME, extra: Record<string, unknown> = {}) => {
+  // A restriction cleans the copies of the task in scheduled steps (`sweepCopies`). A test that looks at the copies right after a read runs the due steps itself,
+  // each once (a world held by `holding` never runs them on its own, and one that does would run them twice, which is safe).
+  const swept = new Set<string>();
+  const sweep = async () => {
+    for (;;) {
+      const due = (await t.run(async (ctx: any) => await ctx.db.system.query("_scheduled_functions").collect())).filter((x: any) => x.name.includes("sweepCopies") && x.state.kind === "pending" && !swept.has(String(x._id)));
+      if (due.length === 0) return;
+      for (const job of due) {
+        swept.add(String(job._id));
+        await t.mutation(internal.issuePush.sweepCopies, job.args[0]);
+      }
+    }
+  };
+  const applyBare = (source: any, raw: any, cs: any[] = [], base: string = ACME, extra: Record<string, unknown> = {}) => {
     const i = normalizeJiraIssue(raw, { now: Date.now(), site: base });
     return t.mutation(internal.issueSync.applyRemote, { source_id: source, issue: i, comments: cs.map((c) => normalizeJiraComment(c, i.id, { now: Date.now() })), ...extra } as any);
+  };
+  const apply = async (...args: Parameters<typeof applyBare>) => {
+    const result = await applyBare(...args);
+    await sweep();
+    return result;
   };
   const local = (who: { user: any; team: any; project: any }, over: Record<string, unknown> = {}) => t.run(async (ctx: any) => await ctx.db.insert("tasks", {
     user_id: who.user, team_id: who.team, workspace: `team:${who.team}`, project_id: who.project, short_id: "ct-1", title: "Fix the sync", task_type: "task", status: "open",
     priority: "medium", source: "human", created_at: NOW, updated_at: NOW, attempt_count: 0, retry_count: 0, max_retries: 3, ...over,
   }));
-  return { t, mk, person, tasks, task, comments, src, patch, scheduled, history, apply, local };
+  return { t, mk, person, tasks, task, comments, src, patch, scheduled, history, apply, applyBare, local, sweep };
 }
 export type World = Awaited<ReturnType<typeof world>>;
