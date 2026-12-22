@@ -1,8 +1,11 @@
+import { functionBlock } from "./test-helpers/sourceRegion.js";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { stopOutdatedPids, type RestartDeps } from "./daemonRestart.js";
+import { versionStampPredates } from "./daemonPid.js";
 import { buildWatchdogShellScript, WATCHDOG_HEARTBEAT_STALE_MS } from "./supervision.js";
 
 // `cast start` on a machine with the LaunchAgent installed must make launchd
@@ -144,5 +147,226 @@ describe("binary watchdog loop, executed", () => {
     r.cleanup();
     expect(live).toBe("");
     expect(rotated.length).toBe(100);
+  });
+});
+
+// The real `cast restart` action and the real bounce after an update, against
+// one simulated launchd job. Each daemon remembers the code that was on disk
+// when it started, which is what these paths must get right.
+describe("a macOS restart ends on the new code", () => {
+  const OLD = "111111111111";
+  const NEW = "222222222222";
+  type Daemon = { pid: number; code: string; startedAt: number };
+
+  function machine(opts: { running?: boolean; messagingOnly?: boolean; kickstartFails?: boolean; pended?: boolean; psFails?: boolean; noUpdate?: boolean; bootMs?: number;
+    /** The old daemon stops responding during the download: SIGTERM does nothing and it saves no more state. */
+    freezes?: boolean;
+    /** A daemon started from now on boots but never reaches Convex, or never gets as far as saving state. */
+    replacement?: "offline" | "stuck";
+    duringDownload?: (m: { die(): void; start(): void }) => void; afterSwap?: (m: { die(): void; start(): void }) => void } = {}) {
+    let now = 1_000_400;
+    let published: { code: string; tick: number; connected: boolean } | null = null;
+    let first: Daemon | null = null;
+    let frozen = false;
+    // A booting daemon publishes its build and first tick, then ticks on.
+    const stamp = () => {
+      if (!daemon || now < daemon.startedAt + (opts.bootMs ?? 1500)) return published;
+      const old = daemon === first;
+      if (old ? !frozen : opts.replacement !== "stuck") published = { code: daemon.code, tick: now, connected: old || !opts.replacement };
+      return published;
+    };
+    const startedAt = (pid: number) => opts.psFails || daemon?.pid !== pid ? null : Math.floor(daemon.startedAt / 1000) * 1000;
+    let disk = OLD;
+    let loaded = true;
+    let nextPid = 100;
+    let daemon: Daemon | null = null;
+    const starts: Daemon[] = [];
+    const signals: number[] = [];
+    const out: string[] = [];
+    const start = () => { if (!daemon) starts.push(daemon = { pid: ++nextPid, code: disk, startedAt: now }); };
+    const die = () => { daemon = null; };
+    if (opts.running !== false) start();
+    first = daemon;
+    starts.length = 0;
+    now += 60_000;
+    stamp();
+    const proc = { platform: "darwin", getuid: () => 501, env: {}, exitCode: 0, exit: (code: number) => { proc.exitCode = code; }, kill: (pid: number, signal?: string) => {
+      signals.push(pid);
+      if (daemon?.pid !== pid) return;
+      if (frozen && daemon === first && signal !== "SIGKILL") return;
+      if (signal !== "SIGKILL" && published) published = { ...stamp()!, connected: false }; // a clean stop says so
+      die();
+      if (loaded && !opts.pended && !opts.kickstartFails) start(); // KeepAlive
+    } };
+    const deps: Record<string, unknown> = {
+      process: proc,
+      Date: { now: () => now },
+      console: { log: (line: string) => out.push(line), error: (line: string) => out.push(line) },
+      program: { command: () => new Proxy({}, { get: (_t, key, self) => key === "action" ? (fn: unknown) => fn : () => self }) },
+      getManagedDaemonPlistPath: () => "/fixture/daemon.plist",
+      getMacLaunchdDaemonStatus: () => ({ configured: true, state: loaded ? (daemon ? "running" : "waiting") : null, pid: loaded ? daemon?.pid ?? null : null }),
+      getLaunchdDaemonPid: () => loaded ? daemon?.pid ?? null : null,
+      getDaemonPid: () => daemon?.pid ?? null,
+      isDaemonRunning: () => daemon !== null,
+      stopOutdatedPids: (previous: Set<number>, installedAt: number | null, given: RestartDeps) =>
+        stopOutdatedPids(previous, installedAt, { ...given, kill: proc.kill, startedAt, now: () => now }),
+      readDaemonState: () => ({ lastHeartbeatTick: stamp()?.tick, timestamp: stamp()?.tick, connected: stamp()?.connected }),
+      versionStampPredates: (tick: number | undefined, pid: number) => versionStampPredates(tick, pid, startedAt),
+      setTimeout: (fn: () => void, ms: number) => { now += ms; queueMicrotask(fn); },
+      fmt: { success: String, error: String },
+      printDaemonLogTail: () => {},
+      waitForPidExit: (pid: number, ms: number) => { if (daemon?.pid === pid) now += ms; return daemon?.pid !== pid; },
+      stopDaemon: () => { loaded = false; die(); },
+      spawnSync: (file: string, args: string[]) => {
+        now += 10;
+        if (file === "sleep") now += 100;
+        if (file === "cast") return { status: 0, stdout: disk };
+        if (file !== "launchctl") return { status: 0 };
+        if (args[0] === "bootstrap") loaded = true;
+        if (args[0] === "kickstart") expect(args).not.toContain("-k");
+        if (opts.kickstartFails) return { status: 1 };
+        start();
+        return { status: 0 };
+      },
+      performUpdate: async () => {
+        now += 1000;
+        opts.duringDownload?.({ die, start });
+        now += 1000;
+        stamp();
+        frozen = !!opts.freezes;
+        disk = NEW;
+        opts.afterSwap?.({ die, start });
+        now += 100;
+        return { success: true };
+      },
+      readConfig: () => ({ messaging_only: opts.messagingOnly }),
+      messagingOnly: (config: { messaging_only?: boolean }) => !!config.messaging_only,
+      MESSAGING_ONLY_NO_DAEMON_MESSAGE: "messaging-only",
+      readRunningBuildId: () => stamp()?.code ?? null,
+      selfExecArgv: () => ["cast", "_build-id"],
+      BUILD_ID_VALUE_RE: /^[a-f0-9]{12}$/,
+      daemonBuildUnchanged: (a: string, b: string) => a === b,
+      ownsDaemonInstallation: () => true,
+      DAEMON_STOP_SIGKILL_MS: 1000,
+      CONFIG_DIR: "/fixture",
+      UPDATE_IN_PROGRESS: "in progress",
+      checkForUpdates: async () => opts.noUpdate ? null : "9.9.9",
+      getVersion: () => "9.9.8",
+      daemonSupportedOnPlatform: () => true,
+      ensureTmux: () => true,
+      userUnitRestarts: () => false,
+      restartUserDaemonUnit: () => false,
+      findSystemDaemonUnit: () => null,
+      systemdDaemon: () => false,
+      userUnit: () => false,
+    };
+    for (const name of ["recordLoginShellPath", "saveTelemetryEnvChoice", "refreshEnabledSnippets", "ensureAutostart", "ensureConfigDir"]) deps[name] = () => {};
+
+    const functions = ["bounceDaemonIfBuildChanged", "daemonPids", "readInstalledBuildId", "stopOutdatedDaemon", "launchAgentStaysLoaded", "kickstartManagedDaemon", "startDaemon", "waitForDaemonHealthy", "finishWithHealthWait"]
+      .map(name => functionBlock(source, name).text).join("\n");
+    const at = source.indexOf('program\n  .command("restart")');
+    const action = source.slice(at, source.indexOf("\n\nconst daemonCmd", at));
+    const code = new Bun.Transpiler({ loader: "ts" }).transformSync(`${functions}\nconst restart = ${action}\nexport { restart, bounceDaemonIfBuildChanged };`)
+      .replace(/export\s*{[^}]*};?/, "");
+    const cli = new Function(...Object.keys(deps), `${code}; return { restart, bounce: bounceDaemonIfBuildChanged };`)(...Object.values(deps));
+    return {
+      out, signals, starts, exitCode: () => proc.exitCode, daemon: () => daemon,
+      restart: (options = {}) => cli.restart(undefined, options),
+      // What `cast update` and an automatic update do around the bounce.
+      update: async (): Promise<boolean> => {
+        const previous = new Set(daemon ? [daemon.pid] : []);
+        await (deps.performUpdate as () => Promise<unknown>)();
+        return cli.bounce(previous, now);
+      },
+    };
+  }
+
+  test.each(["restart", "update"] as const)("cast %s replaces the old daemon once", async (path) => {
+    for (const pended of [false, true]) {
+      const m = machine({ pended });
+      await m[path]();
+      expect(m.daemon()?.code).toBe(NEW);
+      expect(m.starts).toHaveLength(1);
+      expect(m.exitCode()).toBe(0);
+    }
+  });
+
+  test.each(["restart", "update"] as const)("cast %s replaces a daemon that came up from the old binary during the download", async (path) => {
+    for (const [running, psFails] of [[false, false], [true, false], [false, true], [true, true]]) {
+      const m = machine({ running, psFails, duringDownload: ({ die, start }) => { die(); start(); } });
+      await m[path]();
+      expect(m.daemon()?.code).toBe(NEW);
+      expect(m.starts.map(d => d.code)).toEqual([OLD, NEW]);
+    }
+  });
+
+  test("cast restart with no update still replaces the running daemon, once", async () => {
+    const m = machine({ noUpdate: true });
+    const before = m.daemon()!.pid;
+    await m.restart();
+    expect(m.signals).toEqual([before]);
+    expect(m.starts).toHaveLength(1);
+    expect(m.daemon()?.pid).toBe(m.starts[0].pid);
+  });
+
+  // It starts between the swap and performUpdate's return, in one second with
+  // it, so only the build it publishes says it is new. ps may not answer either.
+  test.each(["restart", "update"] as const)("cast %s leaves a daemon that came up on the new binary alone", async (path) => {
+    for (const psFails of [false, true]) for (const bootMs of [0, 1500, 20_000]) {
+      const m = machine({ psFails, bootMs, afterSwap: ({ die, start }) => { die(); start(); } });
+      await m[path]();
+      expect(m.signals).toEqual([]);
+      expect(m.starts.map(d => d.code)).toEqual([NEW]);
+      expect(m.exitCode()).toBe(0);
+    }
+  });
+
+  // The old daemon runs through the download and keeps saving "connected", so
+  // only what the daemon running afterwards saved can answer --wait.
+  test("cast restart --wait answers for the daemon that is running afterwards", async () => {
+    const wait = { wait: true, timeout: "45" };
+    for (const freezes of [true, false]) {
+      for (const [replacement, said] of [["stuck", "waiting for first state write"], ["offline", "Convex not connected yet"]] as const) {
+        const m = machine({ freezes, replacement });
+        await m.restart(wait);
+        expect(m.daemon()?.code).toBe(NEW);
+        expect(m.out.at(-1)).toContain("not healthy after 45s");
+        expect(m.out.at(-1)).toContain(said);
+        expect(m.exitCode()).toBe(1);
+      }
+      const m = machine({ freezes });
+      await m.restart(wait);
+      expect(m.out.at(-1)).toContain(`running (pid ${m.daemon()!.pid}), Convex connected`);
+      expect(m.exitCode()).toBe(0);
+    }
+    // It came up on the new code during the update and was left running.
+    const kept = machine({ afterSwap: ({ die, start }) => { die(); start(); } });
+    await kept.restart(wait);
+    expect(kept.signals).toEqual([]);
+    expect(kept.out.at(-1)).toContain("Convex connected");
+    expect(kept.exitCode()).toBe(0);
+  });
+
+  test("a start launchd refuses is reported, not called a restart", async () => {
+    const restarted = machine({ kickstartFails: true });
+    await restarted.restart();
+    expect(restarted.daemon()).toBeNull();
+    expect(restarted.exitCode()).toBe(1);
+    expect(restarted.out.join("\n")).toContain("Daemon did not start within 5s");
+    expect(restarted.out.join("\n")).not.toMatch(/Daemon (re)?started/);
+
+    const updated = machine({ kickstartFails: true });
+    expect(await updated.update()).toBe(false);
+    expect(updated.exitCode()).toBe(1);
+  });
+
+  test("a messaging-only machine ends with no daemon", async () => {
+    for (const path of ["restart", "update"] as const) {
+      const m = machine({ messagingOnly: true });
+      await m[path]();
+      expect(m.daemon()).toBeNull();
+      expect(m.starts).toEqual([]);
+      expect(m.out).toContain("messaging-only");
+    }
   });
 });
