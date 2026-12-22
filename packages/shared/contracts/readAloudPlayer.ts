@@ -12,6 +12,11 @@
 // - Chunks stream: while one plays the next is fetched, so a long reply starts
 //   after one chunk, not after all of them.
 // - Stop is immediate and final: nothing fetched late ever plays.
+// - A new reply (auto-read) is read in silence about its failures, and one
+//   the browser will not play without a press pauses auto-read until a press.
+// - One failure is one failure: only "no key on this deployment" is remembered
+//   for every conversation, and a team the vendor may not receive from is
+//   remembered for that team's conversations only.
 
 import { speakChunks, type ReadAloudRefusal, type SpeakChunkResult } from "./readAloud";
 
@@ -47,7 +52,26 @@ export type ReadAloudHost = {
 /** What to read. `text` is the message's speakable text as this device has it:
  *  the device's own voice reads it, the vendor voice never does (the server
  *  builds that from the stored message). */
-export type ReadAloudRequest = { messageId: string; text: string };
+export type ReadAloudRequest = {
+  messageId: string;
+  text: string;
+  /** What the message belongs to (its conversation): a refusal for a team is remembered for it only. */
+  scope?: string;
+  /** A new reply read without a press: its failures are not shown. Set by `enqueue`. */
+  auto?: boolean;
+};
+
+/** Said once when the browser would not play a new reply for want of a press. */
+export const READ_ALOUD_BLOCKED = "Press Read aloud once to allow sound";
+
+/** A host rejects playback with this when the platform refuses sound until the person acts. */
+export class ReadAloudBlocked extends Error {
+  constructor() {
+    super(READ_ALOUD_BLOCKED);
+    this.name = "ReadAloudBlocked";
+  }
+}
+const isBlocked = (e: unknown) => e instanceof Error && e.name === "ReadAloudBlocked";
 
 /** The reasons a person may be told. Others fall back to the device's voice or fail. */
 const REFUSAL_LINES: Partial<Record<ReadAloudRefusal, string>> = {
@@ -55,10 +79,11 @@ const REFUSAL_LINES: Partial<Record<ReadAloudRefusal, string>> = {
   refused: "Read aloud isn't available for this team",
   denied: "Can't read this message",
   empty: "Nothing to read in this message",
+  limited: "Read aloud limit reached for today",
 };
 const NO_VOICE = "No voice available here";
 const PLAY_FAILED = "Read aloud stopped";
-/** Longest a failed vendor stays remembered, so a fixed key is noticed. */
+/** Longest a missing key (or a refused team) stays remembered, so a fixed one is noticed. */
 const VENDOR_MEMORY_MS = 5 * 60_000;
 /** Replies queued behind the one playing. */
 const MAX_QUEUE = 5;
@@ -85,7 +110,12 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
   /** Bumped by every start and stop: a late fetch or finished clip from before does nothing. */
   let run = 0;
   let current: ReadAloudPlayback | null = null;
-  let vendorDown: { reason: ReadAloudRefusal; until: number } | null = null;
+  /** No key on the deployment: every message skips the vendor until then. */
+  let unconfiguredUntil = 0;
+  /** A team the vendor may not receive from, by the scope of its messages. */
+  const refusedUntil = new Map<string, number>();
+  /** The browser refused a new reply's sound: auto-read waits for a press. */
+  let autoPaused = false;
 
   const set = (next: Partial<ReadAloudState>) => {
     state = { ...state, ...next, queued: queue.length };
@@ -113,7 +143,7 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
   };
 
   /** The vendor voice, chunk by chunk. Returns the refusal when nothing played yet. */
-  const vendor = async (id: number, messageId: string): Promise<{ ok: true } | { ok: false; refusal: ReadAloudRefusal; error: string; played: boolean }> => {
+  const vendor = async (id: number, messageId: string): Promise<{ ok: true } | { ok: false; refusal: ReadAloudRefusal; error: string; played: boolean; blocked?: boolean }> => {
     const { fetchChunk, playAudio } = host;
     if (!fetchChunk || !playAudio) return { ok: false, refusal: "unconfigured", error: NO_VOICE, played: false };
     const fetchAt = (n: number) => fetchChunk(messageId, n).catch((): SpeakChunkResult => ({ ok: false, reason: "failed", error: "Read aloud failed" }));
@@ -131,7 +161,7 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
       try {
         finished = await play(id, playAudio(got.audio, got.mime));
       } catch (e) {
-        return { ok: false, refusal: "failed", error: e instanceof Error ? e.message : PLAY_FAILED, played };
+        return { ok: false, refusal: "failed", error: e instanceof Error ? e.message : PLAY_FAILED, played, blocked: isBlocked(e) };
       }
       if (!finished) return { ok: true };
       if (!more) return { ok: true };
@@ -161,20 +191,25 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
     set({ messageId: req.messageId, phase: "loading", voice: null, error: null });
     void (async () => {
       let error: string | null = null;
+      let blocked = false;
       try {
-        const skipVendor = !!vendorDown && vendorDown.until > now() && !FINAL.has(vendorDown.reason);
-        const v = skipVendor ? null : await vendor(id, req.messageId);
+        const t = now();
+        const skipped: ReadAloudRefusal | null = unconfiguredUntil > t ? "unconfigured" : req.scope && (refusedUntil.get(req.scope) ?? 0) > t ? "refused" : null;
+        const v = skipped ? null : await vendor(id, req.messageId);
         if (id !== run) return;
-        if (v && !v.ok) {
-          if (FINAL.has(v.refusal) || v.played) {
-            error = REFUSAL_LINES[v.refusal] ?? v.error;
-          } else {
-            vendorDown = { reason: v.refusal, until: now() + VENDOR_MEMORY_MS };
-            error = REFUSAL_LINES[v.refusal] ?? null;
-          }
+        const refusal: ReadAloudRefusal | null = skipped ?? (v && !v.ok ? v.refusal : null);
+        const played = !!v && !v.ok && v.played;
+        blocked = !!v && !v.ok && !!v.blocked;
+        // Remembered: no key anywhere, and a refused team for its own messages. Nothing else is.
+        if (!skipped && !played) {
+          if (refusal === "unconfigured") unconfiguredUntil = now() + VENDOR_MEMORY_MS;
+          else if (refusal === "refused" && req.scope) refusedUntil.set(req.scope, now() + VENDOR_MEMORY_MS);
         }
+        const detail = v && !v.ok ? v.error : null;
+        if (played || blocked) error = detail;
+        else if (refusal && refusal !== "unconfigured") error = REFUSAL_LINES[refusal] ?? detail;
         // Nothing played by the vendor, and no reason that forbids another voice: the device reads it.
-        const spoke = v?.ok === true || (v && !v.ok && (v.played || FINAL.has(v.refusal)));
+        const spoke = v?.ok === true || played || (!!refusal && FINAL.has(refusal)) || blocked;
         if (!spoke && host.speakSystem && req.text) {
           error = null;
           await system(id, req.text);
@@ -183,10 +218,16 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
         }
       } catch (e) {
         if (id !== run) return;
+        blocked = isBlocked(e);
         error = e instanceof Error ? e.message : PLAY_FAILED;
       }
       if (id !== run) return;
       current = null;
+      // A new reply fails in silence. The one thing worth saying is that sound needs a press.
+      if (req.auto) {
+        error = blocked ? READ_ALOUD_BLOCKED : null;
+        if (blocked) autoPaused = true;
+      }
       state = { ...state, error };
       next();
     })();
@@ -197,10 +238,14 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
       return state;
     },
     start(req) {
+      // A press is the person acting: sound is allowed again.
+      autoPaused = false;
       queue = [];
-      begin(req);
+      begin({ ...req, auto: false });
     },
-    enqueue(req) {
+    enqueue(input) {
+      if (autoPaused) return;
+      const req = { ...input, auto: true };
       if (state.phase === "idle") {
         queue = [];
         begin(req);
@@ -234,10 +279,13 @@ export type ReplyWatcher = {
    * Feed the conversation as the screen holds it. `ready` is false until its
    * messages have loaded. `notBefore` is when this conversation was opened: a
    * message stamped at or before it is history even if it loads later (a cache
-   * that hydrates after the first look). Returns the ids to read now, in
-   * order, and when to look again (null when nothing is waiting to settle).
+   * that hydrates after the first look). `working` is the app's own verdict
+   * that the agent's turn is running: nothing is read until it ends, and then
+   * only the turn's last reply (the lines it wrote between tool calls are the
+   * agent narrating, not the answer). Returns the ids to read now and when to
+   * look again (null when nothing is waiting to settle).
    */
-  observe(input: { conversationId: string | null; ready: boolean; messages: readonly WatchedMessage[]; notBefore?: number }): { read: string[]; recheckIn: number | null };
+  observe(input: { conversationId: string | null; ready: boolean; messages: readonly WatchedMessage[]; notBefore?: number; working?: boolean }): { read: string[]; recheckIn: number | null };
   /** The conversation was left or the switch turned off: forget everything. */
   reset(): void;
 };
@@ -262,7 +310,7 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
 
   return {
     reset,
-    observe({ conversationId, ready, messages, notBefore }) {
+    observe({ conversationId, ready, messages, notBefore, working }) {
       if (conversationId !== conv) {
         reset();
         conv = conversationId;
@@ -274,29 +322,33 @@ export function createReplyWatcher(opts: { now?: () => number; settleMs?: number
         for (const m of messages) baseline.add(m.id);
         return { read: [], recheckIn: null };
       }
-      const t = now();
-      const read: string[] = [];
-      let recheckIn: number | null = null;
-      for (const m of [...messages].sort((a, b) => a.timestamp - b.timestamp)) {
-        if (m.role !== "assistant" || baseline.has(m.id) || done.has(m.id) || m.timestamp <= floor) continue;
-        if (!opts.speakable(m.content)) continue;
-        const length = (m.content ?? "").length;
-        const seen = waiting.get(m.id);
-        if (!seen || seen.length !== length) {
-          waiting.set(m.id, { length, since: t });
-          recheckIn = Math.min(recheckIn ?? settleMs, settleMs);
-          continue;
-        }
-        const left = seen.since + settleMs - t;
-        if (left > 0) {
-          recheckIn = Math.min(recheckIn ?? left, left);
-          continue;
-        }
-        waiting.delete(m.id);
-        done.add(m.id);
-        read.push(m.id);
+      // The turn is running: whatever it has said so far is narration or a draft.
+      if (working) {
+        waiting.clear();
+        return { read: [], recheckIn: null };
       }
-      return { read, recheckIn };
+      const fresh = messages
+        .filter((m) => m.role === "assistant" && !baseline.has(m.id) && !done.has(m.id) && m.timestamp > floor! && opts.speakable(m.content))
+        .sort((a, b) => a.timestamp - b.timestamp);
+      const last = fresh[fresh.length - 1];
+      if (!last) return { read: [], recheckIn: null };
+      // Everything the turn said before its last reply is passed over for good.
+      for (const m of fresh.slice(0, -1)) {
+        done.add(m.id);
+        waiting.delete(m.id);
+      }
+      const t = now();
+      const length = (last.content ?? "").length;
+      const seen = waiting.get(last.id);
+      if (!seen || seen.length !== length) {
+        waiting.set(last.id, { length, since: t });
+        return { read: [], recheckIn: settleMs };
+      }
+      const left = seen.since + settleMs - t;
+      if (left > 0) return { read: [], recheckIn: left };
+      waiting.delete(last.id);
+      done.add(last.id);
+      return { read: [last.id], recheckIn: null };
     },
   };
 }

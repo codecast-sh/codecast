@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { speakableText, type SpeakChunkResult } from "./readAloud";
-import { createReadAloud, createReplyWatcher, type ReadAloudHost, type ReadAloudPlayback, type ReadAloudState } from "./readAloudPlayer";
+import { READ_ALOUD_BLOCKED, ReadAloudBlocked, createReadAloud, createReplyWatcher, type ReadAloudHost, type ReadAloudPlayback, type ReadAloudState } from "./readAloudPlayer";
 
 /** A clip the test ends by hand. */
 function clip(log: string[], name: string) {
@@ -29,7 +29,7 @@ const audio = (chunk: number, chunks: number): SpeakChunkResult => ({
   mime: "audio/mpeg",
   audio: new Uint8Array([chunk]).buffer,
 });
-const refused = (reason: "unconfigured" | "refused" | "off" | "failed" | "encrypted" | "denied" | "empty", error = "x"): SpeakChunkResult => ({ ok: false, reason, error });
+const refused = (reason: "unconfigured" | "refused" | "off" | "failed" | "encrypted" | "denied" | "empty" | "limited", error = "x"): SpeakChunkResult => ({ ok: false, reason, error });
 
 function rig(opts: { chunks?: number; vendor?: (m: string, n: number) => Promise<SpeakChunkResult>; system?: boolean; vendorAudio?: boolean } = {}) {
   const log: string[] = [];
@@ -157,16 +157,65 @@ describe("createReadAloud: the device voice", () => {
     expect(r.player.state.phase).toBe("idle");
   });
 
-  test("a team with no BAA: the device voice reads it, and no more is sent to the vendor", async () => {
+  test("a team with no BAA: its messages go to the device voice and no more is sent to the vendor for that team", async () => {
     const r = rig({ vendor: async () => refused("refused") });
-    r.player.start({ messageId: "m1", text: "One." });
+    r.player.start({ messageId: "m1", text: "One.", scope: "teamA" });
     await flush();
     r.clips[0]!.end();
     await flush();
-    r.player.start({ messageId: "m2", text: "Two." });
+    r.player.start({ messageId: "m2", text: "Two.", scope: "teamA" });
     await flush();
     expect(r.log.filter((l) => l.startsWith("fetch"))).toEqual(["fetch m1#0"]);
     expect(r.log).toContain("say Two.");
+  });
+
+  test("a refused team does not stop the vendor voice for another conversation", async () => {
+    const r = rig({ vendor: async (m) => (m === "m1" ? refused("refused") : audio(0, 1)) });
+    r.player.start({ messageId: "m1", text: "One.", scope: "teamA" });
+    await flush();
+    r.clips[0]!.end();
+    await flush();
+    r.player.start({ messageId: "m2", text: "Two.", scope: "personal" });
+    await flush();
+    expect(r.log.filter((l) => l.startsWith("fetch"))).toEqual(["fetch m1#0", "fetch m2#0"]);
+    expect(r.log).toContain("play audio0");
+  });
+
+  test("a network error, an encrypted message or a limit is not remembered: the next message tries the vendor", async () => {
+    for (const bad of [() => Promise.reject(new Error("net")), async () => refused("encrypted"), async () => refused("limited"), async () => refused("failed")]) {
+      let first = true;
+      const r = rig({ vendor: async () => (first ? ((first = false), bad()) : audio(0, 1)) });
+      r.player.start({ messageId: "m1", text: "One.", scope: "c" });
+      await flush();
+      r.clips[0]!.end();
+      await flush();
+      r.player.start({ messageId: "m2", text: "Two.", scope: "c" });
+      await flush();
+      expect(r.log.filter((l) => l.startsWith("fetch"))).toEqual(["fetch m1#0", "fetch m2#0"]);
+      expect(r.log).toContain("play audio0");
+    }
+  });
+
+  test("a missing key is remembered for every conversation", async () => {
+    const r = rig({ vendor: async () => refused("unconfigured") });
+    r.player.start({ messageId: "m1", text: "One.", scope: "a" });
+    await flush();
+    r.clips[0]!.end();
+    await flush();
+    r.player.start({ messageId: "m2", text: "Two.", scope: "b" });
+    await flush();
+    expect(r.log.filter((l) => l.startsWith("fetch"))).toEqual(["fetch m1#0"]);
+  });
+
+  test("the phone's failure lines say what happened, not that there is no voice", async () => {
+    const r = rig({ system: false, vendor: async () => refused("failed", "Read aloud failed") });
+    r.player.start({ messageId: "m1", text: "One." });
+    await flush();
+    expect(r.player.state.error).toBe("Read aloud failed");
+    const limited = rig({ system: false, vendor: async () => refused("limited") });
+    limited.player.start({ messageId: "m1", text: "One." });
+    await flush();
+    expect(limited.player.state.error).toBe("Read aloud limit reached for today");
   });
 
   test("the vendor is tried again after the memory runs out", async () => {
@@ -373,13 +422,63 @@ describe("createReplyWatcher", () => {
     expect(w.observe({ conversationId: "c", ready: true, messages }).read).toEqual([]);
   });
 
-  test("several replies are read in the order they arrived", () => {
+  test("of the replies a turn wrote, only the last is read", () => {
     const { w, advance } = watch();
     w.observe({ conversationId: "c", ready: true, messages: [] });
     const messages = [msg("b", 3), msg("a", 2)];
     w.observe({ conversationId: "c", ready: true, messages });
     advance(2000);
-    expect(w.observe({ conversationId: "c", ready: true, messages }).read).toEqual(["a", "b"]);
+    expect(w.observe({ conversationId: "c", ready: true, messages }).read).toEqual(["b"]);
+    // The earlier reply is passed over for good, however long the watcher looks.
+    for (let i = 0; i < 3; i++) {
+      advance(5000);
+      expect(w.observe({ conversationId: "c", ready: true, messages }).read).toEqual([]);
+    }
+  });
+
+  test("nothing is read while the turn is working, and the answer after seven progress lines is read", () => {
+    const { w, advance } = watch();
+    w.observe({ conversationId: "c", ready: true, messages: [] });
+    const messages = [];
+    for (let i = 1; i <= 7; i++) {
+      messages.push(msg(`step${i}`, 1000 + i, "Checking the next file."));
+      advance(2000);
+      expect(w.observe({ conversationId: "c", ready: true, messages, working: true })).toEqual({ read: [], recheckIn: null });
+    }
+    messages.push(msg("answer", 2000, "All done, the tests pass."));
+    advance(2000);
+    expect(w.observe({ conversationId: "c", ready: true, messages, working: true }).read).toEqual([]);
+    // The turn ends: the answer settles, then it is read, and the narration never is.
+    expect(w.observe({ conversationId: "c", ready: true, messages, working: false }).recheckIn).not.toBeNull();
+    advance(1500);
+    expect(w.observe({ conversationId: "c", ready: true, messages, working: false }).read).toEqual(["answer"]);
+    advance(5000);
+    expect(w.observe({ conversationId: "c", ready: true, messages, working: false }).read).toEqual([]);
+  });
+
+  test("a reply that pauses and then grows is read whole, once the turn ends", () => {
+    const { w, advance } = watch();
+    w.observe({ conversationId: "c", ready: true, messages: [] });
+    let messages = [msg("m", 2000, "First part.")];
+    w.observe({ conversationId: "c", ready: true, messages, working: true });
+    advance(4000);
+    expect(w.observe({ conversationId: "c", ready: true, messages, working: true }).read).toEqual([]);
+    messages = [msg("m", 2000, "First part. And the rest of it.")];
+    advance(1000);
+    w.observe({ conversationId: "c", ready: true, messages, working: false });
+    advance(1500);
+    expect(w.observe({ conversationId: "c", ready: true, messages, working: false }).read).toEqual(["m"]);
+  });
+
+  test("a turn that starts again drops the reply that was settling", () => {
+    const { w, advance } = watch();
+    w.observe({ conversationId: "c", ready: true, messages: [] });
+    const messages = [msg("m", 2000, "Let me check one more thing.")];
+    w.observe({ conversationId: "c", ready: true, messages, working: false });
+    advance(500);
+    w.observe({ conversationId: "c", ready: true, messages, working: true });
+    advance(5000);
+    expect(w.observe({ conversationId: "c", ready: true, messages, working: true }).read).toEqual([]);
   });
 
   test("switching conversation starts over and never reads the other's history", () => {
@@ -402,5 +501,55 @@ describe("createReplyWatcher", () => {
     w.observe({ conversationId: "c", ready: true, messages: now });
     advance(5000);
     expect(w.observe({ conversationId: "c", ready: true, messages: now }).read).toEqual([]);
+  });
+});
+
+describe("createReadAloud: a new reply fails in silence", () => {
+  test("a failed new reply shows no error, a failed press does", async () => {
+    const r = rig({ system: false, vendor: async () => refused("failed", "Read aloud failed") });
+    r.player.enqueue({ messageId: "m1", text: "One." });
+    await flush();
+    expect(r.player.state).toMatchObject({ phase: "idle", error: null });
+    r.player.start({ messageId: "m2", text: "Two." });
+    await flush();
+    expect(r.player.state.error).toBe("Read aloud failed");
+  });
+
+  test("a refused team on a new reply is silent too", async () => {
+    const r = rig({ system: false, vendor: async () => refused("refused") });
+    r.player.enqueue({ messageId: "m1", text: "One.", scope: "t" });
+    await flush();
+    expect(r.player.state.error).toBeNull();
+  });
+
+  test("sound the browser would not start says so once and pauses new replies until a press", async () => {
+    const r = rig();
+    let blocked = true;
+    const host: ReadAloudHost = {
+      fetchChunk: async (m, n) => {
+        r.log.push(`fetch ${m}#${n}`);
+        return audio(n, 1);
+      },
+      playAudio: () => {
+        if (blocked) throw new ReadAloudBlocked();
+        return clip(r.log, "audio").playback;
+      },
+    };
+    const player = createReadAloud(host);
+    player.enqueue({ messageId: "m1", text: "One." });
+    await flush();
+    expect(player.state.error).toBe(READ_ALOUD_BLOCKED);
+    player.enqueue({ messageId: "m2", text: "Two." });
+    await flush();
+    expect(r.log.filter((l) => l.startsWith("fetch"))).toEqual(["fetch m1#0"]);
+    // A press is a gesture: sound works again, and so does reading new replies.
+    blocked = false;
+    player.start({ messageId: "m3", text: "Three." });
+    await flush();
+    expect(player.state.phase).toBe("playing");
+    player.stop();
+    player.enqueue({ messageId: "m4", text: "Four." });
+    await flush();
+    expect(r.log.filter((l) => l.startsWith("fetch"))).toEqual(["fetch m1#0", "fetch m3#0", "fetch m4#0"]);
   });
 });
