@@ -10,6 +10,7 @@ import { allModules } from "./testModules.testkit";
 import { READ_ALOUD_CHUNKS_PER_DAY } from "./dictation";
 import { rateLimitShardKey, rateLimitShards } from "./rateLimit";
 import { vendorUncoveredMessage } from "@codecast/shared/contracts/vendorCoverage";
+import { readAloudChunks } from "@codecast/shared/contracts/readAloud";
 
 const realFetch = globalThis.fetch;
 const realKey = process.env.OPENAI_API_KEY;
@@ -18,6 +19,15 @@ let respond: () => Response;
 
 const mp3 = () => new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers: { "Content-Type": "audio/mpeg" } });
 const FENCE = "`".repeat(3);
+// What an agent really writes: a short tool call, a thinking block whose end is
+// past the length cut, and a result that never closes.
+const MACHINE_REPLY = [
+  "Checking now.",
+  `<tool_call>{"command":"cat prod.env"}</tool_call>`,
+  `<thinking>${"inner ".repeat(9000)}</thinking>`,
+  "All done.",
+].join("\n");
+const MACHINE_OPEN = `Checking now.\n<tool_result>${"SECRET-OUTPUT ".repeat(50)}`;
 
 beforeEach(() => {
   posted = [];
@@ -72,6 +82,8 @@ async function setup(opts: { mode?: "on"; regulated?: boolean } = {}) {
       toolOnly: await msg(mine, "", { tool_results: [{ tool_use_id: "t", content: "SECRET-OUTPUT" }] }),
       withResults: await msg(mine, "Result is fine.", { tool_results: [{ tool_use_id: "t", content: "SECRET-OUTPUT" }] }),
       bobsReply: await msg(bobs, "Bob's private reply."),
+      machine: await msg(mine, MACHINE_REPLY),
+      machineOpen: await msg(mine, MACHINE_OPEN),
     };
   });
   return { t, ids, as: (id: string) => t.withIdentity({ subject: `${id}|session` }) };
@@ -137,6 +149,22 @@ describe("speakMessage", () => {
     await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.withResults, chunk: 0 });
     expect(JSON.stringify(posted)).not.toContain("SECRET-OUTPUT");
     expect(posted[0]!.body.input).toBe("Result is fine.");
+  });
+
+  test("tool calls, thinking and unclosed results in the stored text never reach the vendor, and the chunks agree with the client's", async () => {
+    const { ids, as } = await setup({ mode: "on" });
+    const res = await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.machine, chunk: 0 });
+    const expected = readAloudChunks(MACHINE_REPLY);
+    expect(res).toMatchObject({ ok: true, chunks: expected.chunks.length, truncated: expected.truncated });
+    expect(posted[0]!.body.input).toBe(expected.chunks[0]);
+    expect(posted[0]!.body.input).toBe("Checking now. All done.");
+    expect(JSON.stringify(posted)).not.toContain("prod.env");
+    expect(JSON.stringify(posted)).not.toContain("inner");
+    posted = [];
+    const open = await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.machineOpen, chunk: 0 });
+    expect(open).toMatchObject({ ok: true, chunks: 1 });
+    expect(JSON.stringify(posted)).not.toContain("SECRET-OUTPUT");
+    expect(posted[0]!.body.input).toBe("Checking now.");
   });
 
   test("code is never sent", async () => {
