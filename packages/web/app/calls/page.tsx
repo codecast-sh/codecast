@@ -136,8 +136,8 @@ const NO_CALLS: any[] = [];
 // An unshared recording's readers: you, plus the teammates it identified (its huddle, a voice it named).
 const readersLabel = (c: any) => (c.rec_readers ? `you + ${c.rec_readers} ${c.rec_readers === 1 ? "teammate" : "teammates"}` : "private");
 
-/** Where a recording of mine stands in triage, at a glance: private (the
- *  birth state) or the team its creator shared it into. Read-only here — the
+/** Where a recording of mine stands in triage, at a glance: who can read it
+ *  (the creator, plus teammates it identified) or the team its creator shared it into. Read-only here — the
  *  detail header holds the control. */
 function RecordingScopeChip({ call }: { call: any }) {
   const me = useMyUserId();
@@ -267,7 +267,8 @@ function CallListRow({ call, selected, place, below }: { call: any; selected: bo
   );
 }
 
-/** The triage control: a recording starts private to its creator, and this is
+/** The triage control: a recording starts with its creator and the teammates it
+ *  identifies as its readers, and this is
  *  where they file it into a team (or take it back). Creator-only — for
  *  everyone else the scope is a fact, not a knob — and the server enforces
  *  the same rule (transcripts.setRecordingScope). */
@@ -1083,8 +1084,8 @@ export default function CallsPage() {
   // Always asked, whatever the ACTIVE team's calls feature says: recordings
   // are personal — they land here from every team and from none — and the
   // server already answers with exactly what this viewer may read (a huddle
-  // only under its own team's feature gate, a recording under its creator's
-  // ownership). Gating the query on the active team made someone's private
+  // only under its own team's feature gate, a recording for its creator
+  // and the teammates it identified). Gating the query on the active team made someone's private
   // recordings vanish when they switched teams.
   // Local first: the history paints from the cached list on the first frame
   // and the live answer only keeps it current. A skeleton is honest only

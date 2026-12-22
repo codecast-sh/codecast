@@ -9,7 +9,7 @@
 // summary and action items, the calls page, `cast calls` — happens unchanged.
 // Only three things differ, and each is marked where it lives: the paths a
 // recording may walk pass `{ rec: true }` to authorizeRoom; `canReadCall`
-// answers a recording with its creator and nobody else; and the row carries
+// answers a recording with its creator and the teammates it identified; and the row carries
 // its own liveness (`last_beat`) because there are no seat leases to read it
 // off, plus the audio file it uploads when it stops.
 import { v } from "convex/values";
@@ -1474,7 +1474,7 @@ export const setSummary = internalMutation({
     // pressed stop, put the phone in a pocket, and the words, the summary and
     // the action items land minutes later with nothing on screen to see them
     // on. A huddle is the opposite — everyone was just in it — so it does not
-    // push, and nobody but the recording's creator can read it anyway.
+    // push. Teammates a recording identified can read it; only its creator is told.
     if (args.summary_status !== "done" || !isRoomlessKey(t.room_key)) return;
     const owner = await ctx.db.get(t.started_by);
     if (!owner) return;
@@ -2266,8 +2266,8 @@ export const linkExcerpt = mutation({
 // The triage gesture: a recording's creator files it into one of their teams
 // (or takes it back). Sharing sets BOTH fields on purpose — team_id so the
 // team's list walk finds the row, rec_shared so canReadCall opens the team
-// door. Unsharing only clears the flag: team_id is routing and keeps its last
-// honest value, and access never read it anyway.
+// door. Unsharing clears the flag and the teammates it identified: team_id is
+// routing, keeps its last honest value, and access never read it anyway.
 export const setRecordingScope = mutation({
   args: {
     transcript_id: v.id("transcripts"),
@@ -2300,7 +2300,7 @@ export const setRecordingScope = mutation({
 // (docs/architecture/speaker-attribution.md). These are a person's
 // corrections: say who a voice is, confirm a voice match's suggestion, move
 // one line to another voice. Whoever may read the recording may correct it
-// (the creator, and the teammates it was shared with); a teammate named must
+// (the creator, and the teammates it identified or was shared with); one named must
 // be on the recording's team. The web store's assignCallSpeaker,
 // confirmCallSpeaker and moveCallLineSpeaker paint the same writes first.
 
