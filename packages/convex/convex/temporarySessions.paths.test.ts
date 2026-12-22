@@ -148,6 +148,22 @@ describe("what outlives the conversation", () => {
     expect((await listPages(w)).map((d) => d.last_message_at)).toEqual([agent]);
   });
 
+  test("the look past dividers ends at 500 rows: 499 on top of a message still find it, 500 leave the time unset so the files stay", async () => {
+    const w = await setup();
+    const agent = Date.now() - 9 * HOUR;
+    for (const [session, dividers] of [["A", 499], ["B", 500]] as const) {
+      const t = await temporary(w, 3 * HOUR, { session_id: session });
+      await w.t.run(async (ctx: any) => {
+        await row(ctx, "messages", { conversation_id: t, role: "user", content: "hi", timestamp: agent });
+        for (let i = 0; i < dividers; i++) await row(ctx, "messages", { conversation_id: t, role: "system", content: "moved", subtype: "machine_switch", timestamp: agent + 1000 + i });
+      });
+    }
+    await purge(w);
+    const byId = Object.fromEntries((await listPages(w)).map((d) => [d.session_id, d.last_message_at]));
+    expect(byId.A).toBe(agent);
+    expect(byId.B).toBeUndefined();
+  });
+
   test("a session with only dividers, or no message at all, lists no last message time, so the daemon keeps its files", async () => {
     const w = await setup();
     const only = await temporary(w, 3 * HOUR, { session_id: "A" });

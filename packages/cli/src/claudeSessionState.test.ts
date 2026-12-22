@@ -176,3 +176,12 @@ describe("a Claude of another user", () => {
     expect(claudeSessionProcessState(dir, ID, foreign())).toBe("unknown");
   });
 });
+
+// The real probe, not a stand-in: pid 1 belongs to root, so a signal from a normal user answers EPERM, which is a process of another user.
+describe.skipIf(process.getuid?.() === 0)("the live probe", () => {
+  test("a registration for a process of another user (EPERM) is alive to the cleanup, and not to the callers that hold work back", () => {
+    reg(1, { pid: 1, sessionId: ID });
+    expect(claudeSessionProcessState(dir, ID)).toBe("alive");
+    expect(claudeSessionProcessAlive(dir, ID)).toBe(false);
+  });
+});

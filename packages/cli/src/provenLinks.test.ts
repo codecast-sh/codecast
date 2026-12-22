@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { KEEP_MS, dropMovedLinks, flushProvenLinks, forgetProvenLink, provenLinkState, recordProvenLink, resetProvenLinks } from "./provenLinks.js";
+import { KEEP_MS, dropMovedLinks, flushProvenLinks, forgetProvenLink, provenLinkState, recordPaneLink, recordProvenLink, resetProvenLinks, transcriptBeganAfter } from "./provenLinks.js";
 import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
 
 // The links this machine KNOWS (proven-links.json). An entry is written only where the daemon is certain, never blocks the link it is for, and
@@ -88,12 +88,13 @@ describe("a write that fails", () => {
 
 describe("an entry goes", () => {
   test("when the id is linked to another conversation, but not while the link is still being made", () => {
-    recordProvenLink("id-a", "conv-1", 1_000_000);
-    recordProvenLink("id-b", "conv-1", 1_000_000);
-    recordProvenLink("id-c", "conv-1", 1_000_000);
-    dropMovedLinks({ "id-a": "conv-2", "id-b": "conv-1" }, 1_000_000 + 10_000);
+    const t0 = Date.now();
+    recordProvenLink("id-a", "conv-1", t0);
+    recordProvenLink("id-b", "conv-1", t0);
+    recordProvenLink("id-c", "conv-1", t0);
+    dropMovedLinks({ "id-a": "conv-2", "id-b": "conv-1" }, t0 + 10_000);
     expect(provenLinkState("id-a", "conv-1")).toBe("proven");
-    dropMovedLinks({ "id-a": "conv-2", "id-b": "conv-1" }, 1_000_000 + 5 * 60_000);
+    dropMovedLinks({ "id-a": "conv-2", "id-b": "conv-1" }, t0 + 5 * 60_000);
     expect([provenLinkState("id-a", "conv-1"), provenLinkState("id-b", "conv-1"), provenLinkState("id-c", "conv-1")]).toEqual(["none", "proven", "none"]);
   });
 
@@ -114,5 +115,103 @@ describe("an entry goes", () => {
     fs.writeFileSync(file(), "{ not json");
     expect(() => dropMovedLinks({})).not.toThrow();
     expect(fs.readFileSync(file(), "utf-8")).toBe("{ not json");
+  });
+});
+
+describe("an entry older than the limit", () => {
+  test("is not proof, whether or not the file was written since: the limit is checked on read", () => {
+    recordProvenLink("id-a", "conv-1", 1_000);
+    expect(provenLinkState("id-a", "conv-1", 1_000 + KEEP_MS)).toBe("proven");
+    expect(provenLinkState("id-a", "conv-1", 1_001 + KEEP_MS)).toBe("none");
+  });
+});
+
+describe("the file is read again when it changed", () => {
+  test("on disk, so another writer's entries and removals count at once", () => {
+    recordProvenLink("id-a", "conv-1");
+    flushProvenLinks();
+    expect(provenLinkState("id-a", "conv-1")).toBe("proven");
+    // A different size, since the stamp that tells a changed file is its size and modified time.
+    fs.writeFileSync(file(), JSON.stringify({ "id-b": { conversation: "conv-1", at: Date.now() }, "id-c": { conversation: "conv-1", at: Date.now() } }));
+    expect(provenLinkState("id-a", "conv-1")).toBe("none");
+    expect(provenLinkState("id-b", "conv-1")).toBe("proven");
+    fs.writeFileSync(file(), "{ not json");
+    expect(provenLinkState("id-b", "conv-1")).toBe("unreadable");
+  });
+
+  test("but never while changes are pending, which would lose them", () => {
+    recordProvenLink("id-a", "conv-1");
+    fs.writeFileSync(file(), JSON.stringify({ "id-b": { conversation: "conv-1", at: Date.now() } }));
+    expect(provenLinkState("id-a", "conv-1")).toBe("proven");
+    flushProvenLinks();
+    expect(Object.keys(JSON.parse(fs.readFileSync(file(), "utf-8")))).toEqual(["id-a"]);
+  });
+});
+
+/** A transcript file whose rows carry these dates (a row is a date, a string for a raw line, or a row object). */
+function transcript(name: string, rows: Array<string | number | Record<string, unknown>>, tail = "\n"): string {
+  const dir = path.join(isolated.dir, "transcripts");
+  fs.mkdirSync(dir, { recursive: true });
+  const target = path.join(dir, name);
+  const lines = rows.map((r) => typeof r === "string" ? r : JSON.stringify(typeof r === "number" ? { type: "user", timestamp: new Date(r).toISOString() } : r));
+  fs.writeFileSync(target, lines.join("\n") + tail);
+  return target;
+}
+
+describe("a pane match proves a link only when the transcript began after the pane", () => {
+  const PANE = Date.parse("2026-12-20T10:00:00Z");
+  const NOW = Date.parse("2026-12-20T12:00:00Z");
+  const after = PANE + 60_000;
+  const before = PANE - 100 * 86_400_000;
+
+  test("rows after the pane started: written down", () => {
+    expect(transcriptBeganAfter(transcript("new.jsonl", [after, after + 1000]), PANE, NOW)).toBe(true);
+    recordPaneLink("id-a", "conv-1", transcript("new2.jsonl", [after]), PANE, NOW);
+    expect(provenLinkState("id-a", "conv-1")).toBe("proven");
+  });
+
+  test("an old session resumed in the pane (its first rows are older): not written down", () => {
+    recordPaneLink("id-a", "conv-1", transcript("old.jsonl", [before, before + 1000, after]), PANE, NOW);
+    expect(provenLinkState("id-a", "conv-1")).toBe("none");
+  });
+
+  test("a codex rollout is dated by its session_meta, at the top and in its payload", () => {
+    const meta = (top: number, inner: number) => ({ type: "session_meta", timestamp: new Date(top).toISOString(), payload: { id: "x", timestamp: new Date(inner).toISOString() } });
+    expect(transcriptBeganAfter(transcript("c1.jsonl", [meta(after, after), after + 5]), PANE, NOW)).toBe(true);
+    expect(transcriptBeganAfter(transcript("c2.jsonl", [meta(after, before), after + 5]), PANE, NOW)).toBe(false);
+  });
+
+  test("a fork or a compaction that copies old rows under a new first row: not proof", () => {
+    expect(transcriptBeganAfter(transcript("fork.jsonl", [after, before, before + 1000]), PANE, NOW)).toBe(false);
+  });
+
+  test("what is unclear is not proof", () => {
+    const cases: Array<[string, string | undefined, number | undefined]> = [
+      ["no file given", undefined, PANE],
+      ["a file that is not there", path.join(isolated.dir, "transcripts", "missing.jsonl"), PANE],
+      ["no row with a date", transcript("u1.jsonl", [{ type: "summary" }, { type: "last-prompt" }]), PANE],
+      ["an empty file", transcript("u2.jsonl", []), PANE],
+      ["a row that does not parse, between rows", transcript("u3.jsonl", [after, "{ torn", after + 1]), PANE],
+      ["a date that does not parse", transcript("u4.jsonl", [{ type: "user", timestamp: "yesterday" }]), PANE],
+      ["a date that is not a string", transcript("u5.jsonl", [{ type: "user", timestamp: after }]), PANE],
+      ["a date ahead of this machine's clock (it moved)", transcript("u6.jsonl", [NOW + 3_600_000]), PANE],
+      ["an unknown start", transcript("u7.jsonl", [after]), undefined],
+      ["a start of zero", transcript("u8.jsonl", [after]), 0],
+      ["a start that is not a number", transcript("u9.jsonl", [after]), Number.NaN],
+    ];
+    for (const [what, file, started] of cases) expect(transcriptBeganAfter(file, started, NOW), what).toBe(false);
+  });
+
+  test("the row being written (no newline yet) is not read, and a row exactly at the pane's start counts", () => {
+    expect(transcriptBeganAfter(transcript("w1.jsonl", [after, "{ \"timestamp\": \"2026-01-01"], ""), PANE, NOW)).toBe(true);
+    expect(transcriptBeganAfter(transcript("w2.jsonl", [PANE]), PANE, NOW)).toBe(true);
+    expect(transcriptBeganAfter(transcript("w3.jsonl", [PANE - 1]), PANE, NOW)).toBe(false);
+  });
+
+  test("an old row anywhere in the head that is read says no, however many rows come first", () => {
+    const filler = { type: "assistant", text: "x".repeat(1000) };
+    const head = Array.from({ length: 100 }, () => filler);
+    expect(transcriptBeganAfter(transcript("big.jsonl", [after, ...head, before]), PANE, NOW)).toBe(false);
+    expect(transcriptBeganAfter(transcript("big2.jsonl", [after, ...head, after + 1]), PANE, NOW)).toBe(true);
   });
 });

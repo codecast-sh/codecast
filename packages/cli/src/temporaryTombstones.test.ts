@@ -211,6 +211,19 @@ describe("the transcript gate and the sync ledger", () => {
     expect(findUnsyncedFiles(path.dirname(file), 7 * 24 * 3600_000)).toContain(file);
   });
 
+  test("the ledger goes back to what it held, the time of the last sync included, not only the position", () => {
+    const file = transcript("exact", "a\n");
+    setPosition(file, 2);
+    // Synced to the end, before the file was last modified: the ledger said "changed since" and must say it again.
+    const was = Date.now() - 60_000;
+    updateSyncRecord(file, { lastSyncedAt: was, lastSyncedPosition: 2 });
+    applyServerTombstones({ deleted: [{ session_id: "exact" }] });
+    expect(gateDeletedTranscript("exact", file)).toBe(true);
+    expect(getSyncRecord(file)?.lastSyncedAt).toBeGreaterThan(was);
+    applyServerTombstones({ deleted: [] });
+    expect(getSyncRecord(file)?.lastSyncedAt).toBe(was);
+  });
+
   test("a sync that wrote the ledger since the gate did is left alone when the entry goes", () => {
     const file = transcript("synced", "a\n");
     applyServerTombstones({ deleted: [{ session_id: "synced" }] });

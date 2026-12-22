@@ -4,13 +4,17 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import "./test-helpers/noFileWriter.js";
+import { execFileSync as run } from "./proc.js";
 import { defaultConfigDir } from "./config/configDir.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 import { strictStub } from "./test-helpers/strictStub.js";
 
 // What the daemon writes down when it starts a session's link, run for real: each kind of start goes through the daemon's own match (a Codex
 // transcript turns up for a conversation the daemon started), and the cleanup then runs on the tombstone the server would list. Only a link the
 // daemon KNOWS gets its files deleted: the id it assigned, or the agent in the pane it opened. A folder match, an upgrade from an older daemon's
 // files, a lost conversations.json and a damaged proven-links.json all keep the files, and the link itself is made exactly as without the record.
+// The agent in the daemon's pane counts only when its transcript began after the pane did: an old session resumed there is linked as before and
+// its files stay.
 setDefaultTimeout(60_000);
 const dir = defaultConfigDir();
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "daemon-proven-"));
@@ -20,12 +24,18 @@ const H = 3_600_000;
 const T0 = Date.now();
 const ASSIGNED = randomUUID();
 const COMPARED = [randomUUID(), randomUUID(), randomUUID()];
-const started = (projectPath: string, extra: object = {}) => ({ tmuxSession: `cc-codex-${projectPath.slice(1)}`, projectPath, startedAt: Date.now() - 1000, agentType: "codex", ...extra });
+/** A pane the daemon opened `ago` ms ago: two hours by default, so the transcripts of the tests (an hour old) began after it. A folder match needs a pane opened minutes ago. */
+const started = (projectPath: string, extra: object = {}, ago = 2 * H) => ({ tmuxSession: `cc-codex-${projectPath.slice(1)}`, projectPath, startedAt: Date.now() - ago, agentType: "codex", ...extra });
+const WEB = randomUUID();
+const WEB_PANE = `cc-claude-proven${WEB.slice(0, 6)}`;
+const hasTmux = Bun.which("tmux") !== null;
 fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(dir, "started-sessions.json"), JSON.stringify({
   "T-assigned": started("/assigned", { sessionId: ASSIGNED }),
   "T-pane": started("/pane"),
-  "T-folder": started("/folder"),
+  "T-folder": started("/folder", {}, 1000),
+  "T-resumed": started("/resumed"),
+  "T-web": { tmuxSession: WEB_PANE, projectPath: path.join(scratch, "web"), startedAt: Date.now(), agentType: "claude", sessionId: WEB },
   "T-process-by-folder": started("/byfolder"),
   "T-upgrade": started("/upgrade"),
   "T-lost": started("/lost"),
@@ -49,10 +59,10 @@ function server(answer = "conv-minted") {
   return { calls, s };
 }
 /** A Codex rollout the way the agent wrote it an hour ago, in the machine's Codex home. */
-function rollout(cwd: string, id = randomUUID()) {
+function rollout(cwd: string, id = randomUUID(), began = T0 - H) {
   const file = path.join(process.env.CODECAST_CODEX_HOME!, "sessions", "2026", "12", "21", `rollout-2026-12-21T10-00-00-${id}.jsonl`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const at = new Date(T0 - H).toISOString();
+  const at = new Date(began).toISOString();
   fs.writeFileSync(file, [{ type: "session_meta", timestamp: at, payload: { id, cwd, source: "cli" } }, { type: "response_item", timestamp: at, payload: { type: "message", id: "m1", role: "user", content: [{ type: "input_text", text: "hello" }] } }].map((r) => JSON.stringify(r)).join("\n") + "\n");
   const old = new Date(Date.now() - H);
   fs.utimesSync(file, old, old);
@@ -99,6 +109,50 @@ describe("the starts the daemon knows", () => {
     expect(provenLinkState(r.id, "T-pane")).toBe("proven");
     await purge(r.id, "T-pane");
     expect(fs.existsSync(r.file)).toBe(false);
+  });
+});
+
+describe("an old session resumed in the daemon's pane", () => {
+  test("is linked as before and never written down: a 100 day old rollout of another session keeps its files", async () => {
+    const r = rollout("/resumed", randomUUID(), T0 - 100 * 24 * H);
+    d.cacheSessionProcess(r.id, { pid: process.pid, tty: "/dev/pts/9", sessionId: r.id, termProgram: "test" }, "cc-codex-resumed:0.0");
+    const { cache } = await sync(r);
+    expect(cache[r.id]).toBe("T-resumed");
+    expect(provenLinkState(r.id, "T-resumed")).toBe("none");
+    const log = await purge(r.id, "T-resumed", { last_message_at: T0 - 100 * 24 * H });
+    expect(fs.existsSync(r.file), log.join("\n")).toBe(true);
+  });
+});
+
+describe.skipIf(!hasTmux)("a Claude start from the web", () => {
+  test("the id the daemon assigned is written down when its pane is ready, with no transcript yet", async () => {
+    const cwd = path.join(scratch, "web");
+    fs.mkdirSync(cwd, { recursive: true });
+    const frame = path.join(scratch, "frame");
+    fs.writeFileSync(frame, ["  Claude Code v2.1.258", "", "────────────────", "❯      ", "────────────────", "  bypass permissions on (shift+tab to cycle)", ""].join("\n"));
+    run("tmux", ["new-session", "-d", "-s", WEB_PANE, "-x", "120", "-y", "30", `cat ${frame}; sleep 50`]);
+    try {
+      await d.discoverAndLinkSession("T-web", WEB_PANE, cwd);
+    } finally {
+      try { run("tmux", ["kill-session", "-t", WEB_PANE]); } catch { /* gone already */ }
+    }
+    expect(holdsLink(WEB, "T-web")).toBe(true);
+    // The write is a dynamic import away from the link.
+    await pollUntil(() => { flushProvenLinks(); return provenLinkState(WEB, "T-web") === "proven"; }, "the assigned id written down");
+  });
+});
+
+describe("the mark of a process found by its folder and start time", () => {
+  const id = randomUUID();
+  const info = { pid: process.pid, tty: "/dev/pts/9", sessionId: id, termProgram: "test" };
+
+  test("stays with the cached process when a later fill for the same pid does not know it, and goes with the pid", async () => {
+    d.cacheSessionProcess(id, { ...info, byFolder: true }, "cc-codex-x:0.0");
+    expect((await d.getCachedSessionProcess(id))?.byFolder).toBe(true);
+    d.cacheSessionProcess(id, info, "cc-codex-x:0.0");
+    expect((await d.getCachedSessionProcess(id))?.byFolder).toBe(true);
+    d.cacheSessionProcess(id, { ...info, pid: process.pid + 1 }, "cc-codex-x:0.0");
+    expect((await d.getCachedSessionProcess(id))?.byFolder).toBeUndefined();
   });
 });
 
