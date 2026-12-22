@@ -853,7 +853,9 @@ dropped. Nothing is merged for the person.
 - A label has no spaces, so `needs review` goes as `needs-review`. Labels go out as the labels added and removed since Jira's set was
   last seen (`update.labels` with `add` and `remove`), computed against `external.seen.labels`, so a label someone added in Jira in
   the meantime is not taken off. A task with nothing recorded compares with what Jira shows when the push reads it, which takes off
-  what Jira has and the task lacks, as the whole set did before.
+  what Jira has and the task lacks, as the whole set did before. What a push records as seen is the set the task holds (what we
+  sent), not Jira's set at that time: a label someone added in Jira meanwhile is then a change the next read brings into the task,
+  and a label someone removed is gone from the task after it. Recording Jira's own set would hide both from every later read.
 - The description and comments are ADF (REST v3). `markdownToAdf.ts` and `adfToMarkdown.ts` convert both ways and must not lose
   text. A construct with no counterpart falls back to readable plain text (panels become a quote with a bold label, tables
   become pipe tables, task lists become `- [ ]`, an unknown node becomes its text). A mention is kept as
@@ -874,7 +876,8 @@ dropped. Nothing is merged for the person.
 - The description a person wrote and Jira would not take stays theirs. The note is made on every push, not only the one that
   tried, for as long as ours and Jira's differ. The push also records a digest of the description Jira held then
   (`external.seen.description`, see Conflict and echo), so the echo of a later push, which carries Jira's old description with a
-  newer time, is no edit. When Jira's description moves, the normal rules apply: it replaces ours (unless a newer local edit
+  newer time, is no edit. It records that digest only when nothing was recorded yet: a push that sent only a title never hides a
+  description someone edited in Jira meanwhile, and the next read brings that edit in. When Jira's description moves, the normal rules apply: it replaces ours (unless a newer local edit
   protects it), the text it replaced is kept in the task's history, and the note goes.
 - Parent and subtask links are not synced. A parent set in codecast stays as it is: a read of the issue never moves or
   clears it (`keepsLocalParent`).
@@ -912,7 +915,12 @@ therefore uses the mechanism Kaneo has (S13), the same code (`dropUnmoved` in `l
 - A status the workflow cannot reach, or an In review it cannot hold, is recorded as what Jira holds then, so a reconcile keeps ours,
   and a real status change in Jira afterwards still applies. A task with no status recorded yet (one just made here) takes the status
   Jira held when the refused push looked.
-- A row that has nothing recorded (made before this) behaves as before: nothing is dropped. The record of the status, the labels
+- A field with no record of its own on a task that has a record for others, and a local edit stamped on it, is the case of a task
+  just made here (its status was set at create, its description empty). The first read of such a field only records what Jira holds
+  and applies nothing, so a status set at create that a refused push never moved survives the reads that come before the retry.
+  A create therefore also records an empty description as seen (it sends none), so a description written after it is not mistaken
+  for an unrecorded field Jira holds.
+- A row that has nothing recorded at all (made before this) behaves as before: nothing is dropped. The record of the status, the labels
   and the assignee exist only for Jira and Kaneo, so Linear and GitHub rows are unchanged.
 - Known limit: the status is recorded by id, so a change of resolution alone (Done to Won't do, with the same status) is not
   noticed while the task holds that status.
@@ -953,7 +961,13 @@ issue, reads nothing back and moves nothing. When the task's status is not open,
 lease for a push of the status and schedules it (`then`), so the move is an ordinary push (it takes the lease, records what it
 did, and leaves the usual note when no transition reaches the status). A read or a delivery that comes in between finds the link,
 and the status it shows (as the create left it) is not taken for Jira's move. If the action dies right after the link, the
-scheduled push is still there, and a later push of the status finishes it once the lease runs out.
+scheduled push is still there, and a later push of the status finishes it once the lease runs out. The hand-off is the one every
+other push gets (`handOff` in `issuePush.ts`): the push, and the expiry that frees the lease if the push never runs.
+
+Known window: one round trip is left, between Jira's answer to the create and the step that links the task. A reconcile whose
+search lands in it imports the new issue as a task of its own, next to the one that made it. Merging the two would mean choosing
+what to keep of the comments, history, links and children a person made on either, and a wrong choice loses their work, so
+nothing merges them. Both tasks then name the same issue, reads go to one of them, and the person drops the one they do not want.
 
 **Reconcile.** Every 15 minutes through `POST /rest/api/3/search/jql` (the current search endpoint, paged by
 `nextPageToken`), ordered by `updated, key`. A JQL date is read in the time zone of the account that searches, so the
@@ -971,18 +985,43 @@ A good read of an issue takes away the note that said Jira does not show it to t
 note. A note about a push stays until a push clears it.
 
 **Security level.** An issue under a Jira security level is visible to only some of the people who can see the project, and a
-team is those people and more. Every read asks Jira for the `security` field (search, single issue, the delivery's read).
+team is those people and more. Every read asks Jira for the `security` field and for `issuerestriction` (search, single issue,
+the delivery's read, the read a push starts with, the check for issues moved out of the project).
 - An issue with a level is not imported, and neither are its comments.
-- A task already held whose issue gets a level stops syncing and has its synced content taken out (`lib/issueRestricted.ts`):
-  the title becomes `<key> (restricted in Jira)`, the description and labels are cleared, and `external.restricted` is set (nothing is
-  read into it and nothing is pushed from it, comments included). The comments Jira brought in are deleted, the history rows of the
-  title, description and labels are deleted, the activity rows (`external_events`) that quote the title lose the title and the
-  summary, and a notification about the task, to its owner or its assignee, loses the text that quoted it. The search index follows
-  the title. What stays: the key and link, the status and its history, the person's own comments and the ones posted to Jira.
-- When the level is removed, the next read applies Jira's title, description, labels and comments as a first read does, over the
-  placeholder, whatever the person typed in the meantime.
-- Not checked: other people's notifications (no index finds them by task), the sync log's coalesced rows, and a copy outside the
-  database such as a backup or a push already delivered to a phone. A site that sends no `security` field behaves as before.
+- A team-managed project has no security levels: it limits an issue to project roles (the padlock), the field `issuerestriction`
+  with the shape `{ "issuerestrictions": { "projectrole": [...] }, "shouldDisplay": true }`, empty when there is no limit. A
+  non-empty `issuerestrictions` counts as restricted, as a level does. This shape is taken from Atlassian's documentation and is
+  unverified against a real site (see Not checked against a live site).
+- A task already held whose issue gets a level stops syncing and has what Jira wrote into it taken out (`lib/issueRestricted.ts`).
+  One rule holds for every task, imported ones too: a field goes when its value was written by a read of Jira, and stays when a
+  person or an agent wrote it here (a local edit, a description Jira refused, the text of a task made here). The record of it is
+  `external.from_jira`: per content field (title, description, labels), a digest of what the last read put there, written by the
+  import and by every read that changes the field, never the text. A field whose value still matches its digest goes. One that
+  differs was changed since, so it stays, and so does a field no read ever wrote. A person who typed exactly what Jira had written
+  cannot be told from the read, so that text goes too. A task made here and sent to Jira therefore keeps its text through a project
+  whose new issues all carry a level, and the person's edit of an imported task's description stays after the level lands.
+  The title becomes `<key> (restricted in Jira)` when it goes, the description and labels are cleared when they go, and
+  `external.restricted` is set (nothing is read into the task and nothing is pushed from it, comments included, and a push that
+  was on its way when the level landed records nothing). The comments Jira brought in are deleted (a person's own comment, and one
+  of ours that Jira shows back, stay). The history rows of the title, description and labels follow the same rule: a row a read of
+  Jira wrote (the `system` actor) is deleted, and a row a person or an agent wrote stays, without its old value when that was
+  Jira's (the row after a read, or the first row of an imported task). The activity rows of Jira (`external_events` with source
+  `jira`) lose the title and the summary (a commit or a pull request that names the task is not Jira's and stays). A notification
+  about the task that quoted a title that came from Jira loses the text for everyone who could have been sent one: the owner, the
+  assignee and every member of the team the task is routed to, a former assignee included. A title written here stays in its
+  notifications. The search index follows the title. What stays: the key and link, the status and its history, and the person's own
+  comments.
+- The read that found the level keeps its time (`external.restricted_at`). A read of the issue or of its comments that was fetched
+  before it, or at the same time, is skipped while the task is restricted, so a read that began before the level was set cannot
+  put the content back. A deletion of a restricted issue leaves the task restricted. An issue that moved to another project and
+  also got a level has its content taken out before the task is marked gone.
+- When the level is removed, the next read applies Jira's title, description, labels and comments over what went. A field that was
+  kept (a person's own) stays unless Jira moved off what we last saw of it, as for any read.
+- Not checked: the sync log's coalesced rows, and a copy outside the database such as a backup or a push already delivered to a
+  phone. A site that sends no `security` field behaves as before.
+- Known limit: a level that the connected account is not a member of makes Jira answer 404 for the issue, which cannot be told from
+  a permission that was lost, so the task keeps its content and says Jira does not show the issue (the note of a 404). Content is
+  taken out only when Jira answers the issue with the level in it.
 
 **Comments.** A comment that only some people can see (a `visibility` role or group, or a service desk comment that is not
 public) is never imported, and one that becomes restricted is taken off the task and the task's `last_comment_at` moves, as
@@ -999,7 +1038,8 @@ documentation, and not against a real site. A free Jira Cloud site is enough to 
 search under a bad token, the `sd.public.comment` property, the `hierarchyLevel` of an issue type, the exact `X-Hub-Signature`
 format and the JQL for moved issues are taken from Atlassian's documentation and have not been run against a real site. The
 same holds for the gateway address of a scoped token (`api.atlassian.com/ex/jira/<cloudId>`), the `issueId` parameter of the
-assignable search and the 400 that a `id in` search answers when no id is visible.
+assignable search and the 400 that a `id in` search answers when no id is visible. The `issuerestriction` field of a team-managed
+project (its name and the shape of its value) is taken from Atlassian's documentation and has not been seen on a real site.
 
 **Not in this change.** Jira Data Center and Server: REST v2 with wiki markup and a personal access token would fit the same
 seam (`ProviderConn.user`, `endpointRequest`, the mapping), but Atlassian's documentation shows no signature or secret for its
