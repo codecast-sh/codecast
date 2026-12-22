@@ -4,9 +4,9 @@
  * it, and nothing here reaches the provisioning code.
  */
 import * as fs from "node:fs";
-import * as os from "node:os";
 import { parseTeamHostMarker, type TeamHostMarker } from "@codecast/shared/contracts/teamHosts";
 import { SHARED_HOST_MARKER } from "../remote/sharedHostGuard.js";
+import { osUserName } from "../osUser.js";
 
 let markerCache: { mtimeMs: number; value: TeamHostMarker } | null = null;
 
@@ -26,6 +26,6 @@ export function teamHostHeartbeat(): { key: string; linux_user: string } | undef
   if (process.platform !== "linux") return undefined;
   const key = readTeamHostMarker()?.key;
   if (!key) return undefined;
-  return { key, linux_user: os.userInfo().username };
+  return { key, linux_user: osUserName() };
 }
 
