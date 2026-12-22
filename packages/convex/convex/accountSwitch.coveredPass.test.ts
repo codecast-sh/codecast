@@ -400,14 +400,16 @@ describe("later recovery evidence", () => {
     expect(f.followUps()).toHaveLength(0);
   });
 
-  test("expired logins leave room for limit parks on a healthy login", async () => {
+  // A continue cannot run on a dead login, so the limit parks beside it wait for a switch too.
+  for (const ask of [true, false]) test(`limit parks beside expired logins get no continue in ${ask ? "ask" : "resume"} mode`, async () => {
     const f = fleet({ parks: { [MAC]: 40 }, healthy: true });
-    Object.assign(f.devices[0], { cc_auto_switch: false, cc_recovery_ask: true, cc_auto_continue: true });
+    Object.assign(f.devices[0], { cc_auto_switch: false, cc_recovery_ask: ask, cc_auto_continue: true });
     f.devices[0].cc_accounts.profiles[0].login_expired_at = START - HOUR;
     for (const c of f.conversations.slice(0, 30)) c.pending_api_error_kind = "auth";
     await f.run(2);
-    expect(f.stopped()).toBe(30);
-    expect(f.queue).toHaveLength(0);
+    expect(f.commands()).toBe(0);
+    expect(f.stopped()).toBe(40);
+    expect(f.devices[0].cc_auto_switch_state?.last_decision?.kind === "propose").toBe(ask);
   });
 
   test("a lost restart can retry after the recorded reset even with a fresh window on the meter", async () => {

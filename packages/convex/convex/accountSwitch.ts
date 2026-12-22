@@ -1886,7 +1886,8 @@ export const autoSwitchCheck = internalMutation({
       attempts,
       now,
     );
-    const activeDead = authDead.length > 0;
+    // `dead` counts the parks left out of `blocked` above, so a limit park still sees the login is dead.
+    const activeDead = dead > 0 || authDead.length > 0;
     const authSwitch = allowSwitch && activeDead ? authParks : [];
     const targets = [...claudeLimit, ...authSwitch];
     if (targets.length === 0 && authRestart.length === 0 && codexLimit.length === 0) {
