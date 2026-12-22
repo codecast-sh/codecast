@@ -3,7 +3,6 @@
 // shrinks: an entry that stops leaking fails the sweep until it is removed. A testkit (two dots), so the Convex
 // bundler does not deploy it.
 export const KNOWN_LEAKS: string[] = [
-  "accountPool:listPool",
   "agentTasks:listRevisions",
   "agentTasks:webListForConversation",
   "agentTasks:webListForConversations",
