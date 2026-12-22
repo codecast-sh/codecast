@@ -8,7 +8,8 @@ One iOS Live Activity per phone shows every live session's work state. The serve
 |---|---|---|
 | Wire contract and merge | `packages/shared/contracts/liveActivity.ts` | The content state shape, the ordering (waiting, failed, done, working), the linger clocks, the change keys |
 | Swift twin | `packages/mobile/targets/widget/CodecastActivityAttributes.swift` and its copy in the native module | The same struct, decoded by name (`attributes-type`) |
-| Refresh and push | `packages/convex/convex/liveActivity.ts` | Session collection, the pure start / update / end / wait decision, the APNs send |
+| Session collection | `packages/convex/convex/lib/liveActivitySessions.ts` | Which live sessions the strip shows, and what each says about itself |
+| Refresh and push | `packages/convex/convex/liveActivity.ts` | The pure start / update / end / wait decision, the APNs send |
 | Refresh scheduling | `packages/convex/convex/lib/liveActivityRefresh.ts` | One job per user; write sites call it |
 | APNs core | `packages/convex/convex/apns.ts` | The provider JWT and the HTTP send, shared with VoIP rings |
 | Native module | `packages/mobile/modules/codecast-live-activity` | Streams the push-to-start token and each activity's token to JS; starts locally on phones without push-to-start |
@@ -17,7 +18,7 @@ One iOS Live Activity per phone shows every live session's work state. The serve
 
 ## One classifier
 
-A session's strip status comes from `notifications.deriveConversationVerdict`, the same single row verdict the needs_input push uses and the same `classifyWorkState` the inbox buckets by. `working` reads as working, `needs_input` as waiting, `done` as done. A dead process, an error banner or a session error reads as failed. Parked and blank rows have no place on the strip. Subagents, worktree workers, fleet spawns, schedule runs and hidden rows never reach it, mirroring the push etiquette.
+A session's strip status comes from `notifications.deriveConversationVerdict`, the same single row verdict the needs_input push uses and the same `classifyWorkState` the inbox buckets by. `working` reads as working, `needs_input` as waiting, `done` as done. A dead process, an error banner or a session error reads as failed. Parked and blank rows have no place on the strip. A hibernated session is skipped without reading its conversation, since an account can hold thousands of them, unless a running worker names it as its parent: that lead stands for the work. Subagents, worktree workers, fleet spawns, schedule runs and hidden rows never reach it, mirroring the push etiquette.
 
 ## When a push goes out
 
