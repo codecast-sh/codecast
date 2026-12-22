@@ -135,12 +135,21 @@ function projectableRow(f: Facts): ProjectableInboxRow {
     updated_at: f.updatedAt,
     message_count: f.msgs,
     has_pending_messages: f.queued,
+    // Every send in this model is the person's own, so the queue is theirs
+    // (lib/queueWait.ts): a pin never holds over it.
+    pending_since: f.queued ? f.updatedAt : null,
+    person_waiting_since: f.queued ? f.updatedAt : null,
     inbox_stashed_at: f.stashedAt,
     inbox_pinned_at: f.pinnedAt,
     inbox_snoozed_until: f.snoozedUntil,
     inbox_rest: f.rest?.rest ?? null,
     inbox_rest_at: f.rest?.at ?? null,
     thread_state_status: f.pin,
+    thread_state_at: f.pin ? f.statusAt : null,
+    // A delivered send opened a turn of the person's after the pin, which the
+    // pin says nothing about until the agent answers (rowPinStale).
+    last_turn_at: f.lastRoleIsUser ? f.statusAt + 1 : null,
+    last_turn_origin: f.lastRoleIsUser ? "person" : null,
     agent_status: f.status,
     agent_status_updated_at: f.statusAt,
     last_heartbeat: f.lastBeat,
@@ -162,7 +171,6 @@ function sessionRow(f: Facts, t: number) {
     awaiting_input: false,
     is_connected: live.daemon_alive,
     thread_state: f.pin ? `Model run\nStatus: ${f.pin}` : null,
-    thread_state_at: f.pin ? f.statusAt : null,
     thread_state_msg_count: f.pin ? f.msgs : null,
   };
 }
@@ -535,6 +543,11 @@ describe("inbox lifecycle: past bugs stay fixed", () => {
   // (syncProtocol.ts OPTIONAL_INBOX_TIMESTAMPS).
   it("the agent's next pin lands after a send cleared the old one", replay([
     { k: "stop", v: "done" }, { k: "send" }, { k: "enqueue" }, { k: "deliver" }, { k: "stop", v: "dormant" },
+  ]));
+  // A pin holds only while machines wait (contracts/machineWait.ts): a person's
+  // message delivered after it, then a machine gone, is still Needs Input.
+  it("a pin does not hold over a person's delivered message", replay([
+    { k: "send" }, { k: "enqueue" }, { k: "stop", v: "dormant" }, { k: "deliver" }, { k: "suspend", ms: 30 * MIN }, { k: "openTranscript" },
   ]));
 });
 
