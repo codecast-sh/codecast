@@ -18,6 +18,7 @@
 //    Codex logins: tokens and quota, with their API list price as an
 //    equivalent only). The dispatcher's cap reads billed money; quota holds runs.
 
+import { poolMasks } from "./lib/poolLogins";
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -795,10 +796,11 @@ export async function trialQuota(ctx: Ctx, project: Doc<"projects">, devices: re
       const fleet = provider === "codex" ? { email: accounts.active_email, profile: undefined as string | undefined } : fleetAccount(accounts, now);
       const profile = accounts.profiles.find((p) => (fleet.profile ? p.name === fleet.profile : !!fleet.email && p.email === fleet.email));
       const usage = profile?.usage ?? null;
+      const masks = await poolMasks(ctx, viewerId, [row]); // a pooled copy is named for its sharer when they hide the login
       out.push({
         device: row.label || device,
         provider: provider as "claude" | "codex",
-        account: ownLogin ? profile?.name ?? fleet.email ?? "unknown" : `the ${row.label || device} account`,
+        account: ownLogin ? masks.name(profile?.name) ?? masks.email(fleet.email) ?? "unknown" : `the ${row.label || device} account`,
         percent: worstUsagePercent(usage, now),
         windows: usage ? labeledUsageWindows(usage).map((w) => ({ label: w.label, percent: livePercent(w, now), ...(w.resets_at ? { resets_at: w.resets_at } : {}) })) : [],
         fetched_at: usage?.fetched_at ?? null,
