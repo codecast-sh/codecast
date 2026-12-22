@@ -607,3 +607,23 @@ export function usageSourceCommand(deps?: import("./usageSourceCli.js").SourceCl
     .action((o: { json?: boolean }) => run((m, d) => m.runSourceLs(d, o.json === true))());
   return source;
 }
+
+/** Commander prints an unknown option as typed, `--key=<value>` included. A value is never echoed, so a key typed that way stays out of the terminal and its scrollback. */
+const hideOptionValues = (c: Command): Command => {
+  c.configureOutput({ outputError: (str, write) => write(str.replace(/(--[\w-]+=)[^\s'"]*/g, "$1<hidden>")) });
+  c.commands.forEach(hideOptionValues);
+  return c;
+};
+
+/**
+ * `cast usage`'s subcommands (`key`, `source`), mounted on the `usage` command.
+ * Positional options are on, so `--json` after `source ls` or `key ls` reaches
+ * that subcommand and not the `usage` command's own `--json`, which takes it
+ * first otherwise and runs the report.
+ */
+export function mountUsageSubcommands(
+  usage: Command,
+  deps: { key?: import("./usageKeyCli.js").KeyCliDeps; source?: import("./usageSourceCli.js").SourceCliDeps } = {},
+): Command {
+  return hideOptionValues(usage.enablePositionalOptions().addCommand(usageKeyCommand(deps.key)).addCommand(usageSourceCommand(deps.source)));
+}
