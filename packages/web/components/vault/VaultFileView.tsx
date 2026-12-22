@@ -110,12 +110,14 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
   // another machine mirrors text only, so its workbooks keep "No preview".
   const isSheet = kind === "binary" && !isRemote && isWorkbookName(path);
   const sheetSrc = isSheet && endpoint && vaultId ? vaultAssetUrl(endpoint, vaultId, path) : null;
-  const waitingForUrl = isSheet && !!endpoint && !!vaultId && !sheetSrc;
-  // The address carries a capability that is renewed now and then; the grid keeps the one it was
-  // opened with until the file changes or a retry, so a renewal does not read the file again.
-  const sheetKey = `${path}@${entry?.mtime ?? ""}#${sheetEpoch}`;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const heldSheetUrl = useMemo(() => sheetSrc, [sheetKey, !!sheetSrc]);
+  // The address changes under an open grid: its capability is renewed or expires, the daemon restarts or goes
+  // away. The grid keeps the one it was opened with until the file changes or a retry, so none of that reads
+  // the file again or takes it off the screen.
+  const sheetKey = `${vaultId ?? ""}:${path}@${entry?.mtime ?? ""}#${sheetEpoch}`;
+  const [opened, setOpened] = useState<{ key: string; url: string } | null>(null);
+  const heldSheetUrl = opened?.key === sheetKey ? opened.url : sheetSrc;
+  if (heldSheetUrl && opened?.key !== sheetKey) setOpened({ key: sheetKey, url: heldSheetUrl });
+  const waitingForUrl = isSheet && !!endpoint && !!vaultId && !heldSheetUrl;
   useWatchEffect(() => {
     if (!waitingForUrl) return;
     const timer = setInterval(() => askAgain((n) => n + 1), 400);
@@ -123,7 +125,7 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
   }, [waitingForUrl, path]);
   // No address yet, for want of a daemon or of its capability. A long wait says so and offers Retry, as a
   // text file does; the grid opens by itself if the address still comes.
-  const [sheetStalled, retrySheet] = useStalled(isSheet && !sheetSrc, sheetKey);
+  const [sheetStalled, retrySheet] = useStalled(isSheet && !heldSheetUrl, sheetKey);
   const missing = entryState === "missing";
   // A text path with nothing on disk, in a vault this machine writes: the
   // editor stays (CodeFileView opens an empty buffer under that name, created
@@ -174,7 +176,7 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
       }
     }
     if (isSheet) {
-      if (unreachable) return couldNotRead;
+      if (unreachable && !heldSheetUrl) return couldNotRead;
       if (sheetStalled) return <DaemonReconnecting path={path} onRetry={retrySheet} />;
       // The capability the URL carries can still be on its way; the ticker above asks again until it lands.
       return <VaultSheetView key={sheetKey} path={path} title={title} url={heldSheetUrl} endpoint={endpoint} vaultId={vaultId} size={size} onRetry={() => setSheetEpoch((n) => n + 1)} />;
