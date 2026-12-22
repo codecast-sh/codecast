@@ -14341,6 +14341,7 @@ async function processGeminiSessionPass(
 // so we re-send the last already-synced message too (addMessages upserts by uuid,
 // patching it in place) to pick up a message whose body grew after its first sync.
 const opencodeSyncedCounts = new Map<string, number>();
+export const opencodeSyncedCountsForTests = opencodeSyncedCounts;
 
 // The opencode `serve` sidecar (opencodeServer.ts) is a daemon-wide, LAZY singleton:
 // its only job today is the fork-by-id API, which is rare, so — unlike the codex

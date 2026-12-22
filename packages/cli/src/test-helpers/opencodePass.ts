@@ -34,16 +34,20 @@ export function opencodePassHarness(prefix: string) {
   });
 
   /** A server that accepts everything and records the uuids of each batch it is sent. */
-  function server(): { syncService: SyncService; batches: string[][] } {
+  function server(): { syncService: SyncService; batches: string[][]; /** the newest content the server holds per uuid, as its upsert leaves it */ stored: Map<string, string> } {
     const batches: string[][] = [];
+    const stored = new Map<string, string>();
     const syncService = new Proxy({} as SyncService, {
       get: (_target, method) => {
         if (typeof method === "symbol" || method === "then") return undefined;
-        if (method === "addMessages") return async (params: { messages: { messageUuid?: string }[] }) => { batches.push(params.messages.map((m) => m.messageUuid ?? "")); };
+        if (method === "addMessages") return async (params: { messages: { messageUuid?: string; content?: string }[] }) => {
+          batches.push(params.messages.map((m) => m.messageUuid ?? ""));
+          for (const m of params.messages) stored.set(m.messageUuid ?? "", m.content ?? "");
+        };
         return async () => (method === "createConversation" ? `conv-${seq}` : undefined);
       },
     });
-    return { syncService, batches };
+    return { syncService, batches, stored };
   }
 
   async function pass(sessionId: string, syncService: SyncService, cache: Record<string, string>): Promise<void> {

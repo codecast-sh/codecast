@@ -172,9 +172,9 @@ export function addV1Message(db: Database, m: { id: string; session: string; rol
 export type TextMessage = { id: string; role: "user" | "assistant"; text: string; at: number; synthetic?: boolean };
 
 /** One 2.x text message, from a 1.x one or a new one: a user message holds the text, an assistant message a text part,
- *  and a synthetic-only user message is a `synthetic` message, which the transcript does not show. */
+ *  and a synthetic-only user message is a `synthetic` message under the same id, which the transcript does not show. */
 export function addV2Text(db: Database, session: string, m: TextMessage, seq: number): void {
-  if (m.synthetic) addV2Message(db, { id: `${m.id}_syn`, session, type: "synthetic", seq, created: m.at, data: { text: m.text, time: { created: m.at } } });
+  if (m.synthetic) addV2Message(db, { id: m.id, session, type: "synthetic", seq, created: m.at, data: { text: m.text, time: { created: m.at } } });
   else if (m.role === "user") addV2Message(db, { id: m.id, session, type: "user", seq, created: m.at, data: { text: m.text, time: { created: m.at } } });
   else {
     addV2Message(db, { id: m.id, session, type: "assistant", seq, created: m.at, data: { agent: "build", model: { id: "m", providerID: "p" }, content: [], time: { created: m.at, completed: m.at } } });
