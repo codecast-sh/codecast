@@ -61,6 +61,15 @@ function machineOpencodeDbPath(): string {
 // below is the machine store's, with no extra read. A profile's own session store
 // is registered by opencodeProfileStores.ts (loaded only once a profile exists).
 const profileStores = new Map<string, string>();
+// The stores whose last poll found neither generation's tables, by db path. Lives on the main thread and is set and
+// cleared from each watcher's own poll answer, so a heartbeat reads it with no I/O and never waits on the store.
+const unreadableStores = new Set<string>();
+
+/** The heartbeat's word on OpenCode stores: true while any watched store (the machine's or a profile's) cannot be read. */
+export function opencodeBeatFields(): { opencode_store_unreadable: boolean } {
+  return { opencode_store_unreadable: unreadableStores.size > 0 };
+}
+
 // Which store a session was seen in, so a read of that session asks its own store.
 // Only a profile store's sessions are kept (the machine store is the fallback).
 const sessionStores = new Map<string, string>();
@@ -400,6 +409,7 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
 
   stop(): void {
     this.stopped = true;
+    unreadableStores.delete(this.dbPath);
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -423,7 +433,7 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
   private async poll(): Promise<void> {
     if (this.pollInFlight) return;
     const mtime = this.storeMtime();
-    if (mtime === 0) return; // no db yet
+    if (mtime === 0) { unreadableStores.delete(this.dbPath); return; } // no db yet, or no longer
     if (this.lastMtime !== 0 && mtime === this.lastMtime) return;
     this.pollInFlight = true;
     this.lastMtime = mtime;
@@ -434,9 +444,11 @@ export class OpencodeStorageWatcher extends EventEmitter implements DirEventWatc
       // Neither generation's tables: not an empty store. Said once, nothing is advanced, and the next write to the
       // file (an upgrade that creates the tables is one) looks again.
       if (unreadable) {
+        unreadableStores.add(this.dbPath);
         warnUnreadableOpencodeStore(this.dbPath);
         return;
       }
+      unreadableStores.delete(this.dbPath);
       // Absorb any wal touch our own open caused so the next tick does not
       // treat it as a real write and query again.
       this.lastMtime = this.storeMtime() || mtime;

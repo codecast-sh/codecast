@@ -222,7 +222,7 @@ import {
   OpencodeStorageWatcher,
   opencodeDbPath, opencodeCountKey, opencodeStoreProfileId, launchedInOpencodeStore, setOpencodeStoreHost,
   assembleOpencodeSession,
-  sessionExistsInOpencodeDb, sessionMissingFromOpencodeDb, opencodeCountSourceMoved,
+  sessionExistsInOpencodeDb, sessionMissingFromOpencodeDb, opencodeCountSourceMoved, opencodeBeatFields,
   resolveOpencodeSessionCwd,
 } from "./opencodeStorage.js";
 import { OpencodeServer } from "./opencodeServer.js";
@@ -4299,13 +4299,9 @@ async function syncHealthFields(owns?: (id: string) => boolean): Promise<{
   // draining and keep "stalled" for a queue that is stuck.
   sync_no_progress_ms: number;
   daemon_started_at: number;
-  loop_freeze_ms: number;
-  loop_freeze_1h_ms: number;
-  loop_freeze_max_ms: number;
-  loop_freeze_top: string;
   boot_pacing_tier: BootPacingTier;
   boot_pacing_reason: string;
-}> {
+} & ReturnType<typeof freezeBeatFields> & ReturnType<typeof opencodeBeatFields>> {
   const { readStuckSyncs } = await import("./syncHealth.js");
   const health = retryQueueRef?.getHealth(readStuckSyncs(), owns ?? (await import("./servers/boot.js")).defaultOwns());
   return {
@@ -4321,6 +4317,8 @@ async function syncHealthFields(owns?: (id: string) => boolean): Promise<{
     // How hard this boot was allowed to push (bootPacing.ts).
     boot_pacing_tier: bootPacing.tier,
     boot_pacing_reason: bootPacing.reason,
+    // Whether an OpenCode store here has neither generation's tables: read from the watcher's state, never the store.
+    ...opencodeBeatFields(),
   };
 }
 
