@@ -10,10 +10,12 @@
 import { useMemo } from "react";
 import { useInboxStore } from "../store/inboxStore";
 import { useSyncDevices } from "./useSyncDevices";
+import { useModelPreference } from "./useModelPreferences";
 import {
   AGENT_MODEL_CONFIG,
   modelAgentKey,
   featuredModelsFor,
+  applyModelPreference,
   type ModelOption,
 } from "@codecast/shared/contracts";
 
@@ -28,6 +30,8 @@ export interface DynamicModelData {
 export function useDynamicModels(
   agentType: string | undefined,
   ownerDeviceId?: string | null,
+  /** Keys a hidden preference never takes off the head (the session's model, the pinned default). */
+  keep?: readonly string[],
 ): DynamicModelData {
   const agentKey = modelAgentKey(agentType);
   const cfg = AGENT_MODEL_CONFIG[agentKey];
@@ -38,9 +42,12 @@ export function useDynamicModels(
   useSyncDevices(dynamic);
   const roster = useInboxStore((s) => s.machineRoster);
   const devices = dynamic ? roster : undefined;
+  const { pref } = useModelPreference(agentType);
+  const keepSig = (keep ?? []).join("\n");
 
   return useMemo(() => {
-    const staticFeatured = (cfg?.models ?? []).filter((m) => m.key !== "default");
+    const keepKeys = keepSig ? keepSig.split("\n") : [];
+    const staticFeatured = applyModelPreference((cfg?.models ?? []).filter((m) => m.key !== "default"), pref, keepKeys).listed;
     const empty = { featured: staticFeatured, all: [] as string[] };
     if (!devices) return { dynamic, ...empty };
     const rows = (devices as any[]).filter((d) => d.model_inventory?.clients?.[agentKey]?.length);
@@ -51,7 +58,10 @@ export function useDynamicModels(
     const all = [...new Set(source.flatMap((d) => d.model_inventory.clients[agentKey] as string[]))];
     // A bare catalog (agy) keeps its listing's order, best first.
     if (cfg?.dynamic !== "bare") all.sort();
-    const featured = featuredModelsFor(agentType, all);
-    return { dynamic, featured: featured.length > 0 ? featured : staticFeatured, all };
-  }, [cfg, dynamic, devices, ownerDeviceId, agentKey]);
+    const featured = featuredModelsFor(agentType, all, pref, keepKeys);
+    // The static head stands in only when the inventory itself names no
+    // featured model; a person who hid every one of them gets an empty head.
+    const anyFeatured = (pref ? featuredModelsFor(agentType, all) : featured).length > 0;
+    return { dynamic, featured: anyFeatured ? featured : staticFeatured, all };
+  }, [cfg, dynamic, devices, ownerDeviceId, agentKey, pref, keepSig]);
 }
