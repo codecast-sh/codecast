@@ -323,16 +323,13 @@ export async function approvalCardRefusal(
 }
 
 /**
- * Whether a run lands its change with no pull request, on a landing check that takes only a Ship the person gave
- * themself. Its script station recorded the landing commit (`run.landing`, `cast flow record-landing`), or one session
- * drives the whole landing: its flow has no script station (a segment's generated exit steps are none), and the
- * session has a helper of its own that posts the person's card (`subagent_of`). A driver reports no landing commit.
+ * Whether a run's Ship card is read by a landing check that takes only a Ship the person gave themself: a script
+ * station recorded the commit it lands (`run.landing`, `cast flow record-landing`), or a session of its flow has a
+ * helper of its own that writes the person's card (`subagent_of`). The second is all there is to read on a flow that
+ * asks before it pushes anything, and on one a single session drives, which reports no landing commit.
  */
 async function landsOnOwnShip(ctx: { db: any }, run: Doc<"workflow_runs">): Promise<boolean> {
-  if (run.landing) return true;
-  const nodes = (await runWorkflowOf(ctx, run))?.nodes ?? [];
-  if (nodes.some((n) => n.type === "command" && !n.segment_exit)) return false;
-  return nodes.some((n) => n.backend === "session" && nodes.some((h) => h.subagent_of === n.id));
+  return !!run.landing || !!(await runWorkflowOf(ctx, run))?.nodes.some((n) => n.subagent_of);
 }
 
 /**
