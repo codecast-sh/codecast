@@ -50,8 +50,8 @@ export function playClip(audio: ArrayBuffer, mime: string, limitMs: number = PLA
   };
 }
 
-/** How long a browser that has not listed its voices yet is waited for. */
-export const VOICE_WAIT_MS = 1500;
+/** How long a browser is waited for to list a voice that runs on the device. A holder, so a test can shorten it. */
+export const voiceWait = { ms: 1500 };
 
 /** The languages the person reads in, most specific first: the page's, then the browser's. */
 export function preferredLanguages(): string[] {
@@ -60,13 +60,37 @@ export function preferredLanguages(): string[] {
 }
 
 /**
+ * Whether this is a browser on Android. Chromium's Android speech code lists one
+ * voice per locale of the phone and never marks any of them remote
+ * (content/browser/speech/tts_android.cc sets no `remote`, and
+ * speech_synthesis_impl.cc reports `localService = !remote`), so every voice
+ * there says it runs on the device whatever the speech engine does with the
+ * words. Signals, any one of which is enough: the client hints platform, the
+ * user agent, a voice `lang` written with an underscore (Android lists
+ * `Locale.toString()`, "en_US", where a desktop writes "en-US"), and, for
+ * "Desktop site" mode, which hides the first two behind a Linux platform, a
+ * Linux platform with a touch screen.
+ */
+export function onAndroidBrowser(voices: readonly SpeechSynthesisVoice[] = []): boolean {
+  if (typeof navigator === "undefined") return false;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  if (/android/i.test(nav.userAgentData?.platform ?? "") || /android/i.test(nav.userAgent ?? "")) return true;
+  if (voices.some((v) => (v.lang ?? "").includes("_"))) return true;
+  const platform = `${nav.userAgentData?.platform ?? ""} ${nav.platform ?? ""}`;
+  return /linux|x11/i.test(platform) && (nav.maxTouchPoints ?? 0) > 0;
+}
+
+/**
  * The voice to speak with, or null. Only a voice that runs on this device
  * (`localService === true`) is ever chosen: a remote one sends the words to
  * whoever runs it, and the browser would use it silently when the default is
- * remote. The page's language first, then the browser's, then the default
- * voice when it is local, then any local one.
+ * remote. A voice with no `localService` at all is not local. In a browser on
+ * Android none is, whatever it says (onAndroidBrowser). The page's language
+ * first, then the browser's, then the default voice when it is local, then any
+ * local one.
  */
 export function pickLocalVoice(voices: readonly SpeechSynthesisVoice[], langs: readonly string[] = preferredLanguages()): SpeechSynthesisVoice | null {
+  if (onAndroidBrowser(voices)) return null;
   const local = voices.filter((v) => v.localService === true);
   const lang = (v: SpeechSynthesisVoice) => (v.lang || "").replace(/_/g, "-").toLowerCase();
   for (const want of langs) {
@@ -82,12 +106,14 @@ export function pickLocalVoice(voices: readonly SpeechSynthesisVoice[], langs: r
  * One utterance of a voice that runs on this device. The voice is chosen by
  * `pickLocalVoice` and set on the utterance (an unset voice would be the
  * browser's default, which may be a remote one); with none, the line is "No
- * voice available here". A browser that has not listed its voices yet is
- * waited for up to `voiceWaitMs`, and Stop during that wait stops the read.
+ * voice available here". With no local voice listed yet, the browser is waited
+ * for up to `voiceWaitMs` whatever it lists meanwhile (an empty list, or remote
+ * voices, may come before the local one), and Stop during that wait stops the
+ * read. On Android there is nothing to wait for: no voice is trusted there.
  * `cancel` ends an utterance with an error event some browsers raise as
  * "canceled" or "interrupted": that is a stop.
  */
-export function sayText(text: string, limitMs: number = PLAYBACK_LIMIT_MS, voiceWaitMs: number = VOICE_WAIT_MS): ReadAloudPlayback {
+export function sayText(text: string, limitMs: number = PLAYBACK_LIMIT_MS, voiceWaitMs: number = voiceWait.ms): ReadAloudPlayback {
   const synth = window.speechSynthesis;
   let stopped = false;
   let settle!: { resolve: () => void; reject: (e: Error) => void };
@@ -122,18 +148,22 @@ export function sayText(text: string, limitMs: number = PLAYBACK_LIMIT_MS, voice
     };
     synth.speak(utterance);
   };
-  if (synth.getVoices().length) speak();
+  const now = synth.getVoices();
+  if (pickLocalVoice(now) || onAndroidBrowser(now)) speak();
   else {
-    // Some browsers list their voices only after a first call, and say so with an event.
-    const go = () => {
+    // Some browsers list their voices only after a first call, and say so with an event, perhaps more than once.
+    const check = () => {
+      if (waiting && pickLocalVoice(synth.getVoices())) end();
+    };
+    const end = () => {
       const w = waiting;
       if (!w) return;
       clearTimeout(w.timer);
       w.off();
       speak();
     };
-    synth.addEventListener("voiceschanged", go);
-    waiting = { timer: setTimeout(go, voiceWaitMs), off: () => synth.removeEventListener("voiceschanged", go) };
+    synth.addEventListener("voiceschanged", check);
+    waiting = { timer: setTimeout(end, voiceWaitMs), off: () => synth.removeEventListener("voiceschanged", check) };
   }
   return {
     done,
