@@ -61,7 +61,7 @@ export function buildExternalUsageRows(
 ): AccountUsageRow[] {
   const replaced = new Map<string, AccountUsageRow>();
   const extra: AccountUsageRow[] = [];
-  if (inp.unreadable) extra.push(unknownRow("(usage sources)", "other", inp.unreadable, undefined, undefined));
+  if (inp.unreadable) extra.push(unknownRow("(usage sources)", "other", inp.unreadable));
   const builtInOf = (profile: string) => builtIn.find((r) => r.via === "claude-profile" && r.name === profile);
   const use = sourceUse(inp.sources, inp.profileIds, inp.keyedProfiles);
 
@@ -69,7 +69,7 @@ export function buildExternalUsageRows(
     // No row of a source carries a hint: the field is the command that would give the row a reading,
     // and removing a source, or its key, is never that.
     const unknown = (reason: string, provider = "other", via?: "claude-profile", name = s.name): AccountUsageRow =>
-      tagged(unknownRow(name, provider, reason, undefined, via), s.name);
+      tagged(unknownRow(name, provider, reason, { via }), s.name);
     const notRead = use.get(s.name);
     const profile = s.maps_to.kind === "profile" ? s.maps_to.id : null;
     const home = profile ? builtInOf(profile) : undefined;

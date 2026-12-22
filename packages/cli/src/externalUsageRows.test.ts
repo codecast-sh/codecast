@@ -57,6 +57,8 @@ describe("rows for an agent source", () => {
       expect(row!.reason).toMatch(re);
       expect(row).not.toHaveProperty("session");
       expect(row).not.toHaveProperty("hint");
+      // `via` says the account is a Claude provider profile, which an agent source's never is.
+      expect(row).not.toHaveProperty("via");
     }
   });
 
@@ -71,6 +73,7 @@ describe("rows for an agent source", () => {
     expect(row).toMatchObject({ reading: "unknown", worst: null });
     expect(row!.reason).toContain("reset after the last reading");
     expect(row!.windows.every((w) => w.percent === null)).toBe(true);
+    expect(row).not.toHaveProperty("via");
   });
 
   test("an agent this build does not know says so, with the command that removes the source, instead of disappearing", () => {
@@ -81,11 +84,13 @@ describe("rows for an agent source", () => {
     expect(row!.reason).toContain('unknown agent client "gpt-nine"');
     expect(row!.reason).toContain("codex");
     expect(row).not.toHaveProperty("session");
+    expect(row).not.toHaveProperty("via");
   });
 
   test("on a remote device nothing is read, and the row says so", () => {
     const [row] = buildExternalUsageRows([], inputs({ sources: [agentSrc()], cache: { mine: good([acct("a", "Seat")]) } }), now, { remote: true });
     expect(row).toMatchObject({ provider: "codex", reading: "unknown", reason: "usage is not read on a remote device" });
+    expect(row).not.toHaveProperty("via");
   });
 
   test("an entry the file holds but the policy refuses, and a file that cannot be read, are rows too", () => {
@@ -93,6 +98,7 @@ describe("rows for an agent source", () => {
     expect(rows.map((r) => [r.name, r.reading])).toEqual([["(usage sources)", "unknown"], ["bad", "unknown"]]);
     expect(rows[1]!.reason).toContain("http is only allowed");
     expect(rows[1]).not.toHaveProperty("hint");
+    for (const row of rows) expect(row).not.toHaveProperty("via");
   });
 });
 
@@ -122,6 +128,7 @@ describe("a source that serves an old answer", () => {
     const [seat, live] = rows;
     expect(seat).toMatchObject({ name: "Seat", reading: "unknown", status: "no data", has_room: null, worst: null, windows: [], reason: STALE_ANSWER });
     expect(seat).not.toHaveProperty("weekly");
+    expect(seat).not.toHaveProperty("via");
     expect(JSON.stringify(seat)).not.toContain("100");
     expect(live).toMatchObject({ name: "Live", reading: "known", worst: 40 });
   });
