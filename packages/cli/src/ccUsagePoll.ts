@@ -22,7 +22,8 @@ import {
   readUsageCache,
   refreshActiveCredential,
   refreshProfileCredential,
-  resnapshotActiveProfile,
+  snapshotActiveCredential,
+  listProfiles,
   usageCachePath,
   type CcProfile,
   type CcUsageSnapshot,
@@ -107,7 +108,10 @@ export async function refreshUsageSnapshots(
       } catch {}
       // The rotation spent the previous refresh token. Fold the new pair into
       // the saved profile before a later switch restores the spent one.
-      resnapshotActiveProfile();
+      const match = fresh && listProfiles(fresh).find(profile => profile.active);
+      if (fresh && match) await snapshotActiveCredential(match.name, fresh).catch(() => {
+        summary.failed.push({ name: match.name, reason: "Could not save the renewed active login to its profile" });
+      });
     } else if (rotated.dead) {
       const doomed = readProfileIndex();
       const match = Object.entries(doomed.profiles).find(([, meta]) => (meta.uuid || meta.email) === activeKey);

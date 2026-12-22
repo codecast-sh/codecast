@@ -38,6 +38,10 @@ export { FLEET_GATE_ACCOUNT, fleetStatePath, fleetStoreDir, readFleetState, type
 import {
   ccCredentialFile,
   ccKeychainWriteItem,
+  activeWriteItemAsync,
+  existingAccount,
+  keychainWriteArgs,
+  writeKeychainItemAsync,
   readCredentialFile,
   readCredentialFileAsync,
   readLocalCredential,
@@ -234,16 +238,18 @@ export async function readActiveCredentialAsync(): Promise<string | null> {
 }
 
 /** The keychain item's account attribute ("acct"). CC created the item, so
- * match whatever it used; fall back to the unix username (observed value). */
+ * use the default name only when the item does not exist. */
 function keychainAcct(item: CcKeychainItem): string {
   try {
     const meta = execFileSync("security", ["find-generic-password", "-s", item.service], {
       encoding: "utf-8",
     });
-    const m = meta.match(/"acct"<blob>="([^"]*)"/);
-    if (m?.[1]) return m[1];
-  } catch {}
-  return item.account;
+    return existingAccount(meta);
+  } catch (error) {
+    const e = error as { code?: number; status?: number };
+    if (e.code === 44 || e.status === 44) return item.account;
+    throw error;
+  }
 }
 
 export function writeActiveCredential(credentialJson: string): void {
@@ -259,16 +265,7 @@ export function writeActiveCredential(credentialJson: string): void {
   // -U updates in place, preserving the item (and its ACL) so claude keeps
   // reading it without a keychain prompt — never delete+recreate.
   const item = ccKeychainWriteItem();
-  execFileSync("security", [
-    "add-generic-password",
-    "-U",
-    "-a",
-    keychainAcct(item),
-    "-s",
-    item.service,
-    "-w",
-    credentialJson,
-  ]);
+  execFileSync("security", keychainWriteArgs({ ...item, account: keychainAcct(item) }, credentialJson));
 }
 
 /**
@@ -407,10 +404,10 @@ function readProfileSecret(name: string): string | null {
 }
 
 /** The same read for the daemon's timers, with the keychain calls off the loop. */
-export async function readProfileSecretAsync(name: string): Promise<string | null> {
-  const raw = await readProfileSecretRawAsync(name);
+export async function readProfileSecretAsync(name: string, strict = false): Promise<string | null> {
+  const raw = await readProfileSecretRawAsync(name, strict);
   if (!raw) return null;
-  return overlayProfileStore(name, raw, await readProfileStoreCredentialsAsync(name));
+  return overlayProfileStore(name, raw, await readProfileStoreCredentialsAsync(name, strict));
 }
 
 function profileSecretArgs(name: string): string[] {
@@ -445,16 +442,7 @@ function writeProfileSecret(name: string, content: string): void {
     // token, so the mode is stated rather than inherited from the old file.
     atomicWriteFile(profileSecretFile(name), content, { mode: 0o600 });
   } else {
-    execFileSync("security", [
-      "add-generic-password",
-      "-U",
-      "-a",
-      os.userInfo().username,
-      "-s",
-      `${PROFILE_KEYCHAIN_PREFIX}${name}`,
-      "-w",
-      content,
-    ]);
+    execFileSync("security", keychainWriteArgs({ service: PROFILE_KEYCHAIN_PREFIX + name, account: os.userInfo().username }, content));
   }
   try {
     const credentials = JSON.stringify(parseProfile(content).credentials);
@@ -637,7 +625,7 @@ export function activeAccountIdentity(credential: string | null = readActiveCred
  *  first rotation strands the other copy, and a live claude that rotated the
  *  active credential has already made its access token differ from every stored
  *  one while the refresh half still names the duplicate (ct-49526). */
-function assertNotAnotherProfilesCredential(name: string, credentialJson: string): void {
+function assertNotAnotherProfilesCredential(name: string, credentialJson: string, others?: Map<string, string | null>): void {
   const oauth = oauthOf(credentialJson);
   const token = typeof oauth?.accessToken === "string" && oauth.accessToken ? oauth.accessToken : null;
   const refresh = typeof oauth?.refreshToken === "string" && oauth.refreshToken ? oauth.refreshToken : null;
@@ -646,7 +634,7 @@ function assertNotAnotherProfilesCredential(name: string, credentialJson: string
     if (other === name) continue;
     let stored: string | null;
     try {
-      stored = readProfileSecret(other);
+      stored = others ? others.get(other) ?? null : readProfileSecret(other);
     } catch {
       continue;
     }
@@ -837,6 +825,22 @@ export function saveProfile(name: string): CcProfileMeta {
 }
 
 function saveProfileSnapshot(name: string, cred: string, oauthAccount: Record<string, any> | null): CcProfileMeta {
+  const profile = prepareSnapshot(name, cred, oauthAccount);
+  writeProfileSecret(name, JSON.stringify(profile));
+  return recordSnapshot(name, profile);
+}
+
+export async function snapshotActiveCredential(name: string, cred: string, oauthAccount = activeOauthAccountForSave(cred)): Promise<void> {
+  const others = new Map<string, string | null>();
+  for (const other of Object.keys(readProfileIndex().profiles)) {
+    if (other !== name) others.set(other, await readProfileSecretAsync(other, true));
+  }
+  const profile = prepareSnapshot(name, cred, oauthAccount, others);
+  await writeProfileSecretAsync(name, profile);
+  recordSnapshot(name, profile);
+}
+
+function prepareSnapshot(name: string, cred: string, oauthAccount: Record<string, any> | null, others?: Map<string, string | null>): CcProfile {
   assertValidProfileName(name);
   const existing = readProfileIndex().profiles[name];
   const identity = identityOfOauthAccount(oauthAccount);
@@ -859,12 +863,15 @@ function saveProfileSnapshot(name: string, cred: string, oauthAccount: Record<st
       `Active credential is unusable (${health.reason}) — refusing to snapshot it. Run /login first.`,
     );
   }
-  assertNotAnotherProfilesCredential(name, cred);
-  const profile = buildProfile(cred, oauthAccount, Date.now());
-  writeProfileSecret(name, JSON.stringify(profile));
+  assertNotAnotherProfilesCredential(name, cred, others);
+  return buildProfile(cred, oauthAccount, Date.now());
+}
+
+function recordSnapshot(name: string, profile: CcProfile): CcProfileMeta {
   const meta = profileMeta(profile);
   const index = readProfileIndex();
-  index.profiles[name] = !differentAccount && existing?.reserved_for ? { ...meta, reserved_for: existing.reserved_for } : meta;
+  const existing = index.profiles[name];
+  index.profiles[name] = existing?.reserved_for ? { ...meta, reserved_for: existing.reserved_for } : meta;
   writeProfileIndex(index);
   invalidateAccountsCache();
   return { name, ...meta, active: true };
@@ -1044,16 +1051,7 @@ export function writeProfileStoreCredentials(name: string, credentialJson: strin
   if (useFileStore()) {
     atomicWriteFile(storeCredentialFile(dir), credentialJson, { mode: 0o600 });
   } else {
-    execFileSync("security", [
-      "add-generic-password",
-      "-U",
-      "-a",
-      os.userInfo().username,
-      "-s",
-      profileStoreKeychainService(dir),
-      "-w",
-      credentialJson,
-    ]);
+    execFileSync("security", keychainWriteArgs({ service: profileStoreKeychainService(dir), account: os.userInfo().username }, credentialJson));
   }
   writeProfileStoreMetadata(name, dir, credentialJson, now);
   return dir;
@@ -1076,15 +1074,20 @@ export async function writeProfileStoreCredentialsAsync(name: string, credential
     atomicWriteFile(storeCredentialFile(dir), credentialJson, { mode: 0o600 });
   } else {
     const { stdout: username } = await execFileAsync("/usr/bin/id", ["-un"], { encoding: "utf-8", timeout: 30_000 });
-    await execFileAsync("/usr/bin/security", [
-      "add-generic-password", "-U", "-a", username.trim(),
-      "-s", profileStoreKeychainService(dir), "-w", credentialJson,
-    ], { encoding: "utf-8", timeout: 30_000 }).then(undefined, () => {
-      throw new CcAccountError("Could not write the profile credential store");
-    });
+    await writeKeychainItemAsync({
+      service: profileStoreKeychainService(dir),
+      account: username.trim(),
+    }, credentialJson);
   }
   writeProfileStoreMetadata(name, dir, credentialJson, now);
   return dir;
+}
+
+async function writeProfileSecretAsync(name: string, profile: CcProfile): Promise<void> {
+  const content = JSON.stringify(profile);
+  if (useFileStore()) atomicWriteFile(profileSecretFile(name), content, { mode: 0o600 });
+  else await writeKeychainItemAsync({ service: PROFILE_KEYCHAIN_PREFIX + name, account: os.userInfo().username }, content);
+  await writeProfileStoreCredentialsAsync(name, JSON.stringify(profile.credentials));
 }
 
 /** Remove a profile's store: keychain item, directory and launch file. */
@@ -1137,7 +1140,7 @@ export async function absorbProfileStore(name: string): Promise<boolean> {
   const [raw, storeRaw] = await Promise.all([readProfileSecretRawAsync(name), readProfileStoreCredentialsAsync(name)]);
   const merged = overlayProfileStore(name, raw, storeRaw);
   if (!merged || merged === raw) return false;
-  writeProfileSecret(name, merged);
+  await writeProfileSecretAsync(name, parseProfile(merged));
   return true;
 }
 
@@ -2264,15 +2267,20 @@ export interface RefreshResult {
  * blob back to the active credential store. Defensive by construction: it only
  * overwrites once a complete, valid new blob is in hand, and preserves every
  * field it isn't sure changed (subscription, tier, scopes — and the old refresh
- * token when the server doesn't rotate it). Any failure returns
- * `{refreshed:false, reason}` and leaves the existing credential untouched, so
- * the worst case is "token still lapses, user runs /login" — never a login we
- * broke ourselves. `fetchImpl`/`now` are injectable for tests.
+ * token when the server doesn't rotate it). A failed write retains the new
+ * pair in memory for the next refresh of this login.
  */
 export async function refreshActiveCredential(
   opts: { fetchImpl?: typeof fetch; now?: number } = {},
 ): Promise<RefreshResult> {
-  const raw = await readActiveCredentialAsync();
+  let raw: string | null;
+  let item: CcKeychainItem | undefined;
+  try {
+    raw = useFileStore() ? await readCredentialFileAsync() : await readLocalCredentialAsync(true);
+    if (raw && !useFileStore()) item = await activeWriteItemAsync();
+  } catch {
+    return { refreshed: false, reason: "Active keychain item unavailable" };
+  }
   if (!raw) return { refreshed: false, reason: "no active credential" };
   let cred: any;
   try {
@@ -2280,9 +2288,13 @@ export async function refreshActiveCredential(
   } catch {
     return { refreshed: false, reason: "active credential is not JSON" };
   }
-  const rotated = await rotateOauthCredential(cred, opts);
+  const { rotateAndSave } = await import("./ccRefreshSave.js");
+  const rotated = await rotateAndSave(item ? JSON.stringify(item) : ccCredentialFile(), cred,
+    () => rotateOauthCredential(cred, opts), async next => {
+      if (item) await writeKeychainItemAsync(item, JSON.stringify(next));
+      else writeActiveCredential(JSON.stringify(next));
+    });
   if (!rotated.ok) return { refreshed: false, reason: rotated.reason, dead: rotated.dead };
-  writeActiveCredential(JSON.stringify(rotated.cred));
   invalidateAccountsCache();
   return { refreshed: true, expiresAt: rotated.expiresAt };
 }
@@ -2398,7 +2410,12 @@ export async function refreshProfileCredential(
   opts: { fetchImpl?: typeof fetch; now?: number } = {},
 ): Promise<RefreshResult & { dead?: boolean; accessToken?: string }> {
   const now = opts.now ?? Date.now();
-  const raw = await readProfileSecretAsync(name);
+  let raw: string | null;
+  try {
+    raw = await readProfileSecretAsync(name, true);
+  } catch {
+    return { refreshed: false, reason: "Profile credential unavailable" };
+  }
   if (!raw) return { refreshed: false, reason: "no saved credential" };
   let profile: CcProfile;
   try {
@@ -2406,12 +2423,14 @@ export async function refreshProfileCredential(
   } catch (err) {
     return { refreshed: false, reason: err instanceof Error ? err.message : String(err) };
   }
-  const rotated = await rotateOauthCredential(profile.credentials, { ...opts, now });
+  const { rotateAndSave } = await import("./ccRefreshSave.js");
+  const rotated = await rotateAndSave(profileSecretFile(name), profile.credentials,
+    () => rotateOauthCredential(profile.credentials, { ...opts, now }),
+    credentials => writeProfileSecretAsync(name, { ...profile, credentials }));
   if (!rotated.ok) {
     if (rotated.dead) markLoginExpired(name, now);
     return { refreshed: false, reason: rotated.reason, dead: rotated.dead };
   }
-  writeProfileSecret(name, JSON.stringify({ ...profile, credentials: rotated.cred }));
   const index = readProfileIndex();
   if (index.profiles[name]?.login_expired_at) {
     const { login_expired_at: _cleared, ...rest } = index.profiles[name];
@@ -2493,7 +2512,7 @@ export async function resnapshotIfActiveFresher(
   const rotatedAndNotOlder = refreshTokenRotated && activeExpiry >= storedExpiry;
   if (!fresher && !rotatedAndNotOlder) return null;
   try {
-    saveProfileSnapshot(name, raw, oauthAccount);
+    await snapshotActiveCredential(name, raw, oauthAccount);
     return name;
   } catch (err) {
     // assertNotAnotherProfilesCredential refuses a credential a second profile

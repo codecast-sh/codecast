@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFileSync, keychainReadAsync } from "./proc.js";
+import { execFileSync, execFileAsync, keychainReadAsync } from "./proc.js";
 
 /** The machine-wide item, and the prefix every scoped item extends. */
 export const LEGACY_CC_KEYCHAIN_SERVICE = "Claude Code-credentials";
@@ -136,11 +136,45 @@ export function readLocalCredential(): string | null {
  * machine and seconds on a loaded one, and the credential tick asks every
  * minute.
  */
-export async function readLocalCredentialAsync(): Promise<string | null> {
+export async function readLocalCredentialAsync(strict = false): Promise<string | null> {
   for (const item of ccKeychainReadItems()) {
     try {
       return await keychainReadAsync(ccKeychainReadArgs(item));
-    } catch {}
+    } catch (error) {
+      if (strict && (error as { code?: number }).code !== 44) throw error;
+    }
   }
   return readCredentialFileAsync();
+}
+
+export function keychainWriteArgs(item: CcKeychainItem, content: string): string[] {
+  return ["add-generic-password", "-U", "-a", item.account, "-s", item.service, "-w", content];
+}
+
+export async function writeKeychainItemAsync(item: CcKeychainItem, content: string): Promise<void> {
+  try {
+    await execFileAsync("/usr/bin/security", keychainWriteArgs(item, content), { encoding: "utf-8", timeout: 30_000 });
+  } catch {
+    // execFile errors can include the password argument.
+    throw new Error("Could not write the keychain item");
+  }
+}
+
+export function existingAccount(meta: string): string {
+  const account = meta.match(/"acct"<blob>="([^"]*)"/)?.[1];
+  if (!account) throw new Error("Cannot determine the existing keychain account");
+  return account;
+}
+
+/** Resolve the exact write target before exchanging a one-use refresh token.
+ * Only item-not-found permits creating a new account under the default name. */
+export async function activeWriteItemAsync(): Promise<CcKeychainItem> {
+  const item = ccKeychainWriteItem();
+  try {
+    const meta = await keychainReadAsync(["find-generic-password", "-s", item.service]);
+    return { ...item, account: existingAccount(meta) };
+  } catch (error) {
+    if ((error as { code?: number }).code === 44) return item;
+    throw error;
+  }
 }
