@@ -4,14 +4,14 @@
 import { describe, expect, test } from "bun:test";
 import { readXlsxPreview } from "../sheets/xlsxPreview";
 import { readXlsx } from "../sheets/importFile";
-import { SHEET_PREVIEW_ZIP } from "./limits";
+import { SHEET_PREVIEW_MAX_SLOTS, SHEET_PREVIEW_ZIP } from "./limits";
 import { parseSheetPreview } from "./parse";
 import { workbookOf, zipOf } from "./__tests__/xlsxFixture";
 
 const cell = (ref: string, v: string | number) => `<c r="${ref}"><v>${v}</v></c>`;
 const row1 = (c: string) => `<row r="1">${c}</row>`;
 const sheetOf = (inner: string, head = "") => [{ name: "S", xml: `${head}<sheetData>${inner}</sheetData>` }];
-const small = { rows: 5_000, cols: 100, cellChars: 5_000, cells: 500_000, chars: 10_000_000, sheets: 50, links: 5_000, zip: SHEET_PREVIEW_ZIP };
+const small = { rows: 5_000, cols: 100, cellChars: 5_000, cells: 500_000, chars: 10_000_000, sheets: 50, slots: SHEET_PREVIEW_MAX_SLOTS, links: 5_000, zip: SHEET_PREVIEW_ZIP };
 const one = async (bytes: Uint8Array) => (await parseSheetPreview(bytes, "a.xlsx")).tabs[0];
 
 describe("column widths", () => {
