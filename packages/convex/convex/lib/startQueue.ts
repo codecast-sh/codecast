@@ -546,6 +546,7 @@ export async function enqueueStartSession(
   }
   if (ccAccount) args.cc_account = ccAccount;
   if (pinnedAccount) Object.assign(args, { cc_account_required: true, cc_pin_fixed: true }); // fixed: the daemon words a refusal without the account's name
+  else if (fixedPin && profiled) args.cc_pin_fixed = true; // and without the profile's
   else if (ccAccount && (opts.ccAccountAuto || ccAccount !== opts.ccAccount)) args.cc_account_auto = true;
   else if (ccAccount && opts.ccAccountRequired && opts.agentType === "claude") args.cc_account_required = true;
   if (opts.stableMode) args.stable_mode = opts.stableMode;
@@ -567,6 +568,13 @@ export { ownDevice };
 export function fixedPinOf(conv: Pick<Doc<"conversations">, "cc_pin_fixed" | "claude_profile" | "cc_account"> | null | undefined): string | null {
   if (conv?.cc_pin_fixed !== true) return null;
   return conv.claude_profile ? `profile ${conv.claude_profile}` : conv.cc_account ? `account ${conv.cc_account}` : null;
+}
+
+/** Whether a reader must not see the account and profile of a run that carries a trigger pin, held or moved off by a person
+ *  (cc_pin_fixed true or false): which account pays for a trigger's runs is its owner's business, and a co-owner of the
+ *  session is not that person. */
+export function pinKeptFrom(conv: Pick<Doc<"conversations">, "user_id" | "cc_pin_fixed">, viewerId: Id<"users"> | null | undefined): boolean {
+  return typeof conv.cc_pin_fixed === "boolean" && String(viewerId ?? "") !== String(conv.user_id);
 }
 
 /** Why a run held to its trigger's pin cannot start as `agentType`, or null. Only Claude can take the pin. */

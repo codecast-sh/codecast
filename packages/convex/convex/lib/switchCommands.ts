@@ -227,7 +227,7 @@ export async function insertSwitchCommands(
       }
     }
     routed += convs.length;
-    for (const c of convs) if (c.cc_pin_fixed === true) await ctx.db.patch(c._id, { cc_pin_fixed: undefined }); // only a switch gets here with one
+    for (const c of convs) if (c.cc_pin_fixed === true) await ctx.db.patch(c._id, { cc_pin_fixed: false }); // only a switch gets here with one: false = a person moved it (never undefined, which means never pinned)
     // A switch restarts every targeted blocked session because its process is
     // bound to the credential it read at launch. That holds on the fleet store
     // too: a running Claude Code does not pick up a rewritten store, so a

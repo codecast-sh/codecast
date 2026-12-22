@@ -668,7 +668,7 @@ export function projectAction(
   // gets the row without them, as getConversationWithMeta's team projection does.
   // A pinned trigger run's account name is the pin's (stampRunConversation writes the two together): owner-only as well.
   const hide = row.entity_type === "conversations" && viewer?.userId !== row.access_owner
-    ? (row.patch?.cc_pin_fixed === true ? new Set([...OWNER_ONLY_CARGO_FIELDS, "cc_account"]) : OWNER_ONLY_CARGO_FIELDS)
+    ? (typeof row.patch?.cc_pin_fixed === "boolean" ? new Set([...OWNER_ONLY_CARGO_FIELDS, "cc_account"]) : OWNER_ONLY_CARGO_FIELDS)
     : null;
   const patch = hide && row.patch ? Object.fromEntries(Object.entries(row.patch).filter(([k]) => !hide.has(k))) : row.patch;
   const unset = hide && row.unset ? row.unset.filter((k: string) => !hide.has(k)) : row.unset;

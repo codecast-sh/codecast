@@ -44,7 +44,7 @@ describe("a person acting on that one run", () => {
     const res: any = await w.as.mutation(api.accountSwitch.requestAccountSwitch, { profile: "spare", conversation_ids: [w.ids.convs[0]] });
     expect(res.conversations).toBe(1);
     expect((await switches(w)).flatMap((a: any) => a.conversation_ids)).toEqual([w.ids.convs[0]]);
-    expect((await w.row(w.ids.convs[0])).cc_pin_fixed).toBeUndefined();
+    expect((await w.row(w.ids.convs[0])).cc_pin_fixed).toBe(false);
   });
 
   test("continuing it sends on the same account, with no restart", async () => {

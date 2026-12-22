@@ -169,7 +169,7 @@ export function runPinsOf(
 ): Record<string, unknown> {
   // The pin a run started with is the pin it keeps: a later edit of the trigger, or taking its pin away, changes the
   // next run and leaves this one on what it was launched under.
-  if (conv.cc_pin_fixed === true || task.originating_conversation_id || (!task.cc_account && !task.claude_profile)) return {};
+  if (conv.cc_pin_fixed !== undefined || task.originating_conversation_id || (!task.cc_account && !task.claude_profile)) return {};
   const patch: Record<string, unknown> = {};
   if (conv.cc_account !== task.cc_account) patch.cc_account = task.cc_account;
   if (conv.claude_profile !== task.claude_profile) patch.claude_profile = task.claude_profile;
@@ -178,21 +178,31 @@ export function runPinsOf(
   return patch;
 }
 
-/** Whether a run parked at a limit is still the one the trigger starts, and what its claim then carries. The owner's change
- *  wins: a trigger that now runs another client, or holds another account or profile than the run did (a pin added,
- *  moved or taken off), drops the parked session and starts fresh on the new settings (undefined). A run a person moved
- *  off the trigger's pin by hand is theirs: it resumes, on the pin its own conversation holds (the returned override,
- *  which takes the trigger's pins off the claim). A run whose conversation has not synced yet is the trigger's own. */
+/** What a trigger edit does to a run parked at a limit, and the one rule for it: the owner's change wins. An edit of the
+ *  agent, account, profile or definition drops the parked session (the patch says so, in every path that edits them), and
+ *  a claim whose trigger moved some other way (the definition's own client) drops it in parkedRunKept. */
+export function parkedRunDroppedBy(task: Pick<Doc<"agent_tasks">, "parked_run_session_uuid" | "agent_type">, patch: Record<string, unknown>, changed: readonly string[]): { parked_run_session_uuid?: undefined } {
+  const moved = changed.some((k) => (k === "agent_type" ? ((patch.agent_type as string | undefined) ?? "claude") !== (task.agent_type ?? "claude") : ["cc_account", "claude_profile", "agent_definition"].includes(k)));
+  return task.parked_run_session_uuid && moved ? { parked_run_session_uuid: undefined } : {};
+}
+
+/** Whether a run parked at a limit is still the one the trigger starts, and what its claim then carries (undefined: not
+ *  the same run, start fresh on the trigger's settings as they are now). `cc_pin_fixed` on the run's conversation says
+ *  whose pin it holds: true is the trigger's, kept only while it equals the trigger's pin now, and undefined is a run
+ *  that never had one. false is a person's: they moved the run off the pin (a switch, a profile pick), so it resumes
+ *  on the account and profile its own conversation holds, which the returned override puts on the claim in place of the
+ *  trigger's. A client that is not claude never resumes. A run whose conversation has not synced yet is the trigger's own. */
 export async function parkedRunKept(ctx: TaskCtx, task: Pick<Doc<"agent_tasks">, "user_id" | "parked_run_session_uuid" | "cc_account" | "claude_profile">, client: string | null): Promise<Record<string, unknown> | undefined> {
   const uuid = task.parked_run_session_uuid;
   if (!uuid || (client !== "claude" && client !== null)) return undefined;
   const conv = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", uuid)).filter((q: any) => q.eq(q.field("user_id"), task.user_id)).first();
   if (!conv) return {};
+  const own = { cc_account: conv.cc_account || undefined, claude_profile: conv.claude_profile || undefined };
+  if (conv.cc_pin_fixed === false) return own;
   const same = (conv.cc_account || undefined) === (task.cc_account || undefined) && (conv.claude_profile || undefined) === (task.claude_profile || undefined);
   if (conv.cc_pin_fixed === true) return same ? {} : undefined;
-  const pinned = !!(task.cc_account || task.claude_profile);
-  if (!pinned) return {};
-  return conv.cc_account && conv.cc_account_auto !== true ? { cc_account: undefined, claude_profile: undefined } : undefined;
+  if (!task.cc_account && !task.claude_profile) return {};
+  return conv.cc_account && conv.cc_account_auto !== true ? own : undefined;
 }
 
 // Resolve a spawned run's conversation (session_id IS the uuid the daemon

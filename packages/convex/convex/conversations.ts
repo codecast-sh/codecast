@@ -14,7 +14,7 @@ import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
 import { commandModelArgs, enqueueStartSession, launchModelKeyOf, modelIsFromDefault, resolveOwnerDevice } from "./lib/startQueue";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";
-import { fixedPinRefusal, leaveStartQueue, startQueuedForResume } from "./lib/startQueue";
+import { fixedPinRefusal, leaveStartQueue, pinKeptFrom, startQueuedForResume } from "./lib/startQueue";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
 import { cloudSeedArg, cloudStartFromArg, effectiveStartFrom, cloudWorkspaceValidator, findSharedCheckoutOccupant } from "./cloudPlacement";
 import { cloudPlacementFor,
@@ -1138,8 +1138,14 @@ export function conversationForAccess<T extends Record<string, any>>(
   // "summary": a teammate the session is shared with as a summary. They get
   // the share-link shape minus every field that quotes the conversation.
   access: AccessLevel | "summary",
+  // Who is reading: a co-owner of the session is not the trigger owner whose run's account and profile these are.
+  viewerId?: Id<"users"> | null,
 ): T {
-  if (access === "owner") return conversation;
+  if (access === "owner") {
+    if (!pinKeptFrom(conversation as any, viewerId)) return conversation;
+    const { cc_account: _account, claude_profile: _profile, ...rest } = conversation;
+    return rest as unknown as T;
+  }
   if (access === "summary") {
     const summary: Record<string, any> = conversationForAccess(conversation, "shared");
     for (const key of SUMMARY_HIDDEN_CONVERSATION_FIELDS) delete summary[key];
@@ -1149,7 +1155,7 @@ export function conversationForAccess<T extends Record<string, any>>(
     // Owner-only: the transfer row, and the provider profile named on the owner's machine.
     const { peer_transfer: _transfer, claude_profile: _profile, claude_profile_model: _profileModel, codex_profile: _codexProfile, codex_profile_model: _codexProfileModel, opencode_profile: _opencodeProfile, opencode_profile_model: _opencodeProfileModel, ...teamConversation } = conversation;
     // A trigger's pin on its run is the trigger owner's choice of who pays, so its account name goes too.
-    if (teamConversation.cc_pin_fixed === true) delete teamConversation.cc_account;
+    if (typeof teamConversation.cc_pin_fixed === "boolean") delete teamConversation.cc_account; // held, or moved off by a person
     // Rows written before the write boundary normalized remotes can still hold userinfo.
     return withNormalizedRemotes(teamConversation) as T;
   }
@@ -2095,7 +2101,7 @@ export const getConversation = query({
     }
 
     return sanitizeConvexObjectKeys({
-      ...conversationForAccess(conversation, accessLevel),
+      ...conversationForAccess(conversation, accessLevel, authUserId),
       ...(await publicPreviewFields(ctx, conversation, accessLevel)),
       title,
       messages: sortedMessages,
@@ -2284,7 +2290,7 @@ export const getProjectInfo = query({
       // conversation row is the only durable record.
       effort: conv.effort ?? null,
       // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
-      cc_account: conv.cc_pin_fixed === true && conv.user_id !== userId ? null : conv.cc_account ?? null, // a trigger's pin is its owner's
+      cc_account: pinKeptFrom(conv, userId) ? null : conv.cc_account ?? null, // a trigger's pin is its owner's
       // The owner's machine-local profile: a teammate who can read the session never gets it.
       ...(conv.user_id === userId ? { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model, codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model, opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model } : {}),
       cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
@@ -2651,7 +2657,7 @@ export const getConversationWithMeta = query({
     const {
       available_skills: _convSkills,
       ...conversationLight
-    } = { ...conversationForAccess(conversation, access), ...(await publicPreviewFields(ctx, conversation, access)) };
+    } = { ...conversationForAccess(conversation, access, authUserId), ...(await publicPreviewFields(ctx, conversation, access)) };
     if (args.strip_volatile) {
       for (const k of ["updated_at", "message_count", "last_message_at", "last_metrics_at", "last_active_at", "last_heartbeat"]) {
         delete (conversationLight as any)[k];
@@ -2685,7 +2691,7 @@ export const getConversationWithMeta = query({
       peer_transfer: isOwner ? (conversationLight as any).peer_transfer ?? null : null,
       // Explicit null for the owner too: a profile cleared on the server (a blank
       // session set back to Default) must clear it in an open tab's merged row.
-      ...(isOwner ? { claude_profile: conversation.claude_profile ?? null, claude_profile_model: conversation.claude_profile_model ?? null, codex_profile: conversation.codex_profile ?? null, codex_profile_model: conversation.codex_profile_model ?? null, opencode_profile: conversation.opencode_profile ?? null, opencode_profile_model: conversation.opencode_profile_model ?? null } : {}),
+      ...(isOwner && !pinKeptFrom(conversation, authUserId) ? { claude_profile: conversation.claude_profile ?? null, claude_profile_model: conversation.claude_profile_model ?? null, codex_profile: conversation.codex_profile ?? null, codex_profile_model: conversation.codex_profile_model ?? null, opencode_profile: conversation.opencode_profile ?? null, opencode_profile_model: conversation.opencode_profile_model ?? null } : {}),
       is_own: !!isOwner,
       // A share-link viewer reads but may not fork or steer: forkFromMessage
       // admits owners and team members only, so the web hides those actions.
@@ -3701,7 +3707,7 @@ export const getConversationPublic = query({
     return sanitizeConvexObjectKeys({
       access_level: accessLevel,
       conversation: {
-        ...conversationForAccess(conversation, accessLevel),
+        ...conversationForAccess(conversation, accessLevel, authUserId),
         ...(await publicPreviewFields(ctx, conversation, accessLevel)),
         title,
         messages: sortedMessages,
@@ -13017,6 +13023,7 @@ export const reconfigureSession = mutation({
     // A profile pick (or leaving one) carries its own model: the provider's id, checked against the machine below.
     const profilePick = profileReconfigure(reconfAgent, args);
     Object.assign(patch, profilePick?.patch);
+    if (profilePick && conv.cc_pin_fixed === true && (args.claude_profile ?? undefined) !== conv.claude_profile) patch.cc_pin_fixed = false; // a person moving a trigger's run to another profile releases it (false, as a switch does)
     const launchModelOpt = args.model && !profilePick?.providerModel ? findModelOption(reconfAgent, args.model) : undefined;
     if (args.model !== undefined && !profilePick?.providerModel) {
       if (!launchModelOpt) throw new Error(`Unknown model: ${args.model}`);

@@ -123,6 +123,44 @@ describe("the inbox rows of a session another person runs", () => {
   });
 });
 
+describe("a co-owner of a pinned run's session", () => {
+  const coOwner = async (pin: Record<string, unknown>) => {
+    const { w } = await world();
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.ids.convs[0], { cc_account: "work-account", claude_profile: "claude-go", ...pin });
+      await ctx.db.insert("session_owners", { conversation_id: w.ids.convs[0], user_id: w.ids.mate, added_by: w.ids.user, added_at: Date.now() });
+    });
+    return w;
+  };
+  const reads = (w: any, as: "as" | "asMate") => [
+    w[as].query(api.conversations.getConversation, { conversation_id: w.ids.convs[0] } as any),
+    w[as].query(api.conversations.getConversationWithMeta, { conversation_id: w.ids.convs[0] } as any),
+    w[as].query(api.conversations.getConversationPublic, { conversation_id: w.ids.convs[0] } as any).then((r: any) => r.conversation),
+  ];
+
+  for (const [held, pin] of [["held by the trigger", { cc_pin_fixed: true }], ["moved off the pin by a person", { cc_pin_fixed: false }]] as const) {
+    test(`reads neither the account nor the profile of a pin ${held}, through every read of the conversation, and its owner reads both`, async () => {
+      const w = await coOwner(pin);
+      for (const read of await Promise.all(reads(w, "asMate"))) {
+        expect(read).not.toBeNull();
+        expect(leaks(read)).toEqual([]);
+      }
+      for (const read of await Promise.all(reads(w, "as"))) expect(leaks(read)).toEqual(NAMES);
+    });
+  }
+
+  test("reads a session nobody pinned as it was: the account and the profile of a person's own session are as on main", async () => {
+    const w = await coOwner({});
+    const [one] = await Promise.all(reads(w, "asMate"));
+    expect(one.cc_account).toBe("work-account");
+  });
+
+  test("the sync log hides the account from a teammate once a person has moved the pin too", () => {
+    const row = { position: 1, entity_type: "conversations", entity_id: "c1", op: "upsert", access_owner: "owner", access_grants: ["team:t1"], patch: { title: "x", cc_account: "spare", cc_pin_fixed: false } } as any;
+    expect(projectAction(row, { userId: "mate", heldKeys: new Set(["user:mate", "team:t1"]) }).patch).toEqual({ title: "x", cc_pin_fixed: false });
+  });
+});
+
 describe("the raw reads a pinned run's conversation has", () => {
   test("getProjectInfo gives a teammate no account for a fixed pin, and the owner gets it", async () => {
     const { w } = await world();

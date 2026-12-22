@@ -78,7 +78,7 @@ describe("the parked run the owner has not changed", () => {
     const w = await pinWorld([{ session_id: PARKED, cc_account: "spare", cc_account_auto: false }]);
     const claimed = await claim(w, await parkedTask(w, { cc_account: "work" }));
     expect(claimed.parked_run_session_uuid).toBe(PARKED);
-    expect(pins(claimed)).toEqual({ account: undefined, profile: undefined });
+    expect(pins(claimed)).toEqual({ account: "spare", profile: undefined });
   });
 });
 
@@ -146,7 +146,7 @@ describe("a person switching one pinned run", () => {
     await w.t.run((ctx: any) => ctx.db.insert("devices", { user_id: w.ids.user, device_id: "dev2", label: "Box", platform: "linux", last_seen: Date.now(), cc_accounts: { active_email: "fleet@x.com", active_since: T0 - 24 * 3_600_000, profiles: [profile("fleet", 10)] } }));
     const res: any = await w.as.mutation(api.accountSwitch.requestAccountSwitch, { profile: "spare", conversation_ids: [w.ids.convs[0], w.ids.convs[1]] });
     expect(res.unswitchable).toBe(1);
-    expect((await w.row(w.ids.convs[0])).cc_pin_fixed).toBeUndefined();
+    expect((await w.row(w.ids.convs[0])).cc_pin_fixed).toBe(false); // moved by a person: not undefined, which means never pinned
     expect(await w.row(w.ids.convs[1])).toMatchObject({ cc_account: "work", cc_pin_fixed: true });
   });
 });

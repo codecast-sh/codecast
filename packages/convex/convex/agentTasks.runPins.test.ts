@@ -111,7 +111,7 @@ describe("a fixed pin never moves", () => {
       const out = await insertSwitchCommands(ctx, ME, { blocked: [tables.conversations[0] as any], online: [dev], primary: dev, now, ...opts } as any);
       return { out, fixed: tables.conversations[0].cc_pin_fixed };
     };
-    expect(await run({ profile: "fleet", continueBlocked: true, releasePins: true })).toMatchObject({ out: { routed: 1 }, fixed: undefined });
+    expect(await run({ profile: "fleet", continueBlocked: true, releasePins: true })).toMatchObject({ out: { routed: 1 }, fixed: false }); // false: a person moved it
     expect(await run({ profile: "fleet", continueBlocked: true })).toMatchObject({ out: { routed: 0 }, fixed: true });
     // Naming the runs without naming an account is a continue, which never releases anything.
     expect(await run({ continueBlocked: true, releasePins: true })).toMatchObject({ out: { routed: 0, messaged: 1 }, fixed: true });
