@@ -69,4 +69,13 @@ export const commonZhCN: Record<string, string> = {
   "Something went wrong": "出错了",
   "No results": "无结果",
   "No matches": "无匹配项",
+
+  // Spreadsheet preview
+  "Loading…": "加载中…",
+  "Empty sheet": "空工作表",
+  "Too large to preview": "文件过大，无法预览",
+  "Can't read this file": "无法读取此文件",
+  "This workbook is password protected": "此工作簿受密码保护",
+  "Showing {shown} of {total} rows": "显示 {total} 行中的 {shown} 行",
+  "Showing {shown} of {total} columns": "显示 {total} 列中的 {shown} 列",
 };

@@ -1,0 +1,38 @@
+/* The read-only spreadsheet preview: a plain grid in the sheet's colors. */
+.sheet-preview {
+  --sp-bg: var(--sol-bg);
+  --sp-line: color-mix(in srgb, var(--sol-border) 30%, transparent);
+  --sp-head-bg: color-mix(in srgb, var(--sol-bg-alt) 55%, var(--sol-bg));
+  --sp-head-text: var(--sol-text-dim);
+  --sp-sel: var(--sol-blue);
+  --sp-freeze: color-mix(in srgb, var(--sol-text-dim) 45%, transparent);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--sol-text);
+}
+.sheet-preview-scroll { position: relative; overflow: auto; background: var(--sp-bg); outline: none; overscroll-behavior: contain; }
+.sheet-preview-scroll:focus-visible { box-shadow: inset 0 0 0 1px var(--sp-sel); }
+.sheet-preview-table { border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.sheet-preview-table th,
+.sheet-preview-table td { box-sizing: border-box; height: 24px; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-right: 1px solid var(--sp-line); border-bottom: 1px solid var(--sp-line); background: var(--sp-bg); }
+.sheet-preview-table th { font-weight: 400; font-size: 11px; text-align: center; color: var(--sp-head-text); background: var(--sp-head-bg); user-select: none; cursor: default; }
+.sheet-preview-table td { cursor: cell; user-select: none; }
+.sheet-preview-table td.is-sel { background: color-mix(in srgb, var(--sp-sel) 14%, var(--sp-bg)); }
+.sheet-preview-table td.is-active { box-shadow: inset 0 0 0 2px var(--sp-sel); }
+.sheet-preview-table th.is-sel { background: color-mix(in srgb, var(--sp-sel) 14%, var(--sp-head-bg)); color: var(--sol-text); }
+.sheet-preview-table td a { color: var(--sol-blue); text-decoration: underline; }
+.sheet-preview-table .sp-head { position: sticky; top: 0; z-index: 3; }
+.sheet-preview-table .sp-rownum { position: sticky; left: 0; z-index: 2; }
+.sheet-preview-table .sp-rownum.sp-frozen-row { z-index: 3; }
+.sheet-preview-table .sp-corner { position: sticky; top: 0; left: 0; z-index: 4; }
+.sheet-preview-table .sp-frozen-col { position: sticky; z-index: 1; }
+.sheet-preview-table .sp-frozen-row { position: sticky; z-index: 2; }
+.sheet-preview-table .sp-frozen-row.sp-frozen-col { z-index: 3; }
+.sheet-preview-table .sp-freeze-x { box-shadow: inset -2px 0 0 var(--sp-freeze); }
+.sheet-preview-table .sp-freeze-y { box-shadow: inset 0 -2px 0 var(--sp-freeze); }
+.sheet-preview-table .sp-freeze-x.sp-freeze-y { box-shadow: inset -2px -2px 0 var(--sp-freeze); }
+.sheet-preview-table tr.sp-gap td { padding: 0; border: 0; background: transparent; height: auto; }
+.sheet-preview-tabs { display: flex; gap: 2px; padding: 4px; overflow-x: auto; border-top: 1px solid var(--sp-line); background: var(--sp-head-bg); }
+.sheet-preview-tabs button { height: 24px; padding: 0 10px; border-radius: 6px; font-size: 12px; white-space: nowrap; color: var(--sol-text-muted); }
+.sheet-preview-tabs button:hover { background: var(--sol-bg-alt); color: var(--sol-text); }
+.sheet-preview-tabs button[aria-selected="true"] { background: var(--sol-bg-alt); color: var(--sol-text); font-weight: 600; }
