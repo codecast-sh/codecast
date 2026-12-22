@@ -41,14 +41,14 @@ describe("what was waiting to be pushed when the level landed is sent after it i
     const hidden = (await row()).external;
     expect([hidden.push_lease, hidden.push_fields, hidden.push_queued]).toEqual([undefined, undefined, undefined]);
     // The title that went is not waiting (its value is no longer here), the description a person typed is.
-    expect(hidden.push_after_lift).toEqual(["description"]);
+    expect(hidden.held_fields).toEqual(["description"]);
     tick();
     await w.apply(a.source, open());
     await settle();
     expect(j.puts).toHaveLength(1);
     expect(JSON.stringify(j.puts[0])).not.toContain("restricted in Jira");
     expect(JSON.stringify(j.f.description)).toContain("Typed here, not sent");
-    expect((await row()).external.push_after_lift).toBeUndefined();
+    expect((await row()).external.held_fields).toBeUndefined();
   });
 
   test("an edit made while the task is restricted waits for the lift and goes out then, with nothing sent before", async () => {
@@ -61,7 +61,7 @@ describe("what was waiting to be pushed when the level landed is sent after it i
     await w.patch(task._id, { description: "Edited while restricted" });
     expect(await w.t.action(internal.issueSync.pushTask, { task_id: task._id, fields: ["description"] })).toEqual({ skipped: "no_external" });
     expect(fake.calls.filter((c) => c.method !== "GET")).toEqual([]);
-    expect((await row()).external.push_after_lift).toEqual(["description"]);
+    expect((await row()).external.held_fields).toEqual(["description"]);
     expect((await row()).external.push_lease).toBeUndefined();
     const j = jira({ summary: SECRET, description: adf("The details"), labels: ["hr"] });
     tick();
@@ -70,19 +70,37 @@ describe("what was waiting to be pushed when the level landed is sent after it i
     expect(JSON.stringify(j.f.description)).toContain("Edited while restricted");
   });
 
-  test("a field the lifting read takes Jira's value for is not pushed back, and the text typed over the placeholder is kept in the history", async () => {
+  test("a title typed over the placeholder is ours until it is sent: the lifting read leaves it, and it goes out once with its newest value", async () => {
     const { w, a, task, row } = await held();
     tick();
     await w.apply(a.source, secret());
     await w.patch(task._id, { title: "Typed over the placeholder" });
     await w.t.action(internal.issueSync.pushTask, { task_id: task._id, fields: ["title"] });
+    await w.patch(task._id, { title: "Typed again" });
+    await w.t.action(internal.issueSync.pushTask, { task_id: task._id, fields: ["title"] });
+    expect((await row()).external.held_fields).toEqual(["title"]);
+    const j = jira({ summary: SECRET, description: adf("The details"), labels: ["hr"] });
+    tick();
+    await w.apply(a.source, open());
+    await settle();
+    expect((await row()).title).toBe("Typed again");
+    expect(j.puts).toHaveLength(1);
+    expect(j.f.summary).toBe("Typed again");
+    expect((await row()).external.held_fields).toBeUndefined();
+    expect((await w.history()).filter((h) => h.action === "text_replaced_by_sync")).toEqual([]);
+  });
+
+  test("a field the lifting read takes Jira's value for, and nobody edited meanwhile, is not pushed back", async () => {
+    const { w, a, task, row } = await held();
+    tick();
+    await w.apply(a.source, secret());
     const j = jira({ summary: SECRET, description: adf("The details"), labels: ["hr"] });
     tick();
     await w.apply(a.source, open());
     await settle();
     expect((await row()).title).toBe(SECRET);
     expect(j.puts).toEqual([]);
-    expect((await w.history()).filter((h) => h.action === "text_replaced_by_sync").map((h) => h.old_value)).toEqual(["Typed over the placeholder"]);
+    expect((await row()).external.held_fields).toBeUndefined();
   });
 });
 

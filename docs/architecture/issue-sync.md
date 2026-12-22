@@ -28,6 +28,7 @@ external: {
   remote_updated_at: number,   // provider updatedAt of the last inbound we applied
   synced_at: number,           // when we last touched the provider in either direction
   field_ts?: Record<string, number>, // S3: last LOCAL write time per synced field
+  held_fields?: string[],      // S5: fields edited while the task was outside its issue's workspace
   assignee_label?: string,     // provider assignee display when unmapped to a user
   state_name?: string,         // provider state name as last seen (Linear only)
   last_error?: string,
@@ -219,6 +220,10 @@ the same issue again does not bump `updated_at` or push the row through the
 sync log. `external.last_error` is the last push's verdict and only the next
 push clears it; an inbound never does.
 
+A field in `external.held_fields` (S5) is ours until it is sent: no inbound
+event or reconcile writes it, whatever its time. The other fields, and inbound
+comments, keep following the issue.
+
 ## S4. Echo and loop prevention
 
 ![Inbound webhooks and the 15 minute reconcile go through applyRemote, which never pushes; local edits go through patchTask, which schedules pushTask; the echo of our own push writes nothing](../diagrams/issue-sync-loop.svg)
@@ -264,6 +269,29 @@ loads the task and its connection, and issues one provider write per call:
   (`linearApi.LinearGraphqlError`), not its terse `message`.
 - GitHub: `PATCH /repos/{repo}/issues/{n}` with title, body, state,
   state_reason, labels, assignees.
+
+A push follows the task's workspace. Every push asks one check where it reads
+the content (`lib/issueSyncAccess.taskMaySync`): the task's `workspace` must be
+its source's, or, when it has no source, that of the connection the push would
+go through: the team's key for a team's connection, the owner's for a personal
+one. `team_id` only routes, so it never decides this. A missing or unknown
+workspace, or no connection, is a no.
+
+- A new task is not created at the provider, and a comment is skipped. Neither
+  is queued, so nothing is replayed later.
+- A field push is held: the names of its fields, never their values, go to
+  `external.held_fields` (`issuePush.hold`), and inbound leaves them alone (S3).
+- When the task's workspace changes (`lib/access.tasksMoved`, from a session's
+  visibility and from the `teamScopeSweep` repair) and it is back where it
+  syncs, `issuePush.resume` pushes the held fields once, as they stand then.
+  Ours wins over what the provider did to them meanwhile.
+- A completed push takes its fields off the list. One that fails leaves them,
+  and the next push of the task carries them too.
+- Jira follows the same list. Its three ways out (`taskPushContext`, `commentPushContext`, `newTaskPushContext`) ask `taskMaySync`
+  where they read the task's content, and every send, a field push, a comment, a new issue and whatever a lift sends, goes through
+  one of them. A restricted task keeps its held fields in this list too (S14): nothing goes before the level is lifted and the task
+  is back where it syncs, and the lift sends them once. Jira keeps its own conflict rule on top: a held field is left out of `seen`,
+  so a push that finds Jira changed it meanwhile writes nothing over it, and the next read gives Jira the win.
 
 `issueSync.pushComment` posts one comment (`commentCreate` or
 `POST /issues/{n}/comments`) and writes the id back.
@@ -1122,9 +1150,13 @@ the delivery's read, the read a push starts with, the check for issues moved out
   has not reached still holds what it held.
 - What waited to be pushed is held for the lift. A push that was running or queued when the level landed is cancelled (its lease
   is cleared) and its fields, with the ones edited while the task is restricted (a push of a restricted task sends nothing and
-  records the fields instead, `issuePush.holdForLift`), are kept in `external.push_after_lift`, without a field that went (its
-  value is no longer here to send). The read that lifts the level pushes them, except the fields it took Jira's value for (a text
-  typed over the placeholder is kept in the history row of the replacement). A label a person put on while the task is restricted
+  records the fields instead, `issuePush.holdForLift`), are kept in `external.held_fields`, the list a task filed outside its
+  issue's workspace keeps (S5), without a field that went (its value is no longer here to send) and without a title that is still
+  the placeholder or a description that is still gone (nothing of ours). The read that lifts the level takes none of them (a field
+  that waits is ours until it is sent) and sends each once, with the value the task holds then. The read does not take them for read
+  either, as a Jira field in the list is left out of `seen`: the push that carries one finds a Jira that moved on since, writes nothing
+  over it and lets the next read bring it in, as every push of Jira does. A text Jira said of a field in the list is on the record
+  of every text it had (`titles_ever`, `descriptions_ever`), so a person who types it back has still typed what Jira said. A label a person put on while the task is restricted
   stays next to Jira's when the level is lifted, and is pushed then. A label that Jira held when the level was set (the record keeps
   its digest while the label stays on the task) and does not hold when it is lifted was taken off there, and stays off. The comments
   a person asked to push while the task was restricted are sent when it is lifted, one a second, the oldest first. A comment is sent

@@ -6,6 +6,7 @@ import { hashToken } from "./apiTokens";
 import { publish, request } from "./deployTargets";
 import { stampMainOrder, workflowRunDeploy } from "./deployTargetsCi";
 import { get as getDeploy, recordDeployMarker } from "./deploys";
+import { recordRun } from "./deployDispatch";
 import { processWorkflowRunEvent } from "./githubWebhooks";
 
 // A target's deploy workflow (deploys.md DP11): every run of the file a
@@ -64,6 +65,9 @@ const TARGETS = [
 async function world(targets: any[] = TARGETS) {
   const t = await seed();
   const ctx = ctxFor(t);
+  // A run that ended `failure` is recorded once its jobs are read from GitHub: here its job ran (deployNoRunner.test.ts).
+  const failed: any[] = [];
+  ctx.scheduler = { runAfter: async (_ms: number, _fn: unknown, args: any) => { if (args?.payload?.workflow_run && args.team_id) failed.push(args.payload); return null; } };
   await (publish as any)._handler(ctx, { api_token: TOKEN, team_id: TEAM, repository: REPO, targets, device_id: "ana-mac", root: "/repo" });
   // Main knows sha(1)..sha(3) and the head.
   for (const [i, n] of [1, 2, 3, 9].entries()) {
@@ -74,7 +78,9 @@ async function world(targets: any[] = TARGETS) {
   const deliver = async (payload: any) => {
     delivery += 1;
     const event_id = await ctx.db.insert("github_webhook_events", { delivery_id: `d${delivery}`, event_type: "workflow_run", action: payload.action, payload: JSON.stringify(payload), processed: false, created_at: 0 });
-    return await (processWorkflowRunEvent as any)._handler(ctx, { event_id });
+    const out = await (processWorkflowRunEvent as any)._handler(ctx, { event_id });
+    for (const run of failed.splice(0)) await (recordRun as any)._handler(ctx, { payload: run });
+    return out;
   };
   const dp = (short: string) => t.deploys.find((d) => d.short_id === short);
   return { t, ctx, deliver, dp };

@@ -39,9 +39,22 @@ export function readWrote(
   prev: Record<string, string> | undefined,
   values: { title?: string; description?: string; labels?: string[] },
   labelsBefore: readonly string[] = [],
+  said: { title?: string; description?: string } = {},
 ): Record<string, string> | undefined {
   if (provider !== "jira") return prev;
   const out: Record<string, string> = { ...prev };
+  // A text this read said that the task did not take (a field edited here that waits to be sent is ours, S5) is on no task, but a person
+  // who types it back later has still typed what Jira said: it joins the record of every text, and is not the value the last read put there.
+  if (said.title) {
+    const ever = rememberTexts(out.titles_ever, [textDigest(said.title), textDigest(said.title.slice(0, SESSION_TITLE_CHARS))], out.titles_over);
+    out.titles_ever = ever.list;
+    if (ever.over) out.titles_over = ever.over;
+  }
+  if (said.description) {
+    const ever = rememberTexts(out.descriptions_ever, [textDigest(said.description)], out.descriptions_over);
+    out.descriptions_ever = ever.list;
+    if (ever.over) out.descriptions_over = ever.over;
+  }
   if (values.title !== undefined) {
     out.title = textDigest(values.title);
     // Every title a read wrote, and the title as a session cuts it, to find the copies a later read of another title left behind.
@@ -205,8 +218,8 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
   };
   const field_ts = without(ext.field_ts);
   // What waited to be pushed is sent after the lift: not a field that went, whose value is no longer here to send.
-  const waiting = [...new Set<string>([...(ext.push_fields ?? []), ...(ext.push_queued ?? []), ...(ext.push_after_lift ?? [])])].filter((f) => !goneFields.has(f));
-  const { assignee_label: _a, state_name: _s, seen: _n, from_jira: _j, last_error: _e, field_ts: _t, pushed_over: _o, push_lease: _l, push_fields: _f, push_queued: _q, push_after_lift: _w, lifted_at: _u, sent: _sent, ...rest } = ext;
+  const waiting = [...new Set<string>([...(ext.push_fields ?? []), ...(ext.push_queued ?? []), ...(ext.held_fields ?? [])])].filter((f) => !goneFields.has(f));
+  const { assignee_label: _a, state_name: _s, seen: _n, from_jira: _j, last_error: _e, field_ts: _t, pushed_over: _o, push_lease: _l, push_fields: _f, push_queued: _q, held_fields: _h, lifted_at: _u, sent: _sent, ...rest } = ext;
   await ctx.db.patch(task._id, {
     ...(gone.title ? { title: placeholder } : {}),
     ...(gone.description ? { description: undefined } : {}),
@@ -221,7 +234,7 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
       ...(Object.keys(seen).length ? { seen } : {}),
       ...(Object.keys(from_jira).length ? { from_jira } : {}),
       ...(Object.keys(field_ts).length ? { field_ts } : {}),
-      ...(waiting.length ? { push_after_lift: waiting } : {}),
+      ...(waiting.length ? { held_fields: waiting } : {}),
     },
     updated_at: now,
     last_comment_at: now,
@@ -371,16 +384,13 @@ export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep
  * The read that lifted the level has landed: push what was waiting for it (the fields the read did not take Jira's value for), and
  * the labels a person kept on the task that Jira does not hold (the read keeps them next to Jira's, see the adapter's `diff`).
  */
-export async function afterLift(ctx: any, before: Doc<"tasks">, after: Doc<"tasks"> | null, applied: object): Promise<void> {
+export async function afterLift(ctx: any, before: Doc<"tasks">, after: Doc<"tasks"> | null): Promise<void> {
   const ext: any = after?.external;
   if (!after || !ext || ext.restricted) return;
-  // What the read applied is Jira's value now (a text typed meanwhile is kept in the history row of the replacement): not sent back.
-  const fields = new Set<string>((before.external?.push_after_lift ?? []).filter((f: string) => !(f in applied)));
+  // A held field is ours until it is sent (S5): the read took none of them (`updateTaskFromIssue` leaves them out of what it applies), and each goes
+  // once, with the value the task holds now. The list is cleared by the push that lands (`heldAfter`), not here, so a push that fails keeps it.
+  const fields = new Set<string>(before.external?.held_fields ?? []);
   if (ext.seen?.labels !== undefined && labelsSeen(labelList(after.labels)) !== ext.seen.labels) fields.add("labels");
-  if (before.external?.push_after_lift) {
-    const { push_after_lift: _w, ...rest } = ext;
-    await ctx.db.patch(after._id, { external: rest });
-  }
   if (fields.size > 0) await ctx.scheduler.runAfter(0, internal.issueSync.pushTask, { task_id: after._id, fields: [...fields] });
   // The comments a person asked to push while the task was restricted (`pushComment` marked them) go now, the oldest first, one a second.
   // Each mark goes when its comment is sent, so one that failed, or that meets a new level first, stays for the next lift.

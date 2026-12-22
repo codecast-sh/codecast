@@ -1,12 +1,15 @@
-// The lease a push of a Kaneo task takes (lib/pushLease, issue-sync.md S13).
+// The lease a push of a Kaneo task takes (lib/pushLease, issue-sync.md S13), and
+// the fields a push of any task holds back while the task is outside its issue's
+// workspace (S5).
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
-import { LEASE_MS, beginPush, endPush, lostStamp } from "./lib/pushLease";
+import { LEASE_MS, beginPush, endPush, lostStamp, union } from "./lib/pushLease";
 import { SENT_KEPT } from "./lib/issueMapping";
+import { sourceOf, taskMaySync } from "./lib/issueSyncAccess";
 import { pendingFields } from "./lib/pushRetry";
-import { redactRestricted, sweepRestricted } from "./lib/issueRestricted";
+import { redactRestricted, restrictedTitle, sweepRestricted } from "./lib/issueRestricted";
 
 export { pushStateOf, pushesInOrder } from "./lib/pushLease";
 
@@ -19,7 +22,7 @@ export async function handOff(ctx: any, taskId: any, next: { lease: number; fiel
 }
 
 /**
- * A push of a restricted task: nothing is sent, and what was asked for waits for the lift (lib/issueRestricted `afterLift`). A push that
+ * A push of a restricted task: nothing is sent, and what was asked for waits for the lift in `external.held_fields`, the list a task filed elsewhere keeps (lib/issueRestricted `afterLift`). A push that
  * finds the level before any read has (`restricted_at`: the time Jira gives the issue's last change) takes the task out at once, with
  * the fields it was sending held, and the time puts that against the reads still to come as a read of the level would.
  */
@@ -30,7 +33,9 @@ export const holdForLift = internalMutation({
     const ext: any = task?.external;
     if (!task || !ext) return;
     if (!ext.restricted && (args.restricted_at === undefined || ext.provider !== "jira" || args.restricted_at <= (ext.lifted_at ?? 0))) return;
-    const held = { ...ext, push_after_lift: [...new Set([...(ext.push_after_lift ?? []), ...args.fields])] };
+    // Of a restricted task the title is the placeholder and the description is gone until a person writes one: such a field has nothing of ours to send, and the lift gives it Jira's.
+    const ours = !ext.restricted ? args.fields : args.fields.filter((f) => !(f === "title" && task.title === restrictedTitle(ext.identifier)) && !(f === "description" && !task.description));
+    const held = { ...ext, held_fields: union(ext.held_fields, ours) };
     await ctx.db.patch(args.task_id, { external: held });
     if (!ext.restricted) await redactRestricted(ctx, { ...task, external: held }, args.restricted_at!, Date.now());
   },
@@ -163,7 +168,43 @@ export async function pushInOrder<T>(ctx: any, args: { task_id: any; fields: str
   }
 }
 
+const sendFields = (ctx: any, taskId: any, fields: string[]) => ctx.scheduler.runAfter(0, internal.issueSync.pushTask, { task_id: taskId, fields });
+
+/** Keep the names of the fields a push did not send, for when the task is back. One that came back meanwhile is pushed at once. */
+export const hold = internalMutation({
+  args: { task_id: v.id("tasks"), fields: v.array(v.string()) },
+  handler: async (ctx, args) => {
+    const task = await ctx.db.get(args.task_id);
+    if (!task?.external || args.fields.length === 0) return;
+    if (await taskMaySync(ctx, task, await sourceOf(ctx, task))) return void (await sendFields(ctx, task._id, args.fields));
+    await ctx.db.patch(task._id, { external: { ...task.external, held_fields: union(task.external.held_fields, args.fields) } });
+  },
+});
+
+/** These tasks changed workspace (lib/access `tasksMoved`): one that is back where it syncs sends its held fields, as they stand now. */
+export const resume = internalMutation({
+  args: { task_ids: v.array(v.id("tasks")) },
+  handler: async (ctx, args) => {
+    for (const id of args.task_ids) {
+      const task = await ctx.db.get(id);
+      const held = task?.external?.held_fields;
+      if (held?.length && (await taskMaySync(ctx, task, await sourceOf(ctx, task)))) await sendFields(ctx, id, held);
+    }
+  },
+});
+
+/** The held fields left once a push of `fields` landed. A task that left again while the push ran keeps them: an edit since is not in it. */
+export async function heldAfter(ctx: any, task: any, fields: string[]): Promise<{ held_fields?: string[] }> {
+  const held: string[] | undefined = task.external.held_fields;
+  if (!held?.length || !(await taskMaySync(ctx, task, await sourceOf(ctx, task)))) return {};
+  const left = held.filter((field) => !fields.includes(field));
+  return { held_fields: left.length > 0 ? left : undefined };
+}
+
 type Retry = { task_id: any; fields: string[]; attempt?: number; since?: number };
+
+/** Every push that may go carries the fields still held, so one whose resume failed goes with the next edit. */
+export const withHeld = <A extends { fields: string[] }>(ext: any, args: A): A => (ext.held_fields?.length ? { ...args, fields: union(args.fields, ext.held_fields) } : args);
 
 /** A retry's fields without the ones a later push has written since the push it repeats gave up (lib/pushRetry). */
 export const withPending = <A extends Retry>(ext: any, args: A): A => (args.since === undefined ? args : { ...args, fields: pendingFields(ext, args.fields, args.since) });

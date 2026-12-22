@@ -46,12 +46,12 @@ export const taskExternalValidator = v.object({
   sent: v.optional(v.record(v.string(), v.array(v.string()))),
   /** The time of the read that lifted the level: a restricted read of the same time or before cannot take it back. */
   lifted_at: v.optional(v.number()),
-  /** The fields that waited to be pushed when the level was set, or were edited under it: pushed once it is lifted. */
-  push_after_lift: v.optional(v.array(v.string())),
   /** Comments a person asked to push (`schedulePushComment`) that found the task restricted: sent once it is lifted, each mark cleared when its comment is. No other comment is ever sent by the lift. */
   comments_waiting: v.optional(v.array(v.id("task_comments"))),
   push_fields: v.optional(v.array(v.string())),
   push_queued: v.optional(v.array(v.string())),
+  /** Synced fields edited while the task was outside its issue's workspace, or restricted (Jira), or waiting to be sent when the level was set: not sent, and not overwritten, until the task is back or the level lifted (issue-sync.md S5). Names only. */
+  held_fields: v.optional(v.array(v.string())),
   assignee_label: v.optional(v.string()),
   state_name: v.optional(v.string()),
   last_error: v.optional(v.string()),

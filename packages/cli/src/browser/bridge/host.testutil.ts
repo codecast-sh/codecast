@@ -23,6 +23,11 @@ import { startBridgeHost, writeBridgeState, type RunningHost } from "./host.js";
 import { BRIDGE_PROTOCOL, bridgeProof, CLOSE_BAD_TOKEN, randomNonce, secretMatches, type BridgeTab } from "./protocol.js";
 import { codeSession, hmacHex, normalizePairingCode, pairingCodeKey, profileKeyHash, xorHex } from "./pairing.js";
 
+// These tests are about the relay, and open pages on one site back to back:
+// pacing (humanInput.ts) would hold them for seconds. host.input.test.ts, which
+// is about pacing, turns it on for itself.
+process.env.CAST_BROWSER_HUMAN_INPUT ??= "off";
+
 /** How a FakeExtension proves itself: the shared token (default), a profile's key, the token plus a key to migrate, or a one-time code. */
 export type FakePairing =
   | { mode?: undefined }

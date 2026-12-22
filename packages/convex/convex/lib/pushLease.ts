@@ -14,7 +14,7 @@ export const pushesInOrder = (provider: string | undefined): boolean => ORDERED_
 /** A push that has held the lease this long is taken to be dead (an action runs for minutes at most). */
 export const LEASE_MS = 5 * 60_000;
 
-const union = (a: readonly string[] | undefined, b: readonly string[] | undefined): string[] => [...new Set([...(a ?? []), ...(b ?? [])])];
+export const union = (a: readonly string[] | undefined, b: readonly string[] | undefined): string[] => [...new Set([...(a ?? []), ...(b ?? [])])];
 const live = (ext: any, now: number): boolean => ext?.push_lease !== undefined && now - ext.push_lease < LEASE_MS;
 
 /**
@@ -85,7 +85,7 @@ export function lostStamp(ext: any, args: { fields: string[]; built?: { lease?: 
   return { external: next.external, next: { lease: next.lease, fields: next.fields } };
 }
 
-/** What a read that rewrites `external` keeps of the push in progress. */
+/** What a read that rewrites `external` keeps of the push in progress, and of the fields held back from one. */
 export function pushStateOf(prev: any) {
-  return { push_lease: prev?.push_lease, push_fields: prev?.push_fields, push_queued: prev?.push_queued, push_after_lift: prev?.push_after_lift, comments_waiting: prev?.comments_waiting };
+  return { push_lease: prev?.push_lease, push_fields: prev?.push_fields, push_queued: prev?.push_queued, held_fields: prev?.held_fields, comments_waiting: prev?.comments_waiting };
 }

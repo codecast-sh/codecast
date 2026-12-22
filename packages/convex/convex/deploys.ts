@@ -235,7 +235,8 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
     // out; otherwise the first sha stands.
     const says = ((ownNamed || m.source === LIVE_READER_SOURCE) && (open.action ?? "deploy") === "deploy") || (m.sha_named && open === ownRun);
     if (m.sha && (!open.sha || (says && !sameSha(open.sha, m.sha)))) patch.sha = m.sha;
-    if (m.note && !open.note) patch.note = m.note.slice(-NOTE_MAX);
+    if (m.no_runner && (patch.status ?? open.status) === "failed") patch.no_runner = true;
+    if (m.note && (!open.note || (patch.no_runner && patch.status))) patch.note = m.note.slice(-NOTE_MAX);
     if (m.dirty && !open.dirty) patch.dirty = m.dirty;
     if (m.ship_pass_id && !open.ship_pass_id) patch.ship_pass_id = m.ship_pass_id;
     if (m.version && !open.version) patch.version = m.version;
@@ -276,7 +277,7 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
     ...(m.version ? { version: m.version } : {}),
     ...(m.url ? urlFields(m.url) : {}),
     ...(m.commits?.length ? { commits: m.commits.slice(0, COMMITS_MAX) } : {}),
-    ...(m.note ? { note: m.note.slice(-NOTE_MAX) } : {}),
+    ...(m.note ? { note: m.note.slice(-NOTE_MAX) } : {}), ...(m.no_runner ? { no_runner: true } : {}),
     ...(m.dirty ? { dirty: m.dirty } : {}),
     ...(m.ship_pass_id ? { ship_pass_id: m.ship_pass_id } : {}),
     ...(m.ship_run ? { ship_run: m.ship_run } : {}),
@@ -360,7 +361,7 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
     // happens next (autoDeployTargetsCore holds a commit a deploy tried and failed, and sends one it never tried again).
     if (d.trigger === "schedule") {
       const why = deployNoteHeadline(d.note);
-      const next = (await deployRan(ctx, d)) ? `${d.target} gets nothing new until a newer commit passes CI or someone deploys it` : `It sent nothing, so an automatic pass sends it again within the hour`;
+      const next = (await deployRan(ctx, d)) ? `${d.target} gets nothing new until a newer commit passes CI or someone deploys it` : `${d.no_runner ? "Nothing ran" : "It sent nothing"}, so an automatic pass sends it again within the hour`;
       await emitNotification(ctx, {
         event_type: "auto_deploy_failed",
         entity_type: "deploy",

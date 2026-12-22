@@ -105,6 +105,6 @@ test("a push that crosses the level between its first look and its lease keeps i
     await w.apply(a.source, secret());
     await pushInOrder(ctx, { task_id: task._id, fields: ["description"] }, (async () => ({})) as any);
   }).catch(async (e: any) => { throw e; });
-  expect((await row()).external.push_after_lift).toEqual(["description"]);
+  expect((await row()).external.held_fields).toEqual(["description"]);
   void j; void LEVEL;
 });

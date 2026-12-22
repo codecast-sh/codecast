@@ -431,6 +431,9 @@ export function readAfter(issue: NormalizedIssue, prev?: any): { seen?: Record<s
   if (!issue.seen) return { seen: prev?.seen, read_n: prev?.read_n, sent: prev?.sent };
   const fieldTs: Record<string, number> = prev?.field_ts ?? {};
   const busy = pushingFields(prev);
+  // A field of Jira's that waits to be sent (S5) is not judged either: the record stays what we last read of it, so the push that carries it finds
+  // a Jira that moved on since, and leaves it to the read (the usual rule gives Jira the win), instead of taking Jira's word for something we never saw.
+  if (issue.provider === "jira") for (const field of prev?.held_fields ?? []) busy.add(field);
   const judged = Object.entries(issue.seen).filter(([field]) => !busy.has(field) && issue.remote_updated_at >= (fieldTs[field] ?? 0) && !overtaken(prev, issue, field));
   const moved = judged.filter(([field, value]) => prev?.seen?.[field] !== value).map(([field]) => [field, (prev?.read_n?.[field] ?? 0) + 1]);
   // The writes whose answer never came (`sent`): a read that shows one of them is the write landing, and those before it are history; a read

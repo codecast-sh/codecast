@@ -413,9 +413,11 @@ describe("an issue that moved to another project and got a level", () => {
 });
 
 describe("a push or a comment that was on its way when the level landed", () => {
-  test("a push in flight records nothing on the restricted task, and a read after the level is lifted applies what Jira then holds", async () => {
+  test("a push in flight records nothing on the restricted task, and after the lift Jira's newer title is not written over by the push that was on its way", async () => {
     const { w, a, task, row } = await held();
-    const inner = fakeJira(alive((c) => (c.method === "GET" && c.path === "/rest/api/3/issue/10001" ? { body: issue({}, { summary: SECRET, description: adf("The details"), labels: ["hr"], updated: jt(Date.now()) }) } : c.method === "PUT" ? { status: 204 } : undefined))).fetch;
+    let summary = SECRET;
+    const puts: unknown[] = [];
+    const inner = fakeJira(alive((c) => (c.method === "GET" && c.path === "/rest/api/3/issue/10001" ? { body: issue({}, { summary, description: adf("The details"), labels: ["hr"], updated: jt(Date.now()) }) } : c.method === "PUT" ? (puts.push(c.body), { status: 204 }) : undefined))).fetch;
     let once = true;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const out = await inner(input, init);
@@ -431,8 +433,17 @@ describe("a push or a comment that was on its way when the level landed", () => 
     expect(now.external.restricted).toBe(true);
     expect(now.external.seen?.title).toBe(was);
     expect(now.external.field_ts?.title).toBeUndefined();
+    puts.length = 0;
     setSystemTime(Date.now() + 60_000);
-    await w.apply(a.source, issue({}, { summary: "Set in Jira", description: adf("The details"), labels: ["hr"], updated: jt(Date.now()) }));
+    summary = "Set in Jira";
+    await w.apply(a.source, issue({}, { summary, description: adf("The details"), labels: ["hr"], updated: jt(Date.now()) }));
+    // The edit that waited is ours until it is sent (S5): the lifting read leaves it, and the push it brings finds Jira's newer title and writes nothing over it.
+    expect((await row()).title).toBe("New title");
+    await settle();
+    expect(puts).toEqual([]);
+    expect((await row()).external.held_fields).toBeUndefined();
+    setSystemTime(Date.now() + 60_000);
+    await w.apply(a.source, issue({}, { summary, description: adf("The details"), labels: ["hr"], updated: jt(Date.now()) }));
     expect((await row()).title).toBe("Set in Jira");
   });
 

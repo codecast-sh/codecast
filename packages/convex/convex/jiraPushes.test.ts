@@ -100,7 +100,7 @@ describe("a push that finds the level before any read", () => {
     expect(await push(w, task._id, ["description"])).toEqual({ skipped: "restricted" });
     const hidden = await row();
     expect(hidden.external.restricted).toBe(true);
-    expect(hidden.external.push_after_lift).toEqual(["description"]);
+    expect(hidden.external.held_fields).toEqual(["description"]);
     expect(hidden.title).toBe(PLACEHOLDER);
     expect(hidden.description).toBe("Typed here");
     // A read fetched before the level (or at its time) is older news than the push found.
@@ -111,7 +111,7 @@ describe("a push that finds the level before any read", () => {
     await deliver(w, a);
     await settle();
     expect(JSON.stringify(j.f.description)).toContain("Typed here");
-    expect((await row()).external.push_after_lift).toBeUndefined();
+    expect((await row()).external.held_fields).toBeUndefined();
   });
 
   test("a task already lifted at a later time is not taken out by a push that saw an older level", async () => {
