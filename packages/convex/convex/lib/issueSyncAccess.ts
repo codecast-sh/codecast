@@ -7,6 +7,9 @@ import * as linearApi from "../linearApi";
 import { repositoryOwner } from "./gitRefs";
 import { installationCoversRepo, installationOwner, routingTeamForInstallation } from "../githubApp";
 import { connectionForWork } from "../oauthConnectors";
+import { connectionSecretsKey, decryptConnectionSecret } from "../tokenConnectors";
+import { siteKey, siteOfId } from "./issueProviders/jiraMapping";
+import { parseStoredEndpoint } from "./issueEndpoint";
 
 /** The fields of a source row these checks read. */
 type SourceKeys = { user_id: Id<"users">; team_id?: Id<"teams">; workspace: string };
@@ -60,6 +63,20 @@ export async function delegatedToSourceApp(ctx: any, source: SourceKeys, delegat
   return typeof appUserId === "string" && appUserId !== "" && appUserId === delegateId;
 }
 
+/**
+ * A Jira project's id carries its site. A connection reaches it only when the site it is for is that one: a team that holds
+ * a connection to its own site must not claim a project of another, and so shut out the workspace that is connected to it.
+ */
+async function jiraConnectionReaches(ctx: any, teamId: Id<"teams"> | undefined, userId: Id<"users">, externalId: string): Promise<boolean> {
+  const row = await connectionForWork(ctx, "jira", { team_id: teamId, user_id: userId });
+  if (!row?.endpoint_enc) return false;
+  const key = connectionSecretsKey();
+  const plain = key ? await decryptConnectionSecret(row.endpoint_enc, key) : null;
+  const base = plain ? parseStoredEndpoint(plain)?.base_url : undefined;
+  const site = siteKey(base);
+  return !!site && siteOfId(externalId) === site;
+}
+
 /** Does a connection of `teamId`, or the caller's own, reach this container? (addSourceFor) */
 export async function connectionReaches(
   ctx: any,
@@ -68,6 +85,7 @@ export async function connectionReaches(
   userId: Id<"users">,
   externalId: string,
 ): Promise<boolean> {
+  if (provider === "jira") return await jiraConnectionReaches(ctx, teamId, userId, externalId);
   if (provider !== "github") return !!(await connectionForWork(ctx, provider, { team_id: teamId, user_id: userId }));
   const installs: any[] = await ctx.db
     .query("github_app_installations")
