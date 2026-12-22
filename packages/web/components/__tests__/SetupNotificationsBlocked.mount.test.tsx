@@ -70,3 +70,45 @@ test("blocked in the browser, the notifications step says where to allow them an
     await act(async () => root.unmount());
   }
 });
+
+test("allowed later in the site settings, the open checklist marks the step done", async () => {
+  FakeNotification.permission = "denied";
+  const container = dom.window.document.createElement("div");
+  dom.window.document.body.appendChild(container);
+  const root = createRoot(container);
+  const row = () => container.querySelector('[data-setup-step="notifications"]')!;
+  const count = () => Number(container.textContent!.match(/(\d+) of \d+/)![1]);
+  try {
+    await act(async () => root.render(<MemoryRouter><Checklist /></MemoryRouter>));
+    expect(row().textContent).toContain(permissionHint("notifications", "off")!);
+    const before = count();
+
+    FakeNotification.permission = "granted";
+    await act(async () => { dom.window.dispatchEvent(new dom.window.Event("focus")); });
+    expect(row().hasAttribute("data-done")).toBe(true);
+    expect(count()).toBe(before + 1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test("off in the desktop app, the button opens System Settings", async () => {
+  const opened: string[] = [];
+  (dom.window as any).__CODECAST_ELECTRON__ = {
+    getOsPermissions: async () => ({ notifications: "off" }),
+    openOsPermissionSettings: async (kind: string) => { opened.push(kind); },
+  };
+  const container = dom.window.document.createElement("div");
+  dom.window.document.body.appendChild(container);
+  const root = createRoot(container);
+  const row = () => container.querySelector('[data-setup-step="notifications"]')!;
+  try {
+    await act(async () => root.render(<MemoryRouter><Checklist /></MemoryRouter>));
+    expect(row().querySelector("button")!.textContent).toBe("Open settings");
+    await act(async () => row().querySelector("button")!.click());
+    expect(opened).toEqual(["notifications"]);
+  } finally {
+    await act(async () => root.unmount());
+    delete (dom.window as any).__CODECAST_ELECTRON__;
+  }
+});
