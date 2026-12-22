@@ -103,7 +103,7 @@ export type CastRun = (args: string[], cwd: string) => Promise<{ code: number; o
  */
 export async function preparePlacedChange(projectPath: string, runDir: string, placed: FrozenChange, cast: CastRun, runId?: string, opts: { task?: string; hands?: RunHands; claim?: ClaimBranch } = {}): Promise<FrozenChange> {
   if (!fs.existsSync(projectPath)) throw new Error(`The run's checkout ${projectPath} is not on this machine`);
-  const { fetchBranch, UnpushedCommitsError } = await import("./flowChange.js");
+  const { fetchBranch, UnpushedCommitsError } = await import("./originBranch.js");
   const { writeFrozenChange, acquireFailureWords, acquireStoppedWords } = await loadHelpers();
   // A worktree an earlier run of this change made, read before its branch moves: fetching moves the branch it has
   // checked out, and after that every difference between the old tip and the new one reads as uncommitted there.

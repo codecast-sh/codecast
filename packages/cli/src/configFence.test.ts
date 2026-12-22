@@ -135,3 +135,28 @@ describe("config_create and config_delete reach only the per-file directories", 
     expect(configDirTarget(path.join(agents, "link/x.md"), w.home, { inside: true })).toBeNull();
   });
 });
+
+// Root reads every folder, so the unreadable link resolves for it.
+test.skipIf(process.getuid?.() === 0)("a link that exists but does not resolve is refused, and a folder not there yet is not", () => {
+  const w = world();
+  const agents = path.join(w.home, ".claude/agents");
+  const outside = path.join(w.base, "outside");
+  fs.mkdirSync(agents);
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(agents, "link"));
+  fs.symlinkSync(path.join(w.base, "gone"), path.join(agents, "dangling"));
+  fs.mkdirSync(path.join(outside, "sub"));
+  try {
+    fs.chmodSync(outside, 0o300);
+    // Linux resolves a folder without reading it, so there the link leads outside, which the fence refuses as well.
+    expect(admits(w, path.join(agents, "link/evil.md"))).toBe(false);
+    expect(configDirTarget(path.join(agents, "link/evil.md"), w.home, { inside: true })).toBeNull();
+    fs.chmodSync(outside, 0o000);
+    expect(fenceTargetOf(path.join(agents, "link/sub/evil.md"))).toBeNull();
+    expect(fenceTargetOf(path.join(agents, "dangling/evil.md"))).toBeNull();
+    expect(admits(w, path.join(agents, "new/deep/fine.md"))).toBe(true);
+  } finally {
+    fs.chmodSync(outside, 0o700);
+    fs.rmSync(w.base, { recursive: true, force: true });
+  }
+});

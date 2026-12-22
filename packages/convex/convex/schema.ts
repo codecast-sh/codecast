@@ -44,7 +44,7 @@ import { storyScreenValidator } from "./lib/storyScreens";
 import { publishedLineProfileValidator } from "./lib/lineProfileValidator";
 import { signalPlacedValidator } from "./lib/signalPlacedValidator";
 import { predictedValidator, realisedValidator } from "./lib/predictionValidators";
-import { callTables } from "./callsSchema";
+import { callTables, recordingFileFields } from "./callsSchema";
 import { googleOAuthTables } from "./googleOAuthSchema";
 import { mcpTables } from "./mcpSchema";
 import { mcpServerTables } from "./mcpServersSchema";
@@ -8223,11 +8223,7 @@ export default defineSchema({
     // rather than a check of the routes, so a route somebody removed on
     // purpose is never put back.
     own_route_owed: v.optional(v.boolean()),
-    // The audio, when there is any. A recording (`rec:` room key) uploads what
-    // its microphone heard once it stops; a huddle has no single recording to
-    // keep. Best effort by design — the transcript is the artifact, and a
-    // failed upload must never cost anyone their words.
-    recording_storage_id: v.optional(v.id("_storage")),
+    ...recordingFileFields,
     // A SCREEN RECORDING: a video somebody recorded on their own screen while
     // talking and sent to a session (screenRecordings.ts). The file is its
     // call_recordings row (kind "screen") once uploaded; until then this
@@ -8268,10 +8264,10 @@ export default defineSchema({
       ),
     ),
     // A recording (`rec:` room key) or a meeting bot's call (`meet:`) its
-    // creator shared into a team. Absent or
-    // false is every recording's birth state: private to the creator, whatever
-    // team_id says (team_id is routing, never access — canReadCall is the
-    // gate). Meaningless on huddles, which have the room's own rules.
+    // creator shared into a team. Absent, a recording's birth state: its
+    // creator reads it, and so do the teammates it identifies (recorded_people).
+    // False: the creator chose "Only you", so identifying adds nobody. team_id
+    // never grants a read (canReadCall does). Meaningless on huddles, which have the room's own rules.
     rec_shared: v.optional(v.boolean()),
     // A huddle started private (call_room_state.private). Its record belongs
     // to the people who were in it: whoever spoke, was filmed or started it,

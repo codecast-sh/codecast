@@ -21,6 +21,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "../proc.js";
+import { deepestRealPathSync } from "../realPath.js";
 import { gitSshUrl, remoteHome, shq, sshBase, sshDestination, sshShell, type RemoteHost } from "../remote/session-move.js";
 import { mergeTrees, overlayTree, sshHostSide } from "./liveSync.js";
 import type { LiveSyncJobs } from "./liveSyncJobs.js";
@@ -91,7 +92,7 @@ const listed = (items: string[]) => items.length > LISTED ? [...items.slice(0, L
  */
 function refuseCredentialStore(asked: string, from: string, where: { localRoot: string; home: string }, outside: boolean): void {
   // A path not there yet resolves through its nearest parent that is.
-  const real = (p: string): string => { try { return fs.realpathSync(p); } catch { const up = path.dirname(p); return up === p ? p : path.join(real(up), path.basename(p)); } };
+  const real = (p: string): string => deepestRealPathSync(p);
   const under = (abs: string, root: string) => abs === root || abs.startsWith(root + path.sep);
   const check = (abs: string, home: string) => {
     if (!under(abs, home)) throw new Error(`${asked} resolves outside your home folder, which is all a pull reaches`);
