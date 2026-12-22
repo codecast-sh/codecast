@@ -14,12 +14,16 @@ import { temporaryRowOf } from "./accessKeys";
 
 type Ctx = { db: any };
 
+/** How often the sweep that expires and deletes temporary sessions runs (crons.ts, "temporary session sweep"). */
+export const TEMPORARY_SWEEP_MS = 5 * 60_000;
+
 /** How long a machine must have been back, beating, with its session's row silent, before that row stops holding the turn.
  *  The session flush lands within one flush interval (30s) of the daemon being up, and every other reader of this row calls it dead
- *  after one alive window (HEARTBEAT_ALIVE_MS, 120s) without a write, so one window is the least that proves the row is not coming.
- *  A second window is slack for a daemon that resumes slowly and for the sweep seeing the machine back after it returned: four
- *  minutes, the "few minutes of device beats with no beat on the row" a wake needs. */
-export const RETURN_WAIT_MS = 2 * HEARTBEAT_ALIVE_MS;
+ *  after one alive window (HEARTBEAT_ALIVE_MS, 120s) without a write. The device is only looked at when a sweep runs, so the wait
+ *  is longer than two sweep intervals: a sweep in between has to see the device beating, and a laptop that woke briefly at one
+ *  sweep and again just before a later one, with no session flush either time, has its record cleared by the sweep that found it
+ *  asleep in between instead of counting as back the whole time. Eleven minutes. */
+export const RETURN_WAIT_MS = 2 * TEMPORARY_SWEEP_MS + 60_000;
 
 /** A status that holds a session as busy whatever the age of its heartbeat (lib/temporarySessions agentIsRunning). */
 export const holdsTurn = (status: string | undefined): boolean => status === "permission_blocked" || (!!status && ACTIVE_AGENT_STATUSES.has(status));
