@@ -8,7 +8,7 @@
 // is not in code. These rows are what the person hears.
 import { describe, expect, test } from "bun:test";
 import { READ_ALOUD_CUT_NOTE as CUT, READ_ALOUD_INPUT_MAX, READ_ALOUD_START_NOTE as START, readAloudChunks, speakableText } from "./readAloud";
-import { CLOSER_MARK, lastRealCloser, machineName, stripMachineBlocks } from "./readAloudBlocks";
+import { CLOSER_MARK, lastRealMark, machineName, stripMachineBlocks } from "./readAloudBlocks";
 
 const S = "ZEBRA";
 const F = "```";
@@ -48,7 +48,7 @@ describe("a closer that is real", () => {
     expect(speakableText(`plan ${S}\n${F}bash\nls ${S}\n${F}\nmore ${S}\n</think>\nAnswer.`)).toBe(`${START}\nAnswer.`);
   });
   test("a fence in the reasoning that is not closed: nothing before the closer is read, and less is read", () => {
-    expect(speakableText(`plan ${S}\n${F}bash\nls ${S}\nmore ${S}\n</think>\nAnswer.`)).toBe("");
+    expect(speakableText(`plan ${S}\n${F}bash\nls ${S}\nmore ${S}\n</think>\nAnswer.`)).toBe(START);
   });
   test("closers in both places at once, and several closers", () => {
     expect(speakableText(`Mention \`</think>\` here. ${S} reasoning\n${F}\n</think>\n${F}\n</think>\nAnswer.`)).toBe(`${START}\nAnswer.`);
@@ -63,12 +63,12 @@ describe("a closer that is real", () => {
     expect(speakableText(`reason ${S}</think>      Answer words here.`)).toBe(`${START}\nAnswer words here.`);
   });
   test("a closer cut off by the end of the message, and one alone", () => {
-    expect(speakableText(`Hi ${S} </think`)).toBe("");
+    expect(speakableText(`Hi ${S} </think`)).toBe(START);
     expect(speakableText("</think>")).toBe("");
   });
   test("a closer past the length cut drops what is before it, unless it is in a span", () => {
     const reasoning = "plan words ".repeat(Math.ceil(READ_ALOUD_INPUT_MAX / 11) + 200);
-    expect(speakableText(`${reasoning}\n</think>\nAnswer.`)).toBe("");
+    expect(speakableText(`${reasoning}\n</think>\nAnswer.`)).toBe(START);
     const said = speakableText(`${reasoning}\nClose it with \`</think>\` later.`);
     expect(said).toStartWith("plan words");
     expect(said).toEndWith(CUT);
@@ -88,13 +88,16 @@ describe("the mark", () => {
       expect(readAloudChunks(text).chunks.join("")).not.toContain(CLOSER_MARK);
     }
   });
-  test("lastRealCloser skips a mark in a span and finds the last one outside", () => {
+  test("lastRealMark: a mark is a mention only when it stands alone in its own span", () => {
     const m = CLOSER_MARK;
-    expect(lastRealCloser(`a \`${m}\` b`)).toBe(-1);
-    expect(lastRealCloser(`a ${m} b \`${m}\``)).toBe(2);
-    expect(lastRealCloser(`\`${m}\` b ${m}`)).toBe(6);
-    expect(lastRealCloser(`a \`${m} b`)).toBe(3);
-    expect(lastRealCloser("no mark")).toBe(-1);
+    expect(lastRealMark(`a \`${m}\` b`)).toBe(-1);
+    expect(lastRealMark(`a \`\` ${m} \`\` b`)).toBe(-1);
+    expect(lastRealMark(`a ${m} b \`${m}\``)).toBe(2);
+    expect(lastRealMark(`\`${m}\` b ${m}`)).toBe(6);
+    expect(lastRealMark(`a \`${m} b`)).toBe(3);
+    expect(lastRealMark(`\`cat ${m}\``)).toBe(5);
+    expect(lastRealMark(`\` ${m}\`\``)).toBe(2);
+    expect(lastRealMark("no mark")).toBe(-1);
   });
 });
 

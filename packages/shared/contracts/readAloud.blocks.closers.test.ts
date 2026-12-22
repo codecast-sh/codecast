@@ -63,7 +63,7 @@ describe("a closing machine tag with no block open", () => {
   });
 
   test("a closer cut off before its > leaves nothing", () => {
-    expect(speakableText(`One ${SECRET}. </think`)).toBe("");
+    expect(speakableText(`One ${SECRET}. </think`)).toBe(READ_ALOUD_START_NOTE);
   });
 
   test("a closer after a whole block drops that block's neighbours too", () => {
@@ -74,8 +74,8 @@ describe("a closing machine tag with no block open", () => {
     expect(speakableText(`A ${SECRET}. </think> B ${SECRET}. </tool_result> C.`)).toBe(`${READ_ALOUD_START_NOTE}\nC.`);
   });
 
-  test("nothing left after the closer is nothing to say, and the chunks say they were cut", () => {
-    expect(speakableText(`${SECRET} </think>`)).toBe("");
+  test("nothing left after the closer is said as the start not read, and the chunks say they were cut", () => {
+    expect(speakableText(`${SECRET} </think>`)).toBe(READ_ALOUD_START_NOTE);
     expect(readAloudChunks(`Hello. </think>\nBye.`).truncated).toBe(true);
   });
 
