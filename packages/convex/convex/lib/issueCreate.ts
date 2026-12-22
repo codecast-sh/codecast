@@ -17,11 +17,15 @@ export function pushedAfterCreate(adapter: { diff(task: any, issue: NormalizedIs
 }
 
 /**
- * `field_ts` of a task just linked: the time of the link for each field pushed after it. A Jira task has its status stamped too, whatever
- * the create sent: the issue starts in Jira's first status, which the task calls open and no read has recorded, so a read that comes
- * before the first push of a status edit (one a rate limit refused) must leave that edit alone, and only records what Jira holds.
+ * `field_ts` of a task just linked: the time of the link for each field pushed after it. A Jira task has its status and its assignee
+ * stamped too, whatever the create sent: the issue starts in Jira's first status and with the project's default assignee, which no read
+ * has recorded when the create could not read them back (`known` names the fields it could). Such a field is stamped at the earliest
+ * time, so that the first read of the issue records what Jira holds, whenever it was made, and moves nothing; a field the create did
+ * read (or is about to push) is stamped at the link, so a read that comes before the first push of a status edit (one a rate limit
+ * refused) leaves that edit alone.
  */
-export function linkedFieldTs(provider: string, later: readonly string[], now: number): Record<string, number> | undefined {
-  const fields = [...new Set([...(provider === "jira" ? ["status"] : []), ...later])];
-  return fields.length > 0 ? Object.fromEntries(fields.map((f) => [f, now])) : undefined;
+export function linkedFieldTs(provider: string, later: readonly string[], now: number, known: readonly string[] = []): Record<string, number> | undefined {
+  const unread = provider === "jira" ? ["status", "assignee"].filter((f) => !later.includes(f) && !known.includes(f)) : [];
+  const fields = [...new Set([...(provider === "jira" ? ["status", "assignee"] : []), ...later])];
+  return fields.length > 0 ? Object.fromEntries(fields.map((f) => [f, unread.includes(f) ? 1 : now])) : undefined;
 }

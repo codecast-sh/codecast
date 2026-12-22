@@ -379,10 +379,11 @@ export const jiraAdapter: IssueProviderAdapter = {
     const account = info.assignee_emails.length > 0 ? await accountForNew(conn, projectId, info.assignee_emails) : undefined;
     if (account) fields.assignee = { accountId: account };
     const created = await api.createIssue(conn, fields);
-    // The status and the time the issue has now, as Jira says them: a read of it is then judged like any other (a workflow that starts in a
-    // status the task calls backlog is no move of anyone's), and the task's own clock is not what the next reads are held against. An answer
-    // that cannot be read leaves the guess below, and the first status move of a task still open is read as it was.
-    const made0 = await api.getIssue(conn, created.id, ["status", "updated"]).catch(() => undefined);
+    // The status, the assignee and the time the issue has now, as Jira says them: a read of it is then judged like any other (a workflow
+    // that starts in a status the task calls backlog or in progress, or a project that gives a new issue a default assignee, is no move of
+    // anyone's), and the task's own clock is not what the next reads are held against. An answer that cannot be read leaves both
+    // unrecorded, and the first read of the issue records them and moves nothing (`linkedFieldTs`, `dropUnmoved`).
+    const made0 = await api.getIssue(conn, created.id, ["status", "updated", "assignee"]).catch(() => undefined);
     // From here the issue exists at Jira, and the task is linked at once from what the create returned: a reconcile or a delivery that comes
     // before the status is moved finds the link instead of importing the issue a second time. The status goes as an ordinary push the engine
     // schedules in the same step as the link (`then`), so it takes the lease, records what it did, says on the task why it could not, and is
@@ -395,9 +396,11 @@ export const jiraAdapter: IssueProviderAdapter = {
         // An issue made with no description holds none, and says so: a read of it is then no news about the description.
         description: fields.description ?? null,
         labels: fields.labels ?? [],
-        assignee: account ? { accountId: account } : null,
+        // What Jira says it holds; when it could not be read, the account we asked for, or nothing recorded (a project may have its own default).
+        ...(made0 ? { assignee: made0.fields?.assignee ?? null } : account ? { assignee: { accountId: account } } : {}),
         project: { id: projectId, key: source.external_key },
-        updated: made0?.fields?.updated ?? new Date().toISOString(),
+        // An issue whose time could not be read has none: our own clock would be later than Jira's, and the first read of it would be taken for an older one.
+        updated: made0?.fields?.updated ?? new Date(0).toISOString(),
         status: made0?.fields?.status ?? { name: "To Do", statusCategory: { key: "new" } },
       },
     };

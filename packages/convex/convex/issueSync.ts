@@ -1034,7 +1034,7 @@ export const setTaskExternal = internalMutation({
     const linked = externalFor(args.issue as NormalizedIssue, source as SourceDoc | null, now);
     const begun = later.length ? beginPush(linked, later, now) : null;
     await ctx.db.patch(args.task_id, {
-      external: { ...(begun?.external ?? linked), ...optional("field_ts", linkedFieldTs(args.issue.provider, later, now)) },
+      external: { ...(begun?.external ?? linked), ...optional("field_ts", linkedFieldTs(args.issue.provider, later, now, Object.keys(args.issue.seen ?? {}))) },
       updated_at: now,
     });
     await history(ctx, args.task_id, "synced_to_provider", undefined, undefined, args.issue.identifier);

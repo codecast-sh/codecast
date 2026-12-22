@@ -518,11 +518,10 @@ export function dropUnmoved<D extends TaskDiff>(diff: D, task: DiffableTask, iss
   for (const field of Object.keys(out)) {
     if (keep.has(field) || issue.seen[field] === undefined) continue;
     if (issue.seen[field] === seen?.[field] || wasSent(task.external, field, issue.seen[field])) delete out[field];
-    // A field the record holds nothing of, that we have written or are about to (a status set at create, whose push was refused):
-    // this read only records it. What it shows is how the provider was left, and the next read judges by it.
-    // The status of a task still open is the exception: the issue starts in the provider's first status, which a task made here calls
-    // open, so a status that differs there was moved at the provider, and nothing local is waiting that this read would undo.
-    else if (seen?.[field] === undefined && ours[field] !== undefined && !(field === "status" && task.status === "open")) delete out[field];
+    // A field the record holds nothing of, that we have written or are about to (a status set at create, whose push was refused) or
+    // that the create could not read back (the status a project starts its issues in, the assignee it gives them): this read only
+    // records it. What it shows is how the provider was left, and the next read judges by it.
+    else if (seen?.[field] === undefined && ours[field] !== undefined) delete out[field];
   }
   return out as D;
 }
