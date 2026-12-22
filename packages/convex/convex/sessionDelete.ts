@@ -13,6 +13,7 @@ import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
 import { DEFAULT_IDLE_MS, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
 import { verifyApiToken } from "./apiTokens";
+import { LIST_HOLDER_READ_CAP, heldByAnotherConversation } from "./lib/temporaryHolders";
 
 // Deleting a session removes it for everyone: the agent is torn down like a
 // kill, the conversation row goes at once (the change-tracked db emits the
@@ -136,6 +137,8 @@ export const adminDeleteSession = internalMutation({
 
 const SWEEP_PAGE = 50;
 const TOMBSTONE_PAGE = 500;
+/** Deleted rows one call reads: each is checked against the conversations that hold its id, so a page costs more than its rows. */
+const DELETED_PAGE = 100;
 const TEMPORARY_PURGE_BUDGET = 1000;
 
 async function ownTemporaryRow(ctx: any, conversationId: Id<"conversations">) {
@@ -286,8 +289,15 @@ export const temporaryTombstones = query({
     const numItems = Math.max(1, Math.min(args.limit ?? TOMBSTONE_PAGE, TOMBSTONE_PAGE));
     const at: { source: "expired" | "deleted"; cursor: string | null } = args.cursor ? JSON.parse(args.cursor) : { source: "expired", cursor: null };
     if (at.source !== "expired") {
-      const page = await ctx.db.query("deleted_sessions").withIndex("by_user_temporary", (q) => q.eq("user_id", userId).eq("temporary", true)).paginate({ cursor: at.cursor, numItems });
-      return { ...none, deleted: page.page.map((r) => ({ session_id: r.session_id, deleted_at: r.deleted_at, ...(r.agent_type ? { agent_type: r.agent_type } : {}), ...(r.expired_at !== undefined ? { expired_at: r.expired_at } : {}) })), next: page.isDone ? null : JSON.stringify({ source: "deleted", cursor: page.continueCursor }) };
+      const page = await ctx.db.query("deleted_sessions").withIndex("by_user_temporary", (q) => q.eq("user_id", userId).eq("temporary", true)).paginate({ cursor: at.cursor, numItems: Math.min(numItems, DELETED_PAGE) });
+      // The holder check ran at purge, which misses tombstones written before it and ids linked since (updateSessionId): run it again
+      // here. An id an ordinary conversation of this person holds now is not listed, so the daemon neither erases its files nor stops its sync.
+      const deleted: { session_id: string; deleted_at: number; agent_type?: string; expired_at?: number }[] = [];
+      for (const r of page.page) {
+        if (await heldByAnotherConversation(ctx, userId, r.session_id, r.conversation_id, LIST_HOLDER_READ_CAP)) continue;
+        deleted.push({ session_id: r.session_id, deleted_at: r.deleted_at, ...(r.agent_type ? { agent_type: r.agent_type } : {}), ...(r.expired_at !== undefined ? { expired_at: r.expired_at } : {}) });
+      }
+      return { ...none, deleted, next: page.isDone ? null : JSON.stringify({ source: "deleted", cursor: page.continueCursor }) };
     }
     const page = await ctx.db.query("temporary_sessions").withIndex("by_user_phase_expired", (q) => q.eq("user_id", userId).eq("phase", "expired")).paginate({ cursor: at.cursor, numItems });
     const expired = page.page.flatMap((r) => [...new Set([r.session_id, ...(r.earlier_session_ids ?? [])])].map((session_id) => ({ session_id, delete_at: r.delete_at })));

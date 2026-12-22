@@ -20,6 +20,7 @@ import { holdsTurnNow } from "./temporaryHold";
 import { temporaryPlan } from "./temporaryPurge";
 import { scrubDerived } from "./temporaryScrub";
 import { fullTraceCheck } from "./temporaryFullTrace";
+import { heldByAnotherConversation } from "./temporaryHolders";
 import { sessionIdsOf, shareTrace, teammateTrace, traceOf } from "./temporaryTraces";
 
 export { TEMPORARY_KEPT } from "./temporaryTables";
@@ -158,14 +159,6 @@ async function rescueDeleting(ctx: Ctx, row: Doc<"temporary_sessions">): Promise
   });
   await restoreHidden(ctx, row);
   await dropDeadHeldRows(ctx, row.conversation_id);
-}
-
-const HOLDER_READ_CAP = 100;
-/** Another conversation of this person holds `sessionId` now. Fails closed: more holders than a read takes counts as held. */
-async function heldByAnotherConversation(ctx: Ctx, userId: unknown, sessionId: string, own: unknown): Promise<boolean> {
-  const holders = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", sessionId)).take(HOLDER_READ_CAP + 1);
-  if (holders.length > HOLDER_READ_CAP) return true;
-  return holders.some((c: any) => String(c.user_id) === String(userId) && String(c._id) !== String(own));
 }
 
 export type DeleteOutcome = "done" | "more" | "permanent" | "busy";

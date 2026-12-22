@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { presentToken } from "@platform/auth/convex";
 import { hashToken } from "./apiTokens";
+import { HOLDER_READ_CAP, LIST_HOLDER_READ_CAP } from "./lib/temporaryHolders";
 import { HOUR, convOf, phase, row, setup, sweep, temporary, due } from "./temporarySessions.testkit";
 
 const row_ = (t: any, conv: any) => t.run((ctx: any) => ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first());
@@ -78,6 +79,71 @@ describe("item 4: only temporary tombstones are listed", () => {
     expect(await convOf(w.t, conv)).toBeNull();
     expect((await allPages(w, 500)).deleted.map((d) => d.session_id)).toEqual(["real-held"]);
     expect(await convOf(w.t, ordinary)).not.toBeNull();
+  });
+
+  test("an earlier id with more holders than a purge reads is not tombstoned, never written on a guess", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 3 * HOUR, { session_id: "stub-crowd" });
+    await w.t.run((ctx: any) => ctx.db.patch(conv, { session_id: "real-crowd" }));
+    await sweep(w.t);
+    await w.t.run(async (ctx: any) => {
+      for (let i = 0; i < HOLDER_READ_CAP + 1; i++) await row(ctx, "conversations", { user_id: i === HOLDER_READ_CAP ? w.me : w.mate, session_id: "stub-crowd", agent_type: "claude_code", started_at: 1, updated_at: 1, message_count: 1, status: "active" });
+    });
+    await due(w.t);
+    await sweep(w.t);
+    expect(await convOf(w.t, conv)).toBeNull();
+    expect((await allPages(w, 500)).deleted.map((d) => d.session_id)).toEqual(["real-crowd"]);
+  });
+
+  test("listing leaves out an id an ordinary conversation of the person holds now, whatever wrote the tombstone", async () => {
+    const w = await setup();
+    const plain = (user: any, id: string) => w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: user, agent_type: "claude_code", session_id: id, started_at: 1, updated_at: 1, message_count: 1, status: "active" }));
+    const tomb = (id: string, conversation_id = "gone") => w.t.run((ctx: any) => row(ctx, "deleted_sessions", { user_id: w.me, session_id: id, conversation_id, deleted_at: 1, temporary: true }));
+    // A tombstone written before the check existed, one an id gets linked to afterwards, and one only another person holds.
+    await tomb("old-held");
+    await tomb("linked-later");
+    await tomb("held-by-mate");
+    await tomb("free");
+    await plain(w.me, "old-held");
+    await plain(w.mate, "held-by-mate");
+    expect((await allPages(w, 500)).deleted.map((d) => d.session_id).sort()).toEqual(["free", "held-by-mate", "linked-later"]);
+    // The id is linked to a live conversation after the first read: the next read drops it.
+    await plain(w.me, "linked-later");
+    expect((await allPages(w, 500)).deleted.map((d) => d.session_id).sort()).toEqual(["free", "held-by-mate"]);
+  });
+
+  test("the row's own conversation is not a holder, and one held id leaves the session's other ids listed", async () => {
+    const w = await setup();
+    const own = await w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, agent_type: "claude_code", session_id: "shared-id", started_at: 1, updated_at: 1, message_count: 1, status: "active" }));
+    const other = await w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, agent_type: "claude_code", session_id: "taken", started_at: 1, updated_at: 1, message_count: 1, status: "active" }));
+    await w.t.run(async (ctx: any) => {
+      await row(ctx, "deleted_sessions", { user_id: w.me, session_id: "shared-id", conversation_id: String(own), deleted_at: 1, temporary: true });
+      await row(ctx, "deleted_sessions", { user_id: w.me, session_id: "taken", conversation_id: String(own), deleted_at: 1, temporary: true });
+      await row(ctx, "deleted_sessions", { user_id: w.me, session_id: "taken-too", conversation_id: String(own), deleted_at: 1, temporary: true });
+    });
+    expect(other).toBeTruthy();
+    expect((await allPages(w, 500)).deleted.map((d) => d.session_id).sort()).toEqual(["shared-id", "taken-too"]);
+  });
+
+  test("an id with more holders than a listing reads is left out, never listed on a guess", async () => {
+    const w = await setup();
+    await w.t.run(async (ctx: any) => {
+      await row(ctx, "deleted_sessions", { user_id: w.me, session_id: "crowded", conversation_id: "gone", deleted_at: 1, temporary: true });
+      // The first holders belong to others, so a read that stops short of the person's own sees none of them.
+      for (let i = 0; i < LIST_HOLDER_READ_CAP + 1; i++) await row(ctx, "conversations", { user_id: i === LIST_HOLDER_READ_CAP ? w.me : w.mate, session_id: "crowded", agent_type: "claude_code", started_at: 1, updated_at: 1, message_count: 1, status: "active" });
+    });
+    expect((await allPages(w, 500)).deleted).toEqual([]);
+  });
+
+  test("a page reads at most a hundred deleted rows however many the daemon asks for, and the cursor goes on", async () => {
+    const w = await setup();
+    await w.t.run(async (ctx: any) => { for (let i = 0; i < 130; i++) await row(ctx, "deleted_sessions", { user_id: w.me, session_id: `bulk-${i}`, conversation_id: "x", deleted_at: i, temporary: true }); });
+    const first: any = await list(w, { limit: 500, cursor: JSON.stringify({ source: "deleted", cursor: null }) });
+    expect(first.deleted.length).toBe(100);
+    expect(first.next).not.toBeNull();
+    const out = await allPages(w, 500);
+    expect(out.deleted.length).toBe(130);
+    expect(out.pages).toBeGreaterThan(2);
   });
 
   test("a list longer than a page is read through the cursor, nothing twice and nothing missed", async () => {
