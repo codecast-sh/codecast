@@ -4,6 +4,7 @@
 // holds.
 import type { DormantWake as SharedDormantWake } from "@codecast/shared/contracts/dormantWake";
 import { queuedWords } from "@codecast/shared/contracts";
+import { machineWaitTitle } from "../../lib/machineWait";
 import type { InboxSession } from "../../store/inboxStore";
 import { fmtClock, fmtDuration } from "../triggerCadence";
 import { taskDisplayTitle, type TaskRow, type TriggerRow } from "../triggerTasks";
@@ -48,6 +49,8 @@ export function dormantWakeLabel(wake: DormantWake, now: number): DormantWakeLab
       return { what: "its priority, asleep", when: "when the priority wakes", warn: null };
     case "spawn":
       return { what: "a trigger it armed", when: "when a run reports", warn: null };
+    case "undelivered":
+      return { what: machineWaitTitle(wake.machine ?? "its machine"), when: wake.since != null ? `since ${fmtDuration(Math.max(0, now - wake.since))}` : "", warn: null };
     case "wait":
       return { what: "a pending wait", when: "when it clears", warn: null };
     case "unconfirmed":
