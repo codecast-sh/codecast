@@ -87,6 +87,23 @@ describe("watchdog recovery with continuing log activity", () => {
 
   // A wedged verdict kills only on the SECOND consecutive pass that sees the
   // same unmoved tick (supervision.ts watchdogKillVerdict): the first arms.
+  test("a watchdog bootstrap starts the daemon once even when RunAtLoad wins the race", async () => {
+    const home = fixture();
+    const agents = path.join(home, "Library", "LaunchAgents");
+    fs.mkdirSync(agents, { recursive: true });
+    fs.writeFileSync(path.join(agents, "sh.codecast.daemon.plist"), "fixture");
+    fs.writeFileSync(path.join(home, "bin", "launchctl"), `#!/bin/sh
+echo "$*" >> "$HOME/calls"
+case "$1" in
+  print) exit 1 ;;
+  bootstrap) echo run-at-load >> "$HOME/starts" ;;
+  kickstart) if [ "$2" = -k ] || [ ! -f "$HOME/starts" ]; then echo kick >> "$HOME/starts"; fi ;;
+esac
+`);
+    await watchdogPass(home, Date.now(), 0, 60_000);
+    expect(fs.readFileSync(path.join(home, "starts"), "utf8").trim().split("\n")).toEqual(["run-at-load"]);
+  }, 30_000);
+
   test.skipIf(process.platform !== "darwin")("resident shell arms on the first wedged pass, recovers on the second, then leaves a restored heartbeat alone", async () => {
     const home = fixture();
     const now = Math.floor(Date.now() / 1000) * 1000;
@@ -196,10 +213,11 @@ describe("automatic upgrade installation ownership", () => {
 });
 
 describe.skipIf(process.platform !== "darwin")("production watchdog process", () => {
-  async function prepare(home: string, convexUrl: string) {
+  const ownCommand = [process.execPath, path.join(import.meta.dir, "daemon.ts"), "_daemon"].map(shellEscapeForSh).join(" ");
+  async function prepare(home: string, convexUrl: string, daemonCommand = "'/different/install/codecast' '--' '_daemon'") {
     const dir = path.join(home, ".codecast");
     fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ auth_token: "fixture-token", user_id: "fixture-user", convex_url: convexUrl }));
-    fs.writeFileSync(path.join(dir, "daemon-launcher.sh"), buildDaemonLauncherScript({ daemonCommand: "'/different/install/codecast' '--' '_daemon'" }));
+    fs.writeFileSync(path.join(dir, "daemon-launcher.sh"), buildDaemonLauncherScript({ daemonCommand }));
     const launchAgents = path.join(home, "Library", "LaunchAgents");
     fs.mkdirSync(launchAgents, { recursive: true });
     fs.writeFileSync(path.join(launchAgents, "sh.codecast.daemon.plist"), "fixture");
@@ -211,8 +229,7 @@ describe.skipIf(process.platform !== "darwin")("production watchdog process", ()
     const launchAgents = path.join(home, "Library", "LaunchAgents");
     fs.mkdirSync(launchAgents, { recursive: true });
     const launcher = path.join(dir, "daemon-launcher.sh");
-    const daemonCommand = [process.execPath, path.join(import.meta.dir, "daemon.ts"), "_daemon"].map(shellEscapeForSh).join(" ");
-    fs.writeFileSync(launcher, buildDaemonLauncherScript({ daemonCommand }));
+    fs.writeFileSync(launcher, buildDaemonLauncherScript({ daemonCommand: ownCommand }));
     fs.writeFileSync(path.join(launchAgents, "sh.codecast.daemon.plist"), buildDaemonPlistXml({ scriptPath: launcher, configDir: dir }));
     const watchdog = path.join(dir, "watchdog.sh");
     fs.writeFileSync(watchdog, "old resident loop");
@@ -224,6 +241,30 @@ describe.skipIf(process.platform !== "darwin")("production watchdog process", ()
     expect(fs.readFileSync(watchdog, "utf-8")).toBe(buildWatchdogShellScript({ isBinary: false, watchdogCommand: "" }));
     const kickstarts = fs.readFileSync(path.join(home, "calls"), "utf-8").split("\n").filter((line) => line.startsWith("kickstart"));
     expect(kickstarts).toEqual(Array(failFirst ? 2 : 1).fill(`kickstart -k gui/${process.getuid!()}/sh.codecast.watchdog`));
+  }, 30_000);
+
+  test("the watchdog leaves a replacement booting over the previous daemon's version stamp alone", async () => {
+    const home = fixture();
+    const server = Bun.serve({ port: 0, fetch: () => Response.json({}) });
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    try {
+      await prepare(home, `http://127.0.0.1:${server.port}`, ownCommand);
+      const dir = path.join(home, ".codecast");
+      fs.writeFileSync(path.join(dir, "daemon.pid"), String(child.pid));
+      fs.writeFileSync(path.join(dir, "daemon.state"), JSON.stringify({ runtimeVersion: "0.0.1", lastHeartbeatTick: Date.now() - 5_000 }));
+      const result = await run(process.execPath, [path.join(import.meta.dir, "test-helpers/watchdogRecovery.ts")], home);
+      expect(result, result.stderr).toMatchObject({ code: 0 });
+      expect(child.signalCode).toBeNull();
+      expect(child.exitCode).toBeNull();
+      // Its own tick over the same old version says the daemon itself is old
+      // (a rollback, say): the next pass upgrades it.
+      fs.writeFileSync(path.join(dir, "daemon.state"), JSON.stringify({ runtimeVersion: "0.0.1", lastHeartbeatTick: Date.now() + 2_000 }));
+      await run(process.execPath, [path.join(import.meta.dir, "test-helpers/watchdogRecovery.ts")], home);
+      expect(child.signalCode).toBe("SIGTERM");
+    } finally {
+      child.kill("SIGKILL");
+      server.stop(true);
+    }
   }, 30_000);
 
   test("a foreign watchdog leaves a live older daemon running", async () => {
@@ -245,12 +286,16 @@ describe.skipIf(process.platform !== "darwin")("production watchdog process", ()
     }
   }, 30_000);
 
-  test("ordinary CLI use from a foreign installation leaves the managed daemon running", async () => {
+  test.each(["foreign installation", "previous pid"])("ordinary CLI use leaves a daemon alone with a version from a %s", async (scenario) => {
     const home = fixture();
     const server = Bun.serve({ port: 0, fetch: () => Response.json({}) });
     const incumbent = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
     try {
-      await prepare(home, `http://127.0.0.1:${server.port}`);
+      await prepare(home, `http://127.0.0.1:${server.port}`, scenario === "previous pid" ? ownCommand : undefined);
+      fs.writeFileSync(path.join(home, "fixture-pid"), String(incumbent.pid));
+      if (scenario === "previous pid") {
+        fs.writeFileSync(path.join(home, ".codecast", "daemon.state"), JSON.stringify({ runtimeVersion: "0.0.1", lastHeartbeatTick: Date.now() - 5_000 }));
+      }
       fs.writeFileSync(path.join(home, ".codecast", "daemon.pid"), String(incumbent.pid));
       fs.writeFileSync(path.join(home, ".codecast", "daemon.version"), "0.0.1");
       // Any command that goes through the preAction daemon check; `config` skips it.
@@ -260,7 +305,7 @@ describe.skipIf(process.platform !== "darwin")("production watchdog process", ()
       expect(incumbent.exitCode).toBeNull();
       expect(incumbent.signalCode).toBeNull();
       expect(fs.readFileSync(path.join(home, ".codecast", "daemon.pid"), "utf-8")).toBe(String(incumbent.pid));
-      expect(fs.readFileSync(path.join(home, "calls"), "utf-8")).not.toContain("kickstart");
+      expect(fs.existsSync(path.join(home, "calls"))).toBe(false);
     } finally {
       incumbent.kill("SIGKILL");
       server.stop(true);
