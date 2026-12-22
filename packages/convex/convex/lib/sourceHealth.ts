@@ -24,9 +24,33 @@ export async function markConnectionLost(ctx: { db: any }, source: Doc<"event_so
   if (source.status === "paused") return false;
   const last_error = error.slice(0, ERROR_CHARS);
   if (source.status === "error" && source.last_error === last_error) return false;
-  await ctx.db.patch(source._id, { status: "error", last_error, updated_at: now });
+  await ctx.db.patch(source._id, { status: "error", last_error, signature_refused_since: undefined, updated_at: now });
   return true;
 }
+
+/** How long an app may refuse codecast's signature, with no call accepted between, before its source stops. */
+export const SIGNATURE_REFUSAL_GRACE_MS = 10 * 60_000;
+
+/**
+ * What an app checked by signature answered. It checks against public keys it fetches from codecast, so while
+ * codecast is slow it refuses good signatures, on every call it gets in that moment: a refusal means a lost
+ * connection only once it has lasted. True when this one stopped the source.
+ */
+export async function noteSignatureAnswer(ctx: { db: any }, source: Doc<"event_sources">, refusal: string | undefined, now = Date.now()): Promise<boolean> {
+  if (source.status !== "active") return false;
+  const since = source.signature_refused_since;
+  if (refusal === undefined) {
+    if (since !== undefined) await ctx.db.patch(source._id, { signature_refused_since: undefined });
+    return false;
+  }
+  if (since !== undefined && now - since >= SIGNATURE_REFUSAL_GRACE_MS) return markConnectionLost(ctx, source, refusal, now);
+  if (since === undefined) await ctx.db.patch(source._id, { signature_refused_since: now });
+  return false;
+}
+
+/** The reason a source stops on when its app keeps refusing the signature. */
+export const signatureRefusal = (source: Pick<Doc<"event_sources">, "short_id" | "workspace">, status: number | undefined): string =>
+  `the app refused codecast's signature (${status}): its codecast.json must name ${source.short_id} (${source.workspace})`;
 
 /**
  * A connection was stored for `provider` in `workspace`: every source of that

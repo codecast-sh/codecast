@@ -14,7 +14,7 @@ import type { Doc } from "../_generated/dataModel";
 import { normalizeRepository } from "@codecast/shared/contracts";
 import { patchPullRequest } from "../prShepherd";
 import type { CallScope } from "../modelCalls";
-import { gateOf, prAuthor } from "./changeApprovalRows";
+import { gateOf, isPrAuthor } from "./changeApprovalRows";
 import { AUTOMATIC_REVIEW_CLAIM_MS, reviewHead, type AutomaticReview } from "./automaticReview";
 import { GITHUB, encodePath, rest } from "./githubRest";
 
@@ -135,11 +135,10 @@ export function automaticOutcome(before: Doc<"pull_requests">["approval"], broug
  * author's.
  */
 export async function countedWithoutRun(ctx: { db: any }, repository: string, prNumber: number, rows: Doc<"change_approvals">[]): Promise<Doc<"change_approvals">[]> {
-  const author = await prAuthor(ctx, repository, prNumber);
   const out: Doc<"change_approvals">[] = [];
   for (const a of rows) {
     const d: any = a.decision_id ? await ctx.db.get(a.decision_id) : null;
-    if (d?.approval_card && (d.approval?.asked ?? []).some((id: any) => String(id) === String(a.user_id)) && String(a.user_id) !== String(author)) out.push(a);
+    if (d?.approval_card && (d.approval?.asked ?? []).some((id: any) => String(id) === String(a.user_id)) && !(await isPrAuthor(ctx, repository, prNumber, a.user_id))) out.push(a);
   }
   return out;
 }

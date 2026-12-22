@@ -519,6 +519,117 @@ describe("watches", () => {
     expect(w.scheduled.map((s) => s.name)).toContain("sources/app:refreshSourceManifest");
   });
 
+  /** A source checked by signature, its app answering every reader with `state.status`. */
+  async function signedWorld(manifest: any = MANIFEST) {
+    process.env.CODECAST_SIGNING_KEY = JSON.stringify(await generateSigningKey("k1"));
+    const state = { status: 200 };
+    const answer = () => (state.status === 200 ? Response.json([]) : new Response("no", { status: state.status }));
+    const w = await world({
+      noConnection: true,
+      create: { base_url: BASE },
+      manifest,
+      routes: Object.fromEntries(manifest.readers.map((r: any) => [`GET ${BASE}${r.path}`, answer])),
+    });
+    const refresh = () => app.refreshManifestFor(w.actionCtx("u1"), w.source, String(w.db._tables.app_installations[0]._id), w.fetchImpl);
+    await refresh();
+    const poll = async (at: number) => {
+      const seen = w.calls.length;
+      await app.pollSourceWatches(w.actionCtx(), w.source._id, w.fetchImpl, at);
+      return w.calls.length - seen;
+    };
+    return { w, state, refresh, poll, row: () => w.db._tables.event_sources[0] };
+  }
+  const MIN = 60_000;
+
+  test("a signed source outlives a moment of refusals and stops once they last", async () => {
+    const { state, poll, row } = await signedWorld();
+    const start = Date.now();
+    state.status = 401;
+    await poll(start);
+    await poll(start + 6 * MIN);
+    expect(row().status).toBe("active");
+    // An accepted call ends the run; an outage does not.
+    state.status = 200;
+    await poll(start + 9 * MIN);
+    expect(row().signature_refused_since).toBeUndefined();
+    state.status = 401;
+    await poll(start + 15 * MIN);
+    expect(row().status).toBe("active");
+    state.status = 503;
+    await poll(start + 21 * MIN);
+    expect(row()).toMatchObject({ status: "active", signature_refused_since: start + 15 * MIN });
+    state.status = 401;
+    await poll(start + 27 * MIN);
+    expect(row()).toMatchObject({ status: "error", last_error: expect.stringContaining("refused codecast's signature (401)") });
+    expect(await poll(start + 60 * MIN)).toBe(0);
+  });
+
+  test("a source back from a stop meets its next refusal fresh, however it came back", async () => {
+    const { w, state, refresh, poll, row } = await signedWorld();
+    let at = Date.now();
+    const back: Array<() => Promise<unknown>> = [
+      refresh,
+      () => h(ingest.updateSource)(w.inner("u1"), { ...TEAM, source: "union", status: "active" }),
+      () => h(tokenConnectors.storeTokenConnection)(w.inner(), { provider: "app", user_id: "u1", team_id: "team_1", access_token_enc: "", config: { base_url: BASE } }),
+    ];
+    for (const resume of back) {
+      state.status = 401;
+      await poll((at += 6 * MIN));
+      await poll((at += 11 * MIN));
+      expect(row().status).toBe("error");
+      state.status = 200;
+      await resume();
+      expect(row().status).toBe("active");
+      state.status = 401;
+      await poll((at += 60 * MIN));
+      expect(row().status).toBe("active");
+      state.status = 200;
+      await poll((at += 60 * MIN));
+    }
+  });
+
+  test("refused metric reads leave a signed source active and its watches polling", async () => {
+    const { readAppMetric } = await import("./appMetrics");
+    const { w, state, poll, row } = await signedWorld({ ...MANIFEST, readers: [...MANIFEST.readers, { name: "metrics.read", method: "GET", path: "/codecast/metrics/read" }] });
+    state.status = 401;
+    for (let i = 0; i < 3; i++) {
+      const read = await readAppMetric(w.actionCtx(), w.source._id, "metrics.read", w.fetchImpl);
+      expect(read).toMatchObject({ ok: false, error: "answered 401" });
+      expect((read as any).lost).toBeUndefined();
+    }
+    expect(row().status).toBe("active");
+    state.status = 200;
+    expect(await poll(Date.now() + 5 * MIN)).toBe(2);
+    expect(row().signature_refused_since).toBeUndefined();
+
+    // Refusals that last stop it from this path too, with the reason a person can act on.
+    state.status = 401;
+    row().signature_refused_since = Date.now() - 11 * MIN;
+    await readAppMetric(w.actionCtx(), w.source._id, "metrics.read", w.fetchImpl);
+    expect(row()).toMatchObject({ status: "error", last_error: expect.stringContaining("codecast.json must name") });
+  });
+
+  test("a refused manifest refresh leaves a signed source polling on the manifest it holds", async () => {
+    process.env.CODECAST_SIGNING_KEY = JSON.stringify(await generateSigningKey("k1"));
+    let refuse = false;
+    const w = await world({
+      noConnection: true,
+      create: { base_url: BASE },
+      routes: { [`GET ${BASE}/codecast/manifest`]: () => (refuse ? new Response("no", { status: 401 }) : Response.json(MANIFEST)) },
+    });
+    const id = String(w.db._tables.app_installations[0]._id);
+    await app.refreshManifestFor(w.actionCtx("u1"), w.source, id, w.fetchImpl);
+    refuse = true;
+    await app.refreshManifestFor(w.actionCtx("u1"), w.source, id, w.fetchImpl);
+    expect(w.db._tables.event_sources[0]).toMatchObject({ status: "active", last_error: expect.stringMatching(/401/) });
+    refuse = false;
+    await app.refreshManifestFor(w.actionCtx("u1"), w.source, id, w.fetchImpl);
+    expect(w.db._tables.event_sources[0].last_error).toBeUndefined();
+    Object.assign(w.db._tables.event_sources[0], { status: "paused", last_error: "paused by Ada" });
+    await app.refreshManifestFor(w.actionCtx("u1"), w.source, id, w.fetchImpl);
+    expect(w.db._tables.event_sources[0]).toMatchObject({ status: "paused", last_error: "paused by Ada" });
+  });
+
   test("no connection at all stops the source without a fetch or an audit row", async () => {
     const w = await world();
     await app.refreshManifestFor(w.actionCtx("u1"), w.source, "ai_app", w.fetchImpl);

@@ -20,6 +20,7 @@
  *     allocatePorts uses) and pass it explicitly.
  */
 
+import { spawnScoped } from "../memoryScope.js";
 import { spawn, whichBin } from "../proc.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -292,7 +293,7 @@ export async function launchChrome(opts: LaunchChromeOptions): Promise<ChromeIns
   // 'error'. Capture all three into one ChromeLaunchError.
   let child: ReturnType<typeof spawn>;
   try {
-    child = spawn(binaryPath, args, {
+    child = spawnScoped("shared", binaryPath, args, {
       stdio: ["ignore", "ignore", "ignore"],
       detached: true,
     });

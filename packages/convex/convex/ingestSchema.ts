@@ -215,6 +215,8 @@ export const ingestTables = {
     manifest_fetched_at: v.optional(v.number()),
     grants: v.optional(v.array(appGrantValidator)),
     watch_state: v.optional(v.array(appWatchStateValidator)),
+    // When a signed app source began refusing codecast's signature; gone at the next accepted call (lib/sourceHealth).
+    signature_refused_since: v.optional(v.number()),
     /** When the earliest manifest watch is next due (sources/app.ts nextWatchAt); absent until the first poll or manifest. */
     next_watch_at: v.optional(v.number()),
     /** Transitions that promote to signals (X6). */
