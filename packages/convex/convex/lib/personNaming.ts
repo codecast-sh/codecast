@@ -140,6 +140,45 @@ export async function adminPageViewer(
   return { userId, proof: makeProof(userId, await rosterOf(ctx, teamId), membership.role === "admin") };
 }
 
+/** The viewer for a query that has already read a team's membership rows (the roster it lists): a proof only when
+ *  every row is of that one team and the reader is among them, carrying those rows' people. Reads nothing. */
+export function rosterViewer(
+  userId: { toString(): string } | null | undefined,
+  teamId: unknown,
+  memberships: ReadonlyArray<{ user_id: unknown; team_id: unknown }>,
+): EmailViewer {
+  if (!userId || !teamId) return { userId };
+  const team = String(teamId);
+  if (!memberships.every((m) => String(m.team_id) === team)) return { userId };
+  if (!memberships.some((m) => String(m.user_id) === String(userId))) return { userId };
+  return { userId, proof: makeProof(userId, memberships.map((m) => m.user_id), false) };
+}
+
+/** The viewer for an admin's list of the people who asked to join their team. They are on no roster yet, so the proof
+ *  holds the people on the pending requests it is given, and only when the reader is an admin of that team and every
+ *  row is a pending request of that team. Never the admin flag: a person who hides their address stays hidden here.
+ *  Reads the reader's membership. */
+export async function joinRequestViewer(
+  ctx: { db: any },
+  userId: { toString(): string } | null | undefined,
+  teamId: unknown,
+  requests: ReadonlyArray<{ team_id: unknown; user_id: unknown; status?: unknown }>,
+): Promise<EmailViewer> {
+  if (!userId || !teamId) return { userId };
+  const membership = await membershipOf(ctx, userId, teamId);
+  if (membership?.role !== "admin") return { userId };
+  if (!requests.every((r) => String(r.team_id) === String(teamId) && r.status === "pending")) return { userId };
+  return { userId, proof: makeProof(userId, requests.map((r) => r.user_id), false) };
+}
+
+/** The viewer for what a team's read key returns. The key has no signed-in reader: its reader is the key itself
+ *  (a name no person's id can be), and the proof holds the team's current members and never the admin flag, so it
+ *  gives an address for a member who shows theirs and never for one who hides it. Reads the roster once. */
+export async function teamKeyViewer(ctx: { db: any }, teamId: unknown): Promise<EmailViewer> {
+  const reader = `team-read-key:${String(teamId)}`;
+  return { userId: reader, proof: makeProof(reader, await rosterOf(ctx, teamId), false) };
+}
+
 export type Namer = {
   /** The person's name for this reader, an address included only as `emailFor` allows. */
   name(person: PersonRow): Promise<string>;
@@ -169,7 +208,8 @@ export function personNamer(ctx: { db: any }, userId: unknown): Namer {
   let mine: Promise<Set<string>> | undefined;
   let roster: Promise<Set<string>> | undefined;
   let proved = 0;
-  const shared = new Map<string, Promise<boolean>>();
+  // For each person asked about: the people the reader is proved to share a team with that this answer stands for, or null.
+  const shared = new Map<string, Promise<ReadonlySet<string> | null>>();
   const rosterOfMyTeams = (): Promise<Set<string>> => (roster ??= (async () => {
     const teams = await (mine ??= teamIdsOf(ctx, userId));
     const people = new Set<string>();
@@ -178,25 +218,32 @@ export function personNamer(ctx: { db: any }, userId: unknown): Namer {
     }
     return people;
   })());
-  const sharesWith = (person: PersonRow): Promise<boolean> => {
+  const provedWith = (person: PersonRow): Promise<ReadonlySet<string> | null> => {
     const id = person?._id;
-    if (userId == null || id == null) return Promise.resolve(false);
+    if (userId == null || id == null) return Promise.resolve(null);
     const key = String(id);
     let known = shared.get(key);
     if (!known) {
       const oneByOne = proved++ < PROVE_ONE_BY_ONE;
       known = (async () => {
-        if (!oneByOne) return (await rosterOfMyTeams()).has(key);
+        if (!oneByOne) {
+          const people = await rosterOfMyTeams();
+          return people.has(key) ? people : null;
+        }
         mine ??= teamIdsOf(ctx, userId);
         const [a, b] = await Promise.all([mine, teamIdsOf(ctx, id)]);
-        for (const t of b) if (a.has(t)) return true;
-        return false;
+        for (const t of b) if (a.has(t)) return new Set([key]);
+        return null;
       })();
       shared.set(key, known);
     }
     return known;
   };
-  const viewer = async (person: PersonRow): Promise<EmailViewer> => ({ userId, sharesTeam: await sharesWith(person) });
+  // The proof is made here, from the people this namer really proved: the one person, or the rosters it read.
+  const viewer = async (person: PersonRow): Promise<EmailViewer> => {
+    const people = await provedWith(person);
+    return people ? { userId, proof: makeProof(userId, people, false) } : { userId };
+  };
   return {
     viewer,
     async address(person) {

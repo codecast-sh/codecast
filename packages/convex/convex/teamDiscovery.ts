@@ -19,7 +19,7 @@ import { mutation, query, internalAction } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isTeamAdmin } from "./privacy";
-import { adminPageViewer, emailFor, personNameFor } from "./lib/personNaming";
+import { adminPageViewer, emailFor, joinRequestViewer, personNameFor } from "./lib/personNaming";
 import { addTeamMember } from "./teams";
 import { deliver } from "./emails/send";
 import { confirmNewEmail, verifyEmail } from "./emails/templates";
@@ -245,8 +245,8 @@ export const pendingRequests = query({
       .query("team_join_requests")
       .withIndex("by_team_status", (q) => q.eq("team_id", args.team_id).eq("status", "pending"))
       .collect();
-    // The admin is deciding whether this person joins, so reads them as a teammate: an address they keep hidden is not shown here.
-    const viewer = { userId, sharesTeam: true };
+    // The admin is deciding whether this person joins: they read an address that is shown, and one a person hides stays hidden.
+    const viewer = await joinRequestViewer(ctx, userId, args.team_id, rows);
     const out = [];
     for (const r of rows) {
       const u = await ctx.db.get(r.user_id);
@@ -263,7 +263,7 @@ export const teamPageEmails = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     const viewer = await adminPageViewer(ctx, userId, args.team_id);
-    if (!viewer?.sharesTeam) return [];
+    if (!viewer?.proof) return [];
     const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q) => q.eq("team_id", args.team_id)).collect();
     const out: { user_id: Id<"users">; email: string }[] = [];
     for (const m of members) {

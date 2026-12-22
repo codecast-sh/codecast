@@ -185,6 +185,35 @@ describe("team read keys", () => {
     expect(sessions.map((s) => s.owner)).toEqual([{ id: String(hider), name: null, github_username: null, email: null }]);
   });
 
+  test("a key whose minting admin has left the team still names a hider's sessions without the address, and a leaver's not at all", async () => {
+    const { t, team, as, ada } = await setup();
+    const { nameless, hider } = await t.run(async (ctx) => {
+      const make = async (fields: Record<string, unknown>) => {
+        const id = await ctx.db.insert("users", fields as any);
+        await ctx.db.insert("team_memberships", { user_id: id, team_id: team, role: "member", visibility: "full", joined_at: 1 } as any);
+        return id;
+      };
+      return { nameless: await make({ email: "nameless@acme.dev" }), hider: await make({ email: "hider@acme.dev", hide_email: true }) };
+    });
+    await session(t, nameless, { team_id: team, title: "Nameless work" });
+    await session(t, hider, { team_id: team, title: "Hidden work" });
+    await session(t, ada, { team_id: team, title: "Ada's work" });
+    const { key } = await mint(as(ada), team);
+    // The admin who minted the key leaves. The key is the team's credential, so it keeps reading the team's current members.
+    await t.run(async (ctx) => {
+      for (const m of await ctx.db.query("team_memberships").withIndex("by_user_id", (q) => q.eq("user_id", ada)).collect()) {
+        if (String(m.team_id) === String(team)) await ctx.db.delete(m._id);
+      }
+    });
+
+    const { sessions } = await readAll(t, key);
+    const byTitle = new Map(sessions.map((s) => [s.title, s.owner]));
+    expect(byTitle.get("Nameless work")).toEqual({ id: String(nameless), name: null, github_username: null, email: "nameless@acme.dev" });
+    expect(byTitle.get("Hidden work")).toEqual({ id: String(hider), name: null, github_username: null, email: null });
+    expect(byTitle.has("Ada's work")).toBe(false);
+    expect(JSON.stringify(sessions)).not.toContain("hider@acme.dev");
+  });
+
   test("a row says when an agent started the session", async () => {
     const { t, ada, team, as } = await setup();
     const own = await session(t, ada, { team_id: team, title: "Ada's own", updated_at: NOW - HOUR });

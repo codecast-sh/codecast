@@ -43,6 +43,15 @@ for (const hide of [false, true]) {
       expect(id).toBeTruthy();
     });
 
+    test("a comment sent to the page owner's session at once names its author by the address only while it is shown", async () => {
+      const w = await hideWorld(hide);
+      const { conv } = await page(w);
+      await w.t.mutation(api.artifacts.submitComments, { slug: "pg1", author_name: "x", identity_token: "tok-mia", comments: [{ text: "hello", deliver: true }] } as any);
+      const sent = await w.t.run(async (ctx) => (await ctx.db.query("pending_messages").collect()).filter((m: any) => m.conversation_id === conv));
+      expect(sent.length).toBeGreaterThan(0);
+      expect(JSON.stringify(sent).includes(MIA)).toBe(!hide);
+    });
+
     test("the viewer list names a visitor whose address belongs to an account that hides it as nobody's address", async () => {
       const w = await hideWorld(hide);
       await page(w);
