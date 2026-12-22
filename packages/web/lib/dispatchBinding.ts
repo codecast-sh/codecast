@@ -76,10 +76,10 @@ export function makeDispatchBinding(
       (res) => {
         settle({ ok: true });
         if (action === "answerDecision") releaseHeldAnswer(args?.[0], true);
-        // The server has the write: the locks it planted settle on whatever
-        // the server answers since (store settleAckedLocks).
-        const settled = locksSettledByAck(action, meta?.locks);
-        if (settled.length) useInboxStore.getState().settleAckedLocks(settled);
+        // The server has an owners change, a priority control, a model preference
+        // operation or a decision's answer (which it drops when it comes late): the locks it planted
+        // settle on whatever the server answers since (store settleAckedLocks).
+        if ((action === "applySessionOwners" || action === "answerDecision" || action === "setModelPreference" || PRIORITY_ACTIONS.has(action)) && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
         return res;
       },
       (err) => { settle({ err }); throw err; },
