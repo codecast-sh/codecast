@@ -1,0 +1,94 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { isolateCodecastDir } from "./test-helpers/codecastDir.js";
+import { loadScaledMs } from "./test-helpers/machineLoad.js";
+import { registerOpencodeStore } from "./opencodeStorage.js";
+import { probeForExec } from "./workers/operations.js";
+import { PS_ARGS, PS_OPTIONS, realCleanupDeps, runAgentCommand } from "./temporaryCleanup.js";
+
+// The pieces of the real dependencies that the cleanup's other tests replace: the agent command and the PATH it runs on, the call to the
+// server, the OpenCode stores and the shape of the `ps` call. Nothing here runs a real agent, `ps` or `lsof`.
+const isolated = isolateCodecastDir("temporary-real-deps-");
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "temporary-real-deps-"));
+const savedPath = process.env.PATH;
+const savedHome = process.env.HOME;
+const LIMIT = loadScaledMs(15_000);
+beforeAll(() => { process.env.HOME = path.join(scratch, "home"); });
+afterEach(() => { process.env.PATH = savedPath; });
+afterAll(() => {
+  process.env.PATH = savedPath;
+  process.env.HOME = savedHome;
+  isolated.restore();
+  fs.rmSync(scratch, { recursive: true, force: true });
+});
+
+/** A stand-in `opencode` in `~/.opencode/bin` (where OpenCode's installer puts it): records its arguments and the PATH it got, and exits with `code`. */
+function installOpencode(code: number): string {
+  const dir = path.join(process.env.HOME!, ".opencode", "bin");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "opencode"), `#!/bin/sh\necho "$@" > "$(dirname "$0")/args"\necho "$PATH" > "$(dirname "$0")/path"\nexit ${code}\n`, { mode: 0o755 });
+  return dir;
+}
+
+describe("the agent command is found the way the daemon finds it under launchd or the systemd unit", () => {
+  test("a bare PATH still finds opencode in ~/.opencode/bin, and the child's PATH carries that folder", async () => {
+    const dir = installOpencode(0);
+    process.env.PATH = "/usr/bin:/bin";
+    expect(await runAgentCommand("opencode", ["session", "delete", "ses_abc"])).toEqual({ code: 0, output: "" });
+    expect(fs.readFileSync(path.join(dir, "args"), "utf8").trim()).toBe("session delete ses_abc");
+    expect(fs.readFileSync(path.join(dir, "path"), "utf8")).toContain(dir);
+  }, LIMIT);
+
+  test("the real dependencies run it the same way", async () => {
+    installOpencode(0);
+    process.env.PATH = "/usr/bin:/bin";
+    const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }) });
+    expect(await deps.files.runAgent?.("opencode", ["session", "delete", "ses_abc"])).toEqual({ code: 0, output: "" });
+  }, LIMIT);
+
+  test("a non-zero exit is its code, and a command that is not there is ENOENT", async () => {
+    installOpencode(3);
+    process.env.PATH = "/usr/bin:/bin";
+    expect(await runAgentCommand("opencode", ["session", "delete", "ses_abc"])).toEqual({ code: 3, output: "" });
+    fs.rmSync(path.join(process.env.HOME!, ".opencode"), { recursive: true });
+    await expect(runAgentCommand("opencode", ["session", "delete", "ses_abc"])).rejects.toMatchObject({ code: "ENOENT" });
+  }, LIMIT);
+});
+
+describe("the call to the server", () => {
+  const rows = { expired: [], deleted: [], next: null };
+
+  test("a client with no token never asks: an empty answer would read as a complete list and drop every saved entry", async () => {
+    const asked: unknown[] = [];
+    const deps = await realCleanupDeps({ client: async () => ({ token: "", client: { query: async (...args) => (asked.push(args), rows) } }) });
+    expect(await deps.signedIn()).toBe(false);
+    await expect(deps.fetchPage(null)).rejects.toThrow("not signed in");
+    expect(asked).toEqual([]);
+  });
+
+  test("with a token the page is asked for with it, the page size and the cursor", async () => {
+    const asked: unknown[][] = [];
+    const deps = await realCleanupDeps({ client: async () => ({ token: "tok", client: { query: async (...args) => (asked.push(args), rows) } }) });
+    expect(await deps.signedIn()).toBe(true);
+    expect(await deps.fetchPage('{"source":"deleted","cursor":"c"}')).toBe(rows);
+    expect(asked).toEqual([["sessionDelete:temporaryTombstones", { api_token: "tok", limit: 100, cursor: '{"source":"deleted","cursor":"c"}' }]]);
+  });
+});
+
+describe("the OpenCode stores", () => {
+  test("a profile's store carries its profile name, so the delete leaves it alone", async () => {
+    registerOpencodeStore(path.join(scratch, "profile-store.db"), "work");
+    const deps = await realCleanupDeps({ psLines: async () => "", lsof: async () => ({ code: 1, stdout: "", stderr: "" }) });
+    const stores = deps.files.opencodeStores?.() ?? [];
+    expect(stores[0]).toEqual({ path: path.join(process.env.HOME!, ".local", "share", "opencode", "opencode.db"), profile: null });
+    expect(stores).toContainEqual({ path: path.join(scratch, "profile-store.db"), profile: "work" });
+  });
+});
+
+describe("the ps call", () => {
+  test("is a shape the worker protocol carries, so it runs off the loop and does not use up the one-time env warning", () => {
+    expect(probeForExec("ps", PS_ARGS, PS_OPTIONS)).not.toBeNull();
+  });
+});

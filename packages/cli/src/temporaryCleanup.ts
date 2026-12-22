@@ -15,7 +15,7 @@ import * as path from "node:path";
 import { codecastPath } from "./codecastDir.js";
 import { applyServerTombstones, deletedEntry, markBusy, markHandled, unhandledDeleted, type ServerTombstones } from "./temporaryTombstones.js";
 import { createFileHeld, createIsRunning, createOpencodeRunning, type LsofResult } from "./temporaryLiveness.js";
-import { createRemover, type FileDeps, type Outcome } from "./temporaryLocalFiles.js";
+import { createRemover, type FileDeps, type Outcome, type RunResult } from "./temporaryLocalFiles.js";
 
 interface Page extends ServerTombstones {
   next: string | null;
@@ -123,11 +123,35 @@ export function appendCleanupLog(line: string, now = Date.now()): void {
   } catch { /* a log that cannot be written must not stop the cleanup */ }
 }
 
+/** The `ps` call is one the worker protocol carries (workers/operations.ts psShapes), so it runs off the daemon's loop and does not use up the
+ *  one-time [WORKER-ENV-DROPPED] warning. Each line is `pid ppid uid command`: the checks look for an id or `opencode` anywhere in it. */
+export const PS_ARGS = ["-axww", "-o", "pid=,ppid=,uid=,command="];
+export const PS_OPTIONS = { encoding: "utf-8", timeout: 5000, maxBuffer: 8 * 1024 * 1024 } as const;
+
 export async function psLines(): Promise<string | null> {
   const { execFileAsync } = await import("./proc.js");
   try {
-    return (await execFileAsync("ps", ["-axww", "-o", "args="], { encoding: "utf-8", timeout: 5000, maxBuffer: 8 * 1024 * 1024 })).stdout;
+    return (await execFileAsync("ps", PS_ARGS, PS_OPTIONS)).stdout;
   } catch { return null; } // a `ps` that failed knows nothing: the caller treats the session as held
+}
+
+/** The agent's own command, found and run the way the daemon runs OpenCode's server (opencodeServer.ts): under launchd or the systemd unit the
+ *  daemon's PATH is bare, so the binary is looked for on `agentSpawnPath` with `~/.opencode/bin` first, and the child gets that PATH too.
+ *  A command that is not there throws ENOENT, which the caller reads as "try again", never as a final answer. */
+export async function runAgentCommand(command: string, args: string[], timeoutMs = 30_000): Promise<RunResult> {
+  const [proc, { agentSpawnPath }] = await Promise.all([import("./proc.js"), import("./agentSpawnPath.js")]);
+  const pathEnv = agentSpawnPath(process.env.HOME && `${process.env.HOME}/.opencode/bin`);
+  const found = proc.whichBin(command, pathEnv);
+  if (!found) throw Object.assign(new Error("not installed"), { code: "ENOENT" });
+  try {
+    const { stdout } = await proc.execFileAsync(found, args, { encoding: "utf-8", timeout: timeoutMs, env: { ...process.env, PATH: pathEnv } });
+    return { code: 0, output: stdout };
+  } catch (err) {
+    const e = err as { code?: unknown; killed?: boolean; signal?: unknown };
+    // A command that could not start (ENOENT, EACCES) or was killed has no exit code: the caller sees null and a reason.
+    if (typeof e.code === "string") throw err;
+    return { code: typeof e.code === "number" ? e.code : null, output: "" };
+  }
 }
 
 /** `lsof -w -t -- <file>`: exit 1 with no output is "nobody has it open". Anything else the liveness check reads as unknown. */
@@ -144,15 +168,15 @@ export async function lsofOf(file: string): Promise<LsofResult> {
 
 /** The real dependencies: this machine's agent directories, `ps`, `lsof`, the agent's own command, the person's server.
  *  `probes` replaces the two process probes, so a test never runs them against the real machine. */
-export async function realCleanupDeps(probes: { psLines?: () => Promise<string | null>; lsof?: (file: string) => Promise<LsofResult> } = {}): Promise<CleanupDeps> {
+export async function realCleanupDeps(probes: { psLines?: () => Promise<string | null>; lsof?: (file: string) => Promise<LsofResult>; client?: () => Promise<{ client: { query: (name: string, args: Record<string, unknown>) => Promise<Page> }; token: string }> } = {}): Promise<CleanupDeps> {
   const ps = probes.psLines ?? psLines;
-  const [{ claudeConfigDirs }, { claudeSessionProcessState }, { machineCodexHome }, { convexClient }, proc] = await Promise.all([
+  const [{ claudeConfigDirs }, { claudeSessionProcessState }, { machineCodexHome }, { convexClient }] = await Promise.all([
     import("./claudeConfigDirs.js"),
     import("./claudeSessionAlive.js"),
     import("./codexAuthDecode.js"),
     import("./remote/convexClient.js"),
-    import("./proc.js"),
   ]);
+  const clientOf = probes.client ?? (() => convexClient({ timeoutMs: 30_000 }));
   const { registeredOpencodeStores, opencodeDbPath } = await import("./opencodeStorage.js");
   const isRunning = createIsRunning({
     claudeAlive: (id) => claudeConfigDirs().some((dir) => claudeSessionProcessState(path.join(dir, "sessions"), id) !== "none"),
@@ -160,9 +184,10 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
     codexRegistryFile: () => codecastPath("app-server-threads.json"),
   });
   return {
-    signedIn: async () => Boolean((await convexClient({ timeoutMs: 30_000 }).catch(() => null))?.token),
+    signedIn: async () => Boolean((await clientOf().catch(() => null))?.token),
     fetchPage: async (cursor) => {
-      const { client, token } = await convexClient({ timeoutMs: 30_000 });
+      const { client, token } = await clientOf();
+      // A call without a token answers an EMPTY list, and a complete read of an empty list drops every saved entry: never make it.
       if (!token) throw new Error("not signed in");
       return client.query("sessionDelete:temporaryTombstones", { api_token: token, limit: PAGE_SIZE, ...(cursor ? { cursor } : {}) });
     },
@@ -173,15 +198,7 @@ export async function realCleanupDeps(probes: { psLines?: () => Promise<string |
       isHeld: createFileHeld(probes.lsof ?? lsofOf),
       opencodeRunning: createOpencodeRunning({ psLines: ps }),
       opencodeStores: () => [{ path: opencodeDbPath(), profile: null }, ...registeredOpencodeStores().map(([dbPath, profile]) => ({ path: dbPath, profile }))],
-      runAgent: async (command, args) => {
-        if (!proc.whichBin(command)) throw Object.assign(new Error("not installed"), { code: "ENOENT" });
-        try {
-          const { stdout } = await proc.execFileAsync(command, args, { encoding: "utf-8", timeout: 30_000 });
-          return { code: 0, output: stdout };
-        } catch (err) {
-          return { code: typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : null, output: "" };
-        }
-      },
+      runAgent: (command, args) => runAgentCommand(command, args),
     },
     log: appendCleanupLog,
   };
