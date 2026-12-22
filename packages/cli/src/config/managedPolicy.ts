@@ -32,7 +32,7 @@ import {
 import { folderCovers } from "@codecast/shared/team/folderLists";
 import type { Config } from "./types.js";
 import { defaultConfigDir } from "./configDir.js";
-import { osUserName } from "../osUser.js";
+import { osUserName } from "../agentEnv.js";
 
 export type { RestrictionKey };
 

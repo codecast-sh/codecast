@@ -31,7 +31,7 @@ import {
   sharedHostSetupScript,
   userToolPath,
 } from "../browser/sharedHost.js";
-import { osUserName } from "../osUser.js";
+import { osUserName } from "../agentEnv.js";
 
 const OK = fmt.success(icons.check);
 

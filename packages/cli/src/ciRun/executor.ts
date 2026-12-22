@@ -14,7 +14,7 @@
 // the pool's macOS slot exists.
 
 import { spawn, spawnSync } from "../proc.js";
-import { osUserName } from "../osUser.js";
+import { osUserName } from "../agentEnv.js";
 import { closeSync, createWriteStream, existsSync, openSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
