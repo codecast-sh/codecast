@@ -214,7 +214,8 @@ Object.assign(PROBES, {
   anyParameter: `${HEAD}const show = (u: any) => u;\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn show(user);\n} });\n`,
   anyParameterSpread: `${HEAD}const copy = (u: any) => ({ ...u });\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn copy(user);\n} });\n`,
   anyParameterStore: `${HEAD}declare const sink: any;\nconst keep = (u: any) => { sink.push(u); return 1; };\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => {\nconst user = await ctx.db.get(args.id);\nreturn keep(user);\n} });\n`,
-  idField: fn('const scope = { who: await ctx.db.get(args.id), n: 1 };\nreturn makeThing({ id: scope._id });'),
+  idField: fn('const scope = { ...(args as any), who: await ctx.db.get(args.id) };\nreturn makeThing({ id: scope._id });'),
+  idFieldRow: fn('const scope = { ...(args as any), who: await ctx.db.get(args.id) };\nreturn makeThing({ id: scope.who });'),
   indexedType: fn('const tell = async (from: Doc<"users">["_id"]) => { await enqueueIt(from); };\nawait tell(args.id as any);\nreturn 1;'),
   indexedTypeRow: fn('const tell = async (from: Doc<"users">) => { await enqueueIt(from); };\nawait tell(await ctx.db.get(args.id) as any);\nreturn 1;'),
   destructuredScalar: fn('const scope = { people: await ctx.db.query("users").collect(), ids: [1] };\nconst { ids } = scope;\nreturn makeThing({ ids });'),
@@ -242,6 +243,8 @@ Object.assign(PROBES, {
   noHandlerKeyOther: `${HEAD}export const f = query(async (ctx) => await ctx.db.query("tasks").collect());\n`,
   nsTarget: `${HEAD}export const loadUser = async (ctx: any, id: Id<"users">) => await ctx.db.get(id);\nexport const loadTask = async (ctx: any, id: Id<"tasks">) => await ctx.db.get(id);\n`,
   nsCall: `${HEAD}import * as Users from "./nsTarget.probe";\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => await Users.loadUser(ctx, args.id) });\n`,
+  reTarget: `export { loadUser } from "./nsTarget.probe";\n`,
+  reCall: `${HEAD}import { loadUser } from "./reTarget.probe";\nexport const f = query({ args: { id: v.id("users") }, handler: async (ctx, args) => await loadUser(ctx, args.id) });\n`,
   nsCallOther: `${HEAD}import * as Users from "./nsTarget.probe";\nexport const f = query({ args: { id: v.id("tasks") }, handler: async (ctx, args) => await Users.loadTask(ctx, args.id) });\n`,
 });
 
@@ -471,6 +474,7 @@ test("a users row into a call the scan cannot follow is unresolved, and a call i
 test("an id is no row, a type that indexes a row is no row, and a held member and a helper's declared type say what they are", () => {
   // The id of a holder's row is an id: it goes into a call without making the call a row's.
   expect(kinds("idField")).toEqual([]);
+  expect(kinds("idFieldRow")).toEqual(["unresolved"]);
   // Doc<"users">["_id"] is one field of a row. A parameter typed as the row itself is a row.
   expect(kinds("indexedType")).toEqual([]);
   expect(kinds("indexedTypeRow")).toEqual(["unresolved"]);
@@ -498,4 +502,5 @@ test("a concat, allSettled, an alias of ctx.db, a registration without handler a
   expect(kinds("noHandlerKeyOther")).toEqual([]);
   expect(kinds("nsCall")).toEqual(["return"]);
   expect(kinds("nsCallOther")).toEqual([]);
+  expect(kinds("reCall")).toEqual(["return"]);
 });
