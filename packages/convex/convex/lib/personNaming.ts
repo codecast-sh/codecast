@@ -297,6 +297,21 @@ export function personNamer(ctx: { db: any }, userId: unknown): Namer {
   };
 }
 
+/** A person's `name` column as this reader may read it (`nameColumnFor` when the caller already holds the viewer): the stored name as it is, unless it is an address (it holds an @, or
+ *  spells an odd local part of a person who hides theirs), which reads as the namer says: the person's own to themselves,
+ *  else their GitHub login, else "Teammate", and the address itself only where `emailFor` allows. A row with no name keeps
+ *  none, so a client's own fallback still runs. This is the one projection of a user row's `name` into an answer, so
+ *  nothing reads it raw; an ordinary name costs no read. */
+export function nameColumnFor(person: PersonRow, viewer: EmailViewer): string | undefined {
+  const name = person?.name;
+  return name && nameIsOwnAddress(person, name.trim()) ? personNameFor(person, viewer) : name ?? undefined;
+}
+
+export async function nameColumn(namer: Namer, person: PersonRow): Promise<string | undefined> {
+  const name = person?.name;
+  return name && nameIsOwnAddress(person, name.trim()) ? namer.name(person) : name ?? undefined;
+}
+
 const namersByRequest = new WeakMap<object, Map<string, Namer>>();
 
 /** `personNamer`, kept for the request (one per `ctx.db` and reader), so a query that names people in several
