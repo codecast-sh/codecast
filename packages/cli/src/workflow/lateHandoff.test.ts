@@ -86,7 +86,7 @@ describe("workflow/runner (a builder's handoff lands after its turn ends)", () =
         if (reads === jumpAt) jump(jumpMs);
         if (reads === handoffAt) task = { ...task, status: "in_review", execution_status: handoffStatus, verification_evidence: "cannot build: x" };
         // The hand ended its turn on a backgrounded check: live, needs input, nothing pinned.
-        return reply({ sessions: [{ id: "conv_hand", work_state: "needs_input", is_live: true, message_count: 40, ...(limitReads(reads) ? { blocked_on: "limit" } : {}) }] });
+        return reply({ sessions: [{ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 40, ...(limitReads(reads) ? { blocked_on: "limit" } : {}) }] });
       }
       // Asked for its handoff, the hand pins dormant on its check.
       if (route === "/cli/messages/send") pinned = { state: "Waiting on the project check", status: "dormant" };
