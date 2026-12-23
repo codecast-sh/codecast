@@ -43,7 +43,7 @@ import { admitRoleRun } from "./lib/lineLoad";
 import { notStarted, unfitWords } from "./lineRefusal";
 import { checkoutOriginOf, flowAgents } from "./lib/linePlacement";
 import { flowRepository } from "./lib/flowRoute";
-import { agentDisplayName, deviceDisplayName, normalizeGitOrigin } from "@codecast/shared/contracts";
+import { normalizeGitOrigin } from "@codecast/shared/contracts";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName, placeRunOnDevice } from "./lib/runDevicePlace";
 import { navPromptField } from "./userMessagesFilter";
