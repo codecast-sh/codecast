@@ -36,7 +36,7 @@ function hasUtf16(bytes: Uint8Array, word: string): boolean {
 export type OpenedZip = {
   /** The parts the caller asked for, in directory order. */
   names: string[];
-  /** Whether the zip lists a part of this name (whatever the caller asked for). */
+  /** Whether the zip lists a part of this name that the caller asked for (`want`) or left to read one by one (`lazy`); any other part is not listed. */
   has: (name: string) => boolean;
   /** Inflates one part. `max` bounds it further than the limits do; a part claiming more than that is refused before a byte inflates. */
   read: (name: string, max?: number) => Promise<Uint8Array | undefined>;
