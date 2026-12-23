@@ -97,11 +97,14 @@ export function isIdleResumeOptionRow(line: string, label = MACHINE_WAKE_IDLE_RE
   return line.replace(/^\s*[❯›>]?\s*/, "").replace(/^\d+[.)]\s*/, "").split(/\s{3,}/)[0].trim() === label;
 }
 
+// Codex's "Update available" menu, matched on its three option rows and a footer
+// that says what Enter does. The rows held from 0.147 to 0.169; the footer went
+// from "Press enter to continue" to "enter continue · esc skip" (ct-117244).
 export function isCodexUpdateDialog(text: string): boolean {
   return /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Update now\b/im.test(text)
     && /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Skip[^\S\n]*$/im.test(text)
     && /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Skip until next version[^\S\n]*$/im.test(text)
-    && /Press enter to continue/i.test(text);
+    && /\benter (?:to )?continue\b/i.test(text);
 }
 
 // Grok 1.0.30 first-launch folder-trust dialog, verified against a live pane in
@@ -512,7 +515,7 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   if (isResumeCwdPicker(region)) return "cwd_picker";
   const regionLines = region.split("\n");
   const numberedCursorRow = regionLines.some((line, i) => /^\s*[›❯>]\s*\d+[.)]\s/.test(line) && !isComposerRow(regionLines, i));
-  if (numberedCursorRow && /Press enter to continue|Update available!/i.test(region)) {
+  if (numberedCursorRow && (isCodexUpdateDialog(region) || /Press enter to continue|Update available!/i.test(region))) {
     return "update_menu";
   }
   // An unnumbered select dialog draws its highlight with the same ❯ glyph, so
