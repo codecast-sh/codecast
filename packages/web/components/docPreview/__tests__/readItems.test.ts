@@ -7,15 +7,18 @@ import { readFileSync } from "node:fs";
 import {
   DOC_PREVIEW_MAX_BLOCKS,
   DOC_PREVIEW_MAX_CELLS,
+  DOC_PREVIEW_MAX_CHARS,
   DOC_PREVIEW_MAX_COLS,
   DOC_PREVIEW_MAX_IMAGE_USES,
+  DOC_PREVIEW_MAX_PARA_CHARS,
   DOC_PREVIEW_MAX_PARA_ITEMS,
+  DOC_PREVIEW_MAX_PARA_LINES,
   DOC_PREVIEW_MAX_RUNS,
   DOC_PREVIEW_MAX_TAG_CHARS,
 } from "../limits";
 import type { Block, DocPreviewData, Inline } from "../model";
 import { parseDocPreview } from "../parse";
-import { docxOf, imageRel, p, picture, pngOf, r, tbl, tc, tr, type DocxParts } from "./docxFixture";
+import { docxOf, imageRel, linkRel, p, picture, pngOf, pp, r, tbl, tc, tr, type DocxParts } from "./docxFixture";
 
 setDefaultTimeout(120_000);
 const read = (body: string, extra?: DocxParts): Promise<DocPreviewData> => parseDocPreview(docxOf(body, extra), "a.docx");
@@ -96,6 +99,120 @@ describe("every way an inline item gets into a paragraph", () => {
   });
 });
 
+/** What a read kept of text: the most characters and line breaks any paragraph holds, and the characters of the whole. */
+function textTally(blocks: Block[], t = { chars: 0, widest: 0, lines: 0, longest: 0 }) {
+  for (const b of blocks) {
+    if (b.k === "p") {
+      let chars = 0;
+      let lines = 0;
+      for (const i of b.runs) {
+        if (i.k === "t") {
+          chars += i.text.length;
+          lines += i.text.split("\n").length - 1;
+        }
+      }
+      t.chars += chars;
+      t.widest = Math.max(t.widest, chars);
+      t.longest = Math.max(t.longest, lines);
+      t.lines += lines;
+    } else if (b.k === "table") for (const row of b.rows) for (const c of row.cells) textTally(c.blocks, t);
+    else if (b.k === "box") textTally(b.blocks, t);
+  }
+  return t;
+}
+
+describe("every way characters get into a paragraph", () => {
+  const run = (inner: string) => `<w:r>${inner}</w:r>`;
+  const big = DOC_PREVIEW_MAX_PARA_CHARS * 2;
+  const SOURCES: Array<[string, () => string]> = [
+    // A paragraph of nothing but breaks shows nothing and is dropped, so each of these starts with a word.
+    ["w:br", () => p(r("x") + run("<w:br/>".repeat(2_000_000)))],
+    ["w:cr", () => p(r("x") + run("<w:cr/>".repeat(2_000_000)))],
+    ["w:tab", () => p(r("x") + run("<w:tab/>".repeat(big)))],
+    ["w:ptab", () => p(r("x") + run("<w:ptab/>".repeat(big)))],
+    ["w:noBreakHyphen", () => p(r("x") + run("<w:noBreakHyphen/>".repeat(big)))],
+    ["w:sym", () => p(r("x") + run('<w:sym w:font="Wingdings" w:char="F0FC"/>'.repeat(DOC_PREVIEW_MAX_PARA_CHARS + 1_000)))],
+    ["runs of preserved line breaks", () => p(r("x") + Array.from({ length: 25 }, () => r("\n".repeat(199_000))).join(""))],
+    ["runs of plain text", () => p(Array.from({ length: 25 }, () => r("x".repeat(199_000))).join(""))],
+    ["text in a field result", () => p(`<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>${Array.from({ length: 25 }, () => r("y".repeat(199_000))).join("")}`)],
+    ["ruby", () => p(run(`<w:ruby><w:rubyBase>${r("b".repeat(199_000))}</w:rubyBase><w:rt>${r("r".repeat(199_000))}</w:rt></w:ruby>`.repeat(25)))],
+  ];
+  for (const [name, body] of SOURCES) {
+    test(`${name}: one paragraph keeps no more than it may, and the read says it was cut`, async () => {
+      const data = await read(body());
+      const t = textTally(data.blocks);
+      expect(t.widest).toBeLessThanOrEqual(DOC_PREVIEW_MAX_PARA_CHARS);
+      expect(t.longest).toBeLessThanOrEqual(DOC_PREVIEW_MAX_PARA_LINES);
+      expect(t.widest).toBeGreaterThan(0);
+      expect(data.cut).toBe(true);
+    });
+  }
+
+  test("line breaks stop at the lines a paragraph may hold, before its characters run out", async () => {
+    const data = await read(p(r("x") + run("<w:br/>".repeat(DOC_PREVIEW_MAX_PARA_LINES + 500))) + p(r("x\n".repeat(DOC_PREVIEW_MAX_PARA_LINES + 500))));
+    const t = textTally(data.blocks);
+    expect(t.longest).toBe(DOC_PREVIEW_MAX_PARA_LINES);
+    expect(data.cut).toBe(true);
+  });
+
+  test("a page break starts a paragraph of its own: what came before is not counted against it", async () => {
+    // Three runs of 100,000 (a run is cut at 200,000): 300,000 on each side of the break, more than the paragraph may hold in all.
+    const half = r("x".repeat(100_000)).repeat(3);
+    const lines = r("a\n".repeat(DOC_PREVIEW_MAX_PARA_LINES * 0.6));
+    const data = await read(p(half + run('<w:br w:type="page"/>') + half) + p(lines + run('<w:br w:type="page"/>') + lines));
+    expect(data.cut).toBe(false);
+  });
+
+  test("paragraphs that each keep what one may still stop at the characters of the document", async () => {
+    const line = r("z".repeat(199_000));
+    const para = p(line.repeat(Math.floor(DOC_PREVIEW_MAX_PARA_CHARS / 199_000)));
+    const data = await read(para.repeat(Math.ceil(DOC_PREVIEW_MAX_CHARS / DOC_PREVIEW_MAX_PARA_CHARS) + 3));
+    expect(textTally(data.blocks).chars).toBeLessThanOrEqual(DOC_PREVIEW_MAX_CHARS);
+    expect(data.cut).toBe(true);
+  });
+
+  test("a long ordinary paragraph of plain text, and an ordinary one with many lines, stay whole", async () => {
+    const text = "An ordinary sentence of plain text. ".repeat(2_700);
+    const lined = Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n");
+    const data = await read(p(r(text).repeat(5)) + p(r(lined)));
+    expect(textTally(data.blocks).chars).toBe(text.length * 5 + lined.length);
+    expect(data.cut).toBe(false);
+  });
+
+  test("text a cap cut ends on a whole character, never half of a surrogate pair", async () => {
+    // One letter first, so that the cap falls between the two halves of a pair.
+    const pairs = (n: number) => "\u{1F600}".repeat(n);
+    const data = await read(p(r("a" + pairs(99_999)) + r(pairs(100_000)) + r(pairs(100_000))));
+    const text = (data.blocks[0] as Extract<Block, { k: "p" }>).runs.map((i) => (i.k === "t" ? i.text : "")).join("");
+    expect(text.length).toBeLessThanOrEqual(DOC_PREVIEW_MAX_PARA_CHARS);
+    expect(text.replaceAll("\u{1F600}", "")).toBe("a");
+    expect(text.length).toBe(DOC_PREVIEW_MAX_PARA_CHARS - 1);
+  });
+
+  test("the alt text of a picture, a link's address and a list's label are spent as characters too", async () => {
+    const alt = "a".repeat(499);
+    const place = `<w:r><w:drawing><wp:docPr id="1" name="x" descr="${alt}"/>${'<a:blip r:embed="nope"/>'.repeat(DOC_PREVIEW_MAX_PARA_ITEMS)}</w:drawing></w:r>`;
+    const pictures = await read(p(place).repeat(Math.ceil(DOC_PREVIEW_MAX_CHARS / (alt.length * DOC_PREVIEW_MAX_PARA_ITEMS)) + 3));
+    const alts = pictures.blocks.flatMap((b) => (b.k === "p" ? b.runs : [])).reduce((n, i) => n + (i.k === "ph" ? (i.alt?.length ?? 0) : 0), 0);
+    expect(alts).toBeLessThanOrEqual(DOC_PREVIEW_MAX_CHARS);
+    expect(pictures.cut).toBe(true);
+
+    const href = `https://example.com/${"h".repeat(2_000)}`;
+    const alternating = "<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r>".repeat(DOC_PREVIEW_MAX_PARA_ITEMS / 2);
+    const links = await read(`<w:p><w:hyperlink r:id="rL">${alternating}</w:hyperlink></w:p>`.repeat(Math.ceil(DOC_PREVIEW_MAX_CHARS / (2_000 * DOC_PREVIEW_MAX_PARA_ITEMS)) + 3), { rels: linkRel("rL", href) });
+    const hrefs = links.blocks.flatMap((b) => (b.k === "p" ? b.runs : [])).reduce((n, i) => n + (i.k === "t" ? (i.href?.length ?? 0) : 0), 0);
+    expect(hrefs).toBeLessThanOrEqual(DOC_PREVIEW_MAX_CHARS);
+    expect(links.cut).toBe(true);
+
+    const numbering = `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="${"%1.".repeat(21)}"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`;
+    const item = pp('<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>', r("x"));
+    const labels = await read(item.repeat(49_000), { numbering });
+    const spent = labels.blocks.reduce((n, b) => n + (b.k === "p" ? (b.list?.label.length ?? 0) + b.runs.length : 0), 0);
+    expect(spent).toBeLessThanOrEqual(DOC_PREVIEW_MAX_CHARS + 49_000);
+    expect(labels.cut).toBe(true);
+  });
+});
+
 describe("every way a cell or a row gets into a table", () => {
   const cellRow = (cells: string) => tbl(tr(cells));
   const ROWS: Array<[string, () => string, (t: Tally) => number, number]> = [
@@ -131,9 +248,13 @@ describe("every way a cell or a row gets into a table", () => {
   });
 
   test("a cell that would pass the last column is cut short there, never dropped whole", async () => {
-    const data = await read(cellRow(tc(p(r("a")), '<w:gridSpan w:val="64"/>').repeat(15) + tc(p(r("b")), '<w:gridSpan w:val="64"/>')));
-    expect(tally(data.blocks).widest).toBe(DOC_PREVIEW_MAX_COLS);
+    const span = (text: string, n: number) => tc(p(r(text)), `<w:gridSpan w:val="${n}"/>`);
+    const data = await read(cellRow(span("a", 40) + span("b", 40) + span("c", 40)));
+    const row = (data.blocks[0] as Extract<Block, { k: "table" }>).rows[0];
+    expect(row.cells.map((c) => c.span)).toEqual([40, 24]);
     expect(JSON.stringify(data)).toContain('"b"');
+    expect(JSON.stringify(data)).not.toContain('"c"');
+    expect(data.cut).toBe(true);
   });
 
   test("a row of the columns a table may have is a table, not cut", async () => {

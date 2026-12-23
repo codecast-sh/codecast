@@ -20,6 +20,8 @@ function emu(v: string | undefined): number | undefined {
 
 function addImage(st: St, embed: string | undefined, link: string | undefined, alt: string, w?: number, h?: number): void {
   const { ctx } = st;
+  // The alt text is an attribute of every place the picture is drawn: spent as text, once for each.
+  if (alt) ctx.spend(alt.length);
   const { part, linked } = ctx.imagePart(embed);
   if (linked || (!embed && link)) put(st, { k: "ph", what: "linked", ...(alt ? { alt } : {}) });
   else if (!part) put(st, { k: "ph", what: "image", ...(alt ? { alt } : {}) });

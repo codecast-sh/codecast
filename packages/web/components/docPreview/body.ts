@@ -14,6 +14,8 @@ import {
   DOC_PREVIEW_MAX_HREF,
   DOC_PREVIEW_MAX_INDENT_PX,
   DOC_PREVIEW_MAX_INSTR,
+  DOC_PREVIEW_MAX_PARA_CHARS,
+  DOC_PREVIEW_MAX_PARA_LINES,
   DOC_PREVIEW_MAX_ROWSPAN,
   DOC_PREVIEW_MAX_RUN_CHARS,
   DOC_PREVIEW_MAX_SPAN,
@@ -41,6 +43,9 @@ export type St = {
   d: Depth;
   /** Something a person sees is in the paragraph (text that is not blank, an image, a mark): a page break before it takes nothing from the paragraph. */
   visible: boolean;
+  /** Characters and line breaks the paragraph has taken in through `addText`, against what one paragraph may hold. */
+  chars: number;
+  lines: number;
 };
 type RunState = { eff: RProps };
 type WalkResult = (typeof Walk)[keyof typeof Walk] | void;
@@ -156,6 +161,12 @@ function readRow(ctx: Ctx, sc: Scanner, rows: Row[], open: Array<Cell | undefine
       });
       return Walk.Done;
     }
+    if (name === "w:tc" && deleted) {
+      // A row a tracked change deleted is not read: what it holds is not shown, and only its field marks and the merges it
+      // starts count (a merge begun in a row that is gone is not one the next row continues).
+      col = readCell(ctx, sc, row, open, col, d, true);
+      return Walk.Done;
+    }
     if (name === "w:tc") {
       // A row past its columns is cut where it is: the cells that would come after it are not read.
       if (col >= DOC_PREVIEW_MAX_COLS) {
@@ -167,12 +178,11 @@ function readRow(ctx: Ctx, sc: Scanner, rows: Row[], open: Array<Cell | undefine
     }
     if (name === "w:sdt" || name === "w:sdtContent") return Walk.Into;
   });
-  // A row a tracked change deleted is not a row.
   if (!deleted) rows.push(row);
 }
 
 /** Reads one cell into `row` and returns the column after it. A cell that continues a merge from above is not a cell: it lengthens the one above. */
-function readCell(ctx: Ctx, sc: Scanner, row: Row, open: Array<Cell | undefined>, col: number, d: Depth): number {
+function readCell(ctx: Ctx, sc: Scanner, row: Row, open: Array<Cell | undefined>, col: number, d: Depth, dead = false): number {
   let span = 1;
   let merge: "restart" | "continue" | undefined;
   let fill: Cell["fill"];
@@ -189,15 +199,26 @@ function readCell(ctx: Ctx, sc: Scanner, row: Row, open: Array<Cell | undefined>
       });
       return Walk.Done;
     }
+    if (dead) {
+      fieldMarksOf(ctx, sc);
+      return Walk.Done;
+    }
     return blockChild(ctx, sc, name, blocks, d);
   });
   span = fit(ctx, col, span);
-  if (merge === "continue") {
+  if (dead) {
     ctx.spendCell();
-    const above = open[col];
-    if (above) above.rowSpan = Math.min(DOC_PREVIEW_MAX_ROWSPAN, (above.rowSpan ?? 1) + 1);
+    // A merge that a deleted row began is gone with it; one it only continues goes on through it.
+    if (merge !== "continue") for (let i = 0; i < span; i++) open[col + i] = undefined;
     return col + span;
   }
+  const above = merge === "continue" ? open[col] : undefined;
+  if (merge === "continue" && above) {
+    ctx.spendCell();
+    above.rowSpan = Math.min(DOC_PREVIEW_MAX_ROWSPAN, (above.rowSpan ?? 1) + 1);
+    return col + span;
+  }
+  // A continuation with nothing above it (the row that began the merge is gone, or never was) falls through: a cell of its own.
   const cell: Cell = { blocks };
   if (span > 1) cell.span = span;
   if (fill) cell.fill = fill;
@@ -212,7 +233,7 @@ function readCell(ctx: Ctx, sc: Scanner, row: Row, open: Array<Cell | undefined>
 const newPara = (like?: Para): Para => ({ k: "p", ...(like?.align ? { align: like.align } : {}), ...(like?.rtl ? { rtl: true as const } : {}), ...(like?.ind ? { ind: like.ind } : {}), runs: [] });
 
 function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
-  const st: St = { ctx, sc, out, para: newPara(), after: [], baseR: {}, d, visible: false };
+  const st: St = { ctx, sc, out, para: newPara(), after: [], baseR: {}, d, visible: false, chars: 0, lines: 0 };
   const direct: PProps = {};
   let begun = false;
   /** Once the paragraph's own properties are read (they come first), its style, heading level, list number and layout are known. */
@@ -232,10 +253,13 @@ function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
     // Counters move for every numbered paragraph, kept or not, as Word's do.
     const list = eff.numId ? ctx.numbering.next(eff.numId, eff.ilvl ?? 0) : undefined;
     // A numbered heading shows its number in its text, as Word does, and is not a list item.
+    // A label is a few characters at most (a level's text is cut at 64 and takes at most nine numbers), spent from the document's.
     if (list && level) {
-      if (list.label) ctx.inline(st.para.runs, { k: "t", text: `${list.label} ` });
+      if (list.label) addText(st, `${list.label} `, {});
+    } else if (list) {
+      ctx.spend(list.label.length);
+      st.para.list = list;
     }
-    else if (list) st.para.list = list;
     if (eff.align && eff.align !== "start") st.para.align = eff.align;
     if (eff.bidi) st.para.rtl = true;
     if (eff.ind && !list) {
@@ -296,6 +320,9 @@ function breakPage(st: St): void {
   st.ctx.spendBlock();
   st.out.push({ k: "pb" });
   st.para = newPara(st.para);
+  st.chars = 0;
+  st.lines = 0;
+  st.visible = false;
 }
 
 /** Reads the children of an open element inside a paragraph (a hyperlink, a field result). */
@@ -355,7 +382,10 @@ function contentChild(st: St, name: string): WalkResult {
 
 /** Steps over an element that is not shown, keeping the fields it opens and closes. */
 function fieldMarksIn(st: St): void {
-  const { sc, ctx } = st;
+  fieldMarksOf(st.ctx, st.sc);
+}
+
+function fieldMarksOf(ctx: Ctx, sc: Scanner): void {
   if (sc.empty) return;
   const target = sc.depth - 1;
   while (sc.depth > target) {
@@ -375,8 +405,44 @@ function readRunBody(st: St, rs: RunState): void {
 const same = (a: Inline & { k: "t" }, b: Inline & { k: "t" }) =>
   !a.rt && !b.rt && a.b === b.b && a.i === b.i && a.u === b.u && a.s === b.s && a.v === b.v && a.c === b.c && a.f === b.f && a.href === b.href;
 
+/**
+ * How much of `text` a paragraph may still take: at most `chars` characters and `lines` line breaks, never ending between
+ * the halves of a surrogate pair. One pass, and no more of the text than is kept.
+ */
+function clip(text: string, chars: number, lines: number): number {
+  if (chars <= 0) return 0;
+  let end = Math.min(text.length, chars);
+  for (let at = text.indexOf("\n"); at >= 0 && at < end; at = text.indexOf("\n", at + 1)) {
+    if (lines-- <= 0) {
+      end = at;
+      break;
+    }
+  }
+  const last = text.charCodeAt(end - 1);
+  return end < text.length && last >= 0xd800 && last <= 0xdbff ? end - 1 : end;
+}
+
+/**
+ * The one door every character of text goes through into a paragraph (a run's text, a tab, a break, a symbol, a label): it
+ * spends the document's characters and the paragraph's own characters and line breaks, so that no way of spelling text can
+ * be had for nothing. What does not fit is dropped, and the document says it was cut.
+ */
+function take(st: St, text: string): string {
+  const room = st.ctx.room();
+  const keep = clip(text, Math.min(room, DOC_PREVIEW_MAX_PARA_CHARS - st.chars), DOC_PREVIEW_MAX_PARA_LINES - st.lines);
+  if (keep < text.length) {
+    st.ctx.cut = true;
+    text = text.slice(0, keep);
+  }
+  st.chars += text.length;
+  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) st.lines++;
+  st.ctx.spendChars(text.length);
+  return text;
+}
+
 /** Adds text in the look `eff` gives it; a run in the look of the one before it joins it. */
-function addText(st: St, text: string, eff: RProps): void {
+function addText(st: St, raw: string, eff: RProps): void {
+  const text = raw && take(st, raw);
   if (!text) return;
   const item: Inline & { k: "t" } = { k: "t", text };
   const bold = eff.rtl && eff.bCs !== undefined ? eff.bCs : eff.b;
@@ -393,7 +459,11 @@ function addText(st: St, text: string, eff: RProps): void {
   if (/\S/.test(text)) st.visible = true;
   const last = st.para.runs[st.para.runs.length - 1];
   if (last?.k === "t" && same(last, item)) last.text += text;
-  else st.ctx.inline(st.para.runs, item);
+  else {
+    // An address is an attribute of every item that carries it, so it is spent as text once for each item.
+    if (href) st.ctx.spendChars(href.length);
+    st.ctx.inline(st.para.runs, item);
+  }
 }
 
 /** What XML counts as white space; the Unicode spaces (no-break, ideographic) are text. */
@@ -408,21 +478,16 @@ function trimXml(s: string): string {
 
 /**
  * The text a run holds, cut before it is unescaped (a run can spend 240 KB on 47 MB of `&lt;`) and within what
- * the document may still keep. A cut run says so in the footer.
+ * one run and the document may still keep. A cut run says so in the footer. It spends nothing: `addText` does.
  */
 function keep(ctx: Ctx, raw: string): string {
   const room = Math.min(DOC_PREVIEW_MAX_RUN_CHARS, ctx.room());
   const text = unescapeUpTo(raw, room + 1);
   // `unescapeUpTo` reads ten raw characters for each it keeps; a text longer than that was cut before it was read.
-  if (text.length <= room && raw.length <= (room + 1) * 10) {
-    ctx.spendChars(text.length);
-    return text;
-  }
+  if (text.length <= room && raw.length <= (room + 1) * 10) return text;
   ctx.cut = true;
   const last = text.charCodeAt(room - 1);
-  const kept = text.slice(0, last >= 0xd800 && last <= 0xdbff ? room - 1 : room);
-  ctx.spendChars(kept.length);
-  return kept;
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? room - 1 : room);
 }
 
 /** A field's begin, separate and end marks: the instruction is never shown, the result is. */

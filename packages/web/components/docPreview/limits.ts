@@ -25,13 +25,20 @@ export const DOC_PREVIEW_MAX_CHARS = 5_000_000;
  * `Ctx.inline`), table cells and rows kept (through `Ctx.cell` and `Ctx.spendCell`), and the items one paragraph may hold.
  * The item numbers are what a page can draw, measured in Chromium: one paragraph of 5,000 items is a 50 ms task and of 20,000
  * a 120 ms one (a paragraph is drawn whole), and a document of 100,000 items draws in the pieces the page draws everything in,
- * in about 5 s and under 1 GB, where 400,000 took 21 s and 2.4 GB. A real document holds a tenth of either.
+ * in about 2 s and under 1 GB, where 400,000 took 21 s and 2.4 GB. A real document holds a tenth of either.
  */
 export const DOC_PREVIEW_MAX_RUNS = 100_000;
 export const DOC_PREVIEW_MAX_CELLS = 30_000;
 export const DOC_PREVIEW_MAX_PARA_ITEMS = 5_000;
-/** Columns a row may span in all, however many cells and spans it says: a row of 29,000 cells of 64 columns is a table the page could not lay out. */
-export const DOC_PREVIEW_MAX_COLS = 1_000;
+/**
+ * Characters and line breaks one paragraph may hold (a paragraph is drawn whole): every character goes in through `addText`,
+ * which spends the document's characters and these. Measured in Chromium, a paragraph of 500,000 characters is a 60 ms task
+ * and one of 10,000 line breaks a 45 ms one; a plain paragraph of a few hundred thousand characters stays whole.
+ */
+export const DOC_PREVIEW_MAX_PARA_CHARS = 500_000;
+export const DOC_PREVIEW_MAX_PARA_LINES = 10_000;
+/** Columns a row may span in all (Word allows 63), however many cells and spans it says: a table of more is laid out again by every piece drawn after it, and 1,000 columns took 22 s where 64 took 2 s. */
+export const DOC_PREVIEW_MAX_COLS = 64;
 /** Text one run keeps; the rest is cut before it is unescaped. */
 export const DOC_PREVIEW_MAX_RUN_CHARS = 200_000;
 /** Footnotes and endnotes kept. */

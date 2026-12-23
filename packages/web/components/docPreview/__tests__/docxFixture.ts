@@ -68,12 +68,19 @@ export const gifOf = (w: number, h: number) => Uint8Array.from([0x47, 0x49, 0x46
 export const webpOf = (w: number, h: number) => Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58, 10, 0, 0, 0, 0, 0, 0, 0, (w - 1) & 255, ((w - 1) >> 8) & 255, ((w - 1) >> 16) & 255, (h - 1) & 255, ((h - 1) >> 8) & 255, ((h - 1) >> 16) & 255]);
 
 /** A GIF whose logical screen says one size and whose first frame another (a decoder allocates for the frame). */
-export const gifFramed = (screenW: number, screenH: number, frameW: number, frameH: number) =>
-  Uint8Array.from([...gifOf(screenW, screenH), 0x2c, 0, 0, 0, 0, frameW & 255, frameW >> 8, frameH & 255, frameH >> 8, 0, 2, 0]);
+export const gifFramed = (screenW: number, screenH: number, frameW: number, frameH: number, at: [number, number] = [0, 0], comments = 0) =>
+  Uint8Array.from([
+    ...gifOf(screenW, screenH),
+    // Empty comment extensions before the frame: a walk that gives up after some number of blocks never reaches it.
+    ...Array.from({ length: comments }, () => [0x21, 0xfe, 0]).flat(),
+    0x2c, at[0] & 255, at[0] >> 8, at[1] & 255, at[1] >> 8, frameW & 255, frameW >> 8, frameH & 255, frameH >> 8, 0, 2, 0,
+  ]);
 /** An animated WebP whose canvas says one size and whose frame (an `ANMF` chunk) another. */
-export const webpFramed = (canvasW: number, canvasH: number, frameW: number, frameH: number) => {
+export const webpFramed = (canvasW: number, canvasH: number, frameW: number, frameH: number, at: [number, number] = [0, 0], junk = 0) => {
   const le24 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255];
-  return Uint8Array.from([...webpOf(canvasW, canvasH), 0x41, 0x4e, 0x4d, 0x46, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...le24(frameW - 1), ...le24(frameH - 1), 0, 0, 0, 0]);
+  // A frame's offsets are stored halved; empty chunks before it are padding a bounded walk would give up in.
+  const padding = Array.from({ length: junk }, () => [0x4a, 0x55, 0x4e, 0x4b, 0, 0, 0, 0]).flat();
+  return Uint8Array.from([...webpOf(canvasW, canvasH), ...padding, 0x41, 0x4e, 0x4d, 0x46, 16, 0, 0, 0, ...le24(at[0] / 2), ...le24(at[1] / 2), ...le24(frameW - 1), ...le24(frameH - 1), 0, 0, 0, 0]);
 };
 
 /** The XML of an inline picture that points at a relationship. */

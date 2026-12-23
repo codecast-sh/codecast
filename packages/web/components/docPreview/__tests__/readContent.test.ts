@@ -2,7 +2,7 @@
 // Run: bun test components/docPreview/__tests__/readContent.test.ts
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { SheetFileError } from "../../sheets/xlsxZip";
-import { DOC_PREVIEW_MAX_SIDE_EVENTS, DOC_PREVIEW_ZIP } from "../limits";
+import { DOC_PREVIEW_MAX_CELLS, DOC_PREVIEW_MAX_COLS, DOC_PREVIEW_MAX_SIDE_EVENTS, DOC_PREVIEW_ZIP } from "../limits";
 import type { Block, DocPreviewData, Inline, Para } from "../model";
 import { parseDocPreview } from "../parse";
 import { paraStyle } from "../layout";
@@ -298,6 +298,75 @@ describe("how a part spells its names", () => {
   });
 });
 
+describe("a row a tracked change deleted", () => {
+  const dead = (...cells: string[]) => `<w:tr><w:trPr><w:del w:id="1"/></w:trPr>${cells.join("")}</w:tr>`;
+  const restart = '<w:vMerge w:val="restart"/>';
+  const cellsOf = (data: DocPreviewData) => (data.blocks[0] as Extract<Block, { k: "table" }>).rows.map((row) => row.cells.map((c) => `${text(c.blocks[0] as Para)}${c.rowSpan ? `^${c.rowSpan}` : ""}`));
+
+  test("does not lengthen the merge above it, so the rows after it keep their columns", async () => {
+    const data = await read(tbl(tr(tc(p(r("A")), restart), tc(p(r("1")))) + dead(tc(p(r("gone")), "<w:vMerge/>"), tc(p(r("2")))) + tr(tc(p(r("B"))), tc(p(r("3"))))));
+    expect(cellsOf(data)).toEqual([["A", "1"], ["B", "3"]]);
+  });
+
+  test("shows nothing of what it held, and a merge it began is not one the next row continues", async () => {
+    const data = await read(tbl(tr(tc(p(r("X")), restart), tc(p(r("x")))) + dead(tc(p(r("gone")), restart), tc(p(r("y")))) + tr(tc(p(r("kept")), "<w:vMerge/>"), tc(p(r("z"))))));
+    expect(cellsOf(data)).toEqual([["X", "x"], ["kept", "z"]]);
+    expect(JSON.stringify(data)).not.toContain("gone");
+  });
+
+  test("lets a merge go on through it", async () => {
+    const data = await read(tbl(tr(tc(p(r("A")), restart), tc(p(r("1")))) + dead(tc(p(r("gone")), "<w:vMerge/>"), tc(p(r("2")))) + tr(tc(p(), "<w:vMerge/>"), tc(p(r("3"))))));
+    expect(cellsOf(data)).toEqual([["A^2", "1"], ["3"]]);
+  });
+
+  test("spends its cells as the others do, so a table of deleted rows is cut", async () => {
+    const wide = dead(...Array.from({ length: DOC_PREVIEW_MAX_COLS }, () => tc(p())));
+    const data = await read(tbl(tr(tc(p(r("kept")))) + wide.repeat(Math.ceil(DOC_PREVIEW_MAX_CELLS / DOC_PREVIEW_MAX_COLS) + 50)));
+    expect(data.cut).toBe(true);
+  });
+
+  test("keeps the field marks in it, so a field that ends there ends", async () => {
+    const link = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK "https://example.com/" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>';
+    const data = await read(p(link + r("linked")) + `<w:tbl><w:tblPr/><w:tblGrid/>${dead(tc(p('<w:r><w:fldChar w:fldCharType="end"/></w:r>')))}</w:tbl>` + p(r("free")));
+    const free = items(data).find((i) => i.k === "t" && i.text === "free");
+    expect(free).toBeDefined();
+    expect((free as { href?: string }).href).toBeUndefined();
+  });
+});
+
+describe("a part that spells one namespace two ways", () => {
+  const MAIN = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+  test("reads both spellings of its names and of its attributes, and never replaces the prefix it binds right", async () => {
+    const body = `<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>first</w:t></w:r></w:p><ns0:p><ns0:pPr><ns0:jc ns0:val="center"/></ns0:pPr><ns0:r><ns0:t>second</ns0:t></ns0:r></ns0:p><w:p><w:pPr><w:jc ns0:val="center"/></w:pPr><w:r><w:t>mixed</w:t></w:r></w:p>`;
+    const xml = `<w:document xmlns:w="${MAIN}" xmlns:ns0="${MAIN}"><w:body>${body}</w:body></w:document>`;
+    const data = await parseDocPreview(docxWithBody(xml), "a.docx");
+    expect(paras(data).map((x) => [text(x), x.align])).toEqual([["first", "center"], ["second", "center"], ["mixed", "center"]]);
+  });
+});
+
+describe("numbering styles that point nowhere", () => {
+  test("are looked for once, however many paragraphs ask", async () => {
+    const { Numbering } = await import("../numbering");
+    const { Scanner } = await import("../xml");
+    const filler = Array.from({ length: 300 }, (_, i) => `<w:abstractNum w:abstractNumId="${i + 1}"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>`).join("");
+    const xml = `<w:numbering ${NS}><w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Nowhere"/></w:abstractNum>${filler}<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`;
+    const numbering = Numbering.read(new Scanner(xml, { left: 1_000_000 }));
+    let scans = 0;
+    const abstracts = (numbering as unknown as { abstracts: Map<number, unknown> }).abstracts;
+    const iterator = abstracts[Symbol.iterator].bind(abstracts);
+    abstracts[Symbol.iterator] = () => (scans++, iterator());
+    let resolutions = 0;
+    const target = numbering as unknown as { resolveDefinition: (id: number) => unknown };
+    const resolve = target.resolveDefinition.bind(numbering);
+    target.resolveDefinition = (id) => (resolutions++, resolve(id));
+    for (let i = 0; i < 2_000; i++) numbering.next(1, 0);
+    expect(scans).toBeLessThanOrEqual(1);
+    // A definition that resolves to nothing is remembered too.
+    expect(resolutions).toBe(1);
+  });
+});
+
 describe("small things", () => {
   test("a row a tracked change deleted is not a row", async () => {
     const data = await read(tbl(tr(tc(p(r("kept")))) + `<w:tr><w:trPr><w:del w:id="1"/></w:trPr>${tc(p(r("gone")))}</w:tr>`));
@@ -335,6 +404,18 @@ describe("the pixels of an image the browser will decode", () => {
     const ok = await with_(gifFramed(10, 10, 30, 20), "a.gif");
     expect(ok.what).toEqual(["img"]);
     expect(ok.data.images[0]).toMatchObject({ w: 30, h: 20 });
+  });
+
+  test("a frame is as far out as its offset and its size reach: a 1 by 1 frame at the far corner is a 20,000 by 20,000 picture", async () => {
+    expect((await with_(gifFramed(10, 10, 1, 1, [19_999, 19_999]), "a.gif")).what).toEqual(["tooLarge"]);
+    expect((await with_(gifFramed(10, 10, 1, 1, [100, 100]), "a.gif")).what).toEqual(["img"]);
+    expect((await with_(webpFramed(10, 10, 1, 1, [16_000, 16_000]), "a.webp")).what).toEqual(["tooLarge"]);
+    expect((await with_(webpFramed(10, 10, 1, 1, [100, 100]), "a.webp")).what).toEqual(["img"]);
+  });
+
+  test("a frame behind any number of empty blocks is found: the walk goes to the end of the bytes", async () => {
+    expect((await with_(gifFramed(10, 10, 20_000, 20_000, [0, 0], 5_000), "a.gif")).what).toEqual(["tooLarge"]);
+    expect((await with_(webpFramed(10, 10, 16_000, 16_000, [0, 0], 5_000), "a.webp")).what).toEqual(["tooLarge"]);
   });
 
   test("an animated WebP is as large as its largest frame, whatever its canvas says", async () => {

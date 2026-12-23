@@ -109,6 +109,11 @@ export class Ctx {
     return this.chars;
   }
   spendChars(n: number) { this.chars -= n; }
+  /** Spends characters that are not text (a list label, the alt text of an image, an address) and ends the read when none are left. */
+  spend(n: number): void {
+    this.chars -= n;
+    if (this.chars < 0) throw new Cut();
+  }
 
   /** Whether a nesting level may be entered: past the limit the element is stepped over. */
   enter(): boolean {
