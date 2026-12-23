@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { FINISH_CONFIRM_MS, TaskScheduler } from "./taskScheduler.js";
-import { paneChildren, runPaneFinished, runningTriggerRuns } from "./triggerPane.js";
+import { paneChildren, runAgentMayLive, runPaneFinished, runningTriggerRuns } from "./triggerPane.js";
 import type { SyncService } from "./syncService.js";
 import { strictStub } from "./test-helpers/strictStub.js";
 
@@ -224,6 +224,57 @@ describe("a run tmux lost while its agent runs", () => {
       expect(agent.signalCode).toBeNull();
     } finally {
       done();
+    }
+  });
+
+  // tr-1405 (2026-12-22): at a load near 1,000 pgrep listed no child of a live run's pane on two beats 125 s apart,
+  // so the confirmed reading killed the run mid-command. The pane here is a real process with no children.
+  it("does not end a run on two childless readings while its registered agent lives", async () => {
+    const { scheduler, calls, agent, exited, done } = await lostRun();
+    const tmux = await import("./tmux.js");
+    const { spawn } = await import("node:child_process");
+    const shell = spawn("/bin/sleep", ["60"], { stdio: "ignore" });
+    const pane = spyOn(tmux, "tmuxRunAsync").mockImplementation(async (args: string[]) => {
+      if (args[0] === "kill-session") calls.push("kill pane");
+      return { status: 0, stdout: args[0] === "list-panes" ? `${shell.pid}\n` : "", stderr: "" } as any;
+    });
+    const beat = async () => {
+      await scheduler.checkTaskCompletion("t1");
+      const entry = scheduler.running.get("t1");
+      if (entry?.finishedSeenAt) entry.finishedSeenAt -= FINISH_CONFIRM_MS;
+    };
+    try {
+      expect(await runPaneFinished("ct-claude-8hmb8e")).toBe(true);
+      await beat();
+      await beat();
+      expect(calls).toEqual([]);
+
+      agent.kill("SIGKILL");
+      await exited;
+      await beat();
+      await beat();
+      expect(calls).toEqual(["kill pane", "complete t1"]);
+    } finally {
+      pane.mockRestore();
+      shell.kill("SIGKILL");
+      done();
+    }
+  }, 60_000);
+
+  it("an existing claimed pid counts as the agent unless ps names another program there", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-claim-"));
+    const now = Date.now();
+    const claim = (pid: number) => fs.writeFileSync(path.join(dir, "u.json"), JSON.stringify({ pid, ts: Math.floor(now / 1000) }));
+    const live = (stdout: string) => runAgentMayLive("u", now, dir, async () => ({ stdout }));
+    try {
+      expect(await live("")).toBe(false);
+      claim(process.pid);
+      expect(await live("")).toBe(true);
+      expect(await live("   05:00 claude\n")).toBe(true);
+      expect(await live("   05:00 /usr/sbin/cupsd\n")).toBe(false);
+      expect(await runAgentMayLive("u", now, dir, async () => { throw new Error("ps timed out"); })).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
