@@ -7,7 +7,8 @@ import { applyUnattended } from "../unattended.js";
 import presenterBase from "./presenter.md" with { type: "text" };
 import { repoAddendum, withAddendum } from "../decideCheck.js";
 import { fenceForeignText, type AgentSubagentSpec } from "@codecast/shared/contracts";
-import { PRESENTER_SUBAGENT, subagentName, subagentNodesOf } from "./subagents";
+import { PRESENTER_SUBAGENT, subagentName } from "@codecast/shared/contracts/flowPool";
+import { subagentNodesOf } from "./subagents";
 
 // Expand $goal and context variables. Unfilled vars are removed (not left as $var).
 // `$scout.output` names a prior node's result (the runner stores every

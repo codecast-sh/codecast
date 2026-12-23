@@ -4,7 +4,7 @@
     python3 packages/evals/org-comms/weekly_checks.py [--days 7] [--skip-export]
 
 Run it after monitor.py, which leaves its exports in
-$CODECAST_EVALS_HOME/org-comms/export. It prints three counts and writes them
+$CODECAST_EVALS_HOME/org-comms/export. It prints four counts and writes them
 to runs/<today>/checks.json; it never prints message text from a DM.
 
 - DM cap (chat.ts enforceAgentPostQuota, lib/chatQuota.ts): every
@@ -13,6 +13,7 @@ to runs/<today>/checks.json; it never prints message text from a DM.
   the person's last line to the row's last count. Counts only.
 - Saw-guidance split: noise and idle labels from monitor.py's labels.json, by
   whether the sender's injection record carries `org: true`.
+- Cut starts: Claude Code session starts whose block was too long to be shown whole.
 - Exact repeats: the same <session-message> text into the same session more
   than once in the window, by sender kind, with the top three texts' openings.
 """
@@ -104,6 +105,25 @@ def guidance_split(run_dir, exp):
     return {"records_with_org": with_org, "split": {k: dict(v) for k, v in split.items()}}
 
 
+def cut_starts(exp, since_ms):
+    """Claude Code session starts in the window whose recorded block was past
+    what it shows whole: the agent got a 2KB preview, which ends in the roles
+    list before any of the guidance. The client comes from the lineage cache,
+    which holds sessions older than the window too (a resume rewrites an old
+    session's record). Other clients are counted apart, and so are sessions
+    older than the cache, as `unknown`."""
+    client = {r["_id"]: r.get("agent_type") for r in monitor.load_jsonl(os.path.join(monitor.HOME, "lineage.jsonl"))}
+    starts, cut = collections.Counter(), 0
+    for c, v in monitor.load_injections(os.path.join(exp, "injections.jsonl")).items():
+        # A record with `parts` says `org: false` for a cut block as well as an
+        # absent one; the part that carries the block being `over` tells them apart.
+        org_cut = any(p.get("over") and p.get("name") != "rest" for p in v.get("parts") or [])
+        if not (v.get("org") or org_cut) or (v.get("injected_at") or 0) < since_ms: continue
+        starts[client.get(c) or "unknown"] += 1
+        cut += client.get(c) == "claude_code" and not monitor.shown_whole(v, "claude_code")
+    return {"starts": starts.pop("claude_code", 0), "cut": cut, "other_clients": dict(starts)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=7)
@@ -113,12 +133,13 @@ def main():
     if not a.user: a.user = json.load(open(monitor.BASELINE)).get("user")
     exp = os.path.join(monitor.HOME, "export")
     if not a.skip_export:
-        monitor.convex_data("chat_agent_quota", 100000, os.path.join(exp, "chat_agent_quota.jsonl"))
-        monitor.convex_data("chat_channels", 100000, os.path.join(exp, "chat_channels.jsonl"))
-    since = (datetime.datetime.now() - datetime.timedelta(days=a.days)).timestamp() * 1000
+        monitor.convex_data("chat_agent_quota", 0, os.path.join(exp, "chat_agent_quota.jsonl"))
+        monitor.convex_data("chat_channels", 0, os.path.join(exp, "chat_channels.jsonl"))
+    # The message and session exports are monitor.py's, so the window is theirs.
+    since = monitor.export_since(exp, a.days)
     run_dir = os.path.join(monitor.HOME, "runs", datetime.date.today().isoformat())
     os.makedirs(run_dir, exist_ok=True)
-    out = {"dm_cap": dm_cap(exp, since), "repeats": repeats(exp, since, a.user), "guidance": guidance_split(run_dir, exp)}
+    out = {"dm_cap": dm_cap(exp, since), "repeats": repeats(exp, since, a.user), "guidance": guidance_split(run_dir, exp), "cut_starts": cut_starts(exp, since)}
     json.dump(out, open(os.path.join(run_dir, "checks.json"), "w"), indent=1)
     print(json.dumps(out, indent=1))
 

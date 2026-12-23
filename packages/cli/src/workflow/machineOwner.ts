@@ -11,7 +11,8 @@ export type MachineStop = {
   stopId: string;
   stopLabel: string;
   why: string;
-  taskId: string;
+  /** The problem the run stopped on; a run of none files the stop alone. */
+  taskId?: string;
   projectPath?: string;
   runUrl?: string;
 };
@@ -23,7 +24,7 @@ export const machineStopLabel = (flow: string, stopId: string): string => `machi
 export async function fileMachineStop(call: Call, stop: MachineStop): Promise<string | null> {
   const label = machineStopLabel(stop.flow, stop.stopId);
   const where = stop.projectPath ? { project_path: stop.projectPath } : {};
-  const said = `${stop.why}\n\nStopped ${stop.taskId}.${stop.runUrl ? ` Run: ${stop.runUrl}` : ""}`;
+  const said = `${stop.why}\n\n${stop.taskId ? `Stopped ${stop.taskId}.` : "The run is bound to no task."}${stop.runUrl ? ` Run: ${stop.runUrl}` : ""}`;
   const found = await call("/cli/work/list", { label, ...where });
   const rows: any[] | undefined = Array.isArray(found) ? found : found?.tasks;
   // With no answer to the lookup, an open task for this stop may exist unseen: write nothing rather than file a duplicate.
@@ -45,6 +46,6 @@ export async function fileMachineStop(call: Call, stop: MachineStop): Promise<st
     owned = made?.short_id;
   }
   if (!owned) return null;
-  await call("/cli/work/dep", { short_id: stop.taskId, blocked_by: owned });
+  if (stop.taskId) await call("/cli/work/dep", { short_id: stop.taskId, blocked_by: owned });
   return owned;
 }

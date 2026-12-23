@@ -393,6 +393,10 @@ export interface ResumeRow {
   /** The chosen option's own words, when a decision answered the gate (workflow_runs answeredOptionLabel). */
   gate_answer?: string | null;
   gate_decision_id?: string | null;
+  gate_choices?: Array<{ key: string; label: string; target?: string }> | null;
+  waiting_on_session?: { node_id: string } | null;
+  team_id?: string | null;
+  no_subject?: boolean | null;
   /** A trial run's card waiting at its gate (lineTrial.ts): asked of nobody, so no decision id, but asked all the same. */
   gate_card?: string | null;
   /** When a failed run was resumed at a station as a new attempt (`cast workflow resume`): visits count again from then. */
@@ -439,6 +443,8 @@ export interface ResumePoint {
   hands: Record<string, string>;
   /** A fanout's branches that finished green before its runner died: their outputs are in the checkpoint, so only the rest run again. */
   finished: string[];
+  /** When the fanout's round began, before its runner died: a verdict its branches wrote since then is this round's. */
+  round_started?: number;
   from: "checkpoint" | "row";
 }
 
@@ -524,6 +530,15 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
 
   if (newAttempt) clearVisits(visit_counts, context);
 
+  // The round a checkpoint taken inside the fanout stands in; one taken elsewhere holds nothing of a round to go on with.
+  // A new attempt starts a round of its own: the change may have been fixed since, and a verdict or a hand of the
+  // stopped attempt speaks for the code before that. What is not gone on with leaves the context too: the run saves a
+  // checkpoint before its next round begins, and a restart from that one would take the old round for its own.
+  const branchesOf = (id: string) => graph.edges.filter((e) => e.from === id).map((e) => e.to);
+  const round = node.type === "parallel_fanout" && atCheckpoint?.started && !newAttempt ? atCheckpoint.context : null;
+  for (const n of graph.nodes.values()) if (n.type === "parallel_fanout" && !(round && n.id === nodeId)) for (const key of ["finished", "started_at"]) delete context[`${n.id}.${key}`];
+  if (newAttempt && node.type === "parallel_fanout") for (const id of branchesOf(nodeId)) for (const key of ["session_id", "conversation_id"]) delete context[`${id}.${key}`];
+
   const asked = !routedOn && row.gate_node_id === nodeId;
   // A gate asked again on a graph that has grown stations before it since the
   // run passed there (a lost card picked up on the graph file as it is now):
@@ -533,14 +548,15 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
   const gate = node.type === "human"
     ? { node_id: nodeId, response: asked && row.gate_response ? withOptionWords(row.gate_response, row.gate_answer) : null, open: asked && row.status === "paused" && (!!row.gate_decision_id || !!row.gate_card) }
     : null;
-  const finished = node.type === "parallel_fanout" && atCheckpoint?.started ? (atCheckpoint.context[`${nodeId}.finished`] ?? "").split(" ").filter(Boolean) : [];
-  const stations = node.type === "parallel_fanout" ? graph.edges.filter((e) => e.from === nodeId).map((e) => e.to).filter((id) => !finished.includes(id)) : [nodeId];
+  const finished = (round?.[`${nodeId}.finished`] ?? "").split(" ").filter(Boolean);
+  const round_started = Number(round?.[`${nodeId}.started_at`]) || undefined;
+  const stations = node.type === "parallel_fanout" ? (newAttempt ? [] : branchesOf(nodeId)).filter((id) => !finished.includes(id)) : [nodeId];
   const hands: Record<string, string> = {};
   for (const id of stations) {
     const hand = atCheckpoint?.context[`${id}.conversation_id`];
     if (hand && graph.nodes.get(id)?.backend === "session") hands[id] = hand;
   }
-  return { node_id: nodeId, visit_counts, completed, node_outcomes, context, gate, hands, finished, from: atCheckpoint ? "checkpoint" : "row" };
+  return { node_id: nodeId, visit_counts, completed, node_outcomes, context, gate, hands, finished, ...(round_started ? { round_started } : {}), from: atCheckpoint ? "checkpoint" : "row" };
 }
 
 /** The fanout `nodeId` is a branch of, or null. */

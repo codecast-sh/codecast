@@ -29,12 +29,13 @@ import { spawnSync } from "../proc.js";
 import { tmuxRun } from "../tmux.js";
 import { paneOwnerId } from "../tmuxRoute.js";
 import {
-  baseSessionKey, engineHome, ownerOfSessionKey, engineSession, engineSessionKey, engineStateDir, findEngine, isPaneSession, isRealSession, managedPort, runEngine,
+  routedTab, baseSessionKey, engineHome, ownerOfSessionKey, engineSession, engineSessionKey, engineStateDir, findEngine, isPaneSession, isRealSession, managedPort, runEngine,
   type EngineOptions,
 } from "./engine.js";
 import { CdpConnection, readCdpJson, type CdpEndpoint } from "./cdp.js";
 import { authorizesTeardown, type LivenessVerdict } from "@codecast/shared/contracts";
-import { bridgeEndpointIfConfigured, engineBrowserFor } from "./bridge/real.js";
+import { bridgeEndpoint } from "./bridge/host.js";
+import { routedBridge, bridgeEndpointIfConfigured, engineBrowserFor } from "./bridge/real.js";
 import { defaultConfigDir } from "../config/configDir.js";
 
 /** How long a browser whose owner is `unverifiable` may sit untouched. */
@@ -294,6 +295,10 @@ export function sessionTarget(key: string, stateDir = engineStateDir()): Session
  * "the tab this session drives" is a list to try, not one file.
  */
 export function sessionPinnedTabs(candidates: string[], stateDir = engineStateDir()): string[] {
+  return [...new Set(sessionPins(candidates, stateDir).map(pin => pin.targetId))];
+}
+
+export function sessionPins(candidates: string[], stateDir = engineStateDir()): Array<SessionTarget & { key: string }> {
   const owners = new Set(candidates.map(engineSessionKey));
   let names: string[];
   try {
@@ -301,15 +306,15 @@ export function sessionPinnedTabs(candidates: string[], stateDir = engineStateDi
   } catch {
     return [];
   }
-  const pins: SessionTarget[] = [];
+  const pins: Array<SessionTarget & { key: string }> = [];
   for (const name of names) {
     if (!name.endsWith(".target")) continue;
     const key = name.slice(0, -".target".length);
     if (!owners.has(ownerOfSessionKey(key))) continue;
     const pin = sessionTarget(key, stateDir);
-    if (pin) pins.push(pin);
+    if (pin) pins.push({ ...pin, key });
   }
-  return [...new Set(pins.sort((a, b) => b.mtimeMs - a.mtimeMs).map((pin) => pin.targetId))];
+  return pins.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
 export function sessionTargetId(key: string, stateDir = engineStateDir()): string | null {
@@ -325,6 +330,13 @@ export async function sessionEndpoint(key: string): Promise<CdpEndpoint | null> 
   // A pane's view is the human's, in the desktop app: nothing here may close
   // it by target id, so a pane session has no endpoint to close on.
   if (isPaneSession(key)) return null;
+  if (routedTab(key) && isRealSession(key)) {
+    try {
+      return bridgeEndpoint(await routedBridge(key), key);
+    } catch {
+      return null;
+    }
+  }
   return isRealSession(key) ? bridgeEndpointIfConfigured() : managedPort();
 }
 
@@ -491,7 +503,18 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
   const live = opts.live ?? scanLiveOwners();
   const close = opts.closeSession ?? closeSessionTab;
 
+  const killSurvivor = (s: EngineSessionInfo) => {
+    if (!s.pid || !isAlive(s.pid)) return;
+    try {
+      process.kill(s.pid, "SIGKILL");
+      report.killed++;
+    } catch {
+      /* already gone */
+    }
+  };
+
   const gone = new Set<string>();
+  const offline = new Set<string>();
   for (const s of sessions) {
     // The caller's own session, in BOTH modes: its real and clone twins are
     // one agent under two keys (engine.ts), and `stop` in one mode must not
@@ -505,7 +528,18 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
     }
     // A tab the human kept (keptTab) outlives its session: only the daemon goes.
     const target = sessionTargetId(s.key, stateDir);
-    if (target && (await keptTab(s.key, target, await sessionEndpoint(s.key)))) {
+    const endpoint = target ? await sessionEndpoint(s.key) : null;
+    // Its machine is offline: the daemon goes now, and the binding stays so a
+    // pass after the machine is back can close the tab.
+    if (target && routedTab(s.key) && !endpoint) {
+      if (s.running) {
+        detachSessionDaemon(s.key);
+        killSurvivor(s);
+      }
+      offline.add(s.key);
+      continue;
+    }
+    if (target && (await keptTab(s.key, target, endpoint))) {
       if (s.running) detachSessionDaemon(s.key);
       gone.add(s.key);
       continue;
@@ -513,34 +547,27 @@ export async function reapEngineOrphans(opts: ReapOptions = {}): Promise<ReapRep
     if (s.running) {
       await close(s.key);
       report.closed.push(s.key);
-      if (s.pid && isAlive(s.pid)) {
-        try {
-          process.kill(s.pid, "SIGKILL");
-          report.killed++;
-        } catch {
-          /* already gone */
-        }
-      }
+      killSurvivor(s);
     } else {
       // The daemon died but its tab may still be open in the shared browser.
       // Counted like any other close: a tab that vanished from the human's
       // Chrome must show up in the summary the caller prints.
-      if (target && (await closeTargetLater(target, await sessionEndpoint(s.key)))) report.closed.push(s.key);
+      if (target && (await closeTargetLater(target, endpoint))) report.closed.push(s.key);
     }
     gone.add(s.key);
   }
 
-  // Daemon files for sessions that are gone.
-  for (const key of gone) {
+  // Daemon files for sessions that are gone, all but the binding of an offline one.
+  for (const key of [...gone, ...offline]) {
     let names: string[] = [];
     try {
-      names = fs.readdirSync(stateDir).filter((n) => n.startsWith(`${key}.`));
+      names = fs.readdirSync(stateDir).filter((n) => n.startsWith(`${key}.`) && !(offline.has(key) && n === `${key}.target`));
     } catch {
       /* raced */
     }
     for (const n of names) fs.rmSync(path.join(stateDir, n), { force: true });
     fs.rmSync(path.join(engineHome(), "sessions", key), { recursive: true, force: true });
-    report.cleaned.push(key);
+    if (gone.has(key)) report.cleaned.push(key);
   }
 
   // Whole-profile copies that older engine runs left in the tmp dir (2.4G

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/priorities";
 import fs from "fs";
 import os from "os";
@@ -9,6 +9,7 @@ import {
   runStableContextServed,
   refreshStableCache,
   warmStableCaches,
+  writeStableBlock,
   whereForNewSession,
   prioritiesContextOf,
   STABLE_CONTEXT_BUDGET,
@@ -24,6 +25,7 @@ import {
   STABLE_FEED_HOOK,
 } from "./stableContext";
 import { codecastDirFollowsHome } from "./test-helpers/codecastDir.js";
+import { stableHooks } from "./test-helpers/stableHooks.js";
 
 codecastDirFollowsHome();
 const originalFetch = globalThis.fetch;
@@ -172,6 +174,76 @@ describe("stable-context at session start", () => {
   }) as typeof fetch;
   const scratch = () => (scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "stable-cache-")));
 
+  test("identical refreshes and launches leave every published file in place", async () => {
+    const cacheDir = scratch();
+    globalThis.fetch = serve();
+    const opts = { mode: "team" as const, global: false, cwd: "/repo", session: "jx7example", cacheDir };
+    await refreshStableCache(config, opts);
+    await prepareLaunchStableContext(config, opts);
+    const files = () => fs.readdirSync(cacheDir).filter(name => !name.endsWith(".refreshed")).sort().map(name => [name, fs.statSync(path.join(cacheDir, name)).ino]);
+    const first = files();
+    expect(first).toHaveLength(7);
+    for (const file of fs.readdirSync(cacheDir)) fs.utimesSync(path.join(cacheDir, file), 1, 1);
+    await refreshStableCache(config, opts);
+    await prepareLaunchStableContext(config, opts);
+    expect(files()).toEqual(first);
+    for (const file of fs.readdirSync(cacheDir)) {
+      expect(fs.statSync(path.join(cacheDir, file)).mtimeMs).toBeGreaterThan(1000);
+    }
+    const block = await buildStableContext(config, { ...opts, start: { budgetMs: 0, source: "startup" } });
+    expect(block?.text).toContain("Spawned by: jx7bbbb Lead");
+  }, 30_000);
+
+  test("overlapping writes publish in order and a failed rename keeps the last complete block", async () => {
+    const file = path.join(scratch(), "rules.md");
+    await Promise.all(["first", "second", "last"].map(text => writeStableBlock(file, text)));
+    expect(fs.readFileSync(file, "utf8")).toBe("last");
+    const rename = fs.promises.rename;
+    try {
+      fs.promises.rename = async (from, to) => {
+        if (to === file) throw new Error("disk unavailable");
+        return rename(from, to);
+      };
+      await expect(writeStableBlock(file, "never published")).rejects.toThrow("disk unavailable");
+    } finally { fs.promises.rename = rename; }
+    expect(fs.readFileSync(file, "utf8")).toBe("last");
+    expect(fs.readdirSync(path.dirname(file))).toEqual(["rules.md"]);
+  }, 30_000);
+
+  test("a slow launch rename yields to the loop and exposes only complete blocks", async () => {
+    const cacheDir = scratch();
+    const opts = { mode: "team" as const, global: false, cwd: "/repo", session: "jx7example", cacheDir };
+    const file = path.join(cacheDir, "rendered-rest-jx7example.txt");
+    fs.writeFileSync(file, "previous");
+    globalThis.fetch = serve();
+    const rename = fs.promises.rename;
+    const sync = fs.renameSync;
+    const blocking: string[] = [];
+    let during = "";
+    try {
+      fs.renameSync = (from, to) => {
+        if (String(to).startsWith(cacheDir)) blocking.push(path.basename(String(to)));
+        return sync(from, to);
+      };
+      fs.promises.rename = async (from, to) => {
+        if (to === file) {
+          await new Promise<void>(resolve => setTimeout(resolve, 10));
+          during = await fs.promises.readFile(file, "utf8");
+        }
+        return rename(from, to);
+      };
+      await prepareLaunchStableContext(config, opts);
+    } finally {
+      fs.renameSync = sync;
+      fs.promises.rename = rename;
+    }
+    expect(blocking).toEqual([]);
+    expect(during).toBe("previous");
+    expect(fs.readFileSync(file, "utf8")).toContain("Prior work");
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(cacheDir).some(n => n.endsWith(".tmp"))).toBe(false);
+  }, 30_000);
+
   test("a warm cache renders with no network call, the org filled in for the new session", async () => {
     const cacheDir = scratch();
     globalThis.fetch = serve();
@@ -210,11 +282,16 @@ describe("stable-context at session start", () => {
     const removed = path.join(cacheDir, "removed");
     fs.mkdirSync(removed);
     globalThis.fetch = serve();
-    for (const cwd of [live, idle, removed]) await refreshStableCache(config, { mode: "team", global: false, cwd, cacheDir });
+    setSystemTime(Date.now() - 11 * 60_000);
+    try {
+      for (const cwd of [live, idle, removed]) await refreshStableCache(config, { mode: "team", global: false, cwd, cacheDir });
+    } finally { setSystemTime(); }
     fs.rmSync(removed, { recursive: true });
     const files = () => fs.readdirSync(cacheDir).filter((n) => /^[0-9a-f]{32}\.json$/.test(n));
     const cwdOf = (n: string) => JSON.parse(fs.readFileSync(path.join(cacheDir, n), "utf8")).opts.cwd as string;
-    const now = Date.now() + 11 * 60_000;
+    const now = Date.now();
+    const liveFile = path.join(cacheDir, files().find((n) => cwdOf(n) === live)!);
+    const before = fs.statSync(liveFile);
     const idleFile = path.join(cacheDir, files().find((n) => cwdOf(n) === idle)!);
     const sevenHoursAgo = new Date(now - 7 * 60 * 60_000);
     fs.utimesSync(idleFile, sevenHoursAgo, sevenHoursAgo);
@@ -222,8 +299,19 @@ describe("stable-context at session start", () => {
     const inner = serve();
     globalThis.fetch = (async (input: unknown, init?: RequestInit) => { asked.push(String(input)); return inner(input as string, init); }) as typeof fetch;
     expect(await warmStableCaches(config, cacheDir, now)).toBe(1);
+    const calls = asked.length;
+    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    expect(asked).toHaveLength(calls);
     expect(files().map(cwdOf).sort()).toEqual([idle, live].sort());
+    expect(fs.statSync(liveFile).mtimeMs).toBe(before.mtimeMs);
+    expect(fs.statSync(liveFile).ino).toBe(before.ino);
     expect(asked.some((u) => u.endsWith("/cli/org/where"))).toBe(true);
+    fs.utimesSync(liveFile + ".refreshed", 1, 1);
+    await refreshStableCache(config, { mode: "team", global: false, cwd: live, cacheDir });
+    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    fs.rmSync(live, { recursive: true });
+    expect(await warmStableCaches(config, cacheDir, now + 60_000)).toBe(0);
+    expect(fs.existsSync(liveFile + ".refreshed")).toBe(false);
   });
 
   test("a workspace with priorities on says how to act on the person's own, with or without roles", async () => {
@@ -283,43 +371,31 @@ describe("stable-context at session start", () => {
 
   test("a launch's block is rendered ahead and the hook prints it once with no process to start", async () => {
     const home = scratch();
-    const ccDir = path.join(home, ".codecast");
-    const cacheDir = path.join(ccDir, "stable-cache");
+    const { cacheDir, run } = stableHooks(home);
     globalThis.fetch = serve();
     await prepareLaunchStableContext(config, { mode: "team", global: false, cwd: "/repo", session: "jx7dddddddddddddddd", cacheDir });
-    const hook = path.join(home, "hook.sh");
-    fs.writeFileSync(hook, STABLE_FEED_HOOK, { mode: 0o755 });
-    // No codecast on PATH: only the rendered file can answer.
-    const run = () => Bun.spawnSync(["/bin/bash", hook], { env: { HOME: home, CODECAST_DIR: ccDir, CODECAST_STABLE_MODE: "team", CODECAST_CONVERSATION_ID: "jx7dddddddddddddddd", PATH: "/usr/bin:/bin" } }).stdout.toString();
-    const first = run();
-    expect(first).toContain("Spawned by: jx7bbbb Lead");
-    expect(first).toContain("Prior work");
-    expect(run()).toBe("");
+    const env = { CODECAST_STABLE_MODE: "team", CODECAST_CONVERSATION_ID: "jx7dddddddddddddddd" };
+    const first = await run({}, env);
+    expect(first.org).toContain("Spawned by: jx7bbbb Lead");
+    expect(first.rest).toContain("Prior work");
+    expect((await run({}, env)).all).toBe("");
   });
 
   test("a terminal start prints its folder's block from the script; resumes and exclusions take the full path", async () => {
     const home = scratch();
-    const ccDir = path.join(home, ".codecast");
-    const cacheDir = path.join(ccDir, "stable-cache");
+    const { cacheDir, ccDir, run } = stableHooks(home);
     fs.mkdirSync(ccDir, { recursive: true });
     fs.writeFileSync(path.join(ccDir, "config.json"), JSON.stringify({ stable_mode: "team", stable_global: false }, null, 2));
     globalThis.fetch = serve();
     await refreshStableCache(config, { mode: "team", global: false, cwd: "/repo", cacheDir });
-    const hook = path.join(home, "hook.sh");
-    fs.writeFileSync(hook, STABLE_FEED_HOOK, { mode: 0o755 });
-    const run = (payload: object, env: Record<string, string> = {}) => Bun.spawnSync(["/bin/bash", hook], {
-      stdin: Buffer.from(JSON.stringify(payload)),
-      // No codecast on PATH: only the folder's block can answer.
-      env: { HOME: home, CODECAST_DIR: ccDir, PATH: "/usr/bin:/bin:/sbin", ...env },
-    }).stdout.toString();
-    const block = run({ session_id: "0b7e2f3c-1111-2222-3333-444455556666", cwd: "/repo", source: "startup" });
-    expect(block).toContain("<org-context workspace=\"Acme\">");
-    expect(block).toContain("Prior work");
-    expect(block).not.toContain("This session:");
-    expect(run({ session_id: "0b7e2f3c-1111-2222-3333-444455556666", cwd: "/repo", source: "startup" })).toBe(block);
-    expect(run({ session_id: "s1", cwd: "/repo", source: "resume" })).toBe("");
-    expect(run({ session_id: "s1", cwd: "/repo", source: "startup" }, { CODECAST_STABLE_EXCLUDE: "conversation1" })).toBe("");
-    expect(run({ session_id: "s1", cwd: "/elsewhere", source: "startup" })).toBe("");
+    const block = await run({ session_id: "0b7e2f3c-1111-2222-3333-444455556666", cwd: "/repo", source: "startup" });
+    expect(block.org).toContain("<org-context workspace=\"Acme\">");
+    expect(block.rest).toContain("Prior work");
+    expect(block.all).not.toContain("This session:");
+    expect(await run({ session_id: "0b7e2f3c-1111-2222-3333-444455556666", cwd: "/repo", source: "startup" })).toEqual(block);
+    expect((await run({ session_id: "s1", cwd: "/repo", source: "resume" })).all).toBe("");
+    expect((await run({ session_id: "s1", cwd: "/repo", source: "startup" }, { CODECAST_STABLE_EXCLUDE: "conversation1" })).all).toBe("");
+    expect((await run({ session_id: "s1", cwd: "/elsewhere", source: "startup" })).all).toBe("");
   });
 
   test("a served folder block is recorded against the session that got it", async () => {
@@ -346,15 +422,12 @@ describe("stable-context at session start", () => {
 
   test("a session launched in a project gets its project block, in a workspace with no roles", async () => {
     const home = scratch();
-    const ccDir = path.join(home, ".codecast");
-    const cacheDir = path.join(ccDir, "stable-cache");
+    const { cacheDir, run } = stableHooks(home);
     globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
       String(input).endsWith("/cli/org/where") ? new Response(JSON.stringify(roleless), { status: 200 }) : serve()(input as any, init)) as typeof fetch;
     await prepareLaunchStableContext(config, { mode: "team", global: false, cwd: "/repo", session: "jx7eeeeeeeeeeeeeeee", cacheDir });
-    const hook = path.join(home, "hook.sh");
-    fs.writeFileSync(hook, STABLE_FEED_HOOK, { mode: 0o755 });
-    const out = Bun.spawnSync(["/bin/bash", hook], { env: { HOME: home, CODECAST_DIR: ccDir, CODECAST_STABLE_MODE: "team", CODECAST_CONVERSATION_ID: "jx7eeeeeeeeeeeeeeee", PATH: "/usr/bin:/bin" } }).stdout.toString();
-    expect(out).not.toContain("<org-context");
+    const { org, rest: out } = await run({}, { CODECAST_STABLE_MODE: "team", CODECAST_CONVERSATION_ID: "jx7eeeeeeeeeeeeeeee" });
+    expect(org.trim()).toBe("");
     expect(out).toMatch(/^<project-context-[0-9a-f]{8} project="pj-t1">/);
     expect(out).toContain("Use bun.");
     expect(out).toContain("d1 Fact A: Alpha.");

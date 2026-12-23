@@ -45,8 +45,13 @@ case "$1" in
   channel:list)
     if [ -n "\${LIST_FAILS:-}" ]; then echo "An Expo user account is required to proceed." >&2; exit 1; fi
     echo '{"currentPage":[{"name":"production","isPaused":false},{"name":"old","isPaused":true}]}' ;;
+  update)
+    # Fails the first UPDATE_FAILS calls, ending on what UPDATE_SAYS holds.
+    node -p "'limit ' + require('net').getDefaultAutoSelectFamilyAttemptTimeout()" >> "${calls}"
+    if [ "$(grep -c '^eas .* update ' "${calls}")" -le "\${UPDATE_FAILS:-0}" ]; then printf '%b\\n' "$UPDATE_SAYS" >&2; exit 1; fi ;;
 esac
 `);
+  write(path.join(dir, 'bin/sleep'), `#!/bin/bash\necho "sleep $1" >> "${calls}"\n`);
   // cast vault run <name> -- <cmd>: the token in the command's env when the Vault holds one. The bare
   // name is ambiguous, as in the real Vault, where Union holds an expo-publish-token too.
   write(path.join(dir, 'bin/cast'), `#!/bin/bash
@@ -70,8 +75,38 @@ function ota(env: Record<string, string>) {
   delete base.EXPO_TOKEN;
   const r = spawnSync('bash', [OTA, sha], { cwd: clone, env: { ...base, ...env }, encoding: 'utf-8' });
   const log = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf-8').trim().split('\n') : [];
-  return { code: r.status, stderr: r.stderr.trim(), log };
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr.trim(), log };
 }
+
+describe('ota.sh on a network that fails', () => {
+  // What dp-8126 ended on.
+  const NETWORK = '✖ Failed to upload\\n\\nrequest to https://api.expo.dev/graphql failed, reason: \\n    Error: GraphQL request failed.';
+  const steps = (log: string[]) => log.filter((l) => l.startsWith('sleep ') || /^eas .* update /.test(l)).map((l) => (l.startsWith('sleep ') ? l : 'update'));
+
+  test('eas gets five seconds an address to connect in, not 250 ms', () => {
+    expect(ota({ VAULT_HAS: '1' }).log).toContain('limit 5000');
+  }, SLOW_MS);
+
+  test('an update that ends on a network error is tried again after a pause', () => {
+    const r = ota({ VAULT_HAS: '1', UPDATE_FAILS: '2', UPDATE_SAYS: NETWORK });
+    expect(r.code).toBe(0);
+    expect(steps(r.log)).toEqual(['update', 'sleep 30', 'update', 'sleep 60', 'update']);
+  }, SLOW_MS);
+
+  test('three network errors end the send, its last words in the output', () => {
+    const r = ota({ VAULT_HAS: '1', UPDATE_FAILS: '9', UPDATE_SAYS: NETWORK });
+    expect(r.code).toBe(1);
+    expect(steps(r.log)).toEqual(['update', 'sleep 30', 'update', 'sleep 60', 'update']);
+    expect(r.stdout.trim().endsWith('Error: GraphQL request failed.')).toBe(true);
+  }, SLOW_MS);
+
+  test('a build or GraphQL error of any other kind ends it at once, even after a network warning far above', () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `bundling ${i}`).join('\\n');
+    const r = ota({ VAULT_HAS: '1', UPDATE_FAILS: '9', UPDATE_SAYS: `warning: ECONNRESET\\n${lines}\\nUnable to resolve module ./x\\nError: GraphQL request failed.` });
+    expect(r.code).toBe(1);
+    expect(steps(r.log)).toEqual(['update']);
+  }, SLOW_MS);
+});
 
 describe('ota.sh signs in to Expo', () => {
   test("with the Vault's token when it holds one, on every eas call and with no login check", () => {

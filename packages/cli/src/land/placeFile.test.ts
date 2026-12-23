@@ -3,6 +3,8 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { leaseCore } from "../../../convex/convex/repoLeases";
+import { ME, runs } from "../../../convex/convex/repoLeases.testkit";
 import { pollUntil } from "../test-helpers/pollUntil";
 import type { LeasePost } from "./repoLease";
 import { runUnderLease } from "./repoLeaseCommand";
@@ -50,16 +52,15 @@ function scratch() {
   return { dir, file: join(dir, "lease-token"), lock: join(dir, "lease-token.lock"), ran: join(dir, "ran") };
 }
 
-/** The real CLI against the stub: `cast repo lease --token-file <file> -- sh -c <script>`. */
-function cli() {
+/** The real CLI against the stub: `cast repo lease --token-file <file> -- sh -c <script>`. `line` answers its asks. */
+function cli<L extends { answer: (body: Record<string, unknown>) => unknown }>(line: L, more: string[] = []) {
   const s = scratch();
-  const line = leaseLine();
-  const server = Bun.serve({ port: 0, fetch: async (req) => new URL(req.url).pathname === "/cli/repo-lease" ? Response.json(line.answer(await req.json() as Record<string, unknown>)) : Response.json({}) });
+  const server = Bun.serve({ port: 0, fetch: async (req) => new URL(req.url).pathname === "/cli/repo-lease" ? Response.json(await line.answer(await req.json() as Record<string, unknown>)) : Response.json({}) });
   cleanups.push(() => server.stop(true));
   mkdirSync(join(s.dir, ".codecast"));
   writeFileSync(join(s.dir, ".codecast", "config.json"), JSON.stringify({ auth_token: "tok", convex_url: `http://127.0.0.1:${server.port}` }));
   const start = (script = `echo ran >> ${s.ran}`) => {
-    const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../main.ts"), "repo", "lease", "--repo", "o/r", "--token-file", s.file, "--wait", "10m", "--", "sh", "-c", script],
+    const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "../main.ts"), "repo", "lease", "--repo", "o/r", "--token-file", s.file, "--wait", "10m", ...more, "--", "sh", "-c", script],
       { cwd: s.dir, env: { PATH: process.env.PATH!, HOME: s.dir, NODE_ENV: "test", CODECAST_NO_AUTOSTART: "1" }, stdout: "ignore", stderr: "pipe" });
     cleanups.push(() => child.kill("SIGKILL"));
     let said = "";
@@ -73,7 +74,7 @@ const SLOW = { ms: 20_000, every: 20 };
 describe("a call killed while it waits, through the real CLI", () => {
   for (const signal of ["SIGKILL", "SIGTERM", "SIGINT"] as const) {
     test.concurrent(`${signal}: the next call given the file takes the same place, ahead of one that joined since`, async () => {
-      const c = cli();
+      const c = cli(leaseLine());
       const first = c.start();
       await pollUntil(() => c.line.line.length === 1, "the first call in line", SLOW);
       const token = c.line.line[0];
@@ -95,8 +96,60 @@ describe("a call killed while it waits, through the real CLI", () => {
     }, 60_000);
   }
 
+  // ct-116632: the server's own line (leaseCore) behind the stub, on a clock the test moves, so the place kept is the one
+  // the server really keeps.
+  for (const [status, outcome] of [["running", "takes the same place, ahead of one that joined since"], ["failed", "joins at the back, since its run has ended"]] as const) {
+    test.concurrent(`SIGKILL, then 40 minutes away with the run ${status}: the next call ${outcome}`, async () => {
+      const w = runs(3);
+      for (const run of w.tables.workflow_runs) run.status = "running";
+      let ahead = 0;
+      const now = () => Date.now() + ahead;
+      const asks: Array<{ token: string; position?: number; joined?: true; held?: boolean }> = [];
+      const answer = async (body: Record<string, any>) => {
+        const r = await leaseCore(w.ctx, ME as any, { ...body, repository: "codecast-sh/codecast" } as any, now()) as any;
+        if (body.op === "take") asks.push({ token: body.token, position: r.position, joined: r.joined, held: r.held });
+        return r;
+      };
+      const waiters = () => (w.tables.repo_leases[0]?.waiters ?? []).map((x: any) => x.token);
+      await w.take(0, now());
+      const c = cli({ answer }, ["--run", w.ids[1]]);
+      const first = c.start();
+      await pollUntil(() => waiters().length === 1, "the first call in line", SLOW);
+      const token = waiters()[0];
+      const since = w.tables.repo_leases[0].waiters[0].since;
+      first.child.kill("SIGKILL");
+      await first.child.exited;
+      await w.take(2, now());
+      w.tables.workflow_runs[1].status = status;
+      // The holder renews and the later joiner keeps asking, each write dropping whoever the line no longer keeps.
+      for (let i = 0; i < 8; i++) {
+        ahead += 5 * 60_000;
+        await w.take(0, now());
+        await w.take(2, now());
+      }
+      const before = asks.length;
+      const next = c.start();
+      await pollUntil(() => asks.length > before, "the second call's first ask", SLOW);
+      expect(asks[before].token).toBe(token);
+      expect(readFileSync(c.file, "utf-8")).toBe(token);
+      if (status === "failed") {
+        expect(asks[before]).toMatchObject({ position: 3, joined: true });
+        expect(waiters()).toEqual(["t2", token]);
+        return;
+      }
+      expect(asks[before]).toMatchObject({ position: 2, joined: undefined });
+      expect(waiters()).toEqual([token, "t2"]);
+      expect(w.tables.repo_leases[0].waiters[0].since).toBe(since);
+      await leaseCore(w.ctx, ME as any, { repository: "codecast-sh/codecast", op: "release", token: "t0", run_id: w.ids[0] }, now());
+      expect(await w.take(2, now())).toMatchObject({ held: false, position: 2 });
+      expect(await next.child.exited).toBe(0);
+      expect(readFileSync(c.ran, "utf-8")).toBe("ran\n");
+      expect(await w.take(2, now())).toMatchObject({ held: true });
+    }, 60_000);
+  }
+
   test.concurrent("a second live call asks for nothing while the first waits, and goes on in its place once it is killed", async () => {
-    const c = cli();
+    const c = cli(leaseLine());
     const first = c.start();
     await pollUntil(() => c.line.line.length === 1, "the first call in line", SLOW);
     const second = c.start();
@@ -111,7 +164,7 @@ describe("a call killed while it waits, through the real CLI", () => {
   }, 60_000);
 
   test.concurrent("a call killed while its command runs leaves no token, so the next one cannot run beside that command", async () => {
-    const c = cli();
+    const c = cli(leaseLine());
     c.line.free();
     const first = c.start(`echo $$ > ${c.ran}; exec sleep 60`);
     await pollUntil(() => existsSync(c.ran) && readFileSync(c.ran, "utf-8").trim() !== "", "the command running", SLOW);
@@ -165,7 +218,7 @@ describe("the token file", () => {
     const said: string[] = [];
     const err = await call({ post: line.post, tokenFile: s.file, waitMs: 40, log: (l) => said.push(l) }).then(() => null, (e: Error) => e);
     expect(err?.message).toStartWith("still waiting for the lease");
-    expect(said.filter((l) => l.includes("joined at the back"))).toEqual(["the server no longer had this place in line on o/r (it keeps one for fifteen minutes without an ask), so it joined at the back"]);
+    expect(said.filter((l) => l.includes("joined at the back"))).toEqual(["the server no longer had this place in line on o/r (without an ask it keeps one for fifteen minutes, or four hours while its --run is live), so it joined at the back"]);
     expect(line.line).toEqual(["others", "dropped"]);
     expect(readFileSync(s.file, "utf-8")).toBe("dropped");
     // A place still kept, and a first ask, say nothing of the kind.
@@ -184,7 +237,7 @@ describe("the token file", () => {
     const said: string[] = [];
     expect(await call({ post, tokenFile: s.file, signals, log: (l) => said.push(l), cmd: ["sh", "-c", `touch ${s.ran}`] })).toBe(143);
     const token = readFileSync(s.file, "utf-8");
-    // Parked, so kept for hours: the line gives the server's time, not the fifteen minutes of a place still in line.
+    // Parked, so kept for hours: the line gives the server's time, not the keep window of a place still in line.
     expect(said).toEqual([expect.stringMatching(/this place is parked in .* until \d\d:\d\d UTC for the next run$/)]);
     expect(line.asked).toEqual([["take", token], ["park", token]]);
     expect(existsSync(s.ran)).toBe(false);

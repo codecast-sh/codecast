@@ -82,10 +82,14 @@ test.skipIf(!Bun.which("tmux"))("a dead started pane in a session someone split 
 }, 90_000);
 
 test.skipIf(!Bun.which("tmux"))("a started pane whose agent is alive but has drawn nothing yet is left alone", async () => {
-  // An agent process (bun) that has not painted a prompt: a slow start.
-  const { session, dir } = await paneWithLaunch("slow", `exec bun -e ${shellQuote("setInterval(() => {}, 1000)")}`, () => true);
+  // The runner may have another name or be absent from the pane's PATH.
+  // Have the silent agent identify itself without painting a prompt.
+  const agent = 'require("node:fs").writeFileSync("started", String(process.pid)); setInterval(() => {}, 1000)';
+  const { session, dir } = await paneWithLaunch("slow", `exec ${shellQuote(process.execPath)} -e ${shellQuote(agent)}`, () => true);
   try {
-    await pollUntil(() => tmuxRun(["display-message", "-p", "-t", session, "#{pane_current_command}"]).stdout?.trim() === "bun", "the agent to start", { ms: 10_000 });
+    const started = path.join(dir, "started");
+    await pollUntil(() => fs.existsSync(started) && !!fs.readFileSync(started, "utf8"), "the agent to start", { ms: 10_000 });
+    expect(tmuxRun(["display-message", "-p", "-t", session, "#{pane_pid}"]).stdout?.trim()).toBe(fs.readFileSync(started, "utf8"));
     const err = await deliverInto(session, dir, "conv-slow-agent");
     expect(err).not.toBeNull();
     expect(injectFoundNoAgent(err)).toBe(false);
@@ -109,5 +113,34 @@ test.skipIf(!Bun.which("tmux"))("a no-agent verdict on a pane whose foreground i
   } finally {
     tmuxRun(["kill-session", "-t", session]);
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 90_000);
+
+test.skipIf(!Bun.which("tmux"))("a started pane on Claude Code's first-run picker is closed and replaced, with nothing typed into it", async () => {
+  const picker = new URL("./__fixtures__/claude-panes/theme-picker.txt", import.meta.url).pathname;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cc-picker-home-"));
+  const real = { HOME: process.env.HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+  const agent = `process.stdin.setRawMode(true); process.stdin.on("data", (d) => require("node:fs").appendFileSync("typed", d)); process.stdout.write("\\x1b[2J\\x1b[H" + require("node:fs").readFileSync(${JSON.stringify(picker)}, "utf8").trimEnd().replaceAll("\\n", "\\r\\n"))`;
+  const { session, dir } = await paneWithLaunch("picker", `exec ${shellQuote(process.execPath)} -e ${shellQuote(agent)}`, (t) => t.includes("enter to continue"));
+  try {
+    process.env.HOME = home;
+    delete process.env.CLAUDE_CONFIG_DIR;
+    const err = await deliverInto(session, dir, "conv-picker");
+    expect(String((err as { wrappedMessage?: string }).wrappedMessage)).toContain("first-run setup on screen");
+    expect(JSON.parse(fs.readFileSync(path.join(home, ".claude.json"), "utf8")).hasCompletedOnboarding).toBe(true);
+    const entry = { tmuxSession: session, projectPath: dir, startedAt: Date.now(), agentType: "claude" as const };
+    // A pane someone split stays; with it gone the live picker is closed.
+    tmuxRun(["split-window", "-d", "-t", `${session}:0`]);
+    expect(await settleStartedPaneFailure("conv-picker", entry, err)).toBe("retry_same_pane");
+    expect(alive(session)).toBe(true);
+    tmuxRun(["kill-pane", "-t", `${session}:0.1`]);
+    expect(await settleStartedPaneFailure("conv-picker", entry, err)).toBe("fall_through");
+    expect(alive(session)).toBe(false);
+    expect(fs.existsSync(path.join(dir, "typed"))).toBe(false);
+  } finally {
+    for (const [key, value] of Object.entries(real)) value === undefined ? delete process.env[key] : (process.env[key] = value);
+    tmuxRun(["kill-session", "-t", session]);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
   }
 }, 90_000);

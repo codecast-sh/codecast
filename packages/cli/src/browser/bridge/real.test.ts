@@ -181,6 +181,34 @@ describe("real tab claims under concurrency", () => {
   }, 60_000);
 });
 
+describe("real.json's lock", () => {
+  test("a verb with nothing to record does not wait for another session's write", () => {
+    const tab = targetIdOfTab(11);
+    rememberRealTab("session:a", tab);
+    setStickyTarget("session:a", "real");
+    const lock = path.join(dir, "browser", "real.json.lock");
+    expect(fs.existsSync(path.dirname(lock))).toBe(true);
+    const held = JSON.stringify({ pid: process.pid, at: Date.now(), token: "another session" });
+    fs.writeFileSync(lock, held);
+    const began = Date.now();
+    rememberRealTab("session:a", tab);
+    setStickyTarget("session:a", "real");
+    pruneRealTabs(new Set([tab]));
+    // The lock goes stale after 10s: a verb that queued would come back only then, having taken it.
+    expect(Date.now() - began).toBeLessThan(5_000);
+    expect(fs.readFileSync(lock, "utf-8")).toBe(held);
+    expect(ownedRealTab("session:a")).toBe(tab);
+  }, 60_000);
+
+  test("a prune keeps a claim written after Chrome's tab list was read", () => {
+    rememberRealTab("session:dead", "GONE");
+    rememberRealTab("session:b", "NEW");
+    pruneRealTabs(new Set(), new Set(["GONE"]));
+    expect(ownedRealTab("session:dead")).toBeUndefined();
+    expect(ownedRealTab("session:b")).toBe("NEW");
+  });
+});
+
 describe("resolveRealTarget", () => {
   const targets = [
     { targetId: targetIdOfTab(1), type: "page", title: "Human's mail", url: "https://mail.example/inbox" },
@@ -523,6 +551,32 @@ describe("a remote host's browser", () => {
   describe("with the extension cast put in the host's own Chrome", () => {
     const hostPaired = (extra: Partial<BridgeState> = {}) =>
       writeBridgeState({ port: 41998, token: "t".repeat(64), extensionSeenAt: Date.now(), hostChrome: true, ...extra });
+    test("cloud tab creation and cleanup follow the stored machine", async () => {
+      const { sessionEndpoint } = await import("../engineReap.js");
+      const { CdpConnection } = await import("../cdp.js");
+      const { withTabName } = await import("../engine.js");
+      const host = await startBridgeHost({ port: await freePort(), token: TEST_TOKEN });
+      try {
+        hostPaired({ port: host.port, token: TEST_TOKEN });
+        const ext = await new FakeExtension([]).connect(host.port);
+        const key = realSessionKey(withTabName("env-example", "login", "host"));
+        const endpoint = await sessionEndpoint(key);
+        expect(endpoint).toMatchObject({ port: host.port, session: key });
+        const conn = await CdpConnection.fromPort(endpoint!);
+        try {
+          await conn.send("Target.createTarget", { url: "about:blank" });
+          const created = ext.seen.find(m => m.op === "tabs.create");
+          expect(created.background).toBe(true);
+          expect(ext.seen.some(m => m.op === "tabs.activate")).toBe(false);
+          const missing = realSessionKey(withTabName("env-example", "login", "link-49100"));
+          expect(await sessionEndpoint(missing)).toBeNull();
+        } finally {
+          conn.close();
+        }
+      } finally {
+        await host.close();
+      }
+    });
     let prevOptOut: string | undefined;
     beforeEach(() => { prevOptOut = process.env.CAST_BROWSER_HOST_EXTENSION; delete process.env.CAST_BROWSER_HOST_EXTENSION; });
     afterEach(() => {
@@ -566,6 +620,19 @@ describe("a remote host's browser", () => {
       process.env.CAST_BROWSER_HOST_EXTENSION = "0";
       await prepareHostChrome("open");
       expect(stickyTarget("s5")).toBe("clone");
+    });
+
+    test("explicit host sync stays on the box and a dead laptop never falls back", async () => {
+      hostPaired({ hostPid: process.pid, extensionConnected: true });
+      fs.writeFileSync(path.join(dir, "browser", "laptop-link.json"), JSON.stringify({ v: 1, port: await freePort(), token: "k".repeat(64), hostId: "i-test", laptop: "laptop-1", linkedAt: Date.now() }));
+      await expect(selectHostBrowser(undefined, "laptop")).rejects.toThrow();
+      await expect(selectHostBrowser(undefined, "unknown")).rejects.toThrow("no linked laptop matches");
+      expect(await selectHostBrowser(undefined, "host")).toBeNull();
+      await prepareHostChrome("sync");
+      expect(isRealMode({}, "test")).toBe(false);
+      await prepareHostChrome("status");
+      expect(hostOwnsBrowser()).toBe(true);
+      expect(isRealMode({}, "test")).toBe(true);
     });
 
     test("the laptop's link is still asked first", async () => {

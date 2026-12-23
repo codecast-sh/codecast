@@ -46,7 +46,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "./proc.js";
-import { acquireFileLock } from "./lockFile.js";
+import { acquireFileLock, LockWaitError } from "./lockFile.js";
 import { isPidAlive } from "./workspace/chrome.js";
 import { startLaunchdJob, unloadOwnLaunchdJob } from "./launchdJob.js";
 import { memoryDeath, oomKillCount } from "./repoNeed.js";
@@ -899,16 +899,15 @@ function moduleResolver(root: string, tsconfig: string): ModuleResolver | undefi
 }
 
 /**
- * A lock `cast check` waits on, its timeout told apart: another live ask
- * holding it is contention (busy, ask again), a lock nobody can reclaim is
- * the tool's own failure.
+ * A lock `cast check` waits on, its failure told apart: other asks having
+ * the lock is contention ("locked", ask again), a lock file the filesystem
+ * refuses is the tool's own failure ("infra").
  */
 export async function lockFor(file: string, opts: Parameters<typeof acquireFileLock>[1]): Promise<() => void> {
   try {
     return await acquireFileLock(file, opts);
   } catch (err) {
-    const message = (err as Error).message;
-    throw new CheckFailure(message, /\bhas held\b|\bwas still taking\b/.test(message) ? "locked" : "infra", { lock: file });
+    throw new CheckFailure((err as Error).message, err instanceof LockWaitError && err.state !== "refused" ? "locked" : "infra", { lock: file });
   }
 }
 
@@ -989,6 +988,14 @@ export function stopWatchersIn(tree: string, kill: (pid: number) => void = (pid)
     fs.rmSync(statePath(w.dir), { force: true });
     logWatcherEvent("stop", w, "its tree was released");
   }
+  return stopped;
+}
+
+/** stopWatchersIn, then up to `waitMs` for each stopped watcher to exit. */
+export async function stopWatchersAndWait(tree: string, waitMs = 5_000): Promise<Array<WatchState & { dir: string }>> {
+  const stopped = stopWatchersIn(tree);
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  for (const until = Date.now() + waitMs; stopped.some((w) => alive(w.pid)) && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
   return stopped;
 }
 

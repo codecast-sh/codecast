@@ -28,6 +28,7 @@ import { intentVerifyRoute, originatorRoute } from "./lib/intentHttp";
 import { ipRateLimited } from "./lib/httpRateLimit";
 import { cliAuthRequest } from "./cliAuthHttp";
 import { registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
+import { joinRedactionFeed } from "./lib/redactionPages";
 import { registerPriorityRoutes } from "./lib/priorityRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
 import { registerAgentTaskRoutes } from "./lib/agentTaskRoutes";
@@ -45,7 +46,8 @@ import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
 import { claimFrontier } from "./lib/claimFrontier";
 import { withChatMessageIds } from "./chatMessageIds";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
-import { recordProfileReports } from "./lib/heartbeatProfiles";
+import { recordProfileReports, withRestartQueue } from "./lib/heartbeatProfiles";
+import { recordHeartbeat } from "./lib/recordHeartbeat";
 import {
   serve as repoPublicServe,
   preflight as repoPublicPreflight,
@@ -350,20 +352,16 @@ http.route({ path: STRIPE_WEBHOOK_PATH, method: "POST", handler: lazyHttp(async 
 http.route({ path: RECALL_STATUS_PATH, method: "POST", handler: recallStatusWebhook });
 http.route({ path: RECALL_REALTIME_PATH, method: "POST", handler: recallRealtimeWebhook });
 
-// Linear webhooks (issue sync, docs/architecture/issue-sync.md S6). Same shape
-// as the GitHub App route above: verify the raw body, refuse anything we cannot
-// verify, hand the payload to a mutation that dedupes and schedules, answer 200
-// fast. Linear retries a non-2xx and disables an endpoint that keeps failing, so
-// nothing slow or fallible belongs in this handler.
-// An agent's voice in a call (infra/call-face-worker) reaches its session here.
-http.route({
-  path: "/calls/face",
-  method: "POST",
-  // Read at call time: callFace sits in a cycle with transcripts, so its
-  // binding is not ready while this module loads.
-  handler: httpAction(async (ctx, request) => (await import("./callFace")).handleFaceRequest(ctx, request)),
-});
+// Resolve both call handlers lazily because transcripts imports them indirectly.
+http.route({ path: "/calls/scribe", method: "POST",
+  handler: httpAction(async (ctx, request) => (await import("./callScribe")).handleScribe(ctx, request)) });
+http.route({ path: "/calls/face", method: "POST",
+  handler: httpAction(async (ctx, request) => (await import("./callFace")).handleFaceRequest(ctx, request)) });
 
+// Linear webhooks (docs/architecture/issue-sync.md S6). Verify the raw body,
+// then deduplicate and schedule in a mutation before replying. Keep slow
+// work out of this handler. Linear retries non-2xx responses and disables
+// endpoints that repeatedly fail.
 http.route({
   path: "/api/webhooks/linear",
   method: "POST",
@@ -1128,7 +1126,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, project_path, tags, search, limit, offset, touching } = body;
+      const { api_token, id, project_path, tags, search, limit, offset, touching } = body;
 
       if (!api_token) {
         return new Response(JSON.stringify({ error: "Missing api_token" }), {
@@ -1139,6 +1137,7 @@ http.route({
 
       const result = await ctx.runMutation(api.decisions.list, {
         api_token,
+        id,
         touching,
         project_path,
         tags,
@@ -2400,7 +2399,7 @@ http.route({
         });
       }
 
-      const result = await ctx.runMutation(api.users.daemonHeartbeat, {
+      const result = await recordHeartbeat(ctx, {
         api_token,
         version,
         platform,
@@ -2428,7 +2427,7 @@ http.route({
         wsl_distro: typeof wsl_distro === "string" ? wsl_distro : undefined,
         is_remote_device,
         input_idle_ms,
-        cc_accounts,
+        cc_accounts: withRestartQueue(cc_accounts, body.waiting_for_restart),
         codex_usage,
         codex_accounts,
         provider_key_pubkey,
@@ -3723,6 +3722,8 @@ cliRoute("/cli/workflows/pool", async (ctx, body) => ctx.runQuery(api.workflows.
 cliRoute("/cli/workflows/workspace-facts", async (ctx, body) => ctx.runQuery(internal.workflows.workspaceFactsForCli, body));
 // A checkout's own flows (repoFlows.ts), so the Ship picker shows what `cast flow run` runs in that repository.
 cliRoute("/cli/repo-flows/report", async (ctx, body) => ctx.runMutation((api as any).repoFlows.report, body));
+// The flows the repository's default branch holds, which the workspace's Flows page shows.
+cliRoute("/cli/repo-flows/default-branch", async (ctx, body) => ctx.runMutation((api as any).repoFlows.reportDefaultBranch, body));
 // A Try's case settling on the graph's machine (line-workspace.md LW4, cli lineTry.ts).
 cliRoute("/cli/line-tries/report", async (ctx, body) => ctx.runMutation((api as any).lineActions.reportTry, body));
 
@@ -3767,7 +3768,7 @@ cliRoute("/cli/vault/rm", async (ctx, body) => ctx.runMutation((api as any).secr
 for (const [path, fn] of [["ask-first", "setAskFirst"], ["touch-id", "setTouchId"]]) cliRoute(`/cli/vault/${path}`, async (ctx, body) => ctx.runMutation((api as any).secrets[fn], body));
 cliRoute("/cli/vault/versions", async (ctx, body) => ctx.runQuery((api as any).secrets.versions, body));
 cliRoute("/cli/vault/restore", async (ctx, body) => ctx.runAction((api as any).secrets.restore, body));
-cliRoute("/cli/vault/redaction-values", async (ctx, body) => ctx.runAction((api as any).secrets.redactionValues, body));
+cliRoute("/cli/vault/redaction-values", async (ctx, body) => joinRedactionFeed(await ctx.runAction((api as any).secrets.redactionValues, body)));
 cliRoute("/cli/vault/redaction-version", async (ctx, body) => ctx.runQuery((api as any).secrets.redactionVersion, body));
 cliRoute("/cli/mods/publish-state", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliPublish, body));
 cliRoute("/cli/mods/claim-calls", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliClaimCalls, body));

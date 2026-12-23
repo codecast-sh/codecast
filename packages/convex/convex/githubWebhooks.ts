@@ -31,7 +31,7 @@ import { recordExternalEvent } from "./externalEvents";
 import { recordCiRun, type CiRun } from "./ingest";
 import { JUDGING_TIMEOUT_MS, noteCiWorkflow, noteMainCiRun, notePayload } from "./mainRed";
 import { liftEndedPauses } from "./deployRollback";
-import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, recordWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
 import { checkLabel } from "@codecast/shared/contracts";
@@ -1231,7 +1231,7 @@ async function applyWorkflowRun(ctx: any, payload: any) {
   // A passing run may end a rollback's pause (deploys.md DP19).
   if (commitCi && team && commitCi.status === "completed" && commitCi.conclusion === "success") await liftEndedPauses(ctx, commitCi.repository);
   // A run of a target's deploy workflow is that target's deploy, whoever dispatched it (deploys.md DP11).
-  await recordWorkflowRunDeploy(ctx, payload);
+  await noteWorkflowRunDeploy(ctx, payload);
   const filed = ci && team ? await recordCiRun(ctx, { ...ci, team_id: team }) : undefined;
   // Red main (docs/architecture/main-red.md): a pull request's run marks its workflow as CI, and a push's run of CI on the
   // default branch is judged. Its failure must not roll back the deploy and CI filing above, so it is tried once more on its own.
@@ -1300,6 +1300,12 @@ const CI_DRAIN_BATCH = 50;
 // A drain claimed this long ago without renewing was lost; the next delivery
 // schedules another.
 const CI_DRAIN_STALE_MS = 2 * 60 * 1000;
+// A delivery is stamped when its store begins and commits later: half within
+// 150 ms, all but 1 in 1,000 within 700 ms (2026-12-23, 13 deliveries a second).
+// A pass that read up to its own start had one of those land inside its range
+// and was thrown away, about one for every two that committed. So a pass leaves
+// deliveries younger than this for the next one.
+export const CI_DRAIN_SETTLE_MS = 1_000;
 
 // A repository's undrained CI deliveries, or only those created before `before`.
 // A range open to the queue's end conflicts with every delivery stored while the
@@ -1323,13 +1329,13 @@ function parsePayload(event: Doc<"github_webhook_events">): any {
 export const drainCiEvents = internalMutation({
   args: { repository: v.string() },
   handler: async (ctx, args) => {
-    // The 1 ms covers deliveries stamped in the same millisecond as this pass.
-    const events: Doc<"github_webhook_events">[] = await pendingCiEvents(ctx, args.repository, Date.now() + 1).take(CI_DRAIN_BATCH);
+    const events: Doc<"github_webhook_events">[] = await pendingCiEvents(ctx, args.repository, Date.now() - CI_DRAIN_SETTLE_MS).take(CI_DRAIN_BATCH);
     if (events.length === 0) {
       // Release only after reading the whole queue: a delivery stored under the
       // claim scheduled nothing, and one stored now conflicts with this read.
+      // One too young for this pass is old enough by the next.
       if (await pendingCiEvents(ctx, args.repository).first()) {
-        await ctx.scheduler.runAfter(0, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
+        await ctx.scheduler.runAfter(CI_DRAIN_SETTLE_MS, internal.githubWebhooks.drainCiEvents, { repository: args.repository });
         await renewDrain(ctx, ciDrainKey(args.repository), { staleMs: CI_DRAIN_STALE_MS });
       } else {
         await releaseDrain(ctx, ciDrainKey(args.repository));

@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "./proc.js";
+import { procCwds } from "./processCwds.js";
 import { stopWatchersIn } from "./check.js";
 import { lineRunDir, runSlug } from "./workflow/runner.js";
 import type { WorkflowGraph } from "./workflow/types.js";
@@ -32,21 +33,23 @@ export function worktreeOf(repo: string, branch: string): string | null {
 }
 
 /** The processes working inside `tree`: every one whose current directory is in it. */
-export function processesIn(tree: string, lsofOut?: string): Array<{ pid: number; command: string }> {
-  let out = lsofOut;
-  if (out === undefined) {
-    const r = spawnSync("lsof", ["-a", "-d", "cwd", "-F", "pcn"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, env: process.env });
-    out = r.stdout ?? "";
-    // No lsof, or one that read nothing (it always lists this process): an unread tree is never taken as empty.
-    if (r.error || !out.trim()) throw new Error(`Could not read which processes sit in ${tree} (lsof ${r.error ? r.error.message : "printed nothing"})`);
-  }
+export function processesIn(tree: string): Array<{ pid: number; command: string }> {
+  const inside = (pid: number, cwd: string) => pid !== process.pid && (cwd === tree || cwd.startsWith(`${tree}/`));
+  const read = procCwds();
+  if (read) return read.filter((p) => inside(p.pid, p.cwd)).map(({ pid, command }) => ({ pid, command }));
+  const r = spawnSync("lsof", ["-a", "-d", "cwd", "-F", "pcn"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, env: process.env });
+  const out = r.stdout ?? "";
+  // No lsof, one killed partway, or one that read nothing (it always lists this process): an unread tree is never taken
+  // as empty.
+  const failed = r.error ? r.error.message : r.signal ? `was killed by ${r.signal}` : out.trim() ? null : "printed nothing";
+  if (failed) throw new Error(`Could not read which processes sit in ${tree} (lsof ${failed})`);
   const found: Array<{ pid: number; command: string }> = [];
   let pid = 0;
   let command = "";
   for (const line of out.split("\n")) {
     if (line.startsWith("p")) { pid = Number(line.slice(1)); command = ""; }
     else if (line.startsWith("c")) command = line.slice(1);
-    else if (line.startsWith("n") && pid !== process.pid && (line.slice(1) === tree || line.slice(1).startsWith(`${tree}/`))) found.push({ pid, command });
+    else if (line.startsWith("n") && inside(pid, line.slice(1))) found.push({ pid, command });
   }
   return found;
 }
@@ -104,6 +107,17 @@ export function runHandsVia(post: (route: string, body: Record<string, unknown>)
   };
 }
 
+/** The processes in `tree` and the live sessions they work for, reading only; throws while one of those sessions is working. */
+export async function treeAtWork(tree: string, hands?: RunHands) {
+  const busy = processesIn(tree);
+  if (!busy.length) return { busy, owners: new Map() as ReturnType<typeof ownersOf>, live: [] };
+  const owners = ownersOf(busy.map((p) => p.pid));
+  const live = hands ? await hands.live([...new Set([...owners.values()].map((o) => o.session))]) : [];
+  const working = live.filter((h) => h.working);
+  if (working.length) throw new Error(`${tree} has a session still working in it (${working.map((h) => h.id.slice(0, 7)).join(", ")}). Let it finish or kill it, then start the run again.`);
+  return { busy, owners, live };
+}
+
 /**
  * Nothing may still be at work in an earlier run's worktree when it is set
  * aside. A hand left there keeps writing to the path, and a worktree rebuilt
@@ -121,13 +135,10 @@ export function runHandsVia(post: (route: string, body: Record<string, unknown>)
  * which outlive the hands that asked for them. Anything still running in the
  * tree after that refuses too.
  */
-async function clearTree(tree: string, hands?: RunHands, waitMs = 15_000): Promise<void> {
-  let busy = processesIn(tree);
+export async function clearTree(tree: string, hands?: RunHands, waitMs = 15_000): Promise<void> {
+  const { owners, live, ...found } = await treeAtWork(tree, hands);
+  let { busy } = found;
   if (!busy.length) return;
-  const owners = ownersOf(busy.map((p) => p.pid));
-  const live = hands ? await hands.live([...new Set([...owners.values()].map((o) => o.session))]) : [];
-  const working = live.filter((h) => h.working);
-  if (working.length) throw new Error(`${tree} has a session still working in it (${working.map((h) => h.id.slice(0, 7)).join(", ")}). Let it finish or kill it, then start the run again.`);
   let left = 0;
   for (const h of live) {
     const its = busy.filter((p) => owners.get(p.pid)?.session === h.id);

@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { runHibernationChild } from "./fixtures/runHibernationChild";
+import { expectChildTestsPassed } from "../../test-helpers/childTests";
 
 test("hibernation commands preserve real subscriptions and handler/outbox behavior in isolation", async () => {
-  const { code, stdout, stderr } = await runHibernationChild(["test", `${import.meta.dir}/fixtures/useHibernationCommands.tsx`], 120_000);
-  expect({ code, stdout, stderr }).toMatchObject({ code: 0 });
-  expect(stderr).toContain("13 pass");
-  expect(stderr).toContain("80 expect() calls");
+  const child = await runHibernationChild(["test", `${import.meta.dir}/fixtures/useHibernationCommands.tsx`], 120_000);
+  expectChildTestsPassed(child, 13);
+  expect(child.stderr).toContain("80 expect() calls");
 }, 1190_000);
 
 test("TmuxAttachPill module mocks cannot replace hibernation subscriptions", async () => {

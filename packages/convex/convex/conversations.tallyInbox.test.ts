@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { notTheMachine } from "../../shared/contracts/__fixtures__/notTheMachine";
 import { placeConversationRow, ownAsk } from "./conversations";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
 
@@ -248,7 +249,7 @@ describe("dormantRailActivities — cast sessions splits Dormant as the rail doe
     query: (table: string) => ({
       withIndex: (_: string, f: (q: any) => any) => {
         const want: Record<string, any> = {};
-        const q = { eq: (k: string, v: any) => { want[k] = v; return q; } };
+        const q = { eq: (k: string, v: any) => { want[k] = v; return q; }, gte: () => q };
         f(q);
         const rows = (table === "agent_tasks" ? triggers : runs).filter((r) => Object.entries(want).every(([k, v]) => String(r[k]) === String(v)));
         const page = { take: async (n: number) => rows.slice(0, n), first: async () => rows[0] ?? null };
@@ -285,6 +286,20 @@ describe("dormantRailActivities — cast sessions splits Dormant as the rail doe
     expect(rail.get("shipper")).toEqual({ state: "shipping", flavor: null, words: "Deploying" });
   });
 
+  test("a row its machine has not taken a message for names the machine and the wait", async () => {
+    const sessions = [dormant("held", { user_id: "u1", owner_device_id: "desk", has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR })];
+    const devices = [{ user_id: "u1", device_id: "desk", label: "macOS - desk", display_name: "Studio Mac", platform: "darwin" }];
+    const rail = await dormantRailActivities({ db: db([], devices) }, sessions, NOW);
+    expect(rail.get("held")).toEqual({ state: "sleeping", flavor: "waiting", words: "Studio Mac isn't delivering · 5h" });
+  });
+
+  for (const [why, extra] of notTheMachine(NOW)) test(`it names no machine when ${why}`, async () => {
+    const sessions = [dormant("held", { user_id: "u1", owner_device_id: "desk", has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR, ...extra })];
+    const devices = [{ user_id: "u1", device_id: "desk", label: "macOS - desk", display_name: "Studio Mac", platform: "darwin" }];
+    const words = (await dormantRailActivities({ db: { ...db([], devices), get: async () => null } }, sessions, NOW)).get("held")!.words;
+    expect(words).not.toContain("delivering");
+  });
+
   test("the tally puts it on the row, and leaves work_state as it was", () => {
     const rail = new Map([["conversations_1", { state: "sleeping" as const, flavor: "waiting", words: "waiting on @ashot" }]]);
     const { rows } = tallyInboxRows([session()].map(stamped), { showAll: false, stateFilter: null, labelByConv, railActivity: rail });
@@ -292,8 +307,6 @@ describe("dormantRailActivities — cast sessions splits Dormant as the rail doe
   });
 });
 
-// A Ship run's parker (cli workflow/subjectPark.ts) reads claude_backend off this row to leave an Agent SDK subject
-// alone; without it every run asked to park its SDK subject every 5 minutes and the server refused each ask.
 describe("tallyInboxRows — the Agent SDK host reaches the CLI row", () => {
   test("an SDK session's row says sdk, a tmux one's says null", () => {
     const { rows } = tally([session({ _id: "sdk", claude_backend: "sdk" }), session({ _id: "tmux", claude_backend: null })], true);

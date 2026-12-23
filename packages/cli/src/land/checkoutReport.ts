@@ -28,7 +28,7 @@ import { defaultConfigDir } from "../config/configDir.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { getAllSyncRecords } from "../syncLedger.js";
 import { gitTry } from "../wipSnapshot.js";
-import { attributeEdits, isMidTurn, relIn, type Attribution } from "./attribute.js";
+import { attributeYielding, isMidTurn, relIn, yieldToLoop, type Attribution } from "./attribute.js";
 import { heldBrief, type SendBrief } from "./levelConflicts.js";
 import { checkoutLocation, directoryWorkspace } from "../directoryTeam.js";
 import { isTransientSkip, levelOne, type LevelSweepOutcome } from "./levelSweep.js";
@@ -151,27 +151,24 @@ export function groupUncommitted(paths: string[], a: Pick<Attribution, "owners">
   return { total: paths.length, sessions, unattributed: unattributed.slice(0, CHECKOUT_PATHS_MAX), unattributed_more: Math.max(0, unattributed.length - CHECKOUT_PATHS_MAX) };
 }
 
-/** One checkout's report and the attribution it was read with (the filing names the writer from it). */
-/**
- * How long one report pass may read transcripts across every checkout, and how long any one read may hold the
- * daemon's event loop before it yields (attribution is synchronous: heartbeats and message delivery wait on it).
- */
+/** How long one report pass may work on attribution across every checkout. Only the time it held the daemon's event loop counts (attributeYielding). */
 export const REPORT_BUDGET_MS = 1_000;
-export const REPORT_SLICE_MS = 150;
 
-const yieldToLoop = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+/** Dirty paths looked at between two turns of the loop, for the oldest of them. */
+const SINCE_BATCH = 64;
 
-/** Attribution read a slice at a time, yielding between slices, until it is whole or `budgetMs` is spent. */
-export async function attributeInSlices(root: string, paths: string[], now: number, budgetMs: number): Promise<Attribution> {
-  const ends = Date.now() + budgetMs;
-  const since = attributionSince(root, paths, now);
-  for (;;) {
-    const a = attributeEdits(root, paths, { since, now, budgetMs: Math.min(REPORT_SLICE_MS, Math.max(0, ends - Date.now())) });
-    if (!a.partial || Date.now() >= ends) return a;
+/** Attribution that gives the loop back as it goes, whole or cut short once it has read for `budgetMs`. With no budget it reads nothing. */
+export async function attributeInSlices(root: string, paths: string[], now: number, budgetMs = Infinity): Promise<Attribution> {
+  if (budgetMs <= 0) return { owners: new Map(), sessions: [], unproven: new Map(), scanned: 0, tookMs: 0, partial: true };
+  let since = attributionSince(root, paths.slice(0, SINCE_BATCH), now);
+  for (let i = SINCE_BATCH; i < paths.length; i += SINCE_BATCH) {
     await yieldToLoop();
+    since = Math.min(since, attributionSince(root, paths.slice(i, i + SINCE_BATCH), now));
   }
+  return attributeYielding(root, paths, { since, now, ...(budgetMs === Infinity ? {} : { budgetMs }) });
 }
 
+/** One checkout's report and the attribution it was read with (the filing names the writer from it). */
 export async function checkoutReport(root: string, ids: { repository: string; deviceId: string }, level: CheckoutLevel, now = Date.now(), grouped?: Grouped, budgetMs?: number): Promise<{ report: CheckoutReport; attribution: Attribution | null; grouped: Grouped | undefined }> {
   const branch = await gitTry(root, ["symbolic-ref", "--short", "-q", "HEAD"]);
   const head = await gitTry(root, ["rev-parse", "HEAD"]);
@@ -186,7 +183,7 @@ export async function checkoutReport(root: string, ids: { repository: string; de
   const sig = checkoutHash(paths);
   const reuse = grouped && grouped.sig === sig && now - grouped.at < REGROUP_MS ? grouped : null;
   const attribution = paths.length && !reuse
-    ? budgetMs === undefined ? attributeEdits(root, paths, { since: attributionSince(root, paths, now), now }) : await attributeInSlices(root, paths, now, budgetMs)
+    ? await attributeInSlices(root, paths, now, budgetMs)
     : null;
   // Read only in part: no owner it names can be trusted yet (a later write may sit unread), so none is named.
   const uncommitted = reuse?.uncommitted
@@ -303,8 +300,8 @@ export async function standingParentFor(post: Post, root: string): Promise<Stand
  * as a patch and take main's version, leaving a still-working writer's file to it, and to pin itself done however it
  * ends. Nothing is lost, so no person is asked. The agent is a worker of the standing session that owns the
  * checkout's upkeep (standingParentFor), so its result reaches a session that stays, never a person's inbox. With no
- * such session it nests under the session that last wrote a held file, else the newest session with work in the
- * checkout, else the newest that worked in the checkout at all (newestSessionOnMachine). Either way it starts stashed:
+ * such session, or when the server refuses it, it nests under a session that wrote a held file, newest first, else one
+ * with work in the checkout, else the newest that worked there at all (newestSessionOnMachine). It always starts stashed:
  * a finished writer ages out of the inbox, and a worker whose parent is not listed stands as its own row (ct-112030).
  * A checkout left behind by sessions long gone is the one most in need of clearing, so it is never skipped for want of
  * a writer. Returns the agent's session and who it works for, or null when there is no session to nest it under.
@@ -312,9 +309,14 @@ export async function standingParentFor(post: Post, root: string): Promise<Stand
 export async function startClearer(post: Post, report: CheckoutReport, level: Extract<CheckoutLevel, { state: "stuck" }>, attribution: Pick<Attribution, "owners">, opts: { dir?: string; newestSession?: (root: string) => string | null; standingParent?: (root: string) => Promise<StandingParent | null> } = {}): Promise<{ agent: string | null; parent: string } | null> {
   const standing = await (opts.standingParent ?? ((root: string) => standingParentFor(post, root)))(report.path).catch(() => null);
   const writers = level.files.map((f) => attribution.owners.get(f)).filter((w): w is NonNullable<typeof w> => !!w).sort((a, b) => b.lastActivity - a.lastActivity);
-  const writer = () => writers[0]?.sessionId ?? report.uncommitted.sessions[0]?.session_id ?? (opts.newestSession ?? newestSessionOnMachine)(report.path);
-  const parent = standing?.session ?? writer();
-  if (!parent) return null;
+  // The server's own id where it is known: a session id the server never recorded resolves to nothing there.
+  const parents = [...new Set([
+    standing?.session,
+    ...writers.map((w) => w.conversationId ?? w.sessionId),
+    ...report.uncommitted.sessions.map((s) => s.conversation_id ?? s.session_id),
+    (opts.newestSession ?? newestSessionOnMachine)(report.path),
+  ].filter((s): s is string => !!s))];
+  if (!parents.length) return null;
   const list = listFile(report, OWNER, opts.dir);
   fs.mkdirSync(path.dirname(list), { recursive: true });
   fs.writeFileSync(list, `${level.files.join("\n")}\n`);
@@ -329,16 +331,19 @@ export async function startClearer(post: Post, report: CheckoutReport, level: Ex
     device: report.device_id,
   });
   const agentOf = (result: any) => typeof result?.short_id === "string" ? result.short_id : typeof result?.conversation_id === "string" ? result.conversation_id : null;
-  if (!standing) return { agent: agentOf(await spawn(parent)), parent };
-  try {
-    return { agent: agentOf(await spawn(standing.session)), parent: standing.role };
-  } catch (err) {
-    // The host's machine may not nest under a standing session another account runs, as when a seat adopted a
-    // teammate's session ("not found among your sessions"): the agent works for the writer instead.
-    const fallback = writer();
-    if (!fallback) throw err;
-    return { agent: agentOf(await spawn(fallback)), parent: fallback };
+  // The server refuses a parent it does not find among this person's sessions (spawn.ts resolveSpawnParent): a standing
+  // session another account runs, or a writer that never synced. The next one is tried; any other failure is thrown,
+  // since that start may have gone through.
+  let refused: unknown;
+  for (const parent of parents) {
+    try {
+      return { agent: agentOf(await spawn(parent)), parent: standing?.session === parent ? standing.role : parent };
+    } catch (err) {
+      if (!String((err as Error)?.message ?? err).includes("not found among your sessions")) throw err;
+      refused = err;
+    }
   }
+  throw refused;
 }
 
 /**
@@ -358,7 +363,7 @@ export function newestSessionOnMachine(root: string): string | null {
     .sort(([, a], [, b]) => b.lastSyncedAt - a.lastSyncedAt);
   for (const [file, record] of candidates) {
     const cwd = transcriptCwd(file);
-    if (cwd && (samePath(cwd, root) || relIn(root, cwd) !== null)) return record.sourceGeneration?.sessionId ?? path.basename(file).replace(/\.jsonl$/, "");
+    if (cwd && (samePath(cwd, root) || relIn(root, cwd) !== null)) return record.conversationId!;
   }
   return null;
 }
@@ -471,21 +476,25 @@ export async function tellWriters(deps: { post: Post; sendBrief: SendBrief }, re
  */
 export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { post: Post; sendBrief: SendBrief; deviceId: string; repositoryOf: (root: string) => string | null; now?: number; log?: (line: string) => void; stateFile?: string; host?: string; budgetMs?: number; askDir?: string; newestSession?: (root: string) => string | null; standingParent?: (root: string) => Promise<StandingParent | null>; recheck?: (root: string) => Promise<Recheck> }): Promise<{ sent: number; filed: number }> {
   const now = deps.now ?? Date.now();
-  const passEnds = Date.now() + (deps.budgetMs ?? REPORT_BUDGET_MS);
-  const left = () => Math.max(0, passEnds - Date.now());
+  let left = deps.budgetMs ?? REPORT_BUDGET_MS;
+  const spend = (a: Attribution | null) => { left = Math.max(0, left - (a?.tookMs ?? 0)); return a; };
   const log = deps.log ?? (() => {});
   const state = loadCheckoutState(deps.stateFile);
   const reports: CheckoutReport[] = [];
   let filed = 0;
   // The default server is told only about the folders its own rules give it (servers/boot.ts); everything on a single-server machine.
   const { defaultFolders } = await import("../servers/boot.js");
-  for (const o of defaultFolders(outcomes)) {
+  // The checkout grouped longest ago first (never, or cut short, before all): one whose files change every minute would
+  // otherwise spend each pass's budget ahead of the rest.
+  const groupedAt = (o: LevelSweepOutcome) => state.roots[o.root]?.grouped?.at ?? 0;
+  for (const o of [...defaultFolders(outcomes)].sort((a, b) => groupedAt(a) - groupedAt(b))) {
     const repository = deps.repositoryOf(o.root);
     if (!repository) continue;
     await yieldToLoop();
     const prev = state.roots[o.root] ?? {};
     const next = nextLevel(prev, o, now);
-    const read = await checkoutReport(o.root, { repository, deviceId: deps.deviceId }, next.level, now, prev.grouped, left());
+    const read = await checkoutReport(o.root, { repository, deviceId: deps.deviceId }, next.level, now, prev.grouped, left);
+    spend(read.attribution);
     let report = read.report;
     next.state.grouped = read.grouped;
     const level = report.level;
@@ -495,7 +504,7 @@ export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { pos
     const due = level.state === "stuck" ? level.files.filter((f) => now - (seenAt[f] ?? level.since) >= LEVEL_STUCK_FILE_MS) : [];
     if (level.state === "stuck" && due.length && "result" in o && report.head_sha === o.result.from) {
       try {
-        const attribution = read.attribution ?? await attributeInSlices(o.root, level.files, now, left());
+        const attribution = read.attribution ?? spend(await attributeInSlices(o.root, level.files, now, left))!;
         // Who to ask is each file's last writer: until every transcript is read, ask nobody (a later pass will).
         if (attribution.partial) throw new DeferFiling();
         const episode = next.state.stuck!;
@@ -534,7 +543,8 @@ export async function reportCheckouts(outcomes: LevelSweepOutcome[], deps: { pos
       try {
         // A partial read still names a session to nest under, so a checkout whose transcripts never finish reading (one
         // stuck for weeks) is not skipped for it: the agent saves every held edit, whoever wrote it.
-        const attribution = read.attribution ?? await attributeInSlices(o.root, level.files, now, left());
+        // It happens once an episode, so it reads for a full budget however little of the pass's is left.
+        const attribution = read.attribution && !read.attribution.partial ? read.attribution : await attributeInSlices(o.root, level.files, now, REPORT_BUDGET_MS);
         // The last read before the start: the sweep's check is a pass old, and the attribution above can take minutes.
         const recheck = await (deps.recheck ?? recheckHeld)(o.root);
         const started = "held" in recheck

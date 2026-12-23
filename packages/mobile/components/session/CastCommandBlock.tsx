@@ -137,7 +137,7 @@ export function CastCommandBlock({ callId, conversationId, cast, output, isError
           {target.flow && !made && !repo ? <RNText style={styles.summaryMuted} numberOfLines={1}>{target.flow}{target.dryRun ? ' · dry run' : ''}</RNText> : null}
           {status}
         </TouchableOpacity>
-        {made ? <FlowEditCard edit={made.edit} diff={made.diff} dryRun={target.dryRun} /> : repo ? <FlowPipelineCard repository={repo} /> : target.runId ? <FlowRunCard runId={target.runId} /> : target.flow && !isError && (subcommand === 'show' || subcommand === 'validate' || target.dryRun) ? <FlowCard slug={target.flow} /> : null}
+        {made ? <FlowEditCard edit={made.edit} diff={made.diff} dryRun={target.dryRun} /> : repo ? <FlowPipelineCard repository={repo} /> : target.runId ? <FlowRunCard runId={target.runId} /> : target.flow && !isError && (subcommand === 'show' || subcommand === 'validate' || target.dryRun) ? <FlowCard slug={target.flow} conversationId={conversationId} /> : null}
         {said && !open && !made ? <RNText style={styles.rawOut}>{said}</RNText> : null}
         {raw}
       </RNView>

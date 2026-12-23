@@ -302,6 +302,13 @@ describe("why a run waits", () => {
     expect(await cards(ids.ana)).toEqual([["sd-1", ["Ben"]], ["sd-2", null]]);
     expect(await cards(ids.ben)).toEqual([["sd-1", ["Ben"]], ["sd-2", ["Ben"]]]);
   });
+  test("a viewer who may not read a run's decision is told nothing of it: not its id, not who was asked", async () => {
+    const { t, ids, run, read } = await setup();
+    const card = await t.run((ctx) => ctx.db.insert("session_decisions", { conversation_id: ids.secret, session_id: "s", user_id: ids.ben, short_id: "sd-9", question: "Ship?", options: [], status: "pending", created_at: NOW } as any));
+    await run({ extra: { gate_decision_id: card } });
+    expect((await read(ids.ana))[0].ask).toBeNull();
+    expect((await read(ids.ben))[0].ask).toEqual({ short_id: "sd-9", asked_at: NOW, people: ["Ben"] });
+  });
 });
 
 describe("shipStatus.shipPulse", () => {
@@ -371,5 +378,16 @@ describe("shipStatus.shipPulse", () => {
     const card = await t.run((ctx) => ctx.db.insert("session_decisions", { conversation_id: ids.open, session_id: "s", user_id: ids.ben, short_id: "sd-2", question: "Ship?", options: [], status: "checking", created_at: NOW } as any));
     await run({ extra: { gate_decision_id: card } });
     expect((await read(ids.ana))[0].ask).toEqual({ short_id: "sd-2", asked_at: NOW, people: [], checking: true });
+  });
+  test("a session waiting on a person shows the decision only to a viewer who may read it", async () => {
+    const { t, ids, run } = await setup();
+    const id = await run({ extra: { node_statuses: [{ node_id: "review", status: "running", session_id: "s-Ben's open session" }] } });
+    await t.run(async (ctx) => {
+      const decision_id = await ctx.db.insert("session_decisions", { conversation_id: ids.secret, session_id: "s", user_id: ids.ben, short_id: "sd-9", question: "Ship?", options: [], status: "pending", created_at: NOW } as any);
+      await ctx.db.patch(ids.open, { waiting_on: { kind: "person", ref: "Ben", at: NOW, decision_id } } as any);
+    });
+    const card = async (who: any) => (await ask(t, who, ids.team)).runs.find((r: any) => r.run_id === id).session.wake.card;
+    expect(await card(ids.ana)).toBeNull();
+    expect(await card(ids.ben)).toMatchObject({ short_id: "sd-9", people: ["Ben"] });
   });
 });

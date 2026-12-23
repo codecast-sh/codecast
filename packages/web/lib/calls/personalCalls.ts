@@ -15,15 +15,18 @@ export type CallPrivacyRow = {
   room_key?: string | null;
   started_by?: string | null;
   rec_shared?: boolean | null;
+  /** Teammates a recording identified who may read it (convex shapeCallRow). */
+  rec_readers?: number | null;
   /** The record was stamped private (a private huddle, or a room only its
    *  owner may enter). */
   private?: boolean | null;
   participants?: { id: string }[] | null;
 };
 
-/** A recording or meeting bot's call its creator has not shared into a team. */
+/** A recording or meeting bot's call its creator has not shared into a team,
+ *  and that no teammate it identified may read. */
 function ownUnsharedRecording(call: CallPrivacyRow, viewerId: string): boolean {
-  return isRoomlessKey(call.room_key) && String(call.started_by ?? "") === viewerId && !call.rec_shared;
+  return isRoomlessKey(call.room_key) && String(call.started_by ?? "") === viewerId && !call.rec_shared && !call.rec_readers;
 }
 
 /** The call is private to the people in it: the viewer's room of one, a

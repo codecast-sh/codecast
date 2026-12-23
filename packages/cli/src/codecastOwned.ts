@@ -5,7 +5,7 @@
  * installer (now harnessHooksInstall.ts, then literals in index.ts), the
  * orchestration installer (skill dir, three agent files, the
  * `/.codecast/orchestration/` marker its settings.json hooks are found by) and
- * stableContext.ts (`stable-feed.sh`). The cloud home mirror (cloud/mirror)
+ * stableContextHooks.ts (`stable-feed.sh`, `stable-feed-rest.sh`). The cloud home mirror (cloud/mirror)
  * needs the same list to know what NOT to ship: a codecast-owned skill or
  * hook shipped as user content would be pruned the moment the laptop turned
  * the feature off, and re-created by the host a minute later. index.ts cannot
@@ -25,6 +25,7 @@ export const CODECAST_HOOK_SCRIPTS = [
   "task-pulse.sh",
   "task-context.sh",
   "stable-feed.sh",
+  "stable-feed-rest.sh",
   "codecast-session-trailer.sh",
 ] as const;
 
@@ -36,8 +37,13 @@ export const CODECAST_HOOK_SCRIPTS = [
  */
 export const STATUSLINE_HOOK_SCRIPT = "codecast-statusline.sh";
 
-/** The stable-context SessionStart hook file (installed by stableContext.ts). */
+/** The stable-context SessionStart hook files (installed by stableContextHooks.ts): the org block, and everything after it. */
 export const STABLE_FEED_HOOK_FILE = "stable-feed.sh" satisfies (typeof CODECAST_HOOK_SCRIPTS)[number];
+export const STABLE_FEED_REST_HOOK_FILE = "stable-feed-rest.sh" satisfies (typeof CODECAST_HOOK_SCRIPTS)[number];
+
+/** Where the mirror leaves, on a host, which codecast Codex hooks its owner approved (codexHookTrust.ts).
+ *  Not under ~/.codecast: an older host refuses a push that writes there. */
+export const CODEX_HOOK_APPROVAL_REL = ".codex/codecast-hook-approval.json";
 
 /** Orchestration hook commands live under this path; it is how their
  *  settings.json entries are recognised and replaced. */

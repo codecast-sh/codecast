@@ -27,7 +27,7 @@ export async function waitFactsOf(ctx: Ctx, userId: Id<"users">, run: Run, task:
     waiting_on_session: w ? { node_id: w.node_id, conversation_id: w.conversation_id, since: w.since, ...(w.blocked ? { blocked: true } : {}), note: w.note.slice(0, WAIT_NOTE_MAX) } : null,
     lease_place: run.lease_place ?? null,
     holds: await holdsOf(ctx, userId, task),
-    ask: await askOf(ctx, run),
+    ask: await askOf(ctx, userId, run),
     review: reviewOf(run, task),
   };
 }
@@ -43,7 +43,7 @@ export async function holdsOf(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks"> 
       out.push({ kind: "task", ref: b.ref, title: on && on.workspace === task.workspace ? on.title : null });
     } else if (b.kind === "decision") {
       const card = await decisionByShortId(ctx as any, b.decision);
-      out.push({ kind: "decision", decision: b.decision, since: b.created_at, note: b.note ?? null, card: card && (await userMayRead(ctx as any, userId, card)) ? await cardOf(ctx, card) : null });
+      out.push({ kind: "decision", decision: b.decision, since: b.created_at, note: b.note ?? null, card: await cardOf(ctx, userId, card) });
     }
     else if (b.kind === "time") out.push({ kind: "time", at: b.at, since: b.created_at, note: b.note ?? null });
     else out.push({ kind: "pr", repository: b.repository, number: b.pr_number, checks: b.kind === "pr_checks_green", since: b.created_at, note: b.note ?? null });
@@ -51,16 +51,18 @@ export async function holdsOf(ctx: Ctx, userId: Id<"users">, task: Doc<"tasks"> 
   return out;
 }
 
-/** The decision a run waits on, while it is open. */
-export const askOf = async (ctx: Ctx, run: Pick<Run, "gate_decision_id">): Promise<ShipAsk | null> => cardOf(ctx, run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null);
+/** The decision a run waits on, while it is open and this viewer may read it. */
+export const askOf = async (ctx: Ctx, userId: Id<"users">, run: Pick<Run, "gate_decision_id">): Promise<ShipAsk | null> => cardOf(ctx, userId, run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null);
 
 /** The verdict on the run's task, when it was given since the run began: an earlier run's judged another version. */
 export const reviewOf = (run: Pick<Run, "created_at">, task: Doc<"tasks"> | null): ShipReview | null =>
   task?.review_verdict && task.review_verdict.at >= run.created_at ? { verdict: task.review_verdict.verdict, at: task.review_verdict.at } : null;
 
-/** Who can answer an open decision: the role holding it, else the people asked. One its readers still have reached nobody. */
-async function cardOf(ctx: Ctx, d: Doc<"session_decisions"> | null): Promise<ShipAsk | null> {
+/** Who can answer an open decision: the role holding it, else the people asked. One its readers still have reached
+ *  nobody. Null for a viewer who may not read the decision: its id and its people are part of it. */
+async function cardOf(ctx: Ctx, userId: Id<"users">, d: Doc<"session_decisions"> | null): Promise<ShipAsk | null> {
   if (!d?.short_id || (d.status !== "pending" && d.status !== "checking")) return null;
+  if (!(await userMayRead(ctx as any, userId, d))) return null;
   if (d.status === "checking") return { short_id: d.short_id, asked_at: d.created_at, people: [], checking: true };
   const people: string[] = [];
   const roleId = d.holder?.kind === "role" ? ctx.db.normalizeId("org_roles", d.holder.id) : null;
@@ -111,7 +113,7 @@ async function wakeOf(ctx: Ctx, userId: Id<"users">, conv: Doc<"conversations">,
     const on: Doc<"conversations"> | null = id ? await ctx.db.get(id) : null;
     if (on) return { kind: "session", conversation_id: (await canAccessConversation(ctx as any, userId, on)) ? String(on._id) : null, since: w.at, last_active_at: on.updated_at, running: await isRunning(ctx, on, now), over: !!(await sessionSettledWhy(ctx, on, now)) };
   }
-  if (w?.kind === "person") return { kind: "person", who: w.label ?? w.ref, since: w.at, card: await cardOf(ctx, w.decision_id ? await ctx.db.get(w.decision_id) : null) };
+  if (w?.kind === "person") return { kind: "person", who: w.label ?? w.ref, since: w.at, card: await cardOf(ctx, userId, w.decision_id ? await ctx.db.get(w.decision_id) : null) };
   if (w?.kind === "task" || w?.kind === "pr") return { kind: w.kind, ref: w.label ?? w.ref, since: w.at };
   if ((conv.armed_trigger_kind ?? "none") !== "none") {
     const triggers = await ctx.db.query("agent_tasks").withIndex("by_originating_conversation", (q: any) => q.eq("originating_conversation_id", conv._id)).order("desc").take(TRIGGERS_READ);

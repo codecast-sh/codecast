@@ -11,9 +11,9 @@
 // leave it alone (holdsFlowStop). When it closes, each of those runs still
 // stopped by it, and not replaced by a newer run of its task, resumes at its
 // station: queued where a line carries out the queue, else at once on its
-// machine. A stop that says something about the change itself (a rejection,
-// findings, a conflict) is never an incident, however alike its words read
-// across changes.
+// machine, unless that machine is away or its pull request was closed.
+// A stop that says something about the change itself (a rejection, findings, a
+// conflict) is never an incident, however alike its words read across changes.
 import { ConvexError, v } from "convex/values";
 import { internalMutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -28,11 +28,13 @@ import { siteUrl } from "./lib/siteUrl";
 import { runWorkflowOf } from "./lib/runGraph";
 import { openUpstream, taskByRef } from "./lib/taskGraph";
 import { commitSignal, heldSignals, moveProblemSignals, normalizeSignal, openCauseOfHeld } from "./signals";
-import { addDepCore, handTask } from "./tasks";
+import { addDepCore, handTask, insertTaskComment } from "./tasks";
+import { DEVICE_ONLINE_MS } from "./deviceRouting";
+import { runMachine } from "./lib/runMachine";
 import { resumeFailedRunCore } from "./failedRunResume";
 import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { FLOW_STOP_SOURCE, flowStopFingerprint, holdsFlowStop } from "@codecast/shared/contracts/signalFingerprint";
-import { extractRepoFromRemoteUrl } from "@codecast/shared/contracts";
+import { deviceDisplayName, extractRepoFromRemoteUrl, normalizeRepository } from "@codecast/shared/contracts";
 import { machineDeathOf } from "@codecast/shared/contracts/lineWords";
 
 const STOP_PREFIX = "Stopped: ";
@@ -324,6 +326,45 @@ export async function settleIncidentRuns(ctx: any, cause: Doc<"tasks">, now = Da
   return scheduled;
 }
 
+/** The state of a run's pull request, as GitHub's webhooks left it: null when the run has none, "unseen" when codecast
+ *  holds no row of it, which its machine then looks up (getForDaemon's `pr_unseen`). */
+async function prStateOf(ctx: { db: any }, run: Doc<"workflow_runs">): Promise<Doc<"pull_requests">["state"] | "unseen" | null> {
+  if (!run.pr) return null;
+  const rows: Doc<"pull_requests">[] = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", normalizeRepository(run.pr!.repository)).eq("number", run.pr!.number)).collect();
+  // One row a team: the run's own team's is the one its webhooks keep.
+  return (rows.find((r) => String(r.team_id) === String(run.team_id)) ?? rows[0])?.state ?? "unseen";
+}
+
+/** Whether the machine picking up a run an incident held must look its pull request up itself. */
+export const prUnseen = async (ctx: { db: any }, run: Doc<"workflow_runs">): Promise<boolean> =>
+  !!run.incident_task_id && (await prStateOf(ctx, run)) === "unseen";
+
+/**
+ * Why a run cannot go on where it stopped, and what would let it, or null when nothing the server sees stops it.
+ * `queued`: a line's sweep resumes it once its machine is back with a free slot, so one that is away only makes it
+ * wait. A merged pull request stops nothing: a merge made outside the run already took it off the incident
+ * (deployCarries.recordOutsideMerge), and one that is the run's own is what a failed deploy goes on from. Its checkout
+ * is its machine's to see: a resume that finds it gone fails the run there (cli runFailure.ts resumeBlocked).
+ */
+async function cannotGoOn(ctx: { db: any }, run: Doc<"workflow_runs">, queued: boolean, resume: string, now: number): Promise<{ why: string; next: string } | null> {
+  const id = await runMachine(ctx, run);
+  const device: Doc<"devices"> | null = id ? await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", run.user_id).eq("device_id", id)).first() : null;
+  if (!device) return { why: "the machine it ran on is no longer connected", next: "If the change is still wanted, start a new run." };
+  // A run's command wakes no machine, so resumed at once on one that is away it would read running with nobody on it.
+  if (!queued && now - device.last_seen >= DEVICE_ONLINE_MS) return { why: `${deviceDisplayName(device)}, the machine it ran on, is offline`, next: `Once it is back: \`${resume}\`.` };
+  if ((await prStateOf(ctx, run)) === "closed") return { why: `its pull request ${run.pr!.repository}#${run.pr!.number} is closed`, next: "If the change is still wanted, start a new run." };
+  return null;
+}
+
+/** The task's newest comments read to see whether a note is already there. */
+const NOTES_READ = 30;
+
+/** A note on the run's task, unless it already says exactly that: an incident can close, reopen and close again. */
+async function noteOnce(ctx: any, taskId: Id<"tasks">, text: string): Promise<void> {
+  const recent: Doc<"task_comments">[] = await ctx.db.query("task_comments").withIndex("by_task_created", (q: any) => q.eq("task_id", taskId)).order("desc").take(NOTES_READ);
+  if (!recent.some((c) => c.text === text)) await insertTaskComment(ctx, taskId, { author: "codecast", text, comment_type: "note" });
+}
+
 /**
  * One run a closed incident stopped, resumed at its station: queued for a
  * line's run where a line carries out the queue, else at once on its machine,
@@ -331,7 +372,10 @@ export async function settleIncidentRuns(ctx: any, cause: Doc<"tasks">, now = Da
  * moved since the close: a run resumed, completed (a later deploy took its
  * change live), queued since, stopped since by something else, or replaced by
  * a newer run of its task is left as it is, as is one that cannot be resumed
- * from here (no machine, a trial's, its task closed).
+ * from here (a trial's, its task closed). One that cannot go on (cannotGoOn:
+ * its machine away, its pull request closed) stays failed too, and its task says why: on
+ * Dec 2 ct-104339's run was resumed for a closed pull request in a deleted
+ * checkout, and read running for 29 hours with nothing working on it.
  */
 export const resumeIncidentRun = internalMutation({
   args: { run_id: v.id("workflow_runs"), cause_id: v.id("tasks") },
@@ -340,8 +384,15 @@ export const resumeIncidentRun = internalMutation({
     const cause: Doc<"tasks"> | null = await ctx.db.get(args.cause_id);
     if (!run || !cause || run.resume_queued || !run.stop_station || String(run.incident_task_id ?? "") !== String(cause._id) || !stoppedBy(run, cause)) return false;
     if (!(await standsForTask(ctx, run))) return false;
+    const task: Doc<"tasks"> = (await ctx.db.get(run.task_id!))!;
+    const queue = await lineResumes(ctx, run);
+    const stuck = await cannotGoOn(ctx, run, queue, `cast workflow resume ${task.short_id} --at ${run.stop_station}`, Date.now());
+    if (stuck) {
+      await noteOnce(ctx, task._id, `Not resumed when ${cause.short_id} closed: ${stuck.why}. The run stays failed. ${stuck.next}`);
+      return false;
+    }
     try {
-      await resumeFailedRunCore(ctx, run.user_id, run._id, run.stop_station, { queue: await lineResumes(ctx, run) });
+      await resumeFailedRunCore(ctx, run.user_id, run._id, run.stop_station, { queue });
       return true;
     } catch (e) {
       // Its refusals come before any write, so nothing is left half done.

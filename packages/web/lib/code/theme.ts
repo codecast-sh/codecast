@@ -17,6 +17,7 @@ import { tags as t, type Highlighter } from "@lezer/highlight";
 
 /** A tree's node type, as a highlighter's scope receives it. */
 type NodeType = Parameters<NonNullable<Highlighter["scope"]>>[0];
+import { contrast } from "../contrast";
 import { cssVar, isDarkTheme, withAlpha } from "../solTheme";
 
 export const EDITOR_FONT = "'JetBrains Mono', ui-monospace, monospace";
@@ -30,25 +31,6 @@ export const EDITOR_FONT = "'JetBrains Mono', ui-monospace, monospace";
 export const CODE_CURSOR_VAR = "--code-cursor";
 export const CODE_CURSOR_BLOCK_VAR = "--code-cursor-block";
 export const CODE_CURSOR_TEXT_VAR = "--code-cursor-text";
-
-/** WCAG relative luminance of a #rgb/#rrggbb color, null for anything else. */
-function luminance(color: string): number | null {
-  const m = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(color.trim());
-  if (!m) return null;
-  const hex = m[1].length === 3 ? [...m[1]].map((c) => c + c).join("") : m[1];
-  const [r, g, b] = [0, 2, 4].map((i) => {
-    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-function contrast(a: string, b: string): number {
-  const la = luminance(a);
-  const lb = luminance(b);
-  if (la === null || lb === null) return 0;
-  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
-}
 
 /** The block cursor's cell and letter: the cursor's cyan with whichever of
  *  the page's background or text reads better on it, or plain reverse video

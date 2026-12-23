@@ -23,7 +23,8 @@ type StopNode = { id: string; label?: string | null; stop?: string | null };
 export function resumeOf(run: { status: string; current_node_id?: string | null; workflow_slug?: string | null }, nodes?: ReadonlyArray<StopNode> | null, slug?: string | null): ResumeAt | null {
   if (run.status !== "failed" || !run.current_node_id) return null;
   const own = nodes?.find((n) => n.id === run.current_node_id);
-  const library = (SHIPPED_FLOWS.find((f) => f.slug === (slug ?? run.workflow_slug))?.nodes ?? []) as ReadonlyArray<StopNode>;
+  // A pool's name for the flow may say whose it is (`change@owner/name`); the library's is what comes before.
+  const library = (SHIPPED_FLOWS.find((f) => f.slug === (slug ?? run.workflow_slug)?.split("@")[0])?.nodes ?? []) as ReadonlyArray<StopNode>;
   const kept = own && !own.stop ? library.find((n) => n.id === own.id && (n.label ?? n.id) === (own.label ?? own.id)) : undefined;
   const at = RESUME.exec(own?.stop ?? kept?.stop ?? "")?.[1];
   return at ? { at, label: nodes?.find((n) => n.id === at)?.label || at } : null;

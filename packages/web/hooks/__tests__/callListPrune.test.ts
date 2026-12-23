@@ -3,7 +3,7 @@
 // again lifts the tombstone that prune left (inboxStore SYNC_REGISTRY).
 import { beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../../store/inboxStore";
-import { callListPruneScope } from "../useSyncCalls";
+import { callListPruneScope, listSig } from "../useSyncCalls";
 
 const id = (seed: string) => seed.padEnd(32, "0").slice(0, 32);
 const call = (seed: string, started_at: number, extra: Record<string, unknown> = {}) => ({
@@ -78,4 +78,9 @@ describe("callList pruning", () => {
     expect(callListPruneScope(null, 100)).toBeUndefined();
     expect(callListPruneScope(undefined, 100)).toBeUndefined();
   });
+});
+
+it("the list redraws when only a recording's readers change", () => {
+  const row = { _id: "r1", status: "ended", rec_shared: false };
+  expect(listSig({ ...row, rec_readers: 2 })).not.toBe(listSig({ ...row, rec_readers: 0 }));
 });

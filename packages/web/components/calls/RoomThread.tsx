@@ -8,9 +8,12 @@ import {
   callAnchorKey,
   callPathRef,
   hasVoiceSpeakers,
+  huddleSummaryFallback,
   humanizeConvexError,
   isMeetRoomKey,
   isRecRoomKey,
+  NO_TRANSCRIPT,
+  recordedWordsLine,
   sessionRoomConversationId,
   type CallAnchor,
 } from "@codecast/shared/contracts";
@@ -99,6 +102,9 @@ export type RoomThreadCall = {
   summary: string | null;
   action_items: string[];
   summary_status?: string | null;
+  transcribe_status?: string | null;
+  transcribe_error?: string | null;
+  last_seq?: number;
   notes?: CallNotes | null;
   notes_status?: string | null;
   routes: RoomThreadRoute[];
@@ -576,7 +582,8 @@ export const RoomThread = memo(function RoomThread({
       : allMuted
         ? "Listening, but everyone is muted."
         : "Listening. Words show up here.");
-  const listeningShort = scribeError ?? (soloMuted ? "Your mic is muted" : allMuted ? "Everyone is muted" : "Nothing said yet");
+  const listeningShort = scribeError ?? (soloMuted ? "Your mic is muted" : allMuted ? "Everyone is muted" : "No transcript yet");
+  const wordsLine = ended && !recording && call ? recordedWordsLine(call) : null;
   const spokenHidden = density === "hidden" && passages.length > 0;
 
   return (
@@ -748,16 +755,15 @@ export const RoomThread = memo(function RoomThread({
           />
         ) : ended && !recording && passages.length > 0 ? (
           // A call with no spoken words has nothing a summary would cover:
-          // the empty one says "Nothing was said." below, and one with only
+          // the empty one says "No transcript." below, and one with only
           // typed lines needs no note over them.
           <p className="rt-note">
-            {call.summary_status === "skipped"
-              ? "Too short to summarize."
-              : call.summary_status === "failed"
-                ? "Summary generation failed."
-                : "Summary pending…"}
+            {huddleSummaryFallback(call.summary_status)}
           </p>
         ) : null}
+
+        {/* Lines are here and more should be: still being read, or lost. */}
+        {wordsLine && !empty && <p className="rt-note" title={call?.transcribe_error ?? undefined}>{wordsLine}</p>}
 
         {/* The tasks pulled from the call, under its recap on the page. */}
         {surface === "page" && call && (call.summary || callTasks.length > 0) && <CallTasks call={call} tasks={callTasks} />}
@@ -783,7 +789,7 @@ export const RoomThread = memo(function RoomThread({
                 : "Nothing was transcribed."}
             </p>
           ) : ended ? (
-            <p className="rt-note">Nothing was said.</p>
+            <p className="rt-note" title={call?.transcribe_error ?? undefined}>{wordsLine ?? NO_TRANSCRIPT}</p>
           ) : !emptyCard ? null : ownRoomId && !transcribing ? (
             // A session's own room: its agent joins the moment transcription
             // starts, so transcribing is the first act and adding is for a

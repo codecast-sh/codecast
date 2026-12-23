@@ -39,6 +39,8 @@ import {
   subscribeRecorder,
 } from '@/lib/recorder';
 import { recordingIsWorking, recordingStatusLine } from '@/lib/recordingStatus';
+import { appAlert } from '@/lib/popups';
+import { ASK_YES, ROOM_ASK } from '@codecast/web/lib/calls/recordingAsk';
 
 /** The clock, in its own component with its own interval, so a ticking second
  *  re-renders eleven characters instead of the screen. */
@@ -95,8 +97,14 @@ export default function RecordScreen() {
       return;
     }
     // The error card says "tap to try again", so a tap from error is a fresh
-    // attempt, not a dismissal that needs a second tap.
-    if (rec.phase === 'idle' || rec.phase === 'error') await startRecording(convex);
+    // attempt, not a dismissal that needs a second tap. The people in the
+    // room are asked about first (sd-7532): only a yes opens the microphone.
+    if (rec.phase === 'idle' || rec.phase === 'error') {
+      appAlert(ROOM_ASK, undefined, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: ASK_YES, onPress: () => void startRecording(convex) },
+      ]);
+    }
   }, [rec.phase, convex, router]);
 
   const busy = rec.phase === 'starting' || rec.phase === 'finishing';
@@ -168,8 +176,8 @@ export default function RecordScreen() {
             <RNText style={styles.buttonLabel}>Record a meeting</RNText>
             <RNText style={styles.hint} maxFontSizeMultiplier={CHROME_FONT_CAP}>
               Records from this phone&apos;s microphone. Words appear as they
-              are said, on this screen and on the call page. Only you can open
-              it.
+              are said, on this screen and on the call page. You and
+              teammates it names by voice can open it.
             </RNText>
           </>
         ) : null}

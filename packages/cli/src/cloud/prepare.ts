@@ -1000,7 +1000,8 @@ export function readyMovedCheckout(host: RemoteHost, remoteRoot: string, run: ty
  */
 export function releaseRemoteWorkspace(host: RemoteHost, repoPath: string, name: string): { removed: boolean; error?: string } {
   const result = spawnSync("ssh", [...sshBase(host), sshDestination(host),
-      `${HOST_PATH}; cd ${shq(repoPath)} && cast ws destroy ${shq(name)}`,
+      // Just acquired and seeded from this laptop, which holds all of it: --force, and plain for a host cast without the flag.
+      `${HOST_PATH}; cd ${shq(repoPath)} && { cast ws destroy --force ${shq(name)} || cast ws destroy ${shq(name)}; }`,
   ], { encoding: "utf-8", stdio: "pipe", env: process.env, timeout: 5 * 60_000, maxBuffer: 16 * 1024 * 1024 });
   if (result.error || result.status !== 0) {
     const detail = (result.stderr || result.stdout || "").trim().split("\n").pop() ?? "";

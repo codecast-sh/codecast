@@ -112,7 +112,7 @@ export function mobileEntityRoute(type: EntityType, id: string): string | null {
   if (type === 'source' || type === 'replay') return `${base}/${encodeURIComponent(id)}`;
   if (type === 'flow') {
     const slug = flowSlugOf(/^flow:/i.test(id) ? id : `flow:${id}`);
-    return slug ? `${base}/${slug}` : null;
+    return slug ? `${base}/${encodeURIComponent(slug)}` : null;
   }
   if (type === 'priority') return `${base}/${id.toLowerCase()}`;
   if (type === 'proposal') {

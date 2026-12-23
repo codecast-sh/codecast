@@ -1,0 +1,10 @@
+digraph change {
+  graph [kind="line", label="Change", description="One driver session lands the change", takes="task,branch"]
+  start [shape=Mdiamond]
+  drive [flow="drive"]
+  merged  [shape=Msquare, label="Merged"]
+  stopped [shape=Msquare, label="Not merged", machine=true, stop="stopped"]
+  start -> drive
+  drive -> merged [condition="outcome = success"]
+  drive -> stopped
+}

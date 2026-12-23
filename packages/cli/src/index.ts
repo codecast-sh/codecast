@@ -4,6 +4,7 @@ import { LOGIN_PATH_FILENAME, recordLoginShellPath, withLoginShellPath } from ".
 import { DEFAULT_WEB_URL, signInUrls } from "./config/readLocalConfig.js";
 import { pickFields } from "./jsonFields.js";
 import { registerSessionParkingCommands } from "./sessionParkingCommand.js";
+import { registerDecisionsCommand } from "./decisionsCommand.js";
 import { registerSyncVerbs } from "./cloud/syncCli.js";
 import { headForward, isSeatedAnchor } from "./anchorAlias.js";
 import { planProgressLabel } from "./planProgress.js";
@@ -11,7 +12,8 @@ import { registerSessionSendCommand, printSendResult } from "./sessionSendComman
 import { fleetCountText, type FleetCounts } from "./fleetCounts.js";
 import { Command, Help, InvalidArgumentError, Option } from "commander";
 import { randomUUID } from "node:crypto";
-import { probeDaemonPid, readDaemonPid } from "./daemonPid.js";
+import { probeDaemonPid, readDaemonPid, versionStampPredates } from "./daemonPid.js";
+import { stopOutdatedPids } from "./daemonRestart.js";
 import type { GroupDeps } from "./commandGroups.js";
 import { activateGroup, groupTokenInArgv, registerGroupStubs } from "./commandGroupActivation.js";
 import { repoRootFor } from "./gitPlane.js";
@@ -958,16 +960,7 @@ function isDaemonRunning(): boolean {
 }
 
 function getMacLaunchdDaemonStatus(): { configured: boolean; state: string | null; pid: number | null } | null {
-  if (process.platform !== "darwin" || !process.getuid) return null;
-
-  const home = process.env.HOME;
-  if (!home) return null;
-
-  const plistPath = path.join(home, "Library", "LaunchAgents", "sh.codecast.daemon.plist");
-  if (!fs.existsSync(plistPath)) {
-    return null;
-  }
-
+  if (!getManagedDaemonPlistPath()) return null;
   const domain = `gui/${process.getuid!()}/sh.codecast.daemon`;
   const result = spawnSync("launchctl", ["print", domain], { encoding: "utf-8" });
   const output = `${result.stdout || ""}\n${result.stderr || ""}`;
@@ -1010,17 +1003,45 @@ function systemdDaemon(action: "start" | "stop"): boolean {
   return spawnSync("sudo", ["-n", "systemctl", ...verb, unit], { stdio: "ignore", timeout: 60_000 }).status === 0;
 }
 
-function kickstartManagedDaemon(): boolean {
-  const status = getMacLaunchdDaemonStatus();
-  if (!status?.configured || !process.getuid) return false;
+function kickstartManagedDaemon(force = false): boolean {
+  if (!getManagedDaemonPlistPath() || !process.getuid) return false;
 
   const domain = `gui/${process.getuid!()}/sh.codecast.daemon`;
-  const result = spawnSync("launchctl", ["kickstart", "-k", domain], { stdio: "ignore" });
+  const result = spawnSync("launchctl", ["kickstart", ...(force ? ["-k"] : []), domain], { stdio: "ignore" });
   return result.status === 0;
 }
 
+/** The pids of the daemon: launchd's and the pid file's, normally one. */
+function daemonPids(): Set<number> {
+  return new Set([getLaunchdDaemonPid(), getDaemonPid()].filter((pid): pid is number => pid !== null));
+}
+
+/** The daemon build id of the executable on disk, or null when it does not say. */
+function readInstalledBuildId(): string | null {
+  const [command, ...args] = selfExecArgv("_build-id");
+  const r = spawnSync(command!, args, { encoding: "utf-8", timeout: 5000, env: { ...process.env, CODECAST_NO_AUTO_UPDATE: "1" } });
+  const out = String(r.stdout ?? "").trim().split("\n").pop()?.trim() ?? "";
+  return BUILD_ID_VALUE_RE.test(out) ? out : null;
+}
+
+/** Stop the daemon from before a restart, ahead of a startDaemon. A LaunchAgent
+ *  stays registered: unloading it would also kill the replacement KeepAlive or
+ *  the watchdog starts meanwhile. */
+function stopOutdatedDaemon(previous: Set<number>, installedAt: number | null): void {
+  if (!launchAgentStaysLoaded()) return stopDaemon();
+  stopOutdatedPids(previous, installedAt, {
+    pids: daemonPids, readInstalledBuildId, readRunningBuildId, waitForPidExit,
+    lastHeartbeatTick: () => readDaemonState()?.lastHeartbeatTick, sigkillMs: DAEMON_STOP_SIGKILL_MS,
+  });
+}
+
+/** A messaging-only machine runs no daemon, so a restart there unloads the job. */
+function launchAgentStaysLoaded(): boolean {
+  return !!getManagedDaemonPlistPath() && !messagingOnly(readConfig());
+}
+
 function ownsDaemonInstallation(): boolean {
-  if (!getMacLaunchdDaemonStatus()?.configured) return true;
+  if (!getManagedDaemonPlistPath()) return true;
   const { executablePath, args } = getExecutableInfo();
   return daemonLauncherMatchesCommand(fs.readFileSync(DAEMON_LAUNCHER_SCRIPT_PATH, "utf-8"), executablePath, args);
 }
@@ -1054,7 +1075,8 @@ function ensureDaemonRunning(): void {
           if (daemonBuildUnchanged(readRunningBuildId(), DAEMON_BUILD_ID)) return;
           if (!ownsDaemonInstallation()) return;
           const pid = getDaemonPid();
-          if (pid && !restartUserDaemonUnit(waitForPidExit, { noBlock: true })) {
+          if (!pid || versionStampPredates(readDaemonState()?.lastHeartbeatTick, pid)) return;
+          if (!restartUserDaemonUnit(waitForPidExit, { noBlock: true })) {
             try { process.kill(pid, "SIGTERM"); } catch { return; }
             try { fs.unlinkSync(PID_FILE); } catch {}
             startDaemonQuiet();
@@ -1185,20 +1207,17 @@ function formatBytesShort(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)}MB`;
 }
 
-// Block until the daemon is running AND connected to Convex, or the timeout
-// lapses. `startedAfterMs` guards against trusting a state file left behind by
-// the PREVIOUS daemon instance: saveDaemonState stamps `timestamp` on every
-// write, so requiring a stamp newer than the (re)start moment proves the state
-// (including `connected`) was written by the instance we just launched. This is
-// the productized form of the "poll `cast status | grep` in a shell loop"
-// ritual that every restart-and-verify workflow used to hand-roll.
+// The PREVIOUS daemon can keep saving "connected" during the download.
+// Only trust a state saved after both the command and the current process
+// started. saveDaemonState stamps every write.
 async function waitForDaemonHealthy(timeoutMs: number, startedAfterMs: number): Promise<{ ok: boolean; detail: string }> {
   const deadline = Date.now() + timeoutMs;
   let last = "daemon not running";
   while (Date.now() < deadline) {
     const pid = getDaemonPid();
     const state = readDaemonState();
-    const fresh = ((state as any)?.timestamp ?? 0) >= startedAfterMs;
+    const savedAt = state?.timestamp ?? 0;
+    const fresh = pid !== null && savedAt >= startedAfterMs && !versionStampPredates(savedAt, pid);
     if (!pid) last = "daemon not running";
     else if (!fresh) last = `daemon up (pid ${pid}), waiting for first state write`;
     else if (state?.authExpired) return { ok: false, detail: state.removedBy ? removedDeviceMessage(state.removedBy) : "auth expired — run `cast auth`" };
@@ -1584,9 +1603,14 @@ function stopDaemon(): void {
  * behavior would have made.
  *
  * The child runs with auto-update disabled so it cannot start its own update.
+ *
+ * `previous`: the daemon's pids before the update. `installedAt`: when the new
+ * executable was surely in place, null when nothing was installed. True means a daemon is
+ * up on the new code; a start that failed has printed why and set the exit code.
  */
-function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
-  if (!daemonWasRunning) return false;
+function bounceDaemonIfBuildChanged(previous: Set<number>, installedAt: number | null): boolean {
+  // One that came up during the update may run the old code too.
+  if (previous.size === 0 && !isDaemonRunning()) return false;
 
   const runningBuild = readRunningBuildId();
 
@@ -1595,14 +1619,7 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   try {
     ownsInstallation = ownsDaemonInstallation();
     if (!ownsInstallation) return false;
-    const [command, ...args] = selfExecArgv("_build-id");
-    const r = spawnSync(command!, args, {
-      encoding: "utf-8",
-      timeout: 5000,
-      env: { ...process.env, CODECAST_NO_AUTO_UPDATE: "1" },
-    });
-    const out = String(r.stdout ?? "").trim().split("\n").pop()?.trim() ?? "";
-    if (BUILD_ID_VALUE_RE.test(out)) installedBuild = out;
+    installedBuild = readInstalledBuildId();
   } catch {}
 
   if (!ownsInstallation) return false;
@@ -1613,9 +1630,9 @@ function bounceDaemonIfBuildChanged(daemonWasRunning: boolean): boolean {
   const restart = unit ? systemdRestartArgs(unit, unitUsesWantedFlag(unit)) : null;
   if (restart && spawnSync("sudo", restart, { stdio: "ignore", timeout: 60_000 }).status === 0) return true;
   if (restartUserDaemonUnit(waitForPidExit)) return true;
-  const log = console.log; console.log = console.error; stopDaemon(); // its notes on stderr: the command that auto-updated may have its stdout captured
+  const log = console.log; console.log = console.error; stopOutdatedDaemon(previous, installedAt); // its notes on stderr: the command that auto-updated may have its stdout captured
   startDaemon({ afterStop: true }); console.log = log;
-  return true;
+  return isDaemonRunning();
 }
 
 /**
@@ -1662,14 +1679,8 @@ function startDaemon(opts: { afterStop?: boolean } = {}): void {
     return;
   }
 
-  // If a LaunchAgent plist exists, drive it through launchd instead of spawning
-  // a parallel process. bootstrap loads a job launchd has never seen and its
-  // RunAtLoad spawns the daemon. On a job that is already loaded it is a no-op,
-  // and launchd does not respawn a loaded KeepAlive job on its own once its
-  // recent runs all ended in a crash — it holds the spawn pended. Every
-  // watchdog update-kill ends in Bun's shutdown segfault, so that count only
-  // climbs (2026-09-15: daemon dead 90 min while this printed "Daemon
-  // started"). kickstart forces the spawn regardless.
+  // RunAtLoad starts a new job. A loaded job may be pended after crashes,
+  // so kickstart it without killing an instance that just appeared.
   const managedPlistPath = getManagedDaemonPlistPath();
   const launchdUid = process.getuid ? `gui/${process.getuid()}` : null;
   if (managedPlistPath && launchdUid) {
@@ -2475,6 +2486,8 @@ async function refreshEnabledSnippets(config: Record<string, any>): Promise<void
   if (config.orch_enabled) await installOrchestration(true);
   if (config.skills_enabled) await installSkillsSnippet(true);
   await syncHooks(config);
+  // Last: it trusts codecast's Codex hooks as they now stand on disk.
+  await import("./codexHookTrust.js").then((m) => m.syncCodexHookTrust(os.homedir())).catch((err) => console.error(`codex hook trust: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 function uninstallOrchestration(): void {
@@ -2774,7 +2787,7 @@ async function runSync(): Promise<void> {
   const pid = getDaemonPid();
   if (pid === null) {
     startDaemon();
-  } else if (!bounceDaemonIfBuildChanged(true)) {
+  } else if (!bounceDaemonIfBuildChanged(new Set([pid]), null) && getDaemonPid() === pid) {
     process.kill(pid, "SIGUSR2");
   }
   console.log(`${fmt.success(icons.check)} ${fmt.muted("The daemon is uploading unsynced conversations; progress is in")} ${fmt.cmd("~/.codecast/daemon.log")}`);
@@ -2988,6 +3001,7 @@ function groupDeps(): GroupDeps {
       },
       requireFlows: (ws) => requireWorkspaceFeature(ws, "line"),
       flowDeviceConfig: () => readConfig()?.flow,
+      ownRole,
     },
   };
 }
@@ -5137,20 +5151,25 @@ program
     const startedAt = Date.now();
     recordLoginShellPath(CONFIG_DIR);
     await saveTelemetryEnvChoice();
-    // Under the user unit nothing stops first: see restartUserDaemonUnit.
+    // Leave the LaunchAgent registered throughout the download. The watchdog
+    // can otherwise start another copy from the old installation.
     const viaUnit = userUnitRestarts();
-    if (!viaUnit) stopDaemon();
+    const staysUp = viaUnit || launchAgentStaysLoaded();
+    const previous = daemonPids();
+    let installedAt: number | null = null;
+    if (!staysUp) stopDaemon();
     const available = await checkForUpdates(true);
     if (available) {
       console.log(`Update available: v${getVersion()} -> v${available}, updating...`);
       const { success, error } = await performUpdate();
       if (success) {
+        installedAt = Date.now();
         const config = readConfig() || {};
         await refreshEnabledSnippets(config);
         console.log(`Updated to v${available}`);
         // A daemon started while the update ran (another cast command's
         // auto-start) runs the old code: stop it so the new one starts.
-        if (!viaUnit && getDaemonPid()) stopDaemon();
+        if (!staysUp && getDaemonPid()) stopDaemon();
       } else {
         console.log(error === UPDATE_IN_PROGRESS ? "another update of this install is in progress; restarting without updating" : `Update failed${error ? ` (${error})` : ""}, restarting with current version`);
       }
@@ -5158,7 +5177,7 @@ program
     if (viaUnit && restartUserDaemonUnit(waitForPidExit)) {
       console.log("Daemon restarted (codecast.service)");
     } else {
-      if (viaUnit) stopDaemon();
+      if (staysUp) stopOutdatedDaemon(previous, installedAt);
       startDaemon({ afterStop: true });
     }
     ensureAutostart();
@@ -5942,7 +5961,7 @@ registerSyncVerbs(syncCommand);
 // Every key `cast config` reads and writes: the plain settable ones, then the
 // ones with their own setter below. The help and the unknown-key error both
 // read this list, so they cannot disagree.
-const CONFIG_SETTABLE_KEYS = ["auth_token", "web_url", "user_id", "convex_url", "team_id", "excluded_paths", "claude_args", "codex_args", "browser_capture", "vault_sites", "cloud_mirror_enabled", "cloud_mirror_exclude", "cloud_mirror_include", "sync_always", "sync_never", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "messaging_only", "claude_account_copy_auto"] as const;
+const CONFIG_SETTABLE_KEYS = ["auth_token", "web_url", "user_id", "convex_url", "team_id", "excluded_paths", "claude_args", "codex_args", "browser_capture", "vault_sites", "cloud_mirror_enabled", "cloud_mirror_exclude", "cloud_mirror_include", "sync_always", "sync_never", "move_leave_behind", "session_trailer", "tmux_server_per_session", "level_checkouts_enabled", "messaging_only", "claude_account_copy_auto"] as const;
 const CONFIG_ALL_KEYS: readonly string[] = [...CONFIG_SETTABLE_KEYS, "claude_backend", "subagents.per_session", "subagents.per_machine", "check.per_machine", "check.reserve_gb", "interactive_jobs.per_machine", "local_ci.per_machine", "worktree.per_machine", "materialize.per_machine", "flow.device", "agent"];
 
 program
@@ -5998,6 +6017,7 @@ program
         if (config.cloud_mirror_exclude) console.log(`  cloud_mirror_exclude: ${config.cloud_mirror_exclude}`);
         if (config.sync_always) console.log(`  sync_always: ${config.sync_always}`);
         if (config.sync_never) console.log(`  sync_never: ${config.sync_never}`);
+        if (config.move_leave_behind) console.log(`  move_leave_behind: ${config.move_leave_behind}`);
         if (config.cloud_mirror_include) console.log(`  cloud_mirror_include: ${config.cloud_mirror_include}`);
         console.log(`  session_trailer: ${config.session_trailer !== false}`);
         console.log(`  messaging_only: ${messagingOnly(config)}`);
@@ -7269,7 +7289,7 @@ program
   )
   .option("-w, --watch", "Stream changes live instead of a one-shot snapshot (state transitions, or messages with -M); silent until something changes, and never exits on its own")
   .option("--until [states]", "Wait until every named session (or every one under --label) is in one of these states, then exit 0 (default settled: anything but working). With -w the change stream runs and exits at that point, with no timeout")
-  .option("--timeout <duration>", "With --until (no -w): give up after this long and exit 2 (default 9m)")
+  .option("--timeout <duration>", "With --until (no -w): give up after this long and exit 2: 45 (seconds), 5m, 1h (default 9m)")
   .option("--state <state>", "Filter: needs-input | done | working | dormant | hibernated | idle | pinned | live | all (with -w: new/gone events fire as sessions enter/leave the filter)", stateOption)
   .option("-t, --team [name|id|personal]", "Show a team's sessions (default: the active team; personal = just yours)")
   .option("-g, --global", "All teams (implies --team)")
@@ -7536,12 +7556,12 @@ program
         console.error("Error: --until waits on named sessions: pass their ids, or --label <name>");
         process.exit(1);
       }
-      const { parseUntilStates, settleRows } = await import("./sessionsUntil.js");
+      const { parseUntilStates, settleRows, waitTimeout } = await import("./sessionsUntil.js");
       let wanted: Set<string>;
-      let timeoutMs = 9 * 60_000;
+      let timeout: { ms: number; words: string };
       try {
         wanted = parseUntilStates(options.until);
-        if (options.timeout) timeoutMs = parseSharedDuration(options.timeout);
+        timeout = waitTimeout(options.timeout);
       } catch (e) {
         console.error(`Error: ${(e as Error).message}`);
         process.exit(1);
@@ -7573,9 +7593,9 @@ program
       setTimeout(async () => {
         const last = await fetchSnapshot().catch(() => null);
         const pending = (last?.sessions ?? []).filter((r: any) => watched.has(r.id) && !settled.has(r.id));
-        console.error(`Still waiting after ${options.timeout ?? "9m"}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
+        console.error(`Still waiting after ${timeout.words}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
         process.exit(2);
-      }, timeoutMs);
+      }, timeout.ms);
       for (;;) {
         await new Promise((r) => setTimeout(r, 10_000));
         const next = await fetchSnapshot().catch(() => null);
@@ -10996,13 +11016,11 @@ program
         : example ? ` ${c.dim}(a frame: cast call snap ${example})${c.reset}` : "";
       console.log(`${c.dim}video:${c.reset} ${snapLib.describeSpansByLine(video, allSegs)}${hint}`);
     }
-    if (call.summary) {
-      console.log(`\n${call.summary}`);
-    } else if (!live) {
-      const why = call.summary_status === "skipped" ? "too short to summarize" :
-        call.summary_status === "failed" ? "summary generation failed" : "summary pending";
-      console.log(`\n${c.dim}(${why})${c.reset}`);
-    }
+    const { huddleSummaryFallback, isRecRoomKey, recordedWordsLine } = await import("@codecast/shared/contracts");
+    const words = isRecRoomKey(call.room_key) ? null : recordedWordsLine(call);
+    if (words) console.log(`\n${c.dim}${words}${call.transcribe_error ? ` (${call.transcribe_error})` : ""}${c.reset}`);
+    if (call.summary) console.log(`\n${call.summary}`);
+    else if (!live && !words) console.log(`\n${c.dim}${huddleSummaryFallback(call.summary_status, allSegs.length > 0)}${c.reset}`);
     if ((call.action_items || []).length > 0) console.log(`\n${c.bold}Action items${c.reset}\n${call.action_items.map((a: string, i: number) => `  ${i + 1}. ${a}`).join("\n")}`);
     if (call.notes) console.log(`\n${c.bold}Full notes${c.reset}\n${(await import("@codecast/shared/contracts/callNotes")).formatCallNotes(call.notes, handle)}`);
     else if (call.notes_status === "pending") console.log(`\n${c.dim}(full notes pending)${c.reset}`);
@@ -11519,205 +11537,7 @@ program
     }
   });
 
-program
-  .command("decisions")
-  .description(
-    "Track and retrieve architectural decisions\n\n" +
-    "Examples:\n" +
-    "  cast decisions                            # list recent decisions\n" +
-    "  cast decisions --project .                # current project only\n" +
-    "  cast decisions --search \"database\"        # search decisions\n" +
-    "  cast decisions --tags db,arch             # filter by tags\n" +
-    "  cast decisions add \"Use Convex\" --reason \"Better TypeScript\"  # add decision\n" +
-    "  cast decisions add \"Cursor pagination\" --reason \"Better for realtime\" --tags api,perf\n" +
-    "  cast decisions add \"Breadth gets 20% of buy budget\" --reason \"...\" --files outreach/engine/,outreach/CLAUDE.md\n" +
-    "  cast decisions add \"Breadth gets 30%\" --reason \"...\" --supersedes qd776aw   # reverse an earlier one\n" +
-    "  cast decisions --touching main...HEAD    # decisions a change could break: the paths it changes and the sessions that wrote the lines it changes\n" +
-    "  cast decisions --touching                # the same for uncommitted work\n" +
-    "  cast decisions delete qd7c4py             # delete one by the id the list prints as [decision qd7c4py]\n\n" +
-    "These are recorded architecture decisions. They are not cast decide's sd-N cards, which are questions put to a person."
-  )
-  .argument("[action]", "Action: add, delete, or list (the default)")
-  .argument("[title-or-id]", "Title for add; for delete, the id the list prints as [decision <id>]")
-  .option("--touching [range]", "List the standing decisions a change bears on: a git range (main...HEAD), a ref, or nothing for uncommitted work")
-  .option("--files <paths>", "With add: comma-separated files or directories (dir/) the decision governs")
-  .option("--supersedes <id>", "With add: the decision this one reverses; it stops binding")
-  .option("--project <path>", "Filter by project path (use . for current)")
-  .option("--search <query>", "Search decisions by title")
-  .option("--tags <tags>", "Comma-separated tags: filters the list, or tags a decision with add")
-  .option("--reason <text>", stdinText("Rationale for the decision (required for add)"))
-  .option("-n, --limit <n>", "Number of results", countOption, 20)
-  .option("-p, --page <n>", "Page number", countOption, 1)
-  .option("--json", "Listing: machine-readable output (the raw result)")
-  .action(async (action, titleOrId, options) => {
-    const config = readConfig();
-    if (!config?.auth_token || !config?.convex_url) {
-      console.error("Not authenticated. Run: cast auth");
-      process.exit(1);
-    }
-
-    const siteUrl = config.convex_url.replace(".cloud", ".site");
-    if (action === "list") action = undefined;
-    const unknown = unknownActionError("decisions", action, ["add", "delete", "list"]);
-    if (unknown) {
-      console.error(unknown);
-      process.exit(1);
-    }
-
-    if (action === "add") {
-      if (!titleOrId) {
-        console.error("Usage: cast decisions add \"Title\" --reason \"Why\"");
-        process.exit(1);
-      }
-      if (!options.reason) {
-        console.error("Error: --reason is required: cast decisions add \"Title\" --reason \"Why\" [--tags a,b]");
-        process.exit(1);
-      }
-
-      const tags = options.tags ? options.tags.split(",").map((t: string) => t.trim()) : undefined;
-      // Where it was decided and what it governs, stamped at write time: the
-      // calling session, the repo, and the given paths made repo-relative.
-      const { gitRepoContext } = await import("./decisionsTouching.js");
-      const repo = gitRepoContext(getRealCwd());
-      const files = options.files
-        ? String(options.files).split(",").map((f: string) => f.trim()).filter(Boolean)
-            .map((f: string) => repo ? path.relative(repo.root, path.resolve(getRealCwd(), f)) + (f.endsWith("/") ? "/" : "") : f)
-        : undefined;
-
-      try {
-        const response = await cliFetch(`${siteUrl}/cli/decisions/add`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            api_token: config.auth_token,
-            title: titleOrId,
-            rationale: options.reason,
-            tags,
-            files,
-            supersedes: options.supersedes,
-            git_remote: repo?.gitRemote ?? undefined,
-            session_id: ownSessionId(repo?.root ?? getRealCwd()) ?? undefined,
-            project_path: options.project === "." ? process.cwd() : options.project,
-          }),
-        });
-
-        const result = await response.json();
-
-        if (result.error) {
-          console.error(`Error: ${cliErrorMessage(result.error)}`);
-          process.exit(1);
-        }
-
-        console.log(`Decision recorded: ${titleOrId}${result.id ? ` [decision ${String(result.id).slice(0, 7)}]` : ""}`);
-        if (tags) {
-          console.log(`Tags: ${tags.join(", ")}`);
-        }
-      } catch (error) {
-        console.error("Add failed:", error instanceof Error ? error.message : error);
-        process.exit(1);
-      }
-      return;
-    }
-
-    if (action === "delete") {
-      if (!titleOrId) {
-        console.error("Usage: cast decisions delete <decision-id>");
-        process.exit(1);
-      }
-
-      try {
-        // The list prints a 7-character id; the server deletes by the full one.
-        let decisionId: string = titleOrId;
-        if (decisionId.length < 32) {
-          const listed = await (await cliFetchRead(`${siteUrl}/cli/decisions`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ api_token: config.auth_token, limit: 200, offset: 0 }),
-          })).json();
-          const hits = (listed.decisions ?? []).filter((d: any) => String(d.id).startsWith(decisionId));
-          if (hits.length !== 1) {
-            console.error(hits.length
-              ? `Error: ${decisionId} matches ${hits.length} decisions; pass more of the id.`
-              : `Error: no decision ${decisionId} among your latest 200. \`cast decisions --search "<words>"\` lists ids.`);
-            process.exit(1);
-          }
-          decisionId = String(hits[0].id);
-        }
-        const response = await cliFetch(`${siteUrl}/cli/decisions/delete`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            api_token: config.auth_token,
-            decision_id: decisionId,
-          }),
-        });
-
-        const result = await response.json();
-
-        if (result.error) {
-          console.error(`Error: ${cliErrorMessage(result.error)}`);
-          process.exit(1);
-        }
-
-        console.log(`Decision deleted: ${titleOrId}`);
-      } catch (error) {
-        console.error("Delete failed:", error instanceof Error ? error.message : error);
-        process.exit(1);
-      }
-      return;
-    }
-
-    const limit: number = options.limit;
-    const page: number = options.page;
-    const offset = (page - 1) * limit;
-    const tags = options.tags ? options.tags.split(",").map((t: string) => t.trim()) : undefined;
-    const projectPath = options.project === "." ? process.cwd() : options.project;
-    let touching: { git_remote?: string; files: string[]; conversation_ids: string[] } | undefined;
-    let touchingCommits: Array<{ sha: string; session?: string }> = [];
-    if (options.touching !== undefined) {
-      const { changeEvidence } = await import("./decisionsTouching.js");
-      try {
-        const ev = changeEvidence(getRealCwd(), options.touching === true ? undefined : String(options.touching));
-        touching = { git_remote: ev.gitRemote ?? undefined, files: ev.files, conversation_ids: ev.conversationIds };
-        touchingCommits = ev.commits;
-      } catch (error) {
-        console.error(`Error: --touching needs a git repository and a valid range: ${error instanceof Error ? error.message : error}`);
-        process.exit(1);
-      }
-    }
-
-    try {
-      const response = await cliFetchRead(`${siteUrl}/cli/decisions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          api_token: config.auth_token,
-          touching,
-          project_path: projectPath,
-          tags,
-          search: options.search,
-          limit,
-          offset,
-        }),
-      });
-
-      const result = await response.json();
-
-      if (result.error) {
-        console.error(`Error: ${cliErrorMessage(result.error)}`);
-        process.exit(1);
-      }
-
-      if (options.json) { console.log(JSON.stringify(result)); return; }
-      const { formatDecisionsResults, formatTouchingResults } = await import("./formatKnowledge.js");
-      if (!touching) { console.log(formatDecisionsResults(result)); return; }
-      const { touchingPriorityLines } = await import("./historyPriorities.js");
-      console.log(formatTouchingResults(result, await touchingPriorityLines(touchingCommits, config)));
-    } catch (error) {
-      console.error("Decisions failed:", error instanceof Error ? error.message : error);
-      process.exit(1);
-    }
-  });
+registerDecisionsCommand(program, { readConfig, cwd: getRealCwd, ownSessionId });
 
 program
   .command("learn")
@@ -13102,9 +12922,10 @@ program
     // executable and the running daemon holds the old inode, so nothing needs
     // it down — and leaving it up removes the window where a failed update
     // left the machine with no daemon at all.
-    const daemonWasRunning = getDaemonPid() !== null;
+    const previous = daemonPids();
 
     const { success, error } = await performUpdate();
+    const installedAt = Date.now();
     if (error === UPDATE_IN_PROGRESS) {
       console.error("Another cast process is updating this install; run `cast update` again in a minute.");
       process.exit(1);
@@ -13113,9 +12934,9 @@ program
       await refreshEnabledSnippets(config);
 
       const installed = available ?? getVersion();
-      if (bounceDaemonIfBuildChanged(daemonWasRunning)) {
+      if (bounceDaemonIfBuildChanged(previous, installedAt)) {
         console.log(`Updated to v${installed} and restarted daemon`);
-      } else if (daemonWasRunning) {
+      } else if (previous.size > 0 && isDaemonRunning()) {
         console.log(`Updated to v${installed}; daemon code unchanged, left it running`);
       } else {
         console.log(`Updated to v${installed}`);
@@ -22382,7 +22203,7 @@ program
     config.cursor_sync = action;
     writeConfig(config);
     if (action === "off") {
-      kickstartManagedDaemon();
+      kickstartManagedDaemon(true);
       console.log("Cursor sync disabled.");
       return;
     }
@@ -22396,7 +22217,7 @@ program
     } else {
       console.log("Restarting the daemon to start Cursor sync...");
     }
-    if (!kickstartManagedDaemon()) {
+    if (!kickstartManagedDaemon(true)) {
       ensureDaemonRunning();
     }
     if (process.platform !== "darwin") {
@@ -22635,10 +22456,8 @@ workflow
     if (reviewId) {
       const self = await ownRole().catch(() => null);
       if (self) {
-        if (!(self.starts_on_its_own ?? autonomyOn(self.trust))) {
-          console.error(`${self.name} (@${self.handle}) does not start work on its own, so it does not run the line; say in one line that this needs running and recommend it`);
-          process.exit(1);
-        }
+        const refused = (await import("./workflow/startFacts.js")).roleStartRefusal(self, reviewId);
+        if (refused) { console.error(refused); process.exit(1); }
         if (!reviewBackend && self.review_backend) reviewBackend = self.review_backend;
       }
     }
@@ -22816,22 +22635,26 @@ workflow
     // a person has answered.
     const { isMidRun, handOffRun, runAttempt } = await import("./workflow/runResume.js");
     const resume = isMidRun(run);
+    const { resumeBlocked, resumeRefused } = await import("./workflow/runFailure.js");
+    const blocked = resume ? resumeBlocked(run, projectPath) : null;
+    if (blocked) {
+      console.error(`Cannot resume ${runId} here: ${blocked.why}.`);
+      // Recorded, or the daemon's resume sweep launches a runner that refuses here every few minutes (runFailure.ts resumeRefused).
+      const refused = resumeRefused(run, deviceId(), blocked.why);
+      if (refused) await cliPost("/cli/workflow-runs/progress", { run_id: runId, ...refused }).catch(() => {});
+      if (refused && blocked.note && run.task_short_id) await cliPost("/cli/work/comment", { short_id: run.task_short_id, comment_type: "note", text: blocked.note, conversation_id: run.primary_conversation_id }).catch(() => {});
+      process.exit(1);
+    }
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
-    const { graph, file: graphFile } = daemonRunGraph(run, wf, projectPath, deviceId(), resume);
+    // A step today's flow no longer has is never taken up on the older graph the run holds: runWorkflow settles it (goneStation.ts).
+    const rewritten = resume ? (await import("./workflow/goneStation.js")).flowWithoutStation(run, wf, projectPath) : null;
+    const { graph, file: graphFile } = rewritten ? { graph: rewritten, file: null } : daemonRunGraph(run, wf, projectPath, deviceId(), resume);
     if (graphFile) {
       await publishDaemonGraph(graphFile, wf, deviceId(), (route, body) => cliPost(route, body, { throwOnError: true }))
         .catch((err) => console.error(`Could not publish ${graphFile}: ${err instanceof Error ? err.message : err}`));
     }
     if (!graph) {
       console.error(`Workflow has no nodes — cannot execute. "${run.workflow_name ?? wf.name}" is neither a pushed workflow nor a shipped template.`);
-      process.exit(1);
-    }
-    if (resume && !fs.existsSync(projectPath)) {
-      console.error(`Cannot resume ${runId} here: its checkout ${projectPath} is not on this machine.`);
-      // Recorded, or the daemon's resume sweep launches a runner that refuses here every few minutes (runFailure.ts resumeRefused).
-      const { resumeRefused } = await import("./workflow/runFailure.js");
-      const refused = resumeRefused(run, deviceId(), `its checkout ${projectPath} is gone`);
-      if (refused) await cliPost("/cli/workflow-runs/progress", { run_id: runId, ...refused }).catch(() => {});
       process.exit(1);
     }
     if (!resume && run.status !== "pending") {
@@ -22938,7 +22761,7 @@ workflow
   .option("--team <name|id>", "Team workspace (default: the active workspace; ignored with --task or --plan)")
   .option("--sessions", "With --json: each station's session too (its report and handoff); large")
   .option("--wait [status|station]", "With --task or --plan: block until its latest run moves (status or station changes), or reaches this status or station; prints the row, exits 0, or 1 if the run finished elsewhere")
-  .option("--timeout <duration>", "With --wait: give up after this long and exit 2 (default 9m)")
+  .option("--timeout <duration>", "With --wait: give up after this long and exit 2: 45 (seconds), 5m, 1h (default 9m)")
   .option("--json", "Machine-readable output: an array of run rows (_id, status, fail_reason, runner_device, task_short_id, current_node_id, gate_decision_short_id, node_statuses [{node_id, status, outcome, session_id, started_at, completed_at}], created_at, updated_at)")
   .action(async (options: any) => {
     const body: Record<string, any> = { limit: options.limit };
@@ -22960,20 +22783,21 @@ workflow
         console.error(`Error: ${options.task ?? options.plan} has no run${options.status ? ` with status ${options.status}` : ""}`);
         process.exit(1);
       }
-      let timeoutMs = 9 * 60_000;
-      try { if (options.timeout) timeoutMs = parseSharedDuration(options.timeout); } catch (e) { console.error(`Error: ${(e as Error).message}`); process.exit(1); }
+      const { waitTimeout } = await import("./sessionsUntil.js");
+      let timeout: { ms: number; words: string };
+      try { timeout = waitTimeout(options.timeout); } catch (e) { console.error(`Error: ${(e as Error).message}`); process.exit(1); }
       const { runWaitVerdict, runWaitPollMs } = await import("./workflow/runsWait.js");
       const { formatRunsTable } = await import("./taskShow.js");
       const start = runs[0];
-      const deadline = Date.now() + timeoutMs;
+      const deadline = Date.now() + timeout.ms;
       for (let row = start; ; ) {
         const verdict = runWaitVerdict(start, row, options.wait);
         if (verdict.done || Date.now() >= deadline) {
           if (options.json) printJson([row]); else console.log(formatRunsTable([row], Date.now(), { long: options.long }));
-          if (!verdict.done) console.error(`Still waiting after ${options.timeout ?? "9m"}`);
+          if (!verdict.done) console.error(`Still waiting after ${timeout.words}`);
           process.exit(verdict.done ? (verdict.met ? 0 : 1) : 2);
         }
-        await new Promise((r) => setTimeout(r, Math.min(runWaitPollMs(Date.now() - (deadline - timeoutMs)), Math.max(0, deadline - Date.now()))));
+        await new Promise((r) => setTimeout(r, Math.min(runWaitPollMs(Date.now() - (deadline - timeout.ms)), Math.max(0, deadline - Date.now()))));
         // Without the --status filter: the run must stay visible once it leaves that status.
         const { status: _status, ...pollBody } = body;
         const next = await fetchRuns({ getCliEndpoint, detectCurrentSessionId }, { ...pollBody, limit: 5 }).catch(() => null);
@@ -23359,11 +23183,12 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
 
   // Same ordering as `cast update`: update first, then bounce the daemon only
   // if the new executable carries different daemon code.
-  const daemonWasRunning = getDaemonPid() !== null;
+  const previous = daemonPids();
 
   console.error(`\nAuto-updating to v${available}...`);
   autoUpdateInstalling = true;
   const { success, error } = await performUpdate();
+  const installedAt = Date.now();
   // Another process is installing this release: not a failure to back off from.
   if (error === UPDATE_IN_PROGRESS) return;
   if (success) {
@@ -23374,7 +23199,7 @@ if (!isStableContextFastPath && !isCredentialHelperFastPath(process.argv) && !pr
       await withHarnessCause({ why: `automatic update to v${available}`, automatic: true }, () => refreshEnabledSnippets(config));
     }
 
-    if (bounceDaemonIfBuildChanged(daemonWasRunning)) {
+    if (bounceDaemonIfBuildChanged(previous, installedAt)) {
       console.error(`Updated to v${available} and restarted daemon.\n`);
     } else {
       console.error(`Updated to v${available}.\n`);

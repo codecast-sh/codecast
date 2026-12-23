@@ -296,14 +296,14 @@ describe("line.cast station scripts", () => {
     expect(calls().filter((c) => c[0] === "task")).toEqual([["task", "comment", "ct-1", `Merged: live: ${head.slice(0, 7)}`, "-t", "progress"]]);
   });
 
-  test("ship ends at Not merged without a blocker when Ship's pull request is still open after the wait", () => {
+  test("ship exits 5 without a blocker when Ship's pull request is still open after the wait", () => {
     const open = "The ship session's pull request https://github.com/o/r/pull/7 has not merged after 60m, so this run will not deploy the change";
     env.FAKE_NOT_LANDED = open;
     env.FAKE_LANDED_CODE = "2";
     const waited = run("ship", { branch: "codecast/line-ct-1" });
     delete env.FAKE_NOT_LANDED;
     delete env.FAKE_LANDED_CODE;
-    expect(waited.code).toBe(1);
+    expect(waited.code).toBe(5);
     expect(waited.out.trim().split("\n").pop()).toBe(open);
     expect(calls().filter((c) => c[0] === "task")).toEqual([["task", "comment", "ct-1", `Not merged: ${open}`, "-t", "progress"]]);
   });

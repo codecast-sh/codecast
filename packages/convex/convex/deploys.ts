@@ -39,9 +39,8 @@ import { scheduleTriggerMatch } from "./lib/triggerMatch";
 import { fillDeployRange } from "./deployTargets";
 import { performRequestRepoIcon } from "./repoIcons";
 import { afterFor, shapeView } from "./deploysView";
-import { devPushedOver, targetBehind, targetRows } from "./deployTargetsState";
-import { activePauseOf } from "./deployPause";
-import { sendsThroughGithub } from "./deployDispatch";
+import { devPushedOver, targetBehind } from "./deployTargetsState";
+import { pauseOfMachineTarget } from "./deployDispatch";
 import { kickAutoDeploy } from "./deployTargetsCi";
 import { exitFromMachineLeft, machineStoppedSend, moveStoppedSend, sentThroughGithub } from "./deploySenders";
 import { DEPLOY_FAILED_EVENT, DEPLOY_LIVE_EVENT } from "@codecast/shared/contracts";
@@ -235,7 +234,8 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
     // out; otherwise the first sha stands.
     const says = ((ownNamed || m.source === LIVE_READER_SOURCE) && (open.action ?? "deploy") === "deploy") || (m.sha_named && open === ownRun);
     if (m.sha && (!open.sha || (says && !sameSha(open.sha, m.sha)))) patch.sha = m.sha;
-    if (m.note && !open.note) patch.note = m.note.slice(-NOTE_MAX);
+    if (m.no_runner && (patch.status ?? open.status) === "failed") patch.no_runner = true;
+    if (m.note && (!open.note || (patch.no_runner && patch.status))) patch.note = m.note.slice(-NOTE_MAX);
     if (m.dirty && !open.dirty) patch.dirty = m.dirty;
     if (m.ship_pass_id && !open.ship_pass_id) patch.ship_pass_id = m.ship_pass_id;
     if (m.version && !open.version) patch.version = m.version;
@@ -276,7 +276,7 @@ export async function recordDeployMarker(ctx: any, m: DeployMarker): Promise<str
     ...(m.version ? { version: m.version } : {}),
     ...(m.url ? urlFields(m.url) : {}),
     ...(m.commits?.length ? { commits: m.commits.slice(0, COMMITS_MAX) } : {}),
-    ...(m.note ? { note: m.note.slice(-NOTE_MAX) } : {}),
+    ...(m.note ? { note: m.note.slice(-NOTE_MAX) } : {}), ...(m.no_runner ? { no_runner: true } : {}),
     ...(m.dirty ? { dirty: m.dirty } : {}),
     ...(m.ship_pass_id ? { ship_pass_id: m.ship_pass_id } : {}),
     ...(m.ship_run ? { ship_run: m.ship_run } : {}),
@@ -360,7 +360,7 @@ export async function onDeployStatus(ctx: any, id: Id<"deploys">, quiet?: true):
     // happens next (autoDeployTargetsCore holds a commit a deploy tried and failed, and sends one it never tried again).
     if (d.trigger === "schedule") {
       const why = deployNoteHeadline(d.note);
-      const next = (await deployRan(ctx, d)) ? `${d.target} gets nothing new until a newer commit passes CI or someone deploys it` : `It sent nothing, so an automatic pass sends it again within the hour`;
+      const next = (await deployRan(ctx, d)) ? `${d.target} gets nothing new until a newer commit passes CI or someone deploys it` : `${d.no_runner ? "Nothing ran" : "It sent nothing"}, so an automatic pass sends it again within the hour`;
       await emitNotification(ctx, {
         event_type: "auto_deploy_failed",
         entity_type: "deploy",
@@ -608,6 +608,7 @@ export const report = mutation({
     watch_days: v.optional(v.number()),
     // The send step's command ran to an exit: the deploy tried its commit (deploySendHold.ts deployRan).
     sent: v.optional(v.boolean()),
+    no_runner: v.optional(v.boolean()), // With `failed`: no GitHub runner took its run (the CLI's lineDeployLive.ts).
     // The reporting machine: an exit from one the Send moved off is not the deploy's (deploySenders.ts).
     device_id: v.optional(v.string()),
     // The reporting CLI waits for a rollback's waits_for before its command runs (lineDeployWait.ts).
@@ -658,6 +659,7 @@ export const report = mutation({
     if (runId && !d.run_id) patch.run_id = runId;
     // A marker may have finished it already; a report never moves a deploy backwards (reportSettles).
     Object.assign(patch, reportSettles(d, args.status, now));
+    if (args.no_runner && (patch.status ?? d.status) === "failed") patch.no_runner = true;
     if (args.entering) {
       patch.entered = args.entering;
       const pause = (patch.status ?? d.status) === "running" && d.action !== "rollback" ? await pauseOfMachineTarget(ctx, d) : null;
@@ -673,14 +675,6 @@ export const report = mutation({
     return { short_id: d.short_id, status: patch.status ?? d.status };
   },
 });
-
-/** The standing pause over a deploy whose target a machine runs (GitHub targets are cancelled on GitHub, DP18). */
-async function pauseOfMachineTarget(ctx: any, d: Doc<"deploys">): Promise<Doc<"deploy_pauses"> | null> {
-  if (!d.repository) return null;
-  const t = (await targetRows(ctx, d.workspace, d.repository)).find((r: Doc<"deploy_targets">) => r.name === d.target);
-  if (!t || sendsThroughGithub(t) || !t.device_id) return null;
-  return await activePauseOf(ctx, d.workspace, d.repository);
-}
 
 /**
  * A fix is in production only once its deploy is live, so its watch (LE12)

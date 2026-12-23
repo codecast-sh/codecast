@@ -308,9 +308,9 @@ export interface Config extends CloudSessionSyncSettings {
   // --- Browser (`cast browser`, browser/autoShot.ts) ---
   // Automatic screenshots after page-changing browser commands, so a browsing
   // thread self-documents. Absent → ON; `cast browser shots off` sets false.
-  // human_input: paced, curved pointer and key input on the real Chrome
-  // (browser/humanInput.ts). Absent → off, except on a tab where a bot check
-  // was seen; true turns it on for the machine.
+  // human_input: paced, curved pointer and key input and spaced page loads on
+  // the real Chrome (browser/humanInput.ts). Absent → on; false turns it off
+  // for the machine.
   browser?: { auto_shots?: boolean; human_input?: boolean };
 
   // --- Vaults (index.ts `cast files`, daemon /vault/* routes) ---
@@ -342,6 +342,9 @@ export interface Config extends CloudSessionSyncSettings {
   // fixture), `sync_never` stays home (a local database).
   sync_always?: string;
   sync_never?: string;
+  // Comma-separated repo-relative files a move to another machine leaves here,
+  // on top of the built-in ones (remote/leaveBehind.ts).
+  move_leave_behind?: string;
 
   // --- Codecast-Session trailer (sessionTrailer.ts) ---
   // Default ON: the PreToolUse hook adds a Codecast-Session trailer to each

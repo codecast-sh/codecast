@@ -44,10 +44,10 @@ services:
       # The base backup reads the whole primary once; take it in the quiet
       # window after the 09:00Z dump, never during US working hours.
       BOOTSTRAP_AFTER: "2026-09-14T06:30:00Z"
-      # Sizing for the host in infra/convex-host/README.md: 494 GB of RAM
-      # since 2026-10-23, shared with the Convex backend (128 GB limit).
+      # Sizing for the host in infra/convex-host/README.md: 1,536 GB of
+      # RAM since 2026-12-13, shared with the Convex backend (256 GB limit).
       # Written for the 123 GB box this ran on until the 2026-09-22 resize and
-      # left unchanged through both resizes, because each was forced by CPU and
+      # left unchanged through every resize since, because each was forced by CPU and
       # these two values buy read cache: this workload waits on no disk (iowait sits at 0). Raise them
       # only against a measured read problem.
       REPLICA_SHARED_BUFFERS: 32GB

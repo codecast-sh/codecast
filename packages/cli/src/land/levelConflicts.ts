@@ -29,7 +29,7 @@ import { formatSessionMessage } from "@codecast/shared/contracts";
 import { LEVEL_FORBID, levelAskWords, shellWord, type LevelMerge } from "@codecast/shared/contracts/checkouts";
 import { execFileAsync } from "../proc.js";
 import { gitTry } from "../wipSnapshot.js";
-import { attributeEdits, type Attribution } from "./attribute.js";
+import { attributeYielding, type Attribution } from "./attribute.js";
 import { gitOverPaths, type LevelResult } from "./level.js";
 
 /**
@@ -60,7 +60,7 @@ export function classifySendError(e: unknown): "failed" | "unreachable" {
 export interface BriefDeps {
   /** Absent when this machine cannot reach the server: then nothing is attributed or briefed. */
   send?: SendBrief;
-  attribute?: (root: string, paths: string[], opts: { since: number }) => Pick<Attribution, "owners">;
+  attribute?: (root: string, paths: string[], opts: { since: number }) => Pick<Attribution, "owners"> | Promise<Pick<Attribution, "owners">>;
   now?: number;
 }
 
@@ -252,7 +252,7 @@ export async function briefRacedStale(root: string, gitDir: string, r: LevelResu
   if (!deps.send) return `cannot brief writers of ${r.conflicts.join(", ")}: not signed in`;
   const now = deps.now ?? Date.now();
   const since = Math.max(oldestMtime(root, r.conflicts, now) - 60_000, now - ATTRIBUTION_HORIZON_MS);
-  const { owners } = (deps.attribute ?? attributeEdits)(root, r.conflicts, { since });
+  const { owners } = await (deps.attribute ?? attributeYielding)(root, r.conflicts, { since });
   const byOwner = new Map<string, string[]>();
   const nobody: string[] = [];
   for (const p of r.conflicts) {

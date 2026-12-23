@@ -31,6 +31,8 @@ export interface TransformContext {
   /** The host's home. */
   toHome: string;
   pathMappings?: Array<{ from: string; to: string }>;
+  /** config.toml trust keys that stay here: codecast's own hooks, whose approval travels as a fact (codexHookTrust.ts). */
+  keptHookTrust?: ReadonlySet<string>;
 }
 
 export interface ClaudeMcpProjection {
@@ -516,6 +518,9 @@ export function transformCodexToml(text: string, ctx: TransformContext): TomlTra
     if (t.name !== null) {
       const first = tableFirstSegment(t.name);
       if (first === "projects") { scrubbed.push(`[${t.name}]`); continue; }
+      // Codex keys hook trust by the full path of the file, so a path the host does not have never matches there.
+      const trusted = /^hooks\.state\.["'](.*)["']$/.exec(t.name)?.[1];
+      if (trusted !== undefined && (ctx.keptHookTrust?.has(trusted) || remapContextPaths(trusted, ctx) !== trusted)) { scrubbed.push(`[${t.name}]`); continue; }
       // A whole table named like a secret (e.g. [model_providers.x.auth]) goes.
       const segs = t.name.split(".").map((s) => s.replace(/^["']|["']$/g, ""));
       if (segs.some((s) => SECRET_KEY_RE.test(s))) { scrubbed.push(`[${t.name}]`); continue; }

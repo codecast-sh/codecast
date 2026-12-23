@@ -18,6 +18,7 @@
 //   - what fails on the default branch too is nobody's.
 //   - a test that could not run is logged and left out of the rest of the batch: with no verdict on the stack below, a
 //     failure further up could be anyone's.
+import { realpathSync } from "node:fs";
 import type { ChildProcess } from "../proc.js";
 import { parseFailures, type CiFailure } from "@codecast/shared/contracts/ciFailures";
 import type { Exec } from "../lineMerge.js";
@@ -63,6 +64,12 @@ export function readQuickTests(exec: Exec, at: string, rev: string): { tests: Qu
  *  of its own prints that in place of the matcher, above the same Expected and Received. */
 const asserted = (f: CiFailure) => !!f.test && (/^\s*(?:error: )?expect\(received[^)]*\)\.\w+/m.test(f.excerpt) || (/^Expected\b.*: /m.test(f.excerpt) && /^Received\b.*: /m.test(f.excerpt)));
 
+/** A file as the tree names it. The tests print its real path, which on a Mac is not the path the tree was given (/var is /private/var). */
+const inTree = (file: string, at: string) => {
+  const root = [realpathSync(at), at].find((dir) => file.startsWith(`${dir}/`));
+  return root ? file.slice(root.length + 1) : file;
+};
+
 const lastLine = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean).pop() ?? "no output";
 
 /** One test in the tree as it is checked out, stopped with everything it started once its time is up. */
@@ -77,7 +84,7 @@ async function runTest(test: QuickTest, at: string, step: QuickStep): Promise<Re
       return { unrun: `it did not finish within ${test.timeoutMs / 1000}s` };
     }
     if (r.code === 0) return "passed";
-    const failing = parseFailures(test.name, r.output).filter(asserted).map((f) => ({ ...f, file: f.file?.replace(`${at}/`, "") ?? null }));
+    const failing = parseFailures(test.name, r.output).filter(asserted).map((f) => ({ ...f, file: f.file ? inTree(f.file, at) : null }));
     return failing.length ? { failed: { name: test.name, conclusion: "failure", failing } } : { unrun: `exit ${r.code} with no failed assertion (${lastLine(r.output)})` };
   } finally {
     clearTimeout(timer);

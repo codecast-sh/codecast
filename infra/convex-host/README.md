@@ -1,5 +1,9 @@
 # The production Convex host
 
+**Nobody restarts or changes this server without telling the Infra lead
+(`cast send jx7fe2r`) and the Head of Infrastructure (`cast send jx7b8x6b`)
+first.** Everyone on codecast is on it.
+
 What is actually running, as of 2026-11-12. The files beside this one are the
 source of truth for configuration; this file records the facts about the machine
 that no file in the repo can tell you.
@@ -8,10 +12,10 @@ that no file in the repo can tell you.
 
 | | |
 |---|---|
-| Instance | `i-015ef3512c33009f0`, `r8g.24xlarge` (96 vCPU, 768 GB RAM, Graviton4) since 2026-11-12, launched 2026-11-10 from AMI `ami-058ffe161035c37b5` (a copy of the previous host's root disk) |
+| Instance | `i-015ef3512c33009f0`, `r8g.48xlarge` (192 vCPU, 1536 GB RAM, Graviton4) since 2026-12-13, `r8g.24xlarge` from 2026-11-12, launched 2026-11-10 from AMI `ami-058ffe161035c37b5` (a copy of the previous host's root disk) |
 | Account / region | AWS `045275879943` (the default AWS CLI profile), `us-east-1d` |
 | Address | `184.192.248.132`, an Elastic IP (`eipalloc-0fb9c5bd0778d91f6`) |
-| Disk | 1.5 TB gp3 (`vol-00fc743a09f9540e7`, 16000 IOPS, 1000 MB/s) mounted at `/srv` by filesystem label `codecast-data`, restored from a snapshot of the previous host's data volume |
+| Disk | 4 TB gp3 (`vol-00fc743a09f9540e7`, 16000 IOPS, 1000 MB/s) mounted at `/srv` by filesystem label `codecast-data`, restored from a snapshot of the previous host's data volume |
 | SSH | `ssh convex-prod` (alias in `~/.ssh/config`; key `~/.ssh/codecast-union.pem`, `IdentitiesOnly` required) |
 | DNS | `convex.codecast.sh`, an A record in Cloudflare, NOT proxied, TTL 60 |
 
@@ -68,6 +72,17 @@ and already holds ports 80 and 443.
 Both mean that `docker compose up -d` in `/srv/convex` is NOT how you restart
 this stack. Restart one container by name instead.
 
+## Getting the image back
+
+The backend runs `ghcr.io/convex/convex-backend@sha256:69885bae7376…`. Upstream
+moved its images there from `ghcr.io/get-convex/…`, which refuses anonymous
+pulls since at least 2026-12-22; the digests are the same at both. If the host
+loses its copy, `docker pull` the reference in `docker-compose.yml`. The file on
+the host still names the old path until the next planned restart, because
+changing it recreates the container on the next `docker compose up`.
+
+`backend-image/` holds our patches to that revision and how to build them.
+
 ## Function logs
 
 The backend keeps its function log only in memory, about 70 seconds at
@@ -102,6 +117,45 @@ source packages, 9 GB of deleted files and ~67 GB of dead processes' tmp dirs.
 - A `.tmp*` directory under `data/tmp` created before the running backend's
   `docker inspect -f '{{.State.StartedAt}}' convex-backend-1` belongs to a dead
   process. The live one grows ~6 GB a day until the next restart.
+
+## Old revisions in Postgres
+
+Convex writes a new row for every change to a document and deletes the replaced
+one after `DOCUMENT_RETENTION_DELAY` (5 days). The job that deletes them has its
+own speed limits, and when it scans fewer rows than Convex writes, the cursor
+falls behind without an error and Postgres grows. On 2026-12-23 upstream's
+defaults (256 deletes a second, one pass of 10,000 rows a minute) scanned 140
+rows a second against 304 written, the job was 5.9 days behind, and Postgres
+had grown about 34 GB a day. These two lines are planned for `/srv/convex/.env`
+with the restart in ct-117591. Do not add them before that night: `switch.sh
+check` refuses when `.env` has changed since the backend started.
+
+```
+DOCUMENT_RETENTION_RATE_LIMIT=1024
+DOCUMENT_RETENTION_BATCH_INTERVAL_SECONDS=5
+```
+
+To check it, read `http://127.0.0.1:3210/metrics` on the host, where every name
+below starts with `convex_local_backend_`:
+
+- **How old the oldest kept revisions are:**
+  `document_retention_cursor_age_seconds`, the rise in `_sum` divided by the rise
+  in `_count` between two readings. It is recorded about every 5 minutes, so take
+  them at least 10 minutes apart. Caught up is about 432,000 (5 days).
+- **Whether it is catching up:** while the age is above that,
+  `document_retention_scanned_document_total` (add up its series) must rise
+  faster over a minute than `index_retention_scanned_document_total`. The index
+  job stays an hour behind the writes, so its rate is the write rate. Once caught
+  up, the job scans what was written 5 days earlier, so a slower rate on a busy
+  day is normal.
+
+After the restart the age starts near 11 days and should fall for about 3 days
+(an estimate). Leave the settings alone while it falls. Raise
+`DOCUMENT_RETENTION_RATE_LIMIT` only if the age stops falling while still well
+above 5 days: a change means recreating the backend container, about 2.5 minutes
+of downtime.
+
+Deleted rows leave space that Postgres reuses. The files do not shrink.
 
 ## What the backend can reach from inside
 
@@ -151,6 +205,6 @@ cold cache, not a fault.
 
 ## Cost
 
-About $4,130 a month for the instance on demand (r8g.24xlarge since 2026-11-12; $2,500 as an r7g.16xlarge, $1,250 as an 8xlarge), plus about $120 for the volume (1.5 TB since 2026-10-22).
+About $8,260 a month for the instance on demand (r8g.48xlarge since 2026-12-13; $4,130 as an r8g.24xlarge, $2,500 as an r7g.16xlarge, $1,250 as an 8xlarge), plus about $430 for the volume at list price (4 TB as of 2026-12-22, with its 16000 IOPS and 1000 MB/s).
 It was about $625 before the resize. Nothing here is on a reserved instance or a
 savings plan yet, so the whole bill is on demand.

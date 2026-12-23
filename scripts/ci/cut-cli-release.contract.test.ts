@@ -188,15 +188,9 @@ describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')"
     expect(step(DISPATCH).if).toBe("${{ !inputs.dry_run && vars.CLI_RELEASE_RUNNER != 'codecast' }}");
   });
 
-  test("a Mac that outlives the job gets its keychain search list and default keychain back", () => {
+  test("a Mac that outlives the job gets its keychain search list back", () => {
     expect(step("Import the signing identity into a throwaway keychain").run).toContain('> "$RUNNER_TEMP/keychains-before"');
     expect(step("Remove the signing keychain").run).toContain('security list-keychains -d user -s $(cat "$RUNNER_TEMP/keychains-before")');
-    const browser = step("Verify macOS agent browser branding").run;
-    expect(browser).toContain('> "$RUNNER_TEMP/default-keychain-before"');
-    expect(browser.indexOf("default-keychain-before")).toBeLessThan(browser.indexOf("security default-keychain -d user -s \"$browser_keychain\""));
-    const restore = step("Remove the browser test keychain");
-    expect(restore.if).toBe("always()");
-    expect(restore.run).toContain('security default-keychain -d user -s "$(cat "$RUNNER_TEMP/default-keychain-before")"');
   });
 
   test("signs with the Mac's own login keychain and never imports a certificate there", () => {
@@ -208,7 +202,7 @@ describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')"
     expect(at("Use the signing Mac's login keychain")).toBeLessThan(at("Build and sign the binaries"));
   });
 
-  test("the release config grants no signing secret and keeps the keychain-swapping test off the person's Mac", async () => {
+  test("the release config grants no signing secret and keeps the app-copying tests off the person's Mac", async () => {
     const { parseCiConfig } = await import("../../packages/shared/contracts/ciConfig.ts");
     const parsed = parseCiConfig(Bun.TOML.parse(await Bun.file(new URL("../../.codecast/release/cut.toml", import.meta.url)).text()));
     if (!("config" in parsed)) throw new Error(parsed.problems.join("; "));
@@ -229,6 +223,25 @@ describe("the cut on codecast's own Mac (vars.CLI_RELEASE_RUNNER == 'codecast')"
 
   test("the driver reads the upload's start time beside the manifest", () => {
     expect(step("Upload the staging objects to R2").run).toContain('echo "$uploaded_after" > "$RUNNER_TEMP/uploaded-after"');
+  });
+});
+
+describe("the live launch check on an Apple silicon Mac (check-cli-mac-launch.yml)", () => {
+  test("a cut never swaps the default keychain or waits for the launch test", () => {
+    const text = JSON.stringify(steps);
+    expect(text).not.toContain("test-browser-branding.ts");
+    expect(text).not.toContain("default-keychain");
+  });
+
+  test("starts the published arm64 binary, checked against its hash, and drives Chrome with it", async () => {
+    const launch = (Bun.YAML.parse(await Bun.file(new URL("../../.github/workflows/check-cli-mac-launch.yml", import.meta.url)).text()) as any).jobs.launch;
+    expect(launch["runs-on"]).toBe("macos-15");
+    const run = (name: string): string => launch.steps.find((s: any) => s.name === name).run;
+    expect(run("Download the released binary")).toContain("shasum -a 256 -c -");
+    expect(run("Start it")).toContain('bun scripts/verify-no-autoload.ts "$CLI"');
+    const browser = run("Launch the agent's Chrome");
+    expect(browser).toContain('bun scripts/test-browser-branding.ts "$CLI"');
+    expect(browser.indexOf("default-keychain-before")).toBeLessThan(browser.indexOf('security default-keychain -d user -s "$browser_keychain"'));
   });
 });
 
