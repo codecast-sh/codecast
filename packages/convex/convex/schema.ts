@@ -869,13 +869,14 @@ export default defineSchema({
     .index("by_user_conversation", ["user_id", "conversation_id"])
     .index("by_conversation", ["conversation_id"]),
 
-  // Whom a terminal dialog rang, and for which session: the next session showing
-  // the same one on the same machine rings them only once this one is over.
+  // Whom an alert for a terminal dialog covers, one row per session showing it:
+  // the next session with the same one on the same machine rings them only once
+  // every session here is past it (lib/terminalDialog).
   dialog_alerts: defineTable({
     user_id: v.id("users"),
     dialog_key: v.string(),
     conversation_id: v.id("conversations"),
-    dialog_count: v.number(),
+    dialog_at: v.number(),
   }).index("by_user_dialog", ["user_id", "dialog_key"]).index("by_conversation", ["conversation_id"]),
 
   // A viewer's hide of a session they neither run nor own: a teammate's row on
@@ -1229,6 +1230,10 @@ export default defineSchema({
     dialog_count: v.optional(v.number()),
     dialog_key: v.optional(v.string()),
     dialog_machine: v.optional(v.string()),
+    // When its card was written (an older message landing late does not end it),
+    // and who was told: its people, or its agent side when it reached none.
+    dialog_at: v.optional(v.number()),
+    dialog_route: v.optional(v.union(v.literal("people"), v.literal("agent"))),
     // When a spawned worker last `cast send`-ed its parent, cleared by any new
     // input to the worker. A worker that reported its own result does not also
     // get a settle wake sent on its behalf (workerSettle.ts).

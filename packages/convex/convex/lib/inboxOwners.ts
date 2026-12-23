@@ -214,8 +214,9 @@ export async function rerouteEscalatedWait(ctx: { db: any; scheduler?: any }, co
   if (!gone.includes(person) && (await canOpen(ctx, person, conv))) return false;
   await escalateWait(ctx, conv, { exclude: [...new Set([person, ...gone])] });
   // The person who was rung is gone; the episode's new people were not.
-  await ctx.db.patch(conv._id, { needs_input_notified_key: undefined });
-  conv.needs_input_notified_key = undefined;
+  const again = { needs_input_notified_key: undefined, dialog_route: undefined };
+  await ctx.db.patch(conv._id, again);
+  Object.assign(conv, again);
   if (ctx.scheduler) await ctx.scheduler.runAfter(0, internal.notifications.checkNeedsInput, { conversation_id: conv._id });
   return true;
 }
@@ -227,7 +228,7 @@ export async function rerouteEscalatedWait(ctx: { db: any; scheduler?: any }, co
  *  The episode key stays: the agent path never reads it, and a wait that
  *  already rang its people does not ring them again (the check's `dup`). */
 export async function rehandWait(ctx: { db: any; scheduler?: any }, conv: any): Promise<void> {
-  const stale = ["wait_up_at", "wait_up_count", "wait_up_person", "hand_wake_notified_key"].filter((k) => conv[k] !== undefined);
+  const stale = ["wait_up_at", "wait_up_count", "wait_up_person", "hand_wake_notified_key", "dialog_route"].filter((k) => conv[k] !== undefined);
   if (stale.length) {
     await ctx.db.patch(conv._id, Object.fromEntries(stale.map((k) => [k, undefined])));
     for (const k of stale) conv[k] = undefined;

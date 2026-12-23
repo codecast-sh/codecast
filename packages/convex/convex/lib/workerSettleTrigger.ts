@@ -19,9 +19,10 @@ export type WorkerRow = {
   standing_role_id?: unknown;
   agent_team_name?: string;
   message_count?: number;
-  // The terminal's own dialog it shows, its people's to answer (shared openDialogOf).
+  // The terminal's own dialog it shows, and who was told (lib/dialogPeople).
   dialog_count?: number;
   dialog_key?: string;
+  dialog_route?: "people" | "agent";
   // The hide stamps a machine report reads to leave a closed worker alone (shared isClosedSession).
   inbox_dismissed_at?: number;
   inbox_closed_at?: number;
