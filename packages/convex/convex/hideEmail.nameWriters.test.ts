@@ -34,7 +34,7 @@ describe("the rule", () => {
     for (const n of ["mia＠else.dev", "mia.cole+work", "mia.cole", "Mia.Cole+Work", "mia.cole\u200b", "mi\u200ba.cole", ".mia.cole.", "(mia.cole)", "-mia.cole-", "pool-mia.cole+work-2", "mia.cole+work, "]) expect(spellsAddress(p, n)).toBe(true);
     for (const n of ["Mia Cole", "mia cole", "Mia Cole+Work", "mia.cole work", "mia+work cole"]) expect(spellsAddress(p, n)).toBe(false);
     const o = { email: "o'brien@example.dev", alternate_emails: ["mía.perez@example.dev", "x\u200b.y@example.dev"] };
-    for (const n of ["o'brien", "O'Brien", "'o'brien'", "obrien", "mía.perez", "mia.perez", "Mía.Perez!", "x.y", "\u2060x.y"]) expect(spellsAddress(o, n)).toBe(true);
+    for (const n of ["o'brien", "'o'brien'", "obrien", "mía.perez", "mia.perez", "Mía.Perez!", "x.y", "\u2060x.y"]) expect(spellsAddress(o, n)).toBe(true);
     for (const n of ["O Brien", "Mía Perez", "Mia  Perez"]) expect(spellsAddress(o, n)).toBe(false);
   });
 
@@ -47,6 +47,27 @@ describe("the rule", () => {
     const cole = { email: "mia.cole@example.dev" };
     for (const n of ["MIA.COLE", "mia.cole", "Mia.Cole", "mia1.cole"]) expect(spellsAddress(cole, n)).toBe(n !== "mia1.cole");
     expect(spellsAddress({ email: "mia1@example.dev" }, "Mia1")).toBe(true);
+  });
+
+  test("a name is a name: capitals after an apostrophe or a hyphen, and a script with no letter case, while a lower-case part or a dot, digit or underscore is an address", () => {
+    const names: Array<[string, string, boolean]> = [
+      ["o'brien@example.dev", "O'Brien", false],
+      ["obrien@example.dev", "O'Brien", false],
+      ["o\u2019brien@example.dev", "O\u2019Brien", false],
+      ["anne-marie@example.dev", "Anne-Marie", false],
+      ["张伟@example.dev", "张伟", false],
+      ["გია@example.dev", "გია", false],
+      ["გია@example.dev", "გია-გია", false],
+      ["mia-cole@example.dev", "mia-cole", true],
+      ["mia-cole@example.dev", "Mia-cole", true],
+      ["mia.cole@example.dev", "Mia.Cole", true],
+      ["mia2@example.dev", "Mia2", true],
+      ["mia_cole@example.dev", "Mia_Cole", true],
+      ["jean-luc@example.dev", "Jean-luc", true],
+      ["obrien@example.dev", "obrien", true],
+      ["张伟@example.dev", "张伟-1", true],
+    ];
+    for (const [email, text, spells] of names) expect([text, spellsAddress({ email }, text)]).toEqual([text, spells]);
   });
 
   test("an address with a letter that is not ASCII refuses no shorter word, and a machine's profile name is still read", async () => {

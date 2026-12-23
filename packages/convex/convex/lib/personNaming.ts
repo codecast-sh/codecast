@@ -405,23 +405,32 @@ const spelledAs = (text: string): string[] => {
   return plain ? [...new Set([plain, plain.normalize("NFD").replace(/\p{M}/gu, "").normalize("NFC")])] : [];
 };
 
-/** A bare word that starts with a capital, letters only (`Mia`, `José`, `Mia 🌸` once its edges are gone): a name a person
- *  writes, whatever address of theirs holds the same word. The derived form (`mia`) and any text with a dot, digit, plus,
- *  dash or underscore in it (`MIA.COLE`, `mia.cole`) is not. */
-const isCapitalWord = (text: string): boolean =>
-  /^\p{Lu}\p{L}*$/u.test(text.normalize("NFKC").replace(INVISIBLE, "").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""));
+/** What a person writes as a name, whatever address of theirs holds the same word: a text of letters, apostrophes and hyphens
+ *  in which each part (between hyphens and apostrophes) starts with a capital (`Mia`, `José`, `O'Brien`, `Anne-Marie`, `Mia 🌸`
+ *  once its edges are gone), or has no capital to start with because its script has none in use (`张伟`, `გია`: Georgian has the letters of a case it
+ *  does not write in).
+ *  The derived form (`mia`) and any text with a dot, digit, plus, underscore or a lower-case part (`MIA.COLE`, `mia.cole`,
+ *  `Mia2`, `mia-cole`) is not one. */
+const isPlainName = (text: string): boolean => {
+  const bare = text.normalize("NFKC").replace(INVISIBLE, "").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+  return /^[\p{L}\p{M}'\u2019-]+$/u.test(bare) && bare.split(/['\u2019-]/u).every((part) => part !== "" && (/^\p{Lu}/u.test(part) || /^[\p{Lo}\p{M}\p{Script=Georgian}]+$/u.test(part)));
+};
+
+/** Whether a text could spell an address of a person: it holds an @, or it is one word that is no name. A text of two words
+ *  or a name is never read for the person it is said of. */
+export const couldSpellAddress = (text: string | null | undefined): boolean => !!text && (text.normalize("NFKC").includes("@") || (!/\s/u.test(text.trim()) && !isPlainName(text)));
 
 /** The one comparison of a text with a person's addresses: the text holds an @, or it is an address of theirs, the part
  *  before its @ as written, or that part before a `+` (`mia.cole+work`). Case, accents, zero-width characters and the
  *  punctuation or spaces at its edges do not tell them apart, and a `pool-` in front or a number after is how a machine
  *  derives a profile name. A name with a space in it (`Mia Cole` for `mia.cole@`) is not one: it reads as a name, and so
- *  does a bare word that starts with a capital (`Mia` for `mia@`, `isCapitalWord`), except in a login. `machine` also compares what a machine
+ *  does a name (`Mia` for `mia@`, `O'Brien`, `isPlainName`), except in a login. `machine` also compares what a machine
  *  derives from the address, the part before the @ with anything but ASCII letters, digits, dot, dash and underscore taken
  *  out (a letter with an accent is dropped, not folded) (`loginFor`, a profile name). `loginFor` reads a shared login with it and `settleName` writes a name with it. */
 export function spellsAddress(person: PersonRow, text: string | null | undefined, opts: { machine?: boolean } = {}): boolean {
   if (!text) return false;
   if (text.normalize("NFKC").includes("@")) return true;
-  if (!opts.machine && isCapitalWord(text)) return false;
+  if (!opts.machine && isPlainName(text)) return false;
   const shown = plainText(text);
   if (!shown) return false;
   const bare = shown.replace(/^pool-/, "");
