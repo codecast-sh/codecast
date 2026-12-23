@@ -6293,7 +6293,9 @@ async function bindSdkSession(conversationId: string, sessionId: string, cwd: st
   if (!syncServiceRef) return;
   syncServiceRef.claimSession(conversationId).catch(logConvexFailure);
   syncServiceRef.markSessionActive(conversationId).catch(logConvexFailure);
-  syncServiceRef.registerManagedSession(sessionId, process.pid, undefined, conversationId, "sdk").catch(logConvexFailure);
+  void syncServiceRef.registerManagedSession(sessionId, process.pid, undefined, conversationId, "sdk")
+    .then((res) => { if (!res || res.notOwner) log(`[claude-sdk] registering ${sessionId.slice(0, 8)} ${res ? "was refused: another device owns it" : "failed; the heartbeat registers it again"}`, "warn"); })
+    .catch(logConvexFailure);
   syncServiceRef.updateSessionAgentStatus(conversationId, "connected").catch(logConvexFailure);
   ensureManagedSessionHeartbeat(sessionId);
 }
@@ -21732,6 +21734,33 @@ async function flushManagedHeartbeats(): Promise<void> {
   }
 }
 
+type HeldBinding = { conversationId: string; tmuxSession?: string; backend?: "sdk" };
+
+/** The conversation of a session this daemon runs right now, in an SDK host or a pane. Null once the conversation moved
+ *  to another session: registering the old id would delete the row of the one that replaced it. */
+function heldSessionBinding(sessionId: string): HeldBinding | null {
+  const sdkConv = claudeSdkBackend?.conversationForSession(sessionId);
+  if (sdkConv) return claudeSdkBackend!.isRunning(sdkConv) ? { conversationId: sdkConv, backend: "sdk" } : null;
+  const tmuxSession = resumeSessionCache.get(sessionId);
+  if (!tmuxSession) return null;
+  const cache = readConversationCache();
+  const conversationId = cache[sessionId];
+  return conversationId && buildReverseConversationCache(cache)[conversationId] === sessionId ? { conversationId, tmuxSession } : null;
+}
+
+/**
+ * Register again a running session the server has no row for. A session registers once, as it starts, and a lost call
+ * left it with no status for good: the server then guessed one from how quiet its transcript was, and a run closed a
+ * builder in the middle of a check (ct-116837). A call lost again is retried after the next strikes.
+ */
+async function reregisterHeldSession(sync: SyncService, sessionId: string, held: HeldBinding): Promise<void> {
+  const res = await sync.registerManagedSession(sessionId, process.pid, held.tmuxSession, held.conversationId, held.backend);
+  log(`[HEARTBEAT-FLUSH] the server had no row for running session ${sessionId.slice(0, 8)}: ${!res ? "registering it failed, will retry" : res.notOwner ? "another device owns it, stopped beating" : "registered it again"}`);
+  if (res?.notOwner) stopManagedSessionHeartbeat(sessionId);
+  const status = lastSentAgentStatus.get(sessionId);
+  if (res && !res.notOwner && status) await sync.updateSessionAgentStatus(held.conversationId, status);
+}
+
 export async function runHeartbeatFlush(): Promise<void> {
   // Capture once so the non-null narrowing holds across the awaits below
   // (a module-level `let` would re-widen to `SyncService | null` after each).
@@ -21764,12 +21793,18 @@ export async function runHeartbeatFlush(): Promise<void> {
     try {
       const answer = await sync.heartbeatManagedSessionsBatch(payload);
       const disowned = strikeUnknownBeats(unknownBeatStrikes, payload.map((p) => p.session_id), answer?.unknown);
+      const lost: string[] = [];
       for (const id of disowned) {
         // The server retires the row of a parked session that is finished; the next message resumes it.
-        if (hibernatedSessions.has(id)) forgetHibernationPark(id);
+        const parked = hibernatedSessions.has(id);
+        const held = parked ? null : heldSessionBinding(id);
+        // Not awaited: a slow registration must not delay the next batch's beats.
+        if (held) { void reregisterHeldSession(sync, id, held).catch(logConvexFailure); continue; }
+        if (parked) forgetHibernationPark(id);
         stopManagedSessionHeartbeat(id);
+        lost.push(id.slice(0, 8));
       }
-      if (disowned.length > 0) log(`[HEARTBEAT-FLUSH] stopped beating ${disowned.length} session(s) the server has no row for`);
+      if (lost.length > 0) log(`[HEARTBEAT-FLUSH] stopped beating ${lost.length} session(s) the server has no row for: ${lost.join(", ")}`);
     } catch (err) {
       // A failed send leaves every session in the batch reading as stopped on
       // the server within the liveness window, so it must be visible here.

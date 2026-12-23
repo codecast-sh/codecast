@@ -15,6 +15,7 @@ const CALL_ID = "mn7hk6ajp954bh41myp2wejk6h8mgpbt";
 let home: string;
 let server: http.Server;
 let segments: unknown[] = [];
+let words: Record<string, unknown> = {};
 
 beforeAll(async () => {
   server = http.createServer((req, res) => {
@@ -22,7 +23,7 @@ beforeAll(async () => {
     req.on("end", () => {
       const call = {
         _id: CALL_ID, room_key: "dm:a:b", status: "ended", started_at: START, ended_at: START + 2 * HOUR,
-        summary: null, summary_status: "skipped", action_items: [], participants: [], routes: [], segments,
+        summary: null, summary_status: "skipped", action_items: [], participants: [], routes: [], segments, ...words,
       };
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(req.url === "/cli/calls/get" ? call : {}));
@@ -68,5 +69,13 @@ test("a call with a few lines is still too short to summarize", async () => {
   segments = [{ seq: 1, speaker_id: "a", speaker_name: "Ada", text: "ship it", t0: 0, t1: 900 }];
   const out = await castCall();
   expect(out).toContain("Too short to summarize.");
+  expect(out).not.toContain("No transcript.");
+}, 60_000);
+
+test("a call whose recording could not be transcribed says so, with the reason", async () => {
+  segments = [];
+  words = { transcribe_status: "failed", transcribe_error: "Transcription timed out.", last_seq: 0 };
+  const out = await castCall();
+  expect(out).toContain("The recording could not be transcribed. (Transcription timed out.)");
   expect(out).not.toContain("No transcript.");
 }, 60_000);

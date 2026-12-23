@@ -687,15 +687,19 @@ export const invite = mutation({
     // Whoever already holds a seat needs no ring — a toast for the room you
     // are sitting in is noise (the picker excludes them client-side; the
     // server rule is what makes every entry point behave).
-    const seated = new Set(
-      liveMembers(
-        await ctx.db
-          .query("call_members")
-          .withIndex("by_room", (q) => q.eq("room_key", args.room_key))
-          .collect(),
-        now,
-      ).map((m) => String(m.user_id)),
+    const inRoom = liveMembers(
+      await ctx.db
+        .query("call_members")
+        .withIndex("by_room", (q) => q.eq("room_key", args.room_key))
+        .collect(),
+      now,
     );
+    const seated = new Set(inRoom.map((m) => String(m.user_id)));
+    // The channel's buzz announces a huddle that is starting. A caller who
+    // walked into one already running (their client had not heard of it) has
+    // joined it, and buzzes nobody.
+    const mySeat = inRoom.find((m) => String(m.user_id) === String(userId));
+    if (args.ring_channel && mySeat && inRoom.some((m) => m.joined_at < mySeat.joined_at)) return { results: [] };
     // The ring's context line, per recipient. For a people room the server
     // owns it: "with <everyone in the room besides you and the caller>" — a
     // caller-written line would name the recipient to themselves, and a

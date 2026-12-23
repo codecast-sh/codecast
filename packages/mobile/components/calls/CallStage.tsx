@@ -9,7 +9,7 @@ import { guestIdFromIdentity } from "@codecast/shared/contracts";
 import { Track } from "livekit-client";
 import { Text } from "@/components/Themed";
 import { CHROME_FONT_CAP, SolarizedLight as Theme } from "@/constants/Theme";
-import { flipCamera, getRoom, type CallSnapshot } from "@/lib/calls/callManager";
+import { flipCamera, getRoom, joiningWords, type CallSnapshot } from "@/lib/calls/callManager";
 import { useGuestRemover } from "@/components/calls/GuestDoor";
 import { stageGrid, stageMode, type Box } from "@/lib/calls/stageLayout";
 import { firstName, participantName } from "@/components/calls/callNames";
@@ -110,7 +110,7 @@ export function Stage({ call, compact, onAddPeople }: { call: CallSnapshot; comp
   }
 
   const note =
-    call.phase === "connecting" ? "connecting…" : ringingLine ?? settledLine ?? (remotes.length === 0 ? "just you so far" : null);
+    call.phase === "connecting" ? joiningWords(call) : ringingLine ?? settledLine ?? (remotes.length === 0 ? "just you so far" : null);
 
   return (
     <View style={styles.stage}>

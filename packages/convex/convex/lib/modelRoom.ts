@@ -2,7 +2,17 @@
 // (lib/modelLimitPins.ts) and the resume rule that keeps them
 // (ccAccountsShared.resumePinFor). A leaf: shared contracts only.
 
-import { isUsageExhausted, isWindowRolled, livePercent, type CcUsage } from "@codecast/shared/contracts";
+import { isUsageExhausted, isWindowRolled, livePercent, labeledUsageWindows, type CcUsage } from "@codecast/shared/contracts";
+
+/** Whether any model could make the existing usage check refuse this account.
+ * If even counting EVERY model window leaves room, the fleet's models cannot
+ * change the answer. Avoid reading hot transcript rows just to approve such
+ * a target: Anthesis's Dec 21 switch failed during unrelated transcript writes.
+ * Potentially spent targets still need the usual majority-model check. */
+export function usageMayBlockAnyModel(usage: CcUsage | undefined | null, now: number): boolean {
+  const models = usage ? labeledUsageWindows(usage).map((w) => w.name) : [];
+  return isUsageExhausted(usage, now, models);
+}
 
 /** What a model-room pin records on the conversation (`cc_account_model_pin`). */
 export type ModelPin = { family: string; profile: string; at: number; tried?: Array<{ profile: string; at: number }> };

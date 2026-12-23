@@ -33,6 +33,7 @@
 // fact, and `walkieHoldsRoom` is the whole question a surface asks. A burst or
 // a listen draws the strip; a call draws the ordinary dock, and the stage when
 // the person expanded it.
+import { rememberFailedAsk } from "./joinRetry";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { humanizeConvexError } from "@codecast/shared/contracts";
 import { finishDictationEverywhere } from "../dictation/crossWindow";
@@ -279,19 +280,21 @@ export function publishVoiceMirror(): void {
   const call = useInboxStore.getState().call as any;
   mirrorVoice({
     walkie: status,
-    call: {
-      roomKey: call?.roomKey ?? null,
-      phase: call?.phase ?? "idle",
-      muted: call?.muted !== false,
-      micDenied: !!call?.micDenied,
-      camera: !!call?.camera,
-      speaking: call?.speaking ?? [],
-      cameras: cameraIdentities(),
-      guests: guestMedia(),
-      onOtherDevice: call?.onOtherDevice ?? null,
-      left: call?.left ?? null,
-    },
+    call: { ...ownCallFacts(call), left: call?.left ?? null },
   });
+}
+
+/** This window's own call slice, as the facts every window reads. */
+function ownCallFacts(call: any) {
+  return {
+    roomKey: (call?.roomKey ?? null) as string | null,
+    phase: (call?.phase ?? "idle") as string,
+    muted: call?.muted !== false, micDenied: !!call?.micDenied, stalled: !!call?.stalled,
+    error: (call?.error ?? null) as string | null,
+    camera: !!call?.camera, cameras: cameraIdentities(), guests: guestMedia(),
+    speaking: (call?.speaking ?? EMPTY_SPEAKING) as string[],
+    onOtherDevice: (call?.onOtherDevice ?? null) as { roomKey: string; at: number } | null,
+  };
 }
 
 /** The burst this window painted a bubble for, by the client id it handed the
@@ -403,6 +406,10 @@ function callState(): CallState {
  */
 export function walkieCallState(): CallState & {
   micDenied: boolean;
+  /** A join taking longer than a join takes, and why a join failed (both off
+   *  the call slice): the card says each in words. */
+  stalled: boolean;
+  error: string | null;
   camera: boolean;
   speaking: string[];
   cameras: string[];
@@ -425,6 +432,8 @@ export function walkieCallState(): CallState & {
       phase: mirroredCall.phase,
       muted: mirroredCall.muted,
       micDenied: mirroredCall.micDenied,
+      stalled: !!mirroredCall.stalled,
+      error: mirroredCall.error ?? null,
       camera: !!mirroredCall.camera,
       speaking: mirroredCall.speaking ?? EMPTY_SPEAKING,
       cameras: mirroredCall.cameras ?? EMPTY_SPEAKING,
@@ -432,18 +441,7 @@ export function walkieCallState(): CallState & {
       onOtherDevice: mirroredCall.onOtherDevice ?? null,
     };
   }
-  return {
-    left: leftHere,
-    roomKey: call?.roomKey ?? null,
-    phase: call?.phase ?? "idle",
-    muted: call?.muted !== false,
-    micDenied: !!call?.micDenied,
-    camera: !!call?.camera,
-    speaking: call?.speaking ?? EMPTY_SPEAKING,
-    cameras: cameraIdentities(),
-    guests: guestMedia(),
-    onOtherDevice: call?.onOtherDevice ?? null,
-  };
+  return { ...ownCallFacts(call), left: leftHere };
 }
 
 const EMPTY_SPEAKING: string[] = [];
@@ -1510,6 +1508,7 @@ async function joinWalkieLiveHere(roomKey: string, opts: WalkieJoinOpts): Promis
   markWalkieUpgraded(roomKey);
   if (opts.ring?.length) {
     await joinCall(roomKey, { intent: "deliberate", walkieJoin: true });
+    if (useInboxStore.getState().call.phase === "error") return rememberFailedAsk(roomKey, () => joinWalkieLiveHere(roomKey, opts));
     await ringInto(roomKey, opts.ring, undefined, { failMessage: "Could not call them" });
     return;
   }

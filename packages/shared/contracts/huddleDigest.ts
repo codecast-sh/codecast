@@ -60,6 +60,15 @@ export function huddleDigestLead(d: Pick<HuddleDigestInput, "startedAt" | "ended
  *  transcribed, which is not proof that nobody spoke. */
 export const NO_TRANSCRIPT = "No transcript.";
 
+/** Where the words of an ended huddle stand when they come from its recording,
+ *  since nobody transcribed it live (convex recordedWords.ts): on their way,
+ *  or lost, all of them or some. Null for a call with nothing to say about it. */
+export function recordedWordsLine(call: { transcribe_status?: string | null; last_seq?: number }): string | null {
+  if (call.transcribe_status === "pending") return "Transcribing the recording.";
+  if (call.transcribe_status !== "failed") return null;
+  return call.last_seq ? "Part of the recording could not be transcribed." : "The recording could not be transcribed.";
+}
+
 /** Why a call has no summary. The server skips one both for a few words and
  *  for none, so a reader that knows the call has no lines passes false. */
 export function huddleSummaryFallback(status: string | null | undefined, hasLines = true): string {
