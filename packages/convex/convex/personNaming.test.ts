@@ -317,17 +317,15 @@ describe("teamViewer and adminPageViewer", () => {
 });
 
 describe("users.updatePrivacySettings hide_email", () => {
-  test("turning it on stores it, off after on stores false, and an absent field stays absent", async () => {
+  test("turning it on stores it, off clears it, and an absent field is off", async () => {
     const { t, as, mia } = await world();
     const read = async () => (await t.run((ctx) => ctx.db.get(mia)) as any);
     expect(emailHidden(await read())).toBe(false);
-    await as(mia).mutation(api.users.updatePrivacySettings, { hide_email: false });
-    expect("hide_email" in (await read())).toBe(false);
     await as(mia).mutation(api.users.updatePrivacySettings, { hide_email: true });
     expect((await read()).hide_email).toBe(true);
     expect(emailHidden(await read())).toBe(true);
     await as(mia).mutation(api.users.updatePrivacySettings, { hide_email: false });
-    expect((await read()).hide_email).toBe(false);
+    expect("hide_email" in (await read())).toBe(false);
     expect(emailHidden(await read())).toBe(false);
   });
 
