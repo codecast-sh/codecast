@@ -3656,6 +3656,8 @@ export default defineSchema({
     shepherd_pending_reasons: v.optional(v.array(v.string())),
     // ct- ids parsed from title, body and head_ref.
     task_ids: v.optional(v.array(v.id("tasks"))),
+    // Merged into a branch other than the repository's default, so its change is not on main (lib/unlandedChange).
+    merged_off_main: v.optional(v.boolean()),
     // Tasks with a wait still waiting on this PR (task-graph.md TG2), so a
     // state or checks move settles only them. Added by lib/waitWrite.writeWaits,
     // pruned by taskWaits.settlePr.

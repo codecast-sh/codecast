@@ -202,6 +202,70 @@ describe("a task's landed commit", () => {
     }
   });
 
+  // Pull requests as GitHub tells them, one delivery at a time, over an approved task that waits for its change.
+  const prs = async () => {
+    const s = await setup();
+    await s.t.run(async (ctx) => {
+      await ctx.db.patch(s.ids.task, { review_verdict: { verdict: "approve", at: NOW, waits: true } } as any);
+      await ctx.db.insert("tasks", { short_id: "ct-101", title: "Other", status: "open", team_id: s.ids.team, created_by: s.ids.ana, created_at: NOW, updated_at: NOW } as any);
+    });
+    let n = 0;
+    const deliver = (action: string, pull_request: object) => s.t.run(async (ctx) => ctx.db.insert("github_webhook_events", {
+      delivery_id: `pr-${n++}`, event_type: "pull_request", action, processed: false, created_at: NOW, payload: JSON.stringify({ action, repository: { full_name: REPO, default_branch: "main" }, pull_request }),
+    } as any));
+    return {
+      open: async (id: number, title: string, body = "", base_ref = "main") => {
+        await s.t.mutation(internal.githubWebhooks.matchPRToConversation, {
+          event_id: await deliver("opened", {}), repository: REPO, pr_number: id, head_ref: `feat/${id}`, base_ref, github_pr_id: id, title, body, author_username: "ana", head_sha: `h${id}`, created_at: NOW + id * 1000, updated_at: NOW,
+        });
+      },
+      edit: async (id: number, title: string, body: string) => {
+        await s.t.mutation(internal.githubWebhooks.processPRMetaEvent, { event_id: await deliver("edited", { id, title, body, head: { ref: `feat/${id}`, sha: `h${id}` }, base: { ref: "main", sha: "b" } }) });
+      },
+      close: async (id: number, merged: boolean) => {
+        const at = new Date(NOW + 60_000 + n * 1000).toISOString();
+        await s.t.mutation(internal.githubWebhooks.processPRClosedEvent, { event_id: await deliver("closed", { id, merged, merge_commit_sha: `m${id}`, merged_at: merged ? at : null, closed_at: at }) });
+      },
+      status: () => s.t.run(async (ctx) => (await ctx.db.get(s.ids.task))?.status),
+    };
+  };
+
+  test("a pull request that cites a task does not close it over its own abandoned one; the one that replaces it does", async () => {
+    for (const merged of [true, false]) for (const base of ["main", "stack/base"]) {
+      const p = await prs();
+      await p.open(1, "Fix the intro (ct-57458)", "", base);
+      await p.close(1, base !== "main");
+      await p.open(2, "Other (ct-101)", "Follows ct-57458.");
+      await p.close(2, merged);
+      expect([base, merged, await p.status()]).toEqual([base, merged, "in_review"]);
+      await p.open(3, "Fix the intro again (ct-57458)");
+      await p.close(3, true);
+      expect([base, merged, await p.status()]).toEqual([base, merged, "done"]);
+    }
+    // One merged before the abandoned one was opened was an earlier round's.
+    const earlier = await prs();
+    await earlier.open(1, "Fix the intro (ct-57458)", "Holds ct-101.");
+    await earlier.open(2, "Holds it (ct-101)", "After ct-57458.");
+    await earlier.close(1, true);
+    await earlier.open(200, "Fix it again (ct-57458)");
+    await earlier.close(200, false);
+    await earlier.close(2, true);
+    expect(await earlier.status()).toBe("in_review");
+  });
+
+  test("a pull request edited to stop naming a task lets it go, and one edited to name it holds it", async () => {
+    const dropped = await prs();
+    await dropped.open(1, "Other (ct-101)", "After ct-57458.");
+    await dropped.edit(1, "Other (ct-101)", "");
+    expect(await dropped.status()).toBe("done");
+    const added = await prs();
+    await added.open(1, "Other (ct-101)");
+    await added.edit(1, "Other (ct-101)", "After ct-57458.");
+    expect(await added.status()).toBe("in_review");
+    await added.close(1, true);
+    expect(await added.status()).toBe("done");
+  });
+
   test("an older landing never replaces a newer one", async () => {
     const s = await setup();
     await s.push("main", "m2", NOW + 5000);
