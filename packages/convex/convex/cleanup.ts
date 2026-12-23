@@ -489,7 +489,8 @@ export async function cascadeHideToNestedChildren(
   ctx: { db: any },
   lead: any,
   patch: { inbox_dismissed_at?: number; inbox_stashed_at?: number },
-  opts?: { forceKill?: boolean; close?: boolean; cause?: string },
+  // `spare`: children this kill leaves running (killConversation keepReaders).
+  opts?: { forceKill?: boolean; close?: boolean; cause?: string; spare?: ReadonlySet<string> },
 ): Promise<number> {
   const field = patch.inbox_dismissed_at ? ("inbox_dismissed_at" as const) : ("inbox_stashed_at" as const);
   const stamp = patch[field];
@@ -500,6 +501,7 @@ export async function cascadeHideToNestedChildren(
   for (const child of await nestedGroupOf(ctx, lead)) {
     const idStr = child._id.toString();
     if (hideTxnState(ctx).decided.has(idStr)) continue; // its own patch decides it
+    if (opts?.spare?.has(idStr)) continue;
     // A close leaves a child with its own process running; one that would
     // only show beneath the closed lead and still holds something stands as
     // its own card instead (shared closeLeavesStanding), judged in the
