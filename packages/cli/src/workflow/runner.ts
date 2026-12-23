@@ -756,8 +756,8 @@ async function waitOnStation(
   const { answersByHandoff, verdictSince, answeredOnTask, leftOutcome } = handAnswers(node, graph, context, options);
   const readLeft = () => readHandRow(left!, options);
   let leftRow = left ? await knownHandRow(left, options) : undefined;
-  if (left && !leftRow) {
-    context["last_error"] = `${node.id} was not started again: its last session, ${left!.slice(0, 7)}, could not be read, so it is not confirmed stopped`;
+  if (leftRow === null) {
+    context["last_error"] = `${node.id} was not started again: its last session, ${left!.slice(0, 7)}, could not be read, so it is not confirmed stopped. Resume once the session can be read again`;
     context["killed_hand"] = context["hand_unproven"] = left!.slice(0, 7);
     context["station_dead"] = node.id;
     return "failure";
@@ -770,7 +770,8 @@ async function waitOnStation(
     leftRow = (await knownHandRow(left!, options)) ?? leftRow;
     reattach = stoppedMeanwhile() || (!isStopped(leftRow) && (!handIsDown(leftRow) || !!(await answeredOnTask(left!))));
   }
-  if (left && !reattach) {
+  const presenting = !reattach && presentsDecision(node, graph);
+  if (left && leftRow && !reattach && !(presenting && previous && !isStopped(leftRow))) {
     const name = context[`${node.id}.session_id`] || left.slice(0, 7);
     if (!previous && !isStopped(leftRow)) console.log(`${c.yellow}  ${name} died with the last runner and was not revived; starting ${node.id} again${c.reset}`);
     const held = await notGone(left, name, `${node.id} was not started again`, leftRow?.stopped ? stoppedBySomebody(leftRow) : null);
@@ -786,12 +787,12 @@ async function waitOnStation(
   // queue linked to nothing. So the run goes back to the hand that presented,
   // with its brief as it stands now (a send restarts a stopped hand), and that
   // hand has answered once it pins again.
-  const presenter = !reattach && presentsDecision(node, graph) ? context[`${node.id}.conversation_id`] : undefined;
+  const presenter = presenting ? (left ? leftRow?.id : context[`${node.id}.conversation_id`]) : undefined;
   let answeredAfter: number | null | undefined;
   if (presenter) {
     // Closing a presenter after its answer leaves the answer intact. Only replace it once it is gone.
     const name = context[`${node.id}.session_id`] || presenter.slice(0, 7);
-    const before = await knownHandRow(presenter, options);
+    const before = leftRow ?? await knownHandRow(presenter, options);
     const stopper = before?.stopped ? stoppedBySomebody(before) : null;
     if (stopper && before.stopped.at >= since && context[`${node.id}.outcome`] !== "success" && !(await leftOutcome(presenter))) return endedBy(stopper, name);
     if (!stopper) {
@@ -821,8 +822,6 @@ async function waitOnStation(
     console.log(`  ${c.green}sent to${c.reset} ${c.cyan}${hand.shortId}${c.reset}, the session the change came from`);
   } else if (reattach) {
     hand = { conversationId: left!, shortId: context[`${node.id}.session_id`] || left!.slice(0, 7) };
-    context[`${node.id}.session_id`] ||= hand.shortId;
-    context[`${node.id}.conversation_id`] ||= hand.conversationId;
     console.log(`  ${c.green}waiting again on${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
   } else if (answeredAfter !== undefined) {
     hand = { conversationId: presenter!, shortId: context[`${node.id}.session_id`] || presenter!.slice(0, 7) };
@@ -831,13 +830,13 @@ async function waitOnStation(
     const spawned = await spawnHand(node, graph, context, cwd, options, agent, model, worktreeName);
     if (!spawned) return "failure";
     hand = spawned;
-    context[`${node.id}.session_id`] = hand.shortId;
-    context[`${node.id}.conversation_id`] = hand.conversationId;
     // When this hand started, kept with it so a runner that takes over the wait reads its work since then (verdictAsk.ts).
     context[`${node.id}.hand_at`] = String(Date.now());
     console.log(`  ${c.green}spawned${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
   }
   if (!subject) {
+    context[`${node.id}.session_id`] = hand.shortId;
+    context[`${node.id}.conversation_id`] = hand.conversationId;
     delete context[`previous_hand.${node.id}`];
     onSpawned?.();
   }
