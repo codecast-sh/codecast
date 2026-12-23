@@ -1,0 +1,159 @@
+// Marking Vault values in messages codecast already stored
+// (packages/convex/scripts/vault-scrub.ts). The daemon redacts a transcript
+// before it syncs; text that synced while it had no Vault list stays until
+// this takes it out. The caller finds the values, with the daemon's own
+// matcher, and sends only where they sit: a row, a path, the hash of the text
+// it read and the spans. The marker is written here, so this can never put
+// other words in a message, and it acts on the caller's own sessions alone.
+import { v } from "convex/values";
+import { mutation, query } from "./functions";
+import type { Doc, Id } from "./_generated/dataModel";
+import { getAuthenticatedUserId } from "./pendingMessages";
+import { findConversationByAnyRef } from "./conversationSessionLookup";
+import { streamMessageRows } from "./conversations";
+import { isNonEmptyMessage } from "./lib/conversationBasics";
+import { READ_STEP_BYTES, scanCursorValidator } from "./lib/conversationRead";
+import { COPY_TABLES, STORED_TABLES, STORED_TEXT, markSpans, stillToSend, textHash, textsOf, withTexts, type StoredTable, type TextPath } from "./lib/storedText";
+import { mirroredContent } from "./searchMirror";
+import { navPromptPatch } from "./userMessagesFilter";
+
+const tableValidator = v.union(...STORED_TABLES.map((t) => v.literal(t)));
+const pathValidator = v.array(v.union(v.string(), v.number()));
+
+/** Rows one mark call changes at most. */
+const MAX_EDITS = 100;
+
+async function ownSession(ctx: any, apiToken: string, ref: string) {
+  const userId = await getAuthenticatedUserId(ctx, apiToken);
+  if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
+  const conversation = (await findConversationByAnyRef(ctx, ref, userId)) as Doc<"conversations"> | null;
+  if (!conversation) return { error: `No session of yours matches ${ref}` };
+  return { userId, conversation };
+}
+
+/** One step through a session's messages from the first, each with the line `cast read` gives it; texts only of those since `since`. */
+export const messagePage = query({
+  args: { api_token: v.string(), session: v.string(), since: v.optional(v.number()), after: v.optional(scanCursorValidator), next_line: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const own = await ownSession(ctx, args.api_token, args.session);
+    if ("error" in own) return { error: own.error };
+    let line = args.next_line ?? 1;
+    const rows: { id: string; line?: number; timestamp: number; texts: { path: TextPath; text: string }[] }[] = [];
+    const cursor = await streamMessageRows(ctx, own.conversation._id, args.after, "asc", (m) => {
+      const at = isNonEmptyMessage(m) ? line++ : undefined;
+      if (m.timestamp < (args.since ?? 0)) return;
+      const texts = textsOf("messages", m);
+      if (texts.length) rows.push({ id: m._id, line: at, timestamp: m.timestamp, texts });
+      return rows.length >= 1_000;
+    });
+    return { conversation_id: own.conversation._id as string, short_id: own.conversation.short_id, rows, cursor, next_line: line };
+  },
+});
+
+/** One page of the rows of `table` that copy the session's text. */
+export const copyPage = query({
+  args: { api_token: v.string(), session: v.string(), table: v.union(...COPY_TABLES.map((t) => v.literal(t))), cursor: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const own = await ownSession(ctx, args.api_token, args.session);
+    if ("error" in own) return { error: own.error };
+    const table = args.table;
+    const page = table === "conversations"
+      ? { page: [own.conversation], isDone: true, continueCursor: "" }
+      : await (ctx.db.query(table) as any)
+          .withIndex(STORED_TEXT[table].index, (q: any) => q.eq("conversation_id", own.conversation._id))
+          .paginate({ cursor: args.cursor ?? null, numItems: 200, maximumBytesRead: READ_STEP_BYTES });
+    const rows = page.page
+      .filter((row: any) => !stillToSend(table, row))
+      .map((row: any) => ({ id: row._id as string, texts: textsOf(table, row) }))
+      .filter((row: any) => row.texts.length);
+    return { rows, cursor: page.isDone ? undefined : (page.continueCursor as string) };
+  },
+});
+
+/**
+ * Put the marker over each span and record it. A text that changed since it
+ * was read (its hash differs) is left alone and counted in `stale`: read it
+ * again. The rest of the row stays as it was.
+ */
+export const mark = mutation({
+  args: {
+    api_token: v.string(),
+    session: v.string(),
+    edits: v.array(v.object({
+      table: tableValidator,
+      id: v.string(),
+      line: v.optional(v.number()),
+      path: pathValidator,
+      hash: v.string(),
+      spans: v.array(v.object({ start: v.number(), end: v.number(), name: v.string() })),
+    })),
+  },
+  handler: async (ctx, args) => {
+    const own = await ownSession(ctx, args.api_token, args.session);
+    if ("error" in own) return { error: own.error };
+    if (args.edits.length > MAX_EDITS) return { error: `At most ${MAX_EDITS} texts a call` };
+    const { userId, conversation } = own;
+    const now = Date.now();
+    const byRow = new Map<string, typeof args.edits>();
+    for (const e of args.edits) byRow.set(`${e.table}:${e.id}`, [...(byRow.get(`${e.table}:${e.id}`) ?? []), e]);
+
+    let changed = 0;
+    let stale = 0;
+    let revision = conversation.transcript_revision ?? 0;
+    for (const edits of byRow.values()) {
+      const table = edits[0].table as StoredTable;
+      const id = ctx.db.normalizeId(table, edits[0].id);
+      const row: any = id && (await ctx.db.get(id));
+      if (!row || (table === "conversations" ? row._id : row.conversation_id) !== conversation._id || stillToSend(table, row)) {
+        stale += edits.length;
+        continue;
+      }
+      const texts = new Map(textsOf(table, row).map((t) => [JSON.stringify(t.path), t.text]));
+      const changes: { path: TextPath; text: string }[] = [];
+      for (const e of edits) {
+        const key = JSON.stringify(e.path);
+        const text = texts.get(key);
+        const marked = text !== undefined && (await textHash(text)) === e.hash ? markSpans(text, e.spans) : null;
+        if (marked === null || marked === text) {
+          stale++;
+          continue;
+        }
+        texts.delete(key); // one edit a text: a second would have been read before the first
+        changes.push({ path: e.path, text: marked });
+        const counts = new Map<string, number>();
+        for (const s of e.spans) counts.set(s.name, (counts.get(s.name) ?? 0) + 1);
+        for (const [item, count] of counts) {
+          await ctx.db.insert("stored_redactions", {
+            user_id: userId, conversation_id: conversation._id, item, table, row_id: edits[0].id, path: e.path.join("."), line: e.line, count, at: now,
+          });
+        }
+      }
+      if (!changes.length) continue;
+      changed += changes.length;
+      const patch = withTexts(row, changes);
+      if (table !== "messages") {
+        await ctx.db.patch(row._id, patch);
+        continue;
+      }
+      // Open windows refetch a row behind their tail when its revision moves (ownerAttribution.ts).
+      await ctx.db.patch(row._id as Id<"messages">, { ...patch, ...navPromptPatch(row, patch), transcript_revision: ++revision });
+      if (patch.content !== undefined) {
+        const mirror = await ctx.db.query("message_search_recent").withIndex("by_message_id", (q) => q.eq("message_id", row._id)).first();
+        if (mirror) await ctx.db.patch(mirror._id, { content: mirroredContent(patch.content as string) ?? "" });
+      }
+    }
+    if (revision !== (conversation.transcript_revision ?? 0)) await ctx.db.patch(conversation._id, { transcript_revision: revision });
+    return { changed, stale };
+  },
+});
+
+/** What was marked in the caller's sessions, newest first: item, session, line and time. */
+export const history = query({
+  args: { api_token: v.string(), limit: v.optional(v.number()) },
+  handler: async (ctx, args) => {
+    const userId = await getAuthenticatedUserId(ctx, args.api_token);
+    if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
+    const rows = await ctx.db.query("stored_redactions").withIndex("by_user_at", (q) => q.eq("user_id", userId)).order("desc").take(Math.min(args.limit ?? 1_000, 5_000));
+    return { rows };
+  },
+});

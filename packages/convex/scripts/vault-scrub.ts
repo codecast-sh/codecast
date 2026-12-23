@@ -1,0 +1,238 @@
+#!/usr/bin/env bun
+// Take Vault values out of messages codecast already stored, in your own
+// sessions. The daemon redacts what it syncs; this is for text that synced
+// while it had no Vault list. A dry run unless --apply.
+//
+//   bun packages/convex/scripts/vault-scrub.ts --session jx7abcd[,jx7efgh] --since 2026-12-23T13:34:00Z
+//   … --item name[,name]   only these Vault items (default: every item you can read)
+//   … --passages           with --item: also every passage of 40 characters or more those items share with a message
+//   … --apply              put [redacted:known:<item>] over each one, then read again to prove it
+//   … --history            what was marked before: time, item, session, line
+//   … --json               the report as JSON
+//
+// It prints item names, sessions and lines, never a value, and sends the
+// server only positions and hashes (convex/storedRedaction.ts). The search is
+// the daemon's own matcher, which knows a file only whole or in the fixed
+// pieces of redactionValuesOf, so a quote of part of one takes --passages.
+// It does not reach published pages, decision cards,
+// docs, tasks, chat, pictures, or the transcript files on each machine.
+import { createHash } from "node:crypto";
+import { parseArgs } from "node:util";
+import { buildMatcher, redactWithMatcher, type KnownValue, type KnownValueMatcher } from "../../cli/src/knownValueRedaction";
+import { COPY_TABLES, type Span, type TextPath } from "../convex/lib/storedText";
+
+export type Post = (route: string, body: Record<string, unknown>) => Promise<any>;
+type Found = { table: string; id: string; line?: number; path: TextPath; hash: string; spans: Span[] };
+export type SessionReport = { session: string; conversation_id: string; found: Found[] };
+
+/** A file's rule lines and separators ("-----", 64 spaces) are pieces of its text too, and marking those everywhere would hide nothing secret. */
+const MIN_DISTINCT = 4;
+const BATCH = 40;
+
+export type Finder = (text: string) => Span[];
+
+/** Where each value sits in a text, by the daemon's matcher: every entry's marker is swapped for a number, so the marked text says what stood where. */
+export function finderFor(values: KnownValue[]): Finder {
+  const matcher: KnownValueMatcher = buildMatcher(values.filter((v) => new Set(v.value).size >= MIN_DISTINCT).map((v) => ({ ...v, vault: true as const })));
+  const entries = [...matcher.buckets.values()].flat();
+  entries.forEach((e, i) => (e.marker = `\u0000${i}\u0000`));
+  return (text) => {
+    const marked = redactWithMatcher(text, matcher);
+    if (marked === text) return [];
+    const spans: Span[] = [];
+    let at = 0;
+    let rebuilt = "";
+    for (const [i, part] of marked.split("\u0000").entries()) {
+      const piece = i % 2 ? entries[Number(part)]?.value : part;
+      if (piece === undefined) throw new Error("A message holds NUL characters, so its positions cannot be read");
+      if (i % 2) spans.push({ start: at, end: at + piece.length, name: entries[Number(part)].name ?? "" });
+      at += piece.length;
+      rebuilt += piece;
+    }
+    if (rebuilt !== text) throw new Error("A message's positions do not add up to its text");
+    return spans;
+  };
+}
+
+const PASSAGE_MIN = 40;
+const BLOCK = PASSAGE_MIN / 2;
+/** In a text that quotes a passage, a whole line of the item counts from this length. */
+const LINE_MIN = 8;
+const varied = (s: string, least: number) => new Set(s).size >= least;
+
+/**
+ * Every passage of an item in a text: its blocks are indexed at a fixed
+ * stride, so any shared run of PASSAGE_MIN holds one whole, and a hit grows
+ * both ways as far as the two agree. Text inside a tool call is JSON, so the
+ * item is also searched as a JSON string writes it, once and twice over.
+ */
+export function passageFinder(name: string, values: string[]): Finder {
+  // A long file arrives as consecutive pieces, so joined they read as the file.
+  const plain = values.join("");
+  const forms = [plain];
+  for (let i = 0; i < 2; i++) forms.push(JSON.stringify(forms[i]).slice(1, -1));
+  const blocks = new Map<string, [form: string, at: number][]>();
+  for (const form of new Set(forms)) for (let i = 0; i + BLOCK <= form.length; i += BLOCK) {
+    const block = form.slice(i, i + BLOCK);
+    const at = blocks.get(block) ?? [];
+    if (at.length < 50) at.push([form, i]);
+    blocks.set(block, at);
+  }
+  const lines = finderFor(plain.split("\n").map((l) => l.trim()).filter((l) => l.length >= LINE_MIN).map((value) => ({ value, name })));
+  return (text) => {
+    const spans: Span[] = [];
+    let done = 0;
+    for (let i = 0; i + BLOCK <= text.length; i++) {
+      let best: Span | null = null;
+      for (const [form, at] of blocks.get(text.slice(i, i + BLOCK)) ?? []) {
+        let before = 0;
+        while (i - before > done && at - before > 0 && text[i - before - 1] === form[at - before - 1]) before++;
+        let after = BLOCK;
+        while (i + after < text.length && at + after < form.length && text[i + after] === form[at + after]) after++;
+        if (before + after >= PASSAGE_MIN && before + after > (best ? best.end - best.start : 0)) best = { start: i - before, end: i + after, name };
+      }
+      if (!best || !varied(text.slice(best.start, best.end), 8)) continue;
+      const words = text.slice(best.start, best.end);
+      const start = best.start + (words.length - words.trimStart().length);
+      spans.push({ name, start, end: start + words.trim().length });
+      done = best.end;
+      i = best.end - 1;
+    }
+    return spans.length ? mergeSpans([...spans, ...lines(text)]) : [];
+  };
+}
+
+/** Spans in order with overlapping and touching ones as one, under the name that covers most of it. */
+export function mergeSpans(spans: Span[]): Span[] {
+  const out: (Span & { widest: number })[] = [];
+  for (const s of [...spans].sort((a, b) => a.start - b.start || b.end - a.end)) {
+    const last = out[out.length - 1];
+    if (!last || s.start > last.end || (s.start === last.end && s.name !== last.name)) {
+      out.push({ ...s, widest: s.end - s.start });
+      continue;
+    }
+    last.end = Math.max(last.end, s.end);
+    if (s.end - s.start > last.widest) Object.assign(last, { name: s.name, widest: s.end - s.start });
+  }
+  return out.map(({ start, end, name }) => ({ start, end, name }));
+}
+
+async function ask(post: Post, route: string, body: Record<string, unknown>): Promise<any> {
+  const res = await post(route, body);
+  if (!res || res.error) throw new Error(`${route}: ${res?.error ?? "no answer"}`);
+  return res;
+}
+
+export async function scanSession(post: Post, find: Finder, session: string, since?: number): Promise<SessionReport> {
+  const found: Found[] = [];
+  const take = (table: string, rows: any[]) => {
+    for (const row of rows) for (const { path, text } of row.texts) {
+      const spans = find(text);
+      if (spans.length) found.push({ table, id: row.id, line: row.line, path, hash: createHash("sha256").update(text).digest("hex"), spans });
+    }
+  };
+  let page: any;
+  do {
+    page = await ask(post, "/cli/vault/stored/messagePage", { session: page?.conversation_id ?? session, since, after: page?.cursor, next_line: page?.next_line });
+    take("messages", page.rows);
+  } while (page.cursor);
+  for (const table of COPY_TABLES) {
+    let cursor: string | undefined;
+    do {
+      const copies = await ask(post, "/cli/vault/stored/copyPage", { session: page.conversation_id, table, cursor });
+      take(table, copies.rows);
+      cursor = copies.cursor;
+    } while (cursor);
+  }
+  return { session: page.short_id ?? session, conversation_id: page.conversation_id, found };
+}
+
+export async function markSession(post: Post, report: SessionReport): Promise<{ changed: number; stale: number }> {
+  const total = { changed: 0, stale: 0 };
+  // A row's texts go in one call, so its later ones are not refused as changed.
+  const rows = [...Map.groupBy(report.found, (f) => `${f.table}:${f.id}`).values()];
+  let batch: Found[] = [];
+  const send = async () => {
+    if (!batch.length) return;
+    const res = await ask(post, "/cli/vault/stored/mark", { session: report.conversation_id, edits: batch });
+    total.changed += res.changed;
+    total.stale += res.stale;
+    batch = [];
+  };
+  for (const row of rows) {
+    if (batch.length + row.length > BATCH) await send();
+    batch.push(...row);
+  }
+  await send();
+  return total;
+}
+
+/** Item → where it was found, for one session. */
+export function summarize(report: SessionReport) {
+  const items = new Map<string, { places: number; lines: Set<number>; copies: Map<string, number>; shortest: number }>();
+  for (const f of report.found) for (const s of f.spans) {
+    const it = items.get(s.name) ?? { places: 0, lines: new Set(), copies: new Map(), shortest: Infinity };
+    it.places++;
+    it.shortest = Math.min(it.shortest, s.end - s.start);
+    if (f.table === "messages") { if (f.line) it.lines.add(f.line); } else it.copies.set(f.table, (it.copies.get(f.table) ?? 0) + 1);
+    items.set(s.name, it);
+  }
+  return [...items].map(([item, it]) => ({ item, places: it.places, shortest: it.shortest, lines: [...it.lines].sort((a, b) => a - b), copies: Object.fromEntries(it.copies) }));
+}
+
+function print(report: SessionReport) {
+  const messages = new Set(report.found.filter((f) => f.table === "messages").map((f) => f.id)).size;
+  console.log(`${report.session}  ${messages} messages, ${report.found.length} texts`);
+  for (const s of summarize(report)) {
+    const copies = Object.entries(s.copies).map(([t, n]) => `${t} ${n}`).join(", ");
+    console.log(`  ${s.item}: ${s.places} places, shortest ${s.shortest} characters${s.lines.length ? `; lines ${s.lines.join(",")}` : ""}${copies ? `; copies: ${copies}` : ""}`);
+  }
+}
+
+async function main() {
+  const { values: o } = parseArgs({
+    options: { session: { type: "string", multiple: true }, since: { type: "string" }, item: { type: "string", multiple: true }, passages: { type: "boolean" }, apply: { type: "boolean" }, history: { type: "boolean" }, json: { type: "boolean" } },
+  });
+  const list = (v?: string[]) => (v ?? []).flatMap((s) => s.split(",")).filter(Boolean);
+  const { readAuthConfig } = await import("../../cli/src/config/readAuthConfig");
+  const { defaultConfigDir } = await import("../../cli/src/config/configDir");
+  const config: any = readAuthConfig(defaultConfigDir());
+  const site = config.convex_url.replace(".cloud", ".site");
+  const post: Post = async (route, body) => {
+    const res = await fetch(site + route, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: config.auth_token, ...body }) });
+    return res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  };
+  if (o.history) {
+    for (const r of (await ask(post, "/cli/vault/stored/history", {})).rows) console.log(`${new Date(r.at).toISOString()}  ${r.item}  ${r.conversation_id.slice(0, 7)}${r.line ? `:${r.line}` : ""}  ${r.table}.${r.path}  ${r.count}`);
+    return;
+  }
+  const sessions = list(o.session);
+  if (!sessions.length) throw new Error("Name the sessions: --session jx7abcd[,jx7efgh]");
+  const since = o.since ? Date.parse(o.since) : undefined;
+  if (Number.isNaN(since) || (o.since && !/(Z|[+-]\d\d:?\d\d)$/.test(o.since))) throw new Error("--since takes a time with its zone, as 2026-12-23T13:34:00Z");
+  const only = list(o.item);
+  const feed = await ask(post, "/cli/vault/redaction-values", {});
+  const missing = only.filter((name) => !feed.values.some((v: any) => v.name === name));
+  if (missing.length) throw new Error(`Not in your Vault: ${missing.join(", ")}`);
+  if (o.passages && !only.length) throw new Error("--passages needs --item: most stored files hold ordinary text other messages also use");
+  const wanted: { name: string; value: string }[] = feed.values.filter((v: any) => !only.length || only.includes(v.name));
+  const exact = finderFor(wanted);
+  const passages = o.passages ? only.map((name) => passageFinder(name, wanted.filter((v) => v.name === name).map((v) => v.value))) : [];
+  const find: Finder = passages.length ? (text) => mergeSpans([...exact(text), ...passages.flatMap((p) => p(text))]) : exact;
+
+  const reports: SessionReport[] = [];
+  for (const session of sessions) {
+    const report = await scanSession(post, find, session, since);
+    reports.push(report);
+    if (!o.json) print(report);
+    if (!o.apply || !report.found.length) continue;
+    const { changed, stale } = await markSession(post, report);
+    const left = (await scanSession(post, find, report.conversation_id, since)).found.length;
+    console.error(`  marked ${changed} texts${stale ? `, ${stale} had changed since they were read` : ""}; ${left} left`);
+    if (left) process.exitCode = 1;
+  }
+  if (o.json) console.log(JSON.stringify(reports.map((r) => ({ session: r.session, conversation_id: r.conversation_id, items: summarize(r) })), null, 2));
+  if (!o.apply && !o.json) console.log("\nNothing was changed. --apply marks these.");
+}
+
+if (import.meta.main) await main().catch((e) => { console.error(`vault-scrub: ${e.message}`); process.exit(1); });

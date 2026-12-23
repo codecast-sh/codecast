@@ -44,6 +44,9 @@ export const MIRROR_LIVE_SLACK_MS = 30 * 60_000;
 // Search relevance only needs the text, and giant tool dumps drown BM25
 // anyway — cap what we mirror per message.
 const MAX_CONTENT_CHARS = 32_000;
+
+/** What the mirror holds of a message's text; null when it holds no row for it. */
+export const mirroredContent = (content: string | undefined): string | null => (content?.trim() ? clipText(content, MAX_CONTENT_CHARS) : null);
 // Stay well under the per-mutation write budget even if every row is at cap.
 // The plan crosses from a query to a mutation as a function argument, so this
 // also keeps it well under the argument size limit (3 bytes a char at worst).
@@ -114,7 +117,7 @@ async function walkMessages(
   let cursor = from;
   for (const msg of rows) {
     cursor = msg._creationTime;
-    const content = msg.content?.trim() ? clipText(msg.content, MAX_CONTENT_CHARS) : null;
+    const content = mirroredContent(msg.content);
     if (!content) continue;
     if (budget.content - content.length < 0 || budget.copied >= MAX_UPSERTS_PER_RUN) {
       budget.broke = true;

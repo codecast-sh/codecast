@@ -3769,6 +3769,7 @@ for (const [path, fn] of [["ask-first", "setAskFirst"], ["touch-id", "setTouchId
 cliRoute("/cli/vault/versions", async (ctx, body) => ctx.runQuery((api as any).secrets.versions, body));
 cliRoute("/cli/vault/restore", async (ctx, body) => ctx.runAction((api as any).secrets.restore, body));
 cliRoute("/cli/vault/redaction-values", async (ctx, body) => joinRedactionFeed(await ctx.runAction((api as any).secrets.redactionValues, body)));
+for (const fn of ["messagePage", "copyPage", "mark", "history"]) cliRoute(`/cli/vault/stored/${fn}`, async (ctx, body) => (fn === "mark" ? ctx.runMutation : ctx.runQuery)((api as any).storedRedaction[fn], body));
 cliRoute("/cli/vault/redaction-version", async (ctx, body) => ctx.runQuery((api as any).secrets.redactionVersion, body));
 cliRoute("/cli/mods/publish-state", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliPublish, body));
 cliRoute("/cli/mods/claim-calls", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliClaimCalls, body));
