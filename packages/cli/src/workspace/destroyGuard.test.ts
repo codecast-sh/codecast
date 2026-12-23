@@ -276,6 +276,27 @@ describe("the check again just before the delayed delete", () => {
     expect(told).toEqual([]);
   }, 60_000);
 
+  test("changing main's env does not restore an unchanged destroyed tree", async () => {
+    const tree = await make("env-main");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env"));
+    await destroyWorkspace(repoRoot, "env-main", { processes: async () => [] });
+    fs.writeFileSync(path.join(repoRoot, ".env"), "KEY=new-main-value\n");
+    expect(await reapDestroyed(trash()[0], { tell, processes: async () => [] })).toEqual({ deleted: true });
+    expect(told).toEqual([]);
+  }, 60_000);
+
+  test("an env edited in the trash stays protected even when main has the same new value", async () => {
+    const tree = await make("env-edited");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env"));
+    await destroyWorkspace(repoRoot, "env-edited", { processes: async () => [] });
+    const [t] = trash();
+    fs.writeFileSync(path.join(t, ".env"), "KEY=new-shared-value\n");
+    fs.copyFileSync(path.join(t, ".env"), path.join(repoRoot, ".env"));
+    expect(await reapDestroyed(t, { tell, processes: async () => [] })).toMatchObject({
+      deleted: false, keptAt: tree, changed: ["1 file written or changed in it: .env"],
+    });
+  }, 60_000);
+
   test("a forced tree that changed no further is deleted", async () => {
     const tree = await make("forced-quiet");
     fs.writeFileSync(path.join(tree, "wip.ts"), "x");
