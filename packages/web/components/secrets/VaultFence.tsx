@@ -3,6 +3,7 @@ import { AskAccess } from "./AccessSection";
 import { ValueEditor } from "./ValueForm";
 import { vaultCard } from "@codecast/shared/contracts";
 import { useHeldSecrets, useSecretsLoaded } from "../../hooks/useSyncSecrets";
+import { useMyUserId } from "../../store/inboxStore";
 import { useSampleVault } from "./sampleVault";
 import { VaultSource } from "./VaultSource";
 import { VaultFields } from "./SecretDetail";
@@ -17,7 +18,10 @@ function VaultCard({ shortId }: { shortId: string }) {
   const held = useHeldSecrets();
   const loaded = useSecretsLoaded();
   const sample = useSampleVault();
-  const { row, status } = vaultCard(sample ? sample.rows() : held, loaded, shortId);
+  const viewer = useMyUserId();
+  // Shared conversations never start Vault sync for guests.
+  const rows = sample ? sample.rows() : viewer ? held : [];
+  const { row, status } = vaultCard(rows, loaded || !viewer, shortId);
   return (
     <div data-private data-vault-card className="not-prose my-3 max-w-lg rounded-xl border border-sol-border bg-sol-card px-4 py-2 text-sm text-sol-text">
       <div className="flex min-w-0 items-center gap-2 py-1.5">

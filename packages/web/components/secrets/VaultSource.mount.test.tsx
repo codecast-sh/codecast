@@ -154,6 +154,16 @@ test("in an agent's tab reveal reads the sample and every write stays in the sam
   expect(storeSnapshot()).toBe(before);
 });
 
+test("a signed-out reader sees an unavailable card without waiting for Vault sync", async () => {
+  const { default: VaultFence } = await import("./VaultFence");
+  useInboxStore.setState({ currentUser: null });
+  root = createRoot(document.getElementById("root")!);
+  await act(async () => root.render(<VaultFence code="sec-42" />));
+  expect(document.querySelector("[data-vault-card] [role=status]")?.textContent).toBe("Unavailable");
+  expect(document.querySelector("[data-vault-reveal]")).toBeNull();
+  expect(calls).toEqual([]);
+});
+
 test("a conversation fetches only on demand and drops the value on blur or loss of access", async () => {
   const { default: VaultFence } = await import("./VaultFence");
   const row = { _id: "test-key", short_id: "sec-42", workspace: "user:viewer", name: "Test key", kind: "key", status: "ready" };
