@@ -350,16 +350,16 @@ describe("a person who hides nothing reads as on main", () => {
       expect([t.creator?.name, t.assignee_info?.name]).toEqual(hide ? ["catgh", "catgh"] : [CAT, CAT]);
     }
   });
-  test("the org tree and a role's card name a person who shows only an address by it", async () => {
+  test("the org tree and a role's card name a person who shows only an address by it, and the feed by the address", async () => {
     for (const hide of [false, true]) {
       const w = await hideWorld(hide);
       await w.t.run((c: any) => c.db.patch(w.team, { features: { org: true } }));
       const project = await w.t.run((c: any) => c.db.insert("projects", { title: "Cart", team_id: w.team, workspace: `team:${w.team}`, user_id: w.ada, created_at: now, updated_at: now } as any));
-      const role = await w.t.run((c: any) => c.db.insert("org_roles", { name: "Release", handle: "release", host_user_id: w.ada, team_id: w.team, scope_type: "team", scope: { project_ids: [project], plan_ids: [] }, reports_to: { kind: "user", user_id: w.mia }, status: "active", created_at: now, updated_at: now }));
+      const role = await w.t.run((c: any) => c.db.insert("org_roles", { name: "Release", handle: "release", host_user_id: w.ada, team_id: w.team, scope_type: "team", scope: { project_ids: [project], plan_ids: [] }, reports_to: { kind: "user", user_id: w.cat }, status: "active", created_at: now, updated_at: now }));
       const tree: any = await w.as(w.ada).query(api.org.tree, { team_id: w.team });
-      expect(tree.people.find((p: any) => String(p.user_id ?? p.id) === String(w.mia))?.name).toBe(hide ? "Teammate" : MIA);
+      expect(tree.people.find((p: any) => String(p.user_id ?? p.id) === String(w.cat))?.name).toBe(hide ? "catgh" : CAT);
       const card: any = await w.as(w.ada).query(api.org.roleCard, { role_id: String(role) });
-      expect(card.reports_to.name).toBe(hide ? "Teammate" : MIA);
+      expect(card.reports_to.name).toBe(hide ? "catgh" : CAT);
       await w.t.run((c: any) => c.db.insert("tasks", { short_id: "ct-2", user_id: w.mia, team_id: w.team, workspace: `team:${w.team}`, title: "Cart", status: "open", project_id: project, created_at: now, updated_at: now, assignee: String(w.mia) }));
       const feed: any = await w.as(w.ada).query(api.org.scopeFeed, { role_id: String(role), kinds: ["task"] } as any);
       expect(feed.rows.map((r: any) => r.actor?.name)).toEqual([hide ? "Teammate" : MIA]);
