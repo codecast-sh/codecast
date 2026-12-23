@@ -198,22 +198,14 @@ jobs:
     if: needs.code_paths.outputs.run_typecheck == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The programs in .codecast/check.toml, in three jobs of about equal cold
-    # time (web alone, ~230s), on a push as on a pull request. Build info keeps
-    # a push that touches no Convex module near a minute, but a change to any
-    # Convex function changes the generated `api` type every other program
-    # imports, so web, cli, evals and sim are all checked again from scratch:
-    # in one job that was 575-782s, the longest job of 4 in 6 main runs on
-    # 2026-12-08. The other job matrices below narrow on a push to main (the
-    # free plan runs 20 jobs at once for the whole repository) and widen where
-    # the repository variable CI_WIDE is true (codecast's own pool, in
-    # .codecast/ci.toml [vars]). mobile is left out: `cast check mobile` is its
-    # only check (see the contract test).
+    # Every program uses the same native checker and tsconfig as cast check.
+    # Separate jobs bound memory; each compiler uses at most four threads.
     strategy:
       fail-fast: false
       matrix:
         include:
           - { key: web, programs: web }
+          - { key: mobile, programs: mobile }
           - { key: cli-evals, programs: cli evals ci-scripts }
           - { key: convex-sim-playground, programs: convex sim playground }
     name: typecheck (${{ matrix.programs }})
@@ -222,49 +214,36 @@ jobs:
 
       - uses: ./.github/actions/setup-bun
 
-      # tsc --incremental keeps what it learned about every file in a build
-      # info file, and checks only what a change can reach when it finds one.
-      # main saves its build info after every push; any run starts from the
-      # newest one. A stale or missing one costs time, never correctness: tsc
-      # re-reads every file and re-checks those whose content changed.
+      # Bun has its own incremental format; never restore JavaScript tsc caches.
       - name: Restore build info
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ runner.temp }}/tsbuildinfo
-          key: tsbuildinfo-${{ matrix.key }}-${{ github.sha }}
+          path: "**/*.bun-check.tsbuildinfo"
+          key: bun-check-1.5-${{ matrix.key }}-${{ github.sha }}
           # The group's newest build info from main; until main has saved one,
           # the whole set it saved under "all" when it ran a single job.
           restore-keys: |
-            tsbuildinfo-${{ matrix.key }}-
-            tsbuildinfo-all-
+            bun-check-1.5-${{ matrix.key }}-
+            bun-check-1.5-all-
 
       - name: Typecheck
-        # web's program outgrew V8's default ~4 GB heap: on 2026-11-08 its tsc
-        # died in GC at 4029 MB (exit 134). A 64 MB young generation (V8's
-        # default is 16) scavenges less: web's cold check 176s -> 164s on a
-        # pool runner's four cores.
-        env:
-          NODE_OPTIONS: --max-old-space-size=6144 --max-semi-space-size=64
         # Each program's tsconfig is the one .codecast/check.toml names for it.
         run: |
           status=0
           for program in ${{ matrix.programs }}; do
             tsconfig="$(bun -e "console.log(Bun.TOML.parse(await Bun.file('.codecast/check.toml').text()).projects['$program'])")"
             echo "::group::$program ($tsconfig)"
-            node_modules/.bin/tsc --noEmit --incremental --tsBuildInfoFile "$RUNNER_TEMP/tsbuildinfo/$program.tsbuildinfo" -p "$tsconfig" || status=1
+            bun check --no-script --no-pretty --all --threads 4 --incremental -p "$tsconfig" || status=1
             echo "::endgroup::"
           done
           exit $status
 
-      # Also from a landing run on codecast's pool (vars.CI_LANDING_SAVES_CACHE,
-      # .codecast/ci.toml): main takes a passed landing run's verdict and runs
-      # no push CI of its own on that commit, so landing runs keep it fresh.
       - name: Save build info
-        if: (github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()
+        if: github.event_name == 'push' && success()
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ runner.temp }}/tsbuildinfo
-          key: tsbuildinfo-${{ matrix.key }}-${{ github.sha }}
+          path: "**/*.bun-check.tsbuildinfo"
+          key: bun-check-1.5-${{ matrix.key }}-${{ github.sha }}
 
   lint:
     needs: [code_paths]
@@ -292,7 +271,7 @@ jobs:
         run: node_modules/.bin/eslint . --cache --cache-strategy content --cache-location "$RUNNER_TEMP/eslintcache/web"
 
       - name: Save lint cache
-        if: (github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()
+        if: github.event_name == 'push' && success()
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/eslintcache
@@ -319,15 +298,10 @@ jobs:
         working-directory: packages/convex
         # Each shard is one serial process, as the whole suite was: under
         # --parallel a test that depended on its neighbours' order failed.
-        # Split (CI_WIDE), a shard gives each file a fresh global (--isolate):
-        # a timer one file left behind otherwise fires inside a later file and
-        # calls its stubbed fetch, which only the split's file order exposed
-        # (ct-112575). The single GitHub process keeps one global: isolating
-        # every file there holds each one's global to the end.
         run: |
           files="$(bun ../../scripts/ci/test-shards.ts packages/convex ${{ matrix.shard }})"
           # shellcheck disable=SC2086 # one argument per file
-          bun test ${{ vars.CI_WIDE == 'true' && '--isolate' || '' }} --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
+          bun test --reporter=junit --reporter-outfile=${{ runner.temp }}/junit.xml $files
 
       - name: Upload test timings
         if: always()
@@ -754,7 +728,6 @@ jobs:
           src/imsg/fetch.test.ts
           src/imsg/run.test.ts
           src/imsg/service.test.ts
-          src/imsg/socket.test.ts
           src/keychainLock.test.ts
           src/psSnapshot.test.ts
           src/remote/device.async.test.ts

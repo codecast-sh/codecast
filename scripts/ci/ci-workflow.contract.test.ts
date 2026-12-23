@@ -212,10 +212,6 @@ describe("code_paths", () => {
 // or it drifts red unnoticed (bun test strips types). A program counts when one
 // of the packages the typecheck job filters to runs it from its own script.
 describe("typecheck", () => {
-  // A known gap, not a second toolchain: packages/mobile is not typechecked in
-  // CI. `cast check mobile` is its only check. Drop it from this list when the
-  // job's matrix gains it.
-  const NOT_IN_TYPECHECK_JOB = ["mobile"];
   const checkToml = Bun.TOML.parse(
     readFileSync(new URL("../../.codecast/check.toml", import.meta.url), "utf8"),
   ) as { projects: Record<string, string> };
@@ -226,7 +222,7 @@ describe("typecheck", () => {
   test("covers every program in .codecast/check.toml exactly once, on a push and on a pull request", () => {
     // Several jobs on a push too: one job checked every program in a row, 575-782s after any Convex change.
     expect(matrixSets[0].length).toBeGreaterThan(1);
-    const expected = Object.keys(checkToml.projects).filter((p) => !NOT_IN_TYPECHECK_JOB.includes(p)).sort();
+    const expected = Object.keys(checkToml.projects).sort();
     for (const groups of matrixSets) {
       expect(groups.flatMap((g) => g.programs.split(" ")).sort()).toEqual(expected);
       expect(new Set(groups.map((g) => g.key)).size).toBe(groups.length);
@@ -236,16 +232,16 @@ describe("typecheck", () => {
   test("checks each program against the tsconfig check.toml names, incrementally", () => {
     expect(run).toContain("for program in ${{ matrix.programs }}");
     expect(run).toContain(".codecast/check.toml");
-    expect(run).toContain("--incremental --tsBuildInfoFile");
+    expect(run).toContain("bun check --no-script --no-pretty --all --threads 4 --incremental");
+    expect(run).not.toContain("node_modules/.bin/tsc");
     expect(run).toContain('|| status=1');
   });
 
-  test("restores build info on every run and saves it only from a push, or a landing run on a pool that lets one", () => {
+  test("restores build info on every run and saves it only from a push", () => {
     const restore = jobs.typecheck.steps.find((step: any) => String(step.uses ?? "").startsWith("actions/cache/restore@"));
     const save = jobs.typecheck.steps.find((step: any) => String(step.uses ?? "").startsWith("actions/cache/save@"));
-    expect(restore.with["restore-keys"].trim().split("\n")).toEqual(["tsbuildinfo-${{ matrix.key }}-", "tsbuildinfo-all-"]);
-    // codecast's pool takes a passed landing run's verdict for main and runs no push CI there (.codecast/ci.toml).
-    expect(save.if).toBe("(github.event_name == 'push' || vars.CI_LANDING_SAVES_CACHE == 'true') && success()");
+    expect(restore.with["restore-keys"].trim().split("\n")).toEqual(["bun-check-1.5-${{ matrix.key }}-", "bun-check-1.5-all-"]);
+    expect(save.if).toBe("github.event_name == 'push' && success()");
     expect(save.with.key).toBe(restore.with.key);
   });
 });
