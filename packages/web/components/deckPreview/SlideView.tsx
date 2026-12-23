@@ -2,7 +2,7 @@
 // by its position and size in the slide's coordinates, a piece at a time as the pacer lets them through. A slide is a picture of paper: it keeps the deck's own
 // colors in both of the app's themes, because they were chosen together. Text is always a React text child,
 // a link is an `a` the reader already vetted, and a picture is an object URL made by the page.
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useT } from "../../hooks/useI18n";
 import { ErrorBoundary } from "../ErrorBoundary";
@@ -41,7 +41,12 @@ const ANCHOR = { t: "flex-start", c: "center", b: "flex-end" } as const;
 function Text({ s, d }: { s: Extract<Shape, { k: "sp" }>; d: Draw }) {
   const text = s.text!;
   const [l, t, r, b] = text.ins;
-  const style = { justifyContent: ANCHOR[text.anchor], padding: `${cq(t, d.cx)} ${cq(r, d.cx)} ${cq(b, d.cx)} ${cq(l, d.cx)}` };
+  const style: CSSProperties = { justifyContent: ANCHOR[text.anchor], padding: `${cq(t, d.cx)} ${cq(r, d.cx)} ${cq(b, d.cx)} ${cq(l, d.cx)}` };
+  // PowerPoint never mirrors text. The box is mirrored by a flip, so the text is mirrored back: a horizontal flip leaves it as it is
+  // and a vertical flip turns it upside down (the box's flip and the mirror make a half turn). Both flips are a half turn of the box.
+  const turns = [!!s.fh !== !!s.fv ? "scaleX(-1)" : "", text.vert === 270 ? "rotate(180deg)" : ""].filter(Boolean);
+  if (turns.length) style.transform = turns.join(" ");
+  if (text.vert) style.writingMode = "vertical-rl";
   const Wrap = text.head ? "h3" : "div";
   return (
     <Wrap className={`dk-text${text.nowrap ? " dk-nowrap" : ""}`} style={style}>
@@ -57,7 +62,9 @@ const MARK: Record<Placeholder, string> = {
 
 function Mark({ s }: { s: Extract<Shape, { k: "ph" }> }) {
   const t = useT();
-  return <div className="dk-ph" role="img" aria-label={s.alt ? `${t(MARK[s.what])}: ${s.alt}` : t(MARK[s.what])}><span>{t(MARK[s.what])}</span></div>;
+  // A mark is never mirrored or turned over by the flips of its box.
+  const undo = [s.fh ? "scaleX(-1)" : "", s.fv ? "scaleY(-1)" : ""].filter(Boolean).join(" ");
+  return <div className="dk-ph" role="img" aria-label={s.alt ? `${t(MARK[s.what])}: ${s.alt}` : t(MARK[s.what])} style={undo ? { transform: undo } : undefined}><span>{t(MARK[s.what])}</span></div>;
 }
 
 function Picture({ s, d }: { s: Extract<Shape, { k: "pic" }>; d: Draw }) {
