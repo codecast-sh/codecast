@@ -211,6 +211,22 @@ describe("asking the session", () => {
   });
 });
 
+describe("a name on a thread", () => {
+  const nameless = async (hide: boolean) => {
+    const { ctx, tables } = seed();
+    const mate = tables.users.find((u) => u._id === MATE)!;
+    delete mate.name;
+    if (hide) mate.hide_email = true;
+    await commentCore(ctx, MATE, { decision: "sd-9", text: "first", client_id: "n1" });
+    const view = await call(thread, as(ctx, HOST), { decision_id: "sd-9" });
+    return view.comments.map((c: any) => c.author_name);
+  };
+  test("a person who shows their address reads as the part before the @, and one who hides it as the neutral word", async () => {
+    expect(await nameless(false)).toEqual(["samvit"]);
+    expect(await nameless(true)).toEqual(["Teammate"]);
+  });
+});
+
 describe("unread", () => {
   test("shows on the decision's thread for the owner and clears when they read it", async () => {
     const { ctx, tables } = seed();
