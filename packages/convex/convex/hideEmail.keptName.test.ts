@@ -55,6 +55,14 @@ describe("the name that hiding replaced comes back when hiding goes off", () => 
     expect((await q.read()).hidden_name).toBeUndefined();
   });
 
+  test("saving the profile form for another field, which sends the replaced name along, keeps the old name", async () => {
+    const p = await person({ email: "mia@acme.dev", name: "mia" });
+    await p.hide(true);
+    await p.me.mutation(api.users.updateProfile, { name: NEUTRAL_TEAMMATE, bio: "Hello" });
+    expect((await p.read()).hidden_name).toEqual({ kept: "mia", written: NEUTRAL_TEAMMATE });
+    expect(await p.hide(false)).toEqual({ name: "mia", name_changed: true });
+  });
+
   test("turning it off with nothing kept changes nothing", async () => {
     const p = await person({ email: "mia@acme.dev", name: "Mia Cole" });
     expect(await p.hide(true)).toEqual({ name: "Mia Cole", name_changed: false });
