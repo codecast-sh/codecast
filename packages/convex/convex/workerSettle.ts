@@ -9,6 +9,7 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { drainFleet } from "./subagentFleet";
 import { fleetSlotOf } from "./lib/fleetSlots";
 import { internal } from "./_generated/api";
+import { dialogReachesPeople } from "./lib/dialogPeople";
 import { isSpawnedWorker, type WorkerRow } from "./lib/workerSettleTrigger";
 import { distinctShortRef } from "./conversationSessionLookup";
 
@@ -114,9 +115,13 @@ export async function performTellParent(
   const candidates = [worker, ...siblings.filter((s) => String(s._id) !== String(worker._id))];
   const told: Told[] = [];
   for (const c of candidates) {
-    if (!c.message_count || !isSpawnedWorker(c) || c.hand_wake_notified_key === episodeOf(c) || isClosedSession(c) || openDialogOf(c)) continue;
+    if (!c.message_count || !isSpawnedWorker(c) || c.hand_wake_notified_key === episodeOf(c) || isClosedSession(c)) continue;
     const status = c === worker ? session : await statusOf(ctx, c._id);
-    const why = workerSettleWhy(c, status?.agent_status, now);
+    // A terminal dialog is its people's to answer. One that reached none of
+    // them is told here, whatever the worker's status says.
+    const dialog = !!openDialogOf(c) && status?.agent_status !== "stopped";
+    if (dialog && (await dialogReachesPeople(ctx, c))) continue;
+    const why = dialog ? "dialog" : workerSettleWhy(c, status?.agent_status, now);
     if (why && !reportedItself(c, why, status?.agent_status_updated_at ?? now)) told.push({ worker: c, why });
   }
   // A settled worker gives its slot back, and the queue behind it starts.
