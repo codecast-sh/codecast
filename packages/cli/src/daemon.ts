@@ -370,7 +370,7 @@ import { TaskScheduler } from "./taskScheduler.js";
 import { awaitsRunTranscript, forgetTriggerRun, runningTriggerRuns, triggerRunTaskId } from "./triggerPane.js";
 import { hasTmux, isTmuxSessionMissingError, joinText, listCodecastPanesAsync, runTmux, runTmuxSync, tmuxRunAsync } from "./tmux.js";
 import { classifyTmuxLiveness } from "./tmuxLiveness.js";
-import { hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketName, socketOfTmuxEnv, withTmuxSession } from "./tmuxRoute.js";
+import { blockingTmuxFailure, hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketName, socketOfTmuxEnv, withTmuxSession } from "./tmuxRoute.js";
 import { ghosttyPane } from "./ghostty.js";
 import type { PaneTransport } from "./paneTransport.js";
 import { HERD_SESSION, findHerdrPaneForTty, herdrRequest, herdrSocketPath, herdrSocketPaths, openHerdrTab } from "./herdr.js";
@@ -605,13 +605,19 @@ export function typedLaunchLine(command: string): string {
 // paneContentAfterLaunchEcho finds a script-launched command by this name in its echo.
 const LAUNCH_SCRIPTS_DIRNAME = "launch-scripts";
 
-async function tmuxExec(args: string[], opts?: { timeout?: number; killSignal?: string; env?: Record<string, string | undefined> }): Promise<{ stdout: string; stderr: string }> {
+async function tmuxExec(args: string[], opts?: { emptyIfGone?: boolean; timeout?: number; killSignal?: string; env?: Record<string, string | undefined> }): Promise<{ stdout: string; stderr: string }> {
+  const env = { ...TMUX_ENV, ...opts?.env };
   const exec = (argv: string[]) => _execFileAsync("tmux", argv, {
     timeout: opts?.timeout ?? EXEC_TIMEOUT_MS,
     killSignal: (opts?.killSignal ?? "SIGKILL") as any,
-    env: { ...TMUX_ENV, ...opts?.env },
+    env,
+  }).catch(async (error) => {
+    // Only a named inventory read can treat a vanished server as an empty result.
+    if (!opts?.emptyIfGone) throw error;
+    if (await blockingTmuxFailure([{ error, argv }], env)) throw error;
+    return joinExecResults([]);
   });
-  return runTmux(args, { ...TMUX_ENV, ...opts?.env }, exec, joinExecResults);
+  return runTmux(args, env, exec, joinExecResults);
 }
 const joinExecResults = (results: unknown[]): { stdout: string; stderr: string } => ({ stdout: joinText(results), stderr: "" });
 
@@ -23765,7 +23771,7 @@ const productionHibernationIo: HibernationPassIo = {
     // A named read routes to one server even when every pane has its own socket.
     const format = "#{session_name}|#{session_attached}";
     const args = target ? ["display-message", "-p", "-t", target, format] : ["list-sessions", "-F", format];
-    const { stdout } = await tmuxExec(args, { timeout: 5000 });
+    const { stdout } = await tmuxExec(args, { timeout: 5000, emptyIfGone: !!target });
     for (const line of stdout.split("\n")) {
       const [name, count] = line.trim().split("|");
       if (name) attached.set(name, count && /^\d+$/.test(count) ? Number(count) : NaN);
