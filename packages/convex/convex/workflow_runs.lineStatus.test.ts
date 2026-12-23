@@ -505,7 +505,7 @@ describe("a review approve inside a run that is not a line run", () => {
 // ct-104341: a review-only run approved, and the task read Done for three weeks with its pull request open. ct-114790:
 // an approve after its landing run had failed closed it, twice in a day.
 describe("an approve on a change that has not landed (ct-117630)", () => {
-  const OWN = { branch: "codecast/change-ct-1", title: "Fix" };
+  const OWN = { branch: "codecast/change-ct-1", message: "Fix" };
   const REVIEW = `digraph review { graph [kind="segment", takes="task,branch"] start [shape=Mdiamond] }`;
   const CHANGE = `digraph change { graph [kind="line", takes="task,branch"] start [shape=Mdiamond] }`;
   const approve = (t: any) => t.mutation(api.tasks.update, { api_token: TOKEN, short_id: "ct-1", status: "done", review_verdict: "approve" });
@@ -539,7 +539,7 @@ describe("an approve on a change that has not landed (ct-117630)", () => {
   });
 
   test("landed, by a push to main or a completed landing flow, it closes; a push after that holds it again", async () => {
-    const landed = { sha: "a".repeat(40), at: T0 + 20, url: "u", repository: "o/r", branch: "main" };
+    const landed = { sha: "a".repeat(40), at: T0 + 20, url: "u", repository: "o/r", branch: "main", own_at: T0 + 20 };
     for (const how of ["main", "flow"] as const) {
       const s = await setup({ status: "in_review", source: "agent", ...(how === "main" ? { landed } : {}) }, { workflow_name: "change", status: how === "flow" ? "completed" : "failed" });
       await flow(s, CHANGE);
@@ -585,7 +585,7 @@ describe("an approve on a change that has not landed (ct-117630)", () => {
     }
   });
 
-  const EARLIER = { sha: "a".repeat(40), at: T0 - 5000, url: "u", repository: "o/r", branch: "main" };
+  const EARLIER = { sha: "a".repeat(40), at: T0 - 5000, url: "u", repository: "o/r", branch: "main", own_at: T0 - 5000 };
 
   test("an earlier landing does not answer for a later run's change, whether or not its push is on record", async () => {
     for (const old of [false, true]) {
@@ -635,16 +635,33 @@ describe("an approve on a change that has not landed (ct-117630)", () => {
   });
 
   test("a commit that only mentions the task lands nothing of it, before its approve or after", async () => {
-    for (const first of ["approve", "mention"] as const) {
+    const MENTIONS = ["Other work, related to ct-1", "Fix the race (ct-1) (#12)", "Other work\n\nFollows ct-1, still in review.", "Other work\n\nTask: ct-1 comes next"];
+    for (const [first, message] of MENTIONS.flatMap((m) => [["approve", m], ["mention", m]] as const)) {
       const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "line", status: "failed" });
       await push(s, T0 + 5);
-      const mention = () => s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "d".repeat(40), at: Date.now() + 1000, repository: "o/r", branch: "main" }, { title: "Other work, related to ct-1" }); });
+      const mention = () => s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "d".repeat(40), at: Date.now() + 1000, repository: "o/r", branch: "main" }, { branch: "feat/other", message }); });
       if (first === "mention") await mention();
       await approve(s.t);
       if (first === "approve") await mention();
-      expect([first, (await s.read()).task.status]).toEqual([first, "in_review"]);
-      await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "e".repeat(40), at: Date.now() + 1000, repository: "o/r", branch: "main" }, { title: "Fix the checkout (ct-1) (#12)" }); });
+      expect([first, message, (await s.read()).task.status]).toEqual([first, message, "in_review"]);
+      await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "e".repeat(40), at: Date.now() + 1000, repository: "o/r", branch: "main" }, { message: "Fix the checkout\n\nWhy it threw.\n\nTask: ct-1" }); });
       expect([first, (await s.read()).task.status]).toEqual([first, "done"]);
+    }
+  });
+
+  test("each caller holds to it: an approve and a run's end on a stamp a mention left, however old", async () => {
+    const stamp = { sha: "d".repeat(40), at: T0 + 50, url: "u", repository: "o/r", branch: "main" };
+    for (const landed of [stamp, { ...stamp, own_at: 0 }]) {
+      const approved = await setup({ status: "in_review", source: "agent", landed }, { workflow_name: "line", status: "failed" });
+      await push(approved, T0 + 5);
+      await approve(approved.t);
+      expect((await approved.read()).task.status).toBe("in_review");
+      const ended = await setup({ status: "in_review", source: "agent", landed }, { workflow_name: "review" });
+      await flow(ended, REVIEW);
+      await push(ended, T0 + 5);
+      await approve(ended.t);
+      await ended.finish("completed");
+      expect((await ended.read()).task.status).toBe("in_review");
     }
   });
 

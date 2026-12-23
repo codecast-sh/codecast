@@ -654,7 +654,7 @@ export const processPRClosedEvent = internalMutation({
     if (merged) await ctx.scheduler.runAfter(0, internal.deployCarries.recordOutsideMergeOnPr, { pr: pr._id, ...(prPayload.merged_by?.login ? { by: String(prPayload.merged_by.login) } : {}) });
     // A squash's commit need not name the task, so the merge itself lands the tasks whose change it is (a merge into another branch does not).
     if (merged && pr.task_ids?.length && pr.base_ref === payload.repository?.default_branch) {
-      await recordLanded(ctx, pr.task_ids, { sha: pr.merge_commit_sha ?? pr.head_sha ?? "", at: Date.now(), repository: pr.repository, branch: pr.base_ref! }, { branch: pr.head_ref, title: pr.title, pr_number: pr.number }, { ownOnly: true });
+      await recordLanded(ctx, pr.task_ids, { sha: pr.merge_commit_sha ?? pr.head_sha ?? "", at: Date.now(), repository: pr.repository, branch: pr.base_ref! }, { branch: pr.head_ref, repository: pr.repository, pr_number: pr.number }, { ownOnly: true });
     }
     // A Release Captain's revert that touched what judges changes: an engineer hears it merged (changeApprovals.ts).
     if (merged) await noticeCaptainRevertMerged(ctx, pr);
@@ -1681,7 +1681,7 @@ export const processPushEvent = internalMutation({
       // Landed on the default branch: the tasks it names, or that the branch it came from named, are merged there, whoever merged them (lib/taskLanded).
       const landing = [...(existing?.task_ids ?? []), ...links.task_ids];
       if (branch === payload.repository?.default_branch && landing.length) {
-        await recordLanded(ctx, landing, { sha, at: event.created_at ?? Date.now(), repository, branch }, { branch: existing?.branch, title: message.split("\n")[0] });
+        await recordLanded(ctx, landing, { sha, at: event.created_at ?? Date.now(), repository, branch }, { branch: existing?.branch, message });
       }
 
       await recordExternalEvent(ctx, {
@@ -1756,7 +1756,7 @@ export const backfillTaskLanded = internalMutation({
     let stamped = 0;
     for (const c of page) {
       if (c.branch !== args.branch || !c.task_ids?.length) continue;
-      stamped += await recordLanded(ctx, c.task_ids, { sha: c.sha, at: c.timestamp, repository, branch: args.branch }, { title: c.message?.split("\n")[0] });
+      stamped += await recordLanded(ctx, c.task_ids, { sha: c.sha, at: c.timestamp, repository, branch: args.branch }, { message: c.message });
     }
     const last = page[page.length - 1];
     return { read: page.length, stamped, done: page.length < 200, before: last?.timestamp ?? null };

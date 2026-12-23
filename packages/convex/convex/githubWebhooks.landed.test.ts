@@ -70,7 +70,7 @@ describe("a task's landed commit", () => {
     await s.push("codecast/line-ct-57458", "b1", NOW + 1000);
     expect(await s.landed()).toBeNull();
     await s.push("main", "m1", NOW + 2000);
-    expect(await s.landed()).toEqual({ sha: "m1", at: NOW + 2000, url: `https://github.com/${REPO}/commit/m1`, repository: REPO, branch: "main", own_at: NOW + 2000 });
+    expect(await s.landed()).toEqual({ sha: "m1", at: NOW + 2000, url: `https://github.com/${REPO}/commit/m1`, repository: REPO, branch: "main", own_at: 0 });
   });
 
   test("a pull request merged into the default branch stamps it, though its squash names no task; one merged elsewhere does not", async () => {
@@ -78,7 +78,7 @@ describe("a task's landed commit", () => {
     await s.mergePr("main", "m3");
     expect(await s.landed()).toMatchObject({ sha: "m3", repository: REPO, branch: "main" });
     const citing = await setup();
-    await citing.mergePr("main", "m5", { head_ref: "feat/other", title: "Other work, related to ct-57458", body: "After ct-57458." });
+    await citing.mergePr("main", "m5", { head_ref: "feat/other", title: "Other work (ct-57458)", body: "After ct-57458.\n\nTask: ct-57458" });
     expect(await citing.landed()).toBeNull();
     const stacked = await setup();
     await stacked.mergePr("codecast/other", "m4");
@@ -90,16 +90,16 @@ describe("a task's landed commit", () => {
     await s.push("codecast/change-ct-57458", "f1", NOW + 1000, "Say which side offers what");
     expect(await s.landed()).toBeNull();
     await s.push("main", "f1", NOW + 2000, "Say which side offers what");
-    expect(await s.landed()).toMatchObject({ sha: "f1", at: NOW + 2000, branch: "main" });
+    expect(await s.landed()).toMatchObject({ sha: "f1", at: NOW + 2000, branch: "main", own_at: NOW + 2000 });
   });
 
   test("a later commit that only mentions it leaves when its own change landed", async () => {
     const s = await setup();
-    await s.push("main", "o1", NOW + 1000);
+    await s.push("main", "o1", NOW + 1000, "Say which side offers what\n\nTask: ct-57458");
     await s.push("main", "o2", NOW + 2000, "Clean up after the intro email\n\nFollows ct-57458.");
     expect(await s.landed()).toMatchObject({ sha: "o2", own_at: NOW + 1000 });
     const mentioned = await setup();
-    await mentioned.push("main", "o3", NOW + 1000, "Clean up the intro email\n\nFollows ct-57458, still in review.");
+    await mentioned.push("main", "o3", NOW + 1000, "Clean up the intro email (ct-57458)\n\nFollows ct-57458, still in review.");
     expect(await mentioned.landed()).toMatchObject({ sha: "o3", own_at: 0 });
   });
 

@@ -20,24 +20,30 @@ const sourceOf = async (ctx: Ctx, run: Run): Promise<string | undefined> => ((aw
 export const recentRunsOf = (ctx: Ctx, task: Doc<"tasks">): Promise<Run[]> =>
   ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", task._id)).order("desc").take(RUNS_READ);
 
-/** A commit or pull request, by what git says of it: the branch it was made on, and its title. */
-export type GitWork = { branch?: string | null; title?: string | null; sha?: string | null; pr_number?: number | null };
+/** A commit or pull request, by what git says of it: the branch it was made on, its sha, a commit's whole message, a pull request's number. */
+export type GitWork = { branch?: string | null; sha?: string | null; message?: string | null; repository?: string | null; pr_number?: number | null };
+
+/** The tasks a commit's `Task: ct-9` trailer names: a line of its own in the message's last paragraph. */
+function trailerTasks(message: string | null | undefined): string[] {
+  const last = (message ?? "").trim().split(/\n\s*\n/).slice(1).pop() ?? "";
+  return last.split("\n").filter((line) => /^Task:\s*ct-\d+(\s*,\s*ct-\d+)*\s*$/i.test(line)).flatMap(extractTaskShortIds);
+}
 
 /**
- * Whether this is the task's own change and not one that mentions it ("Follows ct-9"): its branch is named for the
- * task, its title ends with the task's tag ("Fix the race (ct-9)", "… (ct-9) (#12)"), or the task's own run opened or
- * pushed it.
+ * The one rule for whose change git work is: a merge lands a task only when it carries that task's own change. That is
+ * a branch named for the task, what the task's own run pushed or opened, or a commit whose `Task:` trailer names it. A
+ * title, body or message that only mentions a task ("Follows ct-9", "Fix the race (ct-9)") says nothing of its change.
+ * Every caller goes through it: a push and a merged pull request (lib/taskLanded), an approve and a run's end (changeStands).
  */
 export function ownChange(task: Doc<"tasks">, runs: Run[], work: GitWork): boolean {
   const id = task.short_id?.toLowerCase();
   if (!id) return false;
-  const tag = /\((ct-\d+)\)(?:\s*\(#\d+\))?\s*$/i.exec(work.title ?? "")?.[1]?.toLowerCase();
-  return tag === id || extractTaskShortIds(work.branch).includes(id)
-    || runs.some((r) => (work.pr_number != null && r.pr?.number === work.pr_number) || (!!work.sha && r.landing?.sha === work.sha));
+  return extractTaskShortIds(work.branch).includes(id) || trailerTasks(work.message).includes(id)
+    || runs.some((r) => (!!work.sha && r.landing?.sha === work.sha) || (work.pr_number != null && r.pr?.number === work.pr_number && r.pr.repository === work.repository));
 }
 
-/** When the task's own change last landed, as tasks.landed holds it. A row stamped before `own_at` was kept answers with its commit. */
-export const ownLandedAt = (task: Doc<"tasks">): number => (task.landed ? task.landed.own_at ?? task.landed.at : 0);
+/** When the task's own change last landed. A stamp from before `own_at` was kept may be a mention's, so it answers nothing. */
+export const ownLandedAt = (task: Doc<"tasks">): number => task.landed?.own_at ?? 0;
 
 /**
  * Where the task's code stands: "unlanded" while the newest of its own pushes is newer than its own newest landing, or

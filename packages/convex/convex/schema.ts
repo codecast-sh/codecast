@@ -6965,7 +6965,7 @@ export default defineSchema({
     // The newest commit that names this task and landed on its repository's
     // default branch (a push webhook, lib/taskLanded): a fix merged by hand or
     // committed straight to main, which no run of the line recorded. `own_at` is when the task's own change last landed
-    // (0: only mentions have), which a later commit that mentions the task leaves alone.
+    // (0 or absent: none is known to have), which a later commit that mentions the task leaves alone.
     landed: v.optional(v.object({ sha: v.string(), at: v.number(), url: v.string(), repository: v.string(), branch: v.string(), own_at: v.optional(v.number()) })),
     // Provider twin: a Linear issue or a GitHub issue backing this task.
     // Server authored only. docs/architecture/issue-sync.md S1.1.
