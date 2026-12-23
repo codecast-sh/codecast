@@ -57,7 +57,7 @@ describe("workflow/runResume (a run outlives its runner)", () => {
     gateAnswer = null;
     spawned = 0;
     runId = `run-resume-${Math.random().toString(36).slice(2, 10)}`;
-    handRow = (id) => ({ id, work_state: "done", is_live: false });
+    handRow = (id) => ({ id, work_state: "done", thread_state_status: "done", is_live: false });
     globalThis.fetch = (async (url: any, init: any) => {
       const route = String(url).replace(/^https?:\/\/[^/]+/, "");
       const body = JSON.parse(init?.body || "{}");
@@ -376,7 +376,7 @@ describe("workflow/runResume (a run outlives its runner)", () => {
         && calls.some((c) => c.route === "/cli/inbox" && c.body.session_ids?.[0] === "conv_build_2"));
       calls.length = 0;
       hangOn = null;
-      handRow = (id) => (id === "conv_build_2" ? { id, work_state: left, is_live: false } : { id, work_state: "done", is_live: false });
+      handRow = (id) => (id === "conv_build_2" ? { id, work_state: left, is_live: false, ...(calls.some((c) => c.route === "/cli/sessions/kill") ? { stopped: { at: 1, cause: "cli:kill", by: null, run_id: runId, gone_at: 2, machine_away: false } } : {}) } : { id, work_state: "done", is_live: false });
 
       gateAnswer = "S";
       const outcome = await runWorkflow(graph(), options({ resume: row({ current_node_id: "build" }), reviveGraceMs: 50 }));
