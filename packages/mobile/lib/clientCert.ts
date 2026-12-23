@@ -341,8 +341,7 @@ export function nativeCheckFetch(
     } catch (err) {
       throw checkFailure(opts.serverUrl, err);
     }
-    const bodyless = res.status < 200 || res.status === 204 || res.status === 205 || res.status === 304;
-    return new Response(bodyless ? null : res.body, { status: res.status, headers: res.headers });
+    return new Response(res.body, { status: res.status, headers: res.headers });
   };
   const checked = withClientCertRefusal(carry, { serverUrl: opts.serverUrl, takeRefusal: () => null });
   return (async (input: any, init?: any) => {
