@@ -55,31 +55,42 @@ export async function keepMarks<M extends { message_uuid?: string }>(ctx: any, c
     const changes: { path: TextPath; text: string }[] = [];
     for (const { path, text: raw } of textsOf("messages", msg)) {
       let text = path[0] === "files" ? raw : redactSecrets(raw); // as the writer stores it, so as the mark read it
+      let laid = false;
       if (!stored) {
         // The same words under a new id: the whole text, through every mark it had.
         for (let i = 0; i < 20; i++) {
           const digest = await digestOf(text);
           const mark = await inSession("by_conversation_was", (q) => q.eq("was.digest", digest)).first();
-          if (!mark) break;
-          text = (await lay(text, mark.was)) ?? text;
+          const next = mark && (await lay(text, mark.was));
+          if (!next) break;
+          text = next;
+          laid = true;
         }
       } else {
         const key = await keyOf(msg, path);
         const own = marks.filter((m) => m.key === key);
         if (!own.length) continue;
-        let known = false;
+        // One edit writes a row for each item it marked, all with the same digest.
+        let newest = "";
         for (const was of own) {
-          const laid = await lay(text, was);
-          if (laid === null) continue;
-          known = true;
-          text = laid;
+          const next = await lay(text, was);
+          if (next === null) continue;
+          text = next;
+          newest = was.digest;
         }
-        // Words no mark knows: more of the marked text is taken, anything else could hold what was taken out.
+        laid = newest !== "";
+        // Short of the newest mark, only more of the marked text is taken: anything else could hold what was taken out.
         const before = kept.get(key);
-        if (!known && before !== undefined && !text.startsWith(before)) text = before;
+        if (newest !== own[own.length - 1].digest && before !== undefined && !text.startsWith(before)) {
+          text = before;
+          laid = true;
+        }
       }
-      if (text !== raw) changes.push({ path, text });
+      // A text no mark touched goes on as it came: a hosted turn keeps the words redaction hides (hostedReplay.ts).
+      if (laid) changes.push({ path, text });
     }
-    return { ...msg, ...withTexts(msg, changes) };
+    // A signature covers the exact thinking, so it goes when a mark changed that.
+    const unsigned = changes.some((c) => c.path[0] === "thinking" && "thinking_signature" in msg) ? { thinking_signature: undefined } : {};
+    return { ...msg, ...withTexts(msg, changes), ...unsigned };
   }));
 }

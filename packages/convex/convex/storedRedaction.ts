@@ -142,6 +142,11 @@ export const mark = mutation({
       }
       // Open windows refetch a row behind their tail when its revision moves (ownerAttribution.ts).
       await ctx.db.patch(row._id as Id<"messages">, { ...patch, ...navPromptPatch(row, patch), transcript_revision: ++revision });
+      if (patch.thinking !== undefined) {
+        // A hosted turn's signature covers the exact thinking (hostedReplay.ts).
+        const signed = await ctx.db.query("message_thinking").withIndex("by_conversation_message", (q) => q.eq("conversation_id", conversation._id).eq("message_id", row._id)).first();
+        if (signed) await ctx.db.delete(signed._id);
+      }
       if (patch.content !== undefined) {
         const mirror = await ctx.db.query("message_search_recent").withIndex("by_message_id", (q) => q.eq("message_id", row._id)).first();
         if (mirror) await ctx.db.patch(mirror._id, { content: mirroredContent(patch.content as string) ?? "" });

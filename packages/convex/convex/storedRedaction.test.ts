@@ -2,6 +2,7 @@
 // driven by its script through the routes it calls.
 import { expect, test } from "bun:test";
 import schema from "./schema";
+import { internal } from "./_generated/api";
 import { conversationRowPlan } from "./lib/deletionPlans";
 import { NO_STORED_TEXT, STORED_TABLES, STORED_TEXT, TEXT_FIELDS_LEFT, linksOf } from "./lib/storedText";
 import { ANA_TOKEN, BEN_TOKEN, STRIPE, api, seed, useVaultTestEnv } from "./secrets.testkit";
@@ -275,9 +276,36 @@ test("a marked text still being written keeps its marks and takes the words adde
   await scrub();
   await send(turn(LETTER, ` use ${LETTER} now`));
   expect(await stored()).toEqual(turn(M, ` use ${M} now`));
+  // An older version that only the first mark fits does not bring back what the second took out.
+  await send(turn(LETTER, ` use ${LETTER}`.slice(0, -1)));
+  await send(turn(LETTER, ` see ${LETTER}`));
+  expect((await stored()).content).toBe(turn(M, ` use ${M} now`).content);
   // Words that are neither what was marked nor more of it are not let in.
   await send(turn(`x ${LETTER}`));
   expect((await stored()).content).toBe(turn(M, ` use ${M} now`).content);
+  await w.t.run(async (ctx: any) => {
+    for (const job of await ctx.db.system.query("_scheduled_functions").collect()) if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+  });
+});
+
+test("a mark in a hosted session leaves its other turns their raw arguments and signatures, and drops the signature of thinking it changed", async () => {
+  const w = await world();
+  const write = (message_uuid: string, row: any) => w.t.mutation(internal.messages.writeHostedMessages, { conversation_id: w.conv, messages: [{ role: "assistant", message_uuid, timestamp: Date.now(), ...row }] });
+  await w.t.run((ctx: any) => ctx.db.patch(w.conv, { agent_type: "codecast" }));
+  const marked = { content: "ok", thinking: `so ${LETTER}`, thinking_signature: "sig-1" };
+  await write("h-1", marked);
+  expect((await w.all("message_thinking")).length).toBe(1);
+  await markSession(w.post, await scanSession(w.post, w.find, "jx7ana1"));
+  expect(await w.all("message_thinking")).toEqual([]);
+  await write("h-1", marked);
+  expect(await w.all("message_thinking")).toEqual([]);
+
+  const input = JSON.stringify({ command: `echo ${STRIPE}` });
+  await write("h-2", { thinking: `use ${STRIPE}`, thinking_signature: "sig-2", tool_calls: [{ id: "c", name: "Bash", input }] });
+  await write("h-3", { content: "ok", thinking: "plain", thinking_signature: "sig-3" });
+  expect((await w.all("message_tool_inputs")).map((r: any) => r.inputs)).toEqual([[{ id: "c", input }]]);
+  // Redaction changed the first one's thinking, so its signature is dropped as it is without a mark.
+  expect((await w.all("message_thinking")).map((r: any) => r.signature)).toEqual(["sig-3"]);
   await w.t.run(async (ctx: any) => {
     for (const job of await ctx.db.system.query("_scheduled_functions").collect()) if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
   });
