@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { performNeedsInputCheck } from "./notifications";
 import { performTellParent } from "./workerSettle";
 import { settledIdleWorld, withSessionPingsOn, type Rec } from "./notifications.needsInput.testkit";
-import { waitStampsPatch } from "./lib/terminalDialog";
+import { scheduleAskCheck, waitStampsPatch } from "./lib/terminalDialog";
+import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { computeInboxSessions } from "./conversations";
 import { makeFakeDb } from "./testDb";
 
@@ -23,11 +24,11 @@ describe("a terminal dialog on an agent-owned session", () => {
   };
 
   /** One session per entry, each showing `message`. */
-  const world = async (owner: Rec, message = ask(true), ids = ["conv1"], conv: Rec = {}) => {
+  const world = async (owner: Rec, message: Rec = ask(true), ids = ["conv1"], conv: Rec = {}, { model = true, pings = true } = {}) => {
     const w = settledIdleWorld({
-      users: [withSessionPingsOn({ _id: "u1", notifications_enabled: true, push_token: "tok-u1" })],
+      users: [pings ? withSessionPingsOn({ _id: "u1", notifications_enabled: true, push_token: "tok-u1" }) : { _id: "u1", notifications_enabled: true }, { _id: "bot1", is_bot: true }],
       extra: {
-        teams: [{ _id: "team1", features: { org: true, session_owners: true } }],
+        teams: [{ _id: "team1", features: { org: true, ...(model ? { session_owners: true } : {}) } }],
         team_memberships: [{ _id: "tm1", user_id: "u1", team_id: "team1", role: "admin", joined_at: 1, visibility: "full" }],
         org_roles: [{ _id: "role_r", handle: "growth", name: "Growth lead", status: "active", team_id: "team1", anchor_id: "anchor_r", reports_to: { kind: "user", user_id: "u1" } }],
         anchors: [{ _id: "anchor_r", conversation_id: "standing_r", status: "active" }],
@@ -84,21 +85,27 @@ describe("a terminal dialog on an agent-owned session", () => {
     expect(tables.pending_messages).toEqual([]);
   });
 
-  test("two sessions with the same dialog on one machine: one alert, both rows; the next alert waits for the first to close", async () => {
+  test("the same dialog on one machine: one alert and every row, until no session shows it", async () => {
     const { ctx, tables } = await world(owned.role, ask(true), ["conv1", "conv2", "conv3"]);
     for (const id of ["conv1", "conv2"]) await performNeedsInputCheck(ctx as any, { conversation_id: id });
     expect(rung(tables)).toEqual([["u1", "conv1"]]);
     expect([await bucket(tables), await bucket(tables, "conv2")]).toEqual(["questions", "questions"]);
     const first = tables.conversations[0];
     Object.assign(first, await waitStampsPatch(ctx as any, first, 2, [{ role: "user", timestamp: now }]), { message_count: 2 });
+    // conv2 still shows it, so the alert that covers it stands for conv3 too.
     await performNeedsInputCheck(ctx as any, { conversation_id: "conv3" });
-    expect(rung(tables)).toEqual([["u1", "conv1"], ["u1", "conv3"]]);
+    expect(rung(tables)).toEqual([["u1", "conv1"]]);
+    for (const c of tables.conversations.slice(1, 3)) Object.assign(c, await waitStampsPatch(ctx as any, c, 2, [{ role: "user", timestamp: now }]), { message_count: 2 });
+    Object.assign(first, await waitStampsPatch(ctx as any, first, 3, [{ ...ask(true), timestamp: now + 1 }]), { message_count: 3 });
+    tables.messages.push({ _id: "again", conversation_id: "conv1", ...ask(true), timestamp: now + 1 });
+    expect(await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" })).toEqual({ notified: true });
+    expect(tables.dialog_alerts.map((r) => r.conversation_id)).toEqual(["conv1"]);
   });
 
   test("another machine or another dialog rings on its own", async () => {
     const { ctx, tables } = await world(owned.role, ask(true), ["conv1", "conv2", "conv3"]);
-    Object.assign(tables.conversations[1], { owner_device_id: "mac-2" }, await waitStampsPatch(ctx as any, { ...tables.conversations[1], owner_device_id: "mac-2" }, 1, [ask(true)]));
-    Object.assign(tables.conversations[2], await waitStampsPatch(ctx as any, tables.conversations[2], 1, [ask(true, "Use this API key?")]));
+    Object.assign(tables.conversations[1], { owner_device_id: "mac-2" }, await waitStampsPatch(ctx as any, { user_id: "u1", owner_device_id: "mac-2" }, 1, [ask(true)]));
+    Object.assign(tables.conversations[2], await waitStampsPatch(ctx as any, { user_id: "u1", owner_device_id: "mac-1" }, 1, [ask(true, "Use this API key?")]));
     for (const id of ["conv1", "conv2", "conv3"]) await performNeedsInputCheck(ctx as any, { conversation_id: id });
     expect(rung(tables).length).toBe(3);
   });
@@ -128,5 +135,95 @@ describe("a terminal dialog on an agent-owned session", () => {
     Object.assign(tables.managed_sessions[0], { agent_status: "stopped", agent_status_updated_at: now });
     await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
     expect(tables.conversations[0].dialog_key).toBeUndefined();
+  });
+
+  // Whoever starts or owns the session, with the owners model on or off, and
+  // whether or not its person takes these alerts: one side hears a dialog.
+  // `lead` is the agent session that hears it when no person can be reached.
+  const kinds: Record<string, { owner: Rec; lead?: string }> = {
+    "a session of my own": { owner: {} },
+    "a pinned session": { owner: { inbox_pinned_at: 1 } },
+    "a role's session": { owner: { org_role_id: "role_r" }, lead: "standing_r" },
+    "a role's session run by an agent account": { owner: { org_role_id: "role_r", user_id: "bot1", role_started: true }, lead: "standing_r" },
+    "a worker": { owner: { is_subagent: true, parent_conversation_id: "parent", spawned_by_conversation_id: "parent" }, lead: "parent" },
+    "a role's worker": { owner: { is_subagent: true, parent_conversation_id: "parent", spawned_by_conversation_id: "parent", org_role_id: "role_r" }, lead: "either" },
+    "a session an agent spawned": { owner: { spawned_by_conversation_id: "parent", agent_name: "worker" } },
+    "a trigger's run": { owner: { agent_task_id: "task1" } },
+  };
+  for (const [kind, { owner, lead }] of Object.entries(kinds)) for (const model of [true, false]) for (const pings of [true, false]) {
+    for (const settlesFirst of [false, true]) test(`${kind}, owners model ${model ? "on" : "off"}, alerts ${pings ? "on" : "off"}, ${settlesFirst ? "settle" : "check"} first: exactly one side hears it`, async () => {
+      const { ctx, tables } = await world(owner, ask(true), ["conv1"], {}, { model, pings });
+      Object.assign(tables.managed_sessions[0], { agent_status: "idle", agent_status_updated_at: now - 60_000 });
+      const check = () => performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+      const settle = () => performTellParent(ctx as any, { conversation_id: "conv1" as any });
+      for (const step of settlesFirst ? [settle, check, settle, check] : [check, settle, check, settle]) await step();
+      const agents = tables.pending_messages.map((m) => String(m.conversation_id));
+      const people = rung(tables).filter(([who]) => who === "u1");
+      const listed = model && !!lead && tables.conversations[0].wait_up_at != null;
+      const ownCard = !lead && (await bucket(tables)) === "questions";
+      expect(people.length > 0 || listed || ownCard).toBe(agents.length === 0);
+      expect(agents.length).toBeLessThanOrEqual(1);
+      if (agents.length && lead !== "either") expect(agents).toEqual([lead!]);
+      if (pings && owner.user_id !== "bot1") expect(people).toEqual([["u1", "conv1"]]);
+      expect(rung(tables).some(([who]) => who === "bot1")).toBe(false);
+    });
+  }
+
+  test("a person on \"only my top priorities\" keeps a worker's dialog only where their inbox lists it", async () => {
+    for (const model of [true, false]) {
+      const { ctx, tables } = await world({ is_subagent: true, parent_conversation_id: "parent", spawned_by_conversation_id: "parent" }, ask(true), ["conv1"], {}, { model });
+      tables.users[0].priority_focus = [{ workspace: "team:team1", top: 1 }];
+      await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+      await performTellParent(ctx as any, { conversation_id: "conv1" as any });
+      expect(tables.pending_messages.map((m) => m.conversation_id)).toEqual(model ? [] : ["parent"]);
+      expect(tables.notifications.map((n) => n.quiet)).toEqual(model ? [true] : []);
+      if (model) expect(await bucket(tables)).toBe("questions");
+    }
+  });
+
+  test("an older message landing late does not end it; a newer one does", async () => {
+    const { ctx, tables } = await world(owned.role);
+    await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+    const conv = tables.conversations[0];
+    Object.assign(conv, await waitStampsPatch(ctx as any, conv, 3, [{ role: "assistant", timestamp: now - 20_000 }, { role: "assistant", timestamp: now - 10_000 }]), { message_count: 3 });
+    tables.messages.push({ _id: "late", conversation_id: "conv1", role: "assistant", content: "Older words", timestamp: now - 10_000 });
+    expect((await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" })).reason).toBe("dup");
+    expect(rung(tables)).toEqual([["u1", "conv1"]]);
+    expect(tables.pending_messages).toEqual([]);
+    expect(await bucket(tables)).toBe("questions");
+    expect(await waitStampsPatch(ctx as any, conv, 4, [{ role: "assistant", timestamp: now }])).toMatchObject({ dialog_key: undefined, wait_up_at: undefined });
+  });
+
+  test("another alert on the session is neither held back by the dialog's nor taken for it", async () => {
+    const error = (ctx: any, conv: Rec) => deliverSessionNotificationToParties(ctx, conv as any, "session_error", "Switch account?", "Sessions are parked on a usage limit.");
+    const after = await world(owned.role);
+    await performNeedsInputCheck(after.ctx as any, { conversation_id: "conv1" });
+    expect(await error(after.ctx, after.tables.conversations[0])).toBe(true);
+    const before = await world(owned.role, ask(true), ["conv1", "conv2"]);
+    expect(await error(before.ctx, before.tables.conversations[0])).toBe(true);
+    await performNeedsInputCheck(before.ctx as any, { conversation_id: "conv2" });
+    expect(rung(before.tables)).toEqual([["u1", "conv1"], ["u1", "conv2"]]);
+  });
+
+  test("a card sent again for a dialog already open is stamped then; a closed one is not", async () => {
+    const { ctx, tables } = await world(owned.role);
+    const conv = tables.conversations[0];
+    const bare = () => { for (const k of Object.keys(conv)) if (k.startsWith("dialog_")) delete conv[k]; };
+    bare();
+    await scheduleAskCheck(ctx as any, "conv1" as any);
+    expect(conv).toMatchObject({ dialog_count: 1, dialog_machine: "Studio Mac", dialog_at: now - 5_000 });
+    await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" });
+    expect(rung(tables)).toEqual([["u1", "conv1"]]);
+    bare();
+    tables.messages.push({ _id: "m2", conversation_id: "conv1", role: "user", content: "", timestamp: now });
+    await scheduleAskCheck(ctx as any, "conv1" as any);
+    expect(conv.dialog_key).toBeUndefined();
+  });
+
+  test("a stashed session's dialog brings it back and rings", async () => {
+    const { ctx, tables } = await world(owned.role, ask(true), ["conv1"], { inbox_stashed_at: now - 1_000 });
+    expect((await performNeedsInputCheck(ctx as any, { conversation_id: "conv1" })).notified).toBe(true);
+    expect(tables.conversations[0].inbox_stashed_at).toBeUndefined();
+    expect(await bucket(tables)).toBe("questions");
   });
 });

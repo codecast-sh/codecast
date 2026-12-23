@@ -288,7 +288,7 @@ export function escalatedAsks(row: OwnersModelRow): boolean {
 export function endedEscalationPatch(conv: { wait_up_count?: number | null; dialog_count?: number | null }, messageCount: number): Record<string, undefined> {
   return {
     ...(conv.wait_up_count != null && messageCount > conv.wait_up_count ? { wait_up_at: undefined, wait_up_count: undefined, wait_up_person: undefined } : {}),
-    ...(conv.dialog_count != null && messageCount > conv.dialog_count ? { dialog_count: undefined, dialog_key: undefined, dialog_machine: undefined } : {}),
+    ...(conv.dialog_count != null && messageCount > conv.dialog_count ? { dialog_count: undefined, dialog_key: undefined, dialog_machine: undefined, dialog_at: undefined, dialog_route: undefined } : {}),
   };
 }
 

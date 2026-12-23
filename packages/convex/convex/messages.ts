@@ -1,4 +1,4 @@
-import { waitStampsPatch } from "./lib/terminalDialog";
+import { scheduleAskCheck, waitStampsPatch } from "./lib/terminalDialog";
 import { isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
 import { PLAN_MENTION, TASK_MENTION, isExpiredTemporary, makePermanent, reviveForWrite } from "./lib/accessKeys";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
@@ -54,7 +54,7 @@ import { dropMirroredMessage } from "./searchMirror";
 import { countMatches, drawnText, parseSearchTerms } from "@codecast/shared/search";
 import { listConversationPages, materializeConversationPages } from "./lib/conversationPages";
 import { batchHasLoopEvent, deriveLoopState } from "./loopState";
-import { nextAgentStatusOnAddMessages, classifyApiErrorBanner, apiErrorBatchAction, nextPendingApiError, parkWalk, liftsPark, isBannerTurn, NEEDS_INPUT_AUQ_CHECK_DELAY_MS } from "./inboxFilters";
+import { nextAgentStatusOnAddMessages, classifyApiErrorBanner, apiErrorBatchAction, nextPendingApiError, parkWalk, liftsPark, isBannerTurn } from "./inboxFilters";
 import { markAnsweredReviewNotes } from "./lib/reviewAnswered";
 import { relayDecisionReplyIfAsked } from "./lib/decisionReplyRelay";
 import { extractFileChanges, extractCommitHashFromContent, extractCommitBranchFromContent, hasFileChangeToolCall, type FileChange, type FileChangeBody, type FileChangeRef } from "./fileChanges/extractor";
@@ -1376,9 +1376,7 @@ export const addMessage = mutation({
     // Same open-poll trigger as addMessages (the retry-queue drain delivers
     // through this singular path).
     if (args.role === "assistant" && !isExpiredTemporary(conversation) && args.tool_calls?.some((tc) => tc.name === "AskUserQuestion")) {
-      await ctx.scheduler.runAfter(NEEDS_INPUT_AUQ_CHECK_DELAY_MS, internal.notifications.checkNeedsInput, {
-        conversation_id: args.conversation_id,
-      });
+      await scheduleAskCheck(ctx, args.conversation_id);
     }
 
     await maybeScheduleTitleGeneration(ctx, conversation, newMessageCount - 1, newMessageCount);
@@ -2182,9 +2180,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     !isExpiredTemporary(conversation) &&
     newestBatchMsg.tool_calls?.some((tc) => tc.name === "AskUserQuestion")
   ) {
-    await ctx.scheduler.runAfter(NEEDS_INPUT_AUQ_CHECK_DELAY_MS, internal.notifications.checkNeedsInput, {
-      conversation_id: args.conversation_id,
-    });
+    await scheduleAskCheck(ctx, args.conversation_id);
   }
 
   return { inserted: insertedCount, ids };
