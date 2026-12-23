@@ -45,10 +45,11 @@ import { storyScreenValidator } from "./lib/storyScreens";
 import { publishedLineProfileValidator } from "./lib/lineProfileValidator";
 import { signalPlacedValidator } from "./lib/signalPlacedValidator";
 import { predictedValidator, realisedValidator } from "./lib/predictionValidators";
-import { callTables } from "./callsSchema";
+import { callTables, recordingFileFields } from "./callsSchema";
 import { googleOAuthTables } from "./googleOAuthSchema";
 import { mcpTables } from "./mcpSchema";
 import { mcpServerTables } from "./mcpServersSchema";
+import { uploadTables } from "./uploadsSchema";
 import { pageAppValidator } from "./lib/pageAppValidator";
 import { roleIconValidator } from "./lib/roleIconValidator";
 import { deliveryTargetValidator } from "./lib/registerOnly";
@@ -297,8 +298,7 @@ export default defineSchema({
     // Opt-out of telemetry, personal: while true the server drops this person's daemon logs, error and replay
     // items at the ingest door and its own analytics events. Absent is off (lib/telemetryOptOut.ts).
     telemetry_opt_out: v.optional(v.boolean()),
-    // Opt-in: after a settle with new assistant text, a cheap model may file
-    // silent suggestions for asks buried under later turns. Absent is off.
+    // Retired with the automatic ask suggestions; kept for the rows that hold it.
     ask_observer_enabled: v.optional(v.boolean()),
     ...userModelPreferenceFields,
     notification_preferences: v.optional(v.object({
@@ -1282,13 +1282,9 @@ export default defineSchema({
     // done) always outranks the classifier.
     settle_verdict: v.optional(v.string()),
     settle_verdict_at: v.optional(v.number()),
-    // Newest assistant text the opt-in ask observer has read. No new text, no pass.
+    // Retired with the automatic ask suggestions; kept for the rows that hold them.
     ask_observer_last_text_at: v.optional(v.number()),
-    // When the last observer pass was claimed: the lease against a concurrent
-    // settle and the start of the minimum interval. A pass that paid for
-    // nothing clears it.
     ask_observer_claimed_at: v.optional(v.number()),
-    // When the one trailing run for settles inside that interval fires.
     ask_observer_trailing_at: v.optional(v.number()),
     // Distinct from inbox_pinned_at: this is the PUBLIC-profile pin. Setting it
     // is the consent act that makes a session world-visible (the mutation also
@@ -1401,6 +1397,15 @@ export default defineSchema({
     // start a second one unless this is stale. Cleared when the sweep finishes.
     nav_prompts_backfill_started_at: v.optional(v.number()),
     has_pending_messages: v.optional(v.boolean()),
+    // While has_pending_messages: since when its machine has had a message to
+    // deliver, and one a person wrote (lib/queueWait.ts). A queue from before
+    // the fields has neither.
+    pending_since: v.optional(v.number()),
+    person_waiting_since: v.optional(v.number()),
+    // When messages already waiting last became this machine's to deliver: the
+    // session left the start queue, finished a move, or changed machine. No
+    // message counts as waiting on the machine before it (lib/queueWait.ts).
+    queue_opened_at: v.optional(v.number()),
     // True while the conversation's newest message is a transient Claude Code
     // API/auth-error banner (see isApiErrorBanner). Cleared when a real turn
     // supersedes it. Gates the banner-cleanup scan in addMessages so the common
@@ -2676,6 +2681,10 @@ export default defineSchema({
       v.literal("held")
     ),
     created_at: v.number(),
+    // When a row that was held, stopped or moved from another session became
+    // deliverable. Absent = created_at. How long it has waited on its machine
+    // counts from here (lib/queueWait.ts).
+    deliverable_at: v.optional(v.number()),
     // Place in the conversation's queue when someone moved it (reorderQueued).
     // Absent = created_at. Every reader that takes "the oldest row" orders by
     // queueOrder(row), so a reorder changes what the session takes next.
@@ -4179,6 +4188,7 @@ export default defineSchema({
     // When its send's command ran to an exit (the send step reports it): the deploy tried its commit, so a failure holds
     // that commit back from the automatic deploys (deploySendHold.ts deployRan).
     sent_at: v.optional(v.number()),
+    no_runner: v.optional(v.boolean()), // Its GitHub run ended before a runner took any job (deployDispatch.ts noRunnerTook).
     // The machine a target's deploy was asked of (its line_deploy command's device), until its run names its own
     // runner: a send holds only its own target, on the machine it is on (deploySendHold.ts).
     device_id: v.optional(v.string()),
@@ -5275,6 +5285,7 @@ export default defineSchema({
     question: v.string(),
     // Markdown: the reasoning, the tradeoff, what happens under each choice.
     context_md: v.optional(v.string()),
+    reask: v.optional(v.object({ previous: v.optional(v.string()), since: v.array(v.string()) })),
     kind: v.optional(
       v.union(v.literal("single"), v.literal("multi"), v.literal("rank"), v.literal("form"))
     ),
@@ -5388,8 +5399,7 @@ export default defineSchema({
     // and not yet read by its independent readers (lib/cardReaders.ts); nobody is asked until both pass the current
     // version, when it becomes pending.
     status: v.union(v.literal("pending"), v.literal("answered"), v.literal("dismissed"), v.literal("withdrawn"), v.literal("checking"), v.literal("suggested")),
-    // An observer suggestion's own record. Suggested rows never enter the
-    // pending queue. Dismissed and resolved rows retain the ask's fingerprint.
+    // Retired with the automatic ask suggestions; kept for old "suggested" rows, which no queue reads.
     observer: v.optional(v.object({
       fingerprint: v.string(),
       evidence: v.array(v.string()),
@@ -5530,11 +5540,7 @@ export default defineSchema({
     .index("by_user_status_created", ["user_id", "status", "created_at"])
     .index("by_user_status_resolved", ["user_id", "status", "resolved_at"])
     // A team's Decisions page and its Flows' decisions: one team's rows, never the deployment's.
-    .index("by_team_status_created", ["team_id", "status", "created_at"])
-    // The owner's open observer suggestions. Closed states stay off the feed.
-    .index("by_user_observer_state", ["user_id", "observer.state"])
-    // One session's open suggestions, without its closed history.
-    .index("by_conversation_observer_state", ["conversation_id", "observer.state"]),
+    .index("by_team_status_created", ["team_id", "status", "created_at"]),
 
   // Re-explain (decisionReexplain.ts): one reader's own rewrite of a decision
   // card's explanation. The card itself never changes, and each viewer's feed
@@ -7588,17 +7594,7 @@ export default defineSchema({
     size: v.number(),
   }).index("by_artifact_version", ["artifact_id", "version", "path"]),
 
-  // Bundle files a CLI uploaded ahead of its publish (POST /cli/artifacts/upload),
-  // so big files never pass through the publish action's 64 MB heap as base64.
-  // A row proves who uploaded the blob; the publish that attaches it deletes the
-  // row, and the sweep deletes blobs nobody attached.
-  artifact_uploads: defineTable({
-    user_id: v.id("users"),
-    storage_id: v.id("_storage"),
-    created_at: v.number(),
-  })
-    .index("by_storage_id", ["storage_id"])
-    .index("by_created_at", ["created_at"]),
+  ...uploadTables,
 
   // Viewer comments. A batch_id groups the comments one viewer submitted
   // together (they arrive in the publishing session as ONE message).
@@ -8219,11 +8215,7 @@ export default defineSchema({
     // rather than a check of the routes, so a route somebody removed on
     // purpose is never put back.
     own_route_owed: v.optional(v.boolean()),
-    // The audio, when there is any. A recording (`rec:` room key) uploads what
-    // its microphone heard once it stops; a huddle has no single recording to
-    // keep. Best effort by design — the transcript is the artifact, and a
-    // failed upload must never cost anyone their words.
-    recording_storage_id: v.optional(v.id("_storage")),
+    ...recordingFileFields,
     // A SCREEN RECORDING: a video somebody recorded on their own screen while
     // talking and sent to a session (screenRecordings.ts). The file is its
     // call_recordings row (kind "screen") once uploaded; until then this
@@ -8253,7 +8245,7 @@ export default defineSchema({
     // recognizer — React Native has no AudioContext — so its recording arrives
     // as a finished file with an empty transcript, and the server transcribes
     // it once the upload lands. Absent on every transcript that got its words
-    // live, which is every huddle and every desktop recording that worked.
+    // live, which is most huddles and every desktop recording that worked.
     transcribe_status: v.optional(
       v.union(
         v.literal("pending"),
@@ -8263,11 +8255,23 @@ export default defineSchema({
         v.literal("failed"),
       ),
     ),
+    // Why it failed, in a sentence, for a huddle read from its video.
+    transcribe_error: v.optional(v.string()),
+    // That reading while it runs (recordedWords.ts): which step it is on, how
+    // often this one failed, the last line it wrote, and its place, as the
+    // press time of the last video read through and a frame of the next.
+    recorded_words: v.optional(v.object({
+      turn: v.number(),
+      tries: v.number(),
+      seq: v.number(),
+      frame: v.number(),
+      read_through: v.optional(v.number()),
+    })),
     // A recording (`rec:` room key) or a meeting bot's call (`meet:`) its
-    // creator shared into a team. Absent or
-    // false is every recording's birth state: private to the creator, whatever
-    // team_id says (team_id is routing, never access — canReadCall is the
-    // gate). Meaningless on huddles, which have the room's own rules.
+    // creator shared into a team. Absent, a recording's birth state: its
+    // creator reads it, and so do the teammates it identifies (recorded_people).
+    // False: the creator chose "Only you", so identifying adds nobody. team_id
+    // never grants a read (canReadCall does). Meaningless on huddles, which have the room's own rules.
     rec_shared: v.optional(v.boolean()),
     // A huddle started private (call_room_state.private). Its record belongs
     // to the people who were in it: whoever spoke, was filmed or started it,

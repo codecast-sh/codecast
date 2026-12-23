@@ -4,9 +4,10 @@
 // timer, so this file is unit tested with node --test (meetingDetector.test.js).
 //
 // WHAT THIS READS, AND WHAT IT DOES NOT. The names of running programs, and
-// nothing else. No window titles, no window contents, no accessibility API, no
-// calendar. The setting's copy says exactly this, and this file is what makes
-// that sentence true.
+// which of them are using a microphone (the bundle ids micwatch prints), and
+// nothing else. No window titles, no window contents, no audio, no
+// accessibility API, no calendar. The setting's copy says exactly this, and
+// this file is what makes that sentence true.
 
 // The table. `binaries` are matched as an EXACT executable name; `bundles` are
 // matched as `/<Bundle>.app/Contents/MacOS/` inside the full path. Both are
@@ -51,6 +52,17 @@ const MEETING_APPS = [
     name: "FaceTime",
     binaries: ["FaceTime"],
     bundles: ["FaceTime.app"],
+  },
+  // Slack is open all day, so its process says nothing. A huddle is Slack
+  // using the microphone: `micBundles` are matched as a bundle id prefix
+  // against micwatch's list (macOS 14.2 and later), which also covers the
+  // helper processes Slack's audio runs in.
+  {
+    id: "slack",
+    name: "Slack",
+    binaries: [],
+    bundles: [],
+    micBundles: ["com.tinyspeck.slackmacgap"],
   },
 ];
 
@@ -105,6 +117,37 @@ function detectMeetingApps(psOutput) {
   return [...found].sort();
 }
 
+/** micwatch's output (one bundle id per line) → the meeting apps using a
+ *  microphone now, sorted. */
+function detectMicApps(micOutput) {
+  const found = new Set();
+  for (const line of String(micOutput || "").split("\n")) {
+    const id = line.trim();
+    if (!id) continue;
+    for (const app of MEETING_APPS) {
+      if ((app.micBundles || []).some((b) => id === b || id.startsWith(`${b}.`))) found.add(app.id);
+    }
+  }
+  return [...found].sort();
+}
+
+/** A huddle's microphone can let go for a moment (a device switch, a mute in
+ *  some apps), and a second offer for the same huddle would be noise. A mic
+ *  app stays "running" this long after it was last seen using the mic. */
+const MIC_GRACE_MS = 2 * 60_000;
+
+/**
+ * Mic apps seen now, plus those seen within the grace. `lastSeen` maps app id
+ * to the last time it was seen using the microphone; the returned map
+ * replaces it.
+ */
+function holdMicApps(seenNow, lastSeen, now, graceMs = MIC_GRACE_MS) {
+  const next = {};
+  for (const [id, at] of Object.entries(lastSeen || {})) if (now - at < graceMs) next[id] = at;
+  for (const id of seenNow) next[id] = now;
+  return { ids: Object.keys(next).sort(), lastSeen: next };
+}
+
 /**
  * The debounce, and it is the whole of it: a meeting starts when an app ENTERS
  * the running set, so an app that stays open fires once per launch and not
@@ -141,6 +184,9 @@ module.exports = {
   meetingAppName,
   matchProcess,
   detectMeetingApps,
+  detectMicApps,
+  holdMicApps,
+  MIC_GRACE_MS,
   startedApps,
   decideOffer,
 };

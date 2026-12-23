@@ -46,6 +46,13 @@ $
 `;
 
 describe("verifyTmuxSubmitAfterPaste", () => {
+  test("text that landed in the shell an exited agent left behind is not a delivery", async () => {
+    const shell = `ERROR: No saved session found with ID c54a4a9c.\nubuntu@host:~$ ${PROMPT}\nsettings: command not found\nubuntu@host:~$ `;
+    const opts = { prePaste: "› Ask Codex to do anything", pasteConfirmed: true, payloadObserved: true, contentPrefix: PROMPT };
+    expect((await verifyTmuxSubmitAfterPaste(scriptedIO([shell], { agentGone: async () => true }).io, opts)).outcome).toBe("exited");
+    expect((await verifyTmuxSubmitAfterPaste(scriptedIO([shell], { agentGone: async () => false }).io, opts)).outcome).toBe("delivered");
+  });
+
   test("hi submits without extra Enters when it also appears in the footer", async () => {
     const pane = (draft: string, activity = "") => `${activity}\n❯ ${draft}\n────────────────────\n  bypass permissions on (shift+tab to cycle)`;
     const { io, actions } = scriptedIO([pane("", "● Thinking"), pane("", "● Thinking")]);

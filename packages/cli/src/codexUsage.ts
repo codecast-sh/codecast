@@ -281,10 +281,17 @@ export function codexHomeProbesEnded(home: string, boundMs = 10_000): Promise<vo
   })();
 }
 
+/** The account's rate limits, or null on any failure (missing binary, logged
+ * out, timeout): callers fall back to rollout logs. */
+export function fetchRateLimitsViaAppServer(opts: { codexBinary?: string; timeoutMs?: number; codexHome?: string } = {}): Promise<any | null> {
+  return codexAppServerRequest("account/rateLimits/read", {}, opts);
+}
+
 /** One JSON-RPC round trip against a short-lived `codex app-server`:
- * initialize → account/rateLimits/read → kill. Resolves null on any failure
- * (missing binary, logged out, timeout) — callers fall back to rollout logs. */
-export function fetchRateLimitsViaAppServer(
+ * initialize → `method` → kill. Resolves null on any failure. */
+export function codexAppServerRequest(
+  method: string,
+  params: Record<string, unknown>,
   opts: { codexBinary?: string; timeoutMs?: number; codexHome?: string } = {},
 ): Promise<any | null> {
   const binary = opts.codexBinary ?? "codex";
@@ -351,7 +358,7 @@ export function fetchRateLimitsViaAppServer(
         const msg = JSON.parse(line);
         if (msg.id === 1) {
           child.stdin!.write(
-            JSON.stringify({ jsonrpc: "2.0", id: 2, method: "account/rateLimits/read", params: {} }) + "\n",
+            JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }) + "\n",
           );
         } else if (msg.id === 2) {
           finish(msg.error ? null : (msg.result ?? null));

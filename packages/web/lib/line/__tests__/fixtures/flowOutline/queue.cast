@@ -1,0 +1,16 @@
+digraph queue {
+  graph [kind="line", label="Queue", takes="task"]
+  start [shape=Mdiamond]
+  queue [label="Queue", shape=parallelogram, script="echo wait"]
+  build [label="Build", prompt="Fix the problem."]
+  watch [label="Watch", shape=parallelogram, script="# Watches production until the harm is gone\necho watch"]
+  stopped [label="Stopped", shape=parallelogram, script="echo stopped"]
+  exit [shape=Msquare, label="Exit"]
+  start -> queue
+  queue -> build [condition="outcome = success", label="a place is free"]
+  queue -> stopped
+  build -> watch [condition="outcome = success"]
+  build -> stopped
+  watch -> exit
+  stopped -> exit
+}

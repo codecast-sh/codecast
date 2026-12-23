@@ -194,7 +194,7 @@ Instead of Railway, you can run the backend on a single machine with the compose
 
 - Postgres is not in this compose file. Production runs it as its own compose project (`infra/host/postgres`), which also creates the external `codecast` docker network the backend joins. Run Postgres on that network as `postgres`, or change `POSTGRES_URL` to point at yours.
 - The `Caddyfile` serves `convex.codecast.sh` and gets its certificate through a Cloudflare DNS challenge, which is why `caddy.Dockerfile` builds Caddy with the Cloudflare module and the compose `caddy` service reads a Cloudflare token file. Put your own hostname in it. With DNS elsewhere, drop the `acme_dns` line, the custom build and the token file, and the stock `caddy:2` image gets a certificate on its own once your DNS points at the machine.
-- `mem_limit: 128g` and the concurrency values in `.env.example` are production's, set for a much larger machine (96 vCPUs and 768 GB of RAM today). Lower them to fit yours.
+- `mem_limit: 128g` and the concurrency values in `.env.example` are production's, set for a much larger machine (192 vCPUs and 1,536 GB of RAM today). Lower them to fit yours.
 - Copy `.env.example` to `.env`, then replace the codecast.sh origins and the placeholders. A new instance needs its own `INSTANCE_SECRET` (`openssl rand -hex 32`). Keep the transaction limits from Step 1e.
 
 Once the backend runs, `docker compose exec backend ./generate_admin_key.sh` prints the admin key ([Convex's self-hosting guide](https://github.com/get-convex/convex-backend/tree/main/self-hosted) has the details). Steps 1e to 1h then apply as written, with 1e's variables going into `.env`.
@@ -711,6 +711,7 @@ Each is off until its variables are set on the Convex deployment (`npx convex en
 | Feature | Variables |
 |---------|-----------|
 | Calls (huddles, transcripts) | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` |
+| Optional server transcription for huddles | Start the [call scribe worker](../infra/call-scribe/README.md) with `CONVEX_SITE_URL` and a dedicated `CALL_SCRIBE_SECRET`. Then set the same secret on Convex alongside `OPENAI_API_KEY` and the LiveKit settings. Leave the secret unset for client transcription. |
 | Slack | `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_SIGNING_SECRET` (`SLACK_REDIRECT_BASE` defaults to `CONVEX_SITE_URL`) |
 | Linear | `LINEAR_OAUTH_CLIENT_ID`, `LINEAR_OAUTH_CLIENT_SECRET`, `LINEAR_WEBHOOK_SECRET` |
 | Issue trackers on a private network | `ISSUE_SYNC_ALLOWED_PRIVATE_HOSTS` (unset by default: full refusal, see below) |

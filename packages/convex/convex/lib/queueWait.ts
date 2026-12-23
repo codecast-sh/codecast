@@ -1,0 +1,127 @@
+// conversations.pending_since and person_waiting_since: since when a session's
+// machine has had a message to deliver, and since when it has had one a person
+// wrote. The inbox reads both off the row (shared contracts/machineWait.ts): a
+// session only machines wait on keeps what it declared while its machine does
+// not serve it, one a person waits on is theirs to see, and the line for a
+// machine says how long the longest wait is.
+//
+// The clock is the machine's, never the message's age: it runs only while the
+// machine may deliver the message (canDeliverPendingMessage).
+//   - A plain send, a trigger's run, a message for a session that is stopped,
+//     snoozed or whose priority is paused: deliverable at once, so from the send.
+//   - A held row (a deferred note, "Queue for later"): from its release.
+//   - A stopped or unconfirmed row a person sends again: from then.
+//   - A retry of a failed delivery: the first clock runs on, or a machine that
+//     keeps failing would never read as stuck.
+//   - A session waiting to start, being placed or moved, or stopped for safety
+//     (serverHolds): from when that ends.
+//   - A session or its queue handed to another machine or seat: from the
+//     handover, since the new one had nothing to deliver before it.
+//
+// Kept true by makeQueueWaitDb, which every wrapped mutation's db passes
+// through (functions.ts), because has_pending_messages is written in ten places:
+//   - the flag going up stamps pending_since from the queue, once;
+//   - the flag coming down clears both;
+//   - a person's message joining the queue stamps person_waiting_since;
+//   - a message leaving the queue while others wait moves both on, so a busy
+//     queue that keeps draining never reads as one long wait.
+import { UNCONFIRMED_DELIVERY_REASON } from "@codecast/shared/contracts";
+import type { Id } from "../_generated/dataModel";
+import { isConversationSafetyBlocked } from "../conversationSafety";
+
+/** The statuses clearHasPendingIfQuiet counts as still in flight. */
+const WAITING_STATUSES = ["pending", "injected"] as const;
+/** Rows read per status. A message past it is not seen until the queue drains to it. */
+const QUEUE_SCAN = 50;
+
+/** The server keeps every machine from this session's queue (canDeliverPendingMessage's own refusals). */
+const serverHolds = (conv: any): boolean =>
+  conv.start_queue_key !== undefined || conv.cloud_placement === "pending" || !!conv.migration ||
+  conv.execution_protocol_state === "legacy-quiescing" || isConversationSafetyBlocked(conv);
+/** The fields that rule and the machine read. */
+const QUEUE_FIELDS = ["owner_device_id", "start_queue_key", "cloud_placement", "migration", "execution_protocol_state", "pending_api_error_kind", "session_error"];
+
+/** The write opens the session's queue to a machine that could not deliver it before. */
+const opensQueue = (before: any, after: any): boolean =>
+  (before.owner_device_id ?? null) !== (after.owner_device_id ?? null) || (serverHolds(before) && !serverHolds(after));
+
+/** A row nobody was trying to deliver, which a write now makes pending. */
+const wasParked = (row: any): boolean =>
+  row.status === "held" || row.status === "cancelled" || (row.status === "failed" && row.delivery_disposition_reason === UNCONFIRMED_DELIVERY_REASON);
+
+const waitingFrom = (row: any, conv: any): number => Math.max(row.deliverable_at ?? row.created_at, conv.queue_opened_at ?? 0);
+
+/** Both stamps, read from the queue. */
+async function waitsOf(db: any, conv: any): Promise<{ pending_since?: number; person_waiting_since?: number }> {
+  const rows: any[] = (await Promise.all(WAITING_STATUSES.map((status) =>
+    db.query("pending_messages").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id as Id<"conversations">).eq("status", status)).take(QUEUE_SCAN)))).flat();
+  const oldest = (of: any[]) => (of.length ? Math.min(...of.map((r) => waitingFrom(r, conv))) : undefined);
+  return { pending_since: oldest(rows), person_waiting_since: oldest(rows.filter((r) => r.human === true)) };
+}
+
+export function makeQueueWaitDb(db: any, rawDb: any): any {
+  if (typeof rawDb?.normalizeId !== "function") return db;
+  const is = (table: string, id: any) => !!rawDb.normalizeId(table, String(id));
+
+  const personJoined = async (row: any) => {
+    if (row?.human !== true) return;
+    const conv = await rawDb.get(row.conversation_id);
+    if (conv && conv.person_waiting_since === undefined) await db.patch(conv._id, { person_waiting_since: waitingFrom(row, conv) });
+  };
+
+  const left = async (row: any) => {
+    const conv = row && (await rawDb.get(row.conversation_id));
+    if (!conv || (conv.pending_since === undefined && conv.person_waiting_since === undefined)) return;
+    const waits = await waitsOf(rawDb, conv);
+    const next: Record<string, number | undefined> = {};
+    // An empty queue is the flag's to clear.
+    if (conv.pending_since !== undefined && waits.pending_since !== undefined && waits.pending_since !== conv.pending_since) next.pending_since = waits.pending_since;
+    if (row.human === true && waits.person_waiting_since !== conv.person_waiting_since) next.person_waiting_since = waits.person_waiting_since;
+    if (Object.keys(next).length) await db.patch(conv._id, next);
+  };
+
+  const patchConversation = async (id: any, fields: any) => {
+    if (fields.has_pending_messages === false) return db.patch(id, { ...fields, pending_since: undefined, person_waiting_since: undefined });
+    const conv = await rawDb.get(id);
+    if (!conv || !(fields.has_pending_messages ?? conv.has_pending_messages)) return db.patch(id, fields);
+    const opened = opensQueue(conv, { ...conv, ...fields }) ? { queue_opened_at: Date.now() } : {};
+    if (conv.pending_since !== undefined && !("queue_opened_at" in opened)) return db.patch(id, fields);
+    return db.patch(id, { ...fields, ...opened, ...(await waitsOf(rawDb, { ...conv, ...opened })) });
+  };
+
+  const patchMessage = async (id: any, fields: any) => {
+    const before = await rawDb.get(id);
+    const moved = !!before && fields.conversation_id !== undefined && fields.conversation_id !== before.conversation_id;
+    const joins = !!before && (moved || (fields.status === "pending" && wasParked(before)));
+    const res = await db.patch(id, joins ? { ...fields, deliverable_at: Date.now() } : fields);
+    if (moved) await left(before);
+    const row = await rawDb.get(id);
+    if (row?.status === "pending" && (moved || fields.status === "pending")) await personJoined(row);
+    // A kill cancels a queue row by row and then clears the flag, so a
+    // cancelled machine message moves nothing on its own.
+    else if (fields.status === "delivered" || (fields.status === "cancelled" && row?.human === true)) await left(row);
+    return res;
+  };
+
+  return {
+    ...db,
+    get: (...args: any[]) => db.get(...args),
+    query: (...args: any[]) => db.query(...args),
+    normalizeId: (...args: any[]) => db.normalizeId(...args),
+    system: db.system,
+    async insert(table: string, doc: any) {
+      const id = await db.insert(table, doc);
+      if (table === "pending_messages" && doc?.status === "pending") await personJoined(doc);
+      return id;
+    },
+    async patch(id: any, fields: any) {
+      const queueMoves = !!fields && (typeof fields.has_pending_messages === "boolean" || QUEUE_FIELDS.some((f) => f in fields));
+      if (queueMoves && is("conversations", id)) return patchConversation(id, fields);
+      const messageMoves = !!fields && (["pending", "delivered", "cancelled"].includes(fields.status) || fields.conversation_id !== undefined);
+      if (messageMoves && is("pending_messages", id)) return patchMessage(id, fields);
+      return db.patch(id, fields);
+    },
+    replace: (...args: any[]) => db.replace(...args),
+    delete: (...args: any[]) => db.delete(...args),
+  };
+}

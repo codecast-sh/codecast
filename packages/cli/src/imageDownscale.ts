@@ -1,17 +1,16 @@
 /**
  * The image size cap and the one way to get under it, in a module with no
- * imports beyond node. Screenshot writers (browser and computer) reach this on
- * every capture, and through imageCommand.ts or syncService.ts they used to
- * load the sync client, the redaction tables and convex with it.
+ * imports beyond node and shared file constants. Browser and computer captures
+ * use this without loading the sync client, redaction tables or Convex.
  */
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { MAX_IMAGE_SIZE } from "@codecast/shared/files";
 import { execFileAsync, spawnSync } from "./proc.js";
 
-/** The largest image the conversation accepts; anything bigger is dropped on its way to the thread. */
-export const MAX_IMAGE_SIZE = 5_000_000;
+export { MAX_IMAGE_SIZE };
 
 // Formats sips can safely re-encode when a file is over the size cap. GIFs are
 // excluded (resampling flattens animation), webp/avif are already compressed.

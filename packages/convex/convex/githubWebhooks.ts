@@ -31,7 +31,7 @@ import { recordExternalEvent } from "./externalEvents";
 import { recordCiRun, type CiRun } from "./ingest";
 import { JUDGING_TIMEOUT_MS, noteCiWorkflow, noteMainCiRun, notePayload } from "./mainRed";
 import { liftEndedPauses } from "./deployRollback";
-import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, recordWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
 import { checkLabel } from "@codecast/shared/contracts";
@@ -1231,7 +1231,7 @@ async function applyWorkflowRun(ctx: any, payload: any) {
   // A passing run may end a rollback's pause (deploys.md DP19).
   if (commitCi && team && commitCi.status === "completed" && commitCi.conclusion === "success") await liftEndedPauses(ctx, commitCi.repository);
   // A run of a target's deploy workflow is that target's deploy, whoever dispatched it (deploys.md DP11).
-  await recordWorkflowRunDeploy(ctx, payload);
+  await noteWorkflowRunDeploy(ctx, payload);
   const filed = ci && team ? await recordCiRun(ctx, { ...ci, team_id: team }) : undefined;
   // Red main (docs/architecture/main-red.md): a pull request's run marks its workflow as CI, and a push's run of CI on the
   // default branch is judged. Its failure must not roll back the deploy and CI filing above, so it is tried once more on its own.

@@ -458,10 +458,10 @@ function resolveDefault(options: any, optionCount: number | undefined): number |
 }
 
 /** Why a write to a decision that is not open was refused. A resolved row answers the attempt itself, so the agent learns the
- *  verdict instead of a bare "cannot change"; a card still with its readers has no answer yet, so nothing was recorded. */
+ *  verdict instead of a bare "cannot change"; a card still with its readers refused someone it does not ask, so nothing was recorded. */
 export function notOpenMessage(result: Pick<DecisionRow, "status"> & Partial<DecisionRow>): string {
   if (result.status === "checking") {
-    return "This decision is still with its readers, so nobody can answer it yet and nothing was recorded. Send your direction to the session that asked it (cast decide show names it), or answer once the card reaches its people.";
+    return "This decision is still with its readers, and until they pass it only the people it asks can answer it, so nothing was recorded. Send your direction to the session that asked it (cast decide show names it), or have one of its people answer it.";
   }
   return `This decision is already ${describeResolution(result as DecisionRow)}. Act on that answer; it is in the conversation.`;
 }
@@ -797,7 +797,7 @@ export function registerDecideCommand(program: Command, deps: PublishDeps): void
     .option("--note <text>", stdinText("cancel: why another session's card no longer applies (its session is told). recommend / pass / escalate: one or two plain sentences the person needs that the card does not already say; never retell the card, never cite ids (escalate needs one). answer: your words with the pick, delivered with it"))
     .addOption(new Option("--reason <text>", stdinText("same as --note")).hideHelp())
     .option("--form <k=v>", "answer: a form field value (repeatable)", (val: string, acc: string[]) => [...acc, val], [] as string[])
-    .option("--for-human", "answer: from a session, answer as your human. Only when they explicitly told you in this conversation to answer this decision, or agreed to this choice; never on your own judgment")
+    .option("--for-human", "answer: from a session, answer as your human. Only when they explicitly told you in this conversation to answer this decision, or agreed to this choice; never on your own judgment. A Ship that lands a change may be theirs alone to press: it is refused, and they answer on the card")
     .option("--json", "Machine-readable output. ls: {decisions: [...], cursor?} (every ls); show: {decision, doc, task, ladder, ...}; ask, edit, answer: the row as the server returns it")
     .option("--serve", "kit: serve the page as it will be published on a local http address, until stopped")
     .option("--reply <text>", stdinText("edit: your answer to each of the last readers' findings, handed to the next readers with the new version"))

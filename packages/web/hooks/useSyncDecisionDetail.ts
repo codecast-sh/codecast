@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore, type DecisionDetailItem } from "../store/inboxStore";
+import { DECISION_ANSWER_FIELDS } from "../store/ackSettledLocks";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 
@@ -22,7 +23,9 @@ export function syncDecisionDetails(rows: DecisionDetailItem[]): void {
     const row = s.sessionDecisions[decision._id];
     if (!row) return [];
     const { passed_to: _short, ...fields } = decision as typeof decision & { passed_to?: unknown };
-    return [{ ...row, ...fields }];
+    // The payload is the whole row: an answer field it leaves out is unset on the server, never what this window painted.
+    const kept = Object.fromEntries(Object.entries(row).filter(([k]) => !DECISION_ANSWER_FIELDS.includes(k)));
+    return [{ ...kept, ...fields } as typeof row];
   });
   if (held.length) s.syncTable("sessionDecisions", held, { isDelta: true });
 }

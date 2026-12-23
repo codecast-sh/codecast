@@ -12,10 +12,11 @@
 // --token-file keeps the place instead: the token is in the file from the
 // moment the command joins the line until its turn comes, so however the wait
 // ends (--wait ran out, a signal, a SIGKILL) the next run given the file asks
-// again in that place, if it asks within the server's fifteen minutes. The
-// file goes as the turn begins, before the command starts: a run killed under
-// its command leaves nothing a second one could start beside it with. One live
-// run has the file at a time (placeFile.ts).
+// again in that place, if it asks while the server keeps it: fifteen minutes,
+// or four hours while the --run it names is live. The file goes as the turn
+// begins, before the command starts: a run killed under its command leaves
+// nothing a second one could start beside it with. One live run has the file
+// at a time (placeFile.ts).
 // --park-on names the command's exits after which it runs again once it has
 // fixed what its turn found (Union's Merge going to Resolve on a conflict with
 // main): on one, the lease goes to the next in line and the place the turn was
@@ -35,7 +36,7 @@ import { loadWorkspaceRoster, matchTeam, unknownTeamMessage } from "../resolveWo
 import { commandGroup } from "../commandGroupLookup.js";
 import { spawn, whichBin } from "../proc.js";
 import { holdPlaceFile, type PlaceFile } from "./placeFile.js";
-import { LeaseLineWait, holdRepoLease, leaseAccessRefused, leaseHolder, leaseRouteMissing, type LeasePost } from "./repoLease.js";
+import { LeaseLineWait, PLACE_KEPT_FOR, holdRepoLease, leaseAccessRefused, leaseHolder, leaseRouteMissing, type LeasePost } from "./repoLease.js";
 
 const SIGNALS = { SIGINT: 2, SIGTERM: 15 } as const;
 type Signal = keyof typeof SIGNALS;
@@ -85,7 +86,7 @@ export async function runUnderLease(o: { post: LeasePost; repository: string; ho
   let place: PlaceFile | null = null;
   // Whether the token is in the file, so that ending now keeps the place for the next run.
   let onDisk = false;
-  const stillInLine = () => o.log(`still in line for the lease on ${o.repository}: the place is kept in ${o.tokenFile} for the next run, if it asks within fifteen minutes`);
+  const stillInLine = () => o.log(`still in line for the lease on ${o.repository}: the place is kept in ${o.tokenFile} for the next run, if it asks within ${PLACE_KEPT_FOR}`);
   const parkedLine = (until: number) => `the lease on ${o.repository} goes to the next in line, and this place is parked in ${o.tokenFile} until ${new Date(until).toISOString().slice(11, 16)} UTC for the next run`;
   try {
     const began = Date.now();
@@ -175,7 +176,7 @@ export function registerRepoCommand(program: Command, deps: PublishDeps): void {
     .option("--team <name|id>", "The team that takes it, when more than one of yours works on the repository")
     .option("--run <id>", "The flow run the command is a station of: its workspace takes the lease")
     .option("--wait <dur>", `How long to wait in line (90s, 20m, 1h30m): past it, leave the line and exit ${LEASE_REFUSED_EXIT} (default: as long as it takes)`)
-    .option("--token-file <path>", `Keep the place in line between runs: the token is here while the command waits, so when --wait runs out (exit ${LEASE_REFUSED_EXIT}) or the wait is stopped or killed, the next run given the file asks again in that place if it asks within fifteen minutes. The file goes when the turn comes, and only --park-on leaves one after the command. One live run uses the file at a time: a second waits for the first, and runs nothing if the first got its turn`)
+    .option("--token-file <path>", `Keep the place in line between runs: the token is here while the command waits, so when --wait runs out (exit ${LEASE_REFUSED_EXIT}) or the wait is stopped or killed, the next run given the file asks again in that place if it asks within ${PLACE_KEPT_FOR}. The file goes when the turn comes, and only --park-on leaves one after the command. One live run uses the file at a time: a second waits for the first, and runs nothing if the first got its turn`)
     .option("--park-on <codes>", "Exit codes (3,4,9) after which the command runs again once it has fixed what its turn found (a conflict with main, a red check): the lease goes to the next in line, and the place this turn was granted from is parked in --token-file, held for hours while holding up nobody, for the next run to take back")
     .option("--note <text>", "A line left on this place in line, and on the lease once held, that `cast repo leases` shows (a landing's branch and commit)")
     .option("--strict", "End the command (SIGTERM) if the lease is lost while it runs")

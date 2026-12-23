@@ -15,6 +15,7 @@ import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { Maximize2, Square } from "lucide-react";
 import { stopRecording } from "../../lib/calls/recorder";
+import { HUDDLE_UNTOLD } from "../../lib/calls/recordingAsk";
 import { useRecorderLevelVar, useRecorderStatus } from "../../hooks/useRecorder";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { formatCallTime } from "@codecast/shared/entities";
@@ -88,6 +89,7 @@ export function RecordingPill() {
             {status.error ?? "listening — words appear as people speak"}
           </div>
         )}
+        {status.untold && <div className="rec-pill-untold">{HUDDLE_UNTOLD}</div>}
       </div>
       {status.transcriptId && (
         <button

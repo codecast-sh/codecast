@@ -45,6 +45,7 @@ import {
   type MeetingOffer,
 } from "../../lib/desktopMeetings";
 import { getRecorderStatus, stopRecording } from "../../lib/calls/recorder";
+import { HUDDLE_UNTOLD } from "../../lib/calls/recordingAsk";
 import {
   useRecorderLevelVar,
   useRecorderStatus,
@@ -210,7 +211,7 @@ function RecordingFace({
     </>
   );
 
-  if (!expanded) {
+  if (!expanded && !status.untold) {
     return (
       <div className="rec-win" role="status">
         {header}
@@ -224,6 +225,7 @@ function RecordingFace({
       <div className="rec-win-tail">
         {last || status.error || "listening — words appear as people speak"}
       </div>
+      {status.untold && <p className="rec-win-error">{HUDDLE_UNTOLD}</p>}
     </div>
   );
 }

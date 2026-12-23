@@ -44,6 +44,21 @@ describe("channel huddle lifecycle", () => {
     expect((await call(getMyCalls, s.as("u2"))).incoming).toHaveLength(0);
   });
 
+  // ct-116786: a client that had not heard of the running huddle offered
+  // Start. The press lands in the same room, and must not buzz the channel.
+  test("a start in a channel whose huddle is running joins it and buzzes nobody", async () => {
+    const s = setup("public", 4);
+    await call(joinRoom, s.as("u1"), { room_key: "channel:channel", muted: false });
+    s.db._tables.call_members[0].joined_at -= 60_000;
+    await call(joinRoom, s.as("u0"), { room_key: "channel:channel", muted: false });
+    expect(s.db._tables.call_members.map((m: any) => `${m.user_id}@${m.room_key}`).sort()).toEqual(["u0@channel:channel", "u1@channel:channel"]);
+    expect((await s.ring()).results).toEqual([]);
+    expect(s.db._tables.call_invites ?? []).toHaveLength(0);
+    // The one who started it still buzzes.
+    await call(invite, s.as("u1"), { room_key: "channel:channel", ring_channel: true });
+    expect(s.db._tables.call_invites.map((i: any) => i.to_user).sort()).toEqual(["u2", "u3"]);
+  });
+
   test("private channels ring only current human members", async () => {
     const s = setup("private");
     s.db._tables.chat_channel_members.push({ _id: "old", channel_id: "channel", user_id: "outsider" });

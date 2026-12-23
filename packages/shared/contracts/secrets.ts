@@ -10,8 +10,8 @@
 
 import { isPublicSuffix, siteOf } from "./productView";
 import { GIVE_FOR_SESSION, type AccessSummary, type VaultRole } from "./secretAccess";
-import { ENV_NAME_RE, envNameProblem, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
-export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
+import { ENV_NAME_RE, envNameProblem, isMissingValue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
+export { SECRET_NAME_RE, ENV_NAME_RE, secretNameProblem, envNameIssue, envNameProblem, isMissingValue, type EnvNameIssue, SECRET_REDACTION_MAX, SECRET_REDACTION_MIN, isCredentialName, parseDotenv, parseDotenvLine } from "./secretRules";
 
 export const SECRET_KINDS = ["key", "login", "signin", "file"] as const;
 export type SecretKind = (typeof SECRET_KINDS)[number];
@@ -136,6 +136,7 @@ export function validatePayload<K extends SecretKind>(kind: K, raw: unknown): { 
   let payload: SecretPayload;
   if (kind === "key") {
     if (typeof raw.value !== "string" || !raw.value.trim()) return { error: "a key needs a value: paste it, or pipe it on stdin" };
+    if (isMissingValue(raw.value)) return { error: "that is the word a program writes when a value is missing, not a key: check the command or variable it came from" };
     if (raw.value.trim().length < SECRET_REDACTION_MIN) {
       return { error: `a key needs at least ${SECRET_REDACTION_MIN} characters: a shorter one cannot be redacted from transcripts without blanking ordinary text` };
     }
@@ -144,6 +145,7 @@ export function validatePayload<K extends SecretKind>(kind: K, raw: unknown): { 
     for (const k of ["username", "password", "totp_seed", "url"] as const) {
       if (!optStr(raw[k])) return { error: `a login's ${k} must be text` };
     }
+    if (typeof raw.password === "string" && isMissingValue(raw.password)) return { error: "that password is the word a program writes when a value is missing: check the command or variable it came from" };
     const login: LoginPayload = {};
     if (typeof raw.username === "string" && raw.username.trim()) login.username = raw.username.trim();
     if (typeof raw.password === "string" && raw.password) login.password = raw.password;
@@ -496,9 +498,10 @@ function redactionChunks(v: string): string[] {
  *  the pieces a command prints of it (filePieces), a multi-line key in those
  *  pieces too, a sign-in's session cookies (holdsSession) and the storage
  *  that may hold its token (storagePieces). A key or a file piece too long to
- *  match whole goes in as redactionChunks. Usernames and urls are not secret. */
+ *  match whole goes in as redactionChunks. Usernames and urls are not secret,
+ *  nor is the word a program writes for a missing value (isMissingValue). */
 /** Bump whenever redactionValuesOf would return different values for the same secret: it is part of the redaction feed's version, so every daemon refetches instead of keeping values the old rules produced. */
-export const REDACTION_RULES_VERSION = 3;
+export const REDACTION_RULES_VERSION = 4;
 
 export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): string[] {
   const out: string[] = [];
@@ -529,7 +532,7 @@ export function redactionValuesOf(kind: SecretKind, payload: SecretPayload): str
     for (const c of p.cookies) if (holdsSession(c)) push(c.value);
     for (const piece of storagePieces(p.local_storage)) push(piece);
   }
-  return [...new Set(out)];
+  return [...new Set(out)].filter((v) => !isMissingValue(v));
 }
 
 // ---------------------------------------------------------------------------

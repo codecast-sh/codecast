@@ -7,7 +7,7 @@
 // when a teammate is on codecast with them and a repo flows to the team, so
 // those come right after connecting a computer.
 
-import type { PermissionReadiness } from "./osPermissions";
+import { isPermissionActionable, permissionHint, type PermissionReadiness } from "./osPermissions";
 
 export type SetupStepKey =
   | "connect"
@@ -23,7 +23,8 @@ export type SetupStepKey =
 export type SetupStep = {
   key: SetupStepKey;
   label: string;
-  /** A glance-sized state for the row: "1 of 6 on", "just you". */
+  /** A glance-sized state for the row: "1 of 6 on", "just you". Only a step no
+   *  press here can finish says more: where to finish it. */
   state: string;
   done: boolean;
 };
@@ -85,7 +86,10 @@ export function setupSteps(f: SetupFacts): SetupStep[] {
     steps.push({
       key: "notifications",
       label: "Get notified when agents need you",
-      state: f.notifications === "granted" ? "On" : "Off",
+      // Blocked in a browser, no press can turn them on: the row carries the remedy.
+      state: f.notifications === "granted"
+        ? "On"
+        : (!isPermissionActionable(f.notifications) && permissionHint("notifications", f.notifications)) || "Off",
       done: f.notifications === "granted",
     });
   }

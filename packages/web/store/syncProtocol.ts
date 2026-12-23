@@ -3,6 +3,7 @@
 // scoped pruning) lives in the engine; this module injects the one codecast
 // specific: which fields treat a server-omitted value and a local null as the
 // same acknowledgement. The exported surface is unchanged.
+import { DECISION_ANSWER_FIELDS } from "./ackSettledLocks";
 import {
   applySyncTable as engineApplySyncTable,
   applySyncRecord as engineApplySyncRecord,
@@ -67,11 +68,21 @@ export function withClearedInboxStamps<T extends Record<string, unknown>>(doc: T
 // An owners or priority lock its write's acknowledgement marked (store settleAckedLocks)
 // retires on the first server value for its field after the ack: the value
 // lands. A row that does not carry the field leaves the lock to the next,
-// except an owners stamp a whole inbox row under the model (owners_model:
-// true) leaves out: the server omits a clear one, so the row says it is null.
-const OWNERS_ROW_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  sessions: ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id"],
-};
+// except where leaving it out says it is unset (omittedAsUnset).
+const OWNERS_ROW_FIELDS = ["owned_by_me", "implicit_owner", "org_role_id", "owner_session_id"];
+/** The fields a pushed row says are unset by leaving them out, and whether they are then spelled null. */
+function omittedAsUnset(tableName: string, row: Record<string, any>): { fields: readonly string[]; asNull: boolean } | null {
+  // Only an inbox row under the owners model spells its stamps: a feed whose
+  // rows carry no owners_model (a team, crawl or killed-shelf row) says
+  // nothing of them by leaving them out.
+  if (tableName === "sessions" && row.owners_model === true) return { fields: OWNERS_ROW_FIELDS, asNull: true };
+  // A decision is sent whole. A settled one lacks each answer field its answer
+  // does not use (a typed answer has no index, a dismissal has neither), so a
+  // late answer's locks go together and never leave half of it on the row. One
+  // still open says nothing of an answer it has not heard.
+  if (tableName === "sessionDecisions" && (row.status === "answered" || row.status === "dismissed" || row.status === "withdrawn")) return { fields: DECISION_ANSWER_FIELDS, asNull: false };
+  return null;
+}
 
 // Whether any acked lock may exist: set by each mark (noteAckedLock), cleared
 // by a scan that finds none, and unknown at load (locks persist), so a window
@@ -120,18 +131,16 @@ function releaseAckedRows<T extends Record<string, any>>(pending: Record<string,
   if (!hasAcked(pending, `${tableName}:`)) return { pending, rows };
   let out = pending;
   let outRows = rows;
-  const omittable = OWNERS_ROW_FIELDS[tableName] ?? [];
   rows.forEach((row, i) => {
     if (!row || row._id == null) return;
     const id = String(row._id);
     out = releaseAckedFields(out, tableName, id, Object.keys(row));
-    // Only an inbox row under the owners model spells its stamps: a feed whose
-    // rows carry no owners_model (a team, crawl or killed-shelf row) says
-    // nothing of them by leaving them out.
-    if (row.owners_model !== true) return;
-    const cleared = omittable.filter((f) => !(f in row) && (out[`${tableName}:${id}:${f}`] as { acked?: boolean } | undefined)?.acked);
+    const omitted = omittedAsUnset(tableName, row);
+    if (!omitted) return;
+    const cleared = omitted.fields.filter((f) => !(f in row) && (out[`${tableName}:${id}:${f}`] as { acked?: boolean } | undefined)?.acked);
     if (!cleared.length) return;
     out = releaseAckedFields(out, tableName, id, cleared);
+    if (!omitted.asNull) return;
     if (outRows === rows) outRows = [...rows];
     outRows[i] = { ...row, ...Object.fromEntries(cleared.map((f) => [f, null])) };
   });
