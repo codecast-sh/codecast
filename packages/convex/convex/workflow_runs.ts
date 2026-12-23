@@ -144,7 +144,7 @@ export async function settleRunTask(ctx: Ctx & { runMutation?: any }, run: any, 
   const unwatch = runStatus === "completed" && mergeLeft(run) && task.watch_until !== undefined ? { watch_from: undefined, watch_until: undefined } : null;
   if (!next) {
     if (unwatch && !isTerminalTaskStatus(task.status)) await patchTask(ctx, task, { ...unwatch, updated_at: now });
-    if (runStatus === "completed") await closeApprovedLanded(ctx, task._id, run.user_id, now);
+    if (runStatus === "completed") await closeApprovedLanded(ctx, task._id, run.user_id, run.created_at, now);
   } else {
     const end = lineRunOutcome(run);
     await moveTaskStatus(ctx, task, next, { actorUserId: run.user_id, now, runEnd: { ...run, status: runStatus }, ...(next === "done" && end ? { closedAt: end.at } : {}), ...(unwatch ? { extra: unwatch } : {}) });
