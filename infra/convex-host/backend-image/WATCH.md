@@ -1,5 +1,8 @@
 # Watching the switch
 
+**Nobody restarts or changes this server without telling the Infra lead and the Head of
+Infrastructure first** (Head of Infrastructure, 2026-12-23).
+
 For whoever watches `switch.sh` change the production backend. Codecast is down
 while it works, so nothing here needs codecast: save this file on the machine you
 watch from, `readings.sh` beside it, and have a plain terminal open there before `go`.
@@ -9,6 +12,10 @@ versions faster (ct-117591). They go in just before `go`, below.
 
 ## Before
 
+The day before, at 4:40 PM ET, take three `load` readings (below) five minutes apart and
+write down their average. It is the usual level for the peak after the switch, and cannot be
+taken later.
+
 All of these from the watching machine, which holds the host's ssh key:
 
 ```bash
@@ -16,6 +23,10 @@ ssh convex-prod 'systemctl show docker -p ActiveEnterTimestamp; docker inspect -
 ssh convex-prod 'sudo bash switch.sh check codecast/convex-backend:157eb19-p1'   # must end READY, with no DRIFT line
 ssh convex-prod 'sudo bash -s backup' < readings.sh   # must end BACKUP OK, for today's or yesterday's date
 ```
+
+A DRIFT line here means something else changed since the backend started, and there is
+no `go` until someone knows what. `check` names changed environment values only, so once
+the two settings are in, any other kind of change would go unnamed.
 
 On 2026-12-23 the backend's start time was 2026-12-22T23:04:32Z, with a memory limit of
 256 GiB. A later start means someone restarted it: ask the Head of Infrastructure first.
@@ -26,10 +37,6 @@ come back. The first line must say `completed`:
 ```bash
 aws ec2 describe-snapshots --region us-east-1 --owner-ids self --filters Name=volume-id,Values=vol-00fc743a09f9540e7 --query 'reverse(sort_by(Snapshots,&StartTime))[:3].[StartTime,State]' --output text
 ```
-
-A DRIFT line here means something else changed since the backend started, and there is
-no `go` until someone knows what. `check` names changed environment values only, so once
-the two settings are in, any other kind of change would go unnamed.
 
 In the hour before `go`, take three readings ten minutes apart and write them down.
 Their average is the usual level that the limits below are measured against:
@@ -62,8 +69,9 @@ imsg send <Ashot's number> "Test before the codecast restart. Did this ring? Ple
 The text goes out from Ashot's own account, so it may arrive without a sound: the
 reply has to say that it rang. Without that reply there is no `go` tonight.
 
-Stop if either start time is not the one you expect, `check` ends REFUSED, the dry
-run says anything else, or one of those is missing.
+Stop if either start time is not the one you expect, `check` ends REFUSED or prints a DRIFT
+line, the backup check does not end BACKUP OK, no snapshot from the last day is `completed`,
+the Infra lead has not said go, the dry run says anything else, or one of those is missing.
 
 Open the watch in one terminal and leave it. It reconnects by itself:
 
@@ -98,7 +106,7 @@ ssh convex-prod 'sudo sed -i "/^DOCUMENT_RETENTION_RATE_LIMIT=1024$/d;/^DOCUMENT
 
 | Line | Meaning | You |
 |---|---|---|
-| `DONE` | the new image serves and passed every check | nothing |
+| `DONE` | the new image serves and passed every check | the readings under After DONE |
 | `REFUSED` | nothing was stopped | take the settings out, read the reason, try another night |
 | `UNDONE` | the old image serves again, with the faster clean-up on | watch the load, as after DONE |
 | `… left alone, but a person should look at that check` | the old image serves, one check fails | look, but do not restart |
@@ -121,18 +129,21 @@ ssh convex-prod 'date -u +%T; docker stats --no-stream --format "{{.Name}} {{.Me
 
 The old version held 121 of its 256 GiB on 2026-12-23, 17.5 hours after its start, and the
 one before it reached 183 in a week. A new one starts far lower. Above 175 GiB, tell the
-Head of Infrastructure, who decides. Above 230 GiB, go back, as below: at the limit the
-kernel kills it.
+Head of Infrastructure, who decides. Above 230 GiB for 5 minutes, go back without asking,
+as below: at the limit the kernel kills it.
 
 ### The load on Postgres
 
 Take the `load` reading every 5 minutes for the first hour, but not between 09:00Z
 and about 11:45Z, when the nightly backup runs and slows everything by itself. Read again at the next 4:40 PM ET,
-against a reading from the same time the day before. Go back when either of these holds in
+against the average from the day before. Go back when either of these holds in
 every reading for 10 minutes:
 
 - `query` is twice the usual level,
 - `server CPU` is above 80%.
+
+A line that says `no reading` counts as over the limit: the backend was too slow to answer.
+Take the next one a minute later. Leave such a line out of a usual level.
 
 `clean-up` should be above `new rows`. If it is not, the settings do too little; that is no
 reason to go back.
@@ -160,7 +171,8 @@ ssh convex-prod 'sudo ACCEPT_DRIFT=1 bash switch.sh go codecast/convex-backend:b
 ```
 
 Its DRIFT line reads `no environment value`, because `check` does not name a setting that
-was removed. Ask the Head of Infrastructure before this one. What the clean-up has deleted
+was removed. The Head of Infrastructure allowed ACCEPT_DRIFT here for removing those two
+names only. What the clean-up has deleted
 stays deleted: only versions already replaced for more than 5 days.
 
 ## STILL DOWN, or STUCK

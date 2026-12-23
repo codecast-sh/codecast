@@ -4,32 +4,30 @@
 #   ssh convex-prod 'sudo bash -s load' < readings.sh     one line of averages over a minute (WATCH.md holds the limits)
 #   ssh convex-prod 'sudo bash -s backup' < readings.sh   ends BACKUP OK when the newest one is complete and opens
 set -uo pipefail
-SECS=${SECS:-60}
+SECS=${SECS:-60} METRICS=${METRICS:-http://127.0.0.1:3210/metrics}
 
 counters() {
-  local pg disk
+  local pg disk metrics
+  metrics=$(curl -sf -m 10 "$METRICS") && [[ $metrics == *document_retention_scanned* ]] || return 1 # never zeros: they would look like a quick backend
   pg=$(docker ps -q --no-trunc --filter name=^postgres$)
   disk=$(lsblk -no MAJ:MIN "$(findmnt -no SOURCE /srv)" | tr -d ' ' | head -1)
   awk '/^cpu /{print "idle", $5+$6; print "all", $2+$3+$4+$5+$6+$7+$8+$9}' /proc/stat
   awk '/^usage_usec/{print "pg", $2}' "/sys/fs/cgroup/system.slice/docker-$pg.scope/cpu.stat"
   awk -v d="$disk" '$1":"$2==d{print "wr", $10*512; print "wrms", $11; print "wrn", $8}' /proc/diskstats
   # every series of a name added up; the names carry the backend's own prefix
-  curl -s -m 10 "$M" | awk '!/^#/{k=$1; sub(/\{.*/,"",k); sub(/^convex_local_backend_/,"",k); s[k]+=$NF} END{
+  awk '!/^#/{k=$1; sub(/\{.*/,"",k); sub(/^convex_local_backend_/,"",k); s[k]+=$NF} END{
     print "qs", s["postgres_query_index_sql_execute_seconds_sum"]+0; print "qn", s["postgres_query_index_sql_execute_seconds_count"]+0
-    print "scan", s["document_retention_scanned_document_total"]+0; print "write", s["index_retention_scanned_document_total"]+0}' OFMT=%.6f CONVFMT=%.6f
+    print "scan", s["document_retention_scanned_document_total"]+0; print "write", s["index_retention_scanned_document_total"]+0}' OFMT=%.6f CONVFMT=%.6f <<<"$metrics"
 }
 
 load() {
-  M= # no grep -q here: it leaves early, curl then fails, and pipefail makes that a no
-  for p in $(ss -ltnH | awk '{print $4}' | sed 's/.*://' | sort -un); do
-    curl -s -m 3 "http://127.0.0.1:$p/metrics" 2>/dev/null | grep document_retention >/dev/null && M=http://127.0.0.1:$p/metrics && break
-  done
-  [ "$M" ] || { echo "no metrics port answers"; exit 1; }
-  local a b; a=$(counters); sleep "$SECS"; b=$(counters)
+  local a b
+  a=$(counters) && sleep "$SECS" && b=$(counters) || { echo "$(date -u +%H:%MZ) no reading: /metrics did not answer"; exit 1; }
   { sed 's/^/a /' <<<"$a"; sed 's/^/b /' <<<"$b"; } | awk -v t="$SECS" -v at="$(date -u +%H:%MZ)" '
     $1=="a"{a[$2]=$3} $1=="b"{d[$2]=$3-a[$2]}
     function per(x,y){return y>0?x/y:0}
-    END{printf "%s query %.2f ms (%d/s) | server CPU %.0f%% | Postgres %.1f cores | /srv writes %.0f MB/s, %.2f ms each | clean-up %d/s, new rows %d/s\n",
+    END{if (d["qn"]<0) {print at, "no reading: the backend restarted meanwhile"; exit 1}
+      printf "%s query %.2f ms (%d/s) | server CPU %.0f%% | Postgres %.1f cores | /srv writes %.0f MB/s, %.2f ms each | clean-up %d/s, new rows %d/s\n",
       at, 1000*per(d["qs"],d["qn"]), d["qn"]/t, 100*(1-per(d["idle"],d["all"])), d["pg"]/1e6/t, d["wr"]/1e6/t, per(d["wrms"],d["wrn"]), d["scan"]/t, d["write"]/t}'
 }
 
@@ -56,4 +54,4 @@ echo "BACKUP OK: $(grep -c 'TABLE DATA' /tmp/toc) tables listed, $rows rows unpa
 E
 }
 
-case ${1:-} in load | backup) "$1" ;; *) sed -n '2,6p' "$0"; exit 2 ;; esac
+case ${1:-} in load | backup) "$1" ;; *) echo 'say load or backup'; exit 2 ;; esac
