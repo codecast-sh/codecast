@@ -9,8 +9,8 @@ export type PreviewFailure = { message: string; code: "encrypted" | "too-large" 
 type Translate = (message: string, values?: Record<string, string>) => string;
 
 /** What a failed preview says, by what went wrong. `noun` is what a protected file is called. */
-export function failureText(t: Translate, { code, limitBytes }: Pick<PreviewFailure, "code" | "limitBytes">, noun: "workbook" | "document" = "workbook"): string {
-  if (code === "encrypted") return noun === "document" ? t("This document is password protected") : t("This workbook is password protected");
+export function failureText(t: Translate, { code, limitBytes }: Pick<PreviewFailure, "code" | "limitBytes">, noun: "workbook" | "document" | "presentation" = "workbook"): string {
+  if (code === "encrypted") return noun === "document" ? t("This document is password protected") : noun === "presentation" ? t("This presentation is password protected") : t("This workbook is password protected");
   if (code === "too-large") return limitBytes ? t("Too large to preview (over {size})", { size: formatFileSize(limitBytes) }) : t("Too large to preview");
   if (code === "timeout") return t("Took too long to open");
   if (code === "download") return t("Couldn't load this file");

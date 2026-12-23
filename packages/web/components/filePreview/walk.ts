@@ -30,3 +30,9 @@ export function intAttr(v: string | undefined, min: number, max: number, fallbac
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.trunc(n))) : fallback;
 }
+
+/** Steps to the root element of a part, named as the reader spells it; false when the part has none of that name. */
+export function openRoot(sc: Scanner, name: string): boolean {
+  while (sc.next()) if (sc.type === 1 && sc.name === name) return true;
+  return false;
+}

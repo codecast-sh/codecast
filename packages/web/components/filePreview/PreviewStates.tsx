@@ -17,7 +17,7 @@ export function PreviewLoading() {
 
 export function PreviewFailed({ failure, noun, actions, custom, onRetry }: {
   failure: PreviewFailure;
-  noun: "workbook" | "document";
+  noun: "workbook" | "document" | "presentation";
   /** Beside the message: Download. */
   actions?: ReactNode;
   /** Draws the failure in the caller's own style. */
