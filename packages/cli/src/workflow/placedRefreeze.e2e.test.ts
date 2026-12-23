@@ -195,6 +195,24 @@ describe("a placed run's refreeze", () => {
       expect([w.onBox(), readFrozenChange(w.runDir)?.tip]).toEqual([change.tip, change.tip]);
     }, 180_000);
 
+    for (const pushed of [true, false]) {
+      for (const committed of [true, false]) {
+        test(`an edit to a line main changed, ${committed ? "committed" : "left uncommitted"} on a rebase ${pushed ? "" : "never "}pushed, goes on a fix cut on that main`, async () => {
+          const w = await rebasedWorld(`cut${Number(pushed)}${Number(committed)}`);
+          if (pushed) git(w.tree, "push", "-q", "--force", "origin", `HEAD:refs/heads/${w.branch}`);
+          write(w.tree, "m.txt", "suits the new main\n");
+          if (committed) git(w.tree, "commit", "-qam", "adapt");
+          git(w.laptop, "pull", "-q", "--autostash", "--rebase", "origin", "main");
+          w.edit("a.txt", "one\nfixed\nthree\n");
+          const fix = await w.sendBack();
+          expect(git(w.laptop, "show", `${fix}:m.txt`)).toBe("moved");
+          const { change } = await refreezeSessionChange(w.box, w.runDir, w.tree);
+          expect(git(w.box, "rev-parse", `${change.tip}^`)).toBe(fix);
+          expect(["a.txt", "m.txt"].map(w.read)).toEqual(["one\nfixed\nthree\n", "suits the new main\n"]);
+        }, 180_000);
+      }
+    }
+
     describe("and pushed", () => {
       /** The run's rebase is on origin's branch too, as the PR and Merge stations push it. `m.txt` is what main moved. */
       async function pushedWorld(name: string) {
@@ -232,6 +250,26 @@ describe("a placed run's refreeze", () => {
           const { change } = await refreezeSessionChange(w.box, w.runDir, w.tree);
           expect(git(w.box, "rev-parse", `${change.tip}^`)).toBe(fix);
           expect(["a.txt", "m.txt"].map(w.read)).toEqual(["one\nfixed\nthree\n", "suits the new main\n"]);
+        }, 180_000);
+      }
+
+      for (const how of ["dropped", "amended"]) {
+        test(`a pushed commit ${how} by a force-push from elsewhere is taken as origin has it now`, async () => {
+          const w = await pushedWorld(`push${how}`);
+          write(w.tree, "b.txt", "v1\n");
+          git(w.tree, "commit", "-qam", "b v1");
+          git(w.tree, "push", "-q", "origin", `HEAD:refs/heads/${w.branch}`);
+          write(w.tree, "c.txt", "left in the worktree\n");
+          const there = path.join(sandbox, `push${how}-elsewhere`);
+          git(w.laptop, "fetch", "-q", "origin", w.branch);
+          git(w.laptop, "worktree", "add", "-q", "--detach", there, "FETCH_HEAD^");
+          write(there, "a.txt", "one\nfixed\nthree\n");
+          if (how === "amended") write(there, "b.txt", "v2\n");
+          git(there, "commit", "-qam", "rewritten");
+          git(there, "push", "-q", "--force", "origin", `HEAD:refs/heads/${w.branch}`);
+          const { change } = await refreezeSessionChange(w.box, w.runDir, w.tree);
+          expect(git(w.box, "rev-parse", `${change.tip}^`)).toBe(git(there, "rev-parse", "HEAD"));
+          expect(["a.txt", "b.txt", "c.txt"].map(w.read)).toEqual(["one\nfixed\nthree\n", how === "amended" ? "v2\n" : "base\n", "left in the worktree\n"]);
         }, 180_000);
       }
 
