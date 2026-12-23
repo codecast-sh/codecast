@@ -8467,6 +8467,11 @@ export default defineSchema({
       graph_hash: v.string(),
       nodes: v.array(v.object({ id: v.string(), h: v.string() })),
     })),
+    // The repository a library flow belongs to (`github.com/owner/name`, shared flowRepositoryOf), as its save's checkout
+    // named it: its runs start only on machines offering that checkout, whatever folder their role sits in
+    // (lib/flowRoute.flowRepository). Beside `origin`, which a save rewrites whole: a save that names no repository
+    // leaves this one. Unset: its runs go where their role's session sits.
+    repository: v.optional(v.string()),
     // A line version's scenario (the graph's `serves`): the finding sources
     // whose problems it runs. workflows.lineRouteFor picks by them when a
     // line run starts on a problem; written only by a push from a file.
