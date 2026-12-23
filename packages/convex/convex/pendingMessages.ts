@@ -51,6 +51,7 @@ import { workspaceHasFeature } from "./lib/teamFeatureGuard";
 import { countersFor } from "./lib/orgCaps";
 import { liveRolesByHandle } from "./lib/orgAccess";
 import { cancelRows, claimView, isUnconfirmedRow, SEND_HISTORY_READ_LIMIT, sendRef, sendRowsInto, sendStatusRow, stampClaim, type ClaimUse, type SendCancelOutcome, type SendStatusRow } from "./lib/sendRows";
+import { utf8ByteLength } from "./lib/expoPushMessage";
 import { byQueueOrder, headOfEachQueue, isControlMessage, isWaitingInQueue, queueAtBefore, queueOrder } from "./lib/sessionQueue";
 export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
@@ -1878,10 +1879,11 @@ export const getPendingMessages = query({
   },
 });
 
-// Convex fails a query that reads 16 MiB, and a failed read here leaves a device with no messages at all. One row past
-// this limit (a document holds at most 1 MiB) still fits under that.
-const DELIVERABLE_READ_BYTES = 14.5 * 1024 * 1024;
-const pendingReadBytes = (row: any): number => 512 + (row.content?.length ?? 0) + (row.typed_text?.length ?? 0) + (row.delivery_hold_screen?.length ?? 0);
+// Convex fails a query that reads 16 MiB, and a failed read here leaves a device with no messages at all. The last row
+// read may pass this limit by its own size, at most the 1 MiB a document holds. Each document counts as its JSON in
+// UTF-8, which is no smaller than what Convex charges for it.
+const DELIVERABLE_READ_BYTES = 14.75 * 1024 * 1024;
+const readBytes = (doc: unknown): number => doc ? utf8ByteLength(JSON.stringify(doc)) : 0;
 
 // The set of pending messages THIS daemon should deliver: every still-pending row whose target
 // conversation this user owns and this device may serve.
@@ -1960,8 +1962,7 @@ export async function collectDeliverableForOwner(
   // front (queue_at), queued before the device stamp, or queued for a device the session has left. Each session asks for
   // a row ahead of the first moved and the first unmoved row it already has, so one that has its front reads nothing.
   let bytes = 0;
-  const spend = (doc: any) => { bytes += pendingReadBytes(doc); };
-  [...reads.flat(), ...recentHuman, ...spread].forEach(spend);
+  for (const doc of [...reads.flat(), ...recentHuman, ...spread, ...await Promise.all(conversations.values())]) bytes += readBytes(doc);
   const sessions = new Map<string, { any: any; moved?: any; unmoved?: any }>();
   for (const m of owned) {
     const id = String(m.conversation_id);
@@ -1984,7 +1985,7 @@ export async function collectDeliverableForOwner(
         return unmoved ? ahead.lt("created_at", unmoved.created_at) : ahead;
       }).first();
       if (!row) continue;
-      spend(row);
+      bytes += readBytes(row);
       if (seen.has(String(row._id)) || !canSee(row, conversation, ownerUserId, deviceId)) continue;
       owned.push({ ...row, conversation_agent_type: any.conversation_agent_type, ...sameProfileStamps(any) });
     }
