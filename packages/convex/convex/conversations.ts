@@ -96,8 +96,8 @@ import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
-import { ownerPinOverlay, poolMasksOnce } from "./lib/poolLogins";
-import { emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
+import { ownerPinOverlay, poolMasks, poolMasksOnce, readsSessionAccount } from "./lib/poolLogins";
+import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
@@ -129,6 +129,7 @@ import { sharingRulesFor } from "./lib/sharingRules";
 export { attachSenderIdentities, conversationAuthorForAccess };
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
 import { activeTeamMembershipFor, canAccessConversation, isExpiredTemporary, rememberSessionId } from "./lib/access";
+import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { placement as linkPlacement } from "./lib/repoLinkPlacement";
 import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
@@ -2104,7 +2105,7 @@ export const getConversation = query({
 
     return sanitizeConvexObjectKeys({
       ...conversationForAccess(conversation, accessLevel, authUserId),
-      ...(await ownerPinOverlay(ctx, conversation, authUserId)),
+      ...(await ownerPinOverlay(ctx, conversation, authUserId, accessLevel, user)),
       ...(await publicPreviewFields(ctx, conversation, accessLevel)),
       title,
       messages: sortedMessages,
@@ -2254,6 +2255,9 @@ export const getProjectInfo = query({
     const repo = conv.git_remote_url
       ? null
       : await recordedRepoForFolder(ctx, conv.user_id, conv.git_root ?? conv.project_path ?? null);
+    // Its person reads the account as the machine stores it (a resume re-sources the token from it), anyone else who may read the session only the label they may read.
+    const ccAccountForReader = conv.user_id === userId ? conv.cc_account ?? null
+      : readsSessionAccount(userId, conv.user_id, emailHidden((await ctx.db.get(conv.user_id)) as any)) ? (conv.cc_account ? (await poolMasks(ctx, userId)).account(conv.cc_account) : null) : undefined;
     return {
       project_path: conv.project_path ?? null,
       git_root: conv.git_root ?? repo?.git_root ?? null,
@@ -2263,8 +2267,8 @@ export const getProjectInfo = query({
       // conversation row is the only durable record.
       effort: conv.effort ?? null,
       // Same for the Claude account: a resume re-sources its token file, else it hops to the keychain.
-      // The profile is often named for the login's address: only the session's own person gets it.
-      ...(conv.user_id === userId ? { cc_account: conv.cc_account ?? null } : {}),
+      // The profile is often named for the login's address: the session's own person gets it, and anyone else while that person hides nothing.
+      ...(ccAccountForReader !== undefined ? { cc_account: ccAccountForReader } : {}),
       // The owner's machine-local profile: a teammate who can read the session never gets it.
       ...(conv.user_id === userId ? { claude_profile: conv.claude_profile, claude_profile_model: conv.claude_profile_model, codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model, opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model } : {}),
       cc_account_auto: conv.cc_account_auto === true, // the machine's pin, not a person's: yields when spent (chooseLaunchAccount)
@@ -2630,7 +2634,7 @@ export const getConversationWithMeta = query({
     const {
       available_skills: _convSkills,
       ...conversationLight
-    } = { ...conversationForAccess(conversation, access, authUserId), ...(await ownerPinOverlay(ctx, conversation, authUserId)), ...(await publicPreviewFields(ctx, conversation, access)) };
+    } = { ...conversationForAccess(conversation, access, authUserId), ...(await ownerPinOverlay(ctx, conversation, authUserId, access, user)), ...(await publicPreviewFields(ctx, conversation, access)) };
     if (args.strip_volatile) {
       for (const k of ["updated_at", "message_count", "last_message_at", "last_metrics_at", "last_active_at", "last_heartbeat"]) {
         delete (conversationLight as any)[k];
@@ -3094,7 +3098,7 @@ export const listConversations = query({
           feedFilter?.getVisibilityFor(c),
           args.filter === "team"
         );
-        let authorName = conversationUser ? await namer.name(conversationUser) : "Unknown";
+        let authorName = conversationUser ? await beforeOrNamed(namer, conversationUser, (conversationUser as any).name || (conversationUser as any).email?.split("@")[0] || "Unknown") : "Unknown";
         let authorAvatar = (conversationUser as any)?.image || (conversationUser as any)?.github_avatar_url || null;
         // An anchor renders under its bot identity even on the host's own row.
         const acting = await resolveActingAuthor(ctx, c);
@@ -3682,7 +3686,7 @@ export const getConversationPublic = query({
       access_level: accessLevel,
       conversation: {
         ...conversationForAccess(conversation, accessLevel, authUserId),
-        ...(await ownerPinOverlay(ctx, conversation, authUserId)),
+        ...(await ownerPinOverlay(ctx, conversation, authUserId, accessLevel, user)),
         ...(await publicPreviewFields(ctx, conversation, accessLevel)),
         title,
         messages: sortedMessages,
@@ -3738,7 +3742,7 @@ export async function performListRecentSessions(ctx: { db: QueryCtx["db"] }, use
     const namer = personNamer(ctx, userId);
     for (const u of memberUsers) {
       if (u) authorById.set(u._id.toString(), {
-        name: await namer.name(u),
+        name: await beforeOrNamed(namer, u, (u as any).name || (u as any).email?.split("@")[0] || "Unknown"),
         avatar: (u as any).image || (u as any).github_avatar_url || null,
       });
     }
@@ -4711,7 +4715,7 @@ export const searchForCLI = query({
         origin: originMatch(searchableAs(scope, conv), terms),
         // Worker sessions that matched and are folded into this row.
         ...(hit.workers ? { workers: hit.workers } : {}),
-        user: !isOwnConv && owner ? { name: await namer.name(owner), email: await namer.address(owner) } : undefined,
+        user: !isOwnConv && owner ? { name: emailHidden(owner) ? await namer.name(owner) : owner.name || null, email: await namer.address(owner) } : undefined,
         ...(scope.contentVisible(conv) && conv.recent_files && conv.recent_files.length > 0 ? { recent_files: conv.recent_files } : {}),
         ...((conv as any).worktree_name &&
         (conv as any).worktree_status !== "merged" &&
@@ -7063,7 +7067,7 @@ export const getMessageFeed = query({
       args.filter !== "team" ||
       (scopeTeamId ? String(conv.team_id ?? "") === String(scopeTeamId) : !conv.team_id);
 
-    const ownAuthor = personNameFor(user, { userId });
+    const ownAuthor = emailHidden(user) ? personNameFor(user, { userId }) : user.name || user.email?.split("@")[0] || "Unknown";
     const namer = personNamer(ctx, userId);
     const ownConvs = await ctx.db
       .query("conversations")
@@ -7081,7 +7085,7 @@ export const getMessageFeed = query({
         if (String(member.user_id) === String(userId)) continue;
         if (currentMembershipVisibility(member) === "hidden") continue;
         const memberUser = await ctx.db.get(member.user_id);
-        const memberAuthor = memberUser ? await namer.name(memberUser) : "Unknown";
+        const memberAuthor = memberUser ? await beforeOrNamed(namer, memberUser, memberUser.name || memberUser.email?.split("@")[0] || "Unknown") : "Unknown";
         const memberConvs = await ctx.db
           .query("conversations")
           .withIndex("by_team_user_updated", (q) =>
@@ -7658,7 +7662,7 @@ export const feedForCLI = query({
         const ownerDoc =
           teamUserMap.get(sessionOwnerId) ||
           (sessionOwnerId === authUserId.toString() ? user : await ctx.db.get((conv as any).owner_user_id as Id<"users">));
-        if (ownerDoc) sessionOwner = { name: await namer.name(ownerDoc), email: await namer.address(ownerDoc) };
+        if (ownerDoc) sessionOwner = { name: emailHidden(ownerDoc) ? await namer.name(ownerDoc) : ownerDoc.name || null, email: await namer.address(ownerDoc) };
       }
 
       results.push({
@@ -7674,7 +7678,7 @@ export const feedForCLI = query({
         is_pinned: !!conv.inbox_pinned_at,
         thread_state_status: conv.thread_state_status ?? null,
         start_queued: conv.start_queue_key != null,
-        user: !isOwnConv && owner ? { name: await namer.name(owner), email: await namer.address(owner) } : undefined,
+        user: !isOwnConv && owner ? { name: emailHidden(owner) ? await namer.name(owner) : owner.name || null, email: await namer.address(owner) } : undefined,
         ...(sessionOwner ? { owner: sessionOwner } : {}),
         ...(sessionOwnerId === authUserId.toString() ? { owned_by_me: true } : {}),
         // With a tail present the head shrinks to the goal + first reply; a
@@ -8621,7 +8625,7 @@ export async function stampInboxViewerFields(
   if (conv.codex_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model ?? null });
   if (conv.opencode_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model ?? null });
   // The Claude account a session is pinned to (its setup-token) and the Codex account its process is signed in as (null when it never recorded one, which is not the machine's current login). A profile is often named for the login's address, so only the session's own person gets them, and the others only when that person hides none (a pooled copy reads as this viewer may read it). Explicitly null so a cleared pin clears in an open tab.
-  if (own || (author && !emailHidden(author))) Object.assign(row, { cc_account: conv.cc_account ? (await poolMasksOnce(getDoc, viewerId)).account(conv.cc_account) : null, codex_account: conv.codex_account ?? null });
+  if (readsSessionAccount(viewerId, conv.user_id, !own && (!author || emailHidden(author)))) Object.assign(row, { cc_account: conv.cc_account ? (await poolMasksOnce(getDoc, viewerId)).account(conv.cc_account) : null, codex_account: conv.codex_account ?? null });
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;
@@ -12201,8 +12205,9 @@ const RETIRE_BUSY_STATUSES = new Set(["working", "thinking", "compacting", "star
  * Why a session must not be retired now, or null when nothing would be lost. The run read the session settled and
  * found no other work of its own, but that read is old by the time it asks, and it only sees the inbox row. A kill
  * also cancels every trigger bound to the session, drops its queued messages and tears down its nested children.
+ * `askingRun` is the run retiring it at its own end, still running as it asks: any other live run keeps the session.
  */
-export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessageCount: number, now: number): Promise<string | null> {
+export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessageCount: number, now: number, askingRun?: Id<"workflow_runs">): Promise<string | null> {
   if (conv.inbox_killed_at) return "it is already stopped";
   // A pin is a person keeping it in their inbox: theirs to end, not the run's.
   if (conv.inbox_pinned_at) return "a person pinned it";
@@ -12211,6 +12216,7 @@ export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessage
     .filter((m: any) => now - (m.last_heartbeat ?? 0) < HEARTBEAT_ALIVE_MS);
   const held = await queuedOrArmed(ctx, conv._id);
   if (held) return `${held} for it`;
+  if (await usedByAnotherRun(ctx, conv._id, askingRun)) return "another run still uses it";
   if ((await liveAgent(conv._id)).some((m: any) => RETIRE_BUSY_STATUSES.has(m.agent_status ?? ""))) return "it is working";
   // The kill cascades to its nested sessions, live or not, and takes their queued messages and triggers with them.
   const [subs, spawned] = await Promise.all([
@@ -12225,6 +12231,18 @@ export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessage
     if (childHeld) return `${childHeld} for its nested session ${name}`;
   }
   return null;
+}
+
+/** Whether a live run beside `askingRun` was started by this session or carries its change: it sends its findings, gates and end here. */
+async function usedByAnotherRun(ctx: { db: any }, id: Id<"conversations">, askingRun?: Id<"workflow_runs">): Promise<boolean> {
+  for (const [index, field] of [["by_spawner_status", "spawner_conversation_id"], ["by_subject_status", "subject_conversation_id"]]) {
+    for (const status of LIVE_RUN_STATUSES) {
+      // Two at most: one of them may be the run that asks.
+      const runs = await ctx.db.query("workflow_runs").withIndex(index, (q: any) => q.eq(field, id).eq("status", status)).take(2);
+      if (runs.some((r: any) => r._id !== askingRun)) return true;
+    }
+  }
+  return false;
 }
 
 /** What a kill of this conversation would drop: a queued message, or an armed trigger. */
@@ -12245,6 +12263,8 @@ export const cliRetireSession = mutation({
     session: v.string(),
     // The transcript length the run read the session settled at: any later message means it moved since.
     expected_message_count: v.number(),
+    // The run that asks, at its end. A CLI from before this names none, so its own run reads as another and the session stays.
+    run_id: v.optional(v.id("workflow_runs")),
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -12256,7 +12276,7 @@ export const cliRetireSession = mutation({
     );
     if (!conv) throw new Error(`No session found for "${args.session}" (you can only retire sessions you run or own)`);
     const shortId = conv.short_id ?? conv._id.toString().slice(0, 7);
-    const reason = await retireRefusal(ctx, conv, args.expected_message_count, Date.now());
+    const reason = await retireRefusal(ctx, conv, args.expected_message_count, Date.now(), args.run_id);
     if (reason) return { retired: false as const, short_id: shortId, reason };
     const patch = { inbox_dismissed_at: Date.now() };
     await ctx.db.patch(conv._id, patch);

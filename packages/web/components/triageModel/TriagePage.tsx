@@ -6,6 +6,7 @@ import { useCallback, useMemo, useRef, useState, type MouseEvent as ReactMouseEv
 import { ChevronDown } from "lucide-react";
 import { TRIAGE_ASKS, triageSectionOf, triageTally, type TriageSection } from "@codecast/shared/contracts/triage";
 import {
+  reviveStampsOf,
   placeInboxRows,
   resolveShowOld,
   sessionsWakeSig,
@@ -75,7 +76,7 @@ function TriageInbox() {
     (st) => st.currentUser?._id?.toString?.() ?? null,
     (st) => teamInboxIdsOf(st),
     (st) => st.pendingSessionCreates,
-    (st) => st.blockedReviveRequestedAt,
+    (st) => reviveStampsOf(st),
     (st) => st.sessionDecisions,
     (st) => st.killedShelf,
   ]);
@@ -89,7 +90,7 @@ function TriageInbox() {
   const placed = useMemo(
     () => placeInboxRows(s, { scope, now }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the signatures are the deps (FleetBoard's pattern)
-    [sessionsWakeSig(s.sessions), scope, now, teamInboxIdsOf(s), s.sessionsWithQueuedMessages, pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, s.blockedReviveRequestedAt, s.sessionDecisions, s.killedShelf],
+    [sessionsWakeSig(s.sessions), scope, now, teamInboxIdsOf(s), s.sessionsWithQueuedMessages, pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, reviveStampsOf(s), s.sessionDecisions, s.killedShelf],
   );
   const unread = useMemo(
     () => sessionUnreadMap(s),

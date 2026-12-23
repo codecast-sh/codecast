@@ -117,6 +117,12 @@ export function publicPersonName(u: PersonRow): string | null {
   return u?.name?.trim() || u?.github_username || null;
 }
 
+/** What a page showed before the setting existed (`before`) for a person who hides nothing: their name, or a part of their
+ *  address when this reader may read it. Else the name the namer gives. */
+export async function beforeOrNamed(namer: Namer, person: PersonRow, before: string | null | undefined): Promise<string> {
+  return person && !emailHidden(person) && before && (before === person.name || (await namer.address(person)) != null) ? before : namer.name(person);
+}
+
 async function membershipOf(ctx: { db: any }, userId: { toString(): string }, teamId: unknown) {
   return ctx.db
     .query("team_memberships")

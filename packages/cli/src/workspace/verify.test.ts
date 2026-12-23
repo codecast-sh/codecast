@@ -173,10 +173,37 @@ describe("codecast's change-flow Check", () => {
     expect([unresolved.exit, unresolved.asks.length]).toEqual([2, 1]);
   });
 
-  test("any other exit passes through unasked", () => {
-    const r = verify([3, 0]);
-    expect([r.exit, r.asks.length]).toEqual([3, 1]);
-  });
+  test("a cast check something killed is no verdict: it waits and asks again, and never hands the change a failure", () => {
+    // Three Ship runs on Dec 22: each cast check was killed while queued, and its author got a fix turn with no error in it.
+    // It dies before its `cast: unjudged:` line, so the next ask is for everything again.
+    const killed = { out: "✓ cli: 0 errors", err: "  queued: 2 asks ahead" };
+    const env = { FLOW_CHECK_STATION: "--run run_1 --node direct_typecheck --at direct_checks" };
+    const r = verify([137, 143, 0], { said: [killed, killed], env });
+    expect([r.exit, r.asks]).toEqual([0, ["check", "check", "check"]]);
+    // The run's page and the output say it was killed, never that a machine had no room.
+    expect(r.posted.map((l) => l.split("direct_checks ")[1])).toEqual(["1 time", "2 times"].map((n) => `Something on this machine killed the typecheck (${n}); asking again, for up to 58 min`));
+    expect(r.stdout.trim().split("\n").pop()).toBe("cast check was killed 2 times and asked again");
+    expect(r.stdout + r.stderr).not.toContain("machine with room");
+    // Killed until the deadline, the stop says so, and not what an earlier ask found of the machines.
+    const stopped = verify([2, 137], { elsewhere: true, said: [{ err: tried }], env: { FLOW_CHECK_WAIT_S: "4", FLOW_CHECK_PAUSE_S: "2" } });
+    expect(stopped.exit).toBe(2);
+    expect(stopped.stderr.trim().split("\n").pop()).toBe("flow-check: could not check in 0 min (2 asks): something on this machine kept killing cast check (1 time)");
+    // Killed once, then still running at the deadline: that ask was slow, so the stop names the machines tried, not a killer.
+    const slow = verify([2, 137, 0], { elsewhere: true, said: [{ err: tried }], env: { FLOW_CHECK_WAIT_S: "4", FAKE_CAST_SLEEP: "30", FAKE_CAST_SLEEP_FROM: "3" } });
+    const last = slow.stderr.trim().split("\n").pop()!;
+    expect(slow.exit).toBe(2);
+    expect(last).toStartWith("flow-check: could not check web in 0 min (3 asks, the last still running): earlier, this one (its typecheck queue stayed full)");
+    expect(last).not.toContain("kill");
+    expect(r.stderr).toContain("flow-check: cast check exited 137 with no verdict (it was killed); asking again");
+    expect(verify([129, 130, 1]).exit).toBe(1);
+  }, 15_000);
+
+  test("an exit with no meaning here gets one more ask, then stops as Not checked here", () => {
+    expect([verify([3, 0]).exit, verify([3, 1]).exit]).toEqual([0, 1]);
+    const r = verify([139, 139, 0]);
+    expect([r.exit, r.asks.length]).toEqual([2, 2]);
+    expect(r.stderr).toContain("cast check exited 139 again with no verdict");
+  }, 15_000);
 
   test("a cast that can check elsewhere is asked to (ct-112974); one from before it never sees the flag", () => {
     expect(verify([0], { elsewhere: true }).asks).toEqual(["check --elsewhere"]);

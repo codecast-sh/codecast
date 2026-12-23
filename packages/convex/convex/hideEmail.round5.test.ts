@@ -66,14 +66,14 @@ describe("a pooled copy that left the machine", () => {
       expect(JSON.stringify(a)).not.toMatch(LEAK);
       const review = await w.t.run(async (c: any) => (await accountOfRunFor(c, w.max as any))({ account: "pool-mia.cole", claim_device: "max-box" }));
       expect(String(review)).not.toMatch(LEAK);
-      const o: any = await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole", tried: [{ profile: "pool-mia.cole", at: 1 }] } }, w.max));
+      const o: any = await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole", tried: [{ profile: "pool-mia.cole", at: 1 }] } }, w.max, "owner"));
       expect(JSON.stringify(o)).not.toMatch(LEAK);
     });
   }
 
   test("the share alive and the copy gone: the pin reads as the label", async () => {
     const w = await world("copyGone");
-    const o: any = await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole", tried: [{ profile: "pool-mia.cole-2", at: 1 }] } }, w.max));
+    const o: any = await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole", tried: [{ profile: "pool-mia.cole-2", at: 1 }] } }, w.max, "owner"));
     expect(o.cc_account).toBe(prof(w.share));
     expect(o.cc_account_model_pin.profile).toBe(prof(w.share));
     expect(JSON.stringify(o)).not.toMatch(LEAK);
@@ -306,7 +306,7 @@ describe("the rules a label stands on", () => {
   test("the pin a session names is read as its owner's alone", async () => {
     const w = await world("copyGone");
     const conv = { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole" } };
-    const [owner, other] = await w.t.run(async (c: any) => [await ownerPinOverlay(c, conv, w.max), await ownerPinOverlay(c, conv, w.ada)]);
+    const [owner, other] = await w.t.run(async (c: any) => [await ownerPinOverlay(c, conv, w.max, "owner"), await ownerPinOverlay(c, conv, w.ada, "none")]);
     expect(owner).toMatchObject({ cc_account: prof(w.share) });
     expect(other).toEqual({});
   });

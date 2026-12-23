@@ -8,7 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
 import { DestroyRefused, readDestroyMark, reapDestroyed, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
-import { sweepTrashDetached } from "./trash.js";
+import { sweepLockPath, sweepTrashDetached } from "./trash.js";
 
 let base: string;
 let repoRoot: string;
@@ -123,6 +123,17 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     const said: string[] = [];
     expect(await destroyWorkspace(repoRoot, "squashed", { say: (l) => said.push(l) })).toBe("released");
     expect(said.join("\n")).toContain("its 1 commit on no remote is already on origin/main by content");
+  }, 60_000);
+
+  test("another worktree whose branch has no commit yet stops no destroy", async () => {
+    const tree = await make("clean");
+    const unborn = await make("unborn");
+    run(unborn, "update-ref", "-d", "HEAD");
+    expect(git("worktree", "list", "--porcelain")).toMatch(/^HEAD 0+$/m);
+    commit(tree, "a.ts");
+    expect(await refusal("clean")).toMatch(/1 commit on no remote: [0-9a-f]+ add a\.ts/);
+    run(tree, "push", "-q", "origin", "HEAD");
+    expect(await destroyWorkspace(repoRoot, "clean")).toBe("released");
   }, 60_000);
 
   test("a fetch that fails refuses, saying so", async () => {
@@ -330,6 +341,20 @@ describe("the check again just before the delayed delete", () => {
     expect((await reapDestroyed(t)).deleted).toBe(false);
     expect(takeKeptNotices(repoRoot)).toContain("cast ws destroy noted: the tree was kept, not deleted.");
     expect(takeKeptNotices(repoRoot)).toBeNull();
+  }, 60_000);
+
+  test("a destroyed tree waits while another delete holds the sweep lock, and goes once that ends", async () => {
+    await make("busy");
+    await destroyWorkspace(repoRoot, "busy");
+    const [t] = trash();
+    const lock = sweepLockPath(worktrees())!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() })); // a delete still running
+    expect(await reapDestroyed(t, { tell, processes: async () => [] })).toEqual({ deleted: false, deferred: ["another delete is running on this disk"] });
+    expect(fs.existsSync(t)).toBe(true);
+    fs.rmSync(lock);
+    expect(await reapDestroyed(t, { tell, processes: async () => [] })).toEqual({ deleted: true });
+    expect(fs.existsSync(t)).toBe(false);
+    expect(fs.existsSync(lock)).toBe(false);
   }, 60_000);
 
   test("the sweep hands a destroyed tree to the recheck and deletes other trash as before", async () => {

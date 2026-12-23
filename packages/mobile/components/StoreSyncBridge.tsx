@@ -7,6 +7,7 @@ import { useSessionCommandResults } from '@codecast/web/hooks/useSessionCommands
 import { useSyncLandedReach } from '@codecast/web/hooks/useSessionShipState';
 import { useSyncVisibleSessionOwners } from '@codecast/web/hooks/useSyncVisibleSessionOwners';
 import { useSyncDevices } from '@codecast/web/hooks/useSyncDevices';
+import { useSyncAccountProfiles } from '@codecast/web/hooks/useSyncSettings';
 import { useRecentProjectsFeed } from '@codecast/web/hooks/useRecentProjectsFeed';
 import { setTriggerFeedArgs, useSyncTriggers } from '@codecast/web/hooks/useSyncTriggers';
 import { useSyncTeams } from '@codecast/web/hooks/useSyncTeams';
@@ -97,6 +98,8 @@ function StoreSyncBridgeInner() {
   // roster, my recent folders and my triggers. Fed here, ahead of any screen,
   // so the sheet opens with its machines and folders already in the store.
   useSyncDevices();
+  // Which sessions a machine is still working through restarting: the inbox files them as Working.
+  useSyncAccountProfiles();
   useRecentProjectsFeed();
   useSyncTriggers();
   // Chat and calls draw from these, so they are fed here, ahead of any

@@ -93,9 +93,9 @@ describe("what a copy's recorded state says", () => {
   });
   test("a session's pin reads as the label on the owner's own read", async () => {
     const w = await world();
-    const o: any = await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole" } }, w.max));
+    const o: any = await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: { profile: "pool-mia.cole" } }, w.max, "owner"));
     expect(o).toEqual({ cc_account: prof(w.share), cc_account_model_pin: { profile: prof(w.share) } });
-    expect(await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole" }, w.mia))).toEqual({});
+    expect(await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole" }, w.mia, "none"))).toEqual({});
   });
   test("the owner's conversation reads and the sync log carry the label, and only the owner's", async () => {
     const w = await world();
@@ -243,7 +243,7 @@ describe("the model pin and everything it remembers", () => {
   const pin = (w: any) => ({ family: "fable", profile: "pool-mia.cole", at: 1, tried: [{ profile: "pool-mia.cole", at: 1 }, { profile: "own", at: 2 }] });
   test("tried profiles read as labels on the owner's reads, the sync log and the overlay", async () => {
     const w = await world();
-    const o: any = await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: pin(w) }, w.max));
+    const o: any = await w.t.run(async (c: any) => ownerPinOverlay(c, { user_id: w.max, cc_account: "pool-mia.cole", cc_account_model_pin: pin(w) }, w.max, "owner"));
     expect(o.cc_account_model_pin).toEqual({ family: "fable", profile: prof(w.share), at: 1, tried: [{ profile: prof(w.share), at: 1 }, { profile: "own", at: 2 }] });
     const conv = await w.t.run((c: any) => c.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "sp", short_id: "pinsess", started_at: 1, updated_at: 1, message_count: 1, is_private: false, team_visibility: "full", status: "active", agent_type: "claude_code", cc_account: "pool-mia.cole", cc_account_model_pin: pin(w), workspace: `team:${w.team}` } as any));
     for (const name of ["getConversation", "getConversationWithMeta"] as const) {
@@ -262,7 +262,7 @@ describe("the model pin and everything it remembers", () => {
     const reads = async (account: string, held?: any) => w.t.run(async (c: any) => {
       const seen: Record<string, number> = {};
       const db = new Proxy(c.db, { get: (o: any, k: string) => k === "query" ? (t: string) => { seen[t] = (seen[t] ?? 0) + 1; return o.query(t); } : typeof o[k] === "function" ? o[k].bind(o) : o[k] });
-      await ownerPinOverlay({ db }, { user_id: w.max, cc_account: account, ...(held ? { cc_account_model_pin: held } : {}) }, w.max);
+      await ownerPinOverlay({ db }, { user_id: w.max, cc_account: account, ...(held ? { cc_account_model_pin: held } : {}) }, w.max, "owner");
       return seen;
     });
     expect(await reads("own")).toEqual({});
