@@ -31,7 +31,7 @@ Send Ashot one test text, once they have said Ship. `imsg` sends through Message
 this Mac and needs nothing from codecast:
 
 ```bash
-imsg send --to <Ashot's number> --text "Test before the codecast restart. Did this ring? Please reply."
+imsg send <Ashot's number> "Test before the codecast restart. Did this ring? Please reply."
 ```
 
 The text goes out from Ashot's own account, so it may arrive without a sound: the
@@ -65,6 +65,20 @@ a few seconds. `NOT STARTED` means nothing was touched.
 | `STUCK` | the script has given up | the steps below |
 
 Expect about 2.5 minutes without an answer, counted from the `switching` line.
+
+## After DONE
+
+Read the backend's memory right away, then after 10 minutes, 1 hour and the next
+morning:
+
+```bash
+ssh convex-prod 'date -u +%T; docker stats --no-stream --format "{{.Name}} {{.MemUsage}}" convex-backend-1'
+```
+
+The old version held 146 of its 192 GiB on 2026-12-22, seven days after its start. A new
+one starts far lower and should level off below that. Above 146 GiB on the first day,
+tell the Head of Infrastructure. Above 175 GiB, run `sudo bash switch.sh back`: at the
+limit the kernel kills it.
 
 ## STILL DOWN, or STUCK
 
@@ -151,8 +165,9 @@ ssh convex-prod 'sudo systemctl stop convex-switch; sudo systemctl reboot'
 ```
 
 **How long to wait.** On 2026-12-13 this server took 4.3 minutes to shut down. After it
-started again, `/srv` was mounted and postgres, codecast-caddy and the backend were up
-within 41 seconds, by themselves. So expect ssh within 6 minutes, and call the reboot
+started again, `/srv` was mounted and the containers had started by themselves within 41
+seconds, and codecast answered after 76. That was a stop and start; a reboot has not
+been timed. So expect ssh within 6 minutes, and call the reboot
 failed when it does not answer after 10. Then, once, from outside:
 
 ```bash

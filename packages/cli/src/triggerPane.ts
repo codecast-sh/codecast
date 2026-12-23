@@ -90,15 +90,27 @@ export async function liveRunAgentPid(
   registryDir = path.join(defaultConfigDir(), "session-registry"),
   exec: (cmd: string) => Promise<{ stdout: string }> = probe,
 ): Promise<number | null> {
+  const claim = runAgentClaim(sessionUuid, startedAt, registryDir);
+  return claim && (await claimHolder(claim, exec)) === "agent" ? claim.pid : null;
+}
+
+type AgentClaim = { pid: number; ts: number };
+
+function runAgentClaim(sessionUuid: string, startedAt: number, registryDir: string): AgentClaim | null {
   let claim: { pid?: unknown; ts?: unknown };
   try {
     claim = JSON.parse(fs.readFileSync(path.join(registryDir, `${sessionUuid}.json`), "utf-8"));
   } catch {
     return null;
   }
-  const pid = claim.pid;
+  const { pid, ts } = claim;
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return null;
-  if (typeof claim.ts !== "number" || claim.ts * 1000 < startedAt - 60_000) return null;
+  if (typeof ts !== "number" || ts * 1000 < startedAt - 60_000) return null;
+  return { pid, ts };
+}
+
+/** Who holds a claimed pid now: the agent that wrote the claim, another program, or null when ps could not say. */
+async function claimHolder({ pid, ts }: AgentClaim, exec: (cmd: string) => Promise<{ stdout: string }>): Promise<"agent" | "other" | null> {
   let row: string;
   let sampledAt: number;
   try {
@@ -108,10 +120,34 @@ export async function liveRunAgentPid(
     return null;
   }
   const m = /^(\S+)\s+(.+)$/.exec(row);
-  if (!m || !isRecognizedAgentComm(m[2])) return null;
+  if (!m) return null;
+  if (!isRecognizedAgentComm(m[2])) return "other";
   const startSec = processStartSecFromEtime(m[1], sampledAt);
-  if (startSec === null || registrationPredatesProcess(claim.ts, startSec)) return null;
-  return pid;
+  if (startSec === null) return null;
+  return registrationPredatesProcess(ts, startSec) ? "other" : "agent";
+}
+
+/**
+ * Whether a run whose pane reads as finished may still have its agent. pgrep can miss a live child while ps sees the
+ * pane, and a stall can hold that across both confirming beats: tr-1405 was killed mid-command that way at a load
+ * near 1,000, as the daemon's own full ps came back with 0 lines (2026-12-22). Signal 0 asks the kernel about the one
+ * pid the run claimed, with no process listing and no fork. When it exists, only a ps row naming another program
+ * says the agent is gone; a ps that cannot answer leaves the run open, and the runtime cap bounds it.
+ */
+export async function runAgentMayLive(
+  sessionUuid: string,
+  startedAt: number,
+  registryDir = path.join(defaultConfigDir(), "session-registry"),
+  exec: (cmd: string) => Promise<{ stdout: string }> = probe,
+): Promise<boolean> {
+  const claim = runAgentClaim(sessionUuid, startedAt, registryDir);
+  if (!claim) return false;
+  try {
+    process.kill(claim.pid, 0);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ESRCH") return false;
+  }
+  return (await claimHolder(claim, exec)) !== "other";
 }
 
 /** Where a run's agent went when tmux no longer knows its session: the pane codecast revived it in, or the pid it

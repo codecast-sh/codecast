@@ -179,6 +179,7 @@ import {
   sessionsWithPendingSend,
   pendingSendIdsOf,
   freshReviveRequestIds,
+  reviveStampsOf,
   type DeclaredInboxOverlay,
   type InboxOverlayDeps,
   type InboxOverlayState,
@@ -196,6 +197,7 @@ export {
   sessionsWithPendingSend,
   pendingSendIdsOf,
   freshReviveRequestIds,
+  reviveStampsOf,
   type DeclaredInboxOverlay,
   type InboxOverlayDeps,
 } from "./inboxOverlays";
@@ -264,6 +266,7 @@ export type AccountSwitchArgs = {
   include_subagents?: boolean;
   continue_client_ids?: Record<string, string>;
   conversation_ids?: string[];
+  leave_pinned?: boolean;
 };
 
 import { stampSessionCommand } from "./sessionCommandStamp";
@@ -3349,7 +3352,8 @@ export function isAgentActive(session: AgentStatusFacts, now = Date.now()): bool
 // Should a blocked session still wear its amber login/limit/dropped chip? Only
 // while the user hasn't acted on it. Acting shows up as two local facts, the
 // same pair the pill count and the banner already drop a session on: a message
-// of theirs sits in the session's outbox, or a fleet revive was stamped for it.
+// of theirs sits in the session's outbox, or a restart is in flight for it
+// (`reviveRequestedAt` is reviveStampsOf(state)[id], the queue included).
 // The server's pending_api_error clears much later — when the resumed agent's
 // first real turn syncs back — so reading that flag alone left every row still
 // shouting "login" after the whole fleet had been told to continue. An expired
@@ -3997,6 +4001,8 @@ export type PlaceInboxState = {
   questionResolutions?: QuestionResolutions;
   pendingSessionCreates?: Record<string, unknown>;
   blockedReviveRequestedAt?: Record<string, number>;
+  /** Holds the machines' restart queues (reviveStampsOf). */
+  settingsData?: Record<string, { value?: any } | undefined>;
   livenessHeldAt?: number | null;
   currentSessionId?: string | null;
   /** NEW holds after a first send (newSessionHolds). Presentation only: filing, never placement. */
@@ -4194,7 +4200,7 @@ let _placementDeadlineMemo: {
 // of these deadlines leaves the signature byte-identical, so the memo returns
 // the previous refs and nothing downstream re-renders.
 function placementDeadlineSig(state: PlaceInboxState, now: number): string {
-  const revive = state.blockedReviveRequestedAt;
+  const revive = reviveStampsOf(state);
   const stamps = state.sessionsProjection?.["mine"]?.stamps;
   const memo = _placementDeadlineMemo;
   if (memo && memo.sessions === state.sessions && memo.revive === revive && memo.stamps === stamps && now >= memo.now && now < memo.validUntil) {
@@ -4624,7 +4630,7 @@ export function placeInboxRows(
       pendingSessionCreates: pendingCreates,
       currentSessionId: focusedId,
       sessionsWithQueuedMessages: state.sessionsWithQueuedMessages,
-      blockedReviveRequestedAt: state.blockedReviveRequestedAt ?? {},
+      blockedReviveRequestedAt: reviveStampsOf(state),
     },
     now,
   );
@@ -5938,7 +5944,10 @@ export function resolveShowOld(ui: { inbox_show_old?: boolean } | undefined): bo
  *  the blocked badge, a pending `cast decide`, a hosted stop. */
 export type SubagentLiveState = {
   pendingMessages?: Record<string, readonly any[] | undefined>;
-  blockedReviveRequestedAt?: Record<string, number | undefined>;
+  blockedReviveRequestedAt?: Record<string, number>;
+  sessions?: Record<string, any>;
+  settingsData?: Record<string, { value?: any } | undefined>;
+  currentUser?: { _id?: unknown } | null;
   sessionDecisions?: Record<string, SessionDecisionItem>;
   messages?: Record<string, readonly any[] | undefined>;
 };
@@ -5950,7 +5959,7 @@ export function subagentLiveOf(session: InboxSession, now: number, state: Subage
   const pendingSend = convHasPendingSend(state.pendingMessages?.[id] as any);
   return {
     pendingSend,
-    blocked: showsBlockedBadge(session.pending_api_error, pendingSend, state.blockedReviveRequestedAt?.[id], now),
+    blocked: showsBlockedBadge(session.pending_api_error, pendingSend, reviveStampsOf(state)[id], now),
     stopped: !!hostedStopOf(session as any, state.messages?.[id] as any),
     asking: awaitingOkIds(state.sessionDecisions).has(id),
   };
@@ -9987,6 +9996,22 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
   else row[field] = newest;
 }
 
+/** Whether the server dropped this window's acknowledged answer (`sent`: the
+ *  status it wrote): the server's row, as far as this window has seen it (under
+ *  its locks included), had already settled. Only an answer may replace one a
+ *  person can still change; a dismissal replaces nothing (convex
+ *  guardClientResolution, which appDispatchLocks.test.ts holds this to). The
+ *  server writes nothing for a dropped one, so nothing is pushed after it. */
+function lateAnswerDropped(draft: any, id: string, sent: unknown): boolean {
+  const row = draft.sessionDecisions?.[id];
+  // A reopen (it writes `pending`) answers nothing: the answer seen is the one it takes back.
+  if (!row || sent === "pending") return false;
+  const held = draft.pending[`sessionDecisions:${id}:status`] as any;
+  const status = held?.type === "field" ? (held.seen?.length ? seenValue(held.seen[held.seen.length - 1]) : undefined) : row.status;
+  if (status !== "answered" && status !== "dismissed" && status !== "withdrawn") return false;
+  return !(sent === "answered" && answerOpenToChange({ ...row, status }));
+}
+
 /** Marks acked the ack-settled locks a send planted: by lock id, or (a sibling's
  *  mirror, which carries none) by the sent value, no newer than the send. */
 function settleAckedLocksInDraft(draft: any, lockIds: ReadonlySet<string>, sent?: ReadonlyArray<{ key: string; value: unknown }>, sentAt = Infinity): Array<{ key: string; value: unknown }> {
@@ -10008,6 +10033,17 @@ function settleAckedLocksInDraft(draft: any, lockIds: ReadonlySet<string>, sent?
     draft.pending[key] = { ...entry, acked: true };
     noteAckedLock();
   }
+  // A late answer to a decision that had already settled: the answer on record
+  // reached the row while this one was in flight, and it lands now.
+  // Asked of every decision before any lock goes: the status lock is part of the answer.
+  const late = settled.filter(({ key }) => {
+    const [store, id] = key.split(":");
+    if (store !== "sessionDecisions" || !(draft.pending[key] as any).seen?.length) return false;
+    // A changed answer plants no status lock: the row was answered before it and after.
+    const wrote = settled.find((l) => l.key === `sessionDecisions:${id}:status`);
+    return lateAnswerDropped(draft, id, wrote ? wrote.value : "answered");
+  });
+  for (const { key } of late) retireAckedLockInDraft(draft, key);
   return settled;
 }
 

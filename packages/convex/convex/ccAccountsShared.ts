@@ -7,6 +7,7 @@ import { hasModelRoom, type ModelPin } from "./lib/modelRoom";
 export { isWorkflowRunLog };
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
+import { blockedHeadlineCause } from "./lib/blockedWorkers";
 import {
   isReservedDevice,
   isCiReservation,
@@ -90,6 +91,7 @@ export const ccUsageValidator = v.object({
 // Validator for the daemon-reported account inventory (names/emails/tiers
 // only — never tokens). Stored per device row; consumed by the web switcher.
 const ccAccountsFields = {
+  waiting_for_restart: v.optional(v.array(v.string())),
   active_email: v.optional(v.string()),
   active_uuid: v.optional(v.string()),
   // When the active account last changed on that machine. A usage snapshot
@@ -532,6 +534,7 @@ export function heldModelPin(
 export const ccAutoSwitchStateValidator = v.object({
   last_action_at: v.optional(v.number()),
   last_action: v.optional(v.string()), // "switch:<profile>" | "continue"
+  others_moved_at: v.optional(v.number()), // a person moved sessions on other machines (recordOthersMoved)
   attempts: v.optional(v.array(v.object({ profile: v.string(), at: v.number() }))),
   exhausted_at: v.optional(v.number()),
   next_check_at: v.optional(v.number()),
@@ -1325,39 +1328,7 @@ export async function releaseUnreachableWorkerPark(ctx: { db: any }, conversatio
   await ctx.db.patch(conversation._id, BLOCKED_FLAG_CLEAR);
 }
 
-export { actedBlockedConversations, skippedBlockedWorkers } from "./lib/blockedWorkers";
-
-// The one-line cause a blocked FLEET is reported on — the banner headline and
-// the blocked-notification title both read it here, so a push and the banner
-// can never name different causes for the same incident.
-//
-// Two rules earn their own definition. It is computed over the WHOLE blocked
-// set, the same set whose size the headline states: deriving it from the
-// ACTED set (subagent workers are held out by default) named a cause nothing
-// was in — 44 workers parked on a usage limit left every acted count at zero,
-// and the label fell through to the first entry, "safety review". And the
-// order breaks ties toward the ordinary cause, so "safety review" leads only
-// when it is strictly the largest slice.
-export function blockedHeadlineCause<T extends { pending_api_error_kind?: string | null }>(blocked: T[]): string {
-  const of = (kind: string) => blocked.filter((c) => c.pending_api_error_kind === kind).length;
-  const auth = of("auth");
-  const conn = of("connection");
-  const fatal = of("fatal");
-  const throttle = of("throttle");
-  const safety = of("safety");
-  const context = of("context");
-  // A park with no kind recorded is a usage limit — the original park shape.
-  const limit = blocked.length - auth - conn - fatal - throttle - safety - context;
-  return ([
-    [limit, "usage limits"],
-    [auth, "login"],
-    [throttle, "rate-limit bursts"],
-    [conn, "dropped connections"],
-    [fatal, "api errors"],
-    [context, "full context windows"],
-    [safety, "safety review"],
-  ] as const).reduce((best, cur) => (cur[0] > best[0] ? cur : best))[1];
-}
+export { actedBlockedConversations, blockedHeadlineCause, skippedBlockedWorkers } from "./lib/blockedWorkers";
 
 /** A child that answers to the session or run it works for (its subagent
  *  flag or parent link), until a person takes it over (parent_released_at):

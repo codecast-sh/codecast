@@ -5,7 +5,7 @@ import { AccountLifecycleGate } from "./accountLifecycleGate.js";
 import { SwitchContinueQueue, type SwitchPark } from "./switchContinues.js";
 import { claudeProfileRefused } from "./claudeProfileLaunch.js";
 import { codexProfileRefused } from "./codexProfileLaunch.js";
-import { FLEET_GATE_ACCOUNT, type FleetState } from "./ccFleetState.js";
+import { FLEET_GATE_ACCOUNT, trackSwitchQueue, untrackSwitchQueue, waitingForRestart, type FleetState } from "./ccFleetState.js";
 import { paneOnCurrentFleet, type LiveClaudeSession } from "./ccLiveGate.js";
 import { blockAt, functionBlock } from "./test-helpers/sourceRegion.js";
 import { waitFor } from "./test-helpers/messagingHarness.js";
@@ -126,6 +126,7 @@ function harness() {
     },
     deleteProfile: () => ({}), verifyActiveIdentity: async () => null,
     sendHeartbeat: async () => {},
+    trackSwitchQueue, untrackSwitchQueue,
     pushCredentialToRemoteHosts: async () => {}, maintainCcUsageSnapshots: async () => {},
     maintainCodexUsageSnapshot: async () => {},
   };
@@ -174,6 +175,18 @@ test("a resume of a session a herdr take is swapping starts nothing, and goes ah
   h.state.swapping.delete("taken");
   expect(await h.resume("taken", "", {}, undefined, "conv", "claude")).toBe(true);
   expect(launches).toBe(1);
+});
+
+test("a switch still waiting on the gate reports its sessions as waiting to restart, until it ends", async () => {
+  const h = harness();
+  const release = await h.gate.acquireResume("claude");
+  h.hooks.swap = () => { throw new Error("no saved login"); };
+  const change = h.switchAccount({ profile: "new", conversation_ids: ["a"], follow_ids: ["b"] });
+  await waitFor(() => h.state.switchAcquires === 1);
+  expect(waitingForRestart()).toEqual(["a", "b"]);
+  release();
+  expect((await change).error).toContain("no saved login");
+  expect(waitingForRestart()).toEqual([]);
 });
 
 // A running Claude Code keeps the credential it launched with, so after the

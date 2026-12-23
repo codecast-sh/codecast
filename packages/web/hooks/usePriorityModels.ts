@@ -7,6 +7,7 @@ import type { PriorityHistory, PriorityRow } from "@codecast/shared/contracts/pr
 import { alignCounts, buildModels, itemSessionIds, itemsOf, type PriorityModel } from "../lib/priorityList";
 import { hostedStopsSig } from "../lib/hostedNotice";
 import {
+  reviveStampsOf,
   pendingSendWakeSig, placementDecisionsSig, resolveShowOld, sessionStructuralSig, sessionsWakeSig, teamInboxIdsOf, useInboxStore, useTrackedStore,
   type InboxSession, type SessionDecisionItem,
 } from "../store/inboxStore";
@@ -109,7 +110,7 @@ export function usePriorityLiveStates(ids: readonly string[], now: number, inbox
   const s = useTrackedStore([
     (st) => sessionsWakeSig(st.sessions),
     (st) => st.sessionsWithQueuedMessages,
-    (st) => st.blockedReviveRequestedAt,
+    (st) => reviveStampsOf(st),
     (st) => pendingSendWakeSig(st.pendingMessages),
     (st) => st.pendingSessionCreates,
     (st) => st.currentUser?._id,
@@ -143,7 +144,7 @@ export function usePriorityLiveStates(ids: readonly string[], now: number, inbox
   // Placed at the present whatever woke it (a tick or a store change); the last tick can be hours old.
   const marks = useMemo(() => marksAt(Math.max(now, Date.now())),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the wake signatures stand in for the churny refs placement reads
-    [key, rowsSig, inbox, focus, now, ticked, sessionsWakeSig(s.sessions), s.sessionsWithQueuedMessages, s.blockedReviveRequestedAt, pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, s.currentUser?._id, s.clientState.ui?.inbox_scope, resolveShowOld(s.clientState.ui), teamInboxIdsOf(s), placementDecisionsSig(s.sessionDecisions), queuedDecisionsSig(s.sessionDecisions), s.questionResolutions, s.newSessionHolds, s.killedShelf?.ids, s.livenessHeldAt, hostedStopsSig(s.sessions, s.messages)]);
+    [key, rowsSig, inbox, focus, now, ticked, sessionsWakeSig(s.sessions), s.sessionsWithQueuedMessages, reviveStampsOf(s), pendingSendWakeSig(s.pendingMessages), s.pendingSessionCreates, s.currentUser?._id, s.clientState.ui?.inbox_scope, resolveShowOld(s.clientState.ui), teamInboxIdsOf(s), placementDecisionsSig(s.sessionDecisions), queuedDecisionsSig(s.sessionDecisions), s.questionResolutions, s.newSessionHolds, s.killedShelf?.ids, s.livenessHeldAt, hostedStopsSig(s.sessions, s.messages)]);
   // On each tick, place again at the tick's instant over the store as it is now, and compare with what is drawn.
   const drawn = useMemo(() => marksSig(marks), [marks]);
   const latest = useRef({ marksAt, drawn });

@@ -13,7 +13,7 @@ import { HeaderPins } from "../anchor/AnchorPanel";
 import { SyncStatusChip } from "../SyncStatusChip";
 import { ShortcutTooltip } from "../KeyboardShortcutsHelp";
 import { FollowPill } from "../presence/FollowPill";
-import { useInboxStore, useTrackedStore, sessionsWakeSig, pendingSendWakeSig, resolveShowOld, selectSessionRailOpen, placeInboxRows, filterInboxScope, isSub } from "../../store/inboxStore";
+import { reviveStampsOf, useInboxStore, useTrackedStore, sessionsWakeSig, pendingSendWakeSig, resolveShowOld, selectSessionRailOpen, placeInboxRows, filterInboxScope, isSub } from "../../store/inboxStore";
 import { agentFleetCounts } from "../../lib/liveness";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { useOpenSession } from "../../hooks/useOpenSession";
@@ -38,7 +38,7 @@ const ActiveAgentsBadge = memo(function ActiveAgentsBadge({ isOnInboxPage }: { i
     // See store/wakeSig.ts and the identical gate on SessionListPanel.
     s => sessionsWakeSig(s.sessions),
     s => s.sessionsWithQueuedMessages,
-    s => s.blockedReviveRequestedAt,
+    s => reviveStampsOf(s),
     s => pendingSendWakeSig(s.pendingMessages),
     s => s.currentUser?._id,
     s => resolveShowOld(s.clientState.ui),
@@ -59,7 +59,7 @@ const ActiveAgentsBadge = memo(function ActiveAgentsBadge({ isOnInboxPage }: { i
   const working = useMemo(
     () => placeInboxRows(s, { scope: "mine", now: coarseNow }).working,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sessionsWakeSig(s.sessions), meId, s.sessionsWithQueuedMessages, s.blockedReviveRequestedAt, pendingSendWakeSig(s.pendingMessages), resolveShowOld(s.clientState.ui), coarseNow],
+    [sessionsWakeSig(s.sessions), meId, s.sessionsWithQueuedMessages, reviveStampsOf(s), pendingSendWakeSig(s.pendingMessages), resolveShowOld(s.clientState.ui), coarseNow],
   );
   // The hover breakdown: every agent of mine with a process behind it,
   // subagents included, by the same live rule the dots and buckets read.

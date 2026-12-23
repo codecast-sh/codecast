@@ -8,7 +8,9 @@ import { normalizeRepository } from "./lib/gitRefs";
 import { resolveTeamForRepository } from "./githubWebhooks";
 import { commitBySha, mainCommitsAfter, targetDeploys } from "./deployTargetsState";
 import { onDeployStatus, recordDeployMarker } from "./deploys";
-import { DISPATCH_SKEW_MS, OPEN } from "./lib/deployRows";
+import { deploysOfRun, DISPATCH_SKEW_MS, OPEN } from "./lib/deployRows";
+import { deployRunSteps } from "./deploySendHold";
+import { noRunnerNote } from "@codecast/shared/contracts/deploys";
 import { cancelIfPaused, kickDispatch } from "./deployDispatch";
 import { ciConclusionRed, commitCiState, decidingCi, runnerOrFallback, runnerRowOnMain, RUNNER_FALLBACK_MS, RUNNER_MIRROR_WORKFLOW, type CommitCiRun, type CommitCiState } from "@codecast/shared/contracts/deployTargets";
 
@@ -405,15 +407,49 @@ export function workflowRunDeploy(payload: any): WorkflowRunDeploy | null {
 
 /**
  * The targets a run may be a deploy of: `cuts`, those it is a fallback cut of, or names a deploy of (the finalize a cut
- * started), which recordFallbackCut decides, and `own`, those whose deploy workflow it is.
+ * started), which recordFallbackCut decides, and `own`, those whose deploy workflow it is. `sent`: the deploys whose own
+ * send named the run, on a target that names no workflow (sentByRun).
  */
-async function targetsOfRun(ctx: any, r: WorkflowRunDeploy): Promise<{ cuts: Doc<"deploy_targets">[]; own: Doc<"deploy_targets">[] }> {
+async function targetsOfRun(ctx: any, r: WorkflowRunDeploy): Promise<{ cuts: Doc<"deploy_targets">[]; own: Doc<"deploy_targets">[]; sent: Doc<"deploys">[] }> {
   const rows: Doc<"deploy_targets">[] = (await ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", r.repository)).take(50))
     .filter((t: Doc<"deploy_targets">) => !t.retired_at);
+  const own = rows.filter((t) => t.workflow === r.workflow);
   return {
     cuts: rows.filter((x) => x.fallback_workflow && (x.fallback_workflow === r.workflow || (r.dispatched && r.named_deploy))),
-    own: rows.filter((t) => t.workflow === r.workflow),
+    own,
+    sent: await sentByRun(ctx, r, own),
   };
+}
+
+/**
+ * The deploys a failed run ends that no target's workflow claims: a machine ran the target's command, which dispatched
+ * the run and named it on the deploy (desktop's cut, dp-8070). Only a failure is read here: such a deploy goes live by
+ * its target's live reader, whatever the run says. A rerun (attempt 2) speaks for a deploy still open, not for one an
+ * earlier attempt closed; a send still running its command answers for its own run.
+ */
+async function sentByRun(ctx: any, r: WorkflowRunDeploy, own: Doc<"deploy_targets">[]): Promise<Doc<"deploys">[]> {
+  if (r.status !== "failed") return [];
+  const first = r.run.split("/")[0]!;
+  const rows = [...(await deploysOfRun(ctx, r.run)), ...(first !== r.run ? (await deploysOfRun(ctx, first)).filter((d) => OPEN.has(d.status)) : [])];
+  const out: Doc<"deploys">[] = [];
+  for (const d of rows) {
+    if (d.dispatch || !d.team_id || d.repository !== r.repository || (!OPEN.has(d.status) && d.status !== "failed")) continue;
+    if (own.some((t) => t.workspace === d.workspace && t.name === d.target)) continue;
+    if ((await deployRunSteps(ctx, d)).some((s) => s.id === "send" && s.status === "running")) continue;
+    out.push(d);
+  }
+  return out;
+}
+
+/** End a deploy its own send's run failed (sentByRun). One already failed only learns that no runner took the run. */
+async function failSentDeploy(ctx: any, d: Doc<"deploys">, r: WorkflowRunDeploy, noRunner: boolean): Promise<string> {
+  const now = Date.now();
+  const unrun = noRunner ? { no_runner: true } : {};
+  if (OPEN.has(d.status)) {
+    await ctx.db.patch(d._id, { status: "failed", finished_at: now, updated_at: now, note: failedRunNote(r, noRunner), ...unrun });
+    await onDeployStatus(ctx, d._id);
+  } else if (noRunner && !d.no_runner) await ctx.db.patch(d._id, { ...unrun, updated_at: now });
+  return d.short_id;
 }
 
 /**
@@ -425,8 +461,8 @@ async function targetsOfRun(ctx: any, r: WorkflowRunDeploy): Promise<{ cuts: Doc
 export async function noteWorkflowRunDeploy(ctx: any, payload: any): Promise<string[]> {
   const r = workflowRunDeploy(payload);
   if (r?.conclusion === "failure") {
-    const { cuts, own } = await targetsOfRun(ctx, r);
-    const team_id = [...cuts, ...own].find((t) => t.team_id)?.team_id;
+    const { cuts, own, sent } = await targetsOfRun(ctx, r);
+    const team_id = [...cuts, ...own, ...sent].find((t) => t.team_id)?.team_id;
     if (team_id) {
       await ctx.scheduler.runAfter(0, internal.deployDispatch.recordFailedRun, { team_id, payload: { workflow_run: payload.workflow_run, repository: { full_name: payload.repository.full_name, default_branch: payload.repository.default_branch }, workflow: { name: payload.workflow?.name } } });
       return [];
@@ -437,7 +473,7 @@ export async function noteWorkflowRunDeploy(ctx: any, payload: any): Promise<str
 
 /** What a failed run's deploy says of it: how it ended, or that GitHub had no runner for it. */
 const failedRunNote = (r: WorkflowRunDeploy, noRunner: boolean) =>
-  noRunner ? `GitHub had no runner free for ${r.name}: the run ended before any of its jobs started, so nothing was tried.` : `${r.name} run ended ${r.conclusion ?? "failed"}.`;
+  noRunner ? noRunnerNote(r.name) : `${r.name} run ended ${r.conclusion ?? "failed"}.`;
 
 /**
  * A run of a target's deploy workflow, recorded as that target's deploy: running when it starts, then how it ended.
@@ -446,8 +482,9 @@ const failedRunNote = (r: WorkflowRunDeploy, noRunner: boolean) =>
 export async function recordWorkflowRunDeploy(ctx: any, payload: any, noRunner = false): Promise<string[]> {
   const r = workflowRunDeploy(payload);
   if (!r) return [];
-  const { cuts, own: targets } = await targetsOfRun(ctx, r);
+  const { cuts, own: targets, sent } = await targetsOfRun(ctx, r);
   const out: string[] = [];
+  for (const d of sent) out.push(await failSentDeploy(ctx, d, r, noRunner));
   for (const t of cuts) {
     const deploy = await recordFallbackCut(ctx, t, r, noRunner);
     if (deploy) out.push(deploy);

@@ -11,8 +11,9 @@
 //
 // This module is a LEAF: it must not import from inboxStore (the store
 // imports it), only types and pure helpers.
-import { TRIAGE_CONVERSATION_FIELDS, deriveLiveAt, isPollResponsePayload, underOwnersModel } from "@codecast/shared/contracts";
+import { TRIAGE_CONVERSATION_FIELDS, deriveLiveAt, isPollResponsePayload, underOwnersModel, withSafetyBlock } from "@codecast/shared/contracts";
 import { isConvexId } from "../lib/entityLinks";
+import { settingsDataKey } from "../lib/settingsData";
 import { liveFactsOf } from "../lib/liveness";
 
 // The exact overlay alphabet, per the pinned contract:
@@ -23,7 +24,8 @@ import { liveFactsOf } from "../lib/liveness";
 // | triage_gesture | moves or removes the row        | until ack or HIDDEN_OVERRIDE_SETTLE_MS   |
 // | focused        | stays visible while open        | while focused; never counted outside WS  |
 // | pending_send   | Needs You → Working           | while the queue/outbox holds the send    |
-// | revive         | Needs You → Working           | BLOCKED_REVIVE_TTL_MS (120s)             |
+// | revive         | Needs You → Working           | BLOCKED_REVIVE_TTL_MS (120s) after the   |
+// |                |                                 | ask, or a machine's last word it queues  |
 // | draft_blank    | renders a `new` row locally     | rendering only, never counts             |
 export const DECLARED_INBOX_OVERLAYS = [
   "create_stub",
@@ -150,6 +152,78 @@ export function sessionsWithPendingSend(
   return ids;
 }
 
+// The sessions online machines report as waiting for room to restart
+// (accountSwitch.listAccountProfiles, fed by useSyncSettings), memoized on the
+// rows it reads because every card asks on every store publish.
+type RestartQueueState = {
+  settingsData?: Record<string, { value?: any } | undefined>;
+  currentUser?: { _id?: unknown } | null;
+};
+/** Session id and when its machine last reported it waiting, by id. */
+type QueuedRestart = readonly [id: string, seenAt: number];
+const NO_QUEUE: readonly QueuedRestart[] = [];
+let queueMemo: { value: unknown; queue: readonly QueuedRestart[] } = { value: undefined, queue: NO_QUEUE };
+function queuedRestarts(state: RestartQueueState): readonly QueuedRestart[] {
+  const me = state.currentUser?._id;
+  const value = me ? state.settingsData?.[settingsDataKey("accountProfiles", String(me)) ?? ""]?.value : undefined;
+  if (value === queueMemo.value) return queueMemo.queue;
+  const devices: Array<{ waiting_for_restart?: string[]; waiting_seen_at?: number }> = value?.devices ?? [];
+  const seen = new Map<string, number>();
+  for (const d of devices) {
+    for (const id of d.waiting_for_restart ?? []) seen.set(id, Math.max(seen.get(id) ?? 0, d.waiting_seen_at ?? 0));
+  }
+  queueMemo = { value, queue: seen.size ? [...seen].sort(([a], [b]) => (a < b ? -1 : 1)) : NO_QUEUE };
+  return queueMemo.queue;
+}
+
+let stampsMemo: {
+  raw: Record<string, number>;
+  queue: readonly QueuedRestart[];
+  sessions: Record<string, any> | undefined;
+  queued: readonly QueuedRestart[];
+  out: Record<string, number>;
+} | null = null;
+const NO_STAMPS: Record<string, number> = {};
+/**
+ * When each session's restart was asked for: THE input of every "restart in
+ * flight" reader (placement, the counts, the blocked chip, the banner). A
+ * person's own continue is a stamp that ages out after BLOCKED_REVIVE_TTL_MS;
+ * a machine working through its restart queue can take longer, so a blocked
+ * session it still holds reads as asked for when the machine last reported it.
+ * Each heartbeat renews that, and a machine that stops beating lets it age out
+ * by the reader's own clock, with no server push needed. A safety stop is a person's to
+ * review whatever is queued. Returns the store's own stamps while nothing is
+ * queued, and the same object until an answer changes, so it can be subscribed.
+ * Every card asks on every store publish, so the inputs are compared by
+ * reference first and the queue is read once per change, not once per card.
+ */
+export function reviveStampsOf(
+  state: RestartQueueState & {
+    blockedReviveRequestedAt?: Record<string, number>;
+    sessions?: Record<string, any>;
+  },
+): Record<string, number> {
+  const raw = state.blockedReviveRequestedAt ?? NO_STAMPS;
+  const queue = queuedRestarts(state);
+  if (queue.length === 0) return raw;
+  const { sessions } = state;
+  const memo = stampsMemo;
+  if (memo && memo.raw === raw && memo.queue === queue && memo.sessions === sessions) return memo.out;
+  const queued = queue.filter(([id]) => {
+    const row = sessions?.[id];
+    return !!row?.pending_api_error && withSafetyBlock(row).pending_api_error_kind !== "safety";
+  });
+  let out = raw;
+  if (memo && memo.raw === raw && memo.queued.length === queued.length && memo.queued.every(([id, at], i) => id === queued[i][0] && at === queued[i][1])) {
+    out = memo.out;
+  } else if (queued.length > 0) {
+    out = { ...raw };
+    for (const [id, at] of queued) out[id] = Math.max(raw[id] ?? 0, at);
+  }
+  stampsMemo = { raw, queue, sessions, queued, out };
+  return out;
+}
+
 // Session ids whose blocked-banner revive request is still inside the trust
 // window — the `revive` overlay's member set. The chokepoint folds these into
 // the in-flight set (the same "the user already acted" forcing a queued send
@@ -176,6 +250,7 @@ export type InboxOverlayState = {
   pendingSessionCreates: Record<string, unknown>;
   currentSessionId: string | null;
   sessionsWithQueuedMessages: ReadonlySet<string>;
+  /** reviveStampsOf(state), never the raw stamps. */
   blockedReviveRequestedAt: Record<string, number>;
 };
 
@@ -190,7 +265,7 @@ export type InboxOverlayDeps = {
   triagePendingIds: ReadonlySet<string>;
   /** Queued (Ctrl+Enter) or optimistic pending sends still unconfirmed. */
   pendingSendIds: ReadonlySet<string>;
-  /** Blocked-banner revive stamps still inside BLOCKED_REVIVE_TTL_MS. */
+  /** Restarts in flight: a fresh revive stamp, or a machine's queue (reviveStampsOf). */
   reviveIds: ReadonlySet<string>;
   /** Kept-draft blank stubs (`_hasDraft`) rendered as local `new` rows. */
   draftIds: ReadonlySet<string>;

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { accountDisplayName, describeDecision, describeLastAction } from "@codecast/shared/contracts";
 import { limitRecoveryAction } from "../limitRecovery";
-import { switchedLine } from "../limitContinue";
+import { leftPinnedLine, switchedLine } from "../limitContinue";
 
 const profiles = [
   { name: "pool-mike-2", email: "mike@apetrosian.com" },
@@ -49,4 +49,9 @@ describe("the toast of a switch", () => {
     expect(switchedLine("a@x.com", { conversations: 3, on_profile: 2 })).toContain("1 blocked session will continue on it, 2 on a provider profile will continue on their profiles");
     expect(switchedLine("a@x.com", { conversations: 1 })).toBe("Switching to a@x.com — 1 blocked session will continue on it");
   });
+});
+
+test("the runs a press for everything left are counted in words", () => {
+  expect(leftPinnedLine(1)).toContain("1 trigger run stays");
+  expect(leftPinnedLine(3)).toContain("3 trigger runs stay");
 });

@@ -70,6 +70,13 @@ export function switchedLine(account: string, res: { conversations: number; on_p
     (kept > 0 ? `, ${kept} on a provider profile will continue on ${kept === 1 ? "that profile" : "their profiles"}` : "");
 }
 
+/** What a press for everything blocked says of the runs it left: they stay on their trigger's account, and acting on the session itself moves one. */
+export function leftPinnedLine(count: number): string {
+  return count === 1
+    ? "1 trigger run stays on its trigger's account. Move it from the session itself"
+    : `${count} trigger runs stay on their triggers' accounts. Move one from the session itself`;
+}
+
 /**
  * Continue a session parked on one model's limit on another model: the way on
  * when no other account has room on the spent model (limitContinueTarget with
@@ -91,10 +98,17 @@ export function continueOnModel(conversationId: string, model: string, notify: (
   s.sendMessage(conversationId, "continue", undefined, clientId);
 }
 
+/** The switch reached no session and queued nothing: what it named had already
+ *  recovered, so a painted "continue" was never sent and must come down. */
+export function nothingToContinue(res: { conversations?: number; command_ids?: unknown[]; unreachable?: number; unswitchable?: number; replayed?: boolean } | null | undefined): boolean {
+  return !!res && !res.replayed && !res.conversations && !res.command_ids?.length && !res.unreachable && !res.unswitchable;
+}
+
 /**
  * Continue one session on `best`: paint the "continue" it is about to receive,
  * stamp it revive-in-flight, and hand the daemon the same client id so the
- * echo replaces the painted bubble. A refusal takes the paint back.
+ * echo replaces the painted bubble. A refusal takes the paint back, and so
+ * does an answer that nothing was left to continue.
  */
 export function continueOnAccount(conversationId: string, best: { name: string; email?: string }): void {
   if (!best.email) return;
@@ -102,14 +116,17 @@ export function continueOnAccount(conversationId: string, best: { name: string; 
   const clientId = `acct-revive-${Math.random().toString(36).slice(2, 10)}-${conversationId}`;
   store.addOptimisticMessage(conversationId, "continue", undefined, clientId);
   store.markBlockedReviveRequested([conversationId]);
+  const takeBack = () => {
+    store.removeOptimisticMessage(conversationId, clientId);
+    store.clearBlockedReviveRequested([conversationId]);
+  };
   requestAccountSwitchCommand({
     email: best.email,
     conversation_ids: [conversationId],
     include_subagents: true,
     continue_client_ids: { [conversationId]: clientId },
-  }, { profile: best.name }).catch((err: unknown) => {
-    if (isParkedDispatchError(err)) return;
-    store.removeOptimisticMessage(conversationId, clientId);
-    store.clearBlockedReviveRequested([conversationId]);
-  });
+  }, { profile: best.name }).then(
+    (res) => { if (nothingToContinue(res)) takeBack(); },
+    (err: unknown) => { if (!isParkedDispatchError(err)) takeBack(); },
+  );
 }

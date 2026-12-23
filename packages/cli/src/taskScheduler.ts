@@ -9,7 +9,7 @@ import { SyncService } from "./syncService.js";
 import { hasTmux, isTmuxSessionMissingError, tmuxRunAsync } from "./tmux.js";
 import { deviceId, isRemoteDevice } from "./remote/device.js";
 import { spawnAgentTmux } from "./delivery/spawnAgentTmux.js";
-import { lostRunAgent, markTriggerRun, runPaneFinished } from "./triggerPane.js";
+import { lostRunAgent, markTriggerRun, runAgentMayLive, runPaneFinished } from "./triggerPane.js";
 import { RUN_SESSION_TTL_MS, liveRunTasks, noteRunConversation, triggerPromptKey, type RunReceipt } from "./triggerPane.js";
 export { forgetTriggerRun, triggerRunTaskId } from "./triggerPane.js";
 import type { RegisterTriggerRun } from "./triggerRunRegister.js";
@@ -679,7 +679,7 @@ export class TaskScheduler {
     // Killing the pane cannot be undone, so the reading must hold on two beats
     // in a row: one probe that resolved after a 23 s daemon freeze read three
     // live runs as finished and killed them mid-command (tr-15620, 2026-12-08).
-    if (!(await runPaneFinished(entry.tmuxSession))) {
+    if (!(await runPaneFinished(entry.tmuxSession)) || (entry.runSessionUuid && await runAgentMayLive(entry.runSessionUuid, entry.startedAt))) {
       entry.finishedSeenAt = undefined;
       return;
     }

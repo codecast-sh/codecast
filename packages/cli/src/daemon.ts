@@ -12,6 +12,7 @@ import type { SdkPermissionAnswer } from "./claudeSdk/protocol.js";
 import { DeliveryEchoLedger, deliveryEchoLedger, deliveryRecordUuid, echoCandidatesOf, transcriptRecordsSend } from "./deliveryEchoLedger.js";
 import { VersionedObservationSet } from "./versionedObservationSet.js";
 import { ProcessCwdCache } from "./processCwdCache.js";
+import { versionStampPredates } from "./daemonPid.js";
 import { PendingDeliveryHeldError, RetiredConversationHoldError, createDeliveryAdmission } from "./pendingDeliveryAdmission.js";
 import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from "./planHandoff.js";
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
@@ -129,6 +130,7 @@ import { startMirrorProcess } from "./cloud/mirror/process.js";
 import { releaseSessionMadeWorktrees, releaseSessionWorktree, runTreesInUseVia } from "./worktreeGc.js";
 import { reparentNotice, type ReparentCommandFacts } from "./sessionMoveNotice.js";
 import { defaultRemote, knownValuesInPush, pushWipSnapshot, restoreWipSnapshot } from "./wipSnapshot.js";
+import { reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js";
 import { createTurnSnapshot, type TurnSnapshot } from "./treeSnapshot.js";
 import { hashPath } from "./hash.js";
 import { GIT_PLANE_REPORT_CAP, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
@@ -151,7 +153,7 @@ import {
   paneOnCurrentFleet,
   type LiveClaudeSession,
 } from "./ccLiveGate.js";
-import { readFleetState } from "./ccFleetState.js";
+import { readFleetState, trackSwitchQueue, untrackSwitchQueue, waitingForRestart } from "./ccFleetState.js";
 import {
   ACCOUNT_LAUNCH_UNSET,
   adoptPushedCredential,
@@ -5997,6 +5999,9 @@ async function sendHeartbeat(): Promise<void> {
         // backing files change (mtime-keyed cache), so CLI-side saves and
         // fresh /logins surface on the next beat.
         cc_accounts: (await getAccountsHeartbeatPayloadAsync()) ?? undefined,
+        // Beside cc_accounts, never inside: a server that does not know a key
+        // in there rejects the whole heartbeat, the machine's presence with it.
+        waiting_for_restart: waitingForRestart(),
         // Codex (ChatGPT) account inventory — same shape as cc_accounts
         // (names/emails/plans + per-account usage, never tokens). Recomputed
         // when its backing files change (mtime-keyed cache).
@@ -8747,6 +8752,9 @@ async function executeRemoteCommand(
           }
         }
 
+        // Waiting to restart from here: the gate and the teardowns can take minutes before the queue holds them.
+        const beforeQueue = { waiting: sendContinue ? [...conversationIds, ...followIds] : [] };
+        trackSwitchQueue(beforeQueue);
         const gateWaitStarted = Date.now();
         const releaseAccountSwitch = profile
           ? await accountLifecycleGate.acquireSwitch()
@@ -8853,12 +8861,14 @@ async function executeRemoteCommand(
             offered = continues.offer(
               [...conversationIds, ...followIds].map((convId) => ({ conversationId: convId, sessionId: sessionIds[convId], clientId: clientIdOf(convId) })),
             );
+            untrackSwitchQueue(beforeQueue);
             continued = await continues.drain();
           }
           // admission: the server's backup continue (enqueueSwitchContinue) leaves these to this queue.
           result = JSON.stringify({ switched, killed, continued, queued: offered.queued, finished: offered.finished, already: offered.already, admission: "room" });
           log(`[ACCOUNTS] switch_account done: switched=${switched ?? "none"} killed=${killed}/${conversationIds.length} continued=${continued} queued=${offered.queued} finished=${offered.finished} already=${offered.already} waiting=${continues.waiting.length}`);
         } finally {
+          untrackSwitchQueue(beforeQueue);
           releaseAccountSwitch();
         }
         break;
@@ -21863,6 +21873,9 @@ async function runHeartbeatMaintenance(): Promise<void> {
   // Keep each session's working tree recoverable from another machine. See
   // sweepWipSnapshots.
   if (tick % WIP_SNAPSHOT_EVERY_N_FLUSHES === 0) {
+    // First, so a push a killed daemon left is gone before this pass pushes the same ref.
+    const orphans = await reapOrphanWipPushes().catch((e) => { log(`[WIP] orphan push reap error: ${(e as Error)?.message ?? e}`); return 0; });
+    if (orphans) log(`[WIP] ended ${orphans} snapshot push(es) an earlier daemon left running`);
     await sweepWipSnapshots(ids).catch((e) => log(`[WIP] pass error: ${(e as Error)?.message ?? e}`));
   }
 
@@ -22023,6 +22036,8 @@ const wipHeldBack = new Map<string, string>();
  * (a cloned public repo, revoked access) never becomes pushable by waiting, so one
  * permanent failure retires it rather than failing every pass forever. */
 const wipSnapshotGivenUp = new Map<string, string>();
+/** Checkouts whose last push could not finish: snapshotted every pass, pushed again only after a wait. */
+const wipPushBackoff = new WipPushBackoff();
 /** Round-robin cursor so every session gets a turn under MAX_PER_PASS. */
 let wipSweepCursor = 0;
 
@@ -22248,6 +22263,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         skipped++;
         return; // tree unchanged since the last push — no network
       }
+      if (wipPushBackoff.parked(t.cwd)) return; // the snapshot is recorded here; a later push carries the chain
       if (pushed >= WIP_SNAPSHOT_MAX_PUSHES_PER_PASS) {
         // Cap reached: leave the hash unrecorded so the next pass retries this one
         // (the rotation above gives it priority).
@@ -22276,6 +22292,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
       });
       if (res.ok) {
         lastPushedWip.set(t.cwd, { tree: snap.tree, sha: snap.sha });
+        wipPushBackoff.clear(t.cwd);
         pushed++;
       } else if (res.permanent) {
         // Not pushable, and waiting won't change that — retire it (logged once)
@@ -22284,6 +22301,8 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         // tells a moved agent only pushed work is present.
         wipSnapshotGivenUp.set(t.cwd, res.error ?? "push refused");
         log(`[WIP] giving up on ${label} (remote not pushable): ${res.error}`);
+      } else if (res.cannotFinish) {
+        log(`[WIP] push of ${label} cannot finish, next try in ${wipPushBackoff.fail(t.cwd) / 60_000} min: ${res.error}`);
       } else {
         log(`[WIP] push failed for ${label}: ${res.error}`);
       }
@@ -22347,6 +22366,7 @@ async function sweepGitPlaneFleet(sessionIds: string[]): Promise<void> {
             log(`[GITPLANE] un-retired wip snapshots for ${cwd}`);
           }
           lastPushedWip.delete(cwd);
+          wipPushBackoff.clear(cwd);
         }
       },
       mintDeviceKey: () => ensureDeviceGitKey(deviceLabel()),
@@ -28899,6 +28919,9 @@ async function isAgentProcess(pid: number): Promise<boolean> {
 }
 
 let skipRespawn = false;
+// A slow launchctl print during an update can time out. Once launchd has
+// identified this pid as its own, a missed read must not start a second copy.
+let launchdOwnedAtBoot = false;
 
 // History import pacing: no age cap, and 250 ms between files (about 4 a
 // second, 14k an hour), sequential.
@@ -29075,27 +29098,18 @@ function spawnReplacement(): boolean {
   }
 }
 
-// Force launchd to relaunch this job via `kickstart -k` (kill + start). We do NOT
-// trust KeepAlive to notice our exit on its own: it has been observed to silently
-// not respawn after a self-heal exit, leaving the daemon dead for hours until a
-// manual kickstart. kickstart is an explicit imperative that works even when
-// KeepAlive is wedged, and because it SIGKILLs us externally it also doesn't depend
-// on our own exit timer firing — which matters when we're restarting precisely
-// because the timer subsystem is dead (post-sleep). Detached so it outlives our exit.
-// `-k` kills the current instance before starting; the brief sleep lets us flush
-// and (if timers are alive) exit gracefully first, but the kill makes restart happen
-// even if our own exit never does. Pure so the wiring (label, gui/$uid, -k) is testable
-// without spawning a real kickstart against the live daemon.
-export function buildLaunchdKickstartCommand(uid: number): string {
-  return `sleep 1; launchctl kickstart -k gui/${uid}/${DAEMON_LAUNCHD_LABEL}`;
+// A delayed kick must leave a successor started by KeepAlive alone. Only
+// timer self-heal needs an external kill because our own timers have died.
+export function buildLaunchdKickstartCommand(uid: number, force = false): string {
+  return `sleep 1; launchctl kickstart ${force ? "-k " : ""}gui/${uid}/${DAEMON_LAUNCHD_LABEL}`;
 }
 
-function requestLaunchdRestart(): boolean {
+function requestLaunchdRestart(force = false): boolean {
   if (platform !== "darwin" || !process.getuid) return false;
   try {
     const uid = process.getuid();
     persistLogQueue(); // SIGKILL skips exit handlers; flush queued logs first
-    spawn("sh", ["-c", buildLaunchdKickstartCommand(uid)], {
+    spawn("sh", ["-c", buildLaunchdKickstartCommand(uid, force)], {
       detached: true,
       stdio: "ignore",
     }).unref();
@@ -29109,16 +29123,13 @@ function requestLaunchdRestart(): boolean {
 // restart/update, forced update, disk version mismatch). Ownership decides the
 // mechanism, and ownership is read from launchd itself — never from the
 // environment, which self-spawned children inherit.
-function restartDaemonProcess(reason: string): void {
+function restartDaemonProcess(reason: string, stalledTimers = false): void {
   const job = readLaunchdDaemonJob();
-  const managed = job.pid !== null && job.pid === process.pid;
+  const managed = job.pid === process.pid || (!job.loaded && launchdOwnedAtBoot);
   log(`Restarting daemon (${reason}); launchd job: ${job.loaded ? (managed ? "managed" : "loaded, not ours") : "absent"}`);
   if (managed) {
-    // kickstart -k kills us externally in ~1s, so the restart does not depend on
-    // our own timers (dead in the post-sleep self-heal case). The delayed exit
-    // below only matters if the kickstart never fires; when it works we are gone
-    // before the timer runs.
-    if (requestLaunchdRestart()) {
+    skipRespawn = true;
+    if (requestLaunchdRestart(stalledTimers) && stalledTimers) {
       setTimeout(() => process.exit(0), 2000);
       return;
     }
@@ -29193,7 +29204,7 @@ function selfHealIfTimersStalled(source: string): void {
   selfHealing = true;
   log(`[SELF-HEAL] event-loop timer stalled ${Math.round(monoStale / 1000)}s of loop time (${Math.round(stale / 1000)}s wall, timers dead, likely post-sleep), restarting via ${source}`);
   logLifecycle("self_heal_restart", `tick stalled ${Math.round(stale / 1000)}s, via ${source}`);
-  restartDaemonProcess(`event-loop timers stalled, via ${source}`);
+  restartDaemonProcess(`event-loop timers stalled, via ${source}`, true);
 }
 
 // Post-sleep watcher recovery. Distinct from selfHeal (which handles a dead *timer*):
@@ -29265,9 +29276,9 @@ function clearCrashCount(): void {
 }
 
 function acquireLock(): boolean {
-  const underLaunchd = isManagedByLaunchd();
+  launchdOwnedAtBoot = isManagedByLaunchd();
 
-  if (underLaunchd) {
+  if (launchdOwnedAtBoot) {
     // We are the instance launchd supervises — the rightful pid-file owner. A live
     // holder that isn't us is a rogue from a self-spawned lineage; deferring to it
     // ("already running, exiting") sustains the watchdog's kickstart storm, spawning
@@ -31164,6 +31175,27 @@ async function main(): Promise<void> {
 
   if (process.platform === "linux" && !findSystemDaemonUnit()) ensureKeepSessionsDropIn();
 
+  // Publish the version before any slow boot work. The watchdog and CLI
+  // can see our pid as soon as we acquire the lock.
+  try {
+    daemonVersion = getVersion();
+  } catch {
+    daemonVersion = "unknown";
+  }
+
+  try {
+    fs.writeFileSync(VERSION_FILE, daemonVersion, { mode: 0o600 });
+  } catch {}
+
+  try {
+    // A daemon run from source carries no id. Drop the last daemon's, so no
+    // update or CLI vetoes a restart against code this daemon is not running.
+    if (DAEMON_BUILD_ID) fs.writeFileSync(BUILD_FILE, DAEMON_BUILD_ID, { mode: 0o600 });
+    else fs.rmSync(BUILD_FILE, { force: true });
+  } catch {}
+
+  saveDaemonState({ connected: false, runtimeVersion: daemonVersion, lastHeartbeatTick: Date.now() });
+
   // Nobody watches the daemon: a locked keychain fails its calls instead of prompting (proc.ts).
   refuseKeychainCallsWhileLocked();
   await collectClaudeProviderProfileDirs().catch(() => {}); // logs are uploaded: learn which dirs to redact first
@@ -31198,9 +31230,11 @@ async function main(): Promise<void> {
 
   // Exit guard: respawn with backoff if crash looping.
   // Skip self-respawn when launchd or a systemd unit handles restarts.
-  const supervised = isManagedByLaunchd() || supervisedBySystemdUnit();
+  launchdOwnedAtBoot ||= isManagedByLaunchd();
+  const supervised = launchdOwnedAtBoot || supervisedBySystemdUnit();
   process.on("exit", (code) => {
     closeDaemonWorkers();
+    stopWipPushes();
     // Reap the opencode serve sidecar on EVERY exit path (crash, self-update respawn,
     // fatal, hard-exit timer) — it isn't spawned detached, but process.exit doesn't
     // kill it either, so without this a dying daemon orphans a live unauthenticated
@@ -31259,27 +31293,10 @@ async function main(): Promise<void> {
     await flushRemoteLogs().catch(() => {});
   });
 
-  try {
-    daemonVersion = getVersion();
-  } catch {
-    daemonVersion = "unknown";
-  }
-
   // A self update restarts us without running the interactive `cast update`
   // refresh, so shell out to `snippets-refresh` whenever this binary has not
   // refreshed the harness files (hooks, snippets, skills) yet.
   const harnessRefreshNeeded = harnessRefreshDue(HARNESS_REFRESH_FILE, daemonVersion);
-
-  try {
-    fs.writeFileSync(VERSION_FILE, daemonVersion, { mode: 0o600 });
-  } catch {}
-
-  try {
-    // A daemon run from source carries no id. Drop the last daemon's, so no
-    // update or CLI vetoes a restart against code this daemon is not running.
-    if (DAEMON_BUILD_ID) fs.writeFileSync(BUILD_FILE, DAEMON_BUILD_ID, { mode: 0o600 });
-    else fs.rmSync(BUILD_FILE, { force: true });
-  } catch {}
 
   activeConfig = readConfig();
   loadPersistedLogQueue();
@@ -31331,8 +31348,6 @@ async function main(): Promise<void> {
   if (isSyncPaused()) {
     log("⚠️  Sync is PAUSED via environment variable (CODE_CHAT_SYNC_PAUSED or CODECAST_PAUSED)");
   }
-
-  saveDaemonState({ connected: false, runtimeVersion: getVersion(), lastHeartbeatTick: Date.now() });
 
   // Guarantee our supervisor exists. If an upgrade/login race left the watchdog
   // booted out, restore it now so the daemon is never left without a backstop.
@@ -35049,6 +35064,9 @@ export async function runWatchdog(): Promise<void> {
   if (mayUpgradeDaemon && daemonAlive && daemonPid > 0) {
     try {
       const state = readDaemonState();
+      // A successor claims daemon.pid before it publishes its own version.
+      // A version left by the previous process says nothing about this one.
+      if (versionStampPredates(state.lastHeartbeatTick, daemonPid)) return;
       const daemonVersion = state.runtimeVersion;
       // If runtimeVersion is missing, daemon predates this field -- assume outdated if min_cli_version is set
       const needsKill = daemonVersion

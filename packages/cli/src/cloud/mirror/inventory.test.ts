@@ -102,6 +102,7 @@ describe("collectMirrorFiles", () => {
     write(".claude/output-styles/o.md", "style");
     write(".claude/hooks/mine.sh", "#!/bin/sh\n", 0o755);
     write(".claude/hooks/stable-feed.sh", "owned", 0o755);
+    write(".claude/hooks/stable-feed-rest.sh", "owned", 0o755);
     write(".claude/hooks/thread-state.sh", "owned", 0o755);
     write(".claude/statusline.sh", "#!/bin/sh\n", 0o755);
     write(".claude/notes.txt", "not a script");

@@ -30,6 +30,27 @@ describe("a fleet-wide switch or continue", () => {
     expect((await switches(w)).flatMap((a: any) => a.conversation_ids)).toEqual([w.ids.convs[1]]);
   });
 
+  test("the banner names what it lists and still leaves a pinned run, in one request or in one for each account", async () => {
+    const free = { session_id: "free", cc_account: "fleet", cc_account_auto: true, pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: T0 - 60_000 };
+    for (const scoped of [false, true]) {
+      const w = await pinWorld([fixedParked, free]);
+      const [pinned, other] = w.ids.convs;
+      const res: any = await w.as.mutation(api.accountSwitch.requestAccountSwitch, {
+        profile: "spare", continue_client_ids: { [pinned]: "a", [other]: "b" }, ...(scoped ? { conversation_ids: [pinned, other], leave_pinned: true } : {}),
+      });
+      expect(res).toMatchObject({ conversations: 1, left_pinned: 1, left_pinned_ids: [pinned] });
+      expect((await switches(w)).flatMap((a: any) => a.conversation_ids)).toEqual([other]);
+      expect(pick(await w.row(pinned))).toEqual({ account: "work", auto: false, fixed: true });
+    }
+  });
+
+  test("a banner press that lists only pinned runs moves nothing, swaps no account and names them", async () => {
+    const w = await pinWorld([fixedParked]);
+    const res: any = await w.as.mutation(api.accountSwitch.requestAccountSwitch, { profile: "spare", conversation_ids: [w.ids.convs[0]], leave_pinned: true });
+    expect(res).toMatchObject({ devices: 0, conversations: 0, left_pinned: 1, left_pinned_ids: [w.ids.convs[0]] });
+    expect(await switches(w)).toEqual([]);
+  });
+
   test("continue-all leaves a pinned run and counts it", async () => {
     const w = await pinWorld([fixedParked]);
     expect(await w.t.mutation(api.accountSwitch.continueAllBlocked, { api_token: TOKEN, dry_run: true })).toMatchObject({ would_continue: 0, left_pinned: 1 });
