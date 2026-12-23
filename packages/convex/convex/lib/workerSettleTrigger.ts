@@ -34,6 +34,7 @@ export type WorkerRow = {
   has_pending_messages?: boolean;
   last_user_message_at?: number;
   worker_return?: "ended" | "done";
+  session_error?: string;
 };
 
 // A role's hand is a worker like any other: it reports to the session that
