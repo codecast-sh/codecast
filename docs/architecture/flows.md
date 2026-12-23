@@ -167,10 +167,13 @@ other is `<slug>@<owner/name>`, each with the runs of its own repository
 another of the workspace's repositories still runs the shipped flow of that name,
 it stays beside them as `<slug>@codecast`, with those repositories' runs. A flow or
 segment the team published stays as `<slug>@published` while another repository
-runs it or any listed flow of its name is another graph, since a role's line, a
+runs it or any listed flow of its name is another graph (a report whose repository
+decides the start holds that one path, with the `facts` that sent it there, and is
+compared along it), since a role's line, a
 daemon's library run and Make live run the published graph whatever a repository
 keeps. Runs that name its row and record library versions, or belong to a role, are
-filed on it. A published flow under a shipped name is listed so only while live. A row
+filed on it. A person's own row that running a file left, never saved to the
+library, is listed so only for a repository that runs it. A published flow under a shipped name is listed so only while live. A row
 nobody has reported for twelve days yields to an older report, and leaves the page
 at fourteen; a shallow clone cut at the commit it reads reports nothing.
 Every word in it comes from that commit: a path leading out of the repository is a

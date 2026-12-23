@@ -49,6 +49,16 @@ describe("a checkout's own flows", () => {
     expect(r.flows[0].edges).toContainEqual({ from: "checks", to: "review" });
   });
 
+  test("a file whose start the checkout decides says so, since it reports that one path", () => {
+    const write = (name: string, graph: string) => fs.writeFileSync(path.join(root, ".codecast", "flows", name), graph);
+    write("careful.cast", `digraph careful {\n  graph [kind="line", extends="change", label="Careful ship"]\n}\n`);
+    // Beside a file of the shipped flow's name, `extends="change"` would name that one.
+    fs.renameSync(path.join(root, ".codecast", "flows", "change.cast"), path.join(root, ".codecast", "flows", "plain.cast"));
+    const facts = (mode: string) => Object.fromEntries(repoFlowsReport(root, REMOTE, { ship_mode: mode })!.flows.filter((f) => !f.decided_from).map((f) => [f.slug, f.facts ?? null]));
+    expect(facts("direct")).toEqual({ careful: { ship_mode: "direct" }, plain: null });
+    expect(facts("pr")).toEqual({ careful: null, plain: null });
+  });
+
   test("a draft and a checkout with no origin report nothing", () => {
     fs.writeFileSync(path.join(root, ".codecast", "flows", "mine.cast"), `digraph mine {\n  graph [kind="line", draft="jx7abcd"]\n  start [shape=Mdiamond]\n  exit [shape=Msquare]\n  start -> exit\n}\n`);
     expect(repoFlowsReport(root, REMOTE)!.flows.map((f) => f.slug)).toEqual(["change"]);

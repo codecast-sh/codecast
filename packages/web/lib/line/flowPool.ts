@@ -4,7 +4,7 @@
 // teammates published to the workspace's pool, workflows.webPool). Each reads through the one fold
 // (shared/contracts/flowPool.ts) the CLI's `cast flow ls` uses, so both say
 // the same stations in the same order. Pure: no store, no React.
-import { CHANGE_FLOW_SLUG, PERSONAL_FLOW_SLUG, defaultFlowOf, flowBase, flowFills, flowNodeAttrOf, flowRunAttr, flowPathWords, flowSlotsOf, foldFlow, publishableFlowSource, retiredFlowLine, segmentTopOf, takesSessionChange, workspacePool, type FlowEdgeIn, type FlowNodeIn, type PoolFlowSummary } from "@codecast/shared/contracts/flowPool";
+import { CHANGE_FLOW_SLUG, PERSONAL_FLOW_SLUG, defaultFlowOf, flowBase, flowFills, flowNodeAttrOf, flowRunAttr, flowPathWords, flowSlotsOf, foldFlow, publishableFlowSource, retiredFlowLine, segmentTopOf, sentOneWay, takesSessionChange, workspacePool, type FlowEdgeIn, type FlowNodeIn, type PoolFlowSummary } from "@codecast/shared/contracts/flowPool";
 import type { RepoFlow } from "@codecast/shared/contracts/repoFlows";
 import { SHIPPED_FLOWS } from "./shippedFlows.generated";
 import { sourceSaysOwnResults } from "@codecast/shared/contracts/ownResults";
@@ -28,6 +28,8 @@ export type AppFlow = ShippedFlow & {
   base?: string | null;
   /** Each station's words and settings, from the row it was pushed as. A shipped flow's load on demand (flowStations). */
   stationDetails?: FlowStations | null;
+  /** On a repository's own flow whose start it decided: the facts that sent it one way (shared repoFlows.ts). */
+  facts?: Record<string, string>;
 };
 
 /** A pushed workflows row, as much of it as the pool reads. */
@@ -43,6 +45,8 @@ export type PushedFlowRow = {
   /** The nodes the graph fills with steps it wrote in place, for a row that carries no source. */
   fills?: ReadonlyArray<string> | null;
   variant_of?: string | null;
+  /** `library`: the person saved it there, and their library runs run it. */
+  runs_from?: string | null;
   nodes: ReadonlyArray<{ id: string; label: string; type: string; shape?: string } & StationDetail>;
   edges: ReadonlyArray<{ from: string; to: string; label?: string; condition?: string }>;
 };
@@ -133,8 +137,12 @@ const SHIPPED_BY = "codecast";
 const PUBLISHED_BY = "published";
 
 /** Whether a published row holds the same graph as a listed flow of its name: an older copy under the name is not it. A
- *  station's words count where both hold them (the shipped snapshot has none). */
-export const drawsSame = (row: Pick<PushedFlowRow, "nodes" | "edges">, flow: Pick<AppFlow, "nodes" | "edges">): boolean => {
+ *  report whose repository decided the start (`facts`) holds only that path, so the row is read along it. A station's words count where both hold them (the shipped snapshot has none). */
+export const drawsSame = (whole: Pick<PushedFlowRow, "nodes" | "edges">, flow: Pick<AppFlow, "nodes" | "edges" | "facts">): boolean => {
+  const start = flow.facts && flow.nodes.find((n) => n.type === "start")?.id;
+  const way = start ? flow.edges.find((e) => e.from === start) : undefined;
+  const same = way && whole.edges.find((e) => e.from === way.from && e.to === way.to && (e.condition ?? "") === (way.condition ?? ""));
+  const row = same ? sentOneWay(whole, same) : whole;
   const drawn = (g: { nodes: ReadonlyArray<{ id: string; label?: string }>; edges: ReadonlyArray<{ from: string; to: string; condition?: string }> }) =>
     JSON.stringify([g.nodes.map((n) => [n.id, n.label ?? ""]), g.edges.map((e) => [e.from, e.to, e.condition ?? ""])]);
   if (drawn(row) !== drawn(flow)) return false;
@@ -144,17 +152,19 @@ export const drawsSame = (row: Pick<PushedFlowRow, "nodes" | "edges">, flow: Pic
 
 /** A published flow as a workspace's pool lists it. A repository's own of its name takes the plain one, and the published
  *  one stays beside it as `<name>@published` while another of the workspace's `repositories` runs it, or any flow listed
- *  under the name is another graph: a line, a teammate's daemon and Make live run the published graph. Null when they are
- *  all this one, whose rows then say it. A published row of a shipped flow's name is no flow of its own there, since those
+ *  under the name is another graph: a line, a teammate's daemon and Make live run the published graph. A
+ *  person's own row that a run of a file left (neither a team's nor saved to the library) stays only for such a repository.
+ *  Null when they are all this one, whose rows then say it. A published row of a shipped flow's name is no flow of its own there, since those
  *  repositories run the shipped one, unless it is the `live` flow. `row`: its row,
  *  whose stations still hold their words. `runs_in`: the repositories whose runs it is. */
-export function besideOwn(pool: ReadonlyArray<Pick<AppFlow, "slug" | "runs_as" | "repository" | "nodes" | "edges">>, repositories: ReadonlyArray<string>, flow: AppFlow, row: Pick<PushedFlowRow, "nodes" | "edges">, live = false): AppFlow | null {
+export function besideOwn(pool: ReadonlyArray<Pick<AppFlow, "slug" | "runs_as" | "repository" | "nodes" | "edges" | "facts">>, repositories: ReadonlyArray<string>, flow: AppFlow, row: Pick<PushedFlowRow, "nodes" | "edges" | "workspace" | "runs_from">, live = false): AppFlow | null {
   const named = pool.filter((f) => flowRunSlug(f) === flow.slug);
   const owners = new Set(named.flatMap((f) => (f.repository ? [f.repository] : [])));
   if (!owners.size) return flow;
   const shipped = SHIPPED_FLOWS.some((s) => s.slug === flow.slug);
   const runs_in = shipped ? [] : repositories.filter((r) => !owners.has(r));
-  if ((shipped && !live) || (!runs_in.length && named.every((f) => drawsSame(row, f)))) return null;
+  const kept = live || row.runs_from === "library" || !!row.workspace?.startsWith("team:");
+  if ((shipped && !live) || (!runs_in.length && (!kept || named.every((f) => drawsSame(row, f))))) return null;
   return { ...flow, slug: `${flow.slug}@${PUBLISHED_BY}`, runs_as: flow.slug, runs_in };
 }
 
@@ -289,12 +299,12 @@ export function namedForRepo(pool: ReadonlyArray<AppFlow>, repository: string | 
 }
 
 /** The flows of a pool that are the default where they run, by slug: the workspace's (defaultFlowOf), each repository's
- *  own flow of that name and the shipped one its others run, and, where a personal workspace's repository has its own, the personal Ship its others take. */
+ *  own flow of that name and the shipped or published one its others run, and, where a personal workspace's repository has its own, the personal Ship its others take. */
 export function defaultSlugsOf(pool: ReadonlyArray<AppFlow>, workspaceSlug: string | null | undefined, personal: boolean): ReadonlySet<string> {
   const d = defaultFlowOf(pool, workspaceSlug);
   if (!d) return new Set();
   const name = flowRunSlug(d);
-  return new Set(pool.filter((f) => f === d || (!!d.repository && flowRunSlug(f) === name) || (personal && !!d.repository && name === CHANGE_FLOW_SLUG && f.slug === PERSONAL_FLOW_SLUG)).map((f) => f.slug));
+  return new Set(pool.filter((f) => f === d || (!!d.repository && flowRunSlug(f) === name && (!f.runs_in || f.runs_in.length > 0)) || (personal && !!d.repository && name === CHANGE_FLOW_SLUG && f.slug === PERSONAL_FLOW_SLUG)).map((f) => f.slug));
 }
 
 /** A flow by its slug, or by `<name>@<owner/name>`, which always names that repository's own. */
