@@ -19,6 +19,26 @@ let data: DeckPreviewData = { cx: 12_192_000, cy: 6_858_000, slides: [], layers:
 
 const analytics = await import("../../lib/analytics");
 mock.module("../../lib/analytics", () => ({ ...analytics, captureError: () => {} }));
+/** What waits in the pacer's line: each piece that asked and has neither run nor been taken out. */
+let waiting = 0;
+const pace = { ...(await import("../filePreview/pace")) };
+mock.module("../filePreview/pace", () => ({
+  ...pace,
+  paced: (weight: number, run: () => void) => {
+    waiting++;
+    let open = true;
+    const stop = pace.paced(weight, () => {
+      open = false;
+      waiting--;
+      run();
+    });
+    return () => {
+      if (open) waiting--;
+      open = false;
+      stop();
+    };
+  },
+}));
 mock.module("./useDeckPreview", () => ({ useDeckPreview: () => ({ status: "ready", data }) }));
 
 setDefaultTimeout(120_000);
@@ -44,7 +64,10 @@ afterEach(() => {
   root = null;
   delete (globalThis as any).IntersectionObserver;
 });
-beforeEach(() => void (document.body.innerHTML = "<div id='root'></div>"));
+beforeEach(() => {
+  document.body.innerHTML = "<div id='root'></div>";
+  waiting = 0;
+});
 
 function mount(node: import("react").ReactNode) {
   document.body.innerHTML = "<div id='root'></div>";
@@ -128,7 +151,7 @@ test("a heavy slide comes onto the page a piece at a time, its words are on the 
 
 test("a deck of slides all near the view draws the nearest to the middle within the budget, and a slide that leaves takes its waiting pieces with it", async () => {
   const slidesN = 40;
-  data = await parseDeckPreview(deckOf({ slides: Array.from({ length: slidesN }, (_, s) => Array.from({ length: 20 }, (_, i) => lines(i, `s${s}m`)).join("")) }), "many.pptx");
+  data = await parseDeckPreview(deckOf({ slides: Array.from({ length: slidesN }, (_, s) => Array.from({ length: 40 }, (_, i) => lines(i, `s${s}m`)).join("")) }), "many.pptx");
   const weight = planOf(data.slides[0], data.layers).pieces.reduce((n, p) => n + p.weight, 0);
   const pieces = planOf(data.slides[0], data.layers).pieces.length;
   const K = Math.floor(NEAR_UNITS / weight);
@@ -151,12 +174,15 @@ test("a deck of slides all near the view draws the nearest to the middle within 
   offset = 3000;
   const log = commits(() => shapesIn().reduce((a, b) => a + b, 0));
   near(Array.from({ length: 12 }, (_, i) => 20 + i), Array.from({ length: 20 }, (_, i) => i));
+  // The slides that left have taken their pieces out of the line: only the slides drawn now, and the deck's own paging, wait.
+  expect(waiting).toBeLessThanOrEqual(K);
   await settle();
+  expect(waiting).toBe(0);
   log.stop();
   const order = [26, 25, 27, 24, 28, 23, 29];
   const expected = order.slice(0, K).sort((a, b) => a - b);
   expect(shapesIn().flatMap((n, i) => (n > 0 ? [i] : []))).toEqual(expected);
-  expect(shapesIn().every((n) => n === 0 || n === 20)).toBe(true);
+  expect(shapesIn().every((n) => n === 0 || n === 40)).toBe(true);
   // Every slide that is not drawn still has its words.
   expect(sectionOf(0).querySelector(".dk-outline")!.textContent).toContain("s0m0x");
   expect(sectionOf(30).querySelector(".dk-outline")!.textContent).toContain("s30m0x");

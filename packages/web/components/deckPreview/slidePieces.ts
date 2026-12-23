@@ -6,7 +6,7 @@ import type { Row, Shape, Slide } from "./model";
 import { PIECE, piecesOf, rowWeight, shapeWeight, splitEnds } from "./weight";
 
 /** What the slides near the view may weigh together, in units: past it the nearest to the middle of the view are drawn and the rest keep their outline. */
-export const NEAR_UNITS = 6_000;
+export const NEAR_UNITS = 12_000;
 
 export type Entry = { key: string; shape: Shape; /** The rows of a table, in pieces. */ chunks?: Row[][] };
 /** What one turn of the pacer draws: `upTo` entries are on the page after it, and for a piece of rows, `n` pieces of the rows of entry `at`. */
