@@ -124,7 +124,7 @@ export async function performTellParent(
   const candidates = [worker, ...siblings.filter((s) => String(s._id) !== String(worker._id))];
   const told: Told[] = [];
   for (const c of candidates) {
-    if (!isSpawnedWorker(c) || isClosedSession(c)) continue;
+    if (!isSpawnedWorker(c) || c.hand_wake_notified_key === episodeOf(c) || isClosedSession(c)) continue;
     if (!c.message_count) {
       const refused = await refusedStartUntold(ctx, c, now);
       if (!refused) continue;
@@ -133,7 +133,6 @@ export async function performTellParent(
       told.push({ worker: c, why: "not_started", refused });
       continue;
     }
-    if (c.hand_wake_notified_key === episodeOf(c)) continue;
     const status = c === worker ? session : await statusOf(ctx, c._id);
     const why = workerSettleWhy(c, status?.agent_status, now);
     if (why && !reportedItself(c, why, status?.agent_status_updated_at ?? now)) told.push({ worker: c, why });
