@@ -42,15 +42,39 @@ export const TARGETED = new Set(["click", "dblclick", "hover", "focus", "check",
 /** Verbs that take an element AND a value, so one positional means "the value". */
 export const TARGET_PLUS_VALUE = new Set(["type", "fill", "select", "upload", "download"]);
 
-/** A selector's combinators are spaces (`.menu a`, `[x], [y]`), so a verb that
- *  takes one element and nothing else reads every word up to its first flag as
- *  that element. `drag` takes two, and a value has no mark where it starts. */
+/** `get` forms whose only argument is a selector; `get attr` also takes a name. */
+const GET_BY_SELECTOR = new Set(["text", "html", "value", "count", "box", "styles"]);
+/** Flags whose value is several words when written bare, by the verbs that take them. */
+const PHRASE_FLAGS: Record<string, string[]> = {
+  wait: ["--text", "--fn"],
+  snapshot: ["-s", "--selector"],
+  diff: ["-s", "--selector"],
+  read: ["-s", "--selector"],
+  text: ["-s", "--selector"],
+};
+
+/** Where a step's one selector (or phrase) starts, or -1 when it has none, or
+ *  has something after it that no mark sets apart: `drag` takes two elements,
+ *  `fill` a value, `get attr` a name. */
+function targetStart(verb: string, args: string[]): number {
+  const flagAt = args.findIndex((a) => PHRASE_FLAGS[verb]?.includes(a));
+  if (flagAt >= 0) return flagAt + 1;
+  if (verb === "is") return 1;
+  if (verb === "get") return GET_BY_SELECTOR.has(args[0] ?? "") ? 1 : -1;
+  const first = args[0] ?? "";
+  if (verb === "wait" || verb === "text") return first.startsWith("-") || /^[a-z]+:\/\//i.test(first) ? -1 : 0;
+  return TARGETED.has(verb) && !TARGET_PLUS_VALUE.has(verb) && verb !== "drag" ? 0 : -1;
+}
+
+/** A selector's combinators are spaces (`.menu a`, `[x], [y]`), and the engine
+ *  reads one word and drops the rest without saying so. A step that takes one
+ *  selector gets every word of it, up to the next flag. */
 export function joinTarget(verb: string, args: string[]): string[] {
-  const oneElement = TARGETED.has(verb) && !TARGET_PLUS_VALUE.has(verb) && verb !== "drag";
-  if (!oneElement || /^[#@]e\d+$/i.test(args[0] ?? "")) return args;
-  const flagAt = args.findIndex((a) => a.startsWith("--"));
+  const start = targetStart(verb, args);
+  if (start < 0 || /^([#@]e\d+|--?[a-z].*)$/i.test(args[start] ?? "")) return args;
+  const flagAt = args.findIndex((a, i) => i > start && /^--?[a-z]/i.test(a));
   const end = flagAt < 0 ? args.length : flagAt;
-  return end > 1 ? [args.slice(0, end).join(" "), ...args.slice(end)] : args;
+  return end > start + 1 ? [...args.slice(0, start), args.slice(start, end).join(" "), ...args.slice(end)] : args;
 }
 
 /** What a `find` step looks for. Its words are the query, so a flag among them
