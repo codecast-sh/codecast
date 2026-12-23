@@ -13,7 +13,8 @@ type Has = (file: string) => boolean;
 
 describe("cast ship land with one CI machine: a red group", () => {
   /** A pool of one machine on a clock of its own: runs go one at a time in the order asked, `minutes` each, and a sha
-   *  keeps its last verdict. A request for a sha still in line joins it. `fails` names a commit's failing test. */
+   *  keeps its last verdict. A request for a sha still in line joins it. `fails` names a commit's failing test, or with
+   *  `job:` in front the job that failed naming none. */
   function machine(s: Setup, minutes: number, fails: (has: Has) => string | null) {
     const clock = { t: 0 };
     const rows = new Map<string, { landing: string; done: number; conclusion: string }>();
@@ -37,7 +38,7 @@ describe("cast ship land with one CI machine: a red group", () => {
       if (!now) return { requests: [], runs: [] };
       const test = fails(has(b.sha));
       // ci.yml's `verify` job is red in every red run, naming no test.
-      const jobs = [{ name: "test-cli", conclusion: "failure", failing: [{ file: "src/x.test.ts", test }] }, { name: "verify", conclusion: "failure", failing: [] }];
+      const jobs = [test?.startsWith("job:") ? { name: test.slice(4), conclusion: "failure", failing: [] } : { name: "test-cli", conclusion: "failure", failing: [{ file: "src/x.test.ts", test }] }, { name: "verify", conclusion: "failure", failing: [] }];
       return {
         requests: [{ run_kind: "landing", ...now }],
         runs: now.conclusion ? [{ kind: "runner", run_kind: "landing", name: "acme-ci", status: "completed", conclusion: now.conclusion, started_at: rows.get(b.sha)!.done, jobs: now.conclusion === "failure" ? jobs : [] }] : [],
@@ -145,6 +146,57 @@ describe("cast ship land with one CI machine: a red group", () => {
       expect(r.code).toBe(2);
       expect(r.line).toContain("on other tests than the batch's top; no landing is blamed");
       expect(s.originMain()).toBe(w.main);
+    } finally { s.done(); }
+  }, T);
+
+  for (const minutes of [5, 10]) test(`the holder breaks a job that names no test and its mate breaks a test, ${minutes} minutes a run: the shared job blames the holder`, async () => {
+    const s = setup();
+    try {
+      const w = two(s);
+      const m = machine(s, minutes, (has) => (has("feature.txt") ? "job:build" : null));
+      const show = s.answers["/cli/ci/show"];
+      // The group fails the mate's test as well, beside the holder's build.
+      s.answers["/cli/ci/show"] = (b) => {
+        const r = show(b) as any;
+        if (m.has(b.sha)("two.txt")) for (const x of r.runs) x.jobs.unshift({ name: "test-cli", conclusion: "failure", failing: [{ file: "src/x.test.ts", test: "breaks" }] });
+        return r;
+      };
+      const r = await s.land(w.head, m.land);
+      expect(r.code).toBe(7);
+      expect(r.line).toContain("build");
+      expect(m.clock.t).toBeLessThan(25 * MIN);
+    } finally { s.done(); }
+  }, T);
+
+  test("two jobs that name no test are two failures: verify, red in both runs, does not make them one", async () => {
+    const s = setup();
+    try {
+      const w = two(s);
+      const m = machine(s, 5, (has) => (has("two.txt") ? "job:build" : "job:lint"));
+      const r = await s.land(w.head, m.land);
+      expect(r.code).toBe(2);
+      expect(r.line).toContain("on other tests than the batch's top; no landing is blamed");
+    } finally { s.done(); }
+  }, T);
+
+  test("a commit message with no final newline still carries its run's trailer, for the holder and its mate", async () => {
+    const s = setup();
+    try {
+      const w = two(s);
+      // `git commit-tree` from stdin, as tools that write commits themselves make them.
+      const bare = (sha: string) => {
+        const r = spawnSync("git", ["-C", s.work, "commit-tree", `${sha}^{tree}`, "-p", `${sha}^`], { input: "Update README.md", encoding: "utf-8" });
+        expect(s.git(s.work, "cat-file", "-p", r.stdout.trim()).endsWith("README.md")).toBe(true);
+        return r.stdout.trim();
+      };
+      s.git(s.work, "fetch", "-q", "origin", "refs/heads/land/run_2");
+      const next = { ...w.next, sha: bare(w.next.sha) };
+      s.git(s.work, "push", "-q", "--force", "origin", `${next.sha}:refs/heads/land/run_2`);
+      line(s, [{ ...next.place, note: next.place.note.replace(w.next.sha, next.sha) }]);
+      const m = machine(s, 5, () => null);
+      expect((await s.land(bare(w.head), m.land)).code).toBe(0);
+      s.git(s.work, "fetch", "-q", "origin", "main");
+      expect(s.git(s.work, "log", "-2", "--format=%s|%(trailers:key=Codecast-Run,valueonly,separator=%x20)", "origin/main").split("\n")).toEqual(["Update README.md|run_2", "Update README.md|run_1"]);
     } finally { s.done(); }
   }, T);
 });
