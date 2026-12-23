@@ -908,7 +908,7 @@ interface MonitorSession {
   is_killed?: boolean;
   is_pinned: boolean;
   is_live: boolean;
-  awaiting_input: boolean;
+  awaiting_input?: boolean;
   idle_summary: string | null;
   /** What it needs from the person, as the settle classifier read it. Absent from older servers. */
   settle_ask?: SettleAsk | null;
