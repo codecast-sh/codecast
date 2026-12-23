@@ -511,8 +511,13 @@ attribution that fails keeps it). Then the runner asks the server to retire it
 cancels the session's triggers, drops its queued messages and tears down its
 nested sessions. It refuses when the transcript moved since the read, a
 message is queued, a trigger is armed on it, it is working or waiting on
-background work, or a nested session of its own is live or has a message
-queued or a trigger armed (the kill takes those down too). A retired subject is
+background work, a nested session of its own is live or has a message
+queued or a trigger armed (the kill takes those down too), or another run
+still uses it. That is a run waiting, running or at a gate that the session
+started or whose change it made (`subject_conversation_id`, which the runner
+reports when it takes the run): its findings go to the session. The run that
+asks is running too, so it names itself; the last run to end retires the
+session. A retired subject is
 not told the run is over, which would only resume it to read "done"; the exit
 station's `result_preview` says it ("Retired jx7...: its change is live from
 main at ..."). A subject already killed when a run completes (someone retired

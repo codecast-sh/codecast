@@ -731,7 +731,7 @@ async function retireSubject(options: RunOptions, context: Record<string, string
   const other = await subjectOtherWork(cwd, subject, landed.sha, `origin/${base}`);
   if (other) return keep(other);
   // The server kills it only if nothing moved since this read and nothing would be cut off (cliRetireSession).
-  const retired = await cliCall(options, "/cli/sessions/retire", { session: subject.conversationId, expected_message_count: row.message_count ?? 0 });
+  const retired = await cliCall(options, "/cli/sessions/retire", { session: subject.conversationId, expected_message_count: row.message_count ?? 0, ...(options.runId ? { run_id: options.runId } : {}) });
   if (!retired?.retired) return keep(retired?.reason ?? "it could not be retired");
   const said = `Retired ${subject.shortId}: its change is live from ${base} at ${landed.sha.slice(0, 10)} and it has no other work.`;
   console.log(`  ${c.green}✓${c.reset} ${said}`);
@@ -2471,6 +2471,7 @@ async function driveRun(
   // The machine driving the run, so the run is resumed there when its runner
   // dies (runResume.ts). Its own report: a server without the arg rejects it.
   if (options.runId && !options.dryRun) await reportRunner(options, state.currentNodeId, { runner_device: deviceId() });
+  if (options.runId && !options.dryRun && subjectOf(state.context)) await reportRunner(options, state.currentNodeId, { subject_conversation_id: subjectOf(state.context)!.conversationId });
 
   if (options.runId && !resumeAt) {
     await reportProgress(options, {
