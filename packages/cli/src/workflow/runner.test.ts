@@ -1027,7 +1027,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 0 } as any];
     expect(await run()).toBe("failed");
     expect(handEnded("failed")).toBe(true);
-    expect(calls.some(c => c.route === "/cli/workflow-runs/poll-gate")).toBe(false);
+    expect(calls.some(c => c.route === "/cli/workflow-runs/gate")).toBe(false);
   }, 30000);
 
   test("a hand whose start failed fails the station with the error, not at the node's timeout", async () => {
@@ -1058,7 +1058,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     pinned = { state: "", status: "" };
     inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, message_count: 2, blocked_on: "auth" } as any];
     expect(await run()).toBe("failed");
-    expect(calls.some(c => c.route === "/cli/workflow-runs/poll-gate")).toBe(false);
+    expect(calls.some(c => c.route === "/cli/workflow-runs/gate")).toBe(false);
     expect(cap.logs.some(l => l.includes("jx7hand stopped on an auth error"))).toBe(true);
   }, 30000);
 
@@ -1227,7 +1227,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     // A Ctrl-C ends the run and the server stops its hands; a later resume
     // that reattached to the stopped hand read it as settled, with half a turn.
     const stopped = { id: "conv_left", work_state: "needs_input", is_live: true, is_killed: true, message_count: 9 } as any;
-    inboxReads = [stopped, stopped]; // as it was found, and as the proof that it is gone
+    inboxReads = [stopped, stopped, stopped]; // as it was found, then before and after the run's own kill
     const outcome = await runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, resumed: { node_id: "ground", hands: { ground: "conv_left" } } } as any);
     expect(outcome).toBe("completed");
     expect(calls.filter(c => c.route === "/cli/spawn")).toHaveLength(1);
@@ -1357,7 +1357,7 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
     // of a tool call and the run routed on an empty handoff.
     inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 22 }];
     handsOffAtRead = 4;
-    expect(await run()).toBe("completed");
+    expect(await run({ handoffAskGraceMs: 5_000 })).toBe("completed");
     const asks = calls.filter(c => c.route === "/cli/messages/send");
     expect(asks.length).toBe(1);
     expect(asks[0]!.body.to).toBe("conv_hand");

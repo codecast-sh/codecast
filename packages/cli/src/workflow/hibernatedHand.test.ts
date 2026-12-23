@@ -71,7 +71,7 @@ describe("workflow/runner (a hand the daemon parks while it waits on its wake)",
         reads++;
         const passed = minutesAt(reads) * 60_000;
         if (passed) { setSystemTime(new Date(Date.now() + passed)); awakeShift += passed; }
-        return reply({ sessions: [{ id: "conv_hand", message_count: reads < 9 ? 90 : 120, ...rowAt(reads) }] });
+        return reply({ sessions: [{ id: "conv_hand", message_count: reads < 9 ? 90 : 120, stopped: null, ...rowAt(reads) }] });
       }
       if (route === "/cli/sessions/state/get") return reply(pinAt(reads));
       const down = () => new Response("{}", { status: 503 });

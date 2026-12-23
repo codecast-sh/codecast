@@ -301,6 +301,9 @@ and a resumed run that starts a station again hold to the same proof. Without it
 in 20 minutes the run ends there and says so, taking no edge. An offline machine
 is no proof: for one that will never be back, a person stops the session with
 `cast kill` and resumes the run.
+A server from before stops were recorded gives no such answer: there the run
+goes on once its kill was taken and the session reads not live, and a dead hand
+that was not waiting is left for its watchdog rather than woken.
 
 Every stop is recorded on the session with who made it (`conversations.stop_record`,
 `convex/lib/stopRecord.ts`). A hand somebody stopped before it answered sets

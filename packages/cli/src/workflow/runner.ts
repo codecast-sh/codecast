@@ -12,7 +12,7 @@ import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/share
 import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { ParkedClock, taskWaiting } from "./parkedClock.js";
 import { asleepOnItsWait, DEAD_HAND_WAKE, DEAD_WAIT_WAKE, DeadWait, handFinished, handIsDown, newestSendSince, readsFinished, REVIVE_GRACE_MS, revivedInTime } from "./asleepHand.js";
-import { isStopped, notShownGone, stopAndProve, stoppedBySomebody } from "./handStop.js";
+import { isStopped, keepsStops, notShownGone, stopAndProve, stoppedBySomebody } from "./handStop.js";
 import { fileMachineStop } from "./machineOwner.js";
 import { HandWatch, UnjudgedHand, handTimeouts, steadyTail } from "./handWatch.js";
 import { diskFullFailReason, requeueAfterDiskFull } from "../diskFull.js";
@@ -800,7 +800,7 @@ async function waitOnStation(
   // so that no edge or retry starts another beside it. One somebody stops meanwhile ends as theirs; `known` is who had
   // already stopped it when the run was resumed over that.
   const notGone = async (id: string, name: string, why: string, known: string | null = null): Promise<NodeOutcome | null> => {
-    const { proof, by } = await stopAndProve(() => readHandRow(id, options), () => killHand(id, options), { graceMs: options.reviveGraceMs ?? REVIVE_GRACE_MS, pollIntervalMs: options.pollIntervalMs, onWait: endIfCancelled });
+    const { proof, by } = await stopAndProve(() => readHandRow(id, options), (kept) => killHand(id, options, kept), { graceMs: options.reviveGraceMs ?? REVIVE_GRACE_MS, pollIntervalMs: options.pollIntervalMs, onWait: endIfCancelled });
     if (by && !known) return endedBy(by, name);
     if (proof === "gone") return null;
     console.log(`  ${c.red}✗ ${name} is not confirmed stopped${c.reset}`);
@@ -1083,7 +1083,9 @@ async function waitOnStation(
     if (dark && !answered && !beyondWaking) {
       if (lastState !== "dark") console.log(`${c.dim}  ${shortId}: its daemon has gone quiet, waiting for it to report again${c.reset}`);
       lastState = "dark";
-      if (!subject && await deadWait.gone(row)) return failWith(`hand ${shortId} at ${node.id} died ${heldDormant ? "while it waited on its own dormant pin" : "before it pinned an outcome"} and did not come back when woken`);
+      // A server that cannot say who stopped a hand reads one a person stopped the same as one that died: there only a
+      // hand that was waiting is woken.
+      if (!subject && (keepsStops(row) || heldDormant) && await deadWait.gone(row)) return failWith(`hand ${shortId} at ${node.id} died ${heldDormant ? "while it waited on its own dormant pin" : "before it pinned an outcome"} and did not come back when woken`);
       watch.active();
       askedOnce = false;
       continue;
@@ -1351,8 +1353,8 @@ async function handedOff(options: RunOptions): Promise<boolean> {
   return String(task?.status || "") === "in_review" && !!task?.execution_status;
 }
 
-/** Stop a session of the run's own, on the record as the run's doing (handStop.ts). */
-const killHand = (session: string, options: RunOptions): Promise<any> => cliCall(options, "/cli/sessions/kill", { session, run_id: options.runId ?? "unregistered" });
+/** Stop a session of the run's own, on the record as the run's doing where the server keeps one (handStop.ts). */
+const killHand = (session: string, options: RunOptions, kept: boolean): Promise<any> => cliCall(options, "/cli/sessions/kill", { session, ...(kept ? { run_id: options.runId ?? "unregistered" } : {}) });
 
 /** The inbox row of one of the run's sessions, named by its id or short id: undefined when the read does not list it,
  *  null when the read failed, which says nothing about the session. */

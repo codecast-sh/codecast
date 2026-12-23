@@ -45,6 +45,7 @@ describe("workflow/runner (a driver that dies)", () => {
   let minutesAt: (n: number) => number;
   let wakeStatus: () => string;
   let runStatus: () => string;
+  let oldServer: boolean;
   let inboxFails: (n: number) => boolean;
   let lines: string[];
 
@@ -62,6 +63,7 @@ describe("workflow/runner (a driver that dies)", () => {
     minutesAt = () => 0;
     wakeStatus = () => "delivered";
     inboxFails = () => false;
+    oldServer = false;
     runStatus = () => "running";
     pinAt = () => none;
     let shift = 0;
@@ -76,6 +78,8 @@ describe("workflow/runner (a driver that dies)", () => {
       const body = JSON.parse(init?.body || "{}");
       calls.push({ route, body });
       const reply = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+      // One from before stops were recorded refuses an argument it does not know.
+      if (oldServer && route === "/cli/sessions/kill" && "run_id" in body) return new Response(JSON.stringify({ error: "ArgumentValidationError" }), { status: 500 });
       if (route === "/cli/spawn") return reply({ conversation_id: "conv_new", short_id: "jx7new" });
       if (route === "/cli/inbox") {
         const id = body.session_ids[0];
@@ -84,7 +88,7 @@ describe("workflow/runner (a driver that dies)", () => {
         if (inboxFails(reads)) return new Response(JSON.stringify({ error: "busy" }), { status: 503 });
         const passed = minutesAt(reads) * MIN;
         if (passed) { setSystemTime(new Date(Date.now() + passed)); shift += passed; }
-        return reply({ sessions: [{ id, message_count: 25, ...rowAt(reads) }] });
+        return reply({ sessions: [{ id, message_count: 25, ...(oldServer ? {} : { stopped: null }), ...rowAt(reads) }] });
       }
       if (route === "/cli/sessions/state/get") return reply(body.session === "conv_new" ? merged : pinAt(reads));
       if (route === "/cli/messages/status") return reply({ sends: [{ created_at: Date.now(), status: wakeStatus() }] });
@@ -372,7 +376,7 @@ describe("workflow/runner (a driver that dies)", () => {
     globalThis.fetch = (async (u: any, i: any) => {
       const b = JSON.parse(i?.body || "{}");
       if (reached("check") && spawns() === 1) {
-        if (String(u).endsWith("/cli/inbox")) { calls.push({ route: "/cli/inbox", body: b }); t += 3 * MIN; setSystemTime(new Date(realNow() + t)); return new Response(JSON.stringify({ sessions: [{ id: "conv_new", message_count: 9, ...after(calls.some((c) => c.route.endsWith("/kill"))) }] })); }
+        if (String(u).endsWith("/cli/inbox")) { calls.push({ route: "/cli/inbox", body: b }); t += 3 * MIN; setSystemTime(new Date(realNow() + t)); return new Response(JSON.stringify({ sessions: [{ id: "conv_new", message_count: 9, stopped: null, ...after(calls.some((c) => c.route.endsWith("/kill"))) }] })); }
       }
       return f(u, i);
     }) as any;
@@ -434,5 +438,21 @@ describe("workflow/runner (a driver that dies)", () => {
     rowAt = (n) => { if (kills().length && !killedAt) killedAt = Date.now(); return n < 3 ? working : !kills().length ? dead : { ...dead, stopped: stop({ run_id: "run-1" }) }; };
     await run();
     expect(Math.round((Date.now() - killedAt) / MIN)).toBeLessThan(60);
+  }, 30000);
+
+  // The CLI and the server update at different times.
+  test("on a server that keeps no stops, a driver is still stopped before another starts, and a dead one is not woken", async () => {
+    oldServer = true;
+    minutesAt = () => 2;
+    rowAt = () => dead;
+    expect(await run()).toBe("completed");
+    expect([spawns(), kills().length]).toEqual([1, 1]);
+    calls = [];
+    reads = 0;
+    minutesAt = (n) => n > 3 && n < 40 ? 5 : 0;
+    rowAt = (n) => n < 3 ? working : n < 40 ? dead : { ...working, work_state: "done", agent_status: "idle" };
+    pinAt = (n) => n < 40 ? none : merged;
+    expect(await run()).toBe("completed");
+    expect([wakes().length, kills().length]).toEqual([0, 0]);
   }, 30000);
 });
