@@ -117,29 +117,34 @@ describe("the names on a call, through every query that prints one", () => {
   });
 });
 
-describe("a voice assigned to a person who is nowhere else on the call", () => {
-  // Ola hides, is on another team, and is assigned a voice only by the entry's id and an alternate address. Only the
-  // voices' half of the list of who hides finds her.
-  const run = async (hide: boolean) => {
+describe("a person who is on no list but the call's own ids", () => {
+  // Ola hides, is on another team, and is known to the call only by her id (in its roster, as the voice of an entry, or as the
+  // key of a line) while the name is her alternate address, which no index finds. Each half of the list of who hides finds her.
+  const run = async (hide: boolean, where: "roster" | "voices" | "lines") => {
     const w: any = await hideWorld(false);
     const ola = await w.t.run((c: any) => c.db.insert("users", { email: "ola@example.dev", alternate_emails: [OLA], ...(hide ? { hide_email: true } : {}) } as any));
     await w.t.run((c: any) => c.db.patch(w.team, { features: { calls: true, org: true, transcripts: true, line: true } }));
     const id = await w.t.run(async (c: any) => {
       const t = await c.db.insert("transcripts", {
         room_key: "rec:abcdefgh-7002", team_id: w.team, started_by: w.max, status: "ended", started_at: NOW, ended_at: NOW + 5_000, routes: [], last_seq: 1, rec_shared: true,
-        short_id: "cl-78", participants: [], speakers: [{ key: "spk:0", user_id: ola, name: OLA, source: "person" }],
+        short_id: "cl-78", participants: where === "roster" ? [{ id: String(ola), name: OLA }] : [],
+        ...(where === "voices" ? { speakers: [{ key: "spk:0", user_id: ola, name: OLA, source: "person" }] } : {}),
       } as any);
-      await c.db.insert("transcript_segments", { transcript_id: t, seq: 1, speaker_id: "spk:0", speaker_name: "Speaker 1", text: "hello", t0: 0, t1: 1 });
+      await c.db.insert("transcript_segments", { transcript_id: t, seq: 1, speaker_id: where === "lines" ? String(ola) : "spk:0", speaker_name: where === "lines" ? OLA : "Speaker 1", text: "hello", t0: 0, t1: 1 });
       return t;
     });
     const web: any = await w.as(w.max).query(api.transcripts.webGetCall, { transcript_id: id });
     const summary: any = await w.t.query(internal.transcripts.getForSummary, { transcript_id: id });
-    return [summary.lines[0].speaker, web.speakers[0].name];
+    return { line: summary.lines[0].speaker, roster: summary.participants.map((p: any) => p.name), voices: (web.speakers ?? []).map((x: any) => x.name) };
   };
-  test("reads as the neutral word while she hides, and as written otherwise", async () => {
-    expect(await run(true)).toEqual(["Teammate", "Teammate"]);
-    expect(await run(false)).toEqual([OLA, OLA]);
-  });
+  for (const where of ["roster", "voices", "lines"] as const) {
+    test(`named only in the call's ${where}, she reads as the neutral word while she hides, and as written otherwise`, async () => {
+      const shown = { line: where === "lines" ? OLA : where === "voices" ? OLA : "Speaker 1", roster: where === "roster" ? [OLA] : [], voices: where === "voices" ? [OLA] : [] };
+      const hidden = { line: where === "roster" ? "Speaker 1" : "Teammate", roster: where === "roster" ? ["Teammate"] : [], voices: where === "voices" ? ["Teammate"] : [] };
+      expect(await run(true, where)).toEqual(hidden);
+      expect(await run(false, where)).toEqual(shown);
+    });
+  }
 });
 
 describe("the names a call stores", () => {
