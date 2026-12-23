@@ -1415,17 +1415,13 @@ async function executeFanout(
     return "success";
   }
   const fanin = findFanin(node, graph);
-  // A resumed fanout is the round its runner died in, so it keeps that round's start: a verdict a branch wrote before
-  // the restart read as an earlier round's, and two approved changes stopped at "No verdict" (ct-117059).
-  const startedAt = (options.resumed?.node_id === node.id && options.resumed.round_started) || Date.now();
-  if (options.resumed) options.resumed.round_started = undefined;
-  const startedKey = `${node.id}.started_at`;
-  state.context[startedKey] = String(startedAt);
+  // A resumed fanout keeps its round's start: a verdict written before the restart is still this round's (ct-117059).
+  const startedAt = state.context[`${node.id}.started_at`] = String((options.resumed?.node_id === node.id && options.resumed.round_started) || Date.now());
   console.log(`${c.dim}  ${branches.length} branches: ${branches.map(b => b.label).join(", ")}${fanin ? ` → ${fanin.label}` : ""}${c.reset}`);
   // A resumed fanout keeps the branches that finished green before its runner died (their outputs are in the
   // checkpoint) and runs only the rest: a CI already read is not polled again for a review that was cut short.
   const kept = new Set(options.resumed?.node_id === node.id ? options.resumed.finished : []);
-  if (options.resumed) options.resumed.finished = [];
+  if (options.resumed) Object.assign(options.resumed, { finished: [], round_started: undefined });
   const finishedKey = `${node.id}.finished`;
   state.context[finishedKey] = [...kept].join(" ");
   checkpoint();
@@ -1475,8 +1471,7 @@ async function executeFanout(
     return { branch, outcome, error: ctx["last_error"] };
   })));
   // Only a fanout cut short reads them: a later visit is a new round, which runs every branch.
-  delete state.context[finishedKey];
-  delete state.context[startedKey];
+  for (const key of [finishedKey, `${node.id}.started_at`]) delete state.context[key];
   const failed = results.filter(r => r.outcome !== "success");
   if (fanin) {
     state.context[`${fanin.id}.output`] = results
@@ -1486,7 +1481,7 @@ async function executeFanout(
     state.context[`${fanin.id}.fanout`] = node.id;
     state.context[`${fanin.id}.fanout_outcome`] = failed.length ? "failure" : "success";
     state.context[`${fanin.id}.fanout_failed`] = failed.map((r) => r.branch.id).join(" ");
-    state.context[`${fanin.id}.fanout_started`] = String(startedAt);
+    state.context[`${fanin.id}.fanout_started`] = startedAt;
     state.context[`${fanin.id}.findings`] = failed
       .map(r => `## ${r.branch.label}\n\n${failureExcerpt(`${state.context[`${r.branch.id}.output`] ?? ""}\n${r.error ?? ""}`.trim() || "failed")}`)
       .join("\n\n");
