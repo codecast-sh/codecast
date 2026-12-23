@@ -536,10 +536,12 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
     ? { node_id: nodeId, response: asked && row.gate_response ? withOptionWords(row.gate_response, row.gate_answer) : null, open: asked && row.status === "paused" && (!!row.gate_decision_id || !!row.gate_card) }
     : null;
   // The round a checkpoint taken inside the fanout stands in; one taken elsewhere holds nothing of a round to go on with.
-  const round = node.type === "parallel_fanout" && atCheckpoint?.started ? atCheckpoint.context : null;
+  // A new attempt starts a round of its own: the change may have been fixed since, and a verdict or a hand of the
+  // stopped attempt speaks for the code before that.
+  const round = node.type === "parallel_fanout" && atCheckpoint?.started && !newAttempt ? atCheckpoint.context : null;
   const finished = (round?.[`${nodeId}.finished`] ?? "").split(" ").filter(Boolean);
   const round_started = Number(round?.[`${nodeId}.started_at`]) || undefined;
-  const stations = node.type === "parallel_fanout" ? graph.edges.filter((e) => e.from === nodeId).map((e) => e.to).filter((id) => !finished.includes(id)) : [nodeId];
+  const stations = node.type === "parallel_fanout" ? (newAttempt ? [] : graph.edges).filter((e) => e.from === nodeId).map((e) => e.to).filter((id) => !finished.includes(id)) : [nodeId];
   const hands: Record<string, string> = {};
   for (const id of stations) {
     const hand = atCheckpoint?.context[`${id}.conversation_id`];
