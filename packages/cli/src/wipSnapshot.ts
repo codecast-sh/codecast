@@ -299,8 +299,10 @@ export async function pushWipSnapshot(
   if (!opts.conversationIds.length) return { ok: true };
   // With no fetching on demand, the push must learn what origin has by asking:
   // the refs origin lists may all be newer than this clone, and git would then
-  // pack history whose blobs the clone never had.
-  const negotiate = (await isPartialClone(cwd)) ? ["-c", "push.negotiate=true"] : [];
+  // pack history whose blobs the clone never had. Nor may it send a thin pack:
+  // git then reads origin's version of each changed file as a delta base, and
+  // after a soft reset or a squash the clone never had those.
+  const partial = await isPartialClone(cwd);
   // One invocation carrying every session's refspec. Sessions sharing a
   // checkout share the snapshot commit (the message has no per-session
   // trailer), so this is a single object upload plus N cheap ref updates —
@@ -308,13 +310,14 @@ export async function pushWipSnapshot(
   // collapsing to 6 repos.
   const { code, stderr, timedOut } = await runWipPush([
     "-C", cwd,
-    ...negotiate,
+    ...(partial ? ["-c", "push.negotiate=true"] : []),
     "push",
     "--force",
     // A person's push.followTags makes git look up every ref origin has. In a
     // partial clone each one it lacks is a fetch of its own: 39,000 of them on
     // union-mobile, so the push never ended (ct-117143). It would push their tags too.
     "--no-follow-tags",
+    ...(partial ? ["--no-thin"] : []),
     opts.remote,
     ...opts.conversationIds.map((id) => `${opts.sha}:${wipRef(id)}`),
   ], { env: { ...(opts.env ?? process.env), ...NO_LAZY_FETCH }, timeoutMs: opts.timeoutMs });
