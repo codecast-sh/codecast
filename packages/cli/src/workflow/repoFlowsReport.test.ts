@@ -154,6 +154,22 @@ describe("the default branch's flows", () => {
     expect(await reportDefaultBranchFlows(root, post, cache, Date.now() + RESEND_MS + 1)).toBe("sent");
   });
 
+  test("a flow changed and reverted goes up again with the revert's time, so a machine still on the change cannot win", async () => {
+    behindMain();
+    const cache = path.join(root, "cache");
+    const sent: any[] = [];
+    const post = async (r: any) => { sent.push(r); return true; };
+    await reportDefaultBranchFlows(root, post, cache);
+    git(root, ["checkout", "-q", "--detach", "refs/remotes/origin/main"]);
+    fs.writeFileSync(path.join(root, "line", "drive.md"), "Try something else.\n");
+    git(root, ["commit", "-qam", "try"], "2026-12-22T00:00:00Z");
+    git(root, ["revert", "--no-edit", "HEAD"], "2026-12-23T00:00:00Z");
+    git(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    expect(await reportDefaultBranchFlows(root, post, cache)).toBe("sent");
+    expect(sent[1].hash).toBe(sent[0].hash);
+    expect(sent.map((r) => new Date(r.committed_at).toISOString().slice(0, 10))).toEqual(["2026-12-21", "2026-12-23"]);
+  });
+
   test("a clone with no default branch to read reports none", async () => {
     gitInit(root);
     expect(await reportDefaultBranchFlows(root, async () => true, path.join(root, "cache"))).toBe("skipped");
