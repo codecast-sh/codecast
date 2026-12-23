@@ -49,9 +49,12 @@ const setPalette = (next: typeof light) => {
 // Like the real ones: the sheet is read through a view of the palette in force, and the hook re-renders on a switch.
 mock.module('@/constants/Theme', () => ({
   Theme: light,
+  CHROME_FONT_CAP: 1.2,
   themedStyles: (build: (t: typeof light) => Record<string, unknown>) => new Proxy({}, { get: (_t, key: string) => build(palette)[key] }),
   useTheme: () => React.useSyncExternalStore((l) => (paletteListeners.add(l), () => paletteListeners.delete(l)), () => palette),
 }));
+const shown: boolean[] = [];
+mock.module('@/lib/readAloud/composerRoom', () => ({ PILL_BUTTON: 32, PILL_MARGIN: 6, PILL_PADDING: 4, setPillShowing: (v: boolean) => void shown.push(v) }));
 const coverStops: string[] = [];
 mock.module('@/lib/readAloud/cover', () => ({ bindReadAloudCover: (stop: () => void) => (coverStops.push('bound'), () => coverStops.push('unbound')) }));
 mock.module('@/lib/popups', () => ({ appAlert: (t: string) => void alerts.push(t) }));
@@ -90,6 +93,7 @@ beforeEach(() => {
   state = { messageId: null, phase: 'idle', voice: null, error: null };
   palette = light;
   coverStops.length = 0;
+  shown.length = 0;
 });
 
 async function mount() {
@@ -214,4 +218,31 @@ test('the screen hands the covers the way to stop its voice while it is mounted'
   expect(coverStops.at(-1)).toBe('bound');
   await TestRenderer.act(async () => r.unmount());
   expect(coverStops.at(-1)).toBe('unbound');
+});
+
+test('at the largest text size the label gives way and Stop never does', async () => {
+  const r = await mount();
+  await TestRenderer.act(async () => setState({ messageId: 'm', phase: 'playing' }));
+  const label = r.root.findAll((n) => n.type === 'Text')[0]!;
+  expect(label.props).toMatchObject({ numberOfLines: 1, maxFontSizeMultiplier: 1.2 });
+  expect(flat(label.props.style).flexShrink).toBe(1);
+  const stop = r.root.findAll((n) => n.props.accessibilityLabel === 'Stop reading')[0]!;
+  expect(flat(stop.props.style).flexShrink).toBe(0);
+  const pillNode = r.root.findAll((n) => n.props.accessibilityRole === 'summary')[0]!;
+  expect(flat(pillNode.props.style).maxWidth).toBe('100%');
+  r.unmount();
+});
+
+test('the composer is told while the pill shows, and when it does not', async () => {
+  const r = await mount();
+  expect(shown.at(-1)).toBe(false);
+  await TestRenderer.act(async () => setState({ messageId: 'm', phase: 'playing' }));
+  expect(shown.at(-1)).toBe(true);
+  await TestRenderer.act(async () => setFocus(false));
+  expect(shown.at(-1)).toBe(false);
+  await TestRenderer.act(async () => setFocus(true));
+  expect(shown.at(-1)).toBe(true);
+  await TestRenderer.act(async () => setState({ phase: 'idle' }));
+  expect(shown.at(-1)).toBe(false);
+  r.unmount();
 });

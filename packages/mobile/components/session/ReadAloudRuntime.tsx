@@ -12,11 +12,12 @@ import { Feather } from '@expo/vector-icons';
 import { READ_ALOUD_IDLE } from '@codecast/shared/contracts/readAloudPlayer';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { Text as RNText } from '@/components/Themed';
-import { themedStyles, useTheme } from '@/constants/Theme';
+import { CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
 import { appAlert } from '@/lib/popups';
 import { subscribeCall } from '@/lib/calls/callManager';
 import { subscribeRecorder } from '@/lib/recorder';
 import { bindReadAloudCover } from '@/lib/readAloud/cover';
+import { PILL_BUTTON, PILL_MARGIN, PILL_PADDING, setPillShowing } from '@/lib/readAloud/composerRoom';
 import { bindReadAloudConvex, readAloudBusy, readAloudState, stopReadAloud, stopReadAloudFor, subscribeReadAloud } from '@/lib/readAloud/player';
 
 /** A huddle or a room recording started or ended: the busy check is asked again. */
@@ -58,13 +59,20 @@ export function ReadAloudRuntime({ conversationId }: { conversationId: string })
     if (focused && state.error) appAlert(state.error);
   }, [focused, state.error]);
 
-  if (state.phase === 'idle' || !focused) return null;
+  const showing = state.phase !== 'idle' && focused;
+  // The composer caps its box by the room the pill takes (lib/readAloud/composerRoom).
+  useEffect(() => {
+    setPillShowing(showing);
+    return () => setPillShowing(false);
+  }, [showing]);
+
+  if (!showing) return null;
   const loading = state.phase === 'loading';
   return (
     <RNView style={styles.anchor}>
       <RNView style={styles.pill} accessibilityRole="summary" accessibilityState={{ busy: loading }}>
         {loading ? <ActivityIndicator size="small" color={Theme.textMuted} /> : <Feather name="volume-2" size={14} color={Theme.textMuted} />}
-        <RNText style={styles.label}>{loading ? 'Loading voice' : 'Reading aloud'}</RNText>
+        <RNText style={styles.label} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>{loading ? 'Loading voice' : 'Reading aloud'}</RNText>
         <TouchableOpacity onPress={stopReadAloud} accessibilityLabel="Stop reading" hitSlop={8} style={styles.stop}>
           <RNView style={styles.stopSquare} />
         </TouchableOpacity>
@@ -74,9 +82,10 @@ export function ReadAloudRuntime({ conversationId }: { conversationId: string })
 }
 
 const styles = themedStyles((Theme) => StyleSheet.create({
-  anchor: { alignItems: 'center', paddingVertical: 6 },
-  pill: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 4, paddingVertical: 4, borderRadius: 999, backgroundColor: Theme.bgAlt, borderWidth: StyleSheet.hairlineWidth, borderColor: Theme.border },
-  label: { fontSize: 13, color: Theme.text },
-  stop: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  anchor: { alignItems: 'center', paddingVertical: PILL_MARGIN, paddingHorizontal: PILL_MARGIN },
+  // The label gives way (it shrinks and cuts) so the Stop button, which never shrinks, stays on screen at the largest text size.
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 8, maxWidth: '100%', paddingLeft: 12, paddingRight: PILL_PADDING, paddingVertical: PILL_PADDING, borderRadius: 999, backgroundColor: Theme.bgAlt, borderWidth: StyleSheet.hairlineWidth, borderColor: Theme.border },
+  label: { fontSize: 13, color: Theme.text, flexShrink: 1 },
+  stop: { width: PILL_BUTTON, height: PILL_BUTTON, borderRadius: PILL_BUTTON / 2, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   stopSquare: { width: 12, height: 12, borderRadius: 2, backgroundColor: Theme.text },
 }));

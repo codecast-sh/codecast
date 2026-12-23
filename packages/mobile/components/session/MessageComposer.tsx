@@ -3,7 +3,7 @@
 // once the text wraps. The session screen's reply box (app/session/[id]) and
 // the new session sheet's first message both draw it, so a first message can
 // carry what a reply can.
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import { StyleSheet, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, ActivityIndicator, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { CoverModal } from '@/components/CoverModal';
 import { useConvex } from 'convex/react';
@@ -31,6 +31,8 @@ import { appAlert } from '@/lib/popups';
 import { useDictation } from '@/lib/dictation';
 import { DICTATE_SEND_SLOP, DictateControls, sendSlotIsStop } from '@/components/DictateControls';
 import { useKeyboardUp } from '@/hooks/useKeyboardUp';
+import { useKeyboardHeight } from '@/hooks/useKeyboardHeight';
+import { composerInputMax, pillShowing, subscribePillShowing } from '@/lib/readAloud/composerRoom';
 
 // A send with attachments and no text carries this as its content.
 export const IMAGE_ONLY_CONTENT = '[image]';
@@ -323,7 +325,7 @@ export function AttachmentStrip({ images, onView }: { images: ReturnType<typeof 
 
 export function MessageComposer({
   field, images, placeholder, placeholderColor, canSend, onSend, sendIcon = 'arrow-up', stop, status, attach = true,
-  tools, error, onDismissError, suggestion, above, cardStyle, inputStyle, onFocusChange, maxLength,
+  tools, error, onDismissError, suggestion, above, cardStyle, inputStyle, onFocusChange, maxLength, fit,
 }: {
   field: ReturnType<typeof useComposerField>;
   images: ReturnType<typeof useComposerImages>;
@@ -354,6 +356,8 @@ export function MessageComposer({
    *  Past it the send is held, the text stays in the box, and the count shows
    *  beside send. The box itself never cuts text (lib/composerLimit). */
   maxLength?: number;
+  /** Where the box sits on the screen, so that the voice's Stop pill is never pushed under the header: the header's bottom edge and what is under the composer. */
+  fit?: { headerBottom: number; reserve: number };
 }) {
   const Theme = useTheme();
   const insets = useSafeAreaInsets();
@@ -361,6 +365,16 @@ export function MessageComposer({
   const { value: message, onChangeText, epoch, inputRef } = field;
   const [expanded, setExpanded] = useState(false);
   const keyboardUp = useKeyboardUp();
+  // While the Stop pill shows, the box leaves room for it between the header and the keyboard (lib/readAloud/composerRoom).
+  const voice = useSyncExternalStore(subscribePillShowing, pillShowing, pillShowing);
+  const keyboardHeight = useKeyboardHeight(!!fit);
+  const [wholeHeight, setWholeHeight] = useState(0);
+  const [boxHeight, setBoxHeight] = useState(0);
+  const base = Math.round(winHeight * 0.33);
+  const measured = wholeHeight > 0 && boxHeight > 0;
+  const maxInput = fit && voice && measured
+    ? composerInputMax({ base, windowHeight: winHeight, headerBottom: fit.headerBottom, keyboardHeight, reserve: fit.reserve, chrome: wholeHeight - boxHeight, voice })
+    : base;
   // Content height of the inline input; the fullscreen affordance only appears
   // once the text actually wraps, so a one-liner keeps the card minimal.
   const [inputHeight, setInputHeight] = useState(0);
@@ -486,7 +500,7 @@ export function MessageComposer({
   );
 
   return (
-    <>
+    <RNView onLayout={(e) => setWholeHeight(e.nativeEvent.layout.height)}>
       {errorBannerEl}
       {imageStripEl}
       {galleryEl(false)}
@@ -497,8 +511,8 @@ export function MessageComposer({
           ref={inputRef}
           style={[
             styles.textInput,
-            // Grow with the text up to a third of the screen; beyond that it scrolls.
-            { maxHeight: Math.round(winHeight * 0.33) },
+            // Grow with the text up to a third of the screen (less while the voice's pill needs room); beyond that it scrolls.
+            { maxHeight: maxInput },
             inputStyle,
             inputHeight > 44 && !!message && styles.textInputWithExpand,
           ]}
@@ -513,6 +527,7 @@ export function MessageComposer({
           blurOnSubmit={false}
           maxFontSizeMultiplier={CHROME_FONT_CAP}
           onContentSizeChange={(e) => setInputHeight(e.nativeEvent.contentSize.height)}
+          onLayout={(e) => setBoxHeight(e.nativeEvent.layout.height)}
         />
         {/* Only typed text earns it: a long placeholder (a held month's
             sentence) wraps too, and has nothing to expand. */}
@@ -571,7 +586,7 @@ export function MessageComposer({
         </KeyboardAvoidingView>
         </GestureHandlerRootView>
       </CoverModal>
-    </>
+    </RNView>
   );
 }
 
