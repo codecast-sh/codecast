@@ -220,6 +220,80 @@ test("split view: a press in a pane plays, focus moving between the panes goes o
   await runtime.unmount();
 }, 30_000);
 
+/** The width of the window, and the media query the stage listens to for it. */
+function widthOf(initial: number) {
+  const before = { width: w.innerWidth, matchMedia: (w as any).matchMedia };
+  const listeners = new Set<() => void>();
+  let width = initial;
+  const set = (px: number) => { width = px; Object.defineProperty(w, "innerWidth", { value: px, configurable: true, writable: true }); };
+  set(initial);
+  (w as any).matchMedia = (q: string) => ({
+    get matches() { const max = /max-width: (\d+)px/.exec(q); return max ? width <= Number(max[1]) : false; },
+    addEventListener: (_: string, f: () => void) => listeners.add(f), removeEventListener: (_: string, f: () => void) => listeners.delete(f),
+  });
+  return {
+    resize: (px: number) => act(async () => { set(px); for (const f of [...listeners]) f(); }),
+    restore: () => { set(before.width); (w as any).matchMedia = before.matchMedia; },
+  };
+}
+
+/** A tab split between CONV and OTHER, with a read of OTHER going on in the second pane, which has the focus. */
+async function readingInSecondPane() {
+  const m = reply(1, LONG);
+  seed("on", [], { messages: { [CONV]: [], [OTHER]: [m] }, stageWide: null });
+  const runtime = await mount(<ReadAloudRuntime />);
+  await act(async () => void st().stageInsertLeaf("root" as any, "right" as any, `/conversation/${OTHER}`, { focus: false }));
+  const leaves = leavesOf(st().tabs[0]!.layout);
+  const second = leaves.find((l) => l.path === `/conversation/${OTHER}`)!;
+  const first = leaves.find((l) => l.id !== second.id)!;
+  await act(async () => st().stageFocusLeaf(second.id));
+  const block = await mount(<Block conversationId={OTHER} message={m} />);
+  await pressed(block);
+  await until(() => spoken.length > 0, "speaking in the second pane");
+  // The stage takes a pane it does not draw off the page.
+  const leavesPage = () => block.unmount();
+  return { runtime, first, second, leavesPage };
+}
+
+test("a narrow window draws the focused pane alone: moving the focus to the other pane stops the read", async () => {
+  const width = widthOf(800);
+  const { runtime, first, leavesPage } = await readingInSecondPane();
+  await settle(1200);
+  expect(readAloudState().phase).toBe("playing");
+  await leavesPage();
+  await act(async () => st().stageFocusLeaf(first.id));
+  await until(() => readAloudState().phase === "idle", "the voice leaves with the pane that is not drawn");
+  await runtime.unmount();
+  width.restore();
+}, 30_000);
+
+test("a window made narrow while the other pane has the focus stops the read", async () => {
+  const width = widthOf(1440);
+  const { runtime, first, leavesPage } = await readingInSecondPane();
+  await act(async () => st().stageFocusLeaf(first.id));
+  await settle(1200);
+  expect(readAloudState().phase).toBe("playing");
+  await width.resize(800);
+  await leavesPage();
+  await until(() => readAloudState().phase === "idle", "the voice leaves as the pane goes");
+  await runtime.unmount();
+  width.restore();
+}, 30_000);
+
+test("a pane that takes the tab's width folds the others: a read in a folded pane stops, a read in the wide one goes on", async () => {
+  const { runtime, first, second, leavesPage } = await readingInSecondPane();
+  await act(async () => st().setStageWide({ tabId: "t1", leafId: second.id }));
+  await settle(1200);
+  expect(readAloudState().phase).toBe("playing");
+  await leavesPage();
+  await settle(1200);
+  expect(readAloudState().phase).toBe("playing");
+  await act(async () => st().setStageWide({ tabId: "t1", leafId: first.id }));
+  await until(() => readAloudState().phase === "idle", "the voice leaves with the folded pane");
+  await act(async () => st().setStageWide(null));
+  await runtime.unmount();
+}, 30_000);
+
 test("a press in a surface outside the open conversation (a task page's thread) reads while that surface is shown", async () => {
   const m = reply(1, LONG);
   seed("on", [m], { tabs: [{ id: "t1", title: "Task", path: "/tasks/ct-1", createdAt: 1 }] });

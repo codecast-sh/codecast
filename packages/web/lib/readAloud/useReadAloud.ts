@@ -9,6 +9,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { pressedIn } from "./place";
 import { readAloudState, startReadAloud, stopReadAloud, stopReadAloudUnlessFor, subscribeReadAloud } from "./player";
 import { viewedConversationIds } from "./viewing";
+import { isNarrowStage } from "../../hooks/useNarrowStage";
 
 /** The person's switch in Settings › Voice. */
 export function useReadAloudOn(): boolean {
@@ -46,5 +47,5 @@ export function toggleReadAloud(args: { conversationId: string; messageId: strin
 
 /** A button went away: a read pressed in its place stops unless its conversation is still shown. */
 export function recheckReadAloudPlace(): void {
-  queueMicrotask(() => stopReadAloudUnlessFor(viewedConversationIds(useInboxStore.getState())));
+  queueMicrotask(() => stopReadAloudUnlessFor(viewedConversationIds(useInboxStore.getState(), isNarrowStage())));
 }
