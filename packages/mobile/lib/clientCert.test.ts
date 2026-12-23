@@ -15,6 +15,8 @@ import {
   checkChoice,
   draftInfo,
   effectiveDraft,
+  headerRecord,
+  nativeCheckFetch,
   importFailureOf,
   importRefusal,
   isCertSocketError,
@@ -93,11 +95,17 @@ describe('what the form holds', () => {
     const removed: CertDraft = { saved: INFO, staged: null, removed: true };
     expect(effectiveDraft(removed, true, INFO).removed).toBe(true);
     const other = effectiveDraft(removed, false, null);
-    expect(other).toEqual({ saved: null, staged: null, removed: false });
+    expect(other).toEqual({ saved: null, locked: false, staged: null, removed: false });
     expect(certChangeOf(other)).toBeNull();
     // A server already on the list keeps its own.
     const own: CertInfo = { ...INFO, subject: 'Other Server Cert' };
     expect(effectiveDraft(saved, false, own).saved).toEqual(own);
+    // An identity the keychain cannot read yet is stored, not none: removing it is a change, and the row says so.
+    const locked = effectiveDraft({ ...saved, removed: true }, true, 'locked');
+    expect(locked).toEqual({ saved: null, locked: true, staged: null, removed: true });
+    expect(certChangeOf(locked)).toEqual({ kind: 'remove' });
+    expect(certChangeOf({ ...locked, removed: false })).toBeNull();
+    expect(draftInfo(locked)).toBeNull();
     // A staged identity was picked for the address typed.
     expect(effectiveDraft({ ...saved, staged }, false, null).staged).toEqual(staged);
   });
@@ -234,6 +242,33 @@ describe('a refused socket', () => {
     expect(reported).toEqual(['required', 'rejected']);
   });
 
+  test('asks for the refusal of its own origin, from when the socket was made', () => {
+    const asked: Array<[string, number]> = [];
+    const before = Date.now();
+    const Ctor = certRefusalWebSocket(FakeSocket as unknown as typeof WebSocket, { serverUrl: SERVER, takeRefusal: (origin, since) => { asked.push([origin, since]); return null; }, onRefused: () => {} });
+    (new Ctor('wss://convex.example.com/sync') as unknown as FakeSocket).fail('closed');
+    expect(asked).toHaveLength(1);
+    expect(asked[0][0]).toBe(SERVER);
+    expect(asked[0][1]).toBeGreaterThanOrEqual(before);
+  });
+
+  test('a socket that never opened and named nothing reports the handshake failure, once per failure', () => {
+    const failed: string[] = [];
+    const reported: string[] = [];
+    const Ctor = certRefusalWebSocket(FakeSocket as unknown as typeof WebSocket, { serverUrl: SERVER, takeRefusal: () => null, onRefused: (k) => reported.push(k), onHandshakeFailed: (u) => failed.push(u) });
+    (new Ctor('wss://convex.example.com/api/1/sync') as unknown as FakeSocket).fail('Connection refused');
+    expect(failed).toEqual(['wss://convex.example.com/api/1/sync']);
+    // One that was open is a dropped connection, not a handshake.
+    const live = new Ctor('wss://convex.example.com/api/1/sync') as unknown as FakeSocket;
+    for (const fn of live.listeners.open ?? []) fn({});
+    live.fail('lost');
+    expect(failed).toHaveLength(1);
+    // One whose reason is already known is not asked about again.
+    (new Ctor('wss://convex.example.com/api/1/sync') as unknown as FakeSocket).fail('OSStatus error -9829');
+    expect(failed).toHaveLength(1);
+    expect(reported).toEqual(['rejected']);
+  });
+
   test('a socket to another origin is not watched', () => {
     const reported: string[] = [];
     const Ctor = wrap(() => 'required', reported);
@@ -243,12 +278,104 @@ describe('a refused socket', () => {
   });
 
   test('knows the TLS alerts of a certificate from the rest', () => {
-    for (const message of ['The operation couldn’t be completed. (OSStatus error -9824.)', 'OSStatus error -9829', 'error -9842', 'NSURLErrorDomain -1205', 'Code=-1206', 'OSStatus error -9832']) {
+    for (const message of ['OSStatus error -9825', 'OSStatus error -9829', 'error -9842', 'NSURLErrorDomain -1205', 'Code=-1206', 'OSStatus error -9832']) {
       expect(isCertSocketError(message)).toBe(true);
     }
-    for (const message of ['Received bad response code from server: 403.', 'Connection refused', 'The request timed out.', 'OSStatus error -9812', 'OSStatus error -9806', 'OSStatus error -9807', 'OSStatus error -9843', 'error -9830', undefined, 12]) {
+    for (const message of ['Received bad response code from server: 403.', 'Connection refused', 'The request timed out.', 'The operation couldn’t be completed. (OSStatus error -9824.)', 'OSStatus error -9812', 'OSStatus error -9806', 'OSStatus error -9807', 'OSStatus error -9843', 'error -9830', undefined, 12]) {
       expect(isCertSocketError(message)).toBe(false);
     }
+  });
+});
+
+describe('a refusal is read for the request that failed', () => {
+  test('from its own origin and from when the request began', async () => {
+    const asked: Array<[string, number]> = [];
+    const before = Date.now();
+    const fetcher = withClientCertRefusal(async () => { throw new TypeError('Network request failed'); }, {
+      serverUrl: SERVER,
+      takeRefusal: (origin, since) => { asked.push([origin, since]); return null; },
+    });
+    await fetcher(`${SERVER}/api/query`).catch(() => {});
+    expect(asked).toHaveLength(1);
+    expect(asked[0][0]).toBe(SERVER);
+    expect(asked[0][1]).toBeGreaterThanOrEqual(before);
+    expect(asked[0][1]).toBeLessThanOrEqual(Date.now());
+  });
+});
+
+describe('headers in any shape', () => {
+  test('become one record', () => {
+    expect(headerRecord(undefined)).toEqual({});
+    expect(headerRecord({ A: 'b', N: 1 })).toEqual({ A: 'b', N: '1' });
+    expect(headerRecord([['A', 'b'], ['C', 'd']])).toEqual({ A: 'b', C: 'd' });
+    expect(headerRecord(new Headers({ A: 'b' }))).toEqual({ a: 'b' });
+    expect(headerRecord(new Map([['A', 'b']]))).toEqual({ A: 'b' });
+  });
+});
+
+describe('the fetch of a check', () => {
+  const REPLY = { status: 200, headers: { 'content-type': 'application/json' }, body: '{"status":"success"}' };
+  type Opts = Parameters<Parameters<typeof nativeCheckFetch>[0]>[0];
+  const make = (run: (o: Opts) => Promise<typeof REPLY>, extra: { handle?: string | null; key?: string | null; passthrough?: () => Promise<Response> } = {}) =>
+    nativeCheckFetch(run, {
+      serverUrl: SERVER,
+      handle: extra.handle === undefined ? 'h1' : extra.handle,
+      key: extra.key === undefined ? 'k' : extra.key,
+      timeoutMs: 7000,
+      passthrough: extra.passthrough ?? (async () => new Response('through')),
+    });
+  const err = (code: string) => Object.assign(new Error('native'), { code });
+
+  test('goes to the native check with its method, headers, body, timeout and the staged identity', async () => {
+    const seen: Opts[] = [];
+    const fetcher = make(async (o) => { seen.push(o); return REPLY; });
+    const res = await fetcher(`${SERVER}/api/query`, { method: 'post', headers: { 'X-Gate': 'g' }, body: '{"a":1}' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: 'success' });
+    expect(seen).toEqual([{ url: `${SERVER}/api/query`, method: 'POST', headers: { 'X-Gate': 'g' }, body: '{"a":1}', timeoutMs: 7000, handle: 'h1', key: null }]);
+  });
+
+  test('presents the stored identity when nothing is staged, and none when neither is held', async () => {
+    const seen: Opts[] = [];
+    await make(async (o) => { seen.push(o); return REPLY; }, { handle: null })(`${SERVER}/x`);
+    await make(async (o) => { seen.push(o); return REPLY; }, { handle: null, key: null })(`${SERVER}/x`);
+    expect(seen.map((o) => [o.handle, o.key])).toEqual([[null, 'k'], [null, null]]);
+  });
+
+  test('says which refusal, a locked keychain, or a plain network failure', async () => {
+    const fail = (code: string) => make(async () => { throw err(code); })(`${SERVER}/x`).catch((e: unknown) => e) as Promise<Error & { clientCertLocked?: boolean }>;
+    expect(certRefusalOf(await fail('ERR_CERT_REQUIRED'))).toBe('required');
+    expect(certRefusalOf(await fail('ERR_CERT_REJECTED'))).toBe('rejected');
+    const locked = await fail('ERR_KEYCHAIN_LOCKED');
+    expect(locked.clientCertLocked).toBe(true);
+    expect(locked.message).toBe('convex.example.com: unlock the phone to read the certificate');
+    const plain = await fail('ERR_NETWORK');
+    expect(plain.message).toBe('Network request failed');
+    expect(certRefusalOf(plain)).toBeNull();
+  });
+
+  test('reads nginx\'s page from the reply', async () => {
+    const page = (body: string) => make(async () => ({ status: 400, headers: { 'content-type': 'text/html' }, body }))(`${SERVER}/x`).catch((e: unknown) => e);
+    expect(certRefusalOf(await page(NGINX_NONE))).toBe('required');
+    expect(certRefusalOf(await page(NGINX_BAD))).toBe('rejected');
+  });
+
+  test('returns a redirect and an empty reply as they came', async () => {
+    const redirect = await make(async () => ({ status: 302, headers: { location: 'https://other.example.org/x' }, body: '' }))(`${SERVER}/x`);
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get('location')).toBe('https://other.example.org/x');
+    expect((await make(async () => ({ status: 204, headers: {}, body: '' }))(`${SERVER}/x`)).status).toBe(204);
+  });
+
+  test('a request to another origin goes where it was going, and one it cannot carry fails instead of using the shared session', async () => {
+    let ran = 0;
+    const fetcher = make(async () => { ran++; return REPLY; });
+    expect(await (await fetcher('https://other.example.org/x')).text()).toBe('through');
+    expect(ran).toBe(0);
+    for (const bad of [[new Request(`${SERVER}/x`), undefined], [`${SERVER}/x`, { body: new Uint8Array([1]) }], [`${SERVER}/x`, { signal: { aborted: true } }]] as const) {
+      expect(String(await fetcher(bad[0] as never, bad[1] as never).catch((e: unknown) => e))).toContain('Network request failed');
+    }
+    expect(ran).toBe(0);
   });
 });
 

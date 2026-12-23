@@ -171,6 +171,9 @@ test('a rejected deletion alerts and never reloads', async () => {
   await flush();
   deletions.get('codecast.server_web_origin')!.resolve();
   deletions.get('codecast.server_url')!.reject(new Error('keychain unavailable'));
+  // The failed switch puts back what it wrote, which deletes again.
+  await new Promise((r) => setTimeout(r, 0));
+  for (const pending of deletions.values()) pending.resolve();
   await switching;
   await flush();
   expect(alerts).toEqual(["Couldn't switch server"]);
