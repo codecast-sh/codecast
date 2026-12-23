@@ -530,6 +530,7 @@ export function heldModelPin(
 export const ccAutoSwitchStateValidator = v.object({
   last_action_at: v.optional(v.number()),
   last_action: v.optional(v.string()), // "switch:<profile>" | "continue"
+  others_moved_at: v.optional(v.number()), // a person moved sessions on other machines (recordOthersMoved)
   attempts: v.optional(v.array(v.object({ profile: v.string(), at: v.number() }))),
   exhausted_at: v.optional(v.number()),
   next_check_at: v.optional(v.number()),

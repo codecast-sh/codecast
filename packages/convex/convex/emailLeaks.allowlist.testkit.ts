@@ -69,8 +69,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountSwitch.ts:completeLoginFlow", account(2)],
   ["accountSwitch.ts:enqueueMintFlow", account(3)],
   ["accountSwitch.ts:listAccountProfiles", account(1)],
-  ["accountSwitch.ts:recordManualRecovery", account(3)],
-  ["accountSwitch.ts:recoveryDecision", next(4, "the login addresses of the person's own device, which autoSwitchCheck puts in a notice to every owner of the session (describeDecision)")],
   ["accountSwitch.ts:removeAccountProfile", account(3)],
   ["accountSwitch.ts:reportMintFlow", account(2)],
   ["accountSwitch.ts:requestAccountSwitch", account(11)],
@@ -272,6 +270,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/personalShares.ts:ensurePersonalShares", account(1)],
   ["lib/personalShares.ts:ownTokenEmails", account(2)],
   ["lib/recoveryPass.ts:recoveryTurns", account(3)], // kept on the owner's own recovery_passes row, which no query returns
+  ["lib/recoveryRecord.ts:recordManualRecovery", account(3)],
+  ["lib/recoveryRecord.ts:recoveryDecision", next(4, "the login addresses of the person's own device, which autoSwitchCheck puts in a notice to every owner of the session (describeDecision)")],
   ["lib/replayIndex.ts:replayIndexFields", tracked(1)],
   ["lib/replayReads.ts:browseCore", tracked(5)],
   ["lib/replayReads.ts:searchCore", tracked(1)],
