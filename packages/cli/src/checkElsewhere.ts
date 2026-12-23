@@ -26,6 +26,7 @@ import type { HostRoom } from "./run/cli.js";
 import { CheckFailure, hasRealErrors, summarize, type FailureKind, type GivenUp, type ProjectOutcome, type ShortHere } from "./checkOutcome.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import { EXIT_BUSY, EXIT_INFRA } from "./infraExit.js";
+import { queueMark } from "./stationQueue.js";
 
 /**
  * What this machine could not judge and another machine may: its admission saying no, a pass here that outlived the
@@ -181,7 +182,9 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
       const left = Math.floor(budgetS - elapsedS());
       if (left < MIN_HOST_WAIT_S) { tried.push({ machine: id, why: `not tried: the ${Math.round(budgetS / 60)} min for checking elsewhere ran out` }); continue; }
       deps.note(`checking ${projects.join(" ")} on ${id} (${how}), since this machine gave it no verdict`);
-      const { code, said } = await deps.run(id, projects, Math.min(HOST_WAIT_S, left));
+      const worked = queueMark.work();
+      if (!worked) { tried.push({ machine: id, why: "not tried: the check was stopped while it was queued" }); break; }
+      const { code, said } = await deps.run(id, projects, Math.min(HOST_WAIT_S, left)).finally(worked);
       if (code === 0 || code === 1) return { exit: code, machine: id, tried };
       tried.push({ machine: id, why: exitWhy(code, said), ...(code === 2 || code === EXIT_BUSY ? { full: true } : {}) });
     }

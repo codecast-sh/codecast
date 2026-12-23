@@ -72,6 +72,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const { readChecker } = await import("./checkConfig.js");
   const needOf = (project: string) => learnedP95(repoOf(root), project);
   const { readWatchState } = await import("./check.js");
+  const { queueMark } = await import("./stationQueue.js");
   const began = Date.now();
   // What this machine could not hold even with every watcher stopped waits in no line here: it goes to a host now.
   const unfit: import("./checkOutcome.js").ProjectOutcome[] = [];
@@ -102,6 +103,8 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       // that look phantom there are real: suggesting --fresh again would only restart it in a loop.
       const phantomCount = r.started || o.fresh || r.firstPass ? 0 : r.phantom;
       outcomes.push({ project, errors: r.errors, phantom: phantomCount, globalTsc: r.globalTsc });
+      // Type errors are the verdict: the rest of the ask is no longer a check that only waits.
+      if (hasRealErrors(outcomes.at(-1)!)) queueMark.work();
       // The change has its verdict: what was sent to a host is waited for no longer, and no host is added for it.
       if (sent && hasRealErrors(outcomes.at(-1)!) && !over.signal.aborted) {
         note(`${project} has type errors, so ${unfit.map((x) => x.project).join(" ")} is not waited for`);
