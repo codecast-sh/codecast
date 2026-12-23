@@ -5,7 +5,7 @@ import { unescapeUpTo } from "../filePreview/unescape";
 import type { Ctx, Field } from "./context";
 import { PREVIEW_MAX_ALT, PREVIEW_MAX_HREF } from "../filePreview/limits";
 import { DOC_PREVIEW_MAX_FIELD_DEPTH, DOC_PREVIEW_MAX_FORM_ENTRIES, DOC_PREVIEW_MAX_INSTR } from "./limits";
-import { eachChild, intAttr, isOn, Walk } from "./props";
+import { eachChild, intAttr, isOn, Walk } from "../filePreview/walk";
 import { symbolText } from "./symbols";
 import type { Scanner } from "../filePreview/xml";
 

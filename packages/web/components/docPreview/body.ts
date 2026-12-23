@@ -17,7 +17,7 @@ import {
   DOC_PREVIEW_MAX_RUN_CHARS,
 } from "./limits";
 import type { Block, Inline, Para } from "./model";
-import { eachChild, Walk } from "./props";
+import { eachChild, Walk } from "../filePreview/walk";
 import { mergeP, mergeR, px, readPPr, readRPr, type PProps, type RProps } from "./props";
 import { headingOf } from "./styles";
 import { readTable } from "./table";

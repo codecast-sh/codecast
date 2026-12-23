@@ -6,7 +6,7 @@ import type { Depth } from "./body";
 import { fieldMarksOf } from "./fields";
 import { DOC_PREVIEW_MAX_COLS, DOC_PREVIEW_MAX_ROWSPAN, DOC_PREVIEW_MAX_SPAN, DOC_PREVIEW_MAX_TABLE_DEPTH } from "./limits";
 import type { Block, Cell, Row } from "./model";
-import { eachChild, intAttr, isOn, Walk } from "./props";
+import { eachChild, intAttr, isOn, Walk } from "../filePreview/walk";
 import { Cut, type Scanner } from "../filePreview/xml";
 
 type WalkResult = (typeof Walk)[keyof typeof Walk] | void;

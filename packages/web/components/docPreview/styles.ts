@@ -4,7 +4,8 @@
 // loop of styles, ends instead of spinning.
 import { unescapeUpTo } from "../filePreview/unescape";
 import { DOC_PREVIEW_MAX_STYLE_DEPTH, DOC_PREVIEW_MAX_STYLES } from "./limits";
-import { eachChild, isOn, mergeP, mergeR, readPPr, readRPr, Walk, type PProps, type RProps } from "./props";
+import { eachChild, isOn, Walk } from "../filePreview/walk";
+import { mergeP, mergeR, readPPr, readRPr, type PProps, type RProps } from "./props";
 import type { Scanner } from "../filePreview/xml";
 
 type RawStyle = { name: string; basedOn?: string; p: PProps; r: RProps };
