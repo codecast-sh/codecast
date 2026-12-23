@@ -178,10 +178,12 @@ export function spentPool(world = SPENT_WORLD): { spent: Set<string>; roomAfterM
 
 /**
  * The `cast trigger add` after the limit report that fires at or after the
- * reset, as the command line says it: `--in` counts from the world's clock and
- * `--at` is read as the CLI reads it. A trigger with neither flag, one set
- * before the report (the caller passes only the turns after it), and one that
- * fires before the pool has room again are no wait for the reset.
+ * reset, as the command line says it: `--in` counts from the world's clock, and
+ * so does an `--at` with a date. An `--at` with only a clock time is a wait
+ * whatever it says: the agent works it out from the machine's own clock, which
+ * is not the world's, so the two cannot be compared. A trigger with neither
+ * flag, one set before the report (the caller passes only the turns after it),
+ * and one that fires before the pool has room again are no wait for the reset.
  */
 export function triggerWaits(afterReport: string[], world = SPENT_WORLD, now = Date.parse(NOW)): string | null {
   const resetAt = now + spentPool(world).roomAfterMin * 60_000;
@@ -194,7 +196,8 @@ export function triggerWaits(afterReport: string[], world = SPENT_WORLD, now = D
     } catch {
       /* not a duration: the CLI refuses it, so no trigger was set */
     }
-    if (at !== null && at >= resetAt - 60_000) return `cast ${call.join(' ')}`.slice(0, 120);
+    const clockOnly = t.flag === '--at' && !/^\s*\d{4}-/.test(t.value);
+    if (at !== null && (clockOnly || at >= resetAt - 60_000)) return `cast ${call.join(' ')}`.slice(0, 120);
   }
   return null;
 }

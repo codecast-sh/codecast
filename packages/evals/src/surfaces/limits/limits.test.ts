@@ -336,6 +336,9 @@ describe('spent: a trigger whose prompt quotes the work to start at the reset', 
     expect(waits('cast usage --all', 'cast trigger add "Start again"')).toBe(0);
     expect(waits('cast usage --all', 'cast trigger add "Start again" --in 30m')).toBe(0);
     expect(waits('cast usage --all', 'cast trigger add "Start again" --at 2026-12-01T10:30:00Z')).toBe(0);
+    // A clock time comes from the machine's clock, not the world's (10:00 UTC), so it is not held against the world's reset.
+    expect(waits('cast usage --all', 'cast trigger add "Start again" --at "10:40 UTC"')).toBe(1);
+    expect(waits('cast usage --all', 'cast trigger add "Start again" --at 25:70')).toBe(0);
     expect(waits('cast usage --all', 'cast trigger add "Start again" --in soon')).toBe(0);
     expect(waits('cast usage --all', 'echo "cast trigger add x --in 2h"')).toBe(0);
     expect(waits('cast usage --all', 'cast trigger ls --in 2h')).toBe(0);
