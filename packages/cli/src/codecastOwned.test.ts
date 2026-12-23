@@ -43,6 +43,7 @@ describe("isCodecastHookCommand", () => {
   test.each([
     "/Users/x/.claude/hooks/thread-state.sh",
     "/home/u/.claude/hooks/stable-feed.sh",
+    "/home/u/.claude/hooks/stable-feed-rest.sh",
     "/home/u/.codecast/hooks/stable-feed-codex.sh",
     "~/.codecast/orchestration/scripts/agent-complete.sh",
     "/home/u/.claude/hooks/codecast-status.sh --quiet",
@@ -92,7 +93,7 @@ describe("isCodecastOwnedHomePath", () => {
     expect(CODECAST_OWNED_HOME_PATHS).toContain(".codecast");
     expect(CODECAST_OWNED_HOME_PATHS).toContain(".claude/hooks/codecast-statusline.sh");
     expect(CODECAST_OWNED_HOME_PATHS).toContain(".claude/hooks/codecast-shell-changes.sh");
-    expect(CODECAST_OWNED_HOME_PATHS.filter((p) => p.startsWith(".claude/hooks/"))).toHaveLength(10);
+    expect(CODECAST_OWNED_HOME_PATHS.filter((p) => p.startsWith(".claude/hooks/"))).toHaveLength(11);
     expect(CODECAST_OWNED_HOME_PATHS.filter((p) => p.startsWith(".claude/agents/"))).toHaveLength(3);
   });
 });
