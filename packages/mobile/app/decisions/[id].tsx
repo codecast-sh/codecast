@@ -24,7 +24,7 @@ import { isParkedDecision, type ParkedOn } from '@codecast/shared/contracts/deci
 import { parkedOnOf, useParkCandidates } from '@codecast/web/hooks/useParkCandidates';
 import { appPickDate } from '@/lib/popups';
 import { wakesLabel } from '@codecast/web/lib/priorities';
-import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
+import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
 import { DecisionReexplain } from '@/components/decisions/DecisionReexplain';
@@ -145,6 +145,16 @@ export default function DecisionScreen() {
           <QueueChip item={item} now={now} />
           <Text style={styles.question} selectable>{item.question}</Text>
           {row && isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
+          {row?.unpassed ? (
+            <>
+              <Text style={[styles.muted, { color: Theme.yellow }]}>{`${UNPASSED_LABEL}. ${unpassedNote(row.unpassed)}`}</Text>
+              {(row.checks ?? []).filter((c) => c.findings && c.verdict !== 'pass').map((c) => (
+                <CollapsibleBody key={c.angle} fadeColor={Theme.bg} height={72} labels={['Read what they found', 'Show less']} toggleColor={Theme.blue}>
+                  <MarkdownContent text={c.findings} baseStyle={styles.context} />
+                </CollapsibleBody>
+              ))}
+            </>
+          ) : null}
           {row ? <HandoffNote row={row} /> : null}
           {row ? <ParkNote row={row} now={now} /> : null}
           {askingSessionLine(item) ? (
