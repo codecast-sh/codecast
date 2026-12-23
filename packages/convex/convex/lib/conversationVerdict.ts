@@ -1,7 +1,7 @@
 // A conversation's settle verdict from its row alone. A leaf, so idleSummary
 // reads it without loading notifications.ts.
 import { type WorkState, deriveSessionActivity, HEARTBEAT_ALIVE_MS, trustedAgentStatus, childProducingNow, classifyWorkState, userRestOf, isSettleVerdictCurrent } from "../inboxFilters";
-import { openTasksVouchForWaiting } from "@codecast/shared/contracts";
+import { openDialogOf, openTasksVouchForWaiting } from "@codecast/shared/contracts";
 import { rowArmedHomes, rowWakeInputs } from "@codecast/shared/contracts/inboxPlacement";
 
 // ── The single-row verdict ───────────────────────────────────────────────────
@@ -66,7 +66,8 @@ export async function deriveConversationVerdict(
   // unanswered (an answer would be a later tool_result), overriding the raced
   // agent_status.
   let awaitingInput = false;
-  if (!isIdle && lastMsg?.role === "assistant" &&
+  // A terminal dialog outlives the status it raised, until its process stops.
+  if ((!isIdle || (openDialogOf(conv) && agentStatus !== "stopped")) && lastMsg?.role === "assistant" &&
       lastMsg.tool_calls?.some((tc: any) => tc.name === "AskUserQuestion")) {
     awaitingInput = true;
     isIdle = true;
