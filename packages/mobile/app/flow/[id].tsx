@@ -111,7 +111,7 @@ export default function FlowScreen() {
 
         <RNView style={objectStyles.section}>
           <SectionLabel>Steps</SectionLabel>
-          <Steps flow={flow} onStep={setStep} />
+          {flow.nodes.length ? <Steps flow={flow} onStep={setStep} /> : <RNText style={objectStyles.empty}>No steps to show</RNText>}
         </RNView>
 
         <RNView style={objectStyles.section}>

@@ -29,6 +29,8 @@ export const FlowReader = memo(function FlowReader({ flow, pool, described = fal
   const t = useT();
   const [graph, setGraph] = useState(false);
   const lone = useMemo(() => loneStage(flow), [flow]);
+  // A repository's flow reported by name alone: built on one its default branch does not hold.
+  if (!flow.nodes.length) return <>{flow.description ? <p className="flv-desc">{flow.description}</p> : null}<p className="flv-desc" data-flow-no-steps>{t("No steps to show")}</p></>;
   return (
     <>
     {described && flow.description && (graph || !lone) ? <p className="flv-desc">{flow.description}</p> : null}

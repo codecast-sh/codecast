@@ -97,3 +97,56 @@ test("the flow's card in a conversation says the words on the stage, and over it
   expect(says()).toBe(1);
   await act(async () => root.unmount());
 });
+
+/** A session's card for a flow, and where its two links lead; each link's page is opened, and says whose flow it shows. */
+async function cardLinks(slug: string, checkout: { repository: string; flows: any[] }) {
+  const s = useInboxStore.getState() as any;
+  const report = { _id: "c1", root: "/work", repository: checkout.repository, flows: checkout.flows, updated_at: 9 };
+  useInboxStore.setState({ repoFlows: { ...s.repoFlows, c1: report }, sessions: { s1: { _id: "s1", git_root: "/work", git_remote_url: `git@github.com:${checkout.repository}.git`, team_id: "t1" } }, clientState: { ...s.clientState, ui: { active_team_id: "t1" } } } as any);
+  const el = document.getElementById("root")!;
+  const root = createRoot(el);
+  await act(async () => root.render(<MemoryRouter><FlowCard slug={slug} conversationId="s1" /></MemoryRouter>));
+  const name = el.querySelector(".lw-flow-name")?.textContent;
+  const open = el.querySelector("[data-flow-open]")?.getAttribute("data-flow-open") ?? null;
+  const base = el.querySelector("[data-flow-base]")?.getAttribute("data-flow-base") ?? null;
+  const on = el.querySelector(".lw-flow-base")?.textContent ?? null;
+  await act(async () => root.unmount());
+  const shows = async (item: string | null) => { let where: string | null = null; if (item) await page(item, (p) => { where = p.querySelector(".flv-where")?.textContent ?? null; }); return where; };
+  return { name, open: await shows(open), on, base: await shows(base) };
+}
+const UM = "union-ai/union-mobile";
+const SITE = "union-ai/site";
+
+test("a session's card opens the flow its own repository runs, and the one that flow extends", async () => {
+  const careful = { ...drive, slug: "careful", name: "careful", label: "Careful", base: "change" };
+  seed([main(UM, [drive]), main(SITE, [careful])]);
+  expect(await cardLinks("change", { repository: SITE, flows: [careful] })).toEqual({ name: "Ship", open: "ships with codecast", on: null, base: null });
+  expect(await cardLinks("careful", { repository: SITE, flows: [careful] })).toEqual({ name: "Careful", open: `in ${SITE}`, on: "on change", base: "ships with codecast" });
+  const fast = { ...careful, slug: "fast", name: "fast" };
+  seed([main(UM, [drive, fast]), main(SITE, [])]);
+  expect(await cardLinks("fast", { repository: UM, flows: [drive, fast] })).toMatchObject({ open: `in ${UM}`, base: `in ${UM}` });
+});
+
+test("a session's card links nothing the page does not list", async () => {
+  const newflow = { ...drive, slug: "newflow", name: "newflow", label: "New", base: "change" };
+  seed([main(UM, [drive])]);
+  // On its branch only, extending the change main has.
+  expect(await cardLinks("newflow", { repository: UM, flows: [drive, newflow] })).toEqual({ name: "New", open: null, on: "on change", base: `in ${UM}` });
+  // The stock Ship where every repository listed has its own.
+  expect(await cardLinks("change", { repository: SITE, flows: [] })).toMatchObject({ name: "Ship", open: null });
+});
+
+test("a repository's flow reported by name alone keeps its place, and the page never says Ship runs there", async () => {
+  seed([main(UM, [{ ...drive, label: "Union's", description: null, nodes: [], edges: [] }])], [run("a", UM)]);
+  await page("change", (el) => {
+    const r = row(el, "change");
+    expect(el.querySelector(".flv-where")?.textContent).toBe(`in ${UM}`);
+    expect(el.querySelector("[data-flow-no-steps]")).not.toBeNull();
+    expect(r?.textContent ?? "").not.toContain("Ship");
+  });
+  await page(null, (el) => {
+    expect(row(el, "change")?.textContent).toContain("1 running");
+    expect(row(el, "change")?.querySelector("[data-flow-default]")).not.toBeNull();
+    expect(row(el, "change@codecast")).toBeNull();
+  });
+});

@@ -15,7 +15,7 @@ import { CodeRuns } from '@/components/CodeRuns';
 import { useWorkflowRun } from '@codecast/web/hooks/useSyncWorkflows';
 import { useNamedFlow, useRunFlow, type FlowLibraryState } from '@codecast/web/hooks/useFlowObject';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
-import { type AppFlow } from '@codecast/web/lib/line/flowPool';
+import { flowBaseName, type AppFlow } from '@codecast/web/lib/line/flowPool';
 import { flowDiagram, routeTail, runReached, stepStates, type DiagramStep, type SideRoute, type StepState } from '@codecast/web/lib/line/flowDiagram';
 import { flowRunState, type FlowRunTone } from '@codecast/web/lib/line/flowFence';
 import { takesSessionChange } from '@codecast/shared/contracts/flowPool';
@@ -280,7 +280,7 @@ function FlowBody({ flow, run, library, links }: { flow: AppFlow; run: RunRow | 
     <RNView style={[styles.card, { borderColor: Theme.border, backgroundColor: Theme.bgAlt }]}>
       <RNView style={styles.head}>
         <CardName label={flow.label} links={links} />
-        {flow.base ? <RNText style={[styles.task, { color: Theme.textMuted }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>on {flow.base}</RNText> : null}
+        {flow.base ? <RNText style={[styles.task, { color: Theme.textMuted }]} numberOfLines={1} maxFontSizeMultiplier={CHROME_FONT_CAP}>on {flowBaseName(flow)}</RNText> : null}
         <RNView style={{ flex: 1 }} />
         {state ? <RNText style={[styles.state, { color: tone[state.tone] }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{state.words}</RNText> : null}
         {run?.task_short_id ? <RNText style={[styles.task, codeFont, { color: Theme.textMuted }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>{run.task_short_id}</RNText> : null}
@@ -299,6 +299,7 @@ function FlowBody({ flow, run, library, links }: { flow: AppFlow; run: RunRow | 
             ? <RNText style={[styles.end, { color: Theme.green }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>✓ {model.end}</RNText>
             : <RNText style={[styles.end, { color: Theme.textMuted, fontWeight: '400' }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>Ends at {model.end} when every step passes</RNText>
         ) : null}
+        {flow.nodes.length ? null : <RNText style={[styles.end, { color: Theme.textMuted, fontWeight: '400' }]} maxFontSizeMultiplier={CHROME_FONT_CAP}>No steps to show</RNText>}
       </RNView>
       {state?.why ? <RNText style={[styles.why, { color: Theme.textMuted }]} numberOfLines={4} maxFontSizeMultiplier={CHROME_FONT_CAP}>{state.why}</RNText> : null}
     </RNView>

@@ -211,7 +211,7 @@ function stationFileRefsOf(src: string): ReturnType<typeof stationFileRefs> {
 /** The flow an `extends` path names, by slug: `agentwatch.cast` and `../line/agentwatch.cast` are `agentwatch`. */
 export const extendsSlug = (ext: string | null | undefined): string | null => (ext ? path.basename(ext).replace(/\.cast$/, "") : null);
 
-const titleOf = (slug: string) => slug.replace(/[-_]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+export const titleOf = (slug: string) => slug.replace(/[-_]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
 /** The flow a nameless `cast flow run` sends a change through: the workspace's default (`default_flow` on its pool read)
  *  by the web's rule (defaultFlowOf), among the flows here that parse. Null when no flow here takes a session's change. */

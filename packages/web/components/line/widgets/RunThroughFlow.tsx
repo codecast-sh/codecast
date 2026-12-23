@@ -14,7 +14,7 @@ import { useInboxStore } from "../../../store/inboxStore";
 import { useSessionFlowRuns, useTeamDefaultFlowSlug } from "../../../hooks/useSyncWorkflows";
 import { useRunFlow } from "../../../hooks/useFlowObject";
 import { useSessionCheckoutPool } from "../../../hooks/useRepoFlows";
-import { previewsPersonal, shipPicks, type AppFlow } from "../../../lib/line/flowPool";
+import { flowBaseName, previewsPersonal, shipPicks, type AppFlow } from "../../../lib/line/flowPool";
 import { journeyOf, runIsLive, type Journey, type TargetState } from "../../../lib/ship/journey";
 import { changeJourney, changePr, handedTo } from "../../../lib/ship/changePage";
 import { landedSha as mergedSha } from "../../../lib/ship/runRecord";
@@ -266,7 +266,7 @@ function PoolPicker({ conversationId, session, onRun }: { conversationId: string
             <label key={f.slug} className="shp-flow" onDoubleClick={() => onRun(f)} data-run-through-flow={f.slug}>
               <input type="radio" className="shp-radio" name={`ship-flow-${conversationId}`} value={f.slug} checked={f.slug === flow.slug}
                 onChange={() => setPicked(f.slug)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onRun(f); } }} />
-              <b>{f.label}{f === fallback ? <span className="shp-default" data-run-through-default=""><span className="sr-only"> </span>Default</span> : f.base ? <span className="shp-base">on {f.base}</span> : null}</b>
+              <b>{f.label}{f === fallback ? <span className="shp-default" data-run-through-default=""><span className="sr-only"> </span>Default</span> : f.base ? <span className="shp-base">on {flowBaseName(f)}</span> : null}</b>
               <span className="shp-path">{stagePathWords(f, { personal: roundsOnOwnResults(f) })}</span>
               <Asks flow={f} />
             </label>

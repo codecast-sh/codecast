@@ -239,6 +239,27 @@ export function defaultSlugsOf(pool: ReadonlyArray<AppFlow>, workspaceSlug: stri
 /** A flow by its slug, or by `<name>@<owner/name>`, which always names that repository's own. */
 export const flowBySlug = (pool: ReadonlyArray<AppFlow>, slug: string | null | undefined) => (slug ? pool.find((f) => f.slug === slug) ?? pool.find((f) => !!f.repository && `${flowRunSlug(f)}@${f.repository}` === slug) ?? null : null);
 
+/** Where a flow's card opens it and the flow it extends: each one's item on the workspace's Flows page, null when that
+ *  page does not list it. */
+export type FlowPages = { page: string | null; base: string | null };
+
+/** The pages of `flow`, a flow of `from`, among the flows of `pool`, the workspace's. A checkout's pool gives every flow
+ *  its plain name, which in the workspace's can be another repository's, so each is found by whose it is. */
+export function flowPagesIn(pool: ReadonlyArray<AppFlow>, flow: AppFlow, from: ReadonlyArray<AppFlow> = pool): FlowPages {
+  const pageOf = (f: AppFlow | undefined) => {
+    const at = f && f.where !== "pushed" ? pool.find((p) => p.where === f.where && p.repository === f.repository && flowRunSlug(p) === flowRunSlug(f)) : undefined;
+    // A repository's own is named with its repository, so the link still opens it once another's takes the plain name.
+    // A published flow the pool has no room for (a variant that says no kind) is still listed, under its own name.
+    if (!at) return f?.where === "team" && !pool.some((p) => p.slug === f.slug) ? f.slug : null;
+    return at.repository ? `${flowRunSlug(at)}@${at.repository}` : at.slug;
+  };
+  const base = flow.base ? from.find((f) => f.slug === flow.base) : undefined;
+  return { page: pageOf(flow), base: base && (!base.repository || base.repository === flow.repository) ? pageOf(base) : null };
+}
+
+/** The name of the flow a flow extends, without what sets it apart in a workspace's pool. */
+export const flowBaseName = (f: Pick<AppFlow, "base">): string | null => f.base?.split("@")[0] ?? null;
+
 /** The flow a run ran, from its workflow name or slug: where repositories have their own flow of that name, its
  *  repository's, else the shipped one where that repository runs it. A run of a repository whose own flow the pool lacks ran none of these; one that does not say its
  *  repository (from before runs did) reads as the first's. */

@@ -236,6 +236,14 @@ describe("the default branch's flows", () => {
     expect(text).not.toContain("OUTSIDE-WORDS");
   });
 
+  test("a flow built on one the commit does not hold is reported by name, so nothing reads the shipped one in its place", async () => {
+    const { flow } = await reportOf({ ".codecast/flows/change.cast": 'digraph change {\n  graph [kind="line", label="Ours", extends="team-ship"]\n}\n' }, {}, "change");
+    // It says nothing of what it takes: what the shipped change takes.
+    expect(flow).toEqual({ slug: "change", name: "change", kind: "line", label: "Ours", description: null, takes: expect.arrayContaining(["branch"]), nodes: [], edges: [] });
+    // The checkout's own report reads the team's flow from this machine, and names nothing it cannot draw.
+    expect(repoFlowsReport(root, REMOTE)!.flows.map((f) => f.slug)).not.toContain("change");
+  });
+
   test("a shallow clone cut at the commit it reads reports nothing, since it cannot say when the flows changed", async () => {
     behindMain();
     git(root, ["checkout", "-q", "-B", "main", "refs/remotes/origin/main"]);

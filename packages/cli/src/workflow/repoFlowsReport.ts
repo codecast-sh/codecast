@@ -10,8 +10,8 @@ import { writeFileAtomicAsync } from "../fsAtomic.js";
 import { execFileAsync } from "../proc.js";
 import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import type { DefaultBranchFlowsReport, RepoFlow, RepoFlowsReport } from "@codecast/shared/contracts/repoFlows";
-import { flowGraphAttr } from "@codecast/shared/contracts/flowPool";
-import { joinsPool, repoFlowsDir } from "./flowPool.js";
+import { flowGraphAttr, flowRunAttr } from "@codecast/shared/contracts/flowPool";
+import { joinsPool, repoFlowsDir, titleOf } from "./flowPool.js";
 import { parseWorkflowSource, type ReadFile } from "./parser.js";
 import { decideStart, defaultRefAsync, safeStartFacts, safeStartFactsAsync } from "./startFacts.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
@@ -35,15 +35,16 @@ export function repoFlowsReport(root: string, remote: string | null, facts = saf
 const hashOf = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
 
 /** The flows a `.codecast/flows` of these files gives, then the shipped ones `facts` decide another way. */
-function flowsOf(files: string[], facts: Record<string, string>, read: ReadFile = (f) => fs.readFileSync(f, "utf-8"), parserRead?: ReadFile): RepoFlow[] {
+function flowsOf(files: string[], facts: Record<string, string>, read: ReadFile = (f) => fs.readFileSync(f, "utf-8"), parserRead?: ReadFile, undrawn?: (slug: string, src: string) => RepoFlow): RepoFlow[] {
   const flows: RepoFlow[] = [];
   for (const file of files.filter((f) => f.endsWith(".cast")).sort()) {
     const src = read(file);
     // A draft is its session's alone (poolFlows).
     if (src === null || flowGraphAttr(src, "draft")) continue;
     let snap: ReturnType<typeof flowSnapshot>;
-    // A graph that does not parse has nothing to draw.
-    try { snap = flowSnapshot(path.basename(file, ".cast"), src, "repo", file, facts, { words: true, read: parserRead }); } catch { continue; }
+    const slug = path.basename(file, ".cast");
+    // A graph that does not parse has nothing to draw: `undrawn` says what stands for it.
+    try { snap = flowSnapshot(slug, src, "repo", file, facts, { words: true, read: parserRead }); } catch { if (undrawn) flows.push(undrawn(slug, src)); continue; }
     if (!snap.nodes.length) continue;
     flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges, ...(snap.extends && snap.extends !== snap.slug ? { base: snap.extends } : {}) });
   }
@@ -57,6 +58,18 @@ function flowsOf(files: string[], facts: Record<string, string>, read: ReadFile 
     flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges, decided_from: slug, facts: { ship_mode: facts.ship_mode } });
   }
   return flows;
+}
+
+/** A flow by name alone, for one whose graph the commit does not hold whole (it is built on a flow the team published):
+ *  the repository runs its own all the same, never the shipped one of that name. What it takes, when it does not say, is
+ *  what the shipped flow it stands in for takes. */
+function namedOnly(slug: string, src: string): RepoFlow {
+  const shipped = Object.prototype.hasOwnProperty.call(BUILTIN_WORKFLOW_TEMPLATES, slug) ? BUILTIN_WORKFLOW_TEMPLATES[slug] : null;
+  const takes = flowRunAttr(src, "takes") ?? flowGraphAttr(shipped, "takes") ?? "task";
+  return {
+    slug, name: slug, kind: flowRunAttr(src, "kind") === "segment" ? "segment" : "line", label: flowGraphAttr(src, "label") ?? titleOf(slug),
+    description: flowGraphAttr(src, "description"), takes: takes.split(/[\s,]+/).filter(Boolean), nodes: [], edges: [],
+  };
 }
 
 /** Rounds of reads a graph's files may take: each finds what the last one's files name. */
@@ -73,7 +86,7 @@ const MAX_LINKS = 5;
  *
  * Whoever may read the repository's row reads what this sends, so every word comes from the commit: a path that leads
  * out of the repository, or to a file git does not hold there, is a file that is not there. A flow made of one the team
- * published, which only this machine's cache holds, is left out for the same reason.
+ * published, which only this machine's cache holds, is reported by name, with no steps, for the same reason.
  */
 export async function defaultBranchFlows(root: string, remote: string | null, commit: string): Promise<DefaultBranchFlowsReport | null> {
   const repository = repositoryKeyOfRemote(remote);
@@ -103,7 +116,7 @@ export async function defaultBranchFlows(root: string, remote: string | null, co
   const facts = await safeStartFactsAsync(root);
   // The parser reads synchronously: each pass names the files it lacks, git fetches them, and the next pass reads on.
   for (let round = 0; round < READ_ROUNDS; round++) {
-    const flows = flowsOf(files, facts, read, read);
+    const flows = flowsOf(files, facts, read, read, namedOnly);
     if (!wanted.size) {
       const at = await lastTouched(root, commit, [...inputs]);
       return at && { root, repository, hash: hashOf({ repository, flows }), ...at, flows };
