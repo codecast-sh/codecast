@@ -5,7 +5,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { execFileSync } from "child_process";
-import { READER_ANGLES, readerBrief, readersFromRoster, readersSpawnInput, repoAddendum, withAddendum, type CardToRead } from "./decideCheck";
+import { readersFromRoster, readersSpawnInput, repoAddendum } from "./decideCheck";
+import { READER_ANGLES, readerBrief, withAddendum, type CardToRead } from "@codecast/shared/contracts/cardReaderBrief";
 import { describeRead, formatDecisionList, pickDecisionTarget, type DecisionRow } from "./decideCommand";
 
 const card: CardToRead = { handle: "sd-42", version: 2, question: "Should a declined card get one retry?", report_url: "https://codecast.sh/a/abc123", task: "ct-9", asked_in: "jx7abcd" };
