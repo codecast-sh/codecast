@@ -75,7 +75,9 @@ export const ANTIGRAVITY_CLI_MIRROR_EXCLUDES: readonly string[] = [
   ".gemini/antigravity-cli/cache", ".gemini/antigravity-cli/cli.log", ".gemini/antigravity-cli/conversations", ".gemini/antigravity-cli/crashes",
   ".gemini/antigravity-cli/daemon", ".gemini/antigravity-cli/history.jsonl", ".gemini/antigravity-cli/implicit", ".gemini/antigravity-cli/installation_id",
   ".gemini/antigravity-cli/jetbox_summaries_proto.pb", ".gemini/antigravity-cli/jetski_state.pbtxt", ".gemini/antigravity-cli/last_check.timestamp",
-  ".gemini/antigravity-cli/log", ".gemini/antigravity-cli/media_cas", ".gemini/antigravity-cli/presence", ".gemini/antigravity-cli/updater",
+  ".gemini/antigravity-cli/log", ".gemini/antigravity-cli/media_cas", ".gemini/antigravity-cli/persistent_terminals",
+  ".gemini/antigravity-cli/plugin_cli_shims", ".gemini/antigravity-cli/presence", ".gemini/antigravity-cli/telemetry_force_disabled",
+  ".gemini/antigravity-cli/updater",
 ];
 
 /** A workspace_uris value (`["file:///Users/a/My%20Dir"]`) → its first local path. */

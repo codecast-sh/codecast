@@ -18,7 +18,7 @@ import { Database } from "bun:sqlite";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { antigravityCwdFromWorkspaceUris, antigravityDataDirFromTranscript } from "./antigravityPaths.js";
 
-export function antigravityDataDir(home: string = os.homedir()): string {
+export function antigravityDataDir(home: string = process.env.HOME || os.homedir()): string {
   return path.join(home, ".gemini", "antigravity-cli");
 }
 

@@ -22,6 +22,7 @@ import {
   type AgentClientId, localAgentClient
 } from "@codecast/shared/contracts";
 import { getAgentArgs, type Config } from "./config/types.js";
+import { readAntigravitySettingsModel } from "./antigravityLocal.js";
 import { stableClaudeBinary } from "./stableClaudeBinary.js";
 import { shellArg } from "./shellQuote.js";
 import type { ApprovalPolicy, SandboxMode, ThreadStartParams } from "./codexAppServer.js";
@@ -192,11 +193,11 @@ export function getPermissionFlags(agentType: AgentClientId, config?: Config | n
   return null;
 }
 
-/** Extra `--flag value` pairs from config.agent_default_params. */
+/** Extra `--flag value` (or valueless `--flag`) pairs from config.agent_default_params. */
 export function getDefaultParamFlags(agentType: AgentClientId, config?: Config | null): string | null {
   const params = config?.agent_default_params?.[agentType];
   if (!params || Object.keys(params).length === 0) return null;
-  return Object.entries(params).map(([k, v]) => `--${k} ${v}`).join(" ");
+  return Object.entries(params).map(([k, v]) => (v ? `--${k} ${v}` : `--${k}`)).join(" ");
 }
 
 /**
@@ -270,8 +271,8 @@ export interface LaunchArgsInput {
   requestedEffort?: string;
   /** The pre-assigned claude session id (claude only), if any. */
   assignedClaudeSessionId?: string | null;
-  /** Saved `model` label from ~/.gemini/antigravity-cli/settings.json when launching antigravity without --model. */
-  antigravitySettingsModel?: string;
+  /** Saved `model` label from ~/.gemini/antigravity-cli/settings.json when launching antigravity without --model (resolved automatically when omitted). */
+  antigravitySettingsModel?: string | null;
   /** config.agent_permission_modes?.codex is set — suppresses the bypass notice. */
   hasCodexPermissionMode?: boolean;
 }
@@ -355,7 +356,7 @@ export function buildLaunchArgs(input: LaunchArgsInput): LaunchArgsResult {
  *  TUI launch and print mode. */
 export function appendModelEffortFlags(
   args: string[],
-  input: { agentType: AgentClientId; modelAlias?: string; requestedEffort?: string; antigravitySettingsModel?: string },
+  input: { agentType: AgentClientId; modelAlias?: string; requestedEffort?: string; antigravitySettingsModel?: string | null },
 ): void {
   const { agentType } = input;
   // A cloud choice runs on the provider's machines (cloudAgents/), never as a local flag.
@@ -409,7 +410,10 @@ export function appendModelEffortFlags(
     // `xhigh`), so agyEffortForModel omits or clamps unsupported levels. When
     // no --model is passed, agy validates against settings.json's saved model.
     if (modelAlias) args.push("--model", modelAlias);
-    const effort = agyEffortForModel(modelAlias, input.requestedEffort, input.antigravitySettingsModel);
+    const settingsModel = !modelAlias
+      ? (input.antigravitySettingsModel !== undefined ? (input.antigravitySettingsModel ?? undefined) : readAntigravitySettingsModel())
+      : undefined;
+    const effort = agyEffortForModel(modelAlias, input.requestedEffort, settingsModel);
     if (effort) args.push("--effort", effort);
   }
 }
@@ -443,6 +447,7 @@ export interface PrintArgsInput {
   defaultFlags: string | null;
   modelAlias?: string;
   requestedEffort?: string;
+  antigravitySettingsModel?: string | null;
   outputFormat?: PrintOutputFormat;
   resumeId?: string;
   continueLast?: boolean;
