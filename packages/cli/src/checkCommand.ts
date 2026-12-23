@@ -72,7 +72,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const { readChecker } = await import("./checkConfig.js");
   const needOf = (project: string) => learnedP95(repoOf(root), project);
   const { readWatchState } = await import("./check.js");
-  const { queueMark, STILL_RUNNING } = await import("./stationQueue.js");
+  const { queueMark, STILL_RUNNING, STILL_ON_HOST } = await import("./stationQueue.js");
   // A pass under way in this tree for a project asked about, this ask's or an earlier one's.
   const noteRunning = async () => {
     const { isPidAlive } = await import("./pidAlive.js");
@@ -163,8 +163,10 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   if (unjudged.length && !o.json) console.error(`cast: unjudged: ${unjudged.join(" ")}`);
   // A pass that runs on is no check that only waits: flow-check.sh puts no mark up for it (stationQueue.ts).
   const here = await noteRunning();
-  const left = unjudged.filter((p) => here.includes(p) || queueMark.onHost.has(p));
-  if (left.length && !o.json) console.error(`${STILL_RUNNING}${left.join(" ")}`);
+  for (const [line, on] of [[STILL_RUNNING, here], [STILL_ON_HOST, [...queueMark.onHost]]] as const) {
+    const left = unjudged.filter((p) => on.includes(p));
+    if (left.length && !o.json) console.error(`${line}${left.join(" ")}`);
+  }
   // No machine could hold these even when empty: flow-check.sh stops rather than wait for room.
   if (nowhere?.unfit) console.error(`cast: no fit: ${unfit.map((x) => x.project).join(" ")}`);
   process.exit(code);

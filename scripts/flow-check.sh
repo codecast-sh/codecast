@@ -30,8 +30,9 @@
 # While it only waits, the file FLOW_CHECK_QUEUED names is there, kept here between asks and by cast check inside one
 # (stationQueue.ts): the flow takes it to stop a check whose answer it no longer needs (ct-116989). Each side takes the
 # file away before it goes on, and only one can, so a check that has started is never stopped for that. A pass that
-# outlived its ask (cast check's `cast: still running:` line) compiles on for the next one: no mark is up until an ask
-# ends without it.
+# outlived its ask compiles on for the next one, so no mark is up while one does. Every ask reads this machine's passes
+# again (cast check's `cast: still running:` line). Nothing reads a host's again, so one named on `cast: still running on
+# a host:` counts until its project passes.
 wait_s="${FLOW_CHECK_WAIT_S:-3500}"
 pause_s="${FLOW_CHECK_PAUSE_S:-60}"
 elsewhere=()
@@ -61,8 +62,15 @@ held=""
 fresh=()
 began=$SECONDS
 left() { echo $((wait_s - (SECONDS - began))); }
-# Whether the last ask left a pass compiling, here or on a host.
-still_running() { grep -q '^cast: still running: ' "$err"; }
+# The projects some ask left compiling on a host.
+on_host=""
+# Whether a pass is still compiling: here after the last ask, or on a host since any ask.
+still_running() {
+  local p
+  grep -q '^cast: still running: ' "$err" && return 0
+  for p in $on_host; do [[ "$passed" == *" $p "* ]] || return 0; done
+  return 1
+}
 # One ask, in a process group of its own so the deadline can stop all of it
 # (cast check, the cast run it sent to a host, tee). A watcher it started keeps
 # its pass, which a later ask picks up. Exit 142 means the deadline stopped it.
@@ -97,6 +105,7 @@ ask() {
   for p in $(sed -n 's/^✓ \([A-Za-z0-9_-]*\): 0 errors.*/\1/p' "$err.out"); do
     [[ "$passed" == *" $p "* ]] || passed+="$p "
   done
+  on_host+=" $(sed -n 's/^cast: still running on a host: //p' "$err" | tr '\n' ' ')"
   local said
   said="$(sed -n 's/^cast: unjudged: //p' "$err" | tail -1)"
   known=0

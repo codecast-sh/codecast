@@ -274,7 +274,15 @@ describe("codecast's change-flow Check", () => {
     const taken = verify([75, 0], { env: { ...env, TAKE: "1" } });
     expect([taken.exit, taken.asks.length]).toEqual([2, 1]);
     expect(taken.stderr).toContain("flow-check: stopped while it waited for a machine with room");
-  }, 15_000);
+    // A pass left on a host counts as work through asks that say nothing of it, until its project has passed.
+    fs.rmSync(seen);
+    const hosted = verify([75, 75, 75, 0], { env, said: [
+      { err: "cast: unjudged: cli web\ncast: still running on a host: cli" },
+      { err: "cast: unjudged: cli web" },
+      { out: "✓ cli: 0 errors (pass 0s old)", err: "cast: unjudged: web" },
+    ] });
+    expect([hosted.exit, hosted.asks.length, fs.readFileSync(seen, "utf-8")]).toEqual([0, 4, "typecheck\n cli \n"]);
+  }, 60_000);
 
   test("a program too big for every machine even when empty stops it on the first ask; one only squeezed out now is waited for", () => {
     const words = "no machine could check cli: this one (can hold 5.6 GB at most, needs 6.1 GB); i-a (7.6 GB in total, needs 9.0 GB). Add a bigger host";
