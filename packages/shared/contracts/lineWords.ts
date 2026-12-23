@@ -58,7 +58,7 @@ export const timedOutWords = (step: string, minutes: string, quietMinutes?: stri
  * on an auth error before doing the work"); it is the machine's only when every line is. A station's time limit, a
  * person's stop, a cancel and every verdict are the run's own. `station`: the station the first line names, if any.
  */
-export type MachineDeathKind = "signed_out" | "no_work" | "no_start" | "no_runner" | "checkout_gone";
+export type MachineDeathKind = "signed_out" | "no_work" | "no_start" | "no_runner" | "checkout_gone" | "machine_gone";
 export type MachineDeath = { kind: MachineDeathKind; station: string | null };
 
 /** A start the backend refused for contention, transport or its load (convexErrors LOAD_SHED, which the runner resends
@@ -71,6 +71,7 @@ const MACHINE_DEATHS: ReadonlyArray<readonly [MachineDeathKind, RegExp]> = [
   ["no_start", /\bhand \S+ at ([\w-]+) (?:never ran a turn|could not start)\b/],
   ["no_runner", /^No runner started it: a machine took the run\b/],
   ["checkout_gone", /^cannot resume on this machine: its checkout .+ is gone$/],
+  ["machine_gone", /^its machine is gone: /],
 ];
 
 function machineDeathOfLine(line: string): MachineDeath | null {
@@ -101,6 +102,7 @@ export const machineDeathWords: Record<MachineDeathKind, string> = {
   no_start: "a session that never started",
   no_runner: "a runner that never started",
   checkout_gone: "a checkout that is gone",
+  machine_gone: "a machine that went offline and stayed offline",
 };
 
 /** The engine's failure reason read as a stop: a dead end or a timeout by its station, else the reason as it is. */
