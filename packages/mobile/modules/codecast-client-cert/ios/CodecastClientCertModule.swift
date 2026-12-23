@@ -84,6 +84,8 @@ public class CodecastClientCertModule: Module {
 
         /// Arms the server this launch is on, before its first request.
         Function("arm") { (origin: String, key: String?) -> [String: Bool] in
+            // An empty origin: this launch is on a server that never gets an identity.
+            if origin.isEmpty { ClientCertState.shared.disarm(); return ["fetch": false, "socket": false] }
             guard let normalized = ClientCertOrigin.normalized(origin) else { return ["fetch": false, "socket": false] }
             let found = ClientCertHooks.install()
             ClientCertState.shared.arm(origin: normalized, key: key)

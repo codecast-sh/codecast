@@ -48,6 +48,12 @@ struct ParsedCertificate {
     var notAfter: Date
 }
 
+enum P12Shape {
+    case notPfx
+    case readable
+    case needsNewerEncryption
+}
+
 enum ClientCertDER {
     private static let commonName: [UInt8] = [0x55, 0x04, 0x03]
     private static let organization: [UInt8] = [0x55, 0x04, 0x0a]
@@ -117,5 +123,41 @@ enum ClientCertDER {
         // RFC 5280: a two-digit year of 50 to 99 is 19xx, of 00 to 49 is 20xx.
         formatter.twoDigitStartDate = Date(timeIntervalSince1970: -631_152_000)
         return formatter.date(from: text)
+    }
+}
+
+extension ClientCertDER {
+    private static let sha1: [UInt8] = [0x2b, 0x0e, 0x03, 0x02, 0x1a]
+    /// PBES2, the password-based encryption OpenSSL 3 uses (AES) by default.
+    private static let pbes2: [UInt8] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d]
+
+    /// What a .p12 is made of, read only far enough to tell a file iOS opens
+    /// (SHA-1 MAC, the PKCS#12 ciphers) from one it turns away with the same
+    /// error as a bad passphrase (a SHA-256 MAC or PBES2). Reads no secret.
+    static func p12Shape(_ file: Data) -> P12Shape {
+        let bytes = [UInt8](file)
+        var top = DERReader(bytes)
+        guard let pfx = top.next(), pfx.tag == 0x30 else { return .notPfx }
+        var body = DERReader(bytes, from: pfx.range.lowerBound, to: pfx.range.upperBound)
+        guard let version = body.next(), version.tag == 0x02,
+              version.range.count == 1, bytes[version.range.lowerBound] == 3,
+              let authSafe = body.next(), authSafe.tag == 0x30 else { return .notPfx }
+        if contains(bytes, pbes2) { return .needsNewerEncryption }
+        guard let mac = body.next(), mac.tag == 0x30 else { return .readable }
+        var macBody = DERReader(bytes, from: mac.range.lowerBound, to: mac.range.upperBound)
+        guard let digestInfo = macBody.next(), digestInfo.tag == 0x30 else { return .readable }
+        var digest = DERReader(bytes, from: digestInfo.range.lowerBound, to: digestInfo.range.upperBound)
+        guard let algorithm = digest.next(), algorithm.tag == 0x30 else { return .readable }
+        var algorithmBody = DERReader(bytes, from: algorithm.range.lowerBound, to: algorithm.range.upperBound)
+        guard let oid = algorithmBody.next(), oid.tag == 0x06 else { return .readable }
+        return Array(bytes[oid.range]) == sha1 ? .readable : .needsNewerEncryption
+    }
+
+    private static func contains(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
+        guard haystack.count >= needle.count else { return false }
+        for start in 0...(haystack.count - needle.count) where haystack[start] == needle[0] {
+            if Array(haystack[start..<(start + needle.count)]) == needle { return true }
+        }
+        return false
     }
 }

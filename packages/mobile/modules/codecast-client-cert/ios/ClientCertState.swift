@@ -43,6 +43,8 @@ final class ClientCertState {
     private var bootLoaded = false
     private var checks: [String: (identity: OpenedIdentity?, refs: Int)] = [:]
     private var refusal: (kind: ClientCertRefusal, at: Date)?
+    /// Requests whose server asked for a certificate, and whether one was sent.
+    private var asked: [Int: Bool] = [:]
 
     /// Arms the server this launch is on: its origin, and the keychain key of
     /// its identity (nil: none, but a refusal is still watched for). The
@@ -51,6 +53,17 @@ final class ClientCertState {
         lock.lock(); defer { lock.unlock() }
         bootOrigin = origin
         bootKey = key
+        bootIdentity = nil
+        bootLoaded = false
+    }
+
+    /// Watches no server of this launch: a reload of the JS keeps this process
+    /// (and so this state), so a launch on a server without an identity must
+    /// clear what the one before it armed.
+    func disarm() {
+        lock.lock(); defer { lock.unlock() }
+        bootOrigin = nil
+        bootKey = nil
         bootIdentity = nil
         bootLoaded = false
     }
@@ -88,8 +101,21 @@ final class ClientCertState {
     /// iOS reported: the server asked for a certificate and none was sent, or it
     /// turned the one sent away. Anything else (offline, a timeout, an untrusted
     /// server) is not ours to name.
-    func noteFailure(url: URL?, error: Error) {
-        guard let origin = ClientCertOrigin.of(url) else { return }
+    func noteChallenge(task: Int, presented: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        if asked.count > 64 { asked.removeAll() }
+        asked[task] = presented
+    }
+
+    /// A request to `url` is over. When it failed, and its server had asked for a
+    /// certificate on the way, that is the reason: a server that asks and then
+    /// drops the connection (TLS 1.3 reports a refusal only after the handshake,
+    /// as "connection lost") or fails the handshake has turned the client away.
+    func taskFinished(url: URL?, task: Int, error: Error?) {
+        lock.lock()
+        let presented = asked.removeValue(forKey: task)
+        lock.unlock()
+        guard let error, let origin = ClientCertOrigin.of(url) else { return }
         let found = lookup(origin: origin)
         guard found.armed else { return }
         let ns = error as NSError
@@ -98,7 +124,14 @@ final class ClientCertState {
         switch ns.code {
         case NSURLErrorClientCertificateRequired: kind = .required
         case NSURLErrorClientCertificateRejected: kind = .rejected
-        case NSURLErrorSecureConnectionFailed: kind = ClientCertState.isCertificateAlert(ns) ? (found.identity == nil ? .required : .rejected) : nil
+        case NSURLErrorSecureConnectionFailed, NSURLErrorNetworkConnectionLost:
+            if ns.code == NSURLErrorSecureConnectionFailed, ClientCertState.isCertificateAlert(ns) {
+                kind = found.identity == nil ? .required : .rejected
+            } else if let presented {
+                kind = presented ? .rejected : .required
+            } else {
+                kind = nil
+            }
         default: kind = nil
         }
         guard let kind else { return }

@@ -60,7 +60,7 @@ enum ClientCertHooks {
         // Notes why a request to an armed origin failed, then does what it did.
         let original = unsafeBitCast(method_getImplementation(completeMethod), to: CompleteFn.self)
         let noted: @convention(block) (AnyObject, URLSession, URLSessionTask, Error?) -> Void = { handler, session, task, error in
-            if let error { ClientCertState.shared.noteFailure(url: task.currentRequest?.url ?? task.originalRequest?.url, error: error) }
+            ClientCertState.shared.taskFinished(url: task.currentRequest?.url ?? task.originalRequest?.url, task: task.taskIdentifier, error: error)
             original(handler, complete, session, task, error)
         }
         method_setImplementation(completeMethod, imp_implementationWithBlock(noted))
@@ -80,8 +80,9 @@ enum ClientCertHooks {
             return (.performDefaultHandling, nil)
         }
         let found = ClientCertState.shared.lookup(origin: asked)
+        if found.armed { ClientCertState.shared.noteChallenge(task: task.taskIdentifier, presented: found.identity != nil) }
         guard let opened = found.identity else { return (.performDefaultHandling, nil) }
-        return (.useCredential, URLCredential(identity: opened.identity, certificates: opened.chain, persistence: .none))
+        return (.useCredential, URLCredential(identity: opened.identity, certificates: opened.chain.isEmpty ? nil : opened.chain, persistence: .none))
     }
 
     // MARK: - the live socket

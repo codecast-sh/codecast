@@ -32,6 +32,7 @@ struct ClientCertError: Error {
     static let notP12 = ClientCertError(code: "ERR_NOT_P12")
     static let noKey = ClientCertError(code: "ERR_NO_KEY")
     static let noCert = ClientCertError(code: "ERR_NO_CERT")
+    static let unsupported = ClientCertError(code: "ERR_UNSUPPORTED_P12")
     static let unreadable = ClientCertError(code: "ERR_UNREADABLE")
     static let keychain = ClientCertError(code: "ERR_KEYCHAIN")
 }
@@ -71,16 +72,21 @@ enum ClientCertStore {
         switch status {
         case errSecSuccess:
             break
-        case errSecAuthFailed:
-            throw ClientCertError.wrongPassphrase
         default:
-            throw ClientCertError.notP12
+            // iOS reports a SHA-256 MAC as a bad passphrase and AES (PBES2) content
+            // as a bad file, so look at the file before blaming the person.
+            switch ClientCertDER.p12Shape(file) {
+            case .notPfx: throw ClientCertError.notP12
+            case .needsNewerEncryption: throw ClientCertError.unsupported
+            case .readable: throw status == errSecAuthFailed ? ClientCertError.wrongPassphrase : ClientCertError.notP12
+            }
         }
         guard let item = items?.first else { throw ClientCertError.noCert }
         let chain = (item[kSecImportItemCertChain as String] as? [SecCertificate]) ?? []
         guard let identityRef = item[kSecImportItemIdentity as String] else {
-            // Certificates and no key, or neither.
-            throw chain.isEmpty ? ClientCertError.noCert : ClientCertError.noKey
+            // iOS lists no chain for a file without a key, so this is what a
+            // certificate-only file looks like.
+            throw ClientCertError.noKey
         }
         let identity = identityRef as! SecIdentity
         var leaf: SecCertificate?
