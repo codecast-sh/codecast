@@ -71,7 +71,7 @@ async function windowHolds(w: World, conv: any) {
   return { served: served.messages as any[], held: useInboxStore.getState().messages[id] as any[] };
 }
 /** The read the review makes, and the press its three values make. */
-const readOf = (w: World, conv: unknown) => w.as(w.me).query(api.conversations.readForPress, { conversation_id: String(conv) }) as Promise<any>;
+const readOf = (w: World, conv: unknown) => w.as(w.me).query(api.sessionDelete.readForPress, { conversation_id: String(conv) }) as Promise<any>;
 const namedBy = (r: any) => ({ messages: r.message_count, transcript: r.transcript_revision, tail: r.tail_signature });
 
 describe("what a window shows is what the server reads for Delete now", () => {

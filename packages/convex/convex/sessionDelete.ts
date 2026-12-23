@@ -11,7 +11,10 @@ import { dropPrioritySession } from "./lib/prioritySessionCount";
 import { isRegulatedTeam } from "./lib/accessLog";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
 import { pressTail } from "./lib/temporaryTail";
-import { applied, messagesSame, pressOrder, pressSaw, revOf, withSeq, type Press } from "./lib/temporaryPress";
+import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
+import { attachSenderIdentities } from "./lib/conversationBasics";
+import { checkConversationAccess } from "./privacy";
+import { applied, messagesSame, pressOrder, pressSaw, pressTooOld, revOf, withSeq, type Press } from "./lib/temporaryPress";
 import { DEFAULT_IDLE_MS, agentIsRunning, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
 
@@ -154,6 +157,7 @@ const witness = v.optional(v.union(v.number(), v.null()));
 const pressArg = v.optional(v.object({
   window: v.string(), seq: v.number(), rev: witness, messages: witness, transcript: witness,
   tail: v.optional(v.union(v.null(), v.string())),
+  at: v.optional(v.number()),
 }));
 
 export const markTemporary = mutation({
@@ -196,10 +200,14 @@ export const deleteTemporaryNow = mutation({
     if (replay) return { status: "revived" as const, replay: true as const, rev: revOf(row) };
     const conv = await ctx.db.get(row.conversation_id);
     const now = Date.now();
+    // A press made long ago is not acted on, however it got here late: the Convex client sends a write again when its connection
+    // comes back, hours after the dialog. The press names when it was made in THIS clock's time (readForPress gave the window a
+    // reading), so the age is a difference of two readings of one clock. Nothing is deleted and the row is left as it is.
+    if (pressTooOld(press, now)) return { status: "stale" as const, rev: revOf(row) };
     // A session whose agent still runs is busy, whatever the press saw: a lost "busy" answer sent again says busy again.
     if (conv && conv.agent_type !== "codecast" && await agentIsRunning(ctx, conv, now, { recentWrites: false })) return { status: "busy" as const };
     // THE COMPARE AND THE DELETE ARE ONE TRANSACTION. What the press named (the count, the revision and the signature the server gave
-    // the window when it read the end of the session: conversations.readForPress) is compared with the rows below and acted on by
+    // the window when it read the end of the session: sessionDelete.readForPress) is compared with the rows below and acted on by
     // expireTemporary further down, inside this one mutation, so nothing can arrive between the two: a write that lands first is seen by
     // the compare, one that lands after waits for this commit (and finds the row expired, which a newer message revives). Never move the
     // compare into a query, into an earlier mutation or behind a scheduled function: the verdict would be about a moment that has passed
@@ -219,6 +227,33 @@ export const deleteTemporaryNow = mutation({
     const next = applied(row, press);
     if (outcome === "expired" && after) await ctx.db.patch(row._id, next);
     return { status: outcome === "expired" ? ("expired" as const) : outcome === "permanent" ? ("permanent" as const) : ("busy" as const), delete_at: after?.delete_at, reason: after?.permanent_reason, rev: outcome === "expired" ? next.rev : revOf(row) };
+  },
+});
+
+// The one read a Delete now makes before it asks (store/temporaryReview): the newest page of the session, and from the same transaction
+// the count, the revision and the signature of the rows the delete will compare (lib/temporaryTail). The window shows the page or is put
+// right by it, and the press names these three values and nothing the window computed, so the delete meets them again only when
+// nothing has moved since this read.
+export const readForPress = query({
+  // `nonce` is random for every read: the answer is never one a client already holds (and its clock reading is never an old one).
+  args: { conversation_id: v.string(), share_token: v.optional(v.string()), nonce: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const authUserId = await getAuthUserId(ctx);
+    const id = ctx.db.normalizeId("conversations", args.conversation_id);
+    const conversation = id ? await ctx.db.get(id) : null;
+    if (!conversation) return null;
+    const accessLevel = await checkConversationAccess(ctx, authUserId, conversation, args.share_token);
+    if (accessLevel === "denied") return null;
+    const { page, hasMoreAbove, signature } = await pressTail(ctx, conversation);
+    return {
+      page: sanitizeConvexObjectKeys((await attachSenderIdentities(ctx, conversation, [...page].reverse(), accessLevel))),
+      has_more_above: hasMoreAbove,
+      message_count: conversation.message_count ?? 0,
+      transcript_revision: conversation.transcript_revision ?? 0,
+      tail_signature: signature,
+      // This clock's reading: the press names its own time as this plus what passed in the window since (lib/temporaryPress PRESS_MAX_AGE_MS).
+      server_now: Date.now(),
+    };
   },
 });
 

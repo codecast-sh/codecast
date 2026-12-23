@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { HOUR, convOf, phase, pressNow, rowOf, seen, setup, sweep, temporary, type World } from "./temporarySessions.testkit";
 import { parsePress, revOf } from "./lib/temporaryPress";
-import { PRESS_PAGE_ROWS } from "./lib/temporaryTail";
+import { MAX_SIGNED_CHARS, MAX_SIGNED_ROWS, PRESS_PAGE_ROWS } from "./lib/temporaryTail";
 
 type P = Record<string, unknown>;
 const send = (w: World, action: string, conv: unknown, p?: P) =>
@@ -499,13 +499,55 @@ describe("Delete now names the newest message", () => {
     }
   });
 
-  test("more rows inside the margin than a page holds cannot be signed: Delete now is refused as a burst, and nothing is deleted", async () => {
+  const rowsInMargin = (w: World, conv: unknown, n: number, over: (i: number) => Record<string, unknown> = () => ({})) => {
+    const t = Date.now();
+    return w.t.run(async (ctx: any) => { for (let i = 0; i < n; i++) await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: `m${i}`, timestamp: t - (n - i) * 10, ...over(i) }); await ctx.db.patch(conv, { message_count: n }); });
+  };
+
+  test("more rows inside the margin than a page holds are signed with it, so an edit to one behind the page is a change the press did not see", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await rowsInMargin(w, conv, PRESS_PAGE_ROWS + 100);
+    const press = await pressNow(w, conv);
+    expect(press.tail).not.toBeNull();
+    // A row 250 places behind the newest, outside the page the window shows, edited inside the margin.
+    await w.t.run(async (ctx: any) => { const rows = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).order("desc").take(251); await ctx.db.patch(rows[250]._id, { content: "edited behind the page" }); });
+    expect(await send(w, "deleteTemporaryNow", conv, press)).toMatchObject({ status: "revived" });
+    expect(await hidden(w, conv)).toBe(false);
+    // The same session, pressed again from a new read, goes.
+    expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv))).toMatchObject({ status: "expired" });
+  });
+
+  test(`more rows inside the margin than ${MAX_SIGNED_ROWS} cannot be signed: Delete now is refused as a burst, and nothing is deleted`, async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await rowsInMargin(w, conv, MAX_SIGNED_ROWS + 5);
+    expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv))).toMatchObject({ status: "changed", burst: true });
+    expect(await hidden(w, conv)).toBe(false);
+  });
+
+  test("exactly the most rows a press signs is signed", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    await rowsInMargin(w, conv, MAX_SIGNED_ROWS);
+    expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv))).toMatchObject({ status: "expired" });
+  });
+
+  test("rows inside the margin that weigh more than the text a press signs cannot be signed either, however few they are", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const heavy = "x".repeat(Math.ceil(MAX_SIGNED_CHARS / (PRESS_PAGE_ROWS + 20)) + 1000);
+    await rowsInMargin(w, conv, PRESS_PAGE_ROWS + 20, () => ({ content: heavy }));
+    expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv))).toMatchObject({ status: "changed", burst: true });
+  });
+
+  test("a long page of heavy rows OUTSIDE the margin is not a burst: only the rows inside it are read for their text", async () => {
     const w = await setup();
     const conv = await temporary(w, 10 * 60_000);
     const t = Date.now();
-    await w.t.run(async (ctx: any) => { for (let i = 0; i < PRESS_PAGE_ROWS + 5; i++) await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: `m${i}`, timestamp: t - (PRESS_PAGE_ROWS + 5 - i) * 10 }); await ctx.db.patch(conv, { message_count: PRESS_PAGE_ROWS + 5 }); });
-    expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv))).toMatchObject({ status: "changed", burst: true });
-    expect(await hidden(w, conv)).toBe(false);
+    const heavy = "x".repeat(40_000);
+    await w.t.run(async (ctx: any) => { for (let i = 0; i < PRESS_PAGE_ROWS + 10; i++) await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: heavy, timestamp: t - 60 * 60_000 + i * 10 }); await ctx.db.insert("messages", { conversation_id: conv, role: "user", content: "the newest, an hour later", timestamp: t }); await ctx.db.patch(conv, { message_count: PRESS_PAGE_ROWS + 11 }); });
+    expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv))).toMatchObject({ status: "expired" });
   });
 
   test("a tie in timestamps at the cut leaves the whole group out, on both sides alike", async () => {

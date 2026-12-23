@@ -4,7 +4,6 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { enqueueDispatch, loadOutbox, removeDispatch, _reopenForTests } from "../idbCache";
 import { useInboxStore } from "../inboxStore";
 import { makeAppDispatch } from "../../lib/hostedKick";
-import { DELETE_NOW_FRESH_MS, deadDeleteNow } from "../temporaryDelete";
 import { holdDeleteWitness } from "../temporarySlice";
 
 // Delete now is a moment. The dialog showed the end of the session as of its read, so the press is sent once: a connection that drops
@@ -19,6 +18,7 @@ const st = () => useInboxStore.getState() as any;
 const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));
 const calls: Array<{ action: string; args: unknown }> = [];
 let down = false;
+let answer: Record<string, unknown> | null = null;
 
 async function clearOutbox() { for (const e of await loadOutbox()) await removeDispatch(e.id); }
 async function connect() {
@@ -27,7 +27,7 @@ async function connect() {
   st()._setDispatch(makeAppDispatch(async (a) => {
     calls.push({ action: a.action, args: a.args });
     if (down) throw new Error("Network connection lost");
-    return { status: "expired", rev: 2, delete_at: Date.now() + 3_600_000 };
+    return answer ?? { status: "expired", rev: 2, delete_at: Date.now() + 3_600_000 };
   }, async () => {}));
 }
 
@@ -35,6 +35,7 @@ describe("Delete now is sent once", () => {
   beforeEach(async () => {
     await clearOutbox();
     down = false;
+    answer = null;
     useInboxStore.setState({ ...useInboxStore.getInitialState(), temporarySessions: { [ID]: row() }, sessions: { [ID]: { _id: ID, title: "probe" } }, conversations: { [ID]: { _id: ID } } } as any);
     await connect();
   });
@@ -56,24 +57,17 @@ describe("Delete now is sent once", () => {
     expect(st().temporarySessions[ID]?.phase).toBe("active");
   });
 
-  it("a delete that was queued by the tab before a reload is refused when the next page replays it, and is never sent", async () => {
+  it("a delete a previous page left in the outbox is sent like any other, and the server's answer settles it (its age is the server's to judge)", async () => {
     st()._setDispatch(null);
-    const now = Date.now();
-    // What the previous page left: the press, a minute old.
-    await enqueueDispatch({ id: "left-over", action: "deleteTemporaryNow", args: [ID], patches: {}, result: { press: { window: "w", seq: 1, rev: 1, messages: 3, transcript: 0, tail: "3.abc" }, pressedAt: now - 60_000 }, ts: now - 60_000 } as any);
+    // What the previous page left: the press, made an hour ago.
+    await enqueueDispatch({ id: "left-over", action: "deleteTemporaryNow", args: [ID], patches: {}, result: { press: { window: "w", seq: 1, rev: 1, messages: 3, transcript: 0, tail: "3.abc", at: Date.now() - 3_600_000 } }, ts: Date.now() - 3_600_000 } as any);
     expect((await loadOutbox()).map((e) => e.action)).toEqual(["deleteTemporaryNow"]);
+    answer = { status: "stale", rev: 1 };
     await connect();
     await settle(150);
-    expect(calls.filter((c) => c.action === "deleteTemporaryNow")).toEqual([]);
+    expect(calls.filter((c) => c.action === "deleteTemporaryNow")).toHaveLength(1);
     expect(await loadOutbox()).toEqual([]);
-  });
-
-  it("a press with no stamp (one an older build queued) is dead too, and a fresh press is not", () => {
-    const now = 1_000_000;
-    expect(deadDeleteNow("deleteTemporaryNow", { press: {} }, now)).not.toBeNull();
-    expect(deadDeleteNow("deleteTemporaryNow", { press: {}, pressedAt: now - DELETE_NOW_FRESH_MS - 1 }, now)).not.toBeNull();
-    expect(deadDeleteNow("deleteTemporaryNow", { press: {}, pressedAt: now - 2000 }, now)).toBeNull();
-    expect(deadDeleteNow("keepTemporary", { press: {} }, now)).toBeNull();
+    expect(st().temporarySessions[ID]?.phase).toBe("active");
   });
 
   it("with the connection up a press goes out once and the outbox is empty after the answer", async () => {

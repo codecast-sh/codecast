@@ -9,7 +9,7 @@ import { asyncAction, isParkedDispatchError, sync } from "./mutativeMiddleware";
 import { offerFields } from "./hostOffer";
 import { isConvexId } from "../lib/entityLinks";
 import { temporaryErrorText } from "../lib/temporaryErrors";
-import type { DeleteNowOutcome } from "./temporaryDelete";
+import { serverTimeNow, type DeleteNowOutcome, type ReadStamp } from "./temporaryDelete";
 import { DEFAULT_TEMPORARY_IDLE_MS, heldRev, type KeepAnswer, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
 const GRACE_MS = 24 * 60 * 60_000;
@@ -162,8 +162,10 @@ export function markWhenCreated<T>(store: Pick<TemporarySliceActions, "markTempo
  *  window, and what the person was looking at, values the server wrote. Never a time. A value the window does not hold is sent as null,
  *  which the server reads as "saw nothing", so a missing value can only make the press ignored and told, never apply over something
  *  unseen. */
-export type Press = { window: string; seq: number; rev?: number | null; messages?: number | null; transcript?: number | null; tail?: string | null };
+export type Press = { window: string; seq: number; rev?: number | null; messages?: number | null; transcript?: number | null; tail?: string | null; at?: number };
 export type DeleteWitness = { rev: number | null; messages: number | null; transcript: number | null; tail: string | null };
+/** What the dialog held: the witness, and the reading of the server's clock its read gave. */
+type HeldDelete = DeleteWitness & { stamp?: ReadStamp };
 
 const newWindowId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 /** This page load's id, drawn at its first press (a window that never presses draws none, and a fresh window slot holds none). */
@@ -176,7 +178,7 @@ const learnedRev = new Map<string, number>();
 const LEARNED_MEMORY = 500;
 /** The witness a Delete now's dialog captured when it opened, read by the press that confirms it (a message that arrives behind the
  *  dialog is not seen by the person). */
-const heldDelete = new Map<string, DeleteWitness>();
+const heldDelete = new Map<string, HeldDelete>();
 /** What a Make temporary painted over, per session, until the server answers it: the kept row it replaced, or null when nothing was
  *  there. A refusal for good puts it back (restoreRefusedMark). */
 const paintedOver = new Map<string, TemporaryRow | null>();
@@ -234,8 +236,8 @@ export function learnRev(id: string, rev: unknown): void {
 /** The dialog of Delete now opened, after the review (store/temporaryReview) read the end of the session: its press names the three
  *  values of that read, whenever the person confirms. A message that arrives behind the dialog is not seen by the person, and the
  *  server refuses it. */
-export function holdDeleteWitness(state: { temporarySessions: Record<string, TemporaryRow> }, id: string, witness: { messages: number; transcript: number; tail: string }): void {
-  heldDelete.set(id, { rev: heldRev(state.temporarySessions?.[id], learnedRev.get(id)), ...witness });
+export function holdDeleteWitness(state: { temporarySessions: Record<string, TemporaryRow> }, id: string, witness: { messages: number; transcript: number; tail: string }, stamp?: ReadStamp): void {
+  heldDelete.set(id, { rev: heldRev(state.temporarySessions?.[id], learnedRev.get(id)), ...witness, ...(stamp ? { stamp } : {}) });
 }
 
 /** The dialog closed without a press. */
@@ -293,16 +295,17 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
       // opened, or the read never came) names no messages, which the server answers as "the latest messages haven't loaded".
       const held = heldDelete.get(id);
       heldDelete.delete(id);
-      const press = newPress(held ?? { rev: heldRev(row, learnedRev.get(id)), messages: null, transcript: null, tail: null });
+      const { stamp, ...witness } = held ?? { rev: heldRev(row, learnedRev.get(id)), messages: null, transcript: null, tail: null, stamp: undefined };
+      // `at` is the press's own time on the server's clock (store/temporaryDelete ReadStamp): a send the connection held back is refused for it.
+      const press = newPress({ ...witness, ...(stamp ? { at: serverTimeNow(stamp) } : {}) });
       const now = Date.now();
-      // pressedAt rides beside the press in the outbox row: a send made long after it is refused for good (store/temporaryDelete deadDeleteNow).
-      if (!row || row.phase !== "active") return { press, pressedAt: now };
+      if (!row || row.phase !== "active") return { press };
       row.phase = "expired";
       row.expired_at = now;
       row.delete_at = now + GRACE_MS;
       // Gone from the lists. The conversation on screen stays until the server answers (leaveDeletedSession), so a refusal lands on it.
       setHidden(this, id, now);
-      return { press, pressedAt: now };
+      return { press };
     }) as unknown as TemporarySliceActions["deleteTemporaryNow"],
     leaveDeletedSession: sync(function (this: Draft, id: string) {
       if ((this as unknown as { currentSessionId?: string | null }).currentSessionId !== id) return;

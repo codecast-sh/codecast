@@ -1,5 +1,5 @@
 // What the server reads of a session's end for Delete now, in one place for the read the window makes before it asks and the delete
-// that confirms it (conversations.readForPress, sessionDelete.deleteTemporaryNow). Both sign the same rows with the same function, so
+// that confirms it (sessionDelete.readForPress, sessionDelete.deleteTemporaryNow). Both sign the same rows with the same function, so
 // a press that names the signature of one read matches the other only when nothing the signature reads has moved.
 //
 // What the signature covers, with the revision: an edit to a message is either inside the rows signed here or raises the
@@ -7,8 +7,9 @@
 // by OLD_ROW_EDIT_MARGIN_MS, so every edit that does not is to a row within that margin of `updated_at`. The signature reads what every
 // row says within the same margin of the earlier of the newest row and `updated_at` (never fewer, however far a clock runs ahead), and
 // the id and place of every row of the newest PRESS_PAGE_ROWS, so a row that lands or leaves anywhere in the page moves it whatever the
-// message count says. A session with more rows than that inside the margin cannot be signed, and a Delete now on it is refused
-// rather than risk an edit among them that nothing would show (`signature` is null).
+// message count says. The rows behind the page that are still inside the margin are signed too, up to MAX_SIGNED_ROWS rows in all and MAX_SIGNED_CHARS
+// of text. A session with more than that inside the margin cannot be signed, and a Delete now on it is refused rather than risk an
+// edit among them that nothing would show (`signature` is null).
 import type { Doc } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { contentOf } from "@codecast/shared/contracts/temporaryReview";
@@ -35,15 +36,32 @@ export function signRows(rows: readonly Doc<"messages">[], floor: number): strin
   return `${rows.length}.${fnv(text, 0x811c9dc5)}${fnv(text, 0x01000193)}`;
 }
 
-/** The newest page of the session (newest first) and its signature; null when more rows than a page lie inside the margin. */
+/** The most rows a press signs: the page, and the rows inside the margin that lie behind it. A session with more rows than this inside
+ *  the margin of its newest row cannot be signed, and a Delete now on it is refused. */
+export const MAX_SIGNED_ROWS = 600;
+/** The most text the rows inside the margin may hold (what the signature reads of each row, in characters): the read stays a few
+ *  megabytes whatever the rows weigh (a tool result can be a hundred kilobytes), so a heavy session is refused before the read fails.
+ *  The rows of the page behind the margin are not counted: the signature reads only their id and place. */
+export const MAX_SIGNED_CHARS = 3_000_000;
+
+/** The newest page of the session (newest first) and its signature; null when more rows lie inside the margin than MAX_SIGNED_ROWS, or
+ *  they weigh more than MAX_SIGNED_CHARS. The rows behind the page that lie inside the margin are signed with it (an edit to one of them
+ *  is a change the person did not see), so the page the window holds is all it has to show for the signature to match. */
 export async function pressTail(ctx: Pick<QueryCtx, "db">, conversation: Pick<Doc<"conversations">, "_id" | "updated_at">): Promise<{ page: Doc<"messages">[]; hasMoreAbove: boolean; signature: string | null }> {
-  const read = await ctx.db
-    .query("messages")
-    .withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversation._id))
-    .order("desc")
-    .take(PRESS_PAGE_ROWS + 1);
-  if (!read.length) return { page: [], hasMoreAbove: false, signature: signRows([], 0) };
-  const floor = Math.min(read[0].timestamp, conversation.updated_at ?? read[0].timestamp) - OLD_ROW_EDIT_MARGIN_MS;
-  const inMargin = read.filter((m) => m.timestamp >= floor);
-  return { page: read.slice(0, PRESS_PAGE_ROWS), hasMoreAbove: read.length > PRESS_PAGE_ROWS, signature: inMargin.length > PRESS_PAGE_ROWS ? null : signRows(read.slice(0, PRESS_PAGE_ROWS), floor) };
+  const read: Doc<"messages">[] = [];
+  let floor = 0;
+  let chars = 0;
+  let tooMany = false;
+  // Newest first, and read as far as the margin goes: no further than the page and one row more (is there more above?) unless the
+  // rows right behind the page are still inside the margin of the newest row.
+  for await (const m of ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversation._id)).order("desc")) {
+    if (!read.length) floor = Math.min(m.timestamp, conversation.updated_at ?? m.timestamp) - OLD_ROW_EDIT_MARGIN_MS;
+    else if (read.length > PRESS_PAGE_ROWS && m.timestamp < floor) break;
+    read.push(m);
+    if (m.timestamp >= floor) chars += contentOf(m as never).length;
+    if (read.length > MAX_SIGNED_ROWS || chars > MAX_SIGNED_CHARS) { tooMany = true; break; }
+  }
+  const page = read.slice(0, PRESS_PAGE_ROWS);
+  const signed = read.filter((m, i) => i < PRESS_PAGE_ROWS || m.timestamp >= floor);
+  return { page, hasMoreAbove: read.length > PRESS_PAGE_ROWS, signature: tooMany ? null : signRows(read.length ? signed : [], floor) };
 }

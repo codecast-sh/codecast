@@ -111,7 +111,7 @@ async function run(seed: number, unmarked: boolean) {
   /** Delete now's review (store/temporaryReview): one fresh read; the press names its three values when every row of the newest page is
    *  on screen with that content, and otherwise the rows are put on screen and no press is made. */
   async function buildDelete(d: Win): Promise<Entry | null> {
-    const read: any = await query(api.conversations.readForPress, {});
+    const read: any = await query(api.sessionDelete.readForPress, {});
     if (!read || unseenRows(d.msgs, read.page).length) {
       if (read) await inWindow(d, async () => putNewestPage(cid, read));
       stats.reviewLoaded++;
@@ -119,7 +119,7 @@ async function run(seed: number, unmarked: boolean) {
     }
     if (read.tail_signature === null) return null;
     const base = { window: d.windowId, seq: ++d.seq, rev: heldRev(d.view.row, d.learned) };
-    return { id: `${d.name}${++n}`, action: "deleteTemporaryNow", press: { ...base, messages: read.message_count, transcript: read.transcript_revision, tail: read.tail_signature }, held: saidBy(read.page) };
+    return { id: `${d.name}${++n}`, action: "deleteTemporaryNow", press: { ...base, messages: read.message_count, transcript: read.transcript_revision, tail: read.tail_signature, at: Date.now() }, held: saidBy(read.page) };
   }
   // What the test knows of the server without asking it: told answers, per press.
   const toldWhen = new Map<string, string>();

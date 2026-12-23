@@ -4,7 +4,7 @@
 // in an alert, as does a refused mark after a create (the phone mounts no toaster, so the store's default toast would show nothing).
 import { useI18n } from '@codecast/web/hooks/useI18n';
 import { releaseDeleteWitness, setTemporaryMarkFailureReporter } from '@codecast/web/store/temporarySlice';
-import { startDeleteNow } from '@codecast/web/store/temporaryReview';
+import { reviewConnected, startDeleteNow } from '@codecast/web/store/temporaryReview';
 import { tActive } from '@codecast/shared/i18n';
 import { useKeepOnExpiredNote } from '@codecast/web/hooks/useKeepOnExpiredNote';
 import { useExpiredOwnerMark, useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark } from '@codecast/web/hooks/useTemporarySessions';
@@ -18,7 +18,7 @@ import { appAlert } from '@/lib/popups';
 
 type SessionLike = { user_id?: unknown; parent_conversation_id?: unknown; is_subagent?: boolean; is_private?: boolean; team_visibility?: string | null; team_id?: unknown };
 type Translate = ReturnType<typeof useI18n>['t'];
-type Store = Pick<ReturnType<typeof useInboxStore.getState>, 'keepTemporary' | 'deleteTemporaryNow' | 'markTemporary' | 'dismissTemporaryNotice' | 'leaveDeletedSession'>;
+type Store = Pick<ReturnType<typeof useInboxStore.getState>, 'keepTemporary' | 'deleteTemporaryNow' | 'settleDeleteNow' | 'markTemporary' | 'dismissTemporaryNotice' | 'leaveDeletedSession'>;
 
 setTemporaryMarkFailureReporter((e) => appAlert(tActive('Could not make this session temporary'), temporaryErrorText(e)));
 
@@ -65,7 +65,7 @@ export async function confirmDeleteNow(t: Translate, id: string, title: string, 
     t('"{title}" is hidden at once and its messages are deleted in a day. Keep works until then.', { title: title || t('Untitled session') }),
     [
       { text: t('Cancel'), style: 'cancel', onPress: () => releaseDeleteWitness(id) },
-      { text: t('Delete now'), style: 'destructive', onPress: () => { void settledDeleteNow(store, id).then((outcome) => {
+      { text: t('Delete now'), style: 'destructive', onPress: () => { void settledDeleteNow(store, id, () => reviewConnected(id)).then((outcome) => {
         // Accepted (the rule of the web pill): the deleted session stops being the current one, so it leaves the inbox, and its screen goes.
         if (!outcome || outcome.status === 'expired') { store.leaveDeletedSession(id); onDeleted?.(); }
       }, failDelete(t)); } },

@@ -67,7 +67,7 @@ export function kit(seed: number, rows = 3) {
   /** What the session's view registers while it is mounted (hooks/useNewestRows): the review's read, the rows on screen, and the way to
    *  put the newest page there. The read goes straight to the backend (a read that waited on the net would hold the window's turn open). */
   const showSession = (w: SimWindow) => registerReviewWindow(ID, {
-    read: () => backend.clientFor({ kind: "user", userId }).query(api.conversations.readForPress, { conversation_id: ID } as any) as Promise<any>,
+    read: () => backend.clientFor({ kind: "user", userId }).query(api.sessionDelete.readForPress, { conversation_id: ID } as any) as Promise<any>,
     shown: () => (useInboxStore.getState().messages[ID] ?? []) as any[],
     put: (r) => putNewestPage(ID, r),
   });

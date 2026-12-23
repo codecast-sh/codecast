@@ -12,34 +12,43 @@ import { tActive } from "@codecast/shared/i18n";
 
 /** What the server answered to Delete now (convex sessionDelete.deleteTemporaryNow, handed back whole by the dispatch side effect): it
  *  never throws for these, so its transaction keeps what it did (the stop of a hosted runner, the make-permanent). */
-export type DeleteNowOutcome = { status: "expired" | "busy" | "permanent" | "revived" | "changed"; delete_at?: number; reason?: string; replay?: true; rev?: number; unloaded?: true; burst?: true } | null | undefined;
+export type DeleteNowOutcome = { status: "expired" | "busy" | "permanent" | "revived" | "changed" | "stale"; delete_at?: number; reason?: string; replay?: true; rev?: number; unloaded?: true; burst?: true } | null | undefined;
 
 const stillRunning = () => tActive("This session's agent is still running, so it cannot be deleted yet");
 const revivedWords = () => tActive("A new message came in, so this session was not deleted");
 const changedWords = () => tActive("This session changed since you looked, so it was not deleted");
 const unloadedWords = () => tActive("The latest messages haven't loaded");
 const offlineWords = () => tActive("Delete now needs a connection");
-const burstWords = () => tActive("Too many messages came in just now to check, so it was not deleted");
+/** A session whose last two minutes hold more messages than Delete now can check (600, or a few megabytes of them): it stays that way
+ *  however long it sits idle, so the line names the two minutes and not "just now". It still deletes itself when it has been idle. */
+export const burstWords = () => tActive("The last 2 minutes of this session hold too many messages to check, so it was not deleted");
 
 /** What a refusal says, to the press that waits for it and to the one nobody waits for. A session that turned permanent has its own
  *  words by what kept it, the person's own Keep included. */
 export function refusalWords(outcome: NonNullable<DeleteNowOutcome>): string {
-  return outcome.status === "busy" ? stillRunning() : outcome.status === "revived" ? revivedWords() : outcome.status === "changed" ? (outcome.burst ? burstWords() : outcome.unloaded ? unloadedWords() : changedWords()) : permanentNotice(tActive, outcome.reason);
+  return outcome.status === "busy" ? stillRunning() : outcome.status === "revived" ? revivedWords() : outcome.status === "stale" ? offlineWords() : outcome.status === "changed" ? (outcome.burst ? burstWords() : outcome.unloaded ? unloadedWords() : changedWords()) : permanentNotice(tActive, outcome.reason);
 }
 
-/** A Delete now is a moment: the dialog it came from showed the person the end of the session as of the read, and a send made much
- *  later (a connection that came back, a tab opened again) would delete something nobody looked at. So it is sent once. */
-export const DELETE_NOW_FRESH_MS = 15_000;
+/** A Delete now is a moment: the dialog showed the person the end of the session, and a send made much later would delete something
+ *  nobody looked at. The Convex client does not fail a write when the connection drops, it sends it again on reconnect (hours later,
+ *  while the tab lives), so the age is judged where it cannot be fooled: the server refuses a press older than PRESS_MAX_AGE_MS by its
+ *  own clock (convex lib/temporaryPress), which also covers a send made after a reload. The press names when it was made in the
+ *  server's time: what the dialog's read said the server's clock was, plus what passed in this window since (the larger of the two
+ *  clocks it has, so a sleeping laptop counts as time passed). Only differences are used, so a wrong clock on the machine changes nothing. */
+export type ReadStamp = { serverNow: number; wall: number; mono: number };
 
-/** The refusal for a Delete now that must not be sent, or null when it may go: the binding asks here before every send, a first one,
- *  a retry and a replay after a reload alike, and the refusal is final, so the outbox drops the row. `result` is the action's own
- *  return, kept unchanged in the outbox: { press, pressedAt }. A press with no stamp (one an older build left queued) is dead too. */
-export function deadDeleteNow(action: string, result: unknown, now: number = Date.now()): Error | null {
-  if (action !== "deleteTemporaryNow") return null;
-  const at = (result as { pressedAt?: unknown } | null | undefined)?.pressedAt;
-  const fresh = typeof at === "number" && now - at <= DELETE_NOW_FRESH_MS;
-  return fresh ? null : new CommandReceiptRejectedError({ code: "DELETE_NOW_STALE", message: offlineWords() });
-}
+const monotonic = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+
+/** The window's reading at the moment the server's answer to the read arrived. */
+export const stampOf = (serverNow: number): ReadStamp => ({ serverNow, wall: Date.now(), mono: monotonic() });
+
+/** The server's clock now, as far as this window can tell: never earlier than the truth, so a press looks no younger than it is. */
+export const serverTimeNow = (stamp: ReadStamp): number => stamp.serverNow + Math.max(0, Date.now() - stamp.wall, monotonic() - stamp.mono);
+
+/** How long the person's press waits for the server: the server's limit and a margin, after which it cannot apply any more. */
+export const DELETE_NOW_GIVE_UP_MS = 35_000;
+/** After this long without an answer the person is told what is true: it waits for the connection. */
+export const DELETE_NOW_SLOW_MS = 4_000;
 
 /** What a failed send of Delete now becomes: a send that did not reach the server and left nothing for a retry to act on. A refusal
  *  the server gave (a final error already) is left as it is. */
@@ -51,6 +60,8 @@ export function deleteNowNotSent(action: string, error: unknown, refused: boolea
 // The sessions a press is waiting on right now (a count, since a second press can overlap the first). Its answer is told by that press.
 // Surfaces read it through useDeletingNow, so the web pill, the phone chip and the message box all say "deleting" from this one place.
 const awaited = new Map<string, number>();
+// The presses this window stopped waiting for (DELETE_NOW_GIVE_UP_MS): the press told its person, so the answer that comes later says nothing.
+const gaveUp = new Set<string>();
 const listeners = new Set<() => void>();
 const changed = () => { for (const l of [...listeners]) l(); };
 
@@ -134,22 +145,47 @@ export function settleDeleteNowAnswer(store: Settling, id: string, outcome: Dele
   if (!outcome) return;
   store.settleDeleteNow(id, outcome);
   // A replay the server recognised by id is silent: the person read its answer, or the state it left, when the first send was made.
+  // A press this window stopped waiting for told its person already (settledDeleteNow), so its late refusal is not told twice.
+  if (gaveUp.delete(id) && outcome.status === "stale") return;
   if (outcome.status !== "expired" && !outcome.replay && !awaited.has(id)) reportRefusal(outcome, id, store.sessions?.[id]?.title ?? undefined);
 }
 
+/** What the person is told once a press has waited a few seconds with no answer and the connection is down: true, and the one thing
+ *  they can do about it. The press goes through only if the connection returns while the server still takes it (PRESS_MAX_AGE_MS). */
+const waitingWords = () => tActive("Waiting for a connection. Delete now goes through only if it returns within a few seconds");
+
 /** Delete now, as a press: the write's answer decides what the press gets. A session whose agent still runs (busy) goes back on its
  *  clock and the call rejects with the reason, so a caller's catch says so. A session something points at (permanent) shows its
- *  notice instead of a countdown. Otherwise the paint stands. A transport failure rejects as it always did. */
-export async function settledDeleteNow(store: { deleteTemporaryNow: (id: string) => Promise<DeleteNowOutcome> }, id: string): Promise<DeleteNowOutcome> {
+ *  notice instead of a countdown. Otherwise the paint stands. A transport failure rejects as it always did.
+ *
+ *  Nothing is sent while the connection is down: the Convex client would hold the write and send it when the connection returns, which
+ *  is a Delete now nobody is looking at (the server refuses one older than a few seconds, but the person is told here and now). A send
+ *  that finds no answer for a few seconds says what it waits for, and one that gets none for as long as the server could still take it
+ *  ends: the paint comes back and the line says why. */
+export async function settledDeleteNow(
+  store: { deleteTemporaryNow: (id: string) => Promise<DeleteNowOutcome>; settleDeleteNow: (id: string, outcome: DeleteNowOutcome) => void },
+  id: string,
+  connected: () => boolean = () => true,
+): Promise<DeleteNowOutcome> {
+  if (!connected()) throw new Error(offlineWords());
   const release = claim(id);
+  let slow: ReturnType<typeof setTimeout> | undefined;
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
   try {
-    const outcome = await store.deleteTemporaryNow(id);
+    slow = setTimeout(() => { if (!connected()) toast(waitingWords()); }, DELETE_NOW_SLOW_MS);
+    const ended = new Promise<never>((_, reject) => {
+      giveUp = setTimeout(() => { gaveUp.add(id); store.settleDeleteNow(id, { status: "stale" }); reject(new Error(offlineWords())); }, DELETE_NOW_GIVE_UP_MS);
+    });
+    const outcome = await Promise.race([store.deleteTemporaryNow(id), ended]);
+    gaveUp.delete(id);
     // Told to the press that waits, so its caller's catch says so: busy, a new message or a change since the person looked, and a
     // session the person kept elsewhere (nothing on screen would say so: the feed takes its row away). A replay is silent.
-    if (!outcome?.replay && (outcome?.status === "busy" || outcome?.status === "revived" || outcome?.status === "changed" || (outcome?.status === "permanent" && outcome.reason === "kept"))) throw new Error(refusalWords(outcome));
+    if (!outcome?.replay && (outcome?.status === "busy" || outcome?.status === "revived" || outcome?.status === "changed" || outcome?.status === "stale" || (outcome?.status === "permanent" && outcome.reason === "kept"))) throw new Error(refusalWords(outcome));
     if (!outcome || outcome.status === "expired") holdGoing(id);
     return outcome;
   } finally {
+    clearTimeout(slow);
+    clearTimeout(giveUp);
     release();
   }
 }

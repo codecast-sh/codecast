@@ -114,7 +114,7 @@ export const due = (t: any) =>
   t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) await ctx.db.patch(r._id, { delete_at: Date.now() - 1000, created_at: Date.now() + 60_000 }); });
 
 /** What a window names in its press: the row's revision, and the message count, transcript revision and signature of the server's own
- *  read of the end of the session (conversations.readForPress), as the dialog's press carries them. */
+ *  read of the end of the session (sessionDelete.readForPress), as the dialog's press carries them. */
 export async function seen(w: World, conv: unknown): Promise<{ rev: number | null; messages: number; transcript: number; tail: string | null }> {
   return w.t.run(async (ctx: any) => {
     const c = await ctx.db.get(conv);
@@ -130,7 +130,8 @@ export async function pressNow(w: World, conv: unknown, over: Record<string, unk
   const key = `${window}:${String(conv)}`;
   const seq = (seqs.get(key) ?? 0) + 1;
   seqs.set(key, seq);
-  return { window, seq, ...(await seen(w, conv)), ...over };
+  // `at` is the press made just now, on the server's clock (a test has one): a Delete now older than PRESS_MAX_AGE_MS is refused.
+  return { window, seq, ...(await seen(w, conv)), at: Date.now(), ...over };
 }
 /** Delete now and Make temporary as a window that looks at the session right now presses them. */
 export const deleteNow = async (w: World, conv: unknown, window?: string) => w.as(w.me).mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: conv as any, press: await pressNow(w, conv, {}, window) as any });

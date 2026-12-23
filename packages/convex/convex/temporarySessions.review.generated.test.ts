@@ -16,7 +16,7 @@ import { api } from "./_generated/api";
 import { contentOf, unseenRows } from "@codecast/shared/contracts/temporaryReview";
 import { putNewestPage } from "../../web/store/temporaryReview";
 import { useInboxStore } from "../../web/store/inboxStore";
-import { PRESS_PAGE_ROWS } from "./lib/temporaryTail";
+import { MAX_SIGNED_ROWS, PRESS_PAGE_ROWS } from "./lib/temporaryTail";
 import { convOf, setup, temporary } from "./temporarySessions.testkit";
 
 const RUNS = Number(process.env.REVIEW_RUNS ?? 2000);
@@ -32,6 +32,8 @@ async function run(seed: number) {
   const conv = await temporary(w, 10 * 60_000);
   const cid = String(conv);
   const wide = seed % 40 === 0;
+  // Some wide sessions hold rows behind the page that are still signed (a few more than a page), and some more than a press signs.
+  const wideRows = seed % 80 === 0 ? MAX_SIGNED_ROWS + 10 : 210;
   if (wide) stats.wide++;
   const query = (fn: any, args: any) => w.as(w.me).query(fn, { conversation_id: cid, ...args });
   const send = (p: Press) => { const { shown, ...press } = p; return w.as(w.me).mutation(api.dispatch.dispatch, { action: "deleteTemporaryNow", args: [cid], result: { press } } as any) as Promise<any>; };
@@ -91,8 +93,8 @@ async function run(seed: number) {
   for (let i = 0; i < 3 + Math.floor(rand() * 4); i++) await add();
   if (wide) {
     // More rows inside two minutes than a page holds, written the way a burst is, some of them edited later.
-    await w.t.run(async (ctx: any) => { for (let i = 0; i < 210; i++) await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: `w${i}`, timestamp: clock + i, message_uuid: `w${i}` }); await ctx.db.patch(conv, { message_count: (await ctx.db.get(conv)).message_count + 210, updated_at: clock + 210 }); });
-    for (let i = 0; i < 210; i++) live.push(`w${i}`);
+    await w.t.run(async (ctx: any) => { for (let i = 0; i < wideRows; i++) await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: `w${i}`, timestamp: clock + i, message_uuid: `w${i}` }); await ctx.db.patch(conv, { message_count: (await ctx.db.get(conv)).message_count + 210, updated_at: clock + 210 }); });
+    for (let i = 0; i < wideRows; i++) live.push(`w${i}`);
   }
   await sync();
 
@@ -121,11 +123,11 @@ async function run(seed: number) {
     if (roll < 0.55) { await snapshot(); continue; }
     if (roll < 0.85) {
       // The review: one read, then (a late answer) more writes and syncs may land before the window compares it.
-      const read: any = await query(api.conversations.readForPress, {});
+      const read: any = await query(api.sessionDelete.readForPress, {});
       if (rand() < 0.4) { stats.late++; for (let i = 0; i < 1 + Math.floor(rand() * 3); i++) { if (rand() < 0.6) await write(); else await sync(); } }
       if (unseenRows(msgs, read.page).length) { stats.loaded++; await inWindow(async () => putNewestPage(cid, read)); continue; }
       if (read.tail_signature === null) { stats.burstRefused++; continue; }
-      pending.push({ window: `w${seed}`, seq: ++seq, rev: (await w.t.run((ctx: any) => ctx.db.query("temporary_sessions").first()))?.rev ?? 1, messages: read.message_count, transcript: read.transcript_revision, tail: read.tail_signature, shown: said(msgs.filter((m) => !m._isOptimistic)) });
+      pending.push({ window: `w${seed}`, seq: ++seq, rev: (await w.t.run((ctx: any) => ctx.db.query("temporary_sessions").first()))?.rev ?? 1, messages: read.message_count, transcript: read.transcript_revision, tail: read.tail_signature, at: Date.now(), shown: said(msgs.filter((m) => !m._isOptimistic)) });
       if (rand() < 0.5) await deliver(pending.splice(Math.floor(rand() * pending.length), 1)[0]);
       continue;
     }

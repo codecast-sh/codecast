@@ -1,5 +1,5 @@
 // What Delete now does before it asks, one function for the web pill and the phone's sheet. It reads the end of the session from the
-// server once (conversations.readForPress: the newest page, and from the same transaction the count, the revision and a signature the
+// server once (sessionDelete.readForPress: the newest page, and from the same transaction the count, the revision and a signature the
 // server computed over its own rows), and then:
 //   - every row of that page is on screen with the same content: the dialog opens, and its press names exactly those three values;
 //   - some row is not on screen or differs: the rows are put on screen, no dialog opens, and the person is told to look and press again;
@@ -12,20 +12,27 @@ import { tActive } from "@codecast/shared/i18n";
 import type { Message } from "../hooks/useConversationMessages";
 import { useInboxStore } from "./inboxStore";
 import { holdDeleteWitness } from "./temporarySlice";
+import { burstWords, stampOf, type ReadStamp } from "./temporaryDelete";
 
-/** The server's answer to the read (conversations.readForPress). */
-export type ReviewRead = { page: Message[]; has_more_above: boolean; message_count: number; transcript_revision: number; tail_signature: string | null };
-export type ReviewWitness = { messages: number; transcript: number; tail: string };
+/** The server's answer to the read (sessionDelete.readForPress). */
+export type ReviewRead = { page: Message[]; has_more_above: boolean; message_count: number; transcript_revision: number; tail_signature: string | null; server_now?: number };
+export type ReviewWitness = { messages: number; transcript: number; tail: string; stamp?: ReadStamp };
 
 /** What the hook that feeds a session's messages offers the review while it is mounted: the read, the rows the screen shows (the
  *  window opened on a message link shows another window than the store's), and how to bring the newest page to the screen. */
-export type ReviewWindow = { read: () => Promise<ReviewRead | null>; shown: () => readonly Message[]; put: (read: ReviewRead) => void };
+export type ReviewWindow = { read: () => Promise<ReviewRead | null>; shown: () => readonly Message[]; put: (read: ReviewRead) => void; connected?: () => boolean };
 
 const windows = new Map<string, ReviewWindow>();
 const inFlight = new Map<string, Promise<DeleteReview>>();
 
 /** How long the read may take before the person is told there is no connection. */
 export const REVIEW_TIMEOUT_MS = 6_000;
+
+/** Whether the window's connection to the server is up right now. A session with no window mounted is not known to be down: the server's
+ *  own age rule is what keeps a late press from acting. */
+export function reviewConnected(id: string): boolean {
+  return windows.get(id)?.connected?.() ?? true;
+}
 
 export function registerReviewWindow(id: string, window: ReviewWindow): () => void {
   windows.set(id, window);
@@ -73,7 +80,11 @@ async function review(id: string): Promise<DeleteReview> {
   // Rows the screen does not show, or shows differently: put on screen, and the person looks before pressing again.
   if (unseenRows(window.shown(), read.page).length) { window.put(read); return { status: "loaded" }; }
   if (read.tail_signature === null) return { status: "burst" };
-  return { status: "ready", witness: { messages: read.message_count, transcript: read.transcript_revision, tail: read.tail_signature } };
+  // The reading of the server's clock the answer carries, taken the moment it arrived: the press names its own time as this plus what
+  // passes in the window until it is made (store/temporaryDelete ReadStamp). An answer without one (an older server) leaves the press
+  // with no age, which the server refuses.
+  const stamp = typeof read.server_now === "number" ? stampOf(read.server_now) : undefined;
+  return { status: "ready", witness: { messages: read.message_count, transcript: read.transcript_revision, tail: read.tail_signature, ...(stamp ? { stamp } : {}) } };
 }
 
 /** What both Delete now menus call first: the review, and when it is ready the dialog's three values are held for its press. Resolves to
@@ -81,14 +92,15 @@ async function review(id: string): Promise<DeleteReview> {
 export async function startDeleteNow(id: string): Promise<string | null> {
   const r = await reviewDeleteNow(id);
   if (r.status !== "ready") return reviewWords(r);
-  holdDeleteWitness(useInboxStore.getState(), id, r.witness);
+  const { stamp, ...witness } = r.witness;
+  holdDeleteWitness(useInboxStore.getState(), id, witness, stamp);
   return null;
 }
 
 /** The one short line that says why no dialog opened. */
 export function reviewWords(r: Exclude<DeleteReview, { status: "ready" }>): string {
   if (r.status === "loaded") return tActive("New messages just loaded. Look at them, then press Delete now again");
-  if (r.status === "burst") return tActive("Too many messages came in just now to check, so it was not deleted");
+  if (r.status === "burst") return burstWords();
   return tActive("Delete now needs a connection");
 }
 

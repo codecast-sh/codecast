@@ -224,7 +224,8 @@ export function useConversationMessages(
   tailAnchorRef.current = tailState.id === conversationId ? tailState.anchor : null;
 
   const [snapshotLoading, setSnapshotLoading] = useState(false);
-  const snapshotInFlightRef = useRef<string | null>(null);
+  // snapshotFailedRef: the conversation whose newest-page read failed, which the recovery poll sends again (once per failure).
+  const snapshotInFlightRef = useRef<string | null>(null), snapshotFailedRef = useRef<string | null>(null);
 
   // One-shot page-1 fetch: cold opens, and the recovery path for deletes /
   // backfill edits (transcript_revision jumps). Replaces the window and
@@ -252,7 +253,7 @@ export function useConversationMessages(
         anchor: page.length ? page[page.length - 1].timestamp - 1 : 0,
       });
     } catch (err) {
-       
+      snapshotFailedRef.current = conversationId;
       console.warn("[useConversationMessages] snapshot fetch failed", { conversationId, err });
     } finally {
       snapshotInFlightRef.current = null;
@@ -466,9 +467,8 @@ export function useConversationMessages(
       if (countMismatchRef.current.id !== conversationId) countMismatchRef.current = { id: conversationId, ticks: 0 };
       if (serverCount === 0) return;
       if (local.length > serverCount) {
-        // Local ahead can be a benign race (the tail delivered rows before the
-        // debounced message_count patch landed) — require it to persist before
-        // treating it as a delete and paying a snapshot refetch.
+        // Local ahead can be a benign race (the tail delivered rows before the debounced message_count patch landed): require it to
+        // persist before treating it as a delete and paying a snapshot refetch.
         countMismatchRef.current.ticks++;
         if (countMismatchRef.current.ticks >= 10) {
           countMismatchRef.current.ticks = 0;
@@ -486,6 +486,8 @@ export function useConversationMessages(
       // here (a long thread opened on its tail), not missing from the end.
       // Until the server's count moves, reading forward again finds the same.
       if (settledRef.current?.id === conversationId && settledRef.current.count === serverCount) return;
+      // An empty window is the open path's (here again as a retry when its read failed): reading forward from time 0 would put the OLDEST rows on screen.
+      if (local.length === 0) { if (snapshotFailedRef.current === conversationId) { snapshotFailedRef.current = null; void fetchSnapshot(); } return; }
 
       recoveryInFlightRef.current = true;
       try {
@@ -500,8 +502,7 @@ export function useConversationMessages(
           const missing = prev ? (serverCount - prev.count) - (after - prev.held) : 0;
           if (missing > 0 && snapshottedRef.current !== key) { snapshottedRef.current = key; void fetchMissing(missing + 16); }
         }
-        // null is unauth/no-access: a transient failure, logged so it doesn't
-        // silently strand the UI in the loading state.
+        // null is unauth/no-access: a transient failure, logged so it doesn't silently strand the UI in the loading state.
         if (fetched === null) console.warn("[useConversationMessages] recovery got null (auth not ready?)", { conversationId });
         else if (fetched > 0) console.log("[useConversationMessages] recovery fetched", { conversationId, fetched, serverCount });
       } catch (err) {
@@ -511,9 +512,8 @@ export function useConversationMessages(
       }
     };
 
-    // Run once immediately so a freshly-opened stuck conversation catches up
-    // without waiting a full interval, then poll. 1s cadence — getNewMessages
-    // with a current watermark is near-empty, so cost is latency-bound.
+    // Run once immediately so a freshly-opened stuck conversation catches up without waiting a full interval, then poll every 1s
+    // (getNewMessages with a current watermark is near-empty, so cost is latency-bound).
     tick();
     const id = setInterval(tick, 1_000);
     return () => clearInterval(id);

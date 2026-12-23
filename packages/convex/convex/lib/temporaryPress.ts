@@ -20,7 +20,15 @@
 // so is a Delete now. Nothing is lost that a client of this change has, since the controls and their witnesses ship together.
 import type { Doc } from "../_generated/dataModel";
 
-export type Press = { window: string; seq: number; rev?: number | null; messages?: number | null; transcript?: number | null; tail?: string | null };
+export type Press = { window: string; seq: number; rev?: number | null; messages?: number | null; transcript?: number | null; tail?: string | null; at?: number };
+
+/** How old a Delete now may be when it arrives. The press names when it was made in the SERVER's time (the clock reading its dialog's read
+ *  gave it, plus what passed in the window since), so a send the connection held back (the Convex client sends a write again when it
+ *  reconnects, hours later) is refused by the server's own clock, and a wrong clock on the machine changes nothing. */
+export const PRESS_MAX_AGE_MS = 30_000;
+
+/** Whether a Delete now's press is too old to act on, or says nothing of its age (a build that never named it). */
+export const pressTooOld = (press: Press | undefined, now: number): boolean => !!press && !(typeof press.at === "number" && now - press.at <= PRESS_MAX_AGE_MS);
 
 /** How many windows a row remembers a seq for. */
 export const PRESS_WINDOWS = 16;
@@ -32,8 +40,9 @@ export function parsePress(raw: unknown): Press | undefined {
   const p = raw as Record<string, unknown> | null | undefined;
   if (!p || typeof p.window !== "string" || p.window.length === 0 || p.window.length > 64 || !finite(p.seq) || p.seq < 1) return undefined;
   const [rev, messages, transcript] = [stamp(p.rev), stamp(p.messages), stamp(p.transcript)];
+  const at = finite(p.at) ? p.at : undefined;
   const tail = p.tail === null ? null : typeof p.tail === "string" && p.tail.length <= 64 ? p.tail : undefined;
-  return { window: p.window, seq: p.seq, ...(rev !== undefined ? { rev } : {}), ...(messages !== undefined ? { messages } : {}), ...(transcript !== undefined ? { transcript } : {}), ...(tail !== undefined ? { tail } : {}) };
+  return { window: p.window, seq: p.seq, ...(rev !== undefined ? { rev } : {}), ...(messages !== undefined ? { messages } : {}), ...(transcript !== undefined ? { transcript } : {}), ...(tail !== undefined ? { tail } : {}), ...(at !== undefined ? { at } : {}) };
 }
 
 type Pressed = Pick<Doc<"temporary_sessions">, "rev" | "seqs" | "last_press">;
@@ -76,7 +85,7 @@ export function applied(row: Pressed | null | undefined, press: Press | undefine
 
 /** Whether the messages are as the press saw them: the count, the transcript revision (a delete or an edit far behind the head bumps it)
  *  and the signature of the rows near the head (lib/temporaryTail). All three were given to the window by the server's own read of the
- *  end of the session (conversations.readForPress), and the signature is recomputed here by the same function, so the window computes
+ *  end of the session (sessionDelete.readForPress), and the signature is recomputed here by the same function, so the window computes
  *  nothing: it only names what it was told. The count alone can stay level or fall (a banner superseded by the answer, a branch switch, a
  *  message deleted beside one added), and a message can grow under one id or get its thinking or tool result, so the rows near the head
  *  are what moves with every turn. A value the press lacks cannot match, so a window that never read the end is ignored. */

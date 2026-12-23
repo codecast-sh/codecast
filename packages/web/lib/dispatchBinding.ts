@@ -13,7 +13,7 @@ import { isPermanentDispatchError, isRefusedDispatchError } from "../store/mutat
 import { dropRejectedOrgIntent } from "../store/orgSlice";
 import { isAckSettledLockKey } from "../store/ackSettledLocks";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
-import { deadDeleteNow, deleteNowNotSent, settleDeleteNowAnswer } from "../store/temporaryDelete";
+import { deleteNowNotSent, settleDeleteNowAnswer } from "../store/temporaryDelete";
 import { forgetPaint, learnRev, reportMarkIgnored, requestTailRefetch } from "../store/temporarySlice";
 import { offerRollbackToHost, offerRowsToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
@@ -88,7 +88,7 @@ export function makeDispatchBinding(
     // A Record or Stop press that is no longer a moment never leaves the
     // browser: refused here as final, so the outbox drops it instead of
     // delivering it into a room nobody is still asking to film.
-    const dead = deadRecordingPress(action, args) ?? deadDeleteNow(action, result);
+    const dead = deadRecordingPress(action, args);
     if (dead) return Promise.reject(dead);
     const settle = recordWrite(action, args, patches);
     return send(action, args, patches, result, lockIds).then(
@@ -109,7 +109,7 @@ export function makeDispatchBinding(
         if (action === "deleteTemporaryNow") {
           const before = useInboxStore.getState();
           settleDeleteNowAnswer(before, args?.[0], res, lockIds);
-          if (res?.status === "busy" || res?.status === "permanent" || res?.status === "revived" || res?.status === "changed") offerDeleteNowRefusal(action, args?.[0], before);
+          if (res?.status === "busy" || res?.status === "permanent" || res?.status === "revived" || res?.status === "changed" || res?.status === "stale") offerDeleteNowRefusal(action, args?.[0], before);
           // Refused because the window's messages differ from the server's (one nobody saw change: a row edited while the window was
           // closed, a message the window drops): read the end of the session again once, so the next press names what the server holds.
           if ((res?.status === "revived" || res?.status === "changed") && !res.replay) requestTailRefetch(args?.[0]);
@@ -129,7 +129,7 @@ export function makeDispatchBinding(
         }
         return res;
       },
-      // A Delete now that did not get through is not queued for later: the person was told it needs a connection (deadDeleteNow).
+      // A Delete now that did not get through is not queued for later: the person was told it needs a connection, and a send the connection held back is refused by the server's clock (PRESS_MAX_AGE_MS).
       (err) => { settle({ err }); throw deleteNowNotSent(action, err, isRefusedDispatchError(err)); },
     );
   };

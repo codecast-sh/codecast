@@ -52,11 +52,13 @@ mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatu
 // The review before Delete now (store/temporaryReview) is the web's own function and has its own tests; here it answers as the hook's read
 // would, and holds the values of the read for the press as the real one does.
 let REVIEW: string | null = null;
+let CONNECTED = true;
 let slice: any;
 mock.module('@codecast/web/store/temporaryReview', () => ({
+  reviewConnected: () => CONNECTED,
   startDeleteNow: async (id: string) => {
     if (REVIEW) return REVIEW;
-    slice.holdDeleteWitness({ temporarySessions: {} }, id, { messages: 2, transcript: 0, tail: '2.sig' });
+    slice.holdDeleteWitness({ temporarySessions: {} }, id, { messages: 2, transcript: 0, tail: '2.sig' }, { serverNow: Date.now(), wall: Date.now(), mono: performance.now() });
     return null;
   },
 }));
@@ -135,6 +137,7 @@ beforeAll(async () => {
 const ok = () => Promise.resolve();
 beforeEach(() => {
   REVIEW = null;
+  CONNECTED = true;
   releaseGoingAway();
   calls.length = 0; leftSessions.length = 0; sheets.length = 0; alerts.length = 0; pushed.length = 0;
   state = {
@@ -144,6 +147,7 @@ beforeEach(() => {
     keepTemporary: (id: string) => { calls.push(`keep ${id}`); return ok(); },
     markTemporary: (id: string) => { calls.push(`mark ${id}`); return ok(); },
     deleteTemporaryNow: (id: string) => { calls.push(`delete ${id}`); return ok(); },
+    settleDeleteNow: () => {},
     dismissTemporaryNotice: (id: string) => { calls.push(`dismiss ${id}`); return ok(); },
     leaveDeletedSession: (id: string) => { leftSessions.push(id); },
     setTemporaryIdle: (ms: number) => { calls.push(`idle ${ms}`); return ok(); },
@@ -390,7 +394,7 @@ describe('temporary chip', () => {
     press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
     await TestRenderer.act(async () => { sheets[0].items[1].onPress(); await flush(); });
     TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
-    await Promise.resolve(); await Promise.resolve();
+    await TestRenderer.act(async () => { await flush(); });
     expect(alerts[1].message).toContain('still running');
     // Titled for what was asked, not for a failure of the session.
     expect(alerts[1].title).toBe('Not deleted');

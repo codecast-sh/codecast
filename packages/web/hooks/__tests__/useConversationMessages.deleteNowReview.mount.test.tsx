@@ -47,7 +47,7 @@ let TARGET: string | undefined;
 const user = {
   query: async (fn: any, args: any) => {
     if (getFunctionName(fn) === "conversations:listMessages") { snapshots.count++; snapshots.sizes.push(args.paginationOpts?.numItems); if (snapshots.hold) await snapshots.hold; }
-    if (getFunctionName(fn) === "conversations:readForPress" && reads.fail) throw new Error("offline");
+    if (getFunctionName(fn) === "sessionDelete:readForPress" && reads.fail) throw new Error("offline");
     if (getFunctionName(fn) === "conversations:getNewMessages") { fwd.count++; fwd.args.push(args.after_timestamp); if (fwd.hold) { const r = await real.query(fn, args); await fwd.hold; return r; } }
     if (getFunctionName(fn) === "conversations:listMessagesTail" && tailHold) await tailHold;
     return real.query(fn, args);
@@ -92,6 +92,9 @@ afterAll(() => {
 const { useConversationMessages } = await import("../useConversationMessages");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { reviewDeleteNow, startDeleteNow } = await import("../../store/temporaryReview");
+const { serverTimeNow } = await import("../../store/temporaryDelete");
+/** The press a window makes from a ready review: its three values, and its own time on the server's clock (what the slice adds). */
+const named = (w: any) => { const { stamp, ...rest } = w; return { ...rest, ...(stamp ? { at: serverTimeNow(stamp) } : {}) }; };
 const { settledDeleteNow } = await import("../../store/temporaryDelete");
 const { makeAppDispatch } = await import("../../lib/hostedKick");
 const { enqueueDispatch, loadOutbox, removeDispatch, _reopenForTests } = await import("../../store/idbCache");
@@ -124,7 +127,7 @@ let seq = 0;
 async function pressDelete() {
   const review = await reviewDeleteNow(ID);
   if (review.status !== "ready") return { review, press: null, answer: null as any };
-  const press = { window: "w-test", seq: ++seq, rev: row().rev, ...review.witness };
+  const press = { window: "w-test", seq: ++seq, rev: row().rev, ...named(review.witness) };
   return { review, press, answer: await user.mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: ID, press } as any) };
 }
 /** The pill's first press and, when it only loaded rows, its second. */
@@ -328,7 +331,7 @@ describe("Delete now reads the end of the session once, for the press", () => {
     const review = await reviewDeleteNow(ID);
     expect(review.status).toBe("ready");
     await say("late", "landed behind the dialog", Date.now());
-    const press = { window: "w-test", seq: ++seq, rev: row().rev, ...(review as any).witness };
+    const press = { window: "w-test", seq: ++seq, rev: row().rev, ...named((review as any).witness) };
     expect(await user.mutation(api.sessionDelete.deleteTemporaryNow, { conversation_id: ID, press } as any)).toMatchObject({ status: "revived" });
     expect(row().phase).toBe("active");
     await close();
@@ -342,18 +345,38 @@ describe("a count the window cannot explain", () => {
     useInboxStore.setState({ messages: {}, pagination: {}, conversations: {}, sessions: {} } as any);
     root = createRoot(document.getElementById("root")!);
     await act(async () => { root!.render(h(Probe)); });
-    await wait("open", () => shown().includes("dated ahead") && shown().length >= 200);
+    await wait("open", () => shown().length === 200);
     await pause(1500);
     await act(async () => { (globalThis as any).__conv.loadOlder(); });
-    await wait("older", () => shown().length >= 400);
+    await wait("older", () => shown().length === 400);
     snapshots.sizes.length = 0;
-    for (let i = 0; i < 4; i++) { await ins([{ uuid: `n${i}`, content: `new ${i}`, at: now + i }]); await wait(`new ${i} on screen`, () => shown().includes(`new ${i}`), 8000); expect(shown().length).toBeGreaterThanOrEqual(400 + i + 1); }
-    expect(shown().length).toBeGreaterThanOrEqual(404);
+    for (let i = 0; i < 4; i++) { await ins([{ uuid: `n${i}`, content: `new ${i}`, at: now + i }]); await wait(`new ${i} on screen`, () => shown().includes(`new ${i}`), 8000); expect(shown().length).toBe(400 + i + 1); }
+    expect(shown().length).toBe(404);
     // Small reads, one per count: none is a page of 200.
     expect(snapshots.sizes.length).toBeLessThanOrEqual(8);
     for (const size of snapshots.sizes) expect(size).toBeLessThan(50);
     await close();
   }, 60000);
+
+  test("a cold open whose live tail is slow never puts the start of a long session on screen", async () => {
+    await reset(); const now = Date.now(); conv().updated_at = now;
+    await ins(Array.from({ length: 450 }, (_, i) => ({ uuid: `r${i}`, content: `row ${i}`, at: now - 2 * HOUR + i * 1000 })));
+    useInboxStore.setState({ messages: {}, pagination: {}, conversations: {}, sessions: {} } as any);
+    // Only the live tail is slow: the recovery poll's own read is not.
+    let rel!: () => void;
+    tailHold = snapshots.hold = new Promise<void>((r) => { rel = r; });
+    const release = () => { tailHold = null; snapshots.hold = null; rel(); };
+    root = createRoot(document.getElementById("root")!);
+    await act(async () => { root!.render(h(Probe)); });
+    // The window's count is known, its rows are not here yet, and the recovery poll has run more than once (it ran from the start of
+    // time, and painted the oldest rows of the session, ahead of the newest page: the flake of "a clock ahead" under load).
+    await pause(2500);
+    expect(shown()).toEqual([]);
+    release();
+    await wait("open", () => shown().includes("row 449"));
+    expect(shown().includes("row 0")).toBe(false);
+    await close();
+  }, 30000);
 
   test("the window reads once for a count it could not explain, and a count that stays one too high is not read forever", async () => {
     await reset();

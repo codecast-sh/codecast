@@ -10,7 +10,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { refusedTitle, settledDeleteNow, toastDeleted } from "../../store/temporaryDelete";
 import { releaseDeleteWitness } from "../../store/temporarySlice";
-import { startDeleteNow } from "../../store/temporaryReview";
+import { reviewConnected, startDeleteNow } from "../../store/temporaryReview";
 import { useT } from "../../hooks/useI18n";
 import { useTemporaryMark } from "../../hooks/useTemporarySessions";
 import { temporaryErrorText } from "../../lib/temporaryErrors";
@@ -65,7 +65,7 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
             setReviewing(null);
             // Accepted: the view moves on, if it is still on this session. Refused: it stays, the tail is read again (the binding asks
             // the open conversation for it) and the refusal names this session.
-            settledDeleteNow(store(), id)
+            settledDeleteNow(store(), id, () => reviewConnected(id))
               .then((answer) => { if (!answer || answer.status === "expired") { store().leaveDeletedSession(id); toastDeleted(title, () => store().keepTemporary(id).catch(fail)); } })
               .catch(failDelete);
           }}

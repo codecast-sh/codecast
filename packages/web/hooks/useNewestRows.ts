@@ -36,7 +36,9 @@ export function useNewestRows(conversationId: string, convId: Id<"conversations"
   useEffect(() => {
     if (!canQuery) return;
     return registerReviewWindow(conversationId, {
-      read: () => convex.query(api.conversations.readForPress, { conversation_id: convId, ...shareTokenArg(conversationId) }) as Promise<any>,
+      // A random nonce: the answer is never one the client already holds, and its reading of the server's clock is never an old one.
+      read: () => convex.query(api.sessionDelete.readForPress, { conversation_id: convId, nonce: Math.random().toString(36).slice(2), ...shareTokenArg(conversationId) }) as Promise<any>,
+      connected: () => convex.connectionState?.().isWebSocketConnected ?? true,
       shown: () => shown.current,
       put: (read) => { leaveTarget.current(); putNewestPage(conversationId, read); },
     });
