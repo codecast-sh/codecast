@@ -17,11 +17,12 @@ import {
   DOC_PREVIEW_MAX_RUN_CHARS,
 } from "./limits";
 import type { Block, Inline, Para } from "./model";
-import { eachChild, mergeP, mergeR, px, readPPr, readRPr, Walk, type PProps, type RProps } from "./props";
+import { eachChild, Walk } from "./props";
+import { mergeP, mergeR, px, readPPr, readRPr, type PProps, type RProps } from "./props";
 import { headingOf } from "./styles";
 import { readTable } from "./table";
 import { symbolText } from "./symbols";
-import { Cut, Damaged, type Scanner } from "./xml";
+import { Cut, Damaged, type Scanner } from "../filePreview/xml";
 
 export type Depth = { table: number; box: number };
 

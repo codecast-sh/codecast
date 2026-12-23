@@ -4,17 +4,16 @@
 // styles, numbering, notes and relationships), under the zip limits; an image is
 // inflated only when the document uses it and its size and header allow it.
 import { failureOf } from "../filePreview/failureOf";
+import { loadImage } from "../filePreview/images";
+import { decodePart, partPath, readRels, relOfType, relsOfType, type Rel } from "../filePreview/parts";
+import { Cut, Damaged, Scanner } from "../filePreview/xml";
 import { SheetFileError, openZip } from "../sheets/xlsxZip";
 import { readBody, readNotes } from "./body";
-import { Ctx, partPath, readRels, type NoteKind, type Rel } from "./context";
-import { imageKindByName, sniffImage } from "./images";
+import { Ctx, type NoteKind } from "./context";
 import { holdsContent, readNoteFormats } from "./omitted";
 import {
   DOC_PREVIEW_MAX_EVENTS,
-  DOC_PREVIEW_MAX_IMAGE_BYTES,
-  DOC_PREVIEW_MAX_IMAGE_PIXELS,
   DOC_PREVIEW_MAX_IMAGES,
-  DOC_PREVIEW_MAX_IMAGES_TOTAL_BYTES,
   DOC_PREVIEW_MAX_IMAGES_TOTAL_PIXELS,
   DOC_PREVIEW_MAX_SIDE_PARTS,
   DOC_PREVIEW_MAX_SIDE_EVENTS,
@@ -23,31 +22,10 @@ import {
 import { LEFT_KINDS, type Block, type DocImage, type DocPreviewData, type Inline, type Placeholder } from "./model";
 import { Numbering } from "./numbering";
 import { Styles } from "./styles";
-import { Cut, Damaged, Scanner } from "./xml";
 
 export { failureOf };
 
 const notDocx = () => new SheetFileError("This file isn't a valid .docx", "invalid");
-
-/** The relationship of a type: officeDocument, styles, numbering, footnotes. */
-const relOfType = (rels: Map<string, Rel>, type: string): string | undefined => {
-  for (const rel of rels.values()) if (!rel.external && rel.type.endsWith(`/${type}`)) return rel.target;
-  return undefined;
-};
-
-/** The targets of every relationship of a type, each once. */
-const relsOfType = (rels: Map<string, Rel>, type: string): string[] => {
-  const targets = new Set<string>();
-  for (const rel of rels.values()) if (!rel.external && rel.type.endsWith(`/${type}`)) targets.add(rel.target);
-  return [...targets];
-};
-
-/** A part's text by its byte order mark: UTF-16 as Word's older tools and some converters write it, else UTF-8. */
-function decode(data: Uint8Array): string {
-  if (data[0] === 0xff && data[1] === 0xfe) return new TextDecoder("utf-16le").decode(data.subarray(2));
-  if (data[0] === 0xfe && data[1] === 0xff) return new TextDecoder("utf-16be").decode(data.subarray(2));
-  return new TextDecoder().decode(data);
-}
 
 /** An image that cannot be shown becomes the placeholder that says why. */
 function toPlaceholder(use: Extract<Inline, { k: "img" }>, what: Placeholder): void {
@@ -63,7 +41,7 @@ export async function parseDocPreview(bytes: Uint8Array, name: string): Promise<
   const zip = openZip(bytes, DOC_PREVIEW_ZIP, () => false, () => true);
   const text = async (path: string | undefined): Promise<string | undefined> => {
     const data = path && zip.has(path) ? await zip.read(path) : undefined;
-    return data ? decode(data) : undefined;
+    return data ? decodePart(data) : undefined;
   };
   /** Something a small part could not give (it inflates past a cap, it is damaged): the document says it is not all there. */
   let sideCut = false;
@@ -165,35 +143,21 @@ export async function parseDocPreview(bytes: Uint8Array, name: string): Promise<
     }
   }
 
+
   // The images the document uses, each read once, each only if it is a picture a browser draws safely.
   const images: DocImage[] = [];
   let spent = 0;
   let pixels = 0;
   for (const [part, uses] of ctx.imageUses) {
-    let what: Placeholder = imageKindByName(part);
-    let found: DocImage | undefined;
-    try {
-      let data = zip.has(part) ? await zip.read(part, Math.min(DOC_PREVIEW_MAX_IMAGE_BYTES, DOC_PREVIEW_MAX_IMAGES_TOTAL_BYTES - spent)) : undefined;
-      const sniff = data && sniffImage(data);
-      if (data && sniff) {
-        // Each part counts once, in the order the document first uses it, against what all the pictures together may ask a browser to decode.
-        if (sniff.w * sniff.h > DOC_PREVIEW_MAX_IMAGE_PIXELS) what = "tooLarge";
-        else if (pixels + sniff.w * sniff.h > DOC_PREVIEW_MAX_IMAGES_TOTAL_PIXELS) {
-          what = "tooLarge";
-          ctx.omit("images");
-        } else {
-          pixels += sniff.w * sniff.h;
-          // A stored part is a view of the whole file: the image keeps only its own bytes.
-          if (data.byteLength !== data.buffer.byteLength) data = data.slice();
-          spent += data.length;
-          found = { bytes: data, type: sniff.type, w: sniff.w, h: sniff.h };
-        }
-      }
-    } catch (e) {
-      if (e instanceof SheetFileError && e.code === "too-large") what = "tooLarge";
-    }
-    if (found) {
-      images.push(found);
+    const { image, what } = await loadImage(zip, part, spent);
+    // Each part counts once, in the order the document first uses it, against what all the pictures together may ask a browser to decode.
+    if (image && pixels + image.w * image.h > DOC_PREVIEW_MAX_IMAGES_TOTAL_PIXELS) {
+      ctx.omit("images");
+      for (const use of uses) toPlaceholder(use, "tooLarge");
+    } else if (image) {
+      spent += image.bytes.length;
+      pixels += image.w * image.h;
+      images.push(image);
       for (const use of uses) use.at = images.length - 1;
     } else for (const use of uses) toPlaceholder(use, what);
   }

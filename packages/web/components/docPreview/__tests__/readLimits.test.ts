@@ -1,15 +1,14 @@
 // The caps of the reader that a large honest file or a hostile one meets one at a time: each test is built
 // to fail the moment its cap is lifted, and has a twin below the cap that shows the cap is the only difference.
 // Run: bun test components/docPreview/__tests__/readLimits.test.ts
+import { PREVIEW_MAX_IMAGE_BYTES, PREVIEW_MAX_RELS } from "../../filePreview/limits";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { SheetFileError } from "../../sheets/xlsxZip";
 import {
   DOC_PREVIEW_MAX_EVENTS,
   DOC_PREVIEW_MAX_FIELD_DEPTH,
-  DOC_PREVIEW_MAX_IMAGE_BYTES,
   DOC_PREVIEW_MAX_INSTR,
   DOC_PREVIEW_MAX_NUMBERINGS,
-  DOC_PREVIEW_MAX_RELS,
   DOC_PREVIEW_MAX_ROWSPAN,
   DOC_PREVIEW_MAX_SIDE_EVENTS,
   DOC_PREVIEW_MAX_STYLE_DEPTH,
@@ -72,7 +71,7 @@ describe("what a part may hold", () => {
   });
 
   test("a link whose relationship comes past the number a document keeps has no address", async () => {
-    const n = DOC_PREVIEW_MAX_RELS + 100;
+    const n = PREVIEW_MAX_RELS + 100;
     const rels = Array.from({ length: n }, (_, i) => linkRel(`l${i}`, "https://example.com/")).join("");
     const link = (id: string) => `<w:hyperlink r:id="${id}">${r("go")}</w:hyperlink>`;
     const data = await read(p(link("l5")) + p(link(`l${n - 1}`)), { rels });
@@ -109,9 +108,9 @@ describe("images and the zip", () => {
   const imageOf = (claimed: number) => docxOf(p(picture("a")), { rels: imageRel("a", "media/a.png"), parts: { "word/media/a.png": { body: pngOf(5, 5), claimedSize: claimed } } });
 
   test("an image above the size one image may have is a placeholder, and one below it is drawn", async () => {
-    const big = await parseDocPreview(imageOf(DOC_PREVIEW_MAX_IMAGE_BYTES + MIB), "a.docx");
+    const big = await parseDocPreview(imageOf(PREVIEW_MAX_IMAGE_BYTES + MIB), "a.docx");
     expect(paras(big)[0].runs[0]).toMatchObject({ k: "ph", what: "tooLarge" });
-    const ok = await parseDocPreview(imageOf(DOC_PREVIEW_MAX_IMAGE_BYTES - MIB), "a.docx");
+    const ok = await parseDocPreview(imageOf(PREVIEW_MAX_IMAGE_BYTES - MIB), "a.docx");
     expect(paras(ok)[0].runs[0]).toMatchObject({ k: "img" });
   });
 

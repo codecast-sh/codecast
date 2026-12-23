@@ -45,7 +45,7 @@ const KINDS = [
       "components/docPreview/DocBlocks.tsx",
       "components/docPreview/parse.ts",
       "components/docPreview/body.ts",
-      "components/docPreview/xml.ts",
+      "components/filePreview/xml.ts",
       "components/docPreview/useDocPreview.ts",
       "components/docPreview/docPreview.worker.ts",
     ],
@@ -91,6 +91,6 @@ describe("the document worker draws nothing", () => {
     const worker = [...walk(join(WEB, "components/docPreview/docPreview.worker.ts")).keys()].map(rel);
     expect(worker.filter((p) => p.endsWith(".tsx"))).toEqual([]);
     const page = [...walk(join(WEB, "components/docPreview/DocPreview.tsx")).keys()].map(rel);
-    expect(page.filter((p) => ["components/docPreview/parse.ts", "components/docPreview/body.ts", "components/docPreview/xml.ts", "components/docPreview/docPreview.worker.ts"].includes(p))).toEqual([]);
+    expect(page.filter((p) => ["components/docPreview/parse.ts", "components/docPreview/body.ts", "components/filePreview/xml.ts", "components/docPreview/docPreview.worker.ts"].includes(p))).toEqual([]);
   }, 120_000);
 });

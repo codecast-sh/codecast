@@ -15,8 +15,6 @@ export const DOC_PREVIEW_ZIP = { entries: 2_000, entryBytes: 48 * 1024 * 1024, t
 export const DOC_PREVIEW_MAX_EVENTS = 6_000_000;
 /** The same, for one small part (styles, numbering, relationships), so a part of nothing cannot spend the document's. */
 export const DOC_PREVIEW_MAX_SIDE_EVENTS = 400_000;
-/** A tag longer than this is damage, not a tag. */
-export const DOC_PREVIEW_MAX_TAG_CHARS = 16_384;
 /** Blocks kept (paragraphs, tables, rules, boxes, at any depth) and characters of text across the document. */
 export const DOC_PREVIEW_MAX_BLOCKS = 50_000;
 export const DOC_PREVIEW_MAX_CHARS = 5_000_000;
@@ -56,10 +54,9 @@ export const DOC_PREVIEW_MAX_TABLE_DEPTH = 4;
 export const DOC_PREVIEW_MAX_BOX_DEPTH = 2;
 export const DOC_PREVIEW_MAX_FIELD_DEPTH = 8;
 export const DOC_PREVIEW_MAX_STYLE_DEPTH = 16;
-/** Styles, numbering definitions, numbering instances and relationships read from the small parts. */
+/** Styles and numbering definitions and instances read from the small parts. */
 export const DOC_PREVIEW_MAX_STYLES = 5_000;
 export const DOC_PREVIEW_MAX_NUMBERINGS = 5_000;
-export const DOC_PREVIEW_MAX_RELS = 20_000;
 /** Cells one cell may span across, rows one may span down, and the deepest list level Word has (0 to 8). */
 export const DOC_PREVIEW_MAX_SPAN = 64;
 export const DOC_PREVIEW_MAX_ROWSPAN = 1_000;
@@ -68,11 +65,8 @@ export const DOC_PREVIEW_MAX_LIST_LEVEL = 8;
 export const DOC_PREVIEW_MAX_INDENT_PX = 400;
 /** Places the document draws an image (a part used many times is still one image, but each use is an element). */
 export const DOC_PREVIEW_MAX_IMAGE_USES = 1_000;
-/** Images kept, the bytes of each and of all of them, and the pixels of one (read from its header: a small file can decode to gigabytes). */
+/** Images kept (the bytes and pixels each may have are filePreview/limits.ts). */
 export const DOC_PREVIEW_MAX_IMAGES = 100;
-export const DOC_PREVIEW_MAX_IMAGE_BYTES = 12 * 1024 * 1024;
-export const DOC_PREVIEW_MAX_IMAGES_TOTAL_BYTES = 32 * 1024 * 1024;
-export const DOC_PREVIEW_MAX_IMAGE_PIXELS = 50_000_000;
 /**
  * The pixels of every image of a document together (each part once, however many places draw it, in the order the document first
  * uses them): the images past it are placeholders and the page says so. A small file can hold a hundred pictures of 49 megapixels
@@ -80,14 +74,9 @@ export const DOC_PREVIEW_MAX_IMAGE_PIXELS = 50_000_000;
  * scan at 300 dpi, or 100 photos of 4 megapixels.
  */
 export const DOC_PREVIEW_MAX_IMAGES_TOTAL_PIXELS = 400_000_000;
-/** The size a document gives an image, in pixels, is clamped to this. */
-export const DOC_PREVIEW_MAX_IMAGE_DIM = 20_000;
-/** Longest address a link may have (what browsers and servers commonly take); a longer one is not a link. */
-export const DOC_PREVIEW_MAX_HREF = 2_083;
 /** Entries of a drop-down a form field keeps (Word allows 25), and the longest part of one. */
 export const DOC_PREVIEW_MAX_FORM_ENTRIES = 64;
 /** Header, footer and comment parts looked at to tell whether the document leaves something out (one past this counts as something). */
 export const DOC_PREVIEW_MAX_SIDE_PARTS = 24;
-/** Longest alt text kept, and the longest instruction of a field looked at for an address. */
-export const DOC_PREVIEW_MAX_ALT = 500;
+/** The longest instruction of a field looked at for an address. */
 export const DOC_PREVIEW_MAX_INSTR = 2_400;

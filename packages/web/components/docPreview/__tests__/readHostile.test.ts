@@ -1,6 +1,7 @@
 // A document is hostile input: these files are a few kilobytes that ask for gigabytes, or ask the reader to
 // nest, loop or backtrack without end. Each test names the cap that answers it, and removing the cap turns it red.
 // Run: bun test components/docPreview/__tests__/readHostile.test.ts
+import { PREVIEW_MAX_TAG_CHARS } from "../../filePreview/limits";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { SheetFileError } from "../../sheets/xlsxZip";
 import {
@@ -12,7 +13,6 @@ import {
   DOC_PREVIEW_MAX_RUN_CHARS,
   DOC_PREVIEW_MAX_PARA_ITEMS,
   DOC_PREVIEW_MAX_RUNS,
-  DOC_PREVIEW_MAX_TAG_CHARS,
   DOC_PREVIEW_ZIP,
 } from "../limits";
 import type { Block, DocPreviewData, Para } from "../model";
@@ -220,7 +220,7 @@ describe("a part that is not XML", () => {
   });
 
   test("a tag with a quote that never closes is damage too", async () => {
-    const error = await parseDocPreview(docxWithBody(`<w:document><w:body><w:p w:x="${"a".repeat(DOC_PREVIEW_MAX_TAG_CHARS * 2)}`), "a.docx").then(() => null, (e) => e);
+    const error = await parseDocPreview(docxWithBody(`<w:document><w:body><w:p w:x="${"a".repeat(PREVIEW_MAX_TAG_CHARS * 2)}`), "a.docx").then(() => null, (e) => e);
     expect((error as SheetFileError).code).toBe("invalid");
   });
 
@@ -285,7 +285,7 @@ describe("no pattern backtracks", () => {
 
   test("tags as long as a tag may be, full of attributes that nearly match the one asked for", async () => {
     const tag = `<w:b ${'w:va="1" '.repeat(1_500)}w:val="0"/>`;
-    expect(tag.length).toBeLessThan(DOC_PREVIEW_MAX_TAG_CHARS);
+    expect(tag.length).toBeLessThan(PREVIEW_MAX_TAG_CHARS);
     const times = await linear((n) => `<w:p>${`<w:r><w:rPr>${tag}</w:rPr><w:t>x</w:t></w:r>`.repeat(n / 500)}</w:p>`, undefined, [100_000, 200_000, 400_000]);
     expect(grows(times)).toBeLessThan(12);
   });

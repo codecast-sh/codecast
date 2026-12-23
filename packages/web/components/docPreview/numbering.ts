@@ -7,7 +7,7 @@ import { unescapeUpTo } from "../filePreview/unescape";
 import { DOC_PREVIEW_MAX_LIST_LEVEL, DOC_PREVIEW_MAX_NUMBERINGS } from "./limits";
 import { eachChild, intAttr, isOn, Walk } from "./props";
 import type { ListInfo } from "./model";
-import type { Scanner } from "./xml";
+import type { Scanner } from "../filePreview/xml";
 
 /**
  * One level of a list. `restart` is `w:lvlRestart`: the level (counted from 1) after which this one starts over, 0 for never; none

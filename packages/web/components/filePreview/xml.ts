@@ -5,7 +5,7 @@
 // the caller keeps the whole blocks it has), never follows nesting itself
 // (depth is a number, not a stack), and hands text out as a slice that the
 // caller cuts before it unescapes. No pattern here backtracks.
-import { DOC_PREVIEW_MAX_TAG_CHARS } from "./limits";
+import { PREVIEW_MAX_TAG_CHARS } from "./limits";
 
 /** The budget ran out: the caller stops at the last whole block and says the rest is not shown. */
 export class Cut extends Error {}
@@ -62,7 +62,7 @@ class Spelling {
     }
     if (lt < 0) return undefined;
     const gt = xml.indexOf(">", lt);
-    if (gt < 0 || gt - lt > DOC_PREVIEW_MAX_TAG_CHARS) return undefined;
+    if (gt < 0 || gt - lt > PREVIEW_MAX_TAG_CHARS) return undefined;
     const tag = xml.slice(lt, gt);
     const spelling = new Spelling();
     let any = false;
@@ -152,7 +152,7 @@ export class Scanner {
         continue;
       }
       // The end of the tag: the first `>` outside quotes, within the longest tag a reader accepts.
-      const limit = Math.min(xml.length, lt + DOC_PREVIEW_MAX_TAG_CHARS);
+      const limit = Math.min(xml.length, lt + PREVIEW_MAX_TAG_CHARS);
       let quote = 0;
       let gt = -1;
       for (let i = lt + 1; i < limit; i++) {

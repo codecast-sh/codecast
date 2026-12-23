@@ -3,10 +3,11 @@
 import { safeLink } from "../filePreview/safeLink";
 import { unescapeUpTo } from "../filePreview/unescape";
 import type { Ctx, Field } from "./context";
-import { DOC_PREVIEW_MAX_ALT, DOC_PREVIEW_MAX_FIELD_DEPTH, DOC_PREVIEW_MAX_FORM_ENTRIES, DOC_PREVIEW_MAX_HREF, DOC_PREVIEW_MAX_INSTR } from "./limits";
+import { PREVIEW_MAX_ALT, PREVIEW_MAX_HREF } from "../filePreview/limits";
+import { DOC_PREVIEW_MAX_FIELD_DEPTH, DOC_PREVIEW_MAX_FORM_ENTRIES, DOC_PREVIEW_MAX_INSTR } from "./limits";
 import { eachChild, intAttr, isOn, Walk } from "./props";
 import { symbolText } from "./symbols";
-import type { Scanner } from "./xml";
+import type { Scanner } from "../filePreview/xml";
 
 export const BOX_CHECKED = "\u2612";
 export const BOX_EMPTY = "\u2610";
@@ -62,7 +63,7 @@ export function simpleFieldEnded(ctx: Ctx, instr: string, seen: number): void {
 /** The address a HYPERLINK field names, when it is one a person may be sent to. */
 export function linkOfInstruction(instr: string): string | undefined {
   const url = /^\s*HYPERLINK\s+"([^"]*)"/i.exec(instr.slice(0, DOC_PREVIEW_MAX_INSTR))?.[1];
-  return url === undefined || url.length > DOC_PREVIEW_MAX_HREF ? undefined : safeLink(url);
+  return url === undefined || url.length > PREVIEW_MAX_HREF ? undefined : safeLink(url);
 }
 
 /** Steps over the element the scanner has just opened, keeping the fields it opens and closes. */
@@ -134,7 +135,7 @@ export function readFormData(sc: Scanner): string | undefined {
         eachChild(sc, (n) => {
           if (n === "w:default") chosen = intAttr(sc.attr("w:val"), 0, 1_000_000, 0) ?? 0;
           else if (n === "w:result") result = intAttr(sc.attr("w:val"), 0, 1_000_000);
-          else if (n === "w:listEntry" && entries.length < DOC_PREVIEW_MAX_FORM_ENTRIES) entries.push(unescapeUpTo(sc.attr("w:val") ?? "", DOC_PREVIEW_MAX_ALT));
+          else if (n === "w:listEntry" && entries.length < DOC_PREVIEW_MAX_FORM_ENTRIES) entries.push(unescapeUpTo(sc.attr("w:val") ?? "", PREVIEW_MAX_ALT));
         });
         answer = entries[result ?? chosen];
         return Walk.Done;
@@ -169,7 +170,7 @@ export function readControlAnswer(sc: Scanner): string | undefined {
       eachChild(sc, (n) => {
         if (n !== "w:listItem" || answer !== undefined || last === undefined) return;
         const value = sc.attr("w:value") ?? sc.attr("w:displayText");
-        if (value === last) answer = unescapeUpTo(sc.attr("w:displayText") ?? value ?? "", DOC_PREVIEW_MAX_ALT);
+        if (value === last) answer = unescapeUpTo(sc.attr("w:displayText") ?? value ?? "", PREVIEW_MAX_ALT);
       });
       return Walk.Done;
     }

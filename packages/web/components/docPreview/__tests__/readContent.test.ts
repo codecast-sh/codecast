@@ -362,7 +362,7 @@ describe("a part that spells one namespace two ways", () => {
 describe("numbering styles that point nowhere", () => {
   test("are looked for once, however many paragraphs ask", async () => {
     const { Numbering } = await import("../numbering");
-    const { Scanner } = await import("../xml");
+    const { Scanner } = await import("../../filePreview/xml");
     const filler = Array.from({ length: 300 }, (_, i) => `<w:abstractNum w:abstractNumId="${i + 1}"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>`).join("");
     const xml = `<w:numbering ${NS}><w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Nowhere"/></w:abstractNum>${filler}<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`;
     const numbering = Numbering.read(new Scanner(xml, { left: 1_000_000 }));

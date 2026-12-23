@@ -3,7 +3,7 @@
 import { unescapeUpTo } from "../filePreview/unescape";
 import type { NoteKind } from "./context";
 import { DOC_PREVIEW_MAX_INSTR } from "./limits";
-import type { Scanner } from "./xml";
+import type { Scanner } from "../filePreview/xml";
 
 /** A field whose result is a number the page itself would show: a header holding only it has nothing a person would miss. */
 const PAGE_FIELD = /^\s*(PAGE|NUMPAGES|SECTIONPAGES|SECTION)\b/i;

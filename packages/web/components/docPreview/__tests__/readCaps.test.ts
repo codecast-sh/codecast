@@ -2,14 +2,13 @@
 // reads wrongly. One test for each place a cap bites, each with its twin just inside the cap.
 // Run: bun test components/docPreview/__tests__/readCaps.test.ts
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { PREVIEW_MAX_IMAGE_PIXELS, PREVIEW_MAX_RELS } from "../../filePreview/limits";
 import {
   DOC_PREVIEW_MAX_COLS,
   DOC_PREVIEW_MAX_FIELD_DEPTH,
-  DOC_PREVIEW_MAX_IMAGE_PIXELS,
   DOC_PREVIEW_MAX_IMAGES_TOTAL_PIXELS,
   DOC_PREVIEW_MAX_NOTES,
   DOC_PREVIEW_MAX_NUMBERINGS,
-  DOC_PREVIEW_MAX_RELS,
   DOC_PREVIEW_MAX_ROWSPAN,
   DOC_PREVIEW_MAX_STYLES,
 } from "../limits";
@@ -141,14 +140,14 @@ describe("nesting the reader does not follow", () => {
 
 describe("what the small parts hold past their caps", () => {
   test("a link whose relationship is past the cap says the document was cut; one that is not used does not", async () => {
-    const rels = Array.from({ length: DOC_PREVIEW_MAX_RELS + 5 }, (_, i) => linkRel(`rIdL${i}`, `https://example.com/${i}`)).join("");
+    const rels = Array.from({ length: PREVIEW_MAX_RELS + 5 }, (_, i) => linkRel(`rIdL${i}`, `https://example.com/${i}`)).join("");
     const link = (id: string) => p(`<w:hyperlink r:id="${id}">${r("go")}</w:hyperlink>`);
-    expect((await read(link(`rIdL${DOC_PREVIEW_MAX_RELS + 2}`), { rels })).cut).toBe(true);
+    expect((await read(link(`rIdL${PREVIEW_MAX_RELS + 2}`), { rels })).cut).toBe(true);
     expect((await read(link("rIdL1"), { rels })).cut).toBe(false);
   });
 
   test("a picture whose relationship is past the cap says the document was cut", async () => {
-    const rels = Array.from({ length: DOC_PREVIEW_MAX_RELS + 5 }, (_, i) => linkRel(`rIdL${i}`, `https://example.com/${i}`)).join("");
+    const rels = Array.from({ length: PREVIEW_MAX_RELS + 5 }, (_, i) => linkRel(`rIdL${i}`, `https://example.com/${i}`)).join("");
     expect((await read(p(picture("rIdMissing")), { rels })).cut).toBe(true);
     expect((await read(p(picture("rIdMissing")))).cut).toBe(false);
   });
@@ -195,7 +194,7 @@ describe("the pictures a document may hold in all", () => {
   const fits = Math.floor(DOC_PREVIEW_MAX_IMAGES_TOTAL_PIXELS / (7000 * 7000));
 
   test("images past the total are placeholders, the first ones stay, and the page says so", async () => {
-    expect(7000 * 7000).toBeLessThan(DOC_PREVIEW_MAX_IMAGE_PIXELS);
+    expect(7000 * 7000).toBeLessThan(PREVIEW_MAX_IMAGE_PIXELS);
     const data = await read(pics(fits + 4), huge(fits + 4));
     expect(data.images).toHaveLength(fits);
     const kinds = (data.blocks[0] as Para).runs.map((i) => (i.k === "ph" ? i.what : i.k));

@@ -3,9 +3,15 @@
 // bytes decide whether it is a PNG, JPEG, GIF or WebP (the formats a browser
 // draws without running anything), and their header says how many pixels it
 // will decode to, before the browser is asked to decode any.
-import type { DocImage } from "./model";
+import { SheetFileError, type OpenedZip } from "../sheets/xlsxZip";
+import { PREVIEW_MAX_IMAGE_BYTES, PREVIEW_MAX_IMAGE_PIXELS, PREVIEW_MAX_IMAGES_TOTAL_BYTES } from "./limits";
 
-type Found = { type: DocImage["type"]; w: number; h: number };
+/** An image's bytes as the file holds them, and what they are (found by their first bytes, never their name). */
+export type PreviewImage = { bytes: Uint8Array; type: "image/png" | "image/jpeg" | "image/gif" | "image/webp"; w: number; h: number };
+/** Why an image is not drawn: what it is, or that it is past the caps. */
+export type ImageUnshown = "tooLarge" | "svg" | "emf" | "wmf" | "image";
+
+type Found = { type: PreviewImage["type"]; w: number; h: number };
 
 const be16 = (b: Uint8Array, at: number) => (b[at] << 8) | b[at + 1];
 const le16 = (b: Uint8Array, at: number) => b[at] | (b[at + 1] << 8);
@@ -104,4 +110,27 @@ export function sniffImage(b: Uint8Array): Found | undefined {
 export function imageKindByName(name: string): "svg" | "emf" | "wmf" | "image" {
   const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
   return ext === "svg" ? "svg" : ext === "emf" ? "emf" : ext === "wmf" ? "wmf" : "image";
+}
+
+/**
+ * Reads one image part of a file, once, and keeps it only if it is a picture a browser draws safely within the caps.
+ * `spent` is what the images read so far came to, against the bytes all of them may take; `image` carries its own bytes, never a view of the zip.
+ */
+export async function loadImage(zip: OpenedZip, part: string, spent: number): Promise<{ image?: PreviewImage; what: ImageUnshown }> {
+  let what: ImageUnshown = imageKindByName(part);
+  try {
+    let data = zip.has(part) ? await zip.read(part, Math.min(PREVIEW_MAX_IMAGE_BYTES, PREVIEW_MAX_IMAGES_TOTAL_BYTES - spent)) : undefined;
+    const sniff = data && sniffImage(data);
+    if (data && sniff) {
+      if (sniff.w * sniff.h > PREVIEW_MAX_IMAGE_PIXELS) what = "tooLarge";
+      else {
+        // A stored part is a view of the whole file: the image keeps only its own bytes.
+        if (data.byteLength !== data.buffer.byteLength) data = data.slice();
+        return { image: { bytes: data, type: sniff.type, w: sniff.w, h: sniff.h }, what };
+      }
+    }
+  } catch (e) {
+    if (e instanceof SheetFileError && e.code === "too-large") what = "tooLarge";
+  }
+  return { what };
 }
