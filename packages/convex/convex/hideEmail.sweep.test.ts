@@ -75,7 +75,11 @@ const OWN_ADDRESS_STORED = [/^work_email_codes\.email=/, /^JOB .*deliverWorkEmai
 // A teammate who switches onto a pooled copy of her account stores the real login for his own daemon: the command it
 // runs (read by the daemon of that machine only), the sign-in flow on his device row and the profile his session is
 // pinned to. The sync log hides the pin from everyone but the session's person, and the lists name the copy by her name.
-const DRAWER_STORED = [/^daemon_commands\.args=/, /^devices\.cc_login_flow\.email=/, /^conversations\.cc_account=/, /^sync_actions\.patch\.cc_account=/, /^sync_actions\.patch\.cc_account_model_pin\./];
+// The profile and account a session runs on, as its person's change is staged for the sync log. The log hands them to that
+// person alone and a pooled login to those who read it (syncLog OWNER_ONLY_CARGO_FIELDS, through projectAction).
+const SESSION_OWNER_ONLY = /^(sync_actions\.patch|sync_outbox\.cargo\.patch)\.(cc_account|cc_account_model_pin|claude_profile|codex_account|codex_profile|opencode_profile)(\.|=|$)/;
+
+const DRAWER_STORED = [/^daemon_commands\.args=/, /^devices\.cc_login_flow\.email=/, /^conversations\.cc_account=/, /^sync_actions\.patch\.cc_account=/, /^sync_actions\.patch\.cc_account_model_pin\./, SESSION_OWNER_ONLY];
 
 test("no public mutation stores her address as a name or hands it to a teammate, when her name was her address", async () => {
   const sw = await sweepWorld({ viaSetting: true });
@@ -98,6 +102,20 @@ test("no public mutation stores her address or hands it to a teammate", async ()
   expect(KNOWN_STORED.filter((k) => !kinds.includes(k))).toEqual([]);
   expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);
 });
+
+// Which module a call reaches first changes what the world holds when the next one runs. The tests above walk the modules in
+// sorted order, and these walk them backwards and in two shuffled ones, so a name built from her address that only
+// some worlds store is found whatever order the file system hands the modules in.
+for (const order of ["desc", 3, 4] as const) {
+  test(`no public mutation stores her address or hands it to a teammate, with the modules walked in order ${order}`, async () => {
+    const sw = await sweepWorld({ order });
+    const r = await sweepMutations(sw);
+    expect(r.answered).toBeGreaterThanOrEqual(1750);
+    const stored = (await storedMarkers(sw)).filter((s) => ![...OWN_ADDRESS_STORED, ...DRAWER_STORED].some((rx) => rx.test(s)));
+    expect(stored).toEqual([]);
+    expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);
+  });
+}
 
 test("a query the sweep cannot reach leaks exactly while the list says so", async () => {
   const { hideWorld, MIA } = await import("./hideEmail.testkit");
