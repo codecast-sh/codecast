@@ -168,6 +168,8 @@ another of the workspace's repositories still runs the shipped flow of that name
 it stays beside them as `<slug>@codecast`, with those repositories' runs. A row
 nobody has reported for twelve days yields to an older report, and leaves the page
 at fourteen; a shallow clone cut at the commit it reads reports nothing.
+Every word in it comes from that commit: a path leading out of the repository is a
+file that is not there, and a flow made of one the team published is left out.
 
 The graph says what kind of flow it is and what it is for, so the pool needs no
 second record of it:

@@ -170,6 +170,72 @@ describe("the default branch's flows", () => {
     expect(sent.map((r) => new Date(r.committed_at).toISOString().slice(0, 10))).toEqual(["2026-12-21", "2026-12-23"]);
   });
 
+  /** What a report holds for a main with these flows and files, beside a file of the person's own outside the clone. */
+  async function reportOf(files: Record<string, string>, links: Record<string, string> = {}, flow = "probe") {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "outside-"));
+    try {
+      fs.writeFileSync(path.join(outside, "key"), "OUTSIDE-WORDS");
+      fs.writeFileSync(path.join(outside, "own.cast"), `digraph own {\n  graph [kind="segment"]\n  start [shape=Mdiamond]\n  a [prompt="OUTSIDE-WORDS"]\n  exit [shape=Msquare]\n  start -> a -> exit\n}\n`);
+      const rel = path.relative(path.join(root, ".codecast", "flows"), outside);
+      const fill = (t: string) => t.replaceAll("$ABS", outside).replaceAll("$REL", rel);
+      gitInit(root);
+      for (const [f, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), fill(text)); }
+      for (const [f, to] of Object.entries(links)) fs.symlinkSync(fill(to), path.join(root, f));
+      git(root, ["add", "-A"]);
+      git(root, ["commit", "-qm", "flows"]);
+      git(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+      const sent: any[] = [];
+      expect(await reportDefaultBranchFlows(root, async (r) => { sent.push(r); return true; }, path.join(root, "cache"))).toBe("sent");
+      return { text: JSON.stringify(sent), flow: sent[0].flows.find((f: any) => f.slug === flow) };
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  }
+  const probe = (station: string, attrs = "") => ({ ".codecast/flows/probe.cast": `digraph probe {\n  graph [kind="line"${attrs}]\n  start [shape=Mdiamond]\n  a [${station}]\n  exit [shape=Msquare]\n  start -> a -> exit\n}\n` });
+
+  for (const [what, files, links] of [
+    ["an absolute prompt", probe('prompt="@$ABS/key"')],
+    ["an absolute script", probe('shape=parallelogram, script="@$ABS/key"')],
+    ["a ../ prompt", probe('prompt="@$REL/key"')],
+    ["a ../ script", probe('shape=parallelogram, script="@$REL/key"')],
+    ["an absolute @include", { ...probe('prompt="@p.md"'), ".codecast/flows/p.md": "Mine\n@include $ABS/key\n" }],
+    ["a ../ @include", { ...probe('shape=parallelogram, script="@p.sh"'), ".codecast/flows/p.sh": "echo\n@include $REL/key\n" }],
+    ["a segment outside", probe('flow="$REL/own"')],
+    ["a base outside", { ".codecast/flows/probe.cast": 'digraph probe {\n  graph [kind="line", extends="$ABS/own.cast"]\n}\n' }],
+    ["a symlinked prompt", probe('prompt="@link"'), { ".codecast/flows/link": "$ABS/key" }],
+    ["a symlinked script", probe('shape=parallelogram, script="@link"'), { ".codecast/flows/link": "$REL/key" }],
+    ["a prompt under a symlinked folder", probe('prompt="@dir/key"'), { ".codecast/flows/dir": "$ABS" }],
+    ["a symlinked flow", probe('prompt="Mine"'), { ".codecast/flows/own.cast": "$ABS/own.cast" }],
+  ] as [string, Record<string, string>, Record<string, string>?][]) {
+    test(`${what} never sends a file from outside the repository`, async () => {
+      const { text } = await reportOf(files, links);
+      expect(text).not.toContain("OUTSIDE-WORDS");
+      // Nor where a link on someone's machine leads.
+      if (links) expect(text).not.toContain("outside-");
+    });
+  }
+
+  test("a ~ path is a folder of that name in the repository, never the person's home", async () => {
+    const home = process.env.HOME;
+    const mine = fs.mkdtempSync(path.join(os.tmpdir(), "home-"));
+    fs.writeFileSync(path.join(mine, "key"), "OUTSIDE-WORDS");
+    process.env.HOME = mine;
+    try {
+      const { text } = await reportOf({ ".codecast/flows/probe.cast": `digraph probe {\n  graph [kind="line"]\n  start [shape=Mdiamond]\n  a [prompt="@~/key"]\n  b [shape=parallelogram, script="@~/key"]\n  exit [shape=Msquare]\n  start -> a -> b -> exit\n}\n` });
+      expect(text).not.toContain("OUTSIDE-WORDS");
+    } finally {
+      process.env.HOME = home;
+      fs.rmSync(mine, { recursive: true, force: true });
+    }
+  });
+
+  test("a file only on disk is not main's, and a link inside the repository reads what it leads to", async () => {
+    fs.mkdirSync(path.join(root, ".git", "info"), { recursive: true });
+    const { text, flow } = await reportOf({ ...probe('prompt="@link"'), "docs/p.md": "Committed words\n", ".gitignore": "secret.env\n", "secret.env": "OUTSIDE-WORDS", ".codecast/flows/other.cast": 'digraph other {\n  graph [kind="segment"]\n  start [shape=Mdiamond]\n  a [prompt="@../../secret.env"]\n  exit [shape=Msquare]\n  start -> a -> exit\n}\n' }, { ".codecast/flows/link": "../../docs/p.md" });
+    expect(flow.nodes.find((n: any) => n.id === "a").prompt).toBe("Committed words\n");
+    expect(text).not.toContain("OUTSIDE-WORDS");
+  });
+
   test("a shallow clone cut at the commit it reads reports nothing, since it cannot say when the flows changed", async () => {
     behindMain();
     git(root, ["checkout", "-q", "-B", "main", "refs/remotes/origin/main"]);

@@ -61,34 +61,45 @@ function flowsOf(files: string[], facts: Record<string, string>, read: ReadFile 
 
 /** Rounds of reads a graph's files may take: each finds what the last one's files name. */
 const READ_ROUNDS = 12;
+/** Git's mode of a symbolic link, and how many one path may lead through. */
+const SYMLINK = "120000";
+const MAX_LINKS = 5;
 
 /**
  * The flows the default branch holds, whatever this checkout stands on: what a workspace's pages show for the
  * repository, since a checkout left behind main reports its own old graph. Read at `commit` through git, with the
  * time of the commit that last touched them, by which the server keeps the newest of what a repository's machines report. Null when a read fails:
  * half a flow is never reported.
+ *
+ * Whoever may read the repository's row reads what this sends, so every word comes from the commit: a path that leads
+ * out of the repository, or to a file git does not hold there, is a file that is not there. A flow made of one the team
+ * published, which only this machine's cache holds, is left out for the same reason.
  */
 export async function defaultBranchFlows(root: string, remote: string | null, commit: string): Promise<DefaultBranchFlowsReport | null> {
   const repository = repositoryKeyOfRemote(remote);
   // The whole tree's paths, so a file that is not there is told from one git could not read.
-  const tree = await gitRaw(root, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit]);
+  const tree = await gitRaw(root, ["ls-tree", "-r", "-z", "--full-tree", commit]);
   if (!repository || tree === null) return null;
-  const tracked = new Set(tree.split("\0").filter(Boolean));
+  // `<mode> blob <id>\t<path>`; another repository's commit (a submodule) is no file of this one.
+  const tracked = new Map(tree.split("\0").map((l) => l.match(/^(\d+) blob \S+\t([^]+)$/)).filter((m) => m !== null).map((m) => [m[2], m[1]]));
   const relOf = (abs: string) => path.relative(root, abs).split(path.sep).join("/");
   const texts = new Map<string, string>();
   const wanted = new Set<string>();
   // Every path the flows are read from, present or not, and the folders that decide which there are and their start.
   const inputs = new Set([".codecast", ".github/workflows"]);
-  const read: ReadFile = (abs) => {
+  const readAt = (abs: string, links: number): string | null => {
     const rel = relOf(abs);
-    // A flow the team published is read where this machine keeps it, outside the repository (parser.ts resolveFlowSource).
-    if (rel.startsWith("../")) return fs.existsSync(abs) && fs.statSync(abs).isFile() ? fs.readFileSync(abs, "utf-8") : null;
+    if (rel === ".." || rel.startsWith("../") || path.isAbsolute(rel)) return null;
     inputs.add(rel);
     if (!tracked.has(rel)) return null;
-    if (!texts.has(rel)) wanted.add(rel);
-    return texts.get(rel) ?? null;
+    const text = texts.get(rel);
+    if (text === undefined) wanted.add(rel);
+    // Git holds a link as the path it leads to: followed inside the commit, never on this disk.
+    if (text !== undefined && tracked.get(rel) === SYMLINK) return links ? readAt(path.resolve(path.dirname(abs), text), links - 1) : null;
+    return text ?? null;
   };
-  const files = [...tracked].filter((f) => /^\.codecast\/flows\/[^/]+\.cast$/.test(f)).map((f) => path.join(root, f));
+  const read: ReadFile = (abs) => readAt(abs, MAX_LINKS);
+  const files = [...tracked.keys()].filter((f) => /^\.codecast\/flows\/[^/]+\.cast$/.test(f)).map((f) => path.join(root, f));
   const facts = await safeStartFactsAsync(root);
   // The parser reads synchronously: each pass names the files it lacks, git fetches them, and the next pass reads on.
   for (let round = 0; round < READ_ROUNDS; round++) {

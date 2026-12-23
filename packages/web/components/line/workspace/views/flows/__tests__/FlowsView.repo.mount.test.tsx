@@ -90,6 +90,7 @@ test("the flow's card in a conversation says the words on the stage, and over it
   const el = document.getElementById("root")!;
   const root = createRoot(el);
   await act(async () => root.render(<MemoryRouter><FlowCard slug="change" /></MemoryRouter>));
+  expect(el.querySelector("[data-flow-open]")?.getAttribute("href")).toContain(encodeURIComponent("change@union-ai/union-mobile"));
   const says = () => el.textContent!.split(WORDS).length - 1;
   expect(says()).toBe(1);
   await act(async () => (el.querySelector('[data-flow-mode="graph"]') as HTMLElement).click());

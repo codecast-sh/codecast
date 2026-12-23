@@ -27,7 +27,7 @@ mock.module("../useSyncCollection", () => ({ ...realSyncCollection, useSyncColle
 
 const { useInboxStore } = await import("../../store/inboxStore");
 const { useFlowLibrary } = await import("../useFlowLibrary");
-const { useNamedFlow } = await import("../useFlowObject");
+const { useNamedFlow, useRunFlow } = await import("../useFlowObject");
 const { appPool, workspaceRepoFlows } = await import("../../lib/line/flowPool");
 const { flowLibrary } = await import("../../lib/line/flowLibrary");
 const { SHIPPED_FLOWS } = await import("../../lib/line/shippedFlows.generated");
@@ -117,6 +117,23 @@ describe("a workspace's flow library", () => {
     expect(under("change@union-ai/web")).toEqual(["web-fast"]);
     expect(under("change@codecast")).toEqual(["careful", "site-ship"]);
     expect(l.flows.find((f) => f.slug === "careful")?.base).toBe("change@codecast");
+  });
+
+  test("a run's card opens the flow its own repository runs", async () => {
+    const drive = own("change", "Drive");
+    const stock = SHIPPED_FLOWS.find((f) => f.slug === "change")!;
+    const row = (id: string, g: { nodes: any; edges: any }) => ({ _id: id, workspace: "team:t1", user_id: "u1", slug: "change", name: "change", source: 'digraph change { graph [kind="line", takes="branch"] }', nodes: g.nodes, edges: g.edges, updated_at: 5 });
+    seed([main("team:t1", UM, [drive]), main("team:t1", "union-ai/site", []), main("team:t1", "union-ai/web", [own("change", "Web")])], [],
+      [row("wstock", stock), row("wdrive", drive), row("wold", { nodes: [{ id: "x", label: "X", type: "agent" }], edges: [] })]);
+    useInboxStore.setState({ clientState: { ...(useInboxStore.getState() as any).clientState, ui: { active_team_id: "t1" } } } as any);
+    const of = async (workflow_id: string, repository: string) => { const { flow } = await mounted(() => useRunFlow(run("r", { workflow_id, repository }) as any)); return [flow?.slug, flow?.where]; };
+    expect(await of("wstock", "union-ai/site")).toEqual(["change@codecast", "shipped"]);
+    expect(await of("wdrive", UM)).toEqual(["change", "repo"]);
+    // An older graph than the one listed: drawn as it ran, opening the same flow.
+    expect(await of("wold", "union-ai/site")).toEqual(["change@codecast", "team"]);
+    expect(await of("wold", "union-ai/web")).toEqual(["change@union-ai/web", "team"]);
+    // A repository the page does not list has no flow to open there.
+    expect(await of("wstock", "acme/none")).toEqual(["change", "pushed"]);
   });
 
   test("a stock flow the team retired does not come back beside a repository's own", async () => {
