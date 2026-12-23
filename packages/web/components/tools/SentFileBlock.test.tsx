@@ -69,6 +69,14 @@ describe("SentFileBlock", () => {
     expect(render([file({ name: "bundle.zip", media_type: "application/zip" })])).not.toContain("Preview");
   });
 
+  test("a spreadsheet previews as a grid; the old binary format stays a download", () => {
+    const xlsx = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    expect(render([file({ name: "q3.xlsx", media_type: xlsx })])).toContain("Preview");
+    expect(render([file({ name: "export.csv", media_type: "text/csv" })])).toContain("Preview");
+    expect(render([file({ name: "export.tsv", media_type: "text/tab-separated-values" })])).toContain("Preview");
+    expect(render([file({ name: "old.xls", media_type: "application/vnd.ms-excel" })])).not.toContain("Preview");
+  });
+
   test("a single file sent to be read opens with its card; several stay closed", () => {
     expect(render([file({ display: "render" })])).toContain("<object");
     expect(render([file({ display: "render" }), file({ name: "b.pdf", storage_id: "st_2", display: "render" })]))

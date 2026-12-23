@@ -10,7 +10,7 @@ import { useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
-import { isRecRoomKey, callLength, isCallLive } from '@codecast/shared/contracts';
+import { isRecRoomKey, callLength, isCallLive, recordedWordsLine } from '@codecast/shared/contracts';
 import { useCallList, useCallPlaces } from '@codecast/web/hooks/useSyncCalls';
 import { callTitle, type CallPlace } from '@codecast/web/lib/calls/roomLabels';
 import { firstName } from '@codecast/web/components/calls/speakers';
@@ -146,7 +146,8 @@ const CallRow = memo(function CallRow({ call, place, onPress }: { call: any; pla
   const live = isCallLive(call);
   const recording = isRecRoomKey(call.room_key);
   const people: any[] = call.participants || [];
-  const silent = !recording && !live && !call.filmed && people.length === 0;
+  const wordsLine = recording ? null : recordedWordsLine(call);
+  const silent = !recording && !live && !call.filmed && !wordsLine && people.length === 0;
   // A string out of the selector, so the row re-renders only when its name changes.
   const title = useInboxStore((s) =>
     callTitle({ ...call, place }, s as any, { untitled: silent ? 'Typed huddle, no transcript' : undefined }),
@@ -154,7 +155,7 @@ const CallRow = memo(function CallRow({ call, place, onPress }: { call: any; pla
   const actions = call.action_items?.length ?? 0;
   const detail = recording
     ? recordingStatusLine(call)
-    : people.length > 0 ? people.map((p) => firstName(p.name)).join(', ') : live ? 'no transcript yet' : null;
+    : people.length > 0 ? people.map((p) => firstName(p.name)).join(', ') : live ? 'no transcript yet' : wordsLine;
   return (
     <TouchableOpacity style={styles.row} onPress={onPress} activeOpacity={0.6} accessibilityRole="button">
       <RNView style={styles.rowGlyph}>

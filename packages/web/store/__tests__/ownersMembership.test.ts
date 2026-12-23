@@ -11,7 +11,7 @@ import { agentAnswersRow } from "@codecast/shared/contracts";
 import { useInboxStore, filterInboxScopeFromState, HIDDEN_OVERRIDE_SETTLE_MS } from "../inboxStore";
 import { ownerIdsOf } from "../sessionOwnersSlice";
 import { applySessionOwnersRead } from "../../hooks/useSyncSessionOwners";
-import { makeDispatchBinding } from "../../lib/dispatchBinding";
+import { makeAppDispatch } from "../../lib/hostedKick";
 import { _ackedScanCount } from "../syncProtocol";
 import { withEarlySettles } from "../syncReplication";
 import { setGestureChannelFactory } from "../gestureBridge";
@@ -54,7 +54,7 @@ beforeEach(() => {
     sessionOwners: {},
     sessions: { [S]: { _id: S, session_id: S, title: "Freeze case", user_id: ASHOT, owners_model: true, owned_by_me: false, implicit_owner: null, org_role_id: null, owner_session_id: null, updated_at: Date.now(), message_count: 3 } as any },
   } as any);
-  st()._setDispatch(makeDispatchBinding((a) => new Promise((resolve, reject) => { calls.push({ action: a.action, args: a.args, resolve, reject }); })), { owner });
+  st()._setDispatch(makeAppDispatch((a) => new Promise((resolve, reject) => { calls.push({ action: a.action, args: a.args, resolve, reject }); }), async () => {}), { owner });
   applySessionOwnersRead(S, read([person(ASHOT, 1)]));
 });
 afterEach(() => st()._clearDispatch(owner));

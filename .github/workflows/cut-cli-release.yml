@@ -70,7 +70,11 @@ jobs:
     # A dispatch from any other branch builds that branch's commit; only a dry
     # run may do that, so a branch never signs and stages release binaries.
     if: github.ref == 'refs/heads/main' || inputs.dry_run
-    runs-on: macos-15
+    # Intel on purpose. GitHub's arm64 Macs ran short on Dec 22 2026: 15 of 27 of this repository's macos-15 jobs after
+    # 11:50Z never got one, while an Intel Mac started in 3 seconds. Either host builds and signs both darwin binaries,
+    # and the checks that start one use the host's own (HOST_ARTIFACT). So a cut on GitHub never starts the arm64
+    # binary it ships; check-cli-mac-launch.yml starts the published one daily, when GitHub has a Mac.
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       # The commit main pointed at when the cut was dispatched, not main when a
@@ -263,10 +267,13 @@ jobs:
             grep -q "^Authority=$CODECAST_SIGN_IDENTITY$" <<<"$info"
             echo "$artifact: signed by $CODECAST_SIGN_IDENTITY"
           done
-          chmod +x codecast-darwin-arm64
-          actual=$(./codecast-darwin-arm64 --version | tr -d '[:space:]')
+          # The one this Mac can run: an Intel Mac cannot run arm64.
+          host_artifact="codecast-darwin-$(uname -m | sed 's/x86_64/x64/')"
+          echo "HOST_ARTIFACT=$host_artifact" >> "$GITHUB_ENV"
+          chmod +x "$host_artifact"
+          actual=$("./$host_artifact" --version | tr -d '[:space:]')
           if [[ "$actual" != "$RELEASE_VERSION" ]]; then
-            echo "::error::darwin-arm64 reports version $actual, expected $RELEASE_VERSION"
+            echo "::error::$host_artifact reports version $actual, expected $RELEASE_VERSION"
             exit 1
           fi
 
@@ -275,7 +282,7 @@ jobs:
         run: |
           set -euo pipefail
           cd packages/cli
-          bun scripts/verify-no-autoload.ts ../web/binaries/codecast-darwin-arm64
+          bun scripts/verify-no-autoload.ts "../web/binaries/$HOST_ARTIFACT"
 
       - name: Verify the embedded cast computer helper
         # build-binaries.sh already built, signed and verified the helper; this
@@ -316,80 +323,9 @@ jobs:
         run: |
           set -euo pipefail
           cd packages/cli
+          # The live Chrome launch runs in check-cli-mac-launch.yml, on an Apple silicon Mac and against the published
+          # binary: GitHub's Intel Macs vet the copied Chrome too slowly for the CLI's own 60 s limit.
           bun test src/browser/appIdentity.test.ts src/browser/appIdentity.native.test.ts --timeout 30000
-          browser_keychain="$RUNNER_TEMP/browser-test.keychain-db"
-          # The test swaps the user's default keychain and search list; a Mac
-          # that outlives the job gets both back in the removal step.
-          security default-keychain -d user | tr -d '" ' > "$RUNNER_TEMP/default-keychain-before"
-          security list-keychains -d user | tr -d '"' | xargs > "$RUNNER_TEMP/browser-keychains-before"
-          security create-keychain -p '' "$browser_keychain"
-          security unlock-keychain -p '' "$browser_keychain"
-          security default-keychain -d user -s "$browser_keychain"
-          security list-keychains -d user -s "$browser_keychain"
-          security add-generic-password -a Chrome -s 'Chrome Safe Storage' \
-            -w 'cast-browser-ci-test-only' -T /usr/bin/security \
-            -T '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' "$browser_keychain"
-          security find-generic-password -w -s 'Chrome Safe Storage' -a Chrome "$browser_keychain" > /dev/null
-          osascript > "$RUNNER_TEMP/browser-approval.log" 2>&1 <<'APPLESCRIPT' &
-          tell application "System Events"
-            repeat 600 times
-              if exists process "CoreServicesUIAgent" then
-                tell process "CoreServicesUIAgent"
-                repeat with dialogWindow in windows
-                  if exists button "Open" of dialogWindow then
-                    set labels to value of static texts of dialogWindow as text
-                    if labels contains "Chrome" and labels contains "downloaded from the Internet" then
-                      click button "Open" of dialogWindow
-                    end if
-                  end if
-                end repeat
-                end tell
-              end if
-              delay 0.2
-            end repeat
-          end tell
-          APPLESCRIPT
-          approval_pid=$!
-          trap 'kill -KILL "$approval_pid" 2>/dev/null || true; cat "$RUNNER_TEMP/browser-approval.log"' EXIT
-          bun scripts/test-browser-branding.ts ../web/binaries/codecast-darwin-arm64
-
-      - name: Collect browser launch diagnostics
-        if: failure()
-        shell: bash
-        run: |
-          launchctl managername
-          ps -axww -o pid=,command= | grep '[C]hrome' || true
-          for pid in $(pgrep -x 'Google Chrome'); do
-            sample "$pid" 1 -file "$RUNNER_TEMP/chrome-$pid.sample.txt"
-            head -100 "$RUNNER_TEMP/chrome-$pid.sample.txt"
-          done
-          screencapture -x "$RUNNER_TEMP/browser-failure.png" || true
-          sudo /usr/bin/log show --last 5m --style compact --predicate '(process == "syspolicyd" OR process == "amfid" OR process == "Google Chrome") AND type != "activityCreateEvent"' | tail -100
-
-      - name: Keep browser failure evidence
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: browser-failure-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/browser-failure.png
-            ${{ runner.temp }}/chrome-*.sample.txt
-            ${{ runner.temp }}/browser-approval.log
-
-      - name: Remove the browser test keychain
-        if: always()
-        shell: bash
-        run: |
-          if [[ -s "$RUNNER_TEMP/default-keychain-before" ]]; then
-            security default-keychain -d user -s "$(cat "$RUNNER_TEMP/default-keychain-before")"
-          fi
-          if [[ -s "$RUNNER_TEMP/browser-keychains-before" ]]; then
-            # shellcheck disable=SC2046
-            security list-keychains -d user -s $(cat "$RUNNER_TEMP/browser-keychains-before")
-          fi
-          if [[ -f "$RUNNER_TEMP/browser-test.keychain-db" ]]; then
-            security delete-keychain "$RUNNER_TEMP/browser-test.keychain-db"
-          fi
 
       - name: Write the artifact manifest
         shell: bash

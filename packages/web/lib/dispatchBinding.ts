@@ -11,6 +11,7 @@ import { humanizeConvexError } from "@codecast/shared/contracts";
 import { isChatRoomRefusal, releaseHeldAnswer, useInboxStore } from "../store/inboxStore";
 import { isPermanentDispatchError } from "../store/mutativeMiddleware";
 import { dropRejectedOrgIntent } from "../store/orgSlice";
+import { isAckSettledLockKey } from "../store/ackSettledLocks";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
 import { settleDeleteNowAnswer } from "../store/temporaryDelete";
 import { forgetPaint, learnRev, reportMarkIgnored, requestTailRefetch } from "../store/temporarySlice";
@@ -61,6 +62,17 @@ export function newDispatchAckState(): DispatchAckState {
 }
 
 /**
+ * The locks this write's acknowledgement settles. An owners change and a
+ * priority control settle all of theirs. A decision's answer, which the server
+ * drops when it comes late, is known by its locks, whichever action gave it:
+ * the decision's own page, Ship on a change card, Apply or Keep on a proposal.
+ */
+function locksSettledByAck(action: string, locks: ReadonlyArray<{ key: string; lock: string }> = []): string[] {
+  const all = action === "applySessionOwners" || action === "keepTemporary" || PRIORITY_ACTIONS.has(action);
+  return locks.filter((l) => all || (l.key.startsWith("sessionDecisions:") && isAckSettledLockKey(l.key))).map((l) => l.lock);
+}
+
+/**
  * The function `_setDispatch` takes: sends one dispatch through `call` (the
  * `dispatch:dispatch` mutation) and unwraps the sync-log ack envelope.
  */
@@ -83,11 +95,10 @@ export function makeDispatchBinding(
       (res) => {
         settle({ ok: true });
         if (action === "answerDecision") releaseHeldAnswer(args?.[0], true);
-        // The server has an owners change, a priority control or a decision's
-        // answer (which it drops when it comes late): the locks it planted
-        // settle on whatever the server answers since (store settleAckedLocks).
-        if ((action === "applySessionOwners" || action === "answerDecision" || PRIORITY_ACTIONS.has(action)) && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
-        if (action === "keepTemporary" && lockIds?.size) useInboxStore.getState().settleAckedLocks([...lockIds]);
+        // The server has the write: the locks it planted settle on whatever
+        // the server answers since (store settleAckedLocks).
+        const settled = locksSettledByAck(action, meta?.locks);
+        if (settled.length) useInboxStore.getState().settleAckedLocks(settled);
         // The Keep's own lock on the row goes and the kept row comes in, here and on the host (which holds the lock its mirror planted).
         if (action === "keepTemporary" && typeof args?.[0] === "string") {
           useInboxStore.getState().settleKept(args[0], res);

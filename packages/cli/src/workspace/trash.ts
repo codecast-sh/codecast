@@ -24,6 +24,18 @@ export const TRASH_GRACE_MS = 5 * 60_000;
 export const SWEEPING_PREFIX = `${TRASH_PREFIX}sweeping-`;
 export const SWEEP_RETRY_MS = 60 * 60_000;
 
+/** Destroyed trash a recheck has claimed (destroyGuard.ts reapDestroyed); taken again when that died, after CHECK_RETRY_MS. */
+export const CHECKING_PREFIX = `${TRASH_PREFIX}checking-`;
+export const CHECK_RETRY_MS = 15 * 60_000;
+
+/** Where `cast ws destroy` marks a trashed tree for the recheck before its delete: in its own git directory when it
+ *  has one (out of every listing git makes), else at its top. */
+export function destroyMarkOf(tree: string, inGitDir: boolean): string {
+  return inGitDir ? path.join(tree, ".git", "codecast-destroy.json") : path.join(tree, ".codecast-destroy.json");
+}
+
+const isMarked = (tree: string) => fs.existsSync(destroyMarkOf(tree, true)) || fs.existsSync(destroyMarkOf(tree, false));
+
 /** Where a checkout keeps its worktrees, relative to its root. */
 export const WORKTREES_DIR = ".codecast/worktrees";
 
@@ -73,16 +85,21 @@ export function moveToTrash(target: string): string {
   return trashPath;
 }
 
+/** What a destroy does to its trash once renamed (destroyGuard.ts destroyTrashHooks), and how it undoes that. */
+export type TrashHooks = { prepare: (trash: string) => Promise<void>; undo: (trash: string) => void };
+
 /**
  * Trash `tree`, run `finish`, the rest of its destroy, and return where the trash is. When that fails the tree goes back where it stood: a
  * destroy that reports a failure must not leave the tree, and work only it holds, for the next sweep to delete.
  */
-export async function trashWhile(tree: string, finish: () => Promise<unknown>): Promise<string> {
+export async function trashWhile(tree: string, finish: () => Promise<unknown>, hooks?: TrashHooks): Promise<string> {
   const trash = moveToTrash(tree);
   try {
+    await hooks?.prepare(trash);
     await finish();
   } catch (err) {
     try {
+      hooks?.undo(trash);
       fs.renameSync(trash, tree);
     } catch (back) {
       throw new Error(`${(err as Error).message}; its tree could not be put back (${(back as Error).message}) and is at ${trash}, which is deleted after ${TRASH_GRACE_MS / 60_000} minutes`);
@@ -104,7 +121,7 @@ function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[
     if (!entry.startsWith(TRASH_PREFIX)) continue;
     const full = path.join(dir, entry);
     try {
-      const grace = entry.startsWith(SWEEPING_PREFIX) ? SWEEP_RETRY_MS : TRASH_GRACE_MS;
+      const grace = entry.startsWith(SWEEPING_PREFIX) ? SWEEP_RETRY_MS : entry.startsWith(CHECKING_PREFIX) ? CHECK_RETRY_MS : TRASH_GRACE_MS;
       (now - fs.statSync(full).mtimeMs < grace ? found.young : found.due).push(full);
     } catch {
       /* gone meanwhile */
@@ -154,25 +171,45 @@ export function deleteInBackground(dir: string, run: SpawnDetached = spawnDetach
  * 13 minutes on a loaded Mac, and acquire used to await it before making the
  * worktree a change flow was waiting on.
  */
-export function sweepTrashDetached(dirs: string | readonly string[], run: SpawnDetached = spawnDetached): string[] {
+export function sweepTrashDetached(dirs: string | readonly string[], run: SpawnDetached = spawnDetached, recheck: (claimed: string[]) => void = recheckDetached): string[] {
   const claimed: string[] = [];
-  const now = new Date();
+  const checking: string[] = [];
   for (const full of [dirs].flat().flatMap((dir) => trashIn(dir).due)) {
-    const claim = path.join(path.dirname(full), `${SWEEPING_PREFIX}${randomUUID()}`);
-    try {
-      fs.renameSync(full, claim);
-    } catch {
-      continue; // gone meanwhile, or another sweep claimed it first
-    }
-    try {
-      fs.utimesSync(claim, now, now);
-    } catch {
-      /* an unstamped claim is retried early, never late */
-    }
-    claimed.push(claim);
+    // A tree `cast ws destroy` trashed is judged again before it goes, in a process of its own (`cast ws reap-trash`).
+    const marked = isMarked(full);
+    const claim = claimTrash(full, marked ? CHECKING_PREFIX : SWEEPING_PREFIX);
+    if (claim) (marked ? checking : claimed).push(claim);
   }
   removeDetached(claimed, run, process.platform);
-  return claimed;
+  if (checking.length) recheck(checking);
+  return [...claimed, ...checking];
+}
+
+/** Rename due trash to a claim under `prefix`, stamped now; null when it went meanwhile or another sweep claimed it. */
+function claimTrash(full: string, prefix: string): string | null {
+  const claim = path.join(path.dirname(full), `${prefix}${randomUUID()}`);
+  try {
+    fs.renameSync(full, claim);
+  } catch {
+    return null;
+  }
+  const now = new Date();
+  try {
+    fs.utimesSync(claim, now, now);
+  } catch {
+    /* an unstamped claim is retried early, never late */
+  }
+  return claim;
+}
+
+/** Start `cast ws reap-trash` on claimed destroyed trash, detached; a claim it never finishes is taken again after CHECK_RETRY_MS. */
+function recheckDetached(claimed: string[]): void {
+  void import("../selfExec.js").then(({ selfExecArgv }) => {
+    const [cmd, ...args] = selfExecArgv("ws", "reap-trash", ...claimed);
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    child.on("error", () => { /* taken again by a later sweep */ });
+    child.unref();
+  }).catch(() => {});
 }
 
 type Run = (file: string, args: string[], opts: { timeout: number }) => Promise<unknown>;
@@ -207,6 +244,16 @@ export async function removeAtLowPriority(dirs: readonly string[], run: Run = ru
 /** Delete trash siblings in `dir` older than the grace period, at background IO priority, and wait for it. */
 export async function sweepTrashAtLowPriority(dir: string, run: Run = runFile, platform = process.platform): Promise<{ swept: string[]; young: string[] }> {
   const { due, young } = trashIn(dir);
-  await removeAtLowPriority(due, run, platform);
-  return { swept: due.filter((full) => !fs.existsSync(full)), young };
+  const plain = due.filter((full) => !isMarked(full));
+  await removeAtLowPriority(plain, run, platform);
+  const swept = plain.filter((full) => !fs.existsSync(full));
+  // A tree `cast ws destroy` trashed is judged again first: one that changed since goes back, and its asker is told.
+  for (const full of due.filter(isMarked)) {
+    const claim = claimTrash(full, CHECKING_PREFIX);
+    if (!claim) continue;
+    const { reapDestroyed } = await import("./destroyGuard.js");
+    const reaped = await reapDestroyed(claim).catch(() => null);
+    if (reaped?.deleted && !fs.existsSync(claim)) swept.push(full);
+  }
+  return { swept, young };
 }

@@ -170,6 +170,7 @@ const modules = {
   "./callStage.ts": () => import("./callStage"),
   "./liveSearch.ts": () => import("./liveSearch"),
   "./callScribe.ts": () => import("./callScribe"),
+  "./recordedWords.ts": () => import("./recordedWords"),
   "./calls.ts": () => import("./calls"),
   "./callGuests.ts": () => import("./callGuests"),
   "./transcripts.ts": () => import("./transcripts"),
@@ -193,7 +194,7 @@ export const quietLoops = (t: any) =>
     for (const l of await ctx.db.query("call_recording_loops").collect()) await ctx.db.patch(l._id, { gen: -1 });
   });
 
-export function setupRecordingTests() {
+export function setupRecordingTests(mods: Record<string, () => Promise<unknown>> = modules) {
   const saved: Record<string, string | undefined> = {};
   const recordingEnv = { ...ENV, CALL_SCRIBE_SECRET: "", OPENAI_API_KEY: "" };
   let world: ReturnType<typeof fakeWorld>;
@@ -226,7 +227,7 @@ export function setupRecordingTests() {
   // ── A team, a room, two people in it, one outsider ────────────────────────
 
   async function seed() {
-    const t = convexTest(schema, modules);
+    const t = convexTest(schema, mods);
     backends.push(t);
     const now = Date.now();
     const ids = await t.run(async (ctx) => {

@@ -8,10 +8,10 @@ that no file in the repo can tell you.
 
 | | |
 |---|---|
-| Instance | `i-015ef3512c33009f0`, `r8g.24xlarge` (96 vCPU, 768 GB RAM, Graviton4) since 2026-11-12, launched 2026-11-10 from AMI `ami-058ffe161035c37b5` (a copy of the previous host's root disk) |
+| Instance | `i-015ef3512c33009f0`, `r8g.48xlarge` (192 vCPU, 1536 GB RAM, Graviton4) since 2026-12-13, `r8g.24xlarge` from 2026-11-12, launched 2026-11-10 from AMI `ami-058ffe161035c37b5` (a copy of the previous host's root disk) |
 | Account / region | AWS `045275879943` (the default AWS CLI profile), `us-east-1d` |
 | Address | `184.192.248.132`, an Elastic IP (`eipalloc-0fb9c5bd0778d91f6`) |
-| Disk | 1.5 TB gp3 (`vol-00fc743a09f9540e7`, 16000 IOPS, 1000 MB/s) mounted at `/srv` by filesystem label `codecast-data`, restored from a snapshot of the previous host's data volume |
+| Disk | 4 TB gp3 (`vol-00fc743a09f9540e7`, 16000 IOPS, 1000 MB/s) mounted at `/srv` by filesystem label `codecast-data`, restored from a snapshot of the previous host's data volume |
 | SSH | `ssh convex-prod` (alias in `~/.ssh/config`; key `~/.ssh/codecast-union.pem`, `IdentitiesOnly` required) |
 | DNS | `convex.codecast.sh`, an A record in Cloudflare, NOT proxied, TTL 60 |
 
@@ -67,6 +67,17 @@ and already holds ports 80 and 443.
 
 Both mean that `docker compose up -d` in `/srv/convex` is NOT how you restart
 this stack. Restart one container by name instead.
+
+## Getting the image back
+
+The backend runs `ghcr.io/convex/convex-backend@sha256:69885bae7376…`. Upstream
+moved its images there from `ghcr.io/get-convex/…`, which refuses anonymous
+pulls since at least 2026-12-22; the digests are the same at both. If the host
+loses its copy, `docker pull` the reference in `docker-compose.yml`. The file on
+the host still names the old path until the next planned restart, because
+changing it recreates the container on the next `docker compose up`.
+
+`backend-image/` holds our patches to that revision and how to build them.
 
 ## Function logs
 
@@ -151,6 +162,6 @@ cold cache, not a fault.
 
 ## Cost
 
-About $4,130 a month for the instance on demand (r8g.24xlarge since 2026-11-12; $2,500 as an r7g.16xlarge, $1,250 as an 8xlarge), plus about $120 for the volume (1.5 TB since 2026-10-22).
+About $8,260 a month for the instance on demand (r8g.48xlarge since 2026-12-13; $4,130 as an r8g.24xlarge, $2,500 as an r7g.16xlarge, $1,250 as an 8xlarge), plus about $430 for the volume at list price (4 TB as of 2026-12-22, with its 16000 IOPS and 1000 MB/s).
 It was about $625 before the resize. Nothing here is on a reserved instance or a
 savings plan yet, so the whole bill is on demand.

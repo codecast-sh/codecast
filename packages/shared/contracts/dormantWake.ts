@@ -11,6 +11,7 @@
 // components/inbox/dormantWake.ts dormantWakeLabel).
 import { DORMANT_CLAIM_TTL_MS } from "./agentStatus";
 import { rowParkedWakeLive } from "./inboxPlacement";
+import { MACHINE_WAIT_SHOWN_MS, queueWaitSince } from "./machineWait";
 import { threadStateHeadline, threadStateRows } from "./threadState";
 
 /** What a trigger row must carry for the wake to read it. */
@@ -61,6 +62,12 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
   /** The agent declared dormant and named a wake nothing here can see (another
    *  session's reply, a blocker, mail). It returns to the person at `back`. */
   | { kind: "claim"; what: string | null; back: number }
+  /** A message is queued for it, and its machine has not had it long enough to
+   *  read as stuck (MACHINE_WAIT_SHOWN_MS). */
+  | { kind: "arriving" }
+  /** A message queued for it that its machine has not taken: its delivery wakes
+   *  the session (machineWait.ts). `machine` is its name, when the caller knows it. */
+  | { kind: "undelivered"; machine: string | null; since: number | null }
   /** Waiting in the work queue (start_queue_key): the queue's drain starts it
    *  when a machine has room. `place` is its place (1 = next), when known. */
   | { kind: "queued"; place: number | null };
@@ -68,6 +75,14 @@ export type DormantWake<T extends DormantTriggerRow = DormantTriggerRow> =
 export interface DormantWakeSession {
   agent_status?: string | null;
   start_queue_key?: number | null;
+  has_pending?: boolean | null;
+  /** The queue's clock and what holds it (queueWaitSince). */
+  pending_since?: number | null;
+  thread_state_at?: number | null;
+  last_turn_at?: number | null;
+  turn_completed_at?: number | null;
+  cloud_placement?: string | null;
+  migration_batch_id?: string | null;
   updated_at?: number;
   user_rest?: string | null;
   inbox_snoozed_until?: number | null;
@@ -149,7 +164,7 @@ export function dormantWakeOf<T extends DormantTriggerRow>(
 }
 
 type ParkWake = Extract<DormantWake<never>, { kind: "run" | "blocker" | "worker" | "priority" | "spawn" | "wait" | "unconfirmed" }>;
-export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "claim" | "queued" }> | ParkWake;
+export type SleepingWake<T extends DormantTriggerRow> = Extract<DormantWake<T>, { kind: "trigger" | "trigger_unloaded" | "claim" | "arriving" | "undelivered" | "queued" }> | ParkWake;
 
 /** The wake of a row with no work of its own running: its start in the work
  *  queue (`queuePlace` from the queue's places), a trigger, a server-seen park,
@@ -160,7 +175,15 @@ export function sleepingWakeOf<T extends DormantTriggerRow>(session: DormantWake
   const next = soonest(armed);
   if (next) return { kind: "trigger", row: next, others: armed.length - 1 };
   if ((session.armed_trigger_kind ?? "none") !== "none") return { kind: "trigger_unloaded" };
-  return serverParkOf(session, now) ?? { kind: "claim", what: namedWake(session.thread_state), back: (session.updated_at ?? now) + DORMANT_CLAIM_TTL_MS };
+  const park = serverParkOf(session, now);
+  if (park) return park;
+  if (session.has_pending) {
+    const since = queueWaitSince(session);
+    if (since == null || now - since < MACHINE_WAIT_SHOWN_MS) return { kind: "arriving" };
+    // On a queue older than the field, updated_at is the newest message's, not the wait's.
+    return { kind: "undelivered", machine: null, since: session.pending_since == null ? null : since };
+  }
+  return { kind: "claim", what: namedWake(session.thread_state), back: (session.updated_at ?? now) + DORMANT_CLAIM_TTL_MS };
 }
 
 /** The server-seen park on the row (parked_wake_kind), judged by the

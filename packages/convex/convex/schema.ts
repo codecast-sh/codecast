@@ -1408,6 +1408,15 @@ export default defineSchema({
     // start a second one unless this is stale. Cleared when the sweep finishes.
     nav_prompts_backfill_started_at: v.optional(v.number()),
     has_pending_messages: v.optional(v.boolean()),
+    // While has_pending_messages: since when its machine has had a message to
+    // deliver, and one a person wrote (lib/queueWait.ts). A queue from before
+    // the fields has neither.
+    pending_since: v.optional(v.number()),
+    person_waiting_since: v.optional(v.number()),
+    // When messages already waiting last became this machine's to deliver: the
+    // session left the start queue, finished a move, or changed machine. No
+    // message counts as waiting on the machine before it (lib/queueWait.ts).
+    queue_opened_at: v.optional(v.number()),
     // True while the conversation's newest message is a transient Claude Code
     // API/auth-error banner (see isApiErrorBanner). Cleared when a real turn
     // supersedes it. Gates the banner-cleanup scan in addMessages so the common
@@ -2683,6 +2692,10 @@ export default defineSchema({
       v.literal("held")
     ),
     created_at: v.number(),
+    // When a row that was held, stopped or moved from another session became
+    // deliverable. Absent = created_at. How long it has waited on its machine
+    // counts from here (lib/queueWait.ts).
+    deliverable_at: v.optional(v.number()),
     // Place in the conversation's queue when someone moved it (reorderQueued).
     // Absent = created_at. Every reader that takes "the oldest row" orders by
     // queueOrder(row), so a reorder changes what the session takes next.
@@ -8243,7 +8256,7 @@ export default defineSchema({
     // recognizer — React Native has no AudioContext — so its recording arrives
     // as a finished file with an empty transcript, and the server transcribes
     // it once the upload lands. Absent on every transcript that got its words
-    // live, which is every huddle and every desktop recording that worked.
+    // live, which is most huddles and every desktop recording that worked.
     transcribe_status: v.optional(
       v.union(
         v.literal("pending"),
@@ -8253,6 +8266,18 @@ export default defineSchema({
         v.literal("failed"),
       ),
     ),
+    // Why it failed, in a sentence, for a huddle read from its video.
+    transcribe_error: v.optional(v.string()),
+    // That reading while it runs (recordedWords.ts): which step it is on, how
+    // often this one failed, the last line it wrote, and its place, as the
+    // press time of the last video read through and a frame of the next.
+    recorded_words: v.optional(v.object({
+      turn: v.number(),
+      tries: v.number(),
+      seq: v.number(),
+      frame: v.number(),
+      read_through: v.optional(v.number()),
+    })),
     // A recording (`rec:` room key) or a meeting bot's call (`meet:`) its
     // creator shared into a team. Absent, a recording's birth state: its
     // creator reads it, and so do the teammates it identifies (recorded_people).

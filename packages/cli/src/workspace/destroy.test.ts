@@ -67,8 +67,12 @@ describe("cast ws destroy on a name with no workspace record", () => {
     git("worktree", "add", "-q", "-b", "codecast/onefix-ct-3", unlinked);
     fs.rmSync(path.join(repoRoot, ".git", "worktrees", "onefix-ct-3"), { recursive: true, force: true });
 
+    // Each holds what git cannot vouch for, or uncommitted work: refused, then removed with --force.
     for (const [name, dir] of [["onefix-ct-1", half], ["onefix-ct-2", whole], ["onefix-ct-3", unlinked]] as const) {
-      expect(await destroy(name)).toEqual({ stdout: `destroyed: ${name} (no workspace record; its folder went to the trash)`, stderr: "", code: 0 });
+      expect(await destroy(name)).toMatchObject({ code: 1, stdout: "" });
+      const forced = await destroy(name, repoRoot, "--force");
+      expect(forced).toMatchObject({ stderr: "", code: 0 });
+      expect(forced.stdout).toEndWith(`destroyed: ${name} (no workspace record; its folder went to the trash)`);
       expect(fs.existsSync(dir)).toBe(false);
     }
     // In the trash until a sweep past its grace, as a recorded tree is; git's entry goes, the branches stay.
@@ -115,7 +119,7 @@ describe("cast ws destroy on a name with no workspace record", () => {
     const half = path.join(worktrees(), "onefix-ct-4");
     fs.mkdirSync(half, { recursive: true });
     fs.symlinkSync(shared, path.join(half, "node_modules"));
-    expect(await destroyWorkspace(repoRoot, "onefix-ct-4")).toBe("unrecorded");
+    expect(await destroyWorkspace(repoRoot, "onefix-ct-4", { force: true })).toBe("unrecorded");
     const longAgo = new Date(Date.now() - 60 * 60_000);
     for (const t of trash()) fs.utimesSync(path.join(worktrees(), t), longAgo, longAgo);
     // The in-process delete (the path without the priority tool): it, like rm -rf, removes the link and never follows it.
@@ -135,7 +139,7 @@ describe("trash of a tree destroyed under a kept worktree", () => {
     const parent = (await acquireWorkspace(repoRoot, "parent", bare)).workspace.path;
     const inner = (await acquireWorkspace(parent, "inner", bare)).workspace.path;
     fs.writeFileSync(path.join(inner, "big.bin"), "bytes");
-    expect(await destroy("inner", parent)).toMatchObject({ code: 0, stdout: "destroyed: inner" });
+    expect(await destroy("inner", parent, "--force")).toMatchObject({ code: 0 });
     const [left] = trashUnder(parent);
     return { parent, left: path.join(parent, ".codecast", "worktrees", left!) };
   };
@@ -187,14 +191,14 @@ describe("a destroy that fails after its tree left its place", () => {
       return rename(from, to);
     });
     try {
-      await expect(destroyWorkspace(repoRoot, "held")).rejects.toThrow("record held");
+      await expect(destroyWorkspace(repoRoot, "held", { force: true })).rejects.toThrow("record held");
     } finally {
       fault.mockRestore();
     }
     expect(trash()).toEqual([]);
     expect(fs.readFileSync(path.join(workspace.path, "wip.txt"), "utf8")).toBe("only here");
     expect(readState(repoRoot, "held")).not.toBeNull();
-    expect(await destroyWorkspace(repoRoot, "held")).toBe("released");
+    expect(await destroyWorkspace(repoRoot, "held", { force: true })).toBe("released");
     expect(fs.existsSync(workspace.path)).toBe(false);
   });
 
@@ -238,7 +242,7 @@ describe("a destroy that fails after its tree left its place", () => {
     try {
       for (const [name, tree] of [["recorded", recorded], ["loose", loose]] as const) {
         fs.writeFileSync(path.join(tree, "wip.txt"), "only here");
-        await expect(destroyWorkspace(repoRoot, name)).rejects.toThrow("prune refused");
+        await expect(destroyWorkspace(repoRoot, name, { force: true })).rejects.toThrow("prune refused");
         expect(execFileSync("git", ["-C", tree, "status", "--porcelain"], { encoding: "utf-8" })).toContain("wip.txt");
       }
     } finally {
@@ -246,8 +250,8 @@ describe("a destroy that fails after its tree left its place", () => {
     }
     expect(trash()).toEqual([]);
     expect(readState(repoRoot, "recorded")?.path).toBe(recorded);
-    expect(await destroyWorkspace(repoRoot, "recorded")).toBe("released");
-    expect(await destroyWorkspace(repoRoot, "loose")).toBe("unrecorded");
+    expect(await destroyWorkspace(repoRoot, "recorded", { force: true })).toBe("released");
+    expect(await destroyWorkspace(repoRoot, "loose", { force: true })).toBe("unrecorded");
     expect(trash()).toHaveLength(2);
     expect(git("for-each-ref", "--format=%(refname)", seed, "refs/heads/codecast/recorded")).toBe("");
   });
