@@ -117,6 +117,12 @@ describe("sliceForPercent", () => {
     expect(sliceForPercent(cs, sample, 100).ids).toHaveLength(4);
   });
 
+  test("unknown usage divides the movable sessions by count", () => {
+    const unknown = [cand("a", 0, 0), cand("b", 0, 0)];
+    expect(sliceForPercent(unknown, sample, 50).ids).toHaveLength(1);
+    expect(sliceForPercent(unknown, sample, 100).ids).toEqual(["a", "b"]);
+  });
+
   test("percent is of the candidates' own load, however small a part of the machine that is", () => {
     const few = [cand("a", 8, 12), cand("b", 4, 6)];
     expect(sliceForPercent(few, sample, 60)).toEqual({ ids: ["a"], share: expect.closeTo(2 / 3, 5) });

@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { useHeldMemo } from '@/hooks/useHeldMemo';
-import { useInboxStore, fullRowsCounts, resolveSubagentFilter, resolveSubagentRows, subagentKeepOf, type PlacedInbox } from '@codecast/web/store/inboxStore';
+import { reviveStampsOf, useInboxStore, fullRowsCounts, resolveSubagentFilter, resolveSubagentRows, subagentKeepOf, type PlacedInbox } from '@codecast/web/store/inboxStore';
 import { hostedStopsSig } from '@codecast/web/lib/hostedNotice';
 import type { SubagentStateGroup } from '@codecast/web/lib/subagentRows';
 import { drawsSubagentLine, subagentLines } from '@/lib/subagentLine';
@@ -26,7 +26,7 @@ export function useSubagentLines(
   // The live facts a state reads beside the row (subagentLiveOf): a change re-reads the states.
   const decisions = useInboxStore((s) => s.sessionDecisions);
   const pendingMessages = useInboxStore((s) => s.pendingMessages);
-  const reviveAt = useInboxStore((s) => s.blockedReviveRequestedAt);
+  const reviveAt = useInboxStore((s) => reviveStampsOf(s));
   const stopsSig = useInboxStore((s) => hostedStopsSig(s.sessions as never, s.messages as never));
   const prev = useRef<ReadonlyMap<string, SubagentStateGroup[]> | undefined>(undefined);
   const omitId = flatView ? currentSessionId ?? null : null;

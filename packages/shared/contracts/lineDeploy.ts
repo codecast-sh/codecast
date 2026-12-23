@@ -175,3 +175,9 @@ export const SEND_NOTHING_SENT = 75;
  * tried send, but CI's red is its own report, so the Returned station files no deploy regression for it.
  */
 export const SEND_CI_RED = 78;
+
+/**
+ * The exit a deploy's live step uses for "no GitHub runner ever took its run, so nothing was tried": the Returned station
+ * then reports the deploy as one that sent nothing (`no_runner`), so its commit is sent again, and files no regression.
+ */
+export const LIVE_NO_RUNNER = 76;

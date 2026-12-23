@@ -5,8 +5,9 @@ import path from "node:path";
 import { parseWorkflowSource, validateWorkflow } from "./workflow/parser";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./workflow/templates";
 import { spawnSync } from "node:child_process";
-import { SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
-import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, LIVE_WAIT_MS, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
+import { LIVE_NO_RUNNER, SEND_CI_RED } from "@codecast/shared/contracts/lineDeploy";
+import { deployEnv, deployFailureSignal, devPushLine, expandDeployCommand, failedStep, followJobs, formatDeploy, formatTargets, jobsVerdict, pinnedSha, returnDeploy, runDeployStep, waitForCi, watchDeploy } from "./lineDeploy";
+import { LIVE_QUEUE_MAX_MS, LIVE_WAIT_MS } from "./lineDeployLive";
 import { cannotPush, waitForDeployEnd, WAIT_FOR_DEPLOY_POLL_MS } from "./lineDeployWait";
 import { askUntilRead, releaseRequest, requestShaFor } from "./deployCommand";
 import { expandScriptVars } from "./workflow/commandStation";
@@ -54,6 +55,8 @@ describe("the line-deploy graph", () => {
     const g = parseWorkflowSource(BUILTIN_WORKFLOW_TEMPLATES["line-deploy"]);
     // dp-5577 stopped at the station's old 1800s while deploy.yml was in its eval gate; healthy runs took up to 141 minutes.
     expect(g.nodes.get("live")!.timeout! * 1000).toBeGreaterThanOrEqual(141 * 60_000 + LIVE_WAIT_MS);
+    // A run that never gets a runner ends in words of its own before the station's timeout.
+    expect(g.nodes.get("live")!.timeout! * 1000).toBeGreaterThan(LIVE_QUEUE_MAX_MS);
   });
 });
 
@@ -283,6 +286,22 @@ describe("watch and return", () => {
     expect(r).toEqual({ step: "send", signal: null });
     expect(s.posts.find(([p]) => p === "/cli/line/deploy/report")![1]).toMatchObject({ status: "failed" });
     expect(s.posts.some(([p]) => p === "/cli/signal/add")).toBe(false);
+  });
+
+  test("a Live whose GitHub run no runner took fails the deploy as one that tried nothing, and files no regression", async () => {
+    const run = { run: { node_statuses: [{ node_id: "send", status: "completed" }, { node_id: "live", status: "failed" }] } };
+    const why = "GitHub had no runner free for cut.yml: the run ended before any of its jobs started, so nothing was tried.";
+    const s = fakeServer({ sha: "abc1234def", status: "running", target: "desktop" });
+    // The step's own exit, as the station's note carries it.
+    const step = await runDeployStep({ step: "live", deploy: "dp-3", root: tmp(), profile: { command: "x", live: `echo 'Waiting for a GitHub runner for cut.yml run 7'; sleep 0.3; echo '${why}'; exit ${LIVE_NO_RUNNER}` }, runId: "r", read: s.read, post: s.post, report: s.post, log: () => {} });
+    expect(step.code).toBe(LIVE_NO_RUNNER);
+    // A change run waiting on the deploy reads what it waits for from the deploy's note.
+    expect(s.posts.some(([, b]) => b.note === "Waiting for a GitHub runner for cut.yml run 7")).toBe(true);
+    s.posts.length = 0;
+    expect(await returnDeploy({ deploy: "dp-3", runId: "r", note: step.note!, read: s.read, readRun: async () => run, post: s.post })).toEqual({ step: "live", signal: null });
+    expect(s.posts).toHaveLength(1);
+    expect(s.posts[0][1]).toMatchObject({ status: "failed", no_runner: true });
+    expect(s.posts[0][1].note.split("\n")[0]).toBe(`Stopped at Live: ${why}`);
   });
 
   test("a Send the server moved to a standby machine files nothing: it did not fail", async () => {

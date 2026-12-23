@@ -15,6 +15,7 @@
  * answer carries counts.
  */
 
+import { ownUserId, readLaptopLinks, type LaptopLink } from "./bridge/laptopLink.js";
 import { awaitCommandOutcome } from "../cloud/askLaptop.js";
 import { OWN_LOGIN_REASON, provisionLocalLogins } from "./credentials.js";
 import { readState, type InstanceState } from "./instance.js";
@@ -44,6 +45,7 @@ export interface SyncDeps {
   /** The calling session's owner key, for the audit trail. */
   me: () => string | null;
   isRemote?: () => boolean;
+  links?: () => Pick<LaptopLink, "device" | "laptop">[];
   readState?: () => InstanceState | null;
   provisionLocalLogins?: typeof provisionLocalLogins;
   loadSitePolicy?: () => ReturnType<typeof loadSitePolicy>;
@@ -135,6 +137,14 @@ export async function runBrowserSync(url: string | undefined, o: SyncOptions, de
     return fail("with a site allowlist active, name the site: cast browser sync <site>");
   }
   const label = hostname || "every site";
+  // A different online Mac may have neither the intended account nor the
+  // SSH configuration for this box. An explicit source always wins.
+  const links = o.via ? [] : deps.links?.() ?? readLaptopLinks(undefined, ownUserId());
+  if (links.length > 1) {
+    const names = links.map(l => l.device ? `${l.laptop} (--via ${l.device})` : l.laptop);
+    return fail(`Choose the laptop to sync from with --via. Linked laptops include ${names.join(", ")}.`);
+  }
+  const source = o.via || links[0]?.device;
 
   await deps.ensureBrowser();
   const s = state();
@@ -151,7 +161,7 @@ export async function runBrowserSync(url: string | undefined, o: SyncOptions, de
       cdp_port: s.port,
       ...(origin ? { origin } : { all: true }),
       ...(conversationId ? { conversation_id: conversationId } : {}),
-      ...(o.via ? { via_device_id: o.via } : {}),
+      ...(source ? { via_device_id: source } : {}),
     });
   } catch (e) {
     const raw = (e as Error).message ?? String(e);

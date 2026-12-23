@@ -2760,6 +2760,7 @@ export default defineSchema({
     // against what the queue sent then, without reading a long-lived session's whole queue.
     .index("by_conversation_created", ["conversation_id", "created_at"])
     .index("by_conversation_status", ["conversation_id", "status"])
+    .index("by_conversation_status_queue", ["conversation_id", "status", "queue_at", "created_at"])
     .index("by_conversation_status_kill_generation", ["conversation_id", "status", "kill_generation"])
     .index("by_user_status", ["from_user_id", "status"])
     // The daemon polls by the TARGET owner (owner_user_id), not the sender, so a teammate's
@@ -2767,6 +2768,7 @@ export default defineSchema({
     .index("by_owner_status", ["owner_user_id", "status"])
     .index("by_owner_status_device", ["owner_user_id", "status", "target_device_id"])
     .index("by_owner_status_device_conversation", ["owner_user_id", "status", "target_device_id", "conversation_id"])
+    .index("by_owner_status_device_human", ["owner_user_id", "status", "target_device_id", "human"])
     // Lets the global retryStuckMessages cron read ONLY the handful of non-terminal
     // rows instead of `.filter()`-scanning the entire table (which read-conflicts
     // with every addMessages pending-write → OCC stampede → 60s sync timeouts).
@@ -8671,6 +8673,9 @@ export default defineSchema({
     // The session that ran `cast workflow run`: session nodes spawn under it
     // (spawned_by, and so its org role) whichever process executes the run.
     spawner_conversation_id: v.optional(v.id("conversations")),
+    // The session whose change the run carries (flows.md FL4), as its runner reports it when it takes the run: often
+    // the spawner, but not when one session ships another's work. Its briefs go there, so it is not retired meanwhile.
+    subject_conversation_id: v.optional(v.id("conversations")),
     // The spawner is only the project lead's standing session, given to a run no session started (createFromCli):
     // the intent check (flows.md FL11) reads such a run as one no session started.
     spawner_stand_in: v.optional(v.boolean()),
@@ -8811,6 +8816,8 @@ export default defineSchema({
     .index("by_plan", ["plan_id"])
     // LE6: a role's line runs still in flight hold its card slots.
     .index("by_spawner_status", ["spawner_conversation_id", "status"])
+    // The live runs carrying a session's change (conversations.retireRefusal).
+    .index("by_subject_status", ["subject_conversation_id", "status"])
     // A session's runs newest first, up to a moment: the priorities pass reads what a session started (priorityPassInputs.startedRuns).
     .index("by_spawner", ["spawner_conversation_id"])
     // A session's own runs by status: a session that launched several holds a pointer to its newest alone, and the

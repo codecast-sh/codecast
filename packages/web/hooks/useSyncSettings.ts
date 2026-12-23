@@ -79,6 +79,13 @@ export function useSettingsData<Name extends SettingsDataName>(name: Name, teamI
   return { data, error };
 }
 
+/** Feeds the person's machines and their restart queues, for an app that mounts
+ *  no useSyncSettings (the phone): placement reads the queue (reviveStampsOf),
+ *  so a cached one must never go unrefreshed. */
+export function useSyncAccountProfiles() {
+  useSettingsFeed("accountProfiles");
+}
+
 export function useSyncSettings() {
   // A module constant, so the hook order never changes between renders.
   // eslint-disable-next-line react-hooks/rules-of-hooks

@@ -16,7 +16,7 @@ for (const key of ["window", "document", "navigator", "HTMLElement", "Element", 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { MachineWaitNotices } = await import("../../MachineWaitNotices");
-const { StatusNoticeStack } = await import("../../StatusNoticeStack");
+const { SidebarSlot, StatusNoticeStack } = await import("../../StatusNoticeStack");
 const { MachineWaitingSessions } = await import("../MachineWaitingSessions");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const convex = offlineConvexClient("https://example.convex.cloud");
@@ -87,6 +87,25 @@ test("closing one machine's notice leaves its list on Machines and every other m
   await act(async () => (desk.querySelector("[aria-label=Dismiss]") as HTMLButtonElement).click());
   expect([...document.querySelectorAll("[role=status]")].map((n) => n.textContent)).toEqual([expect.stringContaining("Rack Mac isn't delivering")]);
   expect(text()).toContain("Session a");
+});
+
+test("an open sidebar carries the notice at its foot, under the list; a hidden one carries none", async () => {
+  await show([waiting("a", 5)]);
+  const slot = async (hidden: boolean) => act(async () => root.render(
+    <ConvexProvider client={convex}>
+      <MemoryRouter><MachineWaitNotices /><SidebarSlot hidden={hidden}><nav>Inbox</nav></SidebarSlot></MemoryRouter>
+    </ConvexProvider>,
+  ));
+  await slot(false);
+  const list = document.querySelector("nav")!.parentElement!;
+  const notices = document.querySelector("[data-status-notices]")!;
+  expect(notices.getAttribute("data-status-notices")).toBe("rail");
+  expect(notices.className).not.toContain("fixed");
+  expect(notices.textContent).toContain("Studio Mac isn't delivering");
+  expect(list.nextElementSibling).toBe(notices);
+  await slot(true);
+  expect(document.querySelector("nav")).not.toBeNull();
+  expect(document.querySelector("[data-status-notices]")).toBeNull();
 });
 
 test("the list opens each session, longest wait first, and unfolds past eight", async () => {

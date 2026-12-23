@@ -410,7 +410,7 @@ async function teardownSlotArtifacts(
   // unlink the slot's node_modules file by file at full priority, inside the daemon that warms the pool.
   if (fs.existsSync(state.path)) {
     try {
-      deleteInBackground(moveToTrash(state.path));
+      deleteInBackground(moveToTrash(state.path), repoRoot);
     } catch {
       // The rename failed (the tree is held or went meanwhile): delete it here, as before the trash existed.
       await fs.promises.rm(state.path, { recursive: true, force: true }).catch(() => {});

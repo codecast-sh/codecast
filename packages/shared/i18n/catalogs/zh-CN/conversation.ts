@@ -119,4 +119,10 @@ export const conversationZhCN: Record<string, string> = {
   "No models match \"{search}\"": "没有匹配“{search}”的模型",
   "Can't hide the model in use": "无法隐藏正在使用的模型",
   "Can't hide your default": "无法隐藏你的默认模型",
+  // The bar under a message that names several open decisions.
+  "{count, plural, =0 {No open decisions} one {# open decision} other {# open decisions}}": "{count, plural, =0 {没有待定决策} other {# 项待定决策}}",
+  "{count} asked of you": "{count} 项由你决定",
+  "{count} answered": "{count} 项已答复",
+  "Go through them": "逐一查看",
+  "Collapse": "收起",
 };

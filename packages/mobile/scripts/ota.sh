@@ -17,6 +17,9 @@ SHA="${1:?usage: ota.sh <sha>}"
 # so the bare name resolves only where the checkout prefers the Codecast workspace, and every
 # other machine stopped on "is in 2 workspaces" (dp-6080 to dp-6093).
 EAS="${EAS:-npx -y eas-cli@latest}"
+# Node gives each address 250 ms to connect. A busy connection takes a second or more to reach Expo,
+# and eas then stops on "request to … failed, reason:" with no reason named (dp-8076, dp-8121, dp-8126).
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--network-family-autoselection-attempt-timeout=5000"
 EXPO_SECRET=sec-1143
 if [ -z "${EXPO_TOKEN:-}" ]; then
   # Keep why the Vault read failed (no value yet, an ask-first secret, another workspace, the network): the stop says it.
@@ -31,7 +34,7 @@ fi
 
 ROOT="$(git rev-parse --show-toplevel)"
 WT="$(mktemp -d "${TMPDIR:-/tmp}/codecast-ota.XXXXXX")"
-cleanup() { git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf "$WT"; }
+cleanup() { rm -f "$WT.out"; git -C "$ROOT" worktree remove --force "$WT" >/dev/null 2>&1 || rm -rf "$WT"; }
 trap cleanup EXIT
 
 git -C "$ROOT" fetch --quiet origin
@@ -49,9 +52,23 @@ LISTED="$($EAS channel:list --json --non-interactive)"
 CHANNELS="$(printf '%s' "$LISTED" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).currentPage.filter(c=>!c.isPaused).map(c=>c.name).join(" ")))')"
 [ -n "$CHANNELS" ] || { echo "No EAS channels to publish to"; exit 1; }
 
+# An update that ends on a network error is tried three times in all, 30 s and then 60 s apart; any other
+# failure (the build, the config, the sign-in) stops the send at once. Only the last lines are read, where
+# eas says why it stopped. Publishing the same commit twice leaves phones on the same code.
+NETWORK_ERROR='request to https?://[^ ]+ failed, reason:|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|socket hang up'
+publish() {
+  local try
+  for try in 1 2 3; do
+    if $EAS update --channel "$1" --platform "$2" --message "$MESSAGE" --non-interactive 2>&1 | tee "$WT.out"; then return 0; fi
+    if [ "$try" = 3 ] || ! tail -n 15 "$WT.out" | grep -E "$NETWORK_ERROR" >/dev/null; then return 1; fi
+    echo "The network failed on try $try of 3; trying again in $((try * 30))s"
+    sleep $((try * 30))
+  done
+}
+
 for channel in $CHANNELS; do
   for platform in $PLATFORMS; do
     echo "Publishing ${SHA:0:10} to $channel ($platform)"
-    $EAS update --channel "$channel" --platform "$platform" --message "$MESSAGE" --non-interactive
+    publish "$channel" "$platform"
   done
 done

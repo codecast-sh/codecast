@@ -226,3 +226,22 @@ export function blockedLanes(input: {
 export function openedDeviceIds(account: KeptOffAccount, lane: Pick<BlockedLane, "devices">): string[] {
   return [...new Set([...account.deviceIds, ...lane.devices.map((d) => d.device_id)])].sort();
 }
+
+/** One request per account, including one for machines keeping their current login. */
+export function restartBatches<T extends { _id: string }>(
+  selected: readonly T[],
+  laneOf: ReadonlyMap<string, BlockedLane>,
+  targetFor: (lane: BlockedLane) => LaneAccount | undefined,
+) {
+  const batches = new Map<string, { target?: LaneAccount; sessions: T[] }>();
+  for (const session of selected) {
+    const lane = laneOf.get(session._id);
+    if (!lane || (lane.state !== "continue" && lane.state !== "switch")) continue;
+    const target = targetFor(lane);
+    const key = target?.key ?? "";
+    const batch = batches.get(key) ?? { target, sessions: [] as T[] };
+    batch.sessions.push(session);
+    batches.set(key, batch);
+  }
+  return Array.from(batches.values());
+}

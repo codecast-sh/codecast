@@ -16,7 +16,8 @@ import { fileMachineStop } from "./machineOwner.js";
 import { HandWatch, UnjudgedHand, handTimeouts, steadyTail } from "./handWatch.js";
 import { diskFullFailReason, requeueAfterDiskFull } from "../diskFull.js";
 import { countingSemaphore } from "../semaphore.js";
-import { WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowRunState, NodeOutcome } from "./types";
+import { resolveNextNode } from "./resolveNextNode";
+import { WorkflowGraph, WorkflowNode, WorkflowRunState, NodeOutcome } from "./types";
 import { evalCondition } from "./condition";
 import { holdForVerdict, type VerdictAsk } from "./verdictAsk";
 import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
@@ -24,6 +25,7 @@ import { factsFor, holdsItsFacts, pinDirectCommands, runGraph, StartFactsError }
 import { keepEnds } from "./keepEnds";
 import { checkoutGone, executeCommand, expandScriptVars, recordNodeOutput, reportedOutcome, type StationWatch } from "./commandStation";
 import { NO_SLOT, withStationSlot } from "./stationSlot";
+import { branchWords, changesAsked, freshVerdict } from "./queuedStop";
 import { planReadiness } from "../planReadiness.js";
 import { readGateCard } from "../cardFile.js";
 import { agentResultPreview, resultPreview } from "./chainWorkflow.js";
@@ -54,53 +56,6 @@ import { briefLeft, keepBrief, recordBriefTree } from "./subjectBrief.js";
 import { notLiveYet, startSubjectParker, subjectOtherWork, subjectRow, subjectSettled, subjectTakenOver, SubjectTurn, type SubjectParker } from "./subjectPark.js";
 import { lineRunsRoot } from "./runDirs.js";
 import { freeRunPreview, releaseEndedRunTree, restoreRunTree, stopRunBrowser, usesRunTree } from "./runWorktree.js";
-
-function resolveNextNode(
-  graph: WorkflowGraph,
-  current: WorkflowNode,
-  context: Record<string, string>
-): WorkflowNode | null {
-  // A gate's labelled edges are its options: only choosing one follows it
-  // (resolveHumanGateTarget), never the fallthrough below.
-  const outEdges = graph.edges
-    .filter(e => e.from === current.id && !(current.type === "human" && e.label))
-    .sort((a, b) => (b.weight || 0) - (a.weight || 0));
-
-  // An edge that sends the run back without spending a visit marks the node it names (runNodeLoop reads the mark).
-  const follow = (edge: WorkflowEdge): WorkflowNode | null => {
-    const node = graph.nodes.get(edge.to) ?? null;
-    if (node && edge.free_visit) context[`${edge.free_visit}.free_visit`] = "1";
-    return node;
-  };
-
-  // First pass: edges with conditions
-  const conditional = outEdges.filter(e => e.condition);
-  for (const edge of conditional) {
-    if (evalCondition(edge.condition!, context)) {
-      const node = follow(edge);
-      if (node) return node;
-    }
-  }
-
-  // Second pass: unconditional edges (if no condition matched)
-  const unconditional = outEdges.filter(e => !e.condition);
-  for (const edge of unconditional) {
-    // If there were conditional edges and none matched, skip unconditional
-    if (conditional.length > 0) continue;
-    const node = follow(edge);
-    if (node) return node;
-  }
-
-  // If all edges were conditional and none matched, fall through to unconditional
-  if (conditional.length > 0) {
-    for (const edge of unconditional) {
-      const node = graph.nodes.get(edge.to);
-      if (node) return node;
-    }
-  }
-
-  return null;
-}
 
 // ─── Node handlers ────────────────────────────────────────
 
@@ -422,6 +377,14 @@ async function cliCall(options: RunOptions, route: string, body: Record<string, 
 // first transcript sync before the station reads it as never having run.
 const EMPTY_HAND_GRACE_MS = 120_000;
 
+// Answer delivery and the daemon bringing a session back can take 90 seconds. Give that wake the
+// same grace as a first sync. A new terminal pin settles immediately, even within the grace.
+function waitsForDecision(card: { blocking?: boolean; silent?: boolean; trial?: boolean; status: string; resolved_at?: number }): boolean {
+  if (!card.blocking || card.silent || card.trial) return false;
+  return card.status === "checking" || card.status === "pending"
+    || (card.status === "answered" && Date.now() - (card.resolved_at ?? 0) < EMPTY_HAND_GRACE_MS);
+}
+
 // A session node (backend=session) is a hand: a real codecast session started
 // through /cli/spawn exactly as `cast spawn --unattended` starts one, so it is
 // reachable with cast send/read and opened with the unattended opening
@@ -731,7 +694,7 @@ async function retireSubject(options: RunOptions, context: Record<string, string
   const other = await subjectOtherWork(cwd, subject, landed.sha, `origin/${base}`);
   if (other) return keep(other);
   // The server kills it only if nothing moved since this read and nothing would be cut off (cliRetireSession).
-  const retired = await cliCall(options, "/cli/sessions/retire", { session: subject.conversationId, expected_message_count: row.message_count ?? 0 });
+  const retired = await cliCall(options, "/cli/sessions/retire", { session: subject.conversationId, expected_message_count: row.message_count ?? 0, ...(options.runId ? { run_id: options.runId } : {}) });
   if (!retired?.retired) return keep(retired?.reason ?? "it could not be retired");
   const said = `Retired ${subject.shortId}: its change is live from ${base} at ${landed.sha.slice(0, 10)} and it has no other work.`;
   console.log(`  ${c.green}✓${c.reset} ${said}`);
@@ -901,11 +864,23 @@ async function waitOnStation(
     sends: async () => options.runSession ? await cliCall(options, "/cli/messages/status", { to: conversationId, from: options.runSession }) : null,
     kill: () => cliCall(options, "/cli/sessions/kill", { session: conversationId }),
   }, options.reviveGraceMs);
-  // One hold for a hand waiting on its own dormant pin: never quiet, and its clock stopped while its task waits.
+  // A presenter passes its card to the next gate. Waiting here would prevent the gate adopting it.
+  const holdForDecision = async () => {
+    if (subject || presentsDecision(node, graph)) return false;
+    const listed = await cliCall(options, "/cli/decide", { action: "ls", session_id: conversationId });
+    if (!listed) return true; // Retry a failed read without stopping the time limit.
+    if (!listed.decisions?.some(waitsForDecision)) return false;
+    clock.park();
+    watch.active();
+    askedOnce = false;
+    await endIfCancelled();
+    return true;
+  };
   const holdDormant = async (row: any) => {
     heldAsleep = asleepOnItsWait(row, "dormant");
     if (!heldDormant) console.log(`${c.dim}  ${shortId}: pinned dormant, waiting for its wake${c.reset}`);
     heldDormant = true;
+    if (await holdForDecision()) return;
     watch.active();
     askedOnce = false;
     const waiting = await taskWaiting((route, body) => cliCall(options, route, body), options.taskId);
@@ -1078,7 +1053,13 @@ async function waitOnStation(
     }
     const settled = state === "done" || state === "needs_input" || (!!subject && state === "dormant") || row.is_killed || (wasLive && !row.is_live)
       || restPin?.status === "done";
-    if (!settled) continue;
+    if (!settled) {
+      // A queued wake can make the inbox show dormant even without a dormant pin.
+      // The station still waits here, but an approval must stop its clock too.
+      if (state === "dormant" && !row.awaiting_input && !row.blocked_on
+        && (!restPin?.status || restPin.status === "working")) await holdForDecision();
+      continue;
+    }
     const pinned = restPin ?? await cliCall(options, "/cli/sessions/state/get", { session: conversationId });
     // A presenter brought back still shows the pin it left last visit until it pins again.
     if (answeredAfter !== undefined && !row.is_killed && !(typeof pinned?.at === "number" && (answeredAfter === null || pinned.at > answeredAfter))) {
@@ -1130,6 +1111,10 @@ async function waitOnStation(
       askedOnce = false;
       continue;
     }
+    // A hand can hibernate on a blocking decision without pinning dormant.
+    if (!subject && !row.is_killed && !row.blocked_on && !row.awaiting_input
+      && (!pinned?.status || pinned.status === "working" || pinned.status === "dormant")
+      && await holdForDecision()) continue;
     // A reviewer that left no verdict is asked once to finish before it settles (verdictAsk.ts).
     if (node.reviewer && !subject && await holdForVerdict((route, body) => cliCall(options, route, body), verdictAsk, {
       row, pinned, taskId: options.taskId, since: (Number(context[`${node.id}.hand_at`]) || startMs) - CLOCK_SKEW_MS, to: conversationId, from: options.runSession, shortId, runId: options.runId, graceMs: options.verdictAskGraceMs,
@@ -1415,15 +1400,18 @@ async function executeFanout(
     return "success";
   }
   const fanin = findFanin(node, graph);
-  const startedAt = Date.now();
+  // A resumed fanout keeps its round's start: a verdict written before the restart is still this round's (ct-117059).
+  const startedAt = state.context[`${node.id}.started_at`] = String((options.resumed?.node_id === node.id && options.resumed.round_started) || Date.now());
   console.log(`${c.dim}  ${branches.length} branches: ${branches.map(b => b.label).join(", ")}${fanin ? ` → ${fanin.label}` : ""}${c.reset}`);
   // A resumed fanout keeps the branches that finished green before its runner died (their outputs are in the
   // checkpoint) and runs only the rest: a CI already read is not polled again for a review that was cut short.
   const kept = new Set(options.resumed?.node_id === node.id ? options.resumed.finished : []);
-  if (options.resumed) options.resumed.finished = [];
+  if (options.resumed) Object.assign(options.resumed, { finished: [], round_started: undefined });
   const finishedKey = `${node.id}.finished`;
   state.context[finishedKey] = [...kept].join(" ");
+  checkpoint();
   const sem = countingSemaphore(4);
+  const changes = changesAsked({ task: options.taskId, since: Number(startedAt), get: (body) => cliCall(options, "/cli/work/get", body), everyMs: options.pollIntervalMs });
   const results = await Promise.all(branches.map(branch => sem.run(async () => {
     if (kept.has(branch.id)) {
       console.log(`  ${c.green}✓${c.reset} ${branch.label} ${c.dim}(finished before the resume)${c.reset}`);
@@ -1437,7 +1425,7 @@ async function executeFanout(
     const ctx = { ...state.context };
     let outcome: NodeOutcome;
     if (options.dryRun) outcome = "success";
-    else if (branch.type === "command") outcome = await withStationSlot(branch, ctx, () => executeCommand(branch, ctx, cwd, { ...stationWatch(options), branch: branch.label || branch.id }, stationEnv(options)), { what: slotHolder(branch, options), watch: stationWatch(options) });
+    else if (branch.type === "command") outcome = await withStationSlot(branch, ctx, () => executeCommand(branch, ctx, cwd, { ...stationWatch(options), branch: branch.label || branch.id, unwanted: changes.asked }, stationEnv(options)), { what: slotHolder(branch, options), watch: stationWatch(options) });
     else if (branch.type === "call") outcome = await executeCallNode(branch, graph, ctx, cwd, options);
     // A hand is checkpointed when it starts, so a resumed fanout waits on it rather than starting a second (runResume.ts).
     else if ((branch.type === "agent" || branch.type === "prompt") && branch.backend === "session") outcome = await executeSessionNode(branch, graph, ctx, cwd, options, () => {
@@ -1467,9 +1455,9 @@ async function executeFanout(
     }
     console.log(`  ${outcome === "success" ? c.green + "✓" : c.red + "✗"} ${branch.label}${c.reset}`);
     return { branch, outcome, error: ctx["last_error"] };
-  })));
-  // Only a fanout cut short reads it: a later visit runs every branch.
-  delete state.context[finishedKey];
+  }).finally(() => changes.ended(branch)))).finally(changes.end);
+  // Only a fanout cut short reads them: a later visit is a new round, which runs every branch.
+  for (const key of [finishedKey, `${node.id}.started_at`]) delete state.context[key];
   const failed = results.filter(r => r.outcome !== "success");
   if (fanin) {
     state.context[`${fanin.id}.output`] = results
@@ -1479,10 +1467,9 @@ async function executeFanout(
     state.context[`${fanin.id}.fanout`] = node.id;
     state.context[`${fanin.id}.fanout_outcome`] = failed.length ? "failure" : "success";
     state.context[`${fanin.id}.fanout_failed`] = failed.map((r) => r.branch.id).join(" ");
-    state.context[`${fanin.id}.fanout_started`] = String(startedAt);
+    state.context[`${fanin.id}.fanout_started`] = startedAt;
     state.context[`${fanin.id}.findings`] = failed
-      .map(r => `## ${r.branch.label}\n\n${failureExcerpt(`${state.context[`${r.branch.id}.output`] ?? ""}\n${r.error ?? ""}`.trim() || "failed")}`)
-      .join("\n\n");
+      .map(r => `## ${r.branch.label}\n\n${failureExcerpt(branchWords(state.context[`${r.branch.id}.output`], r.error))}`).join("\n\n");
   }
   if (failed.length) {
     state.context["last_error"] = failed.map(r => `${r.branch.label}: ${r.error ?? "failed"}`).join("\n").slice(0, 2000);
@@ -1735,7 +1722,7 @@ export interface RunOptions {
   /** The resume is the daemon's own, after its runner died: a station it must not run again fails (automaticResumeRefusal). */
   automaticResume?: boolean;
   /** Set by runWorkflow on a resume: the gate and the hand the node it resumes at left open, and why it fails instead of running, each taken once. */
-  resumed?: Pick<ResumePoint, "node_id" | "gate" | "hands" | "finished"> & { refused?: string };
+  resumed?: Pick<ResumePoint, "node_id" | "gate" | "hands" | "finished" | "round_started"> & { refused?: string };
   /**
    * How this run continues in a fresh runner (the daemon's runner passes one
    * that hands off and exits; runResume.ts handOffRun). Given, a gate answered
@@ -1844,9 +1831,8 @@ async function loadTaskContext(options: RunOptions, context: Record<string, stri
   context["acceptance_criteria"] = criteria.join("\n- ");
   context["task_status"] = String(task.status || "");
   context["execution_status"] = String(task.execution_status || "");
-  const verdict = task.review_verdict;
-  context["review_verdict"] = verdict && (verdict.at ?? 0) >= freshSince ? String(verdict.verdict) : "none";
-  const note = verdict?.note ? escapeForeignControlChars(String(verdict.note)) : "";
+  context["review_verdict"] = freshVerdict(task, freshSince);
+  const note = task.review_verdict?.note ? escapeForeignControlChars(String(task.review_verdict.note)) : "";
   context["review_note"] = capForeignText(note, FOREIGN_TEXT_CAPS.descriptionChars);
   // The question and document are the decide gate's card, which a person reads
   // whole (like handoff_note), so they split from the uncapped note. The split
@@ -2457,7 +2443,7 @@ async function driveRun(
     // A run waiting days at its card can lose its checkout; its branch puts it back, if what it runs first uses it.
     const first = [graph.nodes.get(resumeAt.node_id), ...refreshedOnResume(graph, state.completed)];
     if (!options.dryRun && first.some((n) => n && usesRunTree(n, graph))) await restoreRunTree(cwd, state.context);
-    options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished, refused: (options.automaticResume && automaticResumeRefusal(options.flowSlug, resumeAt.node_id)) || undefined };
+    options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished, round_started: resumeAt.round_started, refused: (options.automaticResume && automaticResumeRefusal(options.flowSlug, resumeAt.node_id)) || undefined };
     console.log(`${c.dim}Resuming at ${graph.nodes.get(resumeAt.node_id)?.label ?? resumeAt.node_id} (state from the ${resumeAt.from})${c.reset}`);
     // The line's own text is read as it is now (line-versions.md LV4).
     for (const node of refreshedOnResume(graph, state.completed)) await executeCommand(node, state.context, cwd, {}, stationEnv(options));
@@ -2469,6 +2455,7 @@ async function driveRun(
   // The machine driving the run, so the run is resumed there when its runner
   // dies (runResume.ts). Its own report: a server without the arg rejects it.
   if (options.runId && !options.dryRun) await reportRunner(options, state.currentNodeId, { runner_device: deviceId() });
+  if (options.runId && !options.dryRun && subjectOf(state.context)) await reportRunner(options, state.currentNodeId, { subject_conversation_id: subjectOf(state.context)!.conversationId });
 
   if (options.runId && !resumeAt) {
     await reportProgress(options, {

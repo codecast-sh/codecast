@@ -31,7 +31,7 @@ Send Ashot one test text, once they have said Ship. `imsg` sends through Message
 this Mac and needs nothing from codecast:
 
 ```bash
-imsg send --to <Ashot's number> --text "Test before the codecast restart. Did this ring? Please reply."
+imsg send <Ashot's number> "Test before the codecast restart. Did this ring? Please reply."
 ```
 
 The text goes out from Ashot's own account, so it may arrive without a sound: the

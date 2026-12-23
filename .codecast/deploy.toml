@@ -45,7 +45,8 @@
 #             can first go out, before it calls the deploy stuck (30m, 1h30m; at most 24h).
 #             Default a day for a press target or the line's own, which the run only waits
 #             on, 60m for a release target it sends, 30m for a push or auto target, 10m
-#             for one Merge sends (a before_push ship step), which it only waits on
+#             for one Merge sends (a before_push ship step), which it only waits on. Also how long
+#             the deploy's GitHub run may sit queued for a runner (at most 3h30m) before Live gives up
 #
 # These live apart from workspace.toml because every released CLI validates that
 # file strictly and refuses keys it does not know.
@@ -131,6 +132,6 @@ when = ["packages/electron/**"]
 run = "scripts/cut-desktop-release.sh $sha"
 live = "json:https://dl.codecast.sh/desktop/release.json#sourceCommit,version"
 policy = "auto"
-# A send can wait up to 90 min for a cut in flight (scripts/cut-desktop-release.sh), then
+# A send can wait up to 80 min for a cut in flight (scripts/cut-desktop-release.sh), then
 # builds and notarizes for 10 to 30 min.
 deadline = "3h"

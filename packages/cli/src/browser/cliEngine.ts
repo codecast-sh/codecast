@@ -30,7 +30,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Option, type Command } from "commander";
 import {
-  ENGINE_PACKAGE, engineHelpText, engineHome, engineSession, ownerOfSessionKey, requestTabName, tabNameOf, engineTabs, engineVersion, ensureEngine, findEngine, isPaneSession, isRealSession,
+  ENGINE_PACKAGE, engineHelpText, engineHome, engineSession, ownerOfSessionKey, requestTabName, routedTab, tabNameOf, engineTabs, engineVersion, ensureEngine, findEngine, isPaneSession, isRealSession,
   parseEngineJson, realSessionKey, runEngine, runEngineJson, type EngineRun,
 } from "./engine.js";
 import { engineBrowserFor, isPaneMode, isRealMode, realModeHint, requireRealBridge, splitTargetFlags, walledOffFromExtension } from "./bridge/real.js";
@@ -65,19 +65,21 @@ import { auditExplicitLoads, auditLanding, browserJarRead, NAVIGATING_VERBS, ref
 import { focusBrowserTabBlocking } from "./focusHttp.js";
 import { emitFailureBlock, engineSource } from "./capture.js";
 import { registerAuditCommand } from "./auditCommand.js";
-import { autoShotsEnabled, clearAutoShots, isMutatingStep, maybeAutoShot, setAutoShots, type AutoShotSource } from "./autoShot.js";
+import { findQuery, joinTarget, parseEvalStep, TARGETED, TARGET_PLUS_VALUE } from "./flowStep.js";
+import { autoShotsEnabled, cdpAutoShotSource, clearAutoShots, isMutatingStep, maybeAutoShot, setAutoShots, type AutoShotSource } from "./autoShot.js";
 import { opensATab, tabFooterLines, TAB_AFFECTING_VERBS, TAB_CLEANUP_NOTE } from "./tabFooter.js";
 import { tokenize } from "./batch.js";
 import { readStepPlan } from "../stepBatch.js";
 import { armVerbDeadline, deadlineSeconds, DEADLINE_ENV, DEFAULT_DEADLINE_S, setStage } from "./deadline.js";
-import { captureFullPage, evalInPage, grantPermissions, type PageCtx } from "./pageEval.js";
+import { fitViewport, needsRefit, type PageSize, type ViewportEngine } from "./viewportFit.js";
+import { captureFullPage, connectToTab, evalInPage, grantPermissions, type PageCtx } from "./pageEval.js";
 import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
 import { cloudHostSignInHint } from "../cloud/browserSync.js";
 import { isRemoteDevice } from "../remote/device.js";
 import { inlineImageMarker } from "../inlineImage.js";
-import { defaultShotPath, imageSize, shotJson, SHOT_TEMP_KIND } from "./shotFile.js";
-import { agentTempPath, secureTempFile } from "../tempFiles.js";
+import { defaultShotPath, imageSize, shotJson } from "./shotFile.js";
+import { secureTempFile } from "../tempFiles.js";
 import { uploadOne } from "../imageCommand.js";
 import { MAX_IMAGE_SIZE } from "../syncService.js";
 import type { PublishDeps } from "../castApi.js";
@@ -207,25 +209,23 @@ async function ensureBrowser(c: Ctx): Promise<void> {
 }
 
 /**
- * The engine's own screenshot, as the small JPEG the auto-shot policy wants
- * (autoShot.ts). The tab key is the engine session: one active tab per
- * session, so "did this tab change" and "did this session's page change" are
- * the same question.
+ * The small JPEG the auto-shot policy wants (autoShot.ts), taken on a socket
+ * of its own: the engine's daemon runs one command at a time, so a capture
+ * that stalled there held up every command after it. The tab key is the
+ * engine session: one active tab per session, so "did this tab change" and
+ * "did this session's page change" are the same question.
  */
 function engineAutoShotSource(o: Ctx): AutoShotSource {
   return {
     tabKey: `engine:${o.session}`,
     capture: async () => {
-      const out = agentTempPath(SHOT_TEMP_KIND, `cast-autoshot-${process.pid}.jpg`);
-      const res = runEngine(["screenshot", out, "--screenshot-format", "jpeg", "--screenshot-quality", "60"], {
-        ...o,
-        timeoutMs: 20_000,
-      });
-      if (res.status !== 0) throw new Error(res.stderr || "screenshot failed");
-      secureTempFile(out);
-      const buf = fs.readFileSync(out);
-      fs.rmSync(out, { force: true });
-      return buf;
+      const at = await connectToTab(o);
+      if ("error" in at) throw new Error(at.error);
+      try {
+        return await cdpAutoShotSource(at).capture();
+      } finally {
+        at.conn.close();
+      }
     },
   };
 }
@@ -394,8 +394,8 @@ async function setViewport(size: string, c: Ctx): Promise<{ ok: true; lines: str
     fs.writeFileSync(file, `${width} ${height}`);
     return { ok: true, lines: [`${OK} ${label}, applied when \`cast browser open\` opens this session's page`] };
   }
-  const res = runEngine(["set", "viewport", String(width), String(height)], c);
-  if (res.status !== 0) return { ok: false, message: castVoice((res.stderr || res.stdout).trim().split("\n")[0] || "could not resize") };
+  const failed = applyViewport({ width, height }, c);
+  if (failed) return { ok: false, message: failed };
   const lines = [`${OK} ${label}`];
   // Say it plainly: a "mobile" page that is secretly non-touch can show a
   // hover menu no real phone would ever render.
@@ -415,7 +415,59 @@ function applyPendingViewport(c: Ctx): void {
   }
   fs.rmSync(file, { force: true });
   const [w, h] = size.split(/\s+/);
-  if (w && h) runEngine(["set", "viewport", w, h], c);
+  if (w && h) applyViewport({ width: Number(w), height: Number(h) }, c);
+}
+
+/** The engine's viewport for a session, as viewportFit.ts drives it. */
+function viewportEngine(c: Ctx): ViewportEngine {
+  return {
+    set(width, height, scale) {
+      const res = runEngine(["set", "viewport", String(width), String(height), ...(scale ? [String(scale)] : [])], c);
+      return res.status === 0 ? null : castVoice((res.stderr || res.stdout).trim().split("\n")[0] || "could not resize");
+    },
+    read() {
+      const res = runEngine(["eval", "[innerWidth,devicePixelRatio]", "--json"], c);
+      if (res.status !== 0) return null;
+      try {
+        const at = parseEngineJson<{ result?: unknown }>(res).result;
+        return Array.isArray(at) && at.length === 2 && at.every((n) => typeof n === "number") ? (at as [number, number]) : null;
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+/** The size this session's page was last fitted to, for the next site it opens. */
+function fittedViewportPath(session: string): string {
+  return `${pendingViewportPath(session)}-fitted`;
+}
+
+/** Lay the page out at `size`; an error message when it could not be resized. */
+function applyViewport(size: PageSize, c: Ctx): string | null {
+  const failed = fitViewport(size, viewportEngine(c));
+  if (failed) return failed;
+  const file = fittedViewportPath(c.session);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${size.width} ${size.height}`);
+  return null;
+}
+
+/** After anything that may have loaded a page, and before a screenshot: the
+ *  site the tab is on now may have another zoom than the one the viewport was
+ *  fitted on. A courtesy, like the one above; a session that never asked for a
+ *  size pays nothing. */
+function refitViewport(c: Ctx): void {
+  let size: string;
+  try {
+    size = fs.readFileSync(fittedViewportPath(c.session), "utf-8").trim();
+  } catch {
+    return;
+  }
+  const [width, height] = size.split(/\s+/).map(Number);
+  if (!width || !height) return;
+  const engine = viewportEngine(c);
+  if (needsRefit({ width, height }, engine.read())) fitViewport({ width, height }, engine);
 }
 
 
@@ -485,11 +537,6 @@ function recallFindQuery(session: string): string | null {
     return null;
   }
 }
-
-/** Verbs whose first positional argument is the element to act on. */
-const TARGETED = new Set(["click", "dblclick", "hover", "focus", "check", "uncheck", "select", "upload", "scrollintoview", "type", "fill", "drag", "download", "inspect", "highlight"]);
-/** Verbs that take an element AND a value, so one positional means "the value". */
-const TARGET_PLUS_VALUE = new Set(["type", "fill", "select", "upload", "download"]);
 
 /** Key names the built-in driver accepted, in the engine's spelling. */
 export function engineKey(k: string): string {
@@ -926,7 +973,10 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
   if (mutating) settle(o);
   // Keystrokes into a field never navigate; only a page load or a mutating
   // step (which already paid for settle) pays for the probe.
-  const challenge = LOADS_A_PAGE.has(verb) || (mutating && NAVIGATING_VERBS.has(verb)) ? await checkChallenge(verb, o, verbStarted) : null;
+  const loaded = mayLoadAPage(verb, mutating);
+  const challenge = loaded ? await checkChallenge(verb, o, verbStarted) : null;
+  // Before the automatic screenshot, so the picture shows the asked size.
+  if (loaded) refitViewport(o);
   if (mutating) {
     const file = await maybeAutoShot(engineAutoShotSource(o), shot);
     if (file) console.log(inlineImageMarker(file));
@@ -957,6 +1007,11 @@ function redactHarNote(rest: string[], stdout: string): string {
  *  navigating verbs (a click, a submit) are probed only when they did load
  *  one. */
 const LOADS_A_PAGE = new Set(["open", "goto", "reload", "back", "forward"]);
+
+/** Whether the page after this verb may be another one than before it. Pure. */
+export function mayLoadAPage(verb: string, mutating: boolean): boolean {
+  return LOADS_A_PAGE.has(verb) || (mutating && NAVIGATING_VERBS.has(verb));
+}
 
 /**
  * After a verb that navigated, look for a bot challenge or block page
@@ -1421,6 +1476,8 @@ async function takeShot(o: ShotOptions, c: Ctx, deps: PublishDeps): Promise<stri
   // clips the capture to that element — one region readable at full size,
   // no post-hoc cropping.
   const target = o.selector ? [engineRef(quoteAttrValues(o.selector))] : [];
+  // A redirect or a script can have moved the page since the last verb.
+  refitViewport(c);
   const res = await runEngine(["screenshot", ...target, out, ...extra], { ...c, narrate: "taking a screenshot" });
   if (res.status !== 0) {
     die(castVoice((res.stderr || res.stdout).trim().split("\n")[0] || "the screenshot failed"));
@@ -1505,6 +1562,11 @@ export function readEvalScript(args: string[], stdinBody: string | null): string
   return positional.join(" ");
 }
 
+/** A script given longer than the verb's budget gets a budget that outlasts it. */
+function coverEvalTimeout(timeoutMs: number): void {
+  if (verbDeadlineS > 0 && timeoutMs / 1000 + 30 > verbDeadlineS) armVerbDeadline("eval", Math.ceil(timeoutMs / 1000) + 30);
+}
+
 /** The index of the last page-changing step in a flow, or -1 when none is.
  *  Pure, so it is testable without a browser. */
 export function lastMutatingIndex(steps: string[]): number {
@@ -1561,14 +1623,16 @@ async function runFlow(
         if (!r.ok) throw new Error(r.hint ? `${r.message} (${r.hint})` : r.message);
         for (const line of r.lines) console.log(line);
       } else if (verb === "eval") {
-        const script = readEvalScript(rest, null);
-        const out = await evalInPage(script, c);
-        console.log(rest.includes("--json") ? out.output : out.display ?? out.output);
+        const step = parseEvalStep(raw);
+        const script = step.script ?? readEvalScript(rest, null);
+        if (step.timeoutMs) coverEvalTimeout(step.timeoutMs);
+        const out = await evalInPage(script, c, step.timeoutMs);
+        console.log(step.json || (step.script === null && rest.includes("--json")) ? out.output : out.display ?? out.output);
         if (!out.ok) throw new Error(out.hint ?? "eval failed");
       } else if (verb === "find") {
         // The query is the step's own words — flow-level flags are not part
         // of what the agent asked to find.
-        const query = rest.join(" ");
+        const query = findQuery(rest);
         const { hits, near, total } = findRefs(query, c);
         if (!hits.length) {
           const hint = near.length ? `; closest: ${near.slice(0, 3).join(", ")}` : "";
@@ -1576,7 +1640,7 @@ async function runFlow(
         }
         for (const h of hits.slice(0, 5)) console.log(`    ${h}`);
       } else {
-        ok = (await runVerb(verb, args, c, { quiet: true })) === 0;
+        ok = (await runVerb(verb, joinTarget(verb, args), c, { quiet: true })) === 0;
       }
     } catch (err) {
       ok = false;
@@ -1889,7 +1953,7 @@ frames are superseded before anyone reads them.`,
           const mine = (t.sessions ?? []).includes(c.session);
           // A named tab (--tab) of this same agent: its own tab, still this agent's.
           const sibling = (t.sessions ?? []).find((sid) => ownerOfSessionKey(sid) === ownerOfSessionKey(c.session));
-          const who = mine ? "this session" : sibling ? `this agent's tab ${tabNameOf(sibling) ?? "(default)"}` : (t.sessions ?? []).join(", ") || "no session";
+          const who = mine ? "this session" : sibling ? `this agent's tab ${(routedTab(sibling)?.name ?? tabNameOf(sibling)) || "(default)"}` : (t.sessions ?? []).join(", ") || "no session";
           console.log(`  ${mine ? "*" : "~"} [${t.id}] ${t.title || t.url} - ${t.url}  ${fmt.muted(who)}`);
         }
         console.log(fmt.muted("  * = this session's, ~ = another agent's — `cast browser tab switch <id>` shares one with this session; the human's own tabs are never listed"));
@@ -1973,7 +2037,7 @@ throws prints the page's exception and exits 1.`;
       const ti = scriptArgs.findIndex((a) => a === "--timeout");
       const timeout = ti >= 0 ? parseInt(scriptArgs[ti + 1] ?? "", 10) || 15_000 : 15_000;
       // A script given longer than the budget keeps its own limit.
-      if (verbDeadlineS > 0 && timeout / 1000 + 30 > verbDeadlineS) armVerbDeadline("eval", Math.ceil(timeout / 1000) + 30);
+      coverEvalTimeout(timeout);
       const rest = ti >= 0 ? scriptArgs.filter((_, i) => i !== ti && i !== ti + 1) : scriptArgs;
       let script: string;
       try {
@@ -2186,13 +2250,13 @@ Before any page is open, the size is kept and applied by the next \`open\`.`,
         console.log(
           autoShotsEnabled()
             ? `${OK} auto screenshots are on — page-changing commands inline a small capture (\`--no-shot\` skips one)`
-            : `${fmt.muted(icons.dot)} auto screenshots are off${ownerKey() ? " (the default for agent sessions)" : ""} — \`cast browser shots on\` enables them`,
+            : `${fmt.muted(icons.dot)} auto screenshots are off — \`cast browser shots on\` enables them`,
         );
         return;
       }
       if (mode === "default") {
         clearAutoShots();
-        console.log(`${OK} auto screenshots follow the default again: on at a terminal, off for agent sessions`);
+        console.log(`${OK} auto screenshots are on at a terminal and with --on, off for other agent sessions`);
         return;
       }
       if (mode !== "on" && mode !== "off") die(`'${mode}' is not a mode`, "use: cast browser shots on | off | default | status");

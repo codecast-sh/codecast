@@ -129,7 +129,8 @@ export async function grantRoomBoard(ctx: MutationCtx, roomKey: string, people?:
   const t = await liveTranscriptFor(ctx, roomKey);
   if (!t?.board_doc_id) return;
   const board = await ctx.db.get(t.board_doc_id);
-  if (!board || board.archived_at || String(board.workspace ?? "").startsWith("team:")) return;
+  // Only a board has readers: the temporary delete check finds a doc shared by name by reading the boards (lib/temporaryFullTrace).
+  if (!board || board.doc_type !== "board" || board.archived_at || String(board.workspace ?? "").startsWith("team:")) return;
   let wanted = people;
   if (!wanted) {
     const parsed = parseRoomKey(roomKey);

@@ -9,7 +9,7 @@ import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { isBlockedConversation } from '@codecast/convex/convex/ccAccountsShared';
 import { standingLabel } from '@codecast/shared/contracts';
-import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { reviveStampsOf, useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { continueOnAccount, continueOnModel, familyStandingLabel, limitContinueTarget, otherModelFor, parkedModelFamily } from '@codecast/web/lib/limitContinue';
 import { Text as RNText } from '@/components/Themed';
@@ -23,7 +23,7 @@ export function AccountRecoveryBanner({ conversationId }: { conversationId: stri
   const router = useRouter();
   const now = useCoarseNow(10_000);
   const session = useInboxStore((s) => s.sessions[conversationId]);
-  const reviveAt = useInboxStore((s) => s.blockedReviveRequestedAt[conversationId]);
+  const reviveAt = useInboxStore((s) => reviveStampsOf(s)[conversationId]);
   const limitFamily = useInboxStore((s) => parkedModelFamily(s.messages[conversationId]));
   const blocked = !!session && isBlockedConversation(session as any);
   const { devices } = useAccountDevices();
