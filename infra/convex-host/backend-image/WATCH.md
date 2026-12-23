@@ -2,7 +2,10 @@
 
 For whoever watches `switch.sh` change the production backend. Codecast is down
 while it works, so nothing here needs codecast: save this file on the machine you
-watch from, and have a plain terminal open there before `go`.
+watch from, `readings.sh` beside it, and have a plain terminal open there before `go`.
+
+This switch also turns on two settings that make Convex delete replaced document
+versions faster (ct-117591). They go in just before `go`, below.
 
 ## Before
 
@@ -10,7 +13,19 @@ All of these from the watching machine, which holds the host's ssh key:
 
 ```bash
 ssh convex-prod 'systemctl show docker -p ActiveEnterTimestamp; docker inspect -f "{{.State.StartedAt}}" convex-backend-1'
-ssh convex-prod 'sudo bash switch.sh check codecast/convex-backend:157eb19-p1'   # must end READY
+ssh convex-prod 'sudo bash switch.sh check codecast/convex-backend:157eb19-p1'   # must end READY, with no DRIFT line
+ssh convex-prod 'sudo bash -s backup' < readings.sh   # must end BACKUP OK, for today's or yesterday's date
+```
+
+A DRIFT line here means something else changed since the backend started, and there is
+no `go` until someone knows what. `check` names changed environment values only, so once
+the two settings are in, any other kind of change would go unnamed.
+
+In the hour before `go`, take three readings ten minutes apart and write them down.
+Their average is the usual level that the limits below are measured against:
+
+```bash
+ssh convex-prod 'sudo bash -s load' < readings.sh
 ```
 
 Prove that this machine can reboot the server from outside, for the case where ssh is
@@ -46,17 +61,36 @@ Open the watch in one terminal and leave it. It reconnects by itself:
 while :; do ssh -o ConnectTimeout=5 -o ServerAliveInterval=5 convex-prod 'sudo tail -n 30 -F /root/convex-switch/last/log'; sleep 2; done
 ```
 
-In a second terminal: `ssh convex-prod 'sudo bash switch.sh go codecast/convex-backend:157eb19-p1'`
+In a second terminal, add the two settings and check again. It must end REFUSED and name
+`DOCUMENT_RETENTION_BATCH_INTERVAL_SECONDS DOCUMENT_RETENTION_RATE_LIMIT` and nothing
+else:
+
+```bash
+ssh convex-prod 'sudo bash -s' <<'E'
+cp -p /srv/convex/.env /root/convex-env.before
+printf '\nDOCUMENT_RETENTION_RATE_LIMIT=1024\nDOCUMENT_RETENTION_BATCH_INTERVAL_SECONDS=5\n' >> /srv/convex/.env
+E
+ssh convex-prod 'sudo bash switch.sh check codecast/convex-backend:157eb19-p1'
+```
+
+Then, once: `ssh convex-prod 'sudo ACCEPT_DRIFT=1 bash switch.sh go codecast/convex-backend:157eb19-p1'`
 It must print `running detached`, and the first terminal must show new lines within
 a few seconds. `NOT STARTED` means nothing was touched.
+
+**If the night stops anywhere before the `switching` line, take the settings out**, or
+the next restart, whoever makes it, applies them:
+
+```bash
+ssh convex-prod 'sudo sed -i "/^DOCUMENT_RETENTION_RATE_LIMIT=1024$/d;/^DOCUMENT_RETENTION_BATCH_INTERVAL_SECONDS=5$/d" /srv/convex/.env; sudo grep -c ^DOCUMENT_RETENTION_[RB] /srv/convex/.env'   # must print 0
+```
 
 ## What the log says, and what you do
 
 | Line | Meaning | You |
 |---|---|---|
 | `DONE` | the new image serves and passed every check | nothing |
-| `REFUSED` | nothing was stopped | read the reason, try another night |
-| `UNDONE` | the old image serves again | nothing tonight |
+| `REFUSED` | nothing was stopped | take the settings out, read the reason, try another night |
+| `UNDONE` | the old image serves again, with the faster clean-up on | watch the load, as after DONE |
 | `… left alone, but a person should look at that check` | the old image serves, one check fails | look, but do not restart |
 | `Docker has not let go of the old container` | normal: about 2 minutes in December | wait |
 | `waited N s; process … holds X GiB` | X falling means it is still exiting | wait |
@@ -77,8 +111,47 @@ ssh convex-prod 'date -u +%T; docker stats --no-stream --format "{{.Name}} {{.Me
 
 The old version held 146 of its 192 GiB on 2026-12-22, seven days after its start. A new
 one starts far lower and should level off below that. Above 146 GiB on the first day,
-tell the Head of Infrastructure. Above 175 GiB, run `sudo bash switch.sh back`: at the
-limit the kernel kills it.
+tell the Head of Infrastructure. Above 175 GiB, go back, as below: at the limit the
+kernel kills it.
+
+### The load on Postgres
+
+Take the `load` reading every 5 minutes for the first hour, but stop at 09:00Z, when the
+nightly backup starts and slows everything by itself. Read again at the next 4:40 PM ET,
+against a reading from the same time the day before. Go back when either of these holds in
+every reading for 10 minutes:
+
+- `query` is twice the usual level,
+- `server CPU` is above 80%.
+
+`clean-up` should be above `new rows`. If it is not, the settings do too little; that is no
+reason to go back.
+
+The clean-up needs about 3 days to catch up, and until then both changes show in every
+speed number. Judge the new image by the 4:40 PM ET hour of a day after that.
+
+### Going back
+
+One more restart, about 2.5 minutes without an answer. It undoes both changes, because in
+the first hours nobody can tell which one is to blame. Take the settings out first, with
+the command above, then:
+
+```bash
+ssh convex-prod 'sudo bash switch.sh back'
+ssh convex-prod 'docker exec convex-backend-1 env | grep -c ^DOCUMENT_RETENTION_[RB]'   # after DONE; must print 0
+```
+
+After an UNDONE, `back` says DONE but leaves the settings on, because the old image already
+serves. To be rid of them then, take them out of `.env` and restart the same image under
+its other name:
+
+```bash
+ssh convex-prod 'sudo ACCEPT_DRIFT=1 bash switch.sh go codecast/convex-backend:before-switch'
+```
+
+Its DRIFT line reads `no environment value`, because `check` does not name a setting that
+was removed. Ask the Head of Infrastructure before this one. What the clean-up has deleted
+stays deleted: only versions already replaced for more than 5 days.
 
 ## STILL DOWN, or STUCK
 
