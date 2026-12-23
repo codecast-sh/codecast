@@ -127,6 +127,7 @@ import { sharingRulesFor } from "./lib/sharingRules";
 export { attachSenderIdentities, conversationAuthorForAccess };
 import { currentMembershipVisibility, effectiveMembershipVisibility } from "./teamVisibility";
 import { activeTeamMembershipFor, canAccessConversation, isExpiredTemporary, rememberSessionId } from "./lib/access";
+import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { placement as linkPlacement } from "./lib/repoLinkPlacement";
 import { resolveWaitingOn, writeWaitingOn } from "./lib/waitingOn";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
@@ -12200,8 +12201,9 @@ const RETIRE_BUSY_STATUSES = new Set(["working", "thinking", "compacting", "star
  * Why a session must not be retired now, or null when nothing would be lost. The run read the session settled and
  * found no other work of its own, but that read is old by the time it asks, and it only sees the inbox row. A kill
  * also cancels every trigger bound to the session, drops its queued messages and tears down its nested children.
+ * `askingRun` is the run retiring it at its own end, still running as it asks: any other live run keeps the session.
  */
-export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessageCount: number, now: number): Promise<string | null> {
+export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessageCount: number, now: number, askingRun?: Id<"workflow_runs">): Promise<string | null> {
   if (conv.inbox_killed_at) return "it is already stopped";
   // A pin is a person keeping it in their inbox: theirs to end, not the run's.
   if (conv.inbox_pinned_at) return "a person pinned it";
@@ -12210,6 +12212,7 @@ export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessage
     .filter((m: any) => now - (m.last_heartbeat ?? 0) < HEARTBEAT_ALIVE_MS);
   const held = await queuedOrArmed(ctx, conv._id);
   if (held) return `${held} for it`;
+  if (await usedByAnotherRun(ctx, conv._id, askingRun)) return "another run still uses it";
   if ((await liveAgent(conv._id)).some((m: any) => RETIRE_BUSY_STATUSES.has(m.agent_status ?? ""))) return "it is working";
   // The kill cascades to its nested sessions, live or not, and takes their queued messages and triggers with them.
   const [subs, spawned] = await Promise.all([
@@ -12224,6 +12227,18 @@ export async function retireRefusal(ctx: { db: any }, conv: any, expectedMessage
     if (childHeld) return `${childHeld} for its nested session ${name}`;
   }
   return null;
+}
+
+/** Whether a live run beside `askingRun` was started by this session or carries its change: it sends its findings, gates and end here. */
+async function usedByAnotherRun(ctx: { db: any }, id: Id<"conversations">, askingRun?: Id<"workflow_runs">): Promise<boolean> {
+  for (const [index, field] of [["by_spawner_status", "spawner_conversation_id"], ["by_subject_status", "subject_conversation_id"]]) {
+    for (const status of LIVE_RUN_STATUSES) {
+      // Two at most: one of them may be the run that asks.
+      const runs = await ctx.db.query("workflow_runs").withIndex(index, (q: any) => q.eq(field, id).eq("status", status)).take(2);
+      if (runs.some((r: any) => r._id !== askingRun)) return true;
+    }
+  }
+  return false;
 }
 
 /** What a kill of this conversation would drop: a queued message, or an armed trigger. */
@@ -12244,6 +12259,8 @@ export const cliRetireSession = mutation({
     session: v.string(),
     // The transcript length the run read the session settled at: any later message means it moved since.
     expected_message_count: v.number(),
+    // The run that asks, at its end. A CLI from before this names none, so its own run reads as another and the session stays.
+    run_id: v.optional(v.id("workflow_runs")),
     api_token: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -12255,7 +12272,7 @@ export const cliRetireSession = mutation({
     );
     if (!conv) throw new Error(`No session found for "${args.session}" (you can only retire sessions you run or own)`);
     const shortId = conv.short_id ?? conv._id.toString().slice(0, 7);
-    const reason = await retireRefusal(ctx, conv, args.expected_message_count, Date.now());
+    const reason = await retireRefusal(ctx, conv, args.expected_message_count, Date.now(), args.run_id);
     if (reason) return { retired: false as const, short_id: shortId, reason };
     const patch = { inbox_dismissed_at: Date.now() };
     await ctx.db.patch(conv._id, patch);

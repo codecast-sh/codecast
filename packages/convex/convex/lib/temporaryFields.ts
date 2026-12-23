@@ -20,6 +20,7 @@ export const TRACE_FIELDS: Record<string, string> = {
   "conversations.session_id": "away: the session's own id",
   "conversations.restored_from_conversation_id": "found: by_restored_from",
   "workflow_runs.spawner_conversation_id": "found: by_spawner",
+  "workflow_runs.subject_conversation_id": "found: by_subject_status",
   "workflow_runs.primary_conversation_id": "found: the session carries workflow_run_id, and its own field is read",
   "workflow_runs.primary_session_id": "found: the session carries workflow_run_id, and its own field is read",
   "workflow_runs.node_statuses[].session_id": "found: a node's session carries workflow_run_id, and its own field is read",
