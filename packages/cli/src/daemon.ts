@@ -451,7 +451,7 @@ import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDelive
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
 import { latestJsonlPermissionModeFromFile, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
-import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, codexHoldsMessageForStartup, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
+import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, CLAUDE_KEEP_BYPASS_OPTION, isClaudeAutoDefaultOffer, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, codexHoldsMessageForStartup, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
 import {
   fetchExport,
   hasResumableMessages,
@@ -2250,7 +2250,7 @@ const lastHookStatus = new Map<string, HookStatusData>();
 function currentAgentStatus(sessionId: string): AgentStatus | undefined {
   return lastSentAgentStatus.get(sessionId) ?? lastHookStatus.get(sessionId)?.status;
 }
-const pendingInteractivePrompts = new Map<string, { timestamp: number; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; deniesAt?: number }>();
+const pendingInteractivePrompts = new Map<string, { timestamp: number; options: Array<{ label: string; description?: string }>; isConfirmation?: boolean; deniesAt?: number; terminalDialog?: boolean }>();
 // Last synthetic-prompt uuid emitted per session. The heartbeat clears the pending
 // guard whenever the pane momentarily stops showing a menu, so a resumed session that
 // re-renders the same blocking menu would otherwise re-emit (and re-surface, since the
@@ -16056,11 +16056,13 @@ export async function closeSyntheticPrompt(
   conversationId: string,
   syncService: SyncService,
   resolution: string,
+  /** The card to close when none is on record: one an earlier daemon posted. */
+  earlierCard?: string,
 ): Promise<void> {
   // Whatever card this closes, the terminal no longer waits for a human:
   // machine messages held behind it may deliver now.
   releasePromptHold(conversationId);
-  const promptUuid = lastEmittedSyntheticPrompt.get(sessionId);
+  const promptUuid = lastEmittedSyntheticPrompt.get(sessionId) ?? earlierCard;
   if (!promptUuid || !promptUuid.startsWith("interactive-prompt-")) return;
   lastEmittedSyntheticPrompt.delete(sessionId);
   const base = promptUuid.replace(/-r\d+$/, "");
@@ -16267,11 +16269,35 @@ async function checkForInteractivePrompt(
       log(`Session ${sessionId.slice(0, 8)} is at its agent's login screen; no card`);
       return;
     }
+    // Claude Code's first-run setup is not a question either: delivery marks
+    // setup done and relaunches the pane, and a card would hold that delivery.
+    if (isClaudeOnboardingScreen(paneContent)) {
+      log(`Session ${sessionId.slice(0, 8)} is at Claude Code's first-run setup; no card`);
+      return;
+    }
     // Claude Code's bypass-permissions warning is a launch dialog, not a
     // question: delivery answers it as the launch path does.
     if (isClaudeBypassWarning(paneContent, true)) {
       log(`Session ${sessionId.slice(0, 8)} is at the bypass-permissions warning; no card`);
       return;
+    }
+    // Claude Code's offer to make auto mode the default: the standing answer is
+    // the row that keeps the mode the session runs in. Each read before a key
+    // must still show the offer. A highlight that keeps refusing gets a card.
+    if (isClaudeAutoDefaultOffer(paneContent)) {
+      // A pane older than this daemon may carry a card the last one posted.
+      const earlierCard = await tmuxSessionCreatedAtMs(tmuxTarget) < daemonStartedAt
+        ? interactivePromptMessageUuid(sessionId, prompt, sessionPromptAnchor(sessionId)) : undefined;
+      // Under the pane's lock, and read again inside it: the boot scan, the
+      // heartbeat and a held delivery can all be here at once.
+      const answered = await withTmuxLock(tmuxTarget, async () => {
+        const { stdout: now } = await tmuxExec(["capture-pane", "-p", "-J", "-t", tmuxTarget, "-S", "-30"]);
+        if (!isClaudeAutoDefaultOffer(now)) return null;
+        return selectHighlightedOption(tmuxTarget, (line) => selectRowHasLabel(line, CLAUDE_KEEP_BYPASS_OPTION),
+          "the auto mode offer", tmuxExec, (text) => (isClaudeAutoDefaultOffer(text) ? text.split("\n") : []));
+      });
+      if (answered) await closeSyntheticPrompt(sessionId, conversationId, syncService, CLAUDE_KEEP_BYPASS_OPTION, earlierCard);
+      if (answered !== false || highlightFailureCount(tmuxTarget) < HIGHLIGHT_HOLD_AFTER_FAILURES) return;
     }
     // Codex's update menu is the agent's own startup banner, not a question.
     // A card for it held every message behind it, and its first option runs a
@@ -16370,7 +16396,7 @@ async function checkForInteractivePrompt(
 
     const now = Date.now();
     const deniesAt = autoDenyDeadline(paneContent, now) ?? undefined;
-    pendingInteractivePrompts.set(sessionId, { timestamp: now, options: prompt.options, isConfirmation: prompt.isConfirmation, deniesAt });
+    pendingInteractivePrompts.set(sessionId, { timestamp: now, options: prompt.options, isConfirmation: prompt.isConfirmation, deniesAt, terminalDialog });
 
     // Content-deterministic id: the same prompt detected by racing callers
     // upserts to one server row instead of N duplicate poll cards. A menu we
@@ -16437,6 +16463,13 @@ async function checkForInteractivePrompt(
       ],
     });
 
+    // The agent waits on a person here, as at its own question. No hook reports
+    // a terminal dialog, so without this the session kept its old status and
+    // its dormant pin filed it as asleep while messages queued (jx7a1cj, an
+    // hour, 2026-12-23). Sent after the card: a session that never started has
+    // no other message, and an empty one never reads as waiting. The heartbeat
+    // sends it again while the dialog stands; reconcileStatusFromPane clears it.
+    if (terminalDialog) sendAgentStatus(syncService, conversationId, sessionId, "permission_blocked");
     lastEmittedSyntheticPrompt.set(sessionId, promptUuid);
     log(`Synced interactive prompt as AskUserQuestion for session ${sessionId.slice(0, 8)}`);
   } catch (err) {
@@ -17650,7 +17683,8 @@ function assertPromptAbsent(pane: string, ownText?: string, pastDialog = false):
   // cursor), but skipping the detectors here keeps a future parse from parking
   // delivery on a dialog the launch path already knows how to dismiss.
   // The Rewind picker is a modal ensureTmuxReady cancels with Escape, not a question.
-  if (isGrokTrustDialog(pane) || isCodexTrustDialog(pane) || isCodexUpdateDialog(pane) || limitDialogOnPane(pane) || isClaudeRewindDialog(pane)) return;
+  // Claude Code's first-run setup is relaunched by ensureTmuxReady, never answered.
+  if (isGrokTrustDialog(pane) || isCodexTrustDialog(pane) || isCodexUpdateDialog(pane) || limitDialogOnPane(pane) || isClaudeRewindDialog(pane) || isClaudeOnboardingScreen(pane)) return;
   const signedOutAgent = agentAtLoginScreen(pane);
   if (signedOutAgent) throw signedOutError(signedOutAgent, holdScreen(pane));
   const prompt = parseInteractivePrompt(pane, true);
@@ -17667,7 +17701,10 @@ export function inputGuard(capture: () => Promise<string>, ownText?: string, pas
   return async () => {
     if (blocked) throw blocked;
     try {
-      assertPromptAbsent(await capture(), ownText, pastDialog);
+      const pane = await capture();
+      assertPromptAbsent(pane, ownText, pastDialog);
+      // Setup takes no message: a paste there picks a theme and is lost.
+      if (isClaudeOnboardingScreen(pane)) throw new InputBlockedError("claude first-run setup is on screen", CLAUDE_ONBOARDING_HOLD_REASON, holdScreen(pane));
     } catch (err) {
       blocked = err instanceof InputBlockedError
         ? err
@@ -17778,7 +17815,7 @@ export async function ensureTmuxReady(target: string, agentType?: AgentClientId,
       throw new InputBlockedError("terminal is waiting for a human answer", undefined, holdScreen(stdout));
     }
     if (state === "signed_out") throw signedOutError(agentType, holdScreen(stdout));
-    if (state === "onboarding") {
+    if (state === "onboarding" && (agentType ?? "claude") === "claude") {
       log(`Claude Code first-run setup in ${target}; marked done in ${(await markClaudeOnboarded()).join(", ") || "configs already marked"}, the pane is rebuilt`);
       throw new UnreadableScreenError(holdScreen(stdout), ONBOARDING_PANE_ERROR);
     }
@@ -18877,7 +18914,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
   // A person's message answers an open question menu (typedMenuReply); a machine's waits for one.
   // Only a menu the paste guard would hold on (assertPromptAbsent's reading) is answered.
   const menuPane = !pastDialog && (agentType ?? "claude") === "claude" && !isMachineDeliveredMessage(content) ? (await tmuxExec(["capture-pane", "-p", "-J", "-t", target, "-S", "-80"]).catch(() => ({ stdout: "" }))).stdout : "";
-  const held = menuPane ? parseInteractivePrompt(menuPane, true) : null;
+  const held = menuPane && !isClaudeOnboardingScreen(menuPane) ? parseInteractivePrompt(menuPane, true) : null;
   const menu = held && (parseInteractivePrompt(menuPane) ?? held);
   const reply = menu && !promptIsOwnText(menu, sanitized) ? typedMenuReply(menu, withoutDeliveryId(content)) : null;
   if (reply) {
@@ -24376,6 +24413,10 @@ async function heartbeatHealthCheck(sessionId: string, reverse?: Readonly<Record
             await closeSyntheticPrompt(sessionId, convId, syncServiceRef, timedOut ? "Timed out in the terminal" : "Closed in the terminal");
           } else {
             pending.timestamp = Date.now();
+            // A hook that ran after the card (a resume's SessionStart) reports idle over a dialog that still stands.
+            if (pending.terminalDialog && lastSentAgentStatus.get(sessionId) !== "permission_blocked") {
+              sendAgentStatus(syncServiceRef, convId, sessionId, "permission_blocked");
+            }
           }
         } catch {
           pendingInteractivePrompts.delete(sessionId);
@@ -24588,6 +24629,16 @@ function deleteStartedSession(conversationId: string): void {
   startedSessionTmux.delete(conversationId);
 }
 
+/** Why a pane on Claude Code's first-run setup must stay (a person is in it), or null when a relaunch may close it.
+ * Its Claude is alive, so proof of exit is not the test: nothing but setup has run there. */
+async function onboardingPaneKept(session: string): Promise<string | null> {
+  try {
+    const { stdout } = await tmuxExec(["display-message", "-p", "-t", `${session}:0.0`, "#{session_windows}|#{window_panes}|#{session_attached}"], { timeout: 3000 });
+    const [windows, panes, attached] = stdout.trim().split("|").map(Number);
+    return wholeSessionKillBlock({ windows, panes, attached });
+  } catch { return "unreadable"; }
+}
+
 /** After an inject into a started pane failed: retry into the same pane later, or fall through (a resume or a fresh start). */
 export async function settleStartedPaneFailure(conversationId: string, entry: StartedSessionInfo, err: unknown): Promise<"retry_same_pane" | "fall_through"> {
   if (err instanceof PendingDeliveryHeldError) return "retry_same_pane";
@@ -24596,6 +24647,13 @@ export async function settleStartedPaneFailure(conversationId: string, entry: St
     logDelivery(`Started session ${entry.tmuxSession} for conv=${conversationId.slice(0, 12)} has no agent and is back at its ${dead.shell}: ${dead.keep ? `left open (${dead.keep}); a fresh session replaces it` : "closing it so a fresh session replaces it"}`);
     if (startedSessionTmux.get(conversationId)?.tmuxSession === entry.tmuxSession) deleteStartedSession(conversationId);
     if (!dead.keep) await killTmuxSessionAndTree(entry.tmuxSession, "started-pane-dead").catch(() => {});
+    return "fall_through";
+  }
+  // First-run setup: the config is marked done by now (ensureTmuxReady), so a fresh launch skips it. Nothing was typed into this pane.
+  if (((err instanceof TmuxDeliveryUncertainError ? err.wrappedMessage : undefined) ?? (err instanceof Error ? err.message : "")) === ONBOARDING_PANE_ERROR && !(await onboardingPaneKept(entry.tmuxSession)) && noteOnboardingRelaunch(conversationId)) {
+    logDelivery(`Started session ${entry.tmuxSession} for conv=${conversationId.slice(0, 12)} is at Claude Code's first-run setup: closing it so a fresh session replaces it`);
+    if (startedSessionTmux.get(conversationId)?.tmuxSession === entry.tmuxSession) deleteStartedSession(conversationId);
+    await killTmuxSessionAndTree(entry.tmuxSession, "started-pane-onboarding").catch(() => {});
     return "fall_through";
   }
   if (isDeliveryVerdict(err)) return "retry_same_pane"; // a booting pane's condition: falling through would start a second agent
@@ -26749,8 +26807,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
           }
           if (!parsePollMessage(content) && isAgentLoginScreen(paneContent)) throw signedOutError(agentType, holdScreen(paneContent));
           if (agentType === "claude" && isClaudeOnboardingScreen(paneContent)) {
-            if (!noteOnboardingRelaunch(requestedId)) throw new InputBlockedError("claude first-run setup persists", CLAUDE_ONBOARDING_HOLD_REASON, holdScreen(paneContent));
-            await assertResumePaneReplaceable(tmuxSession);
+            if (await onboardingPaneKept(tmuxSession) || !noteOnboardingRelaunch(requestedId)) throw new InputBlockedError("claude first-run setup persists", CLAUDE_ONBOARDING_HOLD_REASON, holdScreen(paneContent));
             logDelivery(`Auto-resume ${shortId}: Claude Code first-run setup; marked done in ${(await markClaudeOnboarded()).join(", ") || "configs already marked"}, relaunching`);
             try { await tmuxExec(["kill-session", "-t", tmuxSession]); } catch {}
             return false;
@@ -28190,6 +28247,8 @@ async function deliverMessageIntoSession(
       watchForPrompt(startedTmuxTarget, conversationId);
       return true;
     } catch (err) {
+      // A boot slower than discovery's budget leaves the session unlinked, so no heartbeat looks at its pane.
+      if (err instanceof InputBlockedError && err.screen && entry.sessionId) surfaceHeldDialog(`${entry.tmuxSession}:0.0`, entry.sessionId, conversationId, syncService, err.screen);
       if (await settleStartedPaneFailure(conversationId, entry, err) === "retry_same_pane") throw err;
       return false;
     }
@@ -31432,7 +31491,7 @@ async function main(): Promise<void> {
   // routes attached below need; /hook/status answers 503 until its handler
   // registers at the end of boot (setHookStatusSink).
   hookServer = startHookServer();
-  void markClaudeOnboarded().then((files) => files.forEach((f) => log(`Marked Claude Code first-run setup done in ${f}`)), () => {});
+  void markClaudeOnboarded().then((files) => files.forEach((f) => log(`Marked Claude Code's startup screens answered in ${f}`)), () => {});
   // Every echo this daemon uploads names the delivery it settles. Nothing
   // above has awaited since syncService was built, so no upload precedes it.
   syncService.setDeliveryEchoes(deliveryEchoLedger());

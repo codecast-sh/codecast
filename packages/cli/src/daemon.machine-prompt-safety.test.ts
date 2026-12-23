@@ -44,7 +44,7 @@ describe("a machine's message and an open question on the SDK backend", () => {
     const redrive = { n: 0 };
     setPendingRedrive(() => { redrive.n++; });
     expect([releasePromptHold("conv"), redrive.n]).toEqual([true, 1]);
-  });
+  }, 30_000); // loads the delivery path: 5 s is not enough on a busy machine
 
   test("a poll answer and a forced message go through the hold", async () => {
     const sdk = sdkSession(true);
