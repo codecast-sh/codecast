@@ -12,7 +12,7 @@ import { ownerIsToldExpired, permanentNotice, temporaryChipLine, temporaryCompos
 
 const host = (name: string) => name;
 mock.module('react-native', () => ({
-  View: host('View'), Text: host('Text'), Pressable: host('Pressable'), TouchableOpacity: host('TouchableOpacity'), Switch: host('Switch'),
+  View: host('View'), Text: host('Text'), Pressable: host('Pressable'), TouchableOpacity: host('TouchableOpacity'), Switch: host('Switch'), ActivityIndicator: host('ActivityIndicator'),
   StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1 },
 }));
 mock.module('@/components/Themed', () => ({ Text: host('Text') }));
@@ -72,7 +72,7 @@ mock.module('@codecast/web/store/inboxStore', () => {
   (globalThis as any).__tempListeners = listeners;
   const useInboxStore: any = (selector: (s: any) => unknown) =>
     React.useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => selector(state));
-  useInboxStore.getState = () => state;
+  useInboxStore.getState = () => state; useInboxStore.subscribe = (fn: (s: any) => void) => { const l = () => fn(state); listeners.add(l); return () => listeners.delete(l); };
   return { useInboxStore, railRowPlacement: () => ({}) };
 });
 mock.module('@codecast/web/hooks/useTemporarySessions', () => ({
@@ -693,6 +693,21 @@ describe('settings group', () => {
     expect(calls).toEqual([`idle ${4 * 3_600_000}`]);
     TestRenderer.act(() => { expired.props.onPress(); });
     expect(pushed).toEqual(['/recently-expired']);
+  });
+});
+
+describe('settings group, a shorter limit', () => {
+  test('asks before a limit that would expire a running session within the hour, and writes only when it is confirmed', () => {
+    state.temporarySettings = { idle_ms: 4 * 3_600_000 };
+    state.temporarySessions = { [ID]: { _id: ID, phase: 'active', created_at: Date.now() - 3 * 3_600_000 } };
+    state.sessions = { [ID]: { updated_at: Date.now() - 3 * 3_600_000 } };
+    const r = render(<TemporarySessionsGroup />);
+    r.root.findAllByType('NavRow' as never)[0].props.onPress();
+    TestRenderer.act(() => { sheets[0].items[0].onPress(); });
+    expect(calls).toEqual([]);
+    expect(alerts.at(-1)?.buttons?.map((b) => b.text)).toEqual(['Keep 4 hours', 'Shorten the limit']);
+    TestRenderer.act(() => { alerts.at(-1)!.buttons![1].onPress!(); });
+    expect(calls).toEqual([`idle ${15 * 60_000}`]);
   });
 });
 

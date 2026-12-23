@@ -44,24 +44,50 @@ export const MAX_SIGNED_ROWS = 600;
  *  The rows of the page behind the margin are not counted: the signature reads only their id and place. */
 export const MAX_SIGNED_CHARS = 3_000_000;
 
+/** What a window shows from: its oldest row, by id and time. The id says where the row sits among rows of one time; the time is all there
+ *  is to go by when the server no longer holds the row (deleted, or a local id it never had). */
+export type RangeStart = { id: string; timestamp: number };
+/** The most rows read behind the page for a range, and the most text they hold (what the rows say, in characters): the range has a
+ *  budget of its own, so the whole read (the page, the signed rows and the range) stays about two thousand rows and a few megabytes,
+ *  well inside a transaction. A window that reaches further back is told the range was not read. */
+export const MAX_RANGE_ROWS = 1_000;
+export const MAX_RANGE_CHARS = 1_500_000;
+
 /** The newest page of the session (newest first) and its signature; null when more rows lie inside the margin than MAX_SIGNED_ROWS, or
  *  they weigh more than MAX_SIGNED_CHARS. The rows behind the page that lie inside the margin are signed with it (an edit to one of them
- *  is a change the person did not see), so the page the window holds is all it has to show for the signature to match. */
-export async function pressTail(ctx: Pick<QueryCtx, "db">, conversation: Pick<Doc<"conversations">, "_id" | "updated_at">): Promise<{ page: Doc<"messages">[]; hasMoreAbove: boolean; signature: string | null }> {
+ *  is a change the person did not see), so the page the window holds is all it has to show for the signature to match.
+ *  With `from` (the oldest row a window shows) it also returns the rows from there up to the page, newest first, from the same read:
+ *  `range.complete` is false when the budget ended the read before `from`, and the rows are then not given. */
+export async function pressTail(ctx: Pick<QueryCtx, "db">, conversation: Pick<Doc<"conversations">, "_id" | "updated_at">, from?: RangeStart): Promise<{ page: Doc<"messages">[]; hasMoreAbove: boolean; signature: string | null; range?: { rows: Doc<"messages">[]; complete: boolean } }> {
+  const anchorId = from ? ctx.db.normalizeId("messages", from.id) : null;
+  const held = anchorId ? await ctx.db.get(anchorId) : null;
+  // The row's own place, when the server holds it in this session; else its time, and the range takes every row from that time on.
+  const anchor = held && held.conversation_id === conversation._id ? held : null;
   const read: Doc<"messages">[] = [];
   let floor = 0;
   let chars = 0;
+  let rangeChars = 0;
   let tooMany = false;
+  let reached = !from;
+  let cut = false;
   // Newest first, and read as far as the margin goes: no further than the page and one row more (is there more above?) unless the
-  // rows right behind the page are still inside the margin of the newest row.
+  // rows right behind the page are still inside the margin of the newest row, or a range is not reached yet.
   for await (const m of ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversation._id)).order("desc")) {
     if (!read.length) floor = Math.min(m.timestamp, conversation.updated_at ?? m.timestamp) - OLD_ROW_EDIT_MARGIN_MS;
-    else if (read.length > PRESS_PAGE_ROWS && m.timestamp < floor) break;
+    if (!anchor && from && m.timestamp < from.timestamp) reached = true;
+    const signs = read.length <= PRESS_PAGE_ROWS || m.timestamp >= floor;
+    if (!signs && reached) break;
     read.push(m);
+    if (anchor && m._id === anchor._id) reached = true;
     if (m.timestamp >= floor) chars += contentOf(m as never).length;
-    if (read.length > MAX_SIGNED_ROWS || chars > MAX_SIGNED_CHARS) { tooMany = true; break; }
+    if (read.length > PRESS_PAGE_ROWS) rangeChars += contentOf(m as never).length;
+    if (signs && (read.length > MAX_SIGNED_ROWS || chars > MAX_SIGNED_CHARS)) { tooMany = true; cut = !reached; break; }
+    if (!reached && (read.length - PRESS_PAGE_ROWS > MAX_RANGE_ROWS || rangeChars > MAX_RANGE_CHARS)) { cut = true; break; }
   }
   const page = read.slice(0, PRESS_PAGE_ROWS);
   const signed = read.filter((m, i) => i < PRESS_PAGE_ROWS || m.timestamp >= floor);
-  return { page, hasMoreAbove: read.length > PRESS_PAGE_ROWS, signature: tooMany ? null : signRows(read.length ? signed : [], floor) };
+  // The rows behind the page from `from` on (none when `from` is in the page).
+  const at = anchor ? read.findIndex((m) => m._id === anchor._id) : -1;
+  const rows = !from ? [] : anchor ? (at >= PRESS_PAGE_ROWS ? read.slice(PRESS_PAGE_ROWS, at + 1) : []) : read.slice(PRESS_PAGE_ROWS).filter((m) => m.timestamp >= from!.timestamp);
+  return { page, hasMoreAbove: read.length > PRESS_PAGE_ROWS, signature: tooMany ? null : signRows(read.length ? signed : [], floor), ...(from ? { range: { rows: cut ? [] : rows, complete: !cut } } : {}) };
 }

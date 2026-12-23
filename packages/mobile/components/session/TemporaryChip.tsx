@@ -3,7 +3,7 @@
 // down. An ordinary session draws nothing. The chip never truncates (its neighbours in the row shrink instead) and its hit area is
 // 44 points tall.
 import { useRef } from 'react';
-import { Pressable, StyleSheet } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { Text as RNText } from '@/components/Themed';
 import { CHIP_HEIGHT, chipShell, chipQuiet, chipText, CHROME_FONT_CAP, themedStyles, useTheme } from '@/constants/Theme';
@@ -28,10 +28,12 @@ export function TemporaryChip({ conversationId, title, onDeleted }: { conversati
   const expired = phase === 'expired';
   // A Delete now waits for the server: the chip says so and cannot be pressed again (a refusal gives it back).
   const deleting = mark.deleting;
+  // The read Delete now makes before it asks (up to six seconds): the chip is busy with the words it had, and cannot be pressed again.
+  const busy = deleting || !!mark.reviewing;
   const line = mark.line ?? t('Temporary');
   return (
     <Pressable
-      disabled={deleting}
+      disabled={busy}
       onPress={() => showActionSheet(line, [
         { label: t('Keep'), icon: 'check', onPress: () => { void keepSession(t, conversationId); } },
         // The session is already hidden and its rows go when the day ends: Delete now has nothing left to do.
@@ -41,10 +43,10 @@ export function TemporaryChip({ conversationId, title, onDeleted }: { conversati
       hitSlop={{ top: HIT_SLOP, bottom: HIT_SLOP, left: HIT_SLOP, right: HIT_SLOP }}
       accessibilityRole="button"
       accessibilityLabel={deleting ? t('Deleting…') : line}
-      accessibilityState={{ disabled: deleting }}
+      accessibilityState={{ disabled: busy, busy }}
       testID="temporary-chip"
     >
-      <FontAwesome name="clock-o" size={11} color={expired ? Theme.red : Theme.yellow} />
+      {mark.reviewing && !deleting ? <ActivityIndicator size="small" color={expired ? Theme.red : Theme.yellow} style={styles.spinner} testID="temporary-chip-busy" /> : <FontAwesome name="clock-o" size={11} color={expired ? Theme.red : Theme.yellow} />}
       <RNText style={[styles.text, expired && { color: Theme.red }]} maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} ellipsizeMode="clip">{deleting ? t('Deleting…') : mark.chip ?? line}</RNText>
     </Pressable>
   );
@@ -53,5 +55,6 @@ export function TemporaryChip({ conversationId, title, onDeleted }: { conversati
 const styles = themedStyles((Theme) => StyleSheet.create({
   // No maxWidth (the shell caps a chip at 160) and no shrinking: the chip is the one thing in the row that is read whole.
   chip: { ...chipShell, ...chipQuiet(Theme), maxWidth: undefined, flexShrink: 0, minWidth: TEMPORARY_CHIP_HIT_SIZE, justifyContent: 'center' },
+  spinner: { width: 11, height: 11, transform: [{ scale: 0.55 }] },
   text: { ...chipText, color: Theme.textMuted, flexShrink: 0 },
 }));

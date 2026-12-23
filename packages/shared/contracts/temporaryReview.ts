@@ -36,7 +36,8 @@ export function replayKeyOf(m: Row): string {
   return m.message_uuid ? `uuid:${m.message_uuid}` : `exact:${stableJson([m.timestamp, contentOf(m)])}`;
 }
 
-const written = (m: Row) => m._isOptimistic || m._isQueued || m._isLocalQueue || m._isFailed || m._isSettled;
+/** A row the window wrote itself and the server has not echoed (or has failed): not the server's. */
+export const written = (m: Row) => m._isOptimistic || m._isQueued || m._isLocalQueue || m._isFailed || m._isSettled;
 
 /** The rows of the server's newest page that the window does not show with the same content. A row the window dropped as sent twice
  *  (the same uuid, or the same fields) counts as held. A row only the window has (the server no longer holds it, or the window wrote it

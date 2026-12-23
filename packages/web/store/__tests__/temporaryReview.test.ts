@@ -105,12 +105,12 @@ describe("the review before Delete now", () => {
 });
 
 describe("putting the newest page on screen", () => {
-  it("is added to the window when it reaches the page, and replaces it when it does not (a window opened on a message link)", () => {
+  it("is added to the window when the read compared the window with it, and replaces it when it did not (the rows between were never read)", () => {
     useInboxStore.setState({ messages: { [ID]: [m("a", 1), m("b", 2)] } } as any);
-    putNewestPage(ID, read([m("b", 2), m("c", 3)]));
+    putNewestPage(ID, read([m("b", 2), m("c", 3)]), true);
     expect((st().messages[ID] ?? []).map((r: any) => r._id)).toEqual(["a", "b", "c"]);
     useInboxStore.setState({ messages: { [ID]: [m("old", 1)] } } as any);
-    putNewestPage(ID, read([m("x", 50), m("y", 60)], { has_more_above: true }));
+    putNewestPage(ID, read([m("x", 50), m("y", 60)], { has_more_above: true }), false);
     expect((st().messages[ID] ?? []).map((r: any) => r._id)).toEqual(["x", "y"]);
   });
 });

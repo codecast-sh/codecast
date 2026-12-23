@@ -18,6 +18,7 @@ import { useCoarseNow } from "./useCoarseNow";
 import { useT } from "./useI18n";
 import { useSyncCollection } from "./useSyncCollection";
 import { useDeletingIds, useDeletingNow, useGoingAway } from "../store/temporaryDelete";
+import { useReviewingDeleteNow } from "../store/temporaryReview";
 
 export function useSyncTemporarySessions(): void {
   useSyncCollection("temporarySessions", api.sessionDelete.listTemporary, {});
@@ -60,6 +61,8 @@ export type TemporaryMark = {
   expiresAt: number;
   /** A Delete now on this session has no answer yet (waited for or not): its marker says "Deleting…" and cannot be pressed again. */
   deleting: boolean;
+  /** The read Delete now makes before it asks is out: the control that started it is busy (disabled, a spinner), with the words it had. */
+  reviewing: boolean;
 };
 
 /** One session's temporary state for its marker: null for an ordinary session. */
@@ -71,13 +74,14 @@ export function useTemporaryMark(conversationId: string | undefined | null): Tem
   const now = useCoarseNow(30_000);
   // The paint of the press is what an unanswered one leaves unsure: a Keep or a Make temporary since has painted its own state.
   const deleting = useDeletingNow(conversationId) && row?.phase === "expired";
+  const reviewing = useReviewingDeleteNow(conversationId);
   return useMemo(() => {
     // A kept session holds only the stamp of its Keep: it has no marker, no clock and no notice.
     if (!row || row.phase === "kept") return null;
     const expiresAt = temporaryExpiresAt(lastActive, row.created_at, idleMs);
     // A delete with no answer yet states no outcome: no countdown, no "Deleted in".
-    return { row, expiresAt, deleting, line: deleting ? null : temporaryStateLine(t, row, expiresAt, now, idleMs), chip: deleting ? null : temporaryChipLine(t, row, expiresAt, now, idleMs) };
-  }, [row, lastActive, idleMs, now, t, deleting]);
+    return { row, expiresAt, deleting, reviewing, line: deleting ? null : temporaryStateLine(t, row, expiresAt, now, idleMs), chip: deleting ? null : temporaryChipLine(t, row, expiresAt, now, idleMs) };
+  }, [row, lastActive, idleMs, now, t, deleting, reviewing]);
 }
 
 /** What the owner is told about a session the server will not hand over: that it expired (its mark, with the title, when it is deleted

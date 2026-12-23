@@ -12,13 +12,13 @@ import { keepSessionOrThrow, useExpiredOwnerMark, useKeepOnExpiredNote } from '.
 export function SessionUnavailable({ id, failed, email }: { id: string; failed: boolean; email?: string | null }) {
   const Theme = useTheme();
   const { t } = useI18n();
-  const { shown: mark, keeping, keep } = useKeepOnExpiredNote(id, useExpiredOwnerMark(id, failed));
+  const { shown: mark, keeping, refused, keep } = useKeepOnExpiredNote(id, useExpiredOwnerMark(id, failed));
   if (mark) {
     return (
       <View style={styles.wrap} testID="session-expired">
         <Text style={styles.title}>{keeping ? t('Keeping this session') : t('This session expired')}</Text>
         {mark.row.title ? <Text style={styles.detail}>{mark.row.title}</Text> : null}
-        {keeping ? null : <Text style={[styles.detail, { color: Theme.red }]}>{mark.line}</Text>}
+        {keeping ? null : <Text style={[styles.detail, { color: Theme.red }]}>{refused ? t('Not kept') : mark.line}</Text>}
         <Pressable onPress={() => keep(() => keepSessionOrThrow(t, id))} disabled={keeping} style={[styles.keep, keeping ? { opacity: 0.6 } : null]} accessibilityRole="button" accessibilityLabel={keeping ? t('Keeping this session') : t('Keep')} testID="session-expired-keep">
           <Text style={styles.keepText}>{keeping ? t('Keeping…') : t('Keep')}</Text>
         </Pressable>

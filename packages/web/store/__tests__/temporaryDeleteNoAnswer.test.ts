@@ -18,7 +18,7 @@ const { useInboxStore } = await import("../inboxStore");
 const { declareViewNav } = await import("../viewNav");
 const { applyDispatchFailure } = await import("../../lib/dispatchBinding");
 const { makeAppDispatch } = await import("../../lib/hostedKick");
-const { DELETE_NOW_GIVE_UP_MS, NoAnswerError, forgetPresses, setDeleteNowFailureReporter, settleDeleteNowAnswer, settledDeleteNow } = await import("../temporaryDelete");
+const { DELETE_NOW_GIVE_UP_MS, NoAnswerError, forgetPresses, notePress, setDeleteNowFailureReporter, settleDeleteNowAnswer, settledDeleteNow } = await import("../temporaryDelete");
 const { registerReviewWindow } = await import("../temporaryReview");
 
 const ID = "k17temporaryconversationid000000";
@@ -171,6 +171,19 @@ describe("a Delete now with no answer", () => {
     expect(e).not.toBeInstanceOf(NoAnswerError);
     const settled: unknown[] = [];
     settleDeleteNowAnswer({ settleDeleteNow: (_id: string, o: unknown) => { settled.push(o); }, settleAckedLocks: () => {} } as any, ID, { status: "busy" });
+    expect(settled).toEqual([{ status: "busy" }]);
+  });
+});
+
+describe("two presses of one session in flight", () => {
+  // The paint is the press's that still waits: an answer for the first leaves it, and the last answer takes it back.
+  it("a refusal of one press leaves the paint while another is out, and the answer of the last takes it back", () => {
+    forgetPresses(); notePress(ID, "w:1"); notePress(ID, "w:2");
+    const settled: unknown[] = [];
+    const store = { settleDeleteNow: (_id: string, o: unknown) => { settled.push(o); }, settleAckedLocks: () => {}, sessions: {} } as any;
+    settleDeleteNowAnswer(store, ID, { status: "busy" }, undefined, "w:1");
+    expect(settled).toEqual([]);
+    settleDeleteNowAnswer(store, ID, { status: "busy" }, undefined, "w:2");
     expect(settled).toEqual([{ status: "busy" }]);
   });
 });

@@ -4,7 +4,7 @@
 // one) and is offered in both states. Delete now goes through the shared review, since it hides the session at once and its rows go
 // a day later, and is offered while the session counts down. A session that is not temporary draws nothing.
 import { useState } from "react";
-import { Timer } from "lucide-react";
+import { Loader2, Timer } from "lucide-react";
 import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
@@ -45,13 +45,16 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
   // read the same). The session stays on screen until it answers, so the pill says the delete is running and cannot be pressed again,
   // and a refusal is read over the session it is about.
   const running = mark.deleting;
+  // The read Delete now makes before it asks (up to six seconds): the pill is busy with the words it had, not pressable again, and a
+  // screen reader hears it.
+  const busy = running || mark.reviewing;
   const store = useInboxStore.getState;
   return (
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button type="button" disabled={running} className={`${PILL} ${expired ? "text-sol-red" : "text-sol-yellow"}`} data-temporary-pill data-temporary-phase={mark.row.phase} data-temporary-deleting={running ? "" : undefined} title={mark.line ?? undefined}>
-            <Timer className="h-2.5 w-2.5 shrink-0" />
+          <button type="button" disabled={busy} aria-busy={busy} className={`${PILL} ${expired ? "text-sol-red" : "text-sol-yellow"}`} data-temporary-pill data-temporary-phase={mark.row.phase} data-temporary-deleting={running ? "" : undefined} title={mark.line ?? undefined}>
+            {mark.reviewing && !running ? <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" data-temporary-reviewing /> : <Timer className="h-2.5 w-2.5 shrink-0" />}
             <span className="whitespace-nowrap">{running ? t("Deleting…") : mark.chip ?? t("Temporary")}</span>
           </button>
         </DropdownMenuTrigger>

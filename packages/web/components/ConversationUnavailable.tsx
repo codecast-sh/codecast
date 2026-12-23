@@ -22,7 +22,7 @@ import { temporaryErrorText } from "../lib/temporaryErrors";
  *  teaches them nothing about whether the session exists. */
 export function ConversationUnavailable({ id, actionLabel, onAction, failed }: { id?: string | null; actionLabel?: string; onAction?: () => void; failed?: boolean }) {
   const email = useInboxStore((s) => s.currentUser?.email as string | undefined);
-  const { shown: mark, keeping, keep: pressKeep } = useKeepOnExpiredNote(id, useExpiredOwnerMark(id, failed));
+  const { shown: mark, keeping, refused, keep: pressKeep } = useKeepOnExpiredNote(id, useExpiredOwnerMark(id, failed));
   const t = useT();
   if (mark) {
     const keep = () => pressKeep(() => useInboxStore.getState().keepTemporary(id as string).catch((e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); throw e; }));
@@ -31,7 +31,7 @@ export function ConversationUnavailable({ id, actionLabel, onAction, failed }: {
         <div className="text-center max-w-sm px-4">
           <div className="text-sm text-sol-text">{keeping ? t("Keeping this session") : t("This session expired")}</div>
           {mark.row.title && <p className="mt-1 text-xs text-sol-text-muted break-words">{mark.row.title}</p>}
-          {!keeping && <p className="mt-1 text-xs text-sol-red">{mark.line}</p>}
+          {!keeping && <p className="mt-1 text-xs text-sol-red">{refused ? t("Not kept") : mark.line}</p>}
           <div className="mt-4 flex items-center justify-center gap-2">
             <button onClick={keep} disabled={keeping} className="px-3 py-1 rounded border border-sol-border text-xs text-sol-text hover:bg-sol-bg-alt transition-colors disabled:opacity-60" data-conversation-expired-keep>
               {keeping ? t("Keeping…") : t("Keep")}

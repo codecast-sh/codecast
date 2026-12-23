@@ -236,7 +236,9 @@ export const deleteTemporaryNow = mutation({
 // nothing has moved since this read.
 export const readForPress = query({
   // `nonce` is random for every read: the answer is never one a client already holds (and its clock reading is never an old one).
-  args: { conversation_id: v.string(), share_token: v.optional(v.string()), nonce: v.optional(v.string()) },
+  // `from` is the oldest row the window shows (its id and time): the answer then also holds the rows from there up to the page, so the
+  // window can be compared with the server along its whole length (lib/temporaryTail pressTail). A client that sends none gets none.
+  args: { conversation_id: v.string(), share_token: v.optional(v.string()), nonce: v.optional(v.string()), from: v.optional(v.object({ id: v.string(), timestamp: v.number() })) },
   handler: async (ctx, args) => {
     const authUserId = await getAuthUserId(ctx);
     const id = ctx.db.normalizeId("conversations", args.conversation_id);
@@ -244,9 +246,10 @@ export const readForPress = query({
     if (!conversation) return null;
     const accessLevel = await checkConversationAccess(ctx, authUserId, conversation, args.share_token);
     if (accessLevel === "denied") return null;
-    const { page, hasMoreAbove, signature } = await pressTail(ctx, conversation);
+    const { page, hasMoreAbove, signature, range } = await pressTail(ctx, conversation, args.from);
     return {
       page: sanitizeConvexObjectKeys((await attachSenderIdentities(ctx, conversation, [...page].reverse(), accessLevel))),
+      ...(range ? { range: { rows: sanitizeConvexObjectKeys([...range.rows].reverse()), complete: range.complete, from: args.from!.timestamp } } : {}),
       has_more_above: hasMoreAbove,
       message_count: conversation.message_count ?? 0,
       transcript_revision: conversation.transcript_revision ?? 0,

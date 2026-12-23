@@ -61,6 +61,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/temporarySlice.ts:tailRefetchers": "window",
   "store/temporaryReview.ts:windows": "window",
   "store/temporaryReview.ts:inFlight": "transient",
+  "store/temporaryReview.ts:watchers": "transient",
   "store/temporaryDelete.ts:awaited": "transient",
   "store/temporaryDelete.ts:pressed": "transient",
   "store/temporaryDelete.ts:going": "transient",

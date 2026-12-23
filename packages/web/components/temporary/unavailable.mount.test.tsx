@@ -85,6 +85,25 @@ describe("a link to a session that expired", () => {
     await m.unmount();
   });
 
+  // A Keep that could not be sent is queued, not answered: the note holds past the time a sent Keep gets, and when the answer is a
+  // refusal (the session comes back in the owner's list) it is the expired note again, and says the session was not kept.
+  test("a Keep that is queued keeps saying so until it is answered, and a refusal says it was not kept", async () => {
+    const { DispatchHeldError } = await import("@platform/engine");
+    st()._setDispatch(async (action: string, args: any[]) => { calls.push({ action, args }); throw new DispatchHeldError(action); }, { owner });
+    useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any);
+    const m = await mount(<ConversationUnavailable id={ID} actionLabel="Back to inbox" onAction={() => {}} />);
+    await act(async () => (m.container.querySelector("[data-conversation-expired-keep]") as HTMLElement).click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(m.container.textContent).toContain("Keeping this session");
+    expect(m.container.textContent).not.toContain("isn't available");
+    // The server refused it later: the row is back in the list.
+    await act(async () => { useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any); });
+    expect(m.container.textContent).toContain("This session expired");
+    expect(m.container.textContent).toContain("Not kept");
+    expect((m.container.querySelector("[data-conversation-expired-keep]") as HTMLButtonElement).disabled).toBe(false);
+    await m.unmount();
+  });
+
   // The page is one mounted note, asked for another session after the first (the address changes under it): what A's Keep pressed is A's.
   test("the Keeping note belongs to the session it was pressed on, not to the next one the page is asked for", async () => {
     const C = "k17temporaryconversationid00000c";

@@ -1,29 +1,32 @@
 // A random search over Delete now alone. A window reads the end of the session once for its press (store/temporaryReview: the newest
-// page, with the count, the transcript revision and the server's signature), compares that page with the rows it shows, and sends the
-// press that names those three values, while the session changes under it: messages dated ahead by a fast clock (so the live tail never
+// page, with the count, the transcript revision and the server's signature, and the rows from the oldest row the window shows up to that
+// page), compares them with the rows it shows (store/temporaryReview judgeRead), and sends the press that names those three values, while
+// the session changes under it: messages dated ahead by a fast clock (so the live tail never
 // brings what lands below the newest row), edits that keep their length, add an image or a thinking block, rows deleted by uuid, edits
 // to rows far behind the head, a count repaired in place, bursts of rows, reads whose answer arrives after more writes landed, and
 // presses that arrive late and in any order. After every Delete now the server accepted, the oracle looks at the session as it was then:
-// every row the server held had been on screen with that content when the window made the press (the newest page; the rows behind it are the revision's and the count's),
-// and the count and the revision the press named were the session's own.
+// every row the server held from the oldest row the window showed (or the start of the newest page, when that is older) up had been on
+// screen with that content when the window made the press, however many rows that is (some windows hold more than a page, some hold
+// rows loaded long ago, some lack rows that landed behind the newest 200), and the count and the revision the press named were the
+// session's own.
 //
 // The oracle never trusts the review: it compares what the window showed (read from the real store, apart from the review's read) with
 // the rows the server has at the accept. To see the search find something, take out the review's comparison (store/temporaryReview:
-// `unseenRows`), or one of the three values from `messagesSame` (lib/temporaryPress); a search that cannot fail proves nothing.
+// `judgeRead`'s range lines), or one of the three values from `messagesSame` (lib/temporaryPress); a search that cannot fail proves nothing.
 // Run: cd packages/convex && bun test convex/temporarySessions.review.generated.test.ts
 import { afterAll, describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
-import { contentOf, unseenRows } from "@codecast/shared/contracts/temporaryReview";
-import { putNewestPage } from "../../web/store/temporaryReview";
+import { contentOf, written } from "@codecast/shared/contracts/temporaryReview";
+import { judgeRead, putNewestPage } from "../../web/store/temporaryReview";
 import { useInboxStore } from "../../web/store/inboxStore";
 import { MAX_SIGNED_ROWS, PRESS_PAGE_ROWS } from "./lib/temporaryTail";
 import { convOf, setup, temporary } from "./temporarySessions.testkit";
 
 const RUNS = Number(process.env.REVIEW_RUNS ?? 2000);
-const stats = { runs: 0, accepted: 0, refused: 0, loaded: 0, burstRefused: 0, late: 0, ahead: 0, edits: 0, deletes: 0, wide: 0 };
+const stats = { runs: 0, loadedAll: 0, replaced: 0, added: 0, beyondPage: 0, accepted: 0, refused: 0, loaded: 0, burstRefused: 0, late: 0, ahead: 0, edits: 0, deletes: 0, wide: 0 };
 const rng = (seed: number) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 
-type Press = { window: string; seq: number; rev: number | null; messages: number; transcript: number; tail: string; shown: Record<string, string> };
+type Press = { window: string; seq: number; rev: number | null; messages: number; transcript: number; tail: string; shown: Record<string, string>; oldest: string | null; oldestAt: number | null };
 
 async function run(seed: number) {
   const rand = rng(seed * 7919);
@@ -35,6 +38,8 @@ async function run(seed: number) {
   // Some wide sessions hold rows behind the page that are still signed (a few more than a page), and some more than a press signs.
   const wideRows = seed % 80 === 0 ? MAX_SIGNED_ROWS + 10 : 210;
   if (wide) stats.wide++;
+  // Some sessions hold more rows than a page, spaced apart, so the window can show rows behind the newest page.
+  const big = !wide && seed % 4 === 0;
   const query = (fn: any, args: any) => w.as(w.me).query(fn, { conversation_id: cid, ...args });
   const send = (p: Press) => { const { shown, ...press } = p; return w.as(w.me).mutation(api.dispatch.dispatch, { action: "deleteTemporaryNow", args: [cid], result: { press } } as any) as Promise<any>; };
   const all = () => w.t.run((ctx: any) => ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).collect()) as Promise<any[]>;
@@ -52,8 +57,10 @@ async function run(seed: number) {
   const add = async () => { const id = `m${++n}`; await say(id, "x".repeat(1 + Math.floor(rand() * 4))); live.push(id); };
   const rowOf = async (uuid: string) => (await all()).find((m: any) => m.message_uuid === uuid);
   async function write() {
-    const what = pick(["add", "add", "add", "edit", "editSame", "image", "thinking", "drop", "old", "recount", "burst"] as const);
+    const what = pick(["add", "add", "add", "edit", "editSame", "image", "thinking", "drop", "old", "recount", "burst", "behind", "behind"] as const);
     if (what === "add" || !live.length) return add();
+    // A late row dated at (or just after) the time of one already there: it lands behind the newest page when the session is long, and beside rows of its own time.
+    if (what === "behind") { const id = `m${++n}`; const at = (await rowOf(pick(live)))?.timestamp ?? clock; await say(id, "late", { timestamp: at }); live.push(id); return; }
     if (what === "burst") { for (let i = 0; i < 1 + Math.floor(rand() * 4); i++) await add(); return; }
     if (what === "drop") { stats.deletes++; const id = live.splice(Math.floor(rand() * live.length), 1)[0]; return w.as(w.me).mutation(api.messages.deleteMessagesByUuid, { conversation_id: conv, message_uuids: [id] } as any); }
     if (what === "recount") return w.t.run(async (ctx: any) => ctx.db.patch(conv, { message_count: ((await ctx.db.get(conv))?.message_count ?? 0) + (rand() < 0.5 ? 1 : -1) }));
@@ -87,10 +94,19 @@ async function run(seed: number) {
     const res: any = await query(api.conversations.listMessagesTail, { after_timestamp: anchor });
     if (res) useInboxStore.getState().applyTailMessages(cid, anchor, res.messages ?? [], res.last_timestamp ?? null);
   });
+  // A window that loaded everything the server holds (a person who paged up), or the rows a long visit kept.
+  const loadAll = () => inWindow(async () => {
+    const res: any = await query(api.conversations.listMessages, { paginationOpts: { numItems: 1000, cursor: null } });
+    const rowsAll = [...(res?.page ?? [])].reverse();
+    useInboxStore.getState().setMessages(cid, rowsAll, { hasMoreAbove: !res?.isDone, initialized: true });
+    anchor = rowsAll.length ? rowsAll[rowsAll.length - 1].timestamp - 1 : 0;
+    stats.loadedAll++;
+  });
   const sync = async () => { if (!msgs.length) await snapshot(); else await tail(); };
   const said = (rows: readonly any[]) => Object.fromEntries(rows.map((m) => [String(m._id), contentOf(m)]));
 
-  for (let i = 0; i < 3 + Math.floor(rand() * 4); i++) await add();
+  for (let i = 0; i < (big ? 215 + Math.floor(rand() * 60) : 3 + Math.floor(rand() * 4)); i++) { if (big) { const id = `m${++n}`; await w.t.run((ctx: any) => ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: "x", timestamp: (clock += 1000), message_uuid: id })); live.push(id); } else await add(); }
+  if (big) await w.t.run(async (ctx: any) => ctx.db.patch(conv, { message_count: n, updated_at: clock }));
   if (wide) {
     // More rows inside two minutes than a page holds, written the way a burst is, some of them edited later.
     await w.t.run(async (ctx: any) => { for (let i = 0; i < wideRows; i++) await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: `w${i}`, timestamp: clock + i, message_uuid: `w${i}` }); await ctx.db.patch(conv, { message_count: (await ctx.db.get(conv)).message_count + 210, updated_at: clock + 210 }); });
@@ -104,7 +120,12 @@ async function run(seed: number) {
   const deliver = async (p: Press) => {
     const before = await convOf(w.t, conv);
     // The newest page is what the window must have seen; older rows are held by the revision (an edit) and the count (a delete).
-    const held = (await all()).sort((a, b) => b.timestamp - a.timestamp || (String(a._id) < String(b._id) ? 1 : -1)).slice(0, PRESS_PAGE_ROWS);
+    // Every row from the oldest the window showed (or the start of the newest page, if older) up: the whole loaded range.
+    const order = (await all()).sort((a, b) => a.timestamp - b.timestamp || a._creationTime - b._creationTime);
+    let startAt = order.findIndex((m) => String(m._id) === p.oldest);
+    if (startAt < 0) startAt = order.findIndex((m) => m.timestamp >= (p.oldestAt ?? Infinity)); // the row is gone: its time
+    if (startAt < 0) startAt = order.length;
+    const held = order.slice(Math.max(0, Math.min(startAt, order.length - PRESS_PAGE_ROWS)));
     const answer = await send(p);
     if (answer.status !== "expired" || answer.replay) { stats.refused++; if (answer.burst) stats.burstRefused++; return; }
     stats.accepted++;
@@ -121,13 +142,18 @@ async function run(seed: number) {
     if (roll < 0.35) { await write(); continue; }
     if (roll < 0.5) { await sync(); continue; }
     if (roll < 0.55) { await snapshot(); continue; }
-    if (roll < 0.85) {
+    if (roll < 0.6) { await loadAll(); continue; }
+    if (roll < 0.88) {
       // The review: one read, then (a late answer) more writes and syncs may land before the window compares it.
-      const read: any = await query(api.sessionDelete.readForPress, {});
+      const first = msgs.find((m) => !written(m));
+      const read: any = await query(api.sessionDelete.readForPress, first ? { from: { id: String(first._id), timestamp: first.timestamp } } : {});
+      const oldest = first ? { id: String(first._id), at: first.timestamp } : null;
       if (rand() < 0.4) { stats.late++; for (let i = 0; i < 1 + Math.floor(rand() * 3); i++) { if (rand() < 0.6) await write(); else await sync(); } }
-      if (unseenRows(msgs, read.page).length) { stats.loaded++; await inWindow(async () => putNewestPage(cid, read)); continue; }
+      const verdict = judgeRead(msgs, read);
+      if (verdict !== "same") { stats.loaded++; stats[verdict === "add" ? "added" : "replaced"]++; await inWindow(async () => putNewestPage(cid, read, verdict === "add")); continue; }
+      if (oldest && read.page.length && oldest.at < read.page[0].timestamp) stats.beyondPage++;
       if (read.tail_signature === null) { stats.burstRefused++; continue; }
-      pending.push({ window: `w${seed}`, seq: ++seq, rev: (await w.t.run((ctx: any) => ctx.db.query("temporary_sessions").first()))?.rev ?? 1, messages: read.message_count, transcript: read.transcript_revision, tail: read.tail_signature, at: Date.now(), shown: said(msgs.filter((m) => !m._isOptimistic)) });
+      pending.push({ window: `w${seed}`, seq: ++seq, rev: (await w.t.run((ctx: any) => ctx.db.query("temporary_sessions").first()))?.rev ?? 1, messages: read.message_count, transcript: read.transcript_revision, tail: read.tail_signature, at: Date.now(), shown: said(msgs.filter((m) => !m._isOptimistic)), oldest: oldest?.id ?? null, oldestAt: oldest?.at ?? null });
       if (rand() < 0.5) await deliver(pending.splice(Math.floor(rand() * pending.length), 1)[0]);
       continue;
     }
@@ -150,6 +176,11 @@ afterAll(() => {
     expect(stats.ahead).toBeGreaterThan(300);
     expect(stats.edits).toBeGreaterThan(300);
     expect(stats.burstRefused).toBeGreaterThan(0);
+    // Windows that show more than a page, and reads that replaced or added to a window.
+    expect(stats.loadedAll).toBeGreaterThan(100);
+    expect(stats.beyondPage).toBeGreaterThan(50);
+    expect(stats.replaced).toBeGreaterThan(15);
+    expect(stats.added).toBeGreaterThan(50);
   }
 });
 

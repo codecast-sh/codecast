@@ -147,3 +147,32 @@ describe("Delete now from the pill", () => {
     await m.unmount();
   });
 });
+
+describe("the pill while Delete now reads the end of the session", () => {
+  // The read takes up to six seconds, and nothing showed meanwhile. The pill itself is busy: disabled, its own spinner in the icon's place,
+  // the words it had, announced to a screen reader, and a second press does nothing.
+  test("is disabled and busy with the words it had, asks once however often it is pressed, and is back when the read comes", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>((r) => { release = r; });
+    let reads = 0;
+    off.push(registerReviewWindow(ID, { read: async () => { reads++; await hold; return { page: [], has_more_above: false, message_count: 4, transcript_revision: 0, tail_signature: "4.sig" } as any; }, shown: () => [], put: () => {} }));
+    const m = await mount(<TemporaryPill conversationId={ID} title="Rename photos" messages={4} />);
+    const pill = () => m.q("[data-temporary-pill]") as HTMLButtonElement;
+    const words = pill().textContent;
+    await act(async () => { pill().dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await act(async () => item("Delete now")!.click());
+    expect(pill().disabled).toBe(true);
+    expect(pill().getAttribute("aria-busy")).toBe("true");
+    expect(pill().textContent).toBe(words);
+    expect(m.q("[data-temporary-reviewing]")).not.toBeNull();
+    await act(async () => { pill().click(); pill().dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect(reads).toBe(1);
+    await act(async () => { release(); });
+    await tick();
+    expect(reads).toBe(1);
+    expect(pill().disabled).toBe(false);
+    expect(pill().getAttribute("aria-busy")).toBe("false");
+    expect(m.q("[data-temporary-reviewing]")).toBeNull();
+    await m.unmount();
+  });
+});

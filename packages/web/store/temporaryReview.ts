@@ -1,13 +1,18 @@
 // What Delete now does before it asks, one function for the web pill and the phone's sheet. It reads the end of the session from the
-// server once (sessionDelete.readForPress: the newest page, and from the same transaction the count, the revision and a signature the
-// server computed over its own rows), and then:
-//   - every row of that page is on screen with the same content: the dialog opens, and its press names exactly those three values;
-//   - some row is not on screen or differs: the rows are put on screen, no dialog opens, and the person is told to look and press again;
+// server once (sessionDelete.readForPress: the newest page, the rows from the oldest row the window shows up to that page, and from the
+// same transaction the count, the revision and a signature the server computed over its own rows), and then:
+//   - every row of the range and the page is on screen with the same content: the dialog opens, and its press names exactly those
+//     three values;
+//   - some row is not on screen or differs: the rows are put on screen, no dialog opens, and the person is told to look and press again.
+//     The page is added to the window when the whole range matched (nothing can lie between them), and REPLACES it otherwise, with
+//     the older rows behind "load older": rows added across a gap would say nothing is missing. The same when the range was not read
+//     (the window reaches further back than the read's budget, or the server is older than the field);
 //   - there is no answer (offline, an error, a few seconds of nothing): nothing opens, and the person is told it needs a connection.
 // The window computes nothing and keeps no tally: what it names is what the server told it, and the delete compares that with the
 // server's own rows in the same transaction (convex sessionDelete.deleteTemporaryNow). A row only the window has (the server no longer
 // holds it, or the window wrote it and the server has not echoed it) is not a reason to refuse.
-import { unseenRows } from "@codecast/shared/contracts/temporaryReview";
+import { useSyncExternalStore } from "react";
+import { unseenRows, written } from "@codecast/shared/contracts/temporaryReview";
 import { tActive } from "@codecast/shared/i18n";
 import type { Message } from "../hooks/useConversationMessages";
 import { useInboxStore } from "./inboxStore";
@@ -15,18 +20,22 @@ import { holdDeleteWitness } from "./temporarySlice";
 import { burstWords, stampOf, type ReadStamp } from "./temporaryDelete";
 
 /** The server's answer to the read (sessionDelete.readForPress). */
-export type ReviewRead = { page: Message[]; has_more_above: boolean; message_count: number; transcript_revision: number; tail_signature: string | null; server_now?: number };
+export type ReviewRead = { page: Message[]; range?: { rows: Message[]; complete: boolean; from: number }; has_more_above: boolean; message_count: number; transcript_revision: number; tail_signature: string | null; server_now?: number };
 export type ReviewWitness = { messages: number; transcript: number; tail: string; stamp?: ReadStamp };
 
 /** What the hook that feeds a session's messages offers the review while it is mounted: the read, the rows the screen shows (the
  *  window opened on a message link shows another window than the store's), and how to bring the newest page to the screen. */
-export type ReviewWindow = { read: () => Promise<ReviewRead | null>; shown: () => readonly Message[]; put: (read: ReviewRead) => void; connected?: () => boolean };
+export type ReviewWindow = { read: () => Promise<ReviewRead | null>; shown: () => readonly Message[]; put: (read: ReviewRead, add: boolean) => void; connected?: () => boolean };
 
 // Every window mounted for a session (the same conversation can be on screen twice: a tab and a split, the phone's two screens). The
 // last one mounted is asked, and a window that goes leaves the one before it.
 const windows = new Map<string, ReviewWindow[]>();
 const lastWindow = (id: string): ReviewWindow | undefined => windows.get(id)?.at(-1);
 const inFlight = new Map<string, Promise<DeleteReview>>();
+const watchers = new Set<() => void>();
+const watch = (fn: () => void) => { watchers.add(fn); return () => { watchers.delete(fn); }; };
+/** Whether the review of a session's end is out (up to REVIEW_TIMEOUT_MS): the control that started it is busy until it comes back. */
+export const useReviewingDeleteNow = (id: string | null | undefined): boolean => useSyncExternalStore(watch, () => !!id && inFlight.has(id), () => false);
 
 /** How long the read may take before the person is told there is no connection. */
 export const REVIEW_TIMEOUT_MS = 6_000;
@@ -45,14 +54,25 @@ export function registerReviewWindow(id: string, window: ReviewWindow): () => vo
   };
 }
 
-/** The newest page, brought to the screen of the store's window: added to it when it reaches the page, and in its place when it does
- *  not (a window opened on a message link ends before the page begins, and rows added to it would leave a hole). */
-export function putNewestPage(id: string, read: ReviewRead): void {
+/** The newest page, brought to the screen of the store's window: added to it when `add` says nothing lies between them (the read compared
+ *  every row from the window's oldest to the page), and in its place when it does not. */
+export function putNewestPage(id: string, read: ReviewRead, add: boolean): void {
   const state = useInboxStore.getState();
-  const held = state.messages[id] ?? [];
-  const oldest = read.page[0]?.timestamp ?? Infinity;
-  if (held.length && held[held.length - 1].timestamp >= oldest) state.mergeMessages(id, read.page, "append");
+  if (add) state.mergeMessages(id, read.page, "append");
   else state.setMessages(id, read.page, { hasMoreAbove: read.has_more_above, initialized: true });
+}
+
+/** What the window does with the read: nothing ("same": the dialog may open), the page is added ("add") or the page takes the window's
+ *  place ("replace"). The read compared the window from the time it was asked from (`range.from`, when the range was read whole) and
+ *  from the page on: a row the window shows older than that was not compared (an older server sent no range, the read's budget ended
+ *  before the window's oldest row, or rows were loaded behind the window's oldest row while the read was out), so the window is
+ *  replaced. Rows only the window has are not looked at (unseenRows). */
+export function judgeRead(shown: readonly Message[], read: ReviewRead): "same" | "add" | "replace" {
+  if (!read.page.length) return "same";
+  const covered = Math.min(read.range?.complete ? read.range.from : Infinity, read.page[0].timestamp);
+  if (shown.some((m) => !written(m) && m.timestamp < covered)) return "replace";
+  if (read.range && unseenRows(shown, read.range.rows).length) return "replace";
+  return unseenRows(shown, read.page).length ? "add" : "same";
 }
 
 export type DeleteReview =
@@ -65,8 +85,9 @@ export type DeleteReview =
 export function reviewDeleteNow(id: string): Promise<DeleteReview> {
   const running = inFlight.get(id);
   if (running) return running;
-  const run = review(id).finally(() => { inFlight.delete(id); });
+  const run = review(id).finally(() => { inFlight.delete(id); watchers.forEach((w) => w()); });
   inFlight.set(id, run);
+  watchers.forEach((w) => w());
   return run;
 }
 
@@ -84,7 +105,8 @@ async function review(id: string): Promise<DeleteReview> {
   }
   if (!read || !Array.isArray(read.page) || typeof read.message_count !== "number" || typeof read.transcript_revision !== "number") return { status: "offline" };
   // Rows the screen does not show, or shows differently: put on screen, and the person looks before pressing again.
-  if (unseenRows(window.shown(), read.page).length) { window.put(read); return { status: "loaded" }; }
+  const verdict = judgeRead(window.shown(), read);
+  if (verdict !== "same") { window.put(read, verdict === "add"); return { status: "loaded" }; }
   if (read.tail_signature === null) return { status: "burst" };
   // The reading of the server's clock the answer carries, taken the moment it arrived: the press names its own time as this plus what
   // passes in the window until it is made (store/temporaryDelete ReadStamp). An answer without one (an older server) leaves the press
