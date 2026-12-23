@@ -119,12 +119,27 @@ export interface DoctorReport {
 }
 
 const HEARTBEAT_FRESH_MS = 2 * 60 * 1000; // event-loop monitor ticks every 30s
-const MAPPING_TIMEOUT_MS = 45_000;
+const MAPPING_SLOW_MS = 45_000;
+// Wait well past slow before calling sync broken. A run that left at 45s on an
+// overloaded Mac reported a dead write path, then the daemon created the
+// conversation 13s later, after cleanup, and it stayed in the inbox.
+const MAPPING_TIMEOUT_MS = 3 * 60_000;
 const BOOTSTRAP_TIMEOUT_MS = 30_000;
 const ROUNDTRIP_TIMEOUT_MS = 90_000;
 const POLL_MS = 750;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** The verdict on the first leg: a transcript written, its conversation created or not. */
+export function conversationCheck(conversationId: string | undefined, elapsedMs: number): DoctorCheck {
+  if (!conversationId) {
+    return { name: "conversation", status: "fail", detail: `transcript written but no conversation after ${Math.round(elapsedMs / 1000)}s — JSONL watcher or Convex write path is down (CLI → server sync broken)` };
+  }
+  const created = `created ${fmt.id(conversationId.slice(0, 12))}… (watcher → Convex)`;
+  return elapsedMs > MAPPING_SLOW_MS
+    ? { name: "conversation", status: "warn", detail: `${created}, but slowly: sync works and is behind — see [SLOW-CREATE] in daemon.log for the step that held it`, elapsedMs }
+    : { name: "conversation", status: "pass", detail: created, elapsedMs };
+}
 
 // ── the stand-in agent ────────────────────────────────────────────────────────
 // Constant source, parameterized entirely via argv, written into the scratch
@@ -823,16 +838,12 @@ async function runE2E(
       if (!fs.existsSync(jsonlPath)) {
         record({ name: "conversation", status: "fail", detail: `stub never wrote its transcript (${jsonlPath}) — check the pane: tmux attach -t ${tmuxName}` });
       } else {
-        record({
-          name: "conversation",
-          status: "fail",
-          detail: `transcript written but no conversation after ${MAPPING_TIMEOUT_MS / 1000}s — JSONL watcher or Convex write path is down (CLI → server sync broken)`,
-        });
+        record(conversationCheck(undefined, Date.now() - legStart));
         printEvidence(deps, sessionId, conversationId, startedAt, say, evidence);
       }
       return;
     }
-    record({ name: "conversation", status: "pass", detail: `created ${fmt.id(conversationId.slice(0, 12))}… (watcher → Convex)`, elapsedMs: Date.now() - legStart });
+    record(conversationCheck(conversationId, Date.now() - legStart));
 
     // Leg 2: bootstrap content is readable back from the server.
     legStart = Date.now();
