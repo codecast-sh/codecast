@@ -36,7 +36,6 @@ export function DecisionSource({ decision }: { decision: SourceDecision }) {
   const gap = origin && steps.length ? originGap(origin, steps) : null;
   const p = flow?.place ?? null;
   const next = p ? stepNext(p) : null;
-  const tone: Record<string, string> = { done: Theme.green, failed: Theme.red, live: Theme.cyan, waiting: Theme.orange, next: Theme.border };
   // The web's own address for the thing, mapped to its native screen (the phone never opens a web page).
   const routeOf = (s: DecisionOriginStep) => s.open ? mobileRouteForUrl(s.open.kind === 'session' ? `/conversation/${s.open.id}${s.open.message_id ? `#msg-${s.open.message_id}` : ''}` : s.open.kind === 'call' ? `/calls/${s.open.id}` : `/tasks/${s.open.id}`) : null;
   return (
@@ -73,9 +72,13 @@ export function DecisionSource({ decision }: { decision: SourceDecision }) {
       {flow ? (
         <>
           <Text style={[styles.head, { color: Theme.text, marginTop: steps.length ? 18 : 0 }]}>Where it is now</Text>
-          <Text style={[styles.now, { color: Theme.text }]}>{p ? p.label : flow.standing}</Text>
-          {p ? <Text style={[styles.state, { color: tone[p.state === 'next' ? 'done' : p.state] }]}>{decision.status === 'pending' && p.state === 'waiting' ? 'waiting on this answer' : flow.standing}</Text> : null}
-          {p ? <Text style={[styles.by, { color: Theme.textMuted0 }]}>{`step ${p.step} of the ${flow.name} flow`}</Text> : null}
+          {/* The strip under it says which flow and how the run stands; here, only the card's own step. */}
+          {p ? <Text style={[styles.now, { color: Theme.text }]}>{p.label}</Text> : null}
+          {p ? (
+            <Text style={[styles.state, { color: Theme.textMuted0 }]}>
+              {`step ${p.step}`}{decision.status === 'pending' && p.state === 'waiting' ? <Text style={{ color: Theme.orange }}> · waiting on this answer</Text> : null}
+            </Text>
+          ) : null}
           <FlowContextOf run={flow.run} focus={{ decisionId: decision._id, nodeId: decision.gate_node_id }} style={styles.track} />
           {next && p ? (
             <View style={styles.next}>

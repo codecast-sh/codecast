@@ -472,3 +472,93 @@ test("a task a person filed with only a title names them, asked by a flow's stat
     }
   });
 });
+
+test("a nudge typed in a worker, a station or before the task never stands in for what the person asked", async () => {
+  const ASK = "Make the annual plan 20% off and ask me before it ships.";
+  for (const nudge of ["continue", "go ahead"]) {
+    const [o] = await originsOf([5_000], async (ctx, ana, session) => {
+      const lead = await session("Lead");
+      await says(ctx, ana, lead, ASK, (await startOf(ctx, lead)) - 1_000);
+      const worker = await session("Worker", { spawned_by_conversation_id: lead }), t0 = await startOf(ctx, worker);
+      await program(ctx, worker, "Change the copy.", t0 + 1);
+      await says(ctx, ana, worker, nudge, t0 + 1_000);
+      return worker;
+    });
+    expect(o.raw).toMatchObject({ kind: "message", text: ASK, conversation_title: "Lead" });
+  }
+  const { t, ana } = await seed();
+  await t.run(async (ctx: any) => {
+    const { decisionOrigin } = await import("./lib/decisionOrigin");
+    const run = await ctx.db.insert("workflow_runs", { user_id: ana, status: "running", node_statuses: [], created_at: 1, updated_at: 1 } as any);
+    const filed = (source: string, description: string | undefined, extra = {}) => ctx.db.insert("tasks", { user_id: ana, title: "Annual discount", short_id: "ct-1", status: "open", source, description, created_at: 1, updated_at: 1, workspace: `user:${String(ana)}`, ...extra } as any);
+    const station = await ctx.db.insert("conversations", conv(ana, "sess-st", "Station", 1, { workflow_run_id: run }) as any), t0 = await startOf(ctx, station);
+    await says(ctx, ana, station, "continue", t0 + 1_000);
+    const card = async (task_id: any, conversation_id = station, at = t0 + 5_000): Promise<any> => decisionOrigin(ctx, { task_id, conversation_id, created_at: at }, ana);
+    expect((await card(await filed("human", "Make the annual plan 20% off."))).raw).toMatchObject({ kind: "task", text: "Make the annual plan 20% off." });
+    // A title alone is still what she asked for; an agent's write-up is not, so there her "continue" is all a person said.
+    const titled = await card(await filed("human", undefined));
+    expect(titled.raw).toBeNull();
+    expect(originSteps(titled).find((s) => s.lead)).toMatchObject({ kind: "task", by: "Ana" });
+    expect((await card(await filed("agent", "The sweep's write-up."))).raw).toMatchObject({ kind: "message", text: "continue" });
+
+    const mine = await ctx.db.insert("conversations", conv(ana, "sess-mn", "Mine", 1) as any), m0 = await startOf(ctx, mine);
+    await says(ctx, ana, mine, "continue", m0 - 1_000);
+    const task = await filed("agent", "Filed text", { created_from_conversation: mine }), at = (await startOf(ctx, task)) + 1;
+    await says(ctx, ana, mine, "Do the pricing task with 20% off.", at);
+    expect((await card(task, mine, at + 5_000)).raw).toMatchObject({ kind: "message", text: "Do the pricing task with 20% off." });
+  });
+});
+
+test("cards that followed different words of one lead each keep their own, read in any order", async () => {
+  const { t, ana } = await seed();
+  await t.run(async (ctx: any) => {
+    const { decisionOrigin, newOriginMemo } = await import("./lib/decisionOrigin");
+    const lead = await ctx.db.insert("conversations", conv(ana, "sess-l", "Lead", 1) as any);
+    const cards: { conversation_id: any; created_at: number; text: string }[] = [];
+    for (const text of ["ASK A", "ASK B", "ASK C"]) {
+      await new Promise((r) => setTimeout(r, 15));
+      await says(ctx, ana, lead, text, Date.now());
+      await new Promise((r) => setTimeout(r, 15));
+      const w = await ctx.db.insert("conversations", conv(ana, `sess-${text}`, text, 1, { spawned_by_conversation_id: lead }) as any);
+      cards.push({ conversation_id: w, created_at: (await startOf(ctx, w)) + 60_000, text });
+    }
+    for (const order of [[0, 1, 2], [2, 1, 0], [1, 2, 0]]) {
+      const memo = newOriginMemo();
+      for (const i of order) expect(((await decisionOrigin(ctx, cards[i], ana, memo)).raw as any).text).toBe(cards[i].text);
+    }
+  });
+});
+
+// Convex refuses a query past 4,096 db calls, and the prefetch of open cards (getWithDocMany) reads up to 200 at once.
+test("200 open cards from flow stations under a deep chain of leads stay well under the read cap", async () => {
+  const { t, ana } = await seed();
+  const CARDS = 200, CAP = 4_096, DEPTH = 5;
+  const ids = await t.run(async (ctx: any) => {
+    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Lead", prompt: "Check", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
+    let lead: any;
+    for (let d = 0; d < DEPTH; d++) {
+      lead = await ctx.db.insert("conversations", conv(ana, `sess-lead${d}`, `Lead ${d}`, 1, d ? { spawned_by_conversation_id: lead } : { agent_task_id: trigger }) as any);
+      await says(ctx, ana, lead, "These cards belong with Cam.", (await startOf(ctx, lead)) - 1_000);
+      await program(ctx, lead, '<session-message from="jx1">Next.</session-message>', (await startOf(ctx, lead)) - 900);
+    }
+    const out: string[] = [];
+    for (let i = 0; i < CARDS; i++) {
+      const run = await ctx.db.insert("workflow_runs", { user_id: ana, status: "running", node_statuses: [], created_at: 1, updated_at: 1, spawner_conversation_id: lead } as any);
+      const task = await ctx.db.insert("tasks", { user_id: ana, title: `T${i}`, short_id: `ct-${100 + i}`, status: "open", source: "agent", created_from_conversation: lead, description: "Body", created_at: 1, updated_at: 1, workspace: `user:${String(ana)}` } as any);
+      const c = await ctx.db.insert("conversations", conv(ana, `sess-st${i}`, "Station", 1, { workflow_run_id: run }) as any);
+      out.push(await ctx.db.insert("session_decisions", { user_id: ana, conversation_id: c, task_id: task, workflow_run_id: run, short_id: `sd-${100 + i}`, question: "Ship?", options: [{ label: "Ship" }, { label: "No" }], status: "pending", blocking: true, created_at: (await startOf(ctx, c)) + 60_000 } as any));
+    }
+    return out;
+  });
+  const { calls, rows } = await t.withIdentity({ subject: `${String(ana)}|test` }).run(async (ctx: any) => {
+    let n = 0;
+    const db = new Proxy(ctx.db, { get: (d, p) => { const v = d[p]; return typeof v !== "function" ? v : (...a: any[]) => { if (p === "get" || p === "query") n++; return v.apply(d, a); }; } });
+    const { getWithDocMany } = await import("./sessionDecisions");
+    const rows = await (getWithDocMany as any)._handler({ ...ctx, db }, { decision_ids: ids });
+    return { calls: n, rows };
+  });
+  console.log(`open cards prefetch: ${calls} db calls for ${rows.length} cards`);
+  expect(rows).toHaveLength(CARDS);
+  expect(rows.every((r: any) => r.origin.hops.length === DEPTH + 2 && r.origin.set_aside)).toBe(true);
+  expect(calls).toBeLessThan(CAP * 0.75);
+});

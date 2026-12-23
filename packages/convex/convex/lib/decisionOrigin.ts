@@ -25,6 +25,8 @@ type Conv = Doc<"conversations">;
 
 /** Rows read looking for the person's words in one session. */
 const SCAN = 30;
+/** Answers and nudges in a row read looking for the prompt that moved a session on. */
+const TURN_SCAN = 100;
 
 const cap = (s: string) => (s.length > ORIGIN_TEXT_CAP ? { text: s.slice(0, ORIGIN_TEXT_CAP), truncated: true as const } : { text: s });
 
@@ -38,15 +40,17 @@ type Words = { user_id: Id<"users">; text: string; at: number; message_id: Id<"m
 /** A person's words, null when there are none, or "capped" when the read stopped before it could say. */
 type Found = Words | null | "capped";
 
-/** The first row that says something. "go" or "yes" only keeps what was asked moving, so it is the answer only when
- *  nothing else was said. */
+/** Words that ask for something, not a "go" or a "yes" that only keeps what was asked moving. */
+const asks = (f: Found): f is Words => !!f && f !== "capped" && !isBareNudge(f.text);
+
+/** The first row that asks for something, else the first nudge. */
 async function firstOf(rows: AsyncIterable<any>, read: (row: any) => Words | null | Promise<Words | null>): Promise<Found> {
   let n = 0, nudge: Words | null = null;
   for await (const row of rows) {
     const words = await read(row);
-    if (words && !isBareNudge(words.text)) return words;
+    if (asks(words)) return words;
     nudge ??= words;
-    if (++n >= SCAN) return nudge ?? "capped";
+    if (++n >= SCAN) return "capped";
   }
   return nudge;
 }
@@ -80,50 +84,111 @@ async function atTerminal(ctx: Ctx, conv: Conv, order: "asc" | "desc", after: nu
   });
 }
 
-/** The last thing a person typed in a session by `before`, else the first by `until`. */
-async function personWords(ctx: Ctx, conv: Conv, launched: boolean, before: number, until: number): Promise<Found> {
-  const terminal = !launched && (isProgramLaunched(conv) || carriesOn(conv) || !!conv.adopted_at);
-  const pick = (a: Found, b: Found, later: boolean): Found => {
-    if (!a || a === "capped") return b && b !== "capped" ? b : a ?? b;
-    if (!b || b === "capped") return a;
-    if (isBareNudge(a.text) !== isBareNudge(b.text)) return isBareNudge(a.text) ? b : a;
-    return a.at > b.at === later ? a : b;
+/**
+ * The last thing a person typed in a session by `before`, answered from an earlier read of the batch where it can be:
+ * what stood last at one moment stood last at every moment since it was typed. `shared`: other cards came through this
+ * session too, so read its newest words first, which serve most of them.
+ */
+async function lastWords(ctx: Ctx, conv: Conv, terminal: boolean, before: number, shared: boolean, memo: OriginMemo): Promise<Found> {
+  const key = `${conv._id}|${terminal}`;
+  const reads = memo.words.get(key) ?? memo.words.set(key, []).get(key)!;
+  const held = () => reads.find((r) => before <= r.by && (!r.found || r.found.at <= before));
+  const read = async (by: number): Promise<Found> => {
+    const found = later(
+      await logged(ctx, conv, "desc", (q) => q.lte("timestamp", by)),
+      terminal ? await atTerminal(ctx, conv, "desc", 0, by) : null,
+      true,
+    );
+    if (found !== "capped") reads.push({ by, found });
+    return found;
   };
-  const back = pick(
-    await logged(ctx, conv, "desc", (q) => q.lte("timestamp", before)),
-    terminal ? await atTerminal(ctx, conv, "desc", 0, before) : null,
-    true,
-  );
-  if (back || until <= before) return back;
-  return pick(
+  if (shared && !reads.length) await read(Number.MAX_SAFE_INTEGER);
+  const hit = held();
+  return hit ? hit.found : read(before);
+}
+
+/** The better of two reads: words that ask over a nudge, then the later (or the earlier) of the two. */
+function later(a: Found, b: Found, last: boolean): Found {
+  if (!a || a === "capped") return b && b !== "capped" ? b : a ?? b;
+  if (!b || b === "capped") return a;
+  if (asks(a) !== asks(b)) return asks(a) ? a : b;
+  return a.at > b.at === last ? a : b;
+}
+
+/** The last thing a person asked in a session by `before`, else the first by `until`; a nudge only when neither asks. */
+async function personWords(ctx: Ctx, conv: Conv, launched: boolean, before: number, until: number, shared: boolean, memo: OriginMemo): Promise<Found> {
+  const terminal = !launched && (isProgramLaunched(conv) || carriesOn(conv) || !!conv.adopted_at);
+  const back = await lastWords(ctx, conv, terminal, before, shared, memo);
+  if (asks(back) || back === "capped" || until <= before) return back;
+  const since = later(
     await logged(ctx, conv, "asc", (q) => q.gt("timestamp", before).lte("timestamp", until)),
     terminal ? await atTerminal(ctx, conv, "asc", before, until) : null,
     false,
   );
+  return asks(since) || since === "capped" ? since : back ?? since;
 }
 
 /** Whether another prompt opened a turn after these words and before the work left the session: a wake, a
  *  session's message. What the session did then, it did on that prompt. An answer to the session's own question and a
  *  bare "continue", typed or sent by recovery, carry on what was already asked. */
-async function turnedSince(ctx: Ctx, conv: Conv, words: { at: number }, before: number): Promise<boolean> {
-  const prompts = ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q: any) => q.eq("conversation_id", conv._id).eq("nav_prompt", true).gt("timestamp", words.at).lte("timestamp", before));
-  for await (const m of prompts) if (!parseDecisionAnswer(m.content) && !isBareNudge(cleanUserMessage(m.content))) return true;
-  return false;
+async function turnedSince(ctx: Ctx, conv: Conv, words: { at: number }, before: number, memo: OriginMemo): Promise<boolean> {
+  // The first such prompt, whenever it came: one read answers for every card that follows these words.
+  const key = `${conv._id}|${words.at}`;
+  let turned = memo.turns.get(key);
+  if (!turned) {
+    turned = (async () => {
+      let n = 0;
+      const prompts = ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q: any) => q.eq("conversation_id", conv._id).eq("nav_prompt", true).gt("timestamp", words.at));
+      for await (const m of prompts) {
+        if (!parseDecisionAnswer(m.content) && !isBareNudge(cleanUserMessage(m.content))) return m.timestamp as number;
+        if (++n >= TURN_SCAN) break;
+      }
+      return Infinity;
+    })();
+    memo.turns.set(key, turned);
+  }
+  return (await turned) <= before;
 }
 
 async function nameOf(ctx: Ctx, userId: Id<"users"> | undefined): Promise<string | undefined> {
   if (!userId) return undefined;
   const u = await ctx.db.get(userId);
-  return u ? (u.name ?? u.github_username ?? u.email?.split("@")[0]) : undefined;
+  return u?.name ?? u?.github_username;
 }
 
 /** A session and what started it, up to the first with nothing above it; `launched[i]` when a program started hop i. */
 type Walk = { hops: ChainHop<Conv>[]; launched: boolean[]; stopped?: ChainStop };
 
-/** One batch's shared reads: each origin by (task, asking session, moment), and each session's walk and brief, which
- *  cards of one session or one lead share. */
-export type OriginMemo = { origins: Map<string, Promise<DecisionOrigin>>; walks: Map<string, Promise<Walk | null>>; briefs: Map<string, Promise<DecisionOriginBrief | undefined>> };
-export const newOriginMemo = (): OriginMemo => ({ origins: new Map(), walks: new Map(), briefs: new Map() });
+/** One batch's shared reads, for one viewer: each origin by (task, asking session, moment), and what cards of one
+ *  session or one lead share: rows, each session's walk, brief, access, a person's words in it and what followed them. */
+export type OriginMemo = {
+  origins: Map<string, Promise<DecisionOrigin>>;
+  rows: Map<string, Promise<any>>;
+  walks: Map<string, Promise<Walk | null>>;
+  briefs: Map<string, Promise<DecisionOriginBrief | undefined>>;
+  readable: Map<string, Promise<boolean>>;
+  words: Map<string, { by: number; found: Words | null }[]>;
+  turns: Map<string, Promise<number>>;
+};
+export const newOriginMemo = (): OriginMemo => ({ origins: new Map(), rows: new Map(), walks: new Map(), briefs: new Map(), readable: new Map(), words: new Map(), turns: new Map() });
+
+/** The query's reads with each row fetched once: a query sees one moment, so a row cannot change under it. */
+function sharingRows(ctx: Ctx, memo: OriginMemo): Ctx {
+  const get = (...args: any[]) => {
+    const key = args.map(String).join("|");
+    const hit = memo.rows.get(key);
+    if (hit) return hit;
+    const row = ctx.db.get(...args);
+    memo.rows.set(key, row);
+    return row;
+  };
+  return { ...ctx, db: new Proxy(ctx.db, { get: (db, prop) => (prop === "get" ? get : typeof db[prop] === "function" ? db[prop].bind(db) : db[prop]) }) };
+}
+
+function mayOpen(ctx: Ctx, viewerId: Id<"users">, conv: Conv, memo: OriginMemo): Promise<boolean> {
+  const key = String(conv._id);
+  return memo.readable.get(key) ?? memo.readable.set(key, canAccessConversation(ctx, viewerId, conv)).get(key)!;
+}
 
 /** Whether a program started the session, by its own links. The pointer to a run a person's session started itself
  *  (the Workflow tool) and to a parent a person dragged it under later are not launches. */
@@ -177,7 +242,7 @@ export function decisionOrigin(ctx: Ctx, row: Row, viewerId: Id<"users">, memo: 
   const key = `${row.task_id ?? ""}|${row.conversation_id}|${row.created_at}`;
   const hit = memo.origins.get(key);
   if (hit) return hit;
-  const p = resolve(ctx, row, viewerId, memo);
+  const p = resolve(sharingRows(ctx, memo), row, viewerId, memo);
   memo.origins.set(key, p);
   return p;
 }
@@ -200,7 +265,7 @@ async function briefOf(ctx: Ctx, walk: Walk, i: number, until: number, memo: Ori
     memo.briefs.set(key, brief);
   }
   const given = await brief;
-  return given && conv.agent_task_id && (await turnedSince(ctx, conv, given, until)) ? undefined : given;
+  return given && conv.agent_task_id && (await turnedSince(ctx, conv, given, until, memo)) ? undefined : given;
 }
 
 async function sessionHop(ctx: Ctx, walk: Walk, i: number, readable: boolean, until: number, memo: OriginMemo): Promise<DecisionOriginHop> {
@@ -220,27 +285,28 @@ async function taskAuthor(ctx: Ctx, task: Doc<"tasks">, named: boolean): Promise
 }
 
 /** `whole`: the chain was read to its start, so no words means nobody typed any. `exhausted`: a limit (the walk's
- *  depth, a scan's cap) stopped it short. `setAside`: a person's words were passed over (turnedSince). */
-type Search = { raw: DecisionOriginRaw | null; hops: DecisionOriginHop[]; whole: boolean; exhausted: boolean; setAside?: boolean };
+ *  depth, a scan's cap) stopped it short. `setAside`: a person's words were passed over (turnedSince). `nudge`: the
+ *  nearest "continue" or "go ahead", for when nobody anywhere asked for anything in more words. */
+type Search = { raw: DecisionOriginRaw | null; nudge?: DecisionOriginRaw; hops: DecisionOriginHop[]; whole: boolean; exhausted: boolean; setAside?: boolean };
 
-/** Up a session's chain to the nearest one a person typed in by `before`, with every hop from there down, oldest first. */
+/** Up a session's chain to the nearest one a person asked something in by `before`, with every hop from there down, oldest first. */
 async function searchUp(ctx: Ctx, from: Id<"conversations">, before: number, row: Row, viewerId: Id<"users">, memo: OriginMemo): Promise<Search> {
   const walk = await walkOf(ctx, from, memo);
   const hops: DecisionOriginHop[] = [];
-  let setAside = false;
+  let setAside = false, nudge: DecisionOriginRaw | undefined;
   for (const [i, hop] of (walk?.hops ?? []).entries()) {
     const conv = hop.conversation;
-    const readable = await canAccessConversation(ctx, viewerId, conv);
+    const readable = await mayOpen(ctx, viewerId, conv, memo);
     // The asking session may have been started on a task filed earlier: there, what the person typed up to the card counts.
     const until = conv._id === row.conversation_id ? row.created_at : before;
     hops.unshift(await sessionHop(ctx, walk!, i, readable, until, memo));
     if (!readable) return { raw: null, hops, whole: false, exhausted: false, setAside };
-    let own = await personWords(ctx, conv, walk!.launched[i], before, until);
+    let own = await personWords(ctx, conv, walk!.launched[i], before, until, i > 0, memo);
     // An agent's standing session (a lead, a trigger's) works through many people's asks and its own wakes: the last
     // thing someone typed there set this going only when it opened the turn the work came out of.
-    if (own && own !== "capped" && walk!.launched[i] && (i > 0 || conv.agent_task_id) && (await turnedSince(ctx, conv, own, until))) {
+    if (own && own !== "capped" && walk!.launched[i] && (conv._id !== row.conversation_id || conv.agent_task_id) && (await turnedSince(ctx, conv, own, until, memo))) {
+      setAside ||= asks(own);
       own = null;
-      setAside = true;
     }
     if (own === "capped") return { raw: null, hops, whole: false, exhausted: true, setAside };
     if (own) {
@@ -254,12 +320,13 @@ async function searchUp(ctx: Ctx, from: Id<"conversations">, before: number, row
         conversation_title: conv.title,
         message_id: String(own.message_id),
       };
-      return { raw, hops, whole: true, exhausted: false };
+      if (asks(own)) return { raw, hops, whole: true, exhausted: false };
+      nudge ??= raw;
     }
     before = Math.min(before, await leftAt(ctx, hop));
   }
   const exhausted = walk?.stopped === "depth_cap";
-  return { raw: null, hops, whole: !exhausted, exhausted, setAside };
+  return { raw: null, nudge, hops, whole: !exhausted, exhausted, setAside };
 }
 
 async function resolve(ctx: Ctx, row: Row, viewerId: Id<"users">, memo: OriginMemo): Promise<DecisionOrigin> {
@@ -298,16 +365,20 @@ async function resolve(ctx: Ctx, row: Row, viewerId: Id<"users">, memo: OriginMe
     // the search could not read to its start says nothing either way, so the asking session only follows it.
     const asker = found.raw || !found.whole ? null : await searchUp(ctx, row.conversation_id, row.created_at, row, viewerId, memo);
     if (asker?.setAside) found.setAside = true;
+    // The asking session's own nudge is nearer the card than one behind the task; neither speaks for a chain not read to its start.
+    if (asker) found.nudge = asker.whole ? asker.nudge ?? found.nudge : undefined;
     if (asker?.raw) {
       found = asker;
       hops.push(...asker.hops.filter((h) => !has(h)));
     } else {
       const walk = await walkOf(ctx, row.conversation_id, memo);
-      const hop = walk && (await sessionHop(ctx, walk, 0, await canAccessConversation(ctx, viewerId, walk.hops[0].conversation), row.created_at, memo));
+      const hop = walk && (await sessionHop(ctx, walk, 0, await mayOpen(ctx, viewerId, walk.hops[0].conversation, memo), row.created_at, memo));
       if (hop && !has(hop)) hops.push(hop);
     }
   }
-  let raw = found.raw;
+  // "continue" is the source only when that is all anyone said: a task a person or a tracker filed says more.
+  const filed = taskHop?.kind === "task" && (taskHop.by_person || taskHop.tracker);
+  let raw = found.raw ?? (found.whole && !filed ? found.nudge ?? null : null);
   // No person's words reachable: the task as it was filed is the rawest thing there is.
   if (!raw && task?.description && taskReadable) {
     raw = { kind: "task", ...cap(task.description), at: task._creationTime, task_short_id: task.short_id };
