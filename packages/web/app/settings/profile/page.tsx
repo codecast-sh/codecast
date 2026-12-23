@@ -1,4 +1,5 @@
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
+import { useFollowServerValue } from "../../../hooks/useFollowServerValue";
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery, useMutation } from "convex/react";
@@ -28,6 +29,7 @@ import {
 } from "../../../components/settings/ui";
 import { RecapDefaultRow } from "../../../components/settings/RecapDefaultRow";
 import { ClearOnPrRows } from "../../../components/settings/ClearOnPrRows";
+import { HideEmailRow } from "../../../components/settings/HideEmailRow";
 import { TelemetryOptOutSection } from "../../../components/settings/TelemetryOptOutSection";
 
 export default function ProfilePage() {
@@ -54,13 +56,17 @@ function ProfileSection({ user }: { user: any }) {
   const t = useT();
   const updateMyProfile = useInboxStore((s) => s.updateMyProfile);
   const [form, setForm] = useState({
-    name: user.name ?? "", bio: user.bio ?? "", title: user.title ?? "",
+    bio: user.bio ?? "", title: user.title ?? "",
     status: user.status ?? "available", timezone: user.timezone ?? "",
   });
 
-  const set = (key: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
+  // The server may rewrite the stored name (turning on "Hide my email" replaces a name that spells the address):
+  // an untouched name field follows the row, an edited one keeps what was typed.
+  const [name, setName] = useFollowServerValue(user.name ?? "");
+
+  const set = (key: Exclude<keyof typeof form, "name">) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
   const dirty =
-    form.name !== (user.name ?? "") ||
+    name !== (user.name ?? "") ||
     form.bio !== (user.bio ?? "") ||
     form.title !== (user.title ?? "") ||
     form.status !== (user.status ?? "available") ||
@@ -71,7 +77,7 @@ function ProfileSection({ user }: { user: any }) {
   // clearing a field is a real edit, and updateProfile skips only undefined.
   const handleSave = () => {
     updateMyProfile({
-      name: form.name,
+      name,
       bio: form.bio,
       title: form.title,
       status: form.status as "available" | "busy" | "away",
@@ -86,7 +92,7 @@ function ProfileSection({ user }: { user: any }) {
     <SettingsSection title={t("Profile")} icon={User} description={t("How you appear to your team.")}>
       <div className="grid grid-cols-1 sm:grid-cols-2 sm:divide-x divide-sol-border/40">
         <SettingsField label={t("Display name")} htmlFor="name">
-          <Input id="name" value={form.name} onChange={(e) => set("name")(e.target.value)} placeholder={t("Your name")} className={inputClass} />
+          <Input id="name" value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Your name")} className={inputClass} />
         </SettingsField>
         <SettingsField label={t("Title / role")} htmlFor="title">
           <Input id="title" value={form.title} onChange={(e) => set("title")(e.target.value)} placeholder={t("e.g. Senior Developer")} className={inputClass} />
@@ -108,6 +114,7 @@ function ProfileSection({ user }: { user: any }) {
           <Input id="timezone" value={form.timezone} onChange={(e) => set("timezone")(e.target.value)} placeholder={t("e.g. America/Los_Angeles")} className={inputClass} />
         </SettingsField>
       </div>
+      <HideEmailRow />
       <SettingsRow
         label={<span className="text-xs text-sol-text-muted">{t("Signed in as {identity}", { identity })}</span>}
       >

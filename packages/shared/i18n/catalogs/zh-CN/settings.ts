@@ -183,4 +183,8 @@ export const settingsZhCN: Record<string, string> = {
   "Privacy": "隐私",
   "Turn off telemetry": "关闭遥测",
   "Deletes your stored replays, error reports and daemon logs. Sync, heartbeats and what the product needs to work stay on.": "会删除你已存储的回放、错误报告和守护进程日志。同步、心跳以及产品正常运行所需的一切仍会保持开启。",
+
+  // Hide my email (Settings > Profile)
+  "Hide my email from teammates": "对队友隐藏我的邮箱",
+  "Team admins still see it on the team page.": "团队管理员仍可在团队页面看到。",
 };

@@ -25,6 +25,8 @@ export type VoiceSettingsSliceActions = {
   setClearSessionsOnPr: (mode: "merged" | "merged_or_closed" | null) => void;
   /** `currentUser.telemetry_opt_out` (dispatch setTelemetryOptOut, convex users.setTelemetryOptOut). Off is absent. */
   setTelemetryOptOut: (enabled: boolean) => void;
+  /** `currentUser.hide_email` (dispatch setHideEmail, convex users.updatePrivacySettings). Off is absent. */
+  setHideEmail: (enabled: boolean) => void;
 };
 
 type VoiceSettingsDraft = {
@@ -58,5 +60,8 @@ export function createVoiceSettingsSlice(): VoiceSettingsSliceActions {
     setTelemetryOptOut: action(function (this: VoiceSettingsDraft, enabled: boolean) {
       if (this.currentUser) this.currentUser.telemetry_opt_out = enabled || undefined;
     }) as unknown as VoiceSettingsSliceActions["setTelemetryOptOut"],
+    setHideEmail: action(function (this: VoiceSettingsDraft, enabled: boolean) {
+      if (this.currentUser) this.currentUser.hide_email = enabled || undefined;
+    }) as unknown as VoiceSettingsSliceActions["setHideEmail"],
   };
 }
