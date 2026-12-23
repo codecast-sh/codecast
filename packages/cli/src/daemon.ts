@@ -31402,7 +31402,7 @@ async function main(): Promise<void> {
   // routes attached below need; /hook/status answers 503 until its handler
   // registers at the end of boot (setHookStatusSink).
   hookServer = startHookServer();
-  void markClaudeOnboarded().then((files) => files.forEach((f) => log(`Marked Claude Code first-run setup done in ${f}`)), () => {});
+  void markClaudeOnboarded().then((files) => files.forEach((f) => log(`Marked Claude Code's startup screens answered in ${f}`)), () => {});
   // Every echo this daemon uploads names the delivery it settles. Nothing
   // above has awaited since syncService was built, so no upload precedes it.
   syncService.setDeliveryEchoes(deliveryEchoLedger());
