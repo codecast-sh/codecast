@@ -69,7 +69,9 @@ const logged = (ctx: Ctx, conv: Conv, order: "asc" | "desc", bound: (q: any) => 
  * name, and a copied history is the first session's.
  */
 async function atTerminal(ctx: Ctx, conv: Conv, order: "asc" | "desc", after: number, until: number): Promise<Found> {
-  const from = conv.fork_status ? Math.max(after, conv._creationTime) : after;
+  // The server copies a fork's history in after it is made; a cloud agent's branch brings its own, up to the cut.
+  const own = conv.fork_status ? conv._creationTime : conv.forked_from ? conv.fork_cutoff_timestamp ?? conv._creationTime : 0;
+  const from = Math.max(after, own);
   if (until <= from) return null;
   const bound = (q: any) => q.gt("timestamp", from).lte("timestamp", until);
   const rows = conv.nav_prompts_indexed_at !== undefined
@@ -157,8 +159,9 @@ async function nameOf(ctx: Ctx, userId: Id<"users"> | undefined): Promise<string
   return u?.name ?? u?.github_username;
 }
 
-/** A session and what started it, up to the first with nothing above it; `launched[i]` when a program started hop i. */
-type Walk = { hops: ChainHop<Conv>[]; launched: boolean[]; stopped?: ChainStop };
+/** A session and what started it, up to the first with nothing above it; `launched[i]` when a program started hop i;
+ *  `many[i]` when an agent works through many asks in it: a role's seat, now or once, or a trigger's run. */
+type Walk = { hops: ChainHop<Conv>[]; launched: boolean[]; many: boolean[]; stopped?: ChainStop };
 
 /** One batch's shared reads, for one viewer: each origin by (task, asking session, moment), and what cards of one
  *  session or one lead share: rows, each session's walk, brief, access, a person's words in it and what followed them. */
@@ -191,8 +194,12 @@ function mayOpen(ctx: Ctx, viewerId: Id<"users">, conv: Conv, memo: OriginMemo):
   return memo.readable.get(key) ?? memo.readable.set(key, canAccessConversation(ctx, viewerId, conv)).get(key)!;
 }
 
-/** A session an agent keeps working in across many asks: a role's seat, or a trigger's run. */
-const worksManyAsks = (c: Conv) => isStandingSession(c) || !!c.agent_task_id;
+/** The seat a session held before its role moved on (orgRoles reseatRole clears the marks from the session, and the
+ *  retired anchor keeps naming it). */
+function formerSeat(ctx: Ctx, id: Id<"conversations">, memo: OriginMemo): Promise<Doc<"anchors"> | null> {
+  const key = `seat|${id}`;
+  return memo.rows.get(key) ?? memo.rows.set(key, ctx.db.query("anchors").withIndex("by_conversation", (q: any) => q.eq("conversation_id", id)).first()).get(key)!;
+}
 
 /** Whether a program started the session, by its own links. The pointer to a run a person's session started itself
  *  (the Workflow tool) and to a parent a person dragged it under later are not launches. */
@@ -217,15 +224,21 @@ function walkOf(ctx: Ctx, id: Id<"conversations">, memo: OriginMemo): Promise<Wa
       // A parent a person dragged the session under did not start it.
       const load = async (cid: string) => {
         const c = await base.conversation(cid);
-        return c?.adopted_at ? { ...c, parent_conversation_id: undefined } : c;
+        if (!c) return c;
+        const seat = isStandingSession(c) ? null : await formerSeat(ctx, c._id, memo);
+        return { ...c, ...(c.adopted_at ? { parent_conversation_id: undefined } : {}), ...(seat ? { anchor_id: seat._id } : {}) };
       };
       const start = await load(key);
       if (!start) return null;
       const { hops, stopped } = await walkOriginatorChain<Conv>({ ...base, conversation: load }, start);
-      const launched: boolean[] = [];
-      // One that carries a session on is a program's when that one was.
-      for (let i = hops.length - 1; i >= 0; i--) launched[i] = (await launchedHere(ctx, hops[i].conversation)) || (carriesOn(hops[i].conversation) && !!launched[i + 1]);
-      return { hops, launched, ...(stopped ? { stopped } : {}) };
+      const launched: boolean[] = [], many: boolean[] = [];
+      for (let i = hops.length - 1; i >= 0; i--) {
+        const c = hops[i].conversation;
+        // One that carries a session on is a program's when that one was. A fork is its person's own thread.
+        launched[i] = (await launchedHere(ctx, c)) || (carriesOn(c) && !c.forked_from && !!launched[i + 1]);
+        many[i] = isStandingSession(c) || !!c.agent_task_id || (c.parent_message_uuid === "agent-switch" && !!many[i + 1]);
+      }
+      return { hops, launched, many, ...(stopped ? { stopped } : {}) };
     })();
     memo.walks.set(key, walk);
   }
@@ -269,7 +282,7 @@ async function briefOf(ctx: Ctx, walk: Walk, i: number, until: number, memo: Ori
     memo.briefs.set(key, brief);
   }
   const given = await brief;
-  return given && worksManyAsks(conv) && (await turnedSince(ctx, conv, given, until, memo)) ? undefined : given;
+  return given && walk.many[i] && (await turnedSince(ctx, conv, given, until, memo)) ? undefined : given;
 }
 
 async function sessionHop(ctx: Ctx, walk: Walk, i: number, readable: boolean, until: number, memo: OriginMemo): Promise<DecisionOriginHop> {
@@ -309,7 +322,7 @@ async function searchUp(ctx: Ctx, from: Id<"conversations">, before: number, row
     // An agent's standing session (a lead, a trigger's) works through many people's asks and its own wakes: what
     // someone typed there set this going only when it opened the turn the work came out of. When their words from
     // before the task did not, the last ones by the card may have.
-    if (walk!.launched[i] && (conv._id !== row.conversation_id || worksManyAsks(conv))) {
+    if (walk!.launched[i] && (conv._id !== row.conversation_id || walk!.many[i])) {
       // Words from before the task led to it when nothing came between the two, whatever woke the session since.
       const passed = async (w: Found) => !!w && w !== "capped" && (await turnedSince(ctx, conv, w, w.at <= before ? before : until, memo));
       let aside = false;

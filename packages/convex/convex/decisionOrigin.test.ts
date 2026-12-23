@@ -246,16 +246,19 @@ test("a session carried on by a switch or a plan handoff names what the person t
 });
 
 test("a fork of a worker names the person's ask above it, never the brief it copied", async () => {
-  const [o] = await originsOf([5_000], async (ctx, ana, session) => {
-    const lead = await session("Lead");
-    await says(ctx, ana, lead, "The person's ask.", (await startOf(ctx, lead)) - 1_000);
-    const worker = await session("Worker", { spawned_by_conversation_id: lead });
-    const fork = await session("Fork", { forked_from: worker, fork_status: "complete" });
-    for (const c of [worker, fork]) await program(ctx, c, "Brief: change the copy.", (await startOf(ctx, worker)) - 10, { client_id: undefined });
-    return fork;
-  });
-  expect(o.raw?.text).toBe("The person's ask.");
-  expect(launched(o)).toEqual([false, true, true]);
+  for (const how of [() => ({ fork_status: "complete" }), (t0: number) => ({ fork_copied: 1, fork_cutoff_timestamp: t0 })]) {
+    const [o] = await originsOf([5_000], async (ctx, ana, session) => {
+      const lead = await session("Lead");
+      await says(ctx, ana, lead, "The person's ask.", (await startOf(ctx, lead)) - 1_000);
+      const worker = await session("Worker", { spawned_by_conversation_id: lead });
+      const fork = await session("Fork", { forked_from: worker, ...how(await startOf(ctx, worker)) });
+      for (const c of [worker, fork]) await program(ctx, c, "Brief: change the copy.", (await startOf(ctx, worker)) - 10, { client_id: undefined });
+      return fork;
+    });
+    expect(o.raw?.text).toBe("The person's ask.");
+    // The fork is its person's own thread, whatever it was cut from.
+    expect(launched(o)).toEqual([false, true, false]);
+  }
 });
 
 test("a trigger's run names the words that led to the trigger, not later ones, and is a program's", async () => {
@@ -456,6 +459,54 @@ test("an old message in a role's session is not the source of what a later wake 
       }
     }
   });
+});
+
+test("a role that moved to a new session: neither an old worker's card nor the new seat's names an old message a wake came after", async () => {
+  const OLD = "These cards belong with Cam.";
+  const { t, ana } = await seed();
+  await t.run(async (ctx: any) => {
+    const { decisionOrigin } = await import("./lib/decisionOrigin");
+    for (const wake of [true, false]) {
+      const seat = await seatOf(ctx, ana, "Engineering lead");
+      const old = await ctx.db.insert("conversations", conv(ana, `sess-old${wake}`, "Engineering lead", 1, seat) as any), t0 = await startOf(ctx, old);
+      await ctx.db.patch(seat.anchor_id, { conversation_id: old });
+      await says(ctx, ana, old, OLD, t0 - 2_000);
+      if (wake) await program(ctx, old, '<session-message from="jx1">The fee card is wrong.</session-message>', t0 - 1_000);
+      const worker = await ctx.db.insert("conversations", conv(ana, `sess-wk${wake}`, "Fee card", 1, { spawned_by_conversation_id: old }) as any);
+      await program(ctx, worker, "Fix the fee card.", (await startOf(ctx, worker)) + 1);
+      // What reseatRole leaves: the marks gone, the retired anchor still naming the session.
+      await ctx.db.patch(old, { standing_role_id: undefined, anchor_id: undefined, acting_user_id: undefined });
+      await ctx.db.patch(seat.anchor_id, { status: "decommissioned" });
+      const next = await ctx.db.insert("conversations", conv(ana, `sess-new${wake}`, "Engineering lead", 1, { ...(await seatOf(ctx, ana, "Engineering lead")), handed_off_from_conversation_id: old }) as any);
+      for (const conversation_id of [worker, next]) {
+        const o: any = await decisionOrigin(ctx, { conversation_id, created_at: t0 + 60_000 }, ana);
+        if (wake) expect(o.raw).toBeNull();
+        else expect(o.raw).toMatchObject({ kind: "message", text: OLD });
+        expect(gapOf(o)).toBe(wake ? "It came out of a session working on several requests" : null);
+      }
+    }
+  });
+});
+
+test("a person's fork of a role's session is their own thread: a worker's report there never hides what they asked", async () => {
+  const ASK = "Make the annual plan 20% off.";
+  for (const typed of ["composer", "terminal"]) {
+    const [o] = await originsOf([5_000], async (ctx, ana, session) => {
+      const role = await session("Engineering lead", await seatOf(ctx, ana, "Engineering lead"));
+      await says(ctx, ana, role, "These cards belong with Cam.", (await startOf(ctx, role)) - 1_000);
+      await new Promise((r) => setTimeout(r, 20));
+      const fork = await session("My fork", { forked_from: role, fork_status: "complete" }), t0 = await startOf(ctx, fork);
+      if (typed === "composer") await says(ctx, ana, fork, ASK, t0 + 1);
+      else await program(ctx, fork, ASK, t0 + 1, { client_id: undefined });
+      await program(ctx, fork, '<session-message from="jx1">The copy is ready.</session-message>', t0 + 2);
+      await new Promise((r) => setTimeout(r, 20));
+      const second = await session("Page", { spawned_by_conversation_id: fork });
+      await program(ctx, second, "Write the page.", (await startOf(ctx, second)) + 1);
+      return second;
+    });
+    expect(o.raw).toMatchObject({ kind: "message", text: ASK, by_name: "Ana" });
+    expect(gapOf(o)).toBeNull();
+  }
 });
 
 test("a person's own answer and a bare continue carry their ask on, whether the role asks the card or a worker it spawned", async () => {
