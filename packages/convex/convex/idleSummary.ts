@@ -11,8 +11,6 @@ import { scheduleClearOnSettle } from "./lib/prClearSettle";
 import { internal } from "./_generated/api";
 import { isLowSignalPrompt } from "./lib/titleText";
 import { callModel, CHEAP_MODEL, type SurfaceRequest } from "./lib/anthropic";
-import { applyObserverPassCore, askObserverInputCore, claimObserverPassCore, closeOwnerSuggestionsCore, releaseObserverPassCore, type ObserverInput } from "./lib/askObserver";
-import { observeAsks } from "./modelCalls";
 
 // Which rows carry human-readable conversation: real user/assistant text, not
 // tool-result carriers or machine noise (task notifications, interruption
@@ -335,13 +333,6 @@ export const generateIdleSummary = internalAction({
     if (!process.env.ANTHROPIC_API_KEY) return;
 
     await classifySettledTail(ctx, args.conversation_id);
-    // The opt-in observer reads earlier turns once the settle classifier is
-    // done with the final one, whether or not it had anything to say.
-    try {
-      await observeAsks(ctx, args.conversation_id);
-    } catch (error) {
-      console.error("Ask observer failed:", error);
-    }
   },
 });
 
@@ -384,46 +375,4 @@ export const classifySettle = internalMutation({
     await ctx.scheduler.runAfter(0, internal.idleSummary.generateIdleSummary, { conversation_id: conv._id });
     return { scheduled: true };
   },
-});
-
-// The observer's data, claim and write stay beside the settle trigger.
-// modelCalls.ts owns its metered call.
-export const askObserverInput = internalQuery({
-  args: { conversation_id: v.id("conversations") },
-  handler: async (ctx, args): Promise<ObserverInput | null> => askObserverInputCore(ctx, args.conversation_id, isSummarizableMessage, Date.now()),
-});
-
-// The claim stamp, or null. A settle inside the interval leaves one trailing
-// run behind, booked here so it is written with the stamp that dedupes it.
-export const claimAskObserver = internalMutation({
-  args: { conversation_id: v.id("conversations"), last_text_at: v.number() },
-  handler: async (ctx, args): Promise<number | null> => {
-    const claim = await claimObserverPassCore(ctx, args, Date.now());
-    if (!claim) return null;
-    if ("claimed_at" in claim) return claim.claimed_at;
-    await ctx.scheduler.runAfter(claim.retry_in, internal.modelCalls.observeAsksTrailing, { conversation_id: args.conversation_id });
-    return null;
-  },
-});
-
-export const closeAskObserverSuggestions = internalMutation({
-  args: { user_id: v.id("users") },
-  handler: async (ctx, args): Promise<void> => {
-    if (await closeOwnerSuggestionsCore(ctx, args.user_id, Date.now())) await ctx.scheduler.runAfter(0, internal.idleSummary.closeAskObserverSuggestions, args);
-  },
-});
-
-export const releaseAskObserver = internalMutation({
-  args: { conversation_id: v.id("conversations"), claimed_at: v.number() },
-  handler: (ctx, args): Promise<void> => releaseObserverPassCore(ctx, args),
-});
-
-export const applyAskObserver = internalMutation({
-  args: {
-    conversation_id: v.id("conversations"),
-    last_text_at: v.number(),
-    suggestions: v.array(v.object({ question: v.string(), evidence: v.array(v.string()) })),
-    handled: v.array(v.string()),
-  },
-  handler: (ctx, args) => applyObserverPassCore(ctx, args, Date.now()),
 });

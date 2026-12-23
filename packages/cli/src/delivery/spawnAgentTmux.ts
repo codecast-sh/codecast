@@ -34,7 +34,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { isLaunchToken, LAUNCH_TOKEN_VAR } from "../agentEnv.js";
 import { tmuxRunAsync } from "../tmux.js";
-import { tmuxLiteralArg } from "../tmuxPaste.js";
+import { agentLaunchLine, tmuxLiteralArg } from "../tmuxPaste.js";
 import { sessionSocketName } from "../tmuxRoute.js";
 import type { Config } from "../config/types.js";
 import type { AgentClientId } from "@codecast/shared/contracts";
@@ -261,7 +261,7 @@ export async function spawnAgentTmux(
     const command = isLaunchToken(req.launchToken)
       ? `${LAUNCH_TOKEN_VAR}=${req.launchToken} ${req.command}`
       : req.command;
-    await tmux(["send-keys", "-t", req.tmuxSession, "-l", tmuxLiteralArg(command)]);
+    await tmux(["send-keys", "-t", req.tmuxSession, "-l", tmuxLiteralArg(agentLaunchLine(command))]);
     await tmux(["send-keys", "-t", req.tmuxSession, "Enter"]);
   } catch (err) {
     const msg = errText(err);

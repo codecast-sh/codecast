@@ -23,7 +23,6 @@ import { canAccessConversation, canAccessTask, computeWorkspaceKey, makePermanen
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
-import { OBSERVER_FEED_CAP } from "./lib/askObserver";
 import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
@@ -79,7 +78,7 @@ import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
 import { deliverCard } from "./decisionReaders";
 import { CARD_GATE_NODE_ID, optionVerdict, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
-import { approvalCardRefusal, approvalStampFor, settleCardApproval } from "./lib/changeApprovalRows";
+import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
 
 export const optionValidator = v.object({
   label: v.string(),
@@ -2059,7 +2058,7 @@ export const recommend = mutation({
 // a session answers AS the session's human, because they told their agent to
 // in that conversation. It is recorded as their answer with the session as
 // its route (answered_by.via). An agent account speaks for nobody, and a
-// session never answers a question it asked.
+// session never answers a question it asked or Ships a landing (relayedShipRefusal).
 const isChangeCard = (row: DecisionRow): boolean => !!row.card || (!!row.workflow_run_id && row.gate_node_id === CARD_GATE_NODE_ID);
 
 export const SESSION_CANNOT_ANSWER_AS_PERSON =
@@ -2130,8 +2129,8 @@ export async function answerCore(
   if (refusal) return { error: refusal };
   const verdict = normalizeVerdict(row, { status: "answered", answer_index: args.answer_index, answer_json: args.answer_json, answer_text: args.answer_text });
   if ("error" in verdict) return verdict;
-  // An approval card's refusal turns on the answer (an author's Approve): refused before anything closes it.
-  const cardRefusal = await approvalCardRefusal(ctx, row as any, by, verdict);
+  // An approval or landing card's refusal turns on the answer (an author's Approve, a relayed Ship): refused before anything closes it.
+  const cardRefusal = (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await relayedShipRefusal(ctx, row, by, verdict));
   if (cardRefusal) return { error: cardRefusal };
   const result = await finalizeAnswer(ctx, row, verdict, by, { deliver: true, now });
   return { id: row._id, short_id: row.short_id, ...result, answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}) } };
@@ -2651,11 +2650,6 @@ export async function listForUserCore(ctx: Ctx, userId: Id<"users">, now: number
       if (r.asked_user_ids === undefined) out.set(String(r._id), r); // otherwise an inbox row carries it
     }
   }
-  // Open observer suggestions join the same collection, below the agent's own
-  // cards in the conversation. Their suggested status keeps every queue closed.
-  for (const d of await ctx.db.query("session_decisions").withIndex("by_user_observer_state", (q: any) => q.eq("user_id", userId).eq("observer.state", "open")).order("desc").take(OBSERVER_FEED_CAP)) {
-    if (d.status === "suggested") out.set(String(d._id), d);
-  }
   // A decision escalated to this person comes first (decisionHandoff.ts); the rest keep their order.
   const escalatedHere = (d: DecisionRow) => d.status === "pending" && !!d.escalated?.to.some((id) => String(id) === String(userId));
   const rows = Array.from(out.values()).sort((a, b) => Number(escalatedHere(b)) - Number(escalatedHere(a)));
@@ -2668,7 +2662,7 @@ export const listForUser = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     // A snoozed decision still comes, marked out of the queue with its wake time (decisionRowsForViewer).
-    return decisionRowsForViewer(ctx, userId, await listForUserCore(ctx, userId, Date.now(), true), (row) => row.status !== "suggested");
+    return decisionRowsForViewer(ctx, userId, await listForUserCore(ctx, userId, Date.now(), true), () => true);
   },
 });
 

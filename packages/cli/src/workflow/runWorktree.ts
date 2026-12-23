@@ -103,18 +103,16 @@ export async function restoreRunWorktree(cwd: string, name: string, branch: stri
   if (found !== "free") return found;
   // An explicit branch with no start point attaches to the branch as it stands and never takes a warm pool slot cut from main.
   const { acquireWorkspace } = await import("../workspace/lifecycle.js");
-  await acquireWorkspace(repoRoot, name, { branch, skipPool: true, ...(opts.noPorts ? { noPorts: true } : {}) });
+  // The run is already under way, so a disk short of room does not keep its own tree from coming back.
+  await acquireWorkspace(repoRoot, name, { branch, skipPool: true, despiteDiskHold: true, ...(opts.noPorts ? { noPorts: true } : {}) });
   return "restored";
 }
 
-/** Stop the typecheck watchers rooted in `tree` (check.ts stopWatchersIn) and give them a few seconds to exit. */
-async function stopTreeWatchers(tree: string, waitMs = 5_000): Promise<void> {
-  const { stopWatchersIn } = await import("../check.js");
-  const stopped = stopWatchersIn(tree);
-  if (!stopped.length) return;
-  console.log(`${c.dim}Stopped ${stopped.length} typecheck watcher${stopped.length === 1 ? "" : "s"} in ${path.basename(tree)}${c.reset}`);
-  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  for (const until = Date.now() + waitMs; stopped.some((w) => alive(w.pid)) && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
+/** Stop the typecheck watchers rooted in `tree` and give them a few seconds to exit (check.ts stopWatchersAndWait). */
+async function stopTreeWatchers(tree: string): Promise<void> {
+  const { stopWatchersAndWait } = await import("../check.js");
+  const stopped = await stopWatchersAndWait(tree);
+  if (stopped.length) console.log(`${c.dim}Stopped ${stopped.length} typecheck watcher${stopped.length === 1 ? "" : "s"} in ${path.basename(tree)}${c.reset}`);
 }
 
 /**

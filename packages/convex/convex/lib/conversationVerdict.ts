@@ -55,6 +55,7 @@ export async function deriveConversationVerdict(
     status: conv.status,
     updatedAt: conv.updated_at,
     daemonAlive,
+    activity: conv.activity,
     agentType: conv.agent_type,
     now,
   });

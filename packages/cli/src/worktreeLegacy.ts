@@ -5,6 +5,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { execFileSync, execSync, spawn } from "./proc.js";
+import { worktreeDiskRefusal } from "./diskFull.js";
 
 /**
  * Run a command with stderr in a temp file rather than a pipe, and stdout
@@ -121,6 +122,10 @@ export function createWorktreeLegacy(repoRoot: string, name: string, log: (messa
       portIndex: assignPortIndex(repoRoot),
     };
   }
+
+  // The daemon falls back to this when acquireWorkspace throws, so the disk's refusal holds here too.
+  const full = worktreeDiskRefusal(repoRoot);
+  if (full) return { error: full };
 
   fs.mkdirSync(worktreeDir, { recursive: true });
 

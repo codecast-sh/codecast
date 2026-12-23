@@ -19,6 +19,7 @@ import {
 } from "../ccAccountsShared";
 import { fleetHostFollowsSwitch } from "../ccSwitchAhead";
 import { poolUsageOverlay } from "../accountPool";
+import { usageMayBlockAnyModel } from "./modelRoom";
 import { runsOnClaudeProfile } from "../sessionLaunch";
 import { withSafetyBlock, isReservedDevice, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 
@@ -345,6 +346,7 @@ export async function spentTargetRefusal(
   const profiles = await poolUsageOverlay(ctx, userId, base.cc_accounts?.profiles ?? []);
   const hit = profiles.find((p) => p.email?.toLowerCase() === email);
   if (!hit) return null;
+  if (!usageMayBlockAnyModel(hit.usage, now)) return null;
   const models = await runningModels();
   if (!isUsageExhausted(hit.usage, now, models)) return null;
   const resetsAt = peggedWindow(hit.usage, now)?.resets_at;
