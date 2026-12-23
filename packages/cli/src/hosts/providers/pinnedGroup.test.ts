@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { HostReports } from "../../cloud/hostReports.js";
 
 // The real AWS provider against an `aws` binary that answers from a file and
 // logs every call, so each case shows which firewall writes would have gone out.
@@ -18,7 +19,7 @@ beforeAll(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "pinned-group-"));
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 let n = 0;
-async function connect(group: object | "refused", host: object = HOST): Promise<{ writes: string[]; said: string[]; timeout: string }> {
+async function connect(group: object | "refused", host: object = HOST, notRebooted?: string): Promise<{ writes: string[]; said: string[]; timeout: string }> {
   const home = path.join(dir, String(n++));
   const bin = path.join(home, ".local", "bin");
   fs.mkdirSync(bin, { recursive: true });
@@ -40,7 +41,7 @@ esac
     const host = ${JSON.stringify(host)};
     const said = [];
     await awsProvider.start(host, { onProgress: (m) => said.push(m), onPhase: () => {} });
-    console.log(JSON.stringify({ said, timeout: (await neverAcceptedSsh(host, "203.0.113.9", false)).message }));
+    console.log(JSON.stringify({ said, timeout: (await neverAcceptedSsh(host, "203.0.113.9", false, ${JSON.stringify(notRebooted)})).message }));
   `], { env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` }, timeout: 30_000 });
   const writes = fs.readFileSync(log, "utf-8").split("\n").filter((l) => /security-group-ingress/.test(l));
   return { writes, ...JSON.parse(stdout.trim().split("\n").pop()!) };
@@ -62,6 +63,32 @@ describe("a security group tagged codecast:ssh=pinned", () => {
     expect(r.timeout).toContain("aws ec2 authorize-security-group-ingress --group-id sg-1 --protocol tcp --port 22 --cidr <this machine's address>/32 --region us-west-2 --profile work");
     expect(r.timeout).toContain("aws ec2 revoke-security-group-ingress --group-id sg-1 --protocol tcp --port 22 --cidr 198.51.100.7/32 --region us-west-2 --profile work");
     expect(r.timeout).not.toContain("0.0.0.0/0");
+    expect(r.writes).toEqual([]);
+  });
+
+  test("the daemon's wake report keeps the pin, the address and both commands, with a reboot refusal in front", async () => {
+    const { timeout } = await connect({ GroupId: "sg-0123456789abcdef0", Tags: [PIN], IpPermissions: [ssh({ CidrIp: "198.51.100.7/32" })] }, HOST, 'its OS is not responding and codecast did not reboot it: it is reserved for "Union overnight checks". A person or the job\'s owner must reboot it');
+    const reports = new HostReports({
+      runCast: async (args) => args[1] === "report" ? { code: 0, stdout: "[]", stderr: "" } : { code: 1, stdout: "  waiting for it to accept connections…", stderr: `${timeout}\n` },
+      report: async () => {}, hostIdForDevice: () => HOST.id, log: () => {},
+    });
+    const { tail } = await reports.run("dev-1", "wake", ["cloud", "wake", HOST.id], 1000);
+    for (const part of ["reserved for \"Union overnight checks\"", "is pinned", "only from 198.51.100.7/32", "authorize-security-group-ingress", "revoke-security-group-ingress"]) expect(tail).toContain(part);
+    expect(tail).toEndWith("--cidr 198.51.100.7/32 --region us-west-2`");
+  });
+
+  test("an address admitted by a wider rule counts, and only a port 22 rule gets a command to remove it", async () => {
+    for (const wide of [{ IpProtocol: "tcp", FromPort: 0, ToPort: 65535 }, { IpProtocol: "-1" }]) {
+      const r = await connect({ GroupId: "sg-1", Tags: [PIN], IpPermissions: [{ ...wide, IpRanges: [{ CidrIp: "198.51.100.7/32" }] }, { IpProtocol: "tcp", FromPort: 443, ToPort: 443, IpRanges: [{ CidrIp: "192.0.2.1/32" }] }] });
+      expect(r.timeout).toContain("only from 198.51.100.7/32,");
+      expect(r.timeout).not.toContain("192.0.2.1");
+      expect(r.timeout).not.toContain("revoke-security-group-ingress");
+    }
+  });
+
+  test("a timeout on a Mac names the pin too", async () => {
+    const r = await connect({ GroupId: "sg-1", Tags: [PIN], IpPermissions: [ssh({ CidrIp: "198.51.100.7/32" })] }, { ...HOST, platform: "darwin" });
+    expect(r.timeout).toContain("sg-1 is pinned");
     expect(r.writes).toEqual([]);
   });
 

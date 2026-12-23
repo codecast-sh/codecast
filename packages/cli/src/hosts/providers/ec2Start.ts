@@ -63,8 +63,10 @@ const PIN_TAG = { Key: "codecast:ssh", Value: "pinned" };
 interface SshGroup {
   id: string;
   pinned: boolean;
-  /** Its port 22 rules, as AWS lists them. */
+  /** Its rules for port 22 alone, as AWS lists them. */
   rules: any[];
+  /** Every rule that lets SSH in, a wider port range or "all traffic" included. */
+  admitting: any[];
 }
 
 /** The host's security group as AWS has it now. Throws when AWS refuses the read, which is also how its tags arrive. */
@@ -72,10 +74,12 @@ function sshGroup(host: CloudHost, inst: any): SshGroup | null {
   const id = groupIdOf(inst);
   if (!id) return null;
   const sg = aws(["ec2", "describe-security-groups", "--group-ids", id], host.region, host.profile)?.SecurityGroups?.[0];
+  const all: any[] = sg?.IpPermissions ?? [];
   return {
     id,
     pinned: (sg?.Tags ?? []).some((t: any) => t.Key === PIN_TAG.Key && t.Value === PIN_TAG.Value),
-    rules: (sg?.IpPermissions ?? []).filter((p: any) => p.IpProtocol === "tcp" && p.FromPort === 22 && p.ToPort === 22),
+    rules: all.filter((p) => p.IpProtocol === "tcp" && p.FromPort === 22 && p.ToPort === 22),
+    admitting: all.filter((p) => p.IpProtocol === "-1" || (p.IpProtocol === "tcp" && p.FromPort <= 22 && p.ToPort >= 22)),
   };
 }
 
@@ -128,10 +132,10 @@ export function healSecurityGroup(host: CloudHost, onProgress: (m: string) => vo
  * What the host's firewall may have to do with an SSH timeout: a pinned group
  * admits one address, and a laptop on another network times out against it
  * exactly as it would against a dead host. Undefined when the group is not
- * pinned. Read-only.
+ * pinned. Read-only. Two lines, the reason first: the daemon's wake report
+ * keeps an error's last two (cloud/hostReports.ts).
  */
 export function sshBlock(host: CloudHost, inst: any): string | undefined {
-  if (host.platform === "darwin") return undefined;
   let group: SshGroup | null;
   try {
     group = sshGroup(host, inst);
@@ -139,18 +143,16 @@ export function sshBlock(host: CloudHost, inst: any): string | undefined {
     return `could not read the SSH rules of ${groupIdOf(inst)}, so it may be pinned to another address (${detailOf(err)})`;
   }
   if (!group?.pinned) return undefined;
-  const admitted = group.rules.flatMap((p) => [
+  const admitted = group.admitting.flatMap((p) => [
     ...(p.IpRanges ?? []).map((r: any) => r.CidrIp), ...(p.Ipv6Ranges ?? []).map((r: any) => r.CidrIpv6),
     ...(p.PrefixListIds ?? []).map((r: any) => r.PrefixListId), ...(p.UserIdGroupPairs ?? []).map((r: any) => r.GroupId),
   ]);
   const rule = (verb: string, cidr: string) =>
-    `  aws ec2 ${verb}-security-group-ingress --group-id ${group.id} --protocol tcp --port 22 --cidr ${cidr} --region ${host.region}${host.profile ? ` --profile ${host.profile}` : ""}`;
+    `\`aws ec2 ${verb}-security-group-ingress --group-id ${group.id} --protocol tcp --port 22 --cidr ${cidr} --region ${host.region}${host.profile ? ` --profile ${host.profile}` : ""}\``;
   const old = rangesOf(group).map((r) => r.CidrIp);
   return [
     `its security group ${group.id} is pinned (tag ${PIN_TAG.Key}=${PIN_TAG.Value}) and admits SSH ${admitted.length ? `only from ${admitted.join(", ")}` : "from no address"}, so codecast left it as it is`,
-    "If this machine's public address has changed, admit the new one:",
-    rule("authorize", "<this machine's address>/32"),
-    ...(old.length ? ["then remove the old one:", ...old.map((cidr) => rule("revoke", cidr))] : []),
+    `If this machine's public address has changed, admit the new one with ${rule("authorize", "<this machine's address>/32")}${old.length ? `, then remove the old one with ${rule("revoke", old.length === 1 ? old[0]! : "<the old address>")}` : ""}`,
   ].join("\n");
 }
 
