@@ -521,6 +521,7 @@ test("what reached another person, another person's machine or a connected produ
     "orgPeople.ts:roleReportsOf", // the same handle
     "slackSync.ts:teammateHandles", // the same handle
     "accountSwitch.ts:autoSwitchCheck", // the notice names the logins to the device's owner only
+    "lib/switchAsk.ts:notifySwitchAsk", // the same notice
   ];
   for (const unit of closed) expect({ unit, kind: ALLOWED.get(unit)?.kind }).not.toEqual({ unit, kind: "next" });
   for (const unit of closed) expect({ unit, listed: ALLOWED.has(unit) }).toEqual({ unit, listed: true });
