@@ -450,7 +450,7 @@ import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDelive
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
 import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
 import { latestJsonlPermissionModeFromFile, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
-import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
+import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, codexHoldsMessageForStartup, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
 import {
   fetchExport,
   hasResumableMessages,
@@ -17444,7 +17444,8 @@ export type TrustPromptStep =
 // the option text or the codex dialog reads as "no affirmative option" and we
 // press nothing forever (ct-49609). Claude numbers its options too on some
 // builds ("❯ 1. Yes, I trust this folder").
-const TRUST_AFFIRMATIVE_ROW = /^\s*[❯›>]?\s*(?:\d+[.)]\s*)?Yes\b/i;
+// Codex 0.169 words it "Trust and continue" (ct-117244).
+const TRUST_AFFIRMATIVE_ROW = /^\s*[❯›>]?\s*(?:\d+[.)]\s*)?(?:Yes\b|Trust and continue\s*$)/i;
 const isTrustAffirmativeRow = (line: string) => TRUST_AFFIRMATIVE_ROW.test(line);
 
 export function planTrustPromptStep(lines: string[]): TrustPromptStep {
@@ -17787,6 +17788,7 @@ export async function ensureTmuxReady(target: string, agentType?: AgentClientId,
     // Corrective states: cap total time and bail if our key didn't move the state.
     if (Date.now() - startedAt >= STUCK_BUDGET_MS) {
       if (authorizesTeardown(await panePresenceVerdict(target))) throw new Error(DEAD_PANE_ERROR);
+      if (codexHoldsMessageForStartup(region)) throw new Error("AGENT_STDIN_NOT_READY: Codex is still starting and holds an earlier message; message remains pending");
       throw new Error(`AGENT_NOT_READY: live state '${state}' did not settle within ${STUCK_BUDGET_MS}ms`);
     }
 

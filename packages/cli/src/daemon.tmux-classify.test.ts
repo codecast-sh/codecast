@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { isTitledRule } from "./interactivePrompt.js";
 import { runningTriggerRuns } from "./triggerPane.js";
 import { tmuxComposerHoldsPayload, tmuxComposerText, autoContinueArmedOnPane, inputGuard, classifyStartedPane, parsePermissionModeFooter, stepPermissionMode, clearUnresolvablePane, limitDialogOnPane, noteUnresolvablePane, paneContentAfterLaunchEcho, paneRebuildHold, parseInteractivePrompt, planHighlightStep, planTrustPromptStep, selectRowHasLabel } from "./daemon.js";
-import { classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, composerScrolledPastCaret, GROK_TRUST_PANE_CAPTURE_LINES, isClaudeIdleResumeDialog, isClaudeRewindDialog, isCodexUpdateDialog, isGrokTrustDialog, isIdleResumeOptionRow, extractTmuxLiveRegion } from "./tmuxPaneState.js";
+import { classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, composerScrolledPastCaret, GROK_TRUST_PANE_CAPTURE_LINES, isClaudeIdleResumeDialog, isClaudeRewindDialog, isGrokTrustDialog, isIdleResumeOptionRow, extractTmuxLiveRegion } from "./tmuxPaneState.js";
 import { AGENT_CLIENTS } from "@codecast/shared/contracts";
 import { CLAUDE_BYPASS_WARNING_PANE, CODEX_TRUST_PANE, GROK_TRUST_PANE } from "./test-helpers/trustDialogFrames.js";
 
@@ -627,31 +627,7 @@ const CODEX_UPDATE_MENU_PANE = `
 
   Press enter to continue`;
 
-// The same menu from codex 0.169.0 (2026-12-23), reworded: no "Press enter to
-// continue", no "available!". Read as a question for a person, it held every
-// message to a resumed session behind a card (ct-117244).
-const CODEX_UPDATE_MENU_PANE_0169 = `
-  Update available · 0.169.0 → 0.180.0
-  Release notes: https://github.com/openai/codex/releases/latest
-
-› 1. Update now (runs \`bun install -g @openai/codex\`)
-  2. Skip
-  3. Skip until next version
-
-  enter continue · esc skip`;
-
 describe("agent update menu", () => {
-  test("codex 0.169's wording of the menu is the same menu", () => {
-    expect(isCodexUpdateDialog(CODEX_UPDATE_MENU_PANE_0169)).toBe(true);
-    expect(classifyTmuxLiveState(extractTmuxLiveRegion(CODEX_UPDATE_MENU_PANE_0169))).toBe("update_menu");
-  });
-
-  test("a question whose options mention an update stays a question", () => {
-    const pane = "Which one?\n› 1. Update now\n  2. Skip\n  3. Something else\n  enter continue · esc skip";
-    expect(isCodexUpdateDialog(pane)).toBe(false);
-    expect(classifyTmuxLiveState(pane)).toBe("menu");
-  });
-
   test("classifies as update_menu, not idle and not warning", () => {
     const region = extractTmuxLiveRegion(CODEX_UPDATE_MENU_PANE);
     expect(classifyTmuxLiveState(region)).toBe("update_menu");

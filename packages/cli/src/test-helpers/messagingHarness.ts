@@ -21,6 +21,7 @@ import * as http from "node:http";
 import type * as net from "node:net";
 import { hasBinary } from "./binaryProbe.js";
 import { pollUntil } from "./pollUntil.js";
+import { loadScaledMs } from "./machineLoad.js";
 import { machineClaudeFeatureCache } from "./claudeFeatureCache.js";
 import { shellQuote, spawnTmuxPane as spawnPane, type SpawnTmuxPaneOptions } from "./tmuxPane.js";
 import { randomUUID } from "node:crypto";
@@ -28,6 +29,7 @@ import { Database } from "bun:sqlite";
 import { AGENT_CLIENTS, type AgentClientId } from "@codecast/shared/contracts";
 import { writeShimScript, cleanupShimScript, type ShimOptions } from "./fakeClaudeShim.js";
 import { tmuxRun } from "../tmux.js";
+import { descendantRows, snapshotProcessTable } from "../processTable.js";
 import { injectViaTmux } from "../daemon.js";
 import { classifyLivePaneFor, type TmuxLiveState } from "../tmuxPaneState.js";
 import { parseTranscriptFor } from "../parser.js";
@@ -783,6 +785,15 @@ export interface ClientPane {
 
 export const MATRIX_TMUX_PREFIX = "cc-matrix-test";
 
+/** Codex installs an app-server into its home, runs it past the pane's end, and
+ *  has it download updates. End it and what it started, or each pane leaves one. */
+export function killProgramsUnder(dir: string): void {
+  const table = snapshotProcessTable();
+  for (const root of table.filter((row) => row.command.startsWith(`${dir}/`))) {
+    for (const { pid } of [root, ...descendantRows(table, root.pid)]) try { process.kill(pid, "SIGKILL"); } catch {}
+  }
+}
+
 /** A real client in a pane of its own. `machineFeatures` (claude only) starts
  *  it with this machine's cached remote flags, so a paste is wrapped the way
  *  the human's own sessions wrap it; `tui` (claude only) picks the renderer. */
@@ -849,6 +860,7 @@ export function spawnClientPane(client: MatrixClientId, opts: { endpointUrl: str
     tearDown: () => {
       tmuxRun(["kill-session", "-t", tmuxSession]);
       ACTIVE_SESSIONS.delete(tmuxSession);
+      killProgramsUnder(homeDir);
       // Every client keeps its state under one of these two: the pane's cwd and
       // the temp home its recipe configured. Nothing to clean anywhere else.
       for (const dir of [cwd, homeDir]) {
@@ -874,7 +886,7 @@ export async function deliverToPane(
   content: string,
   opts: { budgetMs?: number } = {},
 ): Promise<{ elapsedMs: number; attempts: number }> {
-  const budgetMs = opts.budgetMs ?? 60_000;
+  const budgetMs = loadScaledMs(opts.budgetMs ?? 60_000, 2);
   const started = Date.now();
   let attempts = 0;
   let lastErr: unknown = null;
@@ -885,6 +897,8 @@ export async function deliverToPane(
       return { elapsedMs: Date.now() - started, attempts };
     } catch (err) {
       lastErr = err;
+      // Taken after the submit window closed; the daemon sees the echo and never sends it twice.
+      if (pane.userMessages().some((m) => m.trimEnd() === content)) return { elapsedMs: Date.now() - started, attempts };
       // "No agent process in the pane" is a normal reading of a pane whose
       // client has not finished exec'ing yet — the daemon sees it during a
       // cold boot too. Only a tmux session that has actually gone away is
