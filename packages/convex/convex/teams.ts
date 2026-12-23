@@ -29,7 +29,7 @@ import { DEFAULT_TEAM_FEATURES, teamFeatureEnabled } from "@codecast/shared/cont
 import { readLocalViewRevision } from "./localFirstCommands";
 import { bumpWindow } from "./ipRateLimit";
 import { emailProven, workDomain } from "./lib/workDomain";
-import { emailFor, emailHidden, nameColumnFor, personNameFor, rosterViewer } from "./lib/personNaming";
+import { emailFor, emailHidden, personNameFor, rosterViewer } from "./lib/personNaming";
 import { TEAM_RECORDINGS_PURGE_GRACE_MS } from "./lib/r2";
 import { checkSeat, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
 import {
@@ -594,7 +594,7 @@ export const getTeamMembers = query({
         }
         return {
           _id: user._id,
-          name: nameColumnFor(user, rosterOfCaller),
+          name: user.name,
           email: emailFor(user, rosterOfCaller),
           display_name: user.name?.trim() ? undefined : personNameFor(user, rosterOfCaller),
           image: user.image,
