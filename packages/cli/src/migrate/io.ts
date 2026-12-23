@@ -295,7 +295,7 @@ export function createRunnerIo(batchId: string, opts: { out?: (line: string) => 
         destinationPath: move.remoteCwd,
         gitRoot: move.remoteRoot,
         sourcePath: `${move.localCwd}`,
-        verification: [describeVerification(move.verification), readiness].filter(Boolean).join("; "),
+        verification: [describeVerification(move.verification), readiness, move.left?.length ? `left on the source machine: ${move.left.join(", ")}` : ""].filter(Boolean).join("; "),
         localCwd: move.localCwd,
         ...(move.brought ? { brought: move.brought } : {}),
       };

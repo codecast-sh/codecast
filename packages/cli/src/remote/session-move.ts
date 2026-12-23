@@ -31,6 +31,7 @@ import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
 import { deviceId as localDeviceId } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
+import { FOLDER_EXCLUDED_NAMES, isLeftBehind, leaveBehindNames, leftBehindInFolder, leftBehindInRepo } from "./leaveBehind.js";
 import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
 import { defaultConfigDir } from "../config/configDir.js";
@@ -140,7 +141,7 @@ export function ssh(host: RemoteHost, command: string, timeoutMs?: number, opts:
   }
 }
 
-const FOLDER_EXCLUDES = ["node_modules", ".git", ".conductor", "dist", ".next", ".DS_Store"].flatMap((p) => ["--exclude", p]);
+const FOLDER_EXCLUDES = FOLDER_EXCLUDED_NAMES.flatMap((p) => ["--exclude", p]);
 
 /**
  * What git ignores under `dir`, as anchored rsync patterns (empty outside a
@@ -153,12 +154,20 @@ const FOLDER_EXCLUDES = ["node_modules", ".git", ".conductor", "dist", ".next", 
 export function gitIgnoredPatterns(dir: string): string[] {
   const r = gitSafe(dir, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]);
   if (!r.ok) return [];
-  return r.out.split("\0").filter(Boolean).map((p) => `/${p.replace(/[[*?\\]/g, "\\$&")}`);
+  return r.out.split("\0").filter(Boolean).map(anchoredPattern);
 }
 
-/** Runs rsync over a folder with `FOLDER_EXCLUDES` plus what git ignores under `localDir`. */
-function rsyncFolder(localDir: string, flags: string[], from: string, to: string) {
-  const ignored = gitIgnoredPatterns(localDir);
+const anchoredPattern = (rel: string) => `/${rel.replace(/[[*?\\]/g, "\\$&")}`;
+
+/**
+ * Runs rsync over a folder with `FOLDER_EXCLUDES`, what git ignores under
+ * `localDir`, and the credential files a move leaves behind. `keep` adds files
+ * an earlier move left here, so the way home never deletes them.
+ */
+function rsyncFolder(localDir: string, flags: string[], from: string, to: string, keep: string[] = []) {
+  const real = fs.existsSync(localDir) ? fs.realpathSync(localDir) : localDir;
+  const left = [...leftBehindInFolder(localDir), ...keep].map((f) => path.relative(real, f)).filter((f) => !f.startsWith(".."));
+  const ignored = [...gitIgnoredPatterns(localDir), ...left.map(anchoredPattern)];
   const dir = ignored.length ? fs.mkdtempSync(path.join(os.tmpdir(), "cast-move-exclude-")) : null;
   try {
     const exclude = dir ? [`--exclude-from=${path.join(dir, "exclude")}`] : [];
@@ -174,9 +183,9 @@ function rsyncUp(host: RemoteHost, localDir: string, remoteDir: string) {
     `${localDir.replace(/\/?$/, "/")}`, `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`);
 }
 
-function rsyncDown(host: RemoteHost, remoteDir: string, localDir: string, opts: { delete?: boolean } = {}) {
+function rsyncDown(host: RemoteHost, remoteDir: string, localDir: string, opts: { delete?: boolean; keep?: string[] } = {}) {
   rsyncFolder(localDir, ["-az", ...(opts.delete ? ["--delete"] : []), "-e", rsyncShell(host)],
-    `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`, `${localDir.replace(/\/?$/, "/")}`);
+    `${sshDestination(host)}:${remoteDir.replace(/\/?$/, "/")}`, `${localDir.replace(/\/?$/, "/")}`, opts.keep);
 }
 
 /** Copy ONE file into a remote directory (trailing-slash target avoids dir corruption). */
@@ -958,6 +967,8 @@ export interface MoveResult {
   pushedHead?: string;
   /** Other repositories and folders the move brought (the batch row's bring_paths). */
   brought?: BroughtPath[];
+  /** Credential files that stayed on this machine (leaveBehind.ts), absolute. */
+  left?: string[];
 }
 
 /** One extra path a move brought, where it went, and how it crossed. */
@@ -967,6 +978,8 @@ export interface BroughtPath {
   kind: "repo" | "folder";
   /** The commit a repository landed at, for the way home. */
   head?: string;
+  /** Credential files that stayed on this machine, absolute. */
+  left?: string[];
   /** Why it did not cross; the move went on without it. */
   error?: string;
 }
@@ -1025,6 +1038,11 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
     claudeProjectDirName(remoteCwd),
   );
 
+  // 0. what stays here, settled for every folder before anything crosses: a
+  //    refusal must not leave half a move behind it.
+  const left = opts.skipTree ? [] : repo ? leftBehindInRepo(root) : leftBehindInFolder(s.cwd);
+  for (const p of opts.bring ?? []) leftInPath(p);
+
   // 1. credential (fresh — token TTL ~1h). An unusable local credential skips
   //    (never replicate a logged-out/expired blob); the daemon's push loop
   //    heals the remote within a minute of the local login recovering.
@@ -1053,12 +1071,13 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
   } else if (repo) {
     const { head } = await gitPushWorktree(host, root, remoteRoot, seedFor(host, root));
     pushedHead = head;
-    copyGitignoredFiles(host, root, remoteRoot); // .env etc, not carried by git
+    copyGitignoredFiles(host, root, remoteRoot, { left }); // .env etc, not carried by git
     // Verify against what landed (the merged commit), not local HEAD.
     verification = verifyRemoteSync(host, root, remoteRoot, head);
   } else {
-    pushFolder(host, s.cwd, remoteCwd);
+    pushFolder(host, s.cwd, remoteCwd, left);
   }
+  reportLeft(left);
   const brought: BroughtPath[] = [];
   for (const p of opts.bring ?? []) brought.push(await pushPath(host, p));
   // 4. transcript, its laptop paths rewritten to the host's, and the session
@@ -1073,7 +1092,19 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
   const sessionDir = path.join(s.projectDir, sessionId);
   if (fs.existsSync(sessionDir)) rsyncSessionDir(sessionDir, path.posix.join(remoteProjectDir, sessionId), host, "up");
 
-  return { sessionId, localCwd: s.cwd, remoteCwd, ...(repo ? { remoteRoot } : {}), remoteProjectDir, verification, pushedHead, ...(brought.length ? { brought } : {}) };
+  return { sessionId, localCwd: s.cwd, remoteCwd, ...(repo ? { remoteRoot } : {}), remoteProjectDir, verification, pushedHead, ...(brought.length ? { brought } : {}), ...(left.length ? { left } : {}) };
+}
+
+/** A path brought whole moves as a repository only from its own top level. */
+const movesAsRepo = (p: string) => isWorktree(p) && gitRootOf(p) === p;
+
+/** The credential files bringing `p` leaves on this machine; throws when that cannot be told. */
+export function leftInPath(p: string): string[] {
+  return movesAsRepo(p) ? leftBehindInRepo(p) : leftBehindInFolder(p);
+}
+
+function reportLeft(left: string[]): void {
+  if (left.length) console.error(`  left on this machine: ${left.join(", ")}`);
 }
 
 /** A linked worktree seeds from the host's checkout of its main repository, so only its own snapshot crosses. */
@@ -1098,7 +1129,7 @@ function rsyncSessionDir(localDir: string, remoteDir: string, host: RemoteHost, 
  * commit yet stays one on the host, on the same branch, and its gitignored
  * secrets (.env) come along as they would for a checkout with commits.
  */
-function pushFolder(host: RemoteHost, localDir: string, remoteDir: string): void {
+function pushFolder(host: RemoteHost, localDir: string, remoteDir: string, left: string[]): void {
   ssh(host, `mkdir -p ${shq(remoteDir)}`);
   rsyncUp(host, localDir, remoteDir);
   const unborn = gitSafe(localDir, ["symbolic-ref", "--short", "HEAD"]);
@@ -1106,7 +1137,7 @@ function pushFolder(host: RemoteHost, localDir: string, remoteDir: string): void
     const top = gitRootOf(localDir);
     const remoteTop = remoteRepoPath(host, top);
     ssh(host, `mkdir -p ${shq(remoteTop)} && cd ${shq(remoteTop)} && { git rev-parse --git-dir >/dev/null 2>&1 || git init -q -b ${shq(unborn.out)}; }`);
-    copyGitignoredFiles(host, top, remoteTop);
+    copyGitignoredFiles(host, top, remoteTop, { left });
   }
 }
 
@@ -1118,16 +1149,19 @@ function pushFolder(host: RemoteHost, localDir: string, remoteDir: string): void
  */
 export async function pushPath(host: RemoteHost, localPath: string): Promise<BroughtPath> {
   const remote = remoteRepoPath(host, localPath);
-  const repo = isWorktree(localPath) && gitRootOf(localPath) === localPath;
+  const repo = movesAsRepo(localPath);
   try {
+    const left = leftInPath(localPath);
     if (repo) {
       const { head } = await gitPushWorktree(host, localPath, remote, seedFor(host, localPath));
-      copyGitignoredFiles(host, localPath, remote);
-      return { local: localPath, remote, kind: "repo", head };
+      copyGitignoredFiles(host, localPath, remote, { left });
+      reportLeft(left);
+      return { local: localPath, remote, kind: "repo", head, ...(left.length ? { left } : {}) };
     }
     if (!fs.existsSync(localPath)) throw new Error("no longer exists here");
-    pushFolder(host, localPath, remote);
-    return { local: localPath, remote, kind: "folder" };
+    pushFolder(host, localPath, remote, left);
+    reportLeft(left);
+    return { local: localPath, remote, kind: "folder", ...(left.length ? { left } : {}) };
   } catch (e) {
     return { local: localPath, remote, kind: repo ? "repo" : "folder", error: (e instanceof Error ? e.message : String(e)).slice(0, 300) };
   }
@@ -1236,7 +1270,7 @@ export async function pullSession(
     const kept = clearHostLeftovers(host, localRoot, remoteRoot);
     return kept ? { ...pulled, hostKept: kept } : { ...pulled, hostCleared: true };
   }
-  rsyncDown(host, move.remoteCwd, move.localCwd, { delete: true });
+  rsyncDown(host, move.remoteCwd, move.localCwd, { delete: true, keep: move.left });
   return { ff: true };
 }
 
@@ -1256,6 +1290,9 @@ export async function pullSession(
  * invalid manifest fails here rather than falling back to the .env list, which
  * would hide the rejection.
  *
+ * The credential files a move leaves behind (leaveBehind.ts) are never copied,
+ * whatever the manifest says; `left` collects the ones it asked for.
+ *
  * Reports what it refused through `onWarn`; a transfer that silently shrank is
  * worse than one that says why.
  */
@@ -1265,7 +1302,7 @@ export function copyGitignoredFiles(
   remoteCwd: string,
   // The two process boundaries are injectable so a regression can assert what
   // this WOULD transfer without an ssh or an rsync ever running.
-  opts: { onWarn?: (msg: string) => void; rsync?: (args: string[]) => void; mkdirRemote?: (dir: string) => void } = {},
+  opts: { onWarn?: (msg: string) => void; rsync?: (args: string[]) => void; mkdirRemote?: (dir: string) => void; left?: string[] } = {},
 ): string[] {
   const warn = opts.onWarn ?? ((m: string) => console.error(`WARNING: ${m}`));
   const rsync = opts.rsync ?? ((args: string[]) => { execFileSync("rsync", args, { stdio: "pipe" }); });
@@ -1302,8 +1339,14 @@ export function copyGitignoredFiles(
     return [];
   }
 
+  const names = leaveBehindNames();
   const copied: string[] = [];
   for (const rel of files) {
+    if (isLeftBehind(path.join(root, rel), names)) {
+      const file = path.join(root, rel);
+      if (opts.left && !opts.left.includes(file)) opts.left.push(file);
+      continue;
+    }
     let destDir: string;
     try {
       destDir = path.posix.dirname(containedRemotePath(remoteCwd, rel));
