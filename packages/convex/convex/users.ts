@@ -1357,10 +1357,7 @@ export const updatePrivacySettings = mutation({
       updateData.hide_activity = args.hide_activity;
     }
     if (args.hide_email !== undefined) {
-      // Off is the field absent, or false for a person who hid it once: only their git setup on a team machine has an address
-      // that hiding wrote to replace (teamHosts.memberGitIdentity).
-      const was = (await ctx.db.get(userId))?.hide_email;
-      updateData.hide_email = args.hide_email || (was === undefined ? undefined : false);
+      updateData.hide_email = args.hide_email || undefined;
     }
     if (args.share_session_metadata !== undefined) {
       updateData.share_session_metadata = args.share_session_metadata;

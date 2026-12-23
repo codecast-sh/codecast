@@ -131,6 +131,32 @@ describe("applyMemberGit", () => {
     expect(git(own, own, "config", "--global", "--get", "user.email")).toBe("ada@work.example");
   }, 120_000);
 
+  test("once they show their address again, the noreply address hiding wrote gives way to it, whatever login it was built from, and one they set themselves stays through every later run", async () => {
+    const noreply = "7+ada@users.noreply.github.com";
+    const shown = { name: "Ada Member", email: "ada@example.com" };
+    const email = (home: string) => git(home, home, "config", "--global", "--get", "user.email");
+    const run = (home: string, identity: { name: string; email: string; replace_email?: string }) => applyMemberGit(deps(home, { identity: async () => identity }));
+
+    const home = tempHome();
+    await run(home, shown);
+    await run(home, { name: "Ada Member", email: noreply, replace_email: "ada@example.com" });
+    expect(email(home)).toBe(noreply);
+    await run(home, shown);
+    expect(email(home)).toBe("ada@example.com");
+    // Their own choice after that is theirs: the daemon starts again and leaves it.
+    git(home, home, "config", "--global", "user.email", noreply);
+    await run(home, shown);
+    await run(home, shown);
+    expect(email(home)).toBe(noreply);
+
+    // A person who never hid it and commits under the noreply form keeps it.
+    const own = tempHome();
+    git(own, own, "config", "--global", "user.name", "Ada");
+    git(own, own, "config", "--global", "user.email", noreply);
+    await run(own, shown);
+    expect(email(own)).toBe(noreply);
+  }, 120_000);
+
   test("a settled member is read again every ten minutes, and applied again only when the identity changed", async () => {
     expect(memberGitDue(false, 0, 30 * 60_000)).toBe(false);
     expect(memberGitDue(false, 0, 61 * 60_000)).toBe(true);
