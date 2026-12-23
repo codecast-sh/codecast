@@ -31,8 +31,10 @@ export type LandingCiArgs = {
    *  that answer, never landed untested because a second read said off. */
   gate?: Gate;
   /** A batch's shorter stacks, the holder's own tip first: at the top's first red, CI runs on each (probes) beside the
-   *  top's rerun to find the first red one. Red twice on the top, the station gets them (`split`) in place of a brief,
-   *  blaming by them (landSplit.ts); a rerun that passes lands the whole batch and drops them. */
+   *  top's rerun to find the first red one. The holder's own is asked for ahead of the rerun: with one CI machine they
+   *  queue one behind another, and it is the run that can land something. The station gets them (`split`) in place of a
+   *  brief and blames by them (landSplit.ts) once they say whose the red is, the top is red again, or the budget ends;
+   *  a rerun that passes first lands the whole batch and drops them. */
   prefixes?: string[];
   onto: string;
   /** The tree the tip is checked out in, which pushes the landing branch. */
@@ -64,9 +66,10 @@ export async function readGate(post: LandingCiArgs["post"], repository: string):
 /** What CI said about one shorter stack of a red batch: `unjudged` (no verdict within the budget, or the pool refused)
  *  says nothing about any landing in it. */
 export type Probe = { sha: string; branch: string; state: "passed" | "failed" | "unjudged"; show: Show; why?: string };
-/** null: the tip may land (CI passed it, or the repository's gate is off). `split`: a batch red twice on its top, with
- *  its probes. Otherwise the station's exit and line: 4 when the pool gave no verdict. */
-export type LandingCiResult = null | { code: 2 | 4 | 7; line: string } | { split: { top: Show; probes: Probe[]; runner: string } };
+/** null: the tip may land (CI passed it, or the repository's gate is off). `split`: a batch red on its top, `reds`
+ *  times, with its probes. Otherwise the station's exit and line: 4 when the pool gave no verdict. */
+export type LandingCiResult = null | { code: 2 | 4 | 7; line: string } | { split: Split };
+export type Split = { top: Show; reds: number; probes: Probe[]; runner: string };
 
 /** The whole wait, every run of the tip included: inside ship.cast's Land timeout with the lease's line and a deploy. */
 export const LANDING_CI_MS = 25 * 60_000;
@@ -109,6 +112,28 @@ export function failingJobs(r: Show, kind = "landing"): any[] {
 /** Each failing test, as `job: file test`; a job that names none counts as itself. */
 export const failureLabels = (jobs: any[]): string[] => jobs.flatMap((j: any) => (j.failing?.length ? j.failing.map((f: any) => `${j.name}: ${f.file ?? "?"} ${f.test ?? ""}`.trim()) : [j.name]));
 
+/** Whether two red runs fail on a test in common. A test is itself whatever shard ran it, and a job that names no test
+ *  (ci.yml's verify, red in every red run) counts only when neither run names one. */
+export function shareFailure(a: Show, b: Show): boolean {
+  const named = (jobs: any[]) => jobs.flatMap((j: any) => (j.failing ?? []).filter((f: any) => f.file).map((f: any) => `${f.file} ${f.test ?? ""}`));
+  const [x, y] = [failingJobs(a), failingJobs(b)];
+  const [tx, ty] = [named(x), named(y)];
+  const [of, among] = tx.length || ty.length ? [tx, ty] : [failureLabels(x), failureLabels(y)];
+  return of.some((f) => among.includes(f));
+}
+
+/** Whether a turn is about the holder's own tip alone, with no batch made: CI has passed it, failed it or is on it
+ *  already, from an earlier turn or a batch it was stacked in (the same commit, landBatch.ts carryCommits). A pass lands
+ *  now and a red is its first of two, where a batch on top would be a new commit to pay CI for. */
+export async function ownVerdict(o: Pick<LandingCiArgs, "post" | "tip" | "unmarked"> & { repository: string; runner: string | null }): Promise<boolean> {
+  const show = (sha: string): Promise<Show> => o.post("/cli/ci/show", { repository: o.repository, sha });
+  try {
+    const own = await show(o.tip), request = landingRequest(own);
+    if (passed(own, o.runner) || (request && (request.status !== "completed" || request.conclusion === "failure"))) return true;
+    return !!o.unmarked && passed(await show(o.unmarked), o.runner);
+  } catch { return false; } // landingCi reads it again, and refuses on what it cannot read
+}
+
 /** The failing tests of the tip's last landing run, one line, for the note on a run that passed the second time. */
 const failingTests = (r: Show) => failureLabels(failingJobs(r)).slice(0, 5).join("; ") || "no failing test named";
 
@@ -148,8 +173,10 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
   const until = now() + (a.budgetMs ?? LANDING_CI_MS);
   /** One landing run of `sha` on `to`, waited for until the budget ends or `dropped` says nobody needs it: its state
    *  then, or null. */
-  const ask = async (sha: string, to: string, again: boolean, dropped = () => false): Promise<{ status: string; conclusion: string | null } | null> => {
+  const ask = async (sha: string, to: string, again: boolean, dropped = () => false, asked = () => {}): Promise<{ status: string; conclusion: string | null } | null> => {
+    if (dropped()) return null;
     let state = await a.post("/cli/ci/request", { repository, sha, landing: to, run_id: a.runId, ...(again ? { again: true } : {}) });
+    asked();
     a.log(`CI (${runner}) on ${short(sha)} as ${to}: ${state.status}`);
     while (state.status !== "completed") {
       if (now() >= until || dropped()) return null;
@@ -162,15 +189,44 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
   let reds = 0, unjudged = 0, again = false, redTests = "";
   // A batch's probes, asked for at its top's first red, beside the rerun: on 2026-12-22 they waited for the rerun to end
   // and the split of a red batch held the line 18 minutes. `probesOver`: the top was judged without them.
-  let probing: Promise<Probe[]> | null = null, probesOver = false;
+  let probing: Promise<void> | null = null, probesOver = false;
+  /** Each probe as it stands (unjudged until it ends), and the top's last red run. */
+  let probes: Probe[] = [], topRed: Show = {};
+  /** The shortest stack that is not green is red on a test the top failed: that landing's change has failed CI twice,
+   *  in two stacks, so neither the top's rerun nor a longer stack can say more. */
+  const decided = () => {
+    const first = probes.find((p) => p.state !== "passed");
+    return first?.state === "failed" && shareFailure(first.show, topRed);
+  };
+  /** Asks for the stacks longer than the holder's own, once, when the pool has the top's rerun. */
+  let longer = () => {};
+  const startProbes = async (prefixes: string[]) => {
+    probes = prefixes.map((sha, i) => ({ sha, branch: `land-probe/${a.runId}/${i + 1}`, state: "unjudged", show: {}, why: "the batch was judged without it" }));
+    let settle = () => {};
+    const enough = new Promise<void>((r) => { settle = r; });
+    const run = (i: number, asked?: () => void) => probe(prefixes[i], i + 1, asked).then((p) => { probes[i] = p; if (decided()) settle(); });
+    let own: Promise<void> = Promise.resolve();
+    await new Promise<void>((asked) => { own = run(0, asked).then(asked); });
+    const rest = new Promise<void>((done) => {
+      longer = () => { longer = () => {}; void Promise.all(prefixes.slice(1).map((_, i) => run(i + 1))).then(() => done()); };
+    });
+    probing = Promise.race([enough, Promise.all([own, rest]).then(() => {})]);
+  };
+  /** The top got no second verdict: a batch goes by its probes, a landing alone holds. */
+  const noVerdict = async (line: string): Promise<LandingCiResult> => {
+    if (!probing) return hold(line);
+    await probing;
+    a.log(decided() ? `CI (${runner}) says which landing made the batch red without the top's second run` : `${line}; the batch goes by its shorter stacks`);
+    return { split: { top: topRed, reds, probes, runner } };
+  };
   /** The probes' branches on origin now. */
   const probeBranches = new Set<string>();
   try {
     for (;;) {
       let state: { status: string; conclusion: string | null };
       try {
-        const asked = await ask(a.tip, branch, again);
-        if (!asked) return hold(`the CI pool (${runner}) did not answer on ${short(a.tip)} within ${minutes} min`);
+        const asked = await ask(a.tip, branch, again, decided, () => longer());
+        if (!asked) return await noVerdict(`the CI pool (${runner}) did not answer on ${short(a.tip)} within ${minutes} min`);
         state = asked;
       } catch (err) { return refuse(`could not ask the CI pool about ${short(a.tip)} (${message(err)})`); }
       again = true;
@@ -184,10 +240,11 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
         return null;
       }
       if (state.conclusion === "failure") {
-        const r = await show().catch((): Show => ({}));
+        const r = topRed = await show().catch((): Show => ({}));
         if (++reds >= 2 && probing) {
           a.log(`CI (${runner}) failed twice on the batch's top ${short(a.tip)}; its shorter stacks say which landing made it red`);
-          return { split: { top: r, probes: await probing, runner } };
+          await probing;
+          return { split: { top: r, reds, probes, runner } };
         }
         if (reds >= 2) {
           const brief = redBrief(r, a, runner);
@@ -196,11 +253,12 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
         }
         redTests = failingTests(r);
         a.log(`CI (${runner}) failed on ${short(a.tip)} (${redTests}); running it once more${a.prefixes?.length ? `, and on ${a.prefixes.map((_, i) => `the first ${i + 1}`).join(", ")} of the batch beside it, to find which landing made it red if it is` : ""}`);
-        // The rerun is asked for first (a probe reads the pool before it asks), so a pool short of hosts serves it first.
-        if (a.prefixes?.length) probing = Promise.all(a.prefixes.map((sha, i) => probe(sha, i + 1)));
+        // The pool serves the holder's runs in the order asked: its own tip, the rerun, then the longer stacks. The split
+        // goes ahead of the flake check because 43 of the 46 red landing runs of 2026-12-21 and 22 were a change's own.
+        if (a.prefixes?.length) await startProbes(a.prefixes);
         continue;
       }
-      if (++unjudged >= UNJUDGED_ASKS) return hold(`the CI pool (${runner}) ended ${unjudged} runs of ${short(a.tip)} without a verdict (last: ${state.conclusion ?? "none"})`);
+      if (++unjudged >= UNJUDGED_ASKS) return await noVerdict(`the CI pool (${runner}) ended ${unjudged} runs of ${short(a.tip)} without a verdict (last: ${state.conclusion ?? "none"})`);
       a.log(`CI (${runner}) ended ${short(a.tip)}'s run ${state.conclusion ?? "without a conclusion"}, which says nothing about the change; asking again`);
     }
   } finally {
@@ -214,8 +272,8 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
 
   /** CI on the batch's first `n` landings (`sha`), on a branch of its own, inside the same budget: a commit CI passed
    *  already (the holder's own tip, marked or not) counts as passed, and a run with no verdict is asked again, as the
-   *  top's is, UNJUDGED_ASKS times at most. */
-  async function probe(sha: string, n: number): Promise<Probe> {
+   *  top's is, UNJUDGED_ASKS times at most. `asked`: told once the pool has the request. */
+  async function probe(sha: string, n: number, asked?: () => void): Promise<Probe> {
     const to = `land-probe/${a.runId}/${n}`;
     const unjudged = (why: string, r: Show = {}): Probe => ({ sha, branch: to, state: "unjudged", show: r, why });
     try {
@@ -230,7 +288,7 @@ export async function landingCi(a: LandingCiArgs): Promise<LandingCiResult> {
       let again = landingRequest(before)?.status === "completed";
       for (let asks = 1; ; asks++, again = true) {
         if (probesOver) return unjudged("the batch was judged without it");
-        const state = await ask(sha, to, again, () => probesOver);
+        const state = await ask(sha, to, again, () => probesOver, asked);
         if (!state) return unjudged(`the CI pool (${runner}) did not answer within ${minutes} min`);
         const r = await a.post("/cli/ci/show", { repository, sha });
         if (state.conclusion === "success") return { sha, branch: to, state: "passed", show: r };
