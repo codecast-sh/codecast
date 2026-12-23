@@ -597,12 +597,6 @@ async function pushedHeads(root: string, runDir: string, branch: string): Promis
   return [...new Set(heads.filter((h): h is string => typeof h === "string" && !!h))];
 }
 
-/** What the run's worktree holds at `top` over `under`, a recorded rebase of the change as last frozen (frozenUnder), as if made on that freeze. */
-async function workOnFreeze(root: string, before: FrozenChange, under: string, top: string): Promise<string> {
-  if (under === before.tip) return top;
-  return top === under ? before.tip : replayCarry(root, under, top, before.tip, "the change as last frozen");
-}
-
 /**
  * Where a named branch stands now: the branch here (`head`) with what the run's worktree added since the last freeze
  * on it (`top`: the session's commits there and its carried edits). The session may also fix it from another
@@ -625,18 +619,18 @@ async function branchCarry(root: string, runDir: string, before: FrozenChange, h
   const against = `origin's ${before.branch} at ${remote.slice(0, 10)}`;
   const pushed = await pushedHeads(root, runDir, before.branch);
   if (!(await isAncestor(root, before.tip, head))) {
-    // Rebased by the run's own station, which recorded it, and origin moved since (ct-116871).
+    // Rebased by the run's own station, which recorded it, and origin moved since (ct-116871): the rebase is the change as
+    // last frozen, and what the run holds past what origin ever held goes straight on origin's tip. Put back on the last
+    // freeze first, an edit that suits the newer main would conflict with the older one.
     const under = await frozenUnder(runDir, before.tip, head, (base, at) => isAncestor(root, base, at));
-    if (under && ![before.tip, before.remote_tip, ...pushed].includes(remote)) {
-      // Origin's tip lacks the rebase: the worktree is the change as last frozen with its work on top, so what origin
-      // lacks of both goes on origin's tip, as if the worktree had never moved.
-      if (!(await isAncestor(root, under, remote))) return branchCarry(root, runDir, before, before.tip, await workOnFreeze(root, before, under, top));
-      // Origin's tip is on the rebase too: what the worktree holds past where the two part goes straight on it. Put
-      // back on the last freeze, an edit that suits the newer main would conflict with the older one.
-      if (!(await rewoundFrom(root, before.branch, head, remote))) {
-        const met = await git(root, ["merge-base", remote, top]);
-        return { tip: met === top ? remote : await replayCarry(root, met, top, remote, against), ...seen };
+    if (under && ![before.tip, before.remote_tip, ...pushed].includes(remote) && !(await rewoundFrom(root, before.branch, head, remote))) {
+      const over = (await git(root, ["rev-list", "--topo-order", `${under}..${head}`])).split("\n").filter(Boolean);
+      for (const from of [...over, under]) {
+        if (await originHeld(root, before.branch, from, [remote])) return { tip: from === top ? remote : await replayCarry(root, from, top, remote, against), ...seen };
       }
+      // Origin never held the rebase, as with a landing's: what it lacks of the last freeze goes on its tip first.
+      const frozen = await branchCarry(root, runDir, before, before.tip, before.tip);
+      return under === top ? frozen : { ...frozen, tip: await replayCarry(root, under, top, frozen.tip, against) };
     }
     // Rewritten off the last freeze: the worktree is the change, unless origin has superseded it since. Union's PR
     // station moves the worktree onto origin's tip without a freeze; the session then rebases and pushes again from its
@@ -749,7 +743,7 @@ export async function refreezeSessionChange(root: string, runDir: string, worktr
       if (!under) throw new WorktreeMovedError(head, before.tip, before.branch);
       await refuseCommittedCredentials(root, under, head);
       // What the worktree holds over that rebase is the session's own, carried as if made on the change as last frozen.
-      const own = await workOnFreeze(root, before, under, top);
+      const own = under === before.tip ? top : top === under ? before.tip : await replayCarry(root, under, top, before.tip, "the change as last frozen");
       change = before.source === "checkout" ? await refreezeCheckoutChange(root, before, branchWas, opts.roster, opts.since) : await refreezeOwnChange(root, runDir, before, branchWas, opts.since);
       // The freeze moved the branch to its tip, or left it (a change that came back landed): anywhere else, something committed.
       left = await branchAt();
