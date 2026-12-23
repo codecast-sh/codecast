@@ -1,11 +1,8 @@
 #!/bin/bash
 # The desktop deploy target's send (.codecast/deploy.toml): cut a macOS desktop
 # release in CI (.github/workflows/cut-desktop-release.yml), so any machine can
-# send it, not only the one holding the Developer ID identity. It builds the commit
-# it is given ($1, the deploy's sha: the one CI passed), else main's head, which
-# must carry this deploy's commit. A given commit from before main's last version
-# bump would number the release as the one already published, so then it builds
-# main's head too. If the published release already
+# send it, not only the one holding the Developer ID identity. It builds main's
+# head, which must carry this deploy's commit. If the published release already
 # carries it, the deploy is recorded live and nothing is cut; while another cut
 # is in flight it waits for it. The release goes live when
 # dl.codecast.sh/desktop/release.json names its commit; the deploy run waits for that.
@@ -39,22 +36,12 @@ if [[ -n "${CAST_DEPLOY_SHA:-}" && -n "${CAST_DEPLOY_ID:-}" && -n "$live_sha" ]]
   exit 0
 fi
 
-electron_version() { git show "$1:packages/electron/package.json" | jq -r '.version'; }
-if [[ -n "${1:-}" ]] && source=$(git rev-parse --verify "$1^{commit}") &&
-  [[ "$(electron_version "$source")" == "$(electron_version origin/main)" ]]; then
-  if ! git merge-base --is-ancestor "$source" origin/main; then
-    echo "${source:0:10} is not a commit of main"
-    exit 1
-  fi
-  echo "Cutting desktop from ${source:0:10}, the commit CI passed"
-else
-  source=$(git rev-parse origin/main)
-  if [[ -n "${CAST_DEPLOY_SHA:-}" ]] && ! git merge-base --is-ancestor "$CAST_DEPLOY_SHA" "$source"; then
-    echo "origin/main (${source:0:10}) does not carry ${CAST_DEPLOY_SHA:0:10}"
-    exit 1
-  fi
-  echo "Cutting desktop from ${source:0:10}, main's head"
+source=$(git rev-parse origin/main)
+if [[ -n "${CAST_DEPLOY_SHA:-}" ]] && ! git merge-base --is-ancestor "$CAST_DEPLOY_SHA" "$source"; then
+  echo "origin/main (${source:0:10}) does not carry ${CAST_DEPLOY_SHA:0:10}"
+  exit 1
 fi
+echo "Cutting desktop from ${source:0:10}, main's head"
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 gh workflow run "$WORKFLOW" -R "$REPO" -f source_commit="$source"
 # The run this dispatch made: the first dispatch created at or after it (the list is newest first).

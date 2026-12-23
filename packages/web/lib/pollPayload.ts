@@ -234,13 +234,14 @@ export function typedPollAnswerTexts(messages: readonly PollTranscriptMessage[])
       continue;
     }
     if (msg.role !== "user") continue;
-    const rejections = (msg.tool_results ?? []).filter((r) => r.content?.startsWith(DECLINED_RESULT));
-    if (rejections.length > 0) {
+    const rejections = msg.tool_results?.filter((r) => r.content?.startsWith(DECLINED_RESULT));
+    if (rejections?.length) {
       declined = rejections.map((r) => r.tool_use_id);
       continue;
     }
+    if (declined.length === 0) continue;
     const text = msg.content?.trim();
-    if (!text || declined.length === 0 || /^\[Request (?:interrupted|cancelled)/.test(text)) continue;
+    if (!text || /^\[Request (?:interrupted|cancelled)/.test(text)) continue;
     for (const id of declined) texts[id] = text;
     declined = [];
   }
