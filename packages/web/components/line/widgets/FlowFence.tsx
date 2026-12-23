@@ -56,7 +56,7 @@ function FlowHead({ flow, title, library, outlined = false, children }: { flow: 
       {inLibrary
         ? <Link className="lw-flow-name" href={lineWorkspaceHref(null, { view: "flows", item: flow.slug })} data-flow-open={flow.slug}>{title ?? flow.label}</Link>
         : <span className="lw-flow-name">{title ?? flow.label}</span>}
-      {flow.base ? <Link className="lw-flow-base" href={lineWorkspaceHref(null, { view: "flows", item: flow.base })} data-flow-base={flow.base}>on {flow.base}</Link> : null}
+      {flow.base ? <Link className="lw-flow-base" href={lineWorkspaceHref(null, { view: "flows", item: flow.base })} data-flow-base={flow.base}>on {flow.base.split("@")[0]}</Link> : null}
       <span className="lw-flow-path">{flow.base || (outlined && loneStage(flow)) ? null : flow.description}</span>
       {children}
       <LibraryAction library={library} />

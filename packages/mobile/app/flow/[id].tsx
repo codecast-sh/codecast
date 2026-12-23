@@ -28,7 +28,7 @@ import { useSyncRuns } from '@codecast/web/hooks/useSyncRuns';
 import { useSyncTeamShipFeeds } from '@codecast/web/hooks/useSessionShipState';
 import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollection';
 import { compactAge } from '@codecast/web/lib/threadState';
-import { flowBySlug, flowRunSlug, repoShortName, type AppFlow } from '@codecast/web/lib/line/flowPool';
+import { flowBySlug, repoShortName, type AppFlow } from '@codecast/web/lib/line/flowPool';
 import { takesSessionChange } from '@codecast/shared/contracts/flowPool';
 import { changesAnything, libraryEntry } from '@codecast/web/lib/line/flowLibrary';
 import { flowDiagram, routeTail, type DiagramStep, type SideRoute } from '@codecast/web/lib/line/flowDiagram';
@@ -80,7 +80,7 @@ export default function FlowScreen() {
 
   return (
     <>
-      <ObjectHeader type="flow" shortId={flowRefOf(flowRunSlug(flow))} refId={flowRefOf(flow.slug)} title={flow.label} />
+      <ObjectHeader type="flow" shortId={flowRefOf(flow.slug)} title={flow.label} />
       <ScrollView style={objectStyles.container} contentContainerStyle={objectStyles.content} testID="flow-screen">
         <RNText style={objectStyles.title}>{flow.label}</RNText>
         <RNView style={objectStyles.chips}>

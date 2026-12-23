@@ -108,6 +108,17 @@ describe("a workspace's flow library", () => {
     expect(s.flows.find((f) => f.slug === `${seg}@codecast`)?.where).toBe("shipped");
   });
 
+  test("a flow sits under the one it extends: its own repository's of that name, else the stock one", async () => {
+    const variant = { _id: "w1", workspace: "team:t1", user_id: "u1", slug: "careful", name: "careful", source: 'digraph careful { graph [kind="line", label="Careful", extends="change.cast"] }', nodes: [{ id: "x", label: "X", type: "agent" }], edges: [], updated_at: 5 };
+    seed([main("team:t1", UM, [own("change", "Drive"), own("um-fast", "Fast", { base: "change" })]), main("team:t1", "union-ai/site", [own("site-ship", "Site", { base: "change" })]), main("team:t1", "union-ai/web", [own("change", "Web"), own("web-fast", "Web fast", { base: "change" })])], [], [variant]);
+    const l = await library();
+    const under = (slug: string) => l.lib.lines.find((e) => e.flow.slug === slug)?.variants.map((v) => v.flow.slug).sort();
+    expect(under("change")).toEqual(["um-fast"]);
+    expect(under("change@union-ai/web")).toEqual(["web-fast"]);
+    expect(under("change@codecast")).toEqual(["careful", "site-ship"]);
+    expect(l.flows.find((f) => f.slug === "careful")?.base).toBe("change@codecast");
+  });
+
   test("a stock flow the team retired does not come back beside a repository's own", async () => {
     seed([main("team:t1", UM, [own("change", "Drive")]), main("team:t1", "union-ai/site", [])]);
     useInboxStore.setState({ teams: [{ _id: "t1", retired_flows: ["change"] }] } as any);
