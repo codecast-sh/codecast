@@ -74,6 +74,12 @@ const TAIL_MAX = 1_000;
 /** At most one report per this while a wake passes its phases: a phase the web misses is replaced by the next one within it. */
 export const PHASE_REPORT_MIN_MS = 3_000;
 
+/** After a failed wake, how long queued work waits before asking again: doubling from the first to the cap. */
+export const WAKE_RETRY_FIRST_MS = 60_000;
+export const WAKE_RETRY_MAX_MS = 30 * 60_000;
+/** Heartbeats ask every 30s until the host beats: a gap this long means the asks ended, so the next one starts over. */
+export const WAKE_ASK_GAP_MS = 5 * 60_000;
+
 export interface HostReportsDeps {
   runCast: (args: string[], opts?: { timeoutMs?: number; onStdoutLine?: (line: string) => void }) => Promise<{ code: number | null; stdout: string; stderr: string }>;
   report: (hostDeviceId: string, report: CloudHostReport) => Promise<void>;
@@ -81,6 +87,7 @@ export interface HostReportsDeps {
   log: (line: string) => void;
   /** Tests shorten the phase report window; the daemon keeps PHASE_REPORT_MIN_MS. */
   phaseReportMinMs?: number;
+  now?: () => number;
 }
 
 /** The daemon's side: periodic reports, and every action on a host (the web's, and the wakes queued work asks for) with its outcome folded into the next report. */
@@ -88,6 +95,8 @@ export class HostReports {
   private lastAction = new Map<string, NonNullable<CloudHostReport["last_action"]>>();
   private lastReport = new Map<string, CloudHostReport>();
   private running: Promise<void> | null = null;
+  private queuedWakes = new Set<string>();
+  private wakeFailures = new Map<string, { failures: number; notBefore: number; askedAt: number }>();
 
   constructor(private deps: HostReportsDeps) {}
 
@@ -100,8 +109,12 @@ export class HostReports {
 
   private async refreshOnce(): Promise<void> {
     const r = await this.deps.runCast(["hosts", "report", "--json"], { timeoutMs: 3 * 60_000 });
-    let rows: Array<{ host_device_id: string; report?: CloudHostReport; error?: string }> = [];
-    try { rows = JSON.parse(r.stdout.trim().split("\n").pop() ?? "[]"); } catch { this.deps.log(`[HOSTS] report failed: ${r.stderr.trim().split("\n").pop() ?? `exit ${r.code}`}`); return; }
+    let rows: Array<{ host_device_id: string; report?: CloudHostReport; error?: string }>;
+    try { rows = JSON.parse(r.stdout.trim().split("\n").pop() ?? ""); } catch {
+      const why = r.stderr.trim().split("\n").pop();
+      this.deps.log(`[HOSTS] report failed: ${why || (r.code === null ? "stopped before it finished" : `exit ${r.code}`)}`);
+      return;
+    }
     for (const row of rows) {
       if (!row.report) { this.deps.log(`[HOSTS] report for ${row.host_device_id.slice(0, 8)} failed: ${row.error}`); continue; }
       this.lastReport.set(row.host_device_id, row.report);
@@ -156,6 +169,38 @@ export class HostReports {
     this.lastAction.set(hostDeviceId, { action, status: r.code === 0 ? "ok" : "failed", ...(tail ? { detail: tail } : {}), at: Date.now() });
     await this.refresh();
     return { ok: r.code === 0, code: r.code, tail };
+  }
+
+  /**
+   * The wake work queued for a sleeping host asks for. Every heartbeat repeats
+   * the ask until the host beats, so one runs at a time and a host that failed
+   * to start is left alone for a while. The web's Wake button (act) never waits.
+   */
+  async wakeForQueuedWork(hostDeviceId: string, hostId: string, label: string): Promise<void> {
+    const now = this.deps.now ?? Date.now;
+    if (this.queuedWakes.has(hostDeviceId)) return;
+    const failed = this.wakeFailures.get(hostDeviceId);
+    if (failed && now() - failed.askedAt > WAKE_ASK_GAP_MS) this.wakeFailures.delete(hostDeviceId);
+    else if (failed) {
+      failed.askedAt = now();
+      if (now() < failed.notBefore) return;
+    }
+    this.queuedWakes.add(hostDeviceId);
+    try {
+      this.deps.log(`[CLOUD] waking ${hostId} (${label}) — work is queued for it`);
+      const res = await this.run(hostDeviceId, "wake", ["cloud", "wake", hostId], 6 * 60_000);
+      if (res.ok) {
+        this.wakeFailures.delete(hostDeviceId);
+        this.deps.log(`[CLOUD] ${hostId} is up: ${res.tail.split(" · ").pop()}`);
+        return;
+      }
+      const failures = (this.wakeFailures.get(hostDeviceId)?.failures ?? 0) + 1;
+      const wait = Math.min(WAKE_RETRY_MAX_MS, WAKE_RETRY_FIRST_MS * 2 ** (failures - 1));
+      this.wakeFailures.set(hostDeviceId, { failures, notBefore: now() + wait, askedAt: now() });
+      this.deps.log(`[WARN] [CLOUD] wake of ${hostId} failed (exit ${res.code}), next try in ${wait / 60_000} min: ${res.tail}`);
+    } finally {
+      this.queuedWakes.delete(hostDeviceId);
+    }
   }
 
   async act(args: { host_device_id: string; action: CloudHostAction; image_id?: string; instance_type?: string }): Promise<string> {

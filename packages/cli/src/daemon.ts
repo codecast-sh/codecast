@@ -4458,13 +4458,11 @@ let lastCredSkipReason: string | null = null;
  * at the next move anyway (refreshRemoteCredential runs at move time, and
  * provisioning pushes one too).
  */
-// One wake per device at a time, and one "no registry entry" line per device
-// rather than one per beat: the stamp stays set until the host's own beat
-// clears it, so every 30s beat would otherwise repeat the same story.
-const cloudWakeInFlight = new Set<string>();
+// One "no registry entry" line per device rather than one per beat: the stamp
+// stays set until the host's own beat clears it.
 const cloudWakeUnknownLogged = new Set<string>();
 async function wakeCloudDevice(deviceId: string, label?: string): Promise<void> {
-  if (isRemoteDevice() || cloudWakeInFlight.has(deviceId)) return;
+  if (isRemoteDevice()) return;
   const host = hostForDevice(deviceId);
   if (!host) {
     if (!cloudWakeUnknownLogged.has(deviceId)) {
@@ -4473,18 +4471,10 @@ async function wakeCloudDevice(deviceId: string, label?: string): Promise<void> 
     }
     return;
   }
-  cloudWakeInFlight.add(deviceId);
-  try {
-    log(`[CLOUD] waking ${host.id} (${label ?? deviceId.slice(0, 8)}) — work is queued for it`);
-    // Through the host reports, like the web's Wake button: "wake running",
-    // then its outcome, reach the host's row, and the session waiting on this
-    // host shows each as it happens.
-    const res = await (await hostReports()).run(deviceId, "wake", ["cloud", "wake", host.id], 6 * 60 * 1000);
-    if (res.ok) log(`[CLOUD] ${host.id} is up: ${res.tail.split(" · ").pop()}`);
-    else log(`[CLOUD] wake of ${host.id} failed (exit ${res.code}): ${res.tail}`, "warn");
-  } finally {
-    cloudWakeInFlight.delete(deviceId);
-  }
+  // Through the host reports, like the web's Wake button: "wake running",
+  // then its outcome, reach the host's row, and the session waiting on this
+  // host shows each as it happens.
+  await (await hostReports()).wakeForQueuedWork(deviceId, host.id, label ?? deviceId.slice(0, 8));
 }
 
 /** Where this laptop's credentials are pushed: every reachable host but a CI machine (reachableCredentialHosts). */
