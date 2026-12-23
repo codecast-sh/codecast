@@ -9,6 +9,7 @@ import {
   DECK_MAX_CELLS,
   DECK_MAX_COLS,
   DECK_MAX_DRAWN,
+  DECK_MAX_EVENTS,
   DECK_MAX_IMAGE_USES,
   DECK_MAX_IMAGES,
   DECK_MAX_LAYER_SHAPES,
@@ -17,6 +18,7 @@ import {
   DECK_MAX_RUN_CHARS,
   DECK_MAX_SHAPE_PARAS,
   DECK_MAX_SHAPES,
+  DECK_MAX_SIDE_EVENTS,
   DECK_MAX_SLIDE_EVENTS,
   DECK_MAX_SLIDES,
   DECK_ZIP,
@@ -83,10 +85,12 @@ describe("what one slide may keep", () => {
   });
 
   test("the cells of a deck are capped across all of its tables, and the table that ran out keeps the rows it finished", async () => {
+    // One table to a slide, so it is the cell budget that runs out and not a slide's tags.
     const one = table([0, 0, 100, 100], Array.from({ length: 60 }, () => 10), Array.from({ length: 100 }, () => tr(Array.from({ length: 60 }, () => tc("c")))));
-    const d = await read(Array.from({ length: Math.ceil(DECK_MAX_CELLS / 6000) + 2 }, () => one).join(""));
-    const cells = d.slides[0].shapes.reduce((n, s) => n + (s.k === "tbl" ? s.rows.reduce((m, r) => m + r.cells.length, 0) : 0), 0);
+    const d = await read(Array.from({ length: Math.ceil(DECK_MAX_CELLS / 6000) + 2 }, () => one));
+    const cells = d.slides.flatMap((s) => s.shapes).reduce((n, s) => n + (s.k === "tbl" ? s.rows.reduce((m, r) => m + r.cells.length, 0) : 0), 0);
     expect(cells).toBeLessThanOrEqual(DECK_MAX_CELLS);
+    expect(cells).toBeGreaterThan(DECK_MAX_CELLS - 6000);
     expect(d.cut).toBe(true);
   });
 
@@ -146,6 +150,21 @@ describe("tags, nesting and loops", () => {
     const d = await read(["<p:foo/>".repeat(DECK_MAX_SLIDE_EVENTS + 5_000), title("after")]);
     expect(d.slides).toHaveLength(2);
     expect(d.slides[1].title).toBe("after");
+    expect(d.cut).toBe(true);
+  });
+
+  test("the tags of the whole deck are capped too: slides each within their budget stop when together they are past the deck's", async () => {
+    const per = DECK_MAX_SLIDE_EVENTS - 2_000;
+    const slides = Math.ceil(DECK_MAX_EVENTS / per) + 2;
+    const d = await read([...Array.from({ length: slides }, () => "<x/>".repeat(per)), title("after")]);
+    expect(d.slides.length).toBeLessThan(slides);
+    expect(d.slides.some((s) => s.title === "after")).toBe(false);
+    expect(d.cut).toBe(true);
+  }, 60_000);
+
+  test("a master of millions of tags costs the deck its looks, not its slides", async () => {
+    const d = await read([title("one"), title("two")], { master: masterOf("<p:foo/>".repeat(DECK_MAX_SIDE_EVENTS + 5_000)) });
+    expect(d.slides.map((s) => s.title)).toEqual(["one", "two"]);
     expect(d.cut).toBe(true);
   });
 
