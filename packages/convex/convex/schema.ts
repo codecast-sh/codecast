@@ -4109,6 +4109,16 @@ export default defineSchema({
     .index("by_task_created", ["task_id", "created_at"])
     .index("by_dedupe_key", ["dedupe_key"]),
 
+  // The tasks an external event names after its first (external_events.task_id), so each finds its own pushes and pull
+  // requests (lib/unlandedChange). Written with the event (externalEvents.ts).
+  external_event_tasks: defineTable({
+    task_id: v.id("tasks"),
+    event_id: v.id("external_events"),
+    created_at: v.number(),
+  })
+    .index("by_task_created", ["task_id", "created_at"])
+    .index("by_event", ["event_id"]),
+
   // A deploy as an object (docs/architecture/deploys.md): one version going
   // live on one target, with what it carried and who started it. The line's
   // deploy stage asks for one (status requested); the team's deploy path

@@ -56,8 +56,13 @@ export function ownChange(task: Doc<"tasks">, runs: Run[], work: GitWork): boole
 }
 
 type Event = Doc<"external_events">;
-const eventsOf = (ctx: Ctx, task: Doc<"tasks">): Promise<Event[]> =>
-  ctx.db.query("external_events").withIndex("by_task_created", (q: any) => q.eq("task_id", task._id)).order("desc").take(EVENTS_READ);
+/** What git last did under the task's name, newest first: the events that name it first, and those that name it after another task. */
+async function eventsOf(ctx: Ctx, task: Doc<"tasks">): Promise<Event[]> {
+  const first: Event[] = await ctx.db.query("external_events").withIndex("by_task_created", (q: any) => q.eq("task_id", task._id)).order("desc").take(EVENTS_READ);
+  const links: Doc<"external_event_tasks">[] = await ctx.db.query("external_event_tasks").withIndex("by_task_created", (q: any) => q.eq("task_id", task._id)).order("desc").take(EVENTS_READ);
+  const later: Array<Event | null> = await Promise.all(links.map((l) => ctx.db.get(l.event_id)));
+  return [...first, ...later.filter((e): e is Event => !!e)].sort((a, b) => b.created_at - a.created_at);
+}
 // A push to the default branch is a landing (lib/taskLanded), not a change waiting for one.
 const newestPush = (task: Doc<"tasks">, runs: Run[], events: Event[], into = task.landed?.branch): Event | undefined =>
   events.find((e) => CHANGE_EVENTS.has(e.kind) && (!e.branch || e.branch !== into) && ownChange(task, runs, e));
