@@ -32,16 +32,12 @@ export function prMetadataFrom(prPayload: any): {
   };
 }
 
-/** Slower than this from GitHub to here, and a push is placed by GitHub's own time. */
-const PUSH_LATE_MS = 10_000;
-
 /**
- * When a push happened. Its arrival, which orders two pushes of one second, unless it came late (sent again, or held
- * back while the backend was full): then GitHub's `pushed_at`, in whole seconds, so it lands behind the pushes that
- * followed it. Main's order decides what deploys, and a late push must not make an old commit the newest.
+ * When a push happened: GitHub's own `pushed_at` (whole seconds), so a push that came late lands where it belongs.
+ * Its arrival only when the payload has none: mixing the two would swap a push that came slowly with the one after it.
  */
 export function pushTime(payload: any, arrivedAt: number): number {
   const pushed = payload?.repository?.pushed_at;
   const at = typeof pushed === "number" ? pushed * 1000 : Date.parse(pushed ?? "");
-  return arrivedAt - at > PUSH_LATE_MS ? at : arrivedAt;
+  return Number.isFinite(at) ? at : arrivedAt;
 }

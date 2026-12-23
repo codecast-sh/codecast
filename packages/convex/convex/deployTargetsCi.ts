@@ -204,6 +204,16 @@ export async function ciOf(ctx: any, workspace: string, repository: string, sha:
 // ── main's order ─────────────────────────────────────────────────────────────
 
 /**
+ * Where a push to the default branch goes in main's order: at the time it was pushed, and always after the commit it
+ * was pushed onto (`before`), which settles two pushes of one second. When that commit has no place yet, its own push is
+ * still on its way (one batch may be processed in either order), so this one goes at the end of its second and leaves room.
+ */
+export async function mainPlaceOf(ctx: any, repository: string, before: string | undefined, pushedAt: number): Promise<number> {
+  const onto = before ? await commitBySha(ctx, repository, before) : null;
+  return onto?.main_at != null ? Math.max(pushedAt, onto.main_at + 1) : Math.floor(pushedAt / 1000) * 1000 + 999;
+}
+
+/**
  * A push to the default branch orders its commits on main: each a millisecond
  * after the one before, from the push's time, each naming the push's head
  * (main_push), the commit its CI runs on. A commit already ordered keeps its

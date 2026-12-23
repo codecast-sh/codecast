@@ -33,7 +33,7 @@ import { recordExternalEvent } from "./externalEvents";
 import { recordCiRun, type CiRun } from "./ingest";
 import { JUDGING_TIMEOUT_MS, noteCiWorkflow, noteMainCiRun, notePayload } from "./mainRed";
 import { liftEndedPauses } from "./deployRollback";
-import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
+import { checkSuiteCi, deploymentStatusEventOf, recordCommitCi, recordGithubDeployStatus, noteWorkflowRunDeploy, mainPlaceOf, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { markCommitDirty } from "./lib/changesDirty";
 import { claimDrain, releaseDrain, renewDrain } from "./lib/drainMarker";
 import { checkLabel } from "@codecast/shared/contracts";
@@ -1663,6 +1663,7 @@ export const processPushEvent = internalMutation({
     const pusherId = pusher ? await resolveActorUserIdForTeam(ctx, teamId, pusher, senderId) : null;
     const pusherAvatar: string | undefined = payload.sender?.avatar_url;
     const branchLinks = await resolveTaskLinks(ctx, extractTaskShortIds(branch), { userId: pusherId, teamId });
+    const place = branch === payload.repository?.default_branch ? await mainPlaceOf(ctx, repository, payload.before, pushedAt) : pushedAt;
 
     let created = 0;
     let firstConversation: Id<"conversations"> | undefined;
@@ -1739,7 +1740,7 @@ export const processPushEvent = internalMutation({
       if (branch === payload.repository?.default_branch) onMain.push(commitId);
       // Landed on the default branch: the tasks it names are merged there, whoever merged them (lib/taskLanded).
       if (branch === payload.repository?.default_branch && links.task_ids.length) {
-        await recordLanded(ctx, links.task_ids, { sha, at: pushedAt, repository, branch });
+        await recordLanded(ctx, links.task_ids, { sha, at: place, repository, branch });
       }
 
       await recordExternalEvent(ctx, {
@@ -1764,7 +1765,7 @@ export const processPushEvent = internalMutation({
     }
 
     // Main's order, for each target's waiting queue (deploys.md DP12).
-    if (onMain.length) await stampMainOrder(ctx, onMain, pushedAt);
+    if (onMain.length) await stampMainOrder(ctx, onMain, place);
 
     await recordExternalEvent(ctx, {
       source: "github",

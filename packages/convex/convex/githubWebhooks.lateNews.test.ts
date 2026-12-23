@@ -49,36 +49,68 @@ async function world() {
   const all = (table: any) => t.run((ctx) => ctx.db.query(table).collect()) as Promise<any[]>;
   // Feed rows of issues are written by a scheduled job, which this file does not run.
   const told = () => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).filter((j) => j.name.startsWith("externalEvents")).map((j) => (j.args[0] as any).kind)) as Promise<string[]>;
-  return { send, all, told };
+  const insert = (table: any, row: any) => t.run((ctx) => ctx.db.insert(table, row));
+  return { send, all, told, insert };
 }
 
 const at = (time: string) => Date.parse(`2026-12-22T${time}Z`);
 
-test("a late push goes behind the pushes that followed it, and so does a late tag", async () => {
-  const w = await world();
-  const push = (arrives: string, pushed: string, n: number) => {
-    setSystemTime(at(arrives));
-    return w.send("push", {
-      ref: "refs/heads/main", after: `${n}`.repeat(40), pusher: { name: "zed" }, repository: { pushed_at: at(pushed) / 1000 },
-      commits: [{ id: `${n}`.repeat(40), message: `change ${n}`, timestamp: "2026-12-22T15:00:00Z", author: { name: "Zed" }, added: [], modified: ["a.ts"], removed: [] }],
-    });
-  };
-  await push("16:00:01.500", "16:00:00", 1);
-  await push("16:20:01.500", "16:20:00", 3);
-  await push("18:00:00", "16:10:00", 2);
-  const order = (await w.all("commits")).sort((a, b) => a.main_at - b.main_at).map((c) => [c.message, c.main_at]);
-  expect(order).toEqual([["change 1", at("16:00:01.500")], ["change 2", at("16:10:00")], ["change 3", at("16:20:01.500")]]);
+type Push = { n: number; arrives: string; pushed: string; commits?: number };
+/** Push n goes onto push n-1; its last commit is its head and names the task. */
+const pushTo = (w: Awaited<ReturnType<typeof world>>) => ({ n, arrives, pushed, commits = 1 }: Push) => {
+  setSystemTime(at(arrives));
+  const head = (k: number) => `${k}`.repeat(40);
+  return w.send("push", {
+    ref: "refs/heads/main", before: head(n - 1), after: head(n), pusher: { name: "zed" }, repository: { pushed_at: at(pushed) / 1000 },
+    commits: Array.from({ length: commits }, (_, i) => ({
+      id: i === commits - 1 ? head(n) : `${n}${i}`.repeat(20), message: i === commits - 1 ? `push ${n} (ct-77)` : `part ${i} of push ${n}`,
+      timestamp: "2026-12-22T15:00:00Z", author: { name: "Zed" }, added: [], modified: ["a.ts"], removed: [],
+    })),
+  });
+};
 
+const second: Push = { n: 2, arrives: "16:00:10", pushed: "16:00:05", commits: 3 };
+const third: Push = { n: 3, arrives: "16:00:10", pushed: "16:00:09" };
+const oneSecond = [{ ...second, pushed: "16:00:09" }, third];
+for (const [name, pushes] of Object.entries({
+  "a push hours late": [third, { ...second, arrives: "18:00:00" }],
+  "5 s apart, the first 9 s on its way and the next 11 s": [{ ...second, arrives: "16:00:14" }, { ...third, pushed: "16:00:10", arrives: "16:00:21" }],
+  "one batch": [second, third],
+  "one batch, the newer processed first": [third, second],
+  "one second": oneSecond,
+  "one second, the newer processed first": [...oneSecond].reverse(),
+})) test(`main keeps the order its pushes were made in: ${name}`, async () => {
+  const w = await world();
+  const [{ user_id, team_id, workspace }] = await w.all("projects");
+  await w.insert("tasks", { user_id, team_id, workspace, short_id: "ct-77", title: "T", status: "open", priority: "medium", task_type: "task", source: "human", created_at: 1, updated_at: 1 });
+  const push = pushTo(w);
+  await push({ n: 1, arrives: "16:00:01", pushed: "16:00:00" });
+  for (const one of pushes) await push(one);
+  const commits = (await w.all("commits")).sort((a, b) => a.main_at - b.main_at);
+  expect(commits.map((c) => c.message)).toEqual(["push 1 (ct-77)", "part 0 of push 2", "part 1 of push 2", "push 2 (ct-77)", "push 3 (ct-77)"]);
+  expect(new Set(commits.map((c) => c.main_at)).size).toBe(5);
+  expect((await w.all("tasks"))[0].landed.sha).toBe("3".repeat(40));
+});
+
+test("a push onto a commit placed by its arrival goes after it", async () => {
+  const w = await world();
+  await w.insert("commits", { sha: "1".repeat(40), message: "push 1", author_name: "Zed", author_email: "", timestamp: 1, files_changed: 1, insertions: 1, deletions: 0, repository: REPO, main_at: at("16:00:30") });
+  await pushTo(w)({ n: 2, arrives: "16:00:31", pushed: "16:00:05" });
+  expect((await w.all("commits")).map((c) => c.main_at)).toEqual([at("16:00:30"), at("16:00:30") + 1]);
+});
+
+test("a late tag's release has the time it was pushed", async () => {
+  const w = await world();
+  setSystemTime(at("18:00:00"));
   await w.send("push", { ref: "refs/tags/v1.0.0", after: "9".repeat(40), commits: [], pusher: { name: "zed" }, repository: { pushed_at: at("16:05:00") / 1000 } });
   expect((await w.all("external_events")).find((e) => e.kind === "release")).toMatchObject({ title: "v1.0.0", created_at: at("16:05:00") });
 });
 
-test("a push's time is its arrival unless it came late, whatever form GitHub's time has", () => {
-  const time = (pushed_at: unknown, arrived: string) => pushTime({ repository: { pushed_at } }, at(arrived));
-  expect(time(at("16:00:00") / 1000, "16:00:09")).toBe(at("16:00:09"));
-  expect(time(at("16:00:00") / 1000, "17:00:00")).toBe(at("16:00:00"));
-  expect(time("2026-12-22T16:00:00Z", "17:00:00")).toBe(at("16:00:00"));
-  for (const unknown of [undefined, null, "soon"]) expect(time(unknown, "17:00:00")).toBe(at("17:00:00"));
+test("a push's time is GitHub's, and its arrival only when GitHub gives none", () => {
+  const time = (pushed_at: unknown) => pushTime({ repository: { pushed_at } }, at("17:00:00"));
+  expect(time(at("16:59:59") / 1000)).toBe(at("16:59:59"));
+  expect(time("2026-12-22T16:00:00Z")).toBe(at("16:00:00"));
+  for (const unknown of [undefined, null, "soon"]) expect(time(unknown)).toBe(at("17:00:00"));
 });
 
 test("a late review leaves a dismissal and an edited text standing", async () => {
