@@ -390,7 +390,7 @@ export async function hiddenAmong(ctx: { db: any }, roster: Iterable<PersonRow &
  *  reads as the person's name, and so does the profile name a machine derives from their own address (the part before
  *  the @, with `pool-` or a number added). A login that is no address is left as it is. */
 export async function loginFor(namer: Namer, login: string, sharer: PersonRow): Promise<string> {
-  if (![sharer?.email, ...(sharer?.alternate_emails ?? [])].some(Boolean) || !spellsAddress(sharer, login)) return login;
+  if (![sharer?.email, ...(sharer?.alternate_emails ?? [])].some(Boolean) || !spellsAddress(sharer, login, { machine: true })) return login;
   return (await namer.address(sharer)) ? login : namer.name(sharer);
 }
 
@@ -405,14 +405,23 @@ const spelledAs = (text: string): string[] => {
   return plain ? [...new Set([plain, plain.normalize("NFD").replace(/\p{M}/gu, "").normalize("NFC")])] : [];
 };
 
+/** A bare word that starts with a capital, letters only (`Mia`, `José`, `Mia 🌸` once its edges are gone): a name a person
+ *  writes, whatever address of theirs holds the same word. The derived form (`mia`) and any text with a dot, digit, plus,
+ *  dash or underscore in it (`MIA.COLE`, `mia.cole`) is not. */
+const isCapitalWord = (text: string): boolean =>
+  /^\p{Lu}\p{L}*$/u.test(text.normalize("NFKC").replace(INVISIBLE, "").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""));
+
 /** The one comparison of a text with a person's addresses: the text holds an @, or it is an address of theirs, the part
  *  before its @ as written, or that part before a `+` (`mia.cole+work`). Case, accents, zero-width characters and the
  *  punctuation or spaces at its edges do not tell them apart, and a `pool-` in front or a number after is how a machine
- *  derives a profile name. A name with a space in it (`Mia Cole` for `mia.cole@`) is not one: it reads as a name.
- *  `loginFor` reads a shared login with it and `settleName` writes a name with it. */
-export function spellsAddress(person: PersonRow, text: string | null | undefined): boolean {
+ *  derives a profile name. A name with a space in it (`Mia Cole` for `mia.cole@`) is not one: it reads as a name, and so
+ *  does a bare word that starts with a capital (`Mia` for `mia@`, `isCapitalWord`), except in a login. `machine` also compares what a machine
+ *  derives from the address, the part before the @ with anything but ASCII letters, digits, dot, dash and underscore taken
+ *  out (a letter with an accent is dropped, not folded) (`loginFor`, a profile name). `loginFor` reads a shared login with it and `settleName` writes a name with it. */
+export function spellsAddress(person: PersonRow, text: string | null | undefined, opts: { machine?: boolean } = {}): boolean {
   if (!text) return false;
   if (text.normalize("NFKC").includes("@")) return true;
+  if (!opts.machine && isCapitalWord(text)) return false;
   const shown = plainText(text);
   if (!shown) return false;
   const bare = shown.replace(/^pool-/, "");
@@ -421,7 +430,8 @@ export function spellsAddress(person: PersonRow, text: string | null | undefined
     const address = a?.toLowerCase().trim();
     if (!address) return false;
     const local = address.split("@")[0];
-    return [local, local.split("+")[0], local.replace(/[^a-z0-9._-]/g, "")].flatMap(spelledAs).some((w) => spellings.has(w));
+    const forms = [local, local.split("+")[0], local.replace(/[^\p{L}\p{N}._-]/gu, ""), ...(opts.machine ? [local.replace(/[^a-z0-9._-]/g, "")] : [])];
+    return forms.flatMap(spelledAs).some((w) => spellings.has(w));
   });
 }
 
