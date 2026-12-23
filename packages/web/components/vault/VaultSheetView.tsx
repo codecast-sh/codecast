@@ -4,7 +4,7 @@ import { FileWarning } from "lucide-react";
 import { Suspense } from "react";
 import { LazySheetPreview } from "../sheetPreview/LazySheetPreview";
 import { freshVaultAssetUrl, type VaultEndpoint } from "../../lib/vault/client";
-import { SaveFileButton } from "../sheetPreview/SaveFileButton";
+import { SaveFileButton } from "../filePreview/SaveFileButton";
 import { FileUnavailable } from "./FileUnavailable";
 
 /**

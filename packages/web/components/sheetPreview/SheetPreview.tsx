@@ -7,8 +7,7 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useT } from "../../hooks/useI18n";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { SHEET_PREVIEW_MAX_COLS } from "./limits";
-import { buttonVariants } from "../ui/button";
-import { canRetry, failureText } from "./kind";
+import { PreviewFailed, PreviewLoading } from "../filePreview/PreviewStates";
 import { SheetPreviewGrid } from "./SheetPreviewGrid";
 import { useSheetPreview } from "./useSheetPreview";
 import type { SheetPreviewFailure } from "./parse";
@@ -34,29 +33,9 @@ export function SheetPreview({ url, name, size, height = 448, actions, failure }
   const state = useSheetPreview(url, name, size, attempt);
   const tabList = useRef<HTMLDivElement | null>(null);
 
-  if (state.status === "loading") {
-    return (
-      <div className="px-3 py-2 text-xs text-sol-text-dim" style={{ minHeight: 40 }} role="status">
-        {t("Loading…")}
-      </div>
-    );
-  }
+  if (state.status === "loading") return <PreviewLoading />;
   /** A failed read, in the caller's own style or as one line with the ways past it. */
-  const failed = (f: SheetPreviewFailure) => {
-    const message = failureText(t, f);
-    if (failure) return <>{failure({ failure: f, message })}</>;
-    return (
-      <div className="flex items-center gap-3 px-3 py-2 text-xs text-sol-text-dim" role="status">
-        <span className="min-w-0 flex-1">{message}</span>
-        {canRetry(f) && (
-          <button type="button" className={buttonVariants({ variant: "outline", size: "xs" })} onClick={() => setAttempt((n) => n + 1)}>
-            {t("Retry")}
-          </button>
-        )}
-        {actions}
-      </div>
-    );
-  };
+  const failed = (f: SheetPreviewFailure) => <PreviewFailed failure={f} noun="workbook" actions={actions} custom={failure} onRetry={() => setAttempt((n) => n + 1)} />;
   if (state.status === "failed") return failed(state.failure);
 
   const count = state.data.tabs.length;
