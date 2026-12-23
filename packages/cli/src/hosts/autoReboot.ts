@@ -23,7 +23,11 @@ import type { HostDeviceRow } from "./adopt.js";
 import { commentSession } from "../sessionIdentity.js";
 import type { HostProvider } from "./providers/types.js";
 
-export const AUTO_REBOOT_GAP_MS = 15 * 60_000;
+const AUTO_REBOOT_GAP_MS = 15 * 60_000;
+/** The oldest claim that may still turn into a reboot: a write and a read at the two minutes an AWS call may take, and the wait between. An older one is dropped. */
+const CLAIM_GOOD_MS = 5 * 60_000;
+/** When a claim no longer holds the host. The gap runs from the reboot, which can follow the claim's time by all of CLAIM_GOOD_MS and its own two minute call. */
+const CLAIM_OVER_MS = AUTO_REBOOT_GAP_MS + CLAIM_GOOD_MS + 2 * 60_000;
 /** AWS lists a new tag a moment after it takes it. */
 const CLAIM_SETTLE_MS = 3_000;
 
@@ -72,17 +76,22 @@ export async function autoReboot(host: CloudHost, provider: HostProvider, deps: 
   try {
     const before = claims.read(host);
     const last = Object.values(before).find((record) => !isOver(record, deps.now()));
-    if (last) return `codecast already asked to reboot it at ${last}, less than ${AUTO_REBOOT_GAP_MS / 60_000} minutes ago`;
+    if (last) return `codecast already asked to reboot it at ${last}, less than ${CLAIM_OVER_MS / 60_000} minutes ago`;
+    takeBack(claims, host, Object.keys(before));
     // Written before the reboot, so no reboot goes unrecorded.
-    claims.write(host, mine, `${new Date(deps.now()).toISOString()} ${deps.asker()}`);
+    const at = deps.now();
+    claims.write(host, mine, `${new Date(at).toISOString()} ${deps.asker()}`);
     await deps.sleep(CLAIM_SETTLE_MS);
     const after = claims.read(host);
     const other = Object.entries(after).find(([id, record]) => id !== mine && !isOver(record, deps.now()))?.[1];
-    if (other || !after[mine]) {
+    const drop = other ? `another machine asked to reboot it at the same moment (${other}), so this one gave way. If it is still down in a few minutes, try again`
+      : !after[mine] ? "the record of the reboot did not hold"
+        : deps.now() - at > CLAIM_GOOD_MS ? "recording the reboot took too long, so another machine may have acted since. Try again"
+          : undefined;
+    if (drop) {
       takeBack(claims, host, [mine]);
-      return other ? `another machine is rebooting it (${other})` : "the record of the reboot did not hold";
+      return drop;
     }
-    takeBack(claims, host, Object.keys(before));
   } catch (err) {
     return `the reboot could not be recorded (${detailOf(err)})`;
   }
@@ -92,7 +101,7 @@ export async function autoReboot(host: CloudHost, provider: HostProvider, deps: 
 }
 
 /** Whether a claim is old enough to reboot again. One whose time cannot be read never is. */
-const isOver = (record: string, now: number): boolean => now - Date.parse(record.split(" ")[0]!) >= AUTO_REBOOT_GAP_MS;
+const isOver = (record: string, now: number): boolean => now - Date.parse(record.split(" ")[0]!) >= CLAIM_OVER_MS;
 
 /** Best effort: a claim left behind only keeps the host from an automatic reboot until it is over. */
 function takeBack(claims: NonNullable<HostProvider["rebootClaims"]>, host: CloudHost, ids: string[]): void {

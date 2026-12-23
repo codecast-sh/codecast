@@ -4,7 +4,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
-import { describeAsker } from "./autoReboot.js";
+import type { CloudHost } from "../browser/cloudHost.js";
+import type { HostDeviceRow } from "./adopt.js";
+import { autoReboot, describeAsker } from "./autoReboot.js";
+import type { HostProvider } from "./providers/types.js";
 
 // ensureUp against a hung host, whole: a fake `aws` that keeps the instance's
 // tags in a file, a fake `ssh` that answers only once the host was rebooted, a
@@ -82,8 +85,8 @@ describe("ensureUp on a running host whose OS stopped answering", () => {
     expect(r.tag).toContain("command cast ");
   }, 40_000);
 
-  test("reboots again once the last automatic reboot is over 15 minutes old", async () => {
-    expect((await wake({ tag: `${ago(16)} machine other` })).reboots).toBe(1);
+  test("reboots again once the last automatic reboot is surely over 15 minutes old", async () => {
+    expect((await wake({ tag: `${ago(23)} machine other` })).reboots).toBe(1);
   }, 40_000);
 
   test.each<[string, Case, string]>([
@@ -92,7 +95,7 @@ describe("ensureUp on a running host whose OS stopped answering", () => {
     ["whose reservation cannot be read", { devices: "down" }, "could not read whether it is reserved (server unreachable)"],
     ["the server lists no device for", { devices: [] }, "lists no device for it"],
     ["another machine rebooted 10 minutes ago", { tag: `${ago(10)} machine other` }, "codecast already asked to reboot it at"],
-    ["another machine is claiming at the same moment", { tagWrite: "raced" }, "another machine is rebooting it"],
+    ["another machine is claiming at the same moment", { tagWrite: "raced" }, "another machine asked to reboot it at the same moment"],
     ["whose reboot cannot be recorded", { tagWrite: "refused" }, "could not be recorded"],
   ])("leaves alone one %s, and says so", async (_name, c, why) => {
     const r = await wake(c);
@@ -115,7 +118,7 @@ describe("the claims on the instance", () => {
   }, 40_000);
 
   test("old ones are cleared when a new one is written", async () => {
-    const r = await wake({ tag: `${ago(16)} machine other` });
+    const r = await wake({ tag: `${ago(23)} machine other` });
     expect(r.reboots).toBe(1);
     expect(JSON.parse(r.tag)).toHaveLength(1);
     expect(r.tag).not.toContain("machine other");
@@ -132,9 +135,50 @@ describe("two machines that find the host hung together", () => {
       wake({ shared, holdWrite: { say: "slow-writing", until: "rebooted" } }),
     ]);
     expect(quick.error).toBeUndefined();
-    expect(slow.error).toContain("another machine is rebooting it");
+    expect(slow.error).toContain("another machine asked to reboot it at the same moment");
     expect(slow.reboots).toBe(1);
   }, 40_000);
+});
+
+describe("the 15 minutes between two automatic reboots", () => {
+  const MIN = 60_000;
+  /** The instance on a clock of its own: every AWS call takes `callMs`, and `settle` is how long the wait before the second read really lasts. */
+  function aws() {
+    let now = Date.parse("2026-12-23T00:00:00Z");
+    const tags: Record<string, string> = {};
+    const ask = (callMs: number, settle?: number) => {
+      const slow = () => { now += callMs; };
+      const provider = {
+        reboot: slow,
+        rebootClaims: {
+          read: () => { slow(); return { ...tags }; },
+          write: (_h: CloudHost, id: string, record: string) => { slow(); tags[id] = record; },
+          remove: (_h: CloudHost, ids: string[]) => { slow(); for (const id of ids) delete tags[id]; },
+        },
+      } as unknown as HostProvider;
+      return autoReboot(HOST as unknown as CloudHost, provider, { devices: async () => [device()] as unknown as HostDeviceRow[], now: () => now, sleep: async (ms) => { now += settle ?? ms; }, asker: () => "machine a" });
+    };
+    return { ask, tags, now: () => now, pass: (ms: number) => { now += ms; } };
+  }
+
+  test.each([1, 10, 40, 70, 119])("hold when each AWS call of the first machine takes %d seconds", async (seconds) => {
+    const ec2 = aws();
+    ec2.tags.old = "2026-12-22T00:00:00.000Z machine a";
+    expect(await ec2.ask(seconds * 1000)).toBeUndefined();
+    const first = ec2.now();
+    while (await ec2.ask(100)) {
+      ec2.pass(10_000);
+      expect(ec2.now() - first).toBeLessThan(30 * MIN);
+    }
+    expect(ec2.now() - first).toBeGreaterThanOrEqual(15 * MIN);
+  });
+
+  test("a claim that went stale before its reboot, as on a laptop that slept, is dropped", async () => {
+    const ec2 = aws();
+    expect(await ec2.ask(100, 20 * MIN)).toContain("took too long");
+    expect(ec2.tags).toEqual({});
+    expect(await ec2.ask(100)).toBeUndefined();
+  });
 });
 
 describe("describeAsker", () => {
