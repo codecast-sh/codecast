@@ -356,10 +356,11 @@ export function namesPooledCopy(account: string | null | undefined, pin: { profi
 /** The fields of a session that name the account it runs on. */
 export const SESSION_ACCOUNT_FIELDS = ["cc_account", "codex_account", "cc_account_model_pin"] as const;
 
-/** Who reads them: the session's person, and anyone else who may read the session while that person hides nothing. The
- *  inbox row, the conversation reads and the sync log all ask this. */
-export function readsSessionAccount(viewerId: unknown, ownerId: unknown, ownerHides: boolean): boolean {
-  return viewerId != null && (String(viewerId) === String(ownerId) || !ownerHides);
+/** Who reads them: the session's person, and anyone else who may read the session while that person hides nothing. A
+ *  person whose row is gone (`owner` null or undefined) hides: nobody else reads. The inbox row, the conversation reads
+ *  and the sync log all ask this, with the owner's row. */
+export function readsSessionAccount(viewerId: unknown, ownerId: unknown, owner: { hide_email?: boolean | null } | null | undefined): boolean {
+  return viewerId != null && (String(viewerId) === String(ownerId) || (!!owner && !emailHidden(owner as any)));
 }
 
 /** What a read of a session says about the account it is pinned to, as this viewer may read it: the profile name and the
@@ -372,7 +373,7 @@ export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown
   if (!own) {
     if (access !== "owner" && access !== "team") return {};
     const person = owner === undefined ? await ctx.db.get(conversation.user_id as Id<"users">) : owner;
-    if (!readsSessionAccount(viewerId, conversation.user_id, emailHidden(person as any))) return {};
+    if (!readsSessionAccount(viewerId, conversation.user_id, person as any)) return {};
   }
   const pin = conversation.cc_account_model_pin;
   const fields: Record<string, unknown> = {};
