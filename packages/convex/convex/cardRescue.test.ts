@@ -182,7 +182,14 @@ async function station(checks: Array<[string, string]> = []) {
   const w = await world({ checks });
   const run = await w.t.run((ctx: any) => ctx.db.insert("workflow_runs", { user_id: w.ana, workflow_name: "fix", status: "running", primary_conversation_id: w.log, node_statuses: [{ node_id: "build", status: "running", session_id: "jx7ask0", started_at: 1 }], created_at: 1, updated_at: 1 } as any));
   const report = (extra: Record<string, unknown>) => w.t.mutation(api.workflow_runs.updateProgress, { api_token: TOKEN, run_id: run, current_node_id: "build", node_id: "build", session_id: "jx7ask0", node_status: "completed", outcome: "success", ...extra });
-  return { ...w, run, report };
+  const pause = () => w.t.mutation(api.workflow_runs.pauseAtGate, { api_token: TOKEN, run_id: run, node_id: "decide", prompt: "Ship?", choices: [{ key: "ship", label: "Ship", target: "land" }, { key: "no", label: "No", target: "end" }], asker_session_id: "jx7ask0", asker: "build" });
+  /** Run the reader stops the last step scheduled; how many there were. */
+  const stopDue = async () => {
+    const due = (await w.t.run((ctx: any) => ctx.db.system.query("_scheduled_functions").collect())).filter((f: any) => f.name.includes("stopReader"));
+    for (const f of due) await w.t.mutation(api.cardRescue.stopReader, f.args[0]);
+    return due.length;
+  };
+  return { ...w, run, report, pause, stopDue };
 }
 
 test("a presenter step's end stops its session and leaves its card's readers reading, their briefs undelivered included", async () => {
@@ -193,23 +200,44 @@ test("a presenter step's end stops its session and leaves its card's readers rea
   for (const r of w.readers) expect((await w.get(r.conversation_id)).inbox_killed_at).toBeUndefined();
   expect((await w.all("pending_messages")).find((m) => m.content === "brief").status).toBe("pending");
   // The gate still takes the card up.
-  await w.t.mutation(api.workflow_runs.pauseAtGate, { api_token: TOKEN, run_id: w.run, node_id: "decide", prompt: "Ship?", choices: [{ key: "ship", label: "Ship", target: "land" }, { key: "no", label: "No", target: "end" }], asker_session_id: "jx7ask0", asker: "build" });
+  await w.pause();
   expect(await w.get(w.run)).toMatchObject({ status: "paused", gate_decision_id: w.card });
   for (const s of ["s-cold0", "s-record0"]) await w.verdict(s, "pass");
   expect((await w.get(w.card)).status).toBe("pending");
   // The pass wakes nobody whose step is over, and a reader with no asker left to stop it is stopped once it is done.
   expect((await w.get(w.asker)).inbox_killed_at).toBeGreaterThan(0);
-  const due = (await w.t.run((ctx: any) => ctx.db.system.query("_scheduled_functions").collect())).filter((f: any) => f.name.includes("stopReader"));
-  expect(due).toHaveLength(2);
-  for (const f of due) await w.t.mutation(api.cardRescue.stopReader, f.args[0]);
+  expect(await w.stopDue()).toBe(2);
   for (const r of w.readers) expect((await w.get(r.conversation_id)).inbox_killed_at).toBeGreaterThan(0);
 });
 
 test("a run that is cancelled takes back the card its gate holds, still with its readers, and stops them", async () => {
   const w = await station();
-  await w.patch(w.run, { status: "paused", gate_decision_id: w.card, gate_node_id: "decide" });
-  await w.patch(w.card, { workflow_run_id: w.run });
+  await w.report({});
+  await w.pause();
   await w.t.run(async (ctx: any) => (await import("./workflow_runs")).cancelCore(ctx, await ctx.db.get(w.run)));
   expect((await w.get(w.card)).status).toBe("withdrawn");
+  await w.stopDue();
   for (const r of w.readers) expect((await w.get(r.conversation_id)).inbox_killed_at).toBeGreaterThan(0);
+});
+
+test("a card its person answers while it is still being read stops the readers its step's end spared", async () => {
+  const w = await station();
+  await w.report({});
+  await w.pause();
+  await w.verdict("s-cold0", "pass");
+  await w.t.run(async (ctx: any) => (await import("./sessionDecisions")).finalizeAnswer(ctx, await ctx.db.get(w.card), { status: "answered", answer_index: 1 } as any, { kind: "user", id: String(w.ana), user_id: w.ana } as any, { deliver: false }));
+  expect((await w.get(w.card)).status).toBe("answered");
+  await w.stopDue();
+  for (const r of w.readers) expect((await w.get(r.conversation_id)).inbox_killed_at).toBeGreaterThan(0);
+});
+
+test("a card refused between its step's end and its gate tells its presenter when the gate takes it up, once", async () => {
+  const w = await station();
+  await w.verdict("s-cold0", "pass");
+  await w.report({});
+  await w.verdict("s-record0", "revise");
+  expect(await w.sentTo(w.asker)).toHaveLength(0);
+  await w.pause();
+  expect((await w.sentTo(w.asker)).filter((m) => m.includes("did not pass its readers"))).toHaveLength(1);
+  expect(await w.step()).toBe("wait");
 });
