@@ -254,10 +254,11 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
  * snapshot nothing waits on (a turn's end). A prompt's must hold the tree from
  * before the agent writes, a person waits on a rewind's, and the sweep has its
  * own limit; those wait only for their own checkout.
+ * `opts.restart`: begin a new chain, so nothing taken before is behind this one.
  */
 export async function createTurnSnapshot(
   cwd: string,
-  opts: { paths?: string[]; exclude?: string[]; queue?: boolean } = {},
+  opts: { paths?: string[]; exclude?: string[]; queue?: boolean; restart?: boolean } = {},
 ): Promise<TurnSnapshot | null> {
   const stateDir = await snapshotStateDir(cwd);
   if (!stateDir) return null;
@@ -296,7 +297,7 @@ export async function createTurnSnapshot(
     const headTree = await git(cwd, ["rev-parse", `${head}^{tree}`]);
     const dirty = tree !== headTree;
 
-    let prev = readHead(stateDir);
+    let prev = opts.restart ? null : readHead(stateDir);
     if (prev && (await gitTry(cwd, ["cat-file", "-e", `${prev.sha}^{commit}`])) === null) prev = null;
     const takenAt = Date.now();
 
@@ -336,6 +337,40 @@ export async function createTurnSnapshot(
     };
   };
   return serialized(stateDir, () => queued ? snapshotSlots.run(capture, { hurry: queued }) : capture());
+}
+
+/**
+ * The snapshot to push for `snap`: itself, or the first of a new chain when an
+ * earlier snapshot behind it holds a file the ignore rules now cover. A push
+ * sends the whole chain, and dropUnwanted cleans only the newest tree: an .env
+ * captured before anyone ignored it would still go out inside the older one.
+ * So would a token written into a tracked .env that was untracked and ignored
+ * afterwards. A git that cannot answer restarts the chain too. A file today's
+ * HEAD still tracks never does: ignored or not, it is content.
+ */
+export async function snapshotToPush(cwd: string, snap: TurnSnapshot): Promise<TurnSnapshot | null> {
+  // A chain's first snapshot, just taken, has no other behind it and its own
+  // tree is clean. An unchanged one may sit on an older HEAD: a commit since
+  // squashed away to take a token out would go out as its parent.
+  if (snap.depth <= 1 && !snap.unchanged) return snap;
+  const top = await gitTry(cwd, ["rev-parse", "--show-toplevel"]);
+  const captured = top && await gitTry(top, [
+    "-c", "log.showSignature=false", "-c", "log.follow=false", "-c", "log.showRoot=true",
+    "log", "-z", "--format=", "--name-only", "--no-renames", "--no-relative", "--diff-filter=AMT", "--diff-merges=first-parent", "--ignore-submodules=none",
+    snap.sha, "--not", snap.base, "--",
+  ]);
+  if (top && captured === "") return snap;
+  if (top && captured) {
+    const input = [...new Set(captured.split("\0").filter(Boolean))].map((name) => "./" + name).join("\0");
+    const ignored = await gitTry(top, ["check-ignore", "--no-index", "-z", "--stdin"], undefined, input);
+    if (ignored === "") return snap;
+    const listed = ignored && await gitTry(top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", snap.base]);
+    if (ignored && listed) {
+      const tracked = new Set(listed.split("\0"));
+      if (ignored.split("\0").every((name) => !name || tracked.has(name.slice(2)))) return snap;
+    }
+  }
+  return createTurnSnapshot(cwd, { restart: true });
 }
 
 async function namedPathsToAdd(cwd: string, paths: string[], env: NodeJS.ProcessEnv): Promise<string[]> {

@@ -296,6 +296,9 @@ describe('flow and proposal links', () => {
     expect(mobileRouteForUrl('https://codecast.sh/flows?view=flows&item=prove-implement')).toBe('/flow/prove-implement');
     expect(mobileRouteForUrl('/flows?item=change')).toBe('/flow/change');
     expect(mobileEntityRoute('flow', 'flow:-bad')).toBeNull();
+    // One repository's own, among several flows of its name.
+    expect(mobileRouteForUrl('https://codecast.sh/flows?view=flows&item=change%40union-ai%2Funion-mobile')).toBe('/flow/change%40union-ai%2Funion-mobile');
+    expect(mobileEntityRoute('flow', 'flow:change@codecast')).toBe('/flow/change%40codecast');
   });
 
   test('a proposal opens the phone proposal screen, one change of it in focus', () => {
@@ -377,6 +380,8 @@ describe('mobileNotificationRoute', () => {
     // Production still paused (deployRollback's reminder): the targets screen, which shows the pause and its Lift,
     // never the rollback deploy its entity names.
     expect(mobileNotificationRoute({ link: '/deploys', entity_type: 'deploy', entity_id: 'dp-2400' })).toBe('/deploys');
+    // A target behind main (deployBehind): the targets screen, never the deploy it still runs.
+    expect(mobileNotificationRoute({ link: '/deploys?target=box&repo=acme%2Fapp', entity_type: 'deploy', entity_id: 'dp-2401' })).toBe('/deploys');
     expect(mobileNotificationRoute({ entity_type: 'weekly_card', entity_id: '2026-W47' })).toBe('/week?w=2026-W47');
     expect(mobileNotificationRoute({ entity_type: 'passkey', entity_id: 'pk' })).toBe('/passkeys');
     expect(mobileNotificationRoute({ entity_type: 'team', entity_id: 't' })).toBe('/settings/team');

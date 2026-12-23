@@ -20,6 +20,12 @@ import type { killProcessTree } from "./processTable.js";
 
 const baseConfig = { auth_token: "t", convex_url: "https://x.example" } as unknown as Config;
 
+test("a slow backlog scan leaves the live probe free to run without reporting a clear queue", async () => {
+  const { doctorBacklog } = await import("./doctor.js");
+  expect(await doctorBacklog(() => new Promise<never>(() => {}), 5)).toBeNull();
+  expect(await doctorBacklog(() => [])).toEqual([]);
+});
+
 describe("pickDoctorProjectDir", () => {
   test("sync all: defaults to a dir under the config dir", () => {
     const dir = pickDoctorProjectDir({ ...baseConfig, sync_mode: "all" } as Config, "abc123");

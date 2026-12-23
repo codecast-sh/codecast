@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 
-// The queue waits for the same sequence number to settle. A response lost
+// A speaker's lane waits for the same sequence number to settle. A response lost
 // after a successful save is safe because the backend rejects duplicate seqs.
 export async function sendTurn(send, closed, wait = delay, now = () => performance.now()) {
   const deadline = now() + 60_000;
@@ -16,6 +16,21 @@ export async function sendTurn(send, closed, wait = delay, now = () => performan
       backoff = Math.min(5000, backoff * 2);
     }
   }
+}
+
+// Each speaker's turns go out in order, and no speaker waits for another.
+// close() lets turns already added keep trying for that long.
+export function outbox(fail) {
+  const lanes = new Map();
+  let until = Infinity;
+  return {
+    add(speaker, send) {
+      const lane = lanes.get(speaker) ?? Promise.resolve();
+      lanes.set(speaker, lane.then(() => sendTurn(send, () => performance.now() >= until)).catch(fail));
+    },
+    close(ms) { until = performance.now() + ms; },
+    settled: () => Promise.all(lanes.values()),
+  };
 }
 
 // Count the entire round trip against the remaining server lease. Missing

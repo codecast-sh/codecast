@@ -46,9 +46,9 @@ import { type EngineRef, parseEngineRefs, rankByVisibility, withOrdinals } from 
 import {
   isStaleRefFailure, preflightRefPlan, recallSnapshotRef, recoverRefPlan, rememberedSnapshotUrl, rememberSnapshotRefs, SNAPSHOT_AGAIN,
 } from "./refMemory.js";
-import { evalForReading, maskedShots, runRaw, titlesForReading, verbForReading, withoutFieldValues } from "./engineReading.js";
+import { evalForReading, maskedShots, harStops, redactHarNote, runRaw, titlesForReading, verbForReading, withoutFieldValues } from "./engineReading.js";
 import { openFieldReader, sessionFieldValues } from "./fieldValues.js";
-import { hideUrlFields, redactHarFile } from "./redaction.js";
+import { hideUrlFields } from "./redaction.js";
 import { captureSettled, type PageStamp, parseSettleProbe, settleProbeSource, sleepSync } from "./snapshotSettle.js";
 import {
   awaitChallenge, CHALLENGE_PROBE_SOURCE, challengeReport, challengeWaitMs, parseChallengeProbe, type ChallengeOutcome, type ChallengeProbe,
@@ -961,9 +961,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
       }
     }
     res = await verbForReading(call.args, res, o, redactValues);
-    if (res.status === 0 && call.args[0] === "network" && call.args[1] === "har" && call.args[2] === "stop") {
-      res = { ...res, stdout: res.stdout + redactHarNote(call.args.slice(3), res.stdout) };
-    }
+    if (res.status === 0 && harStops(call.args).length) res = { ...res, stdout: res.stdout + redactHarNote(call.args, res.stdout) };
     res = { ...res, stdout: castVoice(hideUrlFields(res.stdout)), stderr: castVoice(hideUrlFields(res.stderr)) };
     if (res.stdout) process.stdout.write(res.stdout);
     if (res.stderr) process.stderr.write(res.stderr);
@@ -993,22 +991,6 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
     printFooter(o, verb, owner);
   }
   return challenge && !challenge.cleared ? 1 : 0;
-}
-
-/**
- * The HAR the engine just wrote, rewritten with every credential replaced by
- * a placeholder before anyone reads it (redaction.ts). The path is the one
- * asked for, else the one the engine reports. A file that cannot be read as a
- * HAR is said plainly, never passed off as redacted.
- */
-function redactHarNote(rest: string[], stdout: string): string {
-  const asked = rest.find((a) => !a.startsWith("-"));
-  const reported = /(\S+\.har)\b/i.exec(stdout)?.[1];
-  const file = [asked && path.resolve(asked), reported && path.resolve(reported)].find((f) => f && fs.existsSync(f));
-  if (!file) return `${fmt.warning("!")} could not find the HAR to redact it; treat it as holding secrets\n`;
-  const n = redactHarFile(file, fs);
-  if (n === null) return `${fmt.warning("!")} ${file} is not a HAR this can redact; treat it as holding secrets\n`;
-  return fmt.muted(`  redacted ${n} secret value${n === 1 ? "" : "s"} (auth, cookies, tokens, passwords, codes, card details) in ${file}`) + "\n";
 }
 
 /** Verbs whose whole point is to load a document: always probed. Other

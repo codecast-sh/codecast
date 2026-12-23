@@ -265,6 +265,20 @@ function formatAgo(ts: number | undefined): string {
   return `${Math.round(sec / 3600)}h ago`;
 }
 
+// A ledger scan can take minutes on a busy disk. Let the live probe run
+// while it finishes. Only a completed scan can report a clear backlog.
+export async function doctorBacklog(scan: DoctorDeps["getStuckSyncs"], budgetMs = 3000) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      scan(),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), budgetMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ── the doctor ────────────────────────────────────────────────────────────────
 
 // A wedged event loop delivers nothing and logs nothing, so the only witness of
@@ -391,18 +405,19 @@ export async function runDoctor(deps: DoctorDeps, opts: DoctorOptions): Promise<
   passive.push({
     name: "sync backlog",
     run: async () => {
-      const stuck = await deps.getStuckSyncs();
+      const stuck = await doctorBacklog(deps.getStuckSyncs);
       let retryDepth = 0;
       try {
         const retry = JSON.parse(fs.readFileSync(path.join(deps.configDir, "retry-queue.json"), "utf-8"));
         retryDepth = Array.isArray(retry) ? retry.length : 0;
       } catch {}
+      if (!stuck) return { ok: false, warn: true, detail: `scan still running after 3s, ${retryDepth} retry item(s). See \`cast status\` for the full scan.` };
       const backlogBad = stuck.length > 0;
       return {
         ok: !backlogBad,
         warn: true,
         detail: backlogBad
-          ? `${stuck.length} stuck session(s), ${retryDepth} retry item(s) — see \`cast health\``
+          ? `${stuck.length} stuck session(s), ${retryDepth} retry item(s) — see \`cast status\``
           : retryDepth > 0
             ? `${retryDepth} retry item(s) draining`
             : "clear",
@@ -720,7 +735,7 @@ async function runE2E(
   const tmuxName = `codecast-doctor-${runId}`;
   const runtime = resolveStubRuntime()!;
 
-  const scratchDir = pickDoctorProjectDir(deps.config, runId, opts.projectDir);
+  const scratchDir = pickDoctorProjectDir(deps.config, runId, opts.projectDir ? path.join(opts.projectDir, `e2e-${runId}`) : undefined);
   if (!scratchDir) {
     record({
       name: "end-to-end",
@@ -733,8 +748,10 @@ async function runE2E(
   say("");
   say(fmt.muted("  End-to-end sync round-trip"));
 
-  fs.mkdirSync(scratchDir, { recursive: true });
-  const realScratch = fs.realpathSync(scratchDir);
+  // Cleanup removes this tree and server conversations with this path prefix.
+  // Claim a fresh directory even if a previous run used the same short id.
+  fs.mkdirSync(path.dirname(scratchDir), { recursive: true });
+  const realScratch = fs.realpathSync(fs.mkdtempSync(scratchDir + "-"));
   const jsonlPath = path.join(os.homedir(), ".claude", "projects", claudeProjectDirName(realScratch), `${sessionId}.jsonl`);
   const registryPath = path.join(deps.configDir, "session-registry", `${sessionId}.json`);
   const stubPath = path.join(realScratch, "stub.cjs");

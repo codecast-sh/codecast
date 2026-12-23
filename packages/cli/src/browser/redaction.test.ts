@@ -24,6 +24,21 @@ describe("Redactor headers", () => {
     );
   });
 
+  test("every cookie of several Set-Cookie headers sent as one goes", () => {
+    const expires = "Expires=Wed, 23 Dec 2026 10:00:00 GMT";
+    for (const sep of ["\n", "\r\n", ", ", ","]) {
+      const said = new Redactor().header("Set-Cookie", [`sid=SECRET1; ${expires}; Path=/`, "refresh=SECRET2; Path=/; HttpOnly", "third=SECRET3"].join(sep));
+      expect(said).toBe([`sid=[REDACTED_1]; ${expires}; Path=/`, "refresh=[REDACTED_2]; Path=/; HttpOnly", "third=[REDACTED_3]"].join(sep));
+    }
+    expect(redactNetworkOutput(JSON.stringify({ data: { responseHeaders: { "set-cookie": "sid=SECRET1; Path=/\nrefresh=SECRET2; Path=/" } } }), NO_FIELDS)).not.toContain("SECRET");
+  });
+
+  test("a cookie without a name goes too, and an attribute without a value stays", () => {
+    const h = (name: string, value: string) => new Redactor().header(name, value);
+    expect(h("Cookie", "SECRET1; a=SECRET2; =SECRET3")).toBe("[REDACTED_1]; a=[REDACTED_2]; =[REDACTED_3]");
+    expect(h("Set-Cookie", "SECRET1; Path=/; HttpOnly; Secure\n=SECRET2; Secure")).toBe("[REDACTED_1]; Path=/; HttpOnly; Secure\n=[REDACTED_2]; Secure");
+  });
+
   test("csrf, api key and token-named headers go; ordinary headers stay", () => {
     const r = new Redactor();
     expect(r.header("X-CSRF-Token", "t1")).toBe("[REDACTED_1]");
@@ -454,6 +469,26 @@ describe("card details in requests", () => {
     expect(r.status).toBe(200);
     expect(json).not.toMatch(/737|s3cr/);
     expect(redactNetworkOutput(`[1.2] POST ${url} (Fetch) 200\n`, NO_FIELDS)).toBe("[1.2] POST https://a.test/pay?cvc=[REDACTED_1]&password=[REDACTED_2]&x=1 (Fetch) 200\n");
+  });
+
+  test("a request's sign-in headers are hidden, and so is a token that repeats in its body", () => {
+    const f = NO_FIELDS;
+    const request = {
+      headers: { authorization: "Bearer made-up-bearer", Cookie: "sid=made-up-sid; theme=dark", Accept: "*/*" }, mimeType: "application/json", status: 200,
+      responseBody: '{"access_token":"made-up-access","saw":"Bearer made-up-bearer","ok":true}', responseHeaders: { "set-cookie": "sid=made-up-next; Path=/; HttpOnly", "x-auth-token": "made-up-header", Date: "Wed" },
+    };
+    for (const data of [request, { requests: [request] }]) {
+      const out = redactNetworkOutput(JSON.stringify({ data }), f);
+      expect(out).not.toMatch(/made-up|dark/);
+      const said = JSON.parse(out).data.requests?.[0] ?? JSON.parse(out).data;
+      expect(said.headers).toMatchObject({ Accept: "*/*" });
+      expect(said.headers.authorization).toMatch(/^Bearer \[REDACTED_\d\]$/);
+      expect(said.headers.Cookie).toMatch(/^sid=\[REDACTED_\d\]; theme=\[REDACTED_\d\]$/);
+      expect(said.responseHeaders["set-cookie"]).toMatch(/^sid=\[REDACTED_\d\]; Path=\/; HttpOnly$/);
+      expect(JSON.parse(said.responseBody).ok).toBe(true);
+    }
+    const plain = redactNetworkOutput("https://a.test/api\n  Authorization: Bearer made-up-bearer\n  Cookie: sid=made-up-sid\n  Accept: */*\n", f);
+    expect(plain).toBe("https://a.test/api\n  Authorization: Bearer [REDACTED_1]\n  Cookie: sid=[REDACTED_2]\n  Accept: */*\n");
   });
 
   test("a login's fields by the names sites use, once the page that held them is gone", () => {
