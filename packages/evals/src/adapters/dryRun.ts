@@ -60,6 +60,9 @@ function mergeUsage(all: CallResult['modelUsage'][]): CallResult['modelUsage'] {
   return merged;
 }
 
+/** The API's words for an account with no credit left. Every later call on that account gets them too, so a check that meets them stops (replay.ts). */
+export const OUT_OF_CREDIT = /credit balance is too low/i;
+
 /**
  * Why a harness run never got the model's answer for a reason the prompt did
  * not cause, or undefined: no out.json at all, or an API error such as a
@@ -71,7 +74,7 @@ function mergeUsage(all: CallResult['modelUsage'][]): CallResult['modelUsage'] {
 export function harnessFailure(out: any, exitCode: number): string | undefined {
   if (!out) return `the harness wrote no out.json (exit ${exitCode})`;
   if (out.terminal_reason !== 'api_error') return undefined;
-  const outOfCredit = out.api_error_status === 400 && /credit balance/i.test(String(out.result ?? ''));
+  const outOfCredit = out.api_error_status === 400 && OUT_OF_CREDIT.test(String(out.result ?? ''));
   if (!outOfCredit && (out.api_error_status === 400 || out.api_error_status === 413)) return undefined;
   return `API error ${out.api_error_status ?? 'with no status'}: ${String(out.result ?? '').slice(0, 200)}`;
 }
