@@ -2732,7 +2732,8 @@ export default function SessionDetailScreen() {
     <ConversationSlideOut id={id}>
       {/* Keyed: a pick in the panel changes the id in place, and the
           conversation's own state (scroll, sticky prompt, drafts) starts
-          over with it. */}
+          over with it. A fork's temporary id becoming the real one (setParams
+          above) remounts it too, and ReadAloudRuntime hands the voice over. */}
       <SessionScreen key={id} id={id} message={message} focus={focus} />
     </ConversationSlideOut>
   );

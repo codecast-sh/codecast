@@ -60,15 +60,21 @@ mock.module('@/lib/readAloud/cover', () => ({ bindReadAloudCover: (stop: () => v
 mock.module('@/lib/popups', () => ({ appAlert: (t: string) => void alerts.push(t) }));
 mock.module('@/lib/calls/callManager', () => ({ subscribeCall: () => () => {} }));
 mock.module('@/lib/recorder', () => ({ subscribeRecorder: () => () => {} }));
+// A fork's temporary id, once rekeyed, maps to the real one (the store's resolveLiveSessionId).
+const aliases: Record<string, string> = {};
 mock.module('@codecast/web/store/inboxStore', () => ({
-  useInboxStore: (selector: (s: unknown) => unknown) =>
-    React.useSyncExternalStore((l) => (userListeners.add(l), () => userListeners.delete(l)), () => selector({ currentUser: on ? { read_aloud: 'on' } : {} })),
+  useInboxStore: Object.assign(
+    (selector: (s: unknown) => unknown) =>
+      React.useSyncExternalStore((l) => (userListeners.add(l), () => userListeners.delete(l)), () => selector({ currentUser: on ? { read_aloud: 'on' } : {} })),
+    { getState: () => ({ resolveLiveSessionId: (id: string) => aliases[id] ?? id }) },
+  ),
 }));
 mock.module('@/lib/readAloud/player', () => ({
   bindReadAloudConvex: () => {
     calls.push('bind');
     return () => calls.push('release');
   },
+  handReadAloudOver: (from: string, to: string) => void calls.push(`hand over ${from} to ${to}`),
   readAloudBusy: () => null,
   readAloudState: () => state,
   stopReadAloud: () => void calls.push('stop'),
@@ -94,6 +100,7 @@ beforeEach(() => {
   palette = light;
   coverStops.length = 0;
   shown.length = 0;
+  for (const k of Object.keys(aliases)) delete aliases[k];
 });
 
 async function mount() {
@@ -150,6 +157,43 @@ test('the same screen opened on another conversation stops the voice of the one 
   await TestRenderer.act(async () => r.update(<ReadAloudRuntime conversationId="c2" />));
   expect(calls).toContain('stop for c1');
   r.unmount();
+});
+
+test('a fork whose temporary id became the real one keeps its read', async () => {
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  await TestRenderer.act(async () => { r = TestRenderer.create(<ReadAloudRuntime key="stub" conversationId="stub" />); });
+  await TestRenderer.act(async () => setState({ messageId: 'm', phase: 'playing' }));
+  calls.length = 0;
+  aliases.stub = 'real';
+  // The screen is keyed by its id: the old one goes and the next mounts under the real id.
+  await TestRenderer.act(async () => r.update(<ReadAloudRuntime key="real" conversationId="real" />));
+  expect(calls).toContain('hand over stub to real');
+  expect(calls).not.toContain('stop for stub');
+  expect(pill(r).length).toBeGreaterThan(0);
+  r.unmount();
+});
+
+test('a pick of another session stops the read even when the old id has an alias', async () => {
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  await TestRenderer.act(async () => { r = TestRenderer.create(<ReadAloudRuntime key="c1" conversationId="c1" />); });
+  await TestRenderer.act(async () => setState({ messageId: 'm', phase: 'playing' }));
+  calls.length = 0;
+  await TestRenderer.act(async () => r.update(<ReadAloudRuntime key="c2" conversationId="c2" />));
+  expect(calls).toContain('stop for c1');
+  expect(calls.some((c) => c.startsWith('hand over'))).toBe(false);
+  r.unmount();
+});
+
+test('leaving a fork screen stops the read, though its id has an alias by then', async () => {
+  aliases.stub = 'real';
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  await TestRenderer.act(async () => { r = TestRenderer.create(<ReadAloudRuntime conversationId="stub" />); });
+  await TestRenderer.act(async () => setState({ messageId: 'm', phase: 'playing' }));
+  calls.length = 0;
+  await TestRenderer.act(async () => setFocus(false));
+  await TestRenderer.act(async () => r.unmount());
+  expect(calls).toContain('stop for stub');
+  expect(calls.some((c) => c.startsWith('hand over'))).toBe(false);
 });
 
 test('the pill says it is loading until a sound plays, and again while the next part is awaited', async () => {

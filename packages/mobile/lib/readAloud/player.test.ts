@@ -182,6 +182,28 @@ test('leaving the conversation stops its voice, another conversation leaves it a
   expect(player.readAloudState().phase).toBe('idle');
 });
 
+test('a fork whose temporary id became the real one keeps its voice, under the real id', async () => {
+  player.startReadAloud({ conversationId: 'stub', messageId: 'm', text: 'Hi.' });
+  await flush();
+  player.handReadAloudOver('stub', 'real');
+  player.stopReadAloudFor('stub');
+  expect(player.readAloudState().phase).toBe('playing');
+  player.stopReadAloudFor('real');
+  await flush();
+  expect(player.readAloudState().phase).toBe('idle');
+});
+
+test('handing over from a conversation that is not the one reading changes nothing', async () => {
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  player.handReadAloudOver('other', 'real');
+  player.stopReadAloudFor('real');
+  expect(player.readAloudState().phase).toBe('playing');
+  player.stopReadAloudFor('c');
+  await flush();
+  expect(player.readAloudState().phase).toBe('idle');
+});
+
 test('no huddle, no voice', async () => {
   callPhase = 'connected';
   expect(player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' })).toBe('Not during a huddle');

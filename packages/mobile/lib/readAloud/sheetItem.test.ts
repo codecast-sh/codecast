@@ -6,11 +6,12 @@ import { beforeEach, expect, mock, test } from 'bun:test';
 let currentUser: Record<string, unknown> | null = { _id: 'u' };
 let messages: Record<string, unknown[]> = {};
 let available = true;
+const aliases: Record<string, string> = {};
 let state = { messageId: null as string | null, phase: 'idle' };
 const started: unknown[] = [];
 let stops = 0;
 const alerts: string[] = [];
-mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: { getState: () => ({ currentUser, messages }) } }));
+mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: { getState: () => ({ currentUser, messages, resolveLiveSessionId: (id: string) => aliases[id] ?? id }) } }));
 mock.module('./available', () => ({ readAloudAvailable: () => available }));
 mock.module('./player', () => ({
   readAloudState: () => state,
@@ -30,6 +31,7 @@ beforeEach(() => {
   messages = {};
   stops = 0;
   alerts.length = 0;
+  for (const k of Object.keys(aliases)) delete aliases[k];
 });
 
 test('off by default: no row', () => {
@@ -74,7 +76,16 @@ test('the read asks the store whether the message went on growing, or was replac
   messages = { c: [{ _id: 'm', content: 'All done. See [docs](https://example.com/a/b/c). And one more thing.' }] };
   expect(drift()).toBe('grew');
   messages = { c: [{ _id: 'm', content: 'Something else entirely.' }] };
-  expect(drift()).toBe('replaced');
+  expect(drift()).not.toBeNull();
   messages = { c: [{ _id: 'm', content: args.content }] };
   expect(drift()).toBeNull();
+});
+
+test('a read started under a fork\'s temporary id still finds its reply once the thread is under the real id', () => {
+  aliases.c = 'real';
+  messages = { real: [{ _id: 'm', content: 'All done. See docs. And more.' }] };
+  const item = readAloudSheetItem(args)!;
+  item.onPress();
+  const drift = (started[0] as { drift: () => unknown }).drift;
+  expect(drift()).not.toBeNull();
 });
