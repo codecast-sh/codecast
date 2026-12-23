@@ -209,7 +209,8 @@ export async function ciOf(ctx: any, workspace: string, repository: string, sha:
  * still on its way (one batch may be processed in either order), so this one goes at the end of its second and leaves room.
  */
 export async function mainPlaceOf(ctx: any, repository: string, before: string | undefined, pushedAt: number): Promise<number> {
-  const onto = before ? await commitBySha(ctx, repository, before) : null;
+  if (!before) return pushedAt;
+  const onto = await commitBySha(ctx, repository, before);
   return onto?.main_at != null ? Math.max(pushedAt, onto.main_at + 1) : Math.floor(pushedAt / 1000) * 1000 + 999;
 }
 
