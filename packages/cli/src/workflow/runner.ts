@@ -2469,7 +2469,7 @@ async function driveRun(
 
   // The machine driving the run, so the run is resumed there when its runner
   // dies (runResume.ts). Its own report: a server without the arg rejects it.
-  if (options.runId && !options.dryRun) await reportRunner(options, state.currentNodeId, { runner_device: deviceId() });
+  if (options.runId && !options.dryRun) await reportRunner(options, state.currentNodeId, { runner_device: deviceId(), ...(state.context["branch"] ? { branch: state.context["branch"] } : {}) });
   if (options.runId && !options.dryRun && subjectOf(state.context)) await reportRunner(options, state.currentNodeId, { subject_conversation_id: subjectOf(state.context)!.conversationId });
 
   if (options.runId && !resumeAt) {
