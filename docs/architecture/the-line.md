@@ -56,7 +56,8 @@ Handoff (`cast task handoff <ct> --status done|blocked|needs_context
 `execution_status`, `verification_evidence`, `files_changed`, attaches the
 named pages (L6), posts a `review` comment and moves the task to `in_review`.
 Verdict (`cast task verdict <ct> approve|changes|reject --note -`) writes
-`review_verdict`; approve closes, changes reopens to `in_progress`, reject
+`review_verdict`; approve closes (a task whose change is not on the default
+branch yet stays in review, approved: lib/unlandedChange), changes reopens to `in_progress`, reject
 reopens as blocked. A verdict is a recorded fact about the task; who wrote
 it never decides whether a close is allowed.
 

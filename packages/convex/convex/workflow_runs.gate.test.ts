@@ -295,7 +295,7 @@ describe("withdrawing a gate (the-line.md L4)", () => {
     expect(row.status).toBe("withdrawn");
     expect(tables.decision_inbox.every((i) => i.status === "done")).toBe(true);
     expect(tables.workflow_runs[0].status).toBe("failed");
-    expect(tables.workflow_runs[0].fail_reason).toBe("Cancelled by user");
+    expect(tables.workflow_runs[0].fail_reason).toBe("Cancelled by user (Host)");
   });
 
   test("cast workflow cancel stops the run the same way, with the owner's token", async () => {
@@ -339,7 +339,7 @@ describe("withdrawing a gate (the-line.md L4)", () => {
     await (cancel as any)._handler(asUser(ctx, HOST), { id: RUN });
     const row = (id: string) => tables.session_decisions.find((d) => String(d._id) === String(id));
     expect(row((presented as any).id).status).toBe("withdrawn");
-    expect(row((presented as any).id).withdrawn_reason).toContain("stopped (Cancelled by user)");
+    expect(row((presented as any).id).withdrawn_reason).toContain("stopped (Cancelled by user (Host))");
     expect(row((unrelated as any).id).status).toBe("pending");
     expect(row((proposal as any).id).status).toBe("pending");
   });
@@ -391,9 +391,9 @@ describe("a run that is over (runOver)", () => {
     const closed = structuredClone(tables.workflow_runs[0].node_statuses);
     expect(closed).toEqual([{ node_id: "build_hold", status: "failed", outcome: "stopped", started_at: NOW, completed_at: expect.any(Number) }]);
     const r = await report(ctx, { node_id: "build_hold", node_status: "completed", outcome: "success" });
-    expect(r).toEqual({ ended: { status: "failed", reason: "Cancelled by user" } });
+    expect(r).toEqual({ ended: { status: "failed", reason: "Cancelled by user (Host)" } });
     expect(await report(ctx, { node_id: "build", node_status: "running" })).toEqual(r);
-    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user", current_node_id: "build_hold" });
+    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user (Host)", current_node_id: "build_hold" });
     expect(tables.workflow_runs[0].node_statuses).toEqual(closed);
   });
 
@@ -403,11 +403,11 @@ describe("a run that is over (runOver)", () => {
     // A runner from before runOver carried on to Present, which posted its card.
     const card: any = await askCore(ctx, { userId: HOST }, { session_id: "sess-present", question: "Ship it?", options: [{ label: "Ship" }, { label: "Drop" }], blocking: true } as any);
     const r: any = await pause(ctx, { node_id: "decide", asker: "card_write", asker_session_id: "jx7pres" });
-    expect(r.error).toContain("the run is over (Cancelled by user)");
-    expect(r.ended).toEqual({ status: "failed", reason: "Cancelled by user" });
+    expect(r.error).toContain("the run is over (Cancelled by user (Host))");
+    expect(r.ended).toEqual({ status: "failed", reason: "Cancelled by user (Host)" });
     const row = tables.session_decisions.find((d) => String(d._id) === String(card.id));
     expect(row.status).toBe("withdrawn");
-    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user" });
+    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user (Host)" });
   });
 
   test("a run whose card was taken back is live: its runner sends it back to the presenter", async () => {
