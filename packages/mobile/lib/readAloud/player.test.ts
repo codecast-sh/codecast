@@ -103,6 +103,8 @@ mock.module('../recorder', () => ({ getRecorderSnapshot: () => ({ phase: recorde
 const player = await import('./player');
 const { readAloudAvailable, clearReadAloudClips } = await import('./available');
 const { _resetDictationForTests, createDictation } = await import('@codecast/shared/contracts/dictation');
+const { READ_ALOUD_CHANGED } = await import('@codecast/shared/contracts/readAloudPlayer');
+const { READ_ALOUD_CUT_NOTE } = await import('@codecast/shared/contracts/readAloud');
 const flush = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 };
@@ -461,6 +463,31 @@ test('a part that waits in the background is gone once the read is stopped', asy
   setApp('active');
   await flush();
   expect(started()).toBe(1);
+});
+
+test('a part that waited for the app is not played when the reply was replaced meanwhile', async () => {
+  for (const [state, played] of [['background', true], ['inactive', false]] as const) {
+    const service = slowService();
+    let drift: 'replaced' | null = null;
+    const before = started();
+    player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.', drift: () => drift });
+    await flush();
+    if (played) {
+      service.answer(0, 2);
+      await flush();
+      finishListener!({ didJustFinish: true });
+      await flush();
+    }
+    setApp(state);
+    service.answer(played ? 1 : 0, 2);
+    await flush();
+    drift = 'replaced';
+    setApp('active');
+    await flush();
+    expect(started()).toBe(before + (played ? 1 : 0));
+    expect(player.readAloudState()).toMatchObject({ phase: 'idle', error: played ? READ_ALOUD_CUT_NOTE : READ_ALOUD_CHANGED });
+    expect(files.size).toBe(0);
+  }
 });
 
 test('a read pressed again after the app came back starts as usual', async () => {

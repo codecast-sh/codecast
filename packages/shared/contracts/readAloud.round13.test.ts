@@ -47,6 +47,12 @@ describe("a growing reply is the same read only while the place reading starts i
     expect(speakableText(before).startsWith(NOTE) && speakableText(after).startsWith(NOTE)).toBe(true);
     expect(readAloudWatch(before, () => after)()).toBe("replaced");
   });
+  test("a second closer on the line of the first replaced it", () => {
+    const before = "a </think> The secret plan is";
+    expect(speakableText(before)).toContain("secret");
+    expect(readAloudWatch(before, () => `${before} bad. </think> Answer one.`)()).toBe("replaced");
+    expect(readAloudWatch(before, () => `${before} good. More.`)()).toBe("grew");
+  });
   test("a first sentence said again after the closer is still another start", () => {
     expect(readAloudWatch("Done. The plan", () => "Done. The plan is bad.\n</think>\nDone. All good.")()).toBe("replaced");
   });
@@ -58,6 +64,64 @@ describe("a growing reply is the same read only while the place reading starts i
   });
   test("a mention of the tag in single backticks arriving does not stop the read", () => {
     expect(readAloudWatch("The plan is", () => "The plan is to write `</think>` in the file. More.")()).toBe("grew");
+  });
+});
+
+describe("a bracket block that closes during the read was reasoning all along", () => {
+  for (const name of ["REASONING", "SCRATCHPAD"]) {
+    test(`[${name}] is words until its closer comes, and then the read is another one`, () => {
+      const before = `[${name}] The secret plan is`;
+      expect(speakableText(before)).toContain("secret");
+      expect(readAloudWatch(before, () => `${before} bad.`)()).toBe("grew");
+      const after = `${before} bad. More of it.\n[/${name}]\nAnswer one.`;
+      expect(speakableText(after)).toBe("Answer one.");
+      expect(readAloudWatch(before, () => after)()).toBe("replaced");
+    });
+  }
+  test("a block that opens and closes after the press replaced it too: the part fetched meanwhile may be from inside it", () => {
+    expect(readAloudWatch("Hello there", () => "Hello there.\n[REASONING] secret [/REASONING]\nMore.")()).toBe("replaced");
+  });
+  test("growth after a block that was closed at the press is growth", () => {
+    expect(readAloudWatch("[REASONING] a [/REASONING]\nThe plan is", () => "[REASONING] a [/REASONING]\nThe plan is good. More.")()).toBe("grew");
+  });
+  test("an outer block with a closed one in it is not read, before its closer comes or after", () => {
+    const before = "[REASONING] the secret [REASONING] b [/REASONING]";
+    expect(speakableText(before)).toBe(READ_ALOUD_CUT_NOTE);
+    expect(speakableText(`${before} more [/REASONING] Answer.`)).toBe("Answer.");
+  });
+  test("the block that closes holds a closing tag that had moved the start at the press", () => {
+    const before = "[REASONING] a </think> the secret";
+    expect(speakableText(before)).toContain("the secret");
+    expect(readAloudWatch(before, () => `${before} more [/REASONING] Answer.`)()).toBe("replaced");
+  });
+  test("random replies: whenever the words at the press are cut by what arrives later, the read is replaced", () => {
+    // A small generator of our own, so a failure names its seed.
+    const pieces = ["[REASONING] ", "[/REASONING] ", "[SCRATCHPAD] ", "[/SCRATCHPAD] ", "</think> ", "<think> ", "\n", "\n\n", "- ", "One. ", "word "];
+    let grew = 0;
+    let missed = 0;
+    let reasoning = 0;
+    for (let seed = 1; seed <= 20_000; seed++) {
+      let x = seed * 2654435761;
+      const rnd = (n: number) => ((x = Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9) >>> 0) % n;
+      let text = "";
+      const cuts: string[] = [];
+      for (let i = 0, k = 4 + rnd(12); i < k; i++) {
+        text += rnd(2) ? pieces[rnd(pieces.length)]! : `w${i} `;
+        cuts.push(text);
+      }
+      const press = cuts[rnd(cuts.length)]!;
+      const drift = readAloudWatch(press, () => text)();
+      const said = speakableText(press).match(/w\d+/g) ?? [];
+      const still = new Set(speakableText(text).match(/w\d+/g) ?? []);
+      const gone = said.filter((w) => !still.has(w)).length > 0;
+      if (gone) reasoning++;
+      if (drift !== "replaced" && gone) missed++;
+      if (drift === "grew") grew++;
+    }
+    expect(missed).toBe(0);
+    // The search is not empty: some replies only grew, and some lost words to a closer.
+    expect(grew).toBeGreaterThan(500);
+    expect(reasoning).toBeGreaterThan(500);
   });
 });
 
@@ -126,6 +190,30 @@ describe("a reply replaced before its first part, and while the device's voice r
     await flush();
     expect(r.log).toEqual(["fetch 0", "fetch 1", "play audio0"]);
     expect(r.player.state).toMatchObject({ phase: "idle", error: READ_ALOUD_CUT_NOTE });
+  });
+  test("a clip the host held back is asked about again when it would start, and one dropped then was not heard", async () => {
+    for (const first of [true, false]) {
+      let now: "replaced" | null = null;
+      const heard: number[] = [];
+      let release!: () => void;
+      const player = createReadAloud({
+        fetchChunk: (_m, n) => Promise.resolve(part(n, 2)),
+        playAudio: (audio, _mime, replaced) => {
+          const n = new Uint8Array(audio)[0]!;
+          if (n !== (first ? 0 : 1)) return heard.push(n), { done: Promise.resolve(), stop: () => {} };
+          let dropped = false;
+          const done = new Promise<void>((res) => (release = () => ((dropped = replaced()) || heard.push(n), res())));
+          return { done, stop: () => {}, dropped: () => dropped };
+        },
+      });
+      player.start({ messageId: "m", text: "One. Two.", drift: () => now });
+      await flush();
+      now = "replaced";
+      release();
+      await flush();
+      expect(heard).toEqual(first ? [] : [0]);
+      expect(player.state).toMatchObject({ phase: "idle", error: first ? READ_ALOUD_CHANGED : READ_ALOUD_CUT_NOTE });
+    }
   });
   test("the device's voice stops reading on when the reply is replaced between parts, and says the rest note", async () => {
     const r = rig({ system: true, vendor: false });

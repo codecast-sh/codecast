@@ -83,9 +83,10 @@ export const CLOSER_MARK = "\u0004";
  * What `scanMachineBlocks` found: the text left (with a CLOSER_MARK where a
  * closer with no opener was), whether it dropped words from the start (`head`:
  * only the gpt-oss text with its markers stripped) and from a tag to the end of
- * the message (`tail`).
+ * the message (`tail`). `closed` is how many openers of a paired bracket block
+ * went with the blocks that were cut: each was read as words until its closer came.
  */
-export type MachineScan = { text: string; head: boolean; tail: boolean };
+export type MachineScan = { text: string; head: boolean; tail: boolean; closed: number };
 
 /**
  * The index of the last CLOSER_MARK in `line` that is a real closer, or -1.
@@ -227,6 +228,7 @@ const NAME_ENDS = /[\s>/=\\\u0002]/;
 const BRACKETS = new Set(["THINK", "THINKING", "TOOL_CALLS", "TOOL_CALL", "TOOL_RESULTS", "TOOL_RESULT", "AVAILABLE_TOOLS"]);
 /** Brackets that are a block only with both ends: `[REASONING]` alone is prose. */
 const PAIRED = new Set(["REASONING", "SCRATCHPAD"]);
+const PAIRED_OPENERS = new RegExp(`\\[(?:${[...PAIRED].join("|")})\\]`, "g");
 
 /**
  * The end (the index after `>`) of the tag whose name ends at `at`: the first
@@ -343,7 +345,7 @@ function pairedEnds(text: string, name: string): Map<number, number> {
 
 /** Remove every machine-written block from `text`, and say whether words were dropped from before a closer or to the end. */
 export function scanMachineBlocks(text: string): MachineScan {
-  if (!QUICK.test(text)) return { text, head: false, tail: false };
+  if (!QUICK.test(text)) return { text, head: false, tail: false, closed: 0 };
   if (text.includes(CLOSER_MARK)) text = text.replaceAll(CLOSER_MARK, "");
   if (INVISIBLE.test(text)) text = text.replace(INVISIBLE_ALL, "");
   const decoded = ESCAPE_ON.test(text);
@@ -355,13 +357,14 @@ export function scanMachineBlocks(text: string): MachineScan {
   let copied = 0;
   let head = false;
   let tail = false;
+  let closed = 0;
   /** A gpt-oss final message is open: the end token after it closes that, not a block. */
   let finalOpen = false;
   /** A block of the gpt-oss format, or its final message, has been seen. */
   let harmony = false;
   /** pairedEnds of each paired bracket the message holds. */
   const paired = new Map<string, Map<number, number>>();
-  const finish = (s: string): MachineScan => ({ text: decoded ? s.replaceAll(LT, "&lt;").replaceAll(GT, "&gt;") : s, head, tail });
+  const finish = (s: string): MachineScan => ({ text: decoded ? s.replaceAll(LT, "&lt;").replaceAll(GT, "&gt;") : s, head, tail, closed });
   /** Everything from `at` on is gone: the rest of the message is the block's (`from`: where its own words start). */
   const takeRest = (at: number, from: number): MachineScan => {
     out.push(text.slice(copied, at), "\n");
@@ -416,7 +419,7 @@ export function scanMachineBlocks(text: string): MachineScan {
   if (STRIPPED_HARMONY.test(text)) {
     // gpt-oss with its markers taken out: the analysis runs to `assistantfinal`, or to the end.
     const i = text.lastIndexOf("assistantfinal");
-    if (i < 0) return { text: "", head: false, tail: true };
+    if (i < 0) return { text: "", head: false, tail: true, closed: 0 };
     head = true;
     copied = OPEN.lastIndex = i + "assistantfinal".length;
   }
@@ -452,6 +455,8 @@ export function scanMachineBlocks(text: string): MachineScan {
         if (!paired.has(o[7])) paired.set(o[7], pairedEnds(text, o[7]));
         const e = paired.get(o[7])!.get(afterName);
         if (e !== undefined) {
+          // Every opener the block holds goes with it, a nested one that was cut alone until now included.
+          closed += (text.slice(o.index, e < 0 ? text.length : e).match(PAIRED_OPENERS) ?? []).length;
           const done = cut(o.index, e, afterName);
           if (done) return done;
         }
