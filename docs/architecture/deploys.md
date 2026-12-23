@@ -1053,3 +1053,66 @@ release: the version, that it changes the daemon, the team's floor, how
 many machines run older, and `cast force-update <version> --team <team>`.
 The caller learns only how many teams were told, which the deploy's note
 records.
+
+## DP21. Why each change waits, and what proves what runs
+
+The Deploys page says, for every change between review and live, where it
+stands, why, who acts next, what happens then and since when. One pure model
+decides it (`packages/web/lib/deploys/status.ts` `changeStatus`,
+`openPrStatus`), and the Shipping column groups its cards by the answer:
+
+| Kind | It is this when |
+|---|---|
+| Stalled | what it waited for is gone or overdue: its machine is offline, its session is not running and nothing will wake it, a set wake is 30 minutes overdue, the session it waits on ended, it lost its place in line and its session is quiet, or nothing has worked the merge queue for 10 minutes |
+| Stopped | its run ended without landing, by a failure (red) or by its driver (orange) |
+| Needs an answer | a decision, a gate or its session waits on a person |
+| Account limit | its session hit its account's usage limit |
+| Can't tell | nothing recorded says whether it moves, or the record could not be read |
+| Moving | a session or a machine is seen at work, or it waits for something that is due |
+| In the merge line | it waits its turn, listed in the line's order |
+| On hold | someone stopped or dropped it, or its task has an open blocker (`blocked_by`, `waits`) |
+
+A kind comes from recorded facts only: codecast's own "Cancelled by user"
+prefix, blockers, the merge line, wakes, times. What a person or an agent
+wrote is shown, dated, and never read for meaning, so a hold written only in
+prose reads as the state its run is in. A quiet session is judged by what it
+waits for, and one with nothing recorded is "Can't tell". A decision whose
+readers still have its card names nobody, since it has reached nobody.
+
+Three reads feed it, because they change at different speeds and live in
+different places:
+
+- `workflow_runs.shippingRuns` (subscribed) carries what changes when someone
+  acts: the holds, who can answer the decision, the wait's note, the latest
+  review verdict since the run began, each station's start and end.
+- `shipStatus.shipPulse` (asked on open and once a minute while the page is
+  visible) carries signs of life: a session's last activity, whether it runs,
+  its error and its wake, a machine's heartbeat, a waiter's last ask. These
+  rows are written every few seconds, so a subscription would re-run for every
+  viewer on every heartbeat. A private session shows its activity without its
+  id or its note.
+- `shipStatus.shipQueue` (asked the same way) reads a repository's own
+  merge queue from the commit at `refs/line/queue/main` on GitHub, for a
+  viewer who may read that repository. Codecast keeps no copy, so the queue,
+  this page and any script that reads the ref agree.
+
+Where that queue exists its entry decides the place, the ready time, the test
+group and the hold, before anything the driver's session does: the queue lands
+a change whose session has gone. The place is the number the queue wrote, never one worked out here. The ready time (`since`) is when the landing first
+joined, and a hold or a new commit does not move it. A repository with no such
+ref uses its lease line (`lease_place`). A queue that could not be read is
+never taken for an empty one: the page says so, no driven change is called
+stalled for its quiet driver, and an approved one is not called "not in line".
+
+One session drives a whole landing at one station in some flows. Its card then
+shows what is on record for each step, and marks a step "Not recorded" where
+codecast holds no CI result or verdict. A station's time needs both its start
+and its end; one that lacks either says so.
+
+What a service runs is proved by the service itself where it can be
+(`serviceProof`): its own answer (`last_read`, DP10) within 20 minutes that
+matches the live deploy's commit **confirms one process**; another commit
+**differs**; an old or failed reading is **not confirmed**; a target nothing
+reads shows its version **from its record**. An answer proves only the process
+that gave it: an API's health page says nothing of the workers that deploy
+beside it, and the page says they are not checked.

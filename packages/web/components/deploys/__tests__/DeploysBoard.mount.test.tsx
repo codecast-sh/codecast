@@ -2,7 +2,7 @@
 // words, a deploy card's session rows with the lines read for it, the switch changing what each card lists, Mine
 // narrowing both columns, the line saying where the viewer's sessions are, and a backend without the Ship runs query.
 // The pills run for real; only Convex is faked.
-import { afterAll, expect, mock, test } from "bun:test";
+import { afterAll, expect, mock, test, describe } from "bun:test";
 import { act, useState } from "react";
 import { JSDOM } from "jsdom";
 import { replaceGlobals } from "../../../test-helpers/globals";
@@ -136,7 +136,7 @@ test("a Shipping card shows its stepper and where the run stands, stopped runs f
   expect(cards.map((c) => c.getAttribute("data-deploy-run"))).toEqual(["r-stopped", "r-fixing"]);
   const steps = (c: Element) => [...c.querySelectorAll(".dpp-step")].map((s) => `${s.textContent}:${s.getAttribute("data-state")}`);
   expect(steps(cards[0]!)).toEqual(["PR:done", "CI:failed", "Review:idle", "Merge:idle"]);
-  expect(cards[0]!.querySelector("[data-deploy-run-state]")!.textContent).toBe("Stopped");
+  expect(cards[0]!.querySelector("[data-deploy-run-state]")!.textContent).toBe("Failed");
   expect(cards[0]!.textContent).toContain("CI could not start");
   expect(steps(cards[1]!)).toEqual(["PR:done", "CI:done", "Review:active", "Merge:idle"]);
   expect(cards[1]!.querySelector("[data-deploy-run-state]")!.textContent).toBe("Fixing review findings");
@@ -443,4 +443,70 @@ test("an open PR's card counts the review a run's reviewer gave on its head, as 
   // A verdict on an older head says nothing of this one.
   expect(stepsWith(runOn("old"))).toEqual(["PR:done", "CI:done", "Review:idle", "Merge:idle"]);
   useInboxStore.setState({ workflowRuns: {} } as any);
+});
+
+// deploys.md DP21: the column says why each change stands where it does.
+describe("why each change waits", () => {
+  const list = [
+    ...runs,
+    run("r-held", { status: "failed", task_short_id: "ct-60", task_title: "Hold the price change", user_id: ME, updated_at: NOW - 30 * H, fail_reason: "Cancelled by user (session jx7mineoldaaaa): Held until the feed fix lands", node_statuses: [{ node_id: "pr", status: "completed" }, { node_id: "ci", status: "failed" }], pr: { repository: "o/r", number: 60, first_head_sha: "z", head_sha: "z", at: 1 } }),
+    ...[3, 2].map((position) => run(`r-line-${position}`, { task_short_id: `ct-7${position}`, task_title: `Waiter ${position}`, current_node_id: "land__merge", node_statuses: [{ node_id: "land__merge", status: "running", label: "Merge", started_at: NOW - H }], lease_place: { holds: false, since: NOW - H, position }, pr: { repository: "o/r", number: 70 + position, first_head_sha: "w", head_sha: "w", at: 1 } })),
+  ];
+  const groups = (host: HTMLElement) => [...host.querySelectorAll("[data-change-group]")].map((g) => g.getAttribute("data-change-group"));
+  const cards = (host: HTMLElement) => [...host.querySelectorAll("[data-deploy-run]")].map((c) => c.getAttribute("data-deploy-run"));
+
+  test("grouped by what needs someone first, the line in its order, a stop made on purpose on hold and never red", () => {
+    const { host, unmount } = mount(false, list);
+    expect(groups(host)).toEqual(["failed", "unknown", "line", "held"]);
+    expect(cards(host)).toEqual(["r-stopped", "r-fixing", "r-line-2", "r-line-3", "r-held"]);
+    const held = host.querySelector('[data-deploy-run="r-held"]')!;
+    // Only a card in the Quiet runs fold is dimmed.
+    expect(host.querySelectorAll("[data-deploy-run][data-dropped]")).toHaveLength(0);
+    expect(held.textContent).toContain("Held until the feed fix lands");
+    expect(held.querySelector('.dpp-step[data-state="failed"]')).toBeNull();
+    expect(held.querySelector("[data-change-next]")!.textContent).toBe("Stays stopped until someone ships it again");
+    unmount();
+  });
+
+  test("a filter shows one kind and is pressed; pressing it again shows all", () => {
+    const { host, unmount } = mount(false, list);
+    const button = () => host.querySelector('[data-change-kind="line"]')!;
+    expect(button().getAttribute("aria-pressed")).toBe("false");
+    click(button());
+    expect(button().getAttribute("aria-pressed")).toBe("true");
+    expect(cards(host)).toEqual(["r-line-2", "r-line-3"]);
+    click(button());
+    expect(cards(host)).toHaveLength(5);
+    unmount();
+  });
+
+  test("Details opens the stations it went through, tied to its button", () => {
+    const { host, unmount } = mount(false, list);
+    const button = host.querySelector('[data-change-details="r-line-2"]')!;
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    const body = document.getElementById(button.getAttribute("aria-controls")!)!;
+    expect(body.textContent).toContain("Merge");
+    expect(body.textContent).toContain("Could not be read");
+    unmount();
+  });
+});
+
+test("the newest deploy reads Live now only once its service answered with its version", async () => {
+  const { ServiceProofs } = await import("../ChangeFacts");
+  const pill = (state: string) => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const proofs = new Map([[`${target.repository}#${target.name}`, { state, sha: null, at: null, source: null, words: "why" }]]);
+    act(() => root.render(<MemoryRouter><ServiceProofs.Provider value={proofs as any}><DeploysBoard {...props({})} /></ServiceProofs.Provider></MemoryRouter>));
+    const el = host.querySelector("[data-deploy-card][data-live] [data-deploy-state]")!;
+    const out = [el.textContent, el.getAttribute("title")];
+    act(() => root.unmount());
+    return out;
+  };
+  expect(pill("confirmed")).toEqual(["Live now", "why"]);
+  expect(pill("unread")).toEqual(["Latest deployed", "why"]);
+  expect(pill("differs")[0]).toBe("Latest deployed");
 });

@@ -210,6 +210,7 @@ a.dpp-run-title:hover { text-decoration: underline; }
 .dpp-run-detail-more { margin: 2px 0 0; padding: 0; font: inherit; font-size: 12px; color: var(--sol-blue); background: none; border: 0; cursor: pointer; }
 @media (pointer: coarse) { .dpp-run-detail-more { min-height: 44px; } }
 .dpp-refs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; font-size: 12px; }
+.dpp-refs:empty { display: none; }
 .dpp-refs > * { max-width: 100%; }
 /* A branch wears a pill like the app's own: green, mono, wrapping as prose with each line's box closed. */
 .dpp-branch-pill { display: inline; padding: 0 0.25em; border-radius: 0.2em; font-family: var(--font-mono); font-size: 0.92em; font-weight: 500; line-height: 1.55; color: var(--sol-green); background: color-mix(in srgb, var(--sol-green) 8%, transparent); text-decoration: none; overflow-wrap: anywhere; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
@@ -224,7 +225,70 @@ a.dpp-run-title:hover { text-decoration: underline; }
 .dpp-fold-sub { font-weight: 400; color: var(--sol-text-dim); }
 /* Open pull requests no run carries start their own run of cards under the Ship runs. */
 .dpp-group { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; padding: 0 2px; font-size: 12.5px; font-weight: 600; color: var(--sol-text-secondary); }
+.dpp-group h4, .dpp-group .dpp-pick-n { flex: none; }
 .dpp-group .dpp-pick-n { margin-left: 0; }
+.dpp-group h4 { margin: 0; font: inherit; }
+.dpp-group:not(:first-child) { margin-top: 14px; }
+.dpp-group[data-kind="stalled"] h4 { color: var(--sol-orange); }
+.dpp-group[data-kind="limit"] h4 { color: var(--sol-orange); }
+.dpp-step[data-state="unknown"] { color: var(--sol-text-muted); }
+.dpp-step[data-state="unknown"] i { border-style: dashed; border-color: var(--sol-text-muted); font-style: normal; font-size: 11px; line-height: 1; }
+.dpp-group[data-kind="failed"] h4 { color: var(--sol-red); }
+.dpp-group[data-kind="person"] h4 { color: var(--sol-blue); }
+
+/* Why each change stands where it does: a press per kind, then each card's owner and next step. */
+.dpp-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.dpp-kinds button { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 10px; font: inherit; font-size: 12px; font-weight: 500; color: var(--sol-text-secondary); background: none; border: 1px solid var(--dp-rule); border-radius: 999px; cursor: pointer; }
+.dpp-kinds button:hover { background: color-mix(in srgb, var(--sol-bg-alt) 50%, transparent); }
+.dpp-kinds button[aria-pressed="true"] { color: var(--sol-text); border-color: var(--sol-text-muted); background: color-mix(in srgb, var(--sol-text) 8%, transparent); }
+.dpp-kinds button span { font-variant-numeric: tabular-nums; color: var(--sol-text-muted); }
+.dpp-kinds button[data-kind="stalled"] span { color: var(--sol-orange); }
+.dpp-kinds button[data-kind="failed"] span { color: var(--sol-red); }
+.dpp-kinds button[data-kind="person"] span { color: var(--sol-blue); }
+.dpp-run[data-tone="orange"] { box-shadow: inset 3px 0 0 var(--sol-orange); }
+.dpp-run-now[data-tone="orange"] { color: var(--sol-orange); }
+.dpp-run[data-tone="green"] { box-shadow: inset 3px 0 0 var(--sol-green); }
+.dpp-run-now[data-tone="green"] { color: var(--sol-green); }
+.dpp-run-now[data-tone="muted"] { color: var(--sol-text-secondary); }
+.dpp-run[data-change-status="held"] .dpp-step[data-state="waiting"] { color: var(--sol-text-muted); }
+.dpp-run[data-change-status="held"] .dpp-step[data-state="waiting"] i { border-color: var(--sol-text-muted); background: none; }
+.dpp-run-detail { color: var(--sol-text-muted); }
+.dpp-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; margin: 0; font-size: 12.5px; }
+.dpp-facts dt { color: var(--sol-text-muted); }
+.dpp-facts dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--sol-text-secondary); }
+.dpp-facts .entity-ref { max-width: 100%; }
+.dpp-facts .entity-ref .truncate { white-space: normal; overflow: visible; text-overflow: clip; }
+.dpp-drill-btn { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 4px 2px 0; font: inherit; font-size: 12px; color: var(--sol-text-muted); background: none; border: 0; border-radius: 4px; cursor: pointer; }
+.dpp-drill-btn:hover { color: var(--sol-text); }
+.dpp-drill-btn .dpp-chev { width: 13px; height: 13px; }
+.dpp-drill-btn[aria-expanded="true"] .dpp-chev { transform: rotate(90deg); }
+.dpp-drill-body { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 4px; padding: 8px 12px; border-radius: 8px; background: var(--dp-sunk); }
+.dpp-stations { list-style: none; width: 100%; margin: 0; padding: 0; font-size: 12.5px; }
+.dpp-stations li { display: grid; grid-template-columns: minmax(0, 1fr) max-content minmax(4ch, max-content); gap: 10px; padding: 3px 0; }
+.dpp-stations li + li { border-top: 1px solid var(--dp-rule-2); }
+.dpp-stations .dpp-station-word { color: var(--sol-text-muted); }
+.dpp-stations li[data-status="failed"] .dpp-station-word { color: var(--sol-red); }
+.dpp-stations li[data-status="running"] .dpp-station-word { color: color-mix(in srgb, var(--sol-yellow) 75%, var(--sol-text)); }
+.dpp-stations time { text-align: right; font-variant-numeric: tabular-nums; color: var(--sol-text-secondary); }
+
+/* What proves the version a service runs, and where a change on main has got to on each. */
+.dpp-target-proof { display: inline-flex; align-items: baseline; gap: 5px; font-size: 11.5px; color: var(--sol-text-muted); }
+.dpp-target-proof[data-proof="differs"], .dpp-proof[data-proof="differs"] { color: var(--sol-orange); }
+.dpp-proof { display: inline-flex; flex-wrap: wrap; min-width: 0; white-space: normal; overflow-wrap: anywhere; gap: 0 8px; font-size: 12px; color: var(--sol-text-secondary); }
+.dpp-reach { list-style: none; margin: 0 0 14px; padding: 6px 12px; border-radius: 8px; background: var(--dp-sunk); font-size: 12.5px; }
+.dpp-reach li { display: grid; grid-template-columns: minmax(80px, max-content) 9em minmax(0, 1fr); align-items: baseline; gap: 10px; padding: 3px 0; }
+.dpp-reach b { font-weight: 600; }
+.dpp-reach-word { color: var(--sol-text-secondary); }
+.dpp-reach li[data-tone="green"] .dpp-reach-word { color: var(--sol-green); }
+.dpp-reach li[data-tone="yellow"] .dpp-reach-word { color: color-mix(in srgb, var(--sol-yellow) 75%, var(--sol-text)); }
+.dpp-reach li[data-tone="red"] .dpp-reach-word { color: var(--sol-red); }
+.dpp-reach li[data-tone="orange"] .dpp-reach-word { color: var(--sol-orange); }
+.dpp-reach-proof { display: inline-flex; flex-wrap: wrap; gap: 0 8px; color: var(--sol-text-muted); }
+.dpp-where-body { display: block; margin-top: 2px; }
+.dpp-where-body .dpp-reach { margin: 0; }
+.dpp-kinds button:focus-visible, .dpp-drill-btn:focus-visible, .dpp-more-rows:focus-visible, .dpp-fold:focus-visible, .dpp-target:focus-visible { outline: 2px solid var(--sol-blue); outline-offset: 2px; }
+@media (pointer: coarse) { .dpp-kinds button, .dpp-drill-btn { min-height: 44px; } }
+@container dpp (max-width: 560px) { .dpp-reach li { grid-template-columns: minmax(0, 1fr) max-content; } .dpp-reach-proof { grid-column: 1 / -1; } }
 /* A run waiting on a decision: the words open it. */
 .dpp-decide { color: inherit; text-decoration: none; border-bottom: 1px solid currentColor; }
 .dpp-decide:hover { border-bottom-width: 2px; }
@@ -284,7 +348,7 @@ button.dpp-card-title:hover { text-decoration: underline; }
 .dpp-add { color: var(--sol-green); }
 .dpp-del { color: var(--sol-red); }
 .dpp-lines .dpp-unk { font-weight: 400; color: var(--sol-text-dim); }
-.dpp-more-rows { align-self: stretch; margin: 0; padding: 5px 0 0; font: inherit; font-size: 12px; text-align: left; color: var(--sol-blue); background: none; border: 0; border-top: 1px solid color-mix(in srgb, var(--dp-rule-2) 60%, transparent); cursor: pointer; }
+.dpp-more-rows { align-self: stretch; min-height: 28px; margin: 0; padding: 5px 0 0; font: inherit; font-size: 12px; text-align: left; color: var(--sol-blue); background: none; border: 0; border-top: 1px solid color-mix(in srgb, var(--dp-rule-2) 60%, transparent); cursor: pointer; }
 
 /* What a link points at: highlighted, and flashed once as it lands (lib/deploys/landFocus). */
 .dpp-row[data-focus] { --dp-focus: color-mix(in srgb, var(--sol-yellow) 24%, var(--dp-card)); background: var(--dp-focus); }

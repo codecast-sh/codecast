@@ -15,6 +15,10 @@ import { useDeployTargets } from "../../hooks/useSyncDeployTargets";
 import { useCheckouts, useSyncCheckouts } from "../../hooks/useSyncCheckouts";
 import { useDeployLines, useSyncDeployLines } from "../../hooks/useDeployLines";
 import { useShipping } from "../../hooks/useSyncShipping";
+import { useMergeQueues } from "../../hooks/useMergeQueues";
+import { useShipPulse } from "../../hooks/useShipPulse";
+import { serviceProof, type ProofState } from "../../lib/deploys/status";
+import { ServiceProofs } from "./ChangeFacts";
 import { isGoing, orderTargets, productionOf, recordTargets, targetNow, targetTone, type DeployTargetRow, type TargetTone } from "../../lib/deploys/targets";
 import { projectsOf, projectsOn, toggleProject, type ProjectTone } from "../../lib/deploys/projects";
 import { useSyncRepoIcons } from "../../hooks/useSyncRepoIcons";
@@ -85,6 +89,8 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   // Shipping paints from the store; a run whose PR has not opened finds its repository by the checkout it runs in.
   // Web goes live before the backend that answers it: a failed read with nothing stored reads as unavailable.
   const shipping = useShipping(workspace);
+  // Asked only while something runs: a page with nothing shipping reads no signs of life.
+  const { pulse, failed: pulseFailed } = useShipPulse(shipping.shipping?.runs.some((r) => r.status === "running") ? workspace : null);
   // Each deploy card shown reads its own commits' lines from the store; the board says which are shown, and one feeder
   // per card keeps them current.
   const [lineIds, setLineIds] = useState<string[]>([]);
@@ -123,6 +129,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   // A deploy link opens at that deploy's target; a change's link opens where its reach says (focusAt), not at the deploy that found the team.
   const want = pickedId ?? (initialDeploy && where ? targetKey(where.target, where.repository) : null) ?? focusAt?._id ?? null;
   const picked = pickTarget(ordered, want);
+  const proofs = useMemo(() => new Map(ordered.filter((t) => !t.record_only).map((t) => [`${t.repository}#${t.name}`, serviceProof(t, targetNow(t, deploys), now)])), [ordered, deploys, now]);
   // Every open pull request of the picked target's repository, whether or not a Ship run carries it (Shipping draws
   // the ones no run does). The timeline's feeder reads a repository's open PRs whole.
   const { prs, failed: prsFailed } = useOpenPullRequests(!personal && picked && !picked.record_only ? picked.repository : null);
@@ -137,6 +144,8 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
   const shownRepos = personal ? shown.map((x) => x.repository) : [];
   const personalPrs = useOpenPullRequestsIn(shownRepos, shownRepos.every((r) => prFeeds[r]?.live));
   const personalPrsFailed = shownRepos.some((r) => prFeeds[r]?.failed);
+  // Where each running change stands in its repository's own merge queue, asked only while something runs.
+  const queues = useMergeQueues(!runs?.some((r) => r.status === "running") ? [] : personal ? shownRepos : picked ? [picked.repository] : []);
   // The targets the linked change is on are outlined, the rest dimmed: a run's change reads across every target it goes to.
   const onFocus = useMemo(() => focusTargets(allTargets, deploys, focus, reach), [allTargets, deploys, focus, reach]);
   const press = useDeployPress(teamId, deploys, productions);
@@ -184,7 +193,7 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
           <DeploysBoard
             key={drawn.length === 1 ? drawn[0]._id : "projects"} target={drawn[0]} projects={drawn.length > 1 ? drawn : undefined} personal production={undefined} deploys={deploys}
             heading={shown.length === 1 ? shown[0].name : shown.length === projects.length ? "All projects" : `${shown.length} projects`}
-            shipping={shipping.shipping} shippingError={shipping.error || shipping.failed} prs={personalPrs} prsFailed={personalPrsFailed} meLogin={meLogin} linesByDeploy={linesByDeploy} onLinesWanted={setLineIds} checkouts={checkouts}
+            shipping={shipping.shipping} shippingError={shipping.error || shipping.failed} pulse={pulse} pulseFailed={pulseFailed} queues={queues} prs={personalPrs} prsFailed={personalPrsFailed} meLogin={meLogin} linesByDeploy={linesByDeploy} onLinesWanted={setLineIds} checkouts={checkouts}
             me={me ? String(me) : null} now={now} priorities={false} focus={focus} reach={reach} openDeploy={initialDeploy ?? null}
             show={show} mine={false} onShow={pickShow} onMine={pickMine} onClearFocus={clearFocus}
             onPress={press.open} onRollback={press.openRollback} onPause={() => {}} onLift={() => {}}
@@ -211,12 +220,14 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
             const tone = targetTone(t, n);
             const waiting = t.queue.known && !t.queue.reading ? t.queue.commits : 0;
             const pause = productionOf(productions, t)?.pause;
+            const proof = proofs.get(`${t.repository}#${t.name}`) ?? null;
             return (
               <li key={t._id}>
                 <button type="button" className="dpp-target" aria-current={picked?._id === t._id ? "true" : undefined} data-tone={tone} data-paused={pause ? "" : undefined} data-focus-on={onFocus.has(t.name) ? "" : undefined} data-focus-off={onFocus.size && !onFocus.has(t.name) ? "" : undefined} onClick={() => setPicked(t._id)} title={pause ? `paused by ${pause.by}` : targetWords(t, n, tone)} data-deploy-target={t.name}>
                   {pause ? <Pause className="dpp-mark" aria-label="Paused" /> : <ToneMark tone={tone} asked={!!n.open && !isGoing(n.open)} />}
                   <span className="dpp-target-name">{t.name}{repos.size > 1 ? <span className="dpp-repo">{t.repository.split("/").pop()}</span> : null}</span>
-                  {waiting ? <span className="dpp-target-n" data-deploy-target-waiting={waiting}>{waiting}</span> : null}
+                  {waiting ? <span className="dpp-target-n" title={`${waiting} waiting on main`} data-deploy-target-waiting={waiting}>{waiting}<span className="sr-only"> waiting</span></span> : null}
+                  {proof ? <span className="dpp-target-proof" data-proof={proof.state} data-target-proof={t.name}><code>{proof.sha?.slice(0, 7) ?? "no version"}</code>{PROOF_WORDS[proof.state]}</span> : null}
                 </button>
               </li>
             );
@@ -224,13 +235,13 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
         </ul>
       </nav>
       {picked ? (
-        <DeploysBoard
+        <ServiceProofs.Provider value={proofs}><DeploysBoard
           key={picked._id} target={picked} production={productionOf(productions, picked)} deploys={deploys}
-          shipping={shipping.shipping} shippingError={shipping.error || shipping.failed} prs={prs} prsFailed={prsFailed} meLogin={meLogin} linesByDeploy={linesByDeploy} onLinesWanted={setLineIds} checkouts={checkouts}
+          shipping={shipping.shipping} shippingError={shipping.error || shipping.failed} pulse={pulse} pulseFailed={pulseFailed} queues={queues} prs={prs} prsFailed={prsFailed} meLogin={meLogin} linesByDeploy={linesByDeploy} onLinesWanted={setLineIds} checkouts={checkouts}
           me={me ? String(me) : null} now={now} priorities={priorities} focus={focus} reach={reach} openDeploy={initialDeploy ?? null}
           show={show} mine={mine} onShow={pickShow} onMine={pickMine} onClearFocus={clearFocus}
           onPress={press.open} onRollback={press.openRollback} onPause={() => press.openPause(picked, allTargets)} onLift={() => press.lift(picked)}
-        />
+        /></ServiceProofs.Provider>
       ) : null}
       {lineIds.map((id) => <LinesFeed key={id} deployId={id} />)}
       {press.review}
@@ -238,6 +249,9 @@ export function DeploysPage({ initialTarget, initialTeam, initialDeploy, initial
     </div>
   );
 }
+
+/** What proves a service's version, beside it on its chip; the target's head says the rest. */
+const PROOF_WORDS: Record<ProofState, string> = { confirmed: "one process confirmed", differs: "differs", unread: "not confirmed", recorded: "from its record", unknown: "" };
 
 /** Feeds one project's open pull requests into the store (hooks/useSyncTimeline) and says when its answer is in. */
 function OpenPrsFeed({ repository, onState }: { repository: string; onState: (repository: string, st: { live: boolean; failed: boolean } | null) => void }) {

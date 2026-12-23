@@ -103,11 +103,11 @@ describe("workflow_runs.shippingRuns", () => {
     await run({ spawner: ids.secret, at: NOW - 2000 });
     await run({ spawner: ids.open, at: NOW - 1000 });
     const [open, secret] = await read(ids.ana);
-    expect(open.node_statuses).toEqual([{ node_id: "pr", status: "completed" }, { node_id: "review", status: "running" }]);
+    expect(open.node_statuses).toEqual([{ node_id: "pr", status: "completed" }, { node_id: "review", status: "running", label: "Review" }]);
     expect(secret.spawner_conversation_id).toBe(ids.secret);
     expect(Object.keys(open).sort()).toEqual([
-      "_id", "check_verdict", "ci_verdict", "created_at", "current_node_id", "current_node_label", "fail_reason", "gate_decision_short_id", "gate_decision_status", "gate_node_id", "gate_prompt",
-      "merge", "node_statuses", "pr", "primary_conversation_id", "project_path", "review_verdict", "spawner_conversation_id", "stand_in", "status", "task_id",
+      "_id", "ask", "check_verdict", "ci_verdict", "created_at", "current_node_id", "current_node_label", "fail_reason", "gate_decision_short_id", "gate_decision_status", "gate_node_id", "gate_prompt", "holds", "lease_place",
+      "merge", "node_statuses", "pr", "primary_conversation_id", "project_path", "review", "review_verdict", "spawner_conversation_id", "stand_in", "status", "task_id",
       "task_short_id", "task_title", "track", "updated_at", "user_id", "waiting_on_session", "workflow_label", "workflow_slug",
     ]);
   });
@@ -121,7 +121,7 @@ describe("workflow_runs.shippingRuns", () => {
       waiting_on_session: { node_id: "land", conversation_id: ids.open, since: NOW - 400, note: "merging waits on your call", blocked: true },
     } });
     const [row] = await read(ids.ana);
-    expect(row.waiting_on_session).toEqual({ node_id: "land", conversation_id: ids.open, since: NOW - 400, blocked: true });
+    expect(row.waiting_on_session).toEqual({ node_id: "land", conversation_id: ids.open, since: NOW - 400, blocked: true, note: "merging waits on your call" });
     expect(row.node_statuses.at(-1)).toEqual({ node_id: "land", status: "running", started_at: NOW - 500 });
   });
 
@@ -263,5 +263,113 @@ describe("workflow_runs.shippingRuns shippers", () => {
     await run({ status: "completed", workspace: `team:${ids.other}`, extra: { merge: { sha: "b".repeat(40), branch: "y", into: "main", at: NOW } } });
     expect((await readAll(ids.ana)).shippers).toHaveLength(1);
     expect(await readAll(ids.eve)).toEqual({ runs: [], shippers: [] });
+  });
+});
+
+// deploys.md DP21: why a run waits, and the signs of life it is judged by.
+describe("why a run waits", () => {
+  test("its row carries its place in line, its task's open blockers and who holds its decision", async () => {
+    const { t, ids, run, task, read } = await setup();
+    const held = await task(1);
+    await t.run(async (ctx) => {
+      const blocker = (n: number, workspace: string, status = "open") => ctx.db.insert("tasks", { short_id: `ct-${n}`, title: `Blocker ${n}`, status, workspace, user_id: ids.ana, created_at: NOW, updated_at: NOW } as any);
+      await blocker(11, ids.ws); await blocker(12, `team:${ids.other}`); await blocker(13, ids.ws, "done");
+      await ctx.db.patch(held, { blocked_by: ["ct-11", "ct-12", "ct-13"], waits: [{ kind: "time", at: NOW + DAY, created_at: NOW, note: "After the freeze" }] } as any);
+    });
+    const decision = await t.run((ctx) => ctx.db.insert("session_decisions", { conversation_id: ids.open, session_id: "s", user_id: ids.ben, short_id: "sd-1", question: "Ship?", options: [], status: "pending", created_at: NOW - 5000 } as any));
+    const place = { holds: false, since: NOW - 9000, position: 2 };
+    await run({ task: held, extra: { lease_place: place, gate_decision_id: decision } });
+    const [row] = await read(ids.ana);
+    expect(row.lease_place).toEqual(place);
+    expect(row.ask).toEqual({ short_id: "sd-1", asked_at: NOW - 5000, people: ["Ben"] });
+    // A blocker of another workspace is named by its id alone; a finished one holds nothing.
+    expect(row.holds.filter((h: any) => h.kind === "task")).toEqual([{ kind: "task", ref: "ct-11", title: "Blocker 11" }, { kind: "task", ref: "ct-12", title: null }]);
+    expect(row.holds.find((h: any) => h.kind === "time")).toMatchObject({ at: NOW + DAY, note: "After the freeze" });
+    await t.run((ctx) => ctx.db.patch(decision, { status: "answered" } as any));
+    expect((await read(ids.ana))[0].ask).toBeNull();
+  });
+
+  test("a decision its task is held for shows who can answer it, and only its id to a viewer who may not read it", async () => {
+    const { t, ids, run, task, read } = await setup();
+    const held = await task(1);
+    await t.run(async (ctx) => {
+      const card = (short_id: string, conversation_id: any) => ctx.db.insert("session_decisions", { conversation_id, session_id: "s", user_id: ids.ben, short_id, question: "Ship?", options: [], status: "pending", created_at: NOW - 5000 } as any);
+      await card("sd-1", ids.open); await card("sd-2", ids.secret);
+      await ctx.db.patch(held, { waits: ["sd-1", "sd-2"].map((decision) => ({ kind: "decision", decision, state: "waiting", created_at: NOW })) } as any);
+    });
+    await run({ task: held });
+    const cards = async (who: any) => (await read(who))[0].holds.map((h: any) => [h.decision, h.card?.people ?? null]);
+    expect(await cards(ids.ana)).toEqual([["sd-1", ["Ben"]], ["sd-2", null]]);
+    expect(await cards(ids.ben)).toEqual([["sd-1", ["Ben"]], ["sd-2", ["Ben"]]]);
+  });
+});
+
+describe("shipStatus.shipPulse", () => {
+  const ask = (t: any, who: any, team: any) => (who ? t.withIdentity({ subject: `${who}|session` }) : t).query(api.shipStatus.shipPulse, { team_id: team });
+  test("a stranger and a signed-out reader get nothing; a private session gives its last activity, never its id", async () => {
+    const { t, ids, run } = await setup();
+    const at = (session: string) => ({ node_statuses: [{ node_id: "review", status: "running", session_id: session }] });
+    const open = await run({ extra: at("s-Ben's open session") });
+    const secret = await run({ extra: at("s-Ben's private session") });
+    await run({ workspace: `team:${ids.other}` });
+    expect(await ask(t, ids.eve, ids.team)).toBeNull();
+    expect(await ask(t, null, ids.team)).toBeNull();
+    const seen = async (who: any, id: any) => (await ask(t, who, ids.team)).runs.find((r: any) => r.run_id === id).session;
+    expect((await ask(t, ids.ana, ids.team)).runs.map((r: any) => r.run_id).sort()).toEqual([open, secret].sort());
+    expect(await seen(ids.ana, open)).toMatchObject({ conversation_id: ids.open, last_active_at: NOW, running: false });
+    expect(await seen(ids.ana, secret)).toEqual({ conversation_id: null, last_active_at: NOW, running: false });
+    expect((await seen(ids.ben, secret)).conversation_id).toBe(ids.secret);
+  });
+  test("the line counts everyone and names only this workspace's runs; a dropped place reads gone", async () => {
+    const { t, ids, run } = await setup();
+    const holder = await run(), waiter = await run(), lost = await run({ extra: { lease_place: { holds: false, since: NOW, position: 4 } } });
+    const foreign = await run({ workspace: `team:${ids.other}` });
+    await t.run(async (ctx) => {
+      const base = { workspace: ids.ws, repository: "o/r", holder: "x", holder_user_id: ids.ana };
+      await ctx.db.insert("repo_leases", { ...base, token: "k", acquired_at: NOW, expires_at: Date.now() + DAY, holder_run_id: holder, progress_at: NOW,
+        waiters: [{ token: "f", holder: "other", since: NOW, seen_at: NOW, run_id: foreign }, { token: "w", holder: "x", since: NOW, seen_at: NOW - 7, run_id: waiter }] } as any);
+    });
+    const p = await ask(t, ids.ana, ids.team);
+    const line = Object.fromEntries(p.runs.map((r: any) => [r.run_id, r.line]));
+    expect(line).toEqual({ [holder]: { state: "holds", progress_at: NOW }, [waiter]: { state: "waits", of: 3, asked_at: NOW - 7, parked_until: null }, [lost]: { state: "gone" } });
+    expect(JSON.stringify(p)).not.toContain(foreign);
+  });
+  test("a session at rest says what wakes it and what stopped it; a private one only that something will", async () => {
+    const { t, ids, run, task, read } = await setup();
+    const at = (session: string) => ({ node_statuses: [{ node_id: "review", status: "running", session_id: session }] });
+    const open = await run({ extra: at("s-Ben's open session") });
+    const secret = await run({ extra: at("s-Ben's private session") });
+    await task(21);
+    const waits = { thread_state: "Waiting on the builder\nDone: x", thread_state_at: NOW, waiting_on: { kind: "task", ref: "ct-21", at: NOW } };
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.open, { ...waits, pending_api_error: true, pending_api_error_kind: "limit", pending_api_error_at: NOW, limit_resets: [NOW - 5, NOW + DAY] } as any);
+      await ctx.db.patch(ids.secret, waits as any);
+      await ctx.db.insert("managed_sessions", { session_id: "m", conversation_id: ids.open, user_id: ids.ben, pid: 1, started_at: NOW, last_heartbeat: Date.now() } as any);
+    });
+    const runs = (await ask(t, ids.ana, ids.team)).runs;
+    const session = (id: any) => runs.find((r: any) => r.run_id === id).session;
+    expect(session(open)).toMatchObject({ running: true, stopped: { kind: "limit", since: NOW, resets_at: NOW + DAY }, wake: { kind: "task", ref: "ct-21" }, note: { text: "Waiting on the builder" } });
+    expect(session(secret).wake).toEqual({ kind: "other", what: "event" });
+    expect(session(secret).note).toBeUndefined();
+  });
+  test("a fix is judged by the session it was sent to; a review counts only when given since the run began", async () => {
+    const { t, ids, run, task, read } = await setup();
+    const fixed = await task(31), old = await task(32);
+    await t.run(async (ctx) => {
+      await ctx.db.patch(fixed, { review_verdict: { verdict: "approve", at: NOW } } as any);
+      await ctx.db.patch(old, { review_verdict: { verdict: "approve", at: NOW - DAY } } as any);
+    });
+    const a = await run({ task: fixed, extra: { waiting_on_session: { node_id: "review", conversation_id: ids.open, since: NOW, note: "x" }, node_statuses: [{ node_id: "review", status: "running", session_id: "s-Ben's private session" }] } });
+    const b = await run({ task: old });
+    expect((await ask(t, ids.ana, ids.team)).runs.find((r: any) => r.run_id === a).session.conversation_id).toBe(ids.open);
+    const rows = await read(ids.ana);
+    expect(rows.find((r: any) => r._id === a)).toMatchObject({ review: { verdict: "approve", at: NOW } });
+    expect(rows.find((r: any) => r._id === b).review).toBeNull();
+  });
+  test("a decision still with its readers names nobody", async () => {
+    const { t, ids, run, read } = await setup();
+    const card = await t.run((ctx) => ctx.db.insert("session_decisions", { conversation_id: ids.open, session_id: "s", user_id: ids.ben, short_id: "sd-2", question: "Ship?", options: [], status: "checking", created_at: NOW } as any));
+    await run({ extra: { gate_decision_id: card } });
+    expect((await read(ids.ana))[0].ask).toEqual({ short_id: "sd-2", asked_at: NOW, people: [], checking: true });
   });
 });

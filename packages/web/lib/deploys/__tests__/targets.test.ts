@@ -36,6 +36,11 @@ describe("targetNow", () => {
 });
 
 describe("tones and order", () => {
+  test("of the up to date ones, the one whose deploys carried most comes first, however often another deploys", () => {
+    const ts = [target("intern"), target("production")];
+    const d = [...[1, 2, 3].map((i) => dp(`i${i}`, "intern", "live", i, { commits: 0 })), dp("p1", "production", "live", 1, { commits: 9 })];
+    expect(orderTargets(ts, d).map((t) => t.name)).toEqual(["production", "intern"]);
+  });
   test("going out, then failed, then waiting by size, then up to date", () => {
     const ts = [target("a"), target("b", {}, [group("c1", 3)]), target("c", {}, [group("c2", 9)]), target("d"), target("e")];
     const d = [dp("x1", "a", "live", 1), dp("x2", "d", "running", 2), dp("x3", "e", "failed", 3), dp("x4", "b", "live", 1), dp("x5", "c", "live", 1)];

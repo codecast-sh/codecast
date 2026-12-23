@@ -57,6 +57,7 @@ import { claimPress, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
 import { isPriorityCard } from "./lib/priorityCardAccess";
 import { workspaceOfArgs } from "./lib/workspaceArg";
 import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
+import { waitFactsOf } from "./lib/shipPulse";
 import { followUpFailure, type WithScheduler } from "./flowStops";
 
 export { withAgentSessions };
@@ -2200,10 +2201,8 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
     const e = await enrichRun(ctx, run, reads);
     // A later run on the task was judged above among change runs only; the other ways a run goes stale stand.
     if (e.superseded && e.superseded.why !== "newer_run") continue;
-    if (run.task_id) {
-      const task = await ctx.db.get(run.task_id);
-      if (task && isTerminalTaskStatus(task.status)) continue;
-    }
+    const task: Doc<"tasks"> | null = run.task_id ? await ctx.db.get(run.task_id) : null;
+    if (task && isTerminalTaskStatus(task.status)) continue;
     runs.push({
       _id: run._id,
       status: run.status as ShippingRun["status"],
@@ -2214,11 +2213,10 @@ export async function shippingRunsCore(ctx: Ctx, userId: Id<"users">, workspace:
       workflow_label: e.workflow_label ?? null,
       current_node_id: run.current_node_id ?? null,
       current_node_label: e.current_node_label ?? null,
-      node_statuses: run.node_statuses.map((n) => ({ node_id: n.node_id, status: n.status, ...(n.started_at != null ? { started_at: n.started_at } : {}) })),
+      node_statuses: run.node_statuses.map((n) => ({ node_id: n.node_id, status: n.status, ...(n.started_at != null ? { started_at: n.started_at } : {}), ...(n.completed_at != null ? { completed_at: n.completed_at } : {}), ...(n.label ? { label: n.label } : {}), ...(n.session_id ? { driven: true } : {}) })),
       pr: run.pr ?? null,
       fail_reason: run.fail_reason ?? null,
-      // The session a fix station waits on, and whether it waits on a person (the card says so, and links the ask).
-      waiting_on_session: run.waiting_on_session ? { node_id: run.waiting_on_session.node_id, conversation_id: run.waiting_on_session.conversation_id, since: run.waiting_on_session.since, ...(run.waiting_on_session.blocked ? { blocked: true } : {}) } : null,
+      ...(await waitFactsOf(ctx, userId, run, task)),
       // The stations' own verdicts, which the stepper reads before the station statuses.
       ci_verdict: run.ci_verdict ? { green: run.ci_verdict.green, head_sha: run.ci_verdict.head_sha, at: run.ci_verdict.at } : null,
       review_verdict: run.review_verdict ? { verdict: run.review_verdict.verdict, at: run.review_verdict.at, head_sha: run.review_verdict.head_sha } : null,

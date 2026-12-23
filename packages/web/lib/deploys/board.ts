@@ -92,7 +92,8 @@ export const PERSONAL_STEPS: readonly Step[] = [
     lands: ["land", "landed", "shipped", "leftrun"], landedIf: ["cutlanded"],
   },
 ];
-export type StepState = "done" | "active" | "waiting" | "failed" | "idle";
+/** "unknown": nothing on record says how the step went. */
+export type StepState = "done" | "active" | "waiting" | "failed" | "idle" | "unknown";
 
 const leafOf = (id: string | null | undefined) => id?.split("__").pop() ?? "";
 
@@ -248,7 +249,7 @@ export function stepper(run: Pick<ShippingRun, "status" | "node_statuses" | "cur
   return states.map((x, j) => (j < i ? "done" : j === i ? "failed" : "idle"));
 }
 
-export type RunState = { word: string; tone: "yellow" | "blue" | "red"; detail?: string };
+export type RunState = { word: string; tone: "yellow" | "blue" | "red" | "orange" | "green" | "muted"; detail?: string };
 
 /**
  * What the run is doing now, in words a person reads at a glance. A run whose session asks a person waits on that
