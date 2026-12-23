@@ -284,7 +284,7 @@ export async function heldByIncident(ctx: { db: any }, run: Doc<"workflow_runs">
   return !!cause && !isTerminalTaskStatus(cause.status) && stoppedBy(run, cause);
 }
 
-/** Whether a line carries out the run's queued resume (orgLine.planQueuedResumes): a role's run, whether or not lines
+/** Whether a line carries out the run's queued resume (orgLineResumes.planQueuedResumes): a role's run, whether or not lines
  *  run now, so switching Flows off holds it until they are back on (linesRunIn's promise). */
 export async function lineResumes(ctx: any, run: Doc<"workflow_runs">): Promise<boolean> {
   return !!run.org_role_id && !!(await ctx.db.get(run.org_role_id));
