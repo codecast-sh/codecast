@@ -261,6 +261,14 @@ test("a document that was cut says so and offers Download beside it", async () =
   expect(drawn().textContent).not.toContain("Showing the first part");
 });
 
+test("a document cut before its first whole block is not called empty", () => {
+  data = { blocks: [], notes: [], images: [], cut: true };
+  mount(card({ actions: <button>Download</button> }));
+  expect(drawn().textContent).toContain("Showing the first part of this document");
+  expect(document.body.textContent).not.toContain("Empty document");
+  expect([...drawn().querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Download"]);
+});
+
 test("a document the page cannot draw takes down only its own card", async () => {
   // A block of a kind the page has never heard of: the draw throws.
   data = { blocks: [{ k: "p", runs: [{ k: "t", text: "ok" }] }, { k: "table", rows: [{ cells: [{ blocks: [null as never] }] }] }], notes: [], images: [], cut: false };
