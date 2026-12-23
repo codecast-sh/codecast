@@ -1225,8 +1225,7 @@ html, body {
    edge it points toward, with a short delay so it never flashes during the
    auto-scroll glide that follows selecting a session. Transform lives entirely
    here (not in utility classes) because the entrance animates it. */
-/* Bottom-left status cards (StatusNoticeStack): slide in from the edge; the
-   stack is fixed to the viewport so nothing else moves. */
+/* Bottom-left status cards (StatusNoticeStack): slide in from the edge. */
 @keyframes statusNoticeIn {
   from { opacity: 0; transform: translateX(-10px); }
   to { opacity: 1; transform: translateX(0); }

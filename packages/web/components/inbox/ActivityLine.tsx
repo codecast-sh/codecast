@@ -25,6 +25,7 @@ import { Mark } from "../Mark";
 import { ChangeTrack } from "../changes/ChangeChip";
 import { CHANGE_STAGES, type Lifecycle, type StageState } from "../../lib/changes/lifecycle";
 import { fmtDuration } from "../triggerCadence";
+import { waitedFor } from "../../lib/threadState";
 import type { TriggerRow } from "../triggerTasks";
 import { DORMANT_CLAIM_TITLE, dormantWakeLabel } from "./dormantWake";
 import { WakeWhen } from "./DormantWakeRows";
@@ -53,7 +54,6 @@ export function ShipBar({ stage, failed }: { stage: (typeof SHIP_STAGES)[number]
   );
 }
 
-const sinceWords = (since: number | null, now: number) => (since != null ? `since ${fmtDuration(Math.max(0, now - since))}` : null);
 
 /** A reference the row waits on. Only a person keeps its colour: the rest are neutral, nothing to act on. */
 /** A reference the row waits on (contracts/waitingOn). A session's ref is its
@@ -154,7 +154,7 @@ function activityParts(activity: RowActivity, session: InboxSession, now: number
           {kind === "task" ? <span className="shrink-0">landing</span> : kind === "pr" ? <span className="shrink-0">to merge</span> : null}
         </>
       ),
-      right: sinceWords(activity.since, now),
+      right: activity.since != null ? waitedFor(activity.since, now) : null,
     });
   }
   if (activity.flavor === "stalled") {
