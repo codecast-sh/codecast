@@ -40,7 +40,7 @@ async function world() {
     const content: string = await t.run(async (ctx) => {
       await performSessionSend(ctx, ids.gus, { to: "jxpr001", body: "me too", direct: true });
       const row: any = (await ctx.db.query("pending_messages").collect()).find((p: any) => String(p.conversation_id) === String(ids.conv));
-      expect(row.content).toContain(`from="${LOCAL}"`);
+      expect(row.content).toContain(`from="a teammate"`);
       return row.content;
     });
     await add({ role: "user", content, timestamp });
@@ -63,7 +63,7 @@ describe("a preview clipped from a row the first and last user row do not name",
     await add({ role: "assistant", content: "", tool_calls: [{ id: "tu1", name: "Bash", input: "{}" }], timestamp: 30 });
     await add({ role: "user", content: "", tool_results: [{ tool_use_id: "tu1", content: "ok" }], timestamp: 40 });
     const stored: any = await t.run((ctx) => ctx.db.get(conv));
-    expect(stored.last_message_preview).toContain(`from="${LOCAL}"`);
+    expect(stored.last_message_preview).toContain(`from="a teammate"`);
     const newest: any = (await t.run((ctx) => ctx.db.query("messages").collect())).find((m: any) => m.timestamp === 40);
     expect(newest).toMatchObject({ role: "user", content: "" });
     expect(newest.from_user_id).toBeUndefined();
@@ -79,7 +79,7 @@ describe("a preview clipped from a row the first and last user row do not name",
     await add({ role: "assistant", content: "", tool_calls: [{ id: "tu1", name: "Bash", input: "{}" }], timestamp: 30 });
     await add({ role: "user", content: "", tool_results: [{ tool_use_id: "tu1", content: "ok" }], timestamp: 40 });
     const stored: any = await t.run((ctx) => ctx.db.get(conv));
-    expect(stored.first_prompt).toContain(`from="${LOCAL}"`);
+    expect(stored.first_prompt).toContain(`from="a teammate"`);
     const { all, raw } = await reads(t, conv);
     for (const read of all) expect(read.first_prompt).toContain(`from="${NEUTRAL}"`);
     expect(leaks(raw)).toBe(false);
@@ -120,7 +120,7 @@ describe("a preview clipped from a row the first and last user row do not name",
     await guestSends(20);
     await add({ role: "user", content: "", tool_results: [{ tool_use_id: "tu1", content: "ok" }], timestamp: 40 });
     const read: any = await as(owner).query(api.conversations.getConversation, { conversation_id: String(conv) });
-    expect(read.first_prompt).toContain(`from="${LOCAL}"`);
-    expect(read.last_message_preview).toContain(`from="${LOCAL}"`);
+    expect(read.first_prompt).toContain(`from="a teammate"`);
+    expect(read.last_message_preview).toContain(`from="a teammate"`);
   });
 });
