@@ -101,6 +101,23 @@ export const registerReaders = mutation({
   },
 });
 
+/** Tells a card's asker, once, what its readers found when all have answered and one did not pass. A gate that takes up
+ *  a card read before it paused calls this too: until then a presenter whose step had ended could not be told. */
+export async function tellAskerRefused(ctx: Ctx, cardId: Id<"session_decisions">, now: number): Promise<void> {
+  const row: DecisionRow | null = await ctx.db.get(cardId);
+  const checks = row?.checks ?? [];
+  if (!row || row.status !== "checking" || row.read_rescue?.told || !READER_ANGLES.every((a) => checks.some((c) => c.angle === a)) || checks.every((c) => c.verdict === "pass")) return;
+  const asker = await ctx.db.get(row.conversation_id);
+  if (!asker || !(await askerCanAct(ctx, row, asker))) return;
+  const last = checks[checks.length - 1].conversation_id;
+  await ctx.db.patch(row._id, { read_rescue: { ...(row.read_rescue ?? { starts: 0 }), told: { to: "asker", id: String(asker._id), at: now } } });
+  await enqueuePendingMessage(ctx, asker, row.user_id, {
+    content: formatSessionMessage((await ctx.db.get(last))?.short_id ?? String(last), notPassedText(row, checks)),
+    client_id: `decision-read:${row._id}:${row.check_version}`,
+    human: false,
+  });
+}
+
 // `cast decide read`: a reader records its verdict on the version it read. Only that version's readers may. When every
 // angle has passed, the card reaches people (deliverCard, with what was held at ask time); when every angle has
 // answered and one did not pass, the asker is told once, with all the findings (an asker that is gone is not: the sweep
@@ -138,13 +155,8 @@ export async function readVerdictCore(
         human: false,
       });
     }
-  } else if (complete && asker && (await askerCanAct(ctx, row, asker))) {
-    await ctx.db.patch(row._id, { read_rescue: { ...(row.read_rescue ?? { starts: 0 }), told: { to: "asker", id: String(asker._id), at: now } } });
-    await enqueuePendingMessage(ctx, asker, row.user_id, {
-      content: formatSessionMessage(reader.short_id ?? args.session_id, notPassedText(row, checks)),
-      client_id: `decision-read:${row._id}:${row.check_version}`,
-      human: false,
-    });
+  } else {
+    await tellAskerRefused(ctx, row._id, now);
   }
   return { id: row._id, short_id: row.short_id, check_version: row.check_version, recorded: seat.angle, passed, complete };
 }
