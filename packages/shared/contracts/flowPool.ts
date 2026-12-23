@@ -134,6 +134,14 @@ export function sourceTakesSessionChange(source: string | null | undefined): boo
   return flowRunAttr(source, "kind") === "line" || /\bflow\s*=\s*"?ship(?:"|[\s,;\]])/.test(source ?? "");
 }
 
+/**
+ * Whether a flow's runs may start in any repository, so a save ties it to none (convex workflows.repository): its graph
+ * says so (`graph [repository="any"]`), or it takes a session's change, which is already in the repository it belongs to
+ * (the library's Change, and a team's variants of it).
+ */
+export const sourceRunsAnywhere = (source: string | null | undefined): boolean =>
+  flowRunAttr(source, "repository") === "any" || sourceTakesSessionChange(source);
+
 /** The nodes a source fills with steps it writes in place (`subgraph <node> { ... }`), for a reader holding no parser. */
 export function flowFills(source: string | null | undefined): string[] {
   return [...new Set([...(source ?? "").matchAll(/(?:^|[\s{;])subgraph\s+(?:"([^"]+)"|([\w-]+))\s*\{/g)].map((m) => m[1] ?? m[2]))];

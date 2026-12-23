@@ -38,12 +38,12 @@ import { isLineRunSlug, lineRouteFor } from "./workflows";
 import { recordRoutineRunGraph, recordScriptRunGraph } from "./flowLibrary";
 import { libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersions";
 import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphValidators";
-import { admitRoleRun, requeueForSweep } from "./orgLine";
-import { notStarted } from "./lineRefusal";
-import { checkoutOriginOf, flowAgents, missingAgentOn } from "./lib/linePlacement";
+import { requeueForSweep } from "./orgLine";
+import { admitRoleRun } from "./lib/lineLoad";
+import { notStarted, unfitWords } from "./lineRefusal";
+import { checkoutOriginOf, flowAgents } from "./lib/linePlacement";
 import { flowRepository } from "./lib/flowRoute";
-import { normalizeGitOrigin } from "@codecast/shared/contracts";
-import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
+import { agentDisplayName, deviceDisplayName, normalizeGitOrigin } from "@codecast/shared/contracts";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName, placeRunOnDevice } from "./lib/runDevicePlace";
 import { navPromptField } from "./userMessagesFilter";
@@ -954,15 +954,9 @@ export const createFromCli = mutation({
       : args.detach && args.run_on_device
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
-    const missing = asker ? missingAgentOn(asker, needs, now) : null;
     const repository = flowRepository(workflowRow);
-    // A checkout of another repository, the asking machine's or a named one's, is no place for a flow that names its own.
-    const elsewhere = !asker || !repository ? null : chosen ? normalizeGitOrigin(args.place_origin ?? "") : checkoutOriginOf(asker, args.project_path);
-    const unfit = !asker ? null
-      : missing ? `${deviceDisplayName(asker)} has no ${agentDisplayName(missing.agent)} sign-in, which ${workflowName} needs (\`${missing.login}\` there)`
-      : lineRun && asker.line_hold ? `${deviceDisplayName(asker)} is held from line runs (${asker.line_hold.why ?? "an operator's hold"})`
-      : elsewhere && elsewhere !== repository ? `${workflowName} runs in ${repository}, and it was asked for from a checkout of ${elsewhere}`
-      : null;
+    const checkout = chosen ? normalizeGitOrigin(args.place_origin ?? "") : checkoutOriginOf(asker, args.project_path);
+    const unfit = asker ? unfitWords(asker, { flow: workflowName, needs, lineRun, repository, checkout, now }) : null;
 
     // A detached line run on a problem whose role's runs work on a pool of
     // machines takes the sweep's admission (the-line-end-to-end.md LE6): the
