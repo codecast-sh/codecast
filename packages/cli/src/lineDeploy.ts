@@ -713,7 +713,7 @@ export function formatTargets(view: { targets: any[]; productions?: Array<{ repo
         out.push(`  ${waiting} commit${waiting === 1 ? "" : "s"} waiting, CI on main's head ${q.head_ci}`);
         // Why they wait: the pause (a push target deploys itself, so none holds it), else what the automatic deploy last said.
         if (t.runs === "here" && paused.has(t.repository)) out.push(`  held: production is paused`);
-        else if (t.policy === "auto" && t.auto_held) out.push(`  not sent: ${t.auto_held.why} (since ${agoWords(now - t.auto_held.at)})`);
+        else if (t.auto_held) out.push(`  not sent: ${t.auto_held.why} (since ${agoWords(now - t.auto_held.at)})`);
         if (t.behind) out.push(`  behind main past its deadline: ${short(t.behind.sha)} passed CI ${agoWords(now - t.behind.passed_at)}`);
         for (const g of groupQueueBySession(next)) {
           out.push(`    ${g.session ? `${g.session.short_id} ${g.session.title ?? ""}` : "(no session)"}  CI ${g.ci}`);

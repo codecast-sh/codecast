@@ -83,6 +83,32 @@ describe("a target that stays behind main", () => {
     expect(await w.check()).toEqual(["cleared"]);
   });
 
+  test("a reader that stops answering keeps its alert, and gives way to a deploy that went live after its last word", async () => {
+    const w = await world();
+    const down = () => w.t.mutation(internal.deployTargets.recordLiveRead, { target_id: w.ids.id, error: "answered 500" });
+    await w.commit(1, "box/a.ts", 600);
+    await w.commit(2, "box/b.ts", 180);
+    for (const n of [1, 2, 1]) await w.read(n);
+    expect(await w.check()).toEqual(["raised"]);
+    await down();
+    expect(await w.check()).toEqual([null]);
+    // Sha 2 goes live again while the endpoint is down.
+    await w.live(2, -1);
+    expect(await w.check()).toEqual(["cleared"]);
+  });
+
+  test("a target back within its deadline with commits still waiting does not say it caught up", async () => {
+    const w = await world();
+    await w.commit(1, "box/a.ts", 600);
+    await w.live(1, 590);
+    await w.commit(2, "box/b.ts", 180);
+    await w.commit(3, "box/c.ts", 20);
+    expect(await w.check()).toEqual(["raised"]);
+    await w.live(2, 0);
+    expect(await w.check()).toEqual(["cleared"]);
+    expect((await w.events())[1][1]).toBe(`box is back within its deadline behind main: it runs ${sha(2).slice(0, 7)}`);
+  });
+
   test("a target that moves partway names what it still lacks, and its owner is not told again", async () => {
     const w = await world();
     await w.commit(1, "box/a.ts", 600);

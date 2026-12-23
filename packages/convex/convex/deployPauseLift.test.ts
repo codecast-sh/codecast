@@ -41,4 +41,14 @@ describe("lifting production's pause", () => {
     expect(t.deploy_targets[0].auto_held).toBeUndefined();
     expect(t.deploys.find((d) => d.trigger === "schedule")).toMatchObject({ sha: sha(2), status: "requested" });
   });
+  test("a target published as no longer automatic drops what the automatic deploy last said", async () => {
+    const t = await seed();
+    const ctx = ctxFor(t);
+    await (publish as any)._handler(ctx, { ...as, targets: [AUTO], device_id: "ana-mac", root: "/repo" });
+    t.deploy_targets[0].auto_held = { why: "production is paused", at: NOW };
+    await (publish as any)._handler(ctx, { ...as, targets: [AUTO], device_id: "ana-mac", root: "/repo" });
+    expect(t.deploy_targets[0].auto_held).toBeDefined();
+    await (publish as any)._handler(ctx, { ...as, targets: [{ ...AUTO, policy: "press" }], device_id: "ana-mac", root: "/repo" });
+    expect(t.deploy_targets[0].auto_held).toBeUndefined();
+  });
 });
