@@ -16,6 +16,9 @@ import { _resetDictationForTests } from "@codecast/shared/contracts/dictation";
 import { _resetReadAloudForTests, readAloudState, stopReadAloud } from "../../../lib/readAloud/player";
 import { leavesOf } from "../../../store/stageSplit";
 import { READ_ALOUD_CUT_NOTE } from "@codecast/shared/contracts/readAloud";
+import { useTranscriptShows } from "../../../lib/readAloud/useTranscriptShows";
+import { subscribeTranscripts, transcriptShows } from "../../../lib/readAloud/transcripts";
+import { placeShowsConversation } from "../../../lib/readAloud/place";
 import { ReadAloudButton } from "../ReadAloudButton";
 import { ReadAloudComposerSlot } from "../ReadAloudPill";
 import { ReadAloudRuntime } from "../ReadAloudRuntime";
@@ -178,12 +181,12 @@ const pressed = (ui: { container: HTMLElement }) => act(async () => btn(ui.conta
 const THIRD = "jx7third".padEnd(32, "0");
 
 /** A transcript as the conversation screen draws it: one element that carries the conversation it draws now. */
+function Main({ shows, children }: { shows: string; children?: React.ReactNode }) {
+  const ref = useTranscriptShows(shows);
+  return <main ref={ref} data-cc-conversation>{children}</main>;
+}
 function Transcript({ shows, message, forId }: { shows: string; message: Msg | null; forId?: string }) {
-  return (
-    <main data-cc-conversation data-cc-conversation-id={shows}>
-      {message ? <Block conversationId={forId ?? shows} message={message} /> : null}
-    </main>
-  );
+  return <Main shows={shows}>{message ? <Block conversationId={forId ?? shows} message={message} /> : null}</Main>;
 }
 
 /** A service whose parts answer when the test says so. */
@@ -286,9 +289,9 @@ test("a sub session's panel inside another transcript: the outer one changing ke
   seed("on", [a], { tabs: [{ id: "t1", title: "Project", path: "/projects/pr-1", createdAt: 1 }] });
   const runtime = await mount(<ReadAloudRuntime />);
   const nested = (outer: string, inner: string) => (
-    <main data-cc-conversation data-cc-conversation-id={outer}>
+    <Main shows={outer}>
       <Transcript shows={inner} message={a} />
-    </main>
+    </Main>
   );
   const view = await mount(nested(THIRD, CONV));
   await pressed(view);
@@ -299,6 +302,43 @@ test("a sub session's panel inside another transcript: the outer one changing ke
   await view.rerender(nested(OTHER, THIRD));
   await settle(150);
   expect(readAloudState().phase).toBe("idle");
+  await view.unmount();
+  await runtime.unmount();
+}, 30_000);
+
+test("a transcript's registration follows its id in the same commit, tells the runtime once per change, and goes with the element", async () => {
+  const seen: string[] = [];
+  const off = subscribeTranscripts(() => void seen.push("changed"));
+  const view = await mount(<Main shows={CONV} />);
+  const main = view.container.querySelector("main")!;
+  expect(transcriptShows(main)).toBe(CONV);
+  expect(placeShowsConversation(main, CONV)).toBe(true);
+  expect(placeShowsConversation(main, OTHER)).toBe(false);
+  const before = seen.length;
+  await view.rerender(<Main shows={CONV} />);
+  expect(seen).toHaveLength(before);
+  await view.rerender(<Main shows={OTHER} />);
+  expect(view.container.querySelector("main")).toBe(main);
+  expect([transcriptShows(main), seen.length]).toEqual([OTHER, before + 1]);
+  expect(main.hasAttribute("data-cc-conversation-id")).toBe(false);
+  await view.unmount();
+  expect(transcriptShows(main)).toBeUndefined();
+  expect(seen.length).toBe(before + 2);
+  off();
+});
+
+test("a transcript that never said what it draws shows nothing: the voice pressed in it stops", async () => {
+  const a = reply(1, LONG);
+  seed("on", [a], { tabs: [{ id: "t1", title: "Project", path: "/projects/pr-1", createdAt: 1 }] });
+  const runtime = await mount(<ReadAloudRuntime />);
+  // No registration: a bare element that only carries the marker.
+  const view = await mount(<main data-cc-conversation><Block conversationId={CONV} message={a} /></main>);
+  expect(placeShowsConversation(view.container.querySelector("main")!, CONV)).toBe(false);
+  await pressed(view);
+  await settle(300);
+  expect(readAloudState().phase).toBe("idle");
+  // What is no transcript at all is judged by being on screen alone.
+  expect(placeShowsConversation(view.container, CONV)).toBe(true);
   await view.unmount();
   await runtime.unmount();
 }, 30_000);
@@ -452,12 +492,12 @@ test("two message boxes for one conversation draw one pill, in the pane the read
   const m = reply(1, LONG);
   seed("on", [m]);
   const runtime = await mount(<ReadAloudRuntime />);
-  const other = await mount(<main data-cc-conversation data-cc-conversation-id={CONV}><ReadAloudComposerSlot conversationId={CONV} /></main>);
+  const other = await mount(<Main shows={CONV}><ReadAloudComposerSlot conversationId={CONV} /></Main>);
   const pane = await mount(
-    <main data-cc-conversation data-cc-conversation-id={CONV}>
+    <Main shows={CONV}>
       <Block conversationId={CONV} message={m} />
       <ReadAloudComposerSlot conversationId={CONV} />
-    </main>,
+    </Main>,
   );
   await pressed(pane);
   await until(() => spoken.length > 0, "speaking");

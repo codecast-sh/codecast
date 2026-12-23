@@ -210,6 +210,8 @@ test("pressing it reads the prose of the message, never its code, then Stop ends
   // A visible Stop while it plays, on the message and in the window.
   await until(() => !!stopBar(), "the stop control shows");
   expect(btn(ui.container)!.getAttribute("aria-label")).toBe("Stop reading");
+  // Stop is a filled square, not an outline.
+  expect(stopBar()!.querySelector("svg")!.getAttribute("fill")).toBe("currentColor");
   await act(async () => stopBar()!.click());
   await until(() => !stopBar(), "the stop control goes");
   expect(cancels).toBeGreaterThan(0);

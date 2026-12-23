@@ -66,7 +66,7 @@ export function VoiceSettings({ pad }: { pad?: string }) {
       <SettingsRow label="Dictation" description={dictationBlocked ?? undefined} className={pad}>
         <Switch checked={dictation} onCheckedChange={(on) => settleSpeakerWrite(useInboxStore.getState().setDictationEnabled(on))} aria-label="Dictation" />
       </SettingsRow>
-      <SettingsRow label={t("Read aloud")} className={pad}>
+      <SettingsRow label={t("Read aloud")} description={t("Press the speaker under a reply to hear it.")} className={pad}>
         <Switch checked={readAloud} onCheckedChange={(on) => settleSpeakerWrite(useInboxStore.getState().setReadAloud(on))} aria-label={t("Read aloud")} />
       </SettingsRow>
       <SettingsRow label="Recognize my voice in recordings" className={pad}>

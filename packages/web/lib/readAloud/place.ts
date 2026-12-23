@@ -4,6 +4,7 @@
 // when it is closed or hidden. The place is the transcript the message sits
 // in, not the message: a long transcript draws only the rows near the reader,
 // so the message's own element goes away as it is scrolled out of range.
+import { transcriptShows } from "./transcripts";
 
 /** Whether an element is on screen: attached, and no ancestor takes it out of the layout. */
 export function placeShown(el: Element): boolean {
@@ -15,18 +16,18 @@ export function placeShown(el: Element): boolean {
   return true;
 }
 
-/** What a transcript carries to say which conversation it draws now: the inbox keeps one element and swaps the conversation inside it. */
-export const CONVERSATION_ATTR = "data-cc-conversation-id";
-
 /**
  * Whether the place still shows that conversation. A transcript is judged by
- * the conversation it draws NOW (its attribute), never by being the same
- * element: the inbox reuses one for the next session. Anything else (a message
- * outside a transcript) is judged by being on screen alone.
+ * the conversation it says it draws NOW (lib/readAloud/transcripts), never by
+ * being the same element: the inbox reuses one for the next session. A
+ * transcript that has not said, or has taken its entry back, shows nothing:
+ * a voice that stops costs less than one that reads the wrong conversation.
+ * Anything else (a message outside a transcript) is judged by being on screen
+ * alone.
  */
 export function placeShowsConversation(place: Element, conversationId: string): boolean {
   if (!place.hasAttribute("data-cc-conversation")) return true;
-  return place.getAttribute(CONVERSATION_ATTR) === conversationId;
+  return transcriptShows(place) === conversationId;
 }
 
 /** The message's own element: a menu item is drawn in a portal, so the message is found by its id. */
