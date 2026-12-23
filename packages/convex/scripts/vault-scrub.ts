@@ -14,20 +14,27 @@
 // server only positions and hashes (convex/storedRedaction.ts). The search is
 // the daemon's own matcher, which knows a file only whole or in the fixed
 // pieces of redactionValuesOf, so a quote of part of one takes --passages.
-// It does not reach published pages, decision cards,
-// docs, tasks, chat, pictures, or the transcript files on each machine.
+// Beside the messages it marks the rows that copy their text, and it reports
+// without changing a session's decision cards, comments, commits and outside
+// events (lib/storedText.ts names every table). It does not look at published
+// pages, docs, tasks, plans, chat, notifications, pictures, the raw arguments
+// of a message still on its way, a value cut short in a preview, or the
+// transcript files on each machine.
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { buildMatcher, redactWithMatcher, type KnownValue, type KnownValueMatcher } from "../../cli/src/knownValueRedaction";
-import { COPY_TABLES, type Span, type TextPath } from "../convex/lib/storedText";
+import { COPY_TABLES, reportOnly, type Span, type StoredTable, type TextPath } from "../convex/lib/storedText";
 
 export type Post = (route: string, body: Record<string, unknown>) => Promise<any>;
-type Found = { table: string; id: string; line?: number; path: TextPath; hash: string; spans: Span[] };
-export type SessionReport = { session: string; conversation_id: string; found: Found[] };
+type Found = { table: StoredTable; id: string; line?: number; path: TextPath; hash: string; spans: Span[]; /** The row's whole text, for sizing a batch. */ size: number };
+/** `found` is what --apply marks; `elsewhere` what it leaves for its owner. */
+export type SessionReport = { session: string; conversation_id: string; found: Found[]; elsewhere: Found[] };
 
 /** A file's rule lines and separators ("-----", 64 spaces) are pieces of its text too, and marking those everywhere would hide nothing secret. */
 const MIN_DISTINCT = 4;
 const BATCH = 40;
+/** Characters of row text one mark call rewrites at most, well under Convex's per-call limits; a larger row goes alone. */
+const BATCH_CHARS = 2_000_000;
 
 export type Finder = (text: string) => Span[];
 
@@ -36,7 +43,9 @@ export function finderFor(values: KnownValue[]): Finder {
   const matcher: KnownValueMatcher = buildMatcher(values.filter((v) => new Set(v.value).size >= MIN_DISTINCT).map((v) => ({ ...v, vault: true as const })));
   const entries = [...matcher.buckets.values()].flat();
   entries.forEach((e, i) => (e.marker = `\u0000${i}\u0000`));
-  return (text) => {
+  return (raw) => {
+    // NUL marks the swap, so one in the message stands aside; no value holds one.
+    const text = raw.replaceAll("\u0000", "\u0001");
     const marked = redactWithMatcher(text, matcher);
     if (marked === text) return [];
     const spans: Span[] = [];
@@ -44,7 +53,6 @@ export function finderFor(values: KnownValue[]): Finder {
     let rebuilt = "";
     for (const [i, part] of marked.split("\u0000").entries()) {
       const piece = i % 2 ? entries[Number(part)]?.value : part;
-      if (piece === undefined) throw new Error("A message holds NUL characters, so its positions cannot be read");
       if (i % 2) spans.push({ start: at, end: at + piece.length, name: entries[Number(part)].name ?? "" });
       at += piece.length;
       rebuilt += piece;
@@ -125,10 +133,11 @@ async function ask(post: Post, route: string, body: Record<string, unknown>): Pr
 
 export async function scanSession(post: Post, find: Finder, session: string, since?: number): Promise<SessionReport> {
   const found: Found[] = [];
-  const take = (table: string, rows: any[]) => {
+  const elsewhere: Found[] = [];
+  const take = (table: StoredTable, rows: any[]) => {
     for (const row of rows) for (const { path, text } of row.texts) {
       const spans = find(text);
-      if (spans.length) found.push({ table, id: row.id, line: row.line, path, hash: createHash("sha256").update(text).digest("hex"), spans });
+      if (spans.length) (reportOnly(table) ? elsewhere : found).push({ table, id: row.id, line: row.line, path, hash: createHash("sha256").update(text).digest("hex"), spans, size: row.texts.reduce((n: number, t: any) => n + t.text.length, 0) });
     }
   };
   let page: any;
@@ -144,7 +153,7 @@ export async function scanSession(post: Post, find: Finder, session: string, sin
       cursor = copies.cursor;
     } while (cursor);
   }
-  return { session: page.short_id ?? session, conversation_id: page.conversation_id, found };
+  return { session: page.short_id ?? session, conversation_id: page.conversation_id, found, elsewhere };
 }
 
 export async function markSession(post: Post, report: SessionReport): Promise<{ changed: number; stale: number }> {
@@ -152,25 +161,28 @@ export async function markSession(post: Post, report: SessionReport): Promise<{ 
   // A row's texts go in one call, so its later ones are not refused as changed.
   const rows = [...Map.groupBy(report.found, (f) => `${f.table}:${f.id}`).values()];
   let batch: Found[] = [];
+  let chars = 0;
   const send = async () => {
     if (!batch.length) return;
-    const res = await ask(post, "/cli/vault/stored/mark", { session: report.conversation_id, edits: batch });
+    const res = await ask(post, "/cli/vault/stored/mark", { session: report.conversation_id, edits: batch.map(({ size: _, ...edit }) => edit) });
     total.changed += res.changed;
     total.stale += res.stale;
     batch = [];
+    chars = 0;
   };
   for (const row of rows) {
-    if (batch.length + row.length > BATCH) await send();
+    if (batch.length + row.length > BATCH || chars + row[0].size > BATCH_CHARS) await send();
     batch.push(...row);
+    chars += row[0].size;
   }
   await send();
   return total;
 }
 
 /** Item → where it was found, for one session. */
-export function summarize(report: SessionReport) {
+export function summarize(found: Found[]) {
   const items = new Map<string, { places: number; lines: Set<number>; copies: Map<string, number>; shortest: number }>();
-  for (const f of report.found) for (const s of f.spans) {
+  for (const f of found) for (const s of f.spans) {
     const it = items.get(s.name) ?? { places: 0, lines: new Set(), copies: new Map(), shortest: Infinity };
     it.places++;
     it.shortest = Math.min(it.shortest, s.end - s.start);
@@ -183,7 +195,8 @@ export function summarize(report: SessionReport) {
 function print(report: SessionReport) {
   const messages = new Set(report.found.filter((f) => f.table === "messages").map((f) => f.id)).size;
   console.log(`${report.session}  ${messages} messages, ${report.found.length} texts`);
-  for (const s of summarize(report)) {
+  for (const s of summarize(report.elsewhere)) console.log(`  not changed by this, ${s.item}: ${Object.entries(s.copies).map(([t, n]) => `${t} ${n}`).join(", ")}`);
+  for (const s of summarize(report.found)) {
     const copies = Object.entries(s.copies).map(([t, n]) => `${t} ${n}`).join(", ");
     console.log(`  ${s.item}: ${s.places} places, shortest ${s.shortest} characters${s.lines.length ? `; lines ${s.lines.join(",")}` : ""}${copies ? `; copies: ${copies}` : ""}`);
   }
@@ -227,11 +240,12 @@ async function main() {
     if (!o.json) print(report);
     if (!o.apply || !report.found.length) continue;
     const { changed, stale } = await markSession(post, report);
-    const left = (await scanSession(post, find, report.conversation_id, since)).found.length;
-    console.error(`  marked ${changed} texts${stale ? `, ${stale} had changed since they were read` : ""}; ${left} left`);
+    const after = await scanSession(post, find, report.conversation_id, since);
+    const left = after.found.length;
+    console.error(`  marked ${changed} texts${stale ? `, ${stale} had changed since they were read` : ""}; ${left} left${after.elsewhere.length ? `, and ${after.elsewhere.length} in places this does not change` : ""}`);
     if (left) process.exitCode = 1;
   }
-  if (o.json) console.log(JSON.stringify(reports.map((r) => ({ session: r.session, conversation_id: r.conversation_id, items: summarize(r) })), null, 2));
+  if (o.json) console.log(JSON.stringify(reports.map((r) => ({ session: r.session, conversation_id: r.conversation_id, items: summarize(r.found), not_changed: summarize(r.elsewhere) })), null, 2));
   if (!o.apply && !o.json) console.log("\nNothing was changed. --apply marks these.");
 }
 

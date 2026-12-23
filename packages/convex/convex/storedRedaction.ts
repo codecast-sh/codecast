@@ -13,15 +13,15 @@ import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { streamMessageRows } from "./conversations";
 import { isNonEmptyMessage } from "./lib/conversationBasics";
 import { READ_STEP_BYTES, scanCursorValidator } from "./lib/conversationRead";
-import { COPY_TABLES, STORED_TABLES, STORED_TEXT, markSpans, stillToSend, textHash, textsOf, withTexts, type StoredTable, type TextPath } from "./lib/storedText";
+import { COPY_TABLES, STORED_TABLES, STORED_TEXT, inUse, markSpans, reportOnly, sessionField, textHash, textsOf, withTexts, type StoredTable, type TextPath } from "./lib/storedText";
 import { mirroredContent } from "./searchMirror";
 import { navPromptPatch } from "./userMessagesFilter";
 
 const tableValidator = v.union(...STORED_TABLES.map((t) => v.literal(t)));
 const pathValidator = v.array(v.union(v.string(), v.number()));
 
-/** Rows one mark call changes at most. */
-const MAX_EDITS = 100;
+/** Texts one mark call changes at most: one row can hold many (a turn with a result per tool call). */
+const MAX_EDITS = 1_000;
 
 async function ownSession(ctx: any, apiToken: string, ref: string) {
   const userId = await getAuthenticatedUserId(ctx, apiToken);
@@ -50,7 +50,7 @@ export const messagePage = query({
   },
 });
 
-/** One page of the rows of `table` that copy the session's text. */
+/** One page of the rows of `table` that hold the session's text (lib/storedText.ts). */
 export const copyPage = query({
   args: { api_token: v.string(), session: v.string(), table: v.union(...COPY_TABLES.map((t) => v.literal(t))), cursor: v.optional(v.string()) },
   handler: async (ctx, args) => {
@@ -60,10 +60,10 @@ export const copyPage = query({
     const page = table === "conversations"
       ? { page: [own.conversation], isDone: true, continueCursor: "" }
       : await (ctx.db.query(table) as any)
-          .withIndex(STORED_TEXT[table].index, (q: any) => q.eq("conversation_id", own.conversation._id))
+          .withIndex(STORED_TEXT[table].index, (q: any) => q.eq(sessionField(table), own.conversation._id))
           .paginate({ cursor: args.cursor ?? null, numItems: 200, maximumBytesRead: READ_STEP_BYTES });
     const rows = page.page
-      .filter((row: any) => !stillToSend(table, row))
+      .filter((row: any) => !inUse(table, row))
       .map((row: any) => ({ id: row._id as string, texts: textsOf(table, row) }))
       .filter((row: any) => row.texts.length);
     return { rows, cursor: page.isDone ? undefined : (page.continueCursor as string) };
@@ -104,7 +104,7 @@ export const mark = mutation({
       const table = edits[0].table as StoredTable;
       const id = ctx.db.normalizeId(table, edits[0].id);
       const row: any = id && (await ctx.db.get(id));
-      if (!row || (table === "conversations" ? row._id : row.conversation_id) !== conversation._id || stillToSend(table, row)) {
+      if (!row || reportOnly(table) || row[sessionField(table)] !== conversation._id || inUse(table, row)) {
         stale += edits.length;
         continue;
       }

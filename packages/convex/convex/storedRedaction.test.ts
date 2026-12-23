@@ -1,6 +1,9 @@
 // `vault scrub`: Vault values taken out of messages codecast already stored,
 // driven by its script through the routes it calls.
 import { expect, test } from "bun:test";
+import schema from "./schema";
+import { conversationRowPlan } from "./lib/deletionPlans";
+import { NO_STORED_TEXT, STORED_TABLES, STORED_TEXT, sessionField } from "./lib/storedText";
 import { ANA_TOKEN, BEN_TOKEN, STRIPE, api, seed, useVaultTestEnv } from "./secrets.testkit";
 import { finderFor, markSession, mergeSpans, passageFinder, scanSession, summarize, type Post } from "../scripts/vault-scrub";
 
@@ -43,7 +46,7 @@ test("a scan names the item, session and line, and changes nothing", async () =>
   const before = await w.row(w.second);
   const report = await scanSession(w.post, w.find, "jx7ana1");
   expect(report.session).toBe("jx7ana1");
-  const items = Object.fromEntries(summarize(report).map((s) => [s.item, s]));
+  const items = Object.fromEntries(summarize(report.found).map((s) => [s.item, s]));
   // Line 2 is the third row: `cast read` does not count an empty message.
   expect(items["stripe-live"].lines).toEqual([1, 2]);
   expect(items["stripe-live"].copies).toEqual({ file_change_bodies: 1, pending_messages: 1, conversations: 1 });
@@ -132,6 +135,59 @@ test("--passages finds a quoted part of a file, plain or inside a tool call, and
   expect(cut(lines[1])).toBe(lines[1]);
   expect(cut(`${JSON.stringify({ text: `see ${lines[1]}\n${lines[2]} ok` })}`)).toBe('{"text":"see <letter> ok"}');
   expect(cut("we write about the account")).toBe("we write about the account");
+});
+
+test("every table a session owns is searched, or left out with a reason", () => {
+  const tables = (schema as any).tables;
+  const plan = conversationRowPlan();
+  const owned = [...new Set([...plan, ...plan.filter((n) => n.table === "messages").flatMap((n) => n.children ?? [])].map((n) => n.table))];
+  expect(owned.length).toBeGreaterThan(50);
+  expect(owned.filter((t) => !(t in STORED_TEXT) && !(t in NO_STORED_TEXT))).toEqual([]);
+  expect(Object.keys(NO_STORED_TEXT).filter((t) => t in STORED_TEXT || !owned.includes(t))).toEqual([]);
+  for (const t of STORED_TABLES) {
+    const { index, fields } = STORED_TEXT[t];
+    const known = Object.keys(tables[t].validator.fields);
+    if (fields !== true) expect(Object.keys(fields).filter((f) => !known.includes(f))).toEqual([]);
+    if (t !== "conversations") expect(tables[t].indexes.find((i: any) => i.indexDescriptor === index)?.fields[0]).toBe(sessionField(t));
+  }
+});
+
+test("a value in the copies the session keeps is marked, and one in a decision card is reported and left", async () => {
+  const w = await world();
+  await w.t.run(async (ctx: any) => {
+    const by = { conversation_id: w.conv };
+    await ctx.db.insert("user_sends", { ...by, message_id: w.first, user_id: w.ana, text: `sent ${STRIPE}`, timestamp: 1 });
+    await ctx.db.insert("thread_state_events", { ...by, user_id: w.ana, text: `at ${STRIPE}`, at: 1 });
+    await ctx.db.insert("conversation_git_diffs", { ...by, git_diff: `+${STRIPE}` });
+    await ctx.db.insert("session_decisions", { ...by, user_id: w.ana, short_id: "sd-1", question: `Use ${STRIPE}?`, options: [], status: "answered", created_at: 1, updated_at: 1 });
+    await ctx.db.patch(w.conv, { activity: { text: `searching for ${STRIPE}`, tool: "Grep", at: 1 } });
+  });
+  const report = await scanSession(w.post, w.find, "jx7ana1");
+  expect(report.elsewhere.map((f) => f.table)).toEqual(["session_decisions"]);
+  expect((await markSession(w.post, report)).stale).toBe(0);
+  expect((await w.all("user_sends"))[0].text).toBe(`sent ${MARK}`);
+  expect((await w.all("thread_state_events"))[0].text).toBe(`at ${MARK}`);
+  expect((await w.all("conversation_git_diffs"))[0].git_diff).toBe(`+${MARK}`);
+  expect((await w.row(w.conv)).activity).toEqual({ text: `searching for ${MARK}`, tool: "Grep", at: 1 });
+  // The server refuses it too.
+  expect(await markSession(w.post, { ...report, found: report.elsewhere })).toEqual({ changed: 0, stale: 1 });
+  const after = await scanSession(w.post, w.find, "jx7ana1");
+  expect([after.found.length, after.elsewhere.length]).toEqual([0, 1]);
+});
+
+test("a message holding a NUL character is searched and marked like any other", async () => {
+  const w = await world();
+  await w.t.run((ctx: any) => ctx.db.patch(w.first, { content: `a\u0000b 0\u0000 ${STRIPE}` }));
+  await markSession(w.post, await scanSession(w.post, w.find, "jx7ana1"));
+  expect((await w.row(w.first)).content).toBe(`a\u0000b 0\u0000 ${MARK}`);
+});
+
+test("a batch stays under the size one call may rewrite", async () => {
+  const sent: number[] = [];
+  const post: Post = async (_route, body) => (sent.push((body.edits as any[]).length), { changed: (body.edits as any[]).length, stale: 0 });
+  const found = [900_000, 900_000, 900_000, 3_000_000, 10].map((size, i) => ({ table: "file_change_bodies" as const, id: `r${i}`, path: ["new_content"], hash: "h", spans: [], size }));
+  expect(await markSession(post, { session: "s", conversation_id: "c", found, elsewhere: [] })).toEqual({ changed: 5, stale: 0 });
+  expect(sent).toEqual([2, 1, 1, 1]);
 });
 
 test("overlapping finds become one mark, named for the widest", () => {
