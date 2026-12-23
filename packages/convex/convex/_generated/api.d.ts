@@ -83,6 +83,7 @@ import type * as capabilityBindings from "../capabilityBindings.js";
 import type * as capabilityCatalog from "../capabilityCatalog.js";
 import type * as capabilityContent from "../capabilityContent.js";
 import type * as capabilityState from "../capabilityState.js";
+import type * as cardRescue from "../cardRescue.js";
 import type * as castCloudEnv from "../castCloudEnv.js";
 import type * as castMachineProxy from "../castMachineProxy.js";
 import type * as castMachines from "../castMachines.js";
@@ -1295,6 +1296,7 @@ declare const fullApi: ApiFromModules<{
   capabilityCatalog: typeof capabilityCatalog;
   capabilityContent: typeof capabilityContent;
   capabilityState: typeof capabilityState;
+  cardRescue: typeof cardRescue;
   castCloudEnv: typeof castCloudEnv;
   castMachineProxy: typeof castMachineProxy;
   castMachines: typeof castMachines;
