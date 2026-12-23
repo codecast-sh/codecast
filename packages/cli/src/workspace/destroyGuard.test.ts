@@ -125,6 +125,17 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(said.join("\n")).toContain("its 1 commit on no remote is already on origin/main by content");
   }, 60_000);
 
+  test("another worktree whose branch has no commit yet stops no destroy", async () => {
+    const tree = await make("clean");
+    const unborn = await make("unborn");
+    run(unborn, "update-ref", "-d", "HEAD");
+    expect(git("worktree", "list", "--porcelain")).toMatch(/^HEAD 0+$/m);
+    commit(tree, "a.ts");
+    expect(await refusal("clean")).toMatch(/1 commit on no remote: [0-9a-f]+ add a\.ts/);
+    run(tree, "push", "-q", "origin", "HEAD");
+    expect(await destroyWorkspace(repoRoot, "clean")).toBe("released");
+  }, 60_000);
+
   test("a fetch that fails refuses, saying so", async () => {
     const tree = await make("offline");
     commit(tree, "c.ts");
