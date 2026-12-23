@@ -82,7 +82,7 @@ export class FakeExtension {
   seen: any[] = [];
   private nextTab = 100;
 
-  /** A scripted `cdp` result for a method; anything it leaves undefined is echoed, and a promise answers when it settles. */
+  /** A scripted `cdp` result for a method; anything it leaves undefined is echoed, a promise answers when it settles, and a throw is Chrome's refusal. */
   cdpResult?: (method: string, params: any, tabId: number) => unknown;
 
   /** Answer the host's pings the way background.js does; off by default, which reads as a worker that stopped listening. */
@@ -178,8 +178,10 @@ export class FakeExtension {
           if (m.method === "Boom.now") {
             return this.ws.send(JSON.stringify({ id: m.id, ok: false, error: "kaboom from chrome.debugger" }));
           }
-          return void Promise.resolve(this.cdpResult?.(m.method, m.params, m.tabId)).then((result) =>
-            reply({ result: result ?? { echo: { tabId: m.tabId, method: m.method, params: m.params } } }));
+          return void (async () => this.cdpResult?.(m.method, m.params, m.tabId))().then(
+            (result) => reply({ result: result ?? { echo: { tabId: m.tabId, method: m.method, params: m.params } } }),
+            (err: Error) => this.ws.send(JSON.stringify({ id: m.id, ok: false, error: err.message })),
+          );
         default:
           return this.ws.send(JSON.stringify({ id: m.id, ok: false, error: "unknown op " + m.op }));
       }

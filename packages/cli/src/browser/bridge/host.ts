@@ -1577,6 +1577,7 @@ export async function startBridgeHost(opts: {
         frames.dropSession(client, sessionId);
         client.sessions.delete(sessionId);
         sendJson(client.ws, { method: "Target.detachedFromTarget", params: { sessionId, targetId: targetIdOfTab(tabId) } });
+        void draw.unview(tabId, sessionId);
         release(tabId);
         return {};
       }
@@ -1685,8 +1686,15 @@ export async function startBridgeHost(opts: {
           if (method === "Input.insertText" && humanInputEnabled()) return (await humanInput.insertText(tabId, params ?? {}, send)) ?? {};
           await humanInput.beforeInput(tabId, method, params, send);
         }
-        if (!frame && !draw.forward(tabId, method)) return {};
+        if (method === "Page.stopScreencast" && !frame) {
+          await draw.unview(tabId, sessionId);
+          return {};
+        }
         const run = () => extCall("cdp", { tabId, ...(frame ? { sessionId: frame.chrome } : {}), method, params: params ?? {} }, undefined, true);
+        if (method === "Page.startScreencast" && !frame) {
+          await draw.view(tabId, sessionId, run);
+          return {};
+        }
         const r = await (method === "Page.captureScreenshot" && !frame ? draw.capture(tabId, run) : run());
         if (COOKIE_READS.has(method)) {
           const result = r.raw instanceof RawJson ? JSON.parse(r.raw.bytes.toString("utf-8")) : (r.result ?? {});
@@ -2248,6 +2256,7 @@ export async function startBridgeHost(opts: {
         frames.dropClient(client);
         // Whatever this client held is released — after it is gone from the
         // set, so its own sessions do not count as holders.
+        for (const [sessionId, tabId] of client.sessions) void draw.unview(tabId, sessionId);
         for (const tabId of new Set(client.sessions.values())) release(tabId);
         client.sessions.clear();
       });
