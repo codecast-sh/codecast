@@ -537,14 +537,15 @@ export async function noteHeldStart(
   if (up) await releaseHolders(ctx, conv, holders, device);
 }
 
-/** A live session registered on `deviceId` before any report cleared the held start. The caller clears the field. */
-export async function endHeldStart(ctx: any, conversationId: any, deviceId: string): Promise<void> {
+/** A live session registered on `deviceId`: it owns the conversation, and a start still held for it ends. */
+export async function registerOnDevice(ctx: any, conversationId: any, deviceId: string): Promise<void> {
   const conv = await ctx.db.get(conversationId);
-  if (!conv?.held_start) return;
-  const start = await ctx.db.get(conv.held_start);
-  if (!start) return;
-  await cancelWaiting(ctx, start, "superseded");
-  await releaseHolders(ctx, conv, holdersOf(start, conv.owner_device_id), deviceId);
+  const start = conv?.held_start ? await ctx.db.get(conv.held_start) : null;
+  if (start) {
+    await cancelWaiting(ctx, start, "superseded");
+    await releaseHolders(ctx, conv, holdersOf(start, conv.owner_device_id), deviceId);
+  }
+  await ctx.db.patch(conversationId, { owner_device_id: deviceId, session_error: undefined, held_start: undefined });
 }
 
 /** Send the refused start to the machine the session moved to, in place of a resume with nothing to resume. */
