@@ -1,5 +1,5 @@
 import { personNameFor } from "./lib/personNaming";
-import { closeReturnsOnDone, isClosedSession, isSettleVerdictCurrent, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
+import { closeReturnsOnDone, endedEscalationPatch, isClosedSession, isSettleVerdictCurrent, openDialogOf, settleHideFields, waitReachedPeople } from "@codecast/shared/contracts";
 import { isTeamOwnedConversation, resurfaceViewerClosesOnSettle, resurfaceViewerTriageOnStall } from "./lib/viewerTriage";
 import { mutation, query, internalAction, internalMutation, internalQuery } from "./functions";
 import { deliverSessionNotification, deliverSessionNotificationToParties, idleDigestOn } from "./lib/sessionNotify";
@@ -622,7 +622,9 @@ export async function performNeedsInputCheck(
   // A boundary write does not schedule this check at all, so this is normally
   // unreachable; a check scheduled by another path (the AskUserQuestion
   // recheck in messages.ts) can still land on one.
-  if (boundary) return { notified: false, reason: "session_boundary" };
+  // A terminal dialog is the exception: a resume on a new machine is where most
+  // of them open, and one that is on screen waits for a person.
+  if (boundary && !(awaitingInput && openDialogOf(conv))) return { notified: false, reason: "session_boundary" };
 
   // An open question names its own ask, so the card says what is being asked.
   // The answer moves updated_at past it, which retires it (isSettleVerdictCurrent).
@@ -669,7 +671,17 @@ export async function performNeedsInputCheck(
   if (model?.reachedPeople && (await rerouteEscalatedWait(ctx, conv))) return { notified: false, reason: "rerouted" };
   const agent = model?.agent ?? null;
   const routed = model ? !!agent : !!(conv.org_role_id || conv.standing_role_id);
-  if (routed && state === "needs_input" && !model?.reachedPeople) {
+  // Its terminal's own dialog holds every agent's message, so it goes straight
+  // to its people and the agent owner is not woken. Once its process stops it
+  // is off the screen.
+  const dialog = openDialogOf(conv);
+  if (dialog && agentStatus === "stopped") {
+    const off = endedEscalationPatch(conv, Infinity);
+    await ctx.db.patch(conv._id, off);
+    Object.assign(conv, off);
+  }
+  if (agent && awaitingInput && dialog) unheard = true;
+  else if (routed && state === "needs_input" && !model?.reachedPeople) {
     const kind = needsInputKind({ awaitingInput, agentStatus, isUnresponsive: activity.isUnresponsive });
     const declared = declaredBlocked(conv);
     const stuck = awaitingInput || kind === "permission_blocked" || kind === "stopped" || kind === "unresponsive";
@@ -879,6 +891,8 @@ export async function performNeedsInputCheck(
 }
 
 function needsInputMessage(kind: string, lastMsg: any, conv: any): string {
+  const dialog = openDialogOf(conv);
+  if (dialog?.machine) return `Dialog on ${dialog.machine}: ${auqQuestionPreview(lastMsg) ?? "waiting for an answer"}`;
   return (kind === "awaiting_input" ? auqQuestionPreview(lastMsg) : null) ??
     (lastMsg?.role === "assistant" ? notifPreview(lastMsg.content) : null) ??
     conv.idle_summary ??
