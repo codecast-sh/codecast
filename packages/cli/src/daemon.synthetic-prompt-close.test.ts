@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as interactivePrompt from "./interactivePrompt.js";
+import { functionBlock } from "./test-helpers/sourceRegion.js";
 import { keepSyntheticPrompts, LedgerMap } from "./syntheticPromptLedger.js";
 import {
   closeSyntheticPrompt,
   nextSyntheticPromptUuid,
-  retireGonePrompt,
   syntheticPromptTestSeam,
 } from "./daemon.js";
 
@@ -96,15 +97,84 @@ describe("nextSyntheticPromptUuid", () => {
 describe("a card its daemon did not live to close", () => {
   const { lastEmittedSyntheticPrompt, closedSyntheticPrompts } = syntheticPromptTestSeam;
 
-  test("is closed once its menu has been off the screen for 90 s, and only once", async () => {
+  // The heartbeat's own check, run whole over a scripted terminal: the daemon
+  // has just started, so nothing is pending and only the kept record is left.
+  const source = readFileSync(new URL("./daemon.ts", import.meta.url), "utf8");
+  const code = new Bun.Transpiler({ loader: "ts" }).transformSync(
+    ["heartbeatHealthCheck", "checkForInteractivePrompt", "retireGonePrompt"].map((name) => functionBlock(source, name).text.replace(/^export /, "")).join("\n"),
+  );
+  const TRUST = "Do you trust the files in this folder?\n❯ 1. Yes, proceed\n  2. No, exit\nEnter to confirm · Esc to cancel";
+  const QUESTION = "Ship the change?\n❯ 1. Deploy\n  2. Deny\nEnter to select · Esc to cancel";
+  const IDLE = "All done.\n\n❯ \n";
+
+  function restarted(asksInTranscript = false) {
     lastEmittedSyntheticPrompt.set(SID, UUID);
     const calls: Added[] = [];
-    await retireGonePrompt(SID, CONV, stubSync(calls), 1_000);
-    await retireGonePrompt(SID, CONV, stubSync(calls), 60_000);
-    expect(calls).toEqual([]);
-    await retireGonePrompt(SID, CONV, stubSync(calls), 92_000);
-    await retireGonePrompt(SID, CONV, stubSync(calls), 300_000);
-    expect(calls.map((c) => c.messages[0].messageUuid)).toEqual([`${UUID}-closed`]);
+    const pending = new Map<string, any>();
+    let now = 1_000_000, screen: string | Error = IDLE;
+    const deps: Record<string, unknown> = {
+      ...interactivePrompt, Date: { now: () => now }, setTimeout: (run: () => void) => run(),
+      swapHeld: () => false, isSupersededInPass: () => false, resumeSessionCache: new Map([[SID, "pane"]]),
+      resumeInFlight: new Set(), expectedHibernationExits: new Set(), restartingSessionIds: new Map(), RESTART_GUARD_TTL_MS: 1,
+      isTmuxSessionMissingError: () => false, handleDeadSession: async () => {}, log: () => {},
+      tmuxExec: async (args: string[]) => {
+        if (args[0] === "capture-pane" && screen instanceof Error) throw screen;
+        return { stdout: args[0] === "capture-pane" ? screen : "" };
+      },
+      syncServiceRef: stubSync(calls), readConversationCache: () => ({ [SID]: CONV }),
+      pendingInteractivePrompts: pending, lastEmittedSyntheticPrompt, syntheticPromptGoneAt: new Map(), closeSyntheticPrompt,
+      findSessionFile: () => null, primeOpenTaskScan: async () => {}, reconcileStatusFromPane: () => {},
+      isAgentLoginScreen: () => false, isClaudeBypassWarning: () => false, isCodexUpdateDialog: () => false, isResumeCwdPicker: () => false,
+      usageLimitMenuBanner: () => null, spendLimitDialogBanner: () => null, permissionRecordPending: new Map(),
+      sessionHasPendingAskUserQuestion: () => asksInTranscript, autoDenyDeadline: () => null,
+      nextSyntheticPromptUuid, interactivePromptMessageUuid: () => UUID, sessionPromptAnchor: () => "",
+    };
+    const check = new Function(...Object.keys(deps), `${code}; return heartbeatHealthCheck;`)(...Object.values(deps)) as (id: string) => Promise<void>;
+    return {
+      calls, pending,
+      beat: async (shown: string | Error, seconds: number) => { screen = shown; now += seconds * 1000; await check(SID); },
+      closed: () => calls.flatMap((c) => c.messages.map((m) => m.messageUuid)),
+    };
+  }
+
+  test("is closed once its menu has been off the screen for 90 s, and only once", async () => {
+    const d = restarted();
+    await d.beat(IDLE, 0);
+    await d.beat(IDLE, 60);
+    expect(d.closed()).toEqual([]);
+    await d.beat(IDLE, 31);
+    await d.beat(IDLE, 200);
+    expect(d.closed()).toEqual([`${UUID}-closed`]);
+  });
+
+  test("stays open while its menu is still on the screen", async () => {
+    const d = restarted();
+    for (const seconds of [0, 91, 91]) await d.beat(TRUST, seconds);
+    expect(d.closed()).toEqual([]);
+    expect(lastEmittedSyntheticPrompt.get(SID)).toBe(UUID);
+  });
+
+  test("behind the agent's own question it is forgotten, and nothing is written over the question", async () => {
+    const d = restarted(true);
+    for (const seconds of [0, 91, 91]) await d.beat(QUESTION, seconds);
+    await d.beat(IDLE, 91);
+    await d.beat(IDLE, 91);
+    expect(d.calls).toEqual([]);
+    expect(lastEmittedSyntheticPrompt.has(SID)).toBe(false);
+  });
+
+  test("a screen that could not be read neither starts nor finishes the wait", async () => {
+    const d = restarted();
+    const failed = new Error("tmux timed out");
+    await d.beat(failed, 0);
+    await d.beat(failed, 91);
+    await d.beat("", 91);
+    expect(d.closed()).toEqual([]);
+    await d.beat(IDLE, 1);
+    await d.beat(failed, 91);
+    expect(d.closed()).toEqual([]);
+    await d.beat(IDLE, 1);
+    expect(d.closed()).toEqual([`${UUID}-closed`]);
   });
 
   test("a close the server never got is tried again under the same id", async () => {
