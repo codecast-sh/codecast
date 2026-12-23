@@ -195,6 +195,9 @@ export type StatusRow = {
   /** When a person dragged it under its parent: it runs its own process. */
   adopted_at?: number | null;
   wait_up_count?: number | null;
+  dialog_count?: number | null;
+  dialog_key?: string | null;
+  dialog_machine?: string | null;
   wait_up_person?: string | null;
   // The replicated facts the rail re-derives liveness from (lib/liveness liveFactsOf).
   status?: string | null;

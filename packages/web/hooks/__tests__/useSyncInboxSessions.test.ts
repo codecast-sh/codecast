@@ -39,6 +39,21 @@ describe("shouldPlayWaitingSound", () => {
     expect(result.play).toBe(false);
   });
 
+  it("rings once for the same terminal dialog on one machine while a session that rang still shows it", () => {
+    const notified = new Map<string, string>();
+    const on = (id: string, key: string, over: Partial<InboxSession> = {}) => ({ ...baseSession, _id: id, session_id: id, agent_status: "working" as const, awaiting_input: true, dialog_count: 5, dialog_key: key, ...over });
+    const idle = (id: string) => on(id, "", { awaiting_input: false, dialog_count: null, dialog_key: null });
+    let result = apply([idle("a"), idle("b"), idle("c"), idle("d")], null, notified);
+    result = apply([on("a", "mac:1"), idle("b"), idle("c"), idle("d")], result.nextWaiting, notified);
+    expect(result.play).toBe(true);
+    result = apply([on("a", "mac:1"), on("b", "mac:1"), idle("c"), idle("d")], result.nextWaiting, notified);
+    expect(result.play).toBe(false);
+    result = apply([on("a", "mac:1"), on("b", "mac:1"), on("c", "mini:1"), idle("d")], result.nextWaiting, notified);
+    expect(result.play).toBe(true);
+    result = apply([{ ...idle("a"), message_count: 6 }, { ...idle("b"), message_count: 6 }, on("c", "mini:1"), on("d", "mac:1")], result.nextWaiting, notified);
+    expect(result.play).toBe(true);
+  });
+
   it("plays again for a new waiting episode on the same session", () => {
     const notified = new Map<string, string>();
 

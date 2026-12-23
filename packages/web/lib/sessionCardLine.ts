@@ -6,11 +6,11 @@
 // the one that says the most and leaves the rest to the line's tooltip.
 
 import type { NoticeKind } from "@codecast/shared/contracts/assistant";
-import { queuedWords, ranSinceStashWords } from "@codecast/shared/contracts";
+import { openDialogOf, queuedWords, ranSinceStashWords } from "@codecast/shared/contracts";
 import { isConvexId } from "@codecast/shared/entities";
 import { NOTICE_ROW_WORD } from "./hostedNotice";
 import { sessionStartupState } from "./sessionLifecycle";
-import { undeliveredLine } from "./machineWait";
+import { machineLine } from "./machineWait";
 import { statusFailure, type SessionStatus, type StatusLive, type StatusRow } from "./sessionStatus";
 
 export type CardLineRow = StatusRow & {
@@ -102,10 +102,11 @@ function reasonOf(input: CardLineInput): Reason {
     }
     case "needs_you": {
       if (live.asksOk) return { reason: "Waiting for your OK", reasonTitle: "Your assistant is waiting for your OK. Open it to answer." };
+      if (openDialogOf(row)) return { reason: machineLine(row, now) };
       if (row.agent_status === "permission_blocked") return { reason: "Permission" };
       if (row.awaiting_input) return { reason: "Question" };
       if (live.asking) return { reason: "Decision" };
-      const undelivered = undeliveredLine(row, now);
+      const undelivered = machineLine(row, now);
       if (undelivered) return { reason: undelivered };
       if (row.user_rest === "needs_input") return { reason: "Filed by you", reasonTitle: "Filed under Needs You until the next wake" };
       return { reason: null };

@@ -1135,6 +1135,10 @@ export type InboxSession = ToolBlockerRow & {
   // The waiting episode the needs-input push last covered ("<count>:<kind>"):
   // a current escalation's kind (shared escalatedAsks).
   needs_input_notified_key?: string | null;
+  // The terminal's own dialog it shows (shared openDialogOf).
+  dialog_count?: number | null;
+  dialog_key?: string | null;
+  dialog_machine?: string | null;
   // Unacknowledged handoff: a teammate assigned this session to the current user
   // and they haven't acked it yet (session_owners.seen_at unset). Stamped by
   // computeInboxSessions; cleared by ackSessionAssignment (server) and

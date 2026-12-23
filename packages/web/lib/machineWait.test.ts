@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { notTheMachine } from "../../shared/contracts/__fixtures__/notTheMachine";
-import { keepsPinAt, machineWaitDetail, machineWaitReason, machineWaitsShouldAutoOpen, machineWaitStatusLabel, machineWaitTitle, undeliveredLine, waitingByMachine, waitingFirst } from "./machineWait";
+import { keepsPinAt, machineLine, machineWaitDetail, machineWaitReason, machineWaitsShouldAutoOpen, machineWaitStatusLabel, machineWaitTitle, undeliveredLine, waitingByMachine, waitingFirst } from "./machineWait";
 import { moveTargetsForWait } from "./machineWaitMove";
 import { sessionCardLine } from "./sessionCardLine";
 import { statusFailure, sessionStatusOf } from "./sessionStatus";
@@ -33,6 +33,14 @@ describe("a card whose machine does not serve it", () => {
     expect(sessionStatusOf({ row: r, placement: placed, now: NOW })).toBe("needs_you");
     expect(statusFailure(r, NOW)).toBeNull();
     expect(sessionCardLine({ row: r, status: "needs_you", now: NOW }).reason).toBe("Message not delivered · 2h");
+  });
+
+  test("a terminal dialog names its machine, until the next message", () => {
+    const r = row({ dialog_count: 9, dialog_key: "mac:1", dialog_machine: "Studio Mac", awaiting_input: true, person_waiting_since: NOW - 2 * HOUR });
+    expect(machineLine(r, NOW)).toBe("Dialog on Studio Mac");
+    expect(sessionCardLine({ row: r, status: "needs_you", now: NOW }).reason).toBe("Dialog on Studio Mac");
+    expect(machineLine({ ...r, dialog_machine: null }, NOW)).toBe("Dialog open");
+    expect(machineLine({ ...r, message_count: 10, awaiting_input: false }, NOW)).toBe("Message not delivered · 2h");
   });
 
   test("a row that declared nothing says the same", () => {

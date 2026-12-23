@@ -11,6 +11,7 @@ import { listSessionPartyIds } from "../sessionOwners";
 import { inboxOwnersOf, waitAudienceOf } from "./inboxOwners";
 import { cardRangFor } from "./decisionRing";
 import { sessionNotifyLevel } from "./sessionWatch";
+import { dialogAlertStands, recordDialogAlert } from "./terminalDialog";
 import { focusHolds } from "./priorityFocus";
 
 export type SessionNotifType =
@@ -179,6 +180,13 @@ export async function deliverSessionNotificationToParties(
   // People already told about this episode as the session's subscribers.
   skip?: ReadonlySet<string>,
 ): Promise<boolean> {
+  // One alert per person for the same terminal dialog on the same machine.
+  const ring = async (id: any): Promise<boolean> => {
+    if (await dialogAlertStands(ctx, id, conversation)) return false;
+    const rang = await deliverSessionNotification(ctx, id, conversation._id, type, title, message);
+    if (rang) await recordDialogAlert(ctx, id, conversation);
+    return rang;
+  };
   // Under the owners model (team feature session_owners) the alert follows
   // the owners rule: the person owners hear, the implicit starter included,
   // and a wait an agent owner answers rings nobody (shared agentAnswersRow)
@@ -201,7 +209,7 @@ export async function deliverSessionNotificationToParties(
     let reached = false;
     for (const id of new Set(people.map(String))) {
       if (skip?.has(id)) continue;
-      if (await deliverSessionNotification(ctx, id, conversation._id, type, title, message)) reached = true;
+      if (await ring(id)) reached = true;
     }
     return reached;
   }
@@ -221,16 +229,14 @@ export async function deliverSessionNotificationToParties(
     || !!skip?.has(conversation.user_id.toString());
   let delivered = runnerSkipped
     ? false
-    : await deliverSessionNotification(
-      ctx, conversation.user_id, conversation._id, type, title, message,
-    );
+    : await ring(conversation.user_id);
 
   const seen = new Set<string>(runnerSkipped ? [] : [conversation.user_id.toString()]); // runner: done above
   for (const ownerId of recipients) {
     const key = ownerId.toString();
     if (seen.has(key) || skip?.has(key)) continue;
     seen.add(key);
-    if (await deliverSessionNotification(ctx, ownerId, conversation._id, type, title, message)) {
+    if (await ring(ownerId)) {
       delivered = true;
     }
   }

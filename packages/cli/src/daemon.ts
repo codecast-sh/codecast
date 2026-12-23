@@ -450,6 +450,7 @@ import { VaultMirror, httpMirrorTransport } from "./vault/vaultMirror.js";
 import { enumerateLocalRootsAsync, MAX_PROJECT_ROOTS, recentSessionFolders } from "./projectRoots.js";
 import { buildStableContext, writeStableBlock, ensureStableHookForLaunch, prepareLaunchStableContext, recordStableContext, refreshStableCache, warmStableCaches, STABLE_WARM_EVERY_MS, type BuildStableContextOptions, type BuiltStableContext } from "./stableContext.js";
 import { atomicWriteFile } from "./atomicWrite.js";
+import { keepSyntheticPrompts, LedgerMap } from "./syntheticPromptLedger.js";
 import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
 import { AwakeIdleClock, captureProcessSnapshot, collectSessionResources, decodeAwakeIdleSnapshot, formatResourcesLog, restorableAwakeIdle, nextAwakeIdleMs, shouldReportMetrics, stableAgentStartedAt, type ReportedMetrics, type SessionResources } from "./resourceMonitor.js";
@@ -2259,7 +2260,9 @@ const pendingInteractivePrompts = new Map<string, { timestamp: number; options: 
 // re-renders the same blocking menu would otherwise re-emit (and re-surface, since the
 // card carries timestamp:now) the identical prompt over and over. Suppress that here;
 // it's cleared on answer delivery so a genuine re-ask of the same question re-emits.
-const lastEmittedSyntheticPrompt = new Map<string, string>();
+const lastEmittedSyntheticPrompt = new LedgerMap<string>();
+// When a session's open card was first seen without its menu on screen.
+const syntheticPromptGoneAt = new Map<string, number>();
 // Synthetic prompts we have CLOSED (synced a tool_result for), keyed by the base
 // content-deterministic uuid, valued by how many times. A TUI menu (a /model
 // confirmation, a trust dialog) has no JSONL counterpart, so nothing ever writes
@@ -2270,7 +2273,7 @@ const lastEmittedSyntheticPrompt = new Map<string, string>();
 // count also disambiguates a re-emit: the same menu re-detected after a close
 // must mint a fresh uuid, or the new card would be born answered by the old
 // tool_result.
-const closedSyntheticPrompts = new Map<string, number>();
+const closedSyntheticPrompts = new LedgerMap<number>();
 // Exported for tests (daemon.synthetic-prompt-close.test.ts) — the closure
 // lifecycle is otherwise only reachable through live tmux scrapes.
 export const syntheticPromptTestSeam = { lastEmittedSyntheticPrompt, closedSyntheticPrompts };
@@ -16094,7 +16097,8 @@ export async function closeSyntheticPrompt(
   if (!promptUuid || !promptUuid.startsWith("interactive-prompt-")) return;
   lastEmittedSyntheticPrompt.delete(sessionId);
   const base = promptUuid.replace(/-r\d+$/, "");
-  closedSyntheticPrompts.set(base, (closedSyntheticPrompts.get(base) ?? 0) + 1);
+  const closedBefore = closedSyntheticPrompts.get(base);
+  closedSyntheticPrompts.set(base, (closedBefore ?? 0) + 1);
   try {
     await syncService.addMessages({
       conversationId,
@@ -16108,6 +16112,13 @@ export async function closeSyntheticPrompt(
     });
     log(`Closed synthetic prompt for ${sessionId.slice(0, 8)}: ${resolution}`);
   } catch (err) {
+    // The card is still open on the server: the record goes back, and the
+    // health check tries again.
+    if (!lastEmittedSyntheticPrompt.has(sessionId)) {
+      lastEmittedSyntheticPrompt.set(sessionId, promptUuid);
+      if (closedBefore === undefined) closedSyntheticPrompts.delete(base);
+      else closedSyntheticPrompts.set(base, closedBefore);
+    }
     log(`Failed to close synthetic prompt for ${sessionId.slice(0, 8)}: ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -24510,9 +24521,25 @@ async function heartbeatHealthCheck(sessionId: string, reverse?: Readonly<Record
           pendingInteractivePrompts.delete(sessionId);
         }
       } else if (!pending) {
-        checkForInteractivePrompt(tmux + ":0.0", sessionId, convId, syncServiceRef, 0).catch(() => {});
+        await checkForInteractivePrompt(tmux + ":0.0", sessionId, convId, syncServiceRef, 0).catch(() => {});
+        await retireGonePrompt(sessionId, convId, syncServiceRef);
       }
     }
+  }
+}
+
+/** Closes a card left open by an earlier daemon, or by a close that failed,
+ *  once its menu has been off the screen for 90 s. Exported for tests. */
+export async function retireGonePrompt(sessionId: string, conversationId: string, syncService: SyncService, now = Date.now()): Promise<void> {
+  if (pendingInteractivePrompts.has(sessionId) || !lastEmittedSyntheticPrompt.get(sessionId)?.startsWith("interactive-prompt-")) {
+    syntheticPromptGoneAt.delete(sessionId);
+    return;
+  }
+  const goneAt = syntheticPromptGoneAt.get(sessionId);
+  if (goneAt === undefined) syntheticPromptGoneAt.set(sessionId, now);
+  else if (now - goneAt > 90_000) {
+    syntheticPromptGoneAt.delete(sessionId);
+    await closeSyntheticPrompt(sessionId, conversationId, syncService, "Closed in the terminal");
   }
 }
 
@@ -31549,6 +31576,7 @@ async function main(): Promise<void> {
     log(`Excluded paths: ${config.excluded_paths}`);
   }
 
+  keepSyntheticPrompts(path.join(CONFIG_DIR, "synthetic-prompts.json"), lastEmittedSyntheticPrompt, closedSyntheticPrompts, log);
   const syncService = (await import("./servers/boot.js")).createDaemonSync({ convexUrl, config, log, conversationCache: readConversationCache, restart: () => restartDaemonProcess("servers.json appeared") });
   syncServiceRef = syncService;
   // Before any transcript is read: redactSecrets replaces this machine's real

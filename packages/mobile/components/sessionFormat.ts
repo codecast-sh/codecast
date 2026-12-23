@@ -2,7 +2,7 @@
 // search and the long-press sheet. SessionItem.tsx re-exports them.
 import { Theme } from '@/constants/Theme';
 import { agentStatusAt } from '@codecast/web/lib/liveness';
-import { keepsPinAt, undeliveredLine } from '@codecast/web/lib/machineWait';
+import { keepsPinAt, machineLine, undeliveredLine } from '@codecast/web/lib/machineWait';
 import { threadStateView } from '@codecast/web/lib/threadState';
 import { agentDisplayName, isHostedAgentType, worktreeOfPath } from '@codecast/shared/contracts';
 import { MOBILE_AGENT_TINT } from '@codecast/shared/render/mobileSessionStyle';
@@ -106,7 +106,7 @@ export function rowAsk(session: SessionData, needsYou: boolean, pendingSend?: bo
   const now = Date.now();
   return {
     stateView: threadStateView(session, session.message_count ?? 0, now, needsYou ? 'blocked' : undefined),
-    undelivered: pendingSend ? null : undeliveredLine(session, now),
+    undelivered: pendingSend ? null : machineLine(session, now),
   };
 }
 

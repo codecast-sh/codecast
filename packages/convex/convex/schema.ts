@@ -869,6 +869,15 @@ export default defineSchema({
     .index("by_user_conversation", ["user_id", "conversation_id"])
     .index("by_conversation", ["conversation_id"]),
 
+  // Whom a terminal dialog rang, and for which session: the next session showing
+  // the same one on the same machine rings them only once this one is over.
+  dialog_alerts: defineTable({
+    user_id: v.id("users"),
+    dialog_key: v.string(),
+    conversation_id: v.id("conversations"),
+    dialog_count: v.number(),
+  }).index("by_user_dialog", ["user_id", "dialog_key"]).index("by_conversation", ["conversation_id"]),
+
   // A viewer's hide of a session they neither run nor own: a teammate's row on
   // the team board. The owner's own triage lives on the conversation
   // (inbox_stashed_at / inbox_dismissed_at) and hides the row from everyone's
@@ -1214,6 +1223,12 @@ export default defineSchema({
     wait_up_at: v.optional(v.number()),
     wait_up_count: v.optional(v.number()),
     wait_up_person: v.optional(v.id("users")),
+    // The terminal's own dialog on screen (lib/terminalDialog): the message
+    // count it stands at (shared openDialogOf), which dialog on which machine,
+    // and that machine's name.
+    dialog_count: v.optional(v.number()),
+    dialog_key: v.optional(v.string()),
+    dialog_machine: v.optional(v.string()),
     // When a spawned worker last `cast send`-ed its parent, cleared by any new
     // input to the worker. A worker that reported its own result does not also
     // get a settle wake sent on its behalf (workerSettle.ts).

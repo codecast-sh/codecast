@@ -5,7 +5,7 @@
 // the shared contract's (contracts/machineWait.ts); this file hands them a row
 // at the reader's own clock.
 import { tActive } from "@codecast/shared/i18n";
-import { DEAD_AGENT_STATUSES, DELIVERY_GRACE_MS, deriveLiveAt, keepsPinUnserved, MACHINE_WAIT_SHOWN_MS, machineWaits, machineWaitSince, rowMachineWaitHeld, type MachineWait } from "@codecast/shared/contracts";
+import { DEAD_AGENT_STATUSES, DELIVERY_GRACE_MS, deriveLiveAt, keepsPinUnserved, MACHINE_WAIT_SHOWN_MS, machineWaits, machineWaitSince, openDialogOf, rowMachineWaitHeld, type MachineWait } from "@codecast/shared/contracts";
 import { rowPinStale } from "@codecast/shared/contracts/inboxPlacement";
 import { OVERLOADED_HOUR_MS } from "./daemonHealthThresholds";
 import { liveFactsOf } from "./liveness";
@@ -25,6 +25,10 @@ export type WaitRow = PinRow & {
   cloud_placement?: string | null;
   migration_batch_id?: string | null;
   turn_completed_at?: number | null;
+  message_count?: number | null;
+  dialog_count?: number | null;
+  dialog_key?: string | null;
+  dialog_machine?: string | null;
 };
 
 /** Since when a row waits on its machine at the reader's clock (machineWaitSince),
@@ -82,6 +86,13 @@ export function undeliveredSince(row: WaitRow, now: number): number | null {
 export function undeliveredLine(row: WaitRow, now: number): string | null {
   const since = undeliveredSince(row, now);
   return since == null ? null : `Message not delivered · ${compactAge(now - since)}`;
+}
+
+/** What a row says about its machine before anything else: the terminal's own
+ *  dialog a person has to answer there, else the message it has not taken. */
+export function machineLine(row: WaitRow, now: number): string | null {
+  const dialog = openDialogOf(row);
+  return dialog ? (dialog.machine ? tActive("Dialog on {machine}", { machine: dialog.machine }) : tActive("Dialog open")) : undeliveredLine(row, now);
 }
 
 /** The sessions waiting on each machine in `mine` (the viewer's own roster),

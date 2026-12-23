@@ -41,6 +41,7 @@ export const CONVERSATION_ROW_TABLES: ReadonlyArray<readonly [string, string] | 
   ["session_owners", "by_conversation"],
   ["session_team_owners", "by_conversation"],
   ["session_viewer_triage", "by_conversation"],
+  ["dialog_alerts", "by_conversation"],
   ["session_migrations", "by_conversation"],
   ["collab_grants", "by_conversation"],
   ["share_redemptions", "by_conversation_user"],
