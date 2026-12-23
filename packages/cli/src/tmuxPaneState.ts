@@ -49,7 +49,18 @@ export function isResumeCwdPicker(text: string): boolean {
 // each carried their own trust patterns, and the launch one knew only claude's
 // wording, so a cold codex pane in an untrusted directory classified "booting"
 // for its whole 120s budget and never bound (ct-49609, ct-49749).
+//
+// 0.169 reworded it, and asks once the first message is submitted (ct-117244):
+//
+//   › 1. Trust and continue
+//     2. Back to Agent Command Center
+//     enter continue · esc back
+//
+// Matched on the row that trusts and codex's own footer: the other row names
+// wherever this launch came from.
 export function isCodexTrustDialog(text: string): boolean {
+  if (/^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Trust and continue[^\S\n]*$/im.test(text)
+    && /^[^\S\n]*enter continue · esc \w+[^\S\n]*$/im.test(text)) return true;
   return /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Yes,\s*continue\b/im.test(text)
     && /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*No,\s*quit\b/im.test(text);
 }
@@ -273,6 +284,10 @@ export function livenessFromTmuxState(state: TmuxLiveState): LivenessVerdict {
 
 /** Codex is replaying a resumed session and discards what is typed. It exits from here when it finds no such session. */
 export const CODEX_RESUMING_LINE = /^\s*Resuming session[.…]/mi;
+/** Codex holds a submitted message in its composer until startup ends. Clearing keys delete that message, and typed text joins it. */
+export function codexHoldsMessageForStartup(region: string): boolean {
+  return /^\s*Waiting for startup\s*· esc cancel\s*$/.test(region.trimEnd().split("\n").at(-1) ?? "");
+}
 
 // The part of the region below its newest box-drawing separator — the last frame
 // the TUI painted. A TUI that redraws its whole header (codex repaints it three
@@ -418,6 +433,7 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   // busy: "not reading input yet" is a stronger statement than "a turn is
   // running", and the type-ahead paste busy allows is exactly what is unsafe here.
   if (CODEX_RESUMING_LINE.test(newestPaintedFrame(region))) return "starting";
+  if (codexHoldsMessageForStartup(region)) return "starting";
   if (TURN_SPINNER_OR_INTERRUPT.test(region)) return "busy";
   // Claude Code's own turn status line: a cycling asterisk glyph, a verb, an
   // ellipsis, then the elapsed time in parentheses — "✶ Perambulating… (50s ·
@@ -497,6 +513,8 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   // last few lines, so "Update available!" has usually scrolled out of it by the
   // time we classify. What is always in view is a numbered option row carrying
   // the selection cursor, together with the "Press enter to continue" footer.
+  // 0.169's footer is "enter continue · esc skip"; that menu is known by its
+  // three option rows (isCodexUpdateDialog).
   //
   // That pair is specific enough to be safe. A Claude warning banner has the same
   // footer but no numbered options, so it stays "warning" and still gets Enter. An
