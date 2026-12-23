@@ -8,7 +8,7 @@ Answers GitHub for `POST /api/webhooks/github-app` and hands the deliveries to t
 - **Anything else** (service down, stuck, or declining a delivery) goes to the backend's own webhook route, by Caddy's retry. Installation events always go there.
 - At most two calls are in flight: one for CI events, one for the rest.
 
-`curl -s 127.0.0.1:3220/healthz` on the host shows what waits (`waiting`, `oldest_s`), whether the backend refuses batches (`stalled`) and how many were set aside (`failed`). Files in `spool/failed` that are safe to arrive late (pushes, opened and closed pull requests, reviews, comments, opened issues) are tried again every hour for 3 days. The others, check runs and pull request edits among them, stay there for a person: sent late, they would replace newer state.
+`curl -s 127.0.0.1:3220/healthz` on the host shows what waits (`waiting`, `oldest_s`), whether the backend refuses batches (`stalled`) and how many were set aside (`failed`). Files in `spool/failed` that are safe to arrive late (pushes, opened and merged pull requests, reviews, comments, opened issues) are tried again every hour for 3 days. The others, check runs, pull request edits and closes without a merge among them, stay there for a person: sent late, they would replace newer state. Nothing deletes them, and they count toward the 10 GB the service may keep (`spool_bytes`). At that size it declines new deliveries, which then go to the backend's own route, until someone clears `spool/failed` and restarts it.
 
 ## Rotating the webhook secret
 
