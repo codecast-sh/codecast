@@ -42,10 +42,27 @@ export function groupBlocks(blocks: Block[]): Group[] {
   return out;
 }
 
+/** Characters of text that cost one unit of drawing (a unit is about a run: 1,000,000 characters took 95 ms), and line breaks that do (a line break is a line the page lays out: 12 us in a page of many). */
+const CHARS_PER_UNIT = 100;
+const LINES_PER_UNIT = 1;
+
+/** What the text of a paragraph costs to draw: its characters, and its line breaks as lines. */
+function textWeight(p: Para): number {
+  let chars = 0;
+  let lines = 0;
+  for (const run of p.runs) {
+    if (run.k !== "t") continue;
+    chars += run.text.length;
+    // A plain loop: a run of millions of line breaks is counted in a few milliseconds, where one `indexOf` call for each took a quarter of a second.
+    for (let i = 0; i < run.text.length; i++) if (run.text.charCodeAt(i) === 10) lines++;
+  }
+  return Math.ceil(chars / CHARS_PER_UNIT) + Math.ceil(lines / LINES_PER_UNIT);
+}
+
 /** What drawing a block costs, in units a piece of the drawing is capped by. */
 export function weightOf(block: Block): number {
   switch (block.k) {
-    case "p": return 3 + block.runs.length;
+    case "p": return 3 + block.runs.length + textWeight(block);
     case "table": return 2 + block.rows.reduce((n, row) => n + rowWeight(row), 0);
     case "box": return 2 + block.blocks.reduce((n, b) => n + weightOf(b), 0);
     default: return 2;
@@ -75,8 +92,6 @@ export function splitEnds<T>(items: readonly T[], weight: (item: T) => number, b
 export function piecesOf<T>(items: readonly T[], ends: readonly number[]): T[][] {
   return ends.map((end, i) => items.slice(ends[i - 1] ?? 0, end));
 }
-
-export const chunkEnds = (groups: Group[], budget: number): number[] => splitEnds(groups, groupWeight, budget);
 
 /** What drawing a row, or a list item with its sublists, costs. */
 export const rowWeight = (row: Extract<Block, { k: "table" }>["rows"][number]): number => 1 + row.cells.reduce((m, cell) => m + 2 + cell.blocks.reduce((k, b) => k + weightOf(b), 0), 0);
