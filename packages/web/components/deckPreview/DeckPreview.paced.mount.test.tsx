@@ -264,6 +264,26 @@ test("when the view comes to rest the slides drawn are chosen again for where it
   expect(sectionOf(0).textContent).toContain("b0m0x");
 });
 
+test("another deck in the card takes the place of the slides drawn, and the first commit after the swap draws none of it", async () => {
+  const build = (tag: string) => parseDeckPreview(deckOf({ slides: Array.from({ length: 3 }, (_, s) => Array.from({ length: 40 }, (_, i) => lines(i, `${tag}${s}m`)).join("")) }), "swap.pptx");
+  data = await build("a");
+  mount(card());
+  await settle();
+  expect(sections().map((s) => s.querySelectorAll(".dk-sh").length)).toEqual([40, 40, 40]);
+  data = await build("b");
+  const at = () => document.querySelectorAll(".dk-sh").length;
+  const log = commits(at);
+  act(() => root!.render(card()));
+  // What the first commit after the swap holds: the shapes of the old deck are gone, and none of the new one is in yet.
+  expect(at()).toBe(0);
+  expect(sectionOf(0).querySelector(".dk-outline")).not.toBeNull();
+  await settle();
+  log.stop();
+  expect(sections().map((s) => s.querySelectorAll(".dk-sh").length)).toEqual([40, 40, 40]);
+  expect(sectionOf(0).textContent).toContain("b0m0x");
+  expect(Math.max(...log.seen.map((n, i) => n - (log.seen[i - 1] ?? 0)))).toBeLessThanOrEqual(3 * (Math.ceil(PIECE / 55) + 1));
+});
+
 /** A layout of the near slides: where each one is, as the page would measure it, against a view from 0 to 300. */
 function place(rects: (i: number) => [number, number]) {
   const scroll = document.querySelector(".deck-preview-scroll")!;
