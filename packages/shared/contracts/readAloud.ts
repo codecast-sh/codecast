@@ -430,8 +430,12 @@ export function speakableWalk(content: string | null | undefined): { text: strin
     listColumn = -1;
   };
   /** Nothing before or after a mark that may be real in a place where code cannot be told from words is read. */
-  const giveUp = () => {
+  const giveUp = (from: number) => {
     dropEverything("");
+    // The walk ends here, so the closers in the lines it never reaches are counted now: a reply that grows into more of them starts elsewhere.
+    // Each is counted once (the line `from` is marked, and dropEverything counted one of its marks already).
+    for (let k = from; k < n; k++) starts += lines[k]!.split(CLOSER_MARK).length - 1;
+    starts--;
     lostAfter = true;
   };
   /** A line with marks in it: what is before the last real one goes, the others are mentions and go alone. */
@@ -484,7 +488,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
         if (i < fence.closer) {
           // A mark in a fence is a mention only as a string, whatever the fence is: where a fence opens and closes is a guess, and a reasoning's own closer cannot be told from one apart from how it is written.
           if (marked && bareMark(line, quotesBefore[i])) {
-            giveUp();
+            giveUp(i);
             break;
           }
           // A fence that starts inside this one, of its own kind and as long, with a word after it, is where the closer of a later fence was taken: the words between are lost.
@@ -501,7 +505,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
       const blank = !rawLine.trim();
       if (blank || (depth[i]! >= fence.depth && (fence.listIndent <= 0 || Math.max(leading(rawLine), indentOf[i]!) >= fence.listIndent))) {
         if (marked && bareMark(line, quotesBefore[i])) {
-          giveUp();
+          giveUp(i);
           break;
         }
         if (blank) blankInFence = true;
@@ -519,7 +523,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
       // A mark on a line that opens a fence: the pairing of what follows is not known.
       const o = FENCE_OPEN.exec(line);
       if (o && !(o[3]![0] === "`" && o[4]!.includes("`"))) {
-        giveUp();
+        giveUp(i);
         break;
       }
       closedHere = false;
