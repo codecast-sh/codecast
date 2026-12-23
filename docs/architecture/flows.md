@@ -1326,7 +1326,12 @@ runs the station as before. A station that is a branch of a fan-out needs no
 edges decide whether the round goes on without it. Codecast's `change` runs
 Local CI that way, beside its check and the review (`direct_checks`): a round
 whose Local CI never got a place lands once the check passes and the review
-approves, and CI on main judges the change.
+approves, and CI on main judges the change. A Local CI its timeout killed is
+no finding either. One that ends red first runs each failing test file again
+alone, on the change and at once on main (`scripts/ci/local-main-check.ts
+--tree`), and the session is sent only what fails on the change and not on
+main, or what no test run could judge. The station's output names and counts
+the rest: flaky under load, or failing on main too.
 The place is released when the station ends or the runner exits; the runner
 takes it without the lock's own signal handlers, so a Ctrl-C still records
 the run stopped before the runner exits.
