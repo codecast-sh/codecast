@@ -1967,14 +1967,14 @@ export const cancelFromCli = mutation({
   },
 });
 
-/** A person stops a run: the run ends, and its task says so, as when a run
- *  fails, instead of reading in progress with nothing running and nothing to
- *  restart it. */
-export async function cancelRunByPerson(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs">, now = Date.now(), reason = "Cancelled by user"): Promise<void> {
+/** A person stops a run: it ends naming them (or in `said`), and its task says so, as when a run fails, instead of
+ *  reading in progress with nothing running and nothing to restart it. */
+export async function cancelRunByPerson(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs">, now = Date.now(), said?: string): Promise<void> {
   const run = await ctx.db.get(runId);
   if (!run || !(await canReadRun(ctx, userId, run))) throw new Error("Not found");
   if (!(await canCancelRun(ctx, userId, run))) throw new Error("Unauthorized: not your run");
-  const live = run.status !== "completed" && run.status !== "failed";
+  const live = run.status !== "completed" && run.status !== "failed", name = (await ctx.db.get(userId))?.name;
+  const reason = said ?? (name ? `Cancelled by user (${name})` : "Cancelled by user");
   await cancelCore(ctx, run, now, reason);
   if (live && run.task_id) await settleRunTask(ctx, run, "failed", reason, now);
 }
