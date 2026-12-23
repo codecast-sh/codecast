@@ -4,6 +4,7 @@
 import type { Doc } from "../_generated/dataModel";
 import { flowRunAttr, sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { handedUnmerged } from "@codecast/shared/contracts/mergeOff";
+import { extractTaskShortIds } from "./gitRefs";
 import { runWorkflowOf } from "./runGraph";
 
 type Ctx = { db: any };
@@ -16,35 +17,39 @@ const CHANGE_EVENTS: ReadonlySet<string> = new Set(["commit", "pr_opened", "pr_r
 
 const sourceOf = async (ctx: Ctx, run: Run): Promise<string | undefined> => ((await runWorkflowOf(ctx, run)) as { source?: string } | null)?.source;
 
-async function changeRecord(ctx: Ctx, task: Doc<"tasks">): Promise<{ runs: Run[]; events: Doc<"external_events">[]; landings: number[] }> {
-  const runs: Run[] = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", task._id)).order("desc").take(RUNS_READ);
-  const events: Doc<"external_events">[] = await ctx.db.query("external_events").withIndex("by_task_created", (q: any) => q.eq("task_id", task._id)).order("desc").take(EVENTS_READ);
-  const landings = [task.landed?.at, ...runs.map((r) => r.merge?.at)].filter((at): at is number => !!at);
-  return { runs, events, landings };
-}
+export const recentRunsOf = (ctx: Ctx, task: Doc<"tasks">): Promise<Run[]> =>
+  ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", task._id)).order("desc").take(RUNS_READ);
+
+/** A commit or pull request, by what git says of it: the branch it was made on, and its title. */
+export type GitWork = { branch?: string | null; title?: string | null; sha?: string | null; pr_number?: number | null };
 
 /**
- * Whether the change that landed since `from` is the one approved at `approvedAt`: an approve answers for the first
- * landing after it, so one an earlier landing used says nothing of a later round. tasks.landed holds only the newest
- * landing; the pushes to its branch hold the ones before.
+ * Whether this is the task's own change and not one that mentions it ("Follows ct-9"): its branch is named for the
+ * task, its title ends with the task's tag ("Fix the race (ct-9)", "… (ct-9) (#12)"), or the task's own run opened or
+ * pushed it.
  */
-export async function approvedLandingSince(ctx: Ctx, task: Doc<"tasks">, approvedAt: number, from: number): Promise<boolean> {
-  const { events, landings } = await changeRecord(ctx, task);
-  const pushes = events.filter((e) => e.kind === "commit" && !!e.branch && e.branch === task.landed?.branch).map((e) => e.created_at);
-  const after = [...landings, ...pushes].filter((at) => at > approvedAt);
-  return after.length > 0 && after.every((at) => at >= from);
+export function ownChange(task: Doc<"tasks">, runs: Run[], work: GitWork): boolean {
+  const id = task.short_id?.toLowerCase();
+  if (!id) return false;
+  const tag = /\((ct-\d+)\)(?:\s*\(#\d+\))?\s*$/i.exec(work.title ?? "")?.[1]?.toLowerCase();
+  return tag === id || extractTaskShortIds(work.branch).includes(id)
+    || runs.some((r) => (work.pr_number != null && r.pr?.number === work.pr_number) || (!!work.sha && r.landing?.sha === work.sha));
 }
 
+/** When the task's own change last landed, as tasks.landed holds it. A row stamped before `own_at` was kept answers with its commit. */
+export const ownLandedAt = (task: Doc<"tasks">): number => (task.landed ? task.landed.own_at ?? task.landed.at : 0);
+
 /**
- * Where the task's code stands: "unlanded" while the newest pushed for it is newer than its newest landing, or a run
- * was given its branch since (a push may not be on record: no GitHub app there, a branch that does not name the task,
- * or one not pushed yet), "landed" once neither is so, null when it has no code.
+ * Where the task's code stands: "unlanded" while the newest of its own pushes is newer than its own newest landing, or
+ * a run was given its branch since (a push may not be on record: no GitHub app there, a branch that does not name the
+ * task, or one not pushed yet), "landed" once neither is so, null when it has no code.
  */
 export async function changeStands(ctx: Ctx, task: Doc<"tasks">): Promise<"landed" | "unlanded" | null> {
-  const { runs, events, landings } = await changeRecord(ctx, task);
-  const landed = Math.max(0, ...landings);
+  const runs = await recentRunsOf(ctx, task);
+  const events: Doc<"external_events">[] = await ctx.db.query("external_events").withIndex("by_task_created", (q: any) => q.eq("task_id", task._id)).order("desc").take(EVENTS_READ);
+  const landed = Math.max(ownLandedAt(task), ...runs.map((r) => r.merge?.at ?? 0));
   // A push to the default branch is a landing (lib/taskLanded), not a change waiting for one.
-  const pushed = events.find((e) => CHANGE_EVENTS.has(e.kind) && (!e.branch || e.branch !== task.landed?.branch));
+  const pushed = events.find((e) => CHANGE_EVENTS.has(e.kind) && (!e.branch || e.branch !== task.landed?.branch) && ownChange(task, runs, e));
   if (pushed && pushed.created_at > landed) return "unlanded";
   for (const run of runs) {
     if (run.created_at <= landed) break;

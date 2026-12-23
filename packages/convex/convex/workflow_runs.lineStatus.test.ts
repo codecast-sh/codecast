@@ -505,6 +505,7 @@ describe("a review approve inside a run that is not a line run", () => {
 // ct-104341: a review-only run approved, and the task read Done for three weeks with its pull request open. ct-114790:
 // an approve after its landing run had failed closed it, twice in a day.
 describe("an approve on a change that has not landed (ct-117630)", () => {
+  const OWN = { branch: "codecast/change-ct-1", title: "Fix" };
   const REVIEW = `digraph review { graph [kind="segment", takes="task,branch"] start [shape=Mdiamond] }`;
   const CHANGE = `digraph change { graph [kind="line", takes="task,branch"] start [shape=Mdiamond] }`;
   const approve = (t: any) => t.mutation(api.tasks.update, { api_token: TOKEN, short_id: "ct-1", status: "done", review_verdict: "approve" });
@@ -570,16 +571,16 @@ describe("an approve on a change that has not landed (ct-117630)", () => {
         });
         await s.finish("completed");
       } else {
-        await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "b".repeat(40), at: later, repository: "o/r", branch: "main" }); });
+        await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "b".repeat(40), at: later, repository: "o/r", branch: "main" }, OWN); });
       }
       expect([how, (await s.read()).task.status]).toEqual([how, "done"]);
     }
   });
 
   test("a landing closes nothing no review approved, nor what a live run still carries", async () => {
-    for (const [task, status] of [[{ review_verdict: { verdict: "changes", at: T0 } }, "failed"], [{}, "failed"], [{ review_verdict: { verdict: "approve", at: T0 } }, "running"]] as const) {
+    for (const [task, status] of [[{ review_verdict: { verdict: "changes", at: T0 } }, "failed"], [{}, "failed"], [{ review_verdict: { verdict: "approve", at: T0, waits: true } }, "running"]] as const) {
       const s = await setup({ status: "in_review", source: "agent", ...task }, { workflow_name: "change", status });
-      await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "b".repeat(40), at: T0 + 20, repository: "o/r", branch: "main" }); });
+      await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "b".repeat(40), at: T0 + 20, repository: "o/r", branch: "main" }, OWN); });
       expect((await s.read()).task.status).toBe("in_review");
     }
   });
@@ -609,21 +610,42 @@ describe("an approve on a change that has not landed (ct-117630)", () => {
     expect((await s.read()).task.status).toBe("done");
   });
 
-  test("an approve an earlier landing used closes nothing in the next round", async () => {
-    const used = { status: "in_review", source: "agent", landed: EARLIER, review_verdict: { verdict: "approve", at: T0 - 6000 } };
-    const research = await setup(used, { workflow_name: "research" });
-    await flow(research, `digraph research { graph [takes="task"] start [shape=Mdiamond] }`);
-    await research.finish("completed");
-    expect((await research.read()).task.status).toBe("in_review");
-    const next = await setup(used, { workflow_name: "change", status: "failed" });
-    await next.t.run(async (ctx) => { await recordLanded(ctx, [next.ids.taskId], { sha: "b".repeat(40), at: T0 + 20, repository: "o/r", branch: "main" }); });
-    expect((await next.read()).task.status).toBe("in_review");
-    // The next round's own run lands: the push it makes has replaced the earlier landing by the time the run ends.
-    const run = await setup(used, { workflow_name: "ship", merge: { sha: "b".repeat(40), branch: "x", into: "main", at: T0 + 20 } });
-    await push(run, T0 - 5000, "main");
-    await run.t.run(async (ctx) => { await recordLanded(ctx, [run.ids.taskId], { sha: "b".repeat(40), at: T0 + 21, repository: "o/r", branch: "main" }); });
-    await run.finish("completed");
-    expect((await run.read()).task.status).toBe("in_review");
+  test("an approve closes one round: reopened, the task's next landing needs its own", async () => {
+    for (const how of ["push", "run"] as const) {
+      const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "change", status: "failed" });
+      await flow(s, CHANGE);
+      await approve(s.t);
+      const first = (await s.read()).task.review_verdict.at + 10;
+      const land = (sha: string, at: number) => s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: sha.repeat(40), at, repository: "o/r", branch: "main" }, OWN); });
+      await land("b", first);
+      expect((await s.read()).task.status).toBe("done");
+      for (const status of ["in_progress", "in_review"]) await s.t.mutation(api.tasks.update, { api_token: TOKEN, short_id: "ct-1", status });
+      if (how === "run") await s.t.run(async (ctx) => { await ctx.db.patch(s.ids.runId, { workflow_name: "ship", status: "running", created_at: first + 5, merge: { sha: "c".repeat(40), branch: "x", into: "main", at: first + 9 } } as any); });
+      await land("c", first + 10);
+      if (how === "run") await s.finish("completed");
+      expect([how, (await s.read()).task.status]).toEqual([how, "in_review"]);
+    }
+  });
+
+  test("a run that only took the task closes nothing on an approve an earlier landing used", async () => {
+    const s = await setup({ status: "in_review", source: "agent", landed: EARLIER, review_verdict: { verdict: "approve", at: T0 - 6000 } }, { workflow_name: "research" });
+    await flow(s, `digraph research { graph [takes="task"] start [shape=Mdiamond] }`);
+    await s.finish("completed");
+    expect((await s.read()).task.status).toBe("in_review");
+  });
+
+  test("a commit that only mentions the task lands nothing of it, before its approve or after", async () => {
+    for (const first of ["approve", "mention"] as const) {
+      const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "line", status: "failed" });
+      await push(s, T0 + 5);
+      const mention = () => s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "d".repeat(40), at: Date.now() + 1000, repository: "o/r", branch: "main" }, { title: "Other work, related to ct-1" }); });
+      if (first === "mention") await mention();
+      await approve(s.t);
+      if (first === "approve") await mention();
+      expect([first, (await s.read()).task.status]).toEqual([first, "in_review"]);
+      await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "e".repeat(40), at: Date.now() + 1000, repository: "o/r", branch: "main" }, { title: "Fix the checkout (ct-1) (#12)" }); });
+      expect([first, (await s.read()).task.status]).toEqual([first, "done"]);
+    }
   });
 
   test("a landing flow that handed its merge to a role has not landed it", async () => {

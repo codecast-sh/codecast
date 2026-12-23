@@ -47,11 +47,11 @@ async function setup() {
     } as any));
     await t.mutation(internal.githubWebhooks.processPushEvent, { event_id });
   };
-  const mergePr = async (base: string, sha: string) => {
+  const mergePr = async (base: string, sha: string, pr: { head_ref?: string; title?: string; body?: string } = {}) => {
     const event_id = await t.run(async (ctx) => {
       await ctx.db.insert("pull_requests", {
         team_id: ids.team, github_pr_id: 9, repository: REPO, number: 4, title: "Intro email", body: "", state: "open", author_github_username: "ana",
-        head_ref: "codecast/change-ct-57458", base_ref: base, head_sha: "h1", linked_session_ids: [], task_ids: [ids.task], created_at: NOW, updated_at: NOW,
+        head_ref: "codecast/change-ct-57458", base_ref: base, head_sha: "h1", linked_session_ids: [], task_ids: [ids.task], created_at: NOW, updated_at: NOW, ...pr,
       } as any);
       return ctx.db.insert("github_webhook_events", {
         delivery_id: `d-${n++}`, event_type: "pull_request", processed: false, created_at: NOW,
@@ -70,13 +70,16 @@ describe("a task's landed commit", () => {
     await s.push("codecast/line-ct-57458", "b1", NOW + 1000);
     expect(await s.landed()).toBeNull();
     await s.push("main", "m1", NOW + 2000);
-    expect(await s.landed()).toEqual({ sha: "m1", at: NOW + 2000, url: `https://github.com/${REPO}/commit/m1`, repository: REPO, branch: "main" });
+    expect(await s.landed()).toEqual({ sha: "m1", at: NOW + 2000, url: `https://github.com/${REPO}/commit/m1`, repository: REPO, branch: "main", own_at: NOW + 2000 });
   });
 
   test("a pull request merged into the default branch stamps it, though its squash names no task; one merged elsewhere does not", async () => {
     const s = await setup();
     await s.mergePr("main", "m3");
     expect(await s.landed()).toMatchObject({ sha: "m3", repository: REPO, branch: "main" });
+    const citing = await setup();
+    await citing.mergePr("main", "m5", { head_ref: "feat/other", title: "Other work, related to ct-57458", body: "After ct-57458." });
+    expect(await citing.landed()).toBeNull();
     const stacked = await setup();
     await stacked.mergePr("codecast/other", "m4");
     expect(await stacked.landed()).toBeNull();
@@ -88,6 +91,16 @@ describe("a task's landed commit", () => {
     expect(await s.landed()).toBeNull();
     await s.push("main", "f1", NOW + 2000, "Say which side offers what");
     expect(await s.landed()).toMatchObject({ sha: "f1", at: NOW + 2000, branch: "main" });
+  });
+
+  test("a later commit that only mentions it leaves when its own change landed", async () => {
+    const s = await setup();
+    await s.push("main", "o1", NOW + 1000);
+    await s.push("main", "o2", NOW + 2000, "Clean up after the intro email\n\nFollows ct-57458.");
+    expect(await s.landed()).toMatchObject({ sha: "o2", own_at: NOW + 1000 });
+    const mentioned = await setup();
+    await mentioned.push("main", "o3", NOW + 1000, "Clean up the intro email\n\nFollows ct-57458, still in review.");
+    expect(await mentioned.landed()).toMatchObject({ sha: "o3", own_at: 0 });
   });
 
   test("an older landing never replaces a newer one", async () => {

@@ -2208,9 +2208,8 @@ export const update = mutation({
     // review. An approve that closed the task left it done after Land then
     // stopped the run at Not shipped (ct-98836). With no run going, approve
     // is still not landed: a change off the default branch waits in review.
-    if (args.review_verdict === "approve" && statusWrite.status === "done" && ((await liveRun(ctx, task)) || (!isTerminalTaskStatus(task.status) && (await unlandedChange(ctx, task))))) {
-      statusWrite.status = "in_review";
-    }
+    const approveWaits = args.review_verdict === "approve" && statusWrite.status === "done" && ((await liveRun(ctx, task)) || (!isTerminalTaskStatus(task.status) && (await unlandedChange(ctx, task))));
+    if (approveWaits) statusWrite.status = "in_review";
     const nextStatus = statusWrite.status;
 
     const now = Date.now();
@@ -2337,7 +2336,7 @@ export const update = mutation({
     let startedForRole: any | null = null;
     let releasedOwners: TaskOwnerRef[] = [];
     if (args.review_verdict) {
-      updates.review_verdict = await reviewVerdictOf(ctx, args.review_verdict, args.review_note, conv, now);
+      updates.review_verdict = { ...(await reviewVerdictOf(ctx, args.review_verdict, args.review_note, conv, now)), ...(approveWaits ? { waits: true } : {}) };
     }
     // The hold (the-line.md L5): a session is refused; a person moves past it
     // and the note below names the decision.

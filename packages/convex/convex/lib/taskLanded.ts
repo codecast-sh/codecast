@@ -6,35 +6,41 @@
 import type { Id } from "../_generated/dataModel";
 import { holdingDecisionFor, liveRun, moveTaskStatus } from "../tasks";
 import { commitUrl } from "./gitRefs";
-import { approvedLandingSince, changeStands } from "./unlandedChange";
+import { changeStands, type GitWork, ownChange, ownLandedAt, recentRunsOf } from "./unlandedChange";
 
-export type Landed = { sha: string; at: number; url: string; repository: string; branch: string };
+export type Landed = { sha: string; at: number; url: string; repository: string; branch: string; own_at?: number };
 
-/** Stamp each task with this commit when it is newer than what the task holds. */
-export async function recordLanded(ctx: any, taskIds: ReadonlyArray<Id<"tasks">>, commit: { sha: string; at: number; repository: string; branch: string }): Promise<number> {
+/**
+ * Stamp each task with this commit when it is newer than what the task holds. `work` is the commit or pull request that
+ * landed: when it is the task's own change (ownChange), `own_at` moves with it and a held approve closes the task. A
+ * commit that only mentions the task keeps `own_at` where it was; with `ownOnly` it stamps nothing.
+ */
+export async function recordLanded(ctx: any, taskIds: ReadonlyArray<Id<"tasks">>, commit: { sha: string; at: number; repository: string; branch: string }, work: GitWork, opts: { ownOnly?: boolean } = {}): Promise<number> {
   let stamped = 0;
   for (const id of new Set(taskIds)) {
     const task = await ctx.db.get(id);
-    if (!task || (task.landed && task.landed.at >= commit.at)) continue;
-    const landed: Landed = { ...commit, url: commitUrl(commit.repository, commit.sha) };
+    if (!task) continue;
+    const own = ownChange(task, await recentRunsOf(ctx, task), { ...work, sha: commit.sha });
+    const newest = !task.landed || task.landed.at < commit.at;
+    // Commits of one push share a time: a mention stamped first does not hide the task's own commit beside it.
+    if (own ? ownLandedAt(task) >= commit.at : opts.ownOnly || !newest) continue;
+    const stamp = newest || commit.at === task.landed.at ? { ...commit, url: commitUrl(commit.repository, commit.sha) } : task.landed;
+    const landed: Landed = { ...stamp, own_at: own ? commit.at : ownLandedAt(task) };
     await ctx.db.patch(id, { landed });
-    // An approve an earlier landing already used is not this one's.
-    if (!((task.landed?.at ?? 0) > (task.review_verdict?.at ?? 0))) await closeApprovedLanded(ctx, id, task.user_id, commit.at);
+    if (own) await closeApprovedLanded(ctx, id, task.user_id);
     stamped++;
   }
   return stamped;
 }
 
 /**
- * Closes a task whose review approved its change before it landed (lib/unlandedChange kept it in review), once the
- * landing is on record. `from` is when the landing being closed on could first have come: its own time, or its run's
- * start. A live run closes its own task, after the stations that follow its landing.
+ * Closes a task whose approve waits for its change to land (tasks.update marks it `waits`), once the landing is on
+ * record. A live run closes its own task, after the stations that follow its landing.
  */
-export async function closeApprovedLanded(ctx: any, taskId: Id<"tasks">, actorUserId: Id<"users">, from: number, now = Date.now()): Promise<boolean> {
+export async function closeApprovedLanded(ctx: any, taskId: Id<"tasks">, actorUserId: Id<"users">, now = Date.now()): Promise<boolean> {
   const task = await ctx.db.get(taskId);
-  if (task?.status !== "in_review" || task.review_verdict?.verdict !== "approve" || (await liveRun(ctx, task))) return false;
+  if (task?.status !== "in_review" || task.review_verdict?.verdict !== "approve" || !task.review_verdict.waits || (await liveRun(ctx, task))) return false;
   // A person still being asked about the task moves it by their answer.
   if ((await holdingDecisionFor(ctx, task, "done")) || (await changeStands(ctx, task)) !== "landed") return false;
-  if (!(await approvedLandingSince(ctx, task, task.review_verdict.at, from))) return false;
   return moveTaskStatus(ctx, task, "done", { actorUserId, now });
 }
