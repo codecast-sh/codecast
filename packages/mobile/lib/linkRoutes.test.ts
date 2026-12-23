@@ -296,6 +296,9 @@ describe('flow and proposal links', () => {
     expect(mobileRouteForUrl('https://codecast.sh/flows?view=flows&item=prove-implement')).toBe('/flow/prove-implement');
     expect(mobileRouteForUrl('/flows?item=change')).toBe('/flow/change');
     expect(mobileEntityRoute('flow', 'flow:-bad')).toBeNull();
+    // One repository's own, among several flows of its name.
+    expect(mobileRouteForUrl('https://codecast.sh/flows?view=flows&item=change%40union-ai%2Funion-mobile')).toBe('/flow/change%40union-ai%2Funion-mobile');
+    expect(mobileEntityRoute('flow', 'flow:change@codecast')).toBe('/flow/change%40codecast');
   });
 
   test('a proposal opens the phone proposal screen, one change of it in focus', () => {

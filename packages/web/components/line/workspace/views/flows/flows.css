@@ -19,7 +19,6 @@
 .flv-head { display: flex; align-items: baseline; gap: 10px; }
 .flv-head h1 { margin: 0; font-size: var(--lw-fs-xl); font-weight: 700; color: var(--lw-ink); letter-spacing: -.01em; }
 .flv-where { font-size: var(--lw-fs-xs); color: var(--lw-ink-3); }
-.flv-desc { margin: -4px 0 0; font-size: var(--lw-fs-base); color: var(--lw-ink-2); }
 .flv-diagram .fd { padding: 18px 16px 14px; }
 .flv-facts { display: flex; flex-wrap: wrap; gap: 8px 24px; }
 .flv-fact { display: inline-flex; align-items: center; gap: 8px; }

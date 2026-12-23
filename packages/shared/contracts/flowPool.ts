@@ -307,9 +307,9 @@ export const retiredFlowLine = (slug: string): string | null =>
 /** A pool without the flows its team retired (teams.retired_flows, `cast flow retire`): what `cast flow ls`, session
  *  start's <flows> line and the Flows page list. A repository's own flow of that name stays, since its checkout names
  *  it; a run already on a retired flow is untouched. */
-export function unretired<F extends { slug: string; where?: string }>(pool: ReadonlyArray<F>, retired: ReadonlyArray<string> | null | undefined): F[] {
+export function unretired<F extends { slug: string; where?: string; /** Its name where `slug` sets it apart (web flowPool AppFlow). */ runs_as?: string }>(pool: ReadonlyArray<F>, retired: ReadonlyArray<string> | null | undefined): F[] {
   const out = new Set(retired ?? []);
-  return out.size ? pool.filter((f) => f.where === "repo" || !out.has(f.slug)) : pool.slice();
+  return out.size ? pool.filter((f) => f.where === "repo" || !out.has(f.runs_as ?? f.slug)) : pool.slice();
 }
 
 /** Can a session's own change run through it? A flow that takes a branch can (the run freezes the session's edits onto one). */

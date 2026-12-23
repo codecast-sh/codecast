@@ -22,6 +22,8 @@ export type AppFlow = ShippedFlow & {
    *  sets it apart from another repository's flow of that name (workspaceRepoFlows). */
   repository?: string;
   runs_as?: string;
+  /** For a shipped flow listed beside a repository's own of its name: the repositories that still run it. */
+  runs_in?: ReadonlyArray<string>;
   /** The library flow it extends, by slug. */
   base?: string | null;
   /** Each station's words and settings, from the row it was pushed as. A shipped flow's load on demand (flowStations). */
@@ -107,22 +109,25 @@ export function pushedFlow(row: PushedFlowRow): AppFlow {
 }
 
 /** A repository's own flow as a pool takes it: the report's, with the repository it came from. */
-export type OwnFlow = RepoFlow & { repository?: string; runs_as?: string };
+export type OwnFlow = RepoFlow & { repository?: string; runs_as?: string; /** A shipped flow, named beside a repository's own of its name (workspaceRepoFlows). */ shipped?: true; runs_in?: ReadonlyArray<string> };
 /** One repository's report: a checkout's, or its default branch's in a workspace (`space`; convex repoFlows.ts). */
 export type RepoFlowsRow = { _id: string; root: string; repository: string; flows: RepoFlow[]; updated_at: number; space?: string; /** A checkout's report, standing in for a default branch no machine has reported yet. */ stand_in?: boolean };
 
 // Every pill and picker asks for the same rows' flows; the pool is memoized on their identity (appPool).
 const ownMemo = new WeakMap<RepoFlow, { key: string; flow: OwnFlow }[]>();
-function ownFlow(f: RepoFlow, repository: string, slug: string, uses?: ReadonlyMap<string, string>): OwnFlow {
-  const key = [repository, slug, ...(uses ? [...uses.keys()].sort() : [])].join("\n");
+function ownFlow(f: RepoFlow, repository: string | null, slug: string, uses?: ReadonlyMap<string, string>, runsIn: ReadonlyArray<string> = []): OwnFlow {
+  const key = JSON.stringify([repository, slug, [...(uses ?? [])].sort(), runsIn]);
   const held = ownMemo.get(f)?.find((x) => x.key === key);
   if (held) return held.flow;
   // Its segments are its own repository's: named as the pool names them.
   const nodes = uses?.size ? f.nodes.map((n) => (n.segment_flow && uses.has(n.segment_flow) ? { ...n, segment_flow: uses.get(n.segment_flow)! } : n)) : f.nodes;
-  const own: OwnFlow = { ...f, nodes, slug, repository, ...(slug !== f.slug ? { runs_as: f.slug } : {}) };
+  const own: OwnFlow = { ...f, nodes, slug, ...(repository === null ? { shipped: true as const, runs_in: runsIn } : { repository }), ...(slug !== f.slug ? { runs_as: f.slug } : {}) };
   ownMemo.set(f, [...(ownMemo.get(f) ?? []), { key, flow: own }]);
   return own;
 }
+
+/** What stands for a repository in the name of a shipped flow listed beside a repository's own (`change@codecast`). */
+const SHIPPED_BY = "codecast";
 
 /** One checkout's flows, each naming its repository. */
 export const ownFlowsOf = (row: Pick<RepoFlowsRow, "repository" | "flows">): OwnFlow[] => row.flows.map((f) => ownFlow(f, row.repository, f.slug));
@@ -130,16 +135,25 @@ export const ownFlowsOf = (row: Pick<RepoFlowsRow, "repository" | "flows">): Own
 /**
  * The own flows of a workspace's repositories, for one pool. The first repository (by name) with a flow of a name keeps
  * the name; another's is `<name>@<owner/name>`, so each has its own row, page and address. A shipped flow a checkout
- * only cut is the library's.
+ * only cut is the library's. Where some of the repositories still run the shipped flow of a name another took, it stays
+ * beside it as `<name>@codecast`; a personal workspace's `change` does not, since those ship through `personal`.
  */
-export function workspaceRepoFlows(rows: ReadonlyArray<Pick<RepoFlowsRow, "repository" | "flows">>): OwnFlow[] {
+export function workspaceRepoFlows(rows: ReadonlyArray<Pick<RepoFlowsRow, "repository" | "flows">>, personal = false): OwnFlow[] {
+  const repos = [...rows].sort((a, b) => a.repository.localeCompare(b.repository)).map((r) => ({ repository: r.repository, flows: r.flows.filter((f) => !f.decided_from) }));
+  const stockRuns = new Map(SHIPPED_FLOWS.filter((s) => !(personal && s.slug === CHANGE_FLOW_SLUG) && repos.some((r) => r.flows.some((f) => f.slug === s.slug)))
+    .map((s) => [s.slug, repos.filter((r) => !r.flows.some((f) => f.slug === s.slug)).map((r) => r.repository)] as const).filter(([, runsIn]) => runsIn.length));
+  const stockNames = new Map([...stockRuns.keys()].map((slug) => [slug, `${slug}@${SHIPPED_BY}`]));
+  // A shipped flow whose steps are such a segment names the shipped one too.
+  const stock = SHIPPED_FLOWS.filter((s) => stockRuns.has(s.slug) || (!repos.some((r) => r.flows.some((f) => f.slug === s.slug)) && s.nodes.some((n) => n.segment_flow && stockNames.has(n.segment_flow))))
+    .map((s) => ownFlow(s as RepoFlow, null, stockNames.get(s.slug) ?? s.slug, stockNames, stockRuns.get(s.slug)));
   const taken = new Set<string>();
-  return [...rows].sort((a, b) => a.repository.localeCompare(b.repository)).flatMap((r) => {
-    const flows = r.flows.filter((f) => !f.decided_from);
-    const apart = new Map(flows.filter((f) => taken.has(f.slug)).map((f) => [f.slug, `${f.slug}@${r.repository}`]));
+  const own = repos.flatMap((r) => {
+    const flows = r.flows;
+    const apart = new Map([...[...stockNames].filter(([slug]) => !flows.some((f) => f.slug === slug)), ...flows.filter((f) => taken.has(f.slug)).map((f) => [f.slug, `${f.slug}@${r.repository}`] as const)]);
     for (const f of flows) taken.add(f.slug);
     return flows.map((f) => ownFlow(f, r.repository, apart.get(f.slug) ?? f.slug, apart));
   });
+  return [...own, ...stock];
 }
 
 /** The name `cast flow run` takes for a flow of the pool, whichever repository's it is. */
@@ -172,7 +186,8 @@ const cutOf = (f: RepoFlow): ShippedFlow | null => (f.decided_from === f.slug ? 
 
 function buildPool(pushed: ReadonlyArray<PushedFlowRow>, repo: ReadonlyArray<OwnFlow>): AppFlow[] {
   // A cut of a shipped flow is that flow as this checkout runs it: the library's, with the path its start takes.
-  const own: AppFlow[] = repo.map((f) => {
+  const own: AppFlow[] = repo.map(({ shipped, ...f }) => {
+    if (shipped) return { ...f, ...foldFlow(f.nodes, f.edges), where: "shipped" as const, workflowId: null };
     const lib = cutOf(f);
     return lib ? { ...lib, nodes: f.nodes, edges: f.edges, ...foldFlow(f.nodes, f.edges), where: "shipped" as const, workflowId: null } : { ...f, ...foldFlow(f.nodes, f.edges), where: "repo" as const, workflowId: null, stationDetails: stationsOfNodes(f.nodes) };
   });
@@ -205,24 +220,24 @@ export function namedForRepo(pool: ReadonlyArray<AppFlow>, repository: string | 
 }
 
 /** The flows of a pool that are the default where they run, by slug: the workspace's (defaultFlowOf), each repository's
- *  own flow of that name, and, where a personal workspace's repository has its own, the personal Ship its others take. */
+ *  own flow of that name and the shipped one its others run, and, where a personal workspace's repository has its own, the personal Ship its others take. */
 export function defaultSlugsOf(pool: ReadonlyArray<AppFlow>, workspaceSlug: string | null | undefined, personal: boolean): ReadonlySet<string> {
   const d = defaultFlowOf(pool, workspaceSlug);
   if (!d) return new Set();
   const name = flowRunSlug(d);
-  return new Set(pool.filter((f) => f === d || (!!d.repository && !!f.repository && flowRunSlug(f) === name) || (personal && !!d.repository && name === CHANGE_FLOW_SLUG && f.slug === PERSONAL_FLOW_SLUG)).map((f) => f.slug));
+  return new Set(pool.filter((f) => f === d || (!!d.repository && flowRunSlug(f) === name) || (personal && !!d.repository && name === CHANGE_FLOW_SLUG && f.slug === PERSONAL_FLOW_SLUG)).map((f) => f.slug));
 }
 
 /** A flow by its slug, or by `<name>@<owner/name>`, which always names that repository's own. */
 export const flowBySlug = (pool: ReadonlyArray<AppFlow>, slug: string | null | undefined) => (slug ? pool.find((f) => f.slug === slug) ?? pool.find((f) => !!f.repository && `${flowRunSlug(f)}@${f.repository}` === slug) ?? null : null);
 
 /** The flow a run ran, from its workflow name or slug: where repositories have their own flow of that name, its
- *  repository's. A run of a repository whose own flow the pool lacks ran none of these; one that does not say its
+ *  repository's, else the shipped one where that repository runs it. A run of a repository whose own flow the pool lacks ran none of these; one that does not say its
  *  repository (from before runs did) reads as the first's. */
 export function flowOfRun(pool: ReadonlyArray<AppFlow>, run: { workflow_slug?: string | null; workflow_name?: string | null; repository?: string | null }): AppFlow | null {
   const named = flowNamedByRun(pool, run);
   if (!named?.repository || !run.repository || named.repository === run.repository) return named;
-  return pool.find((f) => f.repository === run.repository && flowRunSlug(f) === flowRunSlug(named)) ?? null;
+  return pool.find((f) => f.repository === run.repository && flowRunSlug(f) === flowRunSlug(named)) ?? pool.find((f) => f.runs_in?.includes(run.repository!) && flowRunSlug(f) === flowRunSlug(named)) ?? null;
 }
 
 function flowNamedByRun(pool: ReadonlyArray<AppFlow>, run: { workflow_slug?: string | null; workflow_name?: string | null }): AppFlow | null {
