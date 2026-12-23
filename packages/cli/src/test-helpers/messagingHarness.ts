@@ -460,6 +460,28 @@ export function seedClaudeHome(homeDir: string, projectCwd: string, opts: { mach
   }, null, 2));
 }
 
+/** The config.toml of a codex pane: the fake model provider, and the pane's folder (each name it goes by) trusted. */
+export function codexPaneConfig(endpointUrl: string, dirs: string[]): string {
+  return [
+    `model = "matrix"`,
+    `model_provider = "matrix"`,
+    `approval_policy = "never"`,
+    `sandbox_mode = "danger-full-access"`,
+    ``,
+    `[model_providers.matrix]`,
+    `name = "matrix"`,
+    `base_url = "${endpointUrl}/v1"`,
+    `env_key = "CODECAST_MATRIX_KEY"`,
+    `wire_api = "responses"`,
+    `request_max_retries = 0`,
+    `stream_max_retries = 0`,
+    ``,
+    // Once when the two are one path (Linux; a Mac's temp dir is a symlink):
+    // codex refuses a config that names a table twice, and exits.
+    ...[...new Set(dirs)].flatMap((dir) => [`[projects."${dir}"]`, `trust_level = "trusted"`, ``]),
+  ].join("\n");
+}
+
 /**
  * The two directories codex bootstraps into a fresh CODEX_HOME, shared by every
  * codex pane in a run instead of built and deleted per pane.
@@ -567,27 +589,7 @@ const CLIENT_RECIPES: Record<MatrixClientId, ClientRecipe> = {
       const real = fs.realpathSync(ctx.cwd);
       fs.mkdirSync(ctx.homeDir, { recursive: true });
       shareCodexBootstrap(ctx.homeDir);
-      fs.writeFileSync(path.join(ctx.homeDir, "config.toml"), [
-        `model = "matrix"`,
-        `model_provider = "matrix"`,
-        `approval_policy = "never"`,
-        `sandbox_mode = "danger-full-access"`,
-        ``,
-        `[model_providers.matrix]`,
-        `name = "matrix"`,
-        `base_url = "${ctx.endpointUrl}/v1"`,
-        `env_key = "CODECAST_MATRIX_KEY"`,
-        `wire_api = "responses"`,
-        `request_max_retries = 0`,
-        `stream_max_retries = 0`,
-        ``,
-        `[projects."${ctx.cwd}"]`,
-        `trust_level = "trusted"`,
-        ``,
-        `[projects."${real}"]`,
-        `trust_level = "trusted"`,
-        ``,
-      ].join("\n"));
+      fs.writeFileSync(path.join(ctx.homeDir, "config.toml"), codexPaneConfig(ctx.endpointUrl, [ctx.cwd, real]));
       return {
         env: { CODEX_HOME: ctx.homeDir, CODECAST_MATRIX_KEY: "codecast-injection-matrix" },
         command: AGENT_CLIENTS.codex.binary,
@@ -811,6 +813,8 @@ export function spawnClientPane(client: MatrixClientId, opts: { endpointUrl: str
       .join(" ");
     spawnedAt = Date.now();
     spawnTmuxPane({ session: tmuxSession, cwd, body: `cd ${shellQuote(cwd)} && exec env ${exports} ${command}` });
+    // A client that exits with an error keeps its pane, so a failure shows what it printed.
+    tmuxRun(["set-option", "-w", "-t", tmuxSession, "remain-on-exit", "failed"]);
   };
 
   start(recipe.launch(ctx).command);
@@ -886,6 +890,10 @@ export async function deliverToPane(
       // cold boot too. Only a tmux session that has actually gone away is
       // terminal here; everything else gets the next attempt.
       if (tmuxRun(["has-session", "-t", pane.tmuxSession]).status !== 0) break;
+      if (tmuxRun(["display-message", "-p", "-t", pane.target, "#{pane_dead}"]).stdout.trim() === "1") {
+        lastErr = `${pane.client} exited; the pane shows what it printed`;
+        break;
+      }
       await new Promise((r) => setTimeout(r, 1_000));
     }
   }
