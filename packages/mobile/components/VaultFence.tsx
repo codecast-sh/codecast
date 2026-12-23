@@ -4,6 +4,7 @@ import { AppState, TouchableOpacity, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { withPresence, NOT_CONFIRMED, type SecretMeta, type SecretPayload } from '@codecast/shared/contracts/secrets';
+import { useFillingRequest } from '@codecast/web/hooks/useFillingRequest';
 import { useHeldSecrets, useSecretsLoaded } from '@codecast/web/hooks/useSyncSecrets';
 import { useTheme } from '@/constants/Theme';
 import { convex } from '@/lib/convex';
@@ -19,7 +20,10 @@ export function VaultFence({ code }: { code: string }) {
   const theme = useTheme();
   const focused = useIsFocused();
   const { row, status } = vaultCard(useHeldSecrets(), useSecretsLoaded(), code);
-  if (row && focused && !row.locked && row.status === 'requested') return <RequestCard key={row._id} row={row} />;
+  const { showEditor, onFilling } = useFillingRequest(row);
+  if (row && focused && showEditor) {
+    return <RequestCard key={row._id} row={row} onFilling={onFilling} />;
+  }
   return (
     <View style={{ borderRadius: 12, borderColor: theme.borderLight, borderWidth: 1, backgroundColor: theme.bgAlt, padding: 12 }}>
       <Text style={{ fontWeight: '600' }}>{row?.name ?? 'Vault'}</Text>

@@ -105,3 +105,34 @@ test('older logins offer 2FA unless the metadata explicitly rules it out', async
     act(() => tree.unmount());
   }
 });
+
+test('an inline request stays mounted through an optimistic save and refusal', async () => {
+  let tree!: import('react-test-renderer').ReactTestRenderer;
+  row.status = 'requested';
+  const card = () => <VaultFence code="sec-22" />;
+  await act(async () => { tree = create(card()); });
+  try {
+    const request = () => tree.root.findByType('Request' as never);
+    const editor = request();
+    const save = () => act(() => {
+      editor.props.onFilling(true);
+      row.status = 'ready';
+      tree.update(card());
+    });
+    save();
+    expect(request()).toBe(editor);
+    expect(JSON.stringify(tree.toJSON())).not.toContain('Reveal Password');
+    act(() => {
+      row.status = 'requested';
+      tree.update(card());
+      editor.props.onFilling(false);
+    });
+    expect(request()).toBe(editor);
+    save();
+    act(() => editor.props.onFilling(false));
+    expect(JSON.stringify(tree.toJSON())).toContain('Reveal Password');
+  } finally {
+    row.status = 'ready';
+    act(() => tree.unmount());
+  }
+});
