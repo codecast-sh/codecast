@@ -29,6 +29,7 @@ import { ShapeReader, type ReadEnv } from "./shapes";
 import { Spend } from "./spend";
 import { newStyle, readListStyle } from "./textStyle";
 import { readTheme, emptyTheme, type Theme } from "./theme";
+import { drawnWeight, layerWeight } from "./weight";
 
 export { failureOf };
 
@@ -229,16 +230,21 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
       });
     });
     events.left -= Math.min(events.left, startEvents - own.left);
+    // What the slide draws is spent from the deck's draws in units: its own shapes first, then those of the layers it shows.
+    if (!c.spend.show(cs.shapes.reduce((n, s) => n + drawnWeight(s), 0))) {
+      c.spend.cut = true;
+      return null;
+    }
     const slide: Slide = { title: slideTitle.plain, layers: [], shapes: cs.shapes };
     if (hidden) slide.hidden = true;
     // Background: the slide's own, else its layout's, else its master's.
     const bg = cs.bg ?? found?.layout.bg ?? master?.bg;
     if (bg) slide.bg = bg;
-    // What the slide shows of its master and layout: each counted as the shapes it will draw.
+    // What the slide shows of its master and layout: each counted by what its shapes weigh.
     if (found && showMaster) {
       const wanted = [found.layout.showMaster ? master!.layer : -1, found.layout.layer].filter((i) => i >= 0);
       for (const i of wanted) {
-        if (!c.spend.show(layers[i].length)) {
+        if (!c.spend.show(layerWeight(layers[i]))) {
           c.spend.cut = true;
           return null;
         }

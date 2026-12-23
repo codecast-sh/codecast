@@ -15,6 +15,7 @@ import type { Bullet, Para, Run, TextBody } from "./model";
 import type { Spend } from "./spend";
 import { effective, mergeLvl, newStyle, readListStyle, readPPr, readRPr, type Lvl, type Style } from "./textStyle";
 import { faceOf, type Theme } from "./theme";
+import type { Units } from "./weight";
 
 /** What a text body inherits for its box. */
 export type BodyProps = { anchor?: "t" | "c" | "b"; ins?: Array<number | undefined>; wrap?: boolean; scale?: number; lnRed?: number };
@@ -31,6 +32,8 @@ export type TextEnv = {
   fontClr?: ColorSpec;
   /** A master or layout: a slide number field shows the number of the slide it is drawn on. */
   layer?: boolean;
+  /** What the text of this shape, row or part may still take, in units of drawing: text past it is cut. */
+  units: Units;
 };
 
 const INSET = [91_440, 45_720, 91_440, 45_720];
@@ -117,7 +120,7 @@ export function readText(sc: Scanner, env: TextEnv, head = false, title?: { plai
       return Walk.Done;
     }
     if (name === "a:p") {
-      if (paras.length >= DECK_MAX_SHAPE_PARAS) {
+      if (paras.length >= DECK_MAX_SHAPE_PARAS || env.units.full) {
         env.spend.cut = true;
         return;
       }
@@ -141,6 +144,9 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
   const scale = body.scale ?? 1;
   const effOf = (): Lvl => (eff ??= mergeLvl(effective(chain, level), own));
   const runs: Run[] = [];
+  /** The characters and line breaks of the runs so far, which the units of the shape's text are spent by. */
+  let chars = 0;
+  let lines = 0;
   const end: Lvl = {};
   const colorOf = (c: ColorSpec | undefined) => cssColor(c ?? env.fontClr, pal, undefined) ?? "#000000";
   let sz = 0;
@@ -160,6 +166,20 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
       spend.cut = true;
       return;
     }
+    // The text of a shape is kept to its cap: what does not fit is cut, and the deck says so.
+    const nl = text === "\n" ? 1 : 0;
+    const room = env.units.roomFor(runs.length + 1, chars, lines + nl);
+    if (room < 0) {
+      spend.cut = true;
+      return;
+    }
+    if (text.length > room) {
+      spend.cut = true;
+      text = text.slice(0, room);
+      if (!text && !extra) return;
+    }
+    chars += text.length;
+    lines += nl;
     spend.run();
     defaults();
     const e = effOf();
@@ -198,7 +218,8 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
     const t = unescapeUpTo(raw, room);
     if (t.length >= room && raw.length > room) spend.cut = true;
     spend.spendChars(t.length);
-    return t;
+    // A line feed or a carriage return inside the text is white space: `a:br` is the line break.
+    return t.replace(/[\r\n]/g, " ");
   };
 
   eachChild(sc, (name) => {
@@ -296,5 +317,6 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
   const line = e.line ? ("pct" in e.line ? e.line.pct : e.line.pt / sz) : undefined;
   const reduced = body.lnRed ? Math.max(0.5, (line ?? 1) - body.lnRed) : line;
   if (reduced !== undefined && reduced !== 1) para.line = Math.round(reduced * 1000) / 1000;
+  env.units.take(para);
   return para;
 }

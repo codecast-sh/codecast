@@ -17,8 +17,12 @@ export const DECK_MAX_SLIDES = 1_000;
 /** Shapes one slide keeps (a group's children count, a group does too), and shapes one layout or master keeps. */
 export const DECK_MAX_SHAPES = 1_500;
 export const DECK_MAX_LAYER_SHAPES = 300;
-/** Shape draws across the deck: each slide's own shapes plus every master and layout shape it shows, so inheritance cannot multiply past it. */
-export const DECK_MAX_DRAWN = 150_000;
+/** Units of drawing (see weight.ts) across the deck: each slide's own shapes plus every master and layout shape it shows, so inheritance cannot multiply past it. */
+export const DECK_MAX_DRAWN = 300_000;
+/** Units (see weight.ts) of text one shape keeps, one table row keeps, and one master or layout keeps in all its shapes: a piece of the page is never much over a frame because of text that cannot be cut. */
+export const DECK_MAX_SHAPE_UNITS = 2_000;
+export const DECK_MAX_ROW_UNITS = 2_000;
+export const DECK_MAX_LAYER_UNITS = 1_000;
 /** Layouts and masters read (each once, however many slides use it); a slide past this shows none of the rest. */
 export const DECK_MAX_LAYOUTS = 100;
 export const DECK_MAX_MASTERS = 10;

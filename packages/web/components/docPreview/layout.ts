@@ -43,8 +43,8 @@ export function groupBlocks(blocks: Block[]): Group[] {
 }
 
 /** Characters of text that cost one unit of drawing (a unit is about a run: 1,000,000 characters took 95 ms), and line breaks that do (a line break is a line the page lays out: 12 us in a page of many). */
-const CHARS_PER_UNIT = 100;
-const LINES_PER_UNIT = 1;
+export const CHARS_PER_UNIT = 100;
+export const LINES_PER_UNIT = 1;
 
 /** What the text of a paragraph costs to draw: its characters, and its line breaks as lines. */
 function textWeight(p: Para): number {
@@ -64,7 +64,7 @@ function textWeight(p: Para): number {
  * pieces are cut, again when each is drawn, and by every table or list that holds it.
  */
 const known = new WeakMap<object, number>();
-function once<T extends object>(thing: T, work: (thing: T) => number): number {
+export function once<T extends object>(thing: T, work: (thing: T) => number): number {
   let w = known.get(thing);
   if (w === undefined) known.set(thing, (w = work(thing)));
   return w;

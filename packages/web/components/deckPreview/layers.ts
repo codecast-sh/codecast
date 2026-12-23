@@ -6,13 +6,14 @@ import { eachChild, Walk } from "../filePreview/walk";
 import { Cut, Damaged, type Scanner } from "../filePreview/xml";
 import { DEFAULT_MAP, type Palette } from "./color";
 import type { ImageUses } from "./imageUses";
-import { DECK_MAX_LAYER_SHAPES } from "./limits";
+import { DECK_MAX_LAYER_SHAPES, DECK_MAX_LAYER_UNITS } from "./limits";
 import type { Fill, Shape } from "./model";
 import type { PhMap } from "./placeholders";
 import { ShapeReader, type ReadEnv } from "./shapes";
 import type { Spend } from "./spend";
 import { newStyle, readListStyle, type Style } from "./textStyle";
 import type { Theme } from "./theme";
+import { Units } from "./weight";
 
 /** The color map a part writes: `p:clrMap` in a master, `a:overrideClrMapping` in a layout or slide. Found by looking for the tag, because it follows the shapes that use it. */
 export function readClrMap(xml: string, base: Record<string, string>): Record<string, string> {
@@ -34,7 +35,7 @@ export type LayerCtx = { spend: Spend; uses: ImageUses; defStyle: Style; layers:
 const palette = (theme: Theme, map: Record<string, string>): Palette => ({ scheme: theme.scheme, map });
 
 function envFor(c: LayerCtx, theme: Theme, map: Record<string, string>, rels: Map<string, Rel>, part: string, styles: Master["styles"]): ReadEnv {
-  return { spend: c.spend, theme, pal: palette(theme, map), rels, dir: part.slice(0, part.lastIndexOf("/")), uses: c.uses, defStyle: c.defStyle, masterStyles: styles, collect: new Map(), title: c.title };
+  return { spend: c.spend, theme, pal: palette(theme, map), rels, dir: part.slice(0, part.lastIndexOf("/")), uses: c.uses, defStyle: c.defStyle, masterStyles: styles, collect: new Map(), units: new Units(DECK_MAX_LAYER_UNITS), title: c.title };
 }
 
 /** What a `p:cSld` holds, filled as it is read so that a read cut short keeps every shape it finished. */

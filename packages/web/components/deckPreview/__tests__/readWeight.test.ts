@@ -1,0 +1,129 @@
+// What the reader keeps of text is bounded in units of drawing (weight.ts), so that no shape and no table row is much
+// more than a frame to draw: text past the cap is cut, and the deck says so. Everything the page draws is measured
+// the same way, by the same functions.
+// Run: bun test components/deckPreview/__tests__/readWeight.test.ts
+import { describe, expect, test } from "bun:test";
+import { DECK_MAX_DRAWN, DECK_MAX_LAYER_UNITS, DECK_MAX_ROW_UNITS, DECK_MAX_SHAPE_UNITS } from "../limits";
+import { parseDeckPreview } from "../parse";
+import type { Shape } from "../model";
+import { Spend } from "../spend";
+import { PIECE, cellWeight, drawnWeight, layerWeight, paraWeight, rowWeight, shapeWeight, slideWeight, textUnits } from "../weight";
+import { deckOf, layoutOf, masterOf, para, run, sp, table, tc, title, tr } from "./deckFixture";
+
+const read = async (shapes: string | string[], extra: Partial<Parameters<typeof deckOf>[0]> = {}) => parseDeckPreview(deckOf({ slides: Array.isArray(shapes) ? shapes : [shapes], ...extra }), "a.pptx");
+/** What a shape's text weighs, which is what its cap is spent on. */
+const textOf = (s: Shape) => shapeWeight(s) - 2;
+/** A shape whose text is `paras` paragraphs of `runs` alternating runs of `chars` characters each. */
+const heavy = (paras: number, runs: number, chars: number, extra = {}) =>
+  sp({ name: "Heavy", box: [0, 0, 1000, 1000], paras: Array.from({ length: paras }, () => para(Array.from({ length: runs }, (_, j) => run("x".repeat(chars), j & 1 ? 'b="1"' : "")).join(""))).join(""), ...extra });
+
+describe("the weight of what is read", () => {
+  test("a paragraph weighs its own cost, its runs and its text; a line break is a line; a table is its frame", async () => {
+    const d = await read(sp({ box: [0, 0, 10, 10], paras: para(run("x".repeat(250)) + run("y", 'b="1"') + "<a:br/>" + run("z")) }) + table([0, 0, 100, 100], [50, 50], [tr([tc("a"), tc("b")])]));
+    const [s, t] = d.slides[0].shapes;
+    const p = (s as Extract<Shape, { k: "sp" }>).text!.paras[0];
+    expect(p.runs).toHaveLength(4);
+    expect(paraWeight(p)).toBe(3 + 4 + textUnits(252 + 1, 1));
+    expect(shapeWeight(s)).toBe(2 + paraWeight(p));
+    const row = (t as Extract<Shape, { k: "tbl" }>).rows[0];
+    expect(cellWeight(row.cells[0])).toBe(2 + 3 + 1 + 1);
+    expect(rowWeight(row)).toBe(1 + 2 * cellWeight(row.cells[0]));
+    expect(shapeWeight(t)).toBe(2);
+    expect(drawnWeight(t)).toBe(2 + rowWeight(row));
+    expect(PIECE).toBe(400);
+  });
+});
+
+describe("the text of one shape and of one table row is capped in units", () => {
+  test("a shape with a lot of text keeps what fits its cap and the deck says it was cut", async () => {
+    const d = await read(heavy(100, 30, 60));
+    const [s] = d.slides[0].shapes;
+    expect(textOf(s)).toBeLessThanOrEqual(DECK_MAX_SHAPE_UNITS);
+    expect(textOf(s)).toBeGreaterThan(DECK_MAX_SHAPE_UNITS - 200);
+    expect(d.cut).toBe(true);
+  });
+
+  test("one paragraph of many runs, and one run of many characters, are cut at the cap too", async () => {
+    const many = await read(heavy(1, 1000, 1));
+    expect(many.cut).toBe(false);
+    const runs = await read(heavy(1, 1000, 400));
+    expect(textOf(runs.slides[0].shapes[0])).toBeLessThanOrEqual(DECK_MAX_SHAPE_UNITS);
+    expect(runs.slides[0].shapes[0].k === "sp" && runs.slides[0].shapes[0].text!.paras[0].runs.length).toBeGreaterThan(100);
+    expect(runs.cut).toBe(true);
+    const one = await read(heavy(1, 3, 90_000));
+    expect(textOf(one.slides[0].shapes[0])).toBeLessThanOrEqual(DECK_MAX_SHAPE_UNITS);
+    expect(textOf(one.slides[0].shapes[0])).toBeGreaterThan(DECK_MAX_SHAPE_UNITS - 200);
+    expect(one.cut).toBe(true);
+  });
+
+  test("text that fits is kept whole and nothing is said", async () => {
+    const d = await read(heavy(10, 10, 100));
+    expect(d.cut).toBe(false);
+    expect(shapeWeight(d.slides[0].shapes[0])).toBe(2 + 10 * (3 + 10 + 10));
+  });
+
+  test("every shape has a cap of its own, and a group's children each", async () => {
+    const d = await read(Array.from({ length: 3 }, () => heavy(100, 30, 60)).join(""));
+    expect(d.slides[0].shapes.map((s) => textOf(s) <= DECK_MAX_SHAPE_UNITS)).toEqual([true, true, true]);
+    expect(d.slides[0].shapes.every((s) => textOf(s) > DECK_MAX_SHAPE_UNITS - 200)).toBe(true);
+  });
+
+  test("the cells of one row share the row's cap, and the next row has its own", async () => {
+    const cell = (n: number) => tc("x").replace(/<a:p>.*<\/a:p>/, Array.from({ length: n }, () => para(run("y".repeat(300)))).join(""));
+    const d = await read(table([0, 0, 100, 100], [10, 10, 10, 10, 10], [tr(Array.from({ length: 5 }, () => cell(100))), tr(Array.from({ length: 5 }, () => cell(1)))]));
+    const t = d.slides[0].shapes[0] as Extract<Shape, { k: "tbl" }>;
+    expect(t.rows).toHaveLength(2);
+    expect(rowWeight(t.rows[0])).toBeLessThanOrEqual(DECK_MAX_ROW_UNITS + 1 + 2 * 5);
+    expect(rowWeight(t.rows[0])).toBeGreaterThan(DECK_MAX_ROW_UNITS - 200);
+    expect(rowWeight(t.rows[1])).toBe(1 + 5 * (2 + 3 + 1 + 3));
+    expect(d.cut).toBe(true);
+  });
+
+  test("the shapes of a master or a layout share one cap for the whole part, smaller than a shape's", async () => {
+    expect(DECK_MAX_LAYER_UNITS).toBeLessThan(DECK_MAX_SHAPE_UNITS);
+    const shapes = Array.from({ length: 5 }, (_, i) => heavy(20, 5, 100, { name: `M${i}` })).join("");
+    const m = await read(title("x"), { master: masterOf(shapes) });
+    expect(m.layers).toHaveLength(1);
+    expect(m.layers[0].reduce((n, s) => n + shapeWeight(s), 0)).toBeLessThanOrEqual(DECK_MAX_LAYER_UNITS + 2 * 5);
+    expect(m.cut).toBe(true);
+    const l = await read(title("x"), { layout: layoutOf(shapes) });
+    expect(l.layers[l.slides[0].layers[0]].reduce((n, s) => n + shapeWeight(s), 0)).toBeLessThanOrEqual(DECK_MAX_LAYER_UNITS + 2 * 5);
+  });
+});
+
+describe("a line break inside the text of a run is white space", () => {
+  test("a line feed or a carriage return in a:t is a space and never a line; a:br is the line break", async () => {
+    const d = await read(sp({ box: [0, 0, 10, 10], paras: para(`<a:r><a:t>one\ntwo\r\nthree&#10;four&#13;five</a:t></a:r><a:br/>${run("six")}`) }));
+    const p = (d.slides[0].shapes[0] as Extract<Shape, { k: "sp" }>).text!.paras[0];
+    expect(p.runs.map((r) => r.t)).toEqual(["one two  three four five", "\n", "six"]);
+  });
+
+  test("a run of a million line feeds draws no line", async () => {
+    const d = await read(sp({ box: [0, 0, 10, 10], paras: para(`<a:r><a:t>${"\n".repeat(90_000)}end</a:t></a:r>`) }));
+    const p = (d.slides[0].shapes[0] as Extract<Shape, { k: "sp" }>).text!.paras[0];
+    expect(p.runs.some((r) => r.t.includes("\n"))).toBe(false);
+    expect(paraWeight(p)).toBeLessThan(3 + 1 + 1000);
+  });
+});
+
+describe("what a slide shows of its layers is spent by weight", () => {
+  test("a master of heavy text is counted by what it weighs, and the deck stops at a whole slide inside the deck's draws", async () => {
+    const master = masterOf(Array.from({ length: 10 }, (_, i) => heavy(8, 10, 100, { name: `M${i}` })).join(""));
+    const d = await read(Array.from({ length: 1000 }, () => title("x")), { master });
+    const weight = d.slides.reduce((n, s) => n + slideWeight(s, d.layers), 0);
+    expect(weight).toBeLessThanOrEqual(DECK_MAX_DRAWN);
+    expect(d.slides.length).toBeLessThan(1000);
+    expect(d.slides.length).toBeGreaterThan(5);
+    expect(d.cut).toBe(true);
+    expect(layerWeight(d.layers[0])).toBeGreaterThan(500);
+  });
+
+  test("the deck's draws are spent as units: a spend refuses what it has no room for, and keeps what it has", () => {
+    const spend = new Spend({ left: 1_000 });
+    expect(spend.show(DECK_MAX_DRAWN - 10)).toBe(true);
+    expect(spend.show(11)).toBe(false);
+    expect(spend.show(10)).toBe(true);
+    expect(spend.show(1)).toBe(false);
+    expect(spend.exhausted).toBe(true);
+  });
+});
