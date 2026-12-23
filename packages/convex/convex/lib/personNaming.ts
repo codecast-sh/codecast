@@ -431,7 +431,13 @@ export const couldSpellAddress = (text: string | null | undefined): boolean => !
  *  out (a letter with an accent is dropped, not folded) (`loginFor`, a profile name). `loginFor` reads a shared login with it and `settleName` writes a name with it. */
 export function spellsAddress(person: PersonRow, text: string | null | undefined, opts: { machine?: boolean } = {}): boolean {
   if (!text) return false;
-  if (text.normalize("NFKC").includes("@")) return true;
+  // An @ makes an address only when it has the shape of one (`mia.cole@acme.dev`, `＠` folded), or when the text is an address of
+  // theirs spaced out (`mia.cole @ acme.dev`). `Mia @ Acme` and `@mia` are names.
+  const folded = foldedText(text);
+  if (folded.includes("@")) {
+    const closed = folded.replace(/\s+/g, "");
+    return ADDRESS.test(folded) || [person?.email, ...(person?.alternate_emails ?? [])].some((a) => !!a?.trim() && closed.includes(a.trim().toLowerCase()));
+  }
   if (!opts.machine && isPlainName(text)) return false;
   const shown = plainText(text);
   if (!shown) return false;
@@ -448,15 +454,24 @@ export function spellsAddress(person: PersonRow, text: string | null | undefined
 
 /** The one rule for the stored name of a person who hides their address: it never spells one of theirs. Every writer of
  *  `users.name`, `email`, `alternate_emails`, `github_username` or `username` calls this after its write (usersName.guard
- *  lists them), and turning the setting on does too. A name that does is replaced by their GitHub username when that is
- *  clear of it, else their handle, else "Teammate". The person can write another name right after, and turning the
- *  setting off restores nothing. Returns the name now stored. */
+ *  lists them), and so does a change of the setting. While hidden, a name that spells one is replaced by their GitHub
+ *  username when that is clear of it, else their handle, else "Teammate", and the name it had is kept (`hidden_name`: the
+ *  first one stays through later replacements). Once hiding is off the kept name is put back, unless they chose another
+ *  since (the name now stored is no longer the one written here), and the kept name is gone either way. The person can
+ *  write another name right after. Returns the name now stored. */
 export async function settleName(ctx: { db: any }, userId: unknown): Promise<string | null> {
   const user = await ctx.db.get(userId);
   if (!user) return null;
-  if (user.hide_email !== true || !spellsAddress(user, user.name)) return user.name ?? null;
+  const held = user.hidden_name as { kept: string; written: string } | undefined;
+  if (user.hide_email !== true) {
+    if (!held) return user.name ?? null;
+    const name = user.name === held.written ? held.kept : user.name;
+    await ctx.db.patch(userId, { name, hidden_name: undefined });
+    return name ?? null;
+  }
+  if (!spellsAddress(user, user.name)) return user.name ?? null;
   const name = [user.github_username, user.username].find((n) => n?.trim() && !spellsAddress(user, n)) ?? NEUTRAL_TEAMMATE;
-  await ctx.db.patch(userId, { name });
+  await ctx.db.patch(userId, { name, hidden_name: { kept: held && user.name === held.written ? held.kept : user.name, written: name } });
   return name;
 }
 

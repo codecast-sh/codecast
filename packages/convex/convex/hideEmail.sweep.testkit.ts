@@ -32,6 +32,8 @@ export type PoolState = "shared" | "unshared" | "removed" | "copyGone";
 export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaSetting?: boolean; pool?: PoolState } = {}) {
   const pool = opts.pool ?? "shared";
   const w = await hideWorld(opts.hide !== false);
+  // The name hiding replaced is kept on her row and spells her address: no answer carries it, hers included.
+  if (opts.hide !== false) await w.t.run((ctx: any) => ctx.db.patch(w.mia, { hidden_name: { kept: "mia.cole", written: "Teammate" } }));
   // Sign-in fills the display name with the address for some accounts: she turns the setting on through the real mutation,
   // which replaces a name that is her address (lib/personNaming.settleName).
   if (opts.viaSetting) {
@@ -226,8 +228,8 @@ async function run(sw: Awaited<ReturnType<typeof sweepWorld>>, kind: "query" | "
         const r = await (kind === "query" ? c.query(ref, a) : c.mutation(ref, a));
         answered++; res.answered++;
         if (r && JSON.stringify(r).length > 60) { nonEmpty++; res.nonEmpty++; }
-        // What the hider is told about herself is hers to read.
-        const hit = who === "hider" ? [] : markerPaths(r);
+        // What the hider is told about herself is hers to read, but never the name hiding replaced (hidden_name).
+        const hit = who === "hider" ? markerPaths(r).filter((p) => /hidden_name|kept/.test(p)) : markerPaths(r);
         if (hit.length && !res.leaks.has(key)) res.leaks.set(key, `${who}: ${[...new Set(hit)].slice(0, 12).join(" | ")}`);
       } catch (e: any) {
         if (MARKER.test(String(e?.message)) && who !== "hider" && !res.leaks.has(key)) res.leaks.set(key, `${who}: error text ${String(e.message).slice(0, 160)}`);

@@ -59,3 +59,18 @@ describe("personNameFor with no viewer", () => {
     expect(Object.keys(FULL_ADDRESS_SITES).filter((f) => !using.includes(f))).toEqual([]);
   });
 });
+
+// Text that leaves the team names a person by a chosen name or a GitHub login only.
+const LEAVES_THE_TEAM: Array<[string, string]> = [
+  ["slackSync.ts", "let name = publicPersonName(author)"],
+  ["teams.ts", "inviter_name: publicPersonName(inviter)"],
+  ["changeApprovals.ts", "return publicPersonName(u)"],
+  ["lib/changeApprovalCards.ts", "(publicPersonName(u) ??"],
+];
+describe("text that leaves the team", () => {
+  for (const [file, line] of LEAVES_THE_TEAM) {
+    test(`${file} names a person with publicPersonName`, () => {
+      expect(readFileSync(join(ROOT, file), "utf8")).toContain(line);
+    });
+  }
+});

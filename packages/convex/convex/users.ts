@@ -116,6 +116,7 @@ async function getCurrentUserRow(ctx: QueryCtx, userId: Id<"users">) {
     push_token: _pushToken,
     voip_push_token: _voipPushToken,
     email_unsub_token: _unsubToken,
+    hidden_name: _hiddenName,
     ...rest
   } = user;
   // What the token may do, so a screen can offer the connect step without
@@ -240,7 +241,8 @@ export const updateProfile = mutation({
     if (args.name !== undefined && refusesName((await ctx.db.get(userId)) as any, args.name)) {
       throw new Error("While your email is hidden, your name cannot be your address or the part before its @");
     }
-    if (args.name !== undefined) updateData.name = args.name;
+    // A name they choose while hidden is theirs to keep: nothing is put back over it when hiding goes off.
+    if (args.name !== undefined) { updateData.name = args.name; updateData.hidden_name = undefined; }
     if (args.bio !== undefined) updateData.bio = args.bio;
     if (args.title !== undefined) updateData.title = args.title;
     if (args.status !== undefined) updateData.status = args.status;
@@ -1364,9 +1366,12 @@ export const updatePrivacySettings = mutation({
     if (args.encryption_master_key !== undefined) {
       updateData.encryption_master_key = args.encryption_master_key;
     }
+    const before = (await ctx.db.get(userId))?.name ?? null;
     await ctx.db.patch(userId, updateData);
-    // Turning hiding on replaces a name that spells an address; the answer carries the name now stored.
-    return { name: await settleName(ctx, userId) };
+    // Turning hiding on replaces a name that spells an address, and turning it off puts the kept name back: the answer carries
+    // the name now stored, and whether the setting changed it.
+    const name = await settleName(ctx, userId);
+    return { name, name_changed: name !== before };
   },
 });
 

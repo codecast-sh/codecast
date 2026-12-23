@@ -25,8 +25,8 @@ async function person(over: Record<string, unknown> = {}) {
 describe("the rule", () => {
   test("an address, another of theirs, the part before the @ and a trivial spelling of one spell an address, a name does not", () => {
     const p = { email: ME, alternate_emails: [ALT] };
-    for (const n of [ME, ALT, "someone@else.dev", "@mia", "mia.cole", "Mia.Cole", " m.cole ", "pool-mia.cole", "pool-mia.cole-2"]) expect(spellsAddress(p, n)).toBe(true);
-    for (const n of ["Mia Cole", "Mia", "mia.col", undefined, "", "  "]) expect(spellsAddress(p, n)).toBe(false);
+    for (const n of [ME, ALT, "someone@else.dev", "mia.cole", "Mia.Cole", " m.cole ", "pool-mia.cole", "pool-mia.cole-2"]) expect(spellsAddress(p, n)).toBe(true);
+    for (const n of ["Mia Cole", "Mia", "mia.col", "@mia", "Mia @ Acme", undefined, "", "  "]) expect(spellsAddress(p, n)).toBe(false);
   });
 
   test("the part before a +, a spelling with an apostrophe or an accent, zero-width characters and edge punctuation spell an address, a name with a space does not", () => {
@@ -97,21 +97,21 @@ describe("turning the setting on replaces a name that spells an address, and the
       for (const [extra, expected] of [[{ github_username: "miac", username: "mia-c" }, "miac"], [{ username: "mia-c" }, "mia-c"], [{ github_username: "mia.cole" }, NEUTRAL_TEAMMATE], [{}, NEUTRAL_TEAMMATE]] as const) {
         const p = await person({ name, ...extra });
         const answer = await p.me.mutation(api.users.updatePrivacySettings, { hide_email: true });
-        expect(answer).toEqual({ name: expected });
+        expect(answer).toMatchObject({ name: expected });
         expect((await p.read()).name).toBe(expected);
       }
     });
   }
 
-  test("a name that is a name stays, and turning the setting off restores nothing", async () => {
+  test("a name that is a name stays, and turning the setting off puts back the one hiding replaced", async () => {
     const p = await person({ name: "Mia Cole", github_username: "miac" });
-    expect(await p.me.mutation(api.users.updatePrivacySettings, { hide_email: true })).toEqual({ name: "Mia Cole" });
+    expect(await p.me.mutation(api.users.updatePrivacySettings, { hide_email: true })).toMatchObject({ name: "Mia Cole" });
     await p.me.mutation(api.users.updatePrivacySettings, { hide_email: false });
     expect((await p.read()).name).toBe("Mia Cole");
     const q = await person({ name: ME, github_username: "miac" });
     await q.me.mutation(api.users.updatePrivacySettings, { hide_email: true });
     await q.me.mutation(api.users.updatePrivacySettings, { hide_email: false });
-    expect((await q.read()).name).toBe("miac");
+    expect((await q.read()).name).toBe(ME);
   });
 
   test("a person who shows their address keeps the name the account has, and a nameless one stays nameless", async () => {
@@ -120,7 +120,7 @@ describe("turning the setting on replaces a name that spells an address, and the
     expect((await p.read()).name).toBe(ME);
     expect(await p.t.run((ctx: any) => settleName(ctx, p.id))).toBe(ME);
     const n = await person();
-    expect(await n.me.mutation(api.users.updatePrivacySettings, { hide_email: true })).toEqual({ name: null });
+    expect(await n.me.mutation(api.users.updatePrivacySettings, { hide_email: true })).toMatchObject({ name: null });
     expect((await n.read()).name).toBeUndefined();
   });
 
