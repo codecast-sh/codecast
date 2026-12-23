@@ -132,19 +132,31 @@ const SHIPPED_BY = "codecast";
 /** What stands for a repository in the name of a published flow listed beside a repository's own (`tidy@published`). */
 const PUBLISHED_BY = "published";
 
-/** A published flow as a workspace's pool lists it. A repository's own of its name takes the plain one, so while others of
- *  the workspace's `repositories` run the published flow it stays beside it as `<name>@published`; null once none do. A
- *  published row of a shipped flow's name is no flow of its own there: those repositories run the shipped one. */
-export function besideOwn(pool: ReadonlyArray<Pick<AppFlow, "slug" | "runs_as" | "repository">>, repositories: ReadonlyArray<string>, flow: AppFlow): AppFlow | null {
-  const owners = new Set(pool.filter((f) => f.repository && flowRunSlug(f) === flow.slug).map((f) => f.repository!));
-  if (!owners.size) return flow;
-  const runs_in = repositories.filter((r) => !owners.has(r));
-  if (!runs_in.length || SHIPPED_FLOWS.some((s) => s.slug === flow.slug)) return null;
-  return asPublished(flow, runs_in);
-}
+/** Whether a published row holds the same graph as a listed flow of its name: an older copy under the name is not it. A
+ *  station's words count where both hold them (the shipped snapshot has none). */
+export const drawsSame = (row: Pick<PushedFlowRow, "nodes" | "edges">, flow: Pick<AppFlow, "nodes" | "edges">): boolean => {
+  const drawn = (g: { nodes: ReadonlyArray<{ id: string; label?: string }>; edges: ReadonlyArray<{ from: string; to: string; condition?: string }> }) =>
+    JSON.stringify([g.nodes.map((n) => [n.id, n.label ?? ""]), g.edges.map((e) => [e.from, e.to, e.condition ?? ""])]);
+  if (drawn(row) !== drawn(flow)) return false;
+  const words = (n: unknown, k: "prompt" | "script") => (n as Record<string, string | undefined>)[k];
+  return row.nodes.every((n, i) => (["prompt", "script"] as const).every((k) => { const a = words(n, k), b = words(flow.nodes[i], k); return a === undefined || b === undefined || a === b; }));
+};
 
-/** A published flow under the name it has beside a repository's own; `runs_in`: the repositories whose runs it is. */
-export const asPublished = (flow: AppFlow, runs_in: ReadonlyArray<string> = []): AppFlow => ({ ...flow, slug: `${flow.slug}@${PUBLISHED_BY}`, runs_as: flow.slug, runs_in });
+/** A published flow as a workspace's pool lists it. A repository's own of its name takes the plain one, and the published
+ *  one stays beside it as `<name>@published` while another of the workspace's `repositories` runs it, or any flow listed
+ *  under the name is another graph: a line, a teammate's daemon and Make live run the published graph. Null when they are
+ *  all this one, whose rows then say it. A published row of a shipped flow's name is no flow of its own there, since those
+ *  repositories run the shipped one, unless it is the `live` flow. `row`: its row,
+ *  whose stations still hold their words. `runs_in`: the repositories whose runs it is. */
+export function besideOwn(pool: ReadonlyArray<Pick<AppFlow, "slug" | "runs_as" | "repository" | "nodes" | "edges">>, repositories: ReadonlyArray<string>, flow: AppFlow, row: Pick<PushedFlowRow, "nodes" | "edges">, live = false): AppFlow | null {
+  const named = pool.filter((f) => flowRunSlug(f) === flow.slug);
+  const owners = new Set(named.flatMap((f) => (f.repository ? [f.repository] : [])));
+  if (!owners.size) return flow;
+  const shipped = SHIPPED_FLOWS.some((s) => s.slug === flow.slug);
+  const runs_in = shipped ? [] : repositories.filter((r) => !owners.has(r));
+  if ((shipped && !live) || (!runs_in.length && named.every((f) => drawsSame(row, f)))) return null;
+  return { ...flow, slug: `${flow.slug}@${PUBLISHED_BY}`, runs_as: flow.slug, runs_in };
+}
 
 /** A flow with the segments it runs under the pool's names for them: where a repository's own took a segment's plain name
  *  and this flow runs another, that one stands beside it (`check@codecast`, `check@published`). */
@@ -237,7 +249,7 @@ function buildPool(pushed: ReadonlyArray<PushedFlowRow>, repo: ReadonlyArray<Own
   // and never under a name the library retired: a run of it left a row behind, which nothing shadows any more.
   const joins = pushed.filter((r) => !taken.has(r.slug) && !retiredFlowLine(r.slug) && r.nodes.length && publishableFlowSource(r.source));
   const pushedFlows = joins.filter((r, i) => joins.findIndex((x) => x.slug === r.slug) === i).flatMap((r) => {
-    const flow = besideOwn(local, repositories, pushedFlow(r));
+    const flow = besideOwn(local, repositories, pushedFlow(r), r);
     return flow ? [{ flow, saysTakes: !!flowRunAttr(r.source, "takes") }] : [];
   });
   const all: AppFlow[] = [...local, ...pushedFlows.map((p) => p.flow)];
@@ -312,11 +324,12 @@ export const flowBaseName = (f: Pick<AppFlow, "base">): string | null => f.base?
 
 /** The flow a run ran, from its workflow name or slug: where repositories have their own flow of that name, its
  *  repository's, else the shipped one where that repository runs it. A run of a repository whose own flow the pool lacks ran none of these; one that does not say its
- *  repository (from before runs did) reads as the first's. A role's line runs the published flow it names, whatever the
- *  repository keeps under that name. */
-export function flowOfRun(pool: ReadonlyArray<AppFlow>, run: { workflow_slug?: string | null; workflow_name?: string | null; repository?: string | null; workflow_id?: string | null; org_role_id?: string | null }): AppFlow | null {
-  const line = run.org_role_id && run.workflow_id ? pool.find((f) => !f.repository && f.workflowId === run.workflow_id) : null;
-  if (line) return line;
+ *  repository (from before runs did) reads as the first's. A role's line, and a run that records
+ *  library versions (`flow_versions`), ran the published flow, whatever the repository keeps under that name. */
+export function flowOfRun(pool: ReadonlyArray<AppFlow>, run: { workflow_slug?: string | null; workflow_name?: string | null; repository?: string | null; workflow_id?: string | null; org_role_id?: string | null; flow_versions?: ReadonlyArray<unknown> | null }): AppFlow | null {
+  // A foreground run records the versions of the library flow it names too, so its own page draws those: it is filed with them.
+  const published = (run.org_role_id || run.flow_versions?.length) && run.workflow_id ? pool.find((f) => !f.repository && f.workflowId === run.workflow_id) : null;
+  if (published) return published;
   const named = flowNamedByRun(pool, run);
   if (!named?.repository || !run.repository || named.repository === run.repository) return named;
   return pool.find((f) => f.repository === run.repository && flowRunSlug(f) === flowRunSlug(named)) ?? pool.find((f) => f.runs_in?.includes(run.repository!) && flowRunSlug(f) === flowRunSlug(named)) ?? null;
