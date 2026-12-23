@@ -119,6 +119,13 @@ export function publicPersonName(u: PersonRow): string | null {
   return u?.name?.trim() || u?.github_username || null;
 }
 
+/** The name somebody outside the team sees for a person, or null when they have shown none: a name they chose (never one that
+ *  is an address), then their GitHub username. The one copy: personLabel and sendAttribution re-export it. */
+export function publicPersonName(u: PersonRow): string | null {
+  const name = u?.name?.trim();
+  return (name && !ADDRESS.test(name) ? name : null) || u?.github_username || null;
+}
+
 /** What a page showed before the setting existed (`before`) for a person who hides nothing: their name, or a part of their
  *  address when this reader may read it. Else the name the namer gives. */
 export async function beforeOrNamed(namer: Namer, person: PersonRow, before: string | null | undefined): Promise<string> {

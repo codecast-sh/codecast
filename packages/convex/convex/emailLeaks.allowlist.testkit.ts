@@ -412,7 +412,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["teamDiscovery.ts:teamsForMyDomain", match(1)],
   ["teamHosts.ts:accountGitIdentity", other(1, "the git identity a member commits under on a team machine: the person's own address when they show it, a no-reply address, or the setup's fallback address without a GitHub login, for one who hides it")],
   ["teamHosts.ts:listTeamHostsFor", split(other(3, "the Claude login on a machine's fleet row: a flag for everyone, the address only to its own person and, for a pooled copy whose sharer hides the login, as their name"), named(1))],
-  ["teamHosts.ts:memberGitIdentity", self(1)],
+  ["teamHosts.ts:memberGitIdentity", split(self(1), other(2, "the noreply address hiding writes, built from the GitHub login and never from the person's address"))],
   ["teamHosts.ts:performJoinTeamHost", other(1, "the part before the @ names the Linux user for a person who shows their address, never for one who hides it")],
   ["teamHosts.ts:poolAccountsOf", account(1)],
   ["teamHosts.ts:poolExpected", account(2)],

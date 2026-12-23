@@ -29,8 +29,7 @@ import { DEFAULT_TEAM_FEATURES, teamFeatureEnabled } from "@codecast/shared/cont
 import { readLocalViewRevision } from "./localFirstCommands";
 import { bumpWindow } from "./ipRateLimit";
 import { emailProven, workDomain } from "./lib/workDomain";
-import { publicPersonName } from "./lib/personLabel";
-import { emailFor, emailHidden, personNameFor, rosterViewer } from "./lib/personNaming";
+import { emailFor, emailHidden, personNameFor, publicPersonName, rosterViewer } from "./lib/personNaming";
 import { TEAM_RECORDINGS_PURGE_GRACE_MS } from "./lib/r2";
 import { checkSeat, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
 import {
