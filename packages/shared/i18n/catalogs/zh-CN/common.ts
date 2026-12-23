@@ -69,4 +69,21 @@ export const commonZhCN: Record<string, string> = {
   "Something went wrong": "出错了",
   "No results": "无结果",
   "No matches": "无匹配项",
+
+  // Spreadsheet preview
+  "Loading…": "加载中…",
+  "Empty sheet": "空工作表",
+  "Too large to preview": "文件过大，无法预览",
+  "Too large to preview (over {size})": "文件过大（超过 {size}），无法预览",
+  "Can't read this file": "无法读取此文件",
+  "Couldn't load this file": "无法加载此文件",
+  "This workbook is password protected": "此工作簿受密码保护",
+  "Showing {shown} of {total} rows": "显示 {total} 行中的 {shown} 行",
+  "Showing {shown} of {total} columns": "显示 {total} 列中的 {shown} 列",
+  "{count, plural, one {# more sheet not shown} other {# more sheets not shown}}": "{count, plural, other {另有 # 个工作表未显示}}",
+  "{count, plural, one {# formula has no saved result} other {# formulas have no saved results}}": "{count, plural, other {# 个公式没有已保存的结果}}",
+  "Took too long to open": "打开超时",
+  "Couldn't download. Try again": "无法下载，请重试",
+  "Download": "下载",
+  "Save {name}": "保存 {name}",
 };
