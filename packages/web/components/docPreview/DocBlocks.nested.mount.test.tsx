@@ -5,6 +5,7 @@
 import { afterAll, afterEach, beforeAll, expect, mock, setDefaultTimeout, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import type { Block, Cell, DocPreviewData, Para } from "./model";
+import { FIXED_TABLE_WEIGHT } from "./layout";
 import { FRAME_UNITS } from "./pace";
 
 let React: typeof import("react");
@@ -45,7 +46,6 @@ afterEach(() => {
 const lines = (n: number): Para => ({ k: "p", runs: [{ k: "t", text: "x\n".repeat(n) }] });
 const cell = (...blocks: Block[]): Cell => ({ blocks });
 const table = (...rows: Cell[][]): Block => ({ k: "table", rows: rows.map((cells) => ({ cells })) });
-const PIECE_CHARS = 2 * 400;
 /** What a frame is given at most (the pacer lets several pieces through to it, and React may commit them together): a line is two characters. */
 const FRAME_CHARS = 2 * FRAME_UNITS;
 
@@ -87,7 +87,7 @@ test("a table in a cell in a table draws about one piece in its first commit, an
   data = { blocks: [outer], notes: [], images: [], cut: false };
   const drawn = await drawAll();
   expect(drawn.total).toBeGreaterThanOrEqual(16 * 390 * 2);
-  expect(drawn.first).toBeLessThanOrEqual(2 * PIECE_CHARS);
+  expect(drawn.first).toBeLessThanOrEqual(FRAME_CHARS);
   expect(drawn.widest).toBeLessThanOrEqual(FRAME_CHARS);
 });
 
@@ -155,4 +155,114 @@ test("a note that holds a lot draws a piece at a time", async () => {
   const drawn = await drawAll();
   expect(drawn.total).toBeGreaterThanOrEqual(120 * 40 * 2);
   expect(drawn.widest).toBeLessThanOrEqual(FRAME_CHARS);
+});
+
+const para = (text: string): Block => ({ k: "p", runs: [{ k: "t", text }] });
+const watchOrder = (host: HTMLElement, check: (text: string) => void) => {
+  const watch = new dom.window.MutationObserver(() => check(host.textContent!));
+  watch.observe(host, { childList: true, subtree: true, characterData: true });
+  return () => watch.disconnect();
+};
+async function settleDown(host: HTMLElement) {
+  for (let quiet = 0; quiet < 12; ) {
+    const before = host.textContent!.length;
+    await wait(5);
+    quiet = host.textContent!.length === before ? quiet + 1 : 0;
+  }
+}
+function mount(node: React.ReactElement): HTMLElement {
+  document.body.innerHTML = "<div id='root'></div>";
+  const host = document.getElementById("root")!;
+  root = createRoot(host);
+  act(() => root!.render(node));
+  return host;
+}
+const preview = () => <DocPreview url="https://x/doc.docx" name="doc.docx" />;
+
+test("a document whose only heavy block is a plain paragraph still shows its notes", async () => {
+  data = { blocks: [para("x\n".repeat(1_000))], notes: [{ n: 1, blocks: [para("the note")] }], images: [], cut: false };
+  const host = mount(preview());
+  await settleDown(host);
+  expect(host.querySelector(".dp-notes")).not.toBeNull();
+});
+
+test("the cells of one row that together fit a frame are all drawn in the first commit", async () => {
+  const col = () => cell(...Array.from({ length: 25 }, (_, i) => para(`Paragraph ${i} of a layout cell with a sentence of ordinary text in it, long enough to be several words wide.`)));
+  data = { blocks: [table([col(), col()])], notes: [], images: [], cut: false };
+  const host = mount(preview());
+  const cells = [...host.querySelectorAll("td")];
+  expect(cells.length).toBe(2);
+  expect(cells.every((c) => c.querySelectorAll("p").length === 25)).toBe(true);
+});
+
+test("nothing is on screen below a table while a row of it is still to come", async () => {
+  const row = () => Array.from({ length: 4 }, () => cell(lines(100)));
+  const full = 30 * 4 * 100 * 2;
+  data = { blocks: [table(...Array.from({ length: 30 }, row)), para("after one"), para("x\n".repeat(900)), para("after two")], notes: [], images: [], cut: false };
+  const host = mount(preview());
+  let seenTable = 0;
+  let early = 0;
+  const stop = watchOrder(host, (text) => {
+    if (text.includes("after one")) {
+      seenTable = Math.max(seenTable, text.split("after one")[0].length);
+      if (text.split("after one")[0].length < full) early++;
+    }
+  });
+  await settleDown(host);
+  stop();
+  expect(host.textContent).toContain("after two");
+  expect(seenTable).toBe(full);
+  expect(early).toBe(0);
+});
+
+test("nothing is on screen after a list item while a sublist of it is still to come", async () => {
+  const sub = { k: "p", list: { ordered: false, level: 1, label: "-" }, runs: [{ k: "t", text: "x\n".repeat(40) }] } as Para;
+  const item = (text: string, level = 0) => ({ k: "p", list: { ordered: false, level, label: "-" }, runs: [{ k: "t", text }] }) as Para;
+  data = { blocks: [item("top"), ...Array.from({ length: 120 }, () => sub), item("the next item")], notes: [], images: [], cut: false };
+  const host = mount(preview());
+  let early = 0;
+  const stop = watchOrder(host, (text) => {
+    if (text.includes("the next item") && text.split("the next item")[0].length < 3 + 120 * 40 * 2 + 120 * 1) early++;
+  });
+  await settleDown(host);
+  stop();
+  expect(host.textContent).toContain("the next item");
+  expect(early).toBe(0);
+});
+
+test("a document that is unmounted half drawn leaves nothing behind, and one drawn beside it, or in StrictMode, still finishes with its notes", async () => {
+  const heavy = table(...Array.from({ length: 12 }, () => Array.from({ length: 4 }, () => cell(lines(100)))));
+  data = { blocks: [heavy, para("end of body")], notes: [{ n: 1, blocks: [para("the note")] }], images: [], cut: false };
+  const first = mount(preview());
+  await wait(2);
+  act(() => root!.unmount());
+  root = null;
+  expect(first.textContent).toBe("");
+  const host = mount(<React.StrictMode>{preview()}</React.StrictMode>);
+  const second = document.createElement("div");
+  document.body.appendChild(second);
+  const other = createRoot(second);
+  act(() => other.render(preview()));
+  await settleDown(host);
+  await settleDown(second);
+  for (const h of [host, second]) {
+    expect(h.textContent).toContain("end of body");
+    expect(h.querySelector(".dp-notes")).not.toBeNull();
+    expect(h.textContent!.split("the note")[0].length).toBeGreaterThanOrEqual(12 * 4 * 100 * 2);
+  }
+  act(() => other.unmount());
+});
+
+test("a table of the weight where automatic columns get too slow has equal fixed ones, and a smaller one keeps its own", async () => {
+  const rowsFor = (n: number) => Array.from({ length: n }, () => [cell(lines(60)), cell(lines(60)), cell(lines(60))]);
+  const rows = Math.ceil(FIXED_TABLE_WEIGHT / (3 * 63)) + 20;
+  data = { blocks: [table(...rowsFor(rows))], notes: [], images: [], cut: false };
+  let host = mount(preview());
+  expect(host.querySelector("table")!.classList.contains("dp-fixed")).toBe(true);
+  expect(host.querySelectorAll("colgroup col").length).toBe(3);
+  act(() => root!.unmount());
+  data = { blocks: [table(...rowsFor(20))], notes: [], images: [], cut: false };
+  host = mount(preview());
+  expect(host.querySelector("table")!.classList.contains("dp-fixed")).toBe(false);
+  expect(host.querySelector("colgroup")).toBeNull();
 });

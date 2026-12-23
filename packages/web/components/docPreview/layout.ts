@@ -76,22 +76,40 @@ export const PIECE = 400;
 /** Where what a unit holds starts: all at once ("whole"), its first piece at once ("first"), or from nothing ("zero"). See DocBlocks. */
 export type Start = "first" | "whole" | "zero";
 
-/** Where each of `weights` starts when they are drawn together in one commit, after `base` units already are. */
-export function startsFor(base: number, weights: readonly number[]): Start[] {
+/**
+ * Where each of `weights` starts when they are drawn together in one commit, after `base` units already are, within `budget`
+ * units (a piece for one thing in a unit, a frame for the parts that sit side by side, as the cells of a row do).
+ */
+export function startsFor(base: number, weights: readonly number[], budget = PIECE): Start[] {
   let used = base;
   return weights.map((w) => {
-    if (used + w <= PIECE) {
+    if (used + w <= budget) {
       used += w;
       return "whole";
     }
     // A heavy part takes the commit if at least half of it is still free, and any later part waits for the pacer.
-    if (used * 2 <= PIECE) {
-      used = PIECE;
+    if (used * 2 <= budget) {
+      used = budget;
       return "first";
     }
     return "zero";
   });
 }
+
+/**
+ * Units a table weighs from which its columns are laid out at fixed widths. A table that grows is laid out again whole for each
+ * frame in automatic layout, which measures every cell of every row. Measured in Chromium with 16 cells of 26 lines in each
+ * row, the longest task was 46 ms at 53,000 units (100 rows), 76 ms at 212,000, 147 ms at 423,000 and 273 ms at 794,000, and
+ * the last took 67 s to draw, where equal fixed columns in the width of the frame took 47 ms and 7 s at 423,000. A table of 3,000 rows of six sentences weighs 129,000 and
+ * draws in 3 s with tasks of 45 ms, so what counts is lines and not cells: the line is under 250,000, where the columns keep
+ * fitting their text and a task stays under about 100 ms.
+ */
+export const FIXED_TABLE_WEIGHT = 250_000;
+
+/** What drawing a table's rows costs, and how many columns the widest row has. */
+export const tableWeight = (rows: ReadonlyArray<Extract<Block, { k: "table" }>["rows"][number]>): number => rows.reduce((n, row) => n + rowWeight(row), 0);
+export const columnsOf = (rows: ReadonlyArray<Extract<Block, { k: "table" }>["rows"][number]>): number =>
+  rows.reduce((m, row) => Math.max(m, row.cells.reduce((n, cell) => n + (cell.span ?? 1), 0)), 0);
 
 /** What drawing a block costs, in units a piece of the drawing is capped by. */
 export function weightOf(block: Block): number {

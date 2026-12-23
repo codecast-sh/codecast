@@ -36,6 +36,9 @@ h5.dp-h, h6.dp-h { color: var(--sol-text-muted); }
 .dp-table:focus-visible { box-shadow: 0 0 0 1px var(--sol-blue); }
 .dp-table table { border-collapse: collapse; min-width: 100%; font-size: 0.93em; line-height: 1.5; }
 .dp-table th, .dp-table td { padding: 6px 10px; vertical-align: top; text-align: start; border: 1px solid var(--dp-line); min-width: 4.5em; }
+/* A table too long for automatic columns has equal ones in the width of its frame. A minimum width that makes it scroll sideways (min-width, a width in em, widths on the columns) took 3 times as long to draw as this. */
+.dp-table table.dp-fixed { table-layout: fixed; width: 100%; }
+.dp-table table.dp-fixed th, .dp-table table.dp-fixed td { min-width: 0; overflow-wrap: anywhere; }
 .dp-table th { background: var(--dp-head); font-weight: 600; }
 .dp-table td > :last-child, .dp-table th > :last-child { margin-bottom: 0; }
 .dp-table tr:first-child > * { border-top: 0; }
