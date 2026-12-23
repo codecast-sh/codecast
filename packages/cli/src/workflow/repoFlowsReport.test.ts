@@ -131,7 +131,7 @@ describe("the default branch's flows", () => {
     expect(repoFlowsReport(root, REMOTE)!.flows[0].nodes.some((n) => n.id === "pr")).toBe(true);
     const sent: any[] = [];
     expect(await reportDefaultBranchFlows(root, async (r) => { sent.push(r); return true; }, path.join(root, "cache"))).toBe("sent");
-    expect(sent[0]).toMatchObject({ repository: "acme-ai/acme-mobile", committed_at: Date.parse("2026-12-21T00:00:00Z") });
+    expect(sent[0]).toMatchObject({ repository: "acme-ai/acme-mobile", committed_at: Date.parse("2026-12-21T00:00:00Z"), position: expect.any(Number) });
     const change = sent[0].flows.find((f: any) => f.slug === "change");
     expect(change.nodes.map((n: any) => n.id)).not.toContain("pr");
     expect(change.nodes.find((n: any) => n.id === "drive__drive")).toMatchObject({ label: "Drive the landing", prompt: "Push the change.\nThen land it.\n" });

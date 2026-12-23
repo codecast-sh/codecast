@@ -99,6 +99,13 @@ export function variantChange(base: Pick<LibraryRow, "nodes" | "serves">, varian
   };
 }
 
+/** Whether a published row holds the same graph as a repository's own flow: an older copy under its name is not it. */
+const drawsSame = (row: Pick<LibraryRow, "nodes" | "edges">, flow: AppFlow): boolean => {
+  const drawn = (g: { nodes: ReadonlyArray<{ id: string; label?: string }>; edges: ReadonlyArray<{ from: string; to: string; condition?: string }> }) =>
+    JSON.stringify([g.nodes.map((n) => [n.id, n.label ?? ""]), g.edges.map((e) => [e.from, e.to, e.condition ?? ""])]);
+  return drawn(row) === drawn(flow);
+};
+
 /** Whether a change has anything to show. */
 export const changesAnything = (c: VariantChange | null): boolean => !!c && (c.added.length + c.removed.length + c.changed.length > 0 || !!c.serves);
 
@@ -120,7 +127,8 @@ export function flowLibrary(pool: ReadonlyArray<AppFlow>, rows: ReadonlyArray<Li
     const f = pushedFlow(r);
     return { ...f, kind: "line", label: r.label?.trim() || f.label };
   };
-  if (spineRow) flows.set(spineRow.slug, asFlow(spineRow));
+  // A repository's own flow of the live flow's name keeps its place: it is what that name runs there.
+  if (spineRow && !flows.get(spineRow.slug)?.repository) flows.set(spineRow.slug, asFlow(spineRow));
   // Rows that extend a flow in the library join it, and their own variants after them.
   for (let grew = true; grew;) {
     grew = false;
@@ -138,7 +146,7 @@ export function flowLibrary(pool: ReadonlyArray<AppFlow>, rows: ReadonlyArray<Li
     const base = own ? flow.base ?? null : row ? flowBaseOf(row) : null;
     const baseRow = base ? rowOf.get(base) : undefined;
     const inTree = !!base && flows.has(base) && base !== slug;
-    entries.set(slug, { flow, base: inTree ? base : null, spine: slug === spineSlug, change: !own && inTree && row && baseRow ? variantChange(baseRow, row) : null, variants: [], live_id: flow.workflowId ?? (own && !flow.runs_as ? row?._id ?? null : null) });
+    entries.set(slug, { flow, base: inTree ? base : null, spine: slug === spineSlug, change: !own && inTree && row && baseRow ? variantChange(baseRow, row) : null, variants: [], live_id: flow.workflowId ?? (own && !flow.runs_as && row && drawsSame(row, flow) ? row._id : null) });
   }
   const byName = (a: LibraryEntry, b: LibraryEntry) => a.flow.label.localeCompare(b.flow.label);
   for (const e of entries.values()) if (e.base) entries.get(e.base)!.variants.push(e);
