@@ -253,6 +253,7 @@ describe("claude's first-run screens", () => {
     expect(r.stdout).toContain("claude-first-run=ok");
     const state = JSON.parse(fs.readFileSync(path.join(home, ".claude.json"), "utf-8"));
     expect(state.hasCompletedOnboarding).toBe(true);
+    expect(state.hasSeenAutoDefaultNudge).toBe(true);
     expect(state.theme).toBe("dark");
     expect(state.projects[home].hasTrustDialogAccepted).toBe(true);
     const settings = JSON.parse(fs.readFileSync(path.join(home, ".claude", "settings.json"), "utf-8"));
