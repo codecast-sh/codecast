@@ -15,6 +15,7 @@ const SHARED_HEAVY = [
   "components/filePreview/PreviewStates.tsx",
   "components/filePreview/failureOf.ts",
   "components/filePreview/unescape.ts",
+  "components/filePreview/pace.ts",
   "components/sheets/xlsxZip.ts",
 ];
 

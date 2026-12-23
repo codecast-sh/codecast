@@ -4,7 +4,7 @@
 // of a frame are held to an amount of drawing, and the rest wait in line for the frame to be made.
 // One line serves every long list on the page (the document, a table, a cell, the notes), because they share frames.
 
-/** Units of drawing (see layout.weightOf) a frame may be given: a few ordinary pieces, or one heavy one. */
+/** Units of drawing (see docPreview/layout.weightOf, which the document sizes its pieces by) a frame may be given: a few ordinary pieces, or one heavy one. */
 export const FRAME_UNITS = 2_000;
 
 type Waiter = { weight: number; run: () => void; timer?: ReturnType<typeof setTimeout> };

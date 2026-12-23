@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, expect, mock, setDefaultTimeout, test }
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import type { Block, Cell, DocPreviewData, Para } from "./model";
 import { FIXED_TABLE_WEIGHT } from "./layout";
-import { FRAME_UNITS } from "./pace";
+import { FRAME_UNITS } from "../filePreview/pace";
 
 let React: typeof import("react");
 let act: typeof import("react").act;
