@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fitViewport, needsRefit, type ViewportEngine } from "./viewportFit.js";
+import { fitViewport, needsRefit, zoomedViewport, type ViewportEngine } from "./viewportFit.js";
 
 /** A page as Chrome lays it out: the viewport divided by the site's zoom. */
 function page(zoom: number) {
@@ -13,24 +13,32 @@ function page(zoom: number) {
     },
     read: () => [Math.round(view.width / state.zoom), view.scale * state.zoom],
   };
-  const seen = () => [Math.round(view.width / state.zoom), Math.round(view.height / state.zoom), Number((view.scale * state.zoom).toFixed(3))];
+  // Unrounded, as media queries see it; innerWidth is this rounded.
+  const seen = () => [view.width / state.zoom, view.height / state.zoom, view.scale * state.zoom] as const;
   return { state, engine, seen };
 }
 
 describe("fitViewport", () => {
-  for (const zoom of [0.5, 0.67, 0.8, 0.9, 1.1, 1.25, 1.5, 1.75, 2]) {
-    test(`the page gets the size asked for at ${Math.round(zoom * 100)}% zoom`, () => {
-      for (const [width, height] of [[1440, 900], [390, 844], [320, 568]] as const) {
+  for (const zoom of [0.25, 0.5, 0.67, 0.75, 0.8, 0.9, 1.1, 1.25, 1.5, 1.75, 2]) {
+    test(`at ${Math.round(zoom * 100)}% zoom the page is never under the asked size, and under a pixel of the engine's over`, () => {
+      for (const [width, height] of [[1440, 900], [1024, 768], [768, 1024], [390, 844], [320, 568]] as const) {
         const p = page(zoom);
         expect(fitViewport({ width, height }, p.engine)).toBeNull();
-        const [w, h, ratio] = p.seen() as [number, number, number];
-        const off = zoom < 1 ? 1 : 0;
-        expect(Math.abs(w - width)).toBeLessThanOrEqual(off);
-        expect(Math.abs(h - height)).toBeLessThanOrEqual(off);
-        expect(ratio).toBe(1);
+        const [w, h, ratio] = p.seen();
+        // `min-width: <asked>` is on. Chrome lays out in 1/64 px.
+        for (const [got, asked] of [[w, width], [h, height]] as const) {
+          expect(got).toBeGreaterThan(asked - 1 / 64);
+          expect(got).toBeLessThan(asked + 1 / zoom);
+        }
+        expect(ratio).toBeCloseTo(1, 6);
+        expect(needsRefit({ width, height }, p.engine.read())).toBe(false);
       }
     });
   }
+
+  test("floating point adds no pixel", () => {
+    expect(zoomedViewport({ width: 390, height: 1440 }, 1.1)).toMatchObject({ width: 429, height: 1584 });
+  });
 
   test("a site at 100% is sized once", () => {
     const p = page(1);
@@ -48,14 +56,14 @@ describe("needsRefit", () => {
   const size = { width: 1440, height: 900 };
 
   test("moving to a site with another zoom, either way", () => {
-    for (const [from, to] of [[1, 1.25], [1.25, 1], [1.1, 0.67]] as const) {
+    for (const [from, to] of [[1, 1.25], [1.25, 1], [1.1, 0.67], [0.25, 1]] as const) {
       const p = page(from);
       fitViewport(size, p.engine);
       expect(needsRefit(size, p.engine.read())).toBe(false);
       p.state.zoom = to;
       expect(needsRefit(size, p.engine.read())).toBe(true);
       fitViewport(size, p.engine);
-      expect(p.seen()[0]).toBe(1440);
+      expect(needsRefit(size, p.engine.read())).toBe(false);
     }
   });
 

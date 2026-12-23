@@ -22,9 +22,13 @@ export interface ViewportEngine {
 
 /** What to ask the engine for so a page at `zoom` lays out at `size`. */
 export function zoomedViewport(size: PageSize, zoom: number): PageSize & { scale: number } {
-  // Chrome rounds the divided size to the nearest pixel, so rounding here gives
-  // back exactly the asked size at any zoom of 100% or more.
-  const px = (n: number) => Math.round(n * zoom);
+  // Up, never down: media queries read the unrounded width, and 1024 at 110%
+  // sent as 1126 is 1023.6, on the wrong side of `min-width: 1024px`. The
+  // tolerance keeps floating point (390 * 1.1 = 429.00000000000006) from
+  // adding a pixel. What stays inexact: whole pixels can leave the page up to
+  // 1/zoom px over the asked width, so innerWidth may read a pixel more and a
+  // `max-width` rule at exactly the asked width may be off.
+  const px = (n: number) => Math.ceil(n * zoom - 1e-3);
   return { width: px(size.width), height: px(size.height), scale: 1 / zoom };
 }
 
@@ -41,12 +45,14 @@ export function fitViewport(size: PageSize, engine: ViewportEngine): string | nu
 
 /**
  * After a navigation: true when the page still carries the viewport `size` was
- * fitted to, and the site it is on now has another zoom. Width times pixel
- * ratio is the asked width under any zoom while the viewport is in place, so a
- * tab that never had it (a fresh one, at its window's size) is left alone.
+ * fitted to, and the site it is on now has another zoom, which shows as a pixel
+ * ratio other than 1. Width times pixel ratio is the fitted width under any
+ * zoom while the viewport is in place, give or take the rounding (4px at 25%,
+ * Chrome's smallest zoom), so a tab that never had it (a fresh one, at its
+ * window's size) is left alone.
  */
 export function needsRefit(size: PageSize, page: [number, number] | null): boolean {
   if (!page) return false;
   const [innerWidth, ratio] = page;
-  return Math.abs(innerWidth * ratio - size.width) <= 1 + ratio && Math.abs(innerWidth - size.width) > 1;
+  return Math.abs(ratio - 1) >= 0.01 && Math.abs(innerWidth * ratio - size.width) <= 4 + ratio;
 }
