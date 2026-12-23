@@ -4,17 +4,19 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawn } from "../proc.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
-import { SWEEPING_PREFIX, SWEEP_LOCK_MAX_MS, SWEEP_RETRY_MS, TRASH_GRACE_MS, sweepLockPath, deleteInBackground, lowPriorityRemove, moveToTrash, removeAtLowPriority, sweepTrashAtLowPriority, sweepTrashDetached } from "./trash.js";
+import { SWEEPING_PREFIX, WORKTREES_DIR, SWEEP_LOCK_MAX_MS, SWEEP_RETRY_MS, TRASH_GRACE_MS, sweepLockPath, deleteInBackground, lowPriorityRemove, moveToTrash, removeAtLowPriority, sweepTrashAtLowPriority, sweepTrashDetached } from "./trash.js";
 
 let dir: string;
 let lockDir: string;
+const presetLockDir = process.env.CODECAST_TRASH_SWEEP_LOCK_DIR; // the test run's own (test-helpers/trashSweepLock.ts)
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-trash-"));
   lockDir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-trash-lock-"));
   process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = lockDir;
 });
 afterEach(() => {
-  delete process.env.CODECAST_TRASH_SWEEP_LOCK_DIR;
+  if (presetLockDir === undefined) delete process.env.CODECAST_TRASH_SWEEP_LOCK_DIR;
+  else process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = presetLockDir;
   fs.rmSync(dir, { recursive: true, force: true });
   fs.rmSync(lockDir, { recursive: true, force: true });
 });
@@ -82,7 +84,7 @@ test("the low priority sweep removes due trash in one process at idle IO priorit
     fs.rmSync(old, { recursive: true, force: true });
   });
   expect(calls).toEqual([[...lowPriorityRemove([old]).flat()]]);
-  expect(r).toEqual({ swept: [old], young: [recent] });
+  expect(r).toEqual({ swept: [old], young: [recent], waiting: [] });
   expect(lowPriorityRemove(["/t"], "linux")).toEqual(["ionice", ["-c3", "-t", "rm", "-rf", "--", "/t"]]);
   expect(lowPriorityRemove(["/t"], "darwin")).toEqual(["taskpolicy", ["-b", "rm", "-rf", "--", "/t"]]);
 });
@@ -92,7 +94,7 @@ test("without the priority tool the sweep still deletes due trash", async () => 
   const past = new Date(Date.now() - TRASH_GRACE_MS - 60_000);
   fs.utimesSync(old, past, past);
   const missing = Object.assign(new Error("spawn ionice ENOENT"), { code: "ENOENT" });
-  expect(await sweepTrashAtLowPriority(dir, async () => { throw missing; })).toEqual({ swept: [old], young: [] });
+  expect(await sweepTrashAtLowPriority(dir, async () => { throw missing; })).toEqual({ swept: [old], young: [], waiting: [] });
   expect(fs.existsSync(old)).toBe(false);
 });
 
@@ -165,7 +167,7 @@ test("the host sweep uses the platform's priority tool, and a failure other than
   age(old, TRASH_GRACE_MS + 60_000);
   for (const [platform, tool] of [["linux", "ionice"], ["darwin", "taskpolicy"]] as const) {
     const calls: string[][] = [];
-    expect(await sweepTrashAtLowPriority(dir, async (file, args) => { calls.push([file, ...args]); }, platform)).toEqual({ swept: [], young: [] });
+    expect(await sweepTrashAtLowPriority(dir, async (file, args) => { calls.push([file, ...args]); }, platform)).toEqual({ swept: [], young: [], waiting: [] });
     expect(calls).toEqual([[tool, ...lowPriorityRemove([old], platform)[1]]]);
   }
   // Deleting it here instead would run at full priority, which is what the tool is for.
@@ -183,13 +185,15 @@ test("the real low priority command deletes a tree on this machine", async () =>
 test("a background delete hands one tree to the platform's priority tool, and deletes it in this process when the tool is missing", async () => {
   for (const [platform, tool] of [["linux", "ionice"], ["darwin", "taskpolicy"]] as const) {
     const calls: string[][] = [];
-    deleteInBackground("/x/_trash-1", (file, args) => { calls.push([file, ...args]); }, platform);
+    deleteInBackground("/x/_trash-1", "/x", (file, args) => { calls.push([file, ...args]); }, platform);
     expect(calls).toEqual([[tool, ...lowPriorityRemove(["/x/_trash-1"], platform)[1]]]);
   }
   const trashed = moveToTrash(makeTree("alpha"));
-  deleteInBackground(trashed, (_f, _a, onMissing) => onMissing());
+  deleteInBackground(trashed, dir, (_f, _a, onMissing) => onMissing());
   await pollUntil(() => !fs.existsSync(trashed), "the in-process fallback deletes the tree");
 });
+
+const holderPid = (lock: string) => JSON.parse(fs.readFileSync(lock, "utf8")).pid;
 
 /** A pid that is certainly not running: a child that has already exited. */
 async function deadPid(): Promise<number> {
@@ -203,27 +207,25 @@ test("while one delete runs, another sweep on the same filesystem claims nothing
   const spawned: string[][] = [];
   // The first sweep's rm is "still running": it reports this test process's pid, which is alive.
   expect(sweepTrashDetached(dir, (_f, args) => { spawned.push(args); return process.pid; })).toHaveLength(1);
-  expect(fs.readFileSync(sweepLockPath(dir)!, "utf8")).toBe(String(process.pid));
+  expect(holderPid(sweepLockPath(dir)!)).toBe(process.pid);
 
   const second = moveToTrash(makeTree("second"));
   age(second, TRASH_GRACE_MS + 60_000);
   for (const claim of fs.readdirSync(dir).filter((n) => n.startsWith(SWEEPING_PREFIX))) age(path.join(dir, claim), SWEEP_RETRY_MS + 60_000);
   expect(sweepTrashDetached(dir, (_f, args) => { spawned.push(args); return 1; })).toEqual([]);
-  deleteInBackground(second, (_f, args) => { spawned.push(args); return 1; });
-  expect(await sweepTrashAtLowPriority(dir, async (_f, args) => { spawned.push(args); })).toEqual({ swept: [], young: expect.any(Array) });
+  expect(await sweepTrashAtLowPriority(dir, async (_f, args) => { spawned.push(args); })).toEqual({ swept: [], young: [], waiting: expect.arrayContaining([second]) });
   expect(spawned).toHaveLength(1);
   expect(fs.existsSync(second)).toBe(true);
 });
 
 test("a sweep takes over the lock of a delete that has ended, and of one stuck past the cap", async () => {
   const lock = sweepLockPath(dir)!;
-  fs.writeFileSync(lock, String(await deadPid()));
+  fs.writeFileSync(lock, JSON.stringify({ pid: await deadPid(), at: Date.now() }));
   age(moveToTrash(makeTree("a")), TRASH_GRACE_MS + 60_000);
   expect(sweepTrashDetached(dir, () => 4242)).toHaveLength(1);
-  expect(fs.readFileSync(lock, "utf8")).toBe("4242");
+  expect(holderPid(lock)).toBe(4242);
 
-  fs.writeFileSync(lock, String(process.pid));
-  age(lock, SWEEP_LOCK_MAX_MS + 60_000);
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() - SWEEP_LOCK_MAX_MS - 60_000 }));
   age(moveToTrash(makeTree("b")), TRASH_GRACE_MS + 60_000);
   expect(sweepTrashDetached(dir, () => 4343)).toHaveLength(1);
 });
@@ -237,4 +239,29 @@ test("a sweep with nothing left running hands the lock back", async () => {
   age(moveToTrash(makeTree("b")), TRASH_GRACE_MS + 60_000);
   expect((await sweepTrashAtLowPriority(dir, async (_f, args) => { for (const p of args.slice(args.indexOf("--") + 1)) fs.rmSync(p, { recursive: true, force: true }); })).swept).toHaveLength(1);
   expect(fs.existsSync(sweepLockPath(dir)!)).toBe(false);
+});
+
+test("a tree trashed while another delete runs is left where a sweep looks, or deleted at once where none would", () => {
+  const root = path.join(dir, WORKTREES_DIR);
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(sweepLockPath(dir)!, JSON.stringify({ pid: process.pid, at: Date.now() }));
+  const spawned: string[] = [];
+  const run = (_f: string, args: string[]) => { spawned.push(args.at(-1)!); };
+  const trashAt = (parent: string) => {
+    fs.mkdirSync(path.join(parent, "tree"), { recursive: true });
+    return moveToTrash(path.join(parent, "tree"));
+  };
+
+  const inRoot = trashAt(root);
+  deleteInBackground(inRoot, dir, run);
+  const beside = trashAt(path.join(dir, ".claude", "worktrees"));
+  deleteInBackground(beside, dir, run);
+  expect(spawned).toEqual([]);
+  expect(fs.readdirSync(root).sort()).toEqual([path.basename(inRoot), path.basename(beside)].sort());
+
+  const noRoot = path.join(dir, "plain-repo");
+  const lone = trashAt(path.join(noRoot, "trees"));
+  deleteInBackground(lone, noRoot, run);
+  expect(spawned).toEqual([lone]);
+  expect(fs.existsSync(path.join(noRoot, ".codecast"))).toBe(false);
 });
