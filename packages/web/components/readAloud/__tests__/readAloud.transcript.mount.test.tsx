@@ -86,11 +86,11 @@ test("scrolling the pressed row out of the drawn range does not end the read, an
   const host = dom.window.document.createElement("div");
   dom.window.document.body.append(host);
   const root = createRoot(host);
-  const view = (on: boolean) => (
+  const view = (on: boolean, shown: ConversationData = conversation) => (
     <ConvexProviderWithAuth client={client} useAuth={useAuth}>
       <MemoryRouter>
         <ReadAloudRuntime />
-        {on ? <ConversationView conversation={conversation} commits={empty} pullRequests={empty} backHref="/" hideHeader showMessageInput={false} isOwner={false} /> : null}
+        {on ? <ConversationView conversation={shown} commits={empty} pullRequests={empty} backHref="/" hideHeader showMessageInput={false} isOwner={false} /> : null}
       </MemoryRouter>
     </ConvexProviderWithAuth>
   );
@@ -116,8 +116,14 @@ test("scrolling the pressed row out of the drawn range does not end the read, an
     await settle(1500);
     expect(readAloudState()).toMatchObject({ messageId, phase: "playing" });
 
-    await act(async () => root.render(view(false)));
-    await settle(1500);
+    // The transcript says which conversation it draws, and the inbox draws the next session in the same element: the voice stops.
+    const main = host.querySelector("main[data-cc-conversation]")!;
+    expect(main.getAttribute("data-cc-conversation-id")).toBe(String(conversation._id));
+    const next: ConversationData = { ...conversation, _id: "jx7nexttranscript".padEnd(32, "0") as any, messages: conversation.messages.slice(0, 20), message_count: 20 };
+    await act(async () => root.render(view(true, next)));
+    expect(host.querySelector("main[data-cc-conversation]")).toBe(main);
+    expect(main.getAttribute("data-cc-conversation-id")).toBe(String(next._id));
+    await settle(300);
     expect(readAloudState().phase).toBe("idle");
   } finally {
     _resetReadAloudForTests();

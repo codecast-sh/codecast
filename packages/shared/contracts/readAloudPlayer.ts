@@ -17,7 +17,7 @@
 //   for every conversation, and a team the vendor may not receive from is
 //   remembered for that team's conversations only.
 
-import { speakChunks, type ReadAloudRefusal, type SpeakChunkResult } from "./readAloud";
+import { READ_ALOUD_CUT_NOTE, speakChunks, type ReadAloudRefusal, type SpeakChunkResult } from "./readAloud";
 
 export type ReadAloudPhase = "idle" | "loading" | "playing";
 
@@ -61,7 +61,24 @@ export type ReadAloudRequest = {
   text: string;
   /** What the message belongs to (its conversation): a refusal for a team is remembered for it only. */
   scope?: string;
+  /**
+   * How the stored message differs from the words this read began with, or
+   * null: "grew" (it still starts as it did: a reply that is being written) or
+   * "replaced". Asked between chunks and when the last one ends. A replaced
+   * message is not read on (its next chunk would come from other words), and a
+   * read that ended before the end of a message that grew says so.
+   */
+  drift?(): ReadAloudDrift | null;
 };
+
+export type ReadAloudDrift = "grew" | "replaced";
+
+/** How speakable text `after` differs from `before`, the words a read began with. A cut note at the end of `before` is not part of its words. */
+export function readAloudDrift(before: string, after: string): ReadAloudDrift | null {
+  if (after === before) return null;
+  const stem = (before.endsWith(READ_ALOUD_CUT_NOTE) ? before.slice(0, -READ_ALOUD_CUT_NOTE.length) : before).trimEnd();
+  return stem && after.startsWith(stem) ? "grew" : "replaced";
+}
 
 /** The reasons a person may be told. Others fall back to the device's voice or fail. */
 const REFUSAL_LINES: Partial<Record<ReadAloudRefusal, string>> = {
@@ -131,8 +148,9 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
   };
 
   /** The vendor voice, chunk by chunk. Returns the refusal when nothing played yet. */
-  const vendor = async (id: number, messageId: string): Promise<{ ok: true } | { ok: false; refusal: ReadAloudRefusal; error: string; played: boolean; busy?: boolean }> => {
+  const vendor = async (id: number, req: ReadAloudRequest): Promise<{ ok: true; cut?: boolean } | { ok: false; refusal: ReadAloudRefusal; error: string; played: boolean; busy?: boolean }> => {
     const { fetchChunk, playAudio } = host;
+    const messageId = req.messageId;
     if (!fetchChunk || !playAudio) return { ok: false, refusal: "unconfigured", error: NO_VOICE, played: false };
     const fetchAt = async (n: number): Promise<SpeakChunkResult | { busy: string }> => {
       const why = await host.busy?.(n === 0);
@@ -144,6 +162,8 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
     let pending = fetchAt(0);
     let played = false;
     for (let n = 0; ; n++) {
+      // The last clip ended before the next part arrived: nothing sounds, and the person sees that it is loading.
+      if (n > 0 && (await Promise.race([pending, null])) === null && id === run) set({ phase: "loading" });
       const got = await pending;
       if (id !== run) return { ok: true };
       if ("busy" in got) return { ok: false, refusal: "failed", error: got.busy, played, busy: true };
@@ -153,6 +173,8 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
       const open = await host.busy?.(false);
       if (id !== run) return { ok: true };
       if (open) return { ok: false, refusal: "failed", error: open, played, busy: true };
+      // The message was replaced since the read began: this chunk is another text's, and it is not played.
+      if (n > 0 && req.drift?.() === "replaced") return { ok: true, cut: true };
       set({ phase: "playing", voice: "vendor" });
       played = true;
       let finished: boolean;
@@ -180,6 +202,17 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
     return true;
   };
 
+  /** The note that the rest of a message was not read: said by the device's voice, else the line to show. */
+  const sayRest = async (id: number): Promise<string | null> => {
+    if (host.speakSystem && !(await host.busy?.(false))) {
+      try {
+        await play(id, host.speakSystem(READ_ALOUD_CUT_NOTE));
+        return null;
+      } catch {}
+    }
+    return id === run ? READ_ALOUD_CUT_NOTE : null;
+  };
+
   const begin = (req: ReadAloudRequest) => {
     halt();
     const id = run;
@@ -189,8 +222,11 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
       try {
         const t = now();
         const skipped: ReadAloudRefusal | null = unconfiguredUntil > t ? "unconfigured" : req.scope && (refusedUntil.get(req.scope) ?? 0) > t ? "refused" : null;
-        const v = skipped ? null : await vendor(id, req.messageId);
+        const v = skipped ? null : await vendor(id, req);
         if (id !== run) return;
+        // The words were read to their end (a replaced message, or one that went on growing, is not whole).
+        let finished = v?.ok === true;
+        const cut = v?.ok === true && !!v.cut;
         const refusal: ReadAloudRefusal | null = skipped ?? (v && !v.ok ? v.refusal : null);
         const played = !!v && !v.ok && v.played;
         const busy = !!v && !v.ok && !!v.busy;
@@ -209,7 +245,7 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
         if (!spoke && host.speakSystem && req.text) {
           error = limited ? (REFUSAL_LINES.limited ?? null) : null;
           if (error) set({ error });
-          await system(id, req.text).catch((e) => {
+          finished = await system(id, req.text).catch((e) => {
             // With no voice here either, the person is told what the vendor said: a day's limit, or a failure worth another try.
             const why = limited ? error : refusal === "failed" ? FAILED : null;
             throw why && e instanceof Error && e.message === NO_VOICE ? new Error(why) : e;
@@ -217,6 +253,7 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
         } else if (!spoke && !error) {
           error = NO_VOICE;
         }
+        if (id === run && !error && finished && (cut || req.drift?.())) error = await sayRest(id);
       } catch (e) {
         if (id !== run) return;
         error = e instanceof Error ? e.message : PLAY_FAILED;

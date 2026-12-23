@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { speakableText } from "@codecast/shared/contracts/readAloud";
+import { readAloudDrift } from "@codecast/shared/contracts/readAloudPlayer";
 import { tActive } from "@codecast/shared/i18n";
 import { useInboxStore } from "../../store/inboxStore";
 import { pressedIn } from "./place";
@@ -33,7 +34,13 @@ export function toggleReadAloud(args: { conversationId: string; messageId: strin
   if (args.playing) return stopReadAloud();
   const text = speakableText(args.content);
   if (!text) return void toast.error(tActive("Nothing to read in this message"));
-  const busy = startReadAloud({ conversationId: args.conversationId, messageId: args.messageId, text, owner: pressedIn(args.from, args.messageId) });
+  const { conversationId, messageId, content } = args;
+  // The message as the store holds it now: a reply still being written grows, and a read says when it ended before the end.
+  const drift = () => {
+    const row = (useInboxStore.getState().messages[conversationId] as ReadonlyArray<{ _id: string; content?: string }> | undefined)?.find((m) => m._id === messageId);
+    return readAloudDrift(text, speakableText(row ? row.content : content));
+  };
+  const busy = startReadAloud({ conversationId, messageId, text, drift, owner: pressedIn(args.from, messageId) });
   if (busy) toast.error(tActive(busy));
 }
 

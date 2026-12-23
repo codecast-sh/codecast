@@ -15,6 +15,20 @@ export function placeShown(el: Element): boolean {
   return true;
 }
 
+/** What a transcript carries to say which conversation it draws now: the inbox keeps one element and swaps the conversation inside it. */
+export const CONVERSATION_ATTR = "data-cc-conversation-id";
+
+/**
+ * Whether the place still shows that conversation. A transcript is judged by
+ * the conversation it draws NOW (its attribute), never by being the same
+ * element: the inbox reuses one for the next session. Anything else (a message
+ * outside a transcript) is judged by being on screen alone.
+ */
+export function placeShowsConversation(place: Element, conversationId: string): boolean {
+  if (!place.hasAttribute("data-cc-conversation")) return true;
+  return place.getAttribute(CONVERSATION_ATTR) === conversationId;
+}
+
 /** The message's own element: a menu item is drawn in a portal, so the message is found by its id. */
 function messageElement(messageId: string): Element | null {
   if (!/^[\w-]+$/.test(messageId)) return null;

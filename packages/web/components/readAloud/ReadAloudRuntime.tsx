@@ -7,24 +7,23 @@
 // Dictation stops it where it starts (lib/dictation/host).
 import { useSyncExternalStore } from "react";
 import { useConvex } from "convex/react";
-import { Square, Volume2 } from "lucide-react";
 import { toast } from "sonner";
 import { READ_ALOUD_IDLE } from "@codecast/shared/contracts/readAloudPlayer";
 import { tActive } from "@codecast/shared/i18n";
 import { useInboxStore } from "../../store/inboxStore";
 import { subscribeWalkie } from "../../lib/calls/walkie";
-import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { bindReadAloudConvex, readAloudBusy, readAloudState, stopReadAloud, stopReadAloudUnlessFor, subscribeReadAloud } from "../../lib/readAloud/player";
 import { useReadAloudOn } from "../../lib/readAloud/useReadAloud";
+import { CONVERSATION_ATTR } from "../../lib/readAloud/place";
 import { viewedConversationIds } from "../../lib/readAloud/viewing";
+import { ReadAloudPill, useWindowPill } from "./ReadAloudPill";
 
 /** How often a read pressed outside the open conversations looks at whether its place is still shown. */
 const PLACE_CHECK_MS = 1000;
 
 export function ReadAloudRuntime() {
   const convex = useConvex();
-  const t = useT();
   const on = useReadAloudOn();
   const activeTabId = useInboxStore((s) => s.activeTabId);
   // A digest, not the list: the store hands a new array on every read.
@@ -33,6 +32,7 @@ export function ReadAloudRuntime() {
   useInboxStore((s) => s.call.phase); // this window's own call moves the store, not the walkie
   const busy = useSyncExternalStore(subscribeWalkie, readAloudBusy, () => null);
   const state = useSyncExternalStore(subscribeReadAloud, readAloudState, () => READ_ALOUD_IDLE);
+  const windowPill = useWindowPill();
 
   useWatchEffect(() => {
     bindReadAloudConvex(convex);
@@ -50,24 +50,19 @@ export function ReadAloudRuntime() {
     if (state.phase === "idle") return;
     // A place that is hidden or closed changes no store field of ours: look again now and then.
     const h = setInterval(() => stopReadAloudUnlessFor(shown), PLACE_CHECK_MS);
-    return () => clearInterval(h);
+    // A transcript that swaps the conversation it draws (the inbox keeps its element) is seen as it happens.
+    const seen = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => stopReadAloudUnlessFor(shown));
+    seen?.observe(document.body, { subtree: true, attributes: true, attributeFilter: [CONVERSATION_ATTR] });
+    return () => {
+      clearInterval(h);
+      seen?.disconnect();
+    };
   }, [viewedKey, activeTabId, state.messageId, state.phase]);
 
   useWatchEffect(() => {
     if (state.error) toast.error(tActive(state.error));
   }, [state.error]);
 
-  if (state.phase === "idle") return null;
-  return (
-    <div
-      role="status"
-      className="fixed bottom-4 right-4 z-50 flex items-center gap-2 rounded-full border border-sol-border bg-sol-bg py-1 pl-3 pr-1 text-meta text-sol-text shadow-md"
-    >
-      <Volume2 className="h-3.5 w-3.5 text-sol-text-dim" aria-hidden />
-      <span>{t("Reading aloud")}</span>
-      <button type="button" onClick={stopReadAloud} aria-label={t("Stop reading")} title={t("Stop reading")} className="rounded-full p-1.5 text-sol-text-dim transition-colors hover:bg-sol-bg-alt hover:text-sol-text">
-        <Square className="h-3.5 w-3.5" />
-      </button>
-    </div>
-  );
+  // Above the message box of the conversation being read, when it has one (ReadAloudComposerSlot); else here.
+  return windowPill ? <ReadAloudPill className="fixed bottom-4 right-4 z-50" /> : null;
 }

@@ -8,7 +8,7 @@ import { getWalkieStatus, walkieCallState } from "../calls/walkie";
 import { DICTATION_RECORDING_BUSY, holdsMicrophoneAgainstSpeechWhile, microphoneBusyElsewhere, microphoneBusyForSpeech, onMicrophoneClaimed } from "../dictation/crossWindow";
 import { claimVoiceAcrossWindows, listenForClaims } from "./crossWindow";
 import { webReadAloudHost, type ConvexAction } from "./host";
-import { placeShown } from "./place";
+import { placeShowsConversation, placeShown } from "./place";
 
 /** Where a read was asked for: its conversation, and the element it was pressed in. */
 type Place = { conversationId: string; owner: Element | null };
@@ -95,6 +95,11 @@ export function startReadAloud(req: Asked): string | null {
   return null;
 }
 
+/** The conversation the message being read belongs to, or null when nothing plays. */
+export function readAloudConversation(): string | null {
+  return slot.place?.conversationId ?? null;
+}
+
 export function stopReadAloud(): void {
   slot.player?.stop();
 }
@@ -102,13 +107,15 @@ export function stopReadAloud(): void {
 /**
  * What is on screen changed. The voice goes on while the message it reads is
  * in a conversation that is shown (a pane, the open conversation) or in the
- * place it was pressed in (still attached and not hidden). Else it stops.
+ * place it was pressed in (still attached, not hidden, and still drawing that
+ * conversation: the inbox reuses the element for the next session). Else it
+ * stops, and nothing it had asked for is played.
  */
 export function stopReadAloudUnlessFor(shown: readonly string[]): void {
   const p = slot.player;
   if (!p || p.state.phase === "idle") return;
   const place = slot.place;
-  if (place && (shown.includes(place.conversationId) || (place.owner && placeShown(place.owner)))) return;
+  if (place && (shown.includes(place.conversationId) || (place.owner && placeShown(place.owner) && placeShowsConversation(place.owner, place.conversationId)))) return;
   p.stop();
 }
 

@@ -4,7 +4,7 @@
 // recording, the switch going off. Dictation stops it where it starts
 // (lib/dictationHost).
 import { useEffect, useSyncExternalStore } from 'react';
-import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { ActivityIndicator, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useConvex } from 'convex/react';
 import { Feather } from '@expo/vector-icons';
@@ -53,11 +53,12 @@ export function ReadAloudRuntime({ conversationId }: { conversationId: string })
   }, [focused, state.error]);
 
   if (state.phase === 'idle' || !focused) return null;
+  const loading = state.phase === 'loading';
   return (
     <RNView pointerEvents="box-none" style={styles.anchor}>
-      <RNView style={styles.pill} accessibilityRole="summary">
-        <Feather name="volume-2" size={14} color={Theme.textMuted} />
-        <RNText style={styles.label}>Reading aloud</RNText>
+      <RNView style={styles.pill} accessibilityRole="summary" accessibilityState={{ busy: loading }}>
+        {loading ? <ActivityIndicator size="small" color={Theme.textMuted} /> : <Feather name="volume-2" size={14} color={Theme.textMuted} />}
+        <RNText style={styles.label}>{loading ? 'Loading voice' : 'Reading aloud'}</RNText>
         <TouchableOpacity onPress={stopReadAloud} accessibilityLabel="Stop reading" hitSlop={8} style={styles.stop}>
           <Feather name="square" size={14} color={Theme.text} />
         </TouchableOpacity>

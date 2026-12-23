@@ -4,12 +4,13 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
 
 let currentUser: Record<string, unknown> | null = { _id: 'u' };
+let messages: Record<string, unknown[]> = {};
 let available = true;
 let state = { messageId: null as string | null, phase: 'idle' };
 const started: unknown[] = [];
 let stops = 0;
 const alerts: string[] = [];
-mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: { getState: () => ({ currentUser }) } }));
+mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: { getState: () => ({ currentUser, messages }) } }));
 mock.module('./available', () => ({ readAloudAvailable: () => available }));
 mock.module('./player', () => ({
   readAloudState: () => state,
@@ -26,6 +27,7 @@ beforeEach(() => {
   available = true;
   state = { messageId: null, phase: 'idle' };
   started.length = 0;
+  messages = {};
   stops = 0;
   alerts.length = 0;
 });
@@ -41,7 +43,7 @@ test('on: a row that reads the message from its words', () => {
   const item = readAloudSheetItem(args)!;
   expect(item.label).toBe('Read aloud');
   item.onPress();
-  expect(started).toEqual([{ conversationId: 'c', messageId: 'm', text: 'All done. See docs.' }]);
+  expect(started).toMatchObject([{ conversationId: 'c', messageId: 'm', text: 'All done. See docs.' }]);
 });
 
 test('nothing to say, no conversation, or no player: no row', () => {
@@ -60,4 +62,17 @@ test('while this message plays the row is Stop', () => {
   expect(stops).toBe(1);
   state = { messageId: 'other', phase: 'playing' };
   expect(readAloudSheetItem(args)?.label).toBe('Read aloud');
+});
+
+test('the read asks the store whether the message went on growing, or was replaced', () => {
+  readAloudSheetItem(args)!.onPress();
+  const drift = (started[0] as { drift: () => string | null }).drift;
+  // Not in the store (a message outside it): what the press saw is what there is.
+  expect(drift()).toBeNull();
+  messages = { c: [{ _id: 'm', content: 'All done. See [docs](https://example.com/a/b/c). And one more thing.' }] };
+  expect(drift()).toBe('grew');
+  messages = { c: [{ _id: 'm', content: 'Something else entirely.' }] };
+  expect(drift()).toBe('replaced');
+  messages = { c: [{ _id: 'm', content: args.content }] };
+  expect(drift()).toBeNull();
 });
