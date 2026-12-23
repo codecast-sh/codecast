@@ -300,8 +300,12 @@ describe("codecast's change-flow Check", () => {
       const dir = fs.mkdtempSync(path.join(fakeDir, "real-"));
       fs.writeFileSync(path.join(dir, "cast"), `#!/usr/bin/env bash\nexec "${process.execPath}" "${path.join(import.meta.dir, "../test-helpers/castCheckStandIn.ts")}" "$@"\n`, { mode: 0o755 });
       fs.mkdirSync(path.join(dir, "state"));
+      // This scenario exercises tsc memory admission independently of the
+      // repository's checker default and project configuration.
+      fs.mkdirSync(path.join(dir, ".codecast"));
+      fs.writeFileSync(path.join(dir, ".codecast/check.toml"), 'checker = "tsc"\n[projects]\ncli = "cli/tsconfig.json"\nweb = "web/tsconfig.json"\n');
       const r = spawnSync("bash", [path.join(REPO, "scripts/flow-check.sh")], {
-        cwd: REPO, encoding: "utf-8",
+        cwd: dir, encoding: "utf-8",
         env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CODECAST_DIR: path.join(dir, "state"), STAND_IN_LOG: path.join(dir, "log"), STAND_IN_WEB_ERRORS: String(webErrors), STAND_IN_HOST_GB: String(hostGb), STAND_IN_HOST_S: String(hostS), STAND_IN_PHANTOM: phantom, FLOW_CHECK_PAUSE_S: "0", NODE_OPTIONS: "" },
       });
       return { exit: r.status, asks: fs.readFileSync(path.join(dir, "log"), "utf-8").trim().split("\n").length, stderr: r.stderr };

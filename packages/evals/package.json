@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "bun test src/",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "cast check evals"
   },
   "dependencies": {
     "@codecast/shared": "workspace:*",

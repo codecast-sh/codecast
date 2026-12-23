@@ -246,9 +246,8 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
     picked: pickedDeviceId ?? defaultSessionMachineId(devices, machineOpts),
     existingStamp,
   });
-  // The machine the pill names. Offline machines stay pickable: a laptop
-  // falls back server-side to an online machine with the repo, and a cloud
-  // host boots when the session starts.
+  // The machine the pill names. An offline pick queues for that machine;
+  // a managed cloud host boots when the session starts.
   const routedMachine = machineChips.find((d) => d.device_id === selectedDeviceId) ?? machineChips[0];
   // The cloud host to offer, if the user has one (offline included — a stopped
   // host is asleep, not gone).
@@ -267,8 +266,8 @@ export function ProjectSwitcher({ conversation, handleRef, machineSlot, headline
   const setCloudSessionMode = useInboxStore((s) => s.setCloudSessionMode);
   useWatchEffect(() => { setCloudSessionMode(cloudMode); }, [cloudMode, setCloudSessionMode]);
   useWatchEffect(() => () => { setCloudSessionMode(false); }, [setCloudSessionMode]);
-  // In cloud mode the isolated toggle is the WORKSPACE pick: on (default) =
-  // its own worktree on the host, off = the host's main checkout (the store's
+  // In cloud mode the isolated toggle is the WORKSPACE pick: on =
+  // its own worktree on the host, off (default) = the host's main checkout (the store's
   // cloudSharedCheckout, reset whenever cloud mode flips). The local
   // isolatedWorktreeMode flag is never written from cloud mode: turning cloud
   // off must not strand the user with an isolated setting they never chose.

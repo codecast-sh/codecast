@@ -44,11 +44,11 @@ export function readCheckConfig(root: string): CheckProject[] | null {
   return out;
 }
 
-/** What checks the tree: a tsc watcher per project, or, with top-level `checker = "bun"`, one `bun check` per ask (checkBun.ts). */
+/** What checks the tree: bun check by default, or a tsc watcher with explicit top-level `checker = "tsc"`. */
 export type Checker = "tsc" | "bun";
 
 export function readChecker(root: string, raw = readCheckToml(root)): Checker {
   const checker = raw?.checker;
-  if (checker === undefined || checker === "tsc" || checker === "bun") return checker ?? "tsc";
+  if (checker === undefined || checker === "tsc" || checker === "bun") return checker ?? "bun";
   throw new Error(`${CHECK_CONFIG_REL_PATH}: checker must be "tsc" or "bun", not ${JSON.stringify(checker)}`);
 }
