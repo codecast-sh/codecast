@@ -26,6 +26,8 @@ export const DECK_MAX_LAYER_UNITS = 1_000;
 /** Layouts and masters read (each once, however many slides use it); a slide past this shows none of the rest. */
 export const DECK_MAX_LAYOUTS = 100;
 export const DECK_MAX_MASTERS = 10;
+/** Times the layers of the deck are read again for a slide whose color map is not the one they were read with (a pair of a layer and a map is read once): a slide past it shows the layer as it was first read. */
+export const DECK_MAX_LAYER_VARIANTS = 16;
 /** Characters of text across the deck, runs and paragraphs across it, the paragraphs of one shape, the runs of one paragraph, and the characters of one run. */
 export const DECK_MAX_CHARS = 3_000_000;
 export const DECK_MAX_RUNS = 300_000;
