@@ -18,6 +18,7 @@ import { useReadAloudOn } from "../../lib/readAloud/useReadAloud";
 import { CONVERSATION_ATTR } from "../../lib/readAloud/place";
 import { useWindowPill } from "../../lib/readAloud/useWindowPill";
 import { viewedConversationIds } from "../../lib/readAloud/viewing";
+import { recheckPillSlot } from "../../lib/readAloud/composerSlots";
 import { ReadAloudPill } from "./ReadAloudPill";
 
 /** How often a read pressed outside the open conversations looks at whether its place is still shown. */
@@ -47,12 +48,16 @@ export function ReadAloudRuntime() {
   // The voice goes with the conversation it was reading for.
   useWatchEffect(() => {
     const shown = viewedKey ? viewedKey.split(",") : [];
-    stopReadAloudUnlessFor(shown);
     if (state.phase === "idle") return;
     // A place that is hidden or closed changes no store field of ours: look again now and then.
-    const h = setInterval(() => stopReadAloudUnlessFor(shown), PLACE_CHECK_MS);
+    const look = () => {
+      stopReadAloudUnlessFor(shown);
+      recheckPillSlot();
+    };
+    look();
+    const h = setInterval(look, PLACE_CHECK_MS);
     // A transcript that swaps the conversation it draws (the inbox keeps its element) is seen as it happens.
-    const seen = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => stopReadAloudUnlessFor(shown));
+    const seen = typeof MutationObserver === "undefined" ? null : new MutationObserver(look);
     seen?.observe(document.body, { subtree: true, attributes: true, attributeFilter: [CONVERSATION_ATTR] });
     return () => {
       clearInterval(h);
@@ -64,6 +69,6 @@ export function ReadAloudRuntime() {
     if (state.error) toast.error(tActive(state.error));
   }, [state.error]);
 
-  // Above the message box of the conversation being read, when it has one (ReadAloudComposerSlot); else here.
+  // Above the message box of the conversation being read, when one is on screen (composerSlots); else here.
   return windowPill ? <ReadAloudPill className="fixed bottom-4 right-4 z-50" /> : null;
 }

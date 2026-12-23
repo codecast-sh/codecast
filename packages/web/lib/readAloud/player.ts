@@ -95,9 +95,9 @@ export function startReadAloud(req: Asked): string | null {
   return null;
 }
 
-/** The conversation the message being read belongs to, or null when nothing plays. */
-export function readAloudConversation(): string | null {
-  return slot.place?.conversationId ?? null;
+/** Where the message being read was asked for, or null when nothing plays. */
+export function readAloudPlace(): Readonly<Place> | null {
+  return slot.place;
 }
 
 export function stopReadAloud(): void {

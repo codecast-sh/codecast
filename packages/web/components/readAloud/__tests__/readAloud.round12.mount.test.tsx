@@ -448,6 +448,46 @@ test("a message box that stays mounted while its session gets its real id draws 
   await runtime.unmount();
 }, 30_000);
 
+test("two message boxes for one conversation draw one pill, in the pane the read was pressed in", async () => {
+  const m = reply(1, LONG);
+  seed("on", [m]);
+  const runtime = await mount(<ReadAloudRuntime />);
+  const other = await mount(<main data-cc-conversation data-cc-conversation-id={CONV}><ReadAloudComposerSlot conversationId={CONV} /></main>);
+  const pane = await mount(
+    <main data-cc-conversation data-cc-conversation-id={CONV}>
+      <Block conversationId={CONV} message={m} />
+      <ReadAloudComposerSlot conversationId={CONV} />
+    </main>,
+  );
+  await pressed(pane);
+  await until(() => spoken.length > 0, "speaking");
+  const pills = [...w.document.querySelectorAll("[data-cc-read-aloud]")];
+  expect(pills).toHaveLength(1);
+  expect(pane.container.contains(pills[0] as never)).toBe(true);
+  await pane.unmount();
+  await other.unmount();
+  await runtime.unmount();
+}, 30_000);
+
+test("a message box that is hidden leaves the pill to the window, and takes it back when shown", async () => {
+  const m = reply(1, LONG);
+  seed("on", [m]);
+  const runtime = await mount(<ReadAloudRuntime />);
+  const composer = await mount(<ReadAloudComposerSlot conversationId={CONV} />);
+  const view = await mount(<Block conversationId={CONV} message={m} />);
+  (composer.container as HTMLElement).style.display = "none";
+  await pressed(view);
+  await until(() => spoken.length > 0, "speaking");
+  const pill = () => [...w.document.querySelectorAll("[data-cc-read-aloud]")];
+  expect(pill()).toHaveLength(1);
+  expect(composer.container.contains(pill()[0] as never)).toBe(false);
+  (composer.container as HTMLElement).style.display = "";
+  await until(() => pill().length === 1 && composer.container.contains(pill()[0] as never), "the box draws it");
+  await view.unmount();
+  await composer.unmount();
+  await runtime.unmount();
+}, 30_000);
+
 test("the message box draws the slot first in what it shows above the box", async () => {
   const src = await Bun.file(new URL("../../MessageInput.tsx", import.meta.url)).text();
   expect(src).toMatch(/before=\{<>\s*<ReadAloudComposerSlot conversationId=\{conversationId\}/);

@@ -95,7 +95,11 @@ export function readAloudWatch(content: string | null | undefined, now: () => st
     const stored = now();
     if (stored === undefined || stored === content) return null;
     const after = speakableText(stored);
-    const drift = readAloudDrift(before, after);
+    // What was stored goes on from the words at the press: a reply being written. Its last sentence may read another way once it is
+    // whole (half a list item, a heading, a link), and what stands before it may not.
+    const settled = before.slice(0, Math.max(before.lastIndexOf("\n"), before.lastIndexOf(". ")) + 1);
+    const grew = !!stored && stored.startsWith(content ?? "") && after.startsWith(settled);
+    const drift = grew ? "grew" : readAloudDrift(before, after);
     return drift === "grew" && chars !== undefined && spokenEnd(speakChunks(after).chunks).chars <= chars ? null : drift;
   };
 }
@@ -224,7 +228,10 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
 
   /** The note that the rest of a message was not read: said by the device's voice, else the line to show. */
   const sayRest = async (id: number): Promise<string | null> => {
-    if (host.speakSystem && !(await host.busy?.(false))) {
+    const why = host.speakSystem ? await host.busy?.(false) : null;
+    if (id !== run) return null;
+    if (host.speakSystem && !why) {
+      set({ phase: "playing" });
       try {
         await play(id, host.speakSystem(READ_ALOUD_CUT_NOTE));
         return null;

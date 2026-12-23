@@ -3,12 +3,12 @@
 // (ReadAloudComposerSlot, in the box's flow) and, for a conversation with no
 // message box, as the window's own (ReadAloudRuntime).
 import { Loader2, Square, Volume2 } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import { READ_ALOUD_IDLE } from "@codecast/shared/contracts/readAloudPlayer";
 import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { mountComposerSlot } from "../../lib/readAloud/composerSlots";
-import { readAloudConversation, readAloudState, stopReadAloud, subscribeReadAloud } from "../../lib/readAloud/player";
+import { mountComposerSlot, pillSlot, subscribePillSlot } from "../../lib/readAloud/composerSlots";
+import { readAloudState, stopReadAloud, subscribeReadAloud } from "../../lib/readAloud/player";
 
 /** The pill itself. `loading`: nothing is sounding yet (the service is slow, or the next part is awaited). */
 export function ReadAloudPill({ className = "" }: { className?: string }) {
@@ -35,16 +35,21 @@ export function ReadAloudPill({ className = "" }: { className?: string }) {
 
 /**
  * Drawn at the top of a message box: the pill for a read of this conversation,
- * in the box's flow. Its presence tells the window not to draw its own.
+ * in the box's flow, when this is the box that shows it (composerSlots).
  */
 export function ReadAloudComposerSlot({ conversationId, className = "" }: { conversationId: string; className?: string }) {
+  const anchor = useRef<HTMLSpanElement>(null);
   // A new session's box stays mounted when its row gets its real id, so the slot follows the id.
-  useWatchEffect(() => mountComposerSlot(conversationId), [conversationId]);
-  const here = useSyncExternalStore(subscribeReadAloud, () => readAloudState().phase !== "idle" && readAloudConversation() === conversationId, () => false);
-  if (!here) return null;
+  useWatchEffect(() => (anchor.current ? mountComposerSlot(conversationId, anchor.current) : undefined), [conversationId]);
+  const here = useSyncExternalStore(subscribePillSlot, () => anchor.current !== null && pillSlot() === anchor.current, () => false);
   return (
-    <div className={`flex justify-end ${className}`}>
-      <ReadAloudPill />
-    </div>
+    <>
+      <span ref={anchor} hidden />
+      {here && (
+        <div className={`flex justify-end ${className}`}>
+          <ReadAloudPill />
+        </div>
+      )}
+    </>
   );
 }
