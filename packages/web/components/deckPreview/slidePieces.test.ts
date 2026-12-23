@@ -45,7 +45,7 @@ describe("the pieces of a slide", () => {
     const plan = planOf(slideOf([sp(1), table, sp(1)]), []);
     const shapePieces = plan.pieces.filter((p) => !p.rows);
     expect(shapePieces.map((p) => p.weight).reduce((a, b) => a + b, 0)).toBe(2 * shapeWeight(sp(1)) + shapeWeight(table));
-    expect(shapeWeight(table)).toBe(2);
+    expect(shapeWeight(table)).toBe(2 + (table as Extract<Shape, { k: "tbl" }>).cols.length);
     const rowPieces = plan.pieces.filter((p) => p.rows);
     expect(plan.pieces.slice(0, shapePieces.length).every((p) => !p.rows)).toBe(true);
     expect(rowPieces.length).toBeGreaterThan(3);
