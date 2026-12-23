@@ -172,7 +172,10 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; pool
   const modules = async () => (await Promise.all(Object.entries(allModules)
     .filter(([p]) => !/_generated/.test(p))
     .map(async ([p, load]) => [p.replace(/^\.\//, "").replace(/\.[jt]s$/, ""), await load().catch(() => null)] as const)))
-    .filter((m): m is readonly [string, Record<string, any>] => !!m[1]);
+    // Sorted by path: the glob's own order is the file system's, and which module a call reaches first changes what the
+    // world holds when the next one runs.
+    .filter((m): m is readonly [string, Record<string, any>] => !!m[1])
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1));
   return { w, ids, filled, seeded, tables: Object.keys(tables).length, people, caller, argsFor, modules };
 }
 
