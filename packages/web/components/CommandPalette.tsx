@@ -69,6 +69,7 @@ import { chatAuthorLookupsNow } from "../hooks/useChatSync";
 import { memberAvatarUrl, memberDisplayName } from "../lib/liveEntities";
 import { useOrgRoles } from "../hooks/useOrgRoles";
 import { useRolesAndPeopleOptions } from "../hooks/useRolesAndPeopleOptions";
+import { useOutgoingRings } from "../hooks/useCallRoom";
 import { isPerson } from "@codecast/shared/team/memberKind";
 import { lazyNamed } from "../lib/lazyNamed";
 
@@ -2029,6 +2030,8 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
     });
   }, [open, rankQuery, picking, pick, pickAllows, pickPeople, pickRoles, orgRoles]);
 
+  const { ringing } = useOutgoingRings(pick?.roomKey ?? null);
+
   // Where each teammate is, from the roster SNAPSHOT (getState): the roster
   // re-pushes on every teammate heartbeat and the palette must not re-render
   // on it while open (the snapshot-memo rule above). The rule itself lives
@@ -3232,7 +3235,9 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           const rows = whoRows.filter((r) => r.kind === kind);
           return rows.length > 0 && (
             <CommandPrimitive.Group key={kind} heading={kind === "person" ? t("People") : t("Roles")} className={groupClass}>
-              {rows.map((r) => (
+              {rows.map((r) => {
+                const hint = ringing.some((p) => p.user_id === r.id) ? t("Ringing") : r.o.hint;
+                return (
                 <CommandPrimitive.Item
                   key={`pickwho-${r.kind}-${r.id}`}
                   value={`__pick__ ${r.o.label}|||${r.kind}:${r.id}`}
@@ -3241,9 +3246,10 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 >
                   <span className="flex w-4 flex-shrink-0 justify-center">{r.o.face}</span>
                   <span className="truncate flex-1">{r.o.label}</span>
-                  {r.o.hint && <span className="text-meta text-sol-text-dim flex-shrink-0">{r.o.hint}</span>}
+                  {hint && <span className="text-meta text-sol-text-dim flex-shrink-0">{hint}</span>}
                 </CommandPrimitive.Item>
-              ))}
+                );
+              })}
             </CommandPrimitive.Group>
           );
         })}
