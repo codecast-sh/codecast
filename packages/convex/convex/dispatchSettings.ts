@@ -35,6 +35,8 @@ export const SETTINGS_SIDE_EFFECTS: Record<string, (ctx: Ctx, userId: unknown, a
   setClearSessionsOnPr: async (ctx, userId, [mode]: [string | null]) => setClearSessionsOnPrFor(ctx, userId as Id<"users">, mode as any),
   // The telemetry opt-out (store setTelemetryOptOut), on the users row.
   setTelemetryOptOut: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.users.setTelemetryOptOut, { enabled: !!enabled }),
+  // Keep my email from teammates (store setHideEmail), on the users row. Off is the field absent.
+  setHideEmail: async (ctx, _userId, [enabled]: [boolean]) => ctx.runMutation!(api.users.updatePrivacySettings, { hide_email: !!enabled }),
   // Handoff to Device (store handOffToPhone): the person's phone opens this session the next time it comes to the front.
   handOffToPhone: async (ctx, _userId, [conversationId]: [string]) => ctx.runMutation!(api.phoneHandoff.handOff, { conversation_id: String(conversationId) }),
 };
