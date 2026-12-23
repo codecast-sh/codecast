@@ -113,6 +113,15 @@ describe("workflow/runner (a driver that dies)", () => {
     expect(failReason()).toContain("died before it pinned an outcome and did not come back when woken; its process is confirmed gone");
   }, 30000);
 
+  test("a driver that dies again each time it is brought back is given up", async () => {
+    minutesAt = () => 2;
+    // Up for one read in every eight, then down again.
+    rowAt = (n) => n < 3 ? working : kills().length ? { ...dead, stopped: stop({ run_id: "run-1", gone_at: 1 }) } : n % 8 === 0 ? working : dead;
+    expect(await run()).toBe("failed");
+    expect(wakes().length).toBe(3);
+    expect(reached("settle")).toBe(true);
+  }, 30000);
+
   test("a process its daemon reports stopped on a row still beating has not finished either", async () => {
     minutesAt = (n) => n > 3 ? 3 : 0;
     rowAt = (n) => n < 3 ? working : n < 8 ? { ...dead, work_state: n % 2 ? "needs_input" : "done", is_live: true } : { ...working, work_state: "done", agent_status: "idle" };

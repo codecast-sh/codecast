@@ -294,7 +294,8 @@ to `in_review` blocked with a decision to the person (L4, failure gates).
 A hand's row can read `done` with its process dead, so a hand that is down has
 answered only if it pinned its outcome, handed off or recorded its verdict
 (`asleepHand.ts handFinished`). Any other is woken once in its own conversation.
-One that has not come back 20 minutes after the wake landed is stopped, and its
+One that has not come back 20 minutes after the wake landed, or that died again
+soon after each of three wakes, is stopped, and its
 station fails on the same edge as above once its machine reports the process
 gone, so what that edge starts never works beside it. A hand asleep, still
 starting, or on a machine that has not taken the wake is waited for. A resumed
