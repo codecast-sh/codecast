@@ -10,7 +10,7 @@ import { join, relative } from "node:path";
 // through the door. It sees `x.participants`, `x["participants"]`, and the field in an object pattern or shorthand with or without a default
 // (`({ speaker_name })`, `{ participants = [] } = t`); a spread or a returned row is read by hideEmail.callReaders.test.
 
-const FIELD = /\.(?:participants|speakers|speaker_name)\b|\{[^{}]*[,{]\s*(?:participants|speakers|speaker_name)\b(?!\s*:)[^{}]*\}|\[\s*["'](?:participants|speakers|speaker_name)["']\s*\]/g;
+const FIELD = /\.(?:participants|speakers|speaker_name)\b|\{(?:[^{}]*,)?\s*(?:participants|speakers|speaker_name)\b(?!\s*:)[^{}]*\}|\[\s*["'](?:participants|speakers|speaker_name)["']\s*\]/g;
 
 const READS: Record<string, { count: number; why: string }> = {
   "callRecordings.ts": { count: 1, why: "LiveKit's own participant list, handed on as a shorthand, not a call's stored roster" },
