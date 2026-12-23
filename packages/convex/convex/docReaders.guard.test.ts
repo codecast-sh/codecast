@@ -48,7 +48,7 @@ function withoutArrays(text: string): string {
   let out = text;
   for (let before = ""; before !== out; ) {
     before = out;
-    out = out.replace(/\[[^[\]]+\]/g, "[]");
+    out = out.replace(/\[[^[\]]*\]/g, "0");
   }
   return out;
 }
