@@ -9,7 +9,7 @@ import { defaultSlugsOf, flowOfRun, flowPagesIn, flowRunSlug, type AppFlow, type
 import { flowLibrary, libraryFlows, type FlowLibrary, type LibraryRow } from "../lib/line/flowLibrary";
 
 /** A run as the Flows views read it. */
-export type FlowRun = { _id: string; status: string; run_kind?: string; current_node_id?: string | null; current_node_label?: string | null; fail_reason?: string | null; task_id?: string | null; task_short_id?: string | null; task_title?: string | null; workflow_slug?: string; workflow_name?: string; repository?: string; user_id?: string; primary_conversation_id?: string | null; created_at: number; updated_at: number };
+export type FlowRun = { _id: string; status: string; run_kind?: string; current_node_id?: string | null; current_node_label?: string | null; fail_reason?: string | null; task_id?: string | null; task_short_id?: string | null; task_title?: string | null; workflow_slug?: string; workflow_name?: string; workflow_id?: string; org_role_id?: string; repository?: string; user_id?: string; primary_conversation_id?: string | null; created_at: number; updated_at: number };
 
 /** The flows a workspace's Flows page lists (the active one's unless `space` names one) as its library, and its live
  *  flow, in the workspace's terms, as `cast flow` reads it: a team's library never offers the personal Ship

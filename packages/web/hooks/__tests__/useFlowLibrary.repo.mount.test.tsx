@@ -29,7 +29,7 @@ const { useInboxStore } = await import("../../store/inboxStore");
 const { useFlowLibrary, useFlowPages } = await import("../useFlowLibrary");
 const { useNamedFlow, useRunFlow } = await import("../useFlowObject");
 const { appPool, workspaceRepoFlows } = await import("../../lib/line/flowPool");
-const { flowLibrary } = await import("../../lib/line/flowLibrary");
+const { flowLibrary, libraryEntry, spineOf } = await import("../../lib/line/flowLibrary");
 const { SHIPPED_FLOWS } = await import("../../lib/line/shippedFlows.generated");
 
 const UM = "union-ai/union-mobile";
@@ -192,7 +192,38 @@ describe("a workspace's flow library", () => {
     const pool = appPool([], workspaceRepoFlows([{ repository: UM, flows: [flow] }]));
     const at = (r: any, live: any) => flowLibrary(pool, [r], live).lines.find((e) => e.flow.slug === "change");
     expect(at(row(), null)).toMatchObject({ live_id: "w1" });
-    expect(at(row({ nodes: [{ id: "x", label: "X", type: "agent" }], edges: [] }), { id: "w1", slug: "change" })).toMatchObject({ spine: true, live_id: null, flow: { label: "Drive", repository: UM } });
+    // The live flow runs its published graph, so an older one is listed as itself, with the mark.
+    const old = row({ nodes: [{ id: "x", label: "X", type: "agent" }], edges: [] });
+    expect(at(old, { id: "w1", slug: "change" })).toMatchObject({ spine: false, live_id: null, flow: { label: "Drive", repository: UM } });
+    expect(spineOf(flowLibrary(pool, [old], { id: "w1", slug: "change" }))).toMatchObject({ slug: "change@published", workflowId: "w1" });
+    expect(at(old, null)).toMatchObject({ live_id: null });
+  });
+
+  test("the live flow is its published graph when the one repository's own copy of it differs, with its variant and its runs", async () => {
+    let flow = own("tidy", "Repo tidy");
+    const pub = (id: string, slug: string, attrs: string, nodes: any = [{ id: "drive", label: "Team step", type: "agent" }], edges: any = []) => ({ _id: id, workspace: "team:t1", user_id: "u1", slug, name: slug, source: `digraph ${slug} { graph [kind="line", label="Team ${slug}", ${attrs}] }`, nodes, edges, updated_at: 5 });
+    const live = { _id: "lf1", workspace: "team:t1", team_id: "t1", flow: { id: "w1", slug: "tidy", label: "Team tidy" }, sources: null, on: true, caps: { hands_per_day: null }, hands_today: 0, load: { working: 0, cap: 1 }, waiting: null, queue: [], running: [], hold: null };
+    const see = async (tidy: any) => {
+      seed([main("team:t1", UM, [flow])],
+        [run("line", { workflow_name: "tidy", workflow_slug: "tidy", workflow_id: "w1", org_role_id: "or1", repository: UM }), run("own", { workflow_name: "tidy", workflow_slug: "tidy", repository: UM })],
+        [tidy, pub("w2", "tidy2", 'extends="tidy.cast"')]);
+      useInboxStore.setState({ liveFlows: { lf1: live } } as any);
+      const l = await library();
+      useInboxStore.setState({ liveFlows: {} } as any);
+      return { spine: spineOf(l.lib)?.slug, rows: l.lib.lines.filter((e) => e.flow.slug.startsWith("tidy")).map((e) => [e.flow.slug, e.flow.label, e.spine, e.variants.map((v) => v.flow.slug)]), runs: (slug: string) => (l.runsOf.get(slug) ?? []).map((r) => r._id), step: libraryEntry(l.lib, "tidy@published")?.flow.nodes[0].label };
+    };
+    const differs = await see(pub("w1", "tidy", "takes=branch"));
+    expect(differs.spine).toBe("tidy@published");
+    expect(differs.rows).toEqual([["tidy@published", "Team tidy", true, ["tidy2"]], ["tidy", "Repo tidy", false, []]]);
+    expect(differs.step).toBe("Team step");
+    expect([differs.runs("tidy@published"), differs.runs("tidy")]).toEqual([["line"], ["own"]]);
+    // The same steps told in other words are another flow; the same graph is one row.
+    const words = (prompt: string) => flow.nodes.map((n) => (n.id === "drive" ? { ...n, prompt } : n));
+    flow = { ...flow, nodes: words("New words") as any };
+    expect((await see(pub("w1", "tidy", "takes=branch", words("Old words"), flow.edges))).spine).toBe("tidy@published");
+    const same = await see(pub("w1", "tidy", "takes=branch", flow.nodes, flow.edges));
+    expect(same.rows).toEqual([["tidy", "Repo tidy", true, ["tidy2"]]]);
+    expect(same.runs("tidy").sort()).toEqual(["line", "own"]);
   });
 
   test("a repository's segments stay its own when another repository adds one of the same name", () => {

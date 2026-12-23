@@ -166,7 +166,9 @@ other is `<slug>@<owner/name>`, each with the runs of its own repository
 (`workflow_runs.repository`, stamped at create from the run's folder). While
 another of the workspace's repositories still runs the shipped flow of that name,
 it stays beside them as `<slug>@codecast`, with those repositories' runs, and a flow
-the team published stays as `<slug>@published` the same way. A row
+the team published stays as `<slug>@published` the same way. The live flow runs its
+published graph, so while no listed flow of its name has that graph it stays as
+`<slug>@published` too, with the Spine mark, its variants and its line's runs. A row
 nobody has reported for twelve days yields to an older report, and leaves the page
 at fourteen; a shallow clone cut at the commit it reads reports nothing.
 Every word in it comes from that commit: a path leading out of the repository is a
