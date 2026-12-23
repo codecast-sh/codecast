@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { HostReports, hostActionArgs } from "./hostReports.js";
+import { HostReports, WAKE_ASK_GAP_MS, WAKE_RETRY_FIRST_MS, WAKE_RETRY_MAX_MS, hostActionArgs } from "./hostReports.js";
 
 const report = (over: object = {}) => ({ managed_by: "lap", instance_id: "i-1", provider: "aws", state: "running", images: [], logins_held: [], at: 1, ...over });
 
@@ -96,5 +96,78 @@ describe("HostReports", () => {
     expect(hostActionArgs("delete_image", "i-1", "ami-0abc")).toEqual(["hosts", "image", "i-1", "--delete", "ami-0abc"]);
     expect(() => hostActionArgs("delete_image", "i-1", "; rm -rf /")).toThrow();
     expect(hostActionArgs("setup", "i-1")).toEqual(["hosts", "setup", "i-1", "--force"]);
+  });
+});
+
+describe("a wake queued work asks for", () => {
+  function wakes() {
+    const state = { now: 1_000_000, code: 1 as number, tries: 0, logs: [] as string[] };
+    const r = new HostReports({
+      runCast: async (args) => {
+        if (args[1] === "report") return { code: 0, stdout: JSON.stringify([{ host_device_id: "dev-h", report: report() }]), stderr: "" };
+        state.tries++;
+        return { code: state.code, stdout: "", stderr: state.code ? "This account is currently blocked" : "" };
+      },
+      report: async () => {},
+      hostIdForDevice: () => "i-1",
+      log: (l) => { state.logs.push(l); },
+      now: () => state.now,
+    });
+    const beat = () => r.wakeForQueuedWork("dev-h", "i-1", "Mac");
+    return { r, state, beat };
+  }
+
+  test("a host that cannot start is asked less and less often, not on every heartbeat", async () => {
+    const { state, beat } = wakes();
+    for (let t = 0; t < 6 * 60 * 60_000; t += 30_000) { state.now += 30_000; await beat(); }
+    expect(state.tries).toBeGreaterThan(5);
+    expect(state.tries).toBeLessThan(20);
+    expect(state.logs.at(-1)).toContain(`next try in ${WAKE_RETRY_MAX_MS / 60_000} min: This account is currently blocked`);
+  });
+
+  test("the first retry comes soon, and the web's Wake never waits", async () => {
+    const { r, state, beat } = wakes();
+    await beat();
+    await beat();
+    expect(state.tries).toBe(1);
+    await expect(r.act({ host_device_id: "dev-h", action: "wake" })).rejects.toThrow("blocked");
+    expect(state.tries).toBe(2);
+    state.now += WAKE_RETRY_FIRST_MS;
+    await beat();
+    expect(state.tries).toBe(3);
+  });
+
+  test("once the asks end, the host's next wake does not wait", async () => {
+    const { state, beat } = wakes();
+    for (let t = 0; t < 3 * 60 * 60_000; t += 30_000) { state.now += 30_000; await beat(); }
+    const before = state.tries;
+    await beat();
+    expect(state.tries).toBe(before);
+    state.now += WAKE_ASK_GAP_MS + 1;
+    await beat();
+    expect(state.tries).toBe(before + 1);
+  });
+
+  test("beats during a wake start no second one", async () => {
+    const { state, beat } = wakes();
+    state.code = 0;
+    await Promise.all([beat(), beat()]);
+    expect(state.tries).toBe(1);
+  });
+});
+
+describe("a report pass that fails", () => {
+  const why = async (res: { code: number | null; stdout: string; stderr: string }) => {
+    const logs: string[] = [];
+    await new HostReports({ runCast: async () => res, report: async () => {}, hostIdForDevice: () => null, log: (l) => { logs.push(l); } }).refresh();
+    return logs;
+  };
+
+  test("says why, with or without words from the child", async () => {
+    expect(await why({ code: null, stdout: "", stderr: "" })).toEqual(["[HOSTS] report failed: stopped before it finished"]);
+    expect(await why({ code: 1, stdout: "half a li", stderr: "" })).toEqual(["[HOSTS] report failed: exit 1"]);
+    expect(await why({ code: 1, stdout: "", stderr: "warn\nno registry" })).toEqual(["[HOSTS] report failed: no registry"]);
+    expect(await why({ code: 0, stdout: "[]", stderr: "" })).toEqual([]);
+    expect(await why({ code: 0, stdout: "not json", stderr: "" })).toEqual(["[HOSTS] report failed: exit 0"]);
   });
 });
