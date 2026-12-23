@@ -5,6 +5,7 @@
 // ship and a reopen. Run through the real mutations under convex-test.
 import { describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
+import { allModules } from "./testModules.testkit";
 import { anyApi } from "convex/server";
 import schema from "./schema";
 import { hashToken } from "./apiTokens";
@@ -18,22 +19,11 @@ const internal = anyApi as any;
 const TOKEN = "l".repeat(64);
 const T0 = 1_790_000_000_000;
 
-const modules = {
-  "./_generated/server.ts": () => import("./_generated/server"),
-  "./syncOutbox.ts": () => import("./syncOutbox"),
-  "./workflow_runs.ts": () => import("./workflow_runs"),
-  "./tasks.ts": () => import("./tasks"),
-  "./notificationRouter.ts": () => import("./notificationRouter"),
-  "./sessionDecisions.ts": () => import("./sessionDecisions"),
-  "./issueSync.ts": () => import("./issueSync"),
-  "./runDeploys.ts": () => import("./runDeploys"),
-};
-
 const node = (node_id: string, at: number, status = "completed") => ({ node_id, status, outcome: "success", started_at: at - 1000, completed_at: at });
 const lineNodes = (...ends: string[]) => [node("start", T0), node("ground", T0 + 1), ...ends.map((id, i) => node(id, T0 + 10 + i))];
 
 async function setup(task: Record<string, any>, run: Record<string, any> = {}) {
-  const t = convexTest(schema, modules);
+  const t = convexTest(schema, allModules);
   const ids = await t.run(async (ctx) => {
     const owner = await ctx.db.insert("users", { name: "Founder", notification_preferences: { task_status_changes: true } } as any);
     const mate = await ctx.db.insert("users", { name: "Mate" } as any);
