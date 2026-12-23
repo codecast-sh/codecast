@@ -52,6 +52,7 @@ export interface Config extends CloudSessionSyncSettings {
 
   // --- Working-tree snapshots (daemon.ts sweepWipSnapshots) ---
   // Opt in to automatic Rewind snapshots and their hidden Git remote refs.
+  // A fresh clone on another machine needs a saved snapshot to restore uncommitted work.
   wip_snapshots_enabled?: boolean;
 
   // --- Level sweep (daemon.ts sweepLevelCheckouts, land/levelSweep.ts) ---

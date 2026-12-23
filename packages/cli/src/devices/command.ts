@@ -17,6 +17,7 @@ import {
   listedDeviceNames,
   getProviderKeySpec,
   isMachineSetting,
+  MACHINE_SETTINGS,
   machineOutOfService,
   snippetBySlug,
   type AgentToolSetupStatus,
@@ -438,9 +439,10 @@ export function registerDevicesCommand(program: Command): void {
       console.log(res.ssh_host ? `${fmt.success("ok")} ${deviceDisplayName(d)}: ssh ${res.ssh_host}` : `${fmt.success("ok")} cleared ${deviceDisplayName(d)}'s ssh host`);
     });
 
+  const settings = Object.keys(MACHINE_SETTINGS).join(", ");
   devices
     .command("set <device> <setting> <value>")
-    .description("Turn a snippet or machine setting on or off on a machine (hooks, auto_update, session_trailer, any `cast install` snippet), or set stable to solo|team|off")
+    .description(`Turn a setting (${settings}) or an installed snippet on or off, or set stable to solo|team|off`)
     .option("--global", "stable only: inject in every project, not just this one")
     .action(async (needle: string, setting: string, value: string, o: { global?: boolean }) => {
       // The setting and value are checked before any network call, so a typo
@@ -452,7 +454,7 @@ export function registerDevicesCommand(program: Command): void {
         args = { snippet: "stable", enabled: v !== "off", mode: v, global: !!o.global };
       } else {
         const name = isMachineSetting(setting) ? setting : snippetBySlug(setting)?.slug;
-        if (!name) die(`unknown setting "${setting}": hooks, auto_update, session_trailer, stable, or a snippet (cast install --help lists them)`);
+        if (!name) die(`unknown setting "${setting}": ${settings}, stable, or a snippet (cast install --help lists them)`);
         if (!["on", "off", "true", "false"].includes(v)) die(`${setting} takes on or off (got "${value}"): cast devices set ${needle} ${setting} off`);
         args = { snippet: name, enabled: v === "on" || v === "true" };
       }

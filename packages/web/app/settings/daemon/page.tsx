@@ -1,5 +1,6 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import { autoUpdateLock, useDevicePolicy } from "../../../lib/managedPolicy";
 import { Cpu, RefreshCw, History } from "lucide-react";
 import { selfUpdateBlocked } from "@codecast/convex/convex/lib/deviceUpdate";
@@ -22,7 +23,7 @@ import { behindRelease, newestRelease, useLatestCliRelease } from "../../../lib/
  * `cast update` there, so nothing about it changes between those moments.
  */
 export default function DaemonPage() {
-  const panel = useDeviceSettingsPanel();
+  const panel = useDeviceSettingsPanel(useSearchParams().get("device"));
   return (
     <DeviceSettingsFrame panel={panel} title="Daemon" icon={Cpu} reports={(d) => !!d.settings || !!d.cli_version}>
       {(d) => (
@@ -93,7 +94,7 @@ function RewindSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDe
         label="Automatic snapshots"
         description={enabled === undefined
           ? "Update the daemon on this machine to manage snapshots."
-          : "Save file changes around each turn and back them up to the repository’s Git remote."}
+          : "Back up changes to the Git remote for Rewind and transfers to a fresh clone on another machine."}
       >
         {enabled === undefined ? <StatePill tone="muted">Unavailable</StatePill> : (
           <ConsequentialSwitch
@@ -106,6 +107,7 @@ function RewindSection({ d, panel }: { d: Device; panel: ReturnType<typeof useDe
                 { k: "Saved", v: "Working files, including uncommitted edits" },
                 { k: "Backup", v: "Hidden refs on each repository’s Git remote" },
                 { k: "Readable by", v: "Anyone with repository read access", tone: "warn" },
+                { k: "Fresh clone", v: "Only saved snapshots can carry uncommitted edits to another machine" },
                 { k: "Local work", v: "Git scans around turns and during sync" },
               ],
               stop: "Turn off automatic snapshots to stop new saves. Existing snapshots remain.",

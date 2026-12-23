@@ -52,6 +52,8 @@ const execFileAsync = promisify(execFile);
  * `ls-remote --heads` does not list it. Not refs/heads/* — see property 4. */
 export const WIP_REF_PREFIX = "refs/codecast/wip";
 
+export const SNAPSHOT_HINT = "Automatic snapshots are off by default. For future turns, turn them on in Settings > Daemon > Rewind on the session's machine.";
+
 export const BRANCH_TRAILER = "codecast-branch";
 
 export interface WipSnapshot {
