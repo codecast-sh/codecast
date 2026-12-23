@@ -9,7 +9,7 @@ import { canAccessConversation, canAccessDoc, canAccessTask } from "./lib/access
 import { agentIdentity } from "./callChat";
 import { mayPublishCall } from "./lib/callRecordingRuns";
 import { callGuestsOnRecord } from "./lib/callGuestAdmission";
-import { speakerRoster, speakersForClient, storedParticipants, storedSpeakerName } from "./lib/callSpeakers";
+import { segmentNames, speakerRoster, speakersForClient, storedParticipants } from "./lib/callSpeakers";
 import type { Route } from "./transcripts";
 import { notFound } from "./lib/auth";
 import { isOwnerOnlyRoom } from "./callRoomOwnership";
@@ -27,7 +27,8 @@ export function routeView(t: Doc<"transcripts">, r: Route) {
   };
 }
 
-export function shapeCallRow(t: Doc<"transcripts">) {
+/** `participants`: the call's roster as it is read (storedParticipants). */
+export function shapeCallRow(t: Doc<"transcripts">, participants: Doc<"transcripts">["participants"]) {
   return {
     _id: t._id,
     short_id: t.short_id ?? null,
@@ -40,7 +41,7 @@ export function shapeCallRow(t: Doc<"transcripts">) {
     // When its summary landed: the calls page marks the people whose priorities pass has not read past it yet.
     summary_at: t.summary_at ?? null,
     title: t.title ?? null,
-    participants: storedParticipants(t.participants),
+    participants,
     summary: t.summary ?? null,
     action_items: t.action_items ?? [],
     summary_status: t.summary_status ?? null,
@@ -184,7 +185,7 @@ async function walkCalls(ctx: any, userId: Id<"users">, limit: number, personal:
     if (out.length >= limit) break;
     if (seen.has(String(t._id))) continue;
     seen.add(String(t._id));
-    out.push(shapeCallRow(t));
+    out.push(shapeCallRow(t, await storedParticipants(ctx, t.participants)));
   }
   return { calls: out, complete };
 }
@@ -222,8 +223,9 @@ export async function getCallCore(
     .query("transcript_segments")
     .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
     .collect();
+  const segName = await segmentNames(ctx, segs);
   return {
-    ...shapeCallRow(t),
+    ...shapeCallRow(t, await storedParticipants(ctx, t.participants)),
     // The full notes under the summary (lib/callNotes). The detail only: the
     // list rows stay thin.
     notes: t.notes ?? null,
@@ -260,7 +262,7 @@ export async function getCallCore(
     segments: segs.map((s: Doc<"transcript_segments">) => ({
       seq: s.seq,
       speaker_id: s.speaker_id,
-      speaker_name: storedSpeakerName(s.speaker_name),
+      speaker_name: segName(s),
       text: s.text,
       t0: s.t0,
       t1: s.t1,

@@ -95,8 +95,9 @@ import { CATCH_UP_QUIET_MS, CONTEXT_MIN_GAP_MS, deliveryClientId, sessionDeliver
 export { deliveryClientId, type Route };
 import { routeScreen } from "./lib/shareFrames";
 import { unsentScreenEvents } from "./lib/shareFrameRows";
-import { callSpeakerValidator, lineSpeakerNames, ownSpeakerNames, storedParticipants, storedSpeakerName } from "./lib/callSpeakers";
-import { callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
+import { claimRecording } from "./recordedWords";
+import { callSpeakerValidator, lineSpeakerNames, ownSpeakerNames, segmentNames, storedParticipants } from "./lib/callSpeakers";
+import { segmentTime, callFilmed, callTasks, getCallCore, listCallsCore, listPersonalCallsCore, resolveCallRef, routeView, shapeCallRow } from "./callReads";
 import { canReadCall } from "./lib/callReadAccess";
 import { campplusEngine, runSpeechPipeline, scribeWordsSource } from "./lib/speechPipeline";
 import { readersAfterCorrection, vetSpeakers, voiceReaders } from "./lib/speechPassSpeakers";
@@ -809,7 +810,7 @@ export async function writeSegments(
   }
   const ownNames = await ownSpeakerNames(ctx, segments);
   const nameOf = (s: { speaker_id: string; speaker_name: string }) =>
-    guestNames.get(s.speaker_id) ?? ownNames.get(s.speaker_id) ?? storedSpeakerName(s.speaker_name);
+    guestNames.get(s.speaker_id) ?? ownNames.get(s.speaker_id) ?? s.speaker_name;
   let seq = t.last_seq;
   for (const s of segments) {
     const text = s.text.trim();
@@ -1411,7 +1412,7 @@ export const getForSummary = internalQuery({
       status: t.status,
       started_at: t.started_at,
       ended_at: t.ended_at,
-      participants: storedParticipants(t.participants),
+      participants: await storedParticipants(ctx, t.participants),
       last_seq: t.last_seq,
       lines: segs.map((s) => ({ seq: s.seq, speaker: nameOf(s), text: s.text })),
     };
@@ -1961,6 +1962,7 @@ export const getLive = query({
       .withIndex("by_transcript_seq", (q) => q.eq("transcript_id", t._id))
       .order("desc")
       .take(tail);
+    const tailName = await segmentNames(ctx, segs);
     return {
       transcript_id: t._id,
       // Who is writing the words: null while a record Record made waits for
@@ -1987,7 +1989,7 @@ export const getLive = query({
       scribe_claim: t.scribe_claim ? { by: String(t.scribe_claim.by), at: t.scribe_claim.at, ...(t.scribe_claim.removed ? { removed: true } : {}) } : null,
       tail: segs.reverse().map((s: Doc<"transcript_segments">) => ({
         seq: s.seq,
-        speaker_name: storedSpeakerName(s.speaker_name),
+        speaker_name: tailName(s),
         text: s.text,
         // Wall-clock arrival, so clients can age captions out — someone who
         // joins an hour into a lulled transcript must not see stale lines.
@@ -2060,7 +2062,7 @@ async function callRefCore(
 ) {
   const t = await resolveCallRef(ctx, userId, args.ref);
   if (!t) return null;
-  const row = shapeCallRow(t);
+  const row = shapeCallRow(t, await storedParticipants(ctx, t.participants));
   const lean = {
     _id: row._id,
     short_id: row.short_id,
@@ -2069,7 +2071,7 @@ async function callRefCore(
     started_at: row.started_at,
     ended_at: row.ended_at,
     title: row.title,
-    participants: storedParticipants(row.participants),
+    participants: await storedParticipants(ctx, row.participants),
     summary: row.summary,
     // The call's board: a board marks the objects this call made "new" on its frames.
     board: t.board_doc_id ? String(t.board_doc_id) : null,
@@ -2223,7 +2225,7 @@ export const webCallsForConversation = query({
         started_at: t.started_at,
         // What the header pill names an untitled call by (callTitle: the
         // people, a guest) and whether it marks it as filmed.
-        participants: storedParticipants(t.participants),
+        participants: await storedParticipants(ctx, t.participants),
         filmed: callFilmed(t),
         live: !!l.live,
         excerpts: l.excerpts ?? [],
