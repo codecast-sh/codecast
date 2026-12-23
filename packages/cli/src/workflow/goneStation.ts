@@ -97,7 +97,7 @@ export async function settleGoneStation(run: GoneRun, deps: GoneDeps): Promise<v
 
   // Its card is still open: the person's answer decides what happens, and ending the run now would withdraw the card.
   // Only an answer the run still has to act on counts: a Revise made since is spent.
-  let answer = standingGateAnswer(row, row.gate_answer);
+  let answer = standingGateAnswer(row);
   const open = !answer && row.status === "paused" && (!!row.gate_decision_id || !!row.gate_card) && row.gate_node_id === at;
   if (open && (answer = await deps.answer()) === null) return;
 
