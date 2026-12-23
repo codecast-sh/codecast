@@ -4,7 +4,8 @@
 #           judges the change once it lands; or back from a fix that changed nothing, when no test that failed is shown
 #           to be the change's (scripts/ci/local-main-check.ts asks main's CI, then runs each failing file on main)
 #           Or a red that is not the change's: each failing file runs again alone, on the change and on main, and passes
-#           on the change (flaky under load) or fails on main too; the output names and counts them (ct-113737)
+#           on the change (flaky under load), fails on main too, or runs out of time on main twice (not judged); the
+#           output names and counts them (ct-113737)
 #   exit 1  red: the session the change came from fixes it, and Local CI runs again; back from a fix that changed
 #           nothing, red again when a failing test passes on main (ct-112846: the session's word no longer carries it),
 #           while main is where that round ran it; on a newer main, or when that round was killed before its verdict,
@@ -36,7 +37,7 @@ judged() { LAST="$run_dir/local-ci.json" bun -e 'let ok = false; try { ok = Arra
 if [ "$sent_back_from" = checks_fix ] && [ "$checks_fix.moved" = false ] && [ -n "${change_head}" ] \
   && [ "$(cat "$run_dir/local-ci.head" 2>/dev/null)" = "${change_head}" ] && judged; then
   [ -f scripts/ci/local-main-check.ts ] || carry "The fix changed nothing in the change, and its tree predates the check against main, so Local CI does not hold the change, and CI on main judges it once it lands."
-  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id"
+  bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id" --until "$(( $(date +%s) + 2340 - SECONDS ))"
   checked=$?
   [ "${checked}" -eq 0 ] && carry ""
   [ "${checked}" -eq 1 ] && [ "$(cat "$run_dir/local-ci.main" 2>/dev/null)" = "${main_head}" ] && exit 1

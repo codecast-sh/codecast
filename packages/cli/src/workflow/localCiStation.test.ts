@@ -193,7 +193,7 @@ describe("Local CI station: before a red goes to the session", () => {
 // to Land with no test run on it (ct-116717's kill showed it).
 describe("Local CI station: back from a fix that changed nothing", () => {
   const unmoved = { sent_back_from: "checks_fix", "checks_fix.moved": "false" };
-  const CHECK = `console.log("judged the last verdict against main");\n`;
+  const CHECK = `console.log("judged the last verdict against main " + process.argv.slice(2).join(" "));\n`;
   const onMain = (changeFiles: Record<string, string>) => {
     const s = setup(changeFiles);
     git(s.repo, "rebase", "-q", "origin/main");
@@ -225,6 +225,10 @@ describe("Local CI station: back from a fix that changed nothing", () => {
     expect(runStation(s).code).toBe(1);
     const r = runStation(s, unmoved);
     expect(r.out).toContain("judged the last verdict against main");
+    // Killed at the station's limit, the check would hold nothing: it is told when to be done.
+    const until = Number(/ --until (\d+)/.exec(r.out)?.[1]);
+    expect(until - Date.now() / 1000).toBeGreaterThan(30 * 60);
+    expect(until - Date.now() / 1000).toBeLessThan(40 * 60);
     expect(r.out).not.toContain("ran in");
     expect(r.code).toBe(0);
   }, 60_000);

@@ -3,7 +3,8 @@ import type { CiFailure } from "../../packages/shared/contracts/ciFailures";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { check, type Settled, heldForLoad, MAIN_RERUNS, OVERLOAD_PER_CORE, MAX_MAIN_RUNS, newestJudged, blamedSession, failingLine, releaseBody, routedTo, runsSaid, sessionLive, tailOf, whose, type Deps, type MainCi, type OnMain, type Tally } from "./local-main-check";
+import { check, type Settled, heldForLoad, MAIN_RERUNS, OVERLOAD_PER_CORE, MAX_MAIN_RUNS, newestJudged, blamedSession, failingLine, releaseBody, routedTo, runAlone, runsSaid, sessionLive, tailOf, whose, type Deps, type MainCi, type OnMain, type Tally } from "./local-main-check";
+import type { Alone } from "./local-flaky";
 
 const MAIN = "aaaaaaaaa1111";
 const FILE = "packages/cli/src/x.test.ts";
@@ -235,7 +236,7 @@ describe("check before a red goes to the session (--tree)", () => {
     ["main's CI failed it at an older commit and main passes it now: back", { ci: ciFailing([FILE]), onMain: { [FILE]: "pass" } }, 1],
     ["passes on main, fails on the change: back (sd-7284)", { onMain: { [FILE]: "pass" } }, 1],
     ["main has no such file: back", { onMain: { [FILE]: "missing" } }, 1],
-    ["its run on main was stopped: back", { onMain: { [FILE]: "stopped" } }, 1],
+    ["its runs on main were stopped: goes on, not judged", { onMain: { [FILE]: "stopped" } }, 0],
     ["it found no test to run on main: back", { onMain: { [FILE]: "unrun" } }, 1],
     ["never run again (no scratch, no time left): back", { problem: "no time" }, 1],
   ];
@@ -255,14 +256,106 @@ describe("check before a red goes to the session (--tree)", () => {
     expect(said).toContain(`${FILE}: flaky under load: failed in the run and passed alone on this change`);
     expect(said).toContain(`${other}: not this change's: it fails on main`);
     expect(said).toContain(`${third}: goes to the session: it passes on main`);
-    expect(out.lines.at(-1)).toBe("Local CI's reds: 1 flaky under load, 1 failing on main too, 1 for the session.");
+    expect(out.lines.at(-1)).toBe("Local CI's reds: 1 flaky under load, 1 failing on main too, 0 not judged, 1 for the session.");
     expect(settled[0]).toMatchObject({ failing: [{ file: third }], flaky: [{ file: FILE }], on_main: [{ file: other }] });
+  });
+
+  test("one main could not finish is named not judged, beside one that goes back", async () => {
+    const { d, out, settled } = before({ onMain: { [FILE]: "stopped", [other]: "pass" }, tallies: { [FILE]: { runs: 2, failed: 0, stopped: 2 } } });
+    expect(await check({ failing: [fail(FILE), fail(other, "test-web")] }, "origin/main", d)).toBe(1);
+    expect(out.lines).toContain(`  ${FILE}: not judged against main: its run on main aaaaaaaaa was stopped before a verdict, and so was a longer one (6 min)`);
+    expect(out.lines.at(-1)).toBe("Local CI's reds: 0 flaky under load, 0 failing on main too, 1 not judged, 1 for the session.");
+    expect(settled[0]).toMatchObject({ failing: [{ file: other }], not_judged: [{ file: FILE }] });
+  });
+
+  describe("one file's runs alone, when a run is stopped", () => {
+    /** `answers`: how each run ends, in order, as "<where> <result>". Returns the verdict and each run's place and minutes. */
+    const alone = async (answers: string[], late: (ms: number) => boolean = () => false) => {
+      const ran: string[] = [];
+      const left = [...answers];
+      const { results, tallies } = await runAlone([FILE], { onChange: true, inMain: () => true, reruns: MAIN_RERUNS, late, run: async (_file, where, _attempt, ms) => {
+        const [at, how] = left.shift()!.split(" ");
+        expect(where).toBe(at as "change" | "main");
+        ran.push(`${where} ${ms / 60_000}`);
+        return how as Alone;
+      } });
+      expect(left).toEqual([]);
+      return { result: results.get(FILE), tally: tallies.get(FILE), ran };
+    };
+    /** The station's 39 minutes on a clock that runs with the runs: a stopped or failed one takes its whole limit, a passing one a minute. */
+    const inTime = async (ends: Record<string, (where: string, ms: number) => Alone>, onChange: boolean) => {
+      let at = 0;
+      const r = await runAlone(Object.keys(ends), { onChange, inMain: () => true, reruns: MAIN_RERUNS, late: (ms) => at + ms > 39 * 60_000, run: async (file, where, _attempt, ms) => {
+        const how = ends[file](where, ms);
+        at += how === "pass" ? 60_000 : ms;
+        return how;
+      } });
+      return { ...r, minutes: at / 60_000 };
+    };
+    test("slow files ahead of the change's own failure never use up its time", async () => {
+      const slowThenFails = (_: string, ms: number): Alone => (ms > 120_000 ? "fail" : "stopped");
+      const { results, minutes } = await inTime({ slow1: slowThenFails, slow2: slowThenFails, mine: () => "pass" }, false);
+      expect(results.get("mine")).toBe("pass");
+      expect(minutes).toBeLessThanOrEqual(39);
+    });
+    test("after an unchanged fix, a file proven the change's ends the check: no longer run or rerun starts", async () => {
+      for (const slow of ["stopped", "fail"] as const) {
+        const ran: string[] = [];
+        const { results } = await runAlone(["slow", "mine"], { onChange: false, inMain: () => true, reruns: MAIN_RERUNS, late: () => false, run: async (file, _where, _attempt, ms) => {
+          ran.push(`${file} ${ms / 60_000}`);
+          return file === "mine" ? "pass" : slow;
+        } });
+        expect(ran).toEqual(["slow 2", "mine 2"]);
+        expect(results.get("mine")).toBe("pass");
+      }
+      // One proven only by its longer run ends it as well.
+      const { minutes } = await inTime({ a: (_, ms) => (ms > 120_000 ? "pass" : "stopped"), b: () => "stopped" }, false);
+      expect(minutes).toBe(5);
+    });
+    test("before a send-back every file still gets its longer run, since each red goes to the session by name", async () => {
+      const { results } = await inTime({ slow: (where, ms) => (where === "main" && ms > 120_000 ? "fail" : "stopped"), mine: (where) => (where === "main" ? "pass" : "fail") }, true);
+      expect(Object.fromEntries(results)).toEqual({ slow: "fail", mine: "pass" });
+    });
+    for (const [tally, said, told] of [
+      [{ runs: 1, failed: 1, stopped: 0 }, "its one run failed", []],
+      [{ runs: 2, failed: 1, stopped: 1 }, "1 of 2 runs failed and 1 was stopped before a verdict", []],
+      [{ runs: 3, failed: 1, stopped: 2 }, "1 of 3 runs failed and 2 were stopped before a verdict", []],
+      [{ runs: 3, failed: 2, stopped: 1 }, "2 of 3 runs failed and 1 was stopped before a verdict", [FILE]],
+    ] as Array<[Tally, string, string[]]>) {
+      test(`${said}: told to ${told.length ? "the Release Captain" : "nobody"}`, async () => {
+        const { d, out } = deps({ ci: ciFailing([]), onMain: { [FILE]: "fail", [other]: "pass" }, tallies: { [FILE]: tally } });
+        expect(await check({ failing: [fail(FILE), fail(other, "test-web")] }, "origin/main", d)).toBe(1);
+        expect(out.told).toEqual(told);
+        expect(out.lines.join("\n")).toContain(said);
+      });
+    }
+    test("six files stopped every time end inside the station's time, each with a verdict or none", async () => {
+      const { results, minutes } = await inTime(Object.fromEntries(Array.from({ length: MAX_MAIN_RUNS }, (_, i) => [`f${i}`, () => "stopped" as Alone])), false);
+      expect([...results.values()]).toEqual(Array(MAX_MAIN_RUNS).fill("stopped"));
+      expect(minutes).toBeLessThanOrEqual(39);
+    });
+    test("main gets one longer run, and passing it holds the change's failure against it (sd-7284)", async () => {
+      expect(await alone(["change fail", "main stopped", "main pass"])).toMatchObject({ result: "pass", ran: ["change 2", "main 2", "main 6"] });
+    });
+    test("stopped twice on main: no verdict", async () => {
+      expect(await alone(["change fail", "main stopped", "main stopped"])).toMatchObject({ result: "stopped", tally: { runs: 2, failed: 0, stopped: 2 } });
+    });
+    test("a slow file only stopped on the change gets main's longer limit too: passing, it is cleared", async () => {
+      expect(await alone(["change stopped", "main stopped", "main pass", "change pass"])).toMatchObject({ result: "cleared", ran: ["change 2", "main 2", "main 6", "change 6"] });
+      expect((await alone(["change stopped", "main stopped", "main pass", "change fail"])).result).toBe("pass");
+    });
+    test("a change that hangs where main passes in time goes back", async () => {
+      expect((await alone(["change stopped", "main pass"])).result).toBe("pass");
+    });
+    test("with no time for the longer run there is no verdict", async () => {
+      expect((await alone(["change fail", "main stopped"], (ms) => ms > 240_000)).result).toBe("stopped");
+    });
   });
 
   test("a lint error goes back beside a flaky test", async () => {
     const { d, out } = before({ onMain: { [FILE]: "cleared" } });
     expect(await check({ failing: [fail(FILE), fail("packages/web/a.ts", "lint")] }, "origin/main", d)).toBe(1);
-    expect(out.lines.at(-1)).toBe("Local CI's reds: 1 flaky under load, 0 failing on main too, 1 for the session.");
+    expect(out.lines.at(-1)).toBe("Local CI's reds: 1 flaky under load, 0 failing on main too, 0 not judged, 1 for the session.");
   });
 
   test("a job that ran out of time sends nothing back, and the run says it did not finish, never that it passed", async () => {
@@ -313,7 +406,7 @@ describe("check before a red goes to the session (--tree)", () => {
         return { ...r, json: JSON.parse(readFileSync(json, "utf8")) };
       };
       const all = ask(failing);
-      expect(all.out).toContain("Local CI's reds: 1 flaky under load, 1 failing on main too, 1 for the session.");
+      expect(all.out).toContain("Local CI's reds: 1 flaky under load, 1 failing on main too, 0 not judged, 1 for the session.");
       expect(all.code).toBe(1);
       expect(all.json.failing.map((f: CiFailure) => f.file)).toEqual(["packages/p/mine.test.ts"]);
       expect(ask(failing.slice(0, 2)).code).toBe(0);

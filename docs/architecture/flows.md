@@ -1331,7 +1331,9 @@ no finding either. One that ends red first runs each failing test file again
 alone, on the change and at once on main (`scripts/ci/local-main-check.ts
 --tree`), and the session is sent only what fails on the change and not on
 main, or what no test run could judge. The station's output names and counts
-the rest: flaky under load, or failing on main too.
+the rest: flaky under load, failing on main too, or not judged, when main
+could not finish the file, in a second, longer run too when there is time
+for one.
 The place is released when the station ends or the runner exits; the runner
 takes it without the lock's own signal handlers, so a Ctrl-C still records
 the run stopped before the runner exits.
