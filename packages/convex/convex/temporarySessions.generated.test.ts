@@ -12,8 +12,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { heldRev } from "@codecast/shared/contracts/temporarySessions";
-import { contentOf, unseenRows } from "@codecast/shared/contracts/temporaryReview";
-import { putNewestPage } from "../../web/store/temporaryReview";
+import { contentOf } from "@codecast/shared/contracts/temporaryReview";
+import { judgeRead, putNewestPage } from "../../web/store/temporaryReview";
 import { useInboxStore } from "../../web/store/inboxStore";
 import { HOUR, convOf, rowOf, setup, temporary, type World } from "./temporarySessions.testkit";
 
@@ -108,12 +108,14 @@ async function run(seed: number, unmarked: boolean) {
     if (action === "keepTemporary") d.view = { ...d.view, row: undefined };
     return base;
   };
-  /** Delete now's review (store/temporaryReview): one fresh read; the press names its three values when every row of the newest page is
-   *  on screen with that content, and otherwise the rows are put on screen and no press is made. */
+  /** Delete now's review (store/temporaryReview): one fresh read; the press names its three values when every row from the
+   *  oldest on screen up is there with that content, and otherwise the rows are put on screen and no press is made. */
   async function buildDelete(d: Win): Promise<Entry | null> {
-    const read: any = await query(api.sessionDelete.readForPress, {});
-    if (!read || unseenRows(d.msgs, read.page).length) {
-      if (read) await inWindow(d, async () => putNewestPage(cid, read));
+    const first = d.msgs[0];
+    const read: any = await query(api.sessionDelete.readForPress, first ? { from: { id: String(first._id), timestamp: first.timestamp } } : {});
+    const verdict = read ? judgeRead(d.msgs, read) : "same";
+    if (!read || verdict !== "same") {
+      if (read) await inWindow(d, async () => putNewestPage(cid, read, verdict === "add"));
       stats.reviewLoaded++;
       return null;
     }

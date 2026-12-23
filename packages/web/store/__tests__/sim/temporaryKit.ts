@@ -3,6 +3,7 @@
 import { toast } from "sonner";
 import { api, internal } from "@codecast/convex/convex/_generated/api";
 import { inboxEpoch } from "@codecast/shared/contracts";
+import { written } from "@codecast/shared/contracts/temporaryReview";
 import { convexIdFor } from "@codecast/shared/contracts/__fixtures__/inboxProjectionGen";
 import { genTeamWorld } from "@codecast/shared/contracts/__fixtures__/teamWorldGen";
 import { makeSimBackend } from "@codecast/convex/convex/simBackend.testing";
@@ -67,9 +68,12 @@ export function kit(seed: number, rows = 3) {
   /** What the session's view registers while it is mounted (hooks/useNewestRows): the review's read, the rows on screen, and the way to
    *  put the newest page there. The read goes straight to the backend (a read that waited on the net would hold the window's turn open). */
   const showSession = (w: SimWindow) => registerReviewWindow(ID, {
-    read: () => backend.clientFor({ kind: "user", userId }).query(api.sessionDelete.readForPress, { conversation_id: ID } as any) as Promise<any>,
+    read: () => {
+      const first = (useInboxStore.getState().messages[ID] ?? []).find((m) => !written(m));
+      return backend.clientFor({ kind: "user", userId }).query(api.sessionDelete.readForPress, { conversation_id: ID, ...(first ? { from: { id: String(first._id), timestamp: first.timestamp } } : {}) } as any) as Promise<any>;
+    },
     shown: () => (useInboxStore.getState().messages[ID] ?? []) as any[],
-    put: (r) => putNewestPage(ID, r),
+    put: (r, add) => putNewestPage(ID, r, add),
   });
   /** `del` is what the pill does: the review first, then the press that names its read. `reviews` counts the reads, `lines` the one
    *  short line each refused review told. */
