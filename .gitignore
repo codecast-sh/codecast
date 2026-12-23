@@ -137,6 +137,8 @@ packages/web/tsconfig.*.tmp.json
 
 # tsc incremental state, regenerated on every typecheck
 packages/web/*.tsbuildinfo
+# Native typecheck caches are local to each program.
+*.bun-check.tsbuildinfo
 
 # Installs inside the vendored @platform mirror. CI installs the mirror as one
 # workspace at platform/ to run its tests (scripts/vendor-platform.sh --test);

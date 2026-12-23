@@ -80,7 +80,7 @@ export function renderWatcherStatus(s: WatcherStatus, now = Date.now()): string 
     `Typecheck memory  ${fmtGb(s.heldBytes)} reserved of ${fmtGb(s.budgetBytes)}  (${fmtGb(s.totalBytes)} machine: ${measured}never above ${fmtGb(s.capBytes)}, ${fmtGb(s.reserveBytes)} kept for everything else; up to ${s.maxWatchers} watchers as memory allows)`,
     `Cold builds       ${s.coldBuilds}/${s.coldCap} running  (first passes; more wait in the queue, a project past 8 GB counts as two)`,
   ];
-  if (s.bunRuns) lines.push(`bun check runs    ${s.bunRuns}/${s.bunRunCap} running  (trees with checker = "bun"; more wait in the queue)`);
+  if (s.bunRuns) lines.push(`bun check runs    ${s.bunRuns}/${s.bunRunCap} running  (more wait in the queue)`);
   if (s.watchers.length) {
     lines.push("", "Watchers");
     lines.push(...table(s.watchers.map((w) => [
