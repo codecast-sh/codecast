@@ -16,7 +16,7 @@ import { retainSessionCreator } from "./sessionLaunch";
 import { insertTaskComment, moveTaskStatus } from "./tasks";
 import { RUN_RELEASED } from "./lib/runHold";
 import { createRunCore, isLiveRunStatus, queueRunOnDaemon } from "./workflow_runs";
-import { resumeQueuedRun } from "./failedRunResume";
+import { planQueuedResumes, resumePlanned } from "./orgLineResumes";
 import { verifyApiToken } from "./apiTokens";
 import { lineSlugOf } from "./orgRoles";
 import { isLineRunSlug, lineRouteFor } from "./workflows";
@@ -497,7 +497,7 @@ export type SweepResult = {
 /** Whether a workspace's lines may start work: Flows on (the team's switch),
  *  and Org on, since a line runs as a role. Either off starts nothing, and
  *  turning them back on resumes from the same rows. Cached per pass. */
-async function linesRunIn(ctx: Ctx, scope: { team_id?: any; scope_user_id?: any }, seen: Map<string, boolean>): Promise<boolean> {
+export async function linesRunIn(ctx: Ctx, scope: { team_id?: any; scope_user_id?: any }, seen: Map<string, boolean>): Promise<boolean> {
   const key = scope.team_id ? `t:${scope.team_id}` : `u:${scope.scope_user_id ?? ""}`;
   const known = seen.get(key);
   if (known !== undefined) return known;
@@ -556,72 +556,6 @@ export async function planSweep(ctx: Ctx, now = Date.now(), o: { loads?: boolean
   return result;
 }
 
-const QUEUED_RESUMES_READ = 200;
-
-/**
- * Failed runs queued to resume (cast workflow resume --queue), oldest first, each on its own machine while that
- * machine has a free slot. They plan before any new start in the pass and take its slots: finishing work comes before
- * starting it. A team whose live flow is off resumes nothing, as it starts nothing; a hold is for the flow's new runs, so
- * work queued to resume goes on through one. Flows or Org off (linesRunIn) holds every line's queued resume until both
- * are on again. Only a machine that offers the line's checkout (a pool slot) takes a queued resume. A run a person
- * started by hand on a machine with a line slot resumes there, counted from that machine's slot (queuedPlace); one
- * outside any line resumes at once.
- */
-async function planQueuedResumes(ctx: Ctx, now: number, roles: any[], loads: LineLoads, featureOn: Map<string, boolean>, flowsByTeam: Map<string, any>): Promise<Array<{ run_id: string; device: string }>> {
-  const queued: any[] = await ctx.db.query("workflow_runs").withIndex("by_resume_queued", (q: any) => q.gt("resume_queued.since", 0)).take(QUEUED_RESUMES_READ);
-  const out: Array<{ run_id: string; device: string }> = [];
-  for (const run of queued) {
-    if (out.length >= MAX_STARTS_PER_SWEEP) break;
-    if (!run.runner_device) continue;
-    const role = run.org_role_id ? roles.find((r) => String(r._id) === String(run.org_role_id)) : null;
-    // Outside any line (a person's Ship): it resumes now, on its own machine, as `cast workflow resume` would, and
-    // never stands in the queue ahead of runs a line carries out.
-    if (!(await inLineScope(ctx, run, role))) {
-      out.push({ run_id: String(run._id), device: run.runner_device });
-      continue;
-    }
-    // A line's run waits while Flows or Org is off, as the line's starts do, and resumes from the queue once both are on.
-    if (!(await linesRunIn(ctx, queuedScope(run, role), featureOn))) continue;
-    if (run.org_role_id && role?.status !== "active") continue;
-    const flow = flowsByTeam.get(String((role ?? run).team_id ?? ""));
-    if (flow && !flow.on) continue;
-    if (!role) {
-      if (!out.some((o) => o.device === run.runner_device) && (await slotStillFree(ctx, null, queuedPlace(run)))) out.push({ run_id: String(run._id), device: run.runner_device });
-      continue;
-    }
-    const load = await lineLoadFor(ctx, role, now, loads, roles);
-    const slot = load.pool?.slots.find((s) => s.device === run.runner_device);
-    if (!slot || slot.runs - slot.working <= 0) continue;
-    slot.working++;
-    out.push({ run_id: String(run._id), device: run.runner_device });
-  }
-  return out;
-}
-
-/** Where a queued run's lines would run: its role's workspace, else its own. */
-const queuedScope = (run: any, role: any) => role ?? { team_id: run.team_id, scope_user_id: run.team_id ? undefined : run.user_id };
-
-/** Whether a run's queued resume is a line's to carry out, whether or not lines run now: its role still exists or, for
- *  a run no role started, its machine offers a line slot for its checkout. */
-async function inLineScope(ctx: Ctx, run: any, role: any): Promise<boolean> {
-  return run.org_role_id ? !!role : !!(await lineSlotOf(ctx, null, queuedPlace(run)));
-}
-
-/** A queued run's own machine and checkout; with no role to seat it, counted for the run's owner. */
-const queuedPlace = (run: any): RunPlace => ({ device: run.runner_device, ...(run.org_role_id ? {} : { user: String(run.user_id) }), project_path: run.project_path ?? "" });
-
-/** One planned resume, checked again: still queued, and, for a line's run, lines still on and its machine's slot still
- *  free (slotStillFree); a run outside any line counts no slot (planQueuedResumes). */
-export async function resumePlanned(ctx: Ctx, runId: string, now = Date.now()): Promise<string | null> {
-  const run = await ctx.db.get(runId);
-  const role = run?.org_role_id ? await ctx.db.get(run.org_role_id) : null;
-  if (!run?.resume_queued || !run.runner_device) return null;
-  if (!(await inLineScope(ctx, run, role))) return resumeQueuedRun(ctx, run._id, now);
-  if (!(await linesRunIn(ctx, queuedScope(run, role), new Map()))) return null;
-  if (!(await slotStillFree(ctx, role, queuedPlace(run)))) return null;
-  return resumeQueuedRun(ctx, run._id, now);
-}
-
 /**
  * One planned start, checked again against the rows it changes: the role may
  * still start a hand, the task is still an open cause with no run, and a pool
@@ -648,7 +582,7 @@ export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: stri
 }
 
 // The line slot the planned machine offers for the place's checkout, if it offers one.
-async function lineSlotOf(ctx: Ctx, role: any, place: RunPlace): Promise<{ user: any; device: any; slot: any } | null> {
+export async function lineSlotOf(ctx: Ctx, role: any, place: RunPlace): Promise<{ user: any; device: any; slot: any } | null> {
   const user = place.user ?? (await seatOf(ctx, role)).runner;
   const device = await ctx.db.query("devices").withIndex("by_user_device", (q: any) => q.eq("user_id", user).eq("device_id", place.device)).first();
   const slot = (device?.line_slots ?? []).find((s: any) => place.project_path === s.root || place.project_path.startsWith(`${s.root.replace(/\/+$/, "")}/`));
@@ -656,7 +590,7 @@ async function lineSlotOf(ctx: Ctx, role: any, place: RunPlace): Promise<{ user:
 }
 
 // The planned machine's slot, counted from the runs on that machine alone.
-async function slotStillFree(ctx: Ctx, role: any, place: RunPlace): Promise<boolean> {
+export async function slotStillFree(ctx: Ctx, role: any, place: RunPlace): Promise<boolean> {
   const at = await lineSlotOf(ctx, role, place);
   if (!at) return false;
   return (await deviceWorking(ctx, place.device, await runsWaitingOnAPerson(ctx, at.user))) < slotRuns(at.device, at.slot);
