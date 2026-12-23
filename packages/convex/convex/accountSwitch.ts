@@ -393,8 +393,7 @@ export const requestAccountSwitch = mutation({
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const replay = args.request_id !== undefined && await findSessionCommandByRequest(ctx, userId, args.request_id);
     if (replay) return { devices: 1, conversations: 0, unreachable: 0, command_ids: [replay._id], replayed: true };
-    const masks = await poolMasks(ctx, userId);
-    const wanted = { profile: masks.unName(args.profile, args.device_id), email: masks.unEmail(args.email) };
+    const masks = await poolMasks(ctx, userId), wanted = { profile: masks.unName(args.profile, args.device_id), email: masks.unEmail(args.email) };
 
     const now = Date.now();
     const reviveWanted = args.continue_blocked !== false;
@@ -1305,8 +1304,7 @@ async function enqueueMintFlow(
   shown: string,
   opts: { force?: boolean; now: number },
 ): Promise<{ device_id: string; profile: string; email?: string; started_at: number; already_pending?: boolean; command_id?: Id<"daemon_commands"> }> {
-  const masks = await poolMasks(ctx, userId);
-  const profile = masks.unName(shown, target.device_id);
+  const masks = await poolMasks(ctx, userId), profile = masks.unName(shown, target.device_id);
   const row = target.cc_accounts?.profiles.find((p) => p.name === profile);
   if (!row) throw new Error(`No saved profile "${shown}" on that machine`);
   const existing = target.cc_mint_flow;
