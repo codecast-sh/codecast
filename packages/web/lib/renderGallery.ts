@@ -280,7 +280,13 @@ new file mode 100644
 +# X
 +Runs things.`;
 
-const FENCES = `A visual canvas:
+const FENCES = `Sign in with this login.
+
+\`\`\`cast-vault
+sec-907
+\`\`\`
+
+A visual canvas:
 
 \`\`\`cast-canvas
 ${CANVAS}

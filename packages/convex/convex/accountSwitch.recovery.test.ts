@@ -4,35 +4,8 @@ import { onFreshApiErrorPark } from "./lib/apiErrorPark";
 import { AUTO_SWITCH_CODEX_CONTINUE_KEY, AUTO_SWITCH_CONTINUE_KEY, authRestartAttemptKey, resetCreditAttemptKey } from "./ccAccountsShared";
 import { blockedKindsForAgent } from "@codecast/shared/contracts";
 import { classifyApiErrorBanner } from "./inboxFilters";
+import { fixture } from "./accountSwitch.recovery.testkit";
 import { makeFakeDb } from "./testDb";
-
-function fixture() {
-  const now = Date.now();
-  const device = {
-    _id: "devices_primary", user_id: "users_owner", device_id: "mac", last_seen: now,
-    cc_auto_continue: true, cc_auto_switch: false,
-    cc_accounts: {
-      active_email: "current@example.com", active_since: now - 600_000,
-      profiles: [{ name: "current", email: "current@example.com", token: { expires_at: now + 86_400_000 },
-        usage: { fetched_at: now - 1_000, session: { percent: 100, resets_at: now + 3_600_000 } } }],
-    },
-    cc_auto_switch_state: {} as any,
-  };
-  const conversation = (id: string, kind = "auth", extra = {}) => ({
-    _id: id, user_id: "users_owner", session_id: `session-${id}`, agent_type: "claude_code",
-    owner_device_id: "mac", pending_api_error: true, pending_api_error_kind: kind,
-    pending_api_error_at: now - 30_000, updated_at: now - 30_000, cc_account: "previous", ...extra,
-  });
-  const tables: Record<string, any[]> = { devices: [device], conversations: [], daemon_commands: [], pending_messages: [] };
-  const db = makeFakeDb(tables);
-  const scheduled: Array<{ at?: number; delay?: number }> = [];
-  const scheduler = {
-    async runAt(at: number) { scheduled.push({ at }); },
-    async runAfter(delay: number) { scheduled.push({ delay }); },
-  };
-  const run = () => (autoSwitchCheck as any)._handler({ db, scheduler }, { user_id: "users_owner" });
-  return { now, device, conversation, tables, db, scheduler, scheduled, run };
-}
 
 describe("burst-throttle recovery through the backend handler", () => {
   test("a throttle park books one paced continue check and never the switch loop", async () => {
@@ -490,7 +463,7 @@ describe("requestAccountSwitch scoped to conversation ids", () => {
     const f = fixture();
     const target = f.conversation("conversations_target", "limit");
     const other = f.conversation("conversations_other", "limit");
-    const worker = f.conversation("conversations_worker", "limit", { is_subagent: true });
+    const worker = f.conversation("conversations_worker", "limit", { is_subagent: true, runs_in_parent: true });
     f.tables.conversations.push(target, other, worker);
     const res = await (requestAccountSwitch as any)._handler({ db: f.db, auth }, {
       conversation_ids: [target._id],
@@ -517,6 +490,20 @@ describe("requestAccountSwitch scoped to conversation ids", () => {
     expect(f.tables.daemon_commands[0]).toMatchObject({ command: "switch_account", request_id: "switch-1", target_device_id: "mac" });
     expect(again.command_ids).toEqual(first.command_ids);
   });
+  test("continuing selected sessions leaves other fleet hosts on their own accounts", async () => {
+    const f = fixture();
+    f.device.cc_accounts.profiles.push({ name: "ashley", email: "ashley@example.com" } as any);
+    f.tables.devices.push({
+      ...f.device, _id: "devices_host", device_id: "host", is_remote: true,
+      cc_accounts: { ...f.device.cc_accounts, fleet_store: true, launch_profile: "current" },
+    });
+    const target = f.conversation("conversations_target", "limit");
+    f.tables.conversations.push(target, f.conversation("conversations_other", "limit", { owner_device_id: "host" }));
+    await (requestAccountSwitch as any)._handler({ db: f.db, auth }, {
+      email: "ashley@example.com", conversation_ids: [target._id],
+    });
+    expect(f.tables.daemon_commands.map(c => c.target_device_id)).toEqual(["mac"]);
+  });
   test("records what the person did, so the park card can follow it", async () => {
     const f = fixture();
     f.device.cc_accounts.profiles.push({ name: "spare", email: "spare@example.com", token: { expires_at: f.now + 86_400_000 } } as any);
@@ -538,9 +525,25 @@ describe("requestAccountSwitch scoped to conversation ids", () => {
     const args = JSON.parse(f.tables.daemon_commands[0].args);
     expect(args.conversation_ids).toHaveLength(31);
   });
+  test("a banner press whose sessions already recovered still dismisses the workers it said it would", async () => {
+    const f = fixture();
+    f.device.cc_accounts.profiles.push({ name: "spare", email: "spare@example.com", token: { expires_at: f.now + 86_400_000 } } as any);
+    const recovered = f.conversation("conversations_recovered", "limit", { pending_api_error: false });
+    const worker = f.conversation("conversations_worker", "limit", { is_subagent: true, runs_in_parent: true });
+    const parkedLater = f.conversation("conversations_later", "limit");
+    f.tables.conversations.push(recovered, worker, parkedLater);
+    const res = await (requestAccountSwitch as any)._handler({ db: f.db, auth }, {
+      email: "spare@example.com", continue_client_ids: { [recovered._id]: "acct-revive-x-conversations_recovered" },
+    });
+    expect(res).toMatchObject({ conversations: 0, command_ids: [], dismissed_subagents: 1 });
+    expect(worker.pending_api_error).toBeFalsy();
+    // No account moved, and a session the press never named stays parked.
+    expect(f.tables.daemon_commands).toHaveLength(0);
+    expect(parkedLater.pending_api_error).toBe(true);
+  });
   test("a named worker is acted on, an unblocked id is ignored", async () => {
     const f = fixture();
-    const worker = f.conversation("conversations_worker", "limit", { is_subagent: true });
+    const worker = f.conversation("conversations_worker", "limit", { is_subagent: true, runs_in_parent: true });
     const healthy = f.conversation("conversations_healthy", "limit", { pending_api_error: false });
     f.tables.conversations.push(worker, healthy);
     const res = await (requestAccountSwitch as any)._handler({ db: f.db, auth }, { conversation_ids: [worker._id, healthy._id] });

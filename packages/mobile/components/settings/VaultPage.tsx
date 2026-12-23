@@ -167,7 +167,7 @@ function LockedRow({ row, onPress }: { row: SecretMeta; onPress: () => void }) {
 }
 
 /** An open request: who asked and why, and the field that fills it. */
-function RequestCard({ row, onOpen, onFilling }: { row: SecretMeta; onOpen: () => void; onFilling: (on: boolean) => void }) {
+export function RequestCard({ row, onOpen, onFilling }: { row: SecretMeta; onOpen?: () => void; onFilling: (on: boolean) => void }) {
   const Theme = useTheme();
   const fill = useFillRequest();
   const [draft, setDraft] = useState<ValueDraft>(EMPTY_DRAFT);
@@ -194,7 +194,7 @@ function RequestCard({ row, onOpen, onFilling }: { row: SecretMeta; onOpen: () =
   const env = envVars(row);
   return (
     <RNView style={styles.request}>
-      <TouchableOpacity style={styles.requestHead} onPress={onOpen} activeOpacity={0.6}>
+      <TouchableOpacity disabled={!onOpen} style={styles.requestHead} onPress={onOpen} activeOpacity={0.6}>
         <KindGlyph kind={row.kind} />
         <RNText style={[settingsStyles.label, { flex: 1 }]} numberOfLines={1}>{row.name}</RNText>
         <RNText style={styles.when}>{row.requested_by_name ?? ''}{row.requested_by_name ? ' · ' : ''}{formatRelativeTime(row.updated_at)}</RNText>

@@ -1408,6 +1408,15 @@ export default defineSchema({
     // start a second one unless this is stale. Cleared when the sweep finishes.
     nav_prompts_backfill_started_at: v.optional(v.number()),
     has_pending_messages: v.optional(v.boolean()),
+    // While has_pending_messages: since when its machine has had a message to
+    // deliver, and one a person wrote (lib/queueWait.ts). A queue from before
+    // the fields has neither.
+    pending_since: v.optional(v.number()),
+    person_waiting_since: v.optional(v.number()),
+    // When messages already waiting last became this machine's to deliver: the
+    // session left the start queue, finished a move, or changed machine. No
+    // message counts as waiting on the machine before it (lib/queueWait.ts).
+    queue_opened_at: v.optional(v.number()),
     // True while the conversation's newest message is a transient Claude Code
     // API/auth-error banner (see isApiErrorBanner). Cleared when a real turn
     // supersedes it. Gates the banner-cleanup scan in addMessages so the common
@@ -2683,6 +2692,10 @@ export default defineSchema({
       v.literal("held")
     ),
     created_at: v.number(),
+    // When a row that was held, stopped or moved from another session became
+    // deliverable. Absent = created_at. How long it has waited on its machine
+    // counts from here (lib/queueWait.ts).
+    deliverable_at: v.optional(v.number()),
     // Place in the conversation's queue when someone moved it (reorderQueued).
     // Absent = created_at. Every reader that takes "the oldest row" orders by
     // queueOrder(row), so a reorder changes what the session takes next.
@@ -2758,6 +2771,7 @@ export default defineSchema({
     // against what the queue sent then, without reading a long-lived session's whole queue.
     .index("by_conversation_created", ["conversation_id", "created_at"])
     .index("by_conversation_status", ["conversation_id", "status"])
+    .index("by_conversation_status_queue", ["conversation_id", "status", "queue_at", "created_at"])
     .index("by_conversation_status_kill_generation", ["conversation_id", "status", "kill_generation"])
     .index("by_user_status", ["from_user_id", "status"])
     // The daemon polls by the TARGET owner (owner_user_id), not the sender, so a teammate's
@@ -2765,6 +2779,7 @@ export default defineSchema({
     .index("by_owner_status", ["owner_user_id", "status"])
     .index("by_owner_status_device", ["owner_user_id", "status", "target_device_id"])
     .index("by_owner_status_device_conversation", ["owner_user_id", "status", "target_device_id", "conversation_id"])
+    .index("by_owner_status_device_human", ["owner_user_id", "status", "target_device_id", "human"])
     // Lets the global retryStuckMessages cron read ONLY the handful of non-terminal
     // rows instead of `.filter()`-scanning the entire table (which read-conflicts
     // with every addMessages pending-write → OCC stampede → 60s sync timeouts).
@@ -8243,7 +8258,7 @@ export default defineSchema({
     // recognizer — React Native has no AudioContext — so its recording arrives
     // as a finished file with an empty transcript, and the server transcribes
     // it once the upload lands. Absent on every transcript that got its words
-    // live, which is every huddle and every desktop recording that worked.
+    // live, which is most huddles and every desktop recording that worked.
     transcribe_status: v.optional(
       v.union(
         v.literal("pending"),
@@ -8253,6 +8268,18 @@ export default defineSchema({
         v.literal("failed"),
       ),
     ),
+    // Why it failed, in a sentence, for a huddle read from its video.
+    transcribe_error: v.optional(v.string()),
+    // That reading while it runs (recordedWords.ts): which step it is on, how
+    // often this one failed, the last line it wrote, and its place, as the
+    // press time of the last video read through and a frame of the next.
+    recorded_words: v.optional(v.object({
+      turn: v.number(),
+      tries: v.number(),
+      seq: v.number(),
+      frame: v.number(),
+      read_through: v.optional(v.number()),
+    })),
     // A recording (`rec:` room key) or a meeting bot's call (`meet:`) its
     // creator shared into a team. Absent, a recording's birth state: its
     // creator reads it, and so do the teammates it identifies (recorded_people).
@@ -8657,6 +8684,9 @@ export default defineSchema({
     // The session that ran `cast workflow run`: session nodes spawn under it
     // (spawned_by, and so its org role) whichever process executes the run.
     spawner_conversation_id: v.optional(v.id("conversations")),
+    // The session whose change the run carries (flows.md FL4), as its runner reports it when it takes the run: often
+    // the spawner, but not when one session ships another's work. Its briefs go there, so it is not retired meanwhile.
+    subject_conversation_id: v.optional(v.id("conversations")),
     // The spawner is only the project lead's standing session, given to a run no session started (createFromCli):
     // the intent check (flows.md FL11) reads such a run as one no session started.
     spawner_stand_in: v.optional(v.boolean()),
@@ -8797,6 +8827,8 @@ export default defineSchema({
     .index("by_plan", ["plan_id"])
     // LE6: a role's line runs still in flight hold its card slots.
     .index("by_spawner_status", ["spawner_conversation_id", "status"])
+    // The live runs carrying a session's change (conversations.retireRefusal).
+    .index("by_subject_status", ["subject_conversation_id", "status"])
     // A session's runs newest first, up to a moment: the priorities pass reads what a session started (priorityPassInputs.startedRuns).
     .index("by_spawner", ["spawner_conversation_id"])
     // A session's own runs by status: a session that launched several holds a pointer to its newest alone, and the

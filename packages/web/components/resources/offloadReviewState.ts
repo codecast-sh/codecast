@@ -36,16 +36,20 @@ function bringFor(r: MoveRehearsal | undefined, picks: Record<string, boolean> |
 const movableHere = (plan: OffloadPlan) => plan.candidates.filter((c) => plan.destinations.some((d) => movable(c.perDestination[d.deviceId])));
 const round5 = (n: number) => Math.round(n / 5) * 5;
 
+export function movableLoad(plan: OffloadPlan) {
+  return movableHere(plan).reduce((n, c) => n + loadShareOf(c, plan.sourceSample), 0);
+}
+
 /**
  * Where the dial starts. Under pressure: enough of the movable load to bring
  * the hottest measure back to about 70%, all of it when that is not enough.
  * Otherwise half.
  */
-function startingPercent(plan: OffloadPlan): number {
+export function startingPercent(plan: OffloadPlan): number {
   const sample = plan.sourceSample;
   const peak = Math.max(sample.cpuPercent ?? 0, memoryUsed(sample) / Math.max(sample.memoryTotal, 1) * 100);
   if (!plan.incident || peak <= 70) return 50;
-  const movableShare = movableHere(plan).reduce((n, c) => n + loadShareOf(c, sample), 0);
+  const movableShare = movableLoad(plan);
   if (movableShare <= 0) return 100;
   return Math.min(100, Math.max(10, Math.ceil((((peak - 70) / peak) / movableShare) * 20) * 5));
 }
@@ -55,20 +59,22 @@ export type OffloadReviewInput = {
   sessions: ResourceSession[];
   /** Sessions ticked before opening review; without them the dial picks. */
   initialSelected?: string[];
+  initialPercent?: number;
+  countFallback?: boolean;
   actions?: ResourceActions;
   actionsDisabledReason?: string;
 };
 
 export type ReceivingHost = { d: OffloadDestination; cs: OffloadCandidate[] };
 
-export function useOffloadReview({ plan: livePlan, sessions, initialSelected, actions, actionsDisabledReason }: OffloadReviewInput) {
+export function useOffloadReview({ plan: livePlan, sessions, initialSelected, initialPercent, countFallback, actions, actionsDisabledReason }: OffloadReviewInput) {
   const [held] = useState(livePlan);
   const plan = useMemo(() => holdPlan(held, livePlan), [held, livePlan]);
   const byId = useMemo(() => new Map(sessions.map((s) => [s.sessionId, s])), [sessions]);
   const preselect = initialSelected?.length ? new Set(initialSelected) : undefined;
   // The dial picks the sessions; ticking a box by hand takes over until the dial moves again (null).
   // Undefined is the starting position, worked out once the movable sessions are known.
-  const [dial, setDial] = useState<number | null | undefined>(preselect ? null : undefined);
+  const [dial, setDial] = useState<number | null | undefined>(preselect ? null : initialPercent);
   // Choices survive new samples: the plan is rebuilt every sample, the user's review is not.
   const [edited, setChoices] = useState<Record<string, Choice>>({});
   const [chosenMode, setMode] = useState<string>(AUTO);
@@ -82,11 +88,11 @@ export function useOffloadReview({ plan: livePlan, sessions, initialSelected, ac
   // The slice is redone when the dial moves or the set of movable sessions changes, never on a mere new sample.
   const movableKey = canMove.map((c) => c.sessionId).join(",");
   const slice = useMemo(() => {
-    if (dial === null) return null;
+    if (dial === null || (!countFallback && !canMove.some(c => loadShareOf(c, plan.sourceSample) > 0))) return null;
     const pct = dial ?? startingPercent(plan);
     return { pct, ids: new Set(sliceForPercent(canMove, plan.sourceSample, pct).ids) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dial, movableKey]);
+  }, [dial, movableKey, countFallback]);
   const blocked = plan.candidates.filter((c) => !canMove.includes(c));
   const isChecked = (c: OffloadCandidate) => slice ? slice.ids.has(c.sessionId) : edited[c.sessionId]?.checked ?? (preselect ? preselect.has(c.sessionId) : false);
   /** Hand edits start from what is ticked now, so taking over from the dial keeps its picks. */
@@ -136,8 +142,8 @@ export function useOffloadReview({ plan: livePlan, sessions, initialSelected, ac
     rss: cs.reduce((a, c) => a + (c.relief.rssHigh ?? 0), 0),
   });
   const leaving = sumOf(going);
-  const poolShare = canMove.reduce((n, c) => n + loadShareOf(c, plan.sourceSample), 0);
-  const achieved = poolShare > 0 ? round5(going.reduce((n, c) => n + loadShareOf(c, plan.sourceSample), 0) / poolShare * 100) : 0;
+  const poolShare = movableLoad(plan);
+  const achieved = poolShare > 0 ? round5(going.reduce((n, c) => n + loadShareOf(c, plan.sourceSample), 0) / poolShare * 100) : canMove.length ? round5(going.length / canMove.length * 100) : 0;
   const source = loadShift(plan.sourceSample, leaving, -1);
   const receiving = plan.destinations
     .map((d) => ({ d, cs: going.filter((c) => destOf(c) === d.deviceId) }))
@@ -160,7 +166,7 @@ export function useOffloadReview({ plan: livePlan, sessions, initialSelected, ac
 
   const stopping = going.flatMap((c) => c.stops);
   const stoppingOutside = stopping.filter((p) => p.detached).length;
-  const moveBlocked = !actions?.onStartOffload ? (actionsDisabledReason ?? "Moving is not available here") : going.length === 0 ? "Select at least one session" : undefined;
+  const moveBlocked = actionsDisabledReason ?? (!actions?.onStartOffload ? "Moving is not available here" : going.length === 0 ? "Select at least one session" : undefined);
 
   const check = (c: OffloadCandidate, v: boolean) => handEdit((s) => ({ ...s, [c.sessionId]: { ...s[c.sessionId], checked: v } }));
   const setBring = (c: OffloadCandidate, path: string, on: boolean) => setChoices((s) => ({ ...s, [c.sessionId]: { ...s[c.sessionId], checked: s[c.sessionId]?.checked ?? isChecked(c), bring: { ...s[c.sessionId]?.bring, [path]: on } } }));
@@ -169,7 +175,7 @@ export function useOffloadReview({ plan: livePlan, sessions, initialSelected, ac
   /** The host a ticked row names: only when the batch spreads or the person pinned it. */
   const shownHost = (c: OffloadCandidate) => (picked.includes(c) && (hostsUsed > 1 || !!pinned(c)) ? hostOf(c) : undefined);
   /** Press Move: returns the launch's client batch id when it started. */
-  const start = () => actions?.onStartOffload?.(selections, { waitForTurnMs: wait });
+  const start = () => moveBlocked ? undefined : actions?.onStartOffload?.(selections, { waitForTurnMs: wait });
   const setBackground = actions?.onSetBackground && !actionsDisabledReason ? (sessionId: string, on: boolean) => actions.onSetBackground!(plan.deviceId, sessionId, on) : undefined;
 
   return {

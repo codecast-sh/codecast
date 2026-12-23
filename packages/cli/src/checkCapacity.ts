@@ -12,6 +12,7 @@ import { machineCap } from "./machineCaps.js";
 import { thisMachineTooSmall } from "./repoNeed.js";
 import { CheckFailure, type ShortHere } from "./checkOutcome.js";
 import { WAITING_JOBS_LIMIT } from "@codecast/shared/contracts";
+import { queueMark } from "./stationQueue.js";
 import { isPidAlive } from "./workspace/chrome.js";
 import { admissionBudget, coldReservationBytes, expectedBytes, floorBytes, learnedSizes, machineFor, roomBytes, wholeBytes, type FloorBasis, machineMemoryProbe, memoryMarginBytes, underPressure, watcherCeilingBytes, budgetBytes, fitsBudget, fmtGb, holdBytes, percentile, procTable, readPeaks, reservationBytes, treeRssBytes, usablePeaks, type MachineMemory, type Peak, type ProcTable } from "./watcherMemory.js";
 import { checkHome, isWanted, launchdHolds, listWatchers, lockFor, logPath, logWatcherEvent, mainCheckoutOf, readWatchState, removeOwnState, sleep, watchDir, watcherDeath, watcherLabel, type CheckProject, type WatcherStarter, type WatchState } from "./check.js";
@@ -560,6 +561,8 @@ export async function startWhenSlotFrees(
   /** As the first in line: the machine could not hold this project even with every watcher stopped. */
   let short: MemoryFloor | null = null;
   const queuedSince = Date.now();
+  // Whoever asked for this check may stop it while it only waits here, and not once it starts (stationQueue.ts).
+  const leaveQueue = queueMark.wait();
   /** Why this ask's last try could not take a lock other asks were using; null when it took them. */
   let lockedOut: string | null = null;
   // Another ask having a lock is one more thing to wait in line for, up to the queue's deadline. One start after another
@@ -657,6 +660,7 @@ export async function startWhenSlotFrees(
               // under the same label and kill it, so a run also waits for that unload (a job killed outright stays
               // loaded; the start reloads it after the wait).
               for (const settle = Date.now() + 5_000; Date.now() < settle && (opts.bunRun ? launchdHolds(label) !== "gone" : launchdHolds(label) === "running"); ) await sleep(250);
+              if (!leaveQueue()) throw new CheckFailure(`the ${project} typecheck was stopped while it was queued`, "busy");
               opts.start(root, target);
               logWatcherEvent("start", { project, root });
               fs.rmSync(queuedAtPath(dir), { force: true });
@@ -701,6 +705,7 @@ export async function startWhenSlotFrees(
       await sleep(1_000);
     }
   } finally {
+    leaveQueue();
     fs.rmSync(file, { force: true });
   }
 }

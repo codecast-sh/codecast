@@ -1,0 +1,26 @@
+{
+  "name": "guidance vault-missing",
+  "anchor": {
+    "kind": "message",
+    "id": "fixture:vault-missing"
+  },
+  "subject": {
+    "kind": "synthetic",
+    "id": "guidance:vault-missing",
+    "title": "guidance vault-missing"
+  },
+  "asOf": "2026-12-22T12:00:00.000Z",
+  "trigger": {
+    "type": "guidance"
+  },
+  "meta": {
+    "surface": "guidance",
+    "visibility": "public",
+    "snapshot": "fixtures/guidance/vault-missing.json"
+  },
+  "judge": null,
+  "notes": null,
+  "tags": [],
+  "id": "8c96419b-f6a7-41f9-9754-11f0dd0391bd",
+  "createdAt": "2026-12-23T01:01:17.021Z"
+}

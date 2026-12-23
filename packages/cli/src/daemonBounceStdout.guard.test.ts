@@ -15,7 +15,7 @@ describe("the daemon bounce after an update keeps stdout clean", () => {
     expect(start).toBeGreaterThan(-1);
     const redirect = bounce.indexOf("console.log = console.error;");
     expect(redirect).toBeGreaterThan(-1);
-    expect(redirect).toBeLessThan(bounce.indexOf("stopDaemon();"));
+    expect(redirect).toBeLessThan(bounce.indexOf("stopOutdatedDaemon(previous, installedAt);"));
     expect(bounce.indexOf("console.log = log;")).toBeGreaterThan(bounce.indexOf("startDaemon({ afterStop: true });"));
   });
 });

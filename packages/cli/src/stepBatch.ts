@@ -25,10 +25,14 @@ export interface StepResult {
   error?: string;
 }
 
+/** `[aria-label*='Switch workspace']`: a CSS attribute test with a quoted value. */
+const QUOTED_ATTRIBUTE = /\[[\w:-]+\s*[~^$*|]?=\s*(["'])(?:\\.|(?!\1)[^\\])*\1\s*[is]?\s*\]/y;
+
 /**
  * Split a step into arguments, honouring quotes so a typed string may contain
  * spaces: `type #e7 "hello world" --submit`. An apostrophe between two letters
- * or digits (don't, it's) is text, never a quote: steps are typed prose.
+ * or digits (don't, it's) is text, never a quote: steps are typed prose. The
+ * quotes inside a CSS attribute test belong to the selector and stay.
  */
 export function tokenize(line: string): string[] {
   const out: string[] = [];
@@ -47,6 +51,15 @@ export function tokenize(line: string): string[] {
       else if (ch === "\\" && line[i + 1] === quote) cur += line[++i];
       else cur += ch;
       continue;
+    }
+    if (ch === "[") {
+      QUOTED_ATTRIBUTE.lastIndex = i;
+      const attribute = QUOTED_ATTRIBUTE.exec(line)?.[0];
+      if (attribute) {
+        cur += attribute;
+        i += attribute.length - 1;
+        continue;
+      }
     }
     if (ch === '"' || ch === "'") {
       quote = ch;

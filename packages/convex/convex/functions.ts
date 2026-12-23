@@ -25,6 +25,7 @@ import { attachSyncOutbox } from "./syncOutboxWriter";
 import { makeLifecycleEventDb } from "./lifecycleEvents";
 import { makeSessionStartsDb } from "./lib/sessionStarts";
 import { makeParkedWakeDb } from "./lib/parkedWake";
+import { makeQueueWaitDb } from "./lib/queueWait";
 import { makeWellFormedDb } from "./lib/wellFormed";
 import { makeRemoteAddressDb } from "./lib/remoteAddressDb";
 import { makeAdoptionReleaseDb } from "./lib/adoptionRelease";
@@ -43,11 +44,12 @@ function withChangeLog(ctx: any): any {
   const tracked = makePrincipalViewTrackedDb(makeChangeTrackedDb(ctx.db, collector));
   // session_starts follows conversation writes beneath it (lib/sessionStarts.ts),
   // and parked_wake_kind follows run, task and binding writes (lib/parkedWake.ts).
+  // How long a session's queue has waited follows its messages (lib/queueWait.ts).
   // A lead brought back releases the children its close adopted (lib/adoptionRelease.ts), and a task, plan or
   // decision finishing brings back the decisions parked on it (lib/decisionParkWake.ts).
   // Outermost of all: every layer beneath sees only well-formed strings (lib/wellFormed.ts)
   // and remote addresses without userinfo (lib/remoteAddressDb.ts).
-  const wrapped: any = { ...ctx, db: makeRemoteAddressDb(makeWellFormedDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeLifecycleEventDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))) };
+  const wrapped: any = { ...ctx, db: makeRemoteAddressDb(makeWellFormedDb(makeDecisionParkWakeDb(makeAdoptionReleaseDb(makeLifecycleEventDb(makeQueueWaitDb(makeParkedWakeDb(makeSessionStartsDb(tracked, ctx.db), ctx.db), ctx.db), ctx.db), ctx.db), ctx.db))) };
   wrapped[SYNC_ACK] = collector;
   return wrapped;
 }

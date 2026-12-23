@@ -88,6 +88,9 @@ export const sshDestination = (host: Pick<RemoteHost, "user" | "address">): stri
 export const sshControlPath = (host: Pick<RemoteHost, "user" | "address">): string => path.join(os.tmpdir(), `cast-ssh-${host.user}-${host.address.replace(/[^\w.]/g, "_")}`);
 export const shellWord = (a: string): string => (/^[\w@%+=:,./-]+$/.test(a) ? a : shq(a));
 export const sshShell = (argv: string[]): string => `ssh ${argv.map(shellWord).join(" ")}`;
+/** The ssh command line a person or a script runs to reach a host, quoted for a shell. */
+export const sshCommandTo = (host: Pick<RemoteHost, "user" | "address" | "keyPath" | "proxyCommand">): string =>
+  sshShell([...sshIdentity(host), "-o", "StrictHostKeyChecking=accept-new", sshDestination(host)]);
 const rsyncShell = (host: RemoteHost): string => sshShell(sshBase(host));
 
 export function sshBase(host: RemoteHost): string[] {
@@ -1336,6 +1339,7 @@ except Exception:
 d.setdefault("hasCompletedOnboarding", True)
 d.setdefault("theme", "dark")
 d.setdefault("bypassPermissionsModeAccepted", True)
+d.setdefault("hasSeenAutoDefaultNudge", True)
 d.setdefault("projects", {})
 d["projects"][sys.argv[1]] = {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True, "allowedTools": [], "projectOnboardingSeenCount": 1}
 json.dump(d, open(p, "w"), indent=1)

@@ -8,6 +8,7 @@
 // read that.
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { PARKABLE_AGENT_STATUSES } from "../hibernation.js";
 import { git, gitTry } from "../wipSnapshot.js";
 import type { DeployTargetRow } from "./awaitDeploy.js";
 import type { Subject } from "./subjectStation.js";
@@ -30,11 +31,10 @@ export function subjectSettled(row: any): boolean {
   return !!row && !row.is_killed && RESTING.includes(row.work_state || "idle");
 }
 
-/** Whether there is anything to park: settled, and still holding a live pane. An Agent SDK session has no pane, and
- *  its daemon can only answer no-live-pane, so it is never asked. `/cli/inbox` carries that host as `claude_backend`
- *  (convex lib/sessionsTally.ts tallyInboxRows), and the server refuses the ask for one. */
+/** Whether to ask the daemon to park it, in a pane or an SDK host alike: settled, live, and in a status the daemon
+ *  parks from. A row with no status is asked about: the daemon knows its own, and checks every gate again anyway. */
 export function parkable(row: any): boolean {
-  return subjectSettled(row) && row.is_live === true && row.agent_status !== "hibernated" && row.claude_backend !== "sdk";
+  return subjectSettled(row) && row.is_live === true && (!row.agent_status || PARKABLE_AGENT_STATUSES.has(row.agent_status));
 }
 
 // The daemon refuses to park a session resumed in the last ten minutes, so asking more often only adds refusals.

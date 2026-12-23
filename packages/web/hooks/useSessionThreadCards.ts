@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import {
+  reviveStampsOf,
   placeInboxRows,
   pendingSendWakeSig,
   resolveShowOld,
@@ -21,7 +22,7 @@ export function useSessionThreadCards(enabled: boolean): ThreadCardModel[] {
   const s = useTrackedStore([
     s => sessionsWakeSig(s.sessions),
     s => s.sessionsWithQueuedMessages,
-    s => s.blockedReviveRequestedAt,
+    s => reviveStampsOf(s),
     s => pendingSendWakeSig(s.pendingMessages),
     s => s.currentUser?._id,
     s => resolveShowOld(s.clientState.ui),
@@ -35,5 +36,5 @@ export function useSessionThreadCards(enabled: boolean): ThreadCardModel[] {
     const placed = placeInboxRows(s as any, { scope: "mine", now: coarseNow });
     return sessionCards(placed.needsInput);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, sessionsWakeSig(s.sessions), meId, s.sessionsWithQueuedMessages, s.blockedReviveRequestedAt, pendingSendWakeSig(s.pendingMessages), resolveShowOld(s.clientState.ui), coarseNow]);
+  }, [enabled, sessionsWakeSig(s.sessions), meId, s.sessionsWithQueuedMessages, reviveStampsOf(s), pendingSendWakeSig(s.pendingMessages), resolveShowOld(s.clientState.ui), coarseNow]);
 }

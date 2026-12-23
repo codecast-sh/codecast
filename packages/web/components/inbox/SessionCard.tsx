@@ -10,13 +10,14 @@ import { imageBytes } from "../../lib/imageByteCache";
 import { compressImage } from "../../lib/compressImage";
 import { threadStateView } from "../../lib/threadState";
 import { sessionIdleAt, sessionLiveAt } from "../../lib/liveness";
+import { keepsPinAt, undeliveredLine } from "../../lib/machineWait";
 import { sessionPanePath, startPaneDrag } from "../../lib/stage";
 import { identityPrefsOf, identityRowOf, identitySig, roleLookingAfter } from "../../lib/sessionIdentity";
 import { useLiveIdentityRow } from "../../hooks/useLiveIdentityRow";
 import { clickBucketChip, clickProjectChip } from "../../store/chipFilterClicks";
 import { workProjectSig } from "../../lib/workProjectSig";
 import { dormantActivityOf } from "../../lib/railActivity";
-import { useInboxStore, useTrackedStore, convHasPendingSend, isUnsentConversation, resolveSessionAuthor, showsBlockedBadge, convBucketMap, getProjectName, railRowPlacement, sidebarStatusOf, type InboxSession, type SessionRoleSnapshot } from "../../store/inboxStore";
+import { reviveStampsOf, useInboxStore, useTrackedStore, convHasPendingSend, isUnsentConversation, resolveSessionAuthor, showsBlockedBadge, convBucketMap, getProjectName, railRowPlacement, sidebarStatusOf, type InboxSession, type SessionRoleSnapshot } from "../../store/inboxStore";
 import { promptTitle } from "@codecast/shared/contracts/assistant";
 import { useNowWhen } from "../../hooks/useCoarseNow";
 import { latestRestartRow, restartPending } from "../../lib/sessionCommands";
@@ -168,7 +169,7 @@ export const SessionCard = memo(function SessionCard({
   // string, so the card wakes only when the split moves.
   const splitHere = modern && (!!rest.underParent || (!rest.sectionStatus && (!rest.variant || rest.variant === "default")));
   const st = useTrackedStore([
-    (s) => s.blockedReviveRequestedAt[cardId],
+    (s) => reviveStampsOf(s)[cardId],
     (s) => convHasPendingSend(s.pendingMessages[cardId]),
     // This row's restart, from the one sessionCommands home (small: one row
     // per commanded session), Object.is-stable until the row itself changes.
@@ -233,7 +234,7 @@ export const SessionCard = memo(function SessionCard({
   const stoppedKind = hosted ? hostedStopOf(st.sessions[cardId] ?? session, st.messages[cardId]) : null;
   // The amber blocked chip's revive stamp — read before the clock below so its
   // TTL participates in the clock's re-render signature.
-  const reviveRequestedAt = st.blockedReviveRequestedAt[cardId];
+  const reviveRequestedAt = reviveStampsOf(st)[cardId];
   const reviveRequestedAtRef = useRef(reviveRequestedAt);
   reviveRequestedAtRef.current = reviveRequestedAt;
   const restartRow = latestRestartRow(st.sessionCommands, cardId);
@@ -249,6 +250,7 @@ export const SessionCard = memo(function SessionCard({
       `${formatIdleDuration(session.updated_at)}|${sessionIdleAt(session, t) ? 1 : 0}|` +
       `${showsBlockedBadge(session.pending_api_error, false, reviveRequestedAtRef.current, t) ? 1 : 0}|` +
       `${threadStateView(session, session.message_count, t)?.cardLine ?? ""}|` +
+      `${undeliveredLine(session, t) ?? ""}|${keepsPinAt(session, t) ? 1 : 0}|` +
       `${restartPending(restartRowRef.current, t) ? 1 : 0}` +
       // Modern reads the row's placement where no section decides its word,
       // and so does the pin's status chip on a card drawn outside a section.

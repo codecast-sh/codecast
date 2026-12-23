@@ -449,7 +449,10 @@ export function remarkEntityIds() {
  * everything between them. With this off, lone tildes render literally while
  * intentional "~~strikethrough~~" (double tilde) still works.
  */
+const gfm: NonNullable<ReactMarkdownOptions["remarkPlugins"]>[number] = [remarkGfm, { singleTilde: false }];
+/** Markdown with no reference drawn: an id in it stays the id that was written. */
+export const plainRemarkPlugins: NonNullable<ReactMarkdownOptions["remarkPlugins"]> = [gfm];
 export const entityRemarkPlugins: NonNullable<ReactMarkdownOptions["remarkPlugins"]> = [
-  [remarkGfm, { singleTilde: false }],
+  gfm,
   remarkEntityIds,
 ];

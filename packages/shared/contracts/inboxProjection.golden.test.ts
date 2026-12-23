@@ -162,6 +162,9 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // (pinned_done_priority_aside_verdict_asks); an armed --spawn trigger the
   // session created is an exact wake (pinned_dormant_spawn_trigger_3h). No older fixture moved.
   42: "58090f566a3a0e0a",
+  // v43 (ct-116717): a session its machine does not serve keeps its dormant or
+  // done pin while only machines wait on it (machine-away.json, new). No older fixture moved.
+  43: "84a372bf43286f1b",
 };
 
 type Expected = {

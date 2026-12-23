@@ -52,3 +52,29 @@ test("publishDeviceAccounts takes the same nulls", async () => {
   const device = await t.run((ctx) => ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", user).eq("device_id", "laptop")).first());
   expect(device?.cc_accounts?.profiles[1]).toEqual({ name: "org", email: "b@example.com" });
 });
+
+test("the heartbeat route accepts restart queues separately from the account inventory", async () => {
+  const { t, user } = await setup();
+  const viewer = t.withIdentity({ subject: `${user}|session` });
+  const beat = async (extra: Record<string, unknown>) => {
+    const response = await t.fetch("/cli/heartbeat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_token: TOKEN, version: "1.0.0", platform: "darwin", pid: 1,
+        device_id: "laptop", cc_accounts: inventory, ...extra,
+      }),
+    });
+    expect(response.status).toBe(200);
+    const roster = await viewer.query(api.accountSwitch.listAccountProfiles, {});
+    const device = roster?.devices.find(d => d.device_id === "laptop");
+    expect(device?.online).toBe(true);
+    expect(device?.active_email).toBe(inventory.active_email);
+    return device?.waiting_for_restart;
+  };
+  expect(await beat({ waiting_for_restart: ["first", "second"] })).toEqual(["first", "second"]);
+  expect(await beat({ waiting_for_restart: [] })).toBeUndefined();
+  expect(await beat({})).toBeUndefined();
+  expect(await beat({ waiting_for_restart: [42] })).toBeUndefined();
+  expect(await beat({ cc_accounts: { ...inventory, waiting_for_restart: ["legacy"] } })).toEqual(["legacy"]);
+});
