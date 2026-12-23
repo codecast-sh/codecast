@@ -523,6 +523,9 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
   }
 
   if (newAttempt) clearVisits(visit_counts, context);
+  // What ended the last attempt's hand is that attempt's: kept, a finished fan-out would end the run on it again.
+  delete context["killed_hand"];
+  delete context["hand_unproven"];
 
   const asked = !routedOn && row.gate_node_id === nodeId;
   // A gate asked again on a graph that has grown stations before it since the
