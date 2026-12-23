@@ -135,7 +135,7 @@ test("a stopped ask leaves the queue with its process, and its program keeps its
 }, 120_000);
 
 test("a check a host runs is work: the mark is away for as long as it takes, and stays away when its pass outlived the wait", async () => {
-  for (const [code, after] of [[0, true], [124, false]] as const) {
+  for (const [code, after, left] of [[0, true, []], [124, false, []], [75, false, ["web"]], [75, true, ["cli"]]] as Array<[number, boolean, string[]]>) {
     const mark = new QueueMark(file);
     const leave = mark.wait();
     expect(there()).toBe(true);
@@ -144,7 +144,7 @@ test("a check a host runs is work: the mark is away for as long as it takes, and
       mark,
       hosts: async () => [{ id: "i-a", info: { host: "h", cpus: 4, memAvailGb: 60, memTotalGb: 64, diskFreeGb: 80, load1: 0, active: 0, queued: 0, slots: 2 } }],
       refusal: () => null, adopt: async () => ({}), note: () => {}, retire: async () => {},
-      run: async () => { during = there(); return { code }; },
+      run: async () => { during = there(); return { code, left }; },
     };
     expect((await checkElsewhere(["web"], 8, deps)).exit).toBe(code === 0 ? 0 : 2);
     expect([during, there()]).toEqual([false, after]);

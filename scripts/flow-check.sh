@@ -32,7 +32,8 @@
 # file away before it goes on, and only one can, so a check that has started is never stopped for that. A pass that
 # outlived its ask compiles on for the next one, so no mark is up while one does. Every ask reads this machine's passes
 # again (cast check's `cast: still running:` line). Nothing reads a host's again, so one named on `cast: still running on
-# a host:` counts until its project passes.
+# a host:` counts until its project passes. A killed ask said neither: a pass may run here until the next ask has looked,
+# and what it had sent to a host counts as left there.
 wait_s="${FLOW_CHECK_WAIT_S:-3500}"
 pause_s="${FLOW_CHECK_PAUSE_S:-60}"
 elsewhere=()
@@ -64,9 +65,12 @@ began=$SECONDS
 left() { echo $((wait_s - (SECONDS - began))); }
 # The projects some ask left compiling on a host.
 on_host=""
-# Whether a pass is still compiling: here after the last ask, or on a host since any ask.
+# Whether the last ask was killed.
+cut_short=0
+# Whether a pass may still be compiling: here after the last ask, or on a host since any ask.
 still_running() {
   local p
+  [ "$cut_short" -eq 1 ] && return 0
   grep -q '^cast: still running: ' "$err" && return 0
   for p in $on_host; do [[ "$passed" == *" $p "* ]] || return 0; done
   return 1
@@ -106,6 +110,13 @@ ask() {
     [[ "$passed" == *" $p "* ]] || passed+="$p "
   done
   on_host+=" $(sed -n 's/^cast: still running on a host: //p' "$err" | tr '\n' ' ')"
+  cut_short=0
+  if [ "$code" -gt 128 ]; then
+    cut_short=1
+    on_host+=" $(sed -n 's/.*checking \([A-Za-z0-9_ -]*\) on .*, since this machine gave it no verdict.*/\1/p' "$err" | tr '\n' ' ')"
+    # One killed in a queue leaves its mark behind.
+    [ -z "$mark" ] || rm -f "$mark"
+  fi
   local said
   said="$(sed -n 's/^cast: unjudged: //p' "$err" | tail -1)"
   known=0
@@ -202,6 +213,7 @@ while :; do
     sleep "$pause_s"
     if [ -n "$marked" ] && ! rm "$FLOW_CHECK_QUEUED" 2>/dev/null && [ ! -e "$FLOW_CHECK_QUEUED" ]; then
       stop "stopped while it waited for a machine with room"
+    fi
   elif [ "$code" -gt 2 ]; then
     # The stop says what cast check said to do: "exited 70" alone sent a person hunting for the reason.
     hint="$(grep -o 'cast: hint: .*' "$err" | tail -1)"

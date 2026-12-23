@@ -1469,8 +1469,7 @@ async function executeFanout(
     state.context[`${fanin.id}.fanout_failed`] = failed.map((r) => r.branch.id).join(" ");
     state.context[`${fanin.id}.fanout_started`] = startedAt;
     state.context[`${fanin.id}.findings`] = failed
-      .map(r => `## ${r.branch.label}\n\n${failureExcerpt(branchWords(state.context[`${r.branch.id}.output`], r.error))}`)
-      .join("\n\n");
+      .map(r => `## ${r.branch.label}\n\n${failureExcerpt(branchWords(state.context[`${r.branch.id}.output`], r.error))}`).join("\n\n");
   }
   if (failed.length) {
     state.context["last_error"] = failed.map(r => `${r.branch.label}: ${r.error ?? "failed"}`).join("\n").slice(0, 2000);
