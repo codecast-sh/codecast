@@ -339,7 +339,7 @@ describe("Delete now reads the end of the session once, for the press", () => {
 });
 
 describe("a count the window cannot explain", () => {
-  test("a clock ahead: each new message costs a small read that is added to the window, never a snapshot that replaces it, and a person who loaded 400 rows keeps them", async () => {
+  test("a clock ahead: each new message costs a small read that is added to the window, never a snapshot that replaces it, and a person who loaded an older page keeps it", async () => {
     await reset(); const now = Date.now(); conv().updated_at = now - 3 * HOUR;
     await ins(Array.from({ length: 450 }, (_, i) => ({ uuid: `r${i}`, content: `row ${i}`, at: now - 2 * HOUR + i * 1000 }))); await ins([{ uuid: "f", content: "dated ahead", at: now + 10 * MIN }]);
     useInboxStore.setState({ messages: {}, pagination: {}, conversations: {}, sessions: {} } as any);
@@ -348,10 +348,10 @@ describe("a count the window cannot explain", () => {
     await wait("open", () => shown().length === 200);
     await pause(1500);
     await act(async () => { (globalThis as any).__conv.loadOlder(); });
-    await wait("older", () => shown().length === 400);
+    await wait("older", () => shown().length === 399); // a page of 200 begins with the oldest row held
     snapshots.sizes.length = 0;
-    for (let i = 0; i < 4; i++) { await ins([{ uuid: `n${i}`, content: `new ${i}`, at: now + i }]); await wait(`new ${i} on screen`, () => shown().includes(`new ${i}`), 8000); expect(shown().length).toBe(400 + i + 1); }
-    expect(shown().length).toBe(404);
+    for (let i = 0; i < 4; i++) { await ins([{ uuid: `n${i}`, content: `new ${i}`, at: now + i }]); await wait(`new ${i} on screen`, () => shown().includes(`new ${i}`), 8000); expect(shown().length).toBe(399 + i + 1); }
+    expect(shown().length).toBe(403);
     // Small reads, one per count: none is a page of 200.
     expect(snapshots.sizes.length).toBeLessThanOrEqual(8);
     for (const size of snapshots.sizes) expect(size).toBeLessThan(50);
