@@ -88,3 +88,21 @@ test("with a Worker, the document's own worker is the one spawned and its answer
   expect(spawned[0]).toContain("docPreview.worker");
   expect(seen.status).toBe("ready");
 });
+
+test("the file is fetched without the page's credentials: a link a file came from is not a request as the signed-in person", async () => {
+  const inits: Array<RequestInit | undefined> = [];
+  (globalThis as any).Worker = undefined;
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    inits.push(init);
+    return new Response(docxOf(p(r("x"))) as any);
+  }) as unknown as typeof fetch;
+  seen = { status: "loading" };
+  const el = document.createElement("div");
+  document.body.appendChild(el);
+  const root = createRoot(el);
+  await act(async () => root.render(<Probe name="a.docx" />));
+  for (let i = 0; i < 100 && seen.status === "loading"; i++) await act(async () => void (await new Promise((done) => setTimeout(done, 20))));
+  act(() => root.unmount());
+  expect(inits).toHaveLength(1);
+  expect(inits[0]?.credentials).toBe("omit");
+});
