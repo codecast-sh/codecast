@@ -16,7 +16,7 @@ import Link from "next/link";
 import { useWorkspaceFeature } from "../../../lib/teamFeatures";
 import { useWorkflowRun } from "../../../hooks/useSyncWorkflows";
 import { useNamedFlow, useRunFlow, type FlowLibraryState } from "../../../hooks/useFlowObject";
-import { type AppFlow } from "../../../lib/line/flowPool";
+import { flowRunSlug, type AppFlow } from "../../../lib/line/flowPool";
 import { takesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { journeyOf, runIsLive } from "../../../lib/ship/journey";
 import { JourneyView } from "../../ship/Journey";
@@ -49,12 +49,13 @@ const KIND_WORD = { line: "Flow", segment: "Segment" } as const;
 
 /** `outlined`: the flow's outline is drawn under it, whose one stage already says the description of a one-stage flow. */
 function FlowHead({ flow, title, library, outlined = false, children }: { flow: AppFlow; outlined?: boolean; title?: string | null; library: FlowLibraryState; children?: React.ReactNode }) {
-  const inLibrary = flow.where === "shipped" || flow.where === "team";
+  // A repository's own flow has its page too, at the address that names the repository.
+  const page = flow.where === "repo" ? (flow.repository ? `${flowRunSlug(flow)}@${flow.repository}` : null) : flow.where === "pushed" ? null : flow.slug;
   return (
     <div className="lw-flow-head">
       <span className="lw-flow-kind" data-kind={flow.kind}>{KIND_WORD[flow.kind]}</span>
-      {inLibrary
-        ? <Link className="lw-flow-name" href={lineWorkspaceHref(null, { view: "flows", item: flow.slug })} data-flow-open={flow.slug}>{title ?? flow.label}</Link>
+      {page
+        ? <Link className="lw-flow-name" href={lineWorkspaceHref(null, { view: "flows", item: page })} data-flow-open={page}>{title ?? flow.label}</Link>
         : <span className="lw-flow-name">{title ?? flow.label}</span>}
       {flow.base ? <Link className="lw-flow-base" href={lineWorkspaceHref(null, { view: "flows", item: flow.base })} data-flow-base={flow.base}>on {flow.base.split("@")[0]}</Link> : null}
       <span className="lw-flow-path">{flow.base || (outlined && loneStage(flow)) ? null : flow.description}</span>

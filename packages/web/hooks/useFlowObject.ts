@@ -12,7 +12,7 @@ import { useMemo } from "react";
 import { useRunWorkflow, useWorkflowBySlug } from "./useSyncWorkflows";
 import { useSessionFlows, type SessionFlow } from "./useLiveFlow";
 import { useSessionCheckoutPool } from "./useRepoFlows";
-import { flowBySlug, flowOfRun, namedForRepo, pushedFlow, type AppFlow } from "../lib/line/flowPool";
+import { baseSlugIn, flowBySlug, flowOfRun, flowRunSlug, namedForRepo, pushedFlow, type AppFlow } from "../lib/line/flowPool";
 
 /** Where a flow stands with the library: savable (its session-flow row), saved under a slug, or the library's own. */
 export type FlowLibraryState =
@@ -21,7 +21,7 @@ export type FlowLibraryState =
   | { kind: "library"; slug: string }
   | null;
 
-type RunRow = { _id: string; workflow_id?: string | null; graph_version_id?: string | null; flow_versions?: ReadonlyArray<{ version_id: string }> | null; graph_hash?: string | null; workspace?: string | null; workflow_slug?: string | null; workflow_name?: string | null; workflow_label?: string | null };
+type RunRow = { _id: string; workflow_id?: string | null; graph_version_id?: string | null; flow_versions?: ReadonlyArray<{ version_id: string }> | null; graph_hash?: string | null; workspace?: string | null; workflow_slug?: string | null; workflow_name?: string | null; workflow_label?: string | null; repository?: string | null };
 
 function usePool(enabled = true): AppFlow[] {
   return useSessionCheckoutPool(null, enabled).pool;
@@ -50,7 +50,15 @@ export function useRunFlow(run: RunRow | null | undefined): { flow: AppFlow | nu
     if (!run) return undefined;
     // The library's copy when it is the same flow: it knows its kind, label and place (shipped, the team's).
     const named = flowOfRun(pool, run);
-    if (row && !(named && named.where !== "pushed" && row.slug === named.slug && sameGraph(row, named))) return { ...pushedFlow(row), ...(run.workflow_label ? { label: run.workflow_label } : {}) };
+    const itsRow = !!row && !!named && named.where !== "pushed" && row.slug === flowRunSlug(named);
+    if (row && !(itsRow && sameGraph(row, named!))) {
+      const ran = pushedFlow(row);
+      // An older graph of a listed flow still opens that flow, and what it extends, by the names the pool gives them.
+      const base = ran.base ? baseSlugIn(pool, { repository: named?.repository ?? run.repository ?? undefined }, ran.base) : ran.base;
+      // A run of a repository the pool does not list opens no page: its flow's name there is another repository's.
+      const taken = !named && flowBySlug(pool, ran.slug)?.repository;
+      return { ...ran, base, ...(taken ? { where: "pushed" as const } : {}), ...(itsRow ? { slug: named!.slug, ...(named!.runs_as ? { runs_as: named!.runs_as } : {}) } : {}), ...(run.workflow_label ? { label: run.workflow_label } : {}) };
+    }
     if (named) return named;
     if (session) return pushedFlow({ ...session, slug: session.name, source: null, variant_of: session.base });
     return row === undefined ? undefined : null;

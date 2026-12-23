@@ -2,11 +2,12 @@
 // answers last, the picker draws what `cast flow run` runs there. The answers here go through the real store; only the
 // subscription is stood in for.
 import { afterAll, expect, mock, test } from "bun:test";
-import React, { act, useEffect } from "react";
+import React, { act } from "react";
 import { JSDOM } from "jsdom";
 import { getFunctionName } from "convex/server";
 import { replaceGlobals } from "../../test-helpers/globals";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
+import { useMountEffect } from "../useMountEffect";
 
 const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh/", pretendToBeVisual: true });
 const restoreGlobals = replaceGlobals({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node, IS_REACT_ACT_ENVIRONMENT: true });
@@ -22,11 +23,11 @@ mock.module("../useSyncCollection", () => ({
   ...real,
   useSyncCollection: (key: string, query: any, args: unknown, opts?: any) => {
     const name = getFunctionName(query);
-    useEffect(() => {
+    useMountEffect(() => {
       if (key !== "repoFlows" || args === "skip") return;
       const feed = () => useInboxStore.getState().syncTable(key as any, structuredClone(answers[name] ?? []), opts?.syncOpts);
       if (name === last) queueMicrotask(feed); else feed();
-    }, []);
+    });
     return { ready: true };
   },
 }));
