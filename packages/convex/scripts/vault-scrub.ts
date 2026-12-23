@@ -21,7 +21,8 @@
 // since, and a copy written anew, are for a later scan. It does not look at published
 // pages, docs, tasks, plans, triggers (their prompts and run summaries), the
 // team's recorded decisions, chat, notifications, pictures, the raw arguments
-// of a message still on its way, a value cut short in a preview, or the
+// of a message still on its way or a hosted assistant's call still waiting for
+// approval, a value cut short in a preview, or the
 // transcript files on each machine. A fork holds its own copies of the messages:
 // name it as a session of its own.
 import { createHash } from "node:crypto";

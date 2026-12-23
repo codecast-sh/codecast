@@ -6,6 +6,7 @@
 // it read and the spans. The marker is written here, so this can never put
 // other words in a message, and it acts on the caller's own sessions alone.
 import { v } from "convex/values";
+import { isHostedAgentType } from "@codecast/shared/contracts";
 import { mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
@@ -33,18 +34,42 @@ async function ownSession(ctx: any, apiToken: string, ref: string) {
   return { userId, conversation };
 }
 
+/**
+ * A message's texts that may be marked. A hosted assistant's call that waits
+ * for a person's approval, or that the turn after it is about to run, runs
+ * with the arguments on its message, and so do the calls beside it: they are
+ * left as written, for a scan once they have run.
+ */
+async function messageTexts(ctx: any, conversation: Doc<"conversations">): Promise<(row: any) => { path: TextPath; text: string }[]> {
+  const parked = new Set<string>();
+  if (isHostedAgentType(conversation.agent_type)) {
+    for (const status of ["waiting", "queued", "running"]) {
+      const turns = await ctx.db.query("assistant_turns").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conversation._id).eq("status", status)).collect();
+      for (const turn of turns) {
+        const call = (turn.continues ? await ctx.db.get(turn.continues) : null)?.pending_call;
+        for (const c of [turn.pending_call, call]) if (c) parked.add(c.tool_call_id);
+      }
+    }
+  }
+  return (row) => {
+    const texts = textsOf("messages", row);
+    return parked.size && row.tool_calls?.some((c: { id: string }) => parked.has(c.id)) ? texts.filter((t) => t.path[0] !== "tool_calls") : texts;
+  };
+}
+
 /** One step through a session's messages from the first, each with the line `cast read` gives it; texts only of those since `since`. */
 export const messagePage = query({
   args: { api_token: v.string(), session: v.string(), since: v.optional(v.number()), after: v.optional(scanCursorValidator), next_line: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const own = await ownSession(ctx, args.api_token, args.session);
     if ("error" in own) return { error: own.error };
+    const textsIn = await messageTexts(ctx, own.conversation);
     let line = args.next_line ?? 1;
     const rows: { id: string; line?: number; timestamp: number; texts: { path: TextPath; text: string }[] }[] = [];
     const cursor = await streamMessageRows(ctx, own.conversation._id, args.after, "asc", (m) => {
       const at = isNonEmptyMessage(m) ? line++ : undefined;
       if (m.timestamp < (args.since ?? 0)) return;
-      const texts = textsOf("messages", m);
+      const texts = textsIn(m);
       if (texts.length) rows.push({ id: m._id, line: at, timestamp: m.timestamp, texts });
       return rows.length >= 1_000;
     });
@@ -98,6 +123,7 @@ export const mark = mutation({
     if (args.edits.length > MAX_EDITS) return { error: `At most ${MAX_EDITS} texts a call` };
     const { userId, conversation } = own;
     const now = Date.now();
+    const textsIn = await messageTexts(ctx, conversation);
     const byRow = new Map<string, typeof args.edits>();
     for (const e of args.edits) byRow.set(`${e.table}:${e.id}`, [...(byRow.get(`${e.table}:${e.id}`) ?? []), e]);
 
@@ -112,7 +138,7 @@ export const mark = mutation({
         stale += edits.length;
         continue;
       }
-      const texts = new Map(textsOf(table, row).map((t) => [JSON.stringify(t.path), t.text]));
+      const texts = new Map((table === "messages" ? textsIn(row) : textsOf(table, row)).map((t) => [JSON.stringify(t.path), t.text]));
       const changes: { path: TextPath; text: string }[] = [];
       for (const e of edits) {
         const key = JSON.stringify(e.path);

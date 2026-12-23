@@ -311,6 +311,34 @@ test("a mark in a hosted session leaves its other turns their raw arguments and 
   });
 });
 
+test("a hosted call waiting for approval keeps its arguments until it has run", async () => {
+  const w = await world();
+  const input = JSON.stringify({ text: LETTER });
+  const { id, turn } = await w.t.run(async (ctx: any) => {
+    await ctx.db.patch(w.conv, { agent_type: "codecast" });
+    const id = await ctx.db.insert("messages", { conversation_id: w.conv, role: "assistant", timestamp: 9, content: `ask ${LETTER}`, tool_calls: [{ id: "c1", name: "send", input }, { id: "c2", name: "send", input }] });
+    const decision_id = await ctx.db.insert("session_decisions", { conversation_id: w.conv, user_id: w.ana, short_id: "sd-1", question: "Send?", options: [], status: "pending", created_at: 1, updated_at: 1 });
+    const turn = await ctx.db.insert("assistant_turns", { conversation_id: w.conv, user_id: w.ana, status: "done", cost_reserved_usd: 0, pending_call: { tool_call_id: "c1", tool: "send", args: {}, decision_id } });
+    return { id, turn };
+  });
+  const free = await scanSession(w.post, w.find, "jx7ana1"); // what a scan just before the ask found
+  const setStatus = (status: string) => w.t.run((ctx: any) => ctx.db.patch(turn, { status }));
+  const inputs = async () => (await w.row(id)).tool_calls.map((c: any) => c.input);
+
+  await setStatus("waiting");
+  await markSession(w.post, free);
+  expect((await w.row(id)).content).toBe("ask [redacted:known:letter]");
+  expect(await inputs()).toEqual([input, input]);
+  // Approved: the next turn is about to run it.
+  await setStatus("done");
+  const next = await w.t.run((ctx: any) => ctx.db.insert("assistant_turns", { conversation_id: w.conv, user_id: w.ana, status: "running", cost_reserved_usd: 0, continues: turn }));
+  await markSession(w.post, await scanSession(w.post, w.find, "jx7ana1"));
+  expect(await inputs()).toEqual([input, input]);
+  await w.t.run((ctx: any) => ctx.db.patch(next, { status: "done" }));
+  await markSession(w.post, await scanSession(w.post, w.find, "jx7ana1"));
+  expect((await inputs()).join()).not.toContain(LETTER);
+});
+
 test("a marked user message sent again under another id is dropped as the repeat it is", async () => {
   const w = await world();
   const now = Date.now();
