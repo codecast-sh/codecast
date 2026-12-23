@@ -91,22 +91,6 @@ jobs:
         with:
           deps: none
 
-      # On codecast's Linux host the runner gives the job a temp HOME and a bare PATH. The host's aws is installed
-      # per user in ~/.local/bin, so every aws call below exited 127 (dp-6165 to dp-6200); its gh there is cast's
-      # wrapper, which finds the real binary under $HOME and so misses under the temp HOME (dp-6219). The runner
-      # puts the last line written here first, so the real gh in libexec/codecast comes ahead of the wrapper.
-      - name: Use the host's own tools
-        if: ${{ vars.CLI_RELEASE_RUNNER == 'codecast' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          home=$(getent passwd "$(id -un)" | cut -d: -f6)
-          echo "$home/.local/bin" >> "$GITHUB_PATH"
-          echo "$home/.local/libexec/codecast" >> "$GITHUB_PATH"
-          PATH="$home/.local/libexec/codecast:$home/.local/bin:$PATH"
-          aws --version
-          gh --version
-
       - name: Validate immutable release identity and source
         shell: bash
         run: |

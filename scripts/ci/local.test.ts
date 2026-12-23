@@ -174,7 +174,7 @@ describe("planJobs", () => {
 
   test("--full runs each gated job's ci.yml steps once per matrix runner, typecheck still through cast check by program", () => {
     const p = plan(["packages/web/lib/x.ts", "packages/cli/src/x.ts"], true);
-    expect(argvs(p.typecheck)).toEqual([["cast", "check", "web", "cli", "evals", "ci-scripts", "convex", "sim", "playground", "--json"]]);
+    expect(argvs(p.typecheck)).toEqual([["cast", "check", "web", "mobile", "cli", "evals", "ci-scripts", "convex", "sim", "playground", "--json"]]);
     const web = p["test-web"].steps;
     expect(web.map((s) => s.name)).toEqual([1, 2, 3, 4].map((n) => `Unit tests (web package) [${n}/4]`).concat("Perf budgets (web) [1/4]"));
     expect(web.map((s) => !!s.shard)).toEqual([true, true, true, true, false]);
@@ -326,14 +326,14 @@ describe("failures", () => {
     expect(failures[0].excerpt).toContain("something broke");
   });
 
-  test("a type error is the change's, mobile's labeled local only; a project cast check could not check is the station's", () => {
+  test("a type error is the change's for every CI program; a project cast check could not check is the station's", () => {
     const { failing, unjudged } = typecheckFailures([
       { project: "web", errors: 0, diagnostics: "\n" },
       { project: "mobile", errors: 1, diagnostics: "../web/components/priorities/parts.tsx(7,18): error TS2307: Cannot find module 'next/link'.\n" },
       { project: "sim", error: "ENOENT: no such file or directory, stat 'capacity.lock'" },
     ]);
     expect(failing).toMatchObject([
-      { job: "typecheck", file: "packages/web/components/priorities/parts.tsx", line: 7, test: "local only (CI doesn't typecheck mobile): packages/web/components/priorities/parts.tsx: TS2307 Cannot find module 'next/link'." },
+      { job: "typecheck", file: "packages/web/components/priorities/parts.tsx", line: 7, test: "packages/web/components/priorities/parts.tsx: TS2307 Cannot find module 'next/link'." },
     ]);
     expect(unjudged).toMatchObject([{ job: "ci-station", test: "typecheck: sim", assertion: "ENOENT: no such file or directory, stat 'capacity.lock'" }]);
   });

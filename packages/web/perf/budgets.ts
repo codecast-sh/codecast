@@ -18,7 +18,7 @@ const PRIORITIES: Workload[] = ["priorities-load", "priorities-chip", "prioritie
 const only = process.argv[2] as Workload | undefined;
 if (!only) {
   let failed = 0;
-  for (const workload of ["switch", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
+  for (const workload of ["switch", "switch-with-rail", "append", "inbox-load", "inbox-heartbeat", "inbox-load-modern", "inbox-heartbeat-modern", "inbox-selection-pointer", "inbox-load-owners", "inbox-heartbeat-owners", "inbox-owners-push", "inbox-priorities-pref", "diff", ...PRIORITIES]) {
     const child = Bun.spawnSync(["bun", import.meta.path, workload], { stdout: "inherit", stderr: "inherit" });
     if (child.exitCode !== 0) failed++;
   }
@@ -66,12 +66,101 @@ await test("switch", "a warm conversation switch fetches no history and opens th
       // The destination's live queries (tail, meta, watermark, pane chrome),
       // and the "you stopped here" read, which ends once it is answered.
       convexSubscribes: 16,
-      // Two writes that change no key: each wakes every subscriber for nothing.
-      storeWrites: 2,
+      // A closed comment rail publishes no width on entry or cleanup.
+      storeWrites: 0,
       // The pane swaps its subtrees; nothing else on the page moves. Six rows
       // of overscan each side (ConversationView) set how many it mounts.
       domMutations: 21,
     });
+  }
+});
+
+await test("switch-with-rail", "switching through the store updates the rail and conversation with one write", async () => {
+  await setup("switch-with-rail");
+  for (const r of await twice()) expect(pick(r, ["storeWrites", "domMutations", "convexSubscribes", "convexQueries"])).toEqual({ storeWrites: 1, domMutations: 23, convexSubscribes: 16, convexQueries: 0 });
+});
+
+await test("switch", "an open comment rail transfers its width on a switch and releases it on close", async () => {
+  const { act } = await import("react");
+  const { useInboxStore } = await import("../store/inboxStore");
+  const original = useInboxStore.getState().workspace;
+  try {
+    await act(async () => {
+      useInboxStore.setState({ workspace: { ...original, context: { ...original.context, pane: { kind: "comments", ref: "perf" }, presentation: "split", size: 384 } } });
+    });
+    await reset();
+    const before = Object.entries(useInboxStore.getState().commentRailWidth);
+    expect(before.length).toBe(1);
+    expect(before[0][1]).toBe(384);
+    await run();
+    const after = Object.entries(useInboxStore.getState().commentRailWidth);
+    expect(after.length).toBe(1);
+    expect(after[0][1]).toBe(384);
+    expect(after[0][0] === before[0][0]).toBe(false);
+  } finally {
+    await act(async () => { useInboxStore.setState({ workspace: original }); });
+    await reset();
+  }
+  expect(useInboxStore.getState().commentRailWidth).toEqual({});
+});
+
+await test("switch", "comment readers follow synced edits and keep conversations separate", async () => {
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { useInboxStore } = await import("../store/inboxStore");
+  const { useConversationCommentRows } = await import("../hooks/useConversationCommentsSync");
+  const saved = useInboxStore.getState().comments;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const row = { _id: "perf-comment", conversation_id: "perf-one", user_id: "reader", created_at: 1, content: "before" };
+  function Reader({ id }: { id: string }) {
+    return createElement("p", null, useConversationCommentRows(id).map(r => r.content).join("|"));
+  }
+  try {
+    await act(async () => {
+      useInboxStore.getState().syncTable("comments", [row]);
+      root.render(createElement("div", null, createElement(Reader, { id: "perf-one" }), createElement(Reader, { id: "perf-two" })));
+    });
+    expect([...host.querySelectorAll("p")].map(p => p.textContent)).toEqual(["before", ""]);
+    await act(async () => {
+      useInboxStore.getState().syncTable("comments", [{ ...row, content: "after" }, { ...row, _id: "perf-other-comment", conversation_id: "perf-two", content: "other" }]);
+    });
+    await reset();
+    expect([...host.querySelectorAll("p")].map(p => p.textContent)).toEqual(["after", "other"]);
+  } finally {
+    await act(async () => { root.unmount(); useInboxStore.setState({ comments: saved }); });
+    host.remove();
+  }
+});
+
+await test("switch", "pending decision readers follow sync updates without mixing sessions", async () => {
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { useInboxStore } = await import("../store/inboxStore");
+  const { usePendingDecisionItems } = await import("../hooks/useDecisionQueue");
+  const saved = useInboxStore.getState().sessionDecisions;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const row = { _id: "perf-ask", conversation_id: "perf-one", session_id: "s", question: "Before", options: [], blocking: true, status: "pending", created_at: 1 };
+  function Reader({ id }: { id: string }) {
+    return createElement("p", null, usePendingDecisionItems(id).map(r => r.question).join("|"));
+  }
+  try {
+    await act(async () => {
+      useInboxStore.getState().syncTable("sessionDecisions", [row] as any);
+      root.render(createElement("div", null, createElement(Reader, { id: "perf-one" }), createElement(Reader, { id: "perf-two" })));
+    });
+    expect([...host.querySelectorAll("p")].map(p => p.textContent)).toEqual(["Before", ""]);
+    await act(async () => {
+      useInboxStore.getState().syncTable("sessionDecisions", [{ ...row, status: "answered", updated_at: 2 }, { ...row, _id: "perf-other-ask", conversation_id: "perf-two", question: "Other" }] as any);
+    });
+    await reset();
+    expect([...host.querySelectorAll("p")].map(p => p.textContent)).toEqual(["", "Other"]);
+  } finally {
+    await act(async () => { root.unmount(); useInboxStore.setState({ sessionDecisions: saved }); });
+    host.remove();
   }
 });
 
@@ -141,6 +230,11 @@ await test("inbox-heartbeat-modern", "in the Modern style a heartbeat on a drawn
   for (const r of await twice()) {
     expect({ ...pick(r, ["storeWrites", "commits", "domMutations", "layoutReads"]), rendered: r.detail.rendered, storeKeys: r.detail.storeKeys }).toEqual({ storeKeys: ["sessions", "sessionsProjection"], storeWrites: 1, commits: 0, domMutations: 0, layoutReads: 0, rendered: [] });
   }
+});
+
+await test("inbox-selection-pointer", "a route-owned rail ignores the inbox's separate remembered selection", async () => {
+  await setup("inbox-selection-pointer");
+  for (const r of await twice()) expect(pick(r, ["commits", "domMutations", "layoutReads"])).toEqual({ commits: 0, domMutations: 0, layoutReads: 0 });
 });
 
 await test("inbox-priorities-pref", "a /priorities view press writes its pref and the inbox beside it commits nothing", async () => {

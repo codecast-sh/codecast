@@ -84,7 +84,7 @@ export function useSyncDocsPaginated(wsArgs: WorkspaceArgs) {
   );
   // The bodies to hold: the workspace's newest docs from the store, so a doc
   // opened from the list, a task, a plan or a decision paints at once.
-  const workspaceDocs = useWorkspaceCollection<any>("docs", (d) => `${d.updated_at ?? 0}`);
+  const workspaceDocs = useWorkspaceCollection<any>("docs");
   const results = useMemo(
     () => workspaceDocs
       .filter((d) => d?._id && !isStubDoc(String(d._id)))
