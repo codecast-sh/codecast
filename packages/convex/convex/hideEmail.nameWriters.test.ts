@@ -31,7 +31,7 @@ describe("the rule", () => {
 
   test("the part before a +, a spelling with an apostrophe or an accent, zero-width characters and edge punctuation spell an address, a name with a space does not", () => {
     const p = { email: "mia.cole+work@example.dev" };
-    for (const n of ["mia.cole+work", "mia.cole", "Mia.Cole+Work", "mia.cole\u200b", "mi\u200ba.cole", ".mia.cole.", "(mia.cole)", "-mia.cole-", "pool-mia.cole+work-2", "mia.cole+work, "]) expect(spellsAddress(p, n)).toBe(true);
+    for (const n of ["mia＠else.dev", "mia.cole+work", "mia.cole", "Mia.Cole+Work", "mia.cole\u200b", "mi\u200ba.cole", ".mia.cole.", "(mia.cole)", "-mia.cole-", "pool-mia.cole+work-2", "mia.cole+work, "]) expect(spellsAddress(p, n)).toBe(true);
     for (const n of ["Mia Cole", "mia cole", "Mia Cole+Work", "mia.cole work", "mia+work cole"]) expect(spellsAddress(p, n)).toBe(false);
     const o = { email: "o'brien@example.dev", alternate_emails: ["mía.perez@example.dev", "x\u200b.y@example.dev"] };
     for (const n of ["o'brien", "O'Brien", "'o'brien'", "obrien", "mía.perez", "mia.perez", "Mía.Perez!", "x.y", "\u2060x.y"]) expect(spellsAddress(o, n)).toBe(true);

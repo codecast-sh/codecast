@@ -398,6 +398,32 @@ describe("the names on a call", () => {
   });
 });
 
+describe("the names a summary and a roster read", () => {
+  const ALT = "mia.alt@example.dev";
+  const seeded = async (hide: boolean) => {
+    const w: any = await hideWorld(hide);
+    await w.t.run((c: any) => c.db.patch(w.mia, { alternate_emails: [ALT] }));
+    const id = await w.t.run((c: any) => c.db.insert("transcripts", { room_key: "rec:abcdefgh-5678", team_id: w.team, started_by: w.mia, status: "ended", started_at: now, routes: [], last_seq: 2, participants: [{ id: String(w.mia), name: ALT }] } as any));
+    await w.t.run(async (c: any) => {
+      await c.db.insert("transcript_segments", { transcript_id: id, seq: 1, speaker_id: String(w.mia), speaker_name: MIA, text: "one", t0: 0, t1: 1 });
+      await c.db.insert("transcript_segments", { transcript_id: id, seq: 2, speaker_id: "spk:0", speaker_name: "Speaker 1", text: "two", t0: 2, t1: 3 });
+    });
+    return { w, id };
+  };
+  test("a roster name that is another address of a person reads by their id, and the lines of a call by who said them", async () => {
+    const { internal } = await import("./_generated/api");
+    for (const hide of [false, true]) {
+      const { w, id } = await seeded(hide);
+      const plain: any = await w.t.query(internal.transcripts.getForSummary, { transcript_id: id });
+      expect(plain.participants.map((p: any) => p.name)).toEqual([hide ? "Teammate" : ALT]);
+      expect(plain.lines.map((l: any) => l.speaker)).toEqual([hide ? "Teammate" : MIA, "Speaker 1"]);
+      await w.t.run((c: any) => c.db.patch(id, { speakers: [{ key: "spk:0", user_id: w.mia, name: ALT, source: "person" }] }));
+      const assigned: any = await w.t.query(internal.transcripts.getForSummary, { transcript_id: id });
+      expect(assigned.lines.map((l: any) => l.speaker)).toEqual([hide ? "Teammate" : MIA, hide ? "Teammate" : ALT]);
+    }
+  });
+});
+
 describe("the Slack people of a team", () => {
   test("a Slack person linked to a teammate who hides their address shows none to anyone else", async () => {
     const w = await hideWorld(true);
