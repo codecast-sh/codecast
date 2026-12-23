@@ -236,7 +236,7 @@ describe("orgLine admission (LE6)", () => {
       const first = await lineLoadFor(ctx, role, NOW, loads);
       expect(first.pool?.slots.map((sl) => [sl.device, sl.working])).toEqual([["h1", 3], ["h2", 0]]);
       const afterFirst = runReads;
-      const second = await lineLoadFor(ctx, role, NOW, loads, undefined, ["claude"]);
+      const second = await lineLoadFor(ctx, role, NOW, loads, undefined, { needs: ["claude"] });
       expect(second).not.toBe(first);
       expect(second.pool?.slots.map((sl) => [sl.device, sl.working])).toEqual([["h1", 3], ["h2", 0]]);
       expect(runReads).toBe(afterFirst);

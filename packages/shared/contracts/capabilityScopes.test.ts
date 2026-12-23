@@ -3,6 +3,7 @@ import {
   buildProjectScopeKey,
   compareScopeNarrowness,
   formatScopeString,
+  flowRepositoryOf,
   normalizeGitOrigin,
   parseScopeString,
   SCOPE_KINDS,
@@ -66,5 +67,20 @@ describe("project scope keys", () => {
   it("normalization refuses what it cannot honestly name", () => {
     expect(normalizeGitOrigin("")).toBeNull();
     expect(normalizeGitOrigin("not a url at all")).toBeNull();
+  });
+});
+
+describe("flowRepositoryOf", () => {
+  it("names one repository however it was cloned, and keeps no credential", () => {
+    const pw = "p@ss:w" + "ord";
+    for (const remote of ["git@github.com:Acme/App.git", "https://github.com/acme/app", "ssh://git@github.com/Acme/App.git", `https://x-access-token:${"gho_" + "secret"}@github.com/acme/app.git`, `https://ana:${pw}@github.com/acme/app.git`]) {
+      expect(flowRepositoryOf(remote)).toBe("github.com/acme/app");
+    }
+  });
+
+  it("a remote on this machine, or one that spells no plain host and path, names none", () => {
+    for (const remote of [undefined, null, "", "/srv/deploy/repo", "file:///srv/repo", "../repo", "https://github.com/acme/app?access_token=abc", "https://github.com", "https://user:se/cret@github.com/acme/app"]) {
+      expect(flowRepositoryOf(remote)).toBeNull();
+    }
   });
 });

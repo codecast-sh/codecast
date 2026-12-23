@@ -40,7 +40,9 @@ import { libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersion
 import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphValidators";
 import { admitRoleRun, requeueForSweep } from "./orgLine";
 import { notStarted } from "./lineRefusal";
-import { flowAgents, missingAgentOn } from "./lib/linePlacement";
+import { checkoutOriginOf, flowAgents, missingAgentOn } from "./lib/linePlacement";
+import { flowRepository } from "./lib/flowRoute";
+import { normalizeGitOrigin } from "@codecast/shared/contracts";
 import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
 import { withRunnerNames } from "./lib/runnerNames";
 import { placeName, placeRunOnDevice } from "./lib/runDevicePlace";
@@ -953,9 +955,13 @@ export const createFromCli = mutation({
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
     const missing = asker ? missingAgentOn(asker, needs, now) : null;
+    const repository = flowRepository(workflowRow);
+    // A checkout of another repository, the asking machine's or a named one's, is no place for a flow that names its own.
+    const elsewhere = !asker || !repository ? null : chosen ? normalizeGitOrigin(args.place_origin ?? "") : checkoutOriginOf(asker, args.project_path);
     const unfit = !asker ? null
       : missing ? `${deviceDisplayName(asker)} has no ${agentDisplayName(missing.agent)} sign-in, which ${workflowName} needs (\`${missing.login}\` there)`
       : lineRun && asker.line_hold ? `${deviceDisplayName(asker)} is held from line runs (${asker.line_hold.why ?? "an operator's hold"})`
+      : elsewhere && elsewhere !== repository ? `${workflowName} runs in ${repository}, and it was asked for from a checkout of ${elsewhere}`
       : null;
 
     // A detached line run on a problem whose role's runs work on a pool of
@@ -967,16 +973,16 @@ export const createFromCli = mutation({
     // cannot run it (a Union starter on a box whose Claude was signed out, Dec 19) takes the same pool rather than
     // dying at its first station there.
     const lead = args.detach && (lineRun || unfit) && taskRow && !chosen ? await projectLeadRole(ctx, taskRow) : null;
-    const room = lead ? await admitRoleRun(ctx, lead, now, undefined, needs) : null;
+    const room = lead ? await admitRoleRun(ctx, lead, now, undefined, { needs, repository }) : null;
     // The pool takes the runner's own runs, and anyone's the asking machine cannot run.
     const pooled = room?.pooled && (room.runner === String(userId) || unfit) ? room : null;
     // The sweep starts the line's own flow, so only a line run waits in its queue; any other refuses with the reason.
     // Refused for what keeps it off the line's machines, and only then for why it needs one.
-    if (unfit && !chosen && (!pooled || ("waiting" in pooled && !lineRun))) throw new Error(await notStarted(ctx, { what: taskRow?.short_id ?? workflowName, task: taskRow, lead, needs, flow: workflowName, unfit, now }));
+    if (unfit && !chosen && (!pooled || ("waiting" in pooled && !lineRun))) throw new Error(await notStarted(ctx, { what: taskRow?.short_id ?? workflowName, task: taskRow, lead, needs, flow: workflowName, repository, unfit, now }));
     if (pooled && "waiting" in pooled) {
       const refusal = await liveRunRefusal(ctx, taskRow, args.force);
       if (refusal) throw new Error(refusal);
-      return { run_id: null, queued: await requeueForSweep(ctx, lead, taskRow, userId, now, pooled.waiting), primary_conversation_id: null, spawner_conversation_id: null };
+      return { run_id: null, queued: await requeueForSweep(ctx, lead, taskRow, userId, now, pooled.waiting, pooled.until), primary_conversation_id: null, spawner_conversation_id: null };
     }
     const place = pooled && "place" in pooled ? pooled.place : undefined;
     if (chosen && unfit) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${unfit}`);

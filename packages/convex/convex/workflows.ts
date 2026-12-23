@@ -13,6 +13,8 @@ import { createDataContext } from "./data";
 import { computeWorkspaceKey, isTeamMember } from "./lib/access";
 import { gateProblems, workflowEdgeValidator, workflowNodeValidator } from "./lib/workflowGraphValidators";
 import { libraryOfFlow, recordWorkflowVersion } from "./flowVersions";
+import { readOnce } from "./lib/linePlacement";
+import { flowRepositoryOf } from "@codecast/shared/contracts";
 import { flowRouteFor, type FlowRoute } from "./lib/flowRoute";
 import { isJudgeProblem } from "@codecast/shared/contracts/judgeReview";
 import { LIBRARY_LINE, newestOfLine, nextSeq } from "./lib/runGraph";
@@ -125,7 +127,7 @@ const sameSegmentPins = (a: SegmentPins | undefined, b: SegmentPins) =>
 // `serves`: a list or null (a push: written as the file says), undefined (the web: left as it is).
 // `library`: "switch" puts the flow in the library (`cast flow save`, a session's Save); "new" only a flow this write creates (the web's).
 // `web`: the web's settings edit, which never moves a flow off its file's version (flowVersions.ts recordWorkflowVersion).
-export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_only, serves, publish, save, library, web, ...args }: { name: string; slug: string; label?: string; goal?: string; source?: string; nodes: any[]; edges: any[]; model_stylesheet?: string; create_only?: boolean; origin?: any; serves?: string[] | null; publish?: Publish; save?: boolean; library?: "switch" | "new"; web?: boolean }) {
+export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_only, serves, publish, save, library, web, repository, ...args }: { name: string; slug: string; label?: string; goal?: string; source?: string; nodes: any[]; edges: any[]; model_stylesheet?: string; create_only?: boolean; origin?: any; serves?: string[] | null; publish?: Publish; save?: boolean; library?: "switch" | "new"; web?: boolean; repository?: string }) {
   const now = Date.now();
   const existing = await workflowBySlug(ctx, userId, args.slug);
 
@@ -135,6 +137,8 @@ export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_
   // A library flow changes only on a save (flowVersions.ts).
   if (existing?.runs_from === "library" && !save && !publish) return { id: existing._id, updated: false, held: true };
   const axes = await workflowAxes(ctx, userId, args.source, publish, existing);
+  // Only a library flow belongs to a repository; cleaned here too, whatever the CLI sent.
+  const belongs = library || existing?.runs_from === "library" ? flowRepositoryOf(repository) : null;
   if (existing) {
     await ctx.db.patch(existing._id, {
       name: args.name,
@@ -146,6 +150,7 @@ export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_
       model_stylesheet: args.model_stylesheet,
       // A push that does not say where the graph lives leaves what an earlier one said.
       ...(args.origin ? { origin: args.origin } : {}),
+      ...(belongs ? { repository: belongs } : {}),
       ...(serves !== undefined ? { serves: serves ?? undefined } : {}),
       ...(axes ?? {}),
       ...(library === "switch" && existing.runs_from !== "library" ? { runs_from: "library" as const } : {}),
@@ -169,6 +174,7 @@ export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_
     edges: args.edges,
     model_stylesheet: args.model_stylesheet,
     ...(args.origin ? { origin: args.origin } : {}),
+    ...(belongs ? { repository: belongs } : {}),
     ...(serves ? { serves } : {}),
     ...(library ? { runs_from: "library" as const } : {}),
     created_at: now,
@@ -179,7 +185,8 @@ export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_
 }
 
 export const upsert = mutation({
-  args: { api_token: v.string(), ...upsertArgs },
+  // `repository`: the remote of the checkout a save's file is in (workflows.repository).
+  args: { api_token: v.string(), repository: v.optional(v.string()), ...upsertArgs },
   handler: async (ctx, { api_token, stack: _stack, ...args }) => {
     const result = await verifyApiToken(ctx, api_token);
     if (!result) return { error: "Unauthorized" };
@@ -455,6 +462,27 @@ export const webGet = query({
   },
 });
 
+/**
+ * Names the repository of library flows saved before their saves said it, by row id (run with packages/convex/run.sh).
+ * A dry run unless `dry` is false. A flow that already names one keeps it, so a second run changes nothing.
+ */
+export const stampRepositories = internalMutation({
+  args: { flows: v.array(v.object({ id: v.id("workflows"), slug: v.string(), repository: v.string() })), dry: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const out: Array<{ slug: string; before: string | null; after: string | null; note: string }> = [];
+    for (const f of args.flows) {
+      const row = await ctx.db.get(f.id);
+      const repository = flowRepositoryOf(f.repository);
+      const before = row?.repository ?? null;
+      const problem = !row || row.slug !== f.slug ? "no such flow" : row.runs_from !== "library" ? "not a library flow" : !repository ? "not a repository" : null;
+      const set = !problem && !before;
+      if (set && args.dry === false) await ctx.db.patch(f.id, { repository: repository! });
+      out.push({ slug: f.slug, before, after: set ? repository : before, note: problem ?? (!set ? "kept" : args.dry === false ? "set" : "would set") });
+    }
+    return { dry: args.dry !== false, flows: out };
+  },
+});
+
 /** A run of the line (the shipped `line` or a role's `line-<x>`), as opposed to any other workflow. */
 export const isLineRunSlug = (slug: string | null | undefined) => !!slug && (slug === "line" || slug.startsWith("line-"));
 
@@ -496,7 +524,7 @@ export async function lineRouteFor(ctx: any, userId: Id<"users">, task: RouteTas
   if (route) return route.workflow ? { workflow: route.workflow } : { workflow: null, waiting: route.waiting };
   const source = await problemSourceOf(ctx, task);
   if (!source) return { workflow: null };
-  const rows = await ctx.db.query("workflows").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect();
+  const rows: Doc<"workflows">[] = await readOnce(ctx, `flows:${userId}`, () => ctx.db.query("workflows").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect());
   const serving = rows.filter((w: any) => (w.serves ?? []).includes(source));
   return { workflow: serving.sort((a: any, b: any) => (b.updated_at ?? 0) - (a.updated_at ?? 0))[0] ?? null };
 }

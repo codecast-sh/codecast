@@ -37,7 +37,7 @@ import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { isExpectationId } from "@codecast/shared/contracts/expectations";
 import { latestExpectations } from "./lib/expectationsApply";
 import { leadRoleOf } from "./lineCause";
-import { admitRoleRun, roleMayStartHands, startRoleRun, type LineLoads } from "./orgLine";
+import { admitRoleRun, repositoryOfStart, roleMayStartHands, startRoleRun, type LineLoads } from "./orgLine";
 import { withHandsToday } from "./lib/orgCaps";
 import { lineStartsOn } from "@codecast/shared/contracts/roleAutonomy";
 import { isLiveRunStatus } from "./workflow_runs";
@@ -225,9 +225,9 @@ async function startDiagnosis(ctx: any, finding: Doc<"signals">, now: number, wa
     if (next.waiting_on !== review.waiting_on) await ctx.db.patch(finding._id, { judge_review: next });
     return next;
   }
-  const room = await admitRoleRun(ctx, place.role, now, loads);
+  const room = await admitRoleRun(ctx, place.role, now, loads, { repository: await repositoryOfStart(ctx, place.role, undefined, JUDGE_REVIEW_GRAPH) });
   if ("waiting" in room) {
-    const waiting_on = `${room.waiting}; the diagnosis starts when one finishes.`;
+    const waiting_on = `${room.waiting}; the diagnosis starts ${room.until === "when a run finishes" ? "when one finishes" : room.until}.`;
     waits?.set(project, waiting_on);
     const next = { ...review, waiting_on };
     if (next.waiting_on !== review.waiting_on) await ctx.db.patch(finding._id, { judge_review: next });
