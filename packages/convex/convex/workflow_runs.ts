@@ -42,10 +42,10 @@ import { libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersion
 import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphValidators";
 import { admitRoleRun, requeueForSweep } from "./orgLine";
 import { notStarted } from "./lineRefusal";
-import { flowAgents, missingAgentOn } from "./lib/linePlacement";
-import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
+import { flowAgents } from "./lib/linePlacement";
+import { placeNamedRun, unfitFor } from "./runPlacement";
 import { withRunnerNames } from "./lib/runnerNames";
-import { placeName, placeRunOnDevice } from "./lib/runDevicePlace";
+import { placeName } from "./lib/runDevicePlace";
 import { navPromptField } from "./userMessagesFilter";
 import { retainSessionCreator } from "./sessionLaunch";
 import { isSessionOwner } from "./sessionOwners";
@@ -937,26 +937,14 @@ export const createFromCli = mutation({
     // without a sign-in one of its agents needs, it is no place for this run.
     if (args.place_device && !args.detach) throw new Error("A run placed on a machine is handed to its daemon: pass --detach");
     const named = args.place_device
-      ? placeRunOnDevice({
-          devices: await ctx.db.query("devices").withIndex("by_user_id", (q) => q.eq("user_id", userId)).collect(),
-          target: args.place_device,
-          asker: args.run_on_device,
-          project_path: args.project_path,
-          origin: args.place_origin,
-          now,
-        })
+      ? await placeNamedRun(ctx, userId, { target: args.place_device, asker: args.run_on_device, project_path: args.project_path, origin: args.place_origin, needs, lineRun, flow: workflowName, now })
       : null;
     if (named && "refusal" in named) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${named.refusal}`);
     const chosen = named && "device" in named ? named : null;
-    const asker: any = chosen ? chosen.row
-      : args.detach && args.run_on_device
+    const asker: any = !chosen && args.detach && args.run_on_device
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
-    const missing = asker ? missingAgentOn(asker, needs, now) : null;
-    const unfit = !asker ? null
-      : missing ? `${deviceDisplayName(asker)} has no ${agentDisplayName(missing.agent)} sign-in, which ${workflowName} needs (\`${missing.login}\` there)`
-      : lineRun && asker.line_hold ? `${deviceDisplayName(asker)} is held from line runs (${asker.line_hold.why ?? "an operator's hold"})`
-      : null;
+    const unfit = asker ? unfitFor(asker, { needs, lineRun, flow: workflowName, now }) : null;
 
     // A detached line run on a problem whose role's runs work on a pool of
     // machines takes the sweep's admission (the-line-end-to-end.md LE6): the
@@ -972,14 +960,13 @@ export const createFromCli = mutation({
     const pooled = room?.pooled && (room.runner === String(userId) || unfit) ? room : null;
     // The sweep starts the line's own flow, so only a line run waits in its queue; any other refuses with the reason.
     // Refused for what keeps it off the line's machines, and only then for why it needs one.
-    if (unfit && !chosen && (!pooled || ("waiting" in pooled && !lineRun))) throw new Error(await notStarted(ctx, { what: taskRow?.short_id ?? workflowName, task: taskRow, lead, needs, flow: workflowName, unfit, now }));
+    if (unfit && (!pooled || ("waiting" in pooled && !lineRun))) throw new Error(await notStarted(ctx, { what: taskRow?.short_id ?? workflowName, task: taskRow, lead, needs, flow: workflowName, unfit, now }));
     if (pooled && "waiting" in pooled) {
       const refusal = await liveRunRefusal(ctx, taskRow, args.force);
       if (refusal) throw new Error(refusal);
       return { run_id: null, queued: await requeueForSweep(ctx, lead, taskRow, userId, now, pooled.waiting), primary_conversation_id: null, spawner_conversation_id: null };
     }
     const place = pooled && "place" in pooled ? pooled.place : undefined;
-    if (chosen && unfit) throw new Error(`${taskRow?.short_id ?? workflowName} did not start: ${unfit}`);
     // A place on the team's pool runs as that machine's account, and the caller owns the run (orgLine.startRoleRun).
     const host = (place?.user ?? userId) as Id<"users">;
 
