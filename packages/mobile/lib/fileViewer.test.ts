@@ -146,7 +146,7 @@ describe('viewerTitle', () => {
 
 describe('failure text', () => {
   test('every reason says something short and different where it matters', () => {
-    const reasons = ['too_large', 'timeout', 'offline', 'not_found', 'denied', 'proxy', 'mismatch', 'unsupported', 'error', 'http', 'insecure'] as const;
+    const reasons = ['too_large', 'timeout', 'offline', 'not_found', 'denied', 'proxy', 'mismatch', 'unsupported', 'empty', 'damaged', 'error', 'http', 'insecure'] as const;
     for (const r of reasons) {
       expect(failureText(r).length).toBeGreaterThan(0);
       expect(failureText(r).length).toBeLessThan(40);
@@ -155,11 +155,13 @@ describe('failure text', () => {
     expect(failureText('proxy')).toContain('sign-in');
     expect(failureText('not_found')).toContain('not found');
     expect(failureText('too_large')).toContain('large');
+    expect(failureText('empty')).toContain('empty');
+    expect(failureText('damaged')).toContain('damaged');
   });
 
   test('only a failure another try can fix is retried', () => {
     for (const r of ['timeout', 'offline', 'error', 'http', 'insecure'] as const) expect(retryable(r)).toBe(true);
-    for (const r of ['too_large', 'not_found', 'denied', 'proxy', 'mismatch', 'unsupported'] as const) expect(retryable(r)).toBe(false);
+    for (const r of ['too_large', 'not_found', 'denied', 'proxy', 'mismatch', 'unsupported', 'empty', 'damaged'] as const) expect(retryable(r)).toBe(false);
   });
 });
 
@@ -268,6 +270,20 @@ describe('createFileViewer', () => {
     expect(none.native.calls[0].headers).toEqual({});
   });
 
+  test('the app lock is handed to the module, and is off unless said', async () => {
+    const h = harness();
+    void h.viewer.open('a', file(), () => {}, { privacyCover: true });
+    expect(h.native.calls[0].privacyCover).toBe(true);
+    h.native.finish({ status: 'closed' });
+    await flush();
+    void h.viewer.open('a', file(), () => {});
+    expect(h.native.calls[1].privacyCover).toBe(false);
+    h.native.finish({ status: 'closed' });
+    await flush();
+    void h.viewer.open('a', file(), () => {}, { privacyCover: 'yes' as unknown as boolean });
+    expect(h.native.calls[2].privacyCover).toBe(false);
+  });
+
   test('an unknown size is passed as 0', async () => {
     const h = harness();
     void h.viewer.open('a', file({ size: undefined as unknown as number }), () => {});
@@ -325,7 +341,7 @@ describe('createFileViewer', () => {
   });
 
   test.each([
-    ['too_large'], ['timeout'], ['offline'], ['not_found'], ['denied'], ['proxy'], ['mismatch'], ['unsupported'], ['http'], ['insecure'], ['error'],
+    ['too_large'], ['timeout'], ['offline'], ['not_found'], ['denied'], ['proxy'], ['mismatch'], ['unsupported'], ['empty'], ['damaged'], ['http'], ['insecure'], ['error'],
   ] as const)('a %s failure shows on the card and frees the viewer', async (reason) => {
     const h = harness({ autoResult: { status: 'failed', reason } });
     expect(await h.viewer.open('a', file(), (s) => h.states.push(s))).toBe('failed');

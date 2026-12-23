@@ -18,6 +18,8 @@ export type ViewerFailure =
   | 'http'
   | 'insecure'
   | 'cancelled'
+  | 'empty'
+  | 'damaged'
   | 'unsupported'
   | 'busy'
   | 'error';
@@ -35,6 +37,8 @@ export type ViewerOpenOptions = {
   /** What the message says the size is; 0 when unknown. */
   expectedSize: number;
   timeoutMs: number;
+  /** The app lock is on: the viewer is covered when the app stops being active and closed in the background. */
+  privacyCover: boolean;
 };
 
 export type ViewerOpenResult = { status: 'closed' } | { status: 'failed'; reason: ViewerFailure };

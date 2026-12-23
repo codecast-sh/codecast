@@ -21,6 +21,8 @@ enum FileViewerFailure: String, Error {
     case http
     case insecure
     case cancelled
+    case empty
+    case damaged
     case error
 }
 

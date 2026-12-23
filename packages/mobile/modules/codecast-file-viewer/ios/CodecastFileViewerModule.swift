@@ -6,6 +6,7 @@
 
 import ExpoModulesCore
 import Foundation
+import UIKit
 
 public class CodecastFileViewerModule: Module {
     private static let lock = NSLock()
@@ -19,7 +20,7 @@ public class CodecastFileViewerModule: Module {
         Function("support") { () -> Bool in true }
 
         /// Options: id, url, headers, fileName (already safe), title, maxBytes,
-        /// expectedSize (0 when unknown), timeoutMs.
+        /// expectedSize (0 when unknown), timeoutMs, privacyCover (the app lock is on).
         AsyncFunction("open") { (options: [String: Any], promise: Promise) in
             let id = options["id"] as? String ?? ""
             let reply: ([String: Any]) -> Void = { promise.resolve($0) }
@@ -30,6 +31,7 @@ public class CodecastFileViewerModule: Module {
             let expected = Int64((options["expectedSize"] as? Double) ?? 0)
             let timeout = ((options["timeoutMs"] as? Double) ?? 30_000) / 1000
             let title = (options["title"] as? String) ?? name
+            let privacy = (options["privacyCover"] as? Bool) ?? false
 
             Self.lock.lock()
             if Self.active != nil { Self.lock.unlock(); return reply(Self.failed("busy")) }
@@ -51,11 +53,20 @@ public class CodecastFileViewerModule: Module {
                             Self.end(id: id)?(Self.failed("cancelled"))
                             return
                         }
+                        if let problem = FileViewerSniff.problem(file: file) {
+                            Self.end(id: id)?(Self.failed(problem.rawValue))
+                            return
+                        }
+                        // A locked app that was put away while this downloaded shows nothing on return.
+                        if privacy && UIApplication.shared.applicationState != .active {
+                            Self.end(id: id)?(Self.failed("cancelled"))
+                            return
+                        }
                         guard FileViewerPresenter.canPreview(file) else {
                             Self.end(id: id)?(Self.failed("unsupported"))
                             return
                         }
-                        let shown = FileViewerPresenter.present(file, title: title) {
+                        let shown = FileViewerPresenter.present(file, title: title, privacy: privacy) {
                             Self.end(id: id)?(["status": "closed"])
                         }
                         if !shown { Self.end(id: id)?(Self.failed("error")) }

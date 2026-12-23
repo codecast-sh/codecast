@@ -106,6 +106,8 @@ export function failureText(reason: ViewerFailure): string {
     case 'denied': return 'Access refused';
     case 'proxy': return 'Got a sign-in page, not the file';
     case 'mismatch': return 'Not the file that was sent';
+    case 'empty': return 'The file is empty';
+    case 'damaged': return 'The file looks damaged';
     case 'unsupported': return 'Cannot preview this file';
     default: return 'Could not open. Try again';
   }
@@ -139,7 +141,8 @@ export type FileViewerDeps = {
 export type FileViewer = {
   /** Whether a file would open in the viewer rather than the browser. */
   canView(file: SentFile): boolean;
-  open(key: string, file: SentFile, onState: (state: CardState) => void): Promise<OpenOutcome>;
+  /** `privacyCover`: the app lock is on, so the viewer is covered and closed when the app is put away. */
+  open(key: string, file: SentFile, onState: (state: CardState) => void, options?: { privacyCover?: boolean }): Promise<OpenOutcome>;
   /** Stops the download this card started, if it is still downloading. */
   cancel(key: string): void;
   /** Whether any open is running (a download or the viewer). */
@@ -165,7 +168,7 @@ export function createFileViewer(deps: FileViewerDeps): FileViewer {
     } catch {}
   }
 
-  async function open(key: string, file: SentFile, onState: (state: CardState) => void): Promise<OpenOutcome> {
+  async function open(key: string, file: SentFile, onState: (state: CardState) => void, options?: { privacyCover?: boolean }): Promise<OpenOutcome> {
     if (active) {
       // The same card again: a double tap is one tap, a later tap is "cancel".
       if (active.key === key && now() - active.startedAt >= DOUBLE_TAP_MS) cancel(key);
@@ -191,6 +194,7 @@ export function createFileViewer(deps: FileViewerDeps): FileViewer {
         maxBytes: MAX_USER_FILE_SIZE,
         expectedSize: typeof file.size === 'number' && file.size > 0 ? file.size : 0,
         timeoutMs: NO_ANSWER_MS,
+        privacyCover: options?.privacyCover === true,
       });
     } catch {
       result = { status: 'failed', reason: 'error' };

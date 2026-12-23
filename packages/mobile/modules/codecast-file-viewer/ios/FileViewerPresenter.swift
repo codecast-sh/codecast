@@ -4,6 +4,12 @@
 // own share button. Editing (markup) is off. The controller reports once when
 // it is gone, whether the person pressed Done, swiped it down, or it was
 // dismissed some other way.
+//
+// With the app lock on (privacy), the viewer must not outlive the app being
+// put away: the lock screen is drawn under a presented screen, so the viewer
+// would stay readable in the app switcher and over the lock. It is covered the
+// moment the app stops being active (the switcher's picture is taken then) and
+// closed when the app reaches the background.
 
 import QuickLook
 import UIKit
@@ -20,11 +26,20 @@ private final class ViewerItem: NSObject, QLPreviewItem {
 private final class ViewerController: QLPreviewController, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
     private let item: ViewerItem
     private var onClose: (() -> Void)?
+    private let privacy: Bool
+    private var cover: UIView?
 
-    init(item: ViewerItem, onClose: @escaping () -> Void) {
+    init(item: ViewerItem, privacy: Bool, onClose: @escaping () -> Void) {
         self.item = item
+        self.privacy = privacy
         self.onClose = onClose
         super.init(nibName: nil, bundle: nil)
+        if privacy {
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(appResigned), name: UIApplication.willResignActiveNotification, object: nil)
+            center.addObserver(self, selector: #selector(appBackgrounded), name: UIApplication.didEnterBackgroundNotification, object: nil)
+            center.addObserver(self, selector: #selector(appActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+        }
         dataSource = self
         delegate = self
         modalPresentationStyle = .fullScreen
@@ -41,7 +56,38 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
         if isBeingDismissed || presentingViewController == nil { closed() }
     }
 
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func appResigned() {
+        guard cover == nil else { return }
+        let host: UIView = view.window ?? view
+        let shade = UIView(frame: host.bounds)
+        shade.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        shade.backgroundColor = .systemBackground
+        shade.isUserInteractionEnabled = true
+        let lock = UIImageView(image: UIImage(systemName: "lock.fill"))
+        lock.tintColor = .secondaryLabel
+        lock.contentMode = .scaleAspectFit
+        lock.frame = CGRect(x: 0, y: 0, width: 36, height: 36)
+        lock.center = CGPoint(x: shade.bounds.midX, y: shade.bounds.midY)
+        lock.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
+        shade.addSubview(lock)
+        host.addSubview(shade)
+        cover = shade
+    }
+
+    @objc private func appBackgrounded() {
+        dismiss(animated: false)
+    }
+
+    @objc private func appActive() {
+        cover?.removeFromSuperview()
+        cover = nil
+    }
+
     func closed() {
+        cover?.removeFromSuperview()
+        cover = nil
         let callback = onClose
         onClose = nil
         callback?()
@@ -58,9 +104,9 @@ enum FileViewerPresenter {
 
     /// Presents the viewer over the app's top screen; `onClose` runs once when it is gone. False when nothing could present it.
     @MainActor
-    static func present(_ url: URL, title: String, onClose: @escaping () -> Void) -> Bool {
+    static func present(_ url: URL, title: String, privacy: Bool, onClose: @escaping () -> Void) -> Bool {
         guard current == nil, let top = topController() else { return false }
-        let controller = ViewerController(item: ViewerItem(url: url, title: title)) {
+        let controller = ViewerController(item: ViewerItem(url: url, title: title), privacy: privacy) {
             current = nil
             onClose()
         }
