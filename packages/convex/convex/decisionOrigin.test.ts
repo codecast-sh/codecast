@@ -538,6 +538,25 @@ test("a role that filed the task itself: the person's request after it is the so
   });
 });
 
+test("a role that filed the task on a person's request keeps it when its worker reports back before the role asks", async () => {
+  const ASK = "Make the annual plan 20% off and ask me before it ships.";
+  const { t, ana } = await seed();
+  await t.run(async (ctx: any) => {
+    const { decisionOrigin } = await import("./lib/decisionOrigin");
+    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Role", prompt: "Check your area", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
+    const role = await ctx.db.insert("conversations", conv(ana, "sess-r", "Role", 1, { agent_task_id: trigger }) as any), t0 = await startOf(ctx, role);
+    await says(ctx, ana, role, ASK, t0 - 1_000);
+    const task = await ctx.db.insert("tasks", { user_id: ana, title: "Annual discount", short_id: "ct-1", status: "open", source: "agent", created_from_conversation: role, description: "The role's write-up.", created_at: 1, updated_at: 1, workspace: `user:${String(ana)}` } as any), at = await startOf(ctx, task);
+    await program(ctx, role, '<session-message from="jx1">The copy is ready.</session-message>', at + 1_000);
+    const card = (task_id?: any): Promise<any> => decisionOrigin(ctx, { task_id, conversation_id: role, created_at: at + 5_000 }, ana);
+    const o = await card(task);
+    expect(o.raw).toMatchObject({ kind: "message", text: ASK, by_name: "Ana" });
+    expect(gapOf(o)).toBeNull();
+    // With no task, nothing ties the card to her words past the report.
+    expect((await card()).set_aside).toBe(true);
+  });
+});
+
 test("cards that followed different words of one lead each keep their own, read in any order", async () => {
   const { t, ana } = await seed();
   await t.run(async (ctx: any) => {

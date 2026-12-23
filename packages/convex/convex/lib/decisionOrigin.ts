@@ -306,7 +306,8 @@ async function searchUp(ctx: Ctx, from: Id<"conversations">, before: number, row
     // someone typed there set this going only when it opened the turn the work came out of. When their words from
     // before the task did not, the last ones by the card may have.
     if (walk!.launched[i] && (conv._id !== row.conversation_id || conv.agent_task_id)) {
-      const passed = async (w: Found) => !!w && w !== "capped" && (await turnedSince(ctx, conv, w, until, memo));
+      // Words from before the task led to it when nothing came between the two, whatever woke the session since.
+      const passed = async (w: Found) => !!w && w !== "capped" && (await turnedSince(ctx, conv, w, w.at <= before ? before : until, memo));
       let aside = false;
       if (await passed(own)) {
         aside = asks(own);
