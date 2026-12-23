@@ -59,7 +59,7 @@ const convexReal = { ...(await import("convex/react")) };
 const realQuery = { ...(await import("../useQueryNoThrow")) };
 // Live only while this file's tests run (beforeAll to afterAll), so a file that shares the process never sees them.
 beforeAll(() => {
-  mock.module("convex/react", () => ({ ...convexReal, useConvex: () => ({ query: (fn: any, args: any) => user.query(fn, args) }) }));
+  mock.module("convex/react", () => ({ ...convexReal, useConvex: () => ({ query: (fn: any, args: any) => user.query(fn, args), connectionState: () => ({ isWebSocketConnected: !conn.down }) }) }));
   // A live query: asks the real function again every few ms and hands the component a changed answer, as convex pushes one.
   mock.module("../useQueryNoThrow", () => ({
     useQueryNoThrow: (fn: any, args: any) => {

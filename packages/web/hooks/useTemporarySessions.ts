@@ -29,6 +29,11 @@ export function useTemporaryIdleMs(): number {
   return useInboxStore((s) => s.temporarySettings?.idle_ms ?? DEFAULT_TEMPORARY_IDLE_MS);
 }
 
+/** Whether the person's own idle limit has loaded: until it has, the number above is the default and a change is not asked about. */
+export function useTemporaryIdleKnown(): boolean {
+  return useInboxStore((s) => typeof s.temporarySettings?.idle_ms === "number");
+}
+
 /** The words of the switch and the menu row that make a session temporary, from the person's own idle limit ("Delete after 1 hour
  *  idle"). The setting is read as the store holds it, so a limit that has not loaded yet names no number. */
 export function useTemporaryDeleteWords(): string {

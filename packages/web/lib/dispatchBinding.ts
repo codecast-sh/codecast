@@ -13,7 +13,8 @@ import { isPermanentDispatchError, isRefusedDispatchError } from "../store/mutat
 import { dropRejectedOrgIntent } from "../store/orgSlice";
 import { isAckSettledLockKey } from "../store/ackSettledLocks";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
-import { deleteNowNotSent, settleDeleteNowAnswer } from "../store/temporaryDelete";
+import { deleteNowNotSent, endPress, settleDeleteNowAnswer, pressKeyOf, tellDeleteNowFailure } from "../store/temporaryDelete";
+import { reviewConnected } from "../store/temporaryReview";
 import { forgetPaint, learnRev, reportMarkIgnored, requestTailRefetch } from "../store/temporarySlice";
 import { offerRollbackToHost, offerRowsToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
@@ -108,7 +109,7 @@ export function makeDispatchBinding(
         if ((action === "markTemporary" || action === "keepTemporary" || action === "deleteTemporaryNow") && typeof args?.[0] === "string") learnRev(args[0], res?.rev);
         if (action === "deleteTemporaryNow") {
           const before = useInboxStore.getState();
-          settleDeleteNowAnswer(before, args?.[0], res, lockIds);
+          settleDeleteNowAnswer(before, args?.[0], res, lockIds, pressKeyOf(result));
           if (res?.status === "busy" || res?.status === "permanent" || res?.status === "revived" || res?.status === "changed" || res?.status === "stale") offerDeleteNowRefusal(action, args?.[0], before);
           // Refused because the window's messages differ from the server's (one nobody saw change: a row edited while the window was
           // closed, a message the window drops): read the end of the session again once, so the next press names what the server holds.
@@ -130,7 +131,24 @@ export function makeDispatchBinding(
         return res;
       },
       // A Delete now that did not get through is not queued for later: the person was told it needs a connection, and a send the connection held back is refused by the server's clock (PRESS_MAX_AGE_MS).
-      (err) => { settle({ err }); throw deleteNowNotSent(action, err, isRefusedDispatchError(err)); },
+      (err) => {
+        settle({ err });
+        if (action !== "deleteTemporaryNow") throw err;
+        // Every failure of Delete now is final: it is not queued for later (the person was told, here or by the toast below).
+        const id = args?.[0];
+        const told = deleteNowNotSent(action, err, isRefusedDispatchError(err), reviewConnected(id));
+        const end = endPress(result, id);
+        // Taken back once this handler returns (the engine puts the phase back then), unless a second press of the session is in flight.
+        if (typeof id === "string" && !end.others) {
+          setTimeout(() => {
+            useInboxStore.getState().settleDeleteNow(id, { status: "changed" });
+            offerRowsToHost(action, "temporarySessions", [id]);
+          }, 0);
+        }
+        // A press nobody waits for (it gave up, or a reload sent it again) tells its own failure, in one line.
+        if (!end.waited) tellDeleteNowFailure(String((told as Error)?.message ?? told));
+        throw told;
+      },
     );
   };
 
@@ -194,6 +212,8 @@ const CALLER_REPORTED_ACTIONS = new Set([
   "setCallShareVideo",
   "setCallAgentFace",
   "setCallAgentMuted",
+  // Delete now: its press (or the binding's own error path) says it once, in the words of what failed (store/temporaryDelete).
+  "deleteTemporaryNow",
   "admitGuestKnock",
   "denyGuestKnock",
   "removeCallGuest",
@@ -328,14 +348,6 @@ export function applyDispatchFailure(action: string, error: unknown, args?: unkn
       setTimeout(() => {
         if (action === "markTemporary" && typeof args[0] === "string") useInboxStore.getState().restoreRefusedMark(args[0]);
         offerRowsToHost(action, action === "setTemporaryIdle" ? "temporarySettings" : "temporarySessions", ids);
-      }, 0);
-    }
-    // A Delete now refused for good (not the person's session, signed out) is not one of the server's answers: the engine put the phase
-    // back, and the clock the paint added goes the way a changed session's does.
-    if (action === "deleteTemporaryNow" && Array.isArray(args) && typeof args[0] === "string") {
-      setTimeout(() => {
-        useInboxStore.getState().settleDeleteNow(args[0], { status: "changed" });
-        offerRowsToHost(action, "temporarySessions", [args[0]]);
       }, 0);
     }
     // A refused daemon command has no echo coming: its painted row ends failed.

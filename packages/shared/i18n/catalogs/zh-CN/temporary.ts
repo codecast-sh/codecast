@@ -46,6 +46,8 @@ export const temporaryZhCN: Record<string, string> = {
   "New messages just loaded. Look at them, then press Delete now again": "刚加载了新消息。请先查看，然后再次点按“立即删除”",
   "The last 2 minutes of this session hold too many messages to check, so it was not deleted": "此会话最后 2 分钟内的消息太多，无法核对，因此没有被删除",
   "Delete now needs a connection": "立即删除需要网络连接",
+  "No answer yet. The session is deleted only if the request got through": "暂无回应。只有请求已送达，会话才会被删除",
+  "The server could not delete this session. Try again": "服务器无法删除此会话，请重试",
   "Waiting for a connection. Delete now goes through only if it returns within a few seconds": "正在等待网络连接。仅当网络在几秒内恢复时才会立即删除",
   "Keeping this session": "正在保留此会话",
   "Deleted: {title}": "已删除：{title}",

@@ -9,7 +9,7 @@ import { asyncAction, isParkedDispatchError, sync } from "./mutativeMiddleware";
 import { offerFields } from "./hostOffer";
 import { isConvexId } from "../lib/entityLinks";
 import { temporaryErrorText } from "../lib/temporaryErrors";
-import { serverTimeNow, type DeleteNowOutcome, type ReadStamp } from "./temporaryDelete";
+import { notePress, serverTimeNow, type DeleteNowOutcome, type ReadStamp } from "./temporaryDelete";
 import { DEFAULT_TEMPORARY_IDLE_MS, heldRev, type KeepAnswer, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
 const GRACE_MS = 24 * 60 * 60_000;
@@ -298,6 +298,7 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
       const { stamp, ...witness } = held ?? { rev: heldRev(row, learnedRev.get(id)), messages: null, transcript: null, tail: null, stamp: undefined };
       // `at` is the press's own time on the server's clock (store/temporaryDelete ReadStamp): a send the connection held back is refused for it.
       const press = newPress({ ...witness, ...(stamp ? { at: serverTimeNow(stamp) } : {}) });
+      notePress(id, `${press.window}:${press.seq}`);
       const now = Date.now();
       if (!row || row.phase !== "active") return { press };
       row.phase = "expired";

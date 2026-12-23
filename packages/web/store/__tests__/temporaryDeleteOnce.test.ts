@@ -5,6 +5,7 @@ import { enqueueDispatch, loadOutbox, removeDispatch, _reopenForTests } from "..
 import { useInboxStore } from "../inboxStore";
 import { makeAppDispatch } from "../../lib/hostedKick";
 import { holdDeleteWitness } from "../temporarySlice";
+import { registerReviewWindow } from "../temporaryReview";
 
 // Delete now is a moment. The dialog showed the end of the session as of its read, so the press is sent once: a connection that drops
 // after the read must not leave a delete in the outbox for a later send (a retry, a reconnect, a tab opened again), which would delete
@@ -43,9 +44,12 @@ describe("Delete now is sent once", () => {
 
   it("the connection drops after the read: the press is refused for good, nothing waits in the outbox, and the session is back on its clock", async () => {
     down = true;
+    // The window that read the end of the session knows its connection is down (the hook reads the Convex client's).
+    const off = registerReviewWindow(ID, { read: async () => null, shown: () => [], put: () => {}, connected: () => !down });
     holdDeleteWitness(st(), ID, { messages: 3, transcript: 0, tail: "3.abc" });
     const failure = await st().deleteTemporaryNow(ID).then(() => null, (e: Error) => e);
     await settle();
+    off();
     expect(String((failure as Error | null)?.message)).toBe("Delete now needs a connection");
     expect(await loadOutbox()).toEqual([]);
     // The connection comes back: nothing is sent late.

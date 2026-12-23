@@ -22,7 +22,10 @@ export type ReviewWitness = { messages: number; transcript: number; tail: string
  *  window opened on a message link shows another window than the store's), and how to bring the newest page to the screen. */
 export type ReviewWindow = { read: () => Promise<ReviewRead | null>; shown: () => readonly Message[]; put: (read: ReviewRead) => void; connected?: () => boolean };
 
-const windows = new Map<string, ReviewWindow>();
+// Every window mounted for a session (the same conversation can be on screen twice: a tab and a split, the phone's two screens). The
+// last one mounted is asked, and a window that goes leaves the one before it.
+const windows = new Map<string, ReviewWindow[]>();
+const lastWindow = (id: string): ReviewWindow | undefined => windows.get(id)?.at(-1);
 const inFlight = new Map<string, Promise<DeleteReview>>();
 
 /** How long the read may take before the person is told there is no connection. */
@@ -31,12 +34,15 @@ export const REVIEW_TIMEOUT_MS = 6_000;
 /** Whether the window's connection to the server is up right now. A session with no window mounted is not known to be down: the server's
  *  own age rule is what keeps a late press from acting. */
 export function reviewConnected(id: string): boolean {
-  return windows.get(id)?.connected?.() ?? true;
+  return lastWindow(id)?.connected?.() ?? true;
 }
 
 export function registerReviewWindow(id: string, window: ReviewWindow): () => void {
-  windows.set(id, window);
-  return () => { if (windows.get(id) === window) windows.delete(id); };
+  windows.set(id, [...(windows.get(id) ?? []), window]);
+  return () => {
+    const left = (windows.get(id) ?? []).filter((w) => w !== window);
+    if (left.length) windows.set(id, left); else windows.delete(id);
+  };
 }
 
 /** The newest page, brought to the screen of the store's window: added to it when it reaches the page, and in its place when it does
@@ -65,7 +71,7 @@ export function reviewDeleteNow(id: string): Promise<DeleteReview> {
 }
 
 async function review(id: string): Promise<DeleteReview> {
-  const window = windows.get(id);
+  const window = lastWindow(id);
   if (!window) return { status: "offline" };
   let read: ReviewRead | null;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -106,7 +112,7 @@ export function reviewWords(r: Exclude<DeleteReview, { status: "ready" }>): stri
 
 /** The sim's window seam for the registry of mounted windows (store/__tests__/sim/windowSlots.ts). */
 export function __reviewSimSlots() {
-  type Slots = { windows: Map<string, ReviewWindow> };
+  type Slots = { windows: Map<string, ReviewWindow[]> };
   return {
     fresh: (): Slots => ({ windows: new Map() }),
     get: (): Slots => ({ windows: new Map(windows) }),

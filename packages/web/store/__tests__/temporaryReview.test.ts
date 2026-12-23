@@ -29,6 +29,16 @@ describe("the review before Delete now", () => {
     expect(put).toEqual([]);
   });
 
+  it("a session mounted twice asks the window mounted last, and the one before it again once that unmounts", async () => {
+    shown = [m("a", 1)];
+    window(async () => read([m("a", 1)], { message_count: 1, tail_signature: "first" }));
+    window(async () => read([m("a", 1)], { message_count: 1, tail_signature: "second" }));
+    const tail = async () => { const r = await reviewDeleteNow(ID); return r.status === "ready" ? r.witness.tail : r.status; };
+    expect(await tail()).toBe("second");
+    off.pop()!();
+    expect(await tail()).toBe("first");
+  });
+
   it("a row the window lacks or shows differently is put on screen and no dialog opens: loaded", async () => {
     shown = [m("a", 1), m("b", 2, "no ")];
     window(async () => read([m("a", 1), m("b", 2, "yes"), m("c", 3)]));

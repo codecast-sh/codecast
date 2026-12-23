@@ -12,7 +12,7 @@ import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
-import { refusalWords, setDeleteNowRefusalReporter, settledDeleteNow } from '@codecast/web/store/temporaryDelete';
+import { NoAnswerError, refusalWords, setDeletedReporter, setDeleteNowFailureReporter, setDeleteNowRefusalReporter, settledDeleteNow } from '@codecast/web/store/temporaryDelete';
 import { isPrivateForTemporary } from '@codecast/shared/contracts/temporarySessions';
 import { appAlert } from '@/lib/popups';
 
@@ -28,13 +28,24 @@ setDeleteNowRefusalReporter((outcome) => appAlert(
   refusalWords(outcome),
 ));
 
+// A Delete now nobody waits for that failed, or was deleted (with Undo), is told here too: the phone mounts no toaster.
+setDeleteNowFailureReporter((words) => appAlert(tActive('Not deleted'), words));
+setDeletedReporter((title, undo) => appAlert(
+  tActive('Deleted: {title}', { title: title || tActive('This session') }),
+  tActive('It stays in Recently expired for a day. Undo keeps it.'),
+  [{ text: tActive('Undo'), onPress: () => { void undo(); } }, { text: 'OK', style: 'cancel' }],
+));
+
 const fail = (t: Translate) => (e: unknown) => {
   if (!isParkedDispatchError(e)) appAlert(t('Could not change this session'), temporaryErrorText(e, t));
 };
 
 // A Delete now that did not go through is titled for what was asked, whatever the reason (a refusal, a transport failure).
 const failDelete = (t: Translate) => (e: unknown) => {
-  if (!isParkedDispatchError(e)) appAlert(t('Not deleted'), temporaryErrorText(e, t));
+  if (isParkedDispatchError(e)) return;
+  // Nothing was refused: the press stopped waiting, and the answer is told when it comes.
+  if (e instanceof NoAnswerError) appAlert(t('Delete now'), e.message);
+  else appAlert(t('Not deleted'), temporaryErrorText(e, t));
 };
 
 export function keepSession(t: Translate, id: string, store: Store = useInboxStore.getState()) {

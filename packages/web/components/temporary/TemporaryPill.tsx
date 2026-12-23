@@ -8,7 +8,7 @@ import { Timer } from "lucide-react";
 import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
-import { refusedTitle, settledDeleteNow, toastDeleted } from "../../store/temporaryDelete";
+import { NoAnswerError, refusedTitle, settledDeleteNow, toastDeleted } from "../../store/temporaryDelete";
 import { releaseDeleteWitness } from "../../store/temporarySlice";
 import { reviewConnected, startDeleteNow } from "../../store/temporaryReview";
 import { useT } from "../../hooks/useI18n";
@@ -35,7 +35,12 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
   if (!mark || (!active && !expired)) return null;
   const fail = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); };
   // A refused Delete now is told with the session's name, since the person may have walked to another session by the time it answers.
-  const failDelete = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(refusedTitle(title), { description: temporaryErrorText(e, t) }); };
+  // A press that stopped waiting says so in one line: nothing was refused, and what the server answers later is told on its own.
+  const failDelete = (e: unknown) => {
+    if (isParkedDispatchError(e)) return;
+    if (e instanceof NoAnswerError) toast.error(e.message);
+    else toast.error(refusedTitle(title), { description: temporaryErrorText(e, t) });
+  };
   // A Delete now waiting for the server (mark.deleting, read from the store's one record of it: the phone's chip and the message box
   // read the same). The session stays on screen until it answers, so the pill says the delete is running and cannot be pressed again,
   // and a refusal is read over the session it is about.

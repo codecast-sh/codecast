@@ -98,6 +98,7 @@ mock.module('@codecast/web/hooks/useTemporarySessions', () => ({
   },
   useRecentlyExpired: () => Object.values(useStore((s) => s.temporarySessions) ?? {}).filter((r: any) => r.phase === 'expired'),
   useTemporaryIdleMs: () => useStore((s) => s.temporarySettings?.idle_ms ?? 3_600_000),
+  useTemporaryIdleKnown: () => useStore((s) => typeof s.temporarySettings?.idle_ms === 'number'),
 }));
 let useDeletingNow: typeof import('@codecast/web/store/temporaryDelete').useDeletingNow;
 let useGoingAway: typeof import('@codecast/web/store/temporaryDelete').useGoingAway;
@@ -512,6 +513,29 @@ describe('a Delete now sent again with no press waiting', () => {
     expect(settled).toHaveLength(6);
   });
 
+  test('a delete nobody waits for reads out as Deleted with Undo, and the view leaves the session', async () => {
+    const { settleDeleteNowAnswer } = await import('@codecast/web/store/temporaryDelete');
+    const kept: string[] = []; const left: string[] = [];
+    const bus = { sessions: { [ID]: { title: 'Rename photos' } }, settleDeleteNow: () => {}, settleAckedLocks: () => {}, keepTemporary: async (id: string) => { kept.push(id); }, leaveDeletedSession: (id: string) => { left.push(id); } };
+    settleDeleteNowAnswer(bus, ID, { status: 'expired' });
+    expect(alerts.at(-1)!.title).toBe('Deleted: Rename photos');
+    expect(left).toEqual([ID]);
+    TestRenderer.act(() => { alerts.at(-1)!.buttons![0].onPress?.(); });
+    expect(kept).toEqual([ID]);
+  });
+
+  test('a press that stopped waiting says there is no answer, in its own words and not as a refusal', async () => {
+    const { NoAnswerError } = await import('@codecast/web/store/temporaryDelete');
+    state.deleteTemporaryNow = () => Promise.reject(new NoAnswerError());
+    state.temporarySessions = { [ID]: active };
+    press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
+    await TestRenderer.act(async () => { sheets[sheets.length - 1].items[1].onPress(); await flush(); });
+    TestRenderer.act(() => { alerts[alerts.length - 1].buttons![1].onPress?.(); });
+    await TestRenderer.act(async () => { await flush(); });
+    expect(alerts.at(-1)!.title).toBe('Delete now');
+    expect(alerts.at(-1)!.message).toBe('No answer yet. The session is deleted only if the request got through');
+  });
+
   test('a press that is waiting tells its own refusal, so the alert is not told twice', async () => {
     const { settleDeleteNowAnswer } = await import('@codecast/web/store/temporaryDelete');
     const bus = { settleDeleteNow: () => {}, settleAckedLocks: () => {} };
@@ -640,7 +664,15 @@ describe('recently expired', () => {
 });
 
 describe('settings group', () => {
+  // Before the person's own limit has loaded the default is no answer to what a shorter one would do: the row opens nothing.
+  test('the idle limit opens no sheet before it has loaded', () => {
+    state.temporarySettings = null;
+    const r = render(<TemporarySessionsGroup />);
+    r.root.findAllByType('NavRow' as never)[0].props.onPress();
+    expect(sheets).toHaveLength(0);
+  });
   test('the idle limit is picked from a sheet that marks the current one', () => {
+    state.temporarySettings = { idle_ms: 3_600_000 };
     const r = render(<TemporarySessionsGroup />);
     const [idle, expired] = r.root.findAllByType('NavRow' as never);
     expect(idle.props.label).toBe('Expire after idle for');

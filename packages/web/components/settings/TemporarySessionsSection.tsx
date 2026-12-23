@@ -10,7 +10,7 @@ import { useInboxStore } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { useT } from "../../hooks/useI18n";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
-import { useRecentlyExpired, useTemporaryIdleMs } from "../../hooks/useTemporarySessions";
+import { useRecentlyExpired, useTemporaryIdleKnown, useTemporaryIdleMs } from "../../hooks/useTemporarySessions";
 import { temporaryErrorText } from "../../lib/temporaryErrors";
 import { idleChangeEffect } from "../../lib/temporaryIdle";
 import { shortenIdleLedger } from "../consequential/temporaryLedgers";
@@ -27,6 +27,7 @@ function settle(write: Promise<unknown>) {
 export function TemporarySessionsSection() {
   const t = useT();
   const idleMs = useTemporaryIdleMs();
+  const known = useTemporaryIdleKnown();
   const expired = useRecentlyExpired();
   const now = useCoarseNow(60_000);
   const choices = TEMPORARY_IDLE_CHOICES.includes(idleMs) ? TEMPORARY_IDLE_CHOICES : [...TEMPORARY_IDLE_CHOICES, idleMs].sort((a, b) => a - b);
@@ -36,6 +37,7 @@ export function TemporarySessionsSection() {
   const [asking, setAsking] = useState<{ next: number; count: number; soonest: number | null } | null>(null);
   const pick = (next: number) => {
     const effect = idleChangeEffect(next);
+    if (!effect) return;
     if (effect.count > 0) setAsking({ next, ...effect });
     else settle(useInboxStore.getState().setTemporaryIdle(next));
   };
@@ -47,6 +49,7 @@ export function TemporarySessionsSection() {
             value={String(idleMs)}
             onChange={(e) => pick(Number(e.target.value))}
             aria-label={label}
+            disabled={!known}
           >
             {choices.map((ms) => <option key={ms} value={String(ms)}>{limitLabel(t, ms)}</option>)}
           </SelectBox>

@@ -18,7 +18,7 @@ const restoreGlobals = replaceGlobals({
   requestAnimationFrame: (f: any) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout,
 });
 
-const { releaseGoingAway } = await import("../../store/temporaryDelete");
+const { forgetPresses, releaseGoingAway } = await import("../../store/temporaryDelete");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { registerTailRefetcher } = await import("../../store/temporarySlice");
 const { declareViewNav } = await import("../../store/viewNav");
@@ -59,6 +59,7 @@ const showing = (id: string) => registerReviewWindow(id, {
 let unregister: Array<() => void> = [];
 beforeEach(() => {
   releaseGoingAway();
+  forgetPresses();
   unregister = [showing(ID), showing("jx" + "b".repeat(30))];
   calls = [];
   presses = [];

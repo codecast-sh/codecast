@@ -12,7 +12,7 @@ import { keepSessionOrThrow, useExpiredOwnerMark, useKeepOnExpiredNote } from '.
 export function SessionUnavailable({ id, failed, email }: { id: string; failed: boolean; email?: string | null }) {
   const Theme = useTheme();
   const { t } = useI18n();
-  const { shown: mark, keeping, keep } = useKeepOnExpiredNote(useExpiredOwnerMark(id, failed));
+  const { shown: mark, keeping, keep } = useKeepOnExpiredNote(id, useExpiredOwnerMark(id, failed));
   if (mark) {
     return (
       <View style={styles.wrap} testID="session-expired">

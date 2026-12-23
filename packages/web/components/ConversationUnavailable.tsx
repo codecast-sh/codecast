@@ -22,7 +22,7 @@ import { temporaryErrorText } from "../lib/temporaryErrors";
  *  teaches them nothing about whether the session exists. */
 export function ConversationUnavailable({ id, actionLabel, onAction, failed }: { id?: string | null; actionLabel?: string; onAction?: () => void; failed?: boolean }) {
   const email = useInboxStore((s) => s.currentUser?.email as string | undefined);
-  const { shown: mark, keeping, keep: pressKeep } = useKeepOnExpiredNote(useExpiredOwnerMark(id, failed));
+  const { shown: mark, keeping, keep: pressKeep } = useKeepOnExpiredNote(id, useExpiredOwnerMark(id, failed));
   const t = useT();
   if (mark) {
     const keep = () => pressKeep(() => useInboxStore.getState().keepTemporary(id as string).catch((e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); throw e; }));

@@ -7,6 +7,7 @@ mock.module("sonner", () => ({ toast: Object.assign((m: string) => { said.push(m
 const { DELETE_NOW_GIVE_UP_MS, DELETE_NOW_SLOW_MS, setDeleteNowRefusalReporter, settleDeleteNowAnswer, settledDeleteNow, stampOf, serverTimeNow } = await import("../temporaryDelete");
 
 const ID = "k57temporarywait000000000000000000";
+const NO_ANSWER = "No answer yet. The session is deleted only if the request got through";
 const never = () => new Promise<never>(() => {});
 const settledWith: unknown[] = [];
 const storeOf = (ask: () => Promise<any>) => ({ deleteTemporaryNow: ask, settleDeleteNow: (_id: string, o: unknown) => { settledWith.push(o); } });
@@ -34,9 +35,9 @@ describe("a Delete now that waits", () => {
     expect(said).toEqual(["Waiting for a connection. Delete now goes through only if it returns within a few seconds"]);
     expect(settledWith).toEqual([]);
     jest.advanceTimersByTime(DELETE_NOW_GIVE_UP_MS);
-    expect(await p).toEqual({ err: "Delete now needs a connection" });
-    // The paint comes back with the end of the wait.
-    expect(settledWith).toEqual([{ status: "stale" }]);
+    // It says what is true: nothing was answered. The paint stays until an answer takes it back.
+    expect(await p).toEqual({ err: NO_ANSWER });
+    expect(settledWith).toEqual([]);
   });
 
   it("a wait whose connection is up says nothing about one: the server is slow, and the press is still waiting", async () => {
@@ -44,7 +45,7 @@ describe("a Delete now that waits", () => {
     jest.advanceTimersByTime(DELETE_NOW_SLOW_MS + 10);
     expect(said).toEqual([]);
     jest.advanceTimersByTime(DELETE_NOW_GIVE_UP_MS);
-    expect(await p).toEqual({ err: "Delete now needs a connection" });
+    expect(await p).toEqual({ err: NO_ANSWER });
   });
 
   it("an answer inside the limit is the press's answer", async () => {
@@ -56,19 +57,17 @@ describe("a Delete now that waits", () => {
     expect(settledWith).toEqual([]);
   });
 
-  it("the refusal that comes when the connection returns is not told a second time to a person who was told", async () => {
+  it("the answer that comes after the press gave up is told on its own, once per answer", async () => {
     const told: string[] = [];
     setDeleteNowRefusalReporter((o) => { told.push(o.status); });
     const store = { ...storeOf(never), sessions: {}, settleAckedLocks: () => {} };
     const p = outcomeOf(settledDeleteNow(store, ID, () => true));
     jest.advanceTimersByTime(DELETE_NOW_GIVE_UP_MS + 10);
-    expect(await p).toEqual({ err: "Delete now needs a connection" });
+    expect(await p).toEqual({ err: NO_ANSWER });
     // The server answers the write the Convex client sent again: too old.
     settleDeleteNowAnswer(store as any, ID, { status: "stale", rev: 1 });
-    expect(told).toEqual([]);
-    // A refusal for a press nobody waits on and nobody was told about (a page reloaded since) is told once.
-    settleDeleteNowAnswer(store as any, ID, { status: "stale", rev: 1 });
     expect(told).toEqual(["stale"]);
+    expect(settledWith).toEqual([{ status: "stale", rev: 1 }]);
   });
 });
 

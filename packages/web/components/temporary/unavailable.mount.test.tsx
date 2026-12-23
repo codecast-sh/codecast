@@ -85,6 +85,28 @@ describe("a link to a session that expired", () => {
     await m.unmount();
   });
 
+  // The page is one mounted note, asked for another session after the first (the address changes under it): what A's Keep pressed is A's.
+  test("the Keeping note belongs to the session it was pressed on, not to the next one the page is asked for", async () => {
+    const C = "k17temporaryconversationid00000c";
+    const B = "k17temporaryconversationid00000b";
+    st()._setDispatch(async (action: string, args: any[]) => { calls.push({ action, args }); return new Promise(() => {}); }, { owner });
+    useInboxStore.setState({ temporarySessions: { [ID]: expiredRow, [C]: { ...expiredRow, _id: C, conversation_id: C, title: "Session C" } } } as any);
+    const container = document.createElement("div"); document.body.appendChild(container); const root = createRoot(container);
+    await act(async () => root.render(<ConversationUnavailable id={ID} />));
+    await act(async () => (container.querySelector("[data-conversation-expired-keep]") as HTMLElement).click());
+    expect(container.textContent).toContain("Keeping this session");
+    // B is a session nobody can open: it reads as one, not as A's note.
+    await act(async () => root.render(<ConversationUnavailable id={B} />));
+    expect(container.textContent).not.toContain("Keeping this session");
+    expect(container.textContent).not.toContain("Rename photos");
+    // C expired: its own Keep, not disabled by A's.
+    await act(async () => root.render(<ConversationUnavailable id={C} />));
+    expect(container.textContent).toContain("Session C");
+    expect((container.querySelector("[data-conversation-expired-keep]") as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
   // The server never answered, so nothing is known about the row: a cached expired row does not turn into a claim about it.
   test("a lookup that failed claims nothing about the session, the owner's expired row included", async () => {
     useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any);

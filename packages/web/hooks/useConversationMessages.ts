@@ -224,15 +224,15 @@ export function useConversationMessages(
   tailAnchorRef.current = tailState.id === conversationId ? tailState.anchor : null;
 
   const [snapshotLoading, setSnapshotLoading] = useState(false);
-  // snapshotFailedRef: the conversation whose newest-page read failed, which the recovery poll sends again (once per failure).
-  const snapshotInFlightRef = useRef<string | null>(null), snapshotFailedRef = useRef<string | null>(null);
+  // The conversations whose newest-page read runs, and those whose read failed (the recovery poll sends it again, once per failure).
+  const snapshotInFlightRef = useRef(new Set<string>()), snapshotFailedRef = useRef(new Set<string>());
 
   // One-shot page-1 fetch: cold opens, and the recovery path for deletes /
   // backfill edits (transcript_revision jumps). Replaces the window and
   // re-anchors the tail at the fresh newest row.
   const fetchSnapshot = useCallback(async () => {
-    if (snapshotInFlightRef.current === conversationId) return;
-    snapshotInFlightRef.current = conversationId;
+    if (snapshotInFlightRef.current.has(conversationId)) return;
+    snapshotInFlightRef.current.add(conversationId);
     setSnapshotLoading(true);
     try {
       const res: any = await convex.query(api.conversations.listMessages, {
@@ -253,11 +253,11 @@ export function useConversationMessages(
         anchor: page.length ? page[page.length - 1].timestamp - 1 : 0,
       });
     } catch (err) {
-      snapshotFailedRef.current = conversationId;
+      snapshotFailedRef.current.add(conversationId);
       console.warn("[useConversationMessages] snapshot fetch failed", { conversationId, err });
     } finally {
-      snapshotInFlightRef.current = null;
-      setSnapshotLoading(false);
+      snapshotInFlightRef.current.delete(conversationId);
+      setSnapshotLoading(snapshotInFlightRef.current.size > 0);
     }
   }, [convex, convId, conversationId]);
 
@@ -486,8 +486,8 @@ export function useConversationMessages(
       // here (a long thread opened on its tail), not missing from the end.
       // Until the server's count moves, reading forward again finds the same.
       if (settledRef.current?.id === conversationId && settledRef.current.count === serverCount) return;
-      // An empty window is the open path's (here again as a retry when its read failed): reading forward from time 0 would put the OLDEST rows on screen.
-      if (local.length === 0) { if (snapshotFailedRef.current === conversationId) { snapshotFailedRef.current = null; void fetchSnapshot(); } return; }
+      // An empty window is read as the newest page (after a failed read, or once its rows were dropped): forward from time 0 would paint the OLDEST.
+      if (local.length === 0) { if (snapshotFailedRef.current.delete(conversationId) || (prev?.held ?? 0) > 0) void fetchSnapshot(); return; }
 
       recoveryInFlightRef.current = true;
       try {

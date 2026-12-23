@@ -2,7 +2,7 @@
 import { useRouter } from 'expo-router';
 import { TEMPORARY_IDLE_CHOICES, limitLabel, spanLabel } from '@codecast/shared/contracts/temporarySessions';
 import { useI18n } from '@codecast/web/hooks/useI18n';
-import { useRecentlyExpired, useTemporaryIdleMs } from '@codecast/web/hooks/useTemporarySessions';
+import { useRecentlyExpired, useTemporaryIdleKnown, useTemporaryIdleMs } from '@codecast/web/hooks/useTemporarySessions';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
 import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -14,6 +14,7 @@ export function TemporarySessionsGroup() {
   const { t } = useI18n();
   const router = useRouter();
   const idleMs = useTemporaryIdleMs();
+  const known = useTemporaryIdleKnown();
   const expired = useRecentlyExpired();
   const choices = TEMPORARY_IDLE_CHOICES.includes(idleMs) ? TEMPORARY_IDLE_CHOICES : [...TEMPORARY_IDLE_CHOICES, idleMs].sort((a, b) => a - b);
   const write = (ms: number) => {
@@ -22,6 +23,7 @@ export function TemporarySessionsGroup() {
   // One setting read live: a shorter limit moves every running countdown. When some would run out within the hour, ask first.
   const pick = (ms: number) => {
     const effect = idleChangeEffect(ms);
+    if (!effect) return;
     if (effect.count === 0) return write(ms);
     const nearest = effect.soonest === null || effect.soonest <= Date.now() ? t('At once') : t('In {span}', { span: spanLabel(t, effect.soonest - Date.now()) });
     appAlert(
@@ -36,7 +38,7 @@ export function TemporarySessionsGroup() {
         icon="clock-o"
         label={t('Expire after idle for')}
         detail={limitLabel(t, idleMs)}
-        onPress={() => showActionSheet(t('Expire after idle for'), choices.map((ms) => ({ label: limitLabel(t, ms), selected: ms === idleMs, onPress: () => pick(ms) })))}
+        onPress={() => known && showActionSheet(t('Expire after idle for'), choices.map((ms) => ({ label: limitLabel(t, ms), selected: ms === idleMs, onPress: () => pick(ms) })))}
       />
       <NavRow
         icon="history"
