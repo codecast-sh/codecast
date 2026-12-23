@@ -2,6 +2,7 @@
 // slide of a million empty tags, a master used by a thousand slides, a hyperlink to a script). The zip writer is
 // the spreadsheet tests'; the picture headers are the document tests'.
 import { zipOf, type FixturePart } from "../../sheetPreview/__tests__/xlsxFixture";
+import { deflateSync } from "node:zlib";
 
 export { gifOf, jpegOf, pngOf, webpOf } from "../../docPreview/__tests__/docxFixture";
 
@@ -112,3 +113,18 @@ export const tr = (cells: string[], h = 370840) => `<a:tr h="${h}">${cells.join(
 export const tc = (text: string, attrs = "", pr = "") => `<a:tc${attrs ? ` ${attrs}` : ""}><a:txBody><a:bodyPr/><a:lstStyle/>${para(run(text))}</a:txBody><a:tcPr>${pr}</a:tcPr></a:tc>`;
 export const frameOf = (uri: string, box: [number, number, number, number], inner = "") =>
   `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${nextId++}" name="Frame"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${box[0]}" y="${box[1]}"/><a:ext cx="${box[2]}" cy="${box[3]}"/></p:xfrm><a:graphic><a:graphicData uri="${uri}">${inner}</a:graphicData></a:graphic></p:graphicFrame>`;
+
+// ── A picture that really decodes ───────────────────────────────────────────
+
+const be32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+const chunk = (type: string, data: Uint8Array) => {
+  const body = Uint8Array.from([...type].map((c) => c.charCodeAt(0)).concat([...data]));
+  return Uint8Array.from([...be32(data.length), ...body, ...be32(Bun.hash.crc32(body) >>> 0)]);
+};
+/** A PNG of w by h that a browser decodes: each pixel is what `color(x, y)` says (r, g, b). */
+export function realPng(w: number, h: number, color: (x: number, y: number) => [number, number, number]): Uint8Array {
+  const raw = new Uint8Array((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set(color(x, y), y * (w * 3 + 1) + 1 + x * 3);
+  const parts = [Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", Uint8Array.from([...be32(w), ...be32(h), 8, 2, 0, 0, 0])), chunk("IDAT", deflateSync(raw)), chunk("IEND", new Uint8Array())];
+  return Uint8Array.from(parts.flatMap((p) => [...p]));
+}
