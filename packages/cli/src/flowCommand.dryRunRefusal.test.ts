@@ -174,6 +174,14 @@ describe("cast flow run --dry-run refuses what the real start refuses", () => {
     await bothRefuse(r, { cwd: r.root }, ["--branch", "feature", "--task", "ct-404"], "Task not found: ct-404");
   });
 
+  test("the branch has nothing main lacks: made from main, or landed since", async () => {
+    const r = repo();
+    git(r.root, "branch", "empty", "main");
+    await bothRefuse(r, { cwd: r.root }, ["--branch", "empty"], "empty has no commits that main lacks");
+    git(r.root, "push", "-q", "origin", "feature", "feature:main");
+    await bothRefuse(r, { cwd: r.root }, ["--branch", "feature"], "feature has no commits that main lacks");
+  });
+
   test("the session speaks for a role that does not start work on its own", async () => {
     const r = repo();
     await bothRefuse(r, { cwd: r.root, role: { name: "Ada", handle: "ada", starts_on_its_own: false } }, ["--branch", "feature"], "Ada (@ada) does not start work on its own");
@@ -289,6 +297,14 @@ describe("cast flow run --dry-run when nothing refuses", () => {
     const before = state(r.root, r.origin);
     expect((await run({ cwd: r.root }, "--branch", "feature", "--dry-run")).code).toBeNull();
     expect(state(r.root, r.origin)).toBe(before);
+  });
+
+  test("a copy of the branch still at main, whose commits are on origin, starts from origin's", async () => {
+    const r = repo();
+    git(r.root, "push", "-q", "origin", "feature:theirs");
+    git(r.root, "branch", "theirs", "main");
+    const dry = await run({ cwd: r.root }, "--branch", "theirs", "--dry-run");
+    expect({ code: dry.code, err: dry.err }).toEqual({ code: null, err: "" });
   });
 
   test("a branch only origin has is found there, and not brought here", async () => {
