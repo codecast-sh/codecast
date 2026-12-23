@@ -107,13 +107,14 @@ describe("workflow/runner (a driver that dies)", () => {
   } as unknown as RunOptions);
 
   test("a driver whose process died with nothing pinned is woken, and when it cannot come back its station fails with why", async () => {
-    minutesAt = (n) => n > 3 ? 10 : 0;
-    rowAt = (n) => n < 3 ? working : !kills().length ? dead : { ...dead, stopped: stop({ run_id: "run-1", gone_at: n > 12 ? Date.now() : null }) };
+    minutesAt = (n) => n <= 3 ? 0 : kills().length ? 2 : 10;
+    let sinceKill = 0;
+    rowAt = (n) => n < 3 ? working : !kills().length ? dead : { ...dead, stopped: stop({ run_id: "run-1", gone_at: ++sinceKill > 4 ? Date.now() : null }) };
     expect(await run()).toBe("failed");
     expect(wakes().length).toBe(1);
     expect(reached("settle")).toBe(true);
-    expect(reads).toBeGreaterThan(12); // not before its machine said the process is gone
-    expect(failReason()).toContain("died before it pinned an outcome and did not come back when woken; its process is confirmed gone");
+    expect(sinceKill).toBe(5); // not before its machine said the process is gone
+    expect(failReason()).toContain("died before it pinned an outcome and did not come back when woken");
   }, 30000);
 
   test("a driver that dies again each time it is brought back is given up", async () => {
@@ -277,9 +278,9 @@ describe("workflow/runner (a driver that dies)", () => {
   }, 30000);
 
   test("a driver that died with an idle status saved is woken like any other", async () => {
-    minutesAt = (n) => n > 3 && n < 60 ? 10 : 0;
-    rowAt = (n) => n < 3 ? working : n < 60 ? { ...dead, agent_status: "idle" } : { ...working, work_state: "done", agent_status: "idle" };
-    pinAt = (n) => n < 60 ? none : merged;
+    minutesAt = (n) => n > 3 && !wakes().length ? 10 : 0;
+    rowAt = (n) => n < 3 ? working : !wakes().length ? { ...dead, agent_status: "idle" } : { ...working, work_state: "done", agent_status: "idle" };
+    pinAt = () => wakes().length ? merged : none;
     expect(await run()).toBe("completed");
     expect(wakes().length).toBe(1);
   }, 30000);
@@ -387,5 +388,51 @@ describe("workflow/runner (a driver that dies)", () => {
     calls = [];
     const stopped = await presentRun(() => ({ ...dead, is_killed: true, stopped: stop({ by: "Ashot" }) }));
     expect(stopped.trail).toEqual(["spawn:"]);
+  }, 30000);
+
+  const again = 'joined -> both [condition="outcome = failure"]\n joined -> done [condition="outcome = success"]';
+  const signedOut = { ...working, work_state: "needs_input", agent_status: "idle", blocked_on: "auth" };
+
+  test("a person who stops the driver while its proof is awaited gets no replacement", async () => {
+    const got: unknown[] = [];
+    for (const how of [{ gone_at: 1 }, { machine_away: true }]) {
+      reads = 0; calls = [];
+      minutesAt = (n) => n > 3 ? 2 : 0;
+      let after = 0;
+      rowAt = (n) => n < 3 ? working : !kills().length ? signedOut : { ...dead, stopped: ++after < 3 ? stop({ run_id: "run-1", machine_away: !!(how as any).machine_away }) : stop({ by: "Ashot", ...how }) };
+      await run();
+      got.push([Object.keys(how)[0], reached("settle")]);
+    }
+    expect(got).toEqual([["gone_at", false], ["machine_away", false]]);
+  }, 30000);
+
+  test("the same on a resumed run", async () => {
+    minutesAt = () => 2;
+    let after = 0;
+    rowAt = () => !kills().length ? dead : { ...dead, stopped: ++after < 3 ? stop({ run_id: "run-1" }) : stop({ by: "Ashot", gone_at: 1 }) };
+    await run();
+    expect(spawns()).toBe(0);
+  }, 30000);
+
+  test("a fan-out ended by an unproven branch can be resumed once that session is gone", async () => {
+    const g = () => { const x = fan(again); x.nodes.get("other")!.script = "sleep 1"; return x; };
+    minutesAt = (n) => n < 60 ? 2 : 0;
+    rowAt = () => !kills().length ? dead : { ...dead, stopped: stop({ run_id: "run-1" }) };
+    expect(await fanRun(g())).toBe("failed");
+    expect(failReason()).toContain("not confirmed");
+    const first = calls; calls = [];
+    minutesAt = () => 0;
+    rowAt = () => ({ ...dead, stopped: stop({ at: 1, run_id: "run-1", gone_at: 2 }) });
+    const at = Date.now() + 1000;
+    const out = await run(g(), { resumed: undefined, resume: { status: "running", current_node_id: "both", visits_reset_at: at, node_statuses: [] } });
+    expect([out, spawns(), failReason()]).toEqual(["completed", 1, ""]);
+  }, 30000);
+
+  test("a hand given up whose machine keeps its process: the run ends in 20 minutes or so", async () => {
+    minutesAt = (n) => n > 3 ? 10 : 0;
+    const t0 = Date.now(); let killedAt = 0;
+    rowAt = (n) => { if (kills().length && !killedAt) killedAt = Date.now(); return n < 3 ? working : !kills().length ? dead : { ...dead, stopped: stop({ run_id: "run-1" }) }; };
+    await run();
+    expect(Math.round((Date.now() - killedAt) / MIN)).toBeLessThan(60);
   }, 30000);
 });
