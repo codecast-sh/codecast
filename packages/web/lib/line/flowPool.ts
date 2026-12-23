@@ -140,8 +140,11 @@ export function besideOwn(pool: ReadonlyArray<Pick<AppFlow, "slug" | "runs_as" |
   if (!owners.size) return flow;
   const runs_in = repositories.filter((r) => !owners.has(r));
   if (!runs_in.length || SHIPPED_FLOWS.some((s) => s.slug === flow.slug)) return null;
-  return { ...flow, slug: `${flow.slug}@${PUBLISHED_BY}`, runs_as: flow.slug, runs_in };
+  return asPublished(flow, runs_in);
 }
+
+/** A published flow under the name it has beside a repository's own; `runs_in`: the repositories whose runs it is. */
+export const asPublished = (flow: AppFlow, runs_in: ReadonlyArray<string> = []): AppFlow => ({ ...flow, slug: `${flow.slug}@${PUBLISHED_BY}`, runs_as: flow.slug, runs_in });
 
 /** A flow with the segments it runs under the pool's names for them: where a repository's own took a segment's plain name
  *  and this flow runs another, that one stands beside it (`check@codecast`, `check@published`). */
@@ -309,8 +312,11 @@ export const flowBaseName = (f: Pick<AppFlow, "base">): string | null => f.base?
 
 /** The flow a run ran, from its workflow name or slug: where repositories have their own flow of that name, its
  *  repository's, else the shipped one where that repository runs it. A run of a repository whose own flow the pool lacks ran none of these; one that does not say its
- *  repository (from before runs did) reads as the first's. */
-export function flowOfRun(pool: ReadonlyArray<AppFlow>, run: { workflow_slug?: string | null; workflow_name?: string | null; repository?: string | null }): AppFlow | null {
+ *  repository (from before runs did) reads as the first's. A role's line runs the published flow it names, whatever the
+ *  repository keeps under that name. */
+export function flowOfRun(pool: ReadonlyArray<AppFlow>, run: { workflow_slug?: string | null; workflow_name?: string | null; repository?: string | null; workflow_id?: string | null; org_role_id?: string | null }): AppFlow | null {
+  const line = run.org_role_id && run.workflow_id ? pool.find((f) => !f.repository && f.workflowId === run.workflow_id) : null;
+  if (line) return line;
   const named = flowNamedByRun(pool, run);
   if (!named?.repository || !run.repository || named.repository === run.repository) return named;
   return pool.find((f) => f.repository === run.repository && flowRunSlug(f) === flowRunSlug(named)) ?? pool.find((f) => f.runs_in?.includes(run.repository!) && flowRunSlug(f) === flowRunSlug(named)) ?? null;

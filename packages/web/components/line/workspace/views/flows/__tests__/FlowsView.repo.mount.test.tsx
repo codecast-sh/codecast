@@ -23,6 +23,7 @@ mock.module("../../../../../../hooks/useJourneyViewer", () => ({ ...realJourneyV
 let owned: any[] = [];
 mock.module("../../../../../../hooks/useOwnedFlows", () => ({ useOwnedFlows: () => owned }));
 const { useInboxStore } = await import("../../../../../../store/inboxStore");
+const { FlowsStage } = await import("../FlowsStage");
 const { FlowsView } = await import("../FlowsView");
 const { FlowPageContext } = await import("../../../../../../lib/line/flowPageContext");
 const { default: FlowFence, FlowCard, FlowRunCard } = await import("../../../../widgets/FlowFence");
@@ -338,4 +339,19 @@ test("a saved flow's card opens the published one, and Save names what it extend
   seed([main(UM, [drive, umTidy]), main(SITE, [umTidy])], [["r1", ran]]);
   await card((el) => { expect(el.querySelector("[data-flow-saved]")?.textContent).toContain("Saved"); expect(el.querySelector("[data-flow-saved]")?.hasAttribute("href")).toBe(false); });
   useInboxStore.setState({ workflows: {}, sessionFlows: {} } as any);
+});
+
+test("the live flow's name in the page's head opens the published flow it runs, never the repository's copy", async () => {
+  inTeam();
+  seed([main(UM, [{ ...umTidy, nodes: [{ id: "x", label: "Other step", type: "agent" }], edges: [] }])]);
+  useInboxStore.setState({ workflows: { "w-tidy": tidyRow() }, liveFlows: { lf1: liveRow("tidy", "Team tidy") } } as any);
+  const opened: any[] = [];
+  const el = document.getElementById("root")!;
+  const root = createRoot(el);
+  const props = { selection: { landing: true, view: "line", mode: "map" }, select: (p: any) => { opened.push(p); }, href: () => "/x", space: "team:t1", workspace: { names: new Map(), now: 10, needs: [], allRollups: [], counts: {} }, model: { graph: { nodes: [], edges: [] }, steps: {} } } as any;
+  await act(async () => root.render(<MemoryRouter><FlowsStage {...props} /></MemoryRouter>));
+  await act(async () => (el.querySelector("[data-live-flow-open]") as HTMLElement).click());
+  expect(opened).toEqual([{ view: "flows", item: "tidy@published", run: null }]);
+  await act(async () => root.unmount());
+  useInboxStore.setState({ workflows: {}, liveFlows: {} } as any);
 });
