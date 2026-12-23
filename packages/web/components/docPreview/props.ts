@@ -5,7 +5,7 @@
 import type { PaletteColor } from "@codecast/shared/artifacts/sheets";
 import { snapColor } from "../sheets/paletteHex";
 import { DOC_PREVIEW_MAX_INDENT_PX, DOC_PREVIEW_MAX_LIST_LEVEL } from "./limits";
-import type { Scanner } from "./xml";
+import type { Scanner } from "../filePreview/xml";
 
 /** What `eachChild`'s callback says about the child it was shown. */
 export const Walk = { Skip: 0, Into: 1, Done: 2 } as const;

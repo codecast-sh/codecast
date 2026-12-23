@@ -7,7 +7,7 @@ import { unescapeUpTo } from "../filePreview/unescape";
 import { DOC_PREVIEW_MAX_LIST_LEVEL, DOC_PREVIEW_MAX_NUMBERINGS } from "./limits";
 import { eachChild, intAttr, Walk } from "./props";
 import type { ListInfo } from "./model";
-import type { Scanner } from "./xml";
+import type { Scanner } from "../filePreview/xml";
 
 type Level = { start: number; fmt: string; text: string };
 const LEVELS = DOC_PREVIEW_MAX_LIST_LEVEL + 1;

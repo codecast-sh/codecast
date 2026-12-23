@@ -2,64 +2,25 @@
 // it resolves, the fields and notes and images it meets along the way. Every
 // budget is spent as the reader goes, never counted afterwards, and spending
 // past one throws `Cut`, which the reader catches at a whole block.
+import { PREVIEW_MAX_HREF } from "../filePreview/limits";
+import { decodedTarget, partPath, type Rel } from "../filePreview/parts";
 import { safeLink } from "../filePreview/safeLink";
-import { unescape } from "../filePreview/unescape";
+import { Cut, type Events } from "../filePreview/xml";
 import {
   DOC_PREVIEW_MAX_BLOCKS,
   DOC_PREVIEW_MAX_CELLS,
   DOC_PREVIEW_MAX_CHARS,
-  DOC_PREVIEW_MAX_HREF,
   DOC_PREVIEW_MAX_IMAGE_USES,
   DOC_PREVIEW_MAX_NOTES,
   DOC_PREVIEW_MAX_PARA_ITEMS,
-  DOC_PREVIEW_MAX_RELS,
   DOC_PREVIEW_MAX_RUNS,
 } from "./limits";
 import type { Cell, Inline, Row } from "./model";
 import type { Numbering } from "./numbering";
 import type { Styles } from "./styles";
-import { Cut, type Events, type Scanner } from "./xml";
 
-export type Rel = { target: string; external: boolean; type: string };
 export type Field = { phase: "instr" | "result"; instr: string; href?: string };
 export type NoteKind = "footnote" | "endnote";
-
-/** The relationships of a part: id to target. Only as many as a document can use are kept. */
-export function readRels(sc: Scanner): Map<string, Rel> {
-  const rels = new Map<string, Rel>();
-  while (sc.next()) {
-    if (sc.type !== 1 || sc.name !== "Relationship") continue;
-    const id = sc.attr("Id");
-    const target = sc.attr("Target");
-    if (id === undefined || target === undefined || rels.size >= DOC_PREVIEW_MAX_RELS) continue;
-    if (target.length > DOC_PREVIEW_MAX_HREF * 2) continue;
-    rels.set(id, { target: unescape(target), external: sc.attr("TargetMode") === "External", type: sc.attr("Type") ?? "" });
-  }
-  return rels;
-}
-
-/** The path in the zip a relationship of a part points to, or undefined for one that points out of the zip. */
-export function partPath(dir: string, target: string): string | undefined {
-  const segments = target.startsWith("/") ? [] : dir.split("/").filter(Boolean);
-  for (const s of target.split("/")) {
-    if (s === "" || s === ".") continue;
-    if (s === "..") {
-      if (!segments.pop()) return undefined;
-    } else segments.push(s);
-    if (segments.length > 32) return undefined;
-  }
-  return segments.join("/");
-}
-
-/** A target as the zip names its part: a percent-encoded address (a space is `%20`) is decoded; one that is not valid encoding is left as it is. */
-function decoded(target: string): string {
-  if (!target.includes("%")) return target;
-  try {
-    return decodeURIComponent(target);
-  } catch {
-    return target;
-  }
-}
 
 export class Ctx {
   /** The read stopped short, or cut a run's text. */
@@ -135,7 +96,7 @@ export class Ctx {
   /** The address a relationship gives a link, when it is one a person may be sent to. */
   linkOf(id: string | undefined): string | undefined {
     const rel = id === undefined ? undefined : this.rels.get(id);
-    return rel?.external && rel.target.length <= DOC_PREVIEW_MAX_HREF ? safeLink(rel.target) : undefined;
+    return rel?.external && rel.target.length <= PREVIEW_MAX_HREF ? safeLink(rel.target) : undefined;
   }
 
   /** The number a note is shown with, giving it the next when it is new (`first`); undefined once a document has more notes than are kept. */
@@ -154,7 +115,7 @@ export class Ctx {
     const rel = id === undefined ? undefined : this.rels.get(id);
     if (!rel) return {};
     if (rel.external) return { linked: true };
-    const part = partPath(this.dir, decoded(rel.target));
+    const part = partPath(this.dir, decodedTarget(rel.target));
     if (!part) return {};
     if (!this.imageUses.has(part) && this.imageUses.size >= this.maxImages) return {};
     // Each place an image is drawn is an element of the page, so the places are capped as well as the parts.

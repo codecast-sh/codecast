@@ -1,21 +1,22 @@
 // A drawing, picture or object inside a run: the image it shows, the text of
 // the text box it holds, or a placeholder that names what it is. The element is
 // read in one flat pass, so nothing in it can nest the reader deeper.
+import { PREVIEW_MAX_ALT, PREVIEW_MAX_IMAGE_DIM } from "../filePreview/limits";
 import { unescapeUpTo } from "../filePreview/unescape";
 import type { Depth, St } from "./body";
 import { put } from "./inline";
-import { DOC_PREVIEW_MAX_ALT, DOC_PREVIEW_MAX_BOX_DEPTH, DOC_PREVIEW_MAX_IMAGE_DIM } from "./limits";
+import { DOC_PREVIEW_MAX_BOX_DEPTH } from "./limits";
 import type { Block, Inline } from "./model";
 import type { Ctx } from "./context";
-import type { Scanner } from "./xml";
+import type { Scanner } from "../filePreview/xml";
 
 /** Text of an alt attribute, within what is kept. */
-const altOf = (raw: string | undefined): string => unescapeUpTo(raw ?? "", DOC_PREVIEW_MAX_ALT);
+const altOf = (raw: string | undefined): string => unescapeUpTo(raw ?? "", PREVIEW_MAX_ALT);
 
 /** English Metric Units (914,400 to the inch) to px, within what a page can show. */
 function emu(v: string | undefined): number | undefined {
   const n = v === undefined || v.length > 14 ? NaN : Number(v);
-  return Number.isFinite(n) && n > 0 ? Math.min(DOC_PREVIEW_MAX_IMAGE_DIM, Math.max(1, Math.round(n / 9525))) : undefined;
+  return Number.isFinite(n) && n > 0 ? Math.min(PREVIEW_MAX_IMAGE_DIM, Math.max(1, Math.round(n / 9525))) : undefined;
 }
 
 function addImage(st: St, embed: string | undefined, link: string | undefined, alt: string, w?: number, h?: number): void {

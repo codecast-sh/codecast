@@ -2,6 +2,7 @@
 // column or an image use gets into the model, at a count a small file can spell. Every one goes through one door
 // (`Ctx.inline`, `Ctx.cell`), and a source that is not in the table below is the hole a hostile file will find.
 // Run: bun test components/docPreview/__tests__/readItems.test.ts
+import { PREVIEW_MAX_TAG_CHARS } from "../../filePreview/limits";
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
@@ -14,7 +15,6 @@ import {
   DOC_PREVIEW_MAX_PARA_ITEMS,
   DOC_PREVIEW_MAX_PARA_LINES,
   DOC_PREVIEW_MAX_RUNS,
-  DOC_PREVIEW_MAX_TAG_CHARS,
 } from "../limits";
 import type { Block, DocPreviewData, Inline } from "../model";
 import { parseDocPreview } from "../parse";
@@ -297,11 +297,11 @@ describe("source of the doors", () => {
 
 describe("a tag that is longer than any tag", () => {
   test("a tag past the length limit, even a closed one, is damage, not a tag", async () => {
-    const tag = `<w:t w:x="${"a".repeat(DOC_PREVIEW_MAX_TAG_CHARS + 100)}">z</w:t>`;
+    const tag = `<w:t w:x="${"a".repeat(PREVIEW_MAX_TAG_CHARS + 100)}">z</w:t>`;
     await expect(read(p(`<w:r>${tag}</w:r>`))).rejects.toThrow();
   });
   test("a tag just inside it reads", async () => {
-    const tag = `<w:t w:x="${"a".repeat(DOC_PREVIEW_MAX_TAG_CHARS - 100)}">z</w:t>`;
+    const tag = `<w:t w:x="${"a".repeat(PREVIEW_MAX_TAG_CHARS - 100)}">z</w:t>`;
     const data = await read(p(`<w:r>${tag}</w:r>`));
     expect(JSON.stringify(data)).toContain('"z"');
   });

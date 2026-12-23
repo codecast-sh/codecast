@@ -2,6 +2,7 @@
 // inside paragraphs and what they hold. A block is pushed only once it is whole,
 // so a read that runs out of budget keeps every block it finished and nothing
 // half-built. Nesting is followed to a depth and stepped over past it.
+import { PREVIEW_MAX_HREF } from "../filePreview/limits";
 import { snapColor } from "../sheets/paletteHex";
 import { safeLink } from "../filePreview/safeLink";
 import { unescapeUpTo } from "../filePreview/unescape";
@@ -11,7 +12,6 @@ import { put } from "./inline";
 import {
   DOC_PREVIEW_MAX_COLS,
   DOC_PREVIEW_MAX_FIELD_DEPTH,
-  DOC_PREVIEW_MAX_HREF,
   DOC_PREVIEW_MAX_INDENT_PX,
   DOC_PREVIEW_MAX_INSTR,
   DOC_PREVIEW_MAX_PARA_CHARS,
@@ -25,7 +25,7 @@ import type { Block, Cell, Inline, Para, Row } from "./model";
 import { eachChild, intAttr, isOn, mergeP, mergeR, px, readPPr, readRPr, Walk, type PProps, type RProps } from "./props";
 import { headingOf } from "./styles";
 import { symbolText } from "./symbols";
-import { Cut, Damaged, type Scanner } from "./xml";
+import { Cut, Damaged, type Scanner } from "../filePreview/xml";
 
 export type Depth = { table: number; box: number };
 
@@ -510,7 +510,7 @@ function fieldChar(ctx: Ctx, type: string | undefined): void {
 /** The address a HYPERLINK field names, when it is one a person may be sent to. */
 function linkOfInstruction(instr: string): string | undefined {
   const url = /^\s*HYPERLINK\s+"([^"]*)"/i.exec(instr.slice(0, DOC_PREVIEW_MAX_INSTR))?.[1];
-  return url === undefined || url.length > DOC_PREVIEW_MAX_HREF ? undefined : safeLink(url);
+  return url === undefined || url.length > PREVIEW_MAX_HREF ? undefined : safeLink(url);
 }
 
 function runChild(st: St, rs: RunState, name: string): WalkResult {

@@ -4,6 +4,7 @@
 // by the reader. Breaks and tabs are characters of the text (the page draws it
 // with `white-space: pre-wrap`), so a run is one string.
 import type { PaletteColor } from "@codecast/shared/artifacts/sheets";
+import type { PreviewImage } from "../filePreview/images";
 
 /** What an element the preview cannot draw is called, for the placeholder that stands in for it. */
 export type Placeholder = "chart" | "equation" | "object" | "diagram" | "svg" | "emf" | "wmf" | "image" | "tooLarge" | "linked" | "nested";
@@ -59,8 +60,7 @@ export type Block =
   | { k: "box"; blocks: Block[] }
   | { k: "ph"; what: Placeholder };
 
-/** An image's bytes as the file holds them, and what they are (found by their first bytes, never their name). */
-export type DocImage = { bytes: Uint8Array; type: "image/png" | "image/jpeg" | "image/gif" | "image/webp"; w: number; h: number };
+export type DocImage = PreviewImage;
 
 export type DocPreviewData = {
   blocks: Block[];
