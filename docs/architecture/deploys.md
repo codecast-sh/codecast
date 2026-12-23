@@ -944,13 +944,15 @@ them: the pause, or what the automatic deploy last answered for sending
 nothing (`deploy_targets.auto_held`).
 
 A target that stays behind says so too (`deployBehind.ts`, every 10 minutes).
-Once its live commit lacks a commit that ships to it and passed CI longer ago
+Once the commit it runs (its live reader's last read, else its last live
+deploy) lacks a commit that ships to it and passed CI longer ago
 than its `deadline`, one `deploy_behind` event is raised (`cast events ls`)
 and the person who publishes the target is told, once
 (`deploy_targets.behind`); catching up raises `deploy_caught_up` and clears
 it. It covers every reader kind and every policy, a target that deploys
-itself on a push included, and raises nothing while production is paused or
-until a whole deadline after a lift. It never sends or retries a deploy.
+itself on a push included. A target codecast sends raises nothing while
+production is paused or until a whole deadline after a lift; a pause does not
+hold a push target, so it does not quiet one. It never sends or retries a deploy.
 
 ## DP18. Codecast's deploy queue
 

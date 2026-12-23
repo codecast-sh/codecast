@@ -34,7 +34,10 @@ async function world(target: Record<string, unknown> = {}) {
   const check = async () => (await t.action(internal.deployBehind.check, {})).map((r: any) => r.did);
   const events = () => t.run(async (ctx: any) => (await ctx.db.query("external_events").collect()).map((e: any) => [e.kind, e.title, e.workspace === ids.ws]));
   const notices = () => t.run(async (ctx: any) => (await ctx.db.query("notifications").collect()).filter((n: any) => n.type === "deploy_behind"));
-  return { t, ids, commit, live, pause, check, events, notices };
+  /** What the target's version endpoint answered, as the poll records it. */
+  const read = (n: number) => t.mutation(internal.deployTargets.recordLiveRead, { target_id: ids.id, sha: sha(n) });
+  const row = () => t.run((ctx: any) => ctx.db.get(ids.id)) as Promise<any>;
+  return { t, ids, commit, live, pause, check, events, notices, read, row };
 }
 
 describe("a target that stays behind main", () => {
@@ -66,16 +69,53 @@ describe("a target that stays behind main", () => {
     expect(await w.events()).toEqual([]);
   });
 
-  test("a paused production is quiet, and a lift gives the target its deadline again", async () => {
+  test("goes by what its reader says it runs, over a newer deploy record", async () => {
+    const w = await world();
+    await w.commit(1, "box/a.ts", 600);
+    await w.commit(2, "box/b.ts", 180);
+    // A box restarted on an old image: the endpoint names 1 again after it named 2.
+    for (const n of [1, 2]) await w.read(n);
+    expect(await w.check()).toEqual([null]);
+    await w.read(1);
+    expect(await w.check()).toEqual(["raised"]);
+    expect((await w.events())[0][1]).toContain(`it runs ${sha(1).slice(0, 7)}`);
+    await w.read(2);
+    expect(await w.check()).toEqual(["cleared"]);
+  });
+
+  test("a target that moves partway names what it still lacks, and its owner is not told again", async () => {
+    const w = await world();
+    await w.commit(1, "box/a.ts", 600);
+    await w.live(1, 590);
+    await w.commit(2, "box/b.ts", 300);
+    await w.commit(3, "box/c.ts", 200);
+    expect(await w.check()).toEqual(["raised"]);
+    expect((await w.row()).behind.sha).toBe(sha(2));
+    await w.live(2, 0);
+    expect(await w.check()).toEqual([null]);
+    expect((await w.row()).behind.sha).toBe(sha(3));
+    expect(await w.notices()).toHaveLength(1);
+  });
+
+  test("a pause does not quiet a target that deploys itself on a push", async () => {
+    const w = await world();
+    await w.commit(1, "box/a.ts", 600);
+    await w.live(1, 590);
+    await w.commit(2, "box/b.ts", 180);
+    await w.pause();
+    expect(await w.check()).toEqual(["raised"]);
+  });
+
+  test("a pause quiets the target it holds, and a lift gives it its deadline again", async () => {
     for (const lifted of [undefined, NOW - 20 * MIN]) {
-      const w = await world();
+      const w = await world({ runs: "here", policy: "auto" });
       await w.commit(1, "box/a.ts", 600);
       await w.live(1, 590);
       await w.commit(2, "box/b.ts", 180);
       await w.pause(lifted);
       expect(await w.check()).toEqual([null]);
     }
-    const w = await world();
+    const w = await world({ runs: "here", policy: "auto" });
     await w.commit(1, "box/a.ts", 600);
     await w.live(1, 590);
     await w.commit(2, "box/b.ts", 180);
@@ -90,5 +130,11 @@ describe("a target that stays behind main", () => {
     await w.commit(2, "box/b.ts", 300, "failure", "acme-ci");
     await w.commit(3, "web/c.ts", 200, "success", "acme-ci");
     expect(await w.check()).toEqual(["raised"]);
+    // Live at 2 it lacks nothing, though the commit that vouched is still ahead of it; the next stall is told anew.
+    await w.live(2, 150);
+    expect(await w.check()).toEqual(["cleared"]);
+    await w.commit(4, "box/d.ts", 90, "success", "acme-ci");
+    expect(await w.check()).toEqual(["raised"]);
+    expect(await w.notices()).toHaveLength(2);
   });
 });
