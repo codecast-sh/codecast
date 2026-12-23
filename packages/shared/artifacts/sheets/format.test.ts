@@ -61,6 +61,12 @@ describe("Excel's built-in short date (format 14) follows the reader's locale", 
     expect(formatSystemShortDate(45297.99999, "en-US")).toBe("1/6/2024");
   });
 
+  test("every reader gets the same calendar, those whose own counts the year from another start included", () => {
+    expect(formatSystemShortDate(45297, "th-TH")).toBe("6/1/2024");
+    expect(formatSystemShortDate(45297, "fa-IR-u-nu-latn")).toContain("2024");
+    expect(formatSystemShortDate(45297, "ar-SA-u-ca-islamic-nu-latn")).toContain("2024");
+  });
+
   test("a locale the engine does not know falls back to the US one", () => {
     expect(formatSystemShortDate(45297, "not a locale")).toBe("1/6/2024");
   });

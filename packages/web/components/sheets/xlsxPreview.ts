@@ -39,6 +39,8 @@ export type PreviewTable = {
   looks?: CellStyle[];
   lookRows?: Array<Uint16Array | null>;
   links?: Array<{ col: number; row: number; href: string }>;
+  /** The day (a serial) of each cell drawn as the reader's own short date, by row and then column: a copy writes that day, not the locale's text. */
+  days?: Map<number, Map<number, number>>;
   /** Formulas the file holds no result for, which draw as blank cells; absent when there are none. */
   uncalculated?: number;
 };
@@ -63,6 +65,19 @@ const IMPLIED_BY_KIND: Record<CellKind, ImpliedFormat> = {
   currency: { nf: "currency" },
 };
 
+/**
+ * A stored number as the serial of its calendar day. The 1904 system counts from another day. In the 1900 system Excel
+ * counts a 29 February that year never had, so its serials 1 to 59 are a day later than the calendar says.
+ */
+const calendarSerial = (n: number, date1904: boolean): number => (date1904 ? n + DAY_1904_OFFSET : n >= 1 && n < 60 ? n + 1 : n);
+
+/** The serial of a cell Excel shows as its built-in short date, whose text is the reader's locale's; undefined for any other cell. */
+function shortDateOf(type: string | undefined, v: string | undefined, kinds: Styles, style: number, date1904: boolean): number | undefined {
+  if ((type && type !== "n") || !v || !kinds.systemDates?.has(style)) return undefined;
+  const serial = calendarSerial(Number(v), date1904);
+  return serial >= 0 && serial < DAYS_END ? serial : undefined;
+}
+
 /** One cell's display text from what the file stored: its cached value, formatted by its cell style. */
 export function previewText(type: string | undefined, v: string | undefined, body: string, shared: string[], kinds: Styles, style: number, date1904: boolean, locale: string): string {
   if (type === "s") return shared[Number(v)] ?? "";
@@ -74,14 +89,10 @@ export function previewText(type: string | undefined, v: string | undefined, bod
   if (!Number.isFinite(n)) return unescapeUpTo(v, LIMIT.cellText);
   const kind = kinds.get(style);
   const look = kinds.looks?.get(style);
-  let serial = n;
-  if (kind === "date" || kind === "datetime") {
-    // The 1904 system counts from another day. In the 1900 system Excel counts a 29 February that year never had, so its serials 1 to 59 are a day later than the calendar says.
-    if (date1904) serial = n + DAY_1904_OFFSET;
-    else if (n >= 1 && n < 60) serial = n + 1;
-  }
+  const serial = kind === "date" || kind === "datetime" ? calendarSerial(n, date1904) : n;
   // A date reads as the file shows it, whose column was sized for that. One Excel has no day for falls through to the plain form.
-  if (kinds.systemDates?.has(style) && serial >= 0 && serial < DAYS_END) return formatSystemShortDate(serial, locale);
+  const shortDate = shortDateOf(type, v, kinds, style, date1904);
+  if (shortDate !== undefined) return formatSystemShortDate(shortDate, locale);
   const dateCode = kinds.dateCodes?.get(style);
   if (dateCode && serial >= 0 && serial < DAYS_END) return formatWithCode(serial, dateCode);
   const sym = kinds.symbols?.get(style);
@@ -192,6 +203,7 @@ type Budget = { cells: number; chars: number; slots: number; links: number };
 function readSheet(name: string, xml: string, relsXml: string | undefined, wb: { shared: string[]; kinds: Styles; date1904: boolean }, limits: PreviewLimits, used: Budget, locale: string): PreviewTable {
   const grid: string[][] = [];
   const lookRows: Array<Uint16Array | null> = [];
+  const days: NonNullable<PreviewTable["days"]> = new Map();
   const table = lookTable(wb.kinds.looks);
   const looks = table.looks;
   let rows = 0;
@@ -228,6 +240,8 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
       const line = grid[row - 1];
       while (line.length < col) line.push("");
       line[col - 1] = text;
+      const day = shortDateOf(type, v, wb.kinds, style, wb.date1904);
+      if (day !== undefined) days.set(row, (days.get(row) ?? new Map<number, number>()).set(col, day));
     }
     const k = table.indexOf(style);
     if (k) {
@@ -250,7 +264,7 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
   const widths = readWidths(xml, limits.cols);
   const links = linksOf(xml, relsXml, limits, used);
   used.links += links.length;
-  return { name, grid, rows, cols, ...(frozen ? { frozen } : {}), ...(widths.length ? { widths } : {}), ...(looks.length ? { looks, lookRows } : {}), ...(links.length ? { links } : {}), ...(uncalculated ? { uncalculated } : {}) };
+  return { name, grid, rows, cols, ...(frozen ? { frozen } : {}), ...(widths.length ? { widths } : {}), ...(looks.length ? { looks, lookRows } : {}), ...(links.length ? { links } : {}), ...(days.size ? { days } : {}), ...(uncalculated ? { uncalculated } : {}) };
 }
 
 /**

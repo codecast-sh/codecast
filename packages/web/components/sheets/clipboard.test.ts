@@ -2,6 +2,9 @@
 // clipboard (Chrome) keeps only text/plain and text/html.
 import { describe, expect, test } from "bun:test";
 import { foldOps, toElement, type ArtifactElement, type ArtifactOp } from "@codecast/shared/artifacts";
+import { parseSheetPreview } from "../sheetPreview/parse";
+import { rangeText } from "../sheetPreview/selection";
+import { workbookOf } from "../sheetPreview/__tests__/xlsxFixture";
 import { LiveSheet } from "./sheetCore";
 import { pasteSheetClipboard, writeSheetClipboard, type SheetCtx } from "./sheetActions";
 
@@ -45,5 +48,20 @@ describe("sheet clipboard", () => {
     pasteSheetClipboard(e, ctx(live, { c0: 1, r0: 3, c1: 1, r1: 3 }, applied));
     const ops = applied.flat() as any[];
     expect(ops.find((o) => o.k === "c:Sheet1!B3")?.put?.input).toBe("y");
+  });
+
+  test.each(["en-GB", "en-US", "de-DE", "ar-EG", "th-TH"])("a short date copied from a file's preview pastes as the same day for a reader in %s", async (locale) => {
+    // 45297 is 6 January 2024: British text for it, 06/01/2024, is 1 June to a sheet.
+    const styles = `<styleSheet><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>`;
+    const xml = `<sheetData><row r="2"><c r="B2" s="1"><v>45297.75</v></c><c r="C2"><v>7</v></c><c r="D2" s="1"><v>45298</v></c></row></sheetData>`;
+    const tab = (await parseSheetPreview(workbookOf([{ name: "S", xml }], { styles }), "a.xlsx", locale)).tabs[0];
+    const text = rangeText(tab.rows, { r0: 1, r1: 2, c0: 2, c1: 4 }, tab.days);
+    expect(text).toBe("\t\t\n2024-01-06\t7\t2024-01-07");
+    const applied: ArtifactOp[][] = [];
+    const e = { preventDefault() {}, clipboardData: { getData: (t: string) => (t === "text/plain" ? text : "") } } as any;
+    pasteSheetClipboard(e, ctx(sheet({ A1: "x" }), { c0: 1, r0: 1, c1: 1, r1: 1 }, applied));
+    const input = (applied.flat() as any[]).find((o) => o.k === "c:Sheet1!A2")?.put?.input;
+    const live = sheet({ A1: input, B1: "=MONTH(A1)", C1: "=DAY(A1)" });
+    expect([live.wb.value("Sheet1", 2, 1), live.wb.value("Sheet1", 3, 1)]).toEqual([1, 6]);
   });
 });
