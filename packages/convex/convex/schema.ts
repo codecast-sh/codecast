@@ -2771,6 +2771,7 @@ export default defineSchema({
     // against what the queue sent then, without reading a long-lived session's whole queue.
     .index("by_conversation_created", ["conversation_id", "created_at"])
     .index("by_conversation_status", ["conversation_id", "status"])
+    .index("by_conversation_status_queue", ["conversation_id", "status", "queue_at", "created_at"])
     .index("by_conversation_status_kill_generation", ["conversation_id", "status", "kill_generation"])
     .index("by_user_status", ["from_user_id", "status"])
     // The daemon polls by the TARGET owner (owner_user_id), not the sender, so a teammate's
@@ -2778,6 +2779,7 @@ export default defineSchema({
     .index("by_owner_status", ["owner_user_id", "status"])
     .index("by_owner_status_device", ["owner_user_id", "status", "target_device_id"])
     .index("by_owner_status_device_conversation", ["owner_user_id", "status", "target_device_id", "conversation_id"])
+    .index("by_owner_status_device_human", ["owner_user_id", "status", "target_device_id", "human"])
     // Lets the global retryStuckMessages cron read ONLY the handful of non-terminal
     // rows instead of `.filter()`-scanning the entire table (which read-conflicts
     // with every addMessages pending-write → OCC stampede → 60s sync timeouts).

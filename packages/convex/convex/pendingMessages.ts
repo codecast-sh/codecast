@@ -1907,7 +1907,8 @@ export async function collectDeliverableForOwner(
   // This device's and unowned conversations' rows are read first, by the device each was queued for (target_device_id):
   // read as the account's 500 oldest, one device's stuck backlog hid every other device's messages (Dec 1). Small
   // account-wide reads still find rows from before the stamp or for a conversation moved since. At most 400 rows.
-  // A full device read adds the oldest row of up to 50 more sessions past spreadAfter (at most 450 rows); each row carries spread_next, where that walk stopped, to pass back as spread_after.
+  // A full device read rotates through 50 more sessions and includes 12 recent
+  // human sends on every page. Leave room for the older heads fetched below.
   const scan = (index: string, field: string, take: number, device?: string) => ctx.db
     .query("pending_messages")
     .withIndex(index, (q: any) => {
@@ -1919,7 +1920,15 @@ export async function collectDeliverableForOwner(
     scan("by_owner_status_device", "owner_user_id", DEVICE_READ_LIMIT, deviceId), scan("by_owner_status_device", "owner_user_id", 100, UNOWNED_TARGET_DEVICE),
     scan("by_owner_status", "owner_user_id", 50), scan("by_user_status", "from_user_id", 50),
   ]);
-  const spread = reads[0].length === DEVICE_READ_LIMIT ? await oldestRowOfOtherSessions(ctx, ownerUserId, deviceId, reads[0], spreadAfter) : [];
+  // The rotation sees just the first insertion in each session. A person can
+  // move a later send ahead of it. Include both in headOfEachQueue so the
+  // chosen order survives a backlog, even before the next rotation.
+  const [spread, recentHuman] = reads[0].length === DEVICE_READ_LIMIT ? await Promise.all([
+    oldestRowOfOtherSessions(ctx, ownerUserId, deviceId, reads[0], spreadAfter),
+    ctx.db.query("pending_messages").withIndex("by_owner_status_device_human", (q: any) =>
+      q.eq("owner_user_id", ownerUserId).eq("status", "pending").eq("target_device_id", deviceId).eq("human", true)
+    ).order("desc").take(12),
+  ]) : [[], []];
 
   // DPM-02: this query reads pending rows and their conversations only. Owner
   // mismatch is decided from the conversation row alone (canDaemonSeePendingMessage),
@@ -1928,7 +1937,7 @@ export async function collectDeliverableForOwner(
   const owned = [];
   const seen = new Set<string>();
   const conversations = new Map<string, Promise<any>>();
-  for (const message of [...reads.flat(), ...spread]) {
+  for (const message of [...reads.flat(), ...recentHuman, ...spread]) {
     const key = message._id.toString();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1946,9 +1955,23 @@ export async function collectDeliverableForOwner(
   const oldest = new Map<string, any>();
   for (const m of owned) if (!oldest.has(String(m.conversation_id)) || m._creationTime < oldest.get(String(m.conversation_id))._creationTime) oldest.set(String(m.conversation_id), m);
   for (const [id, head] of oldest) {
-    const [older] = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) =>
-      q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
-    if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type, ...sameProfileStamps(head) });
+    // A full scan may see only the first insertion. Compare the earliest
+    // moved row with the first unmoved row, even after the recent sends
+    // window has rolled past this conversation.
+    const candidates = reads[0].length === DEVICE_READ_LIMIT
+      ? await Promise.all([false, true].map(moved =>
+          ctx.db.query("pending_messages").withIndex("by_conversation_status_queue", (q: any) => {
+            const pending = q.eq("conversation_id", head.conversation_id).eq("status", "pending");
+            if (moved) return pending.gt("queue_at", undefined);
+            const original = pending.eq("queue_at", undefined);
+            return head.queue_at === undefined ? original.lt("created_at", head.created_at) : original;
+          }).first()))
+      : await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) =>
+          q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
+    for (const row of candidates) {
+      if (!row || seen.has(String(row._id)) || !canSee(row, await conversations.get(id), ownerUserId, deviceId)) continue;
+      owned.push({ ...row, conversation_agent_type: head.conversation_agent_type, ...sameProfileStamps(head) });
+    }
   }
   return headOfEachQueue(owned).map((row) => spread.length ? { ...row, spread_next: spread.at(-1).conversation_id } : row);
 }
