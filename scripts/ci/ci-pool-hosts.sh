@@ -5,9 +5,8 @@
 # The pool controller (packages/convex/convex/ciPool.ts) starts and stops them; this script builds and prepares them.
 #
 #   ci-pool-hosts.sh ls                          the pool: name, id, market, type, state, address
-#   ci-pool-hosts.sh launch <name> [--on-demand] [--subnet <id>] [--type <instance type>]
-#                                                one more host from the launch template (spot unless --on-demand); a
-#                                                type or zone unlike the others' is a fallback when theirs has no capacity
+#   ci-pool-hosts.sh launch <name> [--on-demand] [--subnet <id>]
+#                                                one more host from the launch template (spot unless --on-demand)
 #   ci-pool-hosts.sh setup <name|all>            the CI layout on a running host (idempotent)
 #   ci-pool-hosts.sh register <name>             the codecast daemon on it: cast hosts add + provision --idle 0, then clean, then cast hosts rm
 #   ci-pool-hosts.sh clean <name>                remove every personal login provisioning or the daemon put on it
@@ -41,7 +40,7 @@ SG=sg-0bf30f2b739021774
 # slots' namespaces cannot reach instance metadata). Entries expire after 7 days (the bucket's lifecycle rule).
 CACHE_BUCKET=codecast-ci-cache-045275879943
 GIT_VERSION=2.56.1
-BUN_VERSION=1.4.4
+BUN_VERSION="$(jq -r '.packageManager | sub("^bun@"; "")' "$(dirname "${BASH_SOURCE[0]}")/../../package.json")"
 # test-mobile and test-electron run on setup-node 22: the runner puts /opt/ownci/node/22/bin first on their PATH.
 # Every other job gets /opt/ownci/node/default (22 too), as GitHub's image puts a current node on every job: a slot
 # user cannot follow /usr/local/bin/node into ubuntu's home, and Ubuntu's own /usr/bin/node 18 has no global crypto.
@@ -93,15 +92,15 @@ clean() {
 }
 
 launch() {
-  local name=$1; shift; local market=spot subnet="" type=""
-  while [ $# -gt 0 ]; do case $1 in --on-demand) market=on-demand ;; --subnet) subnet=$2; shift ;; --type) type=$2; shift ;; *) echo "unknown option $1" >&2; exit 2 ;; esac; shift; done
+  local name=$1; shift; local market=spot subnet=""
+  while [ $# -gt 0 ]; do case $1 in --on-demand) market=on-demand ;; --subnet) subnet=$2; shift ;; *) echo "unknown option $1" >&2; exit 2 ;; esac; shift; done
   [ -z "$(field_of "$name" id)" ] || { echo "$name already exists: $(field_of "$name" id)" >&2; exit 1; }
   if [ -z "$subnet" ]; then subnet=${SUBNETS[$(( $(pool_json | jq length) % ${#SUBNETS[@]} ))]}; fi
   # Persistent with stop: an interruption stops the host (its disk and caches stay), and a later start asks again.
   # (bash 3.2 under set -u refuses an empty array, so the spot option is a plain word pair.)
   local spot_flag=--no-dry-run spot_value=""
   if [ "$market" = spot ]; then spot_flag=--instance-market-options; spot_value='MarketType=spot,SpotOptions={SpotInstanceType=persistent,InstanceInterruptionBehavior=stop}'; fi
-  ec2 run-instances --launch-template "LaunchTemplateName=$TEMPLATE,Version=\$Default" $spot_flag ${spot_value:+"$spot_value"} ${type:+--instance-type "$type"} \
+  ec2 run-instances --launch-template "LaunchTemplateName=$TEMPLATE,Version=\$Default" $spot_flag ${spot_value:+"$spot_value"} \
     --iam-instance-profile Name=codecast-ci-pool-host \
     --network-interfaces "DeviceIndex=0,SubnetId=$subnet,Groups=$SG,AssociatePublicIpAddress=true,DeleteOnTermination=true" \
     --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=$name},{Key=codecast-role,Value=ci-pool},{Key=codecast-ci-repo,Value=$REPO},{Key=codecast-ci-market,Value=$market},{Key=managed-by,Value=codecast}]" \
@@ -380,15 +379,6 @@ elif mountpoint -q /srv/ownci/mirror.git; then
   sudo systemctl start postgresql@16-ownci
   sudo umount /run/ownci-root
 fi
-
-# The daemon updates its own cast binary, and the CLI reads a root-owned one as an MDM install it never updates
-# (isManagedInstall): codecast-ci-od-1's was root's, so it stayed on the version it was imaged with, fell below the
-# floor and stalled the pool (2026-12-15; what made it root's is not known). Here, so every host and the next image
-# are repaired; only a binary under ubuntu's home is ubuntu's (a checkout's wrapper in /usr/local/bin stays root's).
-cast_bin=$(readlink -f /home/ubuntu/.local/bin/cast 2>/dev/null || true)
-case "$cast_bin" in
-  /home/ubuntu/*) [ ! -e "$cast_bin" ] || [ "$(stat -c %U "$cast_bin")" = ubuntu ] || { sudo chown ubuntu:ubuntu "$cast_bin"; echo "cast binary $cast_bin given back to ubuntu"; } ;;
-esac
 
 echo "git $(/opt/ownci/git/bin/git version | cut -d' ' -f3); bun $(/opt/ownci/bun/$BUN_VERSION/bin/bun --version); node $(/opt/ownci/node/22/bin/node --version); userns $(sysctl -n kernel.apparmor_restrict_unprivileged_userns); sudo -n $(sudo -n true && echo ok); slots $SLOTS; pg $(sudo -u owncipg psql -h /run/ownci-pg -p 5440 -d postgres -Atc 'show server_version' 2>&1); vector $(awk -F"'" '/default_version/{print $2}' /usr/share/postgresql/16/extension/vector.control); netns $(ip netns list | grep -c ownci-s); slice $(systemctl show -p MemoryMax --value ownci.slice) cpuweight $(systemctl show -p CPUWeight --value ownci.slice); mirror $(git -C /srv/ownci/mirror.git rev-parse --short main); nvme $(findmnt -no SOURCE /home | grep -q nvme && findmnt -no SIZE /mnt/ownci || echo none)"
 EOF

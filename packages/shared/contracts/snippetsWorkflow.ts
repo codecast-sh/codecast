@@ -120,12 +120,12 @@ export const CHECK_SNIPPET_END = "<!-- /codecast-check -->";
 export const CHECK_SNIPPET = `
 ## Typechecking
 
-Typecheck TypeScript with \`cast check\`, never \`tsc --noEmit\`. One \`tsc --watch\` per tree and project rechecks only changed files, so answers take seconds and ten sessions asking cost the same as one; fresh \`tsc\` runs rebuild everything and push the machine into swap.
+Typecheck TypeScript with \`cast check\`, never \`tsc --noEmit\`. Bun 1.5.0 or newer checks each project with its native compiler and incremental cache by default. Concurrent asks on the same unchanged tree share a run, and runs wait for memory and a bounded number of slots. Missing or old Bun fails clearly; it never falls back to JavaScript.
 
 \`\`\`bash
 cast check            # the projects your changes reach (--all: every one in .codecast/check.toml)
 cast check web        # one project by name, or any directory or tsconfig path
-cast check --fresh    # restart a watcher that lost track, then ask
+cast check --fresh    # force a full check; restart a tsc watcher if explicitly selected
 \`\`\`
 
 If a pass is running or queued, wait on it rather than run your own \`tsc\`. A worktree holds a program of its own (gigabytes per project), so give worktrees only to the agents whose edits would collide, and make each with \`cast ws acquire <name>\`, which puts it under \`.codecast/worktrees/\` with its env files, ports and install and removes it with \`cast ws destroy <name>\`; never a raw \`git worktree add\` at a path of your own. When a check is red with errors nobody wrote, suspect the \`.codecast/check.toml\` entry before the code. \`cast guide check\` covers that file.
@@ -143,11 +143,13 @@ The exit code says whether the code or the tool failed. 0 is clean and 1 is type
 
 A tree lists its programs in \`.codecast/check.toml\` as a \`[projects]\` table of \`name = "path/to/tsconfig.json"\`. Commit it so every worktree inherits it (if the repo ignores \`.codecast/\`, add \`!.codecast/check.toml\`). A repo with more than one program needs it; without it only the tsconfig nearest your directory is checked, which may not be the program your change reaches.
 
-A top-level \`checker = "bun"\` (above \`[projects]\`) runs one \`bun check\` per ask instead of a watcher; it needs bun 1.4.4+ (\`CAST_CHECK_BUN\` names one), else 70. An ask shares a run in flight on an unchanged tree; \`--fresh\` never shares. Runs wait for a few slots (\`CAST_CHECK_BUN_RUNS\`) and free memory, and never stop a watcher.
+With no checker setting, including no config file, \`cast check\` runs \`bun check --incremental\`. It needs Bun 1.5.0+ (\`CAST_CHECK_BUN\` names a binary); missing or old Bun exits 70 with an install hint and never falls back to JavaScript. An ask shares a run in flight on an unchanged tree with the same compiler binary. Bun saves its incremental cache beside the tsconfig and rechecks affected files on the next run. \`--fresh\` never shares and passes \`--force\` to check every file regardless of that cache. Runs wait for a few slots (\`CAST_CHECK_BUN_RUNS\`) and free memory. The first ask stops an old tsc watcher for that project before starting Bun, without stopping other projects to make room.
+
+An explicit top-level \`checker = "tsc"\` above \`[projects]\` keeps the JavaScript watcher for compatibility. Explicit \`checker = "bun"\` also remains valid.
 
 Point each entry at the tsconfig the package's own \`typecheck\` script runs, not necessarily the plain \`tsconfig.json\`: a build that narrows \`rootDir\` often keeps a widened \`tsconfig.typecheck.json\`, and checking the build config reports hundreds of files-outside-root errors.
 
-Sessions in one checkout share a watcher. A worktree's first pass starts from the closest finished pass among the repository's checkouts and rechecks only what differs. Work in the shared checkout unless parallel edits would collide, and never give every agent of a fan-out a worktree by default. A new watcher starts while the memory its project has been measured to need fits in what the machine has free now, and none beyond the first while the machine is under memory pressure; first builds run a few at a time (\`cast check-status\` shows both). Past that an ask waits in a queue for up to three minutes, then exits 75: ask again, it keeps its place. A watcher asked in the last 15 minutes is stopped for another only once the ask first in line has been queued 90 seconds (counted from when it joined the queue), a pass nobody waits on gives its room up, and a watcher stops after 45 idle minutes.
+With \`checker = "tsc"\`, sessions in one checkout share a watcher. A worktree's first pass starts from the closest finished pass among the repository's checkouts and rechecks only what differs. Work in the shared checkout unless parallel edits would collide, and never give every agent of a fan-out a worktree by default. A new watcher starts while the memory its project has been measured to need fits in what the machine has free now, and none beyond the first while the machine is under memory pressure; first builds run a few at a time (\`cast check-status\` shows both). Past that an ask waits in a queue for up to three minutes, then exits 75: ask again, it keeps its place. A watcher asked in the last 15 minutes is stopped for another only once the ask first in line has been queued 90 seconds (counted from when it joined the queue), a pass nobody waits on gives its room up, and a watcher stops after 45 idle minutes.
 `;
 
 export const CHECK_SECTION: SectionSpec = {

@@ -65,4 +65,22 @@ describe("dropScrapedProseTwins", () => {
     const input = [real(PROSE), scrapedCard()];
     expect(dropScrapedProseTwins(input)).toBe(input);
   });
+
+  it("does not read message bodies when there are no scraped prose identifiers", () => {
+    const input = [{ role: "assistant", message_uuid: "ordinary-message", get content(): string { throw new Error("unnecessary body read"); } }];
+    expect(dropScrapedProseTwins(input)).toBe(input);
+  });
+});
+
+it("stops reading real bodies once every scraped paragraph has a match", () => {
+  const later = { role: "assistant", message_uuid: "later", get content(): string { throw new Error("read after all scraped paragraphs matched"); } };
+  const match = real(PROSE);
+  expect(dropScrapedProseTwins([scrapedProse(PROSE), match, later])).toEqual([match, later]);
+});
+
+it("keeps unmatched and blank scrapes when another paragraph matched", () => {
+  const pending = { ...scrapedProse("Still pending"), message_uuid: "interactive-prompt-pending-prose" };
+  const blank = { ...scrapedProse("  "), message_uuid: "interactive-prompt-blank-prose" };
+  const match = real(PROSE);
+  expect(dropScrapedProseTwins([scrapedProse(PROSE), pending, blank, match])).toEqual([pending, blank, match]);
 });

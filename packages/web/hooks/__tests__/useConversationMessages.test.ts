@@ -128,3 +128,22 @@ describe("share-link guests open at the beginning", () => {
     expect(hasTarget).toContain("startTarget");
   });
 });
+
+it("pending updates reuse confirmed message identities until the transcript changes", () => {
+  let reads = 0;
+  const row = { ...message("reply"), get _id() { reads++; return "server"; }, get client_id() { reads++; return "sent"; } };
+  const rows = [row];
+  const pending = { _id: "local", _clientId: "next", role: "user", content: "Next", timestamp: 2 };
+  mergeUnconfirmedMessages(rows, [pending]);
+  reads = 0;
+  for (let i = 0; i < 20; i++) expect(mergeUnconfirmedMessages(rows, [{ ...pending, timestamp: i + 2 }])).toHaveLength(2);
+  expect(reads).toBe(0);
+  const echoed = [...rows, { ...pending, _id: "echo", client_id: "next" }];
+  expect(mergeUnconfirmedMessages(echoed, [pending])).toBe(echoed);
+});
+
+it("a local-only send queue does not index the transcript", () => {
+  const row = { ...message("reply"), get _id(): string { throw new Error("read transcript identity for a local-only queue"); } };
+  const rows = [row];
+  expect(mergeUnconfirmedMessages(rows, [{ _id: "queue", role: "user", content: "Later", timestamp: 2, _isLocalQueue: true }])).toBe(rows);
+});

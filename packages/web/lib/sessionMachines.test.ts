@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { resolveMachineSelection } from "./machinePicker";
 import { THIS_DEVICE } from "@codecast/shared/contracts";
 import {
   cloudHostOf,
@@ -42,6 +43,7 @@ describe("a cloud host whose instance is gone", () => {
 
   test("a standing pick of a dead host falls through; a sleeping one holds", () => {
     expect(defaultSessionMachineId(roster, { lastPicked: deadA.device_id })).toBe(laptop.device_id);
+    expect(defaultSessionMachineId(roster, { defaultDevice: deadA.device_id })).toBe(laptop.device_id);
     expect(defaultSessionMachineId(roster, { lastPicked: deadB.device_id })).toBe(laptop.device_id);
     expect(defaultSessionMachineId(roster, { lastPicked: live.device_id })).toBe(live.device_id);
   });
@@ -112,13 +114,13 @@ describe("new-session machines", () => {
     })).toBe(laptop.device_id);
     // "This device" on a client with no machine (a phone) falls to the last pick.
     expect(defaultSessionMachineId([laptop, studio], { defaultDevice: THIS_DEVICE, lastPicked: studio.device_id })).toBe(studio.device_id);
-    // Offline default and offline pick fall through, never block.
+    // An explicit default holds while offline; a last pick still falls through.
     expect(defaultSessionMachineId([laptop, { ...studio, online: false }, linuxLaptop], {
       defaultDevice: studio.device_id, lastPicked: linuxLaptop.device_id, localDeviceId: laptop.device_id,
-    })).toBe(linuxLaptop.device_id);
+    })).toBe(studio.device_id);
     expect(defaultSessionMachineId([laptop, { ...studio, online: false }], {
       defaultDevice: studio.device_id, lastPicked: studio.device_id, localDeviceId: laptop.device_id,
-    })).toBe(laptop.device_id);
+    })).toBe(studio.device_id);
     // A pick that cannot open the folder falls through to the client's machine.
     expect(defaultSessionMachineId([laptop, linuxLaptop], {
       projectPath: "/Users/me/src/app", lastPicked: linuxLaptop.device_id, localDeviceId: laptop.device_id,
@@ -128,6 +130,17 @@ describe("new-session machines", () => {
     // An existing session still stays where it is; a box is never "here".
     expect(defaultSessionMachineId([laptop, cloudAwake], { ownerDeviceId: cloudAwake.device_id, localDeviceId: laptop.device_id })).toBe(cloudAwake.device_id);
     expect(defaultSessionMachineId([mini, laptop], { localDeviceId: mini.device_id })).toBe(laptop.device_id);
+  });
+
+  test("an offline reserved default stays selected and stamped instead of moving to the cloud", () => {
+    const main = { ...laptop, online: false, reserved_for: "Owner's own work" };
+    const devices = [cloudAwake, main];
+    const picked = defaultSessionMachineId(devices, { defaultDevice: main.device_id });
+    expect(picked).toBe(main.device_id);
+    expect(resolveMachineSelection(devices, { picked, existingStamp: cloud.device_id })).toEqual({
+      selectedDeviceId: main.device_id, stampDeviceId: main.device_id, scopeProjectsToDeviceId: main.device_id,
+    });
+    expect(defaultSessionMachineId([cloudAwake], { defaultDevice: "removed" })).toBe(cloud.device_id);
   });
 
   test("an existing box session stays on its machine", () => {

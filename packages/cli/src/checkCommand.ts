@@ -1,6 +1,6 @@
 /**
  * The body of `cast check`: which projects to ask about, then one shared
- * watcher's answer for each (check.ts). Kept off index.ts's static import
+ * checker's answer for each (checkBun.ts). Kept off index.ts's static import
  * graph; index.ts loads it when the command runs.
  */
 
@@ -70,6 +70,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const realDeps = standIn.hosts ?? elsewhere.realDeps;
   const { learnedP95, repoOf, shortHere } = await import("./checkCapacity.js");
   const { readChecker } = await import("./checkConfig.js");
+  const checker = readChecker(root);
   const needOf = (project: string) => learnedP95(repoOf(root), project);
   const { readWatchState } = await import("./check.js");
   const { queueMark, STILL_RUNNING, STILL_ON_HOST } = await import("./stationQueue.js");
@@ -83,7 +84,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const began = Date.now();
   // What this machine could not hold even with every watcher stopped waits in no line here: it goes to a host now.
   const unfit: import("./checkOutcome.js").ProjectOutcome[] = [];
-  if (o.elsewhere && !o.json && readChecker(root) !== "bun") {
+  if (o.elsewhere && !o.json && checker === "tsc") {
     for (const t of wanted) {
       const short = shortHere(root, t);
       if (short) unfit.push({ project: t.name, failure: new CheckFailure(`this machine cannot hold the ${t.name} typecheck`, "no-room", { short }) });
@@ -101,7 +102,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       let budgetMs: number | undefined;
       if (o.elsewhere && !o.json) {
         const s = readWatchState(watchDir(root, project));
-        const wait = waitHere(Date.now() - began, !o.fresh && !!s?.finishedAt && !s.inProgress);
+        const wait = waitHere(Date.now() - began, checker === "tsc" && !o.fresh && !s?.checker && !!s?.finishedAt && !s.inProgress);
         if (wait === null) throw new CheckFailure(`${project} was not asked here: the projects before it took ${Math.round((Date.now() - began) / 60_000)} min`, "wait-elapsed", { unasked: true });
         budgetMs = wait;
       }
