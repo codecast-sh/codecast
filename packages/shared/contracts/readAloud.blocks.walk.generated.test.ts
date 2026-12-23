@@ -64,6 +64,8 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     secrets.push(s);
     return s;
   };
+  /** Code under words with no colon before the fence: when the reply is cut before its closer it cannot be told from a sentence with backticks in it (a limit, in readAloud.round11.test.ts). */
+  const bare: string[] = [];
   const keep = () => {
     const s = word("keep", n++);
     kept.push(s);
@@ -135,7 +137,10 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     const k = r();
     if (k < 0.2) {
       shape("a fence after words in the answer");
-      return [pick([`Run this: ${F}bash`, `Here it is: ${F}ts title="a.ts"`, `Then ${F}sh`]), `npm i ${sec()}`, F, "", sayLine()];
+      const words = pick([`Run this: ${F}bash`, `Here it is: ${F}ts title="a.ts"`, `Then ${F}sh`, `Run this: ${F} bash`]);
+      const code = sec();
+      if (!words.includes(":")) bare.push(code);
+      return [words, `npm i ${code}`, F, "", sayLine()];
     }
     if (k < 0.35) {
       shape("a quote in a list item");
@@ -143,6 +148,8 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
         [`- > ${F}sh`, `  > run ${sec()}`, `  > ${F}`, "", sayLine()],
         ["1. Do this:", "", `    > ${F}sh`, `    > run ${sec()}`, `    > ${F}`, "", sayLine()],
         [`- item:`, `  > ${F}sh`, `  > run ${sec()}`, `  > ${F}`, "", sayLine()],
+        [`10. Run this: ${F}sh`, `    npm i ${sec()}`, `    ${F}`, "", sayLine()],
+        [`1. > ${F}sh`, `   > run ${sec()}`, `   > ${F}`, "", sayLine()],
       ]);
     }
     if (k < 0.5) {
@@ -345,6 +352,8 @@ function generate(seed: number, kind: "closer" | "mentions"): Made {
     const para = text.lastIndexOf(`${sep}${sep}`);
     if ((text.slice(para + 1).match(/(?<!`)`(?!`)/g) ?? []).length % 2) text = text.slice(0, Math.max(from, para));
     shape("a reply cut at a random place");
+    // The words of a fence cut before its closer: said, code and all, as a sentence with backticks in it is.
+    for (const code of bare) if (text.includes(code) && !text.slice(text.indexOf(code)).includes(F)) secrets.splice(secrets.indexOf(code), 1);
   }
   return { secrets, kept: kept.filter((w) => has(text, w)), text, shapes };
 }

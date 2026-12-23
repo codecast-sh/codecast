@@ -69,8 +69,8 @@ const PARA_MAX = 1800;
 
 /** A fence opens on a line of its own or on a list item's line ("- ```"), at any indent: models nest them. */
 const FENCE_OPEN = /^((\s*)(?:(?:[-*+]|\d{1,3}[.)])\s+)?)(`{3,}|~{3,})(.*)$/;
-/** What may follow the run of a fence that opens after words: a language word and attributes (`ts title="a.ts"`). */
-const FENCE_INFO = /^[\w+#.-]*(?:\s+[\w-]+=(?:"[^"]*"|'[^']*'|[^\s"']*))*\s*$/;
+/** What may follow the run of a fence that opens after words: a language word that does not end in a sentence mark (```json. is not one) and attributes (`ts title="a.ts"`). */
+const FENCE_INFO = /^\s*(?:[\w+#.-]*[\w+#])?(?:\s+[\w-]+=(?:"[^"]*"|'[^']*'|[^\s"']*))*\s*$/;
 /**
  * A line that ends in a run of backticks and what may follow one: a fence
  * opening after words ("Here it is: ```ts", "- [ ] ```"). The words before the
@@ -90,9 +90,11 @@ function fenceAfterWords(line: string): { words: string; len: number } | null {
 }
 /** What a list marker, a task box or a bullet leaves of the words before a fence. */
 const LEAD_MARK = /^(?:(?:[•◦▪‣·]|[A-Za-z][.)]|[-*+]|\d{1,3}[.)])(?:\s+|$))*(?:\[[ xX]\](?:\s+|$))?/;
-const QUOTE_PREFIX = /^(?:\s{0,3}(?:(?:[-*+]|\d{1,3}[.)])\s+)?>\s?)+/;
-/** The same under a list item, where a quote may be indented as far as the item's text: four spaces are not code there. */
-const QUOTE_IN_LIST = /^(?:\s*(?:(?:[-*+]|\d{1,3}[.)])\s+)?>\s?)+/;
+const QUOTE_PREFIX = /^(?:\s{0,3}>\s?)+/;
+/** The same under a list item, where a quote may be indented as far as the item's text: four spaces are not code there. A `>` right before a digit (">90%") is text. */
+const QUOTE_IN_LIST = /^(?:\s*>(?!\d)\s?)+/;
+/** A quote on a list item's own line ("- > ```sh"): the marker stays, and the line is still an item. */
+const QUOTE_AFTER_MARK = /^(\s*(?:[-*+]|\d{1,3}[.)])\s+)((?:>(?!\d)\s?)+)/;
 const LIST_START = /^\s*(?:[-*+]|\d{1,3}[.)])\s/;
 /** Four spaces or a tab: an indented code block, when nothing above it continues a paragraph or a list item. */
 const INDENTED = /^(?: {4}|\t)/;
@@ -119,10 +121,12 @@ const AFTER_QUOTE = /[\s)\]},;:.+<]/;
  * the closing one ends it (a space, a bracket or punctuation after it), or a
  * backslash follows the mark. `x`</think>`y`, `"a "</think>"b"` and
  * ```</think>`go` are a closer between two things. One pass: the quotes before a
- * mark are counted along the line, never by slicing it for each mark.
+ * mark are counted along the line (and from the pieces of it before this one),
+ * never by slicing it for each mark.
  */
-function bareMark(line: string): boolean {
-  const seen: Record<string, number> = { '"': 0, "'": 0, "`": 0 };
+const QUOTES = "\"'`";
+function bareMark(line: string, before: number[] = [0, 0, 0]): boolean {
+  const seen: Record<string, number> = { '"': before[0]!, "'": before[1]!, "`": before[2]! };
   let at = 0;
   for (let i = line.indexOf(CLOSER_MARK); i >= 0; i = line.indexOf(CLOSER_MARK, i + 1)) {
     for (; at < i - 1; at++) if (line[at]! in seen) seen[line[at]!]!++;
@@ -234,7 +238,8 @@ const leading = (s: string) => s.length - s.trimStart().length;
  * the line that closes it, or -1 when none does ahead: such a fence runs to the
  * end of its quote or list item.
  */
-type Fence = { ch: string; len: number; depth: number; listIndent: number; column: number; closer: number };
+/** `loose`: a fence after words with no closer ahead, whose code is never told apart from words: anything it skips is said to be left. */
+type Fence = { ch: string; len: number; depth: number; listIndent: number; column: number; closer: number; loose?: boolean };
 
 /** What the closer searches have found out, so a message full of unclosed fences is looked through once. */
 type CloserSearch = { budget: number; missing: Map<string, number> };
@@ -323,17 +328,37 @@ export function speakableText(content: string | null | undefined): string {
   const lines: string[] = [];
   /** Under a list item: a line that is not indented ends it. */
   let listed = false;
+  /** The column the text of the last list item starts at: a quote mark four columns past it is code. */
+  let itemColumn = 0;
+  /** The quotes of a line's earlier pieces (double, single, backtick): a string may start in one piece and end in the next. */
+  const quotesBefore: number[][] = [];
+  /** How far each line was indented before its quote marks went: a quote inside a list item is still inside it. */
+  const indentOf: number[] = [];
+  const marks = text.includes(CLOSER_MARK);
   for (const l of text.split("\n")) {
-    if (LIST_START.test(l)) listed = true;
-    else if (l.trim() && !/^\s/.test(l)) listed = false;
-    const q = (listed ? QUOTE_IN_LIST : QUOTE_PREFIX).exec(l);
-    const d = q ? (q[0].match(/>/g) ?? []).length : 0;
-    const body = q ? l.slice(q[0].length) : l;
+    const li = LIST_START.exec(l);
+    if (li) {
+      listed = true;
+      itemColumn = li[0].replace(/\t/g, "    ").length;
+    } else if (l.trim() && !/^\s/.test(l)) listed = false;
+    const lm = QUOTE_AFTER_MARK.exec(l);
+    let q = lm ? null : (listed ? QUOTE_IN_LIST : QUOTE_PREFIX).exec(l);
+    if (q && listed && leading(l.replace(/\t/g, "    ")) >= itemColumn + 4) q = null;
+    const d = lm ? (lm[2]!.match(/>/g) ?? []).length : q ? (q[0].match(/>/g) ?? []).length : 0;
+    const body = lm ? lm[1] + l.slice(lm[0].length) : q ? l.slice(q[0].length) : l;
+    const carried = [0, 0, 0];
     // Every piece of a line is the same kind of line: the ones after the first keep its indent.
     const indent = body.slice(0, body.length - body.trimStart().length);
     cutLong(body, LINE_MAX).forEach((piece, k) => {
       depth.push(d);
+      indentOf.push(leading(l.replace(/\t/g, "    ")));
       lines.push(k ? indent + piece : piece);
+      if (!marks) return;
+      quotesBefore.push([...carried]);
+      for (const c of piece) {
+        const at = QUOTES.indexOf(c);
+        if (at >= 0) carried[at]!++;
+      }
     });
   }
   // What the marks need to know of the lines around them: where the next fence run starts, where the next paragraph break is, and the backtick runs up to each line.
@@ -439,13 +464,13 @@ export function speakableText(content: string | null | undefined): string {
       if (fence.closer >= 0) {
         if (i < fence.closer) {
           // A mark in a fence is a mention only as a string, whatever the fence is: where a fence opens and closes is a guess, and a reasoning's own closer cannot be told from one apart from how it is written.
-          if (marked && bareMark(line)) {
+          if (marked && bareMark(line, quotesBefore[i])) {
             giveUp();
             break;
           }
           // A fence that starts inside this one, of its own kind and as long, with a word after it, is where the closer of a later fence was taken: the words between are lost.
           const inner = FENCE_OPEN.exec(line);
-          if (inner && inner[3]![0] === fence.ch && inner[3]!.length >= fence.len && inner[4]!.trim()) lostAfter = true;
+          if (inner && !/\S/.test(inner[1]!) && inner[3]![0] === fence.ch && inner[3]!.length >= fence.len && inner[4]!.trim() && leading(inner[1]!) <= fence.column + 3) lostAfter = true;
           continue;
         }
         // A closing line with marks after it closes the fence, and the marks are outside it.
@@ -455,13 +480,14 @@ export function speakableText(content: string | null | undefined): string {
       }
       // No closer: the quote or the list item holding the fence ended, and so did the fence.
       const blank = !rawLine.trim();
-      if (blank || (depth[i]! >= fence.depth && (fence.listIndent <= 0 || leading(rawLine) >= fence.listIndent))) {
-        if (marked && bareMark(line)) {
+      if (blank || (depth[i]! >= fence.depth && (fence.listIndent <= 0 || Math.max(leading(rawLine), indentOf[i]!) >= fence.listIndent))) {
+        if (marked && bareMark(line, quotesBefore[i])) {
           giveUp();
           break;
         }
         if (blank) blankInFence = true;
         else {
+          if (fence.loose) lostAfter = true;
           if (blankInFence) lostInFence = true;
           if (looksProse(rawLine)) proseInFence = true;
         }
@@ -480,7 +506,8 @@ export function speakableText(content: string | null | undefined): string {
       closedHere = false;
       line = settle(line, i);
       // What follows a real mark starts the answer: a quote the mark stood in does not hold it.
-      if (closedHere) depth[i] = 0;
+      // A fence that opens there keeps the quote it closes in, when the lines under it are in it.
+      if (closedHere && (FENCE_OPEN.test(line) || fenceAfterWords(line))) depth[i] = Math.min(depth[i]!, depth[i + 1] ?? 0);
       if (closedHere && /[^|\s]/.test(line)) box = inTable = false;
     }
     // Lines of the paragraph after a real mark are not read, but a fence in them still opens: skipping it would flip which lines are code.
@@ -522,14 +549,17 @@ export function speakableText(content: string | null | undefined): string {
     }
     // A fence that opens after words on its line, with its closer ahead: the words are said, the code is not.
     const after = fenceAfterWords(line);
-    if (after && !after.words.includes("```")) {
-      const column = leading(line.replace(/\t/g, "    "));
-      // With no closer ahead it is a fence that was never closed, as an ordinary one is: the words are said, the rest is code.
-      const closer = findCloser(search, lines, depth, i + 1, "`", after.len, column, depth[i]!);
-      const before = box || skipping ? "" : wordsBeforeFence(after.words);
+    // Under a list item the closer may stand as far in as the item's text ("10. Run: ```sh" and "    ```" under it).
+    const afterItem = after ? LIST_START.exec(line) : null;
+    const column = after ? Math.max(leading(line.replace(/\t/g, "    ")), afterItem ? afterItem[0].replace(/\t/g, "    ").length : 0) : 0;
+    const closer = after && !after.words.includes("```") ? findCloser(search, lines, depth, i + 1, "`", after.len, column, depth[i]!) : -1;
+    const before = after ? (box || skipping ? "" : wordsBeforeFence(after.words)) : "";
+    // With no closer ahead it is a fence that was never closed only when it reads like one: the words end in a colon, or nothing but a list mark or a task box stands before it. Else it is text with backticks in it.
+    if (after && !after.words.includes("```") && (closer >= 0 || /:$/.test(after.words) || !wordsBeforeFence(after.words))) {
       if (before) para.push(before);
       flush();
-      fence = { ch: "`", len: after.len, depth: depth[i]!, listIndent: 0, column, closer };
+      // Under a list item the next item ends it.
+      fence = { ch: "`", len: after.len, depth: depth[i]!, listIndent: afterItem ? afterItem[0].replace(/\t/g, "    ").length : 0, column, closer, loose: closer < 0 };
       above = "other";
       continue;
     }

@@ -104,7 +104,9 @@ const WALK_ROWS: Array<[text: string, says: string]> = [
   // Ashot's two lines of the review of a1479d340, word for word, in a fence the reasoning left open.
   [`ZEBRA1\n${FENCE}\nThey said "no."</think>"Yes" is the answer.`, "The start of this reply was not read."],
   [`ZEBRA1\n${FENCE}\n\`bun test .\`</think>\`bun test\``, "The start of this reply was not read."],
-  [`Run this: ${FENCE}bash\nnpm install ZEBRA1\nrm -rf ZEBRA2`, "Run this:"],
+  [`Run this: ${FENCE}bash\nnpm install ZEBRA1\nrm -rf ZEBRA2`, "Run this: The rest of this reply was not read."],
+  ["10. > Why is it slow?\n\n    The cache was cold. I fixed it.\n\nDone.", "10. Why is it slow? The cache was cold. I fixed it. Done."],
+  ["The model wraps its output in ```json.\n\nI strip it before parsing.", "The model wraps its output in json. I strip it before parsing."],
   [`1. Do this:\n\n    > ${FENCE}sh\n    > npm i ZEBRA1\n    > ${FENCE}\n\nAfter words here.`, "1. Do this: After words here."],
   [`One.\n\n${FENCE}sh\nls\n\nProse A is important.\n\n${FENCE}sh\npwd ZEBRA1\n${FENCE}\n\nProse B follows.`, "One. Prose B follows. The rest of this reply was not read."],
 ];

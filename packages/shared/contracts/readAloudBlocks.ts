@@ -98,6 +98,8 @@ export type MachineScan = { text: string; head: boolean; tail: boolean };
  * is a closer between two spans, and a stray backtick in "don`t" moves every
  * pairing after it). Any other mark is real. One linear pass over the line.
  */
+/** A plural "s" right after a span (`</think>`s) is no word glued on. */
+const PLURAL = /^s(?!\w)/;
 export function lastRealMark(line: string, ticksBefore = 0): number {
   let last = -1;
   const n = line.length;
@@ -141,7 +143,7 @@ export function lastRealMark(line: string, ticksBefore = 0): number {
     const left = r < runs.length && runs[r]![1] === a ? r : -1;
     const right = left >= 0 && runs[left + 1]?.[0] === b ? left + 1 : -1;
     const alone = left >= 0 && right >= 0 && runs[left]![1] - runs[left]![0] === runs[right]![1] - runs[right]![0];
-    const glued = alone && (/\w/.test(line[runs[left]![0] - 1] ?? "") || /\w/.test(line[runs[right]![1]] ?? ""));
+    const glued = alone && (/\w/.test(line[runs[left]![0] - 1] ?? "") || /\w/.test(line[runs[right]![1]] ?? "") && !PLURAL.test(line.slice(runs[right]![1], runs[right]![1] + 2)));
     // The runs of the paragraph before the left one are even, and it opens a span: the runs of a line pair up from its start.
     if (!alone || glued || (ticksBefore + left) % 2 !== 0 || !opens[left]) last = line.lastIndexOf(CLOSER_MARK, b - 1);
     at = b;

@@ -37,7 +37,7 @@ export const ROWS10: Array<[name: string, text: string, said: string]> = [
   ["2 a run that closes the span an earlier run opened", `${Z} \` a \`\` b \` </think>\` c ok words.`, START],
   ["2 a mark alone in its span is still a mention", "Use `</think>` then `y` is right.", "Use then y is right."],
   // 3. Code from a fence is never spoken.
-  ["3 a fence after words that never closes", nl(`Run this: ${F}bash`, "npm install X", "rm -rf x"), "Run this:"],
+  ["3 a fence after words that never closes", nl(`Run this: ${F}bash`, "npm install X", "rm -rf x"), `Run this:\n${CUT}`],
   ["3 a quote in a list indented four", nl("1. Do this:", "", `    > ${F}sh`, "    > npm i X", `    > ${F}`, "", "After words here."), "1. Do this:\nAfter words here."],
   ["3 a quote after a bullet", nl(`- > ${F}sh`, "  > npm i X", `  > ${F}`, "", "After words here."), "After words here."],
   ["3 a long indented code line is code in every piece", nl("Intro words.", "", `    ${spaced(200, "code")}`, "    more code", "", "After words."), "Intro words.\nAfter words."],
