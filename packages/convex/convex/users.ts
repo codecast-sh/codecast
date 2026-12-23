@@ -70,7 +70,8 @@ import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
-import { publicPersonName, refusesName, settleName } from "./lib/personNaming";
+import { refusesName, settleName } from "./lib/personNaming";
+import { publicPersonLabel } from "./lib/personLabel";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
@@ -1496,7 +1497,7 @@ function publicUserCard(user: any) {
   return {
     _id: user._id,
     username: user.username,
-    name: publicPersonName(user) ?? undefined, // never an address: the card is public
+    name: publicPersonLabel(user), // never an address, and no name at all reads as the neutral word: the card is public
     avatar_url: user.github_avatar_url ?? user.image ?? null,
     github_username: user.github_username ?? null,
     bio: user.bio ?? null,

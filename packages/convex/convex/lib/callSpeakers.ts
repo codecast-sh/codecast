@@ -82,6 +82,18 @@ async function teamHidden(ctx: any, teamId: unknown): Promise<Set<string>> {
   return found;
 }
 
+// Who a person is and whether an address belongs to an account that hides it, read once per request: a list of calls
+// that name the same people and addresses reads each of them once, not once per call.
+const people = new WeakMap<object, Map<string, Promise<any>>>();
+const hiding = new WeakMap<object, Map<string, Promise<boolean>>>();
+const memo = <T>(store: WeakMap<object, Map<string, Promise<T>>>, ctx: any, key: string, read: () => Promise<T>): Promise<T> => {
+  let byKey = store.get(ctx.db);
+  if (!byKey) store.set(ctx.db, (byKey = new Map()));
+  let found = byKey.get(key);
+  if (!found) byKey.set(key, (found = read()));
+  return found;
+};
+
 type Pair = { id: string; name: string | null | undefined };
 
 /**
@@ -104,14 +116,14 @@ async function whoHides(ctx: any, t: CallRow, segments: ReadonlyArray<Named>, pa
   const needed = spelled.size ? every : new Set<string>([...pairs.filter((p) => couldSpellAddress(p.name)).map((p) => p.id), ...(ownLines ? segments.map((x) => x.speaker_id) : [])]);
   for (const id of needed) {
     const userId = ctx.db.normalizeId("users", id);
-    const user = userId ? await ctx.db.get(userId) : null;
+    const user = userId ? await memo(people, ctx, String(userId), () => ctx.db.get(userId)) : null;
     if (!user || !emailHidden(user)) continue;
     hiders.set(id, user);
     for (const a of hiddenAddressesOf([user])) addresses.add(a);
   }
   if (spelled.size) {
     if (t.team_id) for (const a of await teamHidden(ctx, t.team_id)) addresses.add(a);
-    for (const a of await hidingAddresses(ctx, spelled)) addresses.add(a.trim().toLowerCase());
+    for (const a of spelled) if (await memo(hiding, ctx, a, async () => (await hidingAddresses(ctx, [a])).has(a))) addresses.add(a.trim().toLowerCase());
   }
   return { addresses, hiders };
 }
