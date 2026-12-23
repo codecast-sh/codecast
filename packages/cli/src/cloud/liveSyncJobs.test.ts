@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { LiveSyncJobs, MIRROR_ACTIVE_WINDOW_MS, MIRROR_ACTIVITY_POLL_MS, MIRROR_LAPTOP_CHECK_MS, type MirrorActivity, type MirrorReport } from "./liveSyncJobs";
 import type { HostSide } from "./liveSync";
 import { pollUntil } from "../test-helpers/pollUntil";
-import { snapshotAdds } from "../wipSnapshot";
+import { snapshotSlots } from "../wipSnapshot";
 import { runSide, type LandResult, type SnapshotResult } from "./syncSide";
 
 setDefaultTimeout(90_000);
@@ -175,12 +175,12 @@ test("a person's overwrite waits for no snapshot slot, for tracked or untracked 
   fs.writeFileSync(path.join(mirrorDir(), "new.txt"), "my new file\n");
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  const held = [snapshotAdds.run(() => gate), snapshotAdds.run(() => gate)];
+  const held = [snapshotSlots.run(() => gate), snapshotSlots.run(() => gate)];
   let done = false;
   const overwrite = h.jobs.handleCommand({ ...spec(), enable: true, overwrite: true }).finally(() => { done = true; });
   try {
-    await pollUntil(() => done || snapshotAdds.waiting() > 0, "the overwrite to finish or queue", { ms: 20_000 });
-    expect({ done, waiting: snapshotAdds.waiting() }).toEqual({ done: true, waiting: 0 });
+    await pollUntil(() => done || snapshotSlots.waiting() > 0, "the overwrite to finish or queue", { ms: 20_000 });
+    expect({ done, waiting: snapshotSlots.waiting() }).toEqual({ done: true, waiting: 0 });
   } finally {
     release();
     await Promise.all([...held, overwrite]);
