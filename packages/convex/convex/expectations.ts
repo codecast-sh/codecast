@@ -27,7 +27,7 @@ import { getAuthenticatedUserId } from "./pendingMessages";
 import { createWorkContext } from "./data";
 import { canAccessProject, computeWorkspaceKey } from "./lib/access";
 import { notFound } from "./lib/auth";
-import { lineSpeakerNames } from "./lib/callSpeakers";
+import { callNames } from "./lib/callSpeakers";
 import { resolveWorkspaceProject } from "./lib/projectRef";
 import { nextShortId } from "./counters";
 import { finalizeAnswer, personMayResolve, withdrawCore } from "./sessionDecisions";
@@ -250,7 +250,7 @@ async function sourceSpeakers(ctx: Ctx, viewer: Id<"users">, project: Doc<"proje
       const t = await ctx.db.query("transcripts").withIndex("by_short_id", (q: any) => q.eq("short_id", short)).first();
       if (!t || t.team_id !== project.team_id) continue;
       const seg = at && /^\d+$/.test(at) ? await ctx.db.query("transcript_segments").withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id).eq("seq", Number(at))).first() : null;
-      if (seg?.speaker_name) out[key] = { who: (await lineSpeakerNames(ctx, t))(seg) };
+      if (seg) out[key] = { who: (await callNames(ctx, t, [seg])).line(seg) };
     }
   }
   return out;
