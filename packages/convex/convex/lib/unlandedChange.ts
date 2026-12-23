@@ -75,15 +75,20 @@ export async function rebasedPush(ctx: Ctx, task: Doc<"tasks">, runs: Run[], mes
   return pushed?.kind === "commit" && pushed.title === subject;
 }
 
+/** The pull requests that link the task, as their rows stand now. */
+async function linkedPullRequests(ctx: Ctx, task: Doc<"tasks">, events: Event[]): Promise<Doc<"pull_requests">[]> {
+  const ids = new Set(events.flatMap((e) => (e.pr_id && e.kind.startsWith("pr_") ? [e.pr_id] : [])));
+  const rows: Array<Doc<"pull_requests"> | null> = await Promise.all([...ids].map((id) => ctx.db.get(id)));
+  return rows.filter((pr): pr is Doc<"pull_requests"> => !!pr?.task_ids?.includes(task._id));
+}
+
 /**
- * Whether a pull request opened since the task's last landing still holds it, read from the rows as they stand now: an
- * open one that links it, or one its title or branch names that closed with nothing on main, until another it names is
+ * Whether a pull request still holds the task: an open one that links it, whenever it was opened, or one opened since
+ * the task's last landing that its title or branch names and that closed with nothing on main, until another it names is
  * merged there. That second kind may be the task's own abandoned change, so a later mention must not close over it.
  */
 async function heldByPullRequest(ctx: Ctx, task: Doc<"tasks">, events: Event[], since: number): Promise<boolean> {
-  const ids = new Set(events.flatMap((e) => (e.pr_id && e.kind.startsWith("pr_") && e.created_at > since ? [e.pr_id] : [])));
-  const rows: Array<Doc<"pull_requests"> | null> = await Promise.all([...ids].map((id) => ctx.db.get(id)));
-  const linked = rows.filter((pr): pr is Doc<"pull_requests"> => !!pr?.task_ids?.includes(task._id));
+  const linked = await linkedPullRequests(ctx, task, events);
   if (linked.some((pr) => pr.state === "open")) return true;
   const named = linked.filter((pr) => extractTaskShortIds(`${pr.title} ${pr.head_ref ?? ""}`).includes(task.short_id?.toLowerCase() ?? ""));
   const onMain = (pr: Doc<"pull_requests">) => pr.state === "merged" && !pr.merged_off_main;
@@ -123,7 +128,12 @@ export async function changeStands(ctx: Ctx, task: Doc<"tasks">): Promise<"lande
 
 export const unlandedChange = async (ctx: Ctx, task: Doc<"tasks">): Promise<boolean> => (await changeStands(ctx, task)) === "unlanded";
 
-/** Whether a completed run only judged the task's change: it merged nothing, its flow lands nothing, and the change is not on the default branch. */
-export async function judgedOnly(ctx: Ctx, task: Doc<"tasks">, run: Run): Promise<boolean> {
+/**
+ * Whether a completed run leaves its approve waiting: a pull request other than its own is still open on the task, or it
+ * only judged the change (it merged nothing, its flow lands nothing, and the change is not on the default branch).
+ */
+export async function approveHeld(ctx: Ctx, task: Doc<"tasks">, run: Run): Promise<boolean> {
+  const linked = await linkedPullRequests(ctx, task, await eventsOf(ctx, task));
+  if (linked.some((pr) => pr.state === "open" && !(run.pr?.number === pr.number && run.pr.repository === pr.repository))) return true;
   return !run.merge && !sourceTakesSessionChange(await sourceOf(ctx, run)) && (await unlandedChange(ctx, task));
 }

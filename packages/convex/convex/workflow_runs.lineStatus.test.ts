@@ -672,8 +672,8 @@ describe("an approve on a change that has not landed (ct-117630)", () => {
     expect((await s.read()).task.status).toBe("in_review");
   });
 
-  test("an open pull request linked to the task holds it, whatever its branch; a merged one, or one older than the landing, does not", async () => {
-    for (const [state, landed, status] of [["open", undefined, "in_review"], ["merged", undefined, "done"], ["open", EARLIER, "in_review"], ["open", { ...EARLIER, at: T0 + 20, own_at: T0 + 20 }, "done"]] as const) {
+  test("an open pull request linked to the task holds it, whatever its branch and however old; a merged one does not", async () => {
+    for (const [state, landed, status] of [["open", undefined, "in_review"], ["merged", undefined, "done"], ["open", EARLIER, "in_review"], ["open", { ...EARLIER, at: T0 + 20, own_at: T0 + 20 }, "in_review"]] as const) {
       const s = await setup({ status: "in_review", source: "agent", ...(landed ? { landed } : {}) }, { workflow_name: "research", status: "failed" });
       await s.t.run(async (ctx) => {
         const pr_id = await ctx.db.insert("pull_requests", { github_pr_id: 9, repository: "o/r", number: 4, title: "Fix the intro (ct-1)", body: "", state, author_github_username: "ana", head_ref: "feat/intro", base_ref: "main", linked_session_ids: [], task_ids: [s.ids.taskId], team_id: (await ctx.db.insert("teams", { name: "T", created_at: T0, invite_code: "t" } as any)), created_at: T0, updated_at: T0 } as any);
@@ -681,6 +681,20 @@ describe("an approve on a change that has not landed (ct-117630)", () => {
       });
       await approve(s.t);
       expect([state, landed?.at, (await s.read()).task.status]).toEqual([state, landed?.at, status]);
+    }
+  });
+
+  test("a landing run that ends with another pull request of the task open leaves it in review; its own does not hold it", async () => {
+    for (const [own, status] of [[false, "in_review"], [true, "done"]] as const) {
+      const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "change", ...(own ? { pr: { repository: "o/r", number: 4, first_head_sha: "h", head_sha: "h", at: T0 } } : {}) });
+      await flow(s, CHANGE);
+      await s.t.run(async (ctx) => {
+        const pr_id = await ctx.db.insert("pull_requests", { github_pr_id: 9, repository: "o/r", number: 4, title: "Web half (ct-1)", body: "", state: "open", author_github_username: "ana", head_ref: "feat/web", base_ref: "main", linked_session_ids: [], task_ids: [s.ids.taskId], team_id: (await ctx.db.insert("teams", { name: "T", created_at: T0, invite_code: "t" } as any)), created_at: T0, updated_at: T0 } as any);
+        await ctx.db.insert("external_events", { source: "github", kind: "pr_opened", title: "Opened", branch: "feat/web", pr_id, pr_number: 4, task_id: s.ids.taskId, task_ids: [s.ids.taskId], dedupe_key: "pr", created_at: T0 + 5 } as any);
+      });
+      await approve(s.t);
+      await s.finish("completed");
+      expect([own, (await s.read()).task.status]).toEqual([own, status]);
     }
   });
 
