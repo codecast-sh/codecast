@@ -267,7 +267,10 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
       bu = { t: numberLabel(e.bu.type, n) };
     }
     if (bsz && bsz !== sz) bu.sz = bsz;
-    if (bc && bc !== color) bu.c = bc;
+    // A bullet with no color of its own follows the first run's, as it does in PowerPoint.
+    if (bc) {
+      if (bc !== color) bu.c = bc;
+    } else if (runs[0]?.c) bu.c = runs[0].c;
   }
   if (!(bu && e.bu && e.bu.k === "num")) {
     nums.count.length = Math.min(nums.count.length, level);
