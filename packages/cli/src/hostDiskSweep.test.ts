@@ -16,7 +16,7 @@ afterAll(() => {
   else process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = presetLockDir;
 });
 beforeEach(() => {
-  process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-lock-"));
+  process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = fs.mkdtempSync(path.join(presetLockDir ?? os.tmpdir(), "host-sweep-lock-"));
 });
 
 function world() {
