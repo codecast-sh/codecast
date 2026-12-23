@@ -14,6 +14,8 @@ export type MachineStop = {
   /** The problem the run stopped on; a run of none files the stop alone. */
   taskId?: string;
   projectPath?: string;
+  /** The stopped task's team, whose role the owner is. The folder alone names no team on a machine whose account never mapped it. */
+  teamId?: string;
   runUrl?: string;
 };
 
@@ -23,7 +25,7 @@ export const machineStopLabel = (flow: string, stopId: string): string => `machi
 /** Files (or comments on) the owner's task for this stop and blocks the problem on it; the task's id, or null when nothing was written (the lookup or the filing got no answer). */
 export async function fileMachineStop(call: Call, stop: MachineStop): Promise<string | null> {
   const label = machineStopLabel(stop.flow, stop.stopId);
-  const where = stop.projectPath ? { project_path: stop.projectPath } : {};
+  const where = { ...(stop.projectPath ? { project_path: stop.projectPath } : {}), ...(stop.teamId ? { workspace: "team", team_id: stop.teamId } : {}) };
   const said = `${stop.why}\n\n${stop.taskId ? `Stopped ${stop.taskId}.` : "The run is bound to no task."}${stop.runUrl ? ` Run: ${stop.runUrl}` : ""}`;
   const found = await call("/cli/work/list", { label, ...where });
   const rows: any[] | undefined = Array.isArray(found) ? found : found?.tasks;
