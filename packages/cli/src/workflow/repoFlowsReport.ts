@@ -64,25 +64,26 @@ const READ_ROUNDS = 12;
 
 /**
  * The flows the default branch holds, whatever this checkout stands on: what a workspace's pages show for the
- * repository, since a checkout left behind main reports its own old graph. Read from `ref` through git, with the
- * commit's time, by which the server keeps the newest of what a repository's machines report. Null when a read fails:
+ * repository, since a checkout left behind main reports its own old graph. Read at `commit` through git, with the
+ * time of the commit that last touched them, by which the server keeps the newest of what a repository's machines report. Null when a read fails:
  * half a flow is never reported.
  */
 export async function defaultBranchFlows(root: string, remote: string | null, commit: string): Promise<DefaultBranchFlowsReport | null> {
   const repository = repositoryKeyOfRemote(remote);
-  const at = Number(await gitOut(root, ["show", "-s", "--format=%ct", commit]));
   // The whole tree's paths, so a file that is not there is told from one git could not read.
   const tree = await gitRaw(root, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit]);
-  const position = Number(await gitOut(root, ["rev-list", "--count", commit]));
-  if (!repository || !at || !position || tree === null) return null;
+  if (!repository || tree === null) return null;
   const tracked = new Set(tree.split("\0").filter(Boolean));
   const relOf = (abs: string) => path.relative(root, abs).split(path.sep).join("/");
   const texts = new Map<string, string>();
   const wanted = new Set<string>();
+  // Every path the flows are read from, present or not, and the folders that decide which there are and their start.
+  const inputs = new Set([".codecast", ".github/workflows"]);
   const read: ReadFile = (abs) => {
     const rel = relOf(abs);
     // A flow the team published is read where this machine keeps it, outside the repository (parser.ts resolveFlowSource).
     if (rel.startsWith("../")) return fs.existsSync(abs) && fs.statSync(abs).isFile() ? fs.readFileSync(abs, "utf-8") : null;
+    inputs.add(rel);
     if (!tracked.has(rel)) return null;
     if (!texts.has(rel)) wanted.add(rel);
     return texts.get(rel) ?? null;
@@ -92,7 +93,10 @@ export async function defaultBranchFlows(root: string, remote: string | null, co
   // The parser reads synchronously: each pass names the files it lacks, git fetches them, and the next pass reads on.
   for (let round = 0; round < READ_ROUNDS; round++) {
     const flows = flowsOf(files, facts, read, read);
-    if (!wanted.size) return { root, repository, hash: hashOf({ repository, flows }), committed_at: at * 1000, position, flows };
+    if (!wanted.size) {
+      const at = await lastTouched(root, commit, [...inputs]);
+      return at && { root, repository, hash: hashOf({ repository, flows }), ...at, flows };
+    }
     const got = await Promise.all([...wanted].map(async (rel) => [rel, await gitRaw(root, ["show", `${commit}:${rel}`])] as const));
     wanted.clear();
     for (const [rel, text] of got) {
@@ -101,6 +105,17 @@ export async function defaultBranchFlows(root: string, remote: string | null, co
     }
   }
   return null;
+}
+
+/** The commit that last touched any of these paths, by its time (ms) and how many commits lead to it: the state the flows
+ *  are in. A revert is a touch, so it stands over the state it undid. Zeros when none ever did; null when a read fails. */
+async function lastTouched(root: string, commit: string, paths: string[]): Promise<{ committed_at: number; position: number } | null> {
+  const log = await gitRaw(root, ["--literal-pathspecs", "log", "-1", "--format=%H %ct", commit, "--", ...paths]);
+  if (log === null) return null;
+  const [sha, at] = log.trim().split(" ");
+  if (!sha) return { committed_at: 0, position: 0 };
+  const position = Number(await gitOut(root, ["rev-list", "--count", sha]));
+  return position ? { committed_at: Number(at) * 1000, position } : null;
 }
 
 /** A git read's whole output, or null when it failed. */
@@ -155,15 +170,17 @@ export async function reportDefaultBranchFlows(cwd: string, post: (report: Defau
   const commit = ref && (await gitOut(root!, ["rev-parse", `${ref}^{commit}`]));
   if (!root || !common || !commit) return "skipped";
   const file = path.join(cacheDir, `${hashOf(path.resolve(root, common))}.main`);
-  let mark: { commit?: string; hash?: string; sent?: number } = {};
+  let mark: { commit?: string; hash?: string; at?: number; sent?: number } = {};
   try { mark = JSON.parse(await fs.promises.readFile(file, "utf8")); } catch { /* never sent */ }
   const fresh = now - (mark.sent ?? 0) < RESEND_MS;
   if (fresh && mark.commit === commit) return "unchanged";
   const report = await defaultBranchFlows(root, await gitOut(root, ["remote", "get-url", "origin"]), commit);
   if (!report) return "skipped";
-  const same = fresh && mark.hash === report.hash;
+  // The same flows after a change and its revert are a newer state, which the server must hear of: a machine still
+  // on the change would otherwise put it back.
+  const same = fresh && mark.hash === report.hash && mark.at === report.committed_at;
   if (!same && !(await post(report))) return "skipped";
   await fs.promises.mkdir(cacheDir, { recursive: true });
-  await writeFileAtomicAsync(file, JSON.stringify({ commit, hash: report.hash, sent: same ? mark.sent : now }));
+  await writeFileAtomicAsync(file, JSON.stringify({ commit, hash: report.hash, at: report.committed_at, sent: same ? mark.sent : now }));
   return same ? "unchanged" : "sent";
 }
