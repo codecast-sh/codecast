@@ -133,7 +133,8 @@ import { defaultRemote, knownValuesInPush, pushWipSnapshot, restoreWipSnapshot }
 import { reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js";
 import { createTurnSnapshot, snapshotToPush, type TurnSnapshot } from "./treeSnapshot.js";
 import { hashPath } from "./hash.js";
-import { GIT_PLANE_REPORT_CAP, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
+import { repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
+import { GitPlaneReporter } from "./gitPlaneReport.js";
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
 import { recordWorkspaceSession } from "./workspace/contract.js";
 import { answerLocalRead, buildRepoMirror, mayAnswerLocalRead, refsFingerprint, repositoryKeyFor, shouldSendDecline, type LocalReadRequest } from "./repoMirror.js";
@@ -22362,17 +22363,20 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
 // without a daemon restart — the m1 failure mode (2026-08-02) where a dead
 // bundle origin silently retired every session's snapshot pushes.
 
-/** Latest sweep result, capped, for the next heartbeat to report. */
+/** Latest sweep result, for the next heartbeat to report (gitPlaneReport.ts); undefined until the first sweep. */
 let latestGitPlane: RepoPlaneState[] | undefined;
+const gitPlaneReporter = new GitPlaneReporter();
 
 function gitPlaneHeartbeatPayload(): RepoPlaneState[] | undefined {
-  return latestGitPlane?.slice(0, GIT_PLANE_REPORT_CAP);
+  // A folder whose sessions never sync does not have its repository named either.
+  const config = activeConfig;
+  const folders = config ? projectRootsHeartbeatFields().local_project_roots?.filter((f) => !transcriptScopeRefusal(f, config)) : undefined;
+  return gitPlaneReporter.next(latestGitPlane, folders, currentHeartbeatSessions().length > 0);
 }
 
 async function sweepGitPlaneFleet(sessionIds: string[]): Promise<void> {
   if (!sessionIds.length || !syncServiceRef) return;
   const targets = collectGitSweepTargets(sessionIds);
-  if (!targets.length) return;
 
   // Group by repo TOPLEVEL (not cwd): several checkout cwds — worktrees,
   // subdirectory sessions — can share one repo whose origin is the shared fact.
@@ -22385,7 +22389,10 @@ async function sweepGitPlaneFleet(sessionIds: string[]): Promise<void> {
     group.cwds.add(t.cwd);
     byRoot.set(root, group);
   }
-  if (!byRoot.size) return;
+  if (!byRoot.size) {
+    latestGitPlane ??= []; // swept: no live session is in a repository
+    return;
+  }
 
   const states = await sweepGitPlane(
     [...byRoot.entries()].map(([root, g]) => ({ root, conversationIds: g.conversationIds })),

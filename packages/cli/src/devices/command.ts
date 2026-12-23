@@ -20,6 +20,7 @@ import {
   machineOutOfService,
   snippetBySlug,
   type AgentToolSetupStatus,
+  checkoutMeasured,
 } from "@codecast/shared/contracts";
 import { commandGroup } from "../commandGroupLookup.js";
 import { fmt, icons } from "../colors.js";
@@ -239,7 +240,7 @@ export function registerDevicesCommand(program: Command): void {
       }
       if (d.pending_sync_count) row("sync", fmt.warning(`${d.pending_sync_count} pending`));
       if (d.loop_freeze_1h_ms) row("freezes", `${Math.round(d.loop_freeze_1h_ms / 1000)}s in the last hour${d.loop_freeze_top ? ` (${d.loop_freeze_top})` : ""}`);
-      for (const g of d.git_plane ?? []) {
+      for (const g of (d.git_plane ?? []).filter(checkoutMeasured)) {
         const state = g.needs_access ? fmt.warning("needs access") : !g.origin_ok ? fmt.error("no usable origin") : g.fetch_ok === false ? fmt.error("fetch failing") : fmt.success("ok");
         row("repo", `${g.root}  ${g.branch ?? ""} ${state}`);
       }
