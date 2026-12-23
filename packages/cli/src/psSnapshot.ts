@@ -26,7 +26,7 @@ export async function nativePsLines(args: string[]): Promise<string[] | undefine
   const lines: string[] = [];
   for (let i = 0; i < procs.length; i++) {
     if (i && i % ROWS_PER_BATCH === 0) await yieldScanBatch();
-    lines.push(...row(procs[i]).split("\n"));
+    lines.push(row(procs[i]));
   }
   return lines;
 }
