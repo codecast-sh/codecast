@@ -1,4 +1,4 @@
-import { isClosedSession } from "@codecast/shared/contracts";
+import { isClosedSession, openDialogOf } from "@codecast/shared/contracts";
 import { internalMutation } from "./functions";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
@@ -131,6 +131,7 @@ export async function performTellParent(
       told.push({ worker: c, why: "not_started", refused });
       continue;
     }
+    if (openDialogOf(c)) continue;
     const status = c === worker ? session : await statusOf(ctx, c._id);
     const why = workerSettleWhy(c, status?.agent_status, now);
     if (!why) continue;

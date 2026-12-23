@@ -5,7 +5,7 @@ import { captureError } from "../lib/analytics";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { useInboxStore, InboxSession, classifySession, claimsViewer, isSub, isConvexId } from "../store/inboxStore";
 import { agentStatusAt } from "../lib/liveness";
-import { WORKING_SET_RECENCY_MS, agentAnswersRow } from "@codecast/shared/contracts";
+import { WORKING_SET_RECENCY_MS, agentAnswersRow, openDialogOf } from "@codecast/shared/contracts";
 import { livenessMapOf } from "@codecast/shared/contracts/inboxSplit";
 import { startWarmLoop } from "./inboxWarm";
 import { toast } from "sonner";
@@ -127,6 +127,14 @@ export function shouldPlayWaitingSound(
   let play = false;
   const keys: string[] = [];
   const nextWaiting = new Map<string, boolean>();
+  // A terminal dialog chimes once per machine while a session that already
+  // rang still shows it, as the server's push does (convex lib/terminalDialog).
+  const rungDialogs = new Set<string>();
+  for (const s of sessions) {
+    const dialog = openDialogOf(s);
+    const key = dialog && currentWaitingKey(s, queued);
+    if (dialog && key && notifiedKeys.get(s._id.toString()) === key) rungDialogs.add(dialog.key);
+  }
 
   for (const session of sessions) {
     // `continue` for a triaged row rather than a falsy key on purpose: leaving
@@ -146,6 +154,9 @@ export function shouldPlayWaitingSound(
     }
 
     if (lastKey !== key) {
+      const dialog = openDialogOf(session);
+      if (dialog && rungDialogs.has(dialog.key)) { notifiedKeys.set(id, key); continue; }
+      if (dialog) rungDialogs.add(dialog.key);
       play = true;
       keys.push(key);
       notifiedKeys.set(id, key);

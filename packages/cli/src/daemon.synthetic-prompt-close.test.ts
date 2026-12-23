@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { keepSyntheticPrompts, LedgerMap } from "./syntheticPromptLedger.js";
 import {
   closeSyntheticPrompt,
   nextSyntheticPromptUuid,
+  retireGonePrompt,
   syntheticPromptTestSeam,
 } from "./daemon.js";
 
@@ -85,5 +90,51 @@ describe("nextSyntheticPromptUuid", () => {
     expect(nextSyntheticPromptUuid(UUID)).toBe(`${UUID}-r1`);
     syntheticPromptTestSeam.closedSyntheticPrompts.set(UUID, 2);
     expect(nextSyntheticPromptUuid(UUID)).toBe(`${UUID}-r2`);
+  });
+});
+
+describe("a card its daemon did not live to close", () => {
+  const { lastEmittedSyntheticPrompt, closedSyntheticPrompts } = syntheticPromptTestSeam;
+
+  test("is closed once its menu has been off the screen for 90 s, and only once", async () => {
+    lastEmittedSyntheticPrompt.set(SID, UUID);
+    const calls: Added[] = [];
+    await retireGonePrompt(SID, CONV, stubSync(calls), 1_000);
+    await retireGonePrompt(SID, CONV, stubSync(calls), 60_000);
+    expect(calls).toEqual([]);
+    await retireGonePrompt(SID, CONV, stubSync(calls), 92_000);
+    await retireGonePrompt(SID, CONV, stubSync(calls), 300_000);
+    expect(calls.map((c) => c.messages[0].messageUuid)).toEqual([`${UUID}-closed`]);
+  });
+
+  test("a close the server never got is tried again under the same id", async () => {
+    lastEmittedSyntheticPrompt.set(SID, UUID);
+    await closeSyntheticPrompt(SID, CONV, { addMessages: async () => { throw new Error("offline"); } } as any, "Closed in the terminal");
+    expect(lastEmittedSyntheticPrompt.get(SID)).toBe(UUID);
+    expect(closedSyntheticPrompts.has(UUID)).toBe(false);
+  });
+
+  test("open cards and close counts survive a restart; a broken file starts empty", () => {
+    const dir = mkdtempSync(join(tmpdir(), "prompts-"));
+    try {
+      const file = join(dir, "kept.json");
+      const boot = () => {
+        const open = new LedgerMap<string>(), closed = new LedgerMap<number>();
+        keepSyntheticPrompts(file, open, closed, () => {});
+        return { open, closed };
+      };
+      const first = boot();
+      first.open.set(SID, UUID);
+      first.open.set("other", "x");
+      first.open.delete("other");
+      first.closed.set(UUID, 2);
+      const second = boot();
+      expect([...second.open]).toEqual([[SID, UUID]]);
+      expect([...second.closed]).toEqual([[UUID, 2]]);
+      writeFileSync(file, "{");
+      expect(boot().open.size).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
