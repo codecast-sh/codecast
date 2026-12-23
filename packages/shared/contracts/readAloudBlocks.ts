@@ -89,14 +89,16 @@ export type MachineScan = { text: string; head: boolean; tail: boolean };
 
 /**
  * The index of the last CLOSER_MARK in `line` that is a real closer, or -1.
- * A mark is a mention only when it stands alone in its own inline code span, and
- * every check of that must agree: a run of backticks that opens a span (an even
- * number of runs before it in the paragraph: `ticksBefore` is how many the lines
- * above it hold, and the runs of the line pair up from its start, each with the
- * next of its length), then only marks and spaces, then a run of the same
- * length, and no word character glued to the outside of either run (`x`</think>`y`
- * is a closer between two spans, and a stray backtick in "don`t" moves every
- * pairing after it). Any other mark is real. One linear pass over the line.
+ * A mark is a mention only when it stands alone in its own inline code span of one
+ * or two backticks (a run of three or more is a fence's, and the reasoning before
+ * it cannot be told from code), and every check of that must agree: a run of
+ * backticks that opens a span (an even number of runs before it in the paragraph:
+ * `ticksBefore` is how many the lines above it hold, and the runs of the line pair
+ * up from its start, each with the next of its length), then only marks and
+ * spaces, then a run of the same length, and no word character glued to the
+ * outside of either run (`x`</think>`y` is a closer between two spans, and a
+ * stray backtick in "don`t" moves every pairing after it). Any other mark is
+ * real. One linear pass over the line.
  */
 /** A plural "s" right after a span (`</think>`s) is no word glued on. */
 const PLURAL = /^s(?!\w)/;
@@ -145,7 +147,7 @@ export function lastRealMark(line: string, ticksBefore = 0): number {
     const alone = left >= 0 && right >= 0 && runs[left]![1] - runs[left]![0] === runs[right]![1] - runs[right]![0];
     const glued = alone && (/\w/.test(line[runs[left]![0] - 1] ?? "") || /\w/.test(line[runs[right]![1]] ?? "") && !PLURAL.test(line.slice(runs[right]![1], runs[right]![1] + 2)));
     // The runs of the paragraph before the left one are even, and it opens a span: the runs of a line pair up from its start.
-    if (!alone || glued || (ticksBefore + left) % 2 !== 0 || !opens[left]) last = line.lastIndexOf(CLOSER_MARK, b - 1);
+    if (!alone || runs[left]![1] - runs[left]![0] >= 3 || glued || (ticksBefore + left) % 2 !== 0 || !opens[left]) last = line.lastIndexOf(CLOSER_MARK, b - 1);
     at = b;
   }
   return last;
