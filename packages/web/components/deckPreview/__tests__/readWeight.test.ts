@@ -5,9 +5,9 @@
 import { describe, expect, test } from "bun:test";
 import { DECK_MAX_DRAWN, DECK_MAX_LAYER_UNITS, DECK_MAX_ROW_UNITS, DECK_MAX_SHAPE_UNITS } from "../limits";
 import { parseDeckPreview } from "../parse";
-import type { Shape } from "../model";
+import type { Para, Shape } from "../model";
 import { Spend } from "../spend";
-import { PIECE, cellWeight, drawnWeight, layerWeight, paraWeight, rowWeight, shapeWeight, slideWeight, textUnits } from "../weight";
+import { PIECE, Units, cellWeight, drawnWeight, layerWeight, paraWeight, rowWeight, shapeWeight, slideWeight, textUnits } from "../weight";
 import { deckOf, layoutOf, masterOf, para, run, sp, table, tc, title, tr } from "./deckFixture";
 
 const read = async (shapes: string | string[], extra: Partial<Parameters<typeof deckOf>[0]> = {}) => parseDeckPreview(deckOf({ slides: Array.isArray(shapes) ? shapes : [shapes], ...extra }), "a.pptx");
@@ -125,5 +125,52 @@ describe("what a slide shows of its layers is spent by weight", () => {
     expect(spend.show(10)).toBe(true);
     expect(spend.show(1)).toBe(false);
     expect(spend.exhausted).toBe(true);
+  });
+});
+
+describe("what is left of a cap", () => {
+  const one = { runs: [{ t: "x" }] } as unknown as Para;
+
+  test("a paragraph fits while its frame, its runs and its text stay within the cap, and exactly at it", () => {
+    const u = new Units(10);
+    u.used = 6;
+    // 3 for the paragraph, 1 run, no text: 6 + 4 = 10.
+    expect(u.fits(1, 0, 0)).toBe(true);
+    u.used = 7;
+    expect(u.fits(1, 0, 0)).toBe(false);
+    expect(u.full).toBe(true);
+    u.used = 0;
+    expect(u.full).toBe(false);
+  });
+
+  test("the room left for characters is what the cap leaves after the paragraph's frame, its runs and its line breaks, and -1 when not even the run fits", () => {
+    const u = new Units(10);
+    // 10 - 3 - 1 run - 2 lines = 4 units of text: 400 characters.
+    expect(u.roomFor(1, 0, 2)).toBe(400);
+    expect(u.roomFor(1, 150, 2)).toBe(250);
+    u.used = 8;
+    expect(u.roomFor(1, 0, 0)).toBe(-1);
+    u.used = 6;
+    expect(u.roomFor(1, 0, 0)).toBe(0);
+  });
+
+  test("a paragraph taken is spent at its weight", () => {
+    const u = new Units(100);
+    u.take(one);
+    expect(u.used).toBe(paraWeight(one));
+    expect(u.used).toBe(5);
+  });
+});
+
+describe("what a slide weighs", () => {
+  test("its own shapes and, for each layer it shows, what that layer's shapes weigh", async () => {
+    const d = await read(heavy(2, 2, 10), { master: masterOf(heavy(3, 2, 10)), layout: layoutOf(heavy(1, 2, 10)) });
+    const slide = d.slides[0];
+    expect(slide.layers.length).toBeGreaterThan(0);
+    const own = slide.shapes.reduce((n, s) => n + drawnWeight(s), 0);
+    const layers = slide.layers.reduce((n, l) => n + layerWeight(d.layers[l]), 0);
+    expect(layers).toBeGreaterThan(0);
+    expect(slideWeight(slide, d.layers)).toBe(own + layers);
+    expect(own).toBeGreaterThan(0);
   });
 });

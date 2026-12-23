@@ -20,7 +20,7 @@ const spec = (base: string, ...ops: Array<[string, number]>): ColorSpec => ({ ba
 const levels = (lvl: Lvl): Style => Array.from({ length: 9 }, () => ({ ...lvl }));
 
 /** Reads the `a:tbl` the scanner has just opened, drawn in `box`. */
-export function readTable(sc: Scanner, env: TextEnv, box: Box): Shape | undefined {
+export function readTable(sc: Scanner, env: Omit<TextEnv, "units">, box: Box): Shape | undefined {
   const { spend } = env;
   let first = false;
   let band = false;
@@ -62,7 +62,7 @@ export function readTable(sc: Scanner, env: TextEnv, box: Box): Shape | undefine
 
 type Look = { first: boolean; band: boolean; styleId: string };
 
-function readRow(sc: Scanner, env: TextEnv, index: number, ncols: number, open: Array<Cell | undefined>, look: Look): Row {
+function readRow(sc: Scanner, env: Omit<TextEnv, "units">, index: number, ncols: number, open: Array<Cell | undefined>, look: Look): Row {
   const { spend, pal } = env;
   const row: Row = { h: intAttr(sc.attr("h"), 0, 100_000_000, ROW_EMU)!, cells: [] };
   const plain = look.styleId === NO_GRID || look.styleId === GRID;

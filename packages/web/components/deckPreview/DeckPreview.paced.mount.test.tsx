@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, setDefaultTim
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import type { DeckPreviewData } from "./model";
 import { parseDeckPreview } from "./parse";
-import { deckOf, para, run, sp, table, tc, tr } from "./__tests__/deckFixture";
+import { deckOf, masterOf, para, run, sp, table, tc, tr } from "./__tests__/deckFixture";
 import { NEAR_UNITS, planOf } from "./slidePieces";
 import { PIECE, rowWeight, shapeWeight } from "./weight";
 
@@ -262,4 +262,168 @@ test("when the view comes to rest the slides drawn are chosen again for where it
   await settle();
   expect(drawnSlides()).toEqual([0, 1, 2]);
   expect(sectionOf(0).textContent).toContain("b0m0x");
+});
+
+/** A layout of the near slides: where each one is, as the page would measure it, against a view from 0 to 300. */
+function place(rects: (i: number) => [number, number]) {
+  const scroll = document.querySelector(".deck-preview-scroll")!;
+  (scroll as any).getBoundingClientRect = () => ({ top: 0, bottom: 300, left: 0, right: 100, width: 100, height: 300 });
+  sections().forEach((el, i) => {
+    const [top, bottom] = rects(i);
+    (el as any).getBoundingClientRect = () => ({ top, bottom, left: 0, right: 100, width: 100, height: bottom - top });
+  });
+}
+const manySlides = (n: number) => parseDeckPreview(deckOf({ slides: Array.from({ length: n }, (_, s) => Array.from({ length: 40 }, (_, i) => lines(i, `s${s}m`)).join("")) }), "many.pptx");
+const drawnSlides = () => sections().flatMap((s, i) => (s.querySelector(".dk-sh") ? [i] : []));
+const allNear = (observers: ReturnType<typeof fakeObserver>) => act(() => observers[observers.length - 1].cb(sections().map((target) => ({ target, isIntersecting: true }))));
+
+test("of the slides near the view the drawn ones are those in the view first, then the nearest to its middle", async () => {
+  data = await manySlides(40);
+  const observers = fakeObserver();
+  mount(card());
+  // Slide 3 is taller than the view and spans it (its middle is far from the view's), slides 30 to 39 lie just below it, close to its middle.
+  place((i) => (i === 3 ? [-1500, 350] : i >= 30 && i < 40 ? [400 + (i - 30) * 10, 450 + (i - 30) * 10] : [100_000 + i, 100_050 + i]));
+  allNear(observers);
+  await settle();
+  expect(drawnSlides()).toContain(3);
+  expect(drawnSlides()).not.toContain(39);
+  // Slides in the view: the ones nearest its middle, whatever their order in the deck.
+  place((i) => (i >= 10 && i < 20 ? [(i - 10) * 28, (i - 10) * 28 + 20] : [100_000 + i, 100_050 + i]));
+  allNear(observers);
+  act(() => void document.querySelector(".deck-preview-scroll")!.dispatchEvent(new window.Event("scroll")));
+  await act(async () => void (await new Promise((r) => setTimeout(r, 250))));
+  await settle();
+  const K = Math.floor(NEAR_UNITS / planOf(data.slides[0], data.layers).pieces.reduce((n, p) => n + p.weight, 0));
+  expect(drawnSlides()).toEqual([15, 14, 16, 13, 17, 12, 18, 11].slice(0, K).sort((a, b) => a - b));
+});
+
+test("a slide that leaves is taken off the page, and one that comes back is drawn again from its outline a piece at a time", async () => {
+  data = await manySlides(2);
+  const observers = fakeObserver();
+  mount(card());
+  const tell = (on: boolean) => act(() => observers[0].cb([{ target: sectionOf(0), isIntersecting: on }]));
+  tell(true);
+  await settle();
+  expect(sectionOf(0).querySelectorAll(".dk-sh")).toHaveLength(40);
+  tell(false);
+  await settle();
+  expect(sectionOf(0).querySelectorAll(".dk-sh")).toHaveLength(0);
+  expect(sectionOf(0).querySelector(".dk-outline")).not.toBeNull();
+  tell(true);
+  // Back near: nothing of it in the render that made it near, and then a piece at a time.
+  expect(sectionOf(0).querySelectorAll(".dk-sh")).toHaveLength(0);
+  const log = commits(() => sectionOf(0).querySelectorAll(".dk-sh").length);
+  await settle();
+  log.stop();
+  expect(sectionOf(0).querySelectorAll(".dk-sh")).toHaveLength(40);
+  expect(log.seen.length).toBeGreaterThan(3);
+});
+
+test("the title of a slide is on the page once while the rest of it comes in", async () => {
+  const head = sp({ name: "Title", ph: 'type="title"', paras: para(run("TheTitle")) });
+  data = await parseDeckPreview(deckOf({ slides: [head + Array.from({ length: 60 }, (_, i) => lines(i)).join("")] }), "titled.pptx");
+  fakeObserver();
+  const bad: string[] = [];
+  const log = commits(() => sectionOf(0)?.querySelectorAll(".dk-sh").length ?? 0, () => {
+    const n = occurrences(sectionOf(0)?.textContent ?? "", "TheTitle");
+    if (n !== 1) bad.push(`${n} times with ${sectionOf(0)?.querySelectorAll(".dk-sh").length} drawn`);
+  });
+  mount(card());
+  await settle();
+  log.stop();
+  expect(log.seen.length).toBeGreaterThan(3);
+  expect(bad).toEqual([]);
+});
+
+test("a slide's own shapes are told from those of its layers: the words of a shape not yet on the page are in the outline once", async () => {
+  const layer = Array.from({ length: 5 }, (_, i) => lines(i, "layer")).join("");
+  data = await parseDeckPreview(deckOf({ slides: [Array.from({ length: 30 }, (_, i) => lines(i, "own")).join("")], master: masterOf(layer) }), "layers.pptx");
+  expect(data.slides[0].layers.length).toBeGreaterThan(0);
+  fakeObserver();
+  const bad: string[] = [];
+  const log = commits(() => sectionOf(0)?.querySelectorAll(".dk-sh").length ?? 0, () => {
+    const text = sectionOf(0)?.textContent ?? "";
+    for (let i = 0; i < 30; i++) if (occurrences(text, `own${i}x`) !== 1) bad.push(`own${i}x ${occurrences(text, `own${i}x`)} times with ${sectionOf(0).querySelectorAll(".dk-sh").length} drawn`);
+  });
+  mount(card());
+  await settle();
+  log.stop();
+  expect(log.seen.length).toBeGreaterThan(3);
+  expect(bad).toEqual([]);
+  expect(sectionOf(0).querySelectorAll(".dk-sh")).toHaveLength(35);
+});
+
+test("the observer watches a screen and a half beyond the scroll area, not the window", async () => {
+  data = await manySlides(3);
+  const observers = fakeObserver();
+  mount(card());
+  expect(observers[0].options.rootMargin).toBe("150% 0px");
+  expect(observers[0].options.root).toBe(document.querySelector(".deck-preview-scroll"));
+});
+
+test("a long deck is put on the page in pieces, and no more than a piece of slides at once", async () => {
+  data = await parseDeckPreview(deckOf({ slides: Array.from({ length: 450 }, (_, i) => sp({ box: [0, 0, 100, 100], paras: para(run(`n${i}`)) })) }), "long.pptx");
+  fakeObserver();
+  const log = commits(() => sections().length);
+  mount(card());
+  expect(sections()).toHaveLength(100);
+  await settle();
+  log.stop();
+  expect(sections()).toHaveLength(450);
+  const adds = log.seen.map((n, i) => n - (log.seen[i - 1] ?? 0)).filter((n) => n > 0);
+  expect(Math.max(...adds)).toBeLessThanOrEqual(200);
+  expect(adds.length).toBeGreaterThanOrEqual(2);
+});
+
+test("when the view is still it is chosen again once, after the last scroll; and the card lets go of the scroll area when it closes", async () => {
+  data = await manySlides(10);
+  const observers = fakeObserver();
+  const delays = new Map<unknown, number>();
+  const realSet = globalThis.setTimeout;
+  const realClear = globalThis.clearTimeout;
+  (globalThis as any).setTimeout = (f: any, ms?: number, ...rest: any[]) => {
+    const id = realSet(f, ms, ...rest);
+    if (ms === 120) delays.set(id, 120);
+    return id;
+  };
+  (globalThis as any).clearTimeout = (id: any) => {
+    delays.delete(id);
+    return realClear(id);
+  };
+  try {
+    mount(card());
+    allNear(observers);
+    const scroll = document.querySelector(".deck-preview-scroll")!;
+    const scrolled = () => act(() => void scroll.dispatchEvent(new window.Event("scroll")));
+    scrolled();
+    scrolled();
+    scrolled();
+    // Three scrolls wait on one timer: each takes the one before it out.
+    expect(delays.size).toBe(1);
+    act(() => root!.unmount());
+    root = null;
+    expect(delays.size).toBe(0);
+    // And the card no longer listens.
+    scroll.dispatchEvent(new window.Event("scroll"));
+    expect(delays.size).toBe(0);
+  } finally {
+    globalThis.setTimeout = realSet;
+    globalThis.clearTimeout = realClear;
+  }
+});
+
+test("another deck in the card forgets the slides that were near: one with fewer slides is read without trouble", async () => {
+  data = await manySlides(30);
+  const observers = fakeObserver();
+  mount(card());
+  allNear(observers);
+  await settle();
+  data = await manySlides(3);
+  act(() => root!.render(card()));
+  await settle();
+  // The page tells which of the new deck's slides are near: the old ones, which are not there any more, must not be asked for.
+  act(() => observers[observers.length - 1].cb([{ target: sectionOf(1), isIntersecting: true }]));
+  await settle();
+  expect(sections()).toHaveLength(3);
+  expect(drawnSlides()).toContain(1);
 });
