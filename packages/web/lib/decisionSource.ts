@@ -32,12 +32,7 @@ export function useDecisionFlowPlace(decision: SourceDecision): DecisionFlowPlac
   }, [run, graph, decision._id, decision.gate_node_id, decision.status]);
 }
 
-/** "Ship, Revise or Dropped". */
-const orWords = (xs: string[]) => (xs.length <= 1 ? xs[0] ?? "" : `${xs.slice(0, -1).join(", ")} or ${xs[xs.length - 1]}`);
-
-/** What follows the step, in a few words. `picks`: the answer chooses between them; else it is the one station after. */
-export function stepNext(p: FlowPlace): { picks: boolean; words: string } | null {
-  if (!p.next.length) return null;
-  const more = p.next.length > 4 ? ` (+${p.next.length - 4})` : "";
-  return { picks: p.state === "waiting" && p.next.length > 1, words: `${orWords(p.next.slice(0, 4))}${more}` };
+/** Whether what follows the step (`place.next`) is the answer's to pick, or the one station after it; null when nothing follows. */
+export function stepNext(p: FlowPlace): { picks: boolean } | null {
+  return p.next.length ? { picks: p.state === "waiting" && p.next.length > 1 } : null;
 }

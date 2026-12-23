@@ -7,8 +7,8 @@ import { anyApi } from "convex/server";
 import schema from "./schema";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
-import { recRoomKey } from "@codecast/shared/contracts";
-import { originSteps } from "@codecast/shared/contracts/decisionOrigin";
+import { formatDecisionAnswer, recRoomKey } from "@codecast/shared/contracts";
+import { originGap, originSteps } from "@codecast/shared/contracts/decisionOrigin";
 
 setDefaultTimeout(60_000);
 
@@ -123,7 +123,11 @@ test("with no person's words, the task's body is the source only for a viewer th
   expect([root, worker].length).toBe(2);
   const { bob, as } = await withBob(t, id);
   expect(((await as(ana)) as any).origin.raw).toMatchObject({ kind: "task", text: "The body as filed" });
-  expect(((await as(bob)) as any).origin.raw).toBeNull();
+  const his = ((await as(bob)) as any).origin;
+  expect(his.raw).toBeNull();
+  // That a person filed it is no secret; who did is the task's to tell.
+  expect(his.hops.find((h: any) => h.kind === "task")).toMatchObject({ by_person: true });
+  expect(JSON.stringify(his)).not.toContain("Ana");
 });
 
 test("cards from several workers under one lead each name the lead's words", async () => {
@@ -177,6 +181,7 @@ async function originsOf(cards: number[], build: (ctx: any, ana: any, session: (
 const program = (ctx: any, conversation_id: any, content: string, timestamp: number, extra: Record<string, unknown> = {}) =>
   ctx.db.insert("messages", { conversation_id, role: "user", content, timestamp, nav_prompt: true, client_id: "q1", ...extra });
 const startOf = async (ctx: any, id: any): Promise<number> => (await ctx.db.get(id))._creationTime;
+const gapOf = (o: any) => originGap(o, originSteps(o));
 const launched = (o: any) => o.hops.map((h: any) => h.launched);
 
 test("words typed after the card never become its source", async () => {
@@ -308,8 +313,10 @@ async function agentFiled(pick?: string, description: string | undefined = "The 
 
 test("a task an agent filed is the agent's, never credited to the account it ran on", async () => {
   const { o, path } = await agentFiled();
-  expect(o.raw).toMatchObject({ kind: "task", text: "The sweep's write-up.", by_agent: true });
-  expect(o.raw.by_name).toBeUndefined();
+  expect(o.raw).toMatchObject({ kind: "task", text: "The sweep's write-up." });
+  const filed = o.hops.find((h: any) => h.kind === "task");
+  expect(filed.by_agent).toBe(true);
+  expect(filed.by_name).toBeUndefined();
   expect(originSteps(o).find((s) => s.lead)).toMatchObject({ kind: "task", agent: true, ref: "ct-1" });
   expect(path).toEqual(["Nightly sweep", "ct-1", "Slow index"]);
 });
@@ -366,14 +373,15 @@ test("a task filed from no session: the words that picked it up, never older one
 
 test("a synced issue is its tracker's, and a templated or copied task is the person's; neither is an agent's", async () => {
   const external = { provider: "linear", id: "x", identifier: "ENG-12", url: "https://linear.app/x", remote_updated_at: 1, synced_at: 1 };
-  const synced = (await pickedUp("import", { typed: false, external })).o, issue = synced.raw;
-  expect(issue).toMatchObject({ kind: "task", text: "The index is slow.", tracker: { name: "Linear", ref: "ENG-12" } });
+  const synced = (await pickedUp("import", { typed: false, external })).o, issue = synced.hops.find((h: any) => h.kind === "task");
+  expect(synced.raw).toMatchObject({ kind: "task", text: "The index is slow." });
+  expect(issue.tracker).toEqual({ name: "Linear", ref: "ENG-12" });
   expect(issue.by_agent).toBeUndefined();
   expect(originSteps(synced).find((s) => s.lead)).toMatchObject({ by: "Linear ENG-12" });
   for (const source of ["template", "fork"]) {
-    const raw = (await pickedUp(source, { typed: false })).o.raw;
-    expect(raw).toMatchObject({ by_name: "Ana" });
-    expect(raw.by_agent).toBeUndefined();
+    const task = (await pickedUp(source, { typed: false })).o.hops.find((h: any) => h.kind === "task");
+    expect(task).toMatchObject({ by_person: true, by_name: "Ana" });
+    expect(task.by_agent).toBeUndefined();
   }
 });
 
@@ -405,8 +413,62 @@ test("in a lead an agent runs, a person's words count only when they opened the 
   };
   const [woken] = await originsOf([5_000], chain(true));
   expect(woken.raw).toBeNull();
+  expect(woken.set_aside).toBe(true);
+  expect(gapOf(woken)).toBe("It came out of a session working on several requests");
   expect(woken.exhausted).toBeUndefined();
   expect(originSteps(woken).find((s) => s.lead)).toMatchObject({ kind: "brief", by: "Desk lead", title: "Fee card", text: "Fix the fee card." });
   const [asked] = await originsOf([5_000], chain(false));
   expect(asked.raw?.text).toBe("These cards belong with Cam.");
+  // Her message opened the lead, so it is her words there and never also a brief an agent gave.
+  expect(originSteps(asked).map((s) => s.kind)).toEqual(["message", "brief"]);
+});
+
+test("a person's own answer and a bare continue carry their ask on, whether the role asks the card or a worker it spawned", async () => {
+  const ASK = "Make the annual plan 20% off and ask me before it ships.";
+  const role = (worker: boolean) => async (ctx: any, ana: any, session: any) => {
+    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Role", prompt: "Check your area", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
+    const lead = await session("Pricing role", { agent_task_id: trigger }), t0 = await startOf(ctx, lead);
+    await program(ctx, lead, "You are the pricing role.", t0 - 10);
+    await says(ctx, ana, lead, ASK, t0 + 1);
+    await says(ctx, ana, lead, formatDecisionAnswer({ id: "k1", question: "Start now?", answer: "Go" }), t0 + 2, { text: "Go", decision: { question: "Start now?", picked: true } });
+    await program(ctx, lead, "continue", t0 + 3);
+    await says(ctx, ana, lead, "go ahead", t0 + 4);
+    if (!worker) return lead;
+    await new Promise((r) => setTimeout(r, 20));
+    const w = await session("Copy", { spawned_by_conversation_id: lead });
+    await program(ctx, w, "Change the copy.", (await startOf(ctx, w)) + 1);
+    return w;
+  };
+  for (const worker of [false, true]) {
+    const [o] = await originsOf([5_000], role(worker));
+    expect(o.raw).toMatchObject({ kind: "message", text: ASK, by_name: "Ana" });
+    expect(o.set_aside).toBeUndefined();
+    expect(gapOf(o)).toBeNull();
+  }
+});
+
+test("a nudge is the source only when the person said nothing else", async () => {
+  const [o] = await originsOf([5_000], async (ctx, ana, session) => {
+    const c = await session("One");
+    await says(ctx, ana, c, "go ahead", (await startOf(ctx, c)) + 1_000);
+    return c;
+  });
+  expect(o.raw?.text).toBe("go ahead");
+});
+
+test("a task a person filed with only a title names them, asked by a flow's station or a trigger's worker", async () => {
+  const { t, ana } = await seed();
+  await t.run(async (ctx: any) => {
+    const { decisionOrigin } = await import("./lib/decisionOrigin");
+    const task = await ctx.db.insert("tasks", { user_id: ana, title: "Make annual 20% off", short_id: "ct-1", status: "open", source: "human", created_at: 1, updated_at: 1, workspace: `user:${String(ana)}` } as any);
+    const run = await ctx.db.insert("workflow_runs", { user_id: ana, status: "running", node_statuses: [], created_at: 1, updated_at: 1 } as any);
+    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Sweep", prompt: "Pick up a task", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
+    for (const [i, link] of [{ workflow_run_id: run }, { agent_task_id: trigger }].entries()) {
+      const asker = await ctx.db.insert("conversations", conv(ana, `sess-t${i}`, "Worker", 1, link) as any), t0 = await startOf(ctx, asker);
+      await program(ctx, asker, "Pick up the next task.", t0 + 1);
+      const o: any = await decisionOrigin(ctx, { task_id: task, conversation_id: asker, created_at: t0 + 5_000 }, ana);
+      expect(originSteps(o).find((s) => s.lead)).toMatchObject({ kind: "task", by: "Ana", person: true, title: "Make annual 20% off" });
+      expect(gapOf(o)).toBeNull();
+    }
+  });
 });

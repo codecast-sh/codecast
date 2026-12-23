@@ -16,11 +16,11 @@ describe("originSteps", () => {
   });
   test("with no person's words the first brief leads, over a task body an agent wrote", () => {
     const task = { kind: "task" as const, short_id: "ct-1", title: "T" };
-    const o: DecisionOrigin = { raw: { kind: "task", text: "body", by_agent: true, at: 3, task_short_id: "ct-1" }, hops: [session("a", "Lead"), session("b", "Worker", brief("Go")), task] };
+    const o: DecisionOrigin = { raw: { kind: "task", text: "body", at: 3, task_short_id: "ct-1" }, hops: [session("a", "Lead"), session("b", "Worker", brief("Go")), { ...task, by_agent: true }] };
     expect(read(o)).toEqual(["session:>Lead", "*brief:Lead>Worker", "task:>T"]);
   });
   test("a person's own task leads over a brief", () => {
-    const o: DecisionOrigin = { raw: { kind: "task", text: "body", by_name: "Ana", at: 1, task_short_id: "ct-1" }, hops: [{ kind: "task", short_id: "ct-1", title: "T" }, session("b", "Worker", brief("Go"))] };
+    const o: DecisionOrigin = { raw: { kind: "task", text: "body", at: 1, task_short_id: "ct-1" }, hops: [{ kind: "task", short_id: "ct-1", title: "T", by_person: true, by_name: "Ana" }, session("b", "Worker", brief("Go"))] };
     expect(read(o)).toEqual(["*task:Ana>T", "brief:>Worker"]);
   });
   test("a place the viewer cannot open has no link and no words", () => {
@@ -36,6 +36,15 @@ describe("originGap", () => {
   });
   test("a call the viewer can open is where it started, summary or none", () => {
     expect(gap({ raw: null, hops: [{ kind: "call", call_id: "c", readable: true }] })).toBeNull();
+  });
+  test("a task a person or a tracker filed is never told as nobody asking, named or not, with a body or without", () => {
+    const filed = (author: object) => ({ raw: null, hops: [{ kind: "task" as const, title: "T", ...author }, session("b", "Worker", brief("Go"))] });
+    expect(gap(filed({ by_person: true }))).toBeNull();
+    expect(gap(filed({ tracker: { name: "Linear", ref: "ENG-1" } }))).toBeNull();
+    expect(gap(filed({ by_agent: true }))).toBe("No person asked for this directly");
+  });
+  test("words set aside are not told as nobody asking", () => {
+    expect(gap({ raw: null, hops: [session("a", "Lead")], set_aside: true })).toBe("It came out of a session working on several requests");
   });
   test("a start out of reach is not told as nobody asking", () => {
     expect(gap({ raw: null, hops: [session("a", "x", { readable: false })] })).toBe("It started somewhere you cannot open");

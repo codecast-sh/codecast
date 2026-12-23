@@ -21,7 +21,11 @@ export type DecisionOriginRaw =
       message_id: string;
     }
   | { kind: "call"; call_id: string; title?: string; summary?: string; at: number }
-  | { kind: "task"; text: string; truncated?: boolean; by_name?: string; /** An agent filed it: the words are its own, whoever's account it ran on. */ by_agent?: true; /** It came from an outside tracker: the tracker and its own id for the issue. */ tracker?: { name: string; ref: string }; at: number; task_short_id?: string };
+  | { kind: "task"; text: string; truncated?: boolean; at: number; task_short_id?: string };
+
+/** Who a task came from, read whether or not it was given a body: a person (named only to a viewer who may open the
+ *  task), an outside tracker with its own id for the issue, or an agent, whoever's account that ran on. */
+export type DecisionTaskAuthor = { by_person?: true; by_name?: string; by_agent?: true; tracker?: { name: string; ref: string } };
 
 /** What an agent was told when another session or a trigger started it, as written. */
 export type DecisionOriginBrief = { text: string; truncated?: boolean; at: number; message_id: string };
@@ -30,13 +34,16 @@ export type DecisionOriginBrief = { text: string; truncated?: boolean; at: numbe
 export type DecisionOriginHop =
   | { kind: "session"; conversation_id: string; title?: string; /** Started by a program (a spawn, a run): its first words were a brief, not a person. */ launched?: boolean; /** The brief it was started with; left out for a flow's own stations, whose brief is the flow's. */ brief?: DecisionOriginBrief; readable: boolean }
   | { kind: "call"; call_id: string; title?: string; readable: boolean }
-  | { kind: "task"; short_id?: string; title: string; source?: string };
+  | ({ kind: "task"; short_id?: string; title: string; source?: string } & DecisionTaskAuthor);
 
 export type DecisionOrigin = {
   raw: DecisionOriginRaw | null;
   hops: DecisionOriginHop[];
   /** The search stopped at its limits (too many hops, a long run of machine prompts) before reaching the chain's start. */
   exhausted?: boolean;
+  /** A person did write in one of these sessions, but something else opened the turn the work came out of, so their
+   *  words are not named as its source. */
+  set_aside?: boolean;
 };
 
 /** How many characters of the raw words ride the payload; the rest opens in place from the message. */
@@ -51,6 +58,8 @@ export type DecisionOriginStep = {
   by_user_id?: string;
   /** An agent wrote it. */
   agent?: true;
+  /** A person filed it, named or not. */
+  person?: true;
   /** The session it was written in, or the one the brief started. */
   title?: string;
   /** The task's or the tracker issue's own id. */
@@ -61,7 +70,8 @@ export type DecisionOriginStep = {
   at?: number;
   /** Where it opens; absent when the viewer may not open it. */
   open?: { kind: "session"; id: string; message_id?: string; at?: number } | { kind: "call"; id: string } | { kind: "task"; id: string };
-  /** The words that set the work going: the person's when there are any, else the first brief, else the task as filed. */
+  /** What set the work going: a person's words, else the task a person or a tracker filed (its title when it has no
+   *  body), else the first brief, else the task as an agent filed it. */
   lead?: true;
 };
 
@@ -82,7 +92,7 @@ export function originSteps(origin: DecisionOrigin): DecisionOriginStep[] {
       const words = raw?.kind === "task" ? raw : null;
       steps.push({
         key: `t:${h.short_id ?? h.title}`, kind: "task", title: h.title, ref: h.short_id, text: words?.text, truncated: words?.truncated, at: words?.at,
-        by: words?.tracker ? `${words.tracker.name} ${words.tracker.ref}` : words?.by_name, ...(words?.by_agent ? { agent: true as const } : {}),
+        by: h.tracker ? `${h.tracker.name} ${h.tracker.ref}` : h.by_name, ...(h.by_agent ? { agent: true as const } : {}), ...(h.by_person ? { person: true as const } : {}),
         ...(h.short_id ? { open: { kind: "task" as const, id: h.short_id } } : {}),
       });
     } else {
@@ -94,7 +104,7 @@ export function originSteps(origin: DecisionOrigin): DecisionOriginStep[] {
       above = h.title;
     }
   }
-  const lead = steps.find((s) => s.text && (s.kind === "message" || s.kind === "call")) ?? steps.find((s) => s.text && s.kind === "task" && !s.agent) ?? steps.find((s) => s.text && s.kind === "brief") ?? steps.find((s) => s.text);
+  const lead = steps.find((s) => s.text && (s.kind === "message" || s.kind === "call")) ?? steps.find((s) => s.kind === "task" && !s.agent && (s.text || s.person || s.by)) ?? steps.find((s) => s.text && s.kind === "brief") ?? steps.find((s) => s.text);
   if (lead) lead.lead = true;
   return steps;
 }
@@ -105,5 +115,6 @@ export function originGap(origin: DecisionOrigin, steps: DecisionOriginStep[]): 
   if (steps.some((s) => (s.lead && !s.agent) || (s.kind === "call" && s.open))) return null;
   if (origin.exhausted) return "The chain is too long to read to its start";
   if (origin.hops.some((h) => h.kind !== "task" && !h.readable)) return "It started somewhere you cannot open";
+  if (origin.set_aside) return "It came out of a session working on several requests";
   return "No person asked for this directly";
 }

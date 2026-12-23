@@ -106,7 +106,7 @@ function useStepWords(s: DecisionOriginStep): { who: string; did: string; what?:
   if (s.kind === "message") return { who: s.by ?? t("A person"), did: t("typed in"), what: s.title ?? t("a session") };
   if (s.kind === "call") return { who: t("Call"), did: "", what: s.title ?? (s.open ? undefined : t("you cannot open it")) };
   if (s.kind === "brief") return { who: s.by ?? t("An agent"), did: s.by ? t("(agent) told") : t("told"), what: s.title ?? t("a new session") };
-  if (s.kind === "task") return { who: s.agent ? t("An agent") : s.by ?? t("Task"), did: s.agent || s.by ? t("filed") : "", what: s.title };
+  if (s.kind === "task") return { who: s.agent ? t("An agent") : s.by ?? (s.person ? t("A person") : t("Task")), did: s.agent || s.by || s.person ? t("filed") : "", what: s.title };
   return { who: s.agent ? t("Agent session") : t("Session"), did: "", what: s.title ?? (s.open ? t("untitled") : t("you cannot open it")) };
 }
 
@@ -190,7 +190,7 @@ function FlowTrack({ flow, decision }: { flow: DecisionFlowPlace; decision: Deci
             const body = <><i className="dsrc-dot">{state === "done" && !here ? <Check /> : state === "failed" ? <X /> : null}</i><span>{label}</span></>;
             return (
               <li key={`${s.id}:${from}`} className="dsrc-stop" data-state={state} data-here={here ? "" : undefined} aria-current={here ? "step" : undefined}>
-                {it.kind === "one" && s.href && !here ? <Link href={s.href} title={label}>{body}</Link> : <span title={label}>{body}</span>}
+                {here ? <span title={label}>{body}</span> : <Link href={(it.kind === "one" && s.href) || runHref(flow.run._id)} title={label}>{body}</Link>}
               </li>
             );
           })}

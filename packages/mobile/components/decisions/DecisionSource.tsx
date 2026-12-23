@@ -1,5 +1,5 @@
 // What a decision came from and which step of its flow it is, on the phone: the
-// same handoffs and the same track the web's DecisionSource draws
+// same handoffs the web's DecisionSource draws, and the phone's own flow strip
 // (contracts/decisionOrigin originSteps, lib/decisionSource), natively.
 
 import React, { useMemo } from 'react';
@@ -9,10 +9,10 @@ import Feather from '@expo/vector-icons/Feather';
 import { Text } from '@/components/Themed';
 import { useTheme } from '@/constants/Theme';
 import { CollapsibleBody } from '@/components/CollapsibleBody';
+import { FlowContextOf } from '@/components/flow/FlowContext';
 import { mobileRouteForUrl } from '@/lib/linkRoutes';
 import { openAppRoute } from '@/lib/links';
 import { useDecisionFlowPlace, useDecisionOrigin, stepNext, type SourceDecision } from '@codecast/web/lib/decisionSource';
-import { stationItems } from '@codecast/web/lib/flowContext';
 import { formatTimeAgo } from '@codecast/web/lib/messageNavigator';
 import { originGap, originSteps, type DecisionOriginStep } from '@codecast/shared/contracts/decisionOrigin';
 
@@ -22,7 +22,7 @@ function headline(s: DecisionOriginStep): { who: string; rest: string } {
   if (s.kind === 'message') return { who: s.by ?? 'A person', rest: `typed in ${s.title ?? 'a session'}` };
   if (s.kind === 'call') return { who: 'Call', rest: s.title ?? (s.open ? '' : 'you cannot open it') };
   if (s.kind === 'brief') return { who: s.by ?? 'An agent', rest: `${s.by ? '(agent) ' : ''}told ${s.title ?? 'a new session'}` };
-  if (s.kind === 'task') return { who: s.agent ? 'An agent' : s.by ?? 'Task', rest: `${s.agent || s.by ? 'filed ' : ''}${s.title ?? ''}` };
+  if (s.kind === 'task') return { who: s.agent ? 'An agent' : s.by ?? (s.person ? 'A person' : 'Task'), rest: `${s.agent || s.by || s.person ? 'filed ' : ''}${s.title ?? ''}` };
   return { who: s.agent ? 'Agent session' : 'Session', rest: s.title ?? (s.open ? 'untitled' : 'you cannot open it') };
 }
 
@@ -32,14 +32,13 @@ export function DecisionSource({ decision }: { decision: SourceDecision }) {
   const origin = useDecisionOrigin(decision._id);
   const flow = useDecisionFlowPlace(decision);
   const steps = useMemo(() => (origin ? originSteps(origin) : []), [origin]);
-  const items = useMemo(() => (flow ? stationItems(flow.ctx.stations) : []), [flow]);
   if (!steps.length && !flow) return null;
   const gap = origin && steps.length ? originGap(origin, steps) : null;
   const p = flow?.place ?? null;
   const next = p ? stepNext(p) : null;
   const tone: Record<string, string> = { done: Theme.green, failed: Theme.red, live: Theme.cyan, waiting: Theme.orange, next: Theme.border };
   // The web's own address for the thing, mapped to its native screen (the phone never opens a web page).
-  const routeOf = (s: DecisionOriginStep) => s.open ? mobileRouteForUrl(s.open.kind === 'session' ? `/conversation/${s.open.id}` : s.open.kind === 'call' ? `/calls/${s.open.id}` : `/tasks/${s.open.id}`) : null;
+  const routeOf = (s: DecisionOriginStep) => s.open ? mobileRouteForUrl(s.open.kind === 'session' ? `/conversation/${s.open.id}${s.open.message_id ? `#msg-${s.open.message_id}` : ''}` : s.open.kind === 'call' ? `/calls/${s.open.id}` : `/tasks/${s.open.id}`) : null;
   return (
     <View style={styles.box} testID="decision-source">
       {steps.length ? <Text style={[styles.head, { color: Theme.text }]}>What started this</Text> : null}
@@ -64,6 +63,7 @@ export function DecisionSource({ decision }: { decision: SourceDecision }) {
                   <CollapsibleBody fadeColor={Theme.bg} height={s.lead ? 240 : 96} labels={['Read all of it', 'Show less']} toggleColor={Theme.blue}>
                     <Text style={[s.lead ? styles.leadText : styles.text, { color: Theme.text }]} selectable>{s.text}</Text>
                   </CollapsibleBody>
+                  {s.truncated ? <Text style={[styles.by, { color: Theme.textMuted0 }]}>The rest is in the original.</Text> : null}
                 </View>
               ) : null}
             </View>
@@ -75,17 +75,8 @@ export function DecisionSource({ decision }: { decision: SourceDecision }) {
           <Text style={[styles.head, { color: Theme.text, marginTop: steps.length ? 18 : 0 }]}>Where it is now</Text>
           <Text style={[styles.now, { color: Theme.text }]}>{p ? p.label : flow.standing}</Text>
           {p ? <Text style={[styles.state, { color: tone[p.state === 'next' ? 'done' : p.state] }]}>{decision.status === 'pending' && p.state === 'waiting' ? 'waiting on this answer' : flow.standing}</Text> : null}
-          <Text style={[styles.by, { color: Theme.textMuted0 }]}>{p ? `step ${p.step} of the ${flow.name} flow` : flow.name}</Text>
-          {items.length ? (
-            <View style={styles.track}>
-              {items.map((it) => {
-                const from = it.kind === 'one' ? it.index : it.from, to = it.kind === 'one' ? it.index : it.to;
-                const here = flow.ctx.focus >= from && flow.ctx.focus <= to;
-                const c = tone[it.kind === 'one' ? flow.ctx.stations[from].state : it.state];
-                return <View key={from} style={[styles.seg, { backgroundColor: c, opacity: here ? 1 : 0.5, height: here ? 12 : 6 }]} />;
-              })}
-            </View>
-          ) : null}
+          {p ? <Text style={[styles.by, { color: Theme.textMuted0 }]}>{`step ${p.step} of the ${flow.name} flow`}</Text> : null}
+          <FlowContextOf run={flow.run} focus={{ decisionId: decision._id, nodeId: decision.gate_node_id }} style={styles.track} />
           {next && p ? (
             <View style={styles.next}>
               <Text style={[styles.by, { color: Theme.textMuted0 }]}>{next.picks ? 'Your answer sends it to' : 'Then'}</Text>
@@ -114,8 +105,7 @@ const styles = StyleSheet.create({
   text: { fontSize: 15, lineHeight: 22 },
   now: { fontSize: 20, fontWeight: '600', lineHeight: 26 },
   state: { fontSize: 16, fontWeight: '500', lineHeight: 22, marginBottom: 2 },
-  track: { flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 12, height: 12 },
-  seg: { flex: 1, borderRadius: 3 },
+  track: { marginTop: 10 },
   next: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 12 },
   branch: { fontSize: 14, fontWeight: '600', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, overflow: 'hidden' },
 });
