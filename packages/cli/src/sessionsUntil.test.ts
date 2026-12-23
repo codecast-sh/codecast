@@ -100,6 +100,12 @@ describe("a worker waiting in the work queue", () => {
 });
 
 describe("feedToSessions", () => {
+  test("passes on what the server read of a stall, and leaves it out when an older server sent nothing", () => {
+    const [stalled, unread] = feedToSessions({ conversations: [{ id: "jx7aaaa1", is_unresponsive: true, awaiting_input: true }, { id: "jx7bbbb1" }] }).sessions;
+    expect([stalled.is_unresponsive, stalled.awaiting_input]).toEqual([true, true]);
+    expect(JSON.parse(JSON.stringify(unread))).not.toHaveProperty("is_unresponsive");
+    expect(JSON.parse(JSON.stringify(unread))).not.toHaveProperty("awaiting_input");
+  });
   test("keeps the server's distinct short id so team listings print the ref that reaches the row", () => {
     const out = feedToSessions({ conversations: [{ id: "jx71mcb0qea36qgd", short_id: "jx71mcb0", title: "t" }, { id: "jx7solo0aaaaaaaa", title: "u" }] });
     expect(out.sessions.map((s: any) => s.short_id)).toEqual(["jx71mcb0", undefined]);

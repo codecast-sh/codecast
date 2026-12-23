@@ -31,9 +31,12 @@ export function recencyRankOf(conv: any, now: number): RecencyRank {
   return cost.killed ? 2 : cost.cacheCold ? 1 : 0;
 }
 
+/** What the classifier read of a row: its state, and the two facts behind a stall. */
+type Classified = { work_state: WorkState; agent_status?: string; is_unresponsive: boolean; awaiting_input: boolean };
+
 export function cliSessionClassifier(ctx: any, now: number) {
   const managedCache = new Map<string, any>();
-  const classified = new Map<string, { work_state: WorkState; agent_status?: string }>();
+  const classified = new Map<string, Classified>();
   const armedHomesFor = armedTriggerHomeLoader(ctx);
 
   const managedFor = async (conv: any): Promise<any> => {
@@ -51,7 +54,7 @@ export function cliSessionClassifier(ctx: any, now: number) {
   const isLiveManaged = (managed: any): boolean =>
     !!managed && managed.agent_status !== "hibernated" && (now - managed.last_heartbeat) < MANAGED_STALE_MS;
 
-  const classify = async (conv: any): Promise<{ work_state: WorkState; agent_status?: string }> => {
+  const classify = async (conv: any): Promise<Classified> => {
     const cached = classified.get(conv._id.toString());
     if (cached) return cached;
     const managed = await managedFor(conv);
@@ -129,7 +132,7 @@ export function cliSessionClassifier(ctx: any, now: number) {
       sessionError: !!conv.session_error,
       ownerHanded,
     });
-    const result = { work_state: ws, agent_status: agentStatus };
+    const result = { work_state: ws, agent_status: agentStatus, is_unresponsive: activity.isUnresponsive, awaiting_input: awaitingInput };
     classified.set(conv._id.toString(), result);
     return result;
   };
@@ -140,7 +143,7 @@ export function cliSessionClassifier(ctx: any, now: number) {
   // watched set rather than a work-state transition.
   const rowFields = async (conv: any) => {
     const managed = await managedFor(conv);
-    const { work_state, agent_status } = await classify(conv);
+    const { work_state, agent_status, is_unresponsive, awaiting_input } = await classify(conv);
     // Under the owners model, the agent owner answering this wait: a person
     // reads it as dormant, "with <owner>" (inboxForCLI's with_owner).
     const withOwner = await withOwnerOf(conv, work_state);
@@ -149,6 +152,8 @@ export function cliSessionClassifier(ctx: any, now: number) {
       // An Agent SDK session has no pane, so nothing parks it: a run's subject parker reads this to stop asking.
       ...(managed?.backend === "sdk" ? { backend: "sdk" as const } : {}),
       work_state,
+      is_unresponsive,
+      awaiting_input,
       ...(withOwner ? { with_owner: withOwner } : {}),
       ...(conv.inbox_killed_at ? { is_killed: true as const } : {}),
       ...(conv.status === "completed" ? { is_completed: true as const } : {}),

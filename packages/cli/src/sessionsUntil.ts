@@ -99,7 +99,7 @@ export function feedToSessions(feed: any): { sessions: any[]; counts: any; scope
     agent_status: c.agent_status, work_state: c.work_state || "idle", with_owner: c.with_owner ?? null, is_pinned: !!c.is_pinned,
     bucket: c.bucket ?? null, below_fold: !!c.below_fold,
     is_killed: !!c.is_killed, thread_state_status: c.thread_state_status ?? null, start_queued: !!c.start_queued,
-    is_live: !!c.is_live, is_unresponsive: false, awaiting_input: false,
+    is_live: !!c.is_live, is_unresponsive: c.is_unresponsive, awaiting_input: c.awaiting_input,
     idle_summary: null, last_user_message: null, active_plan: null, active_task: null,
   }));
   // The tally reads the server-stamped work_state (never classifies) and

@@ -31,6 +31,8 @@ async function seed() {
     await conv("grader", { is_subagent: true, parent_conversation_id: lead, runs_in_parent: true, status: "completed", session_id: "agent-a9b311a6564e3e507" });
     // A `cast spawn --subagent` reviewer that reported to its lead and pinned done.
     await conv("reviewer", { is_subagent: true, parent_conversation_id: lead, spawned_by_conversation_id: lead, thread_state_status: "done", thread_state: "Reported to the lead", thread_state_at: now - 2000 });
+    // A card the person stashed, still waiting on an answer.
+    await conv("stashed", { inbox_stashed_at: now - 1000 });
     // A change run's own log: only `__wf` node events, finished at Live.
     const workflow_id = await ctx.db.insert("workflows", { user_id: me, name: "change", slug: "change", nodes: [], edges: [], created_at: now, updated_at: now } as any);
     const run = await ctx.db.insert("workflow_runs", { user_id: me, workflow_id, status: "completed", node_statuses: [], created_at: now, updated_at: now } as any);
@@ -54,5 +56,38 @@ test("cast feed still shows workers and run logs, each with its own state: it is
   const t = await seed();
   const feed: any = await t.query(api.conversations.feedForCLI, { api_token: token, all_teams: true, mine_only: true, limit: 200 });
   const states = Object.fromEntries((feed.conversations ?? []).map((c: any) => [c.title, c.work_state]));
-  expect(states).toEqual({ lead: "needs_input", grader: "needs_input", reviewer: "done", change: "needs_input" });
+  expect(states).toEqual({ lead: "needs_input", grader: "needs_input", reviewer: "done", stashed: "needs_input", change: "needs_input" });
+});
+
+// Both were hardcoded false in the team listing, so a session with an open
+// question or a machine that stopped answering read as healthy there.
+test("a row says whether a question is open on it and whether its machine stopped answering", async () => {
+  const t = await seed();
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    const lead = (await ctx.db.query("conversations").collect()).find((c) => c.title === "lead")!;
+    await ctx.db.patch(lead._id, { status: "active", updated_at: now });
+    await ctx.db.insert("managed_sessions", { session_id: "lead", user_id: lead.user_id, conversation_id: lead._id, pid: 1, started_at: now, last_heartbeat: now, agent_status: "permission_blocked", agent_status_updated_at: now } as any);
+    await ctx.db.insert("messages", { conversation_id: lead._id, role: "assistant", content: "", timestamp: now, tool_calls: [{ id: "q", name: "AskUserQuestion", input: "{}" }] } as any);
+    await ctx.db.insert("conversations", { ...Object.fromEntries(Object.entries(lead).filter(([k]) => !k.startsWith("_"))), title: "silent", session_id: "silent", status: "active", updated_at: now - 600_000, last_message_role: "user", has_pending_messages: true } as any);
+  });
+  const feed: any = await t.query(api.conversations.feedForCLI, { api_token: token, all_teams: true, mine_only: true, limit: 200, inbox_cards: true });
+  const facts = Object.fromEntries(feed.conversations.map((c: any) => [c.title, [c.awaiting_input, c.is_unresponsive]]));
+  expect(facts).toEqual({ lead: [true, false], silent: [false, true] });
+});
+
+test("on a team session the caller's own stash counts, not the row's", async () => {
+  const t = await seed();
+  await t.run(async (ctx) => {
+    const now = Date.now();
+    const rows = await ctx.db.query("conversations").collect();
+    const [lead, stashed] = ["lead", "stashed"].map((title) => rows.find((c) => c.title === title)!);
+    for (const c of [lead, stashed]) {
+      await ctx.db.patch(c._id, { team_owner_team_id: c.team_id } as any);
+      await ctx.db.insert("session_team_owners", { conversation_id: c._id, team_id: c.team_id, added_at: now, added_by: c.user_id } as any);
+    }
+    await ctx.db.insert("session_viewer_triage", { user_id: lead.user_id, conversation_id: lead._id, inbox_stashed_at: now, updated_at: now } as any);
+  });
+  const feed: any = await t.query(api.conversations.feedForCLI, { api_token: token, all_teams: true, mine_only: true, limit: 200, inbox_cards: true });
+  expect(titles(feed)).toEqual(["stashed"]);
 });

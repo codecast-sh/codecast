@@ -7723,7 +7723,7 @@ program
     } else {
       const projectPath = options.global ? undefined : getRealCwd();
       stateClient.onUpdate("conversations:feedForCLI" as any,
-        { api_token: config.auth_token, project_path: projectPath, team_id: teamId, member_name: options.member, mine_only: options.mine || undefined, state: options.state, label: options.label, limit, ...(options.global ? { all_teams: true } : {}) },
+        { api_token: config.auth_token, project_path: projectPath, team_id: teamId, member_name: options.member, mine_only: options.mine || undefined, state: options.state, label: options.label, limit, ...(options.global ? { all_teams: true } : {}), ...(ids.length === 0 ? { inbox_cards: true } : {}) },
         (feed: any) => { if (feed && !feed.error) onSessions(feedToSessions(feed).sessions); });
     }
     await new Promise(() => {}); // stay alive; WebSocket pushes drive all output

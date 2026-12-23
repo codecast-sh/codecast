@@ -907,7 +907,7 @@ interface MonitorSession {
   is_killed?: boolean;
   is_pinned: boolean;
   is_live: boolean;
-  awaiting_input: boolean;
+  awaiting_input?: boolean;
   idle_summary: string | null;
   /** The agent's own pinned "where this stands" line (cast state), when set. */
   thread_state?: string | null;

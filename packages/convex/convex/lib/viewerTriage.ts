@@ -5,12 +5,20 @@
 // stay for what ends it for everyone (Done, kill). A leaf module.
 import { closeWakeFields, pinHideFields, settleHideFields, viewerStallHideFields } from "@codecast/shared/contracts";
 import type { Id } from "../_generated/dataModel";
+import { stashedAtWithRide } from "./stashRide";
 
 type Db = { db: any };
 
 /** The conversation fields that are one person's own on a team session. */
 export const VIEWER_TRIAGE_FIELDS = ["inbox_dismissed_at", "inbox_closed_at", "inbox_stashed_at", "inbox_stash_hidden", "inbox_dimmed_at", "inbox_snoozed_until", "inbox_pinned_at"] as const;
 export type ViewerTriage = Partial<Record<(typeof VIEWER_TRIAGE_FIELDS)[number], any>>;
+
+/** Whether this person stashed the row: their own stamp on a team session, else
+ *  the row's, its lead's stash included. */
+export async function stashedForViewer(ctx: Db, userId: Id<"users">, conv: any): Promise<boolean> {
+  if (await isTeamOwnedConversation(ctx, conv._id, conv)) return !!(await viewerTriageFor(ctx, userId, conv._id)).inbox_stashed_at;
+  return !!(await stashedAtWithRide(ctx, conv));
+}
 
 /** False when a full conversation doc says no team owns it (its
  *  team_owner_team_id copy), so the caller skips the read. */
