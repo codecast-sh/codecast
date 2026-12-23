@@ -1,5 +1,6 @@
 // The rows `cast sessions` lists (inboxForCLI): the pure tally over enriched
 // inbox rows, and the rail split each dormant row's under-line reads.
+import type { stopView } from "./stopRecord";
 import type { Doc } from "../_generated/dataModel";
 import { classifyRetirement, type WorkState } from "../inboxFilters";
 import { agentOwnerOfRow, isSessionActivityFresh, personWorkState, queuedWords, trustedStatusAt, underOwnersModel, type InboxBucket, type SessionActivity } from "@codecast/shared/contracts";
