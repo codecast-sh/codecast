@@ -61,7 +61,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountPool.ts:sealerFor", account(1)],
   ["accountPool.ts:setAccountDevices", arg(1)],
   ["accountPool.ts:setAccountShares", arg(1)],
-  ["accountSwitch.ts:autoSwitchCheck", account(20)],
+  ["accountSwitch.ts:autoSwitchCheck", account(21)], // the notice names the logins to the device's owner only
   ["accountSwitch.ts:codexResetCreditOffer", account(2)],
   ["accountSwitch.ts:completeLoginFlow", account(2)],
   ["accountSwitch.ts:enqueueMintFlow", account(5)],
@@ -70,7 +70,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountSwitch.ts:recoveryDecision", account(4)],
   ["accountSwitch.ts:removeAccountProfile", account(3)],
   ["accountSwitch.ts:reportMintFlow", account(2)],
-  ["accountSwitch.ts:requestAccountSwitch", account(11)], // the target the person sent, resolved back from a pooled copy's label to the real login,
+  ["accountSwitch.ts:requestAccountSwitch", account(10)], // the target the person sent, resolved back from a pooled copy's label to the real login,
   ["accountSwitch.ts:requestLoginFlow", account(5)], // the answer names a pooled copy by its sharer when they hide the login, the daemon is sent the real one,
   ["accountSwitch.ts:spentTargetRefusal", account(6)],
   ["accountSwitch.ts:switchAheadCheck", account(7)],
@@ -240,6 +240,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/personalShares.ts:ownTokenEmails", account(2)],
   ["lib/poolLogins.ts:(top level)", account(10)], // the masking itself: a pooled copy's login and profile name in, the sharer's name out
   ["lib/poolLogins.ts:poolMasks", account(12)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
+  ["lib/poolLogins.ts:requestedLogin", account(1)], // the login a request names, resolved back from the label the person was shown
+  ["lib/switchAsk.ts:notifySwitchAsk", account(2)], // the notice names the login to the person whose accounts they are only
   ["lib/recoveryPass.ts:recoveryTurns", account(3)], // kept on the owner's own recovery_passes row, which no query returns
   ["lib/replayWrites.ts:namesSomeone", tracked(1)],
   ["lib/roleRouteUp.ts:roleCardOf", row(2, "lists of project and plan rows")],

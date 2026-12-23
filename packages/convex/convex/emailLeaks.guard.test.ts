@@ -472,12 +472,23 @@ test("what reached another person, another person's machine or a connected produ
     "issueSync.ts:providerAssignee", // sent to the connected tracker to find the person: an exception
     "issueSync.ts:taskPushContext",
     "issueSync.ts:newTaskPushContext",
-    "orgProposals.ts:get", // enrichAuthor's name falls back to the address
-    "orgProposals.ts:readProposal",
-    "conversations.ts:searchForCLI", // the rows /cli/search answers with carry owner_email and author_email
-    "conversations.ts:feedForCLI", // the rows /cli/feed answers with carry them too
-    "accountSwitch.ts:recoveryDecision", // the switch notice names the device owner's login to every owner of the session
-    "lineTrial.ts:trialQuota", // the trial page and the stored hold text name the trial owner's login
+    "http.ts:(top level)", // /cli/search and /cli/feed answer with what the namer gives the caller
+    "accountSwitch.ts:recoveryDecision", // the switch notice names the logins to the device's owner only
+    "lineTrial.ts:trialQuota", // the trial's login goes to the person who turned the trial on only
+    "conversations.ts:searchForCLI", // the rows /cli/search answers with carry no owner_email or author_email
+    "conversations.ts:feedForCLI",
+    "chat.ts:listPeople", // a hider's handle is built from their name and the end of their id, never the part before the @
+    "chat.ts:dmOthers", // the same handle
+    "channels/linqInbound.ts:handleInbound", // the same handle
+    "channels/textRail.ts:resolveTextRecipient", // the same handle
+    "initiatives.ts:signature", // an entry is signed by the name, the GitHub login or Teammate
+    "lib/orgPeopleEvidence.ts:tallyPeopleEvidence", // the same handle
+    "org.ts:orgPersonRow", // the same handle
+    "orgPeople.ts:computePersonDetail", // the same handle
+    "orgPeople.ts:roleReportsOf", // the same handle
+    "slackSync.ts:teammateHandles", // the same handle
+    "accountSwitch.ts:autoSwitchCheck", // the notice names the logins to the device's owner only
+    "lib/switchAsk.ts:notifySwitchAsk", // the same notice
   ];
   for (const unit of closed) expect({ unit, kind: ALLOWED.get(unit)?.kind }).not.toEqual({ unit, kind: "next" });
   for (const unit of closed) expect({ unit, listed: ALLOWED.has(unit) }).toEqual({ unit, listed: true });
