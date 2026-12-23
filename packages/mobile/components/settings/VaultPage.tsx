@@ -167,7 +167,7 @@ function LockedRow({ row, onPress }: { row: SecretMeta; onPress: () => void }) {
 }
 
 /** An open request: who asked and why, and the field that fills it. */
-export function RequestCard({ row, onOpen, onFilling }: { row: SecretMeta; onOpen?: () => void; onFilling?: (on: boolean) => void }) {
+export function RequestCard({ row, onOpen, onFilling }: { row: SecretMeta; onOpen?: () => void; onFilling: (on: boolean) => void }) {
   const Theme = useTheme();
   const fill = useFillRequest();
   const [draft, setDraft] = useState<ValueDraft>(EMPTY_DRAFT);
@@ -180,7 +180,7 @@ export function RequestCard({ row, onOpen, onFilling }: { row: SecretMeta; onOpe
     if (!('payload' in checked) || busy) return;
     setBusy(true);
     setError(null);
-    onFilling?.(true);
+    onFilling(true);
     const res = await fill(row, checked.payload);
     setBusy(false);
     if ('error' in res) {
@@ -188,7 +188,7 @@ export function RequestCard({ row, onOpen, onFilling }: { row: SecretMeta; onOpe
     } else {
       setDraft(EMPTY_DRAFT);
     }
-    onFilling?.(false);
+    onFilling(false);
   };
 
   const env = envVars(row);
