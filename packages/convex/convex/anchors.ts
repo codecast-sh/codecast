@@ -1,4 +1,4 @@
-import { nameColumn, namerFor, personNameFor } from "./lib/personNaming";
+import { personNameFor } from "./lib/personNaming";
 import { internalMutation, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
@@ -697,7 +697,7 @@ export const listAnchors = query({
       const role = a.org_role_id ? await ctx.db.get(a.org_role_id as Id<"org_roles">) : null;
       out.push({
         ...a,
-        bot_name: (bot ? await nameColumn(namerFor(ctx, userId), bot) : undefined) ?? a.name,
+        bot_name: bot?.name ?? a.name,
         // Set once the anchor is a role's seat (the head of people, S12).
         org_role_id: a.org_role_id ?? null,
         role: role && role.status !== "retired"
@@ -844,7 +844,7 @@ export const getAnchorSpace = query({
         team_id: anchor.team_id ?? null,
         conversation_id: anchor.conversation_id ?? null,
         conversation_short_id: (conv as any)?.short_id ?? null,
-        bot_name: (bot ? await nameColumn(namerFor(ctx, userId), bot) : undefined) ?? anchor.name,
+        bot_name: (bot as any)?.name ?? anchor.name,
         bot_avatar: (bot as any)?.image ?? null,
         conv_status: (conv as any)?.status ?? null,
         agent_status: (conv as any)?.agent_status ?? null,

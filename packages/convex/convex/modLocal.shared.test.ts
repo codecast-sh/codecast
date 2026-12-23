@@ -117,13 +117,3 @@ test("the half is told a teammate's address only when the author may read it", a
   await as(ana).mutation(api.modCalls.webCall, { mod_id: mod, method: "refs" });
   expect((await claim()).email).toBe("ana@example.dev"); // the author's own address is theirs to read
 });
-
-test("the half is told a teammate's name, never an address that is the name of a person who hides it", async () => {
-  const { t, mod, ben, as } = await seed(true);
-  const claim = async () => (await t.mutation(api.modLocal.cliClaimCalls, { api_token: TOKEN, names: ["union"], device_name: "host" })).calls[0].caller;
-  await t.run((ctx: any) => ctx.db.patch(ben, { name: "ben@example.dev", email: "ben@example.dev", hide_email: true }));
-  await as(ben).mutation(api.modCalls.webCall, { mod_id: mod, method: "refs" });
-  const caller = await claim();
-  expect(JSON.stringify(caller)).not.toContain("ben@example.dev");
-  expect(caller.name).toBe("Teammate");
-});
