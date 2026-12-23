@@ -162,8 +162,8 @@ made it hang. Production holds far more data and may take longer. A crash shows 
 within seconds of the start; a hang only after the script's 3 minutes, so that case is
 about 5 to 6 minutes down in all (an estimate).
 
-The command does nothing while codecast answers, or before the log has an `undo:` line. If it
-ends STOPPED with no answer after 3 minutes, the settings are not the cause: go on with
+The command does nothing while codecast answers, or while a start has not failed yet. If it
+ends STOPPED with no answer after 6 minutes, the settings are not the only cause: go on with
 STILL DOWN, or STUCK.
 
 ## After DONE
@@ -202,22 +202,26 @@ speed number. Judge the new image by the 4:40 PM ET hour of a day after that.
 ### Going back
 
 One more restart, about 2.5 minutes without an answer. The same command after a DONE and
-after an UNDONE. It undoes everything, because in the first hours nobody can tell which
+after an UNDONE, for `settings-only` and for the new version. It puts back the version from
+before the night and takes the settings out, because in the first hours nobody can tell which
 change is to blame:
 
 ```bash
 ssh convex-prod 'sudo bash -s back' < settings.sh
-ssh convex-prod 'docker exec convex-backend-1 env | grep -c ^DOCUMENT_RETENTION_[RB]'   # after DONE; must print 0
 ```
 
-It must print `exactly these differ:` and the two names, then `running detached`. It stops
-by itself, with nothing restarted and `.env` as it was, when anything else changed since the
-backend started: tell the Head of Infrastructure what it names. The log's own DRIFT line
-says `no environment value`, because `check` cannot name a setting that was removed.
+It prints `exactly these differ:` and the two names, then `running detached`, and ends with
+`codecast answers, on the old version, without the settings`. It has then checked all three
+on the running container. If the connection drops, the restart goes on; follow the log.
+
+`STOPPED` before `running detached` means nothing was restarted and `.env` is as it was: something
+else changed since the backend started. Tell the Head of Infrastructure what it names. If it
+stops for any other reason, or prints `NOT STARTED`, run the same command again: it goes by
+what the running backend has. Do not wait for another night.
 
 The Head of Infrastructure allowed this once, only when a load or memory limit above says
-go back, and only for those two names (2026-12-23). `switch.sh back` is not the way here:
-it leaves the settings on whenever the old version already serves.
+go back, and only for those two names (2026-12-23). `switch.sh back` alone is not the way
+here: it leaves the settings on whenever the old version already serves.
 
 What the clean-up has deleted stays deleted: only versions already replaced for more than 5 days.
 
