@@ -77,6 +77,29 @@ describe("an isolated start", () => {
     expect(unmade && "error" in unmade && unmade.error).toContain(`could not make worktree ${NAME}: fatal: No space left on device`);
   });
 
+  // `cast spawn --cloud --as implementer` makes the worktree over ssh, then starts the session in it (ct-117011).
+  test("whose folder already is its worktree uses it, for any agent, and makes nothing inside it", async () => {
+    git(root, "worktree", "add", "-q", "-b", `codecast/${NAME}`, tree());
+    for (const cwd of [tree(), path.join(tree(), "outreach")]) {
+      const conv = conversation();
+      const roots: string[] = [];
+      const made = await isolatedWorktree(cwd, NAME, conv, (repoRoot, name) => { roots.push(repoRoot); return legacy(repoRoot, name); });
+      expect(made).toMatchObject({ worktreePath: tree(), worktreeName: NAME, worktreeBranch: `codecast/${NAME}` });
+      expect(roots).toEqual([root]);
+      expect(resumableIn(conv, tree())).toBe(true);
+    }
+    expect(fs.existsSync(path.join(tree(), ".codecast"))).toBe(false);
+  });
+
+  test("whose folder is another worktree still gets one of its own", async () => {
+    const other = path.join(root, ".codecast", "worktrees", "other");
+    git(root, "worktree", "add", "-q", "-b", "codecast/other", other);
+    const made = (await isolatedWorktree(other, NAME, conversation(), legacy)) as WorktreeResult;
+    expect(made.worktreePath).not.toBe(other);
+    expect(made.worktreeName).toBe(NAME);
+    expect(ownCheckout(made.worktreePath)).toBe(true);
+  });
+
   test("in a folder outside git starts where it is: there is no checkout to keep it out of", async () => {
     const plain = path.join(base, "notes");
     fs.mkdirSync(plain);
@@ -224,6 +247,14 @@ describe("a conversation an isolated start recorded", () => {
     const conv = conversation();
     expect(blankStartRefusal(conv)).toBeNull();
     recordIsolatedStart(conv, NAME);
+    expect(blankStartRefusal(conv)).toBe(`it runs only in its worktree ${NAME}, which a delivery cannot make`);
+  });
+
+  test("whose start was refused says why to the delivery held behind it, until a start works", async () => {
+    const conv = conversation();
+    await isolatedWorktree(root, NAME, conv, async () => ({ error: "fatal: no room" }));
+    expect(blankStartRefusal(conv)).toBe(`could not make worktree ${NAME}: fatal: no room`);
+    await isolatedWorktree(root, NAME, conv, legacy);
     expect(blankStartRefusal(conv)).toBe(`it runs only in its worktree ${NAME}, which a delivery cannot make`);
   });
 
