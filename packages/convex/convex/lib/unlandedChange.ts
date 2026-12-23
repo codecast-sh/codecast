@@ -23,15 +23,19 @@ export const recentRunsOf = (ctx: Ctx, task: Doc<"tasks">): Promise<Run[]> =>
 /** A commit or pull request, by what git says of it: the branch it was made on, its sha, a commit's whole message, a pull request's number. */
 export type GitWork = { branch?: string | null; sha?: string | null; message?: string | null; repository?: string | null; pr_number?: number | null };
 
-/** The tasks a commit's `Task: ct-9` trailer names: a line of its own in the message's last paragraph. */
+/**
+ * The tasks a landing says it carries: a `Task: ct-9` trailer, a line of its own in the message's last paragraph, or a
+ * `Line task: ct-9` line anywhere, which Union's landing step writes above the trailers, one per task.
+ */
 function trailerTasks(message: string | null | undefined): string[] {
   const last = (message ?? "").trim().split(/\n\s*\n/).slice(1).pop() ?? "";
-  return last.split("\n").filter((line) => /^Task:\s*ct-\d+(\s*,\s*ct-\d+)*\s*$/i.test(line)).flatMap(extractTaskShortIds);
+  const trailers = last.split("\n").filter((line) => /^Task:\s*ct-\d+(\s*,\s*ct-\d+)*\s*$/i.test(line));
+  return [...trailers, ...((message ?? "").match(/^Line task:[ \t]*ct-\d+[ \t]*\r?$/gim) ?? [])].flatMap(extractTaskShortIds);
 }
 
 /**
  * The one rule for whose change git work is: a merge lands a task only when it carries that task's own change. That is
- * a branch named for the task, what the task's own run pushed or opened, or a commit whose `Task:` trailer names it. A
+ * a branch named for the task, what the task's own run pushed or opened, or a commit whose `Task:` trailer or `Line task:` line names it. A
  * title, body or message that only mentions a task ("Follows ct-9", "Fix the race (ct-9)") says nothing of its change.
  * Every caller goes through it: a push and a merged pull request (lib/taskLanded), an approve and a run's end (changeStands).
  */

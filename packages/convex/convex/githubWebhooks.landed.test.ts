@@ -93,6 +93,21 @@ describe("a task's landed commit", () => {
     expect(await s.landed()).toMatchObject({ sha: "f1", at: NOW + 2000, branch: "main", own_at: NOW + 2000 });
   });
 
+  // Union's landing step writes the line in a paragraph of its own, above the trailers, one per task a batch carries.
+  test("a landing's Line task line names whose change it carries, wherever it stands; a mention does not", async () => {
+    const landing = (...lines: string[]) => ["Intro email says which side offers what", "- the first line names both sides\n- a held need keeps its own words", ...lines, "Requested-by: Ana\nCodecast-Session: https://codecast.sh/conversation/jx7abc\nLanding-Commit: 100722200b6f"].join("\n\n");
+    for (const message of [landing("Line task: ct-57458"), landing("Line task: ct-9\nLine task: ct-57458")]) {
+      const s = await setup();
+      await s.push("main", "l1", NOW + 1000, message);
+      expect(await s.landed()).toMatchObject({ sha: "l1", own_at: NOW + 1000 });
+    }
+    for (const line of ["Follows ct-57458", "Fix the race (ct-57458)", "Line task: ct-57458 comes next", "See Line task: ct-57458"]) {
+      const s = await setup();
+      await s.push("main", "l2", NOW + 1000, landing("Line task: ct-9", line));
+      expect([line, (await s.landed())?.own_at]).toEqual([line, 0]);
+    }
+  });
+
   test("a later commit that only mentions it leaves when its own change landed", async () => {
     const s = await setup();
     await s.push("main", "o1", NOW + 1000, "Say which side offers what\n\nTask: ct-57458");
