@@ -566,7 +566,7 @@ cast restart                                                                 # o
 
 They apply to your configured `convex_url` origin. Add `--server <url>` to set them for another origin, such as a web app that sits behind its own proxy. The address must be https (a server on this machine, like `http://localhost:3210`, is the one exception), so a token never crosses the network in clear text. A hand-edited `http://` entry for any other host is ignored the same way. `cast` and the daemon send them on every HTTP request and on the Convex socket to that origin, and on the `curl` call `cast cloud` makes to it. The headers live in `~/.codecast/access-headers.json`, mode 0600 (on Windows the file is private through your profile folder's permissions), next to your sign-in and apart from `config.json`. A secret you paste into a session is kept out of what syncs, as your other credentials are.
 
-Let these paths through the proxy without a token. Browsers, OAuth providers and webhook senders call them and cannot send the headers:
+Let these paths through without requiring the access proxy’s headers. The call workers send their own bearer tokens, which Convex checks.
 
 | Path | Called by |
 |------|-----------|
@@ -575,6 +575,7 @@ Let these paths through the proxy without a token. Browsers, OAuth providers and
 | `/api/public/*` | Public repository pages |
 | `/.well-known/*` | JWKS, read when tokens are validated |
 | `/api/auth/*` | OAuth sign-in callbacks in the browser |
+| `/calls/scribe` and `/calls/face` | Transcription and voice agent workers |
 
 Machines on your tailnet need no token if they skip the proxy. With split DNS, `convex.yourdomain.com` resolves to the server's tailnet address on the tailnet and to the proxy everywhere else. The CLI, the daemon and the desktop app then use the same hostname in both places, so the certificate for that hostname must also be valid on the tailnet path.
 
