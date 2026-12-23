@@ -15,7 +15,7 @@ import { loadSurface, surfaceMeta } from '../registry';
 import { addSpend, dirtySurfaces, gitHead, sourceHashes } from '../state';
 import { gate, type AgentResult, type CallResult, type ReplayCtx, type ReplayResult, type SurfaceMeta } from '../surface';
 import { failedWrites, fakedWrites, ranLine, seedFor } from '../fakes/seed';
-import { assertAnswered, runAgent, runCall } from './dryRun';
+import { OUT_OF_CREDIT, assertAnswered, runAgent, runCall } from './dryRun';
 import { criteriaCheck, judgeMomentOf, judgeReply, PASS_AT } from './judge';
 import { loadLabel, loadSnapshot, SnapshotMismatch, snapshotPath, type LoadedSnapshot } from './resolver';
 
@@ -206,8 +206,12 @@ export interface RepLedger {
   stoppedBy?: StopCause;
 }
 
-/** Why a check stopped starting reps: the budget, the time limit, or its stop file. Each ends like a budget stop (endedBecause: budget). */
-export type StopCause = 'budget' | 'time' | 'stop-file';
+/**
+ * Why a check stopped starting reps: the budget, the time limit, its stop file,
+ * or an account out of credit. The first three leave a stop folder
+ * (endedBecause: budget); `credit` leaves the crashed rep that met the refusal.
+ */
+export type StopCause = 'budget' | 'time' | 'stop-file' | 'credit';
 
 export interface LaneLedger {
   /** The estimate the check started with (state.ts perRepUsd). */
@@ -256,7 +260,7 @@ export interface ReplayRunOptions extends ReplayOptions {
 export interface ReplayOutcome {
   runs: RunSummary[];
   crashes: number;
-  /** Stopped before a rep: the spend budget, the time limit or the stop file (`stoppedBy`). */
+  /** Stopped before a rep: the spend budget, the time limit, the stop file or an account out of credit (`stoppedBy`). */
   budgetHit: boolean;
   stoppedBy?: StopCause;
   costUsd: number;
@@ -340,7 +344,8 @@ export async function prepareFreeze(f: Freeze, o: ReplayRunOptions, facts?: Tree
  * room under the budget and the deadline has not passed; the first rep that
  * finds no room writes the stop as a run folder and marks the ledger, and
  * every later one returns `stopped` without a trace. A rep that throws is a
- * crash, recorded and counted.
+ * crash, recorded and counted; one refused for lack of credit also stops the
+ * check, since every rep after it would be refused the same way.
  */
 export async function replayRep(p: PreparedFreeze, rep: number, reps: number, o: ReplayRunOptions): Promise<{ summary: RunSummary | null; crashed: boolean; stopped: boolean }> {
   const { f, meta, impl, root, model, scenario, run, loaded, mismatch } = p;
@@ -406,7 +411,7 @@ export async function replayRep(p: PreparedFreeze, rep: number, reps: number, o:
         const checks = [...(impl.checks?.(loaded.snap, result, label) ?? [])];
         let judged: { costUsd: number; model: string } | null = null;
         if (f.judge) {
-          const transcript = judgeMomentOf(impl, loaded.snap, f.asOf, { fakes: Boolean(o.fakes) });
+          const transcript = [...judgeMomentOf(impl, loaded.snap, f.asOf, { fakes: Boolean(o.fakes) }), ...(impl.judgeNotes?.(loaded.snap, result) ?? [])];
           const calls = agents.flatMap((a) => a.calls);
           const [ran, failed] = [fakedWrites(calls), failedWrites(calls)];
           const texts = [...(agents.length ? agents.flatMap((a) => a.said) : [result.reply]), ...(ran.length || failed.length ? [ranLine(ran, failed)] : [])];
@@ -424,6 +429,7 @@ export async function replayRep(p: PreparedFreeze, rep: number, reps: number, o:
         const error = e instanceof Error ? (e.stack ?? e.message) : String(e);
         writeRunFolder({ ...base, endedBecause: 'failed', error, result: { reply: '', calls, agents }, run: { ...run, ...sentFields(calls, agents), promptSha: promptShaOf(calls, prompts, named), judgeModel: null } });
         o.onLine?.(`${scenario} rep ${rep} crashed: ${e instanceof Error ? e.message : String(e)}`);
+        if (OUT_OF_CREDIT.test(error)) spent.stoppedBy ??= 'credit';
       }
     }
   } finally {
