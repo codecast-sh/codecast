@@ -243,15 +243,16 @@ export const flowBySlug = (pool: ReadonlyArray<AppFlow>, slug: string | null | u
  *  page does not list it. */
 export type FlowPages = { page: string | null; base: string | null };
 
-/** The pages of `flow`, a flow of `from`, among the flows of `pool`, the workspace's. A checkout's pool gives every flow
- *  its plain name, which in the workspace's can be another repository's, so each is found by whose it is. */
-export function flowPagesIn(pool: ReadonlyArray<AppFlow>, flow: AppFlow, from: ReadonlyArray<AppFlow> = pool): FlowPages {
+/** The pages of `flow`, a flow of `from`, among the flows the workspace's page lists (useListedFlows). A checkout's pool
+ *  gives every flow its plain name, which on the page can be another repository's, so each is found by whose it is: a
+ *  repository's by its repository, a published one by its row. */
+export function flowPagesIn(listed: ReadonlyArray<AppFlow>, flow: AppFlow, from: ReadonlyArray<AppFlow>): FlowPages {
+  const same = (f: AppFlow, p: AppFlow) =>
+    flowRunSlug(p) === flowRunSlug(f) && p.repository === f.repository && (f.where === "team" ? p.workflowId === f.workflowId : f.where !== "pushed");
   const pageOf = (f: AppFlow | undefined) => {
-    const at = f && f.where !== "pushed" ? pool.find((p) => p.where === f.where && p.repository === f.repository && flowRunSlug(p) === flowRunSlug(f)) : undefined;
+    const at = f && listed.find((p) => same(f, p));
     // A repository's own is named with its repository, so the link still opens it once another's takes the plain name.
-    // A published flow the pool has no room for (a variant that says no kind) is still listed, under its own name.
-    if (!at) return f?.where === "team" && !pool.some((p) => p.slug === f.slug) ? f.slug : null;
-    return at.repository ? `${flowRunSlug(at)}@${at.repository}` : at.slug;
+    return at ? (at.repository ? `${flowRunSlug(at)}@${at.repository}` : at.slug) : null;
   };
   const base = flow.base ? from.find((f) => f.slug === flow.base) : undefined;
   return { page: pageOf(flow), base: base && (!base.repository || base.repository === flow.repository) ? pageOf(base) : null };

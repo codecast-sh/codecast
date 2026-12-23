@@ -8,15 +8,18 @@ import { replaceGlobals } from "../../../../../../test-helpers/globals";
 import { closeDomWindow } from "../../../../../../test-helpers/domGlobals";
 
 const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh/flows", pretendToBeVisual: true });
-const restoreGlobals = replaceGlobals({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node, IS_REACT_ACT_ENVIRONMENT: true });
+const restoreGlobals = replaceGlobals({ window: dom.window, document: dom.window.document, navigator: dom.window.navigator, HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node, NodeFilter: dom.window.NodeFilter, HTMLInputElement: dom.window.HTMLInputElement, CustomEvent: dom.window.CustomEvent, Event: dom.window.Event, MutationObserver: dom.window.MutationObserver, getComputedStyle: dom.window.getComputedStyle.bind(dom.window), IS_REACT_ACT_ENVIRONMENT: true });
 const { createRoot } = await import("react-dom/client");
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
 const realSyncCollection = { ...(await import("../../../../../../hooks/useSyncCollection")) };
 mock.module("../../../../../../hooks/useSyncCollection", () => ({ ...realSyncCollection, useSyncCollection: () => ({ ready: true }) }));
+const realPress = { ...(await import("../../../../../../hooks/usePressApproval")) };
+mock.module("../../../../../../hooks/usePressApproval", () => ({ ...realPress, usePressApproval: () => ({ files: null, record: async () => {} }) }));
 const { useInboxStore } = await import("../../../../../../store/inboxStore");
 const { FlowsView } = await import("../FlowsView");
 const { FlowCard } = await import("../../../../widgets/FlowFence");
+const { ShipAgainButton } = await import("../../../../widgets/RunThroughFlow");
 
 const WORDS = "One driver session pushes the change, has CI, an independent review and the prompt panel judge it, sends the builder one brief, and lands it";
 const drive = {
@@ -149,4 +152,48 @@ test("a repository's flow reported by name alone keeps its place, and the page n
     expect(row(el, "change")?.querySelector("[data-flow-default]")).not.toBeNull();
     expect(row(el, "change@codecast")).toBeNull();
   });
+});
+
+const published = (id: string, slug: string, label: string, attrs = 'kind="line"') => ({ _id: id, workspace: "team:t1", user_id: "u1", slug, name: slug, source: `digraph ${slug} { graph [${attrs}, label="${label}", takes="branch"] }`, nodes: drive.nodes, edges: drive.edges, updated_at: 5 });
+async function libraryCard(slug: string) {
+  useInboxStore.setState({ clientState: { ...(useInboxStore.getState() as any).clientState, ui: { active_team_id: "t1" } } } as any);
+  const el = document.getElementById("root")!;
+  const root = createRoot(el);
+  await act(async () => root.render(<MemoryRouter><FlowCard slug={slug} /></MemoryRouter>));
+  const out = { name: el.querySelector(".lw-flow-name")?.textContent, open: el.querySelector("[data-flow-open]")?.getAttribute("data-flow-open") ?? null, text: el.textContent! };
+  await act(async () => root.unmount());
+  return out;
+}
+
+test("a published flow's card opens it while the page lists it, and links nothing once the team retired it", async () => {
+  seed([]);
+  // One that says no kind joins the page under the flow it extends.
+  useInboxStore.setState({ workflows: { w1: published("w1", "old", "Old flow"), w2: published("w2", "careful", "Careful", 'extends="change"') } } as any);
+  expect(await libraryCard("old")).toMatchObject({ name: "Old flow", open: "old" });
+  expect(await libraryCard("careful")).toMatchObject({ name: "Careful", open: "careful" });
+  useInboxStore.setState({ teams: [{ _id: "t1", role: "admin", retired_flows: ["old"] }] } as any);
+  expect(await libraryCard("old")).toMatchObject({ name: "Old flow", open: null });
+  useInboxStore.setState({ workflows: {} } as any);
+});
+
+test("the card of a flow with no steps says its description once", async () => {
+  seed([main(UM, [{ ...drive, nodes: [], edges: [] }])]);
+  expect((await libraryCard("change")).text.split(WORDS).length - 1).toBe(1);
+});
+
+test("Ship again through a flow whose steps are not held confirms first", async () => {
+  const sent: string[] = [];
+  const real = useInboxStore.getState().sendMessage;
+  useInboxStore.setState({ sendMessage: (id: string) => { sent.push(id); } } as any);
+  const el = document.getElementById("root")!;
+  for (const [flow, asks] of [[{ ...drive, nodes: [], edges: [] }, true], [drive, false]] as const) {
+    sent.length = 0;
+    const root = createRoot(el);
+    await act(async () => root.render(<MemoryRouter><ShipAgainButton flow={{ ...flow, where: "repo", workflowId: null, stations: [], ends: [], uses: [] } as any} conversationId="s1" sessionTitle="Fix" primary /></MemoryRouter>));
+    await act(async () => (el.querySelector("[data-ship-again]") as HTMLElement).click());
+    expect(sent).toEqual(asks ? [] : ["s1"]);
+    expect(document.body.textContent!.includes("May be asked")).toBe(asks);
+    await act(async () => root.unmount());
+  }
+  useInboxStore.setState({ sendMessage: real } as any);
 });
