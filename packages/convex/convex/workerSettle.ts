@@ -7,7 +7,7 @@ import { workerSettleWhy } from "./lib/sessionSettle";
 import { isUserMessageNoise, stripMessageTags } from "./lib/userSend";
 import { enqueuePendingMessage } from "./pendingMessages";
 import { drainFleet, releaseSubagentSlot } from "./subagentFleet";
-import { startRefusedUntold } from "./lib/refusedStart";
+import { refusedStartTold, refusedStartUntold } from "./lib/refusedStart";
 import { fleetSlotOf } from "./lib/fleetSlots";
 import { internal } from "./_generated/api";
 import { isSpawnedWorker, type WorkerRow } from "./lib/workerSettleTrigger";
@@ -50,27 +50,28 @@ function episodeOf(w: WorkerRow): string {
   return `${w.message_count ?? 0}:${threadStateHeadline(w.thread_state ?? "").slice(0, 200)}`;
 }
 
-type Told = { worker: WorkerRow; why: string; typed?: string };
+/** `refused`: why its machine refused its start, for a worker that never ran. */
+type Told = { worker: WorkerRow; why: string; typed?: string; refused?: string };
 
 /** The frame the parent reads: one `<worker-report>` per worker (the web draws
  *  each as a live session row), a title for previews, and the ask. Each worker
  *  is named by `ref`, the prefix that picks it out (distinctShortRef). */
 export function workerSettleFrame(told: Array<Told & { ref: string }>, now: number) {
-  const workers = told.map(({ worker, why, typed, ref }) => ({
+  const workers = told.map(({ worker, why, typed, refused, ref }) => ({
     short_id: ref,
     title: (worker.title ?? "").slice(0, 80),
     why,
     since: now,
-    state: (why === "not_started" ? (worker.session_error ?? "").split("\n")[0].slice(0, 300) : threadStateHeadline(worker.thread_state ?? "")) || (typed ?? "").replace(/\s+/g, " ").slice(0, 200),
+    state: refused || threadStateHeadline(worker.thread_state ?? "") || (typed ?? "").replace(/\s+/g, " ").slice(0, 200),
   }));
   const title = told.length === 1
     ? `Worker ${workers[0].short_id} ${WORKER_SETTLE_WORDS[told[0].why]}`
     : `${told.length} workers settled`;
   const read = told.length === 1 ? `cast read ${workers[0].short_id}` : "cast read <id>";
-  const refused = told.filter((t) => t.why === "not_started").length;
+  const refused = told.filter((t) => t.refused).length;
   const body = [
     ...(refused < told.length ? [`Read the result with ${read} and act on it.`] : []),
-    ...(refused ? ["A worker that could not start ran nothing and its brief was not read: clear the reason it gives, then spawn it again and cast kill the one that failed."] : []),
+    ...(refused ? ["A worker that could not start ran nothing, and its brief was not read. Run cast kill on it first, since its machine may start it by itself once it can; then clear the reason it gives and spawn the work again."] : []),
   ].join(" ");
   return { title, workers, body };
 }
@@ -125,10 +126,11 @@ export async function performTellParent(
   for (const c of candidates) {
     if (!isSpawnedWorker(c) || isClosedSession(c)) continue;
     if (!c.message_count) {
-      if (!startRefusedUntold(c, await statusOf(ctx, c._id), now)) continue;
+      const refused = await refusedStartUntold(ctx, c, now);
+      if (!refused) continue;
       // It holds a slot for a run that never began.
       await releaseSubagentSlot(ctx, c);
-      told.push({ worker: c, why: "not_started" });
+      told.push({ worker: c, why: "not_started", refused });
       continue;
     }
     if (c.hand_wake_notified_key === episodeOf(c)) continue;
@@ -141,7 +143,7 @@ export async function performTellParent(
   if (told.length === 0) return { told: 0, reason: "already" };
   const named: Array<Told & { ref: string }> = [];
   for (const t of told) {
-    const typed = t.why === "not_started" || threadStateHeadline(t.worker.thread_state ?? "") ? undefined : await lastTypedLine(ctx, t.worker._id);
+    const typed = t.refused || threadStateHeadline(t.worker.thread_state ?? "") ? undefined : await lastTypedLine(ctx, t.worker._id);
     // The parent acts on this ref with `cast read`, which opens the caller's
     // own newest match first, so a shared short id could open another session.
     named.push({ ...t, typed, ref: await distinctShortRef(ctx, t.worker) });
@@ -150,9 +152,9 @@ export async function performTellParent(
   await enqueuePendingMessage(ctx, parent, worker.user_id, {
     content: formatScheduledTask(workerSettleFrame(named, now)),
     origin: "scheduler",
-    client_id: `worker-settled:${told.map(({ worker: w }) => `${w._id}@${episodeOf(w)}`).join(",")}`,
+    client_id: `worker-settled:${told.map(({ worker: w, refused }) => `${w._id}@${refused ? `start-refused:${now}` : episodeOf(w)}`).join(",")}`,
   });
-  for (const { worker: w } of told) await ctx.db.patch(w._id, { hand_wake_notified_key: episodeOf(w) });
+  for (const { worker: w, refused } of told) await ctx.db.patch(w._id, { hand_wake_notified_key: refused ? refusedStartTold(refused) : episodeOf(w) });
   return { told: told.length };
 }
 

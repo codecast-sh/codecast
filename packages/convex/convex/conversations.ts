@@ -1,4 +1,5 @@
 import { DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
+import { sessionRunning } from "./lib/sessionRunning";
 import { hasDeliverableMessage } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
 import { parkedNow } from "./lib/decisionRing";
@@ -11851,12 +11852,7 @@ export const setSessionError = mutation({
     // second machine lacking the checkout racing the one that already started it.
     // Clearing the error (error=undefined) always passes through.
     if (args.error && !args.force && !safetyPatch) {
-      const managed = await ctx.db
-        .query("managed_sessions")
-        .withIndex("by_conversation_id", (q) => q.eq("conversation_id", convId))
-        .collect();
-      const now = Date.now();
-      if (managed.some((s) => now - s.last_heartbeat < 2 * 60 * 1000)) return;
+      if (await sessionRunning(ctx, convId, Date.now())) return;
     }
     await ctx.db.patch(convId, {
       session_error: args.error,

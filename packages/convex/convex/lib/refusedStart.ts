@@ -7,38 +7,41 @@
 // told through the settle report (workerSettle.performTellParent).
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
+import { isConversationSafetyBlocked } from "../conversationSafety";
 import { NEEDS_INPUT_IDLE_CHECK_DELAY_MS } from "../inboxFilters";
+import { sessionRunning } from "./sessionRunning";
 import { isSpawnedWorker, type WorkerRow } from "./workerSettleTrigger";
 
-/** hand_wake_notified_key of a worker whose refused start its parent has not been told of. */
-const REFUSED_START_KEY = "start-refused";
+// hand_wake_notified_key of a worker that never started: what it was last refused for, and whether its parent knows.
+// The reason is kept here because session_error is rewritten by others (a held delivery words it its own way). Told, it
+// reads as every settle told does, "<message_count>:<state>".
+const UNTOLD = "start-refused:";
+const TOLD = "0:start-refused:";
+const reasonOf = (error: string) => error.split("\n")[0].slice(0, 300);
 
-/** The window conversations.setSessionError counts a session as running in. */
-const RUNNING_MS = 2 * 60_000;
+/** The key of a worker whose parent has heard that its start was refused for `reason`. */
+export const refusedStartTold = (reason: string): string => TOLD + reason;
 
-function running(session: { last_heartbeat?: number } | null, now: number): boolean {
-  return now - (session?.last_heartbeat ?? 0) < RUNNING_MS;
-}
-
-/** Whether the parent is still to be told that this worker did not start. */
-export function startRefusedUntold(w: WorkerRow, session: { last_heartbeat?: number } | null, now: number): boolean {
-  return !w.message_count && !w.inbox_killed_at && w.hand_wake_notified_key === REFUSED_START_KEY && !running(session, now);
+/** Why this worker did not start, while its parent is still to hear it, else null. */
+export async function refusedStartUntold(ctx: { db: any }, w: WorkerRow, now: number): Promise<string | null> {
+  if (w.message_count || w.inbox_killed_at || !w.hand_wake_notified_key?.startsWith(UNTOLD)) return null;
+  return (await sessionRunning(ctx, w._id, now)) ? null : w.hand_wake_notified_key.slice(UNTOLD.length);
 }
 
 /** A start_session came back with `error`. A session with history, or one running on another machine, is not one that
- *  never started. The parent hears one idle grace later, so a retry that works says nothing. */
+ *  never started. The parent hears one idle grace later, so a retry that works says nothing, and hears one reason once:
+ *  the daemon can run a refused start again every few minutes. */
 export async function noteRefusedStart(ctx: any, commandArgs: string | undefined, error: string): Promise<void> {
   let ref: unknown;
   try { ref = JSON.parse(commandArgs ?? "{}").conversation_id; } catch { return; }
   const id: Id<"conversations"> | null = typeof ref === "string" ? ctx.db.normalizeId("conversations", ref) : null;
   const conv = id ? await ctx.db.get(id) : null;
-  if (!conv || conv.message_count || conv.inbox_killed_at) return;
-  const sessions = await ctx.db.query("managed_sessions").withIndex("by_conversation_id", (q: any) => q.eq("conversation_id", conv._id)).collect();
-  if (sessions.some((s: any) => running(s, Date.now()))) return;
-  const worker = isSpawnedWorker(conv);
+  if (!conv || conv.message_count || conv.inbox_killed_at || await sessionRunning(ctx, conv._id, Date.now())) return;
+  const reason = reasonOf(error);
+  const tell = isSpawnedWorker(conv) && conv.hand_wake_notified_key !== refusedStartTold(reason);
   await ctx.db.patch(conv._id, {
-    ...(conv.session_error ? {} : { session_error: error }),
-    ...(worker ? { hand_wake_notified_key: REFUSED_START_KEY } : {}),
+    ...(isConversationSafetyBlocked(conv) ? {} : { session_error: error }),
+    ...(tell ? { hand_wake_notified_key: UNTOLD + reason } : {}),
   });
-  if (worker) await ctx.scheduler.runAfter(NEEDS_INPUT_IDLE_CHECK_DELAY_MS, internal.workerSettle.tellParent, { conversation_id: conv._id });
+  if (tell) await ctx.scheduler.runAfter(NEEDS_INPUT_IDLE_CHECK_DELAY_MS, internal.workerSettle.tellParent, { conversation_id: conv._id });
 }

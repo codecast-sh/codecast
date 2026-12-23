@@ -249,15 +249,44 @@ describe("a worker whose start its machine refused", () => {
     expect(await performTellParent(w.ctx, w.scheduled[0].args)).toEqual({ told: 0, reason: "already" });
   });
 
-  test("a fan-out refused together is one message, and a start refused again tells again", async () => {
+  test("a fan-out refused together is one message", async () => {
     const w = world([blank("a"), blank("b")], []);
     await refuse(w, "a");
     await refuse(w, "b");
     expect(await performTellParent(w.ctx, w.scheduled[0].args)).toEqual({ told: 2 });
     expect(await performTellParent(w.ctx, w.scheduled[1].args)).toEqual({ told: 0, reason: "already" });
+    expect(wakes(w.tables)).toHaveLength(1);
+  });
+
+  test("one worker refused again for another reason tells again, each time; the same reason repeated stays quiet", async () => {
+    const w = world([blank("a")], []);
+    // The daemon may run a saved start again every few minutes.
+    for (const why of [WHY, WHY, "no saved login for work", "no saved login for work", WHY]) {
+      time.mockReturnValue(Date.now() + 5 * 60_000);
+      await refuse(w, "a", why);
+      expect(row(w.tables, "a").session_error).toBe(why);
+      // What the daemon's held delivery writes over the reason is not a new one.
+      Object.assign(row(w.tables, "a"), { session_error: `Not started: ${why}. Start it again to send its message.` });
+      for (const s of w.scheduled.splice(0)) await performTellParent(w.ctx, s.args);
+      for (const m of wakes(w.tables)) m.status = "delivered";
+    }
+    const told = wakes(w.tables).map((m) => (m.content.includes("no saved login") ? "login" : "worktree"));
+    expect(told).toEqual(["worktree", "login", "worktree"]);
+  });
+
+  test("the parent is told to kill it before clearing the reason: its machine may start it again by itself", async () => {
+    const w = world([blank("a")], []);
     await refuse(w, "a");
-    expect(await performTellParent(w.ctx, w.scheduled[2].args)).toEqual({ told: 1 });
-    expect(wakes(w.tables)).toHaveLength(2);
+    await performTellParent(w.ctx, w.scheduled[0].args);
+    const { content } = wakes(w.tables)[0];
+    expect(content.indexOf("cast kill")).toBeGreaterThan(0);
+    expect(content.indexOf("cast kill")).toBeLessThan(content.indexOf("clear the reason"));
+  });
+
+  test("a safety block on the row outlives a refused start", async () => {
+    const w = world([blank("a", { session_error: "blocked", pending_api_error_kind: "safety" })], []);
+    await refuse(w, "a");
+    expect(row(w.tables, "a").session_error).toBe("blocked");
   });
 
   test("one that started after all tells nobody it failed", async () => {
