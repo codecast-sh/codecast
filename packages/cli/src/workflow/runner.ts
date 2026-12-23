@@ -1980,13 +1980,14 @@ async function returnTaskOnFailure(options: RunOptions, graph: WorkflowGraph, st
     await cliCall(options, "/cli/work/update", { short_id: options.taskId, status: "in_review" });
     const why = (state.failReason ?? "").replace(/^Stopped:\s*/, "");
     // A flow that names who answers for its machinery hands the stop to that role as a task the problem waits on.
+    let refused = "";
     const owned = graph.machine_owner
-      ? await fileMachineStop((route, body) => cliCall(options, route, body), {
+      ? await fileMachineStop((route, body) => cliCall(options, route, body, (said) => { refused = said; }), {
         owner: graph.machine_owner, flow: graph.name, flowLabel: graph.label, stopId: stoppedAt.id, stopLabel: stoppedAt.label || stoppedAt.id,
-        why, taskId: options.taskId, projectPath: state.context["project_path"], ...(options.runId ? { runUrl: runPageUrl(options.runId) } : {}),
+        why, taskId: options.taskId, projectPath: state.context["project_path"], teamId: /^team:(.+)$/.exec(closed?.workspace ?? "")?.[1], ...(options.runId ? { runUrl: runPageUrl(options.runId) } : {}),
       })
       : null;
-    await runComment(options, "note", `${why}${owned ? `\n\nFiled for ${graph.machine_owner} as ${owned}; this problem waits on it.` : graph.machine_owner ? `\n\nThe task for ${graph.machine_owner} could not be found or filed, so nothing waits on it yet.` : ""}${output}`, { toOwner: !subjectOf(state.context) });
+    await runComment(options, "note", `${why}${owned ? `\n\nFiled for ${graph.machine_owner} as ${owned}; this problem waits on it.` : graph.machine_owner ? `\n\nThe task for ${graph.machine_owner} could not be found or filed${refused ? ` (${refused})` : ""}, so nothing waits on it yet.` : ""}${output}`, { toOwner: !subjectOf(state.context) });
     return;
   }
   // A run that stopped on purpose (a stop exit), or any failure on a graph
