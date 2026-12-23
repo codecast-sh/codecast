@@ -36,7 +36,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
-import { destroyMarkOf, removeAtLowPriority, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
+import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
 
 /** Where each remote's `refs/backup/*` is fetched to: `<BACKUP_REFS><remote>/<rest>`. */
 export const BACKUP_REFS = "refs/codecast/remote-backup/";
@@ -599,8 +599,7 @@ export function newWork(before: TreeSeen, now: TreeSeen, headLine: () => string)
 export async function reapDestroyed(trash: string, deps: { processes?: ReadProcesses; tell?: (mark: DestroyMark, body: string) => Promise<string> } = {}): Promise<ReapResult> {
   const mark = readDestroyMark(trash);
   if (!mark?.seen) {
-    await removeAtLowPriority([trash]);
-    return { deleted: true };
+    return deleteChecked(trash);
   }
   const now = await judgeTree(mark.repoRoot, trash, { formerPath: mark.formerPath, shared: mark.shared, processes: deps.processes, noRemote: true });
   const deferred = now.holds.filter((h) => h.kind === "unchecked" && !mark.seen.unchecked.includes(h.key)).map((h) => h.line);
@@ -608,8 +607,7 @@ export async function reapDestroyed(trash: string, deps: { processes?: ReadProce
   const head = await git(trash, ["log", "-1", "--format=%h %s", "HEAD"]).then((s) => s.trim(), () => now.seen.head.slice(0, 10));
   const changed = newWork(mark.seen, now.seen, () => head);
   if (!changed.length) {
-    await removeAtLowPriority([trash]);
-    return { deleted: true };
+    return deleteChecked(trash);
   }
   const keptAt = restoreTrash(trash, mark);
   const again = `cast ws destroy ${path.basename(keptAt)}${mark.forced ? " --force" : ""}`;
@@ -620,6 +618,11 @@ export async function reapDestroyed(trash: string, deps: { processes?: ReadProce
   ].join("\n");
   const told = await (deps.tell ?? tellAsker)(mark, body);
   return { deleted: false, keptAt, changed, told };
+}
+
+/** Delete a judged tree, or leave it for a later sweep, which judges it again, while another delete holds the sweep lock. */
+async function deleteChecked(trash: string): Promise<ReapResult> {
+  return await removeUnderSweepLock(trash) ? { deleted: true } : { deleted: false, deferred: ["another delete is running on this disk"] };
 }
 
 function restoreTrash(trash: string, mark: DestroyMark): string {
