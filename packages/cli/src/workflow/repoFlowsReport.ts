@@ -12,13 +12,13 @@ import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import type { DefaultBranchFlowsReport, RepoFlow, RepoFlowsReport } from "@codecast/shared/contracts/repoFlows";
 import { flowGraphAttr, flowRunAttr } from "@codecast/shared/contracts/flowPool";
 import { joinsPool, titleOf } from "./flowPool.js";
-import { parseWorkflowSource, type ReadFile } from "./parser.js";
+import { parseWorkflowSource, removedSteps, type ReadFile } from "./parser.js";
 import { decideStart, defaultRefAsync, safeStartFacts, safeStartFactsAsync } from "./startFacts.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
 import { codecastDir } from "../codecastDir.js";
 import { defaultFlowsCache } from "./teamFlowIndex.js";
 import { Parser, tokenize } from "./rawGraph.js";
-import { flowSnapshot } from "./shippedFlows.js";
+import { flowSnapshot, snapshotEdge } from "./shippedFlows.js";
 
 /** How often an unchanged checkout reports anyway (convex repoFlows.ts prunes one silent for two weeks). */
 export const RESEND_MS = 24 * 60 * 60 * 1000;
@@ -80,11 +80,13 @@ function checkoutReader(root: string, state: string | null, cache: string | null
 function localSteps(slug: string, src: string): RepoFlow | null {
   try {
     const raw = new Parser(tokenize(src)).parseRaw();
-    const nodes = [...raw.nodes].map(([id, attrs]) => {
+    const removed = removedSteps(raw);
+    const nodes = [...raw.nodes].filter(([id]) => !removed.has(id)).map(([id, attrs]) => {
       const { label, type, shape } = Parser.buildNode(id, attrs);
       return { id, label, type, shape };
     });
-    return { ...namedOnly(slug, src), name: raw.name, nodes, edges: raw.edges.map(({ from, to }) => ({ from, to })) };
+    const edges = raw.edges.filter((e) => !removed.has(e.from) && !removed.has(e.to)).map(snapshotEdge);
+    return { ...namedOnly(slug, src), name: raw.name, nodes, edges };
   } catch { return null; }
 }
 
@@ -107,7 +109,7 @@ function flowsOf(files: string[], facts: Record<string, string>, source: ReportR
     blocked = false;
     const src = source(file);
     // A draft is its session's alone (poolFlows).
-    if (!src || flowGraphAttr(src, "draft")) continue;
+    if (src == null || flowGraphAttr(src, "draft")) continue;
     let snap: ReturnType<typeof flowSnapshot>;
     const slug = path.basename(file, ".cast");
     // A graph that does not parse has nothing to draw: `undrawn` says what stands for it.
