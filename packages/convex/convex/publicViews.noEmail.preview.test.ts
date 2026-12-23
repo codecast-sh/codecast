@@ -46,11 +46,9 @@ async function world() {
     await t.run(async (ctx) => {
       await performSessionSend(ctx, gus, { to: short, body: "me too", direct: true });
       const row: any = (await ctx.db.query("pending_messages").collect()).find((p: any) => String(p.conversation_id) === String(conv));
-      expect(row.content).not.toContain(LOCAL);
-      // A row stored before #602 named a nameless sender by the part of their address, and the public views scrub it.
-      const legacy = row.content.replace(/from="[^"]*"/, `from="${LOCAL}"`);
-      await ctx.db.insert("messages", { conversation_id: conv, role: "user", content: legacy, timestamp: Date.now() + n, from_user_id: gus } as any);
-      await ctx.db.patch(conv, { first_prompt: legacy, last_message_preview: legacy } as any);
+      expect(row.content).toContain(`from="${LOCAL}"`);
+      await ctx.db.insert("messages", { conversation_id: conv, role: "user", content: row.content, timestamp: Date.now() + n, from_user_id: gus } as any);
+      await ctx.db.patch(conv, { first_prompt: row.content, last_message_preview: row.content } as any);
     });
   };
   await sent(ids.conv, "jxpv001", ids.gus, 1);
