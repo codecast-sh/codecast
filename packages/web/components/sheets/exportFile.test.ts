@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { foldOps, toElement, type ArtifactElement, type ArtifactOp } from "@codecast/shared/artifacts";
-import { LiveSheet } from "./sheetCore";
+import { colKey, LiveSheet } from "./sheetCore";
 import { sheetCsv, sheetXlsx } from "./exportFile";
 import { readXlsx } from "./importFile";
 
@@ -45,6 +45,42 @@ describe("export", () => {
     expect(text).toContain('<fgColor rgb="FFF4CCCC"/>');
     expect(text).toContain('<color rgb="FF268BD2"/>');
     expect(text).toContain('<numFmt numFmtId="164" formatCode="&quot;€&quot;#,##0.00"/>');
+  });
+
+  test("a cell longer than Excel's own limit comes back whole", async () => {
+    const long = "a<b&c".repeat(9_000) + "z";
+    const live = new LiveSheet();
+    const ops: ArtifactOp[] = [
+      { k: "tab:S", put: { kind: "tab", name: "S", order: 0 } },
+      { k: "c:S!A1", put: { kind: "cell", input: long } },
+      { k: "c:S!A2", put: { kind: "cell", input: "=A1" } },
+    ];
+    live.update([...foldOps(new Map(), ops)].map(([k, st]) => toElement(k, st)) as ArtifactElement[]);
+    expect(long.length).toBe(45_001);
+    expect((await readXlsx(sheetXlsx(live.model, live.wb)))[0].grid).toEqual([[long], ["=A1"]]);
+  });
+
+  test("a long dropdown list, format code and formula, and far and wide columns come back as they went out", async () => {
+    const countries = Array.from({ length: 274 }, (_, i) => `Country number ${i + 1}`);
+    const code = `0.0" ${"kg & more ".repeat(60)}"`;
+    const formula = `=LEN("${"<".repeat(30_000)}")`;
+    const live = new LiveSheet();
+    const cols = Array.from({ length: 2_500 }, (_, i): ArtifactOp => ({ k: colKey("S", i + 1), put: { kind: "col", w: 70 + (i % 10) * 7 } }));
+    const ops: ArtifactOp[] = [
+      { k: "tab:S", put: { kind: "tab", name: "S", order: 0 } },
+      { k: "c:S!A1", put: { kind: "cell", input: "12.5", nf: "custom", code } },
+      { k: "c:S!B1", put: { kind: "cell", input: formula } },
+      { k: "dv_1", put: { kind: "dv", tab: "S", range: "C1:C9", rule: "list", options: countries.map((v) => ({ v })), strict: true } },
+      ...cols,
+      { k: colKey("S", 3_000), put: { kind: "col", w: 2_450 } },
+    ];
+    live.update([...foldOps(new Map(), ops)].map(([k, st]) => toElement(k, st)) as ArtifactElement[]);
+    expect(live.model.byId.get("S")!.colWidths.size).toBe(2_501);
+    const [table] = await readXlsx(sheetXlsx(live.model, live.wb));
+    expect(table.lists).toEqual([{ rect: { c0: 3, c1: 3, r0: 1, r1: 9 }, values: countries, strict: true }]);
+    expect(table.styles?.find((s) => s.col === 1)?.style).toMatchObject({ nf: "custom", code });
+    expect(table.grid).toEqual([["12.5", formula]]);
+    expect(new Map(table.widths!.map((x) => [x.col, x.w]))).toEqual(new Map(live.model.byId.get("S")!.colWidths));
   });
 });
 

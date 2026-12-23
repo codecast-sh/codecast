@@ -131,8 +131,6 @@ export function ModernSessionCardView({
   const isPersonified = sessionIdentity(identity, chrome.prefs).kind !== "plain";
   const displayTitle = liveTitle || sessionCardTitle(session);
   const isSlashCommand = displayTitle.startsWith("/");
-  const stateView = threadStateView(session, session.message_count, now);
-
   const isPendingSend = liveness.pendingSend;
   const blocked = showsBlockedBadge(session.pending_api_error, isPendingSend, liveness.blockedReviveAt, now);
   // The state: the section decides it for a top-level card (so the word agrees
@@ -154,6 +152,7 @@ export function ModernSessionCardView({
     activity,
   });
   const meta = SESSION_STATUS[status];
+  const stateView = threadStateView(session, session.message_count, now, status === "needs_you" ? "blocked" : undefined);
   // Under the owners model a wait its agent owner answers says who has it.
   const shown = withOwnerShown(ownerLabel, status === "working" || status === "dormant", isPendingSend);
   const withOwner = shown ? `With ${shown}` : null;

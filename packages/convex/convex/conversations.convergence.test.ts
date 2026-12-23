@@ -25,7 +25,7 @@ import {
   type ProjectableInboxRow,
 } from "@codecast/shared/contracts";
 import { projectInbox } from "@codecast/shared/contracts/inboxPlacement";
-import { GEN_DAY, GEN_HOUR, convexIdFor, genWorld, makeRng, type GenWorld } from "@codecast/shared/contracts/__fixtures__/inboxProjectionGen";
+import { GEN_DAY, GEN_HOUR, convexIdFor, genWorld, makeRng, withMachinesAway, type GenWorld } from "@codecast/shared/contracts/__fixtures__/inboxProjectionGen";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
 
@@ -168,8 +168,9 @@ describe("the overlay is the shared projection over its own facts", () => {
   }
 
   test("digest, tally and per-row placement equal projectInbox over conversations + overlay facts", async () => {
-    for (const seed of SEEDS) {
-      const world = genWorld(seed, 80, EPOCH, ME);
+    const worlds = SEEDS.flatMap((seed) => [genWorld(seed, 80, EPOCH, ME), withMachinesAway(genWorld(seed, 80, EPOCH, ME), EPOCH)]);
+    for (const world of worlds) {
+      _resetChildAuqProbeCacheForTests();
       const { liveness, projection } = await computeSessionsLiveness({ db: dbFor(world) }, ME as any);
       const { rows, asking } = replicaRowsOf(world, liveness);
       const local = projectInbox(rows, EPOCH, { asking: (id) => asking.has(id) });

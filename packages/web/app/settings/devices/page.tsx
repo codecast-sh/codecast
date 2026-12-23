@@ -28,7 +28,10 @@ import { AgentProfileLooks, ClaudeProfileLooks } from "../../../components/setti
 import { CloudHostPanel } from "../../../components/settings/CloudHostPanel";
 import { TeamMachineCard } from "../../../components/settings/TeamMachineCard";
 import { MachineTailnet } from "../../../components/settings/MachineTailnet";
+import { MachineWaitingSessions } from "../../../components/settings/MachineWaitingSessions";
 import { useSyncTeamMachines } from "../../../hooks/useSyncTeamMachines";
+import { useMachineWaits } from "../../../hooks/useMachineWaits";
+import { waitingFirst } from "../../../lib/machineWait";
 
 type RepoPlane = NonNullable<Device["git_plane"]>[number];
 
@@ -503,6 +506,7 @@ function DeviceRow({ d }: { d: Device }) {
         </div>
         <div className="min-w-0 flex-1">
           <DevicePanelHeader selected={d} note="seen" />
+          <MachineWaitingSessions deviceId={d.device_id} />
           <DeviceShareControl d={d} />
           <DeviceReservationControl d={d} />
           <MachineTailnet device={d} />
@@ -613,7 +617,16 @@ export default function DevicesSettingsPage() {
   );
   const onlineCount = sorted.filter((d) => d.online).length;
   const sharedCount = sorted.filter((d) => (d.shared_team_ids?.length ?? 0) > 0).length;
-  const { current, stale } = useMemo(() => splitStaleMachines(sorted, Date.now()), [sorted]);
+  const { waits } = useMachineWaits();
+  // A machine sessions wait on leads the list, however long it has been gone.
+  const { current, stale } = useMemo(() => {
+    const split = splitStaleMachines(sorted, Date.now());
+    const waited = new Set(waits.map((w) => w.deviceId));
+    return {
+      current: waitingFirst([...split.current, ...split.stale.filter((d) => waited.has(d.device_id))], waits),
+      stale: split.stale.filter((d) => !waited.has(d.device_id)),
+    };
+  }, [sorted, waits]);
 
   return (
     <SettingsPanel>

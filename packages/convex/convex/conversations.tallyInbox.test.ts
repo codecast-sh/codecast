@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { notTheMachine } from "../../shared/contracts/__fixtures__/notTheMachine";
 import { placeConversationRow, ownAsk } from "./conversations";
 import { dormantRailActivities, tallyInboxRows } from "./lib/sessionsTally";
 
@@ -248,7 +249,7 @@ describe("dormantRailActivities — cast sessions splits Dormant as the rail doe
     query: (table: string) => ({
       withIndex: (_: string, f: (q: any) => any) => {
         const want: Record<string, any> = {};
-        const q = { eq: (k: string, v: any) => { want[k] = v; return q; } };
+        const q = { eq: (k: string, v: any) => { want[k] = v; return q; }, gte: () => q };
         f(q);
         const rows = (table === "agent_tasks" ? triggers : runs).filter((r) => Object.entries(want).every(([k, v]) => String(r[k]) === String(v)));
         const page = { take: async (n: number) => rows.slice(0, n), first: async () => rows[0] ?? null };
@@ -283,6 +284,20 @@ describe("dormantRailActivities — cast sessions splits Dormant as the rail doe
     const runs = [{ spawner_conversation_id: "shipper", status: "running", workflow_name: "change", current_node_id: "deploy", pr: { number: 263 } }];
     const rail = await dormantRailActivities({ db: db([], runs) }, sessions, NOW);
     expect(rail.get("shipper")).toEqual({ state: "shipping", flavor: null, words: "Deploying" });
+  });
+
+  test("a row its machine has not taken a message for names the machine and the wait", async () => {
+    const sessions = [dormant("held", { user_id: "u1", owner_device_id: "desk", has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR })];
+    const devices = [{ user_id: "u1", device_id: "desk", label: "macOS - desk", display_name: "Studio Mac", platform: "darwin" }];
+    const rail = await dormantRailActivities({ db: db([], devices) }, sessions, NOW);
+    expect(rail.get("held")).toEqual({ state: "sleeping", flavor: "waiting", words: "Studio Mac isn't delivering · 5h" });
+  });
+
+  for (const [why, extra] of notTheMachine(NOW)) test(`it names no machine when ${why}`, async () => {
+    const sessions = [dormant("held", { user_id: "u1", owner_device_id: "desk", has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR, ...extra })];
+    const devices = [{ user_id: "u1", device_id: "desk", label: "macOS - desk", display_name: "Studio Mac", platform: "darwin" }];
+    const words = (await dormantRailActivities({ db: { ...db([], devices), get: async () => null } }, sessions, NOW)).get("held")!.words;
+    expect(words).not.toContain("delivering");
   });
 
   test("the tally puts it on the row, and leaves work_state as it was", () => {
