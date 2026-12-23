@@ -581,12 +581,9 @@ const CLIENT_RECIPES: Record<MatrixClientId, ClientRecipe> = {
         `request_max_retries = 0`,
         `stream_max_retries = 0`,
         ``,
-        `[projects."${ctx.cwd}"]`,
-        `trust_level = "trusted"`,
-        ``,
-        `[projects."${real}"]`,
-        `trust_level = "trusted"`,
-        ``,
+        // Once when the two are one path (Linux; a Mac's temp dir is a symlink):
+        // codex refuses a config that names a table twice, and exits.
+        ...[...new Set([ctx.cwd, real])].flatMap((dir) => [`[projects."${dir}"]`, `trust_level = "trusted"`, ``]),
       ].join("\n"));
       return {
         env: { CODEX_HOME: ctx.homeDir, CODECAST_MATRIX_KEY: "codecast-injection-matrix" },
