@@ -47,7 +47,7 @@ export function sessionWorkspaceOf(s: SessionRows & { currentUser?: { _id?: unkn
 /** Of the rows held for a checkout and its repository: the checkout's own, else what the repository's default branch
  *  holds, else its newest report. */
 export function checkoutRow(rows: ReadonlyArray<RepoFlowsRow>, root: string | null): RepoFlowsRow | null {
-  return rows.find((r) => r.root === root) ?? rows.find((r) => !!r.space) ?? [...rows].sort((a, b) => b.updated_at - a.updated_at)[0] ?? null;
+  return rows.find((r) => r.root === root) ?? rows.find((r) => !!r.space && !r.stand_in) ?? [...rows].sort((a, b) => b.updated_at - a.updated_at)[0] ?? null;
 }
 
 /** The flows of the checkout at `root` (of `repository`), as `cast flow run` reads them there; none while unknown. */

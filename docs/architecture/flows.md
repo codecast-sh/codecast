@@ -155,8 +155,9 @@ A workspace has no checkout, so its Flows page, and any flow named outside a
 session, reads what each of its repositories' default branches holds
 (`repository_flows`, one row per workspace and repository). The same
 session-start refresh reads the flows at the remote default branch's commit
-through git, never the files on disk, and the server keeps the report of the
-newest commit, so a checkout left behind main never puts an old flow back. The
+through git, never the files on disk, dated by the commit that last touched a file
+they are made of. The server keeps the newest, so a checkout left behind main
+never puts an old flow back, a reverted one included. The
 row is the team's when the reporter's folder rule shares the repository with it,
 else the reporter's alone. Those flows take the place of the shipped ones of the
 same slug, marked with their repository (`useWorkspaceFlowPool`). When two

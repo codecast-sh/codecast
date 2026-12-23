@@ -25,7 +25,8 @@ export type RepoFlow = {
 
 export type RepoFlowsReport = { root: string; repository: string; hash: string; flows: RepoFlow[] };
 
-/** The flows a repository's default branch holds, as one machine's origin has it: `committed_at` is that commit's time
+/** The flows a repository's default branch holds, as one machine's origin has it: `committed_at` is the time of the commit
+ *  that last touched a file they are made of
  *  (ms), by which the newest of several machines' reports stands, and `position` how many commits lead to it, which
  *  orders two made in one second. `root` is the checkout that read it. */
 export type DefaultBranchFlowsReport = RepoFlowsReport & { committed_at: number; position: number };

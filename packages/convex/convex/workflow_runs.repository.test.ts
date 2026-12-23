@@ -35,7 +35,7 @@ test("the backfill stamps what it can, writes nothing dry, and a second run chan
   const s = await setup();
   const [um, other] = [await s.start("/code/um"), await s.start("/code/other")];
   await s.t.run((ctx) => ctx.db.patch(um as any, { repository: undefined }));
-  const pass = (args = {}) => s.t.mutation((anyApi as any).workflow_runs.backfillRepository, args);
+  const pass = (args = {}) => s.t.mutation((anyApi as any).runRepository.backfill, args);
   expect(await pass()).toMatchObject({ dry: true, scanned: 2, stamped: 1, unknown: 1, cursor: null });
   expect(await s.repo(um)).toBeNull();
   await pass({ dry: false });
