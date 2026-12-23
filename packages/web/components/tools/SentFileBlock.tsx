@@ -21,7 +21,7 @@ import { CodeBlock } from "../CodeBlock";
 import { useRecordConversationDownload } from "../../lib/accessLogOpen";
 import { isSheetPreviewable } from "../sheetPreview/kind";
 import { LazySheetPreview } from "../sheetPreview/LazySheetPreview";
-import { SaveFileButton } from "../sheetPreview/SaveFileButton";
+import { SaveFileButton } from "../filePreview/SaveFileButton";
 
 export type { SentFileData };
 
