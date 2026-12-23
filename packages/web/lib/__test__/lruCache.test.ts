@@ -1,3 +1,4 @@
+import { spyOn } from "bun:test";
 import { LRUCache } from '../lruCache';
 
 describe('LRUCache', () => {
@@ -76,4 +77,20 @@ describe('LRUCache', () => {
     expect(cache.get('"quoted"')).toBe('q');
     expect(cache.get('quoted')).toBeUndefined();
   });
+});
+
+
+it("repeated hits on the newest entry do not rewrite the map", () => {
+  const cache = new LRUCache<string, number>(2);
+  cache.set("older", 1); cache.set("newest", 2);
+  const deletion = spyOn(Map.prototype, "delete");
+  let calls = 0;
+  try {
+    for (let i = 0; i < 100; i++) cache.get("newest");
+    calls = deletion.mock.calls.length;
+  } finally { deletion.mockRestore(); }
+  expect(calls).toBe(0);
+  cache.set("next", 3);
+  expect(cache.get("older")).toBeUndefined();
+  expect(cache.get("newest")).toBe(2);
 });

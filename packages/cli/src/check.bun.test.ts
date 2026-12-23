@@ -10,8 +10,10 @@ import { spawnSync } from "node:child_process";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { CheckFailure, summarize } from "./checkOutcome.js";
 import { bunRunCap, bunRunFits, readCheckConfig, readChecker, readWatchState, removeOwnState, watchDir, watcherIdentity, writeWatchState } from "./check.js";
-import { bunBinary, bunCheckUnavailable, bunResultPath, checkWithBun, parseBunCheck, readBunResult, runBunCheck, treeSignature, versionAtLeast } from "./checkBun.js";
+import { bunIdentity, bunBinary, bunCheckUnavailable, bunResultPath, checkWithBun, parseBunCheck, readBunResult, runBunCheck, runCheckProcess, treeSignature, versionAtLeast } from "./checkBun.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
+import { personEnv } from "./sessionIdentity.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
 
 // bun's fixed 5s per test, stretched for the machine's load.
 setDefaultTimeout(loadScaledMs(5_000));
@@ -44,13 +46,15 @@ describe("checker = \"bun\"", () => {
     fs.writeFileSync(path.join(tree, ".codecast/check.toml"), text);
   };
 
-  test("the checker is a top-level key; absent, or no file, is the tsc watcher", () => {
-    expect(readChecker(tree)).toBe("tsc");
+  test("the checker is a top-level key; absent, or no file, uses bun", () => {
+    expect(readChecker(tree)).toBe("bun");
     writeConfig('[projects]\na = "a/tsconfig.json"\n');
-    expect(readChecker(tree)).toBe("tsc");
+    expect(readChecker(tree)).toBe("bun");
     writeConfig('checker = "bun"\n[projects]\na = "a/tsconfig.json"\n');
     expect(readChecker(tree)).toBe("bun");
     expect(readCheckConfig(tree)).toEqual([{ name: "a", tsconfig: "a/tsconfig.json" }]);
+    writeConfig('checker = "tsc"\n[projects]\na = "a/tsconfig.json"\n');
+    expect(readChecker(tree)).toBe("tsc");
     writeConfig('checker = "tsgo"\n[projects]\na = "a/tsconfig.json"\n');
     expect(() => readChecker(tree)).toThrow(/checker must be "tsc" or "bun", not "tsgo"/);
   });
@@ -72,14 +76,14 @@ describe("checker = \"bun\"", () => {
   });
 
   test("a missing or old bun is 70, with a hint naming the upgrade", () => {
-    expect(versionAtLeast("1.4.4", "1.4.4")).toBe(true);
-    expect(versionAtLeast("1.4.10", "1.4.4")).toBe(true);
-    expect(versionAtLeast("1.3.14", "1.4.4")).toBe(false);
-    expect(versionAtLeast("garbage", "1.4.4")).toBe(false);
-    expect(bunCheckUnavailable("/bin/bun", () => "1.4.4")).toBeNull();
-    const old = bunCheckUnavailable("/bin/bun", () => "1.3.14")!;
+    expect(versionAtLeast("1.5.0", "1.5.0")).toBe(true);
+    expect(versionAtLeast("1.5.10", "1.5.0")).toBe(true);
+    expect(versionAtLeast("1.4.4", "1.5.0")).toBe(false);
+    expect(versionAtLeast("garbage", "1.5.0")).toBe(false);
+    expect(bunCheckUnavailable("/bin/bun", () => "1.5.0")).toBeNull();
+    const old = bunCheckUnavailable("/bin/bun", () => "1.4.4")!;
     expect(old.kind).toBe("no-bun");
-    expect(old.message).toContain("1.3.14");
+    expect(old.message).toContain("1.4.4");
     const missing = bunCheckUnavailable(null)!;
     expect(missing.kind).toBe("no-bun");
     const broken = bunCheckUnavailable("/bin/bun", () => null)!;
@@ -96,6 +100,116 @@ describe("checker = \"bun\"", () => {
     return bin;
   };
 
+  // Public command and its detached child, using the existing isolated state
+  // and executable fixture. Actual compiler compatibility is checked separately.
+  const cli = async (args: string[], bin: string) => {
+    const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "index.ts"), ...args], {
+      cwd: tree, env: { ...personEnv(process.env), CAST_CHECK_BUN: bin, NO_COLOR: "1" },
+      stdout: "pipe", stderr: "pipe",
+    });
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { out, err, code };
+  };
+
+  test.skipIf(bunCheckUnavailable(bunBinary()) !== null)("native incremental checks preserve errors and notice fixes through default CLI dispatch", async () => {
+    writeConfig('[projects]\nweb = "tsconfig.json"\n');
+    fs.writeFileSync(path.join(tree, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true }, files: ["a.ts"] }));
+    fs.writeFileSync(path.join(tree, "a.ts"), "export const value: number = 'wrong';\n");
+    const failed = await cli(["check", "web", "--json"], bunBinary()!);
+    expect(failed.code).toBe(1);
+    expect(JSON.parse(failed.out)).toMatchObject([{ checker: "bun", errors: 1, diagnostics: expect.stringContaining("TS2322") }]);
+    expect(fs.readdirSync(tree).some((name) => name.endsWith(".bun-check.tsbuildinfo"))).toBe(true);
+    const cachedError = await cli(["check", "web", "--json"], bunBinary()!);
+    expect(cachedError.code).toBe(1);
+    expect(JSON.parse(cachedError.out)).toMatchObject([{ checker: "bun", errors: 1, diagnostics: expect.stringContaining("TS2322") }]);
+    fs.writeFileSync(path.join(tree, "a.ts"), "export const value: number = 1;\n");
+    const clean = await cli(["check", "web", "--json"], bunBinary()!);
+    expect(clean.code).toBe(0);
+    expect(JSON.parse(clean.out)).toMatchObject([{ checker: "bun", errors: 0 }]);
+    const fresh = await cli(["check", "web", "--json", "--fresh"], bunBinary()!);
+    expect(fresh.code).toBe(0);
+    expect(JSON.parse(fresh.out)).toMatchObject([{ checker: "bun", errors: 0 }]);
+    expect(readWatchState(watchDir(tree, "web"))).toBeNull();
+  }, loadScaledMs(60_000));
+
+  test("default CLI dispatch returns native diagnostics and replaces only its old tsc watcher", async () => {
+    writeConfig('[projects]\nweb = "tsconfig.json"\n');
+    fs.writeFileSync(path.join(tree, "tsconfig.json"), "{}");
+    const bin = fakeBun(`if [ "$1" = "--version" ]; then echo 1.5.0; exit 0; fi
+echo "$@" >> "${path.join(tree, "invocations")}"
+echo "a.ts(1,7): error TS2322: Type 'string' is not assignable to type 'number'."
+echo "Found 1 error in 1 file, checked 3 files [1ms]"
+exit 1`);
+    const old = Bun.spawn(["bash", "-c", "exec -a 'codecast check-watch old web tsconfig.json' sleep 60"]);
+    const other = Bun.spawn(["bash", "-c", "exec -a 'codecast check-watch old other tsconfig.json' sleep 60"]);
+    try {
+      await pollUntil(() => /check-watch/.test(spawnSync("ps", ["-o", "command=", "-p", String(old.pid)], { encoding: "utf-8" }).stdout), "the old watcher to start");
+      for (const [name, child] of [["web", old], ["other", other]] as const) {
+        writeWatchState(watchDir(tree, name), { pid: child.pid, project: name, tsconfig: "tsconfig.json", root: tree, startedAt: 1, inProgress: false, finishedAt: Date.now(), errors: 0 });
+      }
+      const result = await cli(["check", "web", "--json"], bin);
+      expect(result.code).toBe(1);
+      expect(JSON.parse(result.out)).toMatchObject([{ project: "web", checker: "bun", errors: 1, diagnostics: expect.stringContaining("TS2322: Type 'string' is not assignable to type 'number'.") }]);
+      expect(await old.exited).not.toBeNull();
+      expect(other.exitCode).toBeNull();
+      expect(readWatchState(watchDir(tree, "web"))).toBeNull();
+      expect(fs.readFileSync(path.join(tree, "invocations"), "utf-8").trim()).toBe(`check -p ${path.join(tree, "tsconfig.json")} --no-pretty --all --no-script --incremental --threads 4`);
+      const fresh = await cli(["check", "web", "--json", "--fresh"], bin);
+      expect(fresh.code).toBe(1);
+      expect(fs.readFileSync(path.join(tree, "invocations"), "utf-8").trim().split("\n").at(-1)).toBe(`check -p ${path.join(tree, "tsconfig.json")} --no-pretty --all --no-script --incremental --force --threads 4`);
+    } finally {
+      old.kill(); other.kill();
+      await Promise.all([old.exited, other.exited]);
+    }
+  }, loadScaledMs(60_000));
+
+  test("default CLI fails clearly for missing and old Bun without starting a watcher", async () => {
+    writeConfig('[projects]\nweb = "tsconfig.json"\n');
+    fs.writeFileSync(path.join(tree, "tsconfig.json"), "{}");
+    for (const bin of [path.join(tree, "missing-bun"), fakeBun("echo 1.4.4")]) {
+      const result = await cli(["check", "web", "--json"], bin);
+      expect(result.code).toBe(70);
+      expect(JSON.parse(result.out)).toMatchObject([{ project: "web", kind: "no-bun" }]);
+      expect(result.err).toContain("bun upgrade");
+      expect(readWatchState(watchDir(tree, "web"))).toBeNull();
+    }
+  }, loadScaledMs(60_000));
+
+  test("legacy jobs retire without a compiler for omitted and explicit Bun configs", async () => {
+    const marker = path.join(tree, "compiler-ran");
+    const oldBun = fakeBun(`touch "${marker}"; echo 1.4.4`);
+    const other = Bun.spawn(["sleep", "60"]);
+    const dir = watchDir(tree, "web");
+    const otherDir = watchDir(tree, "other");
+    const state = (pid: number, project = "web") => ({ pid, project, tsconfig: "tsconfig.json", root: tree, startedAt: 1, inProgress: false, finishedAt: Date.now(), errors: 0 });
+    try {
+      for (const config of [null, '[projects]\nweb = "tsconfig.json"\n', 'checker = "bun"\n[projects]\nweb = "tsconfig.json"\n']) {
+        if (config !== null) writeConfig(config);
+        writeWatchState(otherDir, state(other.pid, "other"));
+        writeWatchState(dir, state(process.pid));
+        await runCheckProcess(tree, "web", "tsconfig.json", {});
+        expect(readWatchState(dir)).toBeNull();
+        expect(readWatchState(otherDir)?.pid).toBe(other.pid);
+        // A successor already owns the same project. Late cleanup leaves it alone.
+        writeWatchState(dir, state(other.pid));
+        await runCheckProcess(tree, "web", "tsconfig.json", {});
+        expect(readWatchState(dir)?.pid).toBe(other.pid);
+        for (const bin of [path.join(tree, "missing-bun"), oldBun]) {
+          const result = await cli(["check-watch", tree, "web", "tsconfig.json"], bin);
+          expect(result.code).toBe(0);
+          expect(fs.existsSync(path.join(dir, "bun-results"))).toBe(false);
+          expect(readWatchState(dir)?.pid).toBe(other.pid);
+          expect(readWatchState(otherDir)?.pid).toBe(other.pid);
+          expect(fs.existsSync(marker)).toBe(false);
+        }
+      }
+      expect(other.exitCode).toBeNull();
+    } finally {
+      other.kill();
+      await other.exited;
+    }
+  }, loadScaledMs(60_000));
+
   test("a run checks once with the agreed flags, outside CLAUDECODE and AGENT, and leaves its result", async () => {
     fs.writeFileSync(path.join(tree, "tsconfig.json"), "{}");
     const argsFile = path.join(tree, "args");
@@ -109,7 +223,7 @@ describe("checker = \"bun\"", () => {
       if (saved.c === undefined) delete process.env.CLAUDECODE; else process.env.CLAUDECODE = saved.c;
       if (saved.a === undefined) delete process.env.AGENT; else process.env.AGENT = saved.a;
     }
-    expect(fs.readFileSync(argsFile, "utf-8").trim()).toBe(`check -p ${path.join(tree, "tsconfig.json")} --no-pretty --all --no-script --threads 4 CLAUDECODE= AGENT=`);
+    expect(fs.readFileSync(argsFile, "utf-8").trim()).toBe(`check -p ${path.join(tree, "tsconfig.json")} --no-pretty --all --no-script --incremental --threads 4 CLAUDECODE= AGENT=`);
     const dir = watchDir(tree, "web");
     expect(readBunResult(dir, "run-1")).toMatchObject({ runId: "run-1", errors: 1, diagnostics: "a.ts(1,1): error TS2322: no\n" });
     // A run is no watcher: nothing is left running or listed.
@@ -192,8 +306,9 @@ describe("checker = \"bun\"", () => {
   });
 
   test("an ask on the same tree shares the run in flight; one on a changed tree waits for it, then runs its own", async () => {
+    const bin = fakeBun("exit 0");
     const dir = watchDir(tree, "web");
-    writeWatchState(dir, { pid: process.pid, project: "web", tsconfig: "x", root: tree, startedAt: Date.now(), inProgress: true, checker: "bun", runId: "theirs", tree: "sig-a" });
+    writeWatchState(dir, { pid: process.pid, project: "web", tsconfig: "x", root: tree, startedAt: Date.now(), inProgress: true, checker: "bun", bunIdentity: bunIdentity(bin), runId: "theirs", tree: "sig-a" });
     const finishTheirs = () => {
       putResult(dir, { runId: "theirs", startedAt: Date.now() - 1000, finishedAt: Date.now(), errors: 0, diagnostics: "" });
       removeOwnState(dir, process.pid);
@@ -204,15 +319,39 @@ describe("checker = \"bun\"", () => {
       putResult(dir, { runId: id, startedAt: Date.now(), finishedAt: Date.now(), errors: 1, diagnostics: "a.ts(1,1): error TS1: x\n" });
     };
     setTimeout(finishTheirs, 300);
-    const shared = await checkWithBun({ name: "web", tsconfig: "x" }, tree, { bin: "/bin/bun", start, signature: () => "sig-a" });
+    const shared = await checkWithBun({ name: "web", tsconfig: "x" }, tree, { bin, start, signature: () => "sig-a" });
     expect(starts).toBe(0);
     expect(shared).toMatchObject({ errors: 0, started: false });
 
-    writeWatchState(dir, { pid: process.pid, project: "web", tsconfig: "x", root: tree, startedAt: Date.now(), inProgress: true, checker: "bun", runId: "theirs", tree: "sig-a" });
+    writeWatchState(dir, { pid: process.pid, project: "web", tsconfig: "x", root: tree, startedAt: Date.now(), inProgress: true, checker: "bun", bunIdentity: bunIdentity(bin), runId: "theirs", tree: "sig-a" });
     setTimeout(finishTheirs, 300);
-    const own = await checkWithBun({ name: "web", tsconfig: "x" }, tree, { bin: "/bin/bun", start, signature: () => "sig-b" });
+    const own = await checkWithBun({ name: "web", tsconfig: "x" }, tree, { bin, start, signature: () => "sig-b" });
     expect(starts).toBe(1);
     expect(own).toMatchObject({ errors: 1, started: true });
+  });
+
+  test("a changed compiler or a legacy run without compiler identity is never shared", async () => {
+    const bin = fakeBun("exit 0");
+    const before = bunIdentity(bin);
+    fakeBun("echo upgraded; exit 0");
+    expect(bunIdentity(bin)).not.toBe(before);
+    const dir = watchDir(tree, "web");
+    for (const identity of [before, undefined]) {
+      writeWatchState(dir, { pid: process.pid, project: "web", tsconfig: "x", root: tree, startedAt: Date.now(), inProgress: true, checker: "bun", bunIdentity: identity, runId: "old", tree: "same-tree" });
+      const finished = setTimeout(() => removeOwnState(dir, process.pid), 100);
+      let starts = 0;
+      try {
+        const result = await checkWithBun({ name: "web", tsconfig: "x" }, tree, {
+          bin, signature: () => "same-tree",
+          start: (_r, _t, _b, runId) => {
+            starts++;
+            putResult(dir, { runId, startedAt: Date.now(), finishedAt: Date.now(), errors: 0, diagnostics: "" });
+          },
+        });
+        expect(starts).toBe(1);
+        expect(result.started).toBe(true);
+      } finally { clearTimeout(finished); }
+    }
   });
 
   test("a run that stops without a result is a death, not an answer", async () => {
@@ -282,7 +421,7 @@ describe("checker = \"bun\"", () => {
     expect(treeSignature(tree)).not.toBe(before);
   });
 
-  test("a tsc ask replaces a bun run left in the project's dir, and a bun ask replaces a tsc watcher", async () => {
+  test("a dead Bun run is not shared", async () => {
     const dir = watchDir(tree, "web");
     writeWatchState(dir, { pid: 999999999, project: "web", tsconfig: "x", root: tree, startedAt: 1, inProgress: true, checker: "bun", runId: "old" });
     let starts = 0;
