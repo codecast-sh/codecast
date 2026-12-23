@@ -108,9 +108,10 @@ const slot: { player: ReadAloud | null; convex: ConvexAction | null; conversatio
  * control centre, a call banner or the app switcher (`inactive`), and for a later part of a read also in the background,
  * the clip waits and starts when the app is active again. A read that has not sounded yet ends in the background (see
  * watchAppState). A clip that already plays is the OS's: expo-audio pauses its players as the app goes to the background
- * (the phone locked too) and resumes them on return, unless the mode says otherwise, and this one does not.
+ * (the phone locked too) and resumes them on return, unless the mode says otherwise, and this one does not. The reply may be
+ * replaced while a clip waits, so `replaced` is asked again as the app comes back, and a clip of other words never starts.
  */
-function playClip(bytes: ArrayBuffer): ReadAloudPlayback {
+function playClip(bytes: ArrayBuffer, replaced: () => boolean): ReadAloudPlayback {
   const app = AppState.currentState;
   if (app !== 'inactive' && app !== 'background') {
     const clip = startClip(bytes);
@@ -123,6 +124,7 @@ function playClip(bytes: ArrayBuffer): ReadAloudPlayback {
   }
   let inner: ReadAloudPlayback | null = null;
   let stopped = false;
+  let dropped = false;
   let finish!: (err?: Error) => void;
   const done = new Promise<void>((resolve, reject) => {
     finish = (err) => (err ? reject(err) : resolve());
@@ -130,6 +132,10 @@ function playClip(bytes: ArrayBuffer): ReadAloudPlayback {
   const sub = AppState.addEventListener('change', (next) => {
     if (next !== 'active' || inner || stopped) return;
     sub.remove();
+    if (replaced()) {
+      dropped = true;
+      return finish();
+    }
     try {
       inner = startClip(bytes);
       slot.played = true;
@@ -140,6 +146,7 @@ function playClip(bytes: ArrayBuffer): ReadAloudPlayback {
   });
   return {
     done,
+    dropped: () => dropped,
     stop: () => {
       stopped = true;
       sub.remove();
@@ -167,7 +174,7 @@ const host: ReadAloudHost = {
     return (await c.action(api.dictation.speakMessage, { message_id: messageId, chunk })) as SpeakChunkResult;
   },
   get playAudio() {
-    return readAloudAvailable() ? (bytes: ArrayBuffer) => playClip(bytes) : undefined;
+    return readAloudAvailable() ? (bytes: ArrayBuffer, _mime: string, replaced: () => boolean) => playClip(bytes, replaced) : undefined;
   },
 };
 

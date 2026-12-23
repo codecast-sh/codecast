@@ -110,7 +110,7 @@ describe("a reply that is cut says so", () => {
 
   test("a whole message of blocks says nothing and no note", () => {
     expect(speakableText(`<think>${SECRET}</think>`)).toBe("");
-    expect(scanMachineBlocks(`<think>${SECRET}</think>`)).toEqual({ text: "\n", head: false, tail: false });
+    expect(scanMachineBlocks(`<think>${SECRET}</think>`)).toEqual({ text: "\n", head: false, tail: false, closed: 0 });
   });
 });
 

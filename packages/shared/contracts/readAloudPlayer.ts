@@ -33,14 +33,17 @@ export type ReadAloudState = {
 
 export const READ_ALOUD_IDLE: ReadAloudState = { messageId: null, phase: "idle", voice: null, error: null };
 
-/** One piece of audio or speech in progress. */
-export type ReadAloudPlayback = { done: Promise<void>; stop(): void };
+/** One piece of audio or speech in progress. `dropped` is true for a clip that ended without a sound because `replaced` said so. */
+export type ReadAloudPlayback = { done: Promise<void>; stop(): void; dropped?(): boolean };
 
 export type ReadAloudHost = {
   /** One chunk of a stored message from the vendor voice. Absent: no vendor path. */
   fetchChunk?(messageId: string, chunk: number): Promise<SpeakChunkResult>;
-  /** Play fetched audio. Absent: the vendor voice cannot be heard here. */
-  playAudio?(audio: ArrayBuffer, mime: string): ReadAloudPlayback;
+  /**
+   * Play fetched audio. Absent: the vendor voice cannot be heard here. A host that holds a clip back before it sounds (the
+   * phone, until the app is in front) asks `replaced` at the moment it would start it, and drops the clip when it is true.
+   */
+  playAudio?(audio: ArrayBuffer, mime: string, replaced: () => boolean): ReadAloudPlayback;
   /** The device's own voice. Absent: none here. */
   speakSystem?(text: string): ReadAloudPlayback;
   /**
@@ -114,7 +117,8 @@ export function readAloudWatch(content: string | null | undefined, now: () => st
     const walk = speakableWalk(stored);
     const after = walk.text;
     // The place reading starts moved (a closing tag arrived that drops what stood before it): the parts the service cuts now are other words.
-    if (walk.starts !== first.starts) return "replaced";
+    // Or a bracket block closed that was read as words until then: the part already fetched may be from inside it.
+    if (walk.starts !== first.starts || walk.closed !== first.closed) return "replaced";
     // What was stored goes on from the words at the press: a reply being written. Its last sentence may read another way once it is
     // whole (half a list item, a heading, a link), and what stands before it may not.
     const settled = before.slice(0, Math.max(before.lastIndexOf("\n"), before.lastIndexOf(". ")) + 1);
@@ -231,12 +235,16 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
       if (id !== run) return { ok: true };
       if (open) return { ok: false, refusal: "failed", error: open, played, busy: true };
       // The message was replaced since the read began (also before its first part): this chunk is another text's, and it is not played.
-      if (req.drift?.() === "replaced") return { ok: true, cut: true, spoke: played };
+      const replaced = () => req.drift?.() === "replaced";
+      const spoke = played;
+      if (replaced()) return { ok: true, cut: true, spoke };
       set({ phase: "playing", voice: "vendor" });
       played = true;
       let finished: boolean;
       try {
-        finished = await play(id, playAudio(got.audio, got.mime));
+        const clip = playAudio(got.audio, got.mime, replaced);
+        finished = await play(id, clip);
+        if (finished && clip.dropped?.()) return { ok: true, cut: true, spoke };
       } catch (e) {
         return { ok: false, refusal: "failed", error: e instanceof Error ? e.message : PLAY_FAILED, played };
       }

@@ -303,12 +303,15 @@ export function speakableText(content: string | null | undefined): string {
  * or text dropped from the start. A read that was given the words of a reply as
  * they stood is still the same read only while this count is the same: a reply
  * that grows into one more closer starts somewhere else, whatever its words say.
+ * `closed` counts the bracket blocks (`[REASONING]`) that were cut: until its
+ * closer comes such a block is read as words, so one more of them means words
+ * that were given to the voice are now known to be reasoning.
  */
-export function speakableWalk(content: string | null | undefined): { text: string; starts: number } {
+export function speakableWalk(content: string | null | undefined): { text: string; starts: number; closed: number } {
   const raw = content;
-  if (!raw) return { text: "", starts: 0 };
+  if (!raw) return { text: "", starts: 0, closed: 0 };
   // The CLI's own failure rows ("API Error: 529 ...") are state, not a reply.
-  if (isApiErrorBanner(raw.length > INPUT_MAX ? raw.slice(0, INPUT_MAX) : raw)) return { text: "", starts: 0 };
+  if (isApiErrorBanner(raw.length > INPUT_MAX ? raw.slice(0, INPUT_MAX) : raw)) return { text: "", starts: 0, closed: 0 };
   let text = raw.replace(/\r\n?/g, "\n").replace(ANSI_RE, "");
   // Blocks a machine wrote come out of the whole message first, so none of one that closes past the cut is read.
   const scan = scanMachineBlocks(text);
@@ -443,6 +446,8 @@ export function speakableWalk(content: string | null | undefined): { text: strin
       at = l.lastIndexOf(CLOSER_MARK);
     }
     dropEverything(l.slice(0, at));
+    // A line is settled once: each mark before the last real one moved the start too, or a second closer on the line would go uncounted.
+    starts += l.slice(0, at).split(CLOSER_MARK).length - 1;
     closedHere = true;
     const rest = l.slice(at + 1).replaceAll(CLOSER_MARK, " ").trimStart();
     // A fence that opens after the mark is not a span: its run does not count.
@@ -639,7 +644,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
     if (lostAfter || cut || (fence && lostInFence)) out.push(READ_ALOUD_CUT_NOTE);
   } else if (lostBefore) out.push(READ_ALOUD_START_NOTE);
   else if (lostAfter) out.push(READ_ALOUD_CUT_NOTE);
-  return { text: out.join("\n"), starts };
+  return { text: out.join("\n"), starts, closed: scan.closed };
 }
 
 // ── Chunks ────────────────────────────────────────────────────────────────
