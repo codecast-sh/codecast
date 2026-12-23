@@ -295,7 +295,7 @@ describe("cancelRunByPerson", () => {
     tables.task_history = [];
     const { cancelRunByPerson } = await import("./workflow_runs");
     await cancelRunByPerson(ctx, HOST, RUN, NOW + 1);
-    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user" });
-    expect(tables.tasks[0]).toMatchObject({ execution_status: "blocked", execution_concerns: "Cancelled by user" });
+    expect(tables.workflow_runs[0]).toMatchObject({ status: "failed", fail_reason: "Cancelled by user (Host)" });
+    expect(tables.tasks[0]).toMatchObject({ execution_status: "blocked", execution_concerns: "Cancelled by user (Host)" });
   });
 });

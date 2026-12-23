@@ -414,7 +414,7 @@ export async function notifyTaskStatus(
 }
 
 /** The task's bound run, while it is still going, whatever its graph. */
-async function liveRun(ctx: any, task: any): Promise<any | null> {
+export async function liveRun(ctx: any, task: any): Promise<any | null> {
   const run = task.workflow_run_id ? await ctx.db.get(task.workflow_run_id) : null;
   return run && (run.status === "pending" || run.status === "running" || run.status === "paused") ? run : null;
 }
