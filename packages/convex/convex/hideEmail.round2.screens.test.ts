@@ -48,7 +48,7 @@ for (const hide of [true, false]) describe(`a nameless teammate who ${hide ? "hi
       return { told: (told as any)?.name, screen: ((await reportsToFor(ctx, told, namerFor(ctx, w.max))) as any)?.name };
     });
     expect(seen.screen).toBe(expected);
-    expect(seen.told).toBe(hide ? "Teammate" : MIA); // a name stored for nobody in particular: as before for a person who hides nothing
+    expect(seen.told).toBe("a teammate"); // a name stored for nobody in particular: a chosen name or a login, else the neutral word, never any part of an address
   });
 
   test("is named to a teammate who reads who pressed Record or shared a picture", async () => {

@@ -49,7 +49,7 @@ describe("a nameless person who hides her address", () => {
       return (await ctx.db.query("pending_messages").collect()).map((p: any) => p.content as string);
     });
     expect(stored.length).toBeGreaterThan(0);
-    for (const c of stored) { expect(c).not.toMatch(MARKER); expect(c).not.toMatch(/a teammate/); expect(c).toContain("Teammate"); }
+    for (const c of stored) { expect(c).not.toMatch(MARKER); expect(c).toContain("a teammate"); }
   });
 
   test("is not named by it in the stored activity of the team she joins", async () => {
