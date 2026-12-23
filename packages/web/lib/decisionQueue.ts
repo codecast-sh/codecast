@@ -301,6 +301,17 @@ export function heldByViewer(d: { asked_user_ids?: string[]; in_queue?: boolean;
   return askedOfViewer(d.asker_ended ? { ...d, in_queue: true } : d, meId);
 }
 
+/** Who a decision was asked of, when that is not the viewer ("" when it is): what a card says as "for <name>". The names
+ *  come with the decision's detail; until it loads, the row alone still says the question is somebody else's. */
+export function askedOfOthers(
+  d: Parameters<typeof heldByViewer>[0],
+  detail: { asked_users: ReadonlyArray<{ _id: string; name: string }> } | undefined,
+  meId: string | undefined,
+): string {
+  if (detail?.asked_users.length) return detail.asked_users.some((u) => u._id === meId) ? "" : detail.asked_users.map((u) => u.name).join(", ");
+  return heldByViewer(d, meId) ? "" : "someone else";
+}
+
 /** Whether a decision row is in the viewer's own queue. The store also holds the team's open line decisions (For you
  *  lists them), each saying whether it is the viewer's; a row from before that flag came from the queue. */
 export const inViewerQueue = (d: { in_queue?: boolean }): boolean => d.in_queue !== false;

@@ -192,6 +192,7 @@ async function sweepTrash(root: string, trashedBefore: ReadonlySet<string>, opts
   const trash = await sweepTrashAtLowPriority(root);
   if (trash.swept.length) opts.log(`[DISK] deleted ${trash.swept.length} destroyed worktree(s) in ${root}`);
   result.released.push(...trash.swept);
+  for (const p of trash.waiting) if (trashedBefore.has(p)) result.kept.push({ path: p, reason: "another delete is running on this disk; a later sweep deletes it" });
   for (const p of trash.young) {
     if (path.basename(p).startsWith(SWEEPING_PREFIX)) result.kept.push({ path: p, reason: "an earlier sweep is deleting it" });
     else if (trashedBefore.has(p)) result.kept.push({ path: p, reason: `destroyed under ${TRASH_GRACE_MS / 60_000} min ago` });

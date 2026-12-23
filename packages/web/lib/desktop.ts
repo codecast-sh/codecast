@@ -463,6 +463,10 @@ export type VoiceMirror = {
     phase: string;
     muted: boolean;
     micDenied: boolean;
+    /** The host's join is slow, and why one failed (the call slice's own).
+     *  Absent from an older host. */
+    stalled?: boolean;
+    error?: string | null;
     camera: boolean;
     speaking: string[];
     cameras?: string[];

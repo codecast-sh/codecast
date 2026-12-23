@@ -6,6 +6,7 @@
 // PURE isomorphic code: no Node or DOM APIs, no BigInt, so the Convex runtime,
 // the daemon, the browser and React Native all run the same bytes.
 import { ACTIVE_AGENT_STATUSES, AGENT_IDLE_GRACE_MS, HEARTBEAT_ALIVE_MS, trustedAgentStatus } from "./agentStatus";
+import { rowToolCallOpenAt, toolCallIsWork } from "./subagentProducing";
 import { isMachineDeliveredMessage, isSessionMessage } from "./machineMessages";
 import { isRecoveryContinueClientId } from "./apiErrorBanner";
 import type { LoopState } from "./loopState";
@@ -13,11 +14,15 @@ import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
 import { closeHeldByAsk, closeWakeFields, type ClosedFields } from "./closedSession";
 import { doneClaimRefuted, type WorkState } from "./workState";
+import { isUnservedSession, type MachineWaitRow } from "./machineWait";
 import { isNoiseTitle, type InboxRowIdentity, type RunLogIdentity, isRunLog, isNestedIdentity, isOrphanOrSubagent, type RollupRow, rollupParentIdOf, stashRideLeadOf, asksOffStashRide, underOwnersModel, type OwnersModelRow, waitReachedPeople, agentAnswersRow } from "./inboxMembership";
 // Field ownership (design C1): which channel writes which row field.
 export * from "./inboxFields";
 // Membership identity (subagents, rollups, stacked asks).
 export * from "./inboxMembership";
+// The activity line under a session row.
+export * from "./activityLine";
+export * from "./machineWait";
 
 // ── Buckets ──────────────────────────────────────────────────────────────────
 
@@ -153,7 +158,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 42 as const; // v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
+export const INBOX_PROJECTION_VERSION = 43 as const; // v43: a session its machine does not serve keeps its dormant or done pin while only machines wait on it, for 72h from when the wait began (rowMachineWaitHeld, ct-116717). v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -227,6 +232,8 @@ export interface WorkStateInput {
   pendingApiError?: boolean;
   sessionError?: boolean;
   startQueued?: boolean;
+  /** The pin is dormant or done, answers the latest turn, and only machines wait on the session, within the bound (rowMachineWaitHeld). Its machine not serving it is then the machine's problem (machineWaits), and the row files as declared (keepsPinUnserved). Computed by rowWakeInputs. */
+  machineWaitHeld?: boolean;
 }
 
 // A single, coarse "who acts next on this session" label for CLI discovery,
@@ -402,6 +409,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // the two-replica simulation, 2026-09-01).
   if (isExitAfterDone(input)) return hasMsgs ? doneRest() : "idle";
   if (isExitBeforeArmedWake(input)) return hasMsgs ? "dormant" : "idle";
+  if (keepsPinUnserved(input) && hasMsgs) return input.declaredStatus === "done" ? doneRest() : "dormant";
   if (dead || isUnresponsive) return hasMsgs ? "needs_input" : "idle";
 
   // Settled with content: who acts next? A rest verdict names a machine (dormant)
@@ -484,16 +492,27 @@ export function isExitBeforeArmedWake(input: Pick<WorkStateInput, "agentStatus" 
   );
 }
 
+// A session its machine does not serve (unresponsive, or stopped with work
+// queued) that keeps its dormant or done pin: a trigger, a worker's report or
+// another session's message waits on it, and no person does. One frozen Mac
+// filed 23 parked sessions under Needs You (ct-116717). A done claim the settle
+// classifier overruled is not kept.
+export function keepsPinUnserved(input: Pick<WorkStateInput, "agentStatus" | "declaredStatus" | "hasPending" | "isUnresponsive" | "machineWaitHeld" | "settleVerdict">): boolean {
+  if (!input.machineWaitHeld || (input.declaredStatus === "done" && doneClaimRefuted(input))) return false;
+  return input.isUnresponsive || (input.hasPending && !!input.agentStatus && DEAD_AGENT_STATUSES.has(input.agentStatus));
+}
+
 // The machine cannot proceed, or is gone: an open ask, a permission prompt, an
 // unresolved API-error banner, a dead or unresponsive agent with output, or the
 // agent's own declared block. The one condition that surfaces an anchor row out
 // of `hidden`, and what keeps a standing trigger's home from collapsing under
 // its schedule row.
-export function isHardBlocked(input: Pick<WorkStateInput, "awaitingInput" | "pendingApiError" | "agentStatus" | "messageCount" | "isUnresponsive" | "declaredStatus" | "hasPending" | "armedTriggerHome" | "armedLoopHome" | "verifiedWake" | "pinPredatesTurn">): boolean {
+export function isHardBlocked(input: Pick<WorkStateInput, "awaitingInput" | "pendingApiError" | "agentStatus" | "messageCount" | "isUnresponsive" | "declaredStatus" | "hasPending" | "armedTriggerHome" | "armedLoopHome" | "verifiedWake" | "pinPredatesTurn" | "machineWaitHeld" | "settleVerdict">): boolean {
   const hasMsgs = input.messageCount > 0;
   if (input.awaitingInput) return true;
   if (input.pendingApiError && hasMsgs) return true;
   if (input.agentStatus === "permission_blocked") return true;
+  if (keepsPinUnserved(input)) return false;
   if (!!input.agentStatus && DEAD_AGENT_STATUSES.has(input.agentStatus) && hasMsgs && !isExitAfterDone(input) && !isExitBeforeArmedWake(input)) return true;
   if (declaredBlockHolds(input) && hasMsgs) return true;
   return input.isUnresponsive;
@@ -1348,7 +1367,7 @@ export function computeFold(
 // Everything projectInbox needs on a row: the conversation's own semantic
 // fields plus the overlay-owned facts. All optional except updated_at — a
 // classifier must read an absent fact as unknown and fall back honestly.
-export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow, "updated_at"> {
+export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow, "updated_at">, MachineWaitRow {
   inbox_rest?: string | null;
   inbox_rest_at?: number | null;
   /** The Close marker (closedSession isClosedRow). */
@@ -1445,6 +1464,8 @@ export interface SessionIdleInput {
   recentlyUpdated: boolean;
   daemonAlive: boolean;
   now: number;
+  /** openToolCallAt: when the newest message is a tool call still waiting on its result. */
+  toolCallOpenAt?: number | null;
   /** conversations.agent_type. A hosted conversation's status is written by
    *  the turn engine in the transaction that ends the turn, so it settles at
    *  once (see below). */
@@ -1492,30 +1513,17 @@ export function isSessionIdle(input: SessionIdleInput): boolean {
     return !lastRoleIsUser && !recentlyUpdated;
   }
 
-  // No daemon status: fall back to liveness + recency heuristics.
+  // No daemon status: fall back to liveness + recency heuristics. A tool call
+  // with no result yet is work, however quiet: a foreground check syncs nothing
+  // until it returns, and a session whose status row was never registered read
+  // idle 45s into one, so its run closed it mid-check (ct-116837).
+  if (daemonAlive && toolCallIsWork(input.toolCallOpenAt, now)) return false;
   return daemonAlive
     ? !hasPending && !lastRoleIsUser && !recentlyUpdated
     : !recentlyUpdated;
 }
 
-/** A session waiting on something nothing serves: active, no live daemon,
- *  and a trailing user turn or queued input gone quiet. A hosted conversation
- *  (agent_type "codecast") runs in codecast's backend, so a missing daemon is
- *  never why it waits. One rule for the server's enrichment and this
- *  overlay. */
-export function isUnservedSession(input: {
-  status: string;
-  agentType: string | null | undefined;
-  daemonAlive: boolean;
-  lastRoleIsUser: boolean;
-  hasPending: boolean;
-  recentlyUpdated: boolean;
-}): boolean {
-  return input.status === "active" && !input.daemonAlive && !isHostedAgentType(input.agentType) &&
-    (input.lastRoleIsUser || input.hasPending) && !input.recentlyUpdated;
-}
-
-export interface LiveFactsRow {
+export interface LiveFactsRow extends MachineWaitRow {
   status?: string | null;
   agent_type?: string | null;
   updated_at: number;
@@ -1537,6 +1545,8 @@ export interface LiveFactsRow {
   open_tasks?: unknown[] | null;
   open_tasks_at?: number | null;
   loop_state?: Pick<LoopState, "status" | "wakeup_at"> | null;
+  /** conversations.activity: with last_role_is_user, whether a tool call is still open (openToolCallAt). */
+  activity?: { at: number } | null;
 }
 
 export type LiveFacts = {
@@ -1588,6 +1598,7 @@ export function deriveLiveAt(row: LiveFactsRow, t: number): LiveFacts {
     recentlyUpdated,
     daemonAlive,
     now: t,
+    toolCallOpenAt: rowToolCallOpenAt(row),
     agentType: row.agent_type,
   });
   // An open AskUserQuestion poll is the agent blocking on the user: needs
@@ -1623,28 +1634,4 @@ export function childProducingAt(row: { producing_until?: number | null }, t: nu
 // child_asking_until. The server's placement and the replica's both read it.
 export function childAskingAt(row: { child_asking?: boolean | null; child_asking_until?: number | null }, t: number): boolean {
   return !!row.child_asking && (row.child_asking_until == null || t < row.child_asking_until);
-}
-
-// The activity line on a session row: a present tense phrase built by the
-// shared phrase library (render/toolCall activityLine), the raw tool name it
-// came from, and the timestamp of the message that carried the call.
-export type SessionActivity = { text: string; tool: string; at: number };
-
-// How long an activity stamp counts as current. A working session stamps a
-// new one on every tool call, so a stamp older than this on a row that still
-// reads "working" is a tool that has run long (a build, a deploy) or a stale
-// row; either way the line stops claiming it is what the agent does now.
-export const SESSION_ACTIVITY_FRESH_MS = 5 * 60 * 1000;
-
-// The one rule every surface applies before showing an activity line: the row
-// must be working, and the stamp must be fresh. Presence is derived from real
-// activity and stale data hides rather than shows as current.
-export function isSessionActivityFresh(
-  activity: SessionActivity | null | undefined,
-  workState: WorkState | null | undefined,
-  now: number,
-): activity is SessionActivity {
-  if (!activity || !activity.text) return false;
-  if (workState !== "working") return false;
-  return now - activity.at <= SESSION_ACTIVITY_FRESH_MS;
 }

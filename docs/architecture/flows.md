@@ -147,9 +147,40 @@ the session's own checkout (its `git_root`), else its repository's newest, and
 builds the pool in the CLI's order: those flows, then each shipped flow they do
 not name, then the published ones, so it draws the flow a press runs. A
 checkout with no origin reports nothing, and a teammate's picker on someone
-else's session lacks the repo's flows until their own checkout of it has
-reported. A team
+else's session reads the repository's default branch until their own checkout of
+it has reported. A team
 flow never overrides a shipped one of the same slug.
+
+A workspace has no checkout, so its Flows page, and any flow named outside a
+session, reads what each of its repositories' default branches holds
+(`repository_flows`, one row per workspace and repository). The same
+session-start refresh reads the flows at the remote default branch's commit
+through git, never the files on disk, dated by the commit that last touched a file
+they are made of. The server keeps the newest, so a checkout left behind main
+never puts an old flow back, a reverted one included. The
+row is the team's when the reporter's folder rule shares the repository with it,
+else the reporter's alone. Those flows take the place of the shipped ones of the
+same slug, marked with their repository (`useWorkspaceFlowPool`). When two
+repositories have a flow of one name, the first by name keeps the slug and the
+other is `<slug>@<owner/name>`, each with the runs of its own repository
+(`workflow_runs.repository`, stamped at create from the run's folder). While
+another of the workspace's repositories still runs the shipped flow of that name,
+it stays beside them as `<slug>@codecast`, with those repositories' runs. A flow or
+segment the team published stays as `<slug>@published` while another repository
+runs it or any listed flow of its name is another graph (a report whose repository
+decides the start holds that one path, with the `facts` that sent it there, and is
+compared along it), since a role's line, a
+daemon's library run and Make live run the published graph whatever a repository
+keeps. Runs that name its row and record library versions, or belong to a role, are
+filed on it. A person's own row that running a file left, never saved to the
+library, is listed so only for a repository that runs it. A published flow under a shipped name is listed so only while live. A row
+nobody has reported for twelve days yields to an older report, and leaves the page
+at fourteen; a shallow clone cut at the commit it reads reports nothing.
+Every word in it comes from that commit: a path leading out of the repository is a
+file that is not there, and a flow made of one the team published is
+reported by name with no steps, so the page never says its repository runs the
+shipped flow of that name. Ship through one says its approval is not known and
+confirms first.
 
 The graph says what kind of flow it is and what it is for, so the pool needs no
 second record of it:
@@ -255,6 +286,10 @@ upstream, or with none, keeps the commit on HEAD. A change whose every file
 upstream already holds at its frozen content is `landed`: `cast flow run`
 says so and starts nothing (under `--json`, `{landed, upstream}`), and a
 refreeze records it and the run ends done there.
+A named branch or pull request with no commits the default branch lacks does not
+start a flow that lands it (`nothingBeyondMain`, `workflow/originBranch.ts`),
+here or on the machine the run is placed on; a deploy, check or review of a
+landed branch still runs, and so does a run resumed after its change landed.
 Attribution is per file, so a file another session also wrote holds both
 sessions' lines. The freeze takes only this session's lines from it
 (`workflow/ownLines.ts`): each writer's Edit and MultiEdit calls replay onto
@@ -364,15 +399,22 @@ a branch, task or pull request run the worktree must be on the change's branch,
 and origin's tip is the change's, with the run's own unpushed work replayed onto
 it locally: what the branch here holds over the newest commit under it that
 origin is known to have held, and that origin's tip does not hold now. Origin
-held its tip at the last freeze (`remote_tip`), what the run's own stations
-pushed (`pr.json`'s heads and rebases, `rebase.json`'s chain), what this
+held its tip at the last freeze (`remote_tip`; on a run placed on another
+machine, the tip it fetched to start from), what the run's own stations
+pushed (`pr.json`'s heads and rebases, `rebase.json`'s chain up to the last
+head origin had), what this
 checkout fetched since that freeze (the remote-tracking branch's reflog after
 `change.json`'s `frozen_at`; none without one), and its tip now.
 Nothing origin held is replayed, so a commit a force-push or a rewind took off
 origin stays off, and a commit origin already has is not applied twice. A
 branch here that sits on none of those while origin moved (rebased onto newer
 work) refuses; with none recorded at all, all the branch here adds over its
-common commit with origin is the run's own. A
+common commit with origin is the run's own. In a worktree the run's station
+rebased (`rebase.json`), a tip origin moved to since replaces the rebased copy,
+and the same rule holds: what the worktree holds over the newest commit origin
+ever held, from the rebase up, goes straight on origin's tip. When origin never
+held the rebase, the run's unpushed work under the last freeze goes on first,
+then what was made on top of the rebase (ct-116871). A
 change frozen from a checkout carries the edits on top of each later freeze
 (`frozen_tip`, its files in `carried`, apart from `paths`). The worktree is
 read once more before the reset; a write made while the refreeze ran is carried
@@ -504,8 +546,13 @@ attribution that fails keeps it). Then the runner asks the server to retire it
 cancels the session's triggers, drops its queued messages and tears down its
 nested sessions. It refuses when the transcript moved since the read, a
 message is queued, a trigger is armed on it, it is working or waiting on
-background work, or a nested session of its own is live or has a message
-queued or a trigger armed (the kill takes those down too). A retired subject is
+background work, a nested session of its own is live or has a message
+queued or a trigger armed (the kill takes those down too), or another run
+still uses it. That is a run waiting, running or at a gate that the session
+started or whose change it made (`subject_conversation_id`, which the runner
+reports when it takes the run): its findings go to the session. The run that
+asks is running too, so it names itself; the last run to end retires the
+session. A retired subject is
 not told the run is over, which would only resume it to read "done"; the exit
 station's `result_preview` says it ("Retired jx7...: its change is live from
 main at ..."). A subject already killed when a run completes (someone retired
@@ -593,8 +640,20 @@ have blames anyone. A test that cannot run is logged and skipped for the rest
 of that batch, and CI judges as before. A repository with no such file runs
 none.
 
+What that CI passed is named to the before-merge steps as
+`CAST_LANDING_CI_SHA`, so `packages/convex/deploy.sh` pushes a clean tree at
+that commit without typechecking it a second time under the lease.
+
 A landing CI that fails runs once more; red twice lands
-nothing and exits 7 with the brief. A run that ends without a verdict (infra,
+nothing and exits 7 with the brief. A red batch is split beside that second
+run, so a split takes no round of its own: CI is asked for the holder's own
+stack first, then the top's second run, then the longer stacks. When the
+second run passes, the whole batch lands and the stacks are dropped. Otherwise
+the green stacks land, also when the second run gives no verdict, and one red
+run of the top with one red stack that fails on the same test (or the same
+job, when it names no test; `verify`, red in every red run, does not count) is
+enough to blame a landing. A holder whose own tip CI already has a verdict on
+goes alone, with no batch made. A run that ends without a verdict (infra,
 refused, not_triggered) is asked again, three runs at most, and so is each
 shorter stack CI runs on to split a batch red twice on its top. A pool that
 gives no verdict in those asks or within 25 minutes says nothing about the
@@ -813,12 +872,20 @@ remembered), and with no AWS access there the stop says so. Where cloud hosts
 are turned off, nothing is added or sent, and the stop gives that as the reason. Hosts share one 20-minute budget per ask. With no verdict anywhere,
 flow-check waits a minute and asks again, so a full machine waits for room, and
 a slow pass (exit 75 with `--elsewhere`, 124 without) gets longer to finish,
-rather than ending the run (a watcher that died or a missing tool gets one more
+rather than ending the run. A `cast check` something killed is asked again the same
+way (a watcher that died, a missing tool or an exit it does not know gets one more
 ask only). In codecast's own change flow it waits up to 3 hours
 (`direct_typecheck`), and says so on its station while it does (`cast flow
 waiting`): the run's page shows the wait and the asks so far, and the step's
 output ends with how long it waited. The line names what the program needs beside what each
-machine has free. Only when no machine could hold it even when empty does it stop at once, with those numbers; a
+machine has free. When the review of the same round asks for changes while the typecheck is only queued, the wait ends there: the run goes
+to Fix findings whatever the typecheck would say, so the check is stopped, its place in the machine's queue is free, and
+the brief says the typecheck did not run (`workflow/queuedStop.ts`). Queued means no part of it works: it is between asks,
+or in this machine's queue with nothing sent to a host, and no pass that outlived its ask is still compiling here or on
+a host. A host's pass counts until its project passes, since no later ask reads it again. After an ask that was killed nothing counts as queued until the next one has looked. The brief names the projects that had passed. While that holds a file is there (`CAST_STATION_QUEUED`, passed on as
+`FLOW_CHECK_QUEUED`), which the check takes away before it starts and the runner takes to stop it, so only one of
+them can: a typecheck that has started, or that a host has, finishes. An approval, a rejection or no verdict stops nothing, and the
+next round typechecks as usual, with the place in the queue its first ask had. Only when no machine could hold it even when empty does it stop at once, with those numbers; a
 machine it could not look at (a failed lookup, one that is stopped or silent) is waited for. Type errors found on any
 machine fail the change, whatever the hosts say of the rest: found here, they also cancel the run on a host and add none. When a queue stayed full, the line before
 the stop's says how many live watchers held it, how many were mid-pass, and how
@@ -842,7 +909,11 @@ run it still stops resumes at the station its exit names in `resume=` (the
 change flow's pipeline stops name PR: a resume is a new attempt, and Merge
 clears only on that attempt's CI and review), else at the station that failed
 (never a segment's exit step): queued where a line's sweep carries out the queue, else at once on its
-machine. Dropped as another problem's duplicate, its runs wait on that one. A
+machine. A run that cannot go on stays failed, with a note on its task saying
+why: its pull request was closed, its machine was removed from the account, or
+(for one resumed at once) its machine is offline. Its machine fails it again
+when it finds the checkout gone, or finds closed a pull request codecast has no
+row of. Dropped as another problem's duplicate, its runs wait on that one. A
 stop about the change itself (a rejection, findings, a conflict) is never an
 incident, however alike its words read across changes, and neither is
 congestion (main keeps moving, a merge turn not won): nothing is broken, and

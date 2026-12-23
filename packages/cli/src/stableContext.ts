@@ -9,6 +9,8 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { writeFileAtomicAsync } from "./fsAtomic.js";
+import { keyedSerial } from "./invalidateSync.js";
 import {
   isExcludedStableItem,
   resolveStableLaunch,
@@ -23,14 +25,15 @@ import { orgContextBlock, type OrgWhere } from "@codecast/shared/contracts/orgWh
 import { fitProjectContextBlock } from "@codecast/shared/contracts/projectContext";
 import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/prioritiesContextText";
 import { restoresTaskContext } from "@codecast/shared/tasks/resumeSources";
-import { formatModGuide } from "./mods/guide.js";
 import { defaultConfigDir } from "./config/configDir.js";
 import { resolveCastInvocation } from "./castInvocation.js";
 import { spawn } from "./proc.js";
 import { STABLE_CONTEXT_AFTER_VERB, STABLE_CONTEXT_SERVED_VERB } from "./fastPath.js";
-import { DIR_BLOCK_KEY_MAX, wrapForClient, type StableHookClient } from "./stableContextHooks.js";
+import { DIR_BLOCK_KEY_MAX, wrapForClient, type StableHookClient, type StableHookPart } from "./stableContextHooks.js";
+import { fetchDirectoryPool, fetchModsGuide, fetchOrgWhere, flowsLine, sendRepoFlows } from "./stableContextReads.js";
 
 export * from "./stableContextHooks.js";
+export { flowsLine };
 
 const ANSI_ESCAPE_RE = /\x1b\[[0-9;]*m/g;
 
@@ -62,12 +65,21 @@ export interface BuildStableContextOptions {
    *  the daemon started it, for whoever owns it, so the folder's cached read
    *  (the caller's own) does not speak for it. */
   start?: { budgetMs: number; source?: string; launched?: boolean };
+  /** How the text goes out through Claude Code's hooks, which show the agent a
+   *  preview of any one output past CLAUDE_HOOK_OUTPUT_MAX. "split": the org
+   *  block as one output and the rest as another. "org": only the org block, for
+   *  the process that prints it (it reads and renders nothing else). "whole":
+   *  one output. Absent: a client that takes one text of any size. */
+  claude?: "split" | "org" | "whole";
   /** Where the reads are cached (tests). */
   cacheDir?: string;
 }
 
 export interface BuiltStableContext {
+  /** Everything, or everything but the org block when that goes out on its own. */
   text: string;
+  /** The org block, "" when there is none. Set when it goes out on its own. */
+  org?: string;
   data: StableContextData;
   /** Rendered from the cache or from a partial read, so the cache wants a refresh. */
   stale?: boolean;
@@ -104,23 +116,64 @@ function stableScope(config: { auth_token: string; convex_url: string; site_url?
   return { siteUrl, projectPath, file: path.join(dir, `${key}.json`), sessionFile: (session: string) => path.join(dir, `org-${crypto.createHash("sha256").update(`${key}:${session}`).digest("hex").slice(0, 32)}.json`) };
 }
 
-function readJson<T>(file: string): T | null {
+async function readJson<T>(file: string): Promise<T | null> {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf-8")) as T;
+    return JSON.parse(await fs.promises.readFile(file, "utf8")) as T;
   } catch {
     return null;
   }
 }
 
-function writeJson(file: string, value: unknown): void {
+// A launch and the warmer can refresh the same file concurrently. Serialize
+// the comparison and rename, leaving unrelated folders free to make progress.
+const publish = keyedSerial();
+
+async function touch(file: string, when = new Date()): Promise<void> {
+  await fs.promises.utimes(file, when, when);
+}
+
+// Session org reads and directory records expire by refresh time. Their mtime
+// can advance without replacing the payload. The scope file uses mtime for
+// last use instead, so the warmer can let an idle folder age out.
+async function readTimed<T>(file: string): Promise<(T & { at: number }) | null> {
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } catch {
-    // A cache that cannot be written only costs the next start its wait.
+    const handle = await fs.promises.open(file, "r");
+    try {
+      const value = JSON.parse(await handle.readFile("utf8"));
+      return { ...value, at: (await handle.stat()).mtimeMs };
+    } finally { await handle.close(); }
+  } catch { return null; }
+}
+
+async function writeCache(file: string, text: string, same?: (old: string) => boolean): Promise<void> {
+  const old = await fs.promises.readFile(file, "utf8").catch(() => null);
+  if (old !== null && (old === text || same?.(old))) {
+    await touch(file);
+  } else {
+    await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeFileAtomicAsync(file, text, { mode: 0o600 });
   }
+}
+
+/** A launch may read the previous complete block while a replacement is being prepared. */
+export function writeStableBlock(file: string, text: string): Promise<void> {
+  return publish(file, () => writeCache(file, text));
+}
+
+function writeJson(file: string, value: DirBlockMeta | { at: number; where: OrgWhere }) {
+  const text = JSON.stringify(value);
+  return writeCache(file, text, old => {
+    try {
+      const previous = JSON.parse(old);
+      previous.at = value.at;
+      if ("data" in value) previous.data.injected_at = value.data.injected_at;
+      return JSON.stringify(previous) === text;
+    } catch { return false; }
+  }).catch(() => {});
+}
+
+function writeSessionWhere(file: string, where: OrgWhere) {
+  return publish(file, () => writeJson(file, { at: Date.now(), where }));
 }
 
 /** The value if it settles within `ms`, else null; a rejection is null too. */
@@ -169,6 +222,8 @@ async function liveStableReads(
   budgetMs?: number,
 ): Promise<StableReads> {
   const { siteUrl, projectPath } = stableScope(config, opts);
+  const readWhere = () => within(fetchOrgWhere(siteUrl, config.auth_token, opts.session, opts.cwd), budgetMs);
+  if (opts.claude === "org") return { ...NO_READS, where: await readWhere() };
   const lookbackDays = opts.mode === "team" ? 14 : 7;
   const limit = opts.mode === "team" ? 15 : 10;
   const feed = (async () => {
@@ -195,35 +250,64 @@ async function liveStableReads(
     within(feed, budgetMs),
     within(fetchModsGuide(siteUrl, config.auth_token, opts.cwd), budgetMs),
     within(fetchDirectoryPool(siteUrl, config.auth_token, opts.cwd), budgetMs),
-    within(fetchOrgWhere(siteUrl, config.auth_token, opts.session, opts.cwd), budgetMs),
+    readWhere(),
     // Nothing read back: this checkout's own flows go up when they changed, for the web's Ship picker.
     within(sendRepoFlows(siteUrl, config.auth_token, opts.cwd), budgetMs),
   ]);
   return { feed: feedResult, mods, pool, where };
 }
 
+// A warmer must not count its own work as a session start. Take the use
+// time after the network reads, in case a launch happened while they ran.
+async function saveScope(file: string, opts: BuildStableContextOptions, reads: StableReads, previous: StableCacheFile | null, warming: boolean) {
+  const value: StableCacheFile = { at: Date.now(), opts: { mode: opts.mode, global: opts.global, cwd: opts.cwd }, reads };
+  try {
+    const text = JSON.stringify(value);
+    if (previous && JSON.stringify({ ...previous, at: value.at }) === text) {
+      // The payload records its original refresh and mtime tracks session use.
+      // Keep later identical refreshes visible across daemon and hook processes.
+      if (!warming) await touch(file);
+      const stamp = file + ".refreshed";
+      try { await touch(stamp); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        await fs.promises.writeFile(stamp, "", { flag: "wx", mode: 0o600 });
+      }
+      return;
+    }
+    const usedAt = warming ? (await fs.promises.stat(file)).mtime : null;
+    await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeFileAtomicAsync(file, text);
+    if (usedAt) await touch(file, usedAt);
+  } catch {
+    // A cache that cannot be written only costs the next start its wait.
+  }
+}
+
 /** Read the scope live and keep what arrived for the next start (a failed read keeps its cached copy, the org read is also this session's own). Run after a start and by the daemon's warmer. */
-export async function refreshStableCache(config: StableContextConfig | null, opts: BuildStableContextOptions): Promise<StableReads | null> {
+export async function refreshStableCache(config: StableContextConfig | null, opts: BuildStableContextOptions, warming = false): Promise<StableReads | null> {
   if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return null;
   const auth = { auth_token: config.auth_token, convex_url: config.convex_url, site_url: config.site_url };
   const scope = stableScope(auth, opts);
   const live = await liveStableReads(auth, opts);
-  const prev = readJson<StableCacheFile>(scope.file)?.reads ?? NO_READS;
-  const reads: StableReads = {
-    feed: live.feed ?? prev.feed,
-    mods: live.mods ?? prev.mods,
-    pool: live.pool ?? prev.pool,
-    where: live.where ?? prev.where,
-  };
-  writeJson(scope.file, { at: Date.now(), opts: { mode: opts.mode, global: opts.global, cwd: opts.cwd }, reads } satisfies StableCacheFile);
-  if (opts.session && live.where) writeJson(scope.sessionFile(opts.session), { at: Date.now(), where: live.where });
-  await writeDirBlock(config, opts);
-  return reads;
+  return publish(scope.file, async () => {
+    const previous = await readJson<StableCacheFile>(scope.file);
+    const prev = previous?.reads ?? NO_READS;
+    const reads: StableReads = {
+      feed: live.feed ?? prev.feed,
+      mods: live.mods ?? prev.mods,
+      pool: live.pool ?? prev.pool,
+      where: live.where ?? prev.where,
+    };
+    await saveScope(scope.file, opts, reads, previous, warming);
+    if (opts.session && live.where) await writeSessionWhere(scope.sessionFile(opts.session), live.where);
+    await writeDirBlock(opts, reads);
+    return reads;
+  });
 }
 
 /**
- * The name a terminal start's stable-feed.sh builds, with shell builtins only,
- * for its folder's block: mode, scope and the folder with every other character
+ * The name a terminal start's hooks build, with shell builtins only, for their
+ * folder's blocks (one file per part): mode, scope and the folder with every other character
  * made "_". The block's first line holds the exact "mode|global|cwd", which the
  * script compares, so two folders that share a name never share a block. A
  * terminal session names itself by Claude's uuid, which the org fill does not
@@ -238,6 +322,9 @@ function dirBlockHeader(mode: string, global: boolean, cwd: string): string {
   return `${mode}|${global ? 1 : 0}|${cwd}`;
 }
 
+/** What the two files of a folder's block, or of a launch's, hold. */
+const PARTS: readonly StableHookPart[] = ["org", "rest"];
+
 interface DirBlockMeta {
   at: number;
   opts: Pick<BuildStableContextOptions, "mode" | "global" | "cwd">;
@@ -245,28 +332,40 @@ interface DirBlockMeta {
 }
 
 function dirBlockFiles(key: string, dir = stableCacheDir()) {
-  return { text: path.join(dir, `rendered-dir-${key}.txt`), meta: path.join(dir, `rendered-dir-${key}.json`) };
+  return {
+    org: path.join(dir, `rendered-dir-org-${key}.txt`),
+    rest: path.join(dir, `rendered-dir-rest-${key}.txt`),
+    meta: path.join(dir, `rendered-dir-${key}.json`),
+    /** The one-part block an older CLI wrote. Nothing refreshes it now, so it goes: an older script left without it runs the full command. */
+    whole: path.join(dir, `rendered-dir-${key}.txt`),
+  };
 }
 
-function hasDirBlock(opts: BuildStableContextOptions): boolean {
+async function hasDirBlock(opts: BuildStableContextOptions): Promise<boolean> {
   const key = opts.cwd ? dirBlockKey(opts.mode, opts.global, opts.cwd) : null;
-  return !key || fs.existsSync(dirBlockFiles(key, opts.cacheDir).text);
+  if (!key) return true;
+  const files = dirBlockFiles(key, opts.cacheDir);
+  return Promise.all(PARTS.map((part) => fs.promises.access(files[part]))).then(() => true, () => false);
 }
 
 /** Render a folder's block from its cache for terminal starts to print with no process to start. */
-async function writeDirBlock(config: StableContextConfig, opts: BuildStableContextOptions): Promise<void> {
+async function writeDirBlock(opts: BuildStableContextOptions, reads: StableReads): Promise<void> {
   if (!opts.cwd) return;
-  const base = { mode: opts.mode, global: opts.global, cwd: opts.cwd };
-  const built = await buildStableContext(config, { ...base, start: { budgetMs: 0, source: "startup" }, cacheDir: opts.cacheDir });
-  if (!built) return;
   const key = dirBlockKey(opts.mode, opts.global, opts.cwd);
   if (!key) return;
+  const base = { mode: opts.mode, global: opts.global, cwd: opts.cwd };
+  const built = await renderStableContext({ ...base, claude: "split", start: { budgetMs: 0, source: "startup" } },
+    { ...reads, where: reads.where && whereForNewSession(reads.where, undefined, true) }, true);
+  if (!built) return;
   const files = dirBlockFiles(key, opts.cacheDir);
-  writeJson(files.meta, { at: Date.now(), opts: base, data: built.data } satisfies DirBlockMeta);
-  try {
-    fs.writeFileSync(`${files.text}.${process.pid}.tmp`, `${dirBlockHeader(opts.mode, opts.global, opts.cwd)}\n${wrapForClient("claude", built.text)}`, { mode: 0o600 });
-    fs.renameSync(`${files.text}.${process.pid}.tmp`, files.text);
-  } catch {}
+  const text = { org: built.org ?? "", rest: built.text };
+  await publish(files.meta, async () => {
+    await writeJson(files.meta, { at: Date.now(), opts: base, data: built.data });
+    for (const part of PARTS) {
+      await writeCache(files[part], `${dirBlockHeader(base.mode, base.global, base.cwd)}\n${wrapForClient("claude", text[part])}`).catch(() => {});
+    }
+    await fs.promises.rm(files.whole, { force: true }).catch(() => {});
+  });
 }
 
 /** The warmer deletes a folder's block it has not refreshed for this long; the script prints any block it finds. */
@@ -276,16 +375,16 @@ const DIR_BLOCK_MAX_AGE_MS = 24 * 60 * 60_000;
 const DIR_BLOCK_REFRESH_MS = 60_000;
 
 /**
- * After stable-feed.sh printed a folder's block (`cast _stable-context-served
+ * After stable-feed-rest.sh printed its part of a folder's block (`cast _stable-context-served
  * <key> <session id>`): record what the session was given, and refresh the
  * folder's cache and block for the next start.
  */
 export async function runStableContextServed(config: StableContextConfig | null, key: string, sessionId: string, dir?: string): Promise<void> {
   if (!/^[A-Za-z0-9._-]+$/.test(key) || key.length > DIR_BLOCK_KEY_MAX || !config?.auth_token) return;
-  const meta = readJson<DirBlockMeta>(dirBlockFiles(key, dir).meta);
+  const meta = await readTimed<DirBlockMeta>(dirBlockFiles(key, dir).meta);
   if (!meta) return;
   await Promise.all([
-    /^[A-Za-z0-9-]{8,64}$/.test(sessionId) ? recordStableContext(config, { session_id: sessionId, data: meta.data }) : null,
+    /^[A-Za-z0-9-]{8,64}$/.test(sessionId) ? recordStableContext(config, { session_id: sessionId, data: { ...meta.data, injected_at: Date.now() } }) : null,
     Date.now() - meta.at > DIR_BLOCK_REFRESH_MS ? refreshStableCache(config, { ...meta.opts, ...(dir ? { cacheDir: dir } : {}) }) : null,
   ]);
 }
@@ -307,7 +406,7 @@ export const STABLE_WARM_EVERY_MS = 10 * 60_000;
 export async function warmStableCaches(config: StableContextConfig | null, dir = stableCacheDir(), now = Date.now()): Promise<number> {
   let names: string[];
   try {
-    names = fs.readdirSync(dir).filter((n) => /^[0-9a-f]{32}\.json$/.test(n));
+    names = (await fs.promises.readdir(dir)).filter((n) => /^[0-9a-f]{32}\.json$/.test(n));
   } catch {
     return 0;
   }
@@ -315,31 +414,36 @@ export async function warmStableCaches(config: StableContextConfig | null, dir =
   for (const name of names) {
     const file = path.join(dir, name);
     let usedAt = 0;
-    try { usedAt = fs.statSync(file).mtimeMs; } catch { continue; }
-    const cached = readJson<StableCacheFile>(file);
+    try { usedAt = (await fs.promises.stat(file)).mtimeMs; } catch { continue; }
+    const cached = await readJson<StableCacheFile>(file);
     if (!cached?.opts) continue;
     // Old org reads for single sessions are never read again.
     // A removed worktree never starts a session again.
-    const gone = !!cached.opts.cwd && !fs.existsSync(cached.opts.cwd);
-    if (gone || now - usedAt > STABLE_WARM_USED_WITHIN_MS) { fs.rmSync(file, { force: true }); continue; }
+    const gone = !!cached.opts.cwd && await fs.promises.access(cached.opts.cwd).then(() => false, (e) => e.code === "ENOENT");
+    const stamp = file + ".refreshed";
+    if (gone || now - usedAt > STABLE_WARM_USED_WITHIN_MS) {
+      await fs.promises.rm(file, { force: true });
+      await fs.promises.rm(stamp, { force: true });
+      continue;
+    }
     if (now - usedAt > STABLE_WARM_ACTIVE_MS || now - cached.at < STABLE_WARM_EVERY_MS) continue;
-    await refreshStableCache(config, { ...cached.opts, cacheDir: dir });
-    // A refresh is not a use: keep the use time the window is judged by.
-    try { fs.utimesSync(file, new Date(usedAt), new Date(usedAt)); } catch {}
+    const refreshed = await fs.promises.stat(stamp).catch(() => null);
+    if (refreshed && now - refreshed.mtimeMs < STABLE_WARM_EVERY_MS) continue;
+    await refreshStableCache(config, { ...cached.opts, cacheDir: dir }, true);
     warmed++;
   }
   // Per-session leftovers: org reads, and blocks rendered for a launch whose hook never ran.
-  // A folder's block the warmer no longer refreshes is past serving (stable-feed.sh serves a day at most).
-  for (const name of fs.readdirSync(dir).filter((n) => n.startsWith("org-") || n.startsWith("rendered-"))) {
+  // A folder's block the warmer no longer refreshes is past serving (the hooks serve one a day old at most).
+  for (const name of (await fs.promises.readdir(dir)).filter((n) => n.startsWith("org-") || n.startsWith("rendered-"))) {
     const file = path.join(dir, name);
     const maxAge = name.startsWith("rendered-dir-") ? DIR_BLOCK_MAX_AGE_MS : SESSION_WHERE_MAX_AGE_MS;
-    try { if (now - fs.statSync(file).mtimeMs > maxAge) fs.rmSync(file, { force: true }); } catch {}
+    try { if (now - (await fs.promises.stat(file)).mtimeMs > maxAge) await fs.promises.rm(file, { force: true }); } catch {}
   }
   return warmed;
 }
 
-function renderedStableFile(conversationId: string, dir = stableCacheDir()): string | null {
-  return /^[a-z0-9]+$/.test(conversationId) ? path.join(dir, `rendered-${conversationId}.txt`) : null;
+function renderedStableFile(part: StableHookPart, conversationId: string, dir = stableCacheDir()): string {
+  return path.join(dir, `rendered-${part}-${conversationId}.txt`);
 }
 
 /** How long a launch waits for its own session's org read before it renders from the cache. */
@@ -347,29 +451,25 @@ const LAUNCH_ORG_BUDGET_MS = 3_000;
 
 /**
  * For a Claude session the daemon is about to launch: render its block now and
- * leave it where the SessionStart hook prints it with no process to start, then
+ * leave each part where its SessionStart hook prints it with no process to start, then
  * record it. The session's own org read (its lead, its binding) is waited for
  * briefly; everything else renders from the cache, which is refreshed after.
  * Runs beside the launch, so it is usually done before Claude reaches its hooks;
- * when it is not, the hook builds the block itself.
+ * when it is not, each hook builds its part itself.
  */
 export async function prepareLaunchStableContext(config: StableContextConfig | null, opts: BuildStableContextOptions & { session: string }): Promise<void> {
   if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return;
-  const file = renderedStableFile(opts.session, opts.cacheDir);
-  if (!file) return;
+  if (!/^[a-z0-9]+$/.test(opts.session)) return;
   const auth = { auth_token: config.auth_token, convex_url: config.convex_url, site_url: config.site_url };
   const scope = stableScope(auth, opts);
   const own = await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd), LAUNCH_ORG_BUDGET_MS);
-  if (own) writeJson(scope.sessionFile(opts.session), { at: Date.now(), where: own });
-  const built = await buildStableContext(config, { ...opts, start: { budgetMs: LAUNCH_ORG_BUDGET_MS, source: "startup", launched: true } });
+  if (own) await writeSessionWhere(scope.sessionFile(opts.session), own);
+  const built = await buildStableContext(config, { ...opts, claude: "split", start: { budgetMs: LAUNCH_ORG_BUDGET_MS, source: "startup", launched: true } });
   if (!built) return;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(`${file}.${process.pid}.tmp`, wrapForClient("claude", built.text), { mode: 0o600 });
-    fs.renameSync(`${file}.${process.pid}.tmp`, file);
-  } catch {
-    return;
-  }
+  const put = (part: StableHookPart, text: string) => writeStableBlock(renderedStableFile(part, opts.session, opts.cacheDir), wrapForClient("claude", text));
+  await put("org", built.org ?? "").catch(() => {});
+  // The hook that prints the rest records the start when it has to build it itself.
+  try { await put("rest", built.text); } catch { return; }
   await Promise.all([
     recordStableContext(config, { conversation_id: opts.session, data: built.data }),
     built.stale ? refreshStableCache(config, opts) : null,
@@ -377,13 +477,16 @@ export async function prepareLaunchStableContext(config: StableContextConfig | n
 }
 
 /**
- * The most text a session-start hook may hand an agent. Claude Code delivers
- * hook output whole up to about 9.8KB; past that the agent sees a 2KB preview
- * and a file path, so everything after the opening lines is lost. 702 of 748
- * sessions in three days of 2026-10 were cut that way, and with them every
- * mod's and the org's instructions, which came last.
+ * The most text one session-start output may hold. Claude Code shows the agent
+ * a hook's output whole up to CLAUDE_HOOK_OUTPUT_MAX characters; past that it
+ * sees a 2KB preview and a file path, so everything after the opening lines is
+ * lost. The limit is per hook, so for Claude the org block goes out through a
+ * hook of its own and this budget covers the rest (stableContextHooks.ts).
+ * The feed and the project's instructions give way to it; nothing else does.
  */
 export const STABLE_CONTEXT_BUDGET = 9_000; // bytes
+/** Characters, not bytes. Measured on Claude Code 2.1.356: 9,999 arrive whole, 10,001 are cut. */
+export const CLAUDE_HOOK_OUTPUT_MAX = 10_000;
 /** Room kept for the feed's frame and the project instructions' own tags when the instructions are cut to fit. */
 const PROJECT_FEED_RESERVE = 1_000;
 
@@ -401,19 +504,15 @@ export async function buildStableContext(
   if (!config?.auth_token || !config?.convex_url || !(await servesFolder(config, opts))) return undefined;
   const auth = { auth_token: config.auth_token, convex_url: config.convex_url, site_url: config.site_url };
   const scope = stableScope(auth, opts);
-  const { projectPath } = scope;
-  const limit = opts.mode === "team" ? 15 : 10;
-  const exclude = opts.exclude ?? [];
-
   let reads: StableReads;
   let stale = false;
-  const cached = opts.start ? readJson<StableCacheFile>(scope.file) : null;
+  const cached = opts.start ? await readJson<StableCacheFile>(scope.file) : null;
   if (cached) {
     // A use: the daemon keeps used caches warm.
-    try { fs.utimesSync(scope.file, new Date(), new Date()); } catch {}
+    if (opts.claude !== "org") await touch(scope.file).catch(() => {});
     reads = { ...cached.reads };
     stale = true;
-    const own = opts.session ? readJson<{ at: number; where: OrgWhere }>(scope.sessionFile(opts.session)) : null;
+    const own = opts.session ? await readTimed<{ where: OrgWhere }>(scope.sessionFile(opts.session)) : null;
     if (own && Date.now() - own.at <= SESSION_WHERE_MAX_AGE_MS) reads.where = own.where;
     else if (opts.start?.source && opts.start.source !== "startup") {
       // A resumed session has a title, a binding and perhaps a lead of its own: ask, briefly.
@@ -423,19 +522,41 @@ export async function buildStableContext(
   } else {
     reads = await liveStableReads(auth, opts, opts.start?.budgetMs);
     stale = !!opts.start && (!reads.feed || !reads.mods || !reads.pool || !reads.where);
-    if (opts.start && !stale) writeJson(scope.file, { at: Date.now(), opts: { mode: opts.mode, global: opts.global, cwd: opts.cwd }, reads } satisfies StableCacheFile);
+    if (opts.start && !stale && opts.claude !== "org") await publish(scope.file, async () => saveScope(scope.file, opts, reads, await readJson<StableCacheFile>(scope.file), false));
   }
 
+  return renderStableContext(opts, reads, stale);
+}
+
+async function renderStableContext(opts: BuildStableContextOptions, reads: StableReads, stale: boolean): Promise<BuiltStableContext | undefined> {
+  const projectPath = opts.global ? undefined : opts.cwd;
+  const limit = opts.mode === "team" ? 15 : 10;
+  const exclude = opts.exclude ?? [];
   try {
     // What agents must act on (the org, the person's priorities, the mods' objects and blocks) leads;
     // the feed is background and gives up its oldest conversations to fit.
-    const prioritiesBlock = prioritiesContextOf(reads.where);
-    const orgBlock = `${reads.where?.roles?.length ? `\n\n${orgContextBlock(reads.where)}` : ""}${prioritiesBlock ? `\n\n${prioritiesBlock}` : ""}`;
-    if (prioritiesBlock) (await import("./prioritiesOn.js")).notePrioritiesOn();
+    const org = reads.where?.roles?.length ? orgContextBlock(reads.where) : "";
+    const apart = opts.claude === "split" || opts.claude === "org";
+    const prioritiesBlock = opts.claude === "org" ? "" : prioritiesContextOf(reads.where);
+    const record = (text: string, items: StableContextItem[]): StableContextData => {
+      const outputs = apart ? [org, text] : [text];
+      const cut = (output: string) => !!opts.claude && output.length > CLAUDE_HOOK_OUTPUT_MAX;
+      return {
+        mode: opts.mode, global: opts.global, injected_at: Date.now(), items,
+        org: !!org && !cut(outputs[0]),
+        bytes: outputs.reduce((sum, output) => sum + Buffer.byteLength(output), 0),
+        parts: outputs.map((output, i) => ({ name: !apart ? "whole" : i === 0 ? "org" : "rest", bytes: Buffer.byteLength(output), ...(cut(output) ? { over: true } : {}) })),
+      };
+    };
+    if (opts.claude === "org") return org ? { text: "", org, data: record("", []) } : undefined;
+    const orgBlock = `${org && !apart ? `\n\n${org}` : ""}${prioritiesBlock ? `\n\n${prioritiesBlock}` : ""}`;
+    if (prioritiesBlock) {
+      const { notePrioritiesOn } = await import("./prioritiesOn.js");
+      await notePrioritiesOn();
+    }
     // The session's project (session-projects.md SP6). After compaction or a
     // resume the task context hook brings it back, so it is not printed twice.
-    // Its instructions give way to fit the budget beside the org, mods and
-    // flows; the whole text stays one command away (cast project show).
+    // Its instructions give way to fit the budget beside what leads this text; the whole text stays one command away (cast project show).
     const project = reads.where?.project_context;
     const rest = `${reads.mods ?? ""}${!reads.pool || reads.pool.flowsOn === false ? "" : await flowsLine(opts.cwd, reads.pool.rows, reads.pool.defaultFlow, !!reads.pool.undecided, reads.pool.retired)}`;
     let projectBlock = "";
@@ -444,7 +565,7 @@ export async function buildStableContext(
     }
     const lead = `${orgBlock}${projectBlock}${rest}`.trim();
     const result = reads.feed;
-    if (!result && !lead) return undefined;
+    if (!result && !lead && !org) return undefined;
 
     let conversations = ((result?.conversations ?? []) as any[])
       .filter((conv) => !isExcludedStableItem(String(conv.id ?? ""), exclude))
@@ -483,113 +604,13 @@ export async function buildStableContext(
 
     return {
       text,
-      data: { mode: opts.mode, global: opts.global, injected_at: Date.now(), items, org: text.includes("<org-context"), bytes: Buffer.byteLength(text) },
+      ...(apart ? { org } : {}),
+      data: record(text, items),
       ...(stale ? { stale: true } : {}),
     };
   } catch {
     return undefined;
   }
-}
-
-/**
- * Where the session sits in the org (shared/contracts/orgWhere), or null when the read fails. `cwd` is the session's
- * folder: before its row has synced, the folder's rules say which org it is in, never the person's active team.
- */
-async function fetchOrgWhere(siteUrl: string, apiToken: string, session?: string, cwd?: string): Promise<OrgWhere | null> {
-  const response = await fetch(`${siteUrl}/cli/org/where`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: apiToken, session, ...(cwd ? { cwd } : {}) }),
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!response.ok) return null;
-  const where = (await response.json()) as OrgWhere | null;
-  return Array.isArray(where?.roles) ? where : null;
-}
-
-/**
- * One line naming the flows a change made here can run through (docs/architecture/flows.md FL7), read from this
- * checkout's pool with no network. Kept to one line: it rides the same 9000-byte budget the feed gives way to.
- */
-export async function flowsLine(cwd?: string, pushed: ReadonlyArray<PushedPoolRow> = [], defaultFlow?: string | null, undecided = false, retired: ReadonlyArray<string> = []): Promise<string> {
-  try {
-    // The pool's parser and templates load only here, so the CLI and the daemon don't carry them on every start.
-    const [{ poolFlows, unretired, workspaceDefaultFlow }, { safeStartFactsAsync }, { CHANGE_FLOW_SLUG, flowPathWords, workspacePool }] = await Promise.all([import("./workflow/flowPool.js"), import("./workflow/startFacts.js"), import("@codecast/shared/contracts/flowPool")]);
-    const dir = cwd ?? process.cwd();
-    // The team's pool: the personal Ship is never named here (the run decides it, directoryTeam.ts).
-    const pool = workspacePool(unretired(poolFlows(dir, null, pushed, undefined, await safeStartFactsAsync(dir)), retired), false).filter((f) => f.takes.includes("branch") && !f.errors.length);
-    // The flow a nameless `cast flow run` runs, by the same rule.
-    const lead = workspaceDefaultFlow(pool, defaultFlow);
-    if (!lead) return "";
-    const segments = pool.filter((f) => f !== lead && f.kind === "segment").map((f) => f.slug);
-    const lines = pool.filter((f) => f !== lead && f.kind === "line").map((f) => f.slug);
-    const parts = [
-      // A checkout no team rule reads as the team's: the run decides how its change ships, so the line does not say.
-      undecided && lead.slug === CHANGE_FLOW_SLUG && lead.where === "shipped"
-        ? "the default is change (Ship: `cast flow run change` decides when it runs how this checkout's change ships)"
-        : `the default is ${lead.slug} (${flowPathWords(lead).path})`,
-      ...(segments.length ? [`the segments ${segments.join(", ")} each run one part of a change`] : []),
-      ...(lines.length ? [`${lines.join(", ")} ${lines.length === 1 ? "is another whole line" : "are other whole lines"}`] : []),
-    ];
-    return `\n\n<flows>A finished change goes through a flow from the pool before it ships: ${parts.join("; ")}. \`cast flow run\` sends this session's own edits through the default (\`--task ct-N\` a task's branch), \`cast flow run <flow>\` through another, and \`cast flow show <flow>\` says what each step does. When this session owns its change, the flow it ships through is part of the work: if a step missed what it should have caught, made you wait or redo work for nothing, or a check that does not exist would have caught a problem you hit, say what you would change, and make the change with \`cast flow edit\` when it is small and clearly right (it ships through the flow like any change). When nothing got in the way, say nothing about the flow; a session whose brief gives it a fixed job, such as a station or a review, keeps to that job.</flows>`;
-  } catch {
-    return "";
-  }
-}
-
-/** Report this checkout's own flows (workflow/repoFlowsReport.ts) when they changed since this machine last did. */
-async function sendRepoFlows(siteUrl: string, apiToken: string, cwd?: string): Promise<null> {
-  // The parser loads only here, as for flowsLine.
-  const { reportRepoFlows } = await import("./workflow/repoFlowsReport.js");
-  await reportRepoFlows(cwd ?? process.cwd(), async (report) => {
-    const response = await fetch(`${siteUrl}/cli/repo-flows/report`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_token: apiToken, ...report }),
-      signal: AbortSignal.timeout(10_000),
-    });
-    const result = (await response.json().catch(() => null)) as { ok?: boolean } | null;
-    return response.ok && !!result?.ok;
-  }, path.join(defaultConfigDir(), "repo-flows"));
-  return null;
-}
-
-/** The team pool's published flows for a directory: its mapped team's, else none (session start reads no other
- *  team's). `flowsOn` says whether that workspace has the Flows feature on; undefined when the read failed or the
- *  server predates the flag, which leaves the line as it was. `defaultFlow` is the default flow that team set.
- *  `undecided` says the directory may ship through the personal Ship, which only the run itself decides (directoryTeam.ts). */
-async function fetchDirectoryPool(siteUrl: string, apiToken: string, cwd?: string): Promise<{ rows: PushedPoolRow[]; flowsOn?: boolean; defaultFlow?: string | null; retired: string[]; undecided: boolean } | null> {
-  // Loaded here, off the boot graph.
-  const where = await (await import("./directoryTeam.js")).sessionStartWorkspace(siteUrl, apiToken, cwd ?? process.cwd());
-  const team = where?.ownsDefault && where.ws.kind === "team" ? where.ws.teamId : null;
-  const response = await fetch(`${siteUrl}/cli/workflows/pool`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: apiToken, ...(team ? { team_id: team } : {}) }),
-    signal: AbortSignal.timeout(10_000),
-  });
-  const data = (await response.json()) as { flows?: PushedPoolRow[]; flows_on?: boolean; default_flow?: string | null; retired_flows?: string[] };
-  if (!response.ok) return null;
-  return { rows: team ? data.flows ?? [] : [], flowsOn: typeof data.flows_on === "boolean" ? data.flows_on : undefined, defaultFlow: team ? data.default_flow ?? null : null, retired: team ? data.retired_flows ?? [] : [], undecided: !!where?.personal };
-}
-
-/**
- * What the mods running for this person ask of agents in this project (their
- * objects, their blocks, their own instructions), as a block to follow the
- * org context, "" when none apply, or null when the read fails. A team's mod applies
- * only in that team's projects.
- */
-async function fetchModsGuide(siteUrl: string, apiToken: string, cwd?: string): Promise<string | null> {
-  const response = await fetch(`${siteUrl}/cli/mods/guide`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ api_token: apiToken, ...(cwd ? { project_path: cwd } : {}) }),
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!response.ok) return null;
-  const res = (await response.json()) as any;
-  const text = res?.mods ? formatModGuide(res.mods) : "";
-  return text ? `\n\n<mods>\nMods running for you add these to codecast. Use them where they fit.\n\n${text}\n</mods>` : "";
 }
 
 /** Report what was injected so the web can render it as cards. Keyed by conversation_id when the daemon exported it, else by the agent session id (the server spools records that arrive first). Fire-and-forget. */
@@ -623,6 +644,7 @@ export async function recordStableContext(
 export async function runStableContextHook(
   config: StableContextConfig | null,
   client: StableHookClient = "claude",
+  part?: StableHookPart,
 ): Promise<void> {
   // Hook payload on stdin: { session_id, cwd, source, ... }. Manual TTY runs
   // have no payload — fall back to process.cwd() and record by nothing.
@@ -659,19 +681,24 @@ export async function runStableContextHook(
     cwd: payload.cwd || workspaceRoot || process.cwd(),
     session: launch.conversationId || payload.session_id,
   };
-  const built = await buildStableContext(config, { ...buildOpts, start: { budgetMs: STABLE_COLD_BUDGET_MS, source: payload.source, launched: !!launch.conversationId } });
+  // Each hook builds its own part, since the two run at once. The one that
+  // prints the rest renders both, so its record says what the start was given.
+  const claude = client !== "claude" ? undefined : part === "org" ? "org" : part === "rest" ? "split" : "whole";
+  const built = await buildStableContext(config, { ...buildOpts, claude, start: { budgetMs: STABLE_COLD_BUDGET_MS, source: payload.source, launched: !!launch.conversationId } });
   if (!built) return;
 
-  await new Promise<void>((resolve) => process.stdout.write(wrapForClient(client, built.text), () => resolve()));
+  const text = part === "org" ? built.org : built.text;
+  if (text) await new Promise<void>((resolve) => process.stdout.write(wrapForClient(client, text), () => resolve()));
+  if (part === "org") return;
   // The agent waits for this process to exit, so what follows the injection
   // runs in a detached child: the record of what was injected (the web renders
   // it as cards at the top of the conversation; the daemon-exported
   // conversation id avoids a lookup race, and terminal-started sessions fall
   // back to the agent session id, which the server spools until the
   // conversation registers), and a refresh of the cache this start read.
-  startStableContextAfter({
+  await startStableContextAfter({
     record: { conversation_id: launch.conversationId, session_id: payload.session_id, data: built.data },
-    ...(built.stale || !hasDirBlock(buildOpts) ? { refresh: buildOpts } : {}),
+    ...(built.stale || !await hasDirBlock(buildOpts) ? { refresh: buildOpts } : {}),
   });
 }
 
@@ -683,12 +710,12 @@ interface StableContextAfterJob {
   refresh?: BuildStableContextOptions;
 }
 
-function startStableContextAfter(job: StableContextAfterJob): void {
+async function startStableContextAfter(job: StableContextAfterJob): Promise<void> {
   try {
     const dir = path.join(defaultConfigDir(), "stable-cache");
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
     const file = path.join(dir, `after-${process.pid}-${Date.now()}.job.json`);
-    fs.writeFileSync(file, JSON.stringify(job), { mode: 0o600 });
+    await writeFileAtomicAsync(file, JSON.stringify(job));
     const { cmd, prefixArgs } = resolveCastInvocation();
     spawn(cmd, [...prefixArgs, STABLE_CONTEXT_AFTER_VERB, file], { detached: true, stdio: "ignore" }).unref();
   } catch {
@@ -700,9 +727,9 @@ function startStableContextAfter(job: StableContextAfterJob): void {
 export async function runStableContextAfter(config: StableContextConfig | null, file: string): Promise<void> {
   let job: StableContextAfterJob;
   try {
-    job = JSON.parse(fs.readFileSync(file, "utf-8"));
+    job = JSON.parse(await fs.promises.readFile(file, "utf-8"));
   } finally {
-    fs.rmSync(file, { force: true });
+    await fs.promises.rm(file, { force: true });
   }
   await Promise.all([
     recordStableContext(config, job.record),

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mutation, syncAckReceipts } from "./functions";
 import { makeFakeDb, schemaIndexes } from "./testDb";
 import schema from "./schema";
-import { drainSyncOutbox, planRecovery, readDeliveryReceipts, recover, recoverSlot } from "./syncOutbox";
+import { DRAIN_SLOTS, drainSyncOutbox, planRecovery, readDeliveryReceipts, recover, recoverSlot } from "./syncOutbox";
 import { attachSyncOutbox, enqueueSyncAction } from "./syncOutboxWriter";
 import { makeSyncAckCollector } from "./syncLog";
 import { readRangePage } from "./syncLog";
@@ -220,12 +220,40 @@ describe("durable sync delivery through wrapped application saves", () => {
   // nothing to do; the delivered slots' drains are now canceled instead.
   test("saves in separate transactions run one drain for the scope", async () => {
     const { ctx, db, scheduled, jobs, runJobs } = fixture();
-    for (let i = 0; i < 10; i++) await save(ctx, { fields: { title: `Session ${i}` } });
-    expect(scheduled).toHaveLength(10);
+    for (let i = 0; i < DRAIN_SLOTS; i++) await save(ctx, { fields: { title: `Session ${i}` } });
+    expect(scheduled).toHaveLength(DRAIN_SLOTS);
     expect(await runJobs()).toBe(1);
-    expect(db._tables.sync_actions).toHaveLength(10);
-    expect([...jobs.values()].filter((j) => j.state.kind === "canceled")).toHaveLength(9);
+    expect(db._tables.sync_actions).toHaveLength(DRAIN_SLOTS);
+    expect([...jobs.values()].filter((j) => j.state.kind === "canceled")).toHaveLength(DRAIN_SLOTS - 1);
     expect(db._tables.sync_outbox.every((r: any) => !r.pending && r.drain_job === undefined)).toBe(true);
+  });
+
+  // A save to anything a pass read throws the pass away, so what it reads decides whether it commits in a busy scope.
+  test("a pass reads no slot saved after it began, and that slot's own drain delivers it", async () => {
+    const { ctx, db, jobs, runJobs } = fixture();
+    for (const task of ["now", "later"]) await enqueueSyncAction(ctx, "team:t1", "tasks", task, "upsert", { cargo: { partial: true } } as any);
+    const [now, later] = db._tables.sync_outbox;
+    const after = Date.now() + 60_000;
+    await db.patch(later._id, { updated_at: after });
+    jobs.get(now.drain_job)!.state = { kind: "success" };
+    await drainSyncOutbox(ctx, now._id);
+    const slot = (id: string) => db._tables.sync_outbox.find((r: any) => r._id === id);
+    expect([slot(now._id).pending, slot(later._id).pending]).toEqual([false, true]);
+    expect(jobs.get(slot(later._id).drain_job)!.state.kind).toBe("pending");
+    // Its drain reaches it even when its save is stamped ahead of this clock.
+    expect(await runJobs()).toBe(1);
+    expect(slot(later._id).pending).toBe(false);
+  });
+
+  test("a transaction's slots past one pass's cap, which have no drain of their own, are all delivered", async () => {
+    const { ctx, db, runJobs } = fixture();
+    const once = new Set<string>();
+    const slots = DRAIN_SLOTS * 3 + 1;
+    for (let i = 0; i < slots; i++) await enqueueSyncAction(ctx, "team:t1", "tasks", `task-${i}`, "upsert", { cargo: { partial: true } } as any, once);
+    expect(db._tables.sync_outbox.filter((r: any) => r.drain_job)).toHaveLength(1);
+    expect(await runJobs()).toBe(4);
+    expect(db._tables.sync_outbox.every((r: any) => !r.pending)).toBe(true);
+    expect(db._tables.sync_actions).toHaveLength(slots);
   });
 
   test("recover leaves a scope whose drain is still waiting alone", async () => {

@@ -8,7 +8,7 @@
  * disk.
  */
 
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -100,6 +100,15 @@ describe("auto-shots setting", () => {
     expect(autoShotsEnabled(tmp(), true)).toBe(false);
   });
 
+  test("cloud destinations show actions inline unless screenshots were disabled", () => {
+    const dir = tmp();
+    expect(autoShotsEnabled(dir, true, "host")).toBe(true);
+    expect(autoShotsEnabled(dir, true, "linked-device")).toBe(true);
+    setAutoShots(false, dir);
+    expect(autoShotsEnabled(dir, true, "host")).toBe(false);
+    expect(autoShotsEnabled(dir, true, "linked-device")).toBe(false);
+  });
+
   test("explicit config overrides the audience default in both directions", () => {
     const dir = tmp();
     setAutoShots(false, dir);
@@ -132,21 +141,27 @@ describe("auto-shots setting", () => {
 });
 
 describe("maybeAutoShot (engine-agnostic seam)", () => {
+  let previousDir: string | undefined;
+  beforeEach(() => {
+    previousDir = process.env.CODECAST_DIR;
+    process.env.CODECAST_DIR = tmp();
+    setAutoShots(true, process.env.CODECAST_DIR);
+  });
+  afterEach(() => {
+    if (previousDir === undefined) delete process.env.CODECAST_DIR;
+    else process.env.CODECAST_DIR = previousDir;
+  });
+
   // The seam is bytes + a tab key, nothing CDP-specific: any browser engine
   // that can hand back a small JPEG gets identical dedupe and opt-out policy.
   const jpeg = (n: number) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(16, n)]);
 
   test("writes a file on the first capture and suppresses an identical one", async () => {
-    // Pin the setting on: the test process runs under an agent env, where the
-    // audience default is off (autoShotsEnabled).
-    process.env.CODECAST_DIR = tmp();
-    setAutoShots(true, process.env.CODECAST_DIR);
     const src = { tabKey: `engine-tab-${Date.now()}`, capture: async () => jpeg(1) };
     const first = await maybeAutoShot(src);
     expect(first && fs.existsSync(first)).toBe(true);
     expect(await maybeAutoShot(src)).toBeNull();
     expect(await maybeAutoShot({ ...src, capture: async () => jpeg(2) })).not.toBeNull();
-    delete process.env.CODECAST_DIR;
   });
 
   test("--no-shot short-circuits before capture", async () => {
@@ -157,11 +172,8 @@ describe("maybeAutoShot (engine-agnostic seam)", () => {
   });
 
   test("a failing capture is silent, never a thrown error", async () => {
-    process.env.CODECAST_DIR = tmp();
-    setAutoShots(true, process.env.CODECAST_DIR);
     const out = await maybeAutoShot({ tabKey: "t", capture: async () => { throw new Error("engine gone"); } });
     expect(out).toBeNull();
-    delete process.env.CODECAST_DIR;
   });
 });
 

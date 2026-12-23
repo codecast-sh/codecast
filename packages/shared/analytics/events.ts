@@ -244,6 +244,11 @@ export const CODECAST_EVENTS = defineCatalog({
     outcome: { type: "string", values: ["scribe", "not_scribe", "error", "no_convex", "no_room", "other_room", "in_flight"] },
     error: { type: "string", max: 32, optional: true },
   },
+  // A running scribe found a voice with no recognizer on its live track.
+  call_scribe_repair: {
+    room: { type: "string", values: ["dm", "channel", "session", "other"] },
+    who: { type: "string", values: ["me", "other"] },
+  },
   call_rejoined: { attempts: COUNT, ms: COUNT },
   call_rejoin_failed: { attempts: COUNT, ms: COUNT },
 });

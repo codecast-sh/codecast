@@ -4,7 +4,7 @@
 // accounts (the line pool) are all spent, while the laptop holds accounts with
 // room that the pool keeps off those hosts on purpose.
 import { expect, test } from "bun:test";
-import { blockedLanes, openedDeviceIds, type LaneDevice, type LanePoolRow } from "../blockedLanes";
+import { blockedLanes, restartBatches, openedDeviceIds, type LaneDevice, type LanePoolRow } from "../blockedLanes";
 
 const NOW = Date.UTC(2026, 10, 17, 12);
 const H = 3_600_000;
@@ -94,4 +94,18 @@ test("once the copy lands the hosts can switch onto it", () => {
 test("sessions with no machine online form an offline lane", () => {
   const lanes = blockedLanes({ sessions: [{ _id: "a" }], executorFor: () => undefined, pool, now: NOW });
   expect(lanes[0].state).toBe("offline");
+});
+
+test("one Continue groups the same account across machines and respects the selection", () => {
+  const [mac] = lanesFor([{ _id: "a", owner: "mac" }]);
+  const [spentHost] = lanesFor([{ _id: "wait", owner: "host-1" }]);
+  const remote = { ...mac, key: "remote", sessionIds: ["b", "unticked"] };
+  const current = { ...mac, key: "current", sessionIds: ["c"] };
+  const lanes = [mac, remote, current, spentHost];
+  const owners = new Map(lanes.flatMap(l => l.sessionIds.map(id => [id, l] as const)));
+  const sessions = ["a", "b", "c", "wait"].map(_id => ({ _id }));
+  expect(restartBatches(sessions, owners, lane => lane === current ? undefined : lane.accounts[0])).toEqual([
+    { target: mac.accounts[0], sessions: sessions.slice(0, 2) },
+    { target: undefined, sessions: [sessions[2]] },
+  ]);
 });

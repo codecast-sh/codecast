@@ -69,6 +69,10 @@ export const callTables = {
     // name the presser without reading their users row, which the daemon's
     // heartbeat and every message they send rewrite. Absent on older rows.
     started_by_name: v.optional(v.string()),
+    // The room's file may be read for the words of a call nobody transcribed
+    // (recordedWords). Set as Record is pressed. A file from before that pass
+    // existed has none, and is never read, however late its call ends.
+    words_readable: v.optional(v.boolean()),
     requested_at: v.number(),
     // Wall ms of the file's time 0, from LiveKit's file result: the anchor of
     // every offset (locateCallMoment). Absent until LiveKit has begun writing.
@@ -436,4 +440,16 @@ export const callTables = {
     .index("by_transcript", ["transcript_id"])
     .index("by_conversation", ["conversation_id"])
     .index("by_conversation_scribe_end", ["conversation_id", "scribe_end_at"]),
+};
+
+/** A desktop recording's stored files and the huddle it was of, on its
+ *  `transcripts` row (schema.ts spreads these in). */
+export const recordingFileFields = {
+  // The audio, when there is any. A recording (`rec:` room key) uploads what
+  // its microphone heard once it stops; a huddle has no single recording to
+  // keep. Best effort by design — the transcript is the artifact, and a
+  // failed upload must never cost anyone their words.
+  recording_storage_id: v.optional(v.id("_storage")),
+  track_levels_storage_id: v.optional(v.id("_storage")), // desktop recorder's mic/system loudness log (lib/trackLevels.ts)
+  slack_huddle_id: v.optional(v.id("slack_huddles")), // the Slack huddle this recording announced itself in (slackHuddles.ts)
 };

@@ -19,13 +19,12 @@ import { describeFlow, flowLine } from "./workflow/flowPool.js";
 import type { Workspace } from "./resolveWorkspace.js";
 import { choiceOption } from "./argChecks.js";
 import { staleShipFlow } from "./workflow/staleRepoFlow.js";
-import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
+import { PERSONAL_FLOW_SLUG, subagentName } from "@codecast/shared/contracts/flowPool";
 import { registerFlowStations } from "./flowStations.js";
 import { registerFlowEditCommand } from "./flowEditCommand.js";
 import { registerFlowAwaitDeployCommand } from "./flowAwaitDeployCommand.js";
 import { registerFlowRunsCommand } from "./flowRunsCommand.js";
 import { baseOf, graphOf, printVariantChanges } from "./flowBase.js";
-import { subagentName } from "./workflow/subagents.js";
 import { fetchPool, findFlow, flowAsDefaultHasIt, poolWorkspace, readPool, shortSessionId, type FoundFlow, type PoolAt } from "./flowFind.js";
 import { flowRunSubjects, personalHandoff, personalShipOf, personalTaskRefusal, workflowRunArgs } from "./flowPersonal.js";
 import { boundOpenTask, callingSubject, changeTitleOf, pendingStart, spawnerArgs, taskChange } from "./flowRunSubject.js";
@@ -489,7 +488,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
       const worktree = runSlug(graph, { task_id: task }, "run");
       const runDir = lineRunDir(top, worktree);
       const { freezeSessionChange } = await import("./workflow/flowChange.js");
-      const { branchHead } = await import("./workflow/originBranch.js");
+      const { branchHead, landsBranch } = await import("./workflow/originBranch.js");
       let change: import("./workflow/flowChange.js").FrozenChange | null = null;
       // A worktree an earlier run of this change made, read before its branch moves (workflow/runBranch.ts earlierRunTree).
       const { earlierRunTree } = await import("./workflow/runBranch.js");
@@ -523,6 +522,7 @@ export function registerFlowCommands(program: Command, deps: FlowDeps): Command 
         if (behind) console.error(`  behind upstream: ${behind}`);
       }
       // A placed run's machine makes the worktree in its own checkout: the change goes there by origin.
+      if (change && placed && landsBranch(graph)) change.lands = true;
       const changeFile = change && placed ? (await import("./workflow/placedChange.js")).handOffPlacedChange(top, runDir, change) : null;
       if (change && !placed) {
         // The workspace's setup (its install) runs here, before the run starts: it can take minutes.

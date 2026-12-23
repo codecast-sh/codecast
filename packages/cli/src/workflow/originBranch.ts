@@ -1,9 +1,11 @@
 // Origin's copy of a run's named branch, and where a run of that branch starts: a local branch origin has superseded
 // (behind it, or a tip origin held before the author force-pushed past it) starts from origin's tip.
+import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isAncestor } from "../land/replay.js";
 import { git, gitTry } from "../wipSnapshot.js";
+import type { WorkflowGraph } from "./types.js";
 
 /** Origin's tip of `branch`, fetched now; empty when origin has no such branch or cannot be reached. */
 export async function originTip(root: string, branch: string): Promise<string> {
@@ -34,20 +36,72 @@ export async function originCommit(root: string, branch: string): Promise<string
 }
 
 /**
+ * Whether every commit of `sha` is one origin's `branch` holds or once held, as far as this checkout knows: under one of
+ * `tips`, or under a tip the branch was ever fetched or pushed at here (the remote-tracking reflog, all of it). The last
+ * fetched tip alone does not tell: any session's `git fetch` in a shared checkout moves it on, and a superseded tip then
+ * read as unpushed (ct-116779). A commit the checkout lacks, or a history git cannot read, says no.
+ */
+export async function originHeld(root: string, branch: string, sha: string, tips: string[]): Promise<boolean> {
+  const log = (await gitTry(root, ["reflog", "show", "--format=%H", `refs/remotes/origin/${branch}`])) ?? "";
+  const held = [...new Set([...tips, ...log.split("\n")])].filter(Boolean);
+  // --ignore-missing passes over a tip since pruned, and would read a missing `sha` as held, so that is asked first.
+  if ((await gitTry(root, ["cat-file", "-e", `${sha}^{commit}`])) === null) return false;
+  return (await gitTry(root, ["rev-list", "--max-count=1", "--ignore-missing", sha, "--not", ...held])) === "";
+}
+
+/**
+ * Whether `branch` here once stood on origin's `remote` tip or past it and now stands at `sha`: the branch was rewound
+ * on purpose (a reset dropping a commit already pushed), and origin's copy would bring back what was dropped.
+ */
+export async function rewoundFrom(root: string, branch: string, sha: string, remote: string): Promise<boolean> {
+  const stood = new Set(((await gitTry(root, ["reflog", "show", "-n", "50", "--format=%H", `refs/heads/${branch}`])) ?? "").split("\n").filter(Boolean));
+  for (const was of stood) if (was !== sha && (await isAncestor(root, remote, was).catch(() => false))) return true;
+  return false;
+}
+
+/**
  * Whether origin's `remote` tip of `branch` is a newer copy of `sha`, so taking it drops nothing only this checkout
  * has: `sha` is under it, or origin once held `sha` (a tip this checkout fetched or pushed, in its remote-tracking
  * reflog) and was rewritten past it since, by the change's author rebasing and pushing from elsewhere. Never when the
- * branch here once stood on origin's tip or past it: then `sha` is the branch rewound on purpose (a reset dropping a
- * commit already pushed), and origin's copy would bring back what was dropped. A commit the checkout lacks, or a
- * reflog git cannot read, says no.
+ * branch here was rewound off it (rewoundFrom). A commit the checkout lacks, or a reflog git cannot read, says no.
  */
 export async function originSupersedes(root: string, branch: string, sha: string, remote: string): Promise<boolean> {
-  const under = (a: string, b: string) => isAncestor(root, a, b).catch(() => false);
-  const reflog = async (ref: string) => new Set(((await gitTry(root, ["reflog", "show", "-n", "50", "--format=%H", ref])) ?? "").split("\n").filter(Boolean));
-  for (const was of await reflog(`refs/heads/${branch}`)) if (was !== sha && (await under(remote, was))) return false;
-  if (await under(sha, remote)) return true;
-  for (const h of await reflog(`refs/remotes/origin/${branch}`)) if (await under(sha, h)) return true;
-  return false;
+  return !(await rewoundFrom(root, branch, sha, remote)) && (await originHeld(root, branch, sha, [remote]));
+}
+
+/** A branch here holds commits origin never had: moving it to origin's tip would drop them. */
+export class UnpushedCommitsError extends Error {}
+
+/**
+ * Bring origin's `branch` into the local branch of that name. A plain `fetch origin +b:b` is refused while a worktree
+ * has `b` checked out (the run's own worktree does), so the tip is fetched alone and the ref moved with update-ref.
+ * Origin's copy may be rewritten (each refreeze of a session's change force-pushes it), so the local branch may move
+ * anywhere origin has been; what it never does is drop commits that only exist here (originHeld), which refuse the move
+ * with UnpushedCommitsError.
+ *
+ * The tip is read from a ref this call alone writes. FETCH_HEAD is one file per checkout, so another session's fetch
+ * landing between this one and its read handed the run that fetch's commit (ct-117427: main's own, for a PR's).
+ */
+export async function fetchBranch(root: string, branch: string): Promise<string> {
+  const ref = (name: string) => git(root, ["rev-parse", "--verify", "--quiet", name]).then((s) => s.trim()).catch(() => "");
+  // Read before the fetch: a clone's default refspec makes `fetch origin <ref>` move refs/remotes/origin/<branch> too.
+  const fetched = await ref(`refs/remotes/origin/${branch}`);
+  const mine = `refs/cast/fetch/${randomUUID()}`;
+  let tip: string;
+  try {
+    await git(root, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", `+refs/heads/${branch}:${mine}`]);
+    tip = await git(root, ["rev-parse", "--verify", `${mine}^{commit}`]);
+  } finally {
+    // Also when the fetch failed: it may have written the ref first. Deleting one that is not there is no error.
+    await gitTry(root, ["update-ref", "-d", mine]);
+  }
+  const local = await ref(`refs/heads/${branch}`);
+  if (local && local !== tip && !(await originHeld(root, branch, local, [tip, fetched]))) {
+    throw new UnpushedCommitsError(`${branch} here has commits origin does not (its tip ${local.slice(0, 10)}): moving it to origin's ${tip.slice(0, 10)} would drop them. Push them (git push origin ${branch}) or set them aside on another branch, then run this again`);
+  }
+  await git(root, ["update-ref", `refs/heads/${branch}`, tip]);
+  await git(root, ["update-ref", `refs/remotes/origin/${branch}`, tip]);
+  return tip;
 }
 
 /** Whether a worktree other than `own` has `branch` checked out (the main checkout included). */
@@ -87,4 +141,21 @@ export async function branchHead(root: string, branch: string, own?: string | nu
     head = remote_tip;
   }
   return { head, remote_tip };
+}
+
+/** Whether a flow takes a finished branch and lands it, so a branch with no commits gives it nothing to do. A segment that only checks, judges or deploys a branch may well be given one main already holds. */
+export function landsBranch(graph: Pick<WorkflowGraph, "takes" | "kind" | "shipped">): boolean {
+  return !!graph.takes?.includes("branch") && (graph.kind === "line" || !!graph.shipped?.includes("ship"));
+}
+
+/**
+ * Why a run that lands `branch` has nothing to land from `tip`, or null: origin's default branch, asked now, already
+ * holds it. Run anyway, its stations would test and review main's own commit and Land would report it landed. Moves no
+ * ref. Null too when this checkout knows no default branch of origin's, or git cannot compare the two.
+ */
+export async function nothingBeyondMain(root: string, branch: string, tip: string): Promise<string | null> {
+  const main = ((await gitTry(root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])) || "origin/main").replace(/^origin\//, "");
+  const on = (await originCommit(root, main)) || (await gitTry(root, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${main}`]));
+  if (!on || !(await isAncestor(root, tip, on).catch(() => false))) return null;
+  return `${branch} has no commits that ${main} lacks (${main} already holds its tip, ${tip.slice(0, 10)}), so there is nothing to test or land. If the change has landed, it is done; otherwise commit it on ${branch}, push it, and run this again`;
 }

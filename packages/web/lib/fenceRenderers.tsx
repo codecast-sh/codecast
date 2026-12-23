@@ -16,6 +16,7 @@ const LineFence = lazy(() => import("../components/line/widgets/LineFence"));
 const ViewFence = lazy(() => import("../components/line/widgets/ViewFence"));
 // A flow of the pool, or one run of it (docs/architecture/flows.md FL6).
 const FlowFence = lazy(() => import("../components/line/widgets/FlowFence"));
+const VaultFence = lazy(() => import("../components/secrets/VaultFence"));
 // A thread and an agent's reply before and with a change, side by side.
 const ConversationFence = lazy(() => import("../components/ConversationFence"));
 
@@ -39,6 +40,7 @@ export function renderFlowCard(slug: string, fallback: ReactNode): ReactNode {
 
 export function renderFence(language: string | undefined, code: string, opts: { mermaid?: boolean } = {}): ReactNode {
   if (opts.mermaid && language === "mermaid") return <MermaidDiagram code={code} />;
+  if (language === "cast-vault") return <Suspense fallback={null}><VaultFence code={code} /></Suspense>;
   const canvas = tryRenderCanvas(language, code);
   if (canvas) return canvas;
   const castDiff = tryRenderCastDiff(language, code);

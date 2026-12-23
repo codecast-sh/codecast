@@ -1,3 +1,4 @@
+import { selectHostBrowser } from "./bridge/real.js";
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -102,6 +103,24 @@ function rig(start: PageState) {
 }
 
 describe("subscribe and check", () => {
+  test("the handoff check and the resumed session stay on the selected host", async () => {
+    const old = process.env.CODECAST_REMOTE_DEVICE;
+    process.env.CODECAST_REMOTE_DEVICE = "1";
+    try {
+      await selectHostBrowser(undefined, "host");
+      const r = rig(page({ handoff: "waiting" }));
+      const out = await subscribeToPage(r.deps, { handoff: "test-id" }, r.opts);
+      if (!("sub" in out)) throw new Error("expected a subscription");
+      const add = r.calls[0]!;
+      expect(add.args[add.args.indexOf("--precheck") + 1]).toEndWith(` --on host subscription check ${out.sub.id}`);
+      expect(out.sub.read).toBe("cast browser --on host snapshot -i");
+    } finally {
+      if (old === undefined) delete process.env.CODECAST_REMOTE_DEVICE;
+      else process.env.CODECAST_REMOTE_DEVICE = old;
+      await selectHostBrowser();
+    }
+  });
+
   test("arms a trigger bound to the session, with the browser's precheck and wake prompt", async () => {
     const r = rig(page({ url: "https://accounts.google.com/signin" }));
     const out = await subscribeToPage(r.deps, { signedIn: true }, { ...r.opts, note: "export the report" });

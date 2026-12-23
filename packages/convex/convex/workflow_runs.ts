@@ -57,7 +57,8 @@ import { claimPress, scheduleRunApprovalPost } from "./lib/changeApprovalRows";
 import { isPriorityCard } from "./lib/priorityCardAccess";
 import { workspaceOfArgs } from "./lib/workspaceArg";
 import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
-import { followUpFailure, type WithScheduler } from "./flowStops";
+import { followUpFailure, prUnseen, type WithScheduler } from "./flowStops";
+import { runRepository } from "./runRepository";
 
 export { withAgentSessions };
 
@@ -574,10 +575,9 @@ export const create = mutation({
       task_id: args.task_id,
       plan_id: args.plan_id,
       ...scope,
-      status: "pending",
-      node_statuses: [],
+      status: "pending", node_statuses: [],
       goal_override: args.goal_override,
-      project_path: args.project_path,
+      project_path: args.project_path, ...(await runRepository(ctx, userId, args.project_path)),
       // The version the row stands at: a later push from elsewhere never moves the run (lib/runGraph.ts).
       ...(await pinFor(ctx, args.workflow_id, undefined)),
       created_at: now,
@@ -788,7 +788,7 @@ export async function createRunCore(
     status: "pending",
     node_statuses: [],
     goal_override: opts.goal_override,
-    project_path: opts.project_path,
+    project_path: opts.project_path, ...(await runRepository(ctx, userId, opts.project_path)),
     ...(opts.fresh_branch && opts.task ? { fresh_branch: true } : {}),
     ...(await runFlowVersions(ctx, opts.workflow_id)),
     ...(await pinFor(ctx, opts.workflow_id, opts.graph_version_id)),
@@ -1249,7 +1249,7 @@ export const getForDaemon = mutation({
 
     const gateAnswer = run.gate_response && run.gate_decision_id ? answeredOptionLabel(await ctx.db.get(run.gate_decision_id)) : undefined;
     return {
-      run: { ...run, task_short_id: taskShortId, plan_short_id: planShortId, gate_card: gateCard, ...(gateAnswer ? { gate_answer: gateAnswer } : {}) },
+      run: { ...run, task_short_id: taskShortId, plan_short_id: planShortId, gate_card: gateCard, ...(gateAnswer ? { gate_answer: gateAnswer } : {}), ...((await prUnseen(ctx, run)) ? { pr_unseen: true } : {}) },
       workflow: workflow ? { ...(await runWorkflowOf(ctx, run, workflow)), ...(await libraryOfRun(ctx, run)) } : { name: "workflow", goal: run.goal_override, nodes: [], edges: [] },
     };
   },
@@ -1275,8 +1275,8 @@ export const updateProgress = mutation({
     graph_hash: v.optional(v.string()),
     // LE14: each station's own hash in that graph (parser.graphNodeHashes).
     graph_nodes: v.optional(v.array(v.object({ id: v.string(), h: v.string() }))),
-    // The machine driving the run, sent when a runner takes it (runResume.ts).
-    runner_device: v.optional(v.string()),
+    // The machine driving the run (runResume.ts) and the session its change came from, sent when a runner takes it.
+    runner_device: v.optional(v.string()), subject_conversation_id: v.optional(v.string()),
     // What a call node cost (learning-loop.md LL1, LL10).
     cost_usd: v.optional(v.number()),
     // How many times the run has entered the node (its limit is the graph's max_visits).
@@ -1330,7 +1330,7 @@ export const updateProgress = mutation({
       // A runner's first report names the graph it loaded, so a restart a re-pin asked for has happened.
       ...(args.graph_hash ? { graph_hash: args.graph_hash, restart_runner_at: undefined, ...repin } : {}),
       ...(args.graph_nodes?.length ? { graph_nodes: args.graph_nodes } : {}),
-      ...(args.runner_device ? { runner_device: args.runner_device } : {}),
+      ...(args.runner_device ? { runner_device: args.runner_device } : {}), ...(args.subject_conversation_id ? { subject_conversation_id: ctx.db.normalizeId("conversations", args.subject_conversation_id) ?? undefined } : {}),
       ...(args.waiting_on_session !== undefined || args.run_status === "completed" || args.run_status === "failed"
         ? { waiting_on_session: args.run_status === "completed" || args.run_status === "failed" ? undefined : (args.waiting_on_session ?? undefined) }
         : {}),

@@ -352,6 +352,12 @@ export function inspectHost(host: CloudHost): HostInspection {
   return hostProvider(host).inspect(host);
 }
 
+/** The error for a host that runs and never let this machine in, with what its firewall may have to do with it. */
+export async function neverAcceptedSsh(host: CloudHost, address: string, rebooted: boolean, notRebooted?: string): Promise<Error> {
+  const block = await hostProvider(host).sshBlock?.(host).catch(() => undefined);
+  return new Error(`${host.id} is running but never accepted SSH at ${address}${rebooted ? " (even after a reboot)" : ""}${[notRebooted, block].filter(Boolean).map((why) => `; ${why}`).join("")}`);
+}
+
 /**
  * Make a host reachable, starting it if it is asleep.
  *
@@ -443,7 +449,11 @@ export async function ensureUp(
         // answers again on its own, and its daemon is dead with it: every
         // later wake would wait here and fail the same way. Restart it once.
         if (!opts.runningAt && !rebooted && provider.reboot && provider.impaired?.(host)) {
-          onProgress(`${host.id} is running but its OS is not responding (instance status impaired); rebooting it`);
+          onProgress(`${host.id} is running but its OS is not responding (instance status impaired)`);
+          const { rebootRefusal } = await import("../hosts/autoReboot.js");
+          const left = await rebootRefusal(host);
+          if (left) throw await neverAcceptedSsh(host, address, false, `its OS is not responding and codecast did not reboot it: ${left}`);
+          onProgress(`rebooting ${host.id}`);
           provider.reboot(host);
           rebooted = true;
           onPhase("booting");
@@ -451,7 +461,7 @@ export async function ensureUp(
           await new Promise((r) => setTimeout(r, 30_000));
           continue;
         }
-        throw new Error(`${host.id} is running but never accepted SSH at ${address}${rebooted ? " (even after a reboot)" : ""}`);
+        throw await neverAcceptedSsh(host, address, rebooted);
       }
       onProgress("waiting for it to accept connections…");
       onPhase("ssh_wait");

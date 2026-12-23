@@ -43,7 +43,7 @@ describe("cast ship land holding the lease: a red batch split", () => {
       const v = verdict.get(b.sha) ?? (o.passedBefore?.(has, b.sha) ? "success" : undefined);
       const old = verdict.has(b.sha) ? undefined : o.stale?.(has);
       return {
-        requests: [...(ready.has(b.sha) ? [{ run_kind: "landing", status: o.slow!.now() >= ready.get(b.sha)! ? "completed" : "queued", conclusion: verdict.get(b.sha) }] : []), ...(o.queued?.(has) ? [{ run_kind: "landing", status: "queued" }] : []), ...(old ? [{ run_kind: "landing", status: "completed", conclusion: old }] : [])],
+        requests: [...(ready.has(b.sha) ? [{ run_kind: "landing", status: o.slow!.now() >= ready.get(b.sha)! ? "completed" : "queued", conclusion: verdict.get(b.sha) }] : []), ...(o.queued?.(has) && asks.some((a) => a.sha === b.sha) ? [{ run_kind: "landing", status: "queued" }] : []), ...(old ? [{ run_kind: "landing", status: "completed", conclusion: old }] : [])],
         runs: [...(v ? [run(b.sha, v)] : []), ...(b.sha === o.mainRed ? [run(b.sha, "failure", "main")] : [])],
       };
     };
@@ -76,10 +76,11 @@ describe("cast ship land holding the lease: a red batch split", () => {
       expect(r.code).toBe(0);
       expect(s.marked(r.line, head)).toBe(true);
       expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
-      // The top twice (once more for a flake), then the first 1, 2 and 3 at once.
+      // The top, the holder alone, the top once more for a flake, then the first 2 and 3 beside it.
       expect(p.asks.length).toBe(5);
-      expect(p.asks[0]).toBe(p.asks[1]);
-      expect(new Set(p.asks.slice(2)).size).toBe(3);
+      expect(p.asks[2]).toBe(p.asks[0]);
+      expect(p.asks[1]).toBe(s.git(s.root, "--git-dir", s.origin, "rev-parse", "main~1"));
+      expect(new Set(p.asks).size).toBe(4);
       // run_3's brief sits on its own stacked commit, for its station to read; run_4 gets nothing.
       const marker = onOrigin(s, "refs/heads/land-red/run_3");
       expect(marker).not.toBe("");
@@ -102,6 +103,24 @@ describe("cast ship land holding the lease: a red batch split", () => {
       expect(red.line).toContain("while those were green, so they land without it");
       expect(s.posts.filter((x) => x.path === "/cli/repo-lease").length).toBe(leases);
       expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  test("red once and green when run again: the whole batch lands without waiting for the probes asked beside it, and they are dropped", async () => {
+    const s = setup();
+    try {
+      const w = three(s);
+      let tops = 0, t = 0;
+      // The probes never get a host; the top is red the first time only, and its second run takes a poll.
+      const p = pool(s, { red: (has) => w.isThree(has) && ++tops === 1, queued: (has) => !w.isThree(has), slow: { ms: (has) => (w.isThree(has) ? 10_000 : 0), now: () => t } });
+      const r = await s.land(w.head, { ...fast, landingCi: { budgetMs: 25 * 60_000, now: () => t, sleep: async (ms) => { t += ms; } } });
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt", "run_3: three.txt"]);
+      expect(p.calls.length).toBe(4);
+      expect(t).toBeLessThan(2 * 60_000);
+      for (const n of [1, 2]) expect(onOrigin(s, `refs/heads/land-probe/${RUN}/${n}`)).toBe("");
+      for (const run of ["run_2", "run_3"]) expect(onOrigin(s, `refs/heads/land-red/${run}`)).toBe("");
+      expect(blockers(s)).toEqual([]);
     } finally { s.done(); }
   }, T);
 
@@ -215,17 +234,30 @@ describe("cast ship land holding the lease: a red batch split", () => {
       expect(blockers(s)).toEqual([]);
     } finally { s.done(); }
   }, T);
-  test("a stack CI already passed counts as passed without a run, the holder's tip before its trailer included", async () => {
+  test("a holder's tip CI already passed, before its trailer included, lands alone at once: a batch would be a new commit to pay CI for", async () => {
     const s = setup();
     try {
       const w = three(s);
-      const p = pool(s, { red: w.isThree, passedBefore: (has, sha) => sha === w.head || w.isTwo(has) });
+      const p = pool(s, { red: w.isThree, passedBefore: (_has, sha) => sha === w.head });
+      const r = await s.land(w.head, fast);
+      expect(r.code).toBe(0);
+      expect(p.asks).toEqual([]);
+      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt"]);
+      for (const m of [w.two, w.three]) expect(onOrigin(s, `refs/heads/land/${m.run}`)).toBe(m.sha);
+    } finally { s.done(); }
+  }, T);
+
+  test("a stack CI already passed counts as passed without a run", async () => {
+    const s = setup();
+    try {
+      const w = three(s);
+      const p = pool(s, { red: w.isThree, passedBefore: w.isTwo });
       const r = await s.land(w.head, fast);
       expect(r.code).toBe(0);
       expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
-      // The top twice and nothing else: both shorter stacks were passed already.
-      expect(p.asks.length).toBe(2);
-      expect(p.asks[0]).toBe(p.asks[1]);
+      // The top twice and the holder alone: the stack of two was passed already.
+      expect(p.asks.length).toBe(3);
+      expect(p.asks[2]).toBe(p.asks[0]);
       expect(onOrigin(s, "refs/heads/land-red/run_3")).not.toBe("");
     } finally { s.done(); }
   }, T);
@@ -246,12 +278,12 @@ describe("cast ship land holding the lease: a red batch split", () => {
     } finally { s.done(); }
   }, T);
 
-  test("the probes share CI's budget: the top's two runs spend part of it, and one still queued gives up at the same deadline, blaming nobody", async () => {
+  test("the probes share CI's budget: the top's first run spends part of it, and one still queued gives up at the same deadline, blaming nobody", async () => {
     const s = setup();
     try {
       const w = three(s);
       let t = 0;
-      // Each run of the top takes 10 s (seen at the next 15 s poll): the probes start at t = 30 s of a 60 s budget.
+      // Each run of the top takes 10 s (seen at the next 15 s poll): the probes start at t = 15 s of a 60 s budget.
       pool(s, { red: w.isThree, queued: w.isTwo, slow: { ms: (has) => (w.isThree(has) ? 10_000 : 0), now: () => t } });
       const r = await s.land(w.head, { ...fast, landingCi: { budgetMs: 60_000, now: () => t, sleep: async (ms) => { t += ms; } } });
       expect(t).toBe(60_000);

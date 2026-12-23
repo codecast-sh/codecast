@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 import type { InboxSession } from '@codecast/web/store/inboxStore';
+import { notTheMachine } from '../../shared/contracts/__fixtures__/notTheMachine';
 import { activityLineParts, splitDormant } from './inboxActivity';
-import { movedWeight } from '@codecast/web/lib/railActivity';
+import { dormantSplitSig, movedWeight } from '@codecast/web/lib/railActivity';
 
 const NOW = 1_700_000_000_000;
 const HOUR = 3_600_000;
@@ -100,15 +101,39 @@ describe('the under-lines say what web says', () => {
   });
 
   test('a wait names its target, with the tail and how long', () => {
-    expect(line(ON_PERSON)).toMatchObject({ waiting: { kind: 'person', ref: '@ashot', label: '@ashot', tail: null }, right: 'since 2h', warn: false });
+    expect(line(ON_PERSON)).toMatchObject({ waiting: { kind: 'person', ref: '@ashot', label: '@ashot', tail: null }, right: 'for 2h', warn: false });
     // A session is drawn from its conversation id, its short id the text.
     expect(line(ON_SESSION)).toMatchObject({ waiting: { kind: 'session', ref: id('waitedon'), label: 'jx7abc1', tail: null }, right: null });
-    expect(line(ON_TASK)).toMatchObject({ waiting: { kind: 'task', ref: 'ct-102274', label: 'ct-102274', tail: 'landing' }, right: 'since 1h' });
+    expect(line(ON_TASK)).toMatchObject({ waiting: { kind: 'task', ref: 'ct-102274', label: 'ct-102274', tail: 'landing' }, right: 'for 1h' });
     expect(line(ON_PR)).toMatchObject({ waiting: { kind: 'pr', ref: 'acme/app#259', label: '#259', tail: 'to merge' } });
   });
 
   test("a trigger reads its title and countdown", () => {
     expect(line(SCHEDULED)).toMatchObject({ words: 'Distill new huddles', right: 'in 44m', warn: false, waiting: null });
+  });
+
+  test('a session whose machine has not taken its message names the machine and the wait, with no warning', () => {
+    const held = parked(id('held'), { owner_device_id: 'desk', has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR });
+    const roster = { ...state, sessions: { [held._id]: held }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
+    const activity = splitDormant(roster, [held], NOW).activity.get(held._id)!;
+    expect(activityLineParts(activity, NOW)).toMatchObject({ label: 'What wakes this session', words: "Studio Mac isn't delivering", right: 'for 5h', warn: false, alert: false });
+  });
+
+  test('a message just queued is on its way, and a row left on screen changes when its machine reads as stuck', () => {
+    const fresh = parked(id('fresh'), { owner_device_id: 'desk', has_pending: true, pending_since: NOW - 5_000, updated_at: NOW - 5_000 });
+    const roster = { ...state, sessions: { [fresh._id]: fresh }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
+    const at = (now: number) => activityLineParts(splitDormant(roster, [fresh], now).activity.get(fresh._id)!, now);
+    expect(at(NOW)).toMatchObject({ words: 'a message on its way', right: 'when it arrives', warn: false, alert: false });
+    expect(at(NOW + 20 * 60_000)).toMatchObject({ words: "Studio Mac isn't delivering", right: 'for 20m' });
+    // Both apps redraw on this signature alone, so the clock has to move it.
+    expect(dormantSplitSig(roster as never, [fresh], NOW + 60_000)).toBe(dormantSplitSig(roster as never, [fresh], NOW));
+    expect(dormantSplitSig(roster as never, [fresh], NOW + 20 * 60_000)).not.toBe(dormantSplitSig(roster as never, [fresh], NOW));
+  });
+
+  for (const [why, extra] of notTheMachine(NOW)) test(`neither the machine nor the message is blamed when ${why}`, () => {
+    const held = parked(id('held'), { owner_device_id: 'desk', has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR, ...extra });
+    const roster = { ...state, sessions: { [held._id]: held }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
+    expect(activityLineParts(splitDormant(roster, [held], NOW).activity.get(held._id)!, NOW).words).not.toContain('delivering');
   });
 
   test('nothing visible to wake it is the stalled line, in the warning colour with the alert glyph', () => {

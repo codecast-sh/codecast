@@ -8,14 +8,14 @@
 // zero and the pins pass on a lie. A child process gets the real store, so the
 // numbers mean what they say. Same shape as the hibernation subscription guard,
 // whose child runner this reuses.
-import { expect, test } from "bun:test";
+import { test } from "bun:test";
 import { runHibernationChild } from "../../hooks/__tests__/fixtures/runHibernationChild";
+import { expectChildTestsPassed } from "../../test-helpers/childTests";
 
 test("store listener budgets hold for the sidebar and an inbox card", async () => {
-  const { code, stdout, stderr } = await runHibernationChild(
+  const child = await runHibernationChild(
     ["test", `${import.meta.dir}/fixtures/listenerBudget.tsx`],
     150_000,
   );
-  expect({ code, stdout, stderr }).toMatchObject({ code: 0 });
-  expect(stderr).toContain("4 pass");
+  expectChildTestsPassed(child, 4);
 }, 160_000);

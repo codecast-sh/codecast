@@ -325,6 +325,7 @@ export class Parser {
     if (attrs.output) node.output = String(attrs.output) === "text" ? "text" : "json";
     if (attrs.segment) node.segment = String(attrs.segment);
     if (attrs.segment_label) node.segment_label = String(attrs.segment_label);
+    if (attrs.segment_description) node.segment_description = String(attrs.segment_description);
     if (attrs.segment_flow) node.segment_flow = String(attrs.segment_flow);
     if (attrs.segment_entry === true || attrs.segment_entry === "true") node.segment_entry = true;
     if (attrs.segment_exit === "done" || attrs.segment_exit === "stop") node.segment_exit = attrs.segment_exit;

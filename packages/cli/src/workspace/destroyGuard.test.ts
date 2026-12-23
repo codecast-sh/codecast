@@ -1,0 +1,400 @@
+// `cast ws destroy` refuses a tree that holds work only it has, and checks again just before the delayed delete
+// (destroyGuard.ts, ct-116878). On pl1327-b 74 idle Union trees held commits on no origin branch, and destroy would have
+// deleted each five minutes after it was asked. Real git throughout, with a bare repository as the remote.
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
+import { procReading } from "../processCwds.js";
+import { DestroyRefused, readDestroyMark, readTreeProcesses, reapDestroyed, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
+import { sweepLockPath, sweepTrashDetached } from "./trash.js";
+
+let base: string;
+let repoRoot: string;
+let remote: string;
+let savedDir: string | undefined;
+const children: ChildProcess[] = [];
+const run = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const git = (...args: string[]) => run(repoRoot, ...args);
+const worktrees = () => path.join(repoRoot, ".codecast", "worktrees");
+const trash = () => fs.readdirSync(worktrees()).filter((n) => n.startsWith("_trash-")).map((n) => path.join(worktrees(), n));
+const bare = { skipSetup: true, skipHooks: true, skipPool: true };
+const make = async (name: string) => (await acquireWorkspace(repoRoot, name, bare)).workspace.path;
+const commit = (tree: string, file: string, text = file) => { fs.writeFileSync(path.join(tree, file), text); run(tree, "add", file); run(tree, "commit", "-qm", `add ${file}`); };
+const refusal = async (name: string, opts = {}) => {
+  const err = await destroyWorkspace(repoRoot, name, opts).then(() => null, (e) => e);
+  expect(err).toBeInstanceOf(DestroyRefused);
+  return (err as DestroyRefused).message;
+};
+
+beforeEach(() => {
+  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ws-guard-")));
+  repoRoot = path.join(base, "repo");
+  remote = path.join(base, "remote.git");
+  savedDir = process.env.CODECAST_DIR;
+  process.env.CODECAST_DIR = path.join(base, "host-state");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  execFileSync("git", ["init", "-q", "-b", "main", repoRoot]);
+  git("config", "user.email", "t@t.t");
+  git("config", "user.name", "t");
+  fs.writeFileSync(path.join(repoRoot, ".gitignore"), ".env\n.codecast/\nnode_modules/\nnotes/\n");
+  fs.writeFileSync(path.join(repoRoot, "README.md"), "test\n");
+  fs.writeFileSync(path.join(repoRoot, ".env"), "KEY=main\n");
+  git("add", ".");
+  git("commit", "-qm", "init");
+  git("remote", "add", "origin", remote);
+  git("push", "-q", "-u", "origin", "main");
+  git("remote", "set-head", "origin", "main");
+});
+
+afterEach(() => {
+  for (const c of children.splice(0)) c.kill("SIGKILL");
+  fs.rmSync(base, { recursive: true, force: true });
+  if (savedDir === undefined) delete process.env.CODECAST_DIR;
+  else process.env.CODECAST_DIR = savedDir;
+});
+
+describe("cast ws destroy refuses a tree that holds work", () => {
+  test("a clean tree goes, its trash marked with what was checked", async () => {
+    const tree = await make("clean");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env")); // workspace.toml's copy, unchanged
+    fs.mkdirSync(path.join(tree, "node_modules", "dep"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "node_modules", "dep", "index.js"), "x");
+    const said: string[] = [];
+    expect(await destroyWorkspace(repoRoot, "clean", { say: (l) => said.push(l) })).toBe("released");
+    expect(said).toEqual([]);
+    expect(fs.existsSync(tree)).toBe(false);
+    const [t] = trash();
+    expect(readDestroyMark(t)).toMatchObject({ name: "clean", formerPath: tree, forced: false, branch: "codecast/clean", seen: { files: {}, nested: [], pids: [], unchecked: [] } });
+    // Its git directory went into the trash with it, HEAD pinned to its commit: git answers there, and its branch is
+    // free for a new tree.
+    expect(run(t, "rev-parse", "HEAD")).toBe(git("rev-parse", "codecast/clean"));
+    expect(run(t, "status", "--porcelain")).toBe("");
+    expect(git("worktree", "list")).not.toContain("clean");
+    await make("clean");
+  }, 60_000);
+
+  // Setup writes its log into the tree; a repository that does not ignore .codecast/logs lists it as untracked.
+  test("what codecast writes into a tree itself (its setup log) is no work; an edit to a tracked file there is", async () => {
+    git("rm", "-q", "--cached", ".gitignore");
+    fs.writeFileSync(path.join(repoRoot, ".gitignore"), ".env\nnode_modules/\nnotes/\n");
+    fs.mkdirSync(path.join(repoRoot, ".codecast"), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, ".codecast", "workspace.toml"), "[setup]\n");
+    git("add", ".gitignore", ".codecast/workspace.toml");
+    git("commit", "-qm", "track workspace.toml, ignore no .codecast");
+    git("push", "-q", "origin", "main");
+    const tree = await make("logged");
+    fs.mkdirSync(path.join(tree, ".codecast", "logs"), { recursive: true });
+    fs.writeFileSync(path.join(tree, ".codecast", "logs", "setup-1.log"), "x");
+    fs.appendFileSync(path.join(tree, ".codecast", "workspace.toml"), "copy = []\n");
+    expect(await refusal("logged")).toContain("1 uncommitted or untracked file: .codecast/workspace.toml");
+    run(tree, "checkout", "--", ".codecast/workspace.toml");
+    expect(await destroyWorkspace(repoRoot, "logged")).toBe("released");
+  }, 60_000);
+
+  test("uncommitted and untracked files, named", async () => {
+    const tree = await make("dirty");
+    fs.appendFileSync(path.join(tree, "README.md"), "edit\n");
+    fs.writeFileSync(path.join(tree, "new.ts"), "x");
+    const msg = await refusal("dirty");
+    expect(msg).toContain("refused: dirty still holds work only it has:");
+    expect(msg).toContain("2 uncommitted or untracked files: README.md, new.ts");
+    expect(fs.existsSync(path.join(tree, "new.ts"))).toBe(true);
+    expect(trash()).toEqual([]);
+  }, 60_000);
+
+  test("commits on no remote, named; pushed, parked under refs/backup, or squash-merged they count as on the remote", async () => {
+    const tree = await make("ahead");
+    commit(tree, "a.ts");
+    expect(await refusal("ahead")).toMatch(/1 commit on no remote: [0-9a-f]+ add a\.ts/);
+
+    // Parked on the remote under refs/backup: kept there.
+    run(tree, "push", "-q", "origin", "HEAD:refs/backup/host/ahead");
+    expect(await destroyWorkspace(repoRoot, "ahead")).toBe("released");
+
+    // Squash-merged: main holds the content as a commit of its own, so the branch's commit is on no remote.
+    const squashed = await make("squashed");
+    commit(squashed, "b.ts", "b\n");
+    fs.writeFileSync(path.join(repoRoot, "b.ts"), "b\n");
+    git("add", "b.ts");
+    git("commit", "-qm", "squash of b");
+    git("push", "-q", "origin", "main");
+    const said: string[] = [];
+    expect(await destroyWorkspace(repoRoot, "squashed", { say: (l) => said.push(l) })).toBe("released");
+    expect(said.join("\n")).toContain("its 1 commit on no remote is already on origin/main by content");
+  }, 60_000);
+
+  test("another worktree whose branch has no commit yet stops no destroy", async () => {
+    const tree = await make("clean");
+    const unborn = await make("unborn");
+    run(unborn, "update-ref", "-d", "HEAD");
+    expect(git("worktree", "list", "--porcelain")).toMatch(/^HEAD 0+$/m);
+    commit(tree, "a.ts");
+    expect(await refusal("clean")).toMatch(/1 commit on no remote: [0-9a-f]+ add a\.ts/);
+    run(tree, "push", "-q", "origin", "HEAD");
+    expect(await destroyWorkspace(repoRoot, "clean")).toBe("released");
+  }, 60_000);
+
+  test("a fetch that fails refuses, saying so", async () => {
+    const tree = await make("offline");
+    commit(tree, "c.ts");
+    git("remote", "set-url", "origin", path.join(base, "gone.git"));
+    expect(await refusal("offline")).toContain("could not fetch origin");
+    expect(fs.existsSync(tree)).toBe(true);
+  }, 60_000);
+
+  test("a worktree nested inside it, named", async () => {
+    const parent = await make("parent");
+    await acquireWorkspace(parent, "inner", bare);
+    expect(await refusal("parent")).toContain("1 worktree nested inside it: .codecast/worktrees/inner");
+  }, 60_000);
+
+  // A checkout another tool made inside the tree, that git does not list (a clone, or a pruned registration).
+  test("a checkout under .claude/worktrees or .conductor that git does not list, named as nested, its work kept", async () => {
+    const tree = await make("hosting");
+    const side = path.join(tree, ".claude", "worktrees", "side");
+    execFileSync("git", ["clone", "-q", remote, side]);
+    run(side, "config", "user.email", "t@t.t");
+    run(side, "config", "user.name", "t");
+    commit(side, "precious.ts");
+    fs.writeFileSync(path.join(side, "notes.md"), "x");
+    fs.mkdirSync(path.join(tree, ".conductor", "ws"), { recursive: true });
+    fs.writeFileSync(path.join(tree, ".conductor", "ws", "a.ts"), "x");
+    const msg = await refusal("hosting");
+    expect(msg).toContain("2 worktrees nested inside it: .claude/worktrees/side, .conductor/ws");
+    expect(msg).not.toContain("uncommitted");
+    // A file loose in a tree root is no checkout: it counts as untracked work.
+    fs.rmSync(path.join(tree, ".claude"), { recursive: true });
+    fs.rmSync(path.join(tree, ".conductor", "ws"), { recursive: true });
+    fs.writeFileSync(path.join(tree, ".conductor", "loose.md"), "x");
+    expect(await refusal("hosting")).toContain("1 uncommitted or untracked file: .conductor/loose.md");
+  }, 60_000);
+
+  test("a process with its working directory in it, named by pid and name", async () => {
+    const tree = await make("busy");
+    const child = spawn("sleep", ["60"], { cwd: tree, stdio: "ignore" });
+    children.push(child);
+    expect(await refusal("busy")).toContain(`1 process with a working directory or an open file in it: pid ${child.pid} (sleep)`);
+  }, 60_000);
+
+  // The reading Macs use, run on any machine: there it outlasted the tests' waits looking up each connection's host name.
+  test("lsof is asked for no host or port names, and one cut off part way is no answer", async () => {
+    const tree = await make("mac");
+    const bin = path.join(base, "bin");
+    const args = path.join(base, "lsof-args");
+    const lsof = (ending: string) => fs.writeFileSync(path.join(bin, "lsof"), `#!/bin/sh\necho "$*" > '${args}'\nprintf 'p777\\ncvim\\nfcwd\\nn${tree}\\n'\n${ending}\n`, { mode: 0o755 });
+    fs.mkdirSync(bin);
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}:${PATH}`;
+    const linux = spyOn(procReading, "available").mockReturnValue(false);
+    try {
+      lsof("exit 1");
+      expect(await readTreeProcesses([tree])).toEqual([{ pid: 777, command: "vim" }]);
+      expect(fs.readFileSync(args, "utf-8").split(/\s/)).toContain("-nP");
+      lsof("kill -9 $$");
+      expect(await readTreeProcesses([tree])).toBeNull();
+    } finally {
+      linux.mockRestore();
+      process.env.PATH = PATH;
+    }
+  }, 60_000);
+
+  // `cast check` leaves a watcher and its tsc in the tree for up to 45 minutes after the last ask: codecast's own, no work.
+  test("codecast's own typecheck watcher in it is stopped, with its child, and a clean tree goes", async () => {
+    const tree = await make("checked");
+    // A stand-in `cast check-watch` (ps reads "check-watch" in its command line) that stops its child on SIGTERM, as the watcher stops tsc.
+    const watcher = spawn("bash", ["-c", "sleep 60 & kid=$!; trap 'kill $kid; exit 0' TERM; wait", "check-watch"], { cwd: tree, stdio: "ignore" });
+    children.push(watcher);
+    const check = await import("../check.js");
+    check.writeWatchState(check.watchDir(tree, "cli"), { pid: watcher.pid!, project: "cli", tsconfig: "tsconfig.json", root: tree, startedAt: Date.now(), inProgress: false });
+    // Anything else in the tree is still refused.
+    const other = spawn("sleep", ["60"], { cwd: tree, stdio: "ignore" });
+    children.push(other);
+    expect(await refusal("checked")).toContain(`1 process with a working directory or an open file in it: pid ${other.pid} (sleep)`);
+    other.kill("SIGKILL");
+    await new Promise((r) => other.once("exit", r));
+    const watcher2 = spawn("bash", ["-c", "sleep 60 & kid=$!; trap 'kill $kid; exit 0' TERM; wait", "check-watch"], { cwd: tree, stdio: "ignore" });
+    children.push(watcher2);
+    check.writeWatchState(check.watchDir(tree, "cli"), { pid: watcher2.pid!, project: "cli", tsconfig: "tsconfig.json", root: tree, startedAt: Date.now(), inProgress: false });
+    const said: string[] = [];
+    expect(await destroyWorkspace(repoRoot, "checked", { say: (l) => said.push(l) })).toBe("released");
+    expect(said).toEqual(["checked: stopped 1 typecheck watcher in it"]);
+    expect(fs.existsSync(tree)).toBe(false);
+  }, 60_000);
+
+  test("ignored files outside node_modules and build output are named in a warning, a changed .env among them", async () => {
+    const tree = await make("ignored");
+    fs.writeFileSync(path.join(tree, ".env"), "KEY=changed\n");
+    fs.mkdirSync(path.join(tree, "notes"));
+    fs.writeFileSync(path.join(tree, "notes", "plan.md"), "x");
+    const said: string[] = [];
+    expect(await destroyWorkspace(repoRoot, "ignored", { say: (l) => said.push(l) })).toBe("released");
+    expect(said).toEqual(["warning: ignored holds 2 ignored files outside node_modules and build output, lost with the tree: .env, notes/"]);
+  }, 60_000);
+
+  test("--force removes it anyway and says what is lost; through the CLI the refusal names each reason", async () => {
+    const tree = await make("forced");
+    fs.writeFileSync(path.join(tree, "wip.ts"), "x");
+    commit(tree, "d.ts");
+    const cli = (...args: string[]) => {
+      const r = Bun.spawnSync([process.execPath, "-e", `
+        import { Command } from "commander";
+        import { registerWorkspaceCommand } from ${JSON.stringify(path.join(import.meta.dir, "cli.ts"))};
+        process.chdir(${JSON.stringify(repoRoot)});
+        const program = new Command();
+        registerWorkspaceCommand(program);
+        await program.parseAsync(["bun", "cast", "workspace", "destroy", ...${JSON.stringify(args)}]);
+      `], { env: process.env });
+      return { code: r.exitCode, stdout: r.stdout.toString().trim(), stderr: r.stderr.toString().trim() };
+    };
+    const refused = cli("forced");
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("destroy refused: forced still holds work only it has:\n  - 1 uncommitted or untracked file: wip.ts\n  - 1 commit on no remote:");
+    expect(refused.stderr).toContain("pass --force to remove it anyway");
+    const forced = cli("--force", "forced");
+    expect(forced.code).toBe(0);
+    expect(forced.stdout).toContain("--force: forced goes with what it holds, which is lost:\n  - 1 uncommitted or untracked file: wip.ts\n  - 1 commit on no remote:");
+    expect(forced.stdout).toEndWith("destroyed: forced");
+    expect(fs.existsSync(tree)).toBe(false);
+    expect(readDestroyMark(trash()[0])?.forced).toBe(true);
+  }, 60_000);
+});
+
+describe("the check again just before the delayed delete", () => {
+  const told: Array<{ mark: DestroyMark; body: string }> = [];
+  const tell = async (mark: DestroyMark, body: string) => { told.push({ mark, body }); return "test"; };
+  beforeEach(() => { told.length = 0; });
+
+  test("an unchanged tree is deleted", async () => {
+    await make("quiet");
+    await destroyWorkspace(repoRoot, "quiet");
+    const [t] = trash();
+    expect(await reapDestroyed(t, { tell })).toEqual({ deleted: true });
+    expect(fs.existsSync(t)).toBe(false);
+    expect(told).toEqual([]);
+  }, 60_000);
+
+  test("a forced tree that changed no further is deleted", async () => {
+    const tree = await make("forced-quiet");
+    fs.writeFileSync(path.join(tree, "wip.ts"), "x");
+    await destroyWorkspace(repoRoot, "forced-quiet", { force: true });
+    expect(await reapDestroyed(trash()[0], { tell })).toEqual({ deleted: true });
+  }, 60_000);
+
+  test("a file written into it during the delay keeps it: back where it stood, a working checkout, and the asker told", async () => {
+    const tree = await make("late");
+    await destroyWorkspace(repoRoot, "late");
+    const [t] = trash();
+    fs.writeFileSync(path.join(t, "late.ts"), "written after the destroy");
+    const r = await reapDestroyed(t, { tell });
+    expect(r).toEqual({ deleted: false, keptAt: tree, changed: ["1 file written or changed in it: late.ts"], told: "test" });
+    expect(fs.readFileSync(path.join(tree, "late.ts"), "utf8")).toBe("written after the destroy");
+    expect(run(tree, "status", "--porcelain")).toBe("?? late.ts");
+    // Back on its branch, which still points where it did.
+    expect(run(tree, "rev-parse", "--abbrev-ref", "HEAD")).toBe("codecast/late");
+    expect(git("worktree", "list")).toContain(tree);
+    expect(fs.existsSync(path.join(tree, ".codecast-destroy.json")) || fs.existsSync(path.join(path.dirname(tree), ".git", "codecast-destroy.json"))).toBe(false);
+    expect(told[0].body).toContain("cast ws destroy late: the tree was kept, not deleted.");
+    expect(told[0].body).toContain(`It is back at ${tree}`);
+    // Destroyed again once it is clean, it goes.
+    fs.rmSync(path.join(tree, "late.ts"));
+    expect(await destroyWorkspace(repoRoot, "late")).toBe("unrecorded");
+  }, 60_000);
+
+  test("a commit made during the delay keeps it, beside its old place when a new tree took the name", async () => {
+    const tree = await make("moved");
+    await destroyWorkspace(repoRoot, "moved");
+    const [t] = trash();
+    commit(t, "e.ts");
+    await make("moved");
+    const r = await reapDestroyed(t, { tell });
+    expect(r.deleted).toBe(false);
+    if (r.deleted || !("keptAt" in r)) throw new Error(`not kept: ${JSON.stringify(r)}`);
+    expect(r.keptAt.startsWith(`${tree}-kept-`)).toBe(true);
+    expect(r.changed[0]).toMatch(/^a commit was made in it: [0-9a-f]+ add e\.ts$/);
+    expect(run(r.keptAt, "log", "-1", "--format=%s")).toBe("add e.ts");
+  }, 60_000);
+
+  test("the branch deleted right after the destroy, as Local CI's scratch does, changes nothing: it is deleted", async () => {
+    await make("scratch");
+    await destroyWorkspace(repoRoot, "scratch");
+    git("branch", "-D", "codecast/scratch");
+    expect(await reapDestroyed(trash()[0], { tell })).toEqual({ deleted: true });
+    expect(told).toEqual([]);
+  }, 60_000);
+
+  test("a remote that cannot be reached at sweep time changes nothing: it is deleted", async () => {
+    await make("offline");
+    await destroyWorkspace(repoRoot, "offline");
+    git("remote", "set-url", "origin", path.join(base, "gone.git"));
+    expect(await reapDestroyed(trash()[0], { tell })).toEqual({ deleted: true });
+  }, 60_000);
+
+  test("a hold forced over that went away is nothing new: the process exited, and it is deleted", async () => {
+    await make("ran");
+    let pids = [{ pid: 4242, command: "bun" }];
+    const processes = async () => pids;
+    await destroyWorkspace(repoRoot, "ran", { force: true, processes });
+    expect(readDestroyMark(trash()[0])?.seen.pids).toEqual([4242]);
+    pids = [];
+    expect(await reapDestroyed(trash()[0], { tell, processes })).toEqual({ deleted: true });
+  }, 60_000);
+
+  test("a new process keeps it; processes that cannot be read leave the trash for a later sweep, neither deleted nor put back", async () => {
+    const tree = await make("watched");
+    await destroyWorkspace(repoRoot, "watched", { processes: async () => [] });
+    const [t] = trash();
+    expect(await reapDestroyed(t, { tell, processes: async () => null })).toEqual({ deleted: false, deferred: ["which processes work in it could not be read"] });
+    expect(fs.existsSync(t)).toBe(true);
+    expect(told).toEqual([]);
+    const r = await reapDestroyed(t, { tell, processes: async () => [{ pid: 777, command: "vim" }] });
+    expect(r).toMatchObject({ deleted: false, keptAt: tree, changed: ["1 process started working in it: pid 777"] });
+  }, 60_000);
+
+  test("a person who asked from no session finds the notice at their next destroy or ls", async () => {
+    await make("noted");
+    await destroyWorkspace(repoRoot, "noted");
+    const [t] = trash();
+    fs.writeFileSync(path.join(t, "late.ts"), "x");
+    const mark = readDestroyMark(t)!;
+    const file = path.join(t, ".git", "codecast-destroy.json");
+    fs.writeFileSync(file, JSON.stringify({ ...mark, asker: { session: null, user: "t" } }));
+    expect((await reapDestroyed(t)).deleted).toBe(false);
+    expect(takeKeptNotices(repoRoot)).toContain("cast ws destroy noted: the tree was kept, not deleted.");
+    expect(takeKeptNotices(repoRoot)).toBeNull();
+  }, 60_000);
+
+  test("a destroyed tree waits while another delete holds the sweep lock, and goes once that ends", async () => {
+    await make("busy");
+    await destroyWorkspace(repoRoot, "busy");
+    const [t] = trash();
+    const lock = sweepLockPath(worktrees())!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() })); // a delete still running
+    expect(await reapDestroyed(t, { tell, processes: async () => [] })).toEqual({ deleted: false, deferred: ["another delete is running on this disk"] });
+    expect(fs.existsSync(t)).toBe(true);
+    fs.rmSync(lock);
+    expect(await reapDestroyed(t, { tell, processes: async () => [] })).toEqual({ deleted: true });
+    expect(fs.existsSync(t)).toBe(false);
+    expect(fs.existsSync(lock)).toBe(false);
+  }, 60_000);
+
+  test("the sweep hands a destroyed tree to the recheck and deletes other trash as before", async () => {
+    await make("swept");
+    await destroyWorkspace(repoRoot, "swept");
+    const plain = path.join(worktrees(), "_trash-plain");
+    fs.mkdirSync(plain);
+    const longAgo = new Date(Date.now() - 60 * 60_000);
+    for (const t of trash()) fs.utimesSync(t, longAgo, longAgo);
+    const removed: string[][] = [];
+    const rechecked: string[][] = [];
+    sweepTrashDetached(worktrees(), (_f, args) => { removed.push(args.filter((a) => a.includes("_trash-"))); }, (claimed) => rechecked.push(claimed));
+    expect(removed).toHaveLength(1);
+    expect(removed[0]).toHaveLength(1);
+    expect(path.basename(removed[0][0])).toStartWith("_trash-sweeping-");
+    expect(rechecked).toHaveLength(1);
+    expect(path.basename(rechecked[0][0])).toStartWith("_trash-checking-");
+    expect(await reapDestroyed(rechecked[0][0], { tell, processes: async () => [] })).toEqual({ deleted: true });
+  }, 60_000);
+});

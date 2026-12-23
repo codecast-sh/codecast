@@ -5,6 +5,7 @@ import path from "node:path";
 import { functionBlock } from "./test-helpers/sourceRegion.js";
 import * as proc from "./proc.js";
 import { refreshActiveCredential, refreshProfileCredential, accountLaunchFilePath, activeAccountIdentity, activeAccountSummary, deleteProfileStoreAsync, ensureProfileStoreAsync, getAccountsHeartbeatPayload, getAccountsHeartbeatPayloadAsync, invalidateAccountsCache, profileStoreDir, writeProfileStoreCredentials } from "./ccAccounts.js";
+import { trackSwitchQueue, untrackSwitchQueue, waitingForRestart } from "./ccFleetState.js";
 
 let root: string;
 let savedEnv: Record<string, string | undefined>;
@@ -43,6 +44,22 @@ test("asynchronous account inventory preserves payloads and sees metadata change
   const result = await getAccountsHeartbeatPayloadAsync();
   expect(result?.profiles.map(p => p.name)).toEqual(["second", "test"]);
   expect(result).toEqual(getAccountsHeartbeatPayload());
+});
+
+test("a restart queue reports beside the account inventory, never inside it", async () => {
+  fs.writeFileSync(index(), JSON.stringify({ profiles: { test: { saved_at: 1 } } }));
+  const queue = { waiting: ["a", "b"] };
+  trackSwitchQueue(queue);
+  try {
+    expect(await getAccountsHeartbeatPayloadAsync()).not.toHaveProperty("waiting_for_restart");
+    expect(waitingForRestart()).toEqual(["a", "b"]);
+    const beat = functionBlock(fs.readFileSync(new URL("./daemon.ts", import.meta.url), "utf8"), "sendHeartbeat").text;
+    expect(beat).toContain("\n        waiting_for_restart: waitingForRestart(),");
+    queue.waiting = [];
+    expect(waitingForRestart()).toEqual([]);
+  } finally {
+    untrackSwitchQueue(queue);
+  }
 });
 
 test.skipIf(process.platform !== "darwin")("cold account inventory coalesces slow Keychain reads and keeps timers running", async () => {

@@ -110,11 +110,22 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
   }
 
   const earlier = worktree ? earlierRunTree(tree?.path ?? "", hasChange && !s.placedOn ? onto : null) : null;
+  // A named branch's own commit; a session's change is frozen into a new one only once the run starts.
+  let tip: string | null = null;
   if (s.branch) {
     const { gitTry } = await import("./wipSnapshot.js");
-    const { originHas } = await import("./workflow/originBranch.js");
-    const here = await gitTry(s.top, ["rev-parse", "--verify", "--quiet", `refs/heads/${s.branch}`]);
-    if (!here && !(await originHas(s.top, s.branch))) throw new Error(`No branch ${s.branch} here or on origin`);
+    const { landsBranch, nothingBeyondMain, originCommit, originHas, startsFromOrigin } = await import("./workflow/originBranch.js");
+    tip = await gitTry(s.top, ["rev-parse", "--verify", "--quiet", `refs/heads/${s.branch}`]);
+    if (!tip && !(await originHas(s.top, s.branch))) throw new Error(`No branch ${s.branch} here or on origin`);
+    if (landsBranch(s.graph)) {
+      // The commit the run starts from: origin's when this checkout has none or a superseded one (branchHead), and
+      // always for a pull request placed on another machine, which fetches it from origin.
+      const remote = await originCommit(s.top, s.branch);
+      const fromOrigin = remote && (!tip || (s.pr && s.placedOn) || (await startsFromOrigin(s.top, s.branch, tip, remote, holder?.tree ?? earlier)));
+      const from = fromOrigin ? remote : tip;
+      const nothing = from ? await nothingBeyondMain(s.top, s.branch, from) : null;
+      if (nothing) throw new Error(nothing);
+    }
   }
   if (s.placedOn) {
     if (s.branch && !s.pr) {
@@ -126,10 +137,10 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
     unchecked.push(`${s.placedOn}'s own checkout: whether a worktree there holds the branch`);
   } else if (earlier && worktree && hasChange) {
     const { runHandsVia } = await import("./lineTrialBranch.js");
-    const aside = await checkEarlierTree(worktree, earlier, onto!, runHandsVia((route, body) => deps.cliPost(route, body)));
+    const aside = await checkEarlierTree(worktree, earlier, onto!, tip ? [tip] : [], runHandsVia((route, body) => deps.cliPost(route, body)));
     if (aside) {
       const left = uncommitted(earlier);
-      will.push(`release the earlier run's worktree ${earlier} from ${aside.on}${left ? `, committing there what it left uncommitted (${left})` : ""}`);
+      will.push(`release the earlier run's worktree ${earlier}${aside.on ? ` from ${aside.on}` : ", which is on no branch and holds nothing of its own"}${left ? `, committing there what it left uncommitted (${left})` : ""}`);
       if (aside.busy.length) unchecked.push(`whether what runs in the earlier run's worktree ${earlier} stops: ${aside.busy.slice(0, 5).join(", ")}`);
     }
   }

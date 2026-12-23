@@ -159,6 +159,7 @@ function plans() {
       addCount(counts, "call_frame_shares", await deleteCallFrameShares(ctx, row._id));
       addCount(counts, "call_share_frames", await deleteShareFrames(ctx, { transcriptId: row._id }));
       await deleteStored(ctx, counts, row.recording_storage_id);
+      await deleteStored(ctx, counts, row.track_levels_storage_id);
     },
   };
 
@@ -274,6 +275,7 @@ function plans() {
     byWorkspace("live_flows", "by_workspace"),
     byWorkspace("flow_map_rollups", "by_workspace"),
     byWorkspace("session_flows", "by_workspace_hash"),
+    byWorkspace("repository_flows", "by_workspace_repository"),
     byWorkspace("priorities", "by_workspace_status", { children: [under("priority_notes", "by_priority_created", "priority_id"), under("priority_progress", "by_priority_created", "priority_id")] }),
     byWorkspace("priority_corrections", "by_workspace"),
     byWorkspace("priority_rechecks", "by_workspace"),
@@ -330,6 +332,8 @@ function plans() {
     byTeam("capability_bindings", "by_team_updated"),
     byTeam("capability_events", "by_team_created"),
     byTeam("slack_channel_links", "by_team"),
+    // By team, not under the link: an unlinked channel leaves its huddle rows.
+    byTeam("slack_huddles", "by_team"),
     byTeam("slack_installations", "by_team"),
     byTeam("github_app_installations", "by_team_id"),
     byTeam("repo_cache", "by_team_fetched"),

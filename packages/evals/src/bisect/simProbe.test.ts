@@ -203,7 +203,8 @@ describe('runSimBisect', () => {
       const r = await runSimBisect(`sim-k${k}`, planned(), fakeEnv(k));
       expect(r.answer).toEqual({ kind: 'culprit', commit: commit(k) });
     }
-  });
+    // Nine whole bisects: 13 s on a busy host, past bun's 5 s limit.
+  }, 60_000);
 
   test('a commit that does not run is skipped; next to the break it widens the answer to a range', async () => {
     const r = await runSimBisect('sim-skip', planned(), fakeEnv(6, { skips: [5] }));

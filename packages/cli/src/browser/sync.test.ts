@@ -35,6 +35,7 @@ function harness(over: Partial<SyncDeps> & { outcome?: any; mutationError?: stri
       },
     }),
     deviceId: () => "box-device",
+    links: () => [],
     env: { CODECAST_CONVERSATION_ID: "conv_1" },
     sleep: async () => { calls.order.push("sleep"); },
     now: (() => { let t = 0; return () => (t += 1000); })(),
@@ -53,6 +54,22 @@ describe("on the cloud host", () => {
     expect(h.err[0]).toContain("cast browser sync <site>");
     expect(h.calls.mutations).toEqual([]);
   });
+  test("sync asks the linked laptop even when another Mac checked in more recently", async () => {
+    const h = harness({ links: () => [{ device: "linked", laptop: "Mac" }] });
+    expect(await runBrowserSync("example.org", { wait: "0" }, h.deps)).toBe(0);
+    expect(h.calls.mutations[0].via_device_id).toBe("linked");
+  });
+
+  test("multiple linked laptops require an explicit source before starting Chrome", async () => {
+    const h = harness({ links: () => ["one", "two"].map(device => ({ device, laptop: "Mac" })) });
+    expect(await runBrowserSync("example.org", opts, h.deps)).toBe(1);
+    expect(h.calls.order).toEqual([]);
+    expect(h.calls.mutations).toEqual([]);
+    expect(h.err[0]).toContain("--via two");
+    expect(await runBrowserSync("example.org", { wait: "0", via: "two" }, h.deps)).toBe(0);
+    expect(h.calls.mutations[0].via_device_id).toBe("two");
+  });
+
   test("a URL with a path and query sends only its origin, the live port, the conversation and --via", async () => {
     const h = harness({ outcome: { executed_at: 1, result: '{"ok":true,"injected":4,"host":"github.com"}', error: null } });
     expect(await runBrowserSync("https://github.com/settings/tokens?x=1", { ...opts, via: "old-mac" }, h.deps)).toBe(0);
