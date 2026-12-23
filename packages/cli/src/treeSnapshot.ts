@@ -344,22 +344,29 @@ export async function createTurnSnapshot(
  * earlier snapshot behind it holds a file the ignore rules now cover. A push
  * sends the whole chain, and dropUnwanted cleans only the newest tree: an .env
  * captured before anyone ignored it would still go out inside the older one.
- * A git that cannot answer restarts the chain too. Only additions to the HEAD
- * of their time count, so a file HEAD tracks never restarts anything.
+ * So would a token written into a tracked .env that was untracked and ignored
+ * afterwards. A git that cannot answer restarts the chain too. A file today's
+ * HEAD still tracks never does: ignored or not, it is content.
  */
 export async function snapshotToPush(cwd: string, snap: TurnSnapshot): Promise<TurnSnapshot | null> {
   // A chain's first snapshot has no other behind it, and its own tree is clean.
   if (snap.depth <= 1) return snap;
   const top = await gitTry(cwd, ["rev-parse", "--show-toplevel"]);
-  const added = top && await gitTry(top, [
+  const captured = top && await gitTry(top, [
     "-c", "log.showSignature=false", "-c", "log.follow=false",
-    "log", "-z", "--format=", "--name-only", "--no-renames", "--no-relative", "--diff-filter=A", "--diff-merges=first-parent", "--ignore-submodules=none",
+    "log", "-z", "--format=", "--name-only", "--no-renames", "--no-relative", "--diff-filter=AMT", "--diff-merges=first-parent", "--ignore-submodules=none",
     snap.sha, "--not", snap.base, "--",
   ]);
-  if (top && added === "") return snap;
-  if (top && added) {
-    const input = [...new Set(added.split("\0").filter(Boolean))].map((name) => "./" + name).join("\0");
-    if ((await gitTry(top, ["check-ignore", "--no-index", "-z", "--stdin"], undefined, input)) === "") return snap;
+  if (top && captured === "") return snap;
+  if (top && captured) {
+    const input = [...new Set(captured.split("\0").filter(Boolean))].map((name) => "./" + name).join("\0");
+    const ignored = await gitTry(top, ["check-ignore", "--no-index", "-z", "--stdin"], undefined, input);
+    if (ignored === "") return snap;
+    const listed = ignored && await gitTry(top, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", snap.base]);
+    if (ignored && listed) {
+      const tracked = new Set(listed.split("\0"));
+      if (ignored.split("\0").every((name) => !name || tracked.has(name.slice(2)))) return snap;
+    }
   }
   return createTurnSnapshot(cwd, { restart: true });
 }

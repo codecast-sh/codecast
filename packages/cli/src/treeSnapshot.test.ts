@@ -182,6 +182,28 @@ describe("createTurnSnapshot", () => {
     expect(sentPaths(cwd, "conv")).not.toContain(".env.local");
   });
 
+  test("a token written into a tracked .env that was then untracked and ignored is not sent", async () => {
+    const { cwd } = repo();
+    const env = path.join(cwd, ".env.local");
+    fs.writeFileSync(env, "TOKEN=placeholder\n");
+    git(cwd, ["add", ".env.local"]);
+    git(cwd, ["commit", "-qm", "example env"]);
+    git(cwd, ["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    fs.writeFileSync(env, "TOKEN=real\n");
+    const held = (await createTurnSnapshot(cwd))!;
+    const blob = git(cwd, ["rev-parse", `${held.sha}:.env.local`]);
+    git(cwd, ["rm", "-q", "--cached", ".env.local"]);
+    fs.appendFileSync(path.join(cwd, ".gitignore"), ".env.local\n");
+    git(cwd, ["commit", "-qam", "untrack the env"]);
+    const tip = (await createTurnSnapshot(cwd))!;
+    expect(tip.prev).toBe(held.sha);
+    const out = (await snapshotToPush(cwd, tip))!;
+    expect(out.depth).toBe(1);
+    await send(cwd, out.sha, "conv");
+    const remote = git(cwd, ["remote", "get-url", "origin"]);
+    expect(git(remote, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).split("\n")).not.toContain(blob);
+  });
+
   test("a chain with nothing ignored is sent whole, an ignored file HEAD tracks included; one git cannot read restarts", async () => {
     const { cwd } = repo();
     fs.appendFileSync(path.join(cwd, ".git", "info", "exclude"), "/tracked.txt\n");
