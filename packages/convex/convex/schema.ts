@@ -4936,6 +4936,7 @@ export default defineSchema({
       v.literal("deploy_dropped_work"),
       // A deploy that went out by itself (policy auto) failed, addressed to the person it ran as (deploys.onDeployStatus).
       v.literal("auto_deploy_failed"),
+      v.literal("deploy_behind"), // a target stays behind main past its deadline (deployBehind.ts)
       // Production is still paused and the recipient lifts it (deployPause.remindPauses), in working hours.
       v.literal("production_paused"),
       // The last blocker of a task assigned to the recipient cleared and no
@@ -8416,6 +8417,25 @@ export default defineSchema({
     // A session in a checkout that never reported reads its repository's newest report.
     .index("by_user_repository_updated", ["user_id", "repository", "updated_at"]),
 
+  // The own flows a repository's default branch holds (repoFlows.ts reportDefaultBranch), one row per workspace key
+  // that may read them and repository: the team's when the reporter's folder rule shares the checkout, else the
+  // person's own. `root` is the checkout that read it: the person's folder rules are asked about it again on every
+  // read, so a repository they stop sharing leaves the team at once. `committed_at` is the commit's time and
+  // `position` how many commits lead to it: the newest stands. `flows` is shaped as checkout_flows', checked by the mutation's validator.
+  repository_flows: defineTable({
+    user_id: v.id("users"),
+    workspace: v.string(),
+    root: v.string(),
+    repository: v.string(),
+    hash: v.string(),
+    flows: v.array(v.any()),
+    committed_at: v.number(),
+    position: v.number(),
+    updated_at: v.number(),
+  })
+    .index("by_user", ["user_id", "repository"])
+    .index("by_workspace_repository", ["workspace", "repository"]),
+
   workflows: defineTable({
     user_id: v.id("users"),
     team_id: v.optional(v.id("teams")),
@@ -8679,6 +8699,9 @@ export default defineSchema({
     })),
     goal_override: v.optional(v.string()),
     project_path: v.optional(v.string()),
+    // The repository the run works in (`owner/name`), from what the person's sessions recorded in its folder: whose
+    // own flow of a shared name it ran (web flowOfRun). Unset when no session there saw a remote.
+    repository: v.optional(v.string()),
     primary_session_id: v.optional(v.string()),
     primary_conversation_id: v.optional(v.id("conversations")),
     // The session that ran `cast workflow run`: session nodes spawn under it

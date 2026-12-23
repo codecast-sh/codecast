@@ -569,6 +569,20 @@ describe("cast line deploy targets", () => {
     expect(formatTargets({ targets: [{ name: "cli", live, open: { ...open, commit_rows: undefined }, queue: q, history: [], dev_push: null }] }, NOW)).toContain("  1 commit waiting");
   });
 
+  // Production was paused from 15:05Z on Dec 23 and this printed only "4 commits waiting, CI on main's head passed".
+  test("waiting commits say why they wait: the pause, or what the automatic deploy last said", () => {
+    const q = { ...queue, commits: 4, shown: 0 };
+    const t = { name: "production", repository: "acme/app", runs: "here", policy: "auto", live, open: null, queue: q, dev_push: null, auto_held: { why: "dp-8 failed on 1a2b3c4", at: NOW - 2 * 3_600_000 }, behind: null };
+    const pause = { repository: "acme/app", by: "Ana", reason: "work goes out in batches", at: NOW - 3 * 3_600_000, lifts: "Ana or the Release Captain lifts it.", rollback: null, until: null };
+    const paused = formatTargets({ targets: [t, { ...t, name: "box", runs: "push", policy: "press", auto_held: null }], productions: [{ repository: "acme/app", pause }] }, NOW);
+    expect(paused).toStartWith("acme/app: production paused by Ana: work goes out in batches. Ana or the Release Captain lifts it. Paused 3h ago");
+    expect(paused.match(/held: production is paused/g)).toHaveLength(1);
+    expect(paused).not.toContain("not sent");
+    const open = formatTargets({ targets: [{ ...t, behind: { sha: "9f8e7d6c5b4a", passed_at: NOW - 4 * 3_600_000, running: live.sha, told_at: NOW } }], productions: [{ repository: "acme/app", pause: null }] }, NOW);
+    expect(open).not.toContain("paused");
+    expect(open).toContain("  not sent: dp-8 failed on 1a2b3c4 (since 2h ago)\n  behind main past its deadline: 9f8e7d6c5 passed CI 4h ago");
+  });
+
   test("with no dev push, nothing is added", () => {
     expect(formatTargets({ targets: [{ name: "backend", live, open: null, queue, dev_push: null }] }, NOW)).not.toContain("push");
   });

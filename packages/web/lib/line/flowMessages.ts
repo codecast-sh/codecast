@@ -7,8 +7,8 @@ import { CHANGE_FLOW_SLUG, PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts
 /** What the session is asked: run its change through the flow, named after what the change does, and say how it ended.
  *  The personal Ship is asked for as `change`: the CLI runs it there only where the directory is established as personal,
  *  so a session the web reads as personal but whose directory a team shares still ships the team's way. */
-export function runThroughMessage(flow: { slug: string; label: string }): string {
-  const slug = flow.slug === PERSONAL_FLOW_SLUG ? CHANGE_FLOW_SLUG : flow.slug;
+export function runThroughMessage(flow: { slug: string; label: string; runs_as?: string }): string {
+  const slug = flow.slug === PERSONAL_FLOW_SLUG ? CHANGE_FLOW_SLUG : flow.runs_as ?? flow.slug;
   return `Run your change through the ${flow.label} flow: \`cast flow run ${slug} --title "<what your change does>"\`. It takes every file this session changed here, so when you changed files that are not part of this change, name the ones that are with --only (check with --dry-run). When it ends, tell me where it stopped or that it passed.`;
 }
 

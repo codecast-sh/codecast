@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { HIDDEN_VALUE_MAX, looksLikeToken, SECRET_NAME, redactHar, redactHarFile, Redactor, redactSnapshotOutput, redactSnapshotValues } from "./redaction.js";
+import {
+  EMPTY_VALUE, FIELD_VALUE_MAX, fieldValueHider, HIDDEN_VALUE, hideFieldValues, hideInTitle, hideFieldValuesInOutput, looksLikeCard, looksLikeToken, NO_FIELDS, redactHar, redactHarFile,
+  redactNetworkOutput, hideUrlFields, Redactor, SECRET_NAME, sweepFieldValues, UNREAD_FIELDS, type FieldValues,
+} from "./redaction.js";
 
 const JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlLXZhbHVl";
 
@@ -19,6 +22,21 @@ describe("Redactor headers", () => {
     expect(r.header("set-cookie", "sid=abc123; Path=/; HttpOnly; SameSite=Lax; Max-Age=60")).toBe(
       "sid=[REDACTED_1]; Path=/; HttpOnly; SameSite=Lax; Max-Age=60",
     );
+  });
+
+  test("every cookie of several Set-Cookie headers sent as one goes", () => {
+    const expires = "Expires=Wed, 23 Dec 2026 10:00:00 GMT";
+    for (const sep of ["\n", "\r\n", ", ", ","]) {
+      const said = new Redactor().header("Set-Cookie", [`sid=SECRET1; ${expires}; Path=/`, "refresh=SECRET2; Path=/; HttpOnly", "third=SECRET3"].join(sep));
+      expect(said).toBe([`sid=[REDACTED_1]; ${expires}; Path=/`, "refresh=[REDACTED_2]; Path=/; HttpOnly", "third=[REDACTED_3]"].join(sep));
+    }
+    expect(redactNetworkOutput(JSON.stringify({ data: { responseHeaders: { "set-cookie": "sid=SECRET1; Path=/\nrefresh=SECRET2; Path=/" } } }), NO_FIELDS)).not.toContain("SECRET");
+  });
+
+  test("a cookie without a name goes too, and an attribute without a value stays", () => {
+    const h = (name: string, value: string) => new Redactor().header(name, value);
+    expect(h("Cookie", "SECRET1; a=SECRET2; =SECRET3")).toBe("[REDACTED_1]; a=[REDACTED_2]; =[REDACTED_3]");
+    expect(h("Set-Cookie", "SECRET1; Path=/; HttpOnly; Secure\n=SECRET2; Secure")).toBe("[REDACTED_1]; Path=/; HttpOnly; Secure\n=[REDACTED_2]; Secure");
   });
 
   test("csrf, api key and token-named headers go; ordinary headers stay", () => {
@@ -163,7 +181,7 @@ describe("redactHar", () => {
 });
 
 describe("keys by name and by shape, and beacon bodies", () => {
-  const GOOGLE = "AIzaSyD-4bC1x9Qm7Lr2Vt8Wn5Hk3Jp6Ye0Zu1a"; // shape only, not a real key
+  const GOOGLE = "AIzaSyFAKEC1x9Qm7Lr2Vt8Wn5Hk3Jp6Ye0Zu1a"; // shape only, not a real key
 
   test("?key= and a Google API key under any name are redacted in the first pass", () => {
     const r = new Redactor();
@@ -195,53 +213,306 @@ describe("keys by name and by shape, and beacon bodies", () => {
   });
 });
 
-describe("redactSnapshotValues", () => {
-  test("password and code values leave every place they appear; other text stays", () => {
-    const text = '- textbox "Email" [ref=e1]: ada@a.test\n- textbox "Password" [ref=e2]: hunter2secret\n- textbox "Code" value="123456" #e3';
-    const out = redactSnapshotValues(text, ["hunter2secret", "123456"]);
-    expect(out).not.toContain("hunter2secret");
-    expect(out).not.toContain("123456");
-    expect(out).toContain("ada@a.test");
-    expect(out).toContain('"Password" [ref=e2]: [hidden]');
-  });
+const fields = (f: Partial<FieldValues>): FieldValues => ({ ...NO_FIELDS, present: !!f.secret?.length, ...f });
+const PAN = "4242 4242 4242 4242"; // Stripe's published test number
 
-  test("a short value is replaced only where it stands as a value", () => {
-    const out = redactSnapshotValues('- heading "Step 1"\n- textbox "PIN" value="7"', ["7", "1"]);
-    expect(out).toBe('- heading "Step 1"\n- textbox "PIN" value="[hidden]"');
-  });
+describe("hideFieldValues", () => {
+  // What the engine printed for a card form in a cross-origin frame.
+  const CHECKOUT = [
+    '- heading "Checkout" [level=1, ref=e1]',
+    '- textbox "Email" [ref=e4]: ada@a.test',
+    '  - StaticText "ada@a.test"',
+    "- Iframe [ref=e3]",
+    "  - form",
+    `    - textbox "Card number" [ref=e7]: ${PAN}`,
+    `      - StaticText "${PAN}"`,
+    '    - textbox "Expiry" [ref=e8]: 12 / 34',
+    '      - StaticText "12 / 34"',
+    '    - textbox "Security code" [ref=e737]: 737',
+    '      - StaticText "737"',
+    '    - textbox "Password" [ref=e10]: •••••••••••••',
+    '    - textbox "Name on card" [ref=e11]',
+  ].join("\n");
+  const known = fields({ secret: [PAN, "12 / 34", "737", "hunter2secret"], open: ["ada@a.test"] });
 
-  test("Chrome's bullet mask is collapsed so it does not leak the length", () => {
-    expect(redactSnapshotValues('- textbox "Password": ••••••••', [])).toBe('- textbox "Password": [hidden]');
-  });
-
-  test("a value is taken only from its own field: refs and page text with the same digits stay", () => {
-    // A PIN of 1234 used to turn [ref=e1234] into [ref=e[hidden]] and drop the ref.
-    const text = [
-      '- button "Order 1234" [ref=e1234]',
-      '- textbox "PIN" [ref=e7]: 1234',
-      '  - StaticText "1234"',
-      '- StaticText "Your code ends in 1234"',
-    ].join("\n");
-    expect(redactSnapshotValues(text, ["1234"])).toBe([
-      '- button "Order 1234" [ref=e1234]',
-      '- textbox "PIN" [ref=e7]: [hidden]',
-      '  - StaticText "[hidden]"',
-      '- StaticText "Your code ends in 1234"',
+  test("card details and passwords read as filled, empty fields as empty, the rest stays", () => {
+    expect(hideFieldValues(CHECKOUT, known)).toBe([
+      '- heading "Checkout" [level=1, ref=e1]',
+      '- textbox "Email" [ref=e4]: ada@a.test',
+      '  - StaticText "ada@a.test"',
+      "- Iframe [ref=e3]",
+      "  - form",
+      `    - textbox "Card number" [ref=e7]: ${HIDDEN_VALUE}`,
+      `    - textbox "Expiry" [ref=e8]: ${HIDDEN_VALUE}`,
+      `    - textbox "Security code" [ref=e737]: ${HIDDEN_VALUE}`,
+      `    - textbox "Password" [ref=e10]: ${HIDDEN_VALUE}`,
+      `    - textbox "Name on card" [ref=e11]: ${EMPTY_VALUE}`,
     ].join("\n"));
   });
 
-  test("a value cut by the probe or shortened by the tree is still hidden", () => {
-    const long = "x9".repeat(1500); // 3000 chars; the probe sends the first HIDDEN_VALUE_MAX
-    expect(redactSnapshotValues(`- textbox "Key" [ref=e1]: ${long}`, [long.slice(0, HIDDEN_VALUE_MAX)])).toBe('- textbox "Key" [ref=e1]: [hidden]');
-    const pass = "correct horse battery staple and then some";
-    expect(redactSnapshotValues(`- textbox "Passphrase" [ref=e2]: ${pass.slice(0, 20)}…`, [pass])).toBe('- textbox "Passphrase" [ref=e2]: [hidden]');
-    // A short prefix proves nothing: "cor" is not the passphrase.
-    expect(redactSnapshotValues('- textbox "Search" [ref=e3]: cor', [pass])).toBe('- textbox "Search" [ref=e3]: cor');
+  test("a page whose frames could not be read hides every value it cannot account for", () => {
+    const out = hideFieldValues(CHECKOUT, UNREAD_FIELDS);
+    for (const v of [PAN, "12 / 34", ": 737", "ada@a.test"]) expect(out).not.toContain(v);
+    // A field that was read as ordinary stays.
+    expect(hideFieldValues(CHECKOUT, { ...UNREAD_FIELDS, open: ["ada@a.test"] })).toContain("[ref=e4]: ada@a.test");
   });
 
-  test("the engine's --json envelope is redacted inside its snapshot text, refs intact", () => {
-    const out = JSON.parse(redactSnapshotOutput(JSON.stringify({ success: true, data: { refs: { e1234: { role: "button" } }, snapshot: '- textbox "PIN" [ref=e1234]: 1234' } }), ["1234"]));
-    expect(out.data.snapshot).toBe('- textbox "PIN" [ref=e1234]: [hidden]');
-    expect(Object.keys(out.data.refs)).toEqual(["e1234"]);
+  test("--redact-values hides ordinary fields too, the chosen option included", () => {
+    const text = '- textbox "City" [ref=e1]: Paris\n- combobox "Size" [expanded=false, ref=e2]: Large\n- option "Large" [selected, ref=e3]\n- button "Go" [ref=e4]\n- generic "my note" [ref=e5] editable [contenteditable]: my note';
+    expect(hideFieldValues(text, fields({ open: ["Paris", "Large", "my note"] }), { all: true })).toBe(
+      `- textbox "City" [ref=e1]: ${HIDDEN_VALUE}\n- combobox "Size" [expanded=false, ref=e2]: ${HIDDEN_VALUE}\n- option "Large" [ref=e3]\n- button "Go" [ref=e4]\n- generic "${HIDDEN_VALUE}" [ref=e5] editable [contenteditable]: ${HIDDEN_VALUE}`,
+    );
+  });
+
+  test("a date input's parts and an expiry select's choice go with their value", () => {
+    const text = [
+      '- DateTime "Exp": 2034-12', "  - generic", '    - spinbutton "Month Month" [ref=e14]: 12', '      - StaticText "December"', '  - button "Show month picker" [ref=e9]',
+      '- combobox "Month" [expanded=false, ref=e8]: 03', "  - MenuListPopup", '    - option "03" [selected, ref=e11]', '    - option "04" [ref=e12]',
+    ].join("\n");
+    const out = hideFieldValues(text, fields({ secret: ["2034-12"], choices: [{ names: [], chosen: ["03"], options: ["03", "04"], values: ["03", "04"] }] }));
+    expect(out).toBe([
+      `- DateTime "Exp": ${HIDDEN_VALUE}`, `    - spinbutton "Month Month" [ref=e14]: ${HIDDEN_VALUE}`, '  - button "Show month picker" [ref=e9]',
+      `- combobox "Month" [expanded=false, ref=e8]: ${HIDDEN_VALUE}`, '    - option "03" [ref=e11]', '    - option "04" [ref=e12]',
+    ].join("\n"));
+  });
+
+  test("the parts of a date are read as one field", () => {
+    const row = (label: string, v: string | number, i: number) => `- spinbutton "${label} ${label}${i > 3 ? " (2nd)" : ""}" [ref=e${i}]: ${v}`;
+    const tree = (a: Array<string | number>, b: Array<string | number>) => ["Month", "Day", "Year"].map((l, i) => row(l, a[i], i + 1)).concat('- button "Show date picker" [ref=e9]', ["Month", "Year"].map((l, i) => row(l, b[i], i + 4))).join("\n");
+    const H = HIDDEN_VALUE;
+    const f = fields({ present: true, open: ["4"], dates: { open: ["1990-04-21"], hidden: ["2034-04"] } });
+    expect(hideFieldValues(tree([4, 21, 1990], [4, 2034]), f)).toBe(tree([4, 21, 1990], [H, H]));
+    expect(hideFieldValues(tree([4, 21, 1990], [4, 2034]), f, { all: true })).toBe(tree([H, H, H], [H, H]));
+    expect(hideFieldValues(tree([0, 0, 0], [0, 0]), f)).toBe(tree(["[empty]", "[empty]", "[empty]"], ["[empty]", "[empty]"]));
+    // Half typed: what is there shows, unless the half typed date may be the card's.
+    expect(hideFieldValues(tree([4, 0, 0], [0, 0]), fields({ present: true, dates: { open: ["?"], hidden: [] } }))).toBe(tree([4, "[empty]", "[empty]"], ["[empty]", "[empty]"]));
+    expect(hideFieldValues(tree([0, 0, 0], [4, 0]), fields({ present: true, dates: { open: ["?"], hidden: ["?"] } }))).toBe(tree(["[empty]", "[empty]", "[empty]"], [H, "[empty]"]));
+    // A date no frame accounts for is hidden, and a page with nothing to hide is left as it is.
+    expect(hideFieldValues(tree([5, 21, 1990], [1, 2]), f)).toBe(tree([H, H, H], [H, H]));
+    expect(hideFieldValues(tree([4, 21, 1990], [0, 0]), fields({ dates: { open: ["1990-04-21"], hidden: [] } }))).toBe(tree([4, 21, 1990], [0, 0]));
+  });
+
+  test("a hidden dropdown keeps every option's name, so none is told by its absence", () => {
+    const names = ["10 - October", "11 - November", "12 - December"];
+    const list = (indent: string, chosen: string) => names.map((n, i) => `${indent}- option "${n}" [${n === chosen ? "selected, " : ""}ref=e${i + 2}]`);
+    const secret = fields({ choices: [{ names: [], chosen: [names[1]], options: names, values: names }] });
+    const nested = [`- combobox "Month" [expanded=false, ref=e1]: ${names[1]}`, ...list("    ", names[1])];
+    const flat = [`- combobox "Month" [expanded=false, ref=e1]: ${names[1]}`, ...list("", names[1])];
+    const listbox = ['- listbox "Month" [ref=e1]', ...list("  ", names[1]), '- button "Pay" [ref=e9]'];
+    const flatListbox = ['- listbox "Month" [ref=e1]', ...list("", names[1]), '- button "Pay" [ref=e9]'];
+    expect(hideFieldValues(nested.join("\n"), secret)).toBe([`- combobox "Month" [expanded=false, ref=e1]: ${HIDDEN_VALUE}`, ...list("    ", "")].join("\n"));
+    expect(hideFieldValues(flat.join("\n"), secret)).toBe([`- combobox "Month" [expanded=false, ref=e1]: ${HIDDEN_VALUE}`, ...list("", "")].join("\n"));
+    expect(hideFieldValues(listbox.join("\n"), secret)).toBe([`- listbox "Month" [ref=e1]: ${HIDDEN_VALUE}`, ...list("  ", ""), '- button "Pay" [ref=e9]'].join("\n"));
+    expect(hideFieldValues(flatListbox.join("\n"), secret)).toBe([`- listbox "Month" [ref=e1]: ${HIDDEN_VALUE}`, ...list("", ""), '- button "Pay" [ref=e9]'].join("\n"));
+    // An ordinary dropdown still says what is chosen.
+    expect(hideFieldValues(listbox.join("\n"), fields({ open: [names[1]] }))).toBe(listbox.join("\n"));
+    expect(hideFieldValues(listbox.join("\n"), fields({ open: [names[1]] }), { all: true })).not.toContain("selected");
+  });
+
+  test("a diff does not tell a hidden choice by which options changed", () => {
+    const diff = ['-- combobox "Month" [ref=e1]: 10 - October', '+- combobox "Month" [ref=e1]: 11 - November', '-    - option "10 - October" [selected, ref=e2]', '+    - option "10 - October" [ref=e2]', '-    - option "11 - November" [ref=e3]', '+    - option "11 - November" [selected, ref=e3]', '     - option "12 - December" [ref=e4]'].join("\n");
+    const out = hideFieldValues(diff, fields({ choices: [{ names: [], chosen: ["11 - November"], options: ["10 - October", "11 - November", "12 - December"], values: ["10", "11", "12"] }] }), { strict: true });
+    expect(out).not.toMatch(/October|November/);
+  });
+
+  test("a saved card offered under a card field is still hidden", () => {
+    expect(hideFieldValues(`- combobox "Card number" [ref=e1]: ${PAN}\n  - option "${PAN}" [ref=e2]`, known)).not.toContain("4242");
+  });
+
+  test("a card number in a tab's title is hidden by its shape alone", () => {
+    expect(hideInTitle(`Pay ${PAN}`)).toBe(`Pay ${HIDDEN_VALUE}`);
+    for (const t of ["Order 1234567890123", "Room 737", "2026-12-23 10:00"]) expect(hideInTitle(t)).toBe(t);
+  });
+
+  test("a cell named after the field inside it loses the value, short ones too", () => {
+    const out = hideFieldValues('- cell "Code 737"\n  - textbox "Code" [ref=e1]: 737\n- cell "Room 737"', fields({ secret: ["737"] }));
+    expect(out).toBe(`- cell "Code ${HIDDEN_VALUE}"\n  - textbox "Code" [ref=e1]: ${HIDDEN_VALUE}\n- cell "Room 737"`);
+  });
+
+  test("refs and page text that share digits with a short value stay", () => {
+    const text = '- button "Order 1234" [ref=e1234]\n- textbox "PIN" [ref=e7]: 1234\n- StaticText "Your code ends in 1234"';
+    expect(hideFieldValues(text, fields({ secret: ["1234"] }))).toBe(text.replace(": 1234", `: ${HIDDEN_VALUE}`));
+  });
+
+  test("a value cut by the read, or shortened by the tree, is still hidden", () => {
+    const long = "x9".repeat(1500);
+    expect(hideFieldValues(`- textbox "Key" [ref=e1]: ${long}`, fields({ secret: [long.slice(0, FIELD_VALUE_MAX)] }))).toBe(`- textbox "Key" [ref=e1]: ${HIDDEN_VALUE}`);
+    const pass = "correct horse battery staple and then some";
+    expect(hideFieldValues(`- textbox "Phrase" [ref=e2]: ${pass.slice(0, 20)}…`, fields({ secret: [pass] }))).toBe(`- textbox "Phrase" [ref=e2]: ${HIDDEN_VALUE}`);
+  });
+
+  test("the built-in driver's lines are read the same way", () => {
+    expect(hideFieldValues(`textbox "Card" value="${PAN}" [focused] #e8589934600\n  ${PAN}\ntextbox "Name" #e9`, known)).toBe(
+      `textbox "Card" value="${HIDDEN_VALUE}" [focused] #e8589934600\ntextbox "Name" ${EMPTY_VALUE} #e9`,
+    );
+  });
+
+  test("a diff hides what the page held before, even once the form is gone", () => {
+    const diff = `--- before\n+++ after\n@@ -1,3 +1,1 @@\n-- textbox "Card number" [ref=e7]: ${PAN}\n-  - StaticText "${PAN}"\n+- heading "Thanks" [ref=e8]\n\n1 additions, 2 removals, 0 unchanged`;
+    const out = hideFieldValues(diff, NO_FIELDS, { strict: true });
+    expect(out).not.toContain("4242");
+    expect(out).toContain('+- heading "Thanks" [ref=e8]');
+    expect(out).toContain("1 additions");
+  });
+
+  test("the --json envelope is redacted inside its tree text, refs intact", () => {
+    const out = JSON.parse(hideFieldValuesInOutput(JSON.stringify({ data: { refs: { e737: { role: "textbox" } }, snapshot: '- textbox "Code" [ref=e737]: 737' } }), known));
+    expect(out.data.snapshot).toBe(`- textbox "Code" [ref=e737]: ${HIDDEN_VALUE}`);
+    expect(Object.keys(out.data.refs)).toEqual(["e737"]);
+  });
+});
+
+describe("fieldValueHider", () => {
+  test("a payment frame's fields are hidden, unless the page shows the same value openly", () => {
+    const hide = fieldValueHider(fields({ framed: ["SW1A 1AA", "ada@a.test"], open: ["ada@a.test"], present: true }));
+    expect([hide("SW1A 1AA"), hide("ada@a.test")]).toEqual([true, false]);
+  });
+
+  test("digits no read accounts for are hidden on any page; other text is not", () => {
+    const hide = fieldValueHider(NO_FIELDS);
+    expect([hide("4242 4242"), hide("12/34"), hide("Paris"), hide("7")]).toEqual([true, true, false, false]);
+  });
+});
+
+describe("sweepFieldValues", () => {
+  test("a card number goes however it is grouped; a short code only where it stands alone", () => {
+    const f = fields({ secret: [PAN, "737"] });
+    const out = sweepFieldValues('4242424242424242 4242-4242-4242-4242 {"cvc":"737","n":1737}\n737\nroom 737', f);
+    expect(out).toBe(`${HIDDEN_VALUE} ${HIDDEN_VALUE} {"cvc":"${HIDDEN_VALUE}","n":1737}\n${HIDDEN_VALUE}\nroom 737`);
+  });
+});
+
+describe("sweepFieldValues on a short value", () => {
+  const f = fields({ secret: ["737", "s3cr3t!", "12 / 34"] });
+  const H = HIDDEN_VALUE;
+  test("beside its field name", () => {
+    expect(sweepFieldValues("cvc=737 pw=s3cr3t! exp=12 / 34\ncvc: 737, pw: s3cr3t!\n[log] 737\n?cvc=737&exp=12%20%2F%2034&x=1", f)).toBe(
+      `cvc=${H} pw=${H} exp=${H}\ncvc: ${H}, pw: ${H}\n[log] ${H}\n?cvc=${H}&exp=${H}&x=1`,
+    );
+  });
+  test("in JSON inside a JSON string", () => {
+    const inner = JSON.stringify({ cvc: "737", pw: "s3cr3t!", exp: "12 / 34", city: "Paris" });
+    for (const text of [inner, JSON.stringify(inner), JSON.stringify({ data: { result: inner } }), JSON.stringify(JSON.stringify(inner))]) {
+      const out = sweepFieldValues(text, f);
+      for (const v of f.secret) expect(out).not.toContain(v);
+      expect(out).toContain("Paris");
+      expect(() => JSON.parse(out)).not.toThrow();
+    }
+  });
+  test("a password with a quote in it, however deep it is quoted", () => {
+    const pw = 'a"b\\c';
+    for (const text of [JSON.stringify([pw]), JSON.stringify(JSON.stringify([pw]))]) {
+      expect(JSON.parse(sweepFieldValues(text, fields({ secret: [pw] })))).toEqual(JSON.parse(text.replace(/a.*c/, H)));
+    }
+  });
+  test("after a space, as a log line prints it", () => {
+    const g = fields({ secret: ["482913", "s3cr3t!", "12/34", "737", "ab1"] });
+    expect(sweepFieldValues("[log] code 482913\n[log] login ada1@a.test s3cr3t!\n[log] 12/34 737\n[log] cvc 737 pw ab1", g)).toBe(
+      `[log] code ${H}\n[log] login ada1@a.test ${H}\n[log] ${H} ${H}\n[log] cvc ${H} pw ${H}`,
+    );
+    const json = JSON.stringify({ text: "code\n482913\t s3cr3t!", args: ["code", "482913"] });
+    expect(JSON.parse(sweepFieldValues(json, g))).toEqual({ text: `code\n${H}\t ${H}`, args: ["code", H] });
+    expect(sweepFieldValues("order 1482913, 4829130, x482913 [ref=ab1]", g)).toBe("order 1482913, 4829130, x482913 [ref=ab1]");
+  });
+  test("a bare number in JSON leaves JSON that parses", () => {
+    const out = sweepFieldValues(JSON.stringify({ args: [{ value: 737 }, 737, 1737], text: "cvc 737" }, null, 2), f);
+    expect(JSON.parse(out)).toEqual({ args: [{ value: H }, H, 1737], text: `cvc ${H}` });
+  });
+  test("a password HTML writes with entities, alone and in JSON", () => {
+    const g = fields({ secret: [`s3cr&t!"<z'`, "a&b"] });
+    for (const v of [`s3cr&amp;t!"&lt;z'`, `s3cr&amp;t!&quot;<z'`, `s3cr&amp;t!&quot;&lt;z'`, "s3cr&amp;t!&quot;&lt;z&#39;", "a&amp;b"]) {
+      for (const text of [`<input value=${v}>`, JSON.stringify({ html: `<p>${v}</p>` }), JSON.stringify(JSON.stringify([v]))]) {
+        expect(sweepFieldValues(text, g)).toContain(H);
+        expect(sweepFieldValues(text, g)).not.toMatch(/s3cr|a&amp;b/);
+      }
+    }
+  });
+  test("a number in JSON is a value only whole", () => {
+    const g = fields({ secret: ["482913", "737", "12345678", "4242 4242 4242 4242"] });
+    const kept = '{"x":482913.25,"y":0.737,"z":-737,"e":737e3,"ts":1712345678999}';
+    expect(sweepFieldValues(kept, g)).toBe(kept);
+    expect(JSON.parse(sweepFieldValues('[482913, 737,12345678,4242424242424242]', g))).toEqual([H, H, H, H]);
+  });
+  test("in a comma list after an item that ends in a digit", () => {
+    expect(sweepFieldValues("Ada,6,737,Paris", f)).toBe(`Ada,6,${H},Paris`);
+    expect(sweepFieldValues("6,737,Paris", f)).toBe(`6,${H},Paris`);
+    for (const n of ["1,737", "1,737, and more", "1,737,000", "(1,737)"]) expect(sweepFieldValues(n, f)).toBe(n);
+    expect(sweepFieldValues("ada1@a.test,Paris1,s3cr3t!,Paris1,737,x", f)).toBe(`ada1@a.test,Paris1,${H},Paris1,${H},x`);
+  });
+  test("elsewhere the same characters stay", () => {
+    const text = "Room 737, order 1737, 737s, 1,737 people [ref=e737]";
+    expect(sweepFieldValues(text, f)).toBe(text);
+  });
+});
+
+describe("card details in requests", () => {
+  test("form and JSON bodies lose card fields by name, and a bare number shaped like a card", () => {
+    const r = new Redactor();
+    expect(r.body("card[number]=4242424242424242&card[cvc]=737&card[exp_month]=12&amount=500", "application/x-www-form-urlencoded")).toBe(
+      "card[number]=[REDACTED_1]&card[cvc]=[REDACTED_2]&card[exp_month]=[REDACTED_3]&amount=500",
+    );
+    expect(JSON.parse(new Redactor().body('{"creditCard":{"number":"4242424242424242","cvv":"737"},"order":{"number":"100045"}}', "application/json"))).toEqual({
+      creditCard: { number: "[REDACTED_1]", cvv: "[REDACTED_2]" }, order: { number: "100045" },
+    });
+    expect([looksLikeCard(PAN), looksLikeCard("4242424242424241"), looksLikeCard("12345")]).toEqual([true, false, false]);
+  });
+
+  test("network requests lose them from each address, header and posted body, with --json and without", () => {
+    const url = "https://a.test/pay?cvc=737&password=s3cr%26t!xyz&x=1";
+    const f = fields({ secret: ["s3cr&t!xyz"] });
+    const json = redactNetworkOutput(JSON.stringify({ data: { requests: [{
+      url, status: 200, headers: { "Content-Type": "application/x-www-form-urlencoded", Referer: url }, postData: "card[cvc]=737&q=1", responseBody: "you sent s3cr&amp;t!xyz",
+    }] } }), f);
+    const [r] = JSON.parse(json).data.requests;
+    expect(r.postData).toBe("card[cvc]=[REDACTED_1]&q=1".replace("1]", r.postData.match(/_(\d)/)![1] + "]"));
+    for (const u of [r.url, r.headers.Referer]) expect(u).toMatch(/^https:\/\/a\.test\/pay\?cvc=\[REDACTED_\d\]&password=\[REDACTED_\d\]&x=1$/);
+    expect(r.status).toBe(200);
+    expect(json).not.toMatch(/737|s3cr/);
+    expect(redactNetworkOutput(`[1.2] POST ${url} (Fetch) 200\n`, NO_FIELDS)).toBe("[1.2] POST https://a.test/pay?cvc=[REDACTED_1]&password=[REDACTED_2]&x=1 (Fetch) 200\n");
+  });
+
+  test("a request's sign-in headers are hidden, and so is a token that repeats in its body", () => {
+    const f = NO_FIELDS;
+    const request = {
+      headers: { authorization: "Bearer made-up-bearer", Cookie: "sid=made-up-sid; theme=dark", Accept: "*/*" }, mimeType: "application/json", status: 200,
+      responseBody: '{"access_token":"made-up-access","saw":"Bearer made-up-bearer","ok":true}', responseHeaders: { "set-cookie": "sid=made-up-next; Path=/; HttpOnly", "x-auth-token": "made-up-header", Date: "Wed" },
+    };
+    for (const data of [request, { requests: [request] }]) {
+      const out = redactNetworkOutput(JSON.stringify({ data }), f);
+      expect(out).not.toMatch(/made-up|dark/);
+      const said = JSON.parse(out).data.requests?.[0] ?? JSON.parse(out).data;
+      expect(said.headers).toMatchObject({ Accept: "*/*" });
+      expect(said.headers.authorization).toMatch(/^Bearer \[REDACTED_\d\]$/);
+      expect(said.headers.Cookie).toMatch(/^sid=\[REDACTED_\d\]; theme=\[REDACTED_\d\]$/);
+      expect(said.responseHeaders["set-cookie"]).toMatch(/^sid=\[REDACTED_\d\]; Path=\/; HttpOnly$/);
+      expect(JSON.parse(said.responseBody).ok).toBe(true);
+    }
+    const plain = redactNetworkOutput("https://a.test/api\n  Authorization: Bearer made-up-bearer\n  Cookie: sid=made-up-sid\n  Accept: */*\n", f);
+    expect(plain).toBe("https://a.test/api\n  Authorization: Bearer [REDACTED_1]\n  Cookie: sid=[REDACTED_2]\n  Accept: */*\n");
+  });
+
+  test("a login's fields by the names sites use, once the page that held them is gone", () => {
+    const H = HIDDEN_VALUE;
+    for (const n of ["pass", "user_pass", "pw", "pwd", "password1", "newpassword", "userpassword", "pass2", "cvc2", "expiry", "expiration", "expiryDate", "expirationDate", "pin", "exp", "otp", "ssn", "cardNumber", "expMonth", "passwort"]) {
+      expect(hideUrlFields(`https://a.test/got?name=ada&${n}=Zebra77kk`)).toBe(`https://a.test/got?name=ada&${n}=${H}`);
+      expect(new Redactor().body(`name=ada&${n}=Zebra77kk`, "application/x-www-form-urlencoded")).toBe(`name=ada&${n}=[REDACTED_1]`);
+      expect(new Redactor().json({ name: "ada", [n]: "Zebra77kk" })).toEqual({ name: "ada", [n]: "[REDACTED_1]" });
+    }
+    const kept = "https://a.test/?passenger=ada&passport=x1&passType=day&compass=n&pinned=1&expand=all&spin=2&export=csv";
+    expect(hideUrlFields(kept)).toBe(kept);
+    expect(new Redactor().url(kept)).toBe(kept);
+  });
+
+  test("a bare number in an address only when it is a card", () => {
+    expect(hideUrlFields("https://a.test/got?number=4242+4242+4242+4242&pan=4242424242424242&card=gold&number=100045&expiry=12%2F34")).toBe(
+      `https://a.test/got?number=${HIDDEN_VALUE}&pan=${HIDDEN_VALUE}&card=gold&number=100045&expiry=${HIDDEN_VALUE}`);
+  });
+
+  test("an address keeps everything but its password and card fields", () => {
+    const H = HIDDEN_VALUE;
+    expect(hideUrlFields("  https://a.test/p?code=abc&token=t1&password=hunter2&card%5Bnumber%5D=4242#cvc=737")).toBe(
+      `  https://a.test/p?code=abc&token=t1&password=${H}&card%5Bnumber%5D=${H}#cvc=${H}`);
+    const done = `https://a.test/?password=${H}&cvc=[REDACTED_1]`;
+    expect(hideUrlFields(done)).toBe(done);
   });
 });

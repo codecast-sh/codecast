@@ -58,6 +58,7 @@ import { isPriorityCard } from "./lib/priorityCardAccess";
 import { workspaceOfArgs } from "./lib/workspaceArg";
 import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
 import { followUpFailure, prUnseen, type WithScheduler } from "./flowStops";
+import { runRepository } from "./runRepository";
 
 export { withAgentSessions };
 
@@ -574,10 +575,9 @@ export const create = mutation({
       task_id: args.task_id,
       plan_id: args.plan_id,
       ...scope,
-      status: "pending",
-      node_statuses: [],
+      status: "pending", node_statuses: [],
       goal_override: args.goal_override,
-      project_path: args.project_path,
+      project_path: args.project_path, ...(await runRepository(ctx, userId, args.project_path)),
       // The version the row stands at: a later push from elsewhere never moves the run (lib/runGraph.ts).
       ...(await pinFor(ctx, args.workflow_id, undefined)),
       created_at: now,
@@ -788,7 +788,7 @@ export async function createRunCore(
     status: "pending",
     node_statuses: [],
     goal_override: opts.goal_override,
-    project_path: opts.project_path,
+    project_path: opts.project_path, ...(await runRepository(ctx, userId, opts.project_path)),
     ...(opts.fresh_branch && opts.task ? { fresh_branch: true } : {}),
     ...(await runFlowVersions(ctx, opts.workflow_id)),
     ...(await pinFor(ctx, opts.workflow_id, opts.graph_version_id)),
