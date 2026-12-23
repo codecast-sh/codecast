@@ -240,7 +240,7 @@ describe("the shared account pool on two machines", () => {
     const s = server();
     use(holderHome);
     await runPoolPass(s.holder, cfg(holderHome), NOW);
-    const said = (meta: Record<string, unknown>): PoolBackend => ({ ...s.drawer, state: async () => { const st = await s.drawer.state(); return { ...st, copies: st.copies.map((c) => ({ ...c, ...meta })) }; } });
+    const said = (meta: Record<string, unknown>): PoolBackend => ({ ...s.drawer, state: async (): Promise<PoolState> => { const st = (await s.drawer.state())!; return { ...st, copies: st.copies.map((c) => ({ ...c, ...meta })) }; } });
     use(drawerHome);
     await runPoolPass(said({ hidden: true, label: "pool-dev-ab12cd" }), cfg(drawerHome), NOW);
     expect(readProfileIndex().profiles["pool-claude4"]).toMatchObject({ pool_hidden: true, pool_label: "pool-dev-ab12cd" });
