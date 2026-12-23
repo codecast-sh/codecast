@@ -261,6 +261,21 @@ describe("codecast's change-flow Check", () => {
     expect(verify([75, 0], { elsewhere: true, stderr: tried }).posted).toEqual([]);
   });
 
+  // The flow stops a check that only waits by taking its mark (ct-116989, workflow/queuedStop.ts).
+  test("between asks it keeps the mark of a queued check and takes it away before it asks again; one whose mark was taken asks no more", () => {
+    const mark = path.join(fakeDir, "queued-mark");
+    // The waiting line is posted before the mark goes up, and the sleep in between is where the flow may take it.
+    const bin = fs.mkdtempSync(path.join(fakeDir, "sleep-"));
+    const seen = path.join(bin, "seen");
+    fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/sh\nif [ "$1" = 7 ]; then cat "${mark}" >> "${seen}"; [ -z "$TAKE" ] || rm "${mark}"; exit 0; fi\nexec /bin/sleep "$@"\n`, { mode: 0o755 });
+    const env = { FLOW_CHECK_QUEUED: mark, FLOW_CHECK_PAUSE_S: "7", PATH: `${bin}:${fakeDir}:${process.env.PATH}` };
+    const kept = verify([75, 75, 0], { env });
+    expect([kept.exit, kept.asks.length, fs.readFileSync(seen, "utf-8"), fs.existsSync(mark)]).toEqual([0, 3, "typecheck\ntypecheck\n", false]);
+    const taken = verify([75, 0], { env: { ...env, TAKE: "1" } });
+    expect([taken.exit, taken.asks.length]).toEqual([2, 1]);
+    expect(taken.stderr).toContain("flow-check: stopped while it waited for a machine with room");
+  }, 15_000);
+
   test("a program too big for every machine even when empty stops it on the first ask; one only squeezed out now is waited for", () => {
     const words = "no machine could check cli: this one (can hold 5.6 GB at most, needs 6.1 GB); i-a (7.6 GB in total, needs 9.0 GB). Add a bigger host";
     const nofit = `cast: hint: ${words}\ncast: unjudged: cli sim\ncast: no fit: cli`;

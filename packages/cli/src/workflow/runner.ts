@@ -25,6 +25,7 @@ import { factsFor, holdsItsFacts, pinDirectCommands, runGraph, StartFactsError }
 import { keepEnds } from "./keepEnds";
 import { checkoutGone, executeCommand, expandScriptVars, recordNodeOutput, reportedOutcome, type StationWatch } from "./commandStation";
 import { NO_SLOT, withStationSlot } from "./stationSlot";
+import { branchWords, changesAsked, freshVerdict } from "./queuedStop";
 import { planReadiness } from "../planReadiness.js";
 import { readGateCard } from "../cardFile.js";
 import { agentResultPreview, resultPreview } from "./chainWorkflow.js";
@@ -1410,6 +1411,7 @@ async function executeFanout(
   state.context[finishedKey] = [...kept].join(" ");
   checkpoint();
   const sem = countingSemaphore(4);
+  const changes = changesAsked({ task: options.taskId, since: Number(startedAt), get: (body) => cliCall(options, "/cli/work/get", body), everyMs: options.pollIntervalMs });
   const results = await Promise.all(branches.map(branch => sem.run(async () => {
     if (kept.has(branch.id)) {
       console.log(`  ${c.green}✓${c.reset} ${branch.label} ${c.dim}(finished before the resume)${c.reset}`);
@@ -1423,7 +1425,7 @@ async function executeFanout(
     const ctx = { ...state.context };
     let outcome: NodeOutcome;
     if (options.dryRun) outcome = "success";
-    else if (branch.type === "command") outcome = await withStationSlot(branch, ctx, () => executeCommand(branch, ctx, cwd, { ...stationWatch(options), branch: branch.label || branch.id }, stationEnv(options)), { what: slotHolder(branch, options), watch: stationWatch(options) });
+    else if (branch.type === "command") outcome = await withStationSlot(branch, ctx, () => executeCommand(branch, ctx, cwd, { ...stationWatch(options), branch: branch.label || branch.id, unwanted: changes.asked }, stationEnv(options)), { what: slotHolder(branch, options), watch: stationWatch(options) });
     else if (branch.type === "call") outcome = await executeCallNode(branch, graph, ctx, cwd, options);
     // A hand is checkpointed when it starts, so a resumed fanout waits on it rather than starting a second (runResume.ts).
     else if ((branch.type === "agent" || branch.type === "prompt") && branch.backend === "session") outcome = await executeSessionNode(branch, graph, ctx, cwd, options, () => {
@@ -1453,7 +1455,7 @@ async function executeFanout(
     }
     console.log(`  ${outcome === "success" ? c.green + "✓" : c.red + "✗"} ${branch.label}${c.reset}`);
     return { branch, outcome, error: ctx["last_error"] };
-  })));
+  }).finally(() => changes.ended(branch)))).finally(changes.end);
   // Only a fanout cut short reads them: a later visit is a new round, which runs every branch.
   for (const key of [finishedKey, `${node.id}.started_at`]) delete state.context[key];
   const failed = results.filter(r => r.outcome !== "success");
@@ -1467,7 +1469,7 @@ async function executeFanout(
     state.context[`${fanin.id}.fanout_failed`] = failed.map((r) => r.branch.id).join(" ");
     state.context[`${fanin.id}.fanout_started`] = startedAt;
     state.context[`${fanin.id}.findings`] = failed
-      .map(r => `## ${r.branch.label}\n\n${failureExcerpt(`${state.context[`${r.branch.id}.output`] ?? ""}\n${r.error ?? ""}`.trim() || "failed")}`)
+      .map(r => `## ${r.branch.label}\n\n${failureExcerpt(branchWords(state.context[`${r.branch.id}.output`], r.error))}`)
       .join("\n\n");
   }
   if (failed.length) {
@@ -1830,9 +1832,8 @@ async function loadTaskContext(options: RunOptions, context: Record<string, stri
   context["acceptance_criteria"] = criteria.join("\n- ");
   context["task_status"] = String(task.status || "");
   context["execution_status"] = String(task.execution_status || "");
-  const verdict = task.review_verdict;
-  context["review_verdict"] = verdict && (verdict.at ?? 0) >= freshSince ? String(verdict.verdict) : "none";
-  const note = verdict?.note ? escapeForeignControlChars(String(verdict.note)) : "";
+  context["review_verdict"] = freshVerdict(task, freshSince);
+  const note = task.review_verdict?.note ? escapeForeignControlChars(String(task.review_verdict.note)) : "";
   context["review_note"] = capForeignText(note, FOREIGN_TEXT_CAPS.descriptionChars);
   // The question and document are the decide gate's card, which a person reads
   // whole (like handoff_note), so they split from the uncapped note. The split

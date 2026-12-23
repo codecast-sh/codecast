@@ -27,6 +27,9 @@
 # them again let cast check stop this tree's idle watchers that had passed, to
 # make room for the rest, and rebuild them on the next ask: every project passed
 # at some point and the hour still ran out (ct-112332).
+# While it only waits, the file FLOW_CHECK_QUEUED names is there, kept here between asks and by cast check inside one
+# (stationQueue.ts): the flow takes it to stop a check whose answer it no longer needs (ct-116989). Each side takes the
+# file away before it goes on, and only one can, so a check that has started is never stopped for that.
 wait_s="${FLOW_CHECK_WAIT_S:-3500}"
 pause_s="${FLOW_CHECK_PAUSE_S:-60}"
 elsewhere=()
@@ -63,7 +66,7 @@ ask() {
   rm -f "$err.stopped"
   set -m
   : > "$err.out"
-  ( { { cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
+  ( { { CAST_QUEUE_MARK="${FLOW_CHECK_QUEUED:-}" cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
   local pid=$!
   set +m
   ( while kill -0 "$pid" 2>/dev/null; do
@@ -174,7 +177,11 @@ while :; do
     echo "flow-check: cast check exited $code with no verdict ($why); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
     [ "$last_killed" -eq 1 ] || [ -n "$waiting_since" ] || waiting_since=$SECONDS
     say_waiting
+    [ -n "${FLOW_CHECK_QUEUED:-}" ] && echo typecheck > "$FLOW_CHECK_QUEUED"
     sleep "$pause_s"
+    if [ -n "${FLOW_CHECK_QUEUED:-}" ] && ! rm "$FLOW_CHECK_QUEUED" 2>/dev/null; then
+      stop "stopped while it waited for a machine with room"
+    fi
   elif [ "$code" -gt 2 ]; then
     # The stop says what cast check said to do: "exited 70" alone sent a person hunting for the reason.
     hint="$(grep -o 'cast: hint: .*' "$err" | tail -1)"
