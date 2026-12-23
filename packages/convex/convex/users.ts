@@ -44,7 +44,7 @@ import { stampDeployClaim } from "./lib/deployClaim";
 import { claimBroadcastCommand, heldByOtherDaemons } from "./lib/daemonCommandDeviceClaims";
 import { fetchUserSendDays, isProgramLaunched } from "./lib/userSend";
 import { bucketActivityDays, loadUserActivity } from "./lib/profileActivity";
-import { noteStopDone } from "./lib/stopRecord";
+import { noteStopDone } from "./lib/seatKill";
 import { canSeeMemberSpend, fetchUserUsageDays } from "./lib/usageDaily";
 import { bucketPunchcardRows } from "./lib/activityPunchcard";
 import { normalizeCcAccounts } from "./ccAccountsShared";

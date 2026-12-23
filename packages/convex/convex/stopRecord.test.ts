@@ -1,4 +1,4 @@
-// Who stopped a run's session, and when its machine said it was gone (lib/stopRecord.ts): what a run reads before it
+// Who stopped a run's session, and when its machine said it was gone (lib/seatKill.ts): what a run reads before it
 // starts another in its place (ct-117025). The kill that ended jx73qv0 expired unrun while its run started a second driver.
 import { afterEach, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { api } from "./_generated/api";

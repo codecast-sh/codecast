@@ -144,7 +144,7 @@ describe("applyPatches batches a big patch set", () => {
 
     await applyPatches({ db, scheduler } as any, "users_me" as any, patches, { cause: "web:stashSession" });
 
-    // Each hide row spends the transaction's teardown budget (lib/hideBudget.ts hideBudgetLeft).
+    // Each hide row spends the transaction's teardown budget (cleanup.ts hideBudgetLeft).
     expect(db._tables.conversations.filter((r: any) => r.inbox_stashed_at === 555)).toHaveLength(20);
     expect(scheduled).toHaveLength(1);
     expect(Object.keys(scheduled[0].patches.conversations)).toEqual(ids.slice(20));

@@ -310,7 +310,7 @@ goes on once its kill was taken and the session reads not live, and a dead hand
 that was not waiting is left for its watchdog rather than woken.
 
 Every stop is recorded on the session with who made it (`conversations.stop_record`,
-`convex/lib/stopRecord.ts`). A hand somebody stopped before it answered sets
+`convex/lib/seatKill.ts`). A hand somebody stopped before it answered sets
 `<station>.stopped_by` to their name and routes only on an edge whose condition
 names `stopped_by` (`drive -> told [condition="drive.stopped_by"]`). An edge
 that asks only about the outcome does not take it, nor does `retry_target`:

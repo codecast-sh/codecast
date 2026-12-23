@@ -1,4 +1,3 @@
-import { refuseSeatKill } from "./lib/seatKill";
 import { hasDeliverableMessage } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
 import { parkedNow } from "./lib/decisionRing";
@@ -188,7 +187,7 @@ import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { priorityOfNest } from "./lib/prioritySessionRow";
 import { killRetires } from "./lib/prioritySessionRow";
 import { queuedResumeFor } from "./lib/queuedResume";
-import { recordStop, stopView, type StoppedBy } from "./lib/stopRecord";
+import { refuseSeatKill, recordStop, stopView, type StoppedBy } from "./lib/seatKill";
 import { stashedAtWithRide } from "./lib/stashRide";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds } from "./lib/livePoolBudget";

@@ -65,8 +65,7 @@ import { fromConvexAgentType, type ConvexAgentType,
   recordingPressStale,
   recordingPressStaleWords,
 } from "@codecast/shared/contracts";
-import { applyHideTransition, closeAdoptionHolds } from "./cleanup";
-import { GROUP_SCAN_COST, hideBudgetLeft, noteGestureRows, spendHideBudget } from "./lib/hideBudget";
+import { applyHideTransition, closeAdoptionHolds, GROUP_SCAN_COST, hideBudgetLeft, noteGestureRows, spendHideBudget } from "./cleanup";
 import { closeSetsAsideOnServer } from "./lib/closeAside";
 import { isClosePatch } from "@codecast/shared/contracts";
 import { redeemShareTokenFor, stampBrowserPaneOfferHandled, writeShareLink } from "./conversations";
@@ -397,7 +396,7 @@ export async function applyPatches(
         continue;
       }
       // Hide teardowns share the transaction's budget with the cascade they
-      // start (lib/hideBudget.ts hideBudgetLeft), so a conversation row waits once it is spent.
+      // start (cleanup.ts hideBudgetLeft), so a conversation row waits once it is spent.
       if ((inline-- <= 0 || (table === "conversations" && ("inbox_dismissed_at" in fields || "inbox_stashed_at" in fields) && hideBudgetLeft(ctx) === 0)) && scheduler) {
         ((deferred ??= {})[table] ??= {})[docKey] = fields;
         continue;

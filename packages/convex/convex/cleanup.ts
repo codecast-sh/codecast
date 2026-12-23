@@ -1,4 +1,3 @@
-import { refuseSeatKill } from "./lib/seatKill";
 import { noteWriteCause } from "./lifecycleEvents";
 import { internalMutation, mutation } from "./functions";
 import { v } from "convex/values";
@@ -9,14 +8,13 @@ import { cancelTasksBoundToConversation } from "./lib/agentTaskRows";
 import { cancelQueuedMessagesOnKill } from "./pendingMessages";
 import { releaseSubagentSlot, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue } from "./lib/startQueue";
-import { cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } from "./lib/closeAside";
+import { classifyHideTransition, cascadeTakesDown, finishedByRow, holdFactsOnServer, nestedGroupOf } from "./lib/closeAside";
 import { leadStillInClose, standsApartFromLead, stillHolds } from "@codecast/shared/contracts/closeCascade";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { killRetires } from "./lib/prioritySessionRow";
-import { recordStop, type StoppedBy } from "./lib/stopRecord";
-import { stoppedByValidator } from "./stopRecordSchema";
-import { GROUP_SCAN_COST, hideBudgetLeft, hideTxnState, spendHideBudget } from "./lib/hideBudget";
+import { refuseSeatKill, recordStop, stoppedByValidator, type StoppedBy } from "./lib/seatKill";
+export { classifyHideTransition };
 import { rideLeadStash } from "./lib/stashRide";
 
 // ---------------------------------------------------------------------------
@@ -246,37 +244,50 @@ export async function reapEmptyConversation(
   return "deleted";
 }
 
-// Pure decision for the conversation hide-transition hook (exported for tests).
-//
-//  "reap" — a never-prompted EMPTY pre-warm got hidden (dismissed OR stashed).
-//           Quick-create eagerly boots a real agent per summon; a 0-message
-//           pre-warm has nothing to preserve — leaving it running leaks a
-//           zombie tmux that keeps the conversation is_connected and
-//           re-surfaces it as a phantom "New session" card. The agent is
-//           killed now; the hidden row goes with gcEmptyConversations.
-//  "kill" — dismiss = kill. Stash is the keep-alive set-aside; dismiss retires
-//           the session: tear the agent down and mark it completed (mirrors the
-//           explicit killSession mutation). Gated on the TRANSITION (`doc` is
-//           the pre-patch row) so a re-asserted dismiss can't re-kill, and an
-//           undo (dismissed → null) never reaches here. Stays resumable.
-//  "none" — a stash of a session with real work (the whole point of stash), or
-//           a re-asserted dismiss.
-//
-// This is the decision for a PATCH; an explicit kill gesture is a desired state
-// and overrides a "none" here — see applyHideTransition's forceKill.
-export function classifyHideTransition(
-  patch: { inbox_dismissed_at?: any; inbox_stashed_at?: any },
-  doc: { inbox_dismissed_at?: number | null },
-  hasNoWork: boolean,
-): "reap" | "kill" | "none" {
-  if (!patch.inbox_dismissed_at && !patch.inbox_stashed_at) return "none";
-  if (hasNoWork) return "reap";
-  if (patch.inbox_dismissed_at && !doc.inbox_dismissed_at) return "kill";
-  return "none";
+// One transaction shares one teardown budget. The patch-row cap and the
+// cascade's per-lead batch multiplied (25 rows x 20 children each), so a web
+// kill of a few leads ran hundreds of teardowns inline, passed the 3s mutation
+// limit, and every retry timed out the same way (~1,800 an hour, 2026-11-11).
+// Callers ask hideBudgetLeft and schedule what does not fit. The web patches a
+// lead and its children together, so a row the cascade already tore down in
+// this transaction is not torn down again.
+const HIDE_TEARDOWNS_INLINE = 20;
+// `decided`: rows this transaction's own gesture names (applyPatches notes them
+// first). A cascade never writes over one, whatever order the rows come in:
+// the row's own patch is its decision.
+// `adoptions`: rows this gesture names only to adopt (a client's close
+// adoption, decided by dispatch.ts after the cascade). The cascade leaves their
+// adoption to that decision, but still takes one down that goes down with its
+// lead (a teammate the client painted as standing before it knew).
+type HideTxnState = { spent: number; done: Set<string>; decided: Set<string>; adoptions: Set<string> };
+const hideTxnStates = new WeakMap<object, HideTxnState>();
+function hideTxnState(ctx: { db: any }): HideTxnState {
+  let state = hideTxnStates.get(ctx);
+  if (!state) hideTxnStates.set(ctx, (state = { spent: 0, done: new Set(), decided: new Set(), adoptions: new Set() }));
+  return state;
+}
+export function hideBudgetLeft(ctx: { db: any }): number {
+  return Math.max(0, HIDE_TEARDOWNS_INLINE - hideTxnState(ctx).spent);
+}
+/** The conversation rows a gesture's own patch names, noted before any of them
+ *  applies, so no lead's cascade overrides one of them. */
+export function noteGestureRows(ctx: { db: any }, ids: Iterable<string>, adoptionIds: Iterable<string> = []): void {
+  const txn = hideTxnState(ctx);
+  for (const id of ids) txn.decided.add(String(id));
+  for (const id of adoptionIds) txn.adoptions.add(String(id));
 }
 
+/** Charge `units` of this transaction's hide budget (a unit is about one
+ *  teardown's reads; a group scan costs GROUP_SCAN_COST). */
+export function spendHideBudget(ctx: { db: any }, units: number): void {
+  hideTxnState(ctx).spent += units;
+}
+/** A lead's group scan (nestedGroupOf: up to two pages of NESTED_GROUP_SCAN
+ *  rows) in hide-budget units. */
+export const GROUP_SCAN_COST = 8;
+
 // Run the lifecycle side effects of a hide patch AFTER it has landed. `doc` is
-// the PRE-patch row (the transition gate above needs the old flags). Shared by
+// the PRE-patch row (classifyHideTransition needs the old flags). Shared by
 // every hide path — the web dispatch layer and the CLI visibility mutation
 // (cast dismiss/kill) — so a hide always gets the same teardown no matter which
 // surface asked for it.

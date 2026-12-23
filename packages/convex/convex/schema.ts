@@ -1254,7 +1254,7 @@ export default defineSchema({
     // opens or the agent pins (shared isDimmed derives it; a stale stamp is inert).
     inbox_dimmed_at: v.optional(v.number()),
     inbox_killed_at: v.optional(v.number()),
-    stop_record: v.optional(stopRecordValidator), // who ended the session, and when its machine said the process was gone (lib/stopRecord.ts)
+    stop_record: v.optional(stopRecordValidator), // who ended the session, and when its machine said the process was gone (lib/seatKill.ts)
     // Set when a temporary session expired (lib/temporarySessions): access checks, isRunLog and the inbox projection hide the row until Keep clears it. A list that reads this table directly must test isExpiredTemporary itself.
     temporary_expired_at: v.optional(v.number()),
     named_outside: v.optional(v.string()), // what a doc, plan or task row wrote this session's id into: "doc", "plan" or "task" (nameOutside, lib/accessKeys)
