@@ -45,7 +45,7 @@ function flowsOf(files: string[], facts: Record<string, string>, read: ReadFile 
     // A graph that does not parse has nothing to draw.
     try { snap = flowSnapshot(path.basename(file, ".cast"), src, "repo", file, facts, { words: true, read: parserRead }); } catch { continue; }
     if (!snap.nodes.length) continue;
-    flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges, ...(snap.extends ? { base: snap.extends } : {}) });
+    flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges, ...(snap.extends && snap.extends !== snap.slug ? { base: snap.extends } : {}) });
   }
   // A shipped flow whose start this checkout decides another way (its ship mode) runs here as that path alone: the
   // picker shows it so, marked as the library's own (web flowPool buildPool).
@@ -73,7 +73,8 @@ export async function defaultBranchFlows(root: string, remote: string | null, co
   const at = Number(await gitOut(root, ["show", "-s", "--format=%ct", commit]));
   // The whole tree's paths, so a file that is not there is told from one git could not read.
   const tree = await gitRaw(root, ["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit]);
-  if (!repository || !at || tree === null) return null;
+  const position = Number(await gitOut(root, ["rev-list", "--count", commit]));
+  if (!repository || !at || !position || tree === null) return null;
   const tracked = new Set(tree.split("\0").filter(Boolean));
   const relOf = (abs: string) => path.relative(root, abs).split(path.sep).join("/");
   const texts = new Map<string, string>();
@@ -91,7 +92,7 @@ export async function defaultBranchFlows(root: string, remote: string | null, co
   // The parser reads synchronously: each pass names the files it lacks, git fetches them, and the next pass reads on.
   for (let round = 0; round < READ_ROUNDS; round++) {
     const flows = flowsOf(files, facts, read, read);
-    if (!wanted.size) return { root, repository, hash: hashOf({ repository, flows }), committed_at: at * 1000, flows };
+    if (!wanted.size) return { root, repository, hash: hashOf({ repository, flows }), committed_at: at * 1000, position, flows };
     const got = await Promise.all([...wanted].map(async (rel) => [rel, await gitRaw(root, ["show", `${commit}:${rel}`])] as const));
     wanted.clear();
     for (const [rel, text] of got) {
