@@ -9,6 +9,7 @@ import { eachChild, intAttr, Walk } from "../filePreview/walk";
 import type { Rel } from "../filePreview/parts";
 import { PREVIEW_MAX_HREF } from "../filePreview/limits";
 import type { Scanner } from "../filePreview/xml";
+import { fitTicks, ticksOf } from "../docPreview/layout";
 import { cssColor, type ColorSpec, type Palette } from "./color";
 import { DECK_MAX_LEVEL, DECK_MAX_PARA_RUNS, DECK_MAX_RUN_CHARS, DECK_MAX_SHAPE_PARAS } from "./limits";
 import type { Bullet, Para, Run, TextBody } from "./model";
@@ -145,9 +146,8 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
   const scale = body.scale ?? 1;
   const effOf = (): Lvl => (eff ??= mergeLvl(effective(chain, level), own));
   const runs: Run[] = [];
-  /** The characters and line breaks of the runs so far, which the units of the shape's text are spent by. */
-  let chars = 0;
-  let lines = 0;
+  /** The ticks of layout the text of the runs so far costs, which the units of the shape's text are spent by. */
+  let ticks = 0;
   const end: Lvl = {};
   const colorOf = (c: ColorSpec | undefined) => cssColor(c, pal, undefined) ?? "#000000";
   let sz = 0;
@@ -168,19 +168,19 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
       return;
     }
     // The text of a shape is kept to its cap: what does not fit is cut, and the deck says so.
-    const nl = text === "\n" ? 1 : 0;
-    const room = env.units.roomFor(runs.length + 1, chars, lines + nl);
+    const room = env.units.roomFor(runs.length + 1, ticks);
     if (room < 0) {
       spend.cut = true;
       return;
     }
-    if (text.length > room) {
+    let cost = ticksOf(text);
+    if (cost > room) {
       spend.cut = true;
-      text = text.slice(0, room);
+      text = text.slice(0, fitTicks(text, text.length, room));
       if (!text && !extra) return;
+      cost = ticksOf(text);
     }
-    chars += text.length;
-    lines += nl;
+    ticks += cost;
     spend.run();
     defaults();
     const e = effOf();
