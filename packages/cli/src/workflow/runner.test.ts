@@ -908,6 +908,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   }
 
   test("an unpinned station waits through its blocking card and the wake after the answer", async () => {
+    workState = "done";
     const parked = { id: "conv_hand", session_id: "sdk-hand", work_state: "done", is_live: false, agent_status: "hibernated" };
     inboxReads = [parked, parked, parked, parked];
     pinnedReads = Array(4).fill({ state: null, status: null });
