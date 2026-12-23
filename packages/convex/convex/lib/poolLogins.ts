@@ -172,7 +172,7 @@ export class PoolMasks {
 
   /** The real login behind a label this viewer was shown, or the value itself. */
   unEmail<T extends string | undefined>(shown: T): T {
-    return (shown && this.loginRaw.get(shown.trim().toLowerCase())) || shown;
+    return ((shown && this.loginRaw.get(shown.trim().toLowerCase())) || shown) as T;
   }
   /** The account a label this viewer was shown stands for, on the machine it was shown for: a profile name, else a login. */
   unAccount<T extends string | undefined>(shown: T, device?: string | null): T {
