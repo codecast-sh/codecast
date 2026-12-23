@@ -25,8 +25,10 @@ function pickFile(): Promise<Picked | null> {
     () => require('expo-document-picker'),
   );
   if (!picker) return Promise.resolve(null);
+  // The picker already opens the file as a copy in tmp; a second copy in Caches
+  // would leave a private key the app never deletes, so it makes none.
   return picker
-    .getDocumentAsync({ type: '*/*', copyToCacheDirectory: true, multiple: false })
+    .getDocumentAsync({ type: '*/*', copyToCacheDirectory: false, multiple: false })
     .then((result) => (result.canceled || !result.assets[0] ? null : { uri: result.assets[0].uri, name: result.assets[0].name }))
     .catch(() => null);
 }
@@ -41,7 +43,8 @@ export function CertificateField({ draft, onChange, disabled }: { draft: CertDra
   const pickedRef = useRef<Picked | null>(null);
   pickedRef.current = picked;
 
-  // The picker's copy of the file holds a private key: it goes with the prompt.
+  // The picker's copy of the file holds a private key: it goes with the prompt
+  // (import, cancel, replace or leaving the form).
   useEffect(() => () => {
     if (pickedRef.current) discardPickedFile(pickedRef.current.uri);
   }, []);
@@ -89,7 +92,7 @@ export function CertificateField({ draft, onChange, disabled }: { draft: CertDra
 
   const remove = () => {
     if (draft.staged) discardStagedCert(draft.staged.handle);
-    onChange({ ...draft, staged: null, removed: draft.saved !== null });
+    onChange({ ...draft, staged: null, removed: draft.saved !== null || !!draft.locked });
   };
 
   if (picked) {
@@ -127,6 +130,29 @@ export function CertificateField({ draft, onChange, disabled }: { draft: CertDra
             {importing ? <ActivityIndicator color={Theme.textMuted} /> : <Text style={styles.actionStrong}>Import</Text>}
           </TouchableOpacity>
         </View>
+      </View>
+    );
+  }
+
+  if ((!info || !expiry) && draft.locked && !draft.removed) {
+    // Stored, but unreadable until the phone is unlocked: shown as stored, never as none.
+    return (
+      <View style={styles.wrap}>
+        <Text style={styles.label} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>Certificate</Text>
+        <View style={styles.row}>
+          <View style={styles.text} accessible accessibilityLabel="Certificate saved, locked until the phone is unlocked">
+            <Text style={styles.muted} numberOfLines={2}>Locked</Text>
+          </View>
+          <View style={styles.actions}>
+            <TouchableOpacity onPress={() => void choose()} disabled={disabled} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel="Replace saved certificate">
+              <Text style={styles.actionText}>Replace</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={remove} disabled={disabled} hitSlop={8} style={styles.action} accessibilityRole="button" accessibilityLabel="Remove saved certificate">
+              <Text style={styles.actionText}>Remove</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+        {error && <Text style={styles.error}>{error}</Text>}
       </View>
     );
   }

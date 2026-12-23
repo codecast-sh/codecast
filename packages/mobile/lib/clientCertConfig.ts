@@ -14,14 +14,18 @@
 import { Platform } from 'react-native';
 import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from './serverConfig';
 import { nsOf, scopedKey } from './serverList';
+import { sameServer } from './serverUrl';
 import { originOf } from './accessHeaders';
 import { optionalNative } from './optionalNative';
 import {
   CLIENT_CERT_KEY,
   type CertChange,
+  type CertDraft,
   type CertInfo,
   type CertRefusal,
+  certRefusalOf,
   certRefusalWebSocket,
+  nativeCheckFetch,
   withClientCertRefusal,
 } from './clientCert';
 
@@ -59,14 +63,31 @@ function certKeyFor(serverUrl: string): string | null {
   return ns === null ? null : scopedKey(CLIENT_CERT_KEY, ns);
 }
 
-/** What the keychain holds for `serverUrl` now (for the sign-in form). */
-export function storedClientCert(serverUrl: string): CertInfo | null {
+/** What the keychain holds for `serverUrl` now: the identity's description,
+ *  'locked' when it cannot be read yet (the phone has not been unlocked since a
+ *  restart), or null when there is none. The form must not show 'locked' as none. */
+export function storedClientCertState(serverUrl: string): CertInfo | 'locked' | null {
   try {
     const key = certKeyFor(serverUrl);
-    return key ? certNative()?.describe(key) ?? null : null;
+    const found = key ? certNative()?.describe(key) ?? null : null;
+    if (found && 'locked' in found) return 'locked';
+    return found;
   } catch {
     return null;
   }
+}
+
+/** The certificate row's starting state for `serverUrl`: what is stored, or
+ *  that something is stored the keychain cannot read yet. */
+export function storedCertDraft(serverUrl: string): CertDraft {
+  const found = storedClientCertState(serverUrl);
+  return { saved: found === 'locked' ? null : found, locked: found === 'locked', staged: null, removed: false };
+}
+
+/** The identity stored for `serverUrl`, or null when there is none or it cannot be read now. */
+export function storedClientCert(serverUrl: string): CertInfo | null {
+  const found = storedClientCertState(serverUrl);
+  return found === 'locked' ? null : found;
 }
 
 /** Applies what the form decided to `serverUrl`, which must be in the list
@@ -125,6 +146,14 @@ function reportRefused(kind: CertRefusal) {
 
 /** The identity state of this JS run's boot server. Changing it reloads the app. */
 export const BOOT_CLIENT_CERT: { armed: boolean; info: CertInfo | null } = armBootServer();
+cleanPickedFiles();
+
+// A run that was killed at the passphrase prompt leaves the picker's copy of the
+// file, which holds a private key. Only .p12 and .pfx files in the picker's own
+// folders go (the native side never touches anything else).
+function cleanPickedFiles(): void {
+  try { certNative()?.cleanPicked(); } catch {}
+}
 
 // Arms the boot server's origin before the first request, whether or not it
 // holds an identity: without one, a server that asks for a certificate is still
@@ -141,18 +170,42 @@ function armBootServer(): { armed: boolean; info: CertInfo | null } {
     }
     const key = certKeyFor(BOOT_SERVER.convexUrl);
     const found = native.arm(origin, key);
-    return { armed: found.fetch && found.socket, info: key ? native.describe(key) : null };
+    const described = key ? native.describe(key) : null;
+    return { armed: found.fetch && found.socket, info: described && !('locked' in described) ? described : null };
   } catch {
     return { armed: false, info: null };
   }
 }
 
-function takeRefusal(): CertRefusal | null {
+function takeRefusal(origin: string, since: number): CertRefusal | null {
   try {
-    return certNative()?.takeRefusal() ?? null;
+    return certNative()?.takeRefusal(origin, since) ?? null;
   } catch {
     return null;
   }
+}
+
+// A socket that failed before it opened, with no reason the native layer could
+// give: a proxy that answers with nginx's 400 page says so only over HTTP. The
+// same address is asked once as a plain request (which names a refusal and
+// reports it as any request does), at most once a minute, and not again for five
+// minutes after it failed some other way (offline, the server down).
+const SOCKET_PROBE_EVERY_MS = 60_000;
+const SOCKET_PROBE_BACKOFF_MS = 5 * 60_000;
+let nextSocketProbeAt = 0;
+
+function askOverFetch(socketUrl: string): void {
+  const now = Date.now();
+  if (now < nextSocketProbeAt) return;
+  nextSocketProbeAt = now + SOCKET_PROBE_EVERY_MS;
+  const url = socketUrl.replace(/^wss:/i, 'https:');
+  if (!/^https:/i.test(url)) return;
+  void globalThis.fetch(url, { method: 'GET' }).then(
+    () => {},
+    (err) => {
+      if (!certRefusalOf(err)) nextSocketProbeAt = Date.now() + SOCKET_PROBE_BACKOFF_MS;
+    },
+  );
 }
 
 /** `base` that names a certificate refusal from the boot server. */
@@ -164,7 +217,7 @@ export function withBootCertRefusal<F extends (input: any, init?: any) => Promis
 /** The socket class that names a certificate refusal from the boot server. */
 export function withBootCertSocket(Native: typeof WebSocket): typeof WebSocket {
   if (!BOOT_CLIENT_CERT.armed) return Native;
-  return certRefusalWebSocket(Native, { serverUrl: BOOT_SERVER.convexUrl, takeRefusal, onRefused: reportRefused });
+  return certRefusalWebSocket(Native, { serverUrl: BOOT_SERVER.convexUrl, takeRefusal, onRefused: reportRefused, onHandshakeFailed: askOverFetch });
 }
 
 /** What a check of `serverUrl` in the form presents: the identity staged in the
@@ -172,23 +225,21 @@ export function withBootCertSocket(Native: typeof WebSocket): typeof WebSocket {
 export type CheckCert = { handle: string | null; keepStored: boolean };
 
 /**
- * Arms `serverUrl`'s origin for one check with `cert`, and wraps `base` so a
- * refusal comes back as an error that names it. `done` disarms; the identity is
- * presented to that origin only while the check runs. Null when this binary
- * cannot present one, so the check runs as it always did.
+ * The fetch for one check of `serverUrl` that presents `cert`: the staged
+ * identity, else the one stored for that server, else none. It runs in a session
+ * of its own inside the module (nothing an open connection, a resumed TLS
+ * session or the app's own requests hold can stand in), and presents the
+ * identity to that origin only. Null for the build's own server, an address that
+ * is not https and a binary without the module, so the check runs as it always did.
  */
-export function certLayerForCheck(serverUrl: string, cert: CheckCert): { wrap: <F extends (input: any, init?: any) => Promise<Response>>(base: F) => F; done: () => void } | null {
+export function certLayerForCheck(serverUrl: string, cert: CheckCert): { wrap: (base: typeof fetch) => typeof fetch } | null {
   const native = certNative();
   const origin = originOf(serverUrl);
-  if (!native || !origin?.startsWith('https://')) return null;
-  try {
-    const key = cert.keepStored ? certKeyFor(serverUrl) : null;
-    native.armCheck(origin, cert.handle, key);
-    return {
-      wrap: (base) => withClientCertRefusal(base, { serverUrl, takeRefusal }),
-      done: () => { try { native.disarmCheck(origin); } catch {} },
-    };
-  } catch {
-    return null;
-  }
+  if (!native || !origin?.startsWith('https://') || sameServer(serverUrl, DEFAULT_CONVEX_URL)) return null;
+  const key = cert.keepStored ? certKeyFor(serverUrl) : null;
+  return {
+    wrap: (base) => nativeCheckFetch((options) => native.check(options), { serverUrl, handle: cert.handle, key, timeoutMs: CHECK_TIMEOUT_MS, passthrough: base }) as typeof fetch,
+  };
 }
+
+const CHECK_TIMEOUT_MS = 10_000;

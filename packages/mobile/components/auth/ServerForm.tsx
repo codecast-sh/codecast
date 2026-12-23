@@ -15,7 +15,7 @@ import { addRefusal, checkServer, switchServer } from '@/lib/serverSwitch';
 import { type AccessHeader, headersForAdd, headersFromRows, sameAccessHeaders, validateAccessHeaders } from '@/lib/accessHeaders';
 import { BOOT_ACCESS_HEADERS, storedAccessHeaders } from '@/lib/accessHeadersConfig';
 import { type CertDraft, EMPTY_CERT_DRAFT, certCardLine, certChangeOf, checkChoice, draftInfo, effectiveDraft } from '@/lib/clientCert';
-import { discardStagedCert, storedClientCert } from '@/lib/clientCertConfig';
+import { discardStagedCert, storedClientCertState } from '@/lib/clientCertConfig';
 import { AccessHeadersField, type HeaderRow } from '@/components/auth/AccessHeadersField';
 import { CertificateField } from '@/components/auth/CertificateField';
 import { styles } from './serverStyles';
@@ -57,7 +57,7 @@ export function ServerForm({ start, onClose }: { start: ServerFormStart; onClose
     const headers = { headers: start.savedFor || !target.ok ? typed.headers : headersForAdd(typed.headers, storedAccessHeaders(target.url)) };
     // The saved certificate and its removal belong to the server the form was opened for.
     const sameAsSaved = !!start.savedFor && target.ok && sameServer(target.url, start.savedFor);
-    const effective = effectiveDraft(cert, sameAsSaved, target.ok ? storedClientCert(target.url) : null);
+    const effective = effectiveDraft(cert, sameAsSaved, target.ok ? storedClientCertState(target.url) : null);
     setChecking(true);
     setError(null);
     const probe = await checkServer(input, headers.headers, checkChoice(effective));
@@ -69,12 +69,20 @@ export function ServerForm({ start, onClose }: { start: ServerFormStart; onClose
     else setError(probe.error);
   };
 
-  const connect = () => {
-    if (!checked) return;
+  // A second press while the first is being written does nothing.
+  const connecting = useRef(false);
+  const connect = async () => {
+    if (!checked || connecting.current) return;
     const change = certChangeOf(checked.cert);
     if (sameServer(checked.url, CONVEX_URL) && sameAccessHeaders(checked.headers, BOOT_ACCESS_HEADERS) && !change) return onClose();
+    connecting.current = true;
+    const switched = await switchServer(checked.url, checked.info?.webOrigin ?? null, checked.headers, checked.info?.serverStamp ?? null, change);
+    connecting.current = false;
+    // A switch that failed or was refused keeps the staged identity for another
+    // press; leaving the form discards it. One that worked has written it.
+    if (!switched) return;
     connected.current = true;
-    void switchServer(checked.url, checked.info?.webOrigin ?? null, checked.headers, checked.info?.serverStamp ?? null, change);
+    if (change?.kind === 'set') discardStagedCert(change.handle);
   };
 
   if (checked) {
@@ -93,7 +101,7 @@ export function ServerForm({ start, onClose }: { start: ServerFormStart; onClose
           <TouchableOpacity onPress={onClose} style={styles.secondary}>
             <Text style={styles.secondaryText}>Cancel</Text>
           </TouchableOpacity>
-          <TouchableOpacity onPress={connect} style={styles.primary} accessibilityLabel={`Connect to ${checked.host}`}>
+          <TouchableOpacity onPress={() => void connect()} style={styles.primary} accessibilityLabel={`Connect to ${checked.host}`}>
             <Text style={styles.primaryText}>Connect</Text>
           </TouchableOpacity>
         </View>

@@ -9,7 +9,7 @@ import { useEffect } from 'react';
 import { AppState, DevSettings } from 'react-native';
 import { ConvexHttpClient } from 'convex/browser';
 import { makeFunctionReference } from 'convex/server';
-import { BOOT_SERVER, DEFAULT_CONVEX_URL, cacheServerStamp, cacheWebOrigin, forgetServer, readServerList, readStoredServer, storeServer } from '@/lib/serverConfig';
+import { BOOT_SERVER, DEFAULT_CONVEX_URL, cacheServerStamp, cacheWebOrigin, forgetServer, readServerList, readStoredServer, restoreServerStore, snapshotServerStore, storeServer } from '@/lib/serverConfig';
 import { UNLISTED_CACHE_NS, nsOf, serverAddRefusal } from '@/lib/serverList';
 import { deleteCacheFiles } from '@/lib/cacheFiles';
 import { pushPrefetchNative } from '@/modules/codecast-push-prefetch';
@@ -34,7 +34,8 @@ const DENIAL_NOTICE_MS = 10 * 60_000;
 
 async function askServerInfo(url: string, headers: readonly AccessHeader[], cert?: CheckCert): Promise<unknown> {
   let denied = 0;
-  // The identity the form holds is presented to this server for this check only.
+  // A check that involves a certificate runs in a session of its own inside the
+  // native module: it shares no connection or TLS session with the app's requests.
   const layer = cert ? certLayerForCheck(url, cert) : null;
   const client = new ConvexHttpClient(url, { fetch: fetchWithHeaders(url, headers, (status) => { denied = status; }, layer?.wrap) });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -49,7 +50,6 @@ async function askServerInfo(url: string, headers: readonly AccessHeader[], cert
     throw denied ? accessProxyError(denied) : err;
   } finally {
     if (timer) clearTimeout(timer);
-    layer?.done();
   }
 }
 
@@ -96,24 +96,39 @@ function dropPushPrefetch(): void {
  *  or a certificate. `stamp` is the identity the server reported (pushes and
  *  calls are matched on it). `cert` keeps a staged certificate, removes the
  *  stored one, or (null) leaves it. */
-export async function switchServer(url: string | null, webOrigin: string | null, headers?: readonly AccessHeader[], stamp: string | null = null, cert: CertChange = null): Promise<void> {
+export async function switchServer(url: string | null, webOrigin: string | null, headers?: readonly AccessHeader[], stamp: string | null = null, cert: CertChange = null): Promise<boolean> {
   const target = url && !sameServer(url, DEFAULT_CONVEX_URL) ? url : null;
   const refusal = target ? addRefusal(target) : null;
   if (refusal) {
     appAlert("Can't use that server", refusal);
-    return;
+    return false;
   }
+  // What is written, in an order where each failure can be undone: the list
+  // entry (the keys of the headers and the certificate hang on it), then the
+  // headers, then the certificate last, whose own write leaves what it held when
+  // it fails. A failure puts back what was written before it and says which step.
+  const before = snapshotServerStore();
+  const headersBefore = target && headers ? storedAccessHeaders(target) : null;
+  let step: 'address' | 'headers' | 'certificate' = 'address';
   try {
-    // The list entry first: the headers are stored under the entry's own key.
     await storeServer(target, webOrigin, stamp);
+    step = 'headers';
     if (headers) await storeAccessHeaders(target, headers);
+    step = 'certificate';
     storeClientCert(target, cert);
   } catch {
-    appAlert("Couldn't switch server", 'The phone could not save the address. Try again.');
-    return;
+    if (headersBefore && target && step === 'certificate') await storeAccessHeaders(target, headersBefore).catch(() => {});
+    await restoreServerStore(before).catch(() => {});
+    appAlert(`Couldn't switch server`, step === 'certificate'
+      ? 'The phone could not save the certificate. Nothing was changed. Try again.'
+      : step === 'headers'
+        ? 'The phone could not save the access headers. Nothing was changed. Try again.'
+        : 'The phone could not save the address. Try again.');
+    return false;
   }
   if (!sameServer(target ?? DEFAULT_CONVEX_URL, BOOT_SERVER.convexUrl)) dropPushPrefetch();
   reloadApp();
+  return true;
 }
 
 /** Takes a server that is not the active one off the list. Its access headers
@@ -151,9 +166,10 @@ export function refreshServerStamps(): Promise<void> {
         .filter((s) => !s.stamp && !sameServer(s.url, BOOT_SERVER.convexUrl))
         .map((s) => ({ url: s.url, listUrl: s.url, headers: storedAccessHeaders(s.url) })),
     ];
+    // The build's own server has no certificate; a listed one presents its own.
     await Promise.all(targets.map(async (t) => {
       try {
-        const probe = await checkServer(t.url, t.headers, STORED_CERT);
+        const probe = await checkServer(t.url, t.headers, t.listUrl ? STORED_CERT : undefined);
         if (probe.ok && probe.info?.serverStamp) cacheServerStamp(t.listUrl, probe.info.serverStamp);
       } catch {}
     }));

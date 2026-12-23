@@ -169,6 +169,30 @@ export async function storeServer(url: string | null, webOrigin: string | null =
   }
 }
 
+/** What the stores of the server list and the active selection hold, to put
+ *  back when a switch fails part way (lib/serverSwitch). */
+export type ServerStoreSnapshot = { list: string | null; server: string | null; webOrigin: string | null };
+
+function rawValue(key: string): string | null {
+  try { return SecureStore.getItem(key); } catch { return null; }
+}
+
+export function snapshotServerStore(): ServerStoreSnapshot {
+  return { list: rawValue(LIST_KEY), server: rawValue(SERVER_KEY), webOrigin: rawValue(WEB_ORIGIN_KEY) };
+}
+
+/** Puts back what `snapshotServerStore` read, writing only what differs. Resolves when every write is done. */
+export async function restoreServerStore(snapshot: ServerStoreSnapshot): Promise<void> {
+  const put = async (key: string, value: string | null) => {
+    if (rawValue(key) === value) return;
+    if (value === null) await SecureStore.deleteItemAsync(key);
+    else SecureStore.setItem(key, value, WRITE);
+  };
+  await put(LIST_KEY, snapshot.list);
+  await put(SERVER_KEY, snapshot.server);
+  await put(WEB_ORIGIN_KEY, snapshot.webOrigin);
+}
+
 /** Forget a server that is not the active one: it leaves the list. Its
  *  tokens, cache and headers are the caller's to clear (they only exist while
  *  it was signed in, and signing out clears them). */

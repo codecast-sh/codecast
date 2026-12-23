@@ -28,13 +28,24 @@ mock.module('@/lib/popups', () => ({ appAlert: () => {} }));
 const savedHeaders = new Map<string, Array<{ name: string; value: string }>>();
 mock.module('@/lib/accessHeadersConfig', () => ({ BOOT_ACCESS_HEADERS: [], storedAccessHeaders: (url: string) => savedHeaders.get(url) ?? [] }));
 mock.module('@expo/vector-icons', () => ({ Ionicons: host('Ionicons') }));
+const discarded: string[] = [];
+mock.module('@/lib/clientCertConfig', () => ({
+  storedCertDraft: () => ({ saved: null, locked: false, staged: null, removed: false }),
+  storedClientCertState: () => null,
+  storedClientCert: () => null,
+  discardStagedCert: (handle: string) => { discarded.push(handle); },
+  discardPickedFile: () => {},
+  stageClientCert: async () => { throw new Error('not used'); },
+  clientCertSupported: () => true,
+}));
 const switched: unknown[][] = [];
 const checked: unknown[][] = [];
 let probe: unknown = null;
 let refusal: string | null = null;
+let switchResult: Promise<boolean> | boolean = true;
 mock.module('@/lib/serverSwitch', () => ({
   checkServer: async (...args: unknown[]) => { checked.push(args); if (!probe) throw new Error('not used'); return probe; },
-  switchServer: async (...args: unknown[]) => { switched.push(args); },
+  switchServer: async (...args: unknown[]) => { switched.push(args); return switchResult; },
   removeServer: async () => {},
   addRefusal: () => refusal,
 }));
@@ -63,6 +74,8 @@ beforeEach(() => {
   setPendingServerLink(null);
   keychain.clear();
   switched.length = 0;
+  discarded.length = 0;
+  switchResult = true;
   checked.length = 0;
   savedHeaders.clear();
   probe = null;
@@ -189,5 +202,48 @@ test('a certificate staged in the form is checked against the server and handed 
   await TestRenderer.act(async () => { pressing('Connect').props.onPress(); });
   expect(switched).toEqual([['https://new.example.com', null, [], null, { kind: 'set', handle: 'h9' }]]);
   expect(JSON.stringify(renderer.toJSON())).toContain('With certificate Alice Phone');
+  await unmount(renderer);
+});
+
+const STAGED_INFO = { subject: 'Alice Phone', issuer: 'Example CA', notBefore: 1, notAfter: 4102444800000 };
+const STAGED = { saved: null, staged: { handle: 'h9', info: STAGED_INFO }, removed: false };
+
+test('a switch that failed keeps the staged identity for another press, and leaving the form discards it', async () => {
+  probe = { ok: true, url: 'https://new.example.com', host: 'new.example.com', compat: 'ok', info: null };
+  const { renderer, pressing } = await checkAndConnect('https://new.example.com', [], STAGED);
+  switchResult = false;
+  await TestRenderer.act(async () => { await pressing('Connect').props.onPress(); });
+  expect(discarded).toEqual([]);
+  switchResult = true;
+  await TestRenderer.act(async () => { await pressing('Connect').props.onPress(); });
+  expect(switched).toHaveLength(2);
+  expect(switched[1][4]).toEqual({ kind: 'set', handle: 'h9' });
+  // The second one worked: the identity is written, so the form lets go of it.
+  expect(discarded).toEqual(['h9']);
+  await unmount(renderer);
+  expect(discarded).toEqual(['h9']);
+});
+
+test('leaving the form after a failed switch discards the staged identity', async () => {
+  probe = { ok: true, url: 'https://new.example.com', host: 'new.example.com', compat: 'ok', info: null };
+  const { renderer, pressing } = await checkAndConnect('https://new.example.com', [], STAGED);
+  switchResult = false;
+  await TestRenderer.act(async () => { await pressing('Connect').props.onPress(); });
+  await unmount(renderer);
+  expect(discarded).toEqual(['h9']);
+});
+
+test('a second press on Connect while the first is being written does nothing', async () => {
+  probe = { ok: true, url: 'https://new.example.com', host: 'new.example.com', compat: 'ok', info: null };
+  const { renderer, pressing } = await checkAndConnect('https://new.example.com', [], STAGED);
+  let finish!: (ok: boolean) => void;
+  switchResult = new Promise<boolean>((resolve) => { finish = resolve; });
+  await TestRenderer.act(async () => {
+    const first = pressing('Connect').props.onPress();
+    await pressing('Connect').props.onPress();
+    finish(true);
+    await first;
+  });
+  expect(switched).toHaveLength(1);
   await unmount(renderer);
 });

@@ -21,7 +21,14 @@ export const CLIENT_CERT_KEY = 'codecast.server_client_cert';
 /** What a server's certificate row holds while its form is open: the stored
  *  identity, a new one waiting for Connect (a native handle, not the key), or
  *  the stored one marked for removal. */
-export type CertDraft = { saved: CertInfo | null; staged: { handle: string; info: CertInfo } | null; removed: boolean };
+export type CertDraft = {
+  saved: CertInfo | null;
+  staged: { handle: string; info: CertInfo } | null;
+  removed: boolean;
+  /** The server holds an identity the keychain cannot read yet (the phone has not
+   *  been unlocked since a restart): not the same as none. */
+  locked?: boolean;
+};
 
 export const EMPTY_CERT_DRAFT: CertDraft = { saved: null, staged: null, removed: false };
 
@@ -36,8 +43,8 @@ export function draftInfo(draft: CertDraft): CertInfo | null {
  *  (`sameAsSaved`); a form whose address was edited to another server has only
  *  what is stored for that one (`stored`, nothing when it holds none), and a
  *  staged identity, which the person picked for the address typed. */
-export function effectiveDraft(draft: CertDraft, sameAsSaved: boolean, stored: CertInfo | null): CertDraft {
-  return { saved: stored, staged: draft.staged, removed: sameAsSaved && draft.removed };
+export function effectiveDraft(draft: CertDraft, sameAsSaved: boolean, stored: CertInfo | 'locked' | null): CertDraft {
+  return { saved: stored === 'locked' ? null : stored, locked: stored === 'locked', staged: draft.staged, removed: sameAsSaved && draft.removed };
 }
 
 /** What a check presents: the staged identity, else the stored one unless the form removed it. */
@@ -50,7 +57,7 @@ export type CertChange = { kind: 'set'; handle: string } | { kind: 'remove' } | 
 
 export function certChangeOf(draft: CertDraft): CertChange {
   if (draft.staged) return { kind: 'set', handle: draft.staged.handle };
-  return draft.removed && draft.saved ? { kind: 'remove' } : null;
+  return draft.removed && (draft.saved || draft.locked) ? { kind: 'remove' } : null;
 }
 
 // --- import ------------------------------------------------------------------
@@ -142,6 +149,11 @@ export const certRefusalOf: (err: unknown) => CertRefusal | null = clientCertRef
 
 type FetchLike = (input: any, init?: any) => Promise<Response>;
 
+/** The native layer's reading of why a request to `origin` that began at `since`
+ *  (ms) failed, once. A refusal from another origin, from before the request
+ *  began, or already read is not its answer. */
+export type TakeRefusal = (origin: string, since: number) => CertRefusal | null;
+
 /**
  * `baseFetch` that recognizes a certificate refusal from the server's exact
  * origin and reports it to `onRefused`: a failed connection that the native
@@ -151,7 +163,7 @@ type FetchLike = (input: any, init?: any) => Promise<Response>;
  */
 export function withClientCertRefusal<F extends FetchLike>(
   baseFetch: F,
-  opts: { serverUrl: string; takeRefusal: () => CertRefusal | null; onRefused?: (kind: CertRefusal) => void },
+  opts: { serverUrl: string; takeRefusal: TakeRefusal; onRefused?: (kind: CertRefusal) => void },
 ): F {
   const serverOrigin = originOf(opts.serverUrl);
   const refuse = (kind: CertRefusal): never => {
@@ -161,10 +173,13 @@ export function withClientCertRefusal<F extends FetchLike>(
   const wrapped = async (input: any, init?: any) => {
     if (!serverOrigin || originOf(requestUrl(input)) !== serverOrigin) return baseFetch(input, init);
     let res: Response;
+    // What the native layer says about a refusal is read for this origin, and
+    // only if it happened after this request began.
+    const began = Date.now();
     try {
       res = await baseFetch(input, init);
     } catch (err) {
-      const kind = safely(opts.takeRefusal);
+      const kind = safely(() => opts.takeRefusal(serverOrigin, began));
       if (kind) refuse(kind);
       throw err;
     }
@@ -198,13 +213,15 @@ async function refusalOfResponse(res: Response): Promise<CertRefusal | null> {
 
 /** Whether a socket handshake that failed was the server's TLS layer turning
  *  the phone away over its certificate: a peer alert iOS reports as an OSStatus
- *  (-9824 handshake failed, -9825 to -9829 bad, unsupported, revoked, expired or
- *  unknown certificate, -9831 unknown CA, -9832 access denied), or the request
- *  for one that went unanswered (-9842), or the URL error that names it (-1205
+ *  (-9825 to -9829 bad, unsupported, revoked, expired or unknown certificate,
+ *  -9831 unknown CA, -9832 access denied), or the request for one that went
+ *  unanswered (-9842). -9824 (handshake failed) alone is not enough: it says
+ *  nothing of the certificate unless the server asked for one, which only the
+ *  native layer knows, or the URL error that names it (-1205
  *  rejected, -1206 required). The server's own certificate failing here (-9807,
  *  -9813, -9843 ...) is a different problem and is not named. */
 export function isCertSocketError(message: unknown): boolean {
-  return typeof message === 'string' && /(?:OSStatus|error)\W+-98(?:2[4-9]|3[12]|42)\b|-1205\b|-1206\b/i.test(message);
+  return typeof message === 'string' && /(?:OSStatus|error)\W+-98(?:2[5-9]|3[12]|42)\b|-1205\b|-1206\b/i.test(message);
 }
 
 type SocketCtor = new (url: string | URL, protocols?: string | string[], options?: unknown) => WebSocket;
@@ -217,7 +234,14 @@ type SocketCtor = new (url: string | URL, protocols?: string | string[], options
  */
 export function certRefusalWebSocket(
   Native: typeof WebSocket,
-  opts: { serverUrl: string; takeRefusal: () => CertRefusal | null; onRefused: (kind: CertRefusal) => void },
+  opts: {
+    serverUrl: string;
+    takeRefusal: TakeRefusal;
+    onRefused: (kind: CertRefusal) => void;
+    /** A socket that never opened and named no reason: the server may be turning
+     *  the phone away over HTTP (nginx's 400 page), which only a request can read. */
+    onHandshakeFailed?: (url: string) => void;
+  },
 ): typeof WebSocket {
   const Base = Native as unknown as SocketCtor;
   const serverOrigin = originOf(opts.serverUrl);
@@ -225,15 +249,106 @@ export function certRefusalWebSocket(
     constructor(url: string | URL, protocols?: string | string[], options?: unknown) {
       super(url, protocols, options);
       if (serverOrigin && originOf(String(url)) === serverOrigin) {
+        const began = Date.now();
+        let opened = false;
+        this.addEventListener('open', () => { opened = true; });
         this.addEventListener('error', (event) => {
           const message = (event as unknown as { message?: unknown }).message;
-          const kind = safely(opts.takeRefusal) ?? (isCertSocketError(message) ? 'rejected' : null);
+          const kind = safely(() => opts.takeRefusal(serverOrigin, began)) ?? (isCertSocketError(message) ? 'rejected' : null);
           if (kind) opts.onRefused(kind);
+          else if (!opened) safely(() => opts.onHandshakeFailed?.(String(url)));
         });
       }
     }
   }
   return CertRefusalSocket as unknown as typeof WebSocket;
+}
+
+// --- a check -----------------------------------------------------------------
+
+/** What the native check takes: one request, run in a session of its own. */
+export type CheckOptions = {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string | null;
+  timeoutMs: number;
+  /** The staged identity to present, else the one `key` holds, else none. */
+  handle: string | null;
+  key: string | null;
+};
+export type CheckResult = { status: number; headers: Record<string, string>; body: string };
+export type NativeCheck = (options: CheckOptions) => Promise<CheckResult>;
+
+/** A header set in any of the shapes fetch takes, as a plain record. */
+export function headerRecord(headers: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!headers) return out;
+  if (Array.isArray(headers)) {
+    for (const pair of headers) if (Array.isArray(pair) && pair.length >= 2) out[String(pair[0])] = String(pair[1]);
+  } else if (typeof (headers as { forEach?: unknown }).forEach === 'function') {
+    (headers as { forEach: (fn: (value: unknown, name: unknown) => void) => void }).forEach((value, name) => { out[String(name)] = String(value); });
+  } else {
+    for (const [name, value] of Object.entries(headers as Record<string, unknown>)) out[name] = String(value);
+  }
+  return out;
+}
+
+/** The sentence for a check that could not read the stored certificate yet. */
+export function certLockedMessage(serverUrl: string): string {
+  return `${hostOf(serverUrl)}: unlock the phone to read the certificate`;
+}
+
+function checkFailure(serverUrl: string, err: unknown): TypeError {
+  const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+  if (code === 'ERR_CERT_REQUIRED') return certRefusedError(serverUrl, 'required');
+  if (code === 'ERR_CERT_REJECTED') return certRefusedError(serverUrl, 'rejected');
+  if (code === 'ERR_KEYCHAIN_LOCKED') return Object.assign(new TypeError(certLockedMessage(serverUrl)), { clientCertLocked: true });
+  return new TypeError('Network request failed');
+}
+
+/**
+ * A fetch for the requests of one check of `serverUrl`: they go to the native
+ * check (a session of its own, one per request) instead of React Native's shared
+ * one, so nothing an open connection or a resumed TLS session remembers can stand
+ * in for the certificate, and the app's own requests never present the one under
+ * test. A refusal comes back as certRefusedError, a locked keychain as its own
+ * sentence. Requests to another origin go to `passthrough` as they came, and a
+ * request this cannot carry (not a string address, not a string body) fails
+ * rather than fall back to the shared session.
+ */
+export function nativeCheckFetch(
+  run: NativeCheck,
+  opts: { serverUrl: string; handle: string | null; key: string | null; timeoutMs: number; passthrough: FetchLike },
+): FetchLike {
+  const serverOrigin = originOf(opts.serverUrl);
+  const carry: FetchLike = async (input, init) => {
+    if (typeof input !== 'string' && !(typeof URL !== 'undefined' && input instanceof URL)) throw new TypeError('Network request failed');
+    const body = init?.body;
+    if (body !== undefined && body !== null && typeof body !== 'string') throw new TypeError('Network request failed');
+    if (init?.signal?.aborted) throw new TypeError('Network request failed');
+    let res: CheckResult;
+    try {
+      res = await run({
+        url: String(input),
+        method: String(init?.method ?? 'GET').toUpperCase(),
+        headers: headerRecord(init?.headers),
+        body: typeof body === 'string' ? body : null,
+        timeoutMs: opts.timeoutMs,
+        handle: opts.handle,
+        key: opts.handle ? null : opts.key,
+      });
+    } catch (err) {
+      throw checkFailure(opts.serverUrl, err);
+    }
+    const bodyless = res.status < 200 || res.status === 204 || res.status === 205 || res.status === 304;
+    return new Response(bodyless ? null : res.body, { status: res.status, headers: res.headers });
+  };
+  const checked = withClientCertRefusal(carry, { serverUrl: opts.serverUrl, takeRefusal: () => null });
+  return (async (input: any, init?: any) => {
+    if (!serverOrigin || originOf(requestUrl(input)) !== serverOrigin) return opts.passthrough(input, init);
+    return checked(input, init);
+  }) as FetchLike;
 }
 
 /** The line of the Connect card: the certificate's name, in red once it is past. */
