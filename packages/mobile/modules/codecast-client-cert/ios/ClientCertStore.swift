@@ -81,7 +81,9 @@ enum ClientCertStore {
             case .readable: throw status == errSecAuthFailed ? ClientCertError.wrongPassphrase : ClientCertError.notP12
             }
         }
-        guard let item = items?.first else { throw ClientCertError.noCert }
+        // iOS 17 returns no item at all for a file that holds a certificate and no
+        // key, so an empty result is a file without a key.
+        guard let item = items?.first else { throw ClientCertError.noKey }
         let chain = (item[kSecImportItemCertChain as String] as? [SecCertificate]) ?? []
         guard let identityRef = item[kSecImportItemIdentity as String] else {
             // iOS lists no chain for a file without a key, so this is what a
