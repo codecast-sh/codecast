@@ -652,6 +652,10 @@ export const processPRClosedEvent = internalMutation({
     // Own transactions: a change run that ended early goes live with this merge, and opted-in people's sessions leave the inbox (prSessionClear.ts).
     await ctx.scheduler.runAfter(0, (internal as any).prSessionClear.clearForClosedPr, { pr: pr._id });
     if (merged) await ctx.scheduler.runAfter(0, internal.deployCarries.recordOutsideMergeOnPr, { pr: pr._id, ...(prPayload.merged_by?.login ? { by: String(prPayload.merged_by.login) } : {}) });
+    // A squash's commit need not name the task, so the merge itself lands it (a merge into another branch does not).
+    if (merged && pr.task_ids?.length && pr.base_ref === payload.repository?.default_branch) {
+      await recordLanded(ctx, pr.task_ids, { sha: pr.merge_commit_sha ?? pr.head_sha ?? "", at: Date.now(), repository: pr.repository, branch: pr.base_ref! });
+    }
     // A Release Captain's revert that touched what judges changes: an engineer hears it merged (changeApprovals.ts).
     if (merged) await noticeCaptainRevertMerged(ctx, pr);
     await fireTrigger(ctx, merged ? "pr_merged" : "pr_closed", pr);

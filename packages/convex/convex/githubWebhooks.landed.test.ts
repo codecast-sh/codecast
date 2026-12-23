@@ -47,8 +47,21 @@ async function setup() {
     } as any));
     await t.mutation(internal.githubWebhooks.processPushEvent, { event_id });
   };
+  const mergePr = async (base: string, sha: string) => {
+    const event_id = await t.run(async (ctx) => {
+      await ctx.db.insert("pull_requests", {
+        team_id: ids.team, github_pr_id: 9, repository: REPO, number: 4, title: "Intro email", body: "", state: "open", author_github_username: "ana",
+        head_ref: "codecast/change-ct-57458", base_ref: base, head_sha: "h1", linked_session_ids: [], task_ids: [ids.task], created_at: NOW, updated_at: NOW,
+      } as any);
+      return ctx.db.insert("github_webhook_events", {
+        delivery_id: `d-${n++}`, event_type: "pull_request", processed: false, created_at: NOW,
+        payload: JSON.stringify({ action: "closed", repository: { full_name: REPO, default_branch: "main" }, pull_request: { id: 9, merged: true, merge_commit_sha: sha, merged_at: new Date(NOW).toISOString(), closed_at: new Date(NOW).toISOString() } }),
+      } as any);
+    });
+    await t.mutation(internal.githubWebhooks.processPRClosedEvent, { event_id });
+  };
   const landed = () => t.run(async (ctx) => (await ctx.db.get(ids.task))?.landed ?? null);
-  return { t, push, landed };
+  return { t, push, mergePr, landed };
 }
 
 describe("a task's landed commit", () => {
@@ -58,6 +71,15 @@ describe("a task's landed commit", () => {
     expect(await s.landed()).toBeNull();
     await s.push("main", "m1", NOW + 2000);
     expect(await s.landed()).toEqual({ sha: "m1", at: NOW + 2000, url: `https://github.com/${REPO}/commit/m1`, repository: REPO, branch: "main" });
+  });
+
+  test("a pull request merged into the default branch stamps it, though its squash names no task; one merged elsewhere does not", async () => {
+    const s = await setup();
+    await s.mergePr("main", "m3");
+    expect(await s.landed()).toMatchObject({ sha: "m3", repository: REPO, branch: "main" });
+    const stacked = await setup();
+    await stacked.mergePr("codecast/other", "m4");
+    expect(await stacked.landed()).toBeNull();
   });
 
   test("an older landing never replaces a newer one", async () => {

@@ -10,6 +10,7 @@ import schema from "./schema";
 import { hashToken } from "./apiTokens";
 import { runEndStatus } from "./workflow_runs";
 import { moveTaskStatus } from "./tasks";
+import { recordLanded } from "./lib/taskLanded";
 import { repairedClosedAt, repairedLineStatus } from "./lib/lineCauseRepair";
 
 const api = anyApi as any;
@@ -536,14 +537,13 @@ describe("an approve on a change that has not landed (ct-117630)", () => {
     expect((await pushed.read()).task.status).toBe("in_review");
   });
 
-  test("landed, by a push to main, a merged pull request or a completed landing flow, it closes; a push after that holds it again", async () => {
+  test("landed, by a push to main or a completed landing flow, it closes; a push after that holds it again", async () => {
     const landed = { sha: "a".repeat(40), at: T0 + 20, url: "u", repository: "o/r", branch: "main" };
-    for (const how of ["main", "pr", "flow"] as const) {
+    for (const how of ["main", "flow"] as const) {
       const s = await setup({ status: "in_review", source: "agent", ...(how === "main" ? { landed } : {}) }, { workflow_name: "change", status: how === "flow" ? "completed" : "failed" });
       await flow(s, CHANGE);
       if (how !== "flow") await push(s, T0 + 5);
       if (how === "main") await push(s, T0 + 21, "main");
-      if (how === "pr") await push(s, T0 + 20, undefined, "pr_merged");
       await approve(s.t);
       expect([how, (await s.read()).task.status]).toEqual([how, "done"]);
     }
@@ -551,6 +551,44 @@ describe("an approve on a change that has not landed (ct-117630)", () => {
     await push(again, T0 + 30);
     await approve(again.t);
     expect((await again.read()).task.status).toBe("in_review");
+  });
+
+  test("approved first and landed after, by a run that merges or a push to main, it closes then", async () => {
+    for (const how of ["merge", "push"] as const) {
+      const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "review" });
+      await flow(s, REVIEW);
+      await approve(s.t);
+      await s.finish("completed");
+      expect([how, (await s.read()).task.status]).toEqual([how, "in_review"]);
+      const later = (await s.read()).task.review_verdict.at + 10;
+      if (how === "merge") {
+        await s.t.run(async (ctx) => {
+          const { _id, _creationTime, ...run } = (await ctx.db.get(s.ids.runId)) as any;
+          const ship = await ctx.db.insert("workflow_runs", { ...run, workflow_name: "ship", status: "running", created_at: later, merge: { sha: "b".repeat(40), branch: "codecast/change-ct-1", into: "main", at: later + 1 } });
+          await ctx.db.patch(s.ids.taskId, { workflow_run_id: ship } as any);
+          s.ids.runId = ship;
+        });
+        await s.finish("completed");
+      } else {
+        await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "b".repeat(40), at: later, repository: "o/r", branch: "main" }); });
+      }
+      expect([how, (await s.read()).task.status]).toEqual([how, "done"]);
+    }
+  });
+
+  test("a landing closes nothing no review approved, nor what a live run still carries", async () => {
+    for (const [task, status] of [[{ review_verdict: { verdict: "changes", at: T0 } }, "failed"], [{}, "failed"], [{ review_verdict: { verdict: "approve", at: T0 } }, "running"]] as const) {
+      const s = await setup({ status: "in_review", source: "agent", ...task }, { workflow_name: "change", status });
+      await s.t.run(async (ctx) => { await recordLanded(ctx, [s.ids.taskId], { sha: "b".repeat(40), at: T0 + 20, repository: "o/r", branch: "main" }); });
+      expect((await s.read()).task.status).toBe("in_review");
+    }
+  });
+
+  test("a landing flow that handed its merge to a role has not landed it", async () => {
+    const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "change", status: "completed", current_node_id: "handed" });
+    await flow(s, CHANGE);
+    await approve(s.t);
+    expect((await s.read()).task.status).toBe("in_review");
   });
 
   test("a task with no code closes on its approve", async () => {
