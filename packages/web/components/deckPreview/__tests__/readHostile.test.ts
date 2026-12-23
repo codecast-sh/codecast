@@ -24,6 +24,7 @@ import {
   DECK_ZIP,
 } from "../limits";
 import { parseDeckPreview } from "../parse";
+import { slideWeight } from "../weight";
 import type { DeckPreviewData, Shape } from "../model";
 import { deckOf, imageRel, layoutOf, masterOf, para, pic, pngOf, run, sp, table, tc, title, tr, xfrm, NS } from "./deckFixture";
 
@@ -69,7 +70,7 @@ describe("what one slide may keep", () => {
     const d = await read(sp({ txBox: true, box: [0, 0, 1, 1], paras: para(runs) }));
     expect((d.slides[0].shapes[0] as Extract<Shape, { k: "sp" }>).text!.paras[0].runs).toHaveLength(DECK_MAX_PARA_RUNS);
     expect(d.cut).toBe(true);
-    const many = await read(sp({ txBox: true, box: [0, 0, 1, 1], paras: Array.from({ length: DECK_MAX_SHAPE_PARAS + 50 }, () => para(run("p"))).join("") }));
+    const many = await read(sp({ txBox: true, box: [0, 0, 1, 1], paras: "<a:p/>".repeat(DECK_MAX_SHAPE_PARAS - 1) + para(run("p")) + "<a:p/>".repeat(50) }));
     expect((many.slides[0].shapes[0] as Extract<Shape, { k: "sp" }>).text!.paras).toHaveLength(DECK_MAX_SHAPE_PARAS);
     expect(many.cut).toBe(true);
   });
@@ -120,7 +121,7 @@ describe("what a master multiplies", () => {
   test("a master shape is drawn once for every slide that shows it, and the draws are counted: the deck stops at a whole slide", async () => {
     const master = masterOf(Array.from({ length: DECK_MAX_LAYER_SHAPES }, (_, i) => rect(i)).join(""));
     const d = await read(Array.from({ length: DECK_MAX_SLIDES }, () => title("x")), { master });
-    const drawn = d.slides.reduce((n, s) => n + s.layers.reduce((m, i) => m + d.layers[i].length, 0) + s.shapes.length, 0);
+    const drawn = d.slides.reduce((n, s) => n + slideWeight(s, d.layers), 0);
     expect(d.slides.length).toBeLessThan(DECK_MAX_SLIDES);
     expect(drawn).toBeLessThanOrEqual(DECK_MAX_DRAWN);
     expect(d.cut).toBe(true);

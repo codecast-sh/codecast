@@ -6,10 +6,11 @@ import { intAttr, eachChild, Walk } from "../filePreview/walk";
 import type { Scanner } from "../filePreview/xml";
 import { cssColor, readColor, type ColorSpec } from "./color";
 import { isFillName, readFill, readLine } from "./fill";
-import { DECK_MAX_COLS, DECK_MAX_ROWS } from "./limits";
+import { DECK_MAX_COLS, DECK_MAX_ROWS, DECK_MAX_ROW_UNITS } from "./limits";
 import type { Box, Cell, Row, Shape } from "./model";
 import { readText, type TextEnv } from "./text";
 import type { Lvl, Style } from "./textStyle";
+import { Units } from "./weight";
 
 const NO_GRID = "{2D5ABB26-0587-4C30-8999-92F81FD0307C}";
 const GRID = "{5940675A-B579-460E-94D1-54222C63F5DA}";
@@ -71,6 +72,8 @@ function readRow(sc: Scanner, env: TextEnv, index: number, ncols: number, open: 
   const rowStyle: Style = levels(header && !plain ? { b: true, c: spec("lt1") } : { c: spec("dk1") });
   const border = look.styleId === NO_GRID ? undefined : look.styleId === GRID ? cssColor(spec("dk1"), pal) : cssColor(spec("lt1"), pal);
   let col = 0;
+  // The text of all the cells of a row shares one cap.
+  const units = new Units(DECK_MAX_ROW_UNITS);
   eachChild(sc, (name) => {
     if (name !== "a:tc") return;
     const merged = sc.attr("hMerge") === "1" || sc.attr("hMerge") === "true" || sc.attr("vMerge") === "1" || sc.attr("vMerge") === "true";
@@ -85,7 +88,7 @@ function readRow(sc: Scanner, env: TextEnv, index: number, ncols: number, open: 
     let line: string | undefined;
     eachChild(sc, (n) => {
       if (n === "a:txBody") {
-        text = readText(sc, { ...env, chain: [...env.chain, rowStyle] });
+        text = readText(sc, { ...env, chain: [...env.chain, rowStyle], units });
         return Walk.Done;
       }
       if (n === "a:tcPr") {

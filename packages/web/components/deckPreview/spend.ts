@@ -36,14 +36,14 @@ export class Spend {
     this.shapes = cap;
     this.nest = 0;
   }
-  /** The door a shape goes through: the part's own cap and the deck's draws. */
+  /** The door a shape goes through: the part's own cap. */
   shape(): void {
-    if (--this.shapes < 0 || --this.drawn < 0) throw new Cut();
+    if (--this.shapes < 0) throw new Cut();
   }
-  /** What a slide draws of a master or a layout it shows: `n` shapes, spent from the deck's draws. Returns false when there is no room, and the slide shows none of it. */
-  show(n: number): boolean {
-    if (this.drawn < n) return false;
-    this.drawn -= n;
+  /** What a slide draws, in units (weight.ts): its own shapes, and what it shows of a master or a layout, spent from the deck's draws. Returns false when there is no room, and nothing is spent. */
+  show(units: number): boolean {
+    if (this.drawn < units) return false;
+    this.drawn -= units;
     return true;
   }
   run(): void {

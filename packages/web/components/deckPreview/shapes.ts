@@ -13,7 +13,7 @@ import { readColor, rgbOf, type ColorSpec, type Palette, type Rgb } from "./colo
 import { isFillName, mergeLine, readFill, readLine, resolveFill, resolveLine, type SFill, type SLine } from "./fill";
 import { geomOf, place, readPrst, readXfrm, type Geom, type Tf } from "./geometry";
 import type { ImageUses } from "./imageUses";
-import { DECK_MAX_GROUP_DEPTH } from "./limits";
+import { DECK_MAX_GROUP_DEPTH, DECK_MAX_ROW_UNITS, DECK_MAX_SHAPE_UNITS } from "./limits";
 import type { Box, Fill, Placeholder, Shape, TextBody } from "./model";
 import { findIn, findInMaster, record, typeOf, type PhInfo, type PhMap, type PhRef } from "./placeholders";
 import type { Spend } from "./spend";
@@ -21,6 +21,7 @@ import { readTable } from "./table";
 import { readBodyPr, readText, type BodyProps, type TextEnv } from "./text";
 import { newStyle, readListStyle, type Style } from "./textStyle";
 import type { Theme } from "./theme";
+import { Units } from "./weight";
 
 /** What reading one part (a slide, a layout, a master) needs to know. */
 export type ReadEnv = {
@@ -37,6 +38,8 @@ export type ReadEnv = {
   layout?: PhMap;
   master?: PhMap;
   collect?: PhMap;
+  /** A layout or master: the text of all its shapes shares this cap. A slide's shapes each have a cap of their own. */
+  units?: Units;
   /** The title of the slide. */
   title: { plain: string };
 };
@@ -240,7 +243,7 @@ export class ShapeReader {
           }
           isTitle = nv.ph.type === "title" || nv.ph.type === "ctrTitle";
         }
-        const tenv: TextEnv = { spend, pal, theme, rels: env.rels, chain, body, fontClr: style.font, layer: !!env.collect };
+        const tenv: TextEnv = { spend, pal, theme, rels: env.rels, chain, body, fontClr: style.font, layer: !!env.collect, units: env.units ?? new Units(DECK_MAX_SHAPE_UNITS) };
         const title = { plain: "" };
         text = readText(sc, tenv, isTitle, title);
         if (isTitle && title.plain && !env.title.plain) env.title.plain = title.plain.trim();
@@ -409,7 +412,7 @@ export class ShapeReader {
           isTable = true;
           eachChild(sc, (n) => {
             if (n !== "a:tbl" || !xfrm || nv.hidden) return;
-            const tenv: TextEnv = { spend: env.spend, pal: env.pal, theme: env.theme, rels: env.rels, chain: [env.defStyle], body: {}, layer: !!env.collect };
+            const tenv: TextEnv = { spend: env.spend, pal: env.pal, theme: env.theme, rels: env.rels, chain: [env.defStyle], body: {}, layer: !!env.collect, units: new Units(DECK_MAX_ROW_UNITS) };
             result = readTable(sc, tenv, xfrm);
             return Walk.Done;
           });

@@ -56,10 +56,12 @@ describe("the budgets of the whole deck", () => {
   });
 
   test("the text of a deck is cut at its cap: the shape that runs out is left out whole, and the deck says so", async () => {
-    const shape = () => sp({ txBox: true, box: [0, 0, 1, 1], paras: Array.from({ length: 5 }, () => para(run("x".repeat(DECK_MAX_RUN_CHARS)))).join("") });
-    const d = await parseDeckPreview(deckOf({ slides: [Array.from({ length: Math.ceil(DECK_MAX_CHARS / (5 * DECK_MAX_RUN_CHARS)) + 2 }, shape).join("")] }), "a.pptx");
+    // A shape holds what fits its own cap (190,000 characters in two runs), so the deck's cap is reached by many of them.
+    const each = DECK_MAX_RUN_CHARS + 90_000;
+    const shape = () => sp({ txBox: true, box: [0, 0, 1, 1], paras: para(run("x".repeat(DECK_MAX_RUN_CHARS)) + run("y".repeat(90_000), 'b="1"')) });
+    const d = await parseDeckPreview(deckOf({ slides: [Array.from({ length: Math.ceil(DECK_MAX_CHARS / each) + 2 }, shape).join("")] }), "a.pptx");
     expect(textOf(d)).toBeLessThanOrEqual(DECK_MAX_CHARS);
-    expect(textOf(d)).toBeGreaterThan(DECK_MAX_CHARS - 5 * DECK_MAX_RUN_CHARS);
+    expect(textOf(d)).toBeGreaterThan(DECK_MAX_CHARS - each);
     expect(d.cut).toBe(true);
   });
 
