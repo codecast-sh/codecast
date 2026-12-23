@@ -135,8 +135,15 @@ const ShapeView = memo(function ShapeView({ s, d, chunks, n }: { s: Shape; d: Dr
 const SlideShapes = memo(function SlideShapes({ slide, layers, d, near }: { slide: Slide; layers: Shape[][]; d: Draw; near: boolean }) {
   const plan = planOf(slide, layers);
   const [drawn, setDrawn] = useState(0);
+  // Another slide in this place (another deck in the card) starts over: its pieces are not these, so the count of the old ones means nothing, and the first commit with it draws none.
+  const [of, setOf] = useState(plan);
+  const same = of === plan;
+  if (!same) {
+    setOf(plan);
+    setDrawn(0);
+  }
   if (!near && drawn) setDrawn(0);
-  const shown = Math.min(drawn, plan.pieces.length);
+  const shown = same ? Math.min(drawn, plan.pieces.length) : 0;
   useWatchEffect(() => {
     if (!near || shown >= plan.pieces.length) return;
     // Registered from an effect: a render that is dropped leaves nothing in line, and a slide that leaves takes its piece out.
