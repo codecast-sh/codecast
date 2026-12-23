@@ -303,15 +303,17 @@ export function speakableText(content: string | null | undefined): string {
  * or text dropped from the start. A read that was given the words of a reply as
  * they stood is still the same read only while this count is the same: a reply
  * that grows into one more closer starts somewhere else, whatever its words say.
+ * `place` is the line it moved to last: a mark first taken for real and then
+ * for a mention, with a real one after it, moves the start and not the count.
  * `closed` counts the bracket blocks (`[REASONING]`) that were cut: until its
  * closer comes such a block is read as words, so one more of them means words
  * that were given to the voice are now known to be reasoning.
  */
-export function speakableWalk(content: string | null | undefined): { text: string; starts: number; closed: number } {
+export function speakableWalk(content: string | null | undefined): { text: string; starts: number; place: number; closed: number } {
   const raw = content;
-  if (!raw) return { text: "", starts: 0, closed: 0 };
+  if (!raw) return { text: "", starts: 0, place: -1, closed: 0 };
   // The CLI's own failure rows ("API Error: 529 ...") are state, not a reply.
-  if (isApiErrorBanner(raw.length > INPUT_MAX ? raw.slice(0, INPUT_MAX) : raw)) return { text: "", starts: 0, closed: 0 };
+  if (isApiErrorBanner(raw.length > INPUT_MAX ? raw.slice(0, INPUT_MAX) : raw)) return { text: "", starts: 0, place: -1, closed: 0 };
   let text = raw.replace(/\r\n?/g, "\n").replace(ANSI_RE, "");
   // Blocks a machine wrote come out of the whole message first, so none of one that closes past the cut is read.
   const scan = scanMachineBlocks(text);
@@ -412,6 +414,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
   /** Words were dropped from before a closer, or from after one that leaves the pairing of code in doubt. */
   let lostBefore = scan.head;
   let starts = scan.head ? 1 : 0;
+  let place = -1;
   let lostAfter = scan.tail;
   /** Lines up to here are the rest of a paragraph after a closer with an open backtick in it. */
   let skipUntil = 0;
@@ -419,8 +422,9 @@ export function speakableWalk(content: string | null | undefined): { text: strin
   let closedHere = false;
   const words = (s: string) => /\S/.test(s);
   /** A closer stands in the line, after `before`: everything said so far, and the words before it, were inside a block that was never opened. */
-  const dropEverything = (before: string) => {
+  const dropEverything = (before: string, line: number) => {
     starts++;
+    place = line;
     if (!lostBefore && (words(before) || para.some(words) || out.some(words))) lostBefore = true;
     out.length = 0;
     para = [];
@@ -431,9 +435,8 @@ export function speakableWalk(content: string | null | undefined): { text: strin
   };
   /** Nothing before or after a mark that may be real in a place where code cannot be told from words is read. */
   const giveUp = (from: number) => {
-    dropEverything("");
-    // The walk ends here, so the closers in the lines it never reaches are counted now: a reply that grows into more of them starts elsewhere.
-    // Each is counted once (the line `from` is marked, and dropEverything counted one of its marks already).
+    dropEverything("", from);
+    // The closers in the lines the walk never reaches count too, each once (dropEverything counted one of the line `from`): a reply that grows into more of them starts elsewhere.
     for (let k = from; k < n; k++) starts += lines[k]!.split(CLOSER_MARK).length - 1;
     starts--;
     lostAfter = true;
@@ -449,7 +452,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
       // An odd number of backtick runs in the paragraph: which spans are which is unknown, and so is whether the mark is in one.
       at = l.lastIndexOf(CLOSER_MARK);
     }
-    dropEverything(l.slice(0, at));
+    dropEverything(l.slice(0, at), i);
     // A line is settled once: each mark before the last real one moved the start too, or a second closer on the line would go uncounted.
     starts += l.slice(0, at).split(CLOSER_MARK).length - 1;
     closedHere = true;
@@ -498,7 +501,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
         }
         // A closing line with marks after it closes the fence, and the marks are outside it.
         fence = null;
-        if (marked) dropEverything("");
+        if (marked) dropEverything("", i);
         continue;
       }
       // No closer: the quote or the list item holding the fence ended, and so did the fence.
@@ -640,7 +643,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
     above = "text";
   }
   flush();
-  if (lateCloser) dropEverything("");
+  if (lateCloser) dropEverything("", INPUT_MAX);
   if (fence && proseInFence) lostAfter = true;
   // Whenever words were dropped, the voice says so, also when nothing else is left to read.
   if (out.length) {
@@ -648,7 +651,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
     if (lostAfter || cut || (fence && lostInFence)) out.push(READ_ALOUD_CUT_NOTE);
   } else if (lostBefore) out.push(READ_ALOUD_START_NOTE);
   else if (lostAfter) out.push(READ_ALOUD_CUT_NOTE);
-  return { text: out.join("\n"), starts, closed: scan.closed };
+  return { text: out.join("\n"), starts, place, closed: scan.closed };
 }
 
 // ── Chunks ────────────────────────────────────────────────────────────────

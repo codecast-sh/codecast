@@ -118,7 +118,7 @@ export function readAloudWatch(content: string | null | undefined, now: () => st
     const after = walk.text;
     // The place reading starts moved (a closing tag arrived that drops what stood before it): the parts the service cuts now are other words.
     // Or a bracket block closed that was read as words until then: the part already fetched may be from inside it.
-    if (walk.starts !== first.starts || walk.closed !== first.closed) return "replaced";
+    if (walk.starts !== first.starts || walk.place !== first.place || walk.closed !== first.closed) return "replaced";
     // What was stored goes on from the words at the press: a reply being written. Its last sentence may read another way once it is
     // whole (half a list item, a heading, a link), and what stands before it may not.
     const settled = before.slice(0, Math.max(before.lastIndexOf("\n"), before.lastIndexOf(". ")) + 1);
