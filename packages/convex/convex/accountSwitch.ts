@@ -27,9 +27,7 @@ import {
   decideAutoSwitch,
   fallbackProfiles,
   isWindowRolled,
-  usageStanding,
   recoveryModeOf,
-  type CcUsage,
   splitAuthParks,
   AUTO_SWITCH_CONTINUE_KEY,
   AUTO_SWITCH_CODEX_CONTINUE_KEY,
@@ -69,13 +67,14 @@ import {
   BLOCKED_FLAG_CLEAR,
 } from "./ccAccountsShared";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork, MANUAL_TARGET_HOLD_MS } from "./ccSwitchAhead";
+import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
+import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, type RecoveryDelivery } from "./lib/recoveryPass";
-import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
+import { withSafetyBlock, describeDecision, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { usageMayBlockAnyModel } from "./lib/modelRoom";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
@@ -165,35 +164,6 @@ async function listBlockedConversations(
 // carrying them as "blocked" only keeps the incident count (and the header
 // pill) inflated with rows nobody will act on. The web banner paints the
 // same clear on the click and says so on the button; the CLI prints it.
-
-type RecoveryDecisionKind = "switch" | "propose" | "continue" | "exhausted";
-type DecisionTarget = { name?: string; email?: string; usage?: CcUsage | null };
-
-// The record every recovery leaves on the primary's auto-switch state, so the
-// park card and the notification can say what happened and where the sessions
-// went: the loop's switches, continues, proposals and exhaustions, and the
-// recoveries a person started by hand.
-function recoveryDecision(
-  primary: Doc<"devices">,
-  kind: RecoveryDecisionKind,
-  parkedCount: number,
-  now: number,
-  target?: DecisionTarget,
-) {
-  const activeEmail = fleetAccount(primary.cc_accounts, now).email;
-  const activeUsage = primary.cc_accounts?.profiles?.find((p) => p.email && p.email === activeEmail)?.usage;
-  const pct = target ? usageStanding(target.usage, now).percent : null;
-  return {
-    kind,
-    at: now,
-    target_name: target?.name,
-    target_email: target?.email,
-    target_percent: pct ?? undefined,
-    from_email: activeEmail,
-    parked_count: parkedCount,
-    pegged_window: peggedWindowLabel(activeUsage, now),
-  };
-}
 
 // An automatic pass makes the same decision the revive button makes: the
 // workers it leaves out are dismissed. Without this, the loop revived the
@@ -546,7 +516,7 @@ export const requestAccountSwitch = mutation({
         const device = onlineById.get(id);
         if (device) await recordManualRecovery(ctx, device, blocked, now, switchTo);
       }
-      if (primary && !acted.has(primary.device_id)) await coolDownRecovery(ctx, primary, blocked, now);
+      if (primary && !acted.has(primary.device_id)) await recordOthersMoved(ctx, primary, blocked, now);
     }
 
     return {
@@ -614,70 +584,6 @@ async function spentTargetRefusal(
     `. ${room.length ? `Accounts with room: ${room.join(", ")}.` : "No saved account has room right now."}` +
     " Switch anyway with --force."
   );
-}
-
-/** The attempts a continue of these sessions counts as, one per provider. */
-function continueKeys(blocked: Doc<"conversations">[]): Set<string> {
-  return new Set(blocked
-    .filter((c) => c.pending_api_error_kind === "limit")
-    .map((c) => c.agent_type === "codex" ? AUTO_SWITCH_CODEX_CONTINUE_KEY : AUTO_SWITCH_CONTINUE_KEY));
-}
-
-// A recovery a person started: recorded as "manual" (so the loop's cooldown
-// and attempt memory see it) with the decision it amounts to, so the park card
-// can follow it the same way it follows the loop's own.
-async function recordManualRecovery(
-  ctx: { db: any },
-  device: Doc<"devices">,
-  blocked: Doc<"conversations">[],
-  now: number,
-  switchTo?: { profile?: string; email?: string },
-): Promise<void> {
-  const state = device.cc_auto_switch_state ?? {};
-  const profiles = device.cc_accounts?.profiles ?? [];
-  const switching = !!(switchTo?.profile || switchTo?.email);
-  const targetEmail = switching
-    ? targetAccountEmail(device.cc_accounts, switchTo!)
-    : fleetAccount(device.cc_accounts, now).email;
-  const target = profiles.find((p) =>
-    (targetEmail && p.email === targetEmail) || (switching && switchTo?.profile && p.name === switchTo.profile));
-  await ctx.db.patch(device._id, {
-    cc_auto_switch_state: {
-      ...state,
-      last_action_at: now,
-      last_action: "manual",
-      // A switch with nothing parked still names its target, so the hold has
-      // a decision to keep even when the banner was already empty.
-      last_decision: blocked.length > 0 || switching
-        ? recoveryDecision(device, switching ? "switch" : "continue", blocked.length, now, target ?? { email: targetEmail })
-        : undefined,
-      exhausted_at: undefined,
-      attempts: appendAttempts(state.attempts, continueKeys(blocked), now),
-    },
-  });
-}
-
-// A person moved sessions on other machines. The primary's loop recovers those
-// machines' parks too, so it waits out its cooldown and remembers the attempt,
-// and an account it was recommending has had its answer. What the person last
-// told this machine itself to do still stands.
-async function coolDownRecovery(
-  ctx: { db: any },
-  device: Doc<"devices">,
-  blocked: Doc<"conversations">[],
-  now: number,
-): Promise<void> {
-  const state = device.cc_auto_switch_state ?? {};
-  const stands = state.last_action === "manual" && state.last_action_at != null &&
-    now - state.last_action_at < (state.last_decision?.kind === "switch" ? MANUAL_TARGET_HOLD_MS : AUTO_SWITCH_COOLDOWN_MS);
-  await ctx.db.patch(device._id, {
-    cc_auto_switch_state: {
-      ...state,
-      ...(stands ? {} : { last_action_at: now, last_action: undefined, last_decision: undefined }),
-      exhausted_at: undefined,
-      attempts: appendAttempts(state.attempts, continueKeys(blocked), now),
-    },
-  });
 }
 
 const SWITCH_CONTINUE_POLL_MS = 3_000;
@@ -1178,17 +1084,6 @@ export const publishDeviceAccounts = mutation({
 // ---------------------------------------------------------------------------
 // Auto-switch: unattended switch & continue for limit-parked sessions
 // ---------------------------------------------------------------------------
-
-// Give a switch time to settle before acting again: the kill + resume +
-// "continue" round trip takes a couple of minutes, and a premature second
-// action would burn another account on sessions that were about to recover.
-const AUTO_SWITCH_COOLDOWN_MS = 3 * 60 * 1000;
-const MAX_ATTEMPT_HISTORY = 64;
-
-/** The switch state's attempt history with `keys` recorded at `at`, capped. */
-function appendAttempts(attempts: Array<{ profile: string; at: number }> | undefined, keys: Iterable<string>, at: number) {
-  return [...(attempts ?? []), ...[...keys].map((profile) => ({ profile, at }))].slice(-MAX_ATTEMPT_HISTORY);
-}
 
 /**
  * The Codex reset credit this device may spend instead of switching accounts,
@@ -1703,7 +1598,7 @@ export const switchAheadCheck = internalMutation({
       lastActionAt: state.last_action_at,
       decision: state.last_decision,
     };
-    if (holdsManualTarget(manualHold) || awaitsManualTarget(manualHold)) return { acted: "stay" };
+    if (holdsManualTarget(manualHold) || awaitsManualTarget(manualHold) || othersMovedHold(state, now)) return { acted: "stay" };
     const decision = decideSwitchAhead({
       now,
       fleetEmail: fleet.email,
@@ -1813,6 +1708,13 @@ export const autoSwitchCheck = internalMutation({
       await ctx.scheduler.runAt(at, internal.accountSwitch.autoSwitchCheck, check);
       await ctx.db.patch(primary._id, { cc_auto_switch_state: { ...state, next_check_at: at } });
     };
+    // The same for sessions a person just moved on another machine: this pass
+    // would pick them another account, or dismiss the workers beside them.
+    const heldUntil = othersMovedHold(state, now);
+    if (heldUntil) {
+      await bookRecheck(heldUntil + 5_000);
+      return { acted: "cooldown" };
+    }
     const inThisPass = (c: Doc<"conversations">) => isPassPark(c, ownFleetHosts, args.device_id);
     const listed = { blocked: listedAll.uncapped.filter(inThisPass), skipped: listedAll.skipped.filter(inThisPass) };
     // A worker stopped on a limit is evidence about the account, and its
