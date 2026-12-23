@@ -5,6 +5,3 @@ Disallow: /palette
 Disallow: /auth/
 
 Sitemap: https://codecast.sh/sitemap.xml
-# Temporary, to get the noindexed /r/ pages recrawled: remove with its route in
-# server/repoPages.ts once Search Console's indexed count nears sitemap.xml's size.
-Sitemap: https://codecast.sh/sitemap-r.xml

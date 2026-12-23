@@ -38,8 +38,10 @@ export function applySqueeze(row: HTMLElement, maxLevel: number, slack = 1): num
   // about 3 ms at the deepest level (against 0.7 ms for the walk's two).
   for (let level = 0; level <= maxLevel; level++) {
     const tokens = Array.from({ length: level }, (_, i) => String(i + 1)).join(" ");
-    if (tokens) row.setAttribute("data-squeeze", tokens);
-    else row.removeAttribute("data-squeeze");
+    const current = row.getAttribute("data-squeeze");
+    if (tokens) {
+      if (current !== tokens) row.setAttribute("data-squeeze", tokens);
+    } else if (current !== null) row.removeAttribute("data-squeeze");
     if (row.scrollWidth <= row.clientWidth + slack) return level;
   }
   return maxLevel;
@@ -56,6 +58,7 @@ export function useSqueezeToFit(
     const row = rowRef.current;
     if (!row) return;
     let raf = 0;
+    let disposed = false;
     let lastWidth = -1;
 
     const fit = () => {
@@ -63,7 +66,7 @@ export function useSqueezeToFit(
       applySqueeze(row, maxLevel, slack);
     };
     const schedule = () => {
-      if (!raf) raf = requestAnimationFrame(fit);
+      if (!disposed && !raf) raf = requestAnimationFrame(fit);
     };
 
     fit();
@@ -82,8 +85,9 @@ export function useSqueezeToFit(
     // class is watched too; it changes rarely.
     mo?.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     // Web fonts land after first layout and change every measured width.
-    document.fonts?.ready.then(schedule).catch(() => {});
+    if (document.fonts?.status === "loading") document.fonts.ready.then(schedule).catch(() => {});
     return () => {
+      disposed = true;
       ro.disconnect();
       mo?.disconnect();
       if (raf) cancelAnimationFrame(raf);
