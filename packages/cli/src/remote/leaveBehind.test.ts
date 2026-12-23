@@ -74,8 +74,8 @@ beforeEach(() => {
   fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, "[user]\n\tname = Test\n\temail = test@local\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n");
   // Everything after the destination is the host command, as ssh joins it (rsync passes several words).
   fs.writeFileSync(path.join(bin, "ssh"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in *@host.invalid|host.invalid) shift; break;; esac; shift; done\nHOME=${hostHome} exec /bin/sh -c "$*"\n`, { mode: 0o755 });
-  // Both ends are this machine, so the bundle scp copies is already where the host reads it.
-  fs.writeFileSync(path.join(bin, "scp"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  // Copies like scp, both ends being this machine. Where the temp dir is /tmp the two paths are one file.
+  fs.writeFileSync(path.join(bin, "scp"), '#!/bin/sh\nwhile [ $# -gt 2 ]; do shift; done\nto=${2#*:}\n[ "$1" -ef "$to" ] || cp "$1" "$to"\n', { mode: 0o755 });
   process.env.PATH = `${bin}:${process.env.PATH}`;
   host = { address: "host.invalid", user: "u", keyPath: "/dev/null", remoteBaseDir: path.join(hostHome, "work"), homeDir: hostHome };
 });
