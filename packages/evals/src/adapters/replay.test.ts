@@ -386,6 +386,23 @@ describe('what a rep records', () => {
     expect(variant('wider', guard.replace('state) [ "${2:-}" = show ] ;;', 'state) return 0 ;;'))).not.toBe(base);
   });
 
+  test('a rep refused for lack of credit stops the check, and any other crash does not', async () => {
+    const refused = (message: string): SurfaceImpl => ({ ...echoImpl, async replay() { throw new Error(message); } });
+    const run = async (message: string) => {
+      const root = mkdtempSync(join(tmpdir(), 'evals-credit-'));
+      const ledger: RepLedger = { usd: 0 };
+      const o = { reps: 2, model: null, dry: true, spent: ledger };
+      const first = await replayRep(prepared(root, refused(message)), 1, 2, o);
+      expect(first.crashed).toBe(true);
+      const second = await replayRep(prepared(root, echoImpl), 2, 2, o);
+      return { stopped: second.stopped, by: ledger.stoppedBy, folders: readdirSync(root).length };
+    };
+    const said = 'Your credit balance is too low to access the Anthropic API.';
+    expect(await run(`call1 cannot grade the prompt: API error 400: ${said}`)).toEqual({ stopped: true, by: 'credit', folders: 1 });
+    expect(await run(`the judge run failed (exit 1: ${said})`)).toEqual({ stopped: true, by: 'credit', folders: 1 });
+    expect(await run('call1 cannot grade the prompt: API error 529: Overloaded')).toEqual({ stopped: false, by: undefined, folders: 2 });
+  });
+
   test('a stop file stops the check between reps, like a budget stop', async () => {
     const root = mkdtempSync(join(tmpdir(), 'evals-stopfile-'));
     const stopFile = join(root, '..', `${root.split('/').pop()}.stop`);
