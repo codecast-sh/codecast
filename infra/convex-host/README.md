@@ -114,6 +114,24 @@ source packages, 9 GB of deleted files and ~67 GB of dead processes' tmp dirs.
   `docker inspect -f '{{.State.StartedAt}}' convex-backend-1` belongs to a dead
   process. The live one grows ~6 GB a day until the next restart.
 
+## Old revisions in Postgres
+
+Convex writes a new row for every change to a document and deletes the replaced
+one after `DOCUMENT_RETENTION_DELAY` (5 days). The job that deletes them has its
+own speed limits, and when it scans fewer rows than Convex writes, the cursor
+falls behind without an error and Postgres grows. On 2026-12-23 it was 5.9 days
+behind. Compare the two scan counters on the backend's metrics port over a
+minute; the index job stays an hour behind the writes, so its rate is the write
+rate:
+
+- `document_retention_scanned_document_total` must rise at least as fast as
+  `index_retention_scanned_document_total`.
+- `document_retention_cursor_age_seconds` (sum over count, between two readings)
+  should be about 432,000. Well above that, raise `DOCUMENT_RETENTION_RATE_LIMIT`
+  in `.env`. A change needs the backend container recreated.
+
+Deleted rows leave space that Postgres reuses. The files do not shrink.
+
 ## What the backend can reach from inside
 
 Mods and deploy-target readers make server-side fetches to addresses users
