@@ -10,9 +10,10 @@ import { eachChild, intAttr, openRoot, Walk } from "../filePreview/walk";
 import { Cut, Damaged, Scanner } from "../filePreview/xml";
 import { SheetFileError, openZip } from "../sheets/xlsxZip";
 import { ImageUses } from "./imageUses";
-import { guarded, readClrMap, readCSld, readLayout, readMaster, targetOf, type CSld, type Layout, type LayerCtx, type Master } from "./layers";
+import { guarded, readClrMap, readCSld, readLayout, readLayerAgain, readMaster, targetOf, type CSld, type Layout, type LayerCtx, type Master } from "./layers";
 import {
   DECK_MAX_EVENTS,
+  DECK_MAX_LAYER_VARIANTS,
   DECK_MAX_LAYOUTS,
   DECK_MAX_MASTERS,
   DECK_MAX_SHAPES,
@@ -32,6 +33,11 @@ import { readTheme, emptyTheme, type Theme } from "./theme";
 import { drawnWeight, layerWeight } from "./weight";
 
 export { failureOf };
+
+/** A layout with the master it sits on, and where each was read from. */
+type Found = { layout: Layout; master: Master; path: string; masterPath: string };
+/** A color map as a string, so two maps that say the same are the same. */
+const mapKey = (map: Record<string, string>): string => Object.entries(map).sort(([a], [b]) => (a < b ? -1 : 1)).join(";");
 
 const notPptx = () => new SheetFileError("This file isn't a valid .pptx", "invalid");
 const clampSide = (n: number | undefined, fallback: number) => (n === undefined ? fallback : Math.min(DECK_MAX_SIDE, Math.max(DECK_MIN_SIDE, n)));
@@ -141,14 +147,14 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     return m;
   };
   /** A layout is read once, with its relationships, however many slides use it. */
-  const read = new Map<string, { layout: Layout; master: Master } | null>();
-  const layoutOf = async (path: string): Promise<{ layout: Layout; master: Master } | null> => {
+  const read = new Map<string, Found | null>();
+  const layoutOf = async (path: string): Promise<Found | null> => {
     if (read.has(path)) return read.get(path)!;
     const result = await readLayoutOf(path);
     read.set(path, result);
     return result;
   };
-  const readLayoutOf = async (path: string): Promise<{ layout: Layout; master: Master } | null> => {
+  const readLayoutOf = async (path: string): Promise<Found | null> => {
     const rels = await relsOf(path);
     const masterPath = targetOf(rels, "slideMaster", path.slice(0, path.lastIndexOf("/")));
     const master = masterPath ? await masterOf(masterPath) : null;
@@ -160,7 +166,26 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
       } else layouts.set(path, (await side(path, (sc, xml) => (openRoot(sc, "p:sldLayout") ? readLayout(sc, xml, ctx, master, rels, path) : undefined))) ?? null);
     }
     const layout = layouts.get(path);
-    return layout ? { layout, master } : null;
+    return layout ? { layout, master, path, masterPath: masterPath! } : null;
+  };
+
+  /**
+   * A layer of a master or a layout as a slide with the color map `map` shows it: the layer as it was read when that is the map
+   * it was read with, else the layer read again under the map, once for each pair of a part and a map and no more than the deck may have.
+   */
+  const variants = new Map<string, number>();
+  const layerFor = async (layer: number, path: string, theme: Theme, readWith: Record<string, string>, map: Record<string, string>, master: Master, ofLayout: boolean): Promise<number> => {
+    const want = mapKey(map);
+    if (layer < 0 || want === mapKey(readWith)) return layer;
+    const key = `${path}\n${want}`;
+    const had = variants.get(key);
+    if (had !== undefined) return had;
+    if (variants.size >= DECK_MAX_LAYER_VARIANTS) return layer;
+    const rels = await relsOf(path);
+    const again = await side(path, (sc) => (openRoot(sc, ofLayout ? "p:sldLayout" : "p:sldMaster") ? readLayerAgain(sc, ctx, theme, map, rels, path, master.styles, ofLayout ? master.phs : undefined) : undefined));
+    const at = again ?? layer;
+    variants.set(key, at);
+    return at;
   };
 
   const slides: Slide[] = [];
@@ -200,7 +225,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   }
   return { cx, cy, slides, layers, images, cut: spend.cut };
 
-  async function readSlide(xml: string, path: string, rels: Map<string, Rel>, found: { layout: Layout; master: Master } | null, c: LayerCtx): Promise<Slide | null> {
+  async function readSlide(xml: string, path: string, rels: Map<string, Rel>, found: Found | null, c: LayerCtx): Promise<Slide | null> {
     const master = found?.master;
     const theme = master?.theme ?? emptyTheme();
     // The slide may override the layout's color map (`p:clrMapOvr`).
@@ -254,7 +279,11 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     if (bg) slide.bg = bg;
     // What the slide shows of its master and layout: each counted by what its shapes weigh.
     if (found && showMaster) {
-      const wanted = [found.layout.showMaster ? master!.layer : -1, found.layout.layer].filter((i) => i >= 0);
+      // What a slide shows of them goes through its own color map, so a slide whose map is not the one they were read with has them read again.
+      const wanted = [
+        found.layout.showMaster ? await layerFor(master!.layer, found.masterPath, theme, master!.map, map, master!, false) : -1,
+        await layerFor(found.layout.layer, found.path, theme, found.layout.map, map, master!, true),
+      ].filter((i) => i >= 0);
       for (const i of wanted) {
         if (!c.spend.show(layerWeight(layers[i]))) {
           c.spend.cut = true;

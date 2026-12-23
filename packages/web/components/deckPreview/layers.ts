@@ -119,6 +119,26 @@ export function readLayout(sc: Scanner, xml: string, c: LayerCtx, master: Master
   return { phs: env.collect!, layer: keep(c, cs.shapes), bg: cs.bg, bgAgain: cs.bgAgain, showMaster: show !== "0" && show !== "false", map };
 }
 
+/**
+ * The shapes of a master or a layout read again as they look under another color map, which is what a slide that overrides
+ * the map shows of them. Returns the index of the new layer, or -1 when the part has no shapes to draw.
+ */
+export function readLayerAgain(sc: Scanner, c: LayerCtx, theme: Theme, map: Record<string, string>, rels: Map<string, Rel>, part: string, styles: Master["styles"], master?: PhMap): number {
+  const env = envFor(c, theme, map, rels, part, styles);
+  env.master = master;
+  const cs: CSld = { shapes: [] };
+  c.spend.begin(DECK_MAX_LAYER_SHAPES);
+  guarded(c.spend, () =>
+    eachChild(sc, (name) => {
+      if (name === "p:cSld") {
+        readCSld(sc, env, cs);
+        return Walk.Done;
+      }
+    }),
+  );
+  return keep(c, cs.shapes);
+}
+
 /** The relationship of a type of a part, as a path in the zip. */
 export function targetOf(rels: Map<string, Rel>, type: string, dir: string): string | undefined {
   const t = relOfType(rels, type);

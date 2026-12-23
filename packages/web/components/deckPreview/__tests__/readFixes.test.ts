@@ -5,7 +5,8 @@
 import { describe, expect, test } from "bun:test";
 import { parseDeckPreview } from "../parse";
 import type { Cell, Para, Shape } from "../model";
-import { deckOf, grp, layoutOf, para, run, sp, table, tc, title, tr } from "./deckFixture";
+import { deckOf, grp, layoutOf, masterOf, para, run, sp, table, tc, title, tr } from "./deckFixture";
+import { DECK_MAX_LAYER_VARIANTS } from "../limits";
 
 const read = async (shapes: string | string[], extra: Partial<Parameters<typeof deckOf>[0]> = {}) => parseDeckPreview(deckOf({ slides: Array.isArray(shapes) ? shapes : [shapes], ...extra }), "a.pptx");
 const paras = (s: Shape | undefined): Para[] => (s && s.k === "sp" && s.text ? s.text.paras : []);
@@ -64,6 +65,45 @@ describe("a slide's own color map", () => {
     const d = await read(sp({ box: [0, 0, 1000, 1000], txBox: true, paras: para(run("x")) }), { tails: { 0: tail }, presentationExtra: DEFAULT_TEXT });
     expect(d.slides[0].bg).toEqual({ k: "solid", c: "#ffffff" });
     expect(paras(d.slides[0].shapes[0])[0].c).toBe("#ffffff");
+  });
+});
+
+describe("a slide's color map reaches the shapes it shows of its master and its layout", () => {
+  const dark = '<p:clrMapOvr><a:overrideClrMapping bg1="dk1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:clrMapOvr>';
+  const same = "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>";
+  const note = (name: string) => sp({ name, box: [0, 0, 1000, 1000], txBox: true, paras: para(run(name)) });
+  const colorsOf = (d: Awaited<ReturnType<typeof read>>, at: number) => d.slides[at].layers.map((l) => paras(d.layers[l][0])[0].c);
+
+  test("text of the master and the layout is light on a slide whose map turns tx1 to the light color, and stays dark on the others", async () => {
+    const d = await read(["", "", ""], { master: masterOf(note("M")), layout: layoutOf(note("L")), tails: { 0: dark, 1: same }, presentationExtra: DEFAULT_TEXT });
+    expect(colorsOf(d, 0)).toEqual(["#ffffff", "#ffffff"]);
+    expect(colorsOf(d, 1)).toEqual(["#000000", "#000000"]);
+    expect(colorsOf(d, 2)).toEqual(["#000000", "#000000"]);
+  });
+
+  test("a pair of a layer and a map is read once: slides with the same map share the layer, and slides without an override share the first", async () => {
+    const d = await read(["", "", "", ""], { master: masterOf(note("M")), layout: layoutOf(note("L")), tails: { 0: dark, 1: same, 3: dark }, presentationExtra: DEFAULT_TEXT });
+    expect(d.slides[0].layers).toEqual(d.slides[3].layers);
+    expect(d.slides[1].layers).toEqual(d.slides[2].layers);
+    expect(d.slides[0].layers).not.toEqual(d.slides[1].layers);
+    expect(d.layers).toHaveLength(4);
+  });
+
+  test("a deck whose slides each have a map of their own reads the layers again for no more than the variants it may have", async () => {
+    const map = (i: number) => `<p:clrMapOvr><a:overrideClrMapping accent1="accent${(i % 6) + 1}" accent2="accent${(Math.floor(i / 6) % 6) + 1}" accent3="accent${(Math.floor(i / 36) % 6) + 1}"/></p:clrMapOvr>`;
+    const n = 100;
+    const d = await read(Array.from({ length: n }, () => ""), { master: masterOf(note("M")), layout: layoutOf(note("L")), tails: Object.fromEntries(Array.from({ length: n }, (_, i) => [i, map(i)])), presentationExtra: DEFAULT_TEXT });
+    expect(d.slides).toHaveLength(n);
+    expect(d.layers.length).toBeLessThanOrEqual(2 + 2 * DECK_MAX_LAYER_VARIANTS);
+    expect(d.layers.length).toBeGreaterThan(2);
+    expect(d.slides.every((s) => s.layers.length === 2)).toBe(true);
+  });
+
+  test("text with a color nowhere is the slide's tx1 through its own map, not black", async () => {
+    const text = sp({ box: [0, 0, 1000, 1000], txBox: true, paras: para(run("x")) });
+    const d = await read([text, text], { tails: { 0: dark } });
+    expect(paras(d.slides[0].shapes[0])[0].c).toBe("#ffffff");
+    expect(paras(d.slides[1].shapes[0])[0].c).toBe("#000000");
   });
 });
 

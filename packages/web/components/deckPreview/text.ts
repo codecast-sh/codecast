@@ -149,7 +149,8 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
   /** The ticks of layout the text of the runs so far costs, which the units of the shape's text are spent by. */
   let ticks = 0;
   const end: Lvl = {};
-  const colorOf = (c: ColorSpec | undefined) => cssColor(c, pal, undefined) ?? "#000000";
+  // A color the deck does not name is the slide's text color, tx1 through its own color map: black only when the theme has none.
+  const colorOf = (c: ColorSpec | undefined) => cssColor(c, pal, undefined) ?? cssColor({ base: "tx1", ops: [] }, pal, undefined) ?? "#000000";
   let sz = 0;
   let color = "";
   let face: Para["f"] = "sans";
