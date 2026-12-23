@@ -1,7 +1,7 @@
 // Who is calling a live artifact function, and whether they may: shared by
 // liveArtifacts.ts (content) and livePresence.ts (cursors). A leaf: it
 // defines no functions, so both entry modules import it without a cycle.
-import { personNameFor } from "./personNaming";
+import { publicPersonName } from "./personNaming";
 import { ConvexError, v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -22,7 +22,7 @@ export type Caller = {
 export const vCaller = { api_token: v.optional(v.string()), session_id: v.optional(v.string()) };
 
 export function userName(user: any): string {
-  return personNameFor(user, null);
+  return publicPersonName(user) ?? "Someone";
 }
 
 /**

@@ -1,4 +1,4 @@
-import { emailHidden, personNameFor } from "./lib/personNaming";
+import { publicPersonName } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { recordOutsideInput } from "./lib/outsideInput";
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
@@ -1134,14 +1134,14 @@ export async function performSessionSend(
   // attributed by its own session pill. A send from no session into the caller's
   // own (the daemon's checkout sweep) may name its source; across users the
   // person's own name stands, so a caller cannot speak as someone else.
-  const senderName = senderUser?.name || senderUser?.github_username || (emailHidden(senderUser) ? undefined : senderUser?.email?.split("@")[0]) || undefined;
+  const senderName = publicPersonName(senderUser) ?? undefined;
   const fromName = isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {
     content: args.raw
       ? body
       : args.direct
-      ? ((await jointTurnBody(ctx, target._id, senderUser, body)) ?? formatUserMessage(senderName ?? personNameFor(senderUser, null), body))
+      ? ((await jointTurnBody(ctx, target._id, senderUser, body)) ?? formatUserMessage(senderName ?? "a teammate", body))
       : formatSessionMessage(fromShortId, body, { name: fromName, intent: args.intent }),
     image_storage_ids: args.image_storage_ids?.length ? args.image_storage_ids : undefined,
     client_id: args.client_id,
@@ -1476,7 +1476,7 @@ export async function mergeQueuedForUser(
   const [keep, absorb] = [...pair].sort(byQueueOrder) as any[];
   const nameOf = async (m: any) => {
     const u: any = await ctx.db.get(m.from_user_id);
-    return personNameFor(u, null);
+    return publicPersonName(u) ?? "Someone";
   };
   const parts = [
     ...jointPartsOf(keep.content, await nameOf(keep)),

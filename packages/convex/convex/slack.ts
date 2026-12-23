@@ -1,4 +1,4 @@
-import { personNameFor } from "./lib/personNaming";
+import { publicPersonName } from "./lib/personNaming";
 import { mutation, query, internalMutation, internalQuery, action } from "./functions";
 import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
@@ -662,7 +662,7 @@ export const wakeFromSlackEvent = internalMutation({
       thread: args.thread,
       slackUser: args.user,
       name: profile?.name,
-      teammate: linked ? personNameFor(linked, null) : undefined,
+      teammate: linked ? (publicPersonName(linked) ?? String(linked._id)) : undefined,
       text: String(args.text),
     });
     await deliverToAnchor(ctx, anchor._id, wake);

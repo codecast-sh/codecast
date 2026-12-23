@@ -14,7 +14,7 @@
 // One function, called from every write path, so the answer to "who did
 // this" cannot drift between tables.
 
-import { personNameFor } from "./personNaming";
+import { publicPersonName } from "./personNaming";
 import { Doc, Id } from "../_generated/dataModel";
 
 type Ctx = { db: any };
@@ -77,7 +77,7 @@ export async function roleWorkedFor(ctx: Ctx, conversation: any): Promise<Doc<"o
 }
 
 function displayName(user: any): string | undefined {
-  return user ? personNameFor(user, null) : undefined;
+  return publicPersonName(user) ?? undefined;
 }
 
 export async function resolveActor(
