@@ -41,8 +41,7 @@ import {
   wakeMentionedParties,
 } from "./chat";
 import { externalAuthorValidator } from "./lib/externalAuthor";
-import { emailHidden, hiddenAmong, personNamer } from "./lib/personNaming";
-import { publicPersonName } from "./lib/personLabel";
+import { emailHidden, hiddenAmong, personNamer, publicPersonName } from "./lib/personNaming";
 import { chatAttachmentValidator, type ChatAttachment } from "./lib/chatAttachment";
 import { mirrorFiles, recoverLinkedFiles, slackFileLinkLines } from "./lib/slackFiles";
 import { slackApi } from "./lib/slackApi";

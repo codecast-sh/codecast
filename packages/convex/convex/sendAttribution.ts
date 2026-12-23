@@ -2,7 +2,7 @@ import type { Id } from "./_generated/dataModel";
 import { cleanFrameLabel, formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import type { AccessLevel } from "./privacy";
-import { NEUTRAL_TEAMMATE, personNamer, type Namer } from "./lib/personNaming";
+import { NEUTRAL_TEAMMATE, personNamer, publicPersonName, type Namer } from "./lib/personNaming";
 
 /**
  * A direct send may carry a joint turn ("send together"): the sender's words
@@ -85,14 +85,7 @@ export async function composerSendContent(ctx: { db: any }, conversationId: Id<"
 
 type Named = { name?: string | null; email?: string | null; github_username?: string | null } | null | undefined;
 
-/** A person as somebody outside the team sees them, or null when they have
- *  shown no name: a name they chose, then their GitHub username. Never any
- *  part of the address. Same rule as personLabel.publicPersonLabel
- *  (publicViews.noEmail.test.ts keeps the two equal). */
-export function publicPersonName(user: Named): string | null {
-  const name = user?.name?.trim();
-  return (name && !ADDRESS.test(name) ? name : null) || user?.github_username || null;
-}
+export { publicPersonName };
 
 // A name written down as free text (a log entry's author, a transcript wrapper's
 // sender) was the writer's team name at the time, which falls back to the full

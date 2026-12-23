@@ -7,6 +7,10 @@
 // page anybody can open is a gift to whoever harvests them. A leaf module, so
 // any function module can use it without pulling another's graph.
 
+import { publicPersonName } from "./personNaming";
+
+export { publicPersonName };
+
 type PersonRow = {
   name?: string | null;
   email?: string | null;
@@ -14,12 +18,6 @@ type PersonRow = {
   image?: string | null;
   github_avatar_url?: string | null;
 } | null | undefined;
-
-/** The name somebody outside the team sees for a person, or null when they have shown none. */
-export function publicPersonName(u: PersonRow): string | null {
-  const name = u?.name?.trim();
-  return (name && !/[^\s@]+@[^\s@]+/.test(name) ? name : null) || u?.github_username || null;
-}
 
 /** A teammate as somebody outside the team sees them: a chosen name only. */
 export function publicPersonLabel(u: PersonRow): string {
