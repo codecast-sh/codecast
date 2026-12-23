@@ -8,7 +8,7 @@ import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { LINE_SLUG_RE } from "@codecast/shared/contracts/orgProposal";
-import { CHANGE_FLOW_SLUG, publishableFlowSource } from "@codecast/shared/contracts/flowPool";
+import { CHANGE_FLOW_SLUG, publishableFlowSource, sourceRunsAnywhere } from "@codecast/shared/contracts/flowPool";
 import { createDataContext } from "./data";
 import { computeWorkspaceKey, isTeamMember } from "./lib/access";
 import { gateProblems, workflowEdgeValidator, workflowNodeValidator } from "./lib/workflowGraphValidators";
@@ -137,8 +137,10 @@ export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_
   // A library flow changes only on a save (flowVersions.ts).
   if (existing?.runs_from === "library" && !save && !publish) return { id: existing._id, updated: false, held: true };
   const axes = await workflowAxes(ctx, userId, args.source, publish, existing);
-  // Only a library flow belongs to a repository; cleaned here too, whatever the CLI sent.
-  const belongs = library || existing?.runs_from === "library" ? flowRepositoryOf(repository) : null;
+  // Only a library flow belongs to a repository; cleaned here too, whatever the CLI sent. One whose graph runs in any
+  // repository names none, and a save that makes it so clears what an earlier one named.
+  const anywhere = sourceRunsAnywhere(args.source);
+  const belongs = !anywhere && (library || existing?.runs_from === "library") ? flowRepositoryOf(repository) : null;
   if (existing) {
     await ctx.db.patch(existing._id, {
       name: args.name,
@@ -150,7 +152,7 @@ export async function upsertWorkflowFor(ctx: any, userId: Id<"users">, { create_
       model_stylesheet: args.model_stylesheet,
       // A push that does not say where the graph lives leaves what an earlier one said.
       ...(args.origin ? { origin: args.origin } : {}),
-      ...(belongs ? { repository: belongs } : {}),
+      ...(belongs || anywhere ? { repository: belongs ?? undefined } : {}),
       ...(serves !== undefined ? { serves: serves ?? undefined } : {}),
       ...(axes ?? {}),
       ...(library === "switch" && existing.runs_from !== "library" ? { runs_from: "library" as const } : {}),
@@ -474,7 +476,7 @@ export const stampRepositories = internalMutation({
       const row = await ctx.db.get(f.id);
       const repository = flowRepositoryOf(f.repository);
       const before = row?.repository ?? null;
-      const problem = !row || row.slug !== f.slug ? "no such flow" : row.runs_from !== "library" ? "not a library flow" : !repository ? "not a repository" : null;
+      const problem = !row || row.slug !== f.slug ? "no such flow" : row.runs_from !== "library" ? "not a library flow" : !repository ? "not a repository" : sourceRunsAnywhere(row.source) ? "runs in any repository" : null;
       const set = !problem && !before;
       if (set && args.dry === false) await ctx.db.patch(f.id, { repository: repository! });
       out.push({ slug: f.slug, before, after: set ? repository : before, note: problem ?? (!set ? "kept" : args.dry === false ? "set" : "would set") });
@@ -493,6 +495,14 @@ export async function problemSourceOf(ctx: any, task: { _id: Id<"tasks">; source
   return first?.source?.trim().toLowerCase() || null;
 }
 
+/** What a route reads, each once per read-only pass (linePlacement.readOnce): a workspace's live flow that is on, a workspace's flows, a person's flows. */
+export const liveFlowOn = (ctx: any, workspace: string): Promise<any | null> =>
+  readOnce(ctx, `live_flow:${workspace}`, async () => (await ctx.db.query("live_flows").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).collect()).find((f: any) => f.on) ?? null);
+export const workspaceFlows = (ctx: any, workspace: string): Promise<Doc<"workflows">[]> =>
+  readOnce(ctx, `flows_in:${workspace}`, () => ctx.db.query("workflows").withIndex("by_workspace", (q: any) => q.eq("workspace", workspace)).collect());
+export const flowsOf = (ctx: any, userId: Id<"users">): Promise<Doc<"workflows">[]> =>
+  readOnce(ctx, `flows:${userId}`, () => ctx.db.query("workflows").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect());
+
 type RouteTask = { _id: Id<"tasks">; source?: string; workspace?: string; cause?: any };
 
 /**
@@ -502,10 +512,9 @@ type RouteTask = { _id: Id<"tasks">; source?: string; workspace?: string; cause?
  */
 export async function liveFlowRouteOf(ctx: any, task: RouteTask | null | undefined): Promise<FlowRoute<Doc<"workflows">> | null> {
   if (!task?.workspace) return null;
-  const flows: any[] = await ctx.db.query("live_flows").withIndex("by_workspace", (q: any) => q.eq("workspace", task.workspace)).collect();
-  const flow = flows.find((f) => f.on);
+  const flow = await liveFlowOn(ctx, task.workspace);
   if (!flow) return null;
-  const rows: Doc<"workflows">[] = await ctx.db.query("workflows").withIndex("by_workspace", (q: any) => q.eq("workspace", flow.workspace)).collect();
+  const rows = await workspaceFlows(ctx, flow.workspace);
   return flowRouteFor({ flow, spine: await ctx.db.get(flow.workflow_id), rows, source: await problemSourceOf(ctx, task), judge: isJudgeProblem(task.cause) });
 }
 
@@ -524,7 +533,7 @@ export async function lineRouteFor(ctx: any, userId: Id<"users">, task: RouteTas
   if (route) return route.workflow ? { workflow: route.workflow } : { workflow: null, waiting: route.waiting };
   const source = await problemSourceOf(ctx, task);
   if (!source) return { workflow: null };
-  const rows: Doc<"workflows">[] = await readOnce(ctx, `flows:${userId}`, () => ctx.db.query("workflows").withIndex("by_user_id", (q: any) => q.eq("user_id", userId)).collect());
+  const rows = await flowsOf(ctx, userId);
   const serving = rows.filter((w: any) => (w.serves ?? []).includes(source));
   return { workflow: serving.sort((a: any, b: any) => (b.updated_at ?? 0) - (a.updated_at ?? 0))[0] ?? null };
 }

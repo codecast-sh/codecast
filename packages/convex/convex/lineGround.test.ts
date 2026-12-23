@@ -10,7 +10,8 @@ import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { GROUND_FIELDS, GROUND_OUTPUT_SCHEMA, GROUND_PROJECT_FIELD, GROUND_PURPOSE } from "@codecast/shared/contracts/goalsBrief";
 import { HEAD_OF_PEOPLE_HANDLE } from "@codecast/shared/contracts/orgLead";
-import { admissionWait, LINE_RUNS_PER_RUNNER, lineCandidates, lineLoadFor, runnerLoad } from "./orgLine";
+import { admissionWait, lineCandidates } from "./orgLine";
+import { LINE_RUNS_PER_RUNNER, lineLoadFor, runnerLoad } from "./lib/lineLoad";
 import { setBudgetCap } from "./lib/teamBudget";
 import { closesQuiet } from "./liveFlowQuiet";
 

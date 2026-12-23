@@ -2,11 +2,22 @@
 // machines comes first, since that is what someone has to change, then why it needed one of them. On Dec 21 every such
 // refusal opened with the asking Mac's missing sign-in, and full machines, a problem in no project and a lead whose
 // repository nothing named were all read as that one fault (ct-116369).
-import { poolCap, type LinePool, type PoolGap } from "./lib/linePlacement";
+import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
+import { missingAgentOn, poolCap, type LinePool, type PoolGap } from "./lib/linePlacement";
 import { outWords, poolGapWords } from "./lib/poolGap";
-import { rolePool } from "./orgLine";
+import { rolePool } from "./lib/lineLoad";
 
 const runs = (n: number) => `${n} run${n === 1 ? "" : "s"}`;
+
+/** Why a machine is no place for a run it was asked for on, or null when it can take it. `checkout`: the repository the
+ *  run would work in there; one other than the flow's own is no place for it. */
+export function unfitWords(device: any, o: { flow: string; needs: readonly string[]; lineRun: boolean; repository?: string; checkout: string | null; now: number }): string | null {
+  const missing = missingAgentOn(device, o.needs, o.now);
+  if (missing) return `${deviceDisplayName(device)} has no ${agentDisplayName(missing.agent)} sign-in, which ${o.flow} needs (\`${missing.login}\` there)`;
+  if (o.lineRun && device.line_hold) return `${deviceDisplayName(device)} is held from line runs (${device.line_hold.why ?? "an operator's hold"})`;
+  if (o.repository && o.checkout && o.checkout !== o.repository) return `${o.flow} runs in ${o.repository}, and it was asked for from a checkout of ${o.checkout}`;
+  return null;
+}
 
 export async function notStarted(ctx: { db: any }, o: { what: string; task: any; lead: any; needs: readonly string[]; flow: string; repository?: string; unfit: string; now: number }): Promise<string> {
   return `${o.what} did not start: ${await offLine(ctx, o)}. It needs a line machine because ${o.unfit}.`;

@@ -18,12 +18,13 @@ import { lineStartsOn } from "@codecast/shared/contracts/roleAutonomy";
 import { utcDay } from "./lib/orgCaps";
 import { flowAgents, flowRunsAt, readOnlyPass, WORKING_RUN_STATUSES } from "./lib/linePlacement";
 import { barWords, byStartOrder, clearsBar, startValue, type FlowBar } from "./lib/linePriority";
-import { problemSourceOf } from "./workflows";
+import { problemSourceOf, workspaceFlows } from "./workflows";
 import { isJudgeProblem } from "@codecast/shared/contracts/judgeReview";
 import { projectLeadOf } from "@codecast/shared/contracts/orgLead";
 import { flowRepository, flowRouteFor } from "./lib/flowRoute";
 import { graphOfVersion, versionToPin } from "./lib/runGraph";
-import { agentAssignee, claimSlot, freeSlots, fullWords, isReadyCause, lineLoadFor, lineOwnerOf, loadWorking, takeAdmissible, type LineLoad, type LineLoads, type RunPlace } from "./orgLine";
+import { agentAssignee, isReadyCause, lineOwnerOf, takeAdmissible } from "./orgLine";
+import { claimSlot, freeSlots, fullWords, lineLoadFor, loadWorking, type LineLoad, type LineLoads, type RunPlace } from "./lib/lineLoad";
 
 type Ctx = { db: any };
 
@@ -114,7 +115,7 @@ export async function liveFlowCandidates(ctx: Ctx, flow: any, roles: any[], limi
 
 /** The route each problem takes under this flow (lib/flowRoute), its workspace's flows read once. */
 async function routesOf(ctx: Ctx, flow: any) {
-  const rows: any[] = await ctx.db.query("workflows").withIndex("by_workspace", (q: any) => q.eq("workspace", flow.workspace)).collect();
+  const rows: any[] = await workspaceFlows(ctx, flow.workspace);
   const spine = await ctx.db.get(flow.workflow_id);
   const serves = rows.some((r) => r.serves?.length);
   return async (task: any) => flowRouteFor({ flow: { ...flow, on: true }, spine, rows, source: serves ? await problemSourceOf(ctx, task) : null, judge: isJudgeProblem(task.cause) });
