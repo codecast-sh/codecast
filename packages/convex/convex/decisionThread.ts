@@ -22,8 +22,7 @@
 // who may read the decision, never the author. A person whose thread is
 // already unread is not notified again: one notice per batch of news.
 
-import { emailHidden, namerFor } from "./lib/personNaming";
-import { publicPersonName } from "./lib/personLabel";
+import { emailHidden, namerFor, publicPersonName } from "./lib/personNaming";
 import { internalMutation, mutation, query } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
