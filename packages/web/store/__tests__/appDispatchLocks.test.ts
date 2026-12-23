@@ -9,6 +9,7 @@ import { makeAppDispatch } from "../../lib/hostedKick";
 import { applySessionOwnersRead } from "../../hooks/useSyncSessionOwners";
 import { guardClientResolution } from "@codecast/convex/convex/sessionDecisions";
 import { syncDecisionDetails } from "../../hooks/useSyncDecisionDetail";
+import { DECISION_ANSWER_FIELDS } from "../ackSettledLocks";
 import { useInboxStore } from "../inboxStore";
 
 const ME = "u_me";
@@ -222,6 +223,79 @@ describe("every answer against every row the server may hold ends as the server'
       }
     });
   }
+});
+
+// The Ship button on a change card and Apply or Keep on a project's proposal answer the card on the same rail as the
+// decision's own page, under their own action names: what settles is the answer the send planted.
+describe("a decision answered by another action settles the same way", () => {
+  const PROJECT = "j".repeat(32);
+  const rails = {
+    startShip: {
+      options: ["Ship", "Revise", "Drop"].map((label) => ({ label })),
+      press: () => st().startShip({ kind: "task", id: "t".repeat(32) }, "ship-1", D),
+    },
+    resolveExpectationProposal: {
+      options: ["Apply it", "Keep the lines", "Rework it"].map((label) => ({ label })),
+      press: () => st().resolveExpectationProposal(PROJECT, "xp-2", "apply"),
+    },
+  };
+  for (const [action, { options, press }] of Object.entries(rails)) {
+    const card = { options, approval_card: true };
+    const bo = { ...card, status: "answered", answer_index: 1, answer_text: "after the demo", resolved_at: NOW - 30_000, answered_by: { kind: "user", id: BO } };
+    const start = async () => {
+      useInboxStore.setState({
+        sessionDecisions: { [D]: decision(card) },
+        projectExpectations: { [PROJECT]: { _id: PROJECT, current_version: 1, statements: [], proposals: [{ short_id: "xp-2", status: "open", summary: "", changes: 0, base_version: 1, created_at: 1, ops: [], card_id: D }] } },
+      } as any);
+      press();
+      await tick();
+      expect(st().sessionDecisions[D]).toMatchObject({ status: "answered", answer_index: 0 });
+      expect(locks(`sessionDecisions:${D}:`).length).toBeGreaterThan(0);
+      expect(sent(action)).toHaveLength(1);
+    };
+    const endsOnBo = () => {
+      expect(st().sessionDecisions[D]).toMatchObject(bo);
+      expect(locks(`sessionDecisions:${D}:`)).toEqual([]);
+    };
+    test(`${action}, late, the answer on record pushed after the acknowledgement`, async () => {
+      await start();
+      await answer(sent(action)[0], 9);
+      pushDecision(bo);
+      endsOnBo();
+    });
+    test(`${action}, late, the answer on record pushed before the acknowledgement`, async () => {
+      await start();
+      pushDecision(bo);
+      await answer(sent(action)[0], 9);
+      endsOnBo();
+    });
+    test(`${action}, taken: the paint holds until its echo`, async () => {
+      await start();
+      await answer(sent(action)[0], 9);
+      expect(st().sessionDecisions[D]).toMatchObject({ status: "answered", answer_index: 0 });
+      pushDecision({ ...card, status: "answered", answer_index: 0, resolved_at: 777, answered_by: { kind: "user", id: ME } });
+      expect(st().sessionDecisions[D]).toMatchObject({ answer_index: 0, resolved_at: 777 });
+      expect(locks(`sessionDecisions:${D}:`)).toEqual([]);
+    });
+  }
+
+  // A reopen writes the same fields and answers nothing, so an answered row seen in flight is the one it reopens.
+  const byRole = { status: "answered", answer_index: 0, resolved_at: 5, grant_id: "g1", answered_by: { kind: "role", id: "r1" } };
+  test("reopening a role's answer stands over that answer pushed in flight, and the next answer lands", async () => {
+    pushDecision(byRole);
+    st().reopenDecision(D);
+    await tick();
+    pushDecision({ ...byRole, updated_at: 6 });
+    await answer(sent("reopenDecision")[0], 9);
+    expect(st().sessionDecisions[D].status).toBe("pending");
+    expect(st().sessionDecisions[D].answer_index).toBeUndefined();
+    pushDecision({ holder: { kind: "user", id: ME } });
+    expect(st().sessionDecisions[D].status).toBe("pending");
+    expect(st().sessionDecisions[D].answer_index).toBeUndefined();
+    pushDecision({ status: "answered", answer_index: 2, resolved_at: 12, answered_by: { kind: "user", id: BO } });
+    expect(st().sessionDecisions[D]).toMatchObject({ status: "answered", answer_index: 2, resolved_at: 12 });
+    expect(DECISION_ANSWER_FIELDS.flatMap((f) => locks(`sessionDecisions:${D}:${f}`))).toEqual([]);
+  });
 });
 
 describe("a newer local edit made while the first is in flight is not released early", () => {
