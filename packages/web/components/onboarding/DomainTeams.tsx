@@ -2,6 +2,9 @@
 // Teams already on codecast at the person's work domain (convex/teamDiscovery),
 // shown above "Start your team" so a coworker's team is one press away instead
 // of a second team being made beside it. Asking sends the admins a request.
+// An address not yet proven gets the emailed code first, and a domain with no
+// team open to it says so. That line speaks only of teams open to join: a team
+// whose admin has not opened it is never hinted at.
 import { useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
@@ -9,16 +12,29 @@ import type { Id } from "@codecast/convex/convex/_generated/dataModel";
 import { Users } from "lucide-react";
 import { humanizeConvexError } from "@codecast/shared/contracts";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
+import { useInboxStore } from "../../store/inboxStore";
+import { WorkEmailProof } from "../team/WorkEmailProof";
 
-export function DomainTeams() {
+export function DomainTeams({ domain }: { domain: string | null | undefined }) {
   const found = useQueryNoThrow(api.teamDiscovery.teamsForMyDomain, {}).data;
+  const inTeam = useInboxStore((s) => (s.teams ?? []).length > 0);
   const requestToJoin = useMutation(api.teamDiscovery.requestToJoin);
   const [asking, setAsking] = useState<string | null>(null);
   const [asked, setAsked] = useState<Set<string>>(() => new Set());
   const [error, setError] = useState("");
 
   const open = (found?.teams ?? []).filter((t) => t.request !== "declined");
-  if (open.length === 0) return null;
+  if (!found?.needs_proof && open.length === 0) {
+    // Null is the server's "none open to you". Undefined is still loading or
+    // failed, a list of declined asks is not empty, and a person already in a
+    // team was let in: none of those may claim there is no team.
+    if (found !== null || !domain || inTeam) return null;
+    return (
+      <p className="text-sm text-sol-text-dim" data-domain-teams>
+        No team at @{domain} is open to join yet.
+      </p>
+    );
+  }
 
   const ask = (id: Id<"teams">) => {
     setError("");
@@ -31,6 +47,11 @@ export function DomainTeams() {
 
   return (
     <div className="space-y-2" data-domain-teams>
+      {found?.needs_proof && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-sol-border bg-sol-bg-alt/40 px-4 py-3">
+          <WorkEmailProof domain={found.domain} />
+        </div>
+      )}
       {open.map((t) => {
         const pending = t.request === "pending" || asked.has(t._id);
         return (
