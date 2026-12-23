@@ -19,6 +19,8 @@ const NAMES: Array<[string, string, boolean]> = [
   ["other text around it", `Mia from sales ${MIA}`, true],
   ["several addresses", `bob@example.dev, ${MIA}`, true],
   ["an alternate address", `Mia (${ALT})`, true],
+  ["a zero-width character in it", `mia\u200b.cole@example.dev`, true],
+  ["full-width letters", "ｍｉａ.ｃｏｌｅ＠example.dev", true],
   ["a name", "Mia", false],
   ["an address of someone who hides nothing", "other.person@example.dev", false],
   ["an address that ends in hers", `x${MIA}`, true],
@@ -145,6 +147,25 @@ describe("a person who is on no list but the call's own ids", () => {
       expect(await run(false, where)).toEqual(shown);
     });
   }
+});
+
+describe("a teammate's name that is an address she hides", () => {
+  test("a voice assigned to someone whose name is her alternate address reads as the neutral word, in the roster and the line", async () => {
+    for (const hide of [false, true]) {
+      const w: any = await hideWorld(hide);
+      await w.t.run((c: any) => c.db.patch(w.mia, { alternate_emails: [ALT] }));
+      await w.t.run((c: any) => c.db.patch(w.max, { name: ALT }));
+      await w.t.run((c: any) => c.db.patch(w.team, { features: { calls: true, org: true, transcripts: true, line: true } }));
+      const id = await w.t.run(async (c: any) => {
+        const t = await c.db.insert("transcripts", { room_key: "rec:abcdefgh-7008", team_id: w.team, started_by: w.ada, status: "ended", started_at: NOW, ended_at: NOW + 5_000, routes: [], last_seq: 1, rec_shared: true, short_id: "cl-82", participants: [], speakers: [{ key: "spk:0", user_id: w.max, source: "person" }] } as any);
+        await c.db.insert("transcript_segments", { transcript_id: t, seq: 1, speaker_id: "spk:0", speaker_name: "Speaker 1", text: "hello", t0: 0, t1: 1 });
+        return t;
+      });
+      const web: any = await w.as(w.ada).query(api.transcripts.webGetCall, { transcript_id: id });
+      const summary: any = await w.t.query(internal.transcripts.getForSummary, { transcript_id: id });
+      expect([Object.values(web.speaker_names), summary.lines[0].speaker]).toEqual(hide ? [["Teammate"], "Teammate"] : [[ALT], ALT]);
+    }
+  });
 });
 
 describe("the names a call stores", () => {
