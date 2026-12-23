@@ -50,6 +50,29 @@ describe("joinTarget", () => {
     }
   });
 
+  test("verbs that wait for or read one element take its whole selector", () => {
+    expect(target("wait .menu .item --timeout 1500")).toEqual([".menu .item", "--timeout", "1500"]);
+    expect(target("text .menu a")).toEqual([".menu a"]);
+    expect(target("is visible .menu a")).toEqual(["visible", ".menu a"]);
+    for (const what of ["text", "html", "value", "count", "box", "styles"]) {
+      expect(target(`get ${what} .menu a --json`)).toEqual([what, ".menu a", "--json"]);
+    }
+  });
+
+  test("a flag that names a selector or a phrase takes every word of it", () => {
+    expect(target("wait --text Welcome back --timeout 1500")).toEqual(["--text", "Welcome back", "--timeout", "1500"]);
+    expect(target("wait --fn window.count > 3")).toEqual(["--fn", "window.count > 3"]);
+    expect(target("snapshot -s .menu a -i")).toEqual(["-s", ".menu a", "-i"]);
+    expect(target("snapshot -i -s .menu a")).toEqual(["-i", "-s", ".menu a"]);
+    for (const verb of ["text", "read"]) expect(target(`${verb} -s .menu a`)).toEqual(["-s", ".menu a"]);
+  });
+
+  test("waits, reads and gets with no selector to join are left alone", () => {
+    for (const step of ["wait", "wait 1200", "wait --load networkidle", "wait --url **/done --timeout 9", "wait #e4 --state hidden", "text", "text --outline", "text https://a.co b", "get attr .menu href", "get title", "is visible #e4", "snapshot -i"]) {
+      expect(target(step)).toEqual(tokenize(step).slice(1));
+    }
+  });
+
   test("flags, refs and other verbs keep their arguments", () => {
     expect(target("click .menu a --new-tab")).toEqual([".menu a", "--new-tab"]);
     expect(target("click #e4 --new-tab")).toEqual(["#e4", "--new-tab"]);
