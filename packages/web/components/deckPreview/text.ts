@@ -121,7 +121,7 @@ export function readText(sc: Scanner, env: TextEnv, head = false, title?: { plai
       return Walk.Done;
     }
     if (name === "a:p") {
-      if (paras.length >= DECK_MAX_SHAPE_PARAS || env.units.full) {
+      if (paras.length >= DECK_MAX_SHAPE_PARAS) {
         env.spend.cut = true;
         return;
       }

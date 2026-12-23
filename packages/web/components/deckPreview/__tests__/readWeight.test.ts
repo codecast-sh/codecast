@@ -138,9 +138,8 @@ describe("what is left of a cap", () => {
     expect(u.fits(1, 0, 0)).toBe(true);
     u.used = 7;
     expect(u.fits(1, 0, 0)).toBe(false);
-    expect(u.full).toBe(true);
     u.used = 0;
-    expect(u.full).toBe(false);
+    expect(u.fits(1, 0, 0)).toBe(true);
   });
 
   test("the room left for characters is what the cap leaves after the paragraph's frame, its runs and its line breaks, and -1 when not even the run fits", () => {

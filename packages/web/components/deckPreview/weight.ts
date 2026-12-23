@@ -79,10 +79,6 @@ export class Units {
     const free = this.cap - this.used - PARA_UNITS - runs - lines;
     return free < 0 ? -1 : Math.max(0, free * CHARS_PER_UNIT - chars);
   }
-  /** Whether another paragraph, even an empty one with a run, still fits. */
-  get full(): boolean {
-    return !this.fits(1, 0, 0);
-  }
   take(p: Para): void {
     this.used += paraWeight(p);
   }

@@ -79,7 +79,7 @@ describe("the numbers a file writes", () => {
 describe("the edges of the text cap", () => {
   const x = para(run("x"));
 
-  test("a shape's paragraphs stop when the next one cannot fit, rather than go on as empty lines", async () => {
+  test("a shape's paragraphs stop when the next one cannot fit", async () => {
     // A line of one run of one character weighs 5 units: the cap holds 400 of them.
     const d = await read(box({ paras: x.repeat(DECK_MAX_SHAPE_UNITS / 5 + 50) }));
     const got = paras(d.slides[0].shapes[0]);
@@ -88,9 +88,9 @@ describe("the edges of the text cap", () => {
     expect(d.cut).toBe(true);
   });
 
-  test("the runs that do not fit in what is left are dropped, not kept one character short", async () => {
-    const filler = x.repeat(396);
-    const d = await read(box({ paras: filler + para(Array.from({ length: 40 }, (_, i) => run("ab", `sz="${1000 + i * 10}"`)).join("")) }));
+  test("what is not text takes room as well: runs that are not text (equations) past the cap are dropped, and no line is kept past it", async () => {
+    const equation = "<mc:AlternateContent><mc:Choice Requires=\"a14\"/></mc:AlternateContent>";
+    const d = await read(box({ paras: x.repeat(396) + para(equation.repeat(40)) }));
     const got = paras(d.slides[0].shapes[0]);
     const last = got[got.length - 1];
     expect(last.runs.length).toBeGreaterThan(0);
