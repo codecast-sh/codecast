@@ -18,7 +18,7 @@ const MiB = 1024 * 1024;
 // The read through a db that counts index reads and the bytes of every document they return.
 function measured(db: any) {
   const spent = { reads: 0, bytes: 0, byIndex: {} as Record<string, number> };
-  const count = <T>(doc: T): T => { if (doc) spent.bytes += JSON.stringify(doc).length; return doc; };
+  const count = <T>(doc: T): T => { if (doc) spent.bytes += Buffer.byteLength(JSON.stringify(doc)); return doc; };
   const range = (r: any): any => ({
     take: async (n: number) => (await r.take(n)).map(count),
     first: async () => count(await r.first()),
@@ -284,23 +284,35 @@ test("rotation respects queue order after newer sends fill the recent human wind
   expect(rows.filter(row => row.conversation_id === target).map(row => row._id)).toEqual([prompt]);
 });
 
-test("moved rows in every session keep the read inside the byte limit, and the sessions it reaches get theirs", async () => {
-  for (const [size, least] of [[4 * 1024, 50], [32 * 1024, 5]] as const) {
+// Each case is a deep backlog whose plain rows the scans read safely, with a moved row in every session on top.
+for (const { name, row, moved, conversationBytes = 0, least } of [
+  { name: "small moved rows", row: BRIEF, moved: "x".repeat(4 * 1024), least: 50 },
+  { name: "moved rows as large as the rest", row: BRIEF, moved: BRIEF, least: 5 },
+  { name: "three-byte characters", row: "\u6f22".repeat(8_000), moved: "\u6f22".repeat(8_000), least: 50 },
+  { name: "two-byte characters", row: "\u0436".repeat(12_000), moved: "\u0436".repeat(12_000), least: 50 },
+  { name: "large conversation documents", row: "x".repeat(24 * 1024), moved: "x".repeat(24 * 1024), conversationBytes: 6 * 1024, least: 20 },
+]) {
+  test(`moved rows in every session keep the read inside the byte limit: ${name}`, async () => {
     const t = convexTest(schema, modules);
     const user = await owner(t);
-    const moved = await t.run(async (ctx) => {
+    const front = await t.run(async (ctx) => {
+      const session = async (device?: string) => {
+        const id = await conversation(ctx, user, device);
+        if (conversationBytes) await ctx.db.patch(id, { title: "x".repeat(conversationBytes) });
+        return id;
+      };
       const ids = [];
       for (let i = 0; i < 260; i++) {
-        const session = await conversation(ctx, user, "laptop");
-        await queue(ctx, user, session, BRIEF, "laptop");
-        ids.push(session);
+        const id = await session("laptop");
+        await queue(ctx, user, id, row, "laptop");
+        ids.push(id);
       }
-      for (let i = 0; i < 100; i++) await queue(ctx, user, await conversation(ctx, user), BRIEF, UNOWNED_TARGET_DEVICE);
+      for (let i = 0; i < 100; i++) await queue(ctx, user, await session(), row, UNOWNED_TARGET_DEVICE);
       const rows = [];
       for (const id of ids) {
-        const row = await queue(ctx, user, id, "x".repeat(size), "laptop");
-        await ctx.db.patch(row, { queue_at: 0 });
-        rows.push(String(row));
+        const first = await queue(ctx, user, id, moved, "laptop");
+        await ctx.db.patch(first, { queue_at: 0 });
+        rows.push(String(first));
       }
       return rows;
     });
@@ -308,11 +320,11 @@ test("moved rows in every session keep the read inside the byte limit, and the s
       const m = measured(ctx.db);
       return { heads: (await collectDeliverableForOwner(m, user, "laptop")).map(r => String(r._id)), spent: m.spent };
     });
-    expect(spent.bytes).toBeLessThan(16 * MiB);
+    expect(spent.bytes).toBeLessThan(15.75 * MiB);
     expect(spent.reads).toBeLessThan(4096);
-    expect(heads.filter(id => moved.includes(id)).length).toBeGreaterThanOrEqual(least);
-  }
-}, 240_000);
+    expect(heads.filter(id => front.includes(id)).length).toBeGreaterThanOrEqual(least);
+  }, 120_000);
+}
 
 test("a moved message goes first in an unowned session whose reports fill the unowned read", async () => {
   const t = convexTest(schema, modules);
