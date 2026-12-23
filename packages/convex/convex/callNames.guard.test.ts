@@ -24,6 +24,7 @@ const READS: Record<string, { count: number; why: string }> = {
   "lib/slackHuddles.ts": { count: 4, why: "a Slack huddle's member ids, not a call's stored roster" },
   "lib/speechPassSpeakers.ts": { count: 2, why: "the user ids of the voices already named, to look the others up" },
   "lib/speechPipeline.ts": { count: 3, why: "`deps.speakers`, the speaker recognizer, no call field" },
+  "meetingBots.ts": { count: 2, why: "a meeting participant's own display name for the bot's chat line, which insertRoomRow and relayLineToFeeds take through the door" },
   "orgSaid.ts": { count: 1, why: "whether the call has a roster at all (a length)" },
   "priorities.ts": { count: 1, why: "the roster's ids, for whose priorities a call waits on" },
   "priorityCallReads.ts": { count: 2, why: "voice key to user id, and membership by id" },

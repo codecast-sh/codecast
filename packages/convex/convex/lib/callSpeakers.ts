@@ -38,8 +38,6 @@ export type CallNames = {
   line(s: Named): string;
   /** A line's name as it was written (a client resolves a voice's assignment itself). */
   written(s: Named): string;
-  /** Any other name this call holds (a label to be stored or sent). */
-  text(name: string): string;
   /** The call's roster. */
   people(): { id: string; name: string }[];
   /** `transcripts.speakers` as clients read it (wireSpeakers: no by/at, one key order). */
@@ -132,7 +130,6 @@ export async function callNames(ctx: any, t: CallRow, segments: ReadonlyArray<Na
   const text = masked(hidden.addresses);
   const safeRoster: SpeakerRoster = Object.fromEntries((Object.entries(roster) as [string, string][]).map(([id, name]) => [id, text(name)]));
   return {
-    text,
     written: (s) => text(s.speaker_name),
     roster: safeRoster,
     line: (s) => text(speakers.length ? resolveLineSpeaker(s, speakers, roster).name : s.speaker_name),
