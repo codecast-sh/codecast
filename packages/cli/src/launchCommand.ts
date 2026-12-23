@@ -15,7 +15,7 @@ import {
   GROK_EFFORT_LEVELS,
   MUSE_EFFORT_LEVELS,
   ANTIGRAVITY_EFFORT_LEVELS,
-  agyModelTakesEffort,
+  agyEffortForModel,
   PI_EFFORT_LEVELS,
   cloudAgentModel,
   findModelOption,
@@ -177,10 +177,12 @@ export function getPermissionFlags(agentType: AgentClientId, config?: Config | n
     // A managed agy pane is driven from the web, and nothing watches its pane
     // for permission prompts, so it launches with every tool request
     // auto-approved (--dangerously-skip-permissions; agy --help). A --mode or
-    // the flag itself pinned in agent_args.antigravity wins, and a "default"
-    // mode opts back into agy's own prompts (the codex/muse/cursor rule).
+    // the flag itself pinned in agent_args.antigravity wins; "auto" runs agy's
+    // sandboxed auto mode (--mode auto), and "default" omits the flag so agy's
+    // own settings.json agentMode applies.
     const existing = getAgentArgs(config, "antigravity") || "";
     if (/(?:^|\s)(?:--dangerously-skip-permissions|--mode)\b/.test(existing)) return null;
+    if (modes?.antigravity === "auto") return "--mode auto";
     if (modes?.antigravity === "default") return null;
     return "--dangerously-skip-permissions";
   } else if (agentType === "gemini") {
@@ -268,6 +270,8 @@ export interface LaunchArgsInput {
   requestedEffort?: string;
   /** The pre-assigned claude session id (claude only), if any. */
   assignedClaudeSessionId?: string | null;
+  /** Saved `model` label from ~/.gemini/antigravity-cli/settings.json when launching antigravity without --model. */
+  antigravitySettingsModel?: string;
   /** config.agent_permission_modes?.codex is set — suppresses the bypass notice. */
   hasCodexPermissionMode?: boolean;
 }
@@ -351,7 +355,7 @@ export function buildLaunchArgs(input: LaunchArgsInput): LaunchArgsResult {
  *  TUI launch and print mode. */
 export function appendModelEffortFlags(
   args: string[],
-  input: { agentType: AgentClientId; modelAlias?: string; requestedEffort?: string },
+  input: { agentType: AgentClientId; modelAlias?: string; requestedEffort?: string; antigravitySettingsModel?: string },
 ): void {
   const { agentType } = input;
   // A cloud choice runs on the provider's machines (cloudAgents/), never as a local flag.
@@ -399,13 +403,14 @@ export function appendModelEffortFlags(
     }
   } else if (agentType === "antigravity") {
     // agy takes the base model id and the effort apart (`--model gemini-4-neon
-    // --effort low` ran as gemini-4-neon-low, agy 1.5.14).
-    // The Claude and GPT-OSS rows refuse --effort, which fails the launch,
-    // so the effort rides only a Gemini model (agyModelTakesEffort).
+    // --effort low` ran as gemini-4-neon-low, verified on agy 1.6.3).
+    // agy validates --effort strictly per model: Orchestrator and legacy rows
+    // refuse --effort, and Carbon/Claude 5.5 cap at `high` (hard-erroring on
+    // `xhigh`), so agyEffortForModel omits or clamps unsupported levels. When
+    // no --model is passed, agy validates against settings.json's saved model.
     if (modelAlias) args.push("--model", modelAlias);
-    if (input.requestedEffort && (ANTIGRAVITY_EFFORT_LEVELS as readonly string[]).includes(input.requestedEffort) && agyModelTakesEffort(modelAlias)) {
-      args.push("--effort", input.requestedEffort);
-    }
+    const effort = agyEffortForModel(modelAlias, input.requestedEffort, input.antigravitySettingsModel);
+    if (effort) args.push("--effort", effort);
   }
 }
 

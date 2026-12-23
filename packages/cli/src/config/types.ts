@@ -18,10 +18,10 @@
 import type { AgentClientId, CloudSessionSyncField, HeartbeatTeamPolicy, VaultInfo } from "@codecast/shared/contracts";
 import { policyRefusal } from "./managedPolicy.js";
 
-/** How aggressively a client skips approval prompts. Codex is the only client
- *  with a distinct `full_auto`; the others use `default`/`bypass`, but the union
- *  is shared so the map can be keyed openly by client id. */
-export type AgentPermissionMode = "default" | "full_auto" | "bypass";
+/** How aggressively a client skips approval prompts. Codex has `full_auto` and
+ *  Antigravity has `auto` (--mode auto); the others use `default`/`bypass`, and
+ *  the union is shared so the map can be keyed openly by client id. */
+export type AgentPermissionMode = "default" | "full_auto" | "auto" | "bypass";
 
 /** Per-client permission mode overrides, keyed by client id so an Nth client is a
  *  map entry rather than a new named field. */
