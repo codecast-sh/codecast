@@ -7513,7 +7513,7 @@ program
             // A worker reports to its lead and a run log to its run page:
             // only the inbox's own cards are listed. A named id is listed
             // whatever it is.
-            ...(ids.length === 0 ? { inbox_cards: true } : {}),
+            ...(ids.length === 0 ? { inbox_cards: true, ...(showAll ? { show_all: true } : {}) } : {}),
           }),
         });
         const feed = await response.json();
@@ -7723,7 +7723,7 @@ program
     } else {
       const projectPath = options.global ? undefined : getRealCwd();
       stateClient.onUpdate("conversations:feedForCLI" as any,
-        { api_token: config.auth_token, project_path: projectPath, team_id: teamId, member_name: options.member, mine_only: options.mine || undefined, state: options.state, label: options.label, limit, ...(options.global ? { all_teams: true } : {}), ...(ids.length === 0 ? { inbox_cards: true } : {}) },
+        { api_token: config.auth_token, project_path: projectPath, team_id: teamId, member_name: options.member, mine_only: options.mine || undefined, state: options.state, label: options.label, limit, ...(options.global ? { all_teams: true } : {}), ...(ids.length === 0 ? { inbox_cards: true, ...(showAll ? { show_all: true } : {}) } : {}) },
         (feed: any) => { if (feed && !feed.error) onSessions(feedToSessions(feed).sessions); });
     }
     await new Promise(() => {}); // stay alive; WebSocket pushes drive all output
