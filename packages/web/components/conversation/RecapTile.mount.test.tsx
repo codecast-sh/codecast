@@ -20,6 +20,7 @@ const React = await import("react");
 const { create } = await import("zustand");
 const store = create<any>((set) => ({
   clientState: { ui: {} },
+  teams: [{ _id: "t1", features: { session_recap: true } }],
   updateClientUI: (partial: Record<string, unknown>) => set((s: any) => ({ clientState: { ...s.clientState, ui: { ...s.clientState.ui, ...partial } } })),
 }));
 mock.module("../../store/inboxStore", () => ({ ...realInboxStore, useInboxStore: store }));
@@ -69,7 +70,7 @@ const ui = () => store.getState().clientState.ui;
 
 beforeEach(async () => {
   if (root) await React.act(async () => root.unmount());
-  store.setState({ clientState: { ui: {} } });
+  store.setState({ clientState: { ui: {} }, teams: [{ _id: "t1", features: { session_recap: true } }] });
   recap = { status: "ready", mode: "messages", bullets, point: 1 };
   setWorld({});
   recapAsked.length = 0;
@@ -78,6 +79,13 @@ beforeEach(async () => {
 });
 
 describe("when the tile is due", () => {
+  test("when the session_recap feature is off, draws nothing and asks for nothing even if forced on", async () => {
+    store.setState({ teams: [{ _id: "t1", features: {} }], clientState: { ui: { recap_mode: "always", recap_sessions: { c1: "always" } } } });
+    await show(visit(34));
+    expect(container().querySelector("[data-recap-tile]")).toBeNull();
+    expect(recapAsked).toEqual([]);
+  });
+
   test("a session under the person's N draws nothing and asks for nothing", async () => {
     await show(visit(9));
     expect(container().querySelector("[data-recap-tile]")).toBeNull();
