@@ -308,6 +308,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["originator.ts:nameOf", name(1)],
   ["pageState.ts:pageWatchers", read(1, "agent_tasks rows")],
   ["passkeys.ts:storePasskey", server(2, "the notice goes to the person's own address")],
+  ["pendingMessages.ts:performSessionSend", server(1, "the sender's own name for the line stored in the session: the part before the @ is read only for a sender who hides nothing")],
   ["planLog.ts:telemetry", row(1, "a plan task row")],
   ["plans.ts:get", read(1, "the plan row spread, its author is projected the way webGet does it")],
   ["plans.ts:webGet", split(read(1, "a task row spread into the plan's task list"), read(1, "the plan row spread, its author is already projected to name and image"))],

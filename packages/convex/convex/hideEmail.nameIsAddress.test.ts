@@ -1,5 +1,5 @@
-// #602 round 2: sign-in fills a person's display name with their address for some accounts. A name that is an address
-// is no name in text that is stored or sent to others, so none of them carries it once the person hides it.
+// #602 round 6: sign-in fills a person's display name with their address for some accounts. Turning the setting on
+// replaces it (lib/personNaming.settleName), so the text that is stored or sent to others never carries it.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api } from "./_generated/api";
 import { recordExternalEvent } from "./externalEvents";
@@ -10,14 +10,15 @@ setDefaultTimeout(60_000);
 const MARKER = /mia\.cole/i;
 
 async function world(github?: string) {
-  const w = await hideWorld(true);
+  const w = await hideWorld(false);
   await w.t.run((ctx: any) => ctx.db.patch(w.mia, { name: MIA, ...(github ? { github_username: github } : {}) }));
+  await w.as(w.mia).mutation(api.users.updatePrivacySettings, { hide_email: true });
   return w;
 }
 
-describe("a person who hides her address and whose name is the address", () => {
-  test("signs a task comment by the GitHub login, or the fallback, never by the address", async () => {
-    for (const [github, expected] of [[undefined, "unknown"], ["miac", "miac"]] as const) {
+describe("a person whose name is her address when she turns the setting on", () => {
+  test("signs a task comment by the GitHub login, or the neutral word, never by the address", async () => {
+    for (const [github, expected] of [[undefined, "Teammate"], ["miac", "miac"]] as const) {
       const w = await world(github);
       const task = await w.t.run((ctx: any) => ctx.db.insert("tasks", { team_id: w.team, workspace: `team:${w.team}`, user_id: w.mia, creator_user_id: w.mia, title: "T", short_id: "ct-1", task_type: "task", priority: "medium", source: "human", status: "open", created_at: 1, updated_at: 1 }));
       await w.as(w.mia).mutation(api.tasks.webAddComment, { short_id: "ct-1", text: "hello" });
@@ -27,8 +28,8 @@ describe("a person who hides her address and whose name is the address", () => {
     }
   });
 
-  test("is the actor of an external event by her GitHub login, or by none, never by the address", async () => {
-    for (const [github, expected] of [[undefined, undefined], ["miac", "miac"]] as const) {
+  test("is the actor of an external event by her GitHub login, or the neutral word, never by the address", async () => {
+    for (const [github, expected] of [[undefined, "Teammate"], ["miac", "miac"]] as const) {
       const w = await world(github);
       await w.t.run((ctx: any) => recordExternalEvent(ctx, { team_id: w.team, source: "codecast", kind: "note", actor_user_id: w.mia, dedupe_key: "k1", title: "t" } as any));
       const rows = await w.t.run((ctx: any) => ctx.db.query("external_events").collect());

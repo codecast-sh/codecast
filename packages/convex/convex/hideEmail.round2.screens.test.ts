@@ -5,7 +5,7 @@ import { readProposal } from "./orgProposals";
 import { reportsToFor, reportsToOf } from "./lib/reportsTo";
 import { teammateName } from "./lib/callRecordingRuns";
 import { namerFor } from "./lib/personNaming";
-import { calledByTeammate, hideWorld } from "./hideEmail.testkit";
+import { calledByTeammate, hideWorld, MIA } from "./hideEmail.testkit";
 import { sweepWorld } from "./hideEmail.sweep.testkit";
 
 setDefaultTimeout(60_000);
@@ -48,14 +48,14 @@ for (const hide of [true, false]) describe(`a nameless teammate who ${hide ? "hi
       return { told: (told as any)?.name, screen: ((await reportsToFor(ctx, told, namerFor(ctx, w.max))) as any)?.name };
     });
     expect(seen.screen).toBe(expected);
-    expect(seen.told).toBe("Teammate");
+    expect(seen.told).toBe(hide ? "Teammate" : MIA); // a name stored for nobody in particular: as before for a person who hides nothing
   });
 
   test("is named to a teammate who reads who pressed Record or shared a picture", async () => {
     const w = await hideWorld(hide);
     const names = await w.t.run(async (ctx: any) => ({ forReader: await teammateName(ctx, w.mia, w.max), forNobody: await teammateName(ctx, w.mia) }));
     expect(names.forReader).toBe(expected);
-    expect(names.forNobody).toBe("Teammate");
+    expect(names.forNobody).toBe(hide ? "Teammate" : MIA);
   });
 
   test("is named to a teammate who reads a proposal's author", async () => {

@@ -70,7 +70,7 @@ import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
-import { publicPersonName } from "./lib/personNaming";
+import { publicPersonName, refusesName, settleName } from "./lib/personNaming";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
@@ -236,6 +236,10 @@ export const updateProfile = mutation({
       throw new Error("Not authenticated");
     }
     const updateData: any = {};
+    // While a person hides their address their name never spells one of theirs (lib/personNaming.settleName).
+    if (args.name !== undefined && refusesName((await ctx.db.get(userId)) as any, args.name)) {
+      throw new Error("While your email is hidden, your name cannot be your address or the part before its @");
+    }
     if (args.name !== undefined) updateData.name = args.name;
     if (args.bio !== undefined) updateData.bio = args.bio;
     if (args.title !== undefined) updateData.title = args.title;
@@ -312,6 +316,7 @@ export const addAlternateEmail = mutation({
       throw new Error("Another account already signs in with that address");
     }
     await ctx.db.patch(userId, { alternate_emails: [...mine, email] });
+    await settleName(ctx, userId);
     return { ok: true as const, email, added: true };
   },
 });
@@ -1360,6 +1365,8 @@ export const updatePrivacySettings = mutation({
       updateData.encryption_master_key = args.encryption_master_key;
     }
     await ctx.db.patch(userId, updateData);
+    // Turning hiding on replaces a name that spells an address; the answer carries the name now stored.
+    return { name: await settleName(ctx, userId) };
   },
 });
 
@@ -1526,7 +1533,9 @@ export const claimUsername = mutation({
     if (existing && existing._id.toString() !== me.toString()) {
       throw new Error("That username is taken");
     }
+    if (refusesName((await ctx.db.get(me)) as any, username)) throw new Error("While your email is hidden, your handle cannot be your address or the part before its @");
     await ctx.db.patch(me, { username });
+    await settleName(ctx, me);
     return { username };
   },
 });

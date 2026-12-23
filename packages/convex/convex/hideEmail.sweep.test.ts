@@ -1,7 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { MUTATIONS_LEFT_OUT, storedMarkers, sweepMutations, sweepQueries, sweepWorld } from "./hideEmail.sweep.testkit";
-import { KNOWN_LEAKS, KNOWN_NAME_LEAKS, KNOWN_STORED } from "./hideEmail.sweep.known.testkit";
-import { MIA } from "./hideEmail.testkit";
+import { KNOWN_LEAKS, KNOWN_STORED } from "./hideEmail.sweep.known.testkit";
 
 setDefaultTimeout(240_000);
 
@@ -40,6 +39,23 @@ test("a co-owner of her session is not given her address either", async () => {
   expect(unknown.map((k) => `${k} -> ${r.leaks.get(k)}`)).toEqual([]);
 });
 
+test("a name that is her address is replaced when she turns the setting on, and no answer returns it", async () => {
+  const sw = await sweepWorld({ viaSetting: true });
+  expect(await sw.w.t.run(async (ctx: any) => (await ctx.db.get(sw.w.mia)).name ?? null)).toBe("Teammate");
+  const r = await sweepQueries(sw);
+  expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);
+});
+
+test("the push outbox is reached, and nothing a recipient with a push token is sent holds her address", async () => {
+  const sw = await sweepWorld({ viaSetting: true });
+  const r = await sweepMutations(sw);
+  const outbox = await sw.w.t.run(async (ctx: any) => (await ctx.db.query("push_outbox").collect()).length);
+  expect(outbox).toBeGreaterThanOrEqual(1);
+  const stored = (await storedMarkers(sw)).filter((s) => ![...OWN_ADDRESS_STORED, ...DRAWER_STORED].some((rx) => rx.test(s)));
+  expect(stored.filter((s) => /^push_outbox\./.test(s))).toEqual([]);
+  expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);
+});
+
 // Her shared login in each state it can be in when a teammate reads: her address, the part before the @ and the profile
 // name a machine makes of it (`pool-mia.cole`) are in nothing a teammate asks for, with the share alive, taken back,
 // or its copy gone from his machine, and with a command's answer, a pinned session and a recorded decision naming it.
@@ -61,8 +77,8 @@ const OWN_ADDRESS_STORED = [/^work_email_codes\.email=/, /^JOB .*deliverWorkEmai
 // pinned to. The sync log hides the pin from everyone but the session's person, and the lists name the copy by her name.
 const DRAWER_STORED = [/^daemon_commands\.args=/, /^devices\.cc_login_flow\.email=/, /^conversations\.cc_account=/, /^sync_actions\.patch\.cc_account=/, /^sync_actions\.patch\.cc_account_model_pin\./];
 
-test("no public mutation stores her address as a name or hands it to a teammate, when her name is her address", async () => {
-  const sw = await sweepWorld({ nameIsAddress: true });
+test("no public mutation stores her address as a name or hands it to a teammate, when her name was her address", async () => {
+  const sw = await sweepWorld({ viaSetting: true });
   const r = await sweepMutations(sw);
   const stored = (await storedMarkers(sw)).filter((s) => ![...OWN_ADDRESS_STORED, ...DRAWER_STORED].some((rx) => rx.test(s)));
   expect(stored).toEqual([]);

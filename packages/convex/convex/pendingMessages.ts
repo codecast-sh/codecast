@@ -1,4 +1,4 @@
-import { personNameFor, plainNameOf } from "./lib/personNaming";
+import { emailHidden, personNameFor } from "./lib/personNaming";
 import { isClosedSession } from "@codecast/shared/contracts";
 import { recordOutsideInput } from "./lib/outsideInput";
 import { UNCONFIRMED_DELIVERY_REASON, isReservedDevice } from "@codecast/shared/contracts";
@@ -1134,7 +1134,7 @@ export async function performSessionSend(
   // attributed by its own session pill. A send from no session into the caller's
   // own (the daemon's checkout sweep) may name its source; across users the
   // person's own name stands, so a caller cannot speak as someone else.
-  const senderName = plainNameOf(senderUser); // never an address: this text is stored in the session
+  const senderName = senderUser?.name || senderUser?.github_username || (emailHidden(senderUser) ? undefined : senderUser?.email?.split("@")[0]) || undefined;
   const fromName = isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {

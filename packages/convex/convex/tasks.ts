@@ -1,4 +1,4 @@
-import { namerFor, personNamer, plainNameOf } from "./lib/personNaming";
+import { namerFor, personNamer } from "./lib/personNaming";
 import { v, type ObjectType, type Validator } from "convex/values";
 import { predictionPatch } from "./predictions";
 import { paginationOptsValidator } from "convex/server";
@@ -595,7 +595,7 @@ async function announceAssignment(
   if (!o.assignee) return;
   const role = await roleAssigneeOf(ctx, o.assignee);
   if (role) {
-    const by = o.actorName || plainNameOf(await ctx.db.get(o.actorUserId), "Someone");
+    const by = o.actorName || (await ctx.db.get(o.actorUserId))?.name || "Someone";
     await tellRole(ctx, role._id, {
       content: `${by} assigned you ${o.task.short_id} "${(o.task.title ?? "").slice(0, 80)}"${o.note?.trim() ? `. ${o.note.trim()}` : ""}`,
       client_id: `assigned:${o.task._id}:${role._id}`,
@@ -1628,7 +1628,7 @@ async function assigneeInfoFor(ctx: any, assignees: (string | undefined)[]): Pro
       continue;
     }
     const user = /^[a-z0-9]{32}$/.test(id) ? await ctx.db.get(id as any).catch(() => null) as any : null;
-    if (user && plainNameOf(user)) out[id] = { name: plainNameOf(user)!, github_username: user.github_username, image: user.image || user.github_avatar_url }; // a name that is an address is no name
+    if (user?.name || user?.github_username) out[id] = { name: user.name || user.github_username, github_username: user.github_username, image: user.image || user.github_avatar_url };
   }
   return out;
 }
@@ -3930,7 +3930,7 @@ export async function updateTaskAs(ctx: MutationCtx, userId: Id<"users">, args: 
   await patchTask(ctx, task, updates);
   await schedulePushKeptTask(ctx, task, updates);
   if (args.duplicate_of === "") await afterDuplicateCleared(ctx, userId, task, nextStatus ?? task.status);
-  if (hold) await noteMovedPastHold(ctx, task, hold, nextStatus ?? task.status, plainNameOf(await ctx.db.get(userId), "unknown")!, userId);
+  if (hold) await noteMovedPastHold(ctx, task, hold, nextStatus ?? task.status, (await ctx.db.get(userId))?.name || "unknown", userId);
   if (cascadeIds.length > 0) await cascadeClose(ctx, cascadeIds, nextStatus!, userId, task);
   await rollUpParentStart(ctx, { ...task, parent_id: "parent_id" in updates ? updates.parent_id : task.parent_id }, nextStatus);
   if (parentChanged) {
@@ -3965,7 +3965,7 @@ export const webAddComment = mutation({
     const user = await ctx.db.get(userId);
 
     const commentId = await insertTaskComment(ctx, task._id, {
-      author: plainNameOf(user, "unknown")!,
+      author: user?.name || "unknown",
       text: args.text,
       comment_type: args.comment_type || "note",
       image_storage_ids: args.image_storage_ids,
@@ -4553,7 +4553,7 @@ export const incrementRetryCount = mutation({
 
       const user = await ctx.db.get(auth.userId);
       await insertTaskComment(ctx, task._id, {
-        author: plainNameOf(user, "system")!,
+        author: user?.name || "system",
         text: `Retry count (${newRetryCount}) exceeded max retries (${maxRetries}). Task automatically blocked.`,
         comment_type: "blocker",
       });
@@ -4593,7 +4593,7 @@ export const updateExecutionStatus = mutation({
     if (args.execution_comment) {
       const user = await ctx.db.get(auth.userId);
       await insertTaskComment(ctx, task._id, {
-        author: plainNameOf(user, "unknown")!,
+        author: user?.name || "unknown",
         text: args.execution_comment,
         comment_type: "progress",
       });
@@ -4726,7 +4726,7 @@ export const scheduleRetry = mutation({
 
     const user = await ctx.db.get(auth.userId);
     await insertTaskComment(ctx, task._id, {
-      author: plainNameOf(user, "system")!,
+      author: user?.name || "system",
       text: `Scheduled for retry (attempt ${newAttemptCount})`,
       comment_type: "progress",
     });

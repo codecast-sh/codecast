@@ -29,12 +29,11 @@ export const MUTATION_VIEWERS: Viewer[] = ["hider", "teammate"];
  *  with the copy still there, the share gone and the copy removed, or the share alive and the copy gone. */
 export type PoolState = "shared" | "unshared" | "removed" | "copyGone";
 
-export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; pool?: PoolState } = {}) {
+export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaSetting?: boolean; pool?: PoolState } = {}) {
   const pool = opts.pool ?? "shared";
   const w = await hideWorld(opts.hide !== false);
-  // Sign-in fills the display name with the address for some accounts: it is no name for anyone who may not read the address.
-  if (opts.nameIsAddress) await w.t.run((ctx: any) => ctx.db.patch(w.mia, { name: MIA }));
-  // The way a name that is the address reaches a person who hides it: her name is the address, and she turns the setting on.
+  // Sign-in fills the display name with the address for some accounts: she turns the setting on through the real mutation,
+  // which replaces a name that is her address (lib/personNaming.settleName).
   if (opts.viaSetting) {
     await w.t.run((ctx: any) => ctx.db.patch(w.mia, { name: MIA, hide_email: undefined }));
     await w.as(w.mia).mutation(api.users.updatePrivacySettings, { hide_email: true });
