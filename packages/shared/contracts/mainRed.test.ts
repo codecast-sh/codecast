@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { CiFailure } from "./ciFailures";
 import {
-  aggregateJobs, aggregateJobsByTiming, culpritOf, fixedBy, greenAfter, jobGone, jobKey, lastGreenFor, mainRedBrief, mainRedSince, parseWorkflowJobs, placeRed, workflowJobFor,
+  aggregateJobs, aggregateJobsByTiming, culpritOf, fixedBy, greenAfter, jobGone, jobKey, lastGreenFor, mainRedBrief, mainRedSince, neverStarted, parseWorkflowJobs, placeRed, workflowJobFor,
   type JudgedRun, type MainRedPayload,
 } from "./mainRed";
 
@@ -154,6 +154,19 @@ describe("aggregate jobs", () => {
     // lint fails at 1m; test-electron waits for a macOS runner, starts at 10m and fails; test-cli runs until 20m.
     const all = [timed("lint", 0, 60_000), timed("test-electron", 600_000, 1_800_000), timed("test-cli", 0, 1_200_000)];
     expect([...aggregateJobsByTiming([timed("lint", 0, 60_000), timed("test-electron", 600_000, 1_800_000)], all)]).toEqual([]);
+  });
+});
+
+describe("neverStarted", () => {
+  test("a job GitHub gave no runner ran nothing; one that got a runner ran, and a record without the fields counts as run", () => {
+    // How the jobs API reported codecast's macOS lane on 2026-12-14 (runner_id 0), and a queued job's null.
+    expect(neverStarted({ runner_id: 0, steps: [] })).toBe(true);
+    expect(neverStarted({ runner_id: null, steps: [] })).toBe(true);
+    // A job that hit its timeout-minutes had a runner and ran steps.
+    expect(neverStarted({ runner_id: 1000043072, steps: [{ name: "Set up job" }] })).toBe(false);
+    expect(neverStarted({ runner_id: 0, steps: [{ name: "Set up job" }] })).toBe(false);
+    expect(neverStarted({})).toBe(false);
+    expect(neverStarted({ runner_id: 0 })).toBe(false);
   });
 });
 
