@@ -38,13 +38,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
 import { defaultConfigDir } from "../config/configDir.js";
-import { isRunCodecastDir } from "./codecastDir.js";
 
 // A unix socket path is capped at ~104 bytes, and tmux adds `tmux-<uid>/default`
 // under TMUX_TMPDIR. macOS's os.tmpdir() is already a 50-character
 // /var/folders/… path, so a temp dir there overflows the cap and every spawn
-// fails with "File name too long". A caller's config dir can hold the socket,
-// but the run's config dir is cleared between files in a parallel worker.
+// fails with "File name too long". Prefer the codecast dir, which is short on
+// any machine, and fall back to /tmp when a long $HOME would overflow it too.
 //
 // One server per process, named by pid alone. `bun test --parallel` reuses each
 // worker for many files and evaluates this preload again for every file, with a
@@ -54,9 +53,8 @@ function begin(): { dir: string; socket: string } {
   const run = `run-${process.pid}`;
   const tail = path.join(run, `tmux-${process.getuid?.() ?? 0}`, "default");
   const codecastDir = defaultConfigDir();
-  const candidates = ["/tmp/codecast-test-tmux"];
-  if (!isRunCodecastDir(codecastDir)) candidates.unshift(path.join(codecastDir, "test-tmux"));
-  const base = candidates.find((candidate) => path.join(candidate, tail).length < 100);
+  const base = [path.join(codecastDir, "test-tmux"), "/tmp/codecast-test-tmux"]
+    .find((candidate) => path.join(candidate, tail).length < 100);
   if (!base) throw new Error("no directory short enough to hold a private tmux socket");
 
   const dir = path.join(base, run);

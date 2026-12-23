@@ -238,12 +238,12 @@ describe('the classifier replay', () => {
 });
 
 describe('the definition the judges read', () => {
-  test("is the pass's: a result of 2 to 10 days, done once its done condition holds, never a weeks-long initiative or milestones", () => {
+  test("is the pass's: a result of 2 to 10 days, done by its critical tasks, never a weeks-long initiative or milestones", () => {
     for (const words of ['worth presenting to their team', 'Most take 2 to 10 days', 'one level only']) {
       expect(PRIORITY_DEFINITION).toContain(words);
       expect(PRIORITY_PASS_SYSTEM).toContain(words);
     }
-    expect(PRIORITY_DEFINITION).toContain('done once its done condition holds');
+    expect(PRIORITY_DEFINITION).toContain('critical tasks (urgent or high)');
     expect(PRIORITY_DEFINITION).not.toMatch(/strategic initiative|over weeks|milestones? on/);
   });
 });

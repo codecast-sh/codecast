@@ -6842,9 +6842,9 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   setCloudSessionMode: (val: boolean) => void;
   // While cloud mode is on, the isolated toggle drives THIS flag instead of
   // isolatedWorktreeMode: off = the session runs in the host's main checkout
-  // (cloud_workspace "shared"), on (default) = its own worktree there. Reset
-  // whenever cloud mode is toggled either way, so isolated is the default on
-  // entering cloud mode and leaving it clears the choice; never persisted.
+  // (cloud_workspace "shared", the default), on = its own worktree there.
+  // A change of mode resets to the existing checkout; repeated mirrors of
+  // the same mode preserve the person's choice. Never persisted.
   cloudSharedCheckout: boolean;
   setCloudSharedCheckout: (val: boolean) => void;
   // The "start from" pick (clientUI.cloud_start_from, read through
@@ -10848,7 +10848,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   currentConversation: {},
   isolatedWorktreeMode: false,
   cloudSessionMode: false,
-  cloudSharedCheckout: false,
+  cloudSharedCheckout: true,
 
   palette: { open: false, targets: [], targetType: null, initialMode: 'root' },
 
@@ -14335,10 +14335,10 @@ const inboxStoreConfig = (set: any, get: any) => ({
   }),
 
   setCloudSessionMode: action(function (this: Draft, val: boolean) {
+    if (this.cloudSessionMode === val) return;
     this.cloudSessionMode = val;
-    // Entering cloud mode starts isolated; leaving it drops the choice. The
-    // isolated flag itself is never touched from here.
-    this.cloudSharedCheckout = false;
+    // A machine change never opts the person into a worktree.
+    this.cloudSharedCheckout = true;
   }),
 
   setCloudSharedCheckout: action(function (this: Draft, val: boolean) {

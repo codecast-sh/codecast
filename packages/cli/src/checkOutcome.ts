@@ -152,7 +152,7 @@ function hintFor(kind: FailureKind | "phantom" | "global-tsc", projects: string[
     case "no-node":
       return `${installNodeWords()}, or put the folder holding node on the PATH codecast's daemon runs with, then run \`cast check ${names}\`: tsc runs on node, and this machine has none where a watcher looks`;
     case "no-bun":
-      return `install bun 1.4.4 or newer (\`bun upgrade\`), or point CAST_CHECK_BUN at one, then run \`cast check ${names}\`: this tree sets checker = "bun" in .codecast/check.toml`;
+      return `install bun 1.5.0 or newer (\`bun upgrade\`), or point CAST_CHECK_BUN at one, then run \`cast check ${names}\`: cast check uses bun by default`;
     case "died":
       return `run \`cast check ${names}\` again to start a new watcher${one && detail.log ? `; if it dies again, read ${detail.log}` : ""}`;
     case "stuck":
