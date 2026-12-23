@@ -95,6 +95,27 @@ describe("launch", () => {
       expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: "", permFlags: null, defaultFlags: null, requestedEffort: "xhigh" }).binaryArgs)
         .toEqual(["--effort", "high", "-p", "hi"]);
       expect(buildNonClaudeResumeCommand("antigravity", id, { effort: "xhigh" })).toContain("--effort high");
+
+      // A --model pinned in configuredArgs or defaultFlags wins over settings.json (--model x and --model=x).
+      for (const orchFlag of ["--model gemini-pro-orchestrator", "--model=gemini-pro-orchestrator"]) {
+        expect(buildLaunchArgs({ agentType: "antigravity", configuredArgs: "", permFlags: null, defaultFlags: orchFlag, requestedEffort: "high" }).binaryArgs)
+          .toEqual(orchFlag.split(" "));
+        expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: orchFlag, permFlags: null, defaultFlags: null, requestedEffort: "high" }).binaryArgs)
+          .toEqual([...orchFlag.split(" "), "-p", "hi"]);
+        expect(buildNonClaudeResumeCommand("antigravity", id, { args: orchFlag, effort: "high" }))
+          .toBe(`agy --conversation ${id} ${orchFlag}`);
+      }
+      // Last --model wins: defaultFlags overriding configuredArgs, and Neon pinned with Carbon saved keeps xhigh.
+      expect(buildLaunchArgs({ agentType: "antigravity", configuredArgs: "--model gemini-4-neon", permFlags: null, defaultFlags: "--model gemini-pro-orchestrator", requestedEffort: "high" }).binaryArgs)
+        .toEqual(["--model", "gemini-4-neon", "--model", "gemini-pro-orchestrator"]);
+      for (const neonFlag of ["--model gemini-4-neon", "--model=gemini-4-neon"]) {
+        expect(buildLaunchArgs({ agentType: "antigravity", configuredArgs: neonFlag, permFlags: null, defaultFlags: null, requestedEffort: "xhigh" }).binaryArgs)
+          .toEqual([...neonFlag.split(" "), "--effort", "xhigh"]);
+        expect(buildPrintArgs({ agentType: "antigravity", prompt: "hi", configuredArgs: neonFlag, permFlags: null, defaultFlags: null, requestedEffort: "xhigh" }).binaryArgs)
+          .toEqual([...neonFlag.split(" "), "--effort", "xhigh", "-p", "hi"]);
+        expect(buildNonClaudeResumeCommand("antigravity", id, { args: neonFlag, effort: "xhigh" }))
+          .toBe(`agy --conversation ${id} ${neonFlag} --effort xhigh`);
+      }
     } finally {
       process.env.HOME = prevHome;
       fs.rmSync(tmpHome, { recursive: true, force: true });
