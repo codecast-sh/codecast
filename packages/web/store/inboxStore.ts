@@ -9986,7 +9986,8 @@ function retireAckedLockInDraft(draft: any, key: string, restore = true): void {
  *  server writes nothing for a dropped one, so nothing is pushed after it. */
 function lateAnswerDropped(draft: any, id: string, sent: unknown): boolean {
   const row = draft.sessionDecisions?.[id];
-  if (!row) return false;
+  // A reopen (it writes `pending`) answers nothing: the answer seen is the one it takes back.
+  if (!row || sent === "pending") return false;
   const held = draft.pending[`sessionDecisions:${id}:status`] as any;
   const status = held?.type === "field" ? (held.seen?.length ? seenValue(held.seen[held.seen.length - 1]) : undefined) : row.status;
   if (status !== "answered" && status !== "dismissed" && status !== "withdrawn") return false;
