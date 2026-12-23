@@ -453,8 +453,10 @@ function applyViewport(size: PageSize, c: Ctx): string | null {
   return null;
 }
 
-/** After an `open`: the site it landed on may have another zoom than the one
- *  the viewport was fitted on. A courtesy, like the one above. */
+/** After anything that may have loaded a page, and before a screenshot: the
+ *  site the tab is on now may have another zoom than the one the viewport was
+ *  fitted on. A courtesy, like the one above; a session that never asked for a
+ *  size pays nothing. */
 function refitViewport(c: Ctx): void {
   let size: string;
   try {
@@ -935,7 +937,6 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
       await new Promise((r) => setTimeout(r, run.stallRetryDelayMs ?? STALL_RETRY_DELAY_MS));
       res = await runEngine(call.args, { ...o, narrate: engineStepLabel(verb, call.args) });
     }
-    if (res.status === 0 && call.args[0] === "open") refitViewport(o);
     // A snapshot is the one output we rewrite: names that repeat get their
     // ordinal so the agent can say which one it means, and the ref table is
     // remembered so a stale ref can be recovered by it (refMemory.ts).
@@ -972,7 +973,10 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
   if (mutating) settle(o);
   // Keystrokes into a field never navigate; only a page load or a mutating
   // step (which already paid for settle) pays for the probe.
-  const challenge = LOADS_A_PAGE.has(verb) || (mutating && NAVIGATING_VERBS.has(verb)) ? await checkChallenge(verb, o, verbStarted) : null;
+  const loaded = mayLoadAPage(verb, mutating);
+  const challenge = loaded ? await checkChallenge(verb, o, verbStarted) : null;
+  // Before the automatic screenshot, so the picture shows the asked size.
+  if (loaded) refitViewport(o);
   if (mutating) {
     const file = await maybeAutoShot(engineAutoShotSource(o), shot);
     if (file) console.log(inlineImageMarker(file));
@@ -1003,6 +1007,11 @@ function redactHarNote(rest: string[], stdout: string): string {
  *  navigating verbs (a click, a submit) are probed only when they did load
  *  one. */
 const LOADS_A_PAGE = new Set(["open", "goto", "reload", "back", "forward"]);
+
+/** Whether the page after this verb may be another one than before it. Pure. */
+export function mayLoadAPage(verb: string, mutating: boolean): boolean {
+  return LOADS_A_PAGE.has(verb) || (mutating && NAVIGATING_VERBS.has(verb));
+}
 
 /**
  * After a verb that navigated, look for a bot challenge or block page
@@ -1467,6 +1476,8 @@ async function takeShot(o: ShotOptions, c: Ctx, deps: PublishDeps): Promise<stri
   // clips the capture to that element — one region readable at full size,
   // no post-hoc cropping.
   const target = o.selector ? [engineRef(quoteAttrValues(o.selector))] : [];
+  // A redirect or a script can have moved the page since the last verb.
+  refitViewport(c);
   const res = await runEngine(["screenshot", ...target, out, ...extra], { ...c, narrate: "taking a screenshot" });
   if (res.status !== 0) {
     die(castVoice((res.stderr || res.stdout).trim().split("\n")[0] || "the screenshot failed"));
