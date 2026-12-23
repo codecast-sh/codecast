@@ -291,6 +291,22 @@ fails its station, routes only on an edge that asks about the outcome, and
 otherwise returns the task to open with a comment. Two implement cycles, then the task goes
 to `in_review` blocked with a decision to the person (L4, failure gates).
 
+A hand's row can read `done` with its process dead, so a hand that is down has
+answered only if it pinned its outcome, handed off or recorded its verdict
+(`asleepHand.ts handFinished`). Any other is woken once in its own conversation.
+One that has not come back 20 minutes after the wake landed is stopped, and its
+station fails on the same edge as above once its machine reports the process
+gone, so what that edge starts never works beside it. A hand asleep, still
+starting, or on a machine that has not taken the wake is waited for. A resumed
+run that starts a station again holds to the same proof.
+
+Every stop is recorded on the session with who made it (`conversations.stop_record`,
+`convex/lib/stopRecord.ts`). A hand somebody stopped before it answered sets
+`<station>.stopped_by` to their name and routes only on an edge whose condition
+names `stopped_by` (`drive -> told [condition="drive.stopped_by"]`). An edge
+that asks only about the outcome does not take it, nor does `retry_target`:
+without one the run ends there, saying who.
+
 ## L12. The merge step
 
 Since 2026-10-07 the shipped line has no merge node: with no ship command its

@@ -14,6 +14,8 @@ import { leadStillInClose, standsApartFromLead, stillHolds } from "@codecast/sha
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { scheduleSessionWaiters } from "./lib/workerSettleTrigger";
 import { killRetires } from "./lib/prioritySessionRow";
+import { recordStop, type StoppedBy } from "./lib/stopRecord";
+import { stoppedByValidator } from "./stopRecordSchema";
 import { rideLeadStash } from "./lib/stashRide";
 
 // ---------------------------------------------------------------------------
@@ -333,7 +335,7 @@ export async function applyHideTransition(
   ctx: { db: any },
   doc: any,
   patch: { inbox_dismissed_at?: any; inbox_stashed_at?: any },
-  opts?: { cascade?: boolean; forceKill?: boolean; close?: boolean; cause?: string; cascadeVictim?: boolean },
+  opts?: { cascade?: boolean; forceKill?: boolean; close?: boolean; cause?: string; cascadeVictim?: boolean; by?: StoppedBy },
 ): Promise<{
   action: "reap" | "kill" | "none";
   canceledSchedules: number;
@@ -373,6 +375,7 @@ export async function applyHideTransition(
     // and strands the client's copy of the session (2026-10-01).
     teardownEnqueued = await enqueueKillSessionCommand(ctx, doc, Date.now(), `${opts?.cause ?? "hide"}:reap`);
     await leaveStartQueue(ctx, doc);
+    if (doc && patch.inbox_dismissed_at) await ctx.db.patch(doc._id, { stop_record: recordStop(doc, { at: patch.inbox_dismissed_at, cause: opts?.cause ?? "hide", by: opts?.by }) });
     await subagentEnded(ctx, doc, "killed");
   } else if (action === "kill") {
     // false = an unexecuted kill_session for this conversation is ALREADY on the
@@ -404,6 +407,7 @@ export async function applyHideTransition(
       if (!doc?.inbox_killed_at) killPatch.inbox_killed_at = Date.now();
       if (!doc?.persistent) killPatch.status = "completed";
     }
+    if (doc) killPatch.stop_record = recordStop(doc, { at: killPatch.inbox_closed_at ?? killPatch.inbox_killed_at ?? doc.inbox_killed_at, cause: opts?.cause ?? "hide", by: opts?.by, already: !opts?.close && !!doc.inbox_killed_at });
     if (Object.keys(killPatch).length > 0) await ctx.db.patch(doc._id, killPatch);
     // A killed parent owns no child any more: they are released to their people.
     // The root kill does it; a child the cascade took down only when it has
@@ -452,7 +456,7 @@ export async function applyHideTransition(
   // per-child transition call opts out to stay single-level.
   let cascaded = 0;
   if (opts?.cascade !== false && (patch.inbox_dismissed_at || patch.inbox_stashed_at)) {
-    cascaded = await cascadeHideToNestedChildren(ctx, doc, patch, { forceKill: action === "kill" && opts?.forceKill, close: opts?.close, cause: opts?.cause });
+    cascaded = await cascadeHideToNestedChildren(ctx, doc, patch, { forceKill: action === "kill" && opts?.forceKill, close: opts?.close, cause: opts?.cause, by: opts?.by });
   }
   return { action, canceledSchedules, canceledMessages, cascaded, teardownEnqueued };
 }
@@ -490,7 +494,7 @@ export async function cascadeHideToNestedChildren(
   lead: any,
   patch: { inbox_dismissed_at?: number; inbox_stashed_at?: number },
   // `spare`: children this kill leaves running (killConversation).
-  opts?: { forceKill?: boolean; close?: boolean; cause?: string; spare?: ReadonlySet<string> },
+  opts?: { forceKill?: boolean; close?: boolean; cause?: string; by?: StoppedBy; spare?: ReadonlySet<string> },
 ): Promise<number> {
   const field = patch.inbox_dismissed_at ? ("inbox_dismissed_at" as const) : ("inbox_stashed_at" as const);
   const stamp = patch[field];
@@ -552,7 +556,7 @@ async function hideNestedChildren(
   field: "inbox_dismissed_at" | "inbox_stashed_at",
   stamp: number,
   childIds: string[],
-  opts?: { forceKill?: boolean; close?: boolean; cause?: string },
+  opts?: { forceKill?: boolean; close?: boolean; cause?: string; by?: StoppedBy },
   // Children a close leaves up, to adopt if they still hold something. Each
   // check reads its child's facts, so they share the batch with the teardowns.
   standingIds: string[] = [],
@@ -578,7 +582,7 @@ async function hideNestedChildren(
     if (alreadyHidden && !opts?.forceKill) continue;
     const childPatch = { [field]: alreadyHidden ? child[field] : stamp };
     if (!alreadyHidden) await ctx.db.patch(child._id, childPatch);
-    await applyHideTransition(ctx, child, childPatch, { cascade: false, cascadeVictim: true, forceKill: opts?.forceKill, close: opts?.close, cause: `cascade<-${opts?.cause ?? "hide"}` });
+    await applyHideTransition(ctx, child, childPatch, { cascade: false, cascadeVictim: true, forceKill: opts?.forceKill, close: opts?.close, cause: `cascade<-${opts?.cause ?? "hide"}`, by: opts?.by });
   }
   let standNow = standingIds.slice(0, Math.max(0, budget - now.length));
   let standRest = standingIds.slice(standNow.length);
@@ -594,7 +598,7 @@ async function hideNestedChildren(
   const rest = childIds.slice(now.length);
   if (rest.length || standRest.length) {
     await ctx.scheduler.runAfter(0, internal.cleanup.continueCascadeHide, {
-      lead_id: leadId, field, stamp, child_ids: rest, force_kill: opts?.forceKill, close: opts?.close, cause: opts?.cause,
+      lead_id: leadId, field, stamp, child_ids: rest, force_kill: opts?.forceKill, close: opts?.close, cause: opts?.cause, by: opts?.by,
       ...(standRest.length ? { standing_ids: standRest } : {}),
     });
   }
@@ -610,13 +614,14 @@ export const continueCascadeHide = internalMutation({
     force_kill: v.optional(v.boolean()),
     close: v.optional(v.boolean()),
     cause: v.optional(v.string()),
+    by: v.optional(stoppedByValidator),
   },
-  handler: async (ctx, { lead_id, field, stamp, child_ids, standing_ids, force_kill, close, cause }) => {
+  handler: async (ctx, { lead_id, field, stamp, child_ids, standing_ids, force_kill, close, cause, by }) => {
     const lead = await ctx.db.get(lead_id);
     if (!lead || !(lead as any)[field]) return;
     if (cause) noteWriteCause(ctx, cause);
     // Adoptions belong to this close only (hideNestedChildren checks the lead).
-    await hideNestedChildren(ctx, lead_id, field, stamp, child_ids, { forceKill: force_kill, close, cause }, standing_ids ?? []);
+    await hideNestedChildren(ctx, lead_id, field, stamp, child_ids, { forceKill: force_kill, close, cause, by }, standing_ids ?? []);
   },
 });
 
