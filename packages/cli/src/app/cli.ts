@@ -238,7 +238,7 @@ async function withPage<T>(target: AppTarget, fn: (at: Attached) => Promise<T>):
 
 async function navigate(at: Attached, url: string): Promise<void> {
   await at.conn.send("Page.enable", {}, at.sessionId, 5000);
-  await at.conn.send("Page.navigate", { url }, at.sessionId, 10_000);
+  await at.conn.send("Page.navigate", { url }, at.sessionId);
   await at.conn.waitFor((ev) => ev.method === "Page.loadEventFired" && ev.sessionId === at.sessionId, 20_000).catch(() => {});
 }
 
@@ -716,7 +716,7 @@ async function appWindows(target: AppTarget): Promise<{ conn: CdpClient; pages: 
 async function parkAll(conn: CdpClient, pages: { sessionId: string }[], url: string): Promise<void> {
   for (const p of pages) {
     await conn.send("Page.enable", {}, p.sessionId, 5000).catch(() => {});
-    await conn.send("Page.navigate", { url }, p.sessionId, 10_000).catch(() => {});
+    await conn.send("Page.navigate", { url }, p.sessionId).catch(() => {});
   }
   // Let each document settle on the blank page before touching storage.
   await new Promise((r) => setTimeout(r, 1200));
@@ -791,7 +791,7 @@ async function asUser(who: string | undefined, o: TargetOpts & { restore?: boole
     // Main window to the app; the others back to where they were.
     for (let i = 0; i < pages.length; i++) {
       const url = i === main ? landing : pages[i].url;
-      await conn.send("Page.navigate", { url }, pages[i].sessionId, 10_000).catch(() => {});
+      await conn.send("Page.navigate", { url }, pages[i].sessionId).catch(() => {});
     }
   } finally {
     conn.close();

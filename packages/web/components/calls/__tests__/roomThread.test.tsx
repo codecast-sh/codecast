@@ -463,6 +463,27 @@ test("a recording renders every passage open, whatever the page's stored density
   await r.unmount();
 });
 
+test("an ended huddle with no lines says it has no transcript, and never that nobody spoke or that it was short", async () => {
+  useInboxStore.setState({ currentUser: { _id: "u-me" }, liveRooms: [] } as any);
+  const thread = (segments: unknown[]) => (
+    <RoomThread
+      roomKey="dm:u-me:u-ada"
+      call={call({ status: "ended", ended_at: START + 2 * 3_600_000, summary_status: "skipped", segments })}
+      rows={[]}
+      liveTranscriptId={null}
+      surface="page"
+      seated={false}
+    />
+  );
+  const r = await render(thread([]));
+  expect(r.container.textContent).toContain("No transcript.");
+  expect(r.container.textContent).not.toMatch(/Nothing was said|Too short/);
+  await act(() => root(r).render(thread([seg(0, "Ada", "ship it", 0)])));
+  expect(r.container.textContent).toContain("Too short to summarize.");
+  expect(r.container.textContent).not.toContain("No transcript.");
+  await r.unmount();
+});
+
 test("a folded passage shows its preview and opens on click", async () => {
   useInboxStore.setState({ currentUser: { _id: "u-me" }, liveRooms: [] } as any);
   // Two passages split by a long silence; the call has ENDED so neither is
@@ -626,6 +647,12 @@ test("the header's Add offers the call's Scribe first while it is absent, from a
   scribeLive = undefined;
 });
 
+test.each([[undefined, "No transcript."], ["pending", "Transcribing the recording."], ["failed", "The recording could not be transcribed."]])("an ended call whose recording is %p says: %s", async (transcribe_status, words) => {
+  const r = await render(<RoomThread roomKey={ROOM} call={call({ status: "ended", segments: [], summary: null, transcribe_status, transcribe_error: "Why." })} rows={[]} liveTranscriptId={null} surface="page" />);
+  expect([...r.container.querySelectorAll(".rt-note")].map((n) => n.textContent)).toEqual([words]);
+  await r.unmount();
+});
+
 test("the pinned listening line stays while no words have arrived, whatever was typed earlier", async () => {
   useInboxStore.setState({
     currentUser: { _id: "u-me" },
@@ -645,7 +672,7 @@ test("the pinned listening line stays while no words have arrived, whatever was 
   // list no height; the switch beside it already says the room is live, so
   // it is short, with the long form on the title.
   const line = r.container.querySelector<HTMLElement>(".rt-head .rt-head-right .rt-listening")!;
-  expect(line.textContent).toBe("Nothing said yet");
+  expect(line.textContent).toBe("No transcript yet");
   expect(line.getAttribute("title")).toBe("Listening. Words show up here.");
   expect(r.container.querySelector(".rt-note")).toBeNull();
   expect(r.container.querySelector(".rt-line")?.textContent).toContain("hello room");

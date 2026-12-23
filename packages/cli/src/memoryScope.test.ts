@@ -2,8 +2,9 @@ import { expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { osUserName } from "./agentEnv.js";
 import { execFileSync, spawn } from "./proc.js";
 import * as scopes from "./memoryScope.js";
 import { ciPlaces, memoryLimits, killedProcess, scopePane, spawnScoped, type Limits } from "./memoryScope.js";
@@ -250,8 +251,8 @@ real("Local CI records the memory failure in the station output", () => isolated
 linux("placement needs a user manager that outlives the last login", () => {
   const dir = mkdtempSync(join(tmpdir(), "linger-"));
   try {
-    if (existsSync(runtime + "/bus")) expect(scopes.managerProblem(dir)).toContain("loginctl enable-linger " + userInfo().username);
-    writeFileSync(join(dir, userInfo().username), "");
+    if (existsSync(runtime + "/bus")) expect(scopes.managerProblem(dir)).toContain("loginctl enable-linger " + osUserName());
+    writeFileSync(join(dir, osUserName()), "");
     expect(scopes.managerProblem(dir)).toBe(existsSync(runtime + "/bus") ? undefined : "This user has no systemd manager.");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

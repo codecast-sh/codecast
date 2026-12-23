@@ -11,6 +11,7 @@
 import { internal } from "../_generated/api";
 import { SCRIBE_INLINE_MAX_BYTES, SCRIBE_MAX_MS, scribeTranscribe } from "./scribe";
 import { embedWindows, vectorsOf, WORKER_MAX_MS } from "./speechWorker";
+import { parseTrackLevels, recorderVoiceKey, type TrackLevels } from "./trackLevels";
 import { budgetWindows, cleanWindows, CLUSTER_SECONDS, matchVoices, VOICE_ENGINE } from "./voiceMatch";
 import type { VendorGate } from "./vendorGuard";
 import type { Id } from "../_generated/dataModel";
@@ -112,19 +113,23 @@ export function linesToSegments(lines: SpeakerLine[]): PassSegment[] {
   });
 }
 
-/** One `speakers` entry per voice the segments use, a suggestion where the
- *  engine made one for a real candidate. */
+/** One `speakers` entry per voice the segments use: the recorder's own
+ *  voice where the input log named it, else a suggestion where the engine
+ *  made one for a real candidate. */
 export function passSpeakers(
   segments: PassSegment[],
   suggestions: Record<string, { user_id: Id<"users">; score: number }>,
   candidates: SpeakerCandidate[],
-): Array<{ key: string; user_id?: Id<"users">; source: "voice"; score?: number }> {
+  recorder: { key: string; user_id: Id<"users"> } | null = null,
+): Array<{ key: string; user_id?: Id<"users">; source: "voice" | "track"; score?: number }> {
   const allowed = new Set(candidates.map((c) => String(c.user_id)));
   const keys = [...new Set(segments.map((s) => s.speaker_id))].sort(
     (a, b) => (speakerIndex(a) ?? 0) - (speakerIndex(b) ?? 0),
   );
   return keys.map((key) => {
-    const s = suggestions[key];
+    if (recorder?.key === key) return { key, user_id: recorder.user_id, source: "track" as const };
+    // The input named the recorder's voice; a voice match naming them for another voice is wrong.
+    const s = recorder && String(suggestions[key]?.user_id) === String(recorder.user_id) ? undefined : suggestions[key];
     return s && allowed.has(String(s.user_id)) ? { key, user_id: s.user_id, source: "voice" as const, score: s.score } : { key, source: "voice" as const };
   });
 }
@@ -174,13 +179,29 @@ export async function runSpeechPipeline(
       ? await deps.speakers.speakers({ audioUrl, words, turns: heard.turns, candidates, timeoutMs: Math.min(WORKER_MAX_MS, left()) })
       : { turns: heard.turns ?? [], suggestions: {} };
   const segments = linesToSegments(wordsToLines(words, named.turns, { activity: named.activity }));
+  // The recorder's own voice, when the desktop recorder logged its two inputs.
+  const levels = row.started_by ? await readTrackLevels(ctx, row.track_levels_storage_id) : null;
+  const recorderKey = recorderVoiceKey(segments.map((s) => ({ key: s.speaker_id, start: s.t0 / 1000, end: s.t1 / 1000 })), levels);
+  const recorder = recorderKey ? { key: recorderKey, user_id: row.started_by as Id<"users"> } : null;
   await ctx.runMutation(internal.transcripts.writeSpeechPass, {
     transcript_id: transcript._id,
     segments,
-    speakers: passSpeakers(segments, named.suggestions, candidates),
+    speakers: passSpeakers(segments, named.suggestions, candidates, recorder),
   });
   await ctx.runMutation(internal.transcripts.finishRecordingTranscript, { transcript_id: transcript._id, ok: true });
   return true;
+}
+
+/** The recorder's input log, or null when there is none or it does not parse
+ *  (the pass then goes on without it). */
+async function readTrackLevels(ctx: SpeechPipelineCtx, id: Id<"_storage"> | null | undefined): Promise<TrackLevels | null> {
+  if (!id) return null;
+  try {
+    const blob = await ctx.storage.get(id);
+    return blob ? parseTrackLevels(JSON.parse(await blob.text())) : null;
+  } catch {
+    return null;
+  }
 }
 
 // ── Engine C ───────────────────────────────────────────────────────────────

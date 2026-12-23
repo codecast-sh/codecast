@@ -181,6 +181,10 @@ describe("every state in the vocabulary", () => {
     expect(joining.card).toMatchObject({ kind: "live", roomKey: DM_ANN, joining: true, end: true });
     const up = deriveFaceRow(input({ call: call(DM_ANN), occupancy: seated }), joining);
     expect(up.card).toMatchObject({ kind: "live", joining: false });
+    const slow = deriveFaceRow(input({ call: call(DM_ANN, { phase: "connecting", stalled: true }), occupancy: seated }), null);
+    expect(slow.card).toMatchObject({ kind: "live", joining: true, stalled: true });
+    const failed = deriveFaceRow(input({ call: call(DM_ANN, { phase: "error", error: "Could not reach the huddle" }), occupancy: seated }), null);
+    expect(failed.card).toMatchObject({ kind: "live", failed: "Could not reach the huddle" });
   });
 
   test("an ordinary huddle (no walkie) in a channel room: seated faces are live with me", () => {

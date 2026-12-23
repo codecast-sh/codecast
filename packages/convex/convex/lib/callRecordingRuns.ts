@@ -23,6 +23,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import {
+  isRecRoomKey,
   CALL_RECORDING_STATUSES,
   callParticipantKind,
   isRecordingActive,
@@ -546,9 +547,12 @@ export function wasInCall(
 export async function mayPublishCall(
   ctx: any,
   userId: Id<"users">,
-  call: Pick<Doc<"transcripts">, "participants" | "recorded_people" | "started_by" | "team_id">,
+  call: Pick<Doc<"transcripts">, "room_key" | "participants" | "recorded_people" | "started_by" | "team_id">,
 ): Promise<boolean> {
-  return wasInCall(String(userId), call) || (await isTeamAdmin(ctx, userId, call.team_id));
+  // A desktop recording's recorded_people are the teammates it identified (its
+  // huddle, a voice match). They may read it (sd-7532), not publish it.
+  const mine = isRecRoomKey(call.room_key) ? String(call.started_by) === String(userId) : wasInCall(String(userId), call);
+  return mine || (await isTeamAdmin(ctx, userId, call.team_id));
 }
 
 /** Whether the call's team was deleted (and may yet be restored). Every

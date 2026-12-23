@@ -12,10 +12,11 @@ import { channelBuzzLineFor } from "../../lib/calls/channelBuzzNames";
 import { GuestPreview, canPickSpeaker } from "../../lib/calls/guestRoom";
 import { rememberCamera, rememberDeviceCheck, rememberMic } from "../../lib/calls/joinPrefs";
 import { switchDevice } from "../../lib/calls/callManager";
-import { canStartPrivate, startsPrivate, closeHuddleStart, declineAnswer, runHuddleStart, type HuddleStartRequest } from "../../lib/calls/huddleStart";
+import { canStartPrivate, startsPrivate, closeHuddleStart, declineAnswer, joinsLiveRoom, runHuddleStart, type HuddleStartRequest } from "../../lib/calls/huddleStart";
 import { useInboxStore } from "../../store/inboxStore";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { usePreview } from "../../hooks/useGuestPreview";
+import { useT } from "../../hooks/useI18n";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
 import { Button } from "../ui/button";
 import { SelectBox } from "../ui/select-box";
@@ -43,6 +44,8 @@ export default function HuddleStartDialog({ req }: { req: HuddleStartRequest }) 
   const [isPrivate, setPrivate] = useState(() => startsPrivate(req));
   const [skipNext, setSkipNext] = useState(false);
   const answering = !!req.answer;
+  // The room went live while the dialog was open: the press is a join.
+  const joining = useInboxStore((s) => joinsLiveRoom(req, s));
   const go = () => {
     preview?.dispose();
     if (skipNext) rememberDeviceCheck(false);
@@ -87,7 +90,7 @@ export default function HuddleStartDialog({ req }: { req: HuddleStartRequest }) 
             )}
             <Button variant="violet" size="sm" autoFocus onClick={go}>
               <Headphones />
-              {answering ? "Join" : "Start"}
+              {answering || joining ? "Join" : "Start"}
             </Button>
           </div>
         </div>
@@ -98,6 +101,8 @@ export default function HuddleStartDialog({ req }: { req: HuddleStartRequest }) 
 
 // Who the start reaches, as a line of facts: the room, then who hears it.
 export function Heading({ req, isPrivate, setPrivate }: { req: HuddleStartRequest; isPrivate: boolean; setPrivate: (on: boolean) => void }) {
+  const t = useT();
+  const live = useInboxStore((s) => joinsLiveRoom(req, s));
   const names = useInboxStore((s) =>
     (req.toUserIds ?? [])
       .map((id) => teamMembersOf(s).find((m: any) => String(m?._id) === id))
@@ -121,8 +126,10 @@ export function Heading({ req, isPrivate, setPrivate }: { req: HuddleStartReques
       </div>
     );
   }
-  const big = !!req.ringChannel && !!req.channelBuzz && buzzRecipients(req.channelBuzz, viewerId).length >= CHANNEL_HUDDLE_WARNING_SIZE;
-  const reach = req.ringChannel
+  const big = !live && !!req.ringChannel && !!req.channelBuzz && buzzRecipients(req.channelBuzz, viewerId).length >= CHANNEL_HUDDLE_WARNING_SIZE;
+  const reach = live
+    ? t("A huddle is live here")
+    : req.ringChannel
     ? (buzzLine ?? "Buzzes everyone in the channel")
     : names
       ? `Rings ${names}`
@@ -132,8 +139,8 @@ export function Heading({ req, isPrivate, setPrivate }: { req: HuddleStartReques
   return (
     <div className="px-4 pb-3 pt-4 pr-10">
       <div className="flex items-center justify-between gap-3">
-        <DialogTitle className="text-[15px] font-medium">Start a huddle</DialogTitle>
-        {canStartPrivate(req) && (
+        <DialogTitle className="text-[15px] font-medium">{live ? t("Join the huddle") : "Start a huddle"}</DialogTitle>
+        {!live && canStartPrivate(req) && (
           <SegmentedToggle size="sm" value={isPrivate ? "private" : "team"} onChange={(k) => setPrivate(k === "private")} items={SHARING} />
         )}
       </div>

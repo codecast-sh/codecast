@@ -27,7 +27,7 @@ import { userMayRead } from "./sessionDecisions";
 import { canReadStack } from "./decisionStacks";
 import { canViewTask } from "./agentTasks";
 import { canReadRun } from "./workflow_runs";
-import { CALL_LINK_REFUSED_WORDS, isRecRoomKey } from "@codecast/shared/contracts";
+import { CALL_LINK_REFUSED_WORDS, isRecRoomKey, RECORDING_LINK_REFUSED_WORDS } from "@codecast/shared/contracts";
 import { publicPersonLabel } from "./lib/personLabel";
 import { publicTaskComments } from "./lib/commentAuthors";
 import { lineSpeakerNames } from "./lib/callSpeakers";
@@ -94,7 +94,7 @@ const SHARE_KINDS = {
       if (!(await canReadCall(ctx, u, row))) return false;
       if (!token || token === row.share_token || (await mayPublishCall(ctx, u, row))) return true;
       // A reader already knows the call is there, so the refusal says why.
-      throw new Error(CALL_LINK_REFUSED_WORDS);
+      throw new Error(isRecRoomKey(row.room_key) ? RECORDING_LINK_REFUSED_WORDS : CALL_LINK_REFUSED_WORDS);
     },
   },
   project: { table: "projects", canManage: (ctx: any, u: Id<"users">, row: any) => canAccessProject(ctx, u, row) },

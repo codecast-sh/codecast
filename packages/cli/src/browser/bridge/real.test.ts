@@ -181,6 +181,34 @@ describe("real tab claims under concurrency", () => {
   }, 60_000);
 });
 
+describe("real.json's lock", () => {
+  test("a verb with nothing to record does not wait for another session's write", () => {
+    const tab = targetIdOfTab(11);
+    rememberRealTab("session:a", tab);
+    setStickyTarget("session:a", "real");
+    const lock = path.join(dir, "browser", "real.json.lock");
+    expect(fs.existsSync(path.dirname(lock))).toBe(true);
+    const held = JSON.stringify({ pid: process.pid, at: Date.now(), token: "another session" });
+    fs.writeFileSync(lock, held);
+    const began = Date.now();
+    rememberRealTab("session:a", tab);
+    setStickyTarget("session:a", "real");
+    pruneRealTabs(new Set([tab]));
+    // The lock goes stale after 10s: a verb that queued would come back only then, having taken it.
+    expect(Date.now() - began).toBeLessThan(5_000);
+    expect(fs.readFileSync(lock, "utf-8")).toBe(held);
+    expect(ownedRealTab("session:a")).toBe(tab);
+  }, 60_000);
+
+  test("a prune keeps a claim written after Chrome's tab list was read", () => {
+    rememberRealTab("session:dead", "GONE");
+    rememberRealTab("session:b", "NEW");
+    pruneRealTabs(new Set(), new Set(["GONE"]));
+    expect(ownedRealTab("session:dead")).toBeUndefined();
+    expect(ownedRealTab("session:b")).toBe("NEW");
+  });
+});
+
 describe("resolveRealTarget", () => {
   const targets = [
     { targetId: targetIdOfTab(1), type: "page", title: "Human's mail", url: "https://mail.example/inbox" },

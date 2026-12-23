@@ -137,7 +137,7 @@ describe("a change placed on another machine", () => {
     await expect(preparePlacedChange(box, runDir, change, fakeCast(worktrees))).rejects.toThrow(/holds uncommitted work/);
     expect(git(box, "rev-parse", branch)).toBe(before);
     expect(fs.readFileSync(path.join(wt, "a.ts"), "utf-8")).toBe("someone's work\n");
-  });
+  }, 180_000);
 
   test("a named branch is never forced: a copy behind origin is refused and origin keeps what was pushed there", () => {
     const origin = path.join(sandbox, "origin.git");
@@ -213,6 +213,42 @@ describe("a change placed on another machine", () => {
     }
     expect(git(path.join(worktrees, "change-ct-906"), "symbolic-ref", "--short", "HEAD")).toBe(branch);
     expect(git(leftover, "rev-parse", "HEAD")).toBe(tip);
+  }, 180_000);
+
+  // Dec 20-22: five change runs on Union's line hosts failed at start with "has commits origin does not" over tips origin
+  // had held; another session's fetch in the shared checkout had moved the last fetched tip on (ct-100801).
+  test("an earlier tip origin once had is superseded, not unpushed, whoever fetched in the checkout since; a commit origin never had still refuses", async () => {
+    const laptop = path.join(sandbox, "laptop");
+    const box = path.join(sandbox, "box");
+    const branch = "codecast/rebased-twice";
+    const push = (text: string) => {
+      git(laptop, "checkout", "-q", "-B", branch, "main");
+      fs.writeFileSync(path.join(laptop, "a.ts"), text);
+      git(laptop, "commit", "-q", "-am", text.trim());
+      git(laptop, "push", "-q", "-f", "origin", branch);
+      return git(laptop, "rev-parse", "HEAD");
+    };
+    const change: FrozenChange = { source: "branch", base: "x", tip: push("first\n"), branch, worktree: "change-ct-77", paths: ["a.ts"], shared: [], held: [], pushed: true };
+    const runDir = lineRunDir(box, change.worktree);
+    const cast = fakeCast(path.join(box, ".codecast", "worktrees"));
+    await preparePlacedChange(box, runDir, change, cast);
+
+    // The author rebases twice, and other sessions fetch here each time.
+    push("second\n");
+    git(box, "fetch", "-q", "origin");
+    const third = push("third\n");
+    git(box, "fetch", "-q", "origin");
+    expect((await preparePlacedChange(box, runDir, change, cast)).tip).toBe(third);
+    const wt = path.join(box, ".codecast", "worktrees", change.worktree);
+    expect(git(wt, "rev-parse", "HEAD")).toBe(third);
+
+    fs.writeFileSync(path.join(wt, "a.ts"), "only here\n");
+    git(wt, "commit", "-q", "-am", "never pushed");
+    const only = git(wt, "rev-parse", "HEAD");
+    push("fourth\n");
+    git(box, "fetch", "-q", "origin");
+    await expect(preparePlacedChange(box, runDir, change, cast)).rejects.toThrow(/has commits origin does not/);
+    expect(git(box, "rev-parse", branch)).toBe(only);
   });
 
   test("a worktree the run's machine cannot make fails the run with why", async () => {

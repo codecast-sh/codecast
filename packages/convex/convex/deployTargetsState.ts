@@ -265,6 +265,7 @@ export async function deployLine(ctx: any, d: Doc<"deploys">, caches: { conv: Ma
     source: d.source,
     started_by: d.started_by?.name ?? null,
     note: d.note ?? null,
+    ...(d.no_runner ? { no_runner: true } : {}),
     // A list row counts the names; the deploy itself (deploysView.shapeView) lists them.
     ...pushSummary(d),
     commits: d.commits?.length ?? 0,

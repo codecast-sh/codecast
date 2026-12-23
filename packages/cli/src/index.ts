@@ -15,7 +15,7 @@ import { probeDaemonPid, readDaemonPid } from "./daemonPid.js";
 import type { GroupDeps } from "./commandGroups.js";
 import { activateGroup, groupTokenInArgv, registerGroupStubs } from "./commandGroupActivation.js";
 import { repoRootFor } from "./gitPlane.js";
-import { scrubAgentEnv } from "./agentEnv.js";
+import { osUserName, scrubAgentEnv } from "./agentEnv.js";
 import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MARKER, ORCH_SKILL_REL } from "./codecastOwned.js";
 import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
@@ -164,7 +164,7 @@ import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } fr
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
 import { commandTree, didYouMean, listDescription, nearMatches, unknownCommandNextStep } from "./commandSuggestion.js";
-import { choiceOption, countOption, exitNotFound, idKindOf, nonNegativeCountOption, notFoundLine, stateOption, unknownActionError, wrongKindIdError, withSessionIdHint, SESSION_ID_HINT, DATE_FORMS } from "./argChecks.js";
+import { choiceOption, countOption, countOrDateOption, exitNotFound, idKindOf, nonNegativeCountOption, notFoundLine, searchWindow, stateOption, unknownActionError, wrongKindIdError, withSessionIdHint, SESSION_ID_HINT, DATE_FORMS } from "./argChecks.js";
 import { requireDestructiveConfirm } from "./destructiveCommands.js";
 import { setPosition } from "./positionTracker.js";
 import { isEncryptedToken, TokenDecryptError } from "./tokenEncryption.js";
@@ -2475,6 +2475,8 @@ async function refreshEnabledSnippets(config: Record<string, any>): Promise<void
   if (config.orch_enabled) await installOrchestration(true);
   if (config.skills_enabled) await installSkillsSnippet(true);
   await syncHooks(config);
+  // Last: it trusts codecast's Codex hooks as they now stand on disk.
+  await import("./codexHookTrust.js").then((m) => m.syncCodexHookTrust(os.homedir())).catch((err) => console.error(`codex hook trust: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 function uninstallOrchestration(): void {
@@ -2988,6 +2990,7 @@ function groupDeps(): GroupDeps {
       },
       requireFlows: (ws) => requireWorkspaceFeature(ws, "line"),
       flowDeviceConfig: () => readConfig()?.flow,
+      ownRole,
     },
   };
 }
@@ -7021,8 +7024,8 @@ program
   .option("-e, --end <date>", "End date/time")
   .option("-n, --limit <n>", "Results per page", countOption, 10)
   .option("-p, --page <n>", "Page number", countOption, 1)
-  .option("-A, --after <n>", "Show N messages after each match", nonNegativeCountOption, 0)
-  .option("-B, --before <n>", "Show N messages before each match", nonNegativeCountOption, 0)
+  .option("-A, --after <n>", "Show N messages after each match; a date (7d) searches from then, like after:", countOrDateOption, 0)
+  .option("-B, --before <n>", "Show N messages before each match; a date searches up to then, like before:", countOrDateOption, 0)
   .option("-C, --context <n>", "Show N messages before and after each match", nonNegativeCountOption)
   .option("-l, --sessions", "One line per session: its id, how many messages matched, title, age, project")
   .option("--json", "Machine-readable output: {total_matches, partial?: {words, missing_everywhere}, excluded_self?: {id, sessions}, conversations: [{id, title, message_count, updated_at, project_path, commits?, prs?, failed_tools?, missing_terms?, matches: [{role, content, message_id}]}]}")
@@ -7033,6 +7036,7 @@ program
       process.exit(1);
     }
 
+    Object.assign(options, searchWindow(options));
     const contextBefore: number = options.context ?? options.before;
     const contextAfter: number = options.context ?? options.after;
     const limit: number = options.limit;
@@ -7266,7 +7270,7 @@ program
   )
   .option("-w, --watch", "Stream changes live instead of a one-shot snapshot (state transitions, or messages with -M); silent until something changes, and never exits on its own")
   .option("--until [states]", "Wait until every named session (or every one under --label) is in one of these states, then exit 0 (default settled: anything but working). With -w the change stream runs and exits at that point, with no timeout")
-  .option("--timeout <duration>", "With --until (no -w): give up after this long and exit 2 (default 9m)")
+  .option("--timeout <duration>", "With --until (no -w): give up after this long and exit 2: 45 (seconds), 5m, 1h (default 9m)")
   .option("--state <state>", "Filter: needs-input | done | working | dormant | hibernated | idle | pinned | live | all (with -w: new/gone events fire as sessions enter/leave the filter)", stateOption)
   .option("-t, --team [name|id|personal]", "Show a team's sessions (default: the active team; personal = just yours)")
   .option("-g, --global", "All teams (implies --team)")
@@ -7533,12 +7537,12 @@ program
         console.error("Error: --until waits on named sessions: pass their ids, or --label <name>");
         process.exit(1);
       }
-      const { parseUntilStates, settleRows } = await import("./sessionsUntil.js");
+      const { parseUntilStates, settleRows, waitTimeout } = await import("./sessionsUntil.js");
       let wanted: Set<string>;
-      let timeoutMs = 9 * 60_000;
+      let timeout: { ms: number; words: string };
       try {
         wanted = parseUntilStates(options.until);
-        if (options.timeout) timeoutMs = parseSharedDuration(options.timeout);
+        timeout = waitTimeout(options.timeout);
       } catch (e) {
         console.error(`Error: ${(e as Error).message}`);
         process.exit(1);
@@ -7570,9 +7574,9 @@ program
       setTimeout(async () => {
         const last = await fetchSnapshot().catch(() => null);
         const pending = (last?.sessions ?? []).filter((r: any) => watched.has(r.id) && !settled.has(r.id));
-        console.error(`Still waiting after ${options.timeout ?? "9m"}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
+        console.error(`Still waiting after ${timeout.words}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
         process.exit(2);
-      }, timeoutMs);
+      }, timeout.ms);
       for (;;) {
         await new Promise((r) => setTimeout(r, 10_000));
         const next = await fetchSnapshot().catch(() => null);
@@ -8457,8 +8461,8 @@ async function convertAndLaunch(
   console.log(`  ${data.messages.length} messages exported`);
 
   if (targetAgent === "codex") {
-    const { jsonl, sessionId } = generateCodexJsonl(data);
-    writeCodexSession(jsonl, sessionId, "cc-import");
+    const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+    writeCodexSession(jsonl, sessionId);
     console.log(`  Written Codex session: ${sessionId}`);
     const resolvedArgs = extraArgs ?? getAgentArgs(config, "codex");
     launchCodex(sessionId, resolvedArgs, showArgsHint, projectPath);
@@ -9567,7 +9571,7 @@ function ensureWslAutostart(): boolean {
   if (!distro) return false;
   const { executablePath, args } = getExecutableInfo();
   if (args[0] !== "--") return false; // from-source dev install: skip Windows autostart
-  const run = buildWslAutostartTaskRun(distro, os.userInfo().username, executablePath);
+  const run = buildWslAutostartTaskRun(distro, osUserName(), executablePath);
   if (!run) return false;
   try {
     const res = spawnSync("schtasks.exe", [
@@ -10993,13 +10997,11 @@ program
         : example ? ` ${c.dim}(a frame: cast call snap ${example})${c.reset}` : "";
       console.log(`${c.dim}video:${c.reset} ${snapLib.describeSpansByLine(video, allSegs)}${hint}`);
     }
-    if (call.summary) {
-      console.log(`\n${call.summary}`);
-    } else if (!live) {
-      const why = call.summary_status === "skipped" ? "too short to summarize" :
-        call.summary_status === "failed" ? "summary generation failed" : "summary pending";
-      console.log(`\n${c.dim}(${why})${c.reset}`);
-    }
+    const { huddleSummaryFallback, isRecRoomKey, recordedWordsLine } = await import("@codecast/shared/contracts");
+    const words = isRecRoomKey(call.room_key) ? null : recordedWordsLine(call);
+    if (words) console.log(`\n${c.dim}${words}${call.transcribe_error ? ` (${call.transcribe_error})` : ""}${c.reset}`);
+    if (call.summary) console.log(`\n${call.summary}`);
+    else if (!live && !words) console.log(`\n${c.dim}${huddleSummaryFallback(call.summary_status, allSegs.length > 0)}${c.reset}`);
     if ((call.action_items || []).length > 0) console.log(`\n${c.bold}Action items${c.reset}\n${call.action_items.map((a: string, i: number) => `  ${i + 1}. ${a}`).join("\n")}`);
     if (call.notes) console.log(`\n${c.bold}Full notes${c.reset}\n${(await import("@codecast/shared/contracts/callNotes")).formatCallNotes(call.notes, handle)}`);
     else if (call.notes_status === "pending") console.log(`\n${c.dim}(full notes pending)${c.reset}`);
@@ -12506,8 +12508,8 @@ program
         }
 
         if (targetAgent === "codex") {
-          const { jsonl, sessionId } = generateCodexJsonl(data);
-          writeCodexSession(jsonl, sessionId, "cc-import");
+          const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+          writeCodexSession(jsonl, sessionId);
           const resolvedArgs = options.claudeArgs ?? getAgentArgs(config, "codex") ?? "";
           const cmd = `codex resume ${sessionId}${resolvedArgs ? " " + resolvedArgs : ""}`;
           console.log(`\nResume command:\n  ${cmd}`);
@@ -22632,10 +22634,8 @@ workflow
     if (reviewId) {
       const self = await ownRole().catch(() => null);
       if (self) {
-        if (!(self.starts_on_its_own ?? autonomyOn(self.trust))) {
-          console.error(`${self.name} (@${self.handle}) does not start work on its own, so it does not run the line; say in one line that this needs running and recommend it`);
-          process.exit(1);
-        }
+        const refused = (await import("./workflow/startFacts.js")).roleStartRefusal(self, reviewId);
+        if (refused) { console.error(refused); process.exit(1); }
         if (!reviewBackend && self.review_backend) reviewBackend = self.review_backend;
       }
     }
@@ -22813,6 +22813,16 @@ workflow
     // a person has answered.
     const { isMidRun, handOffRun, runAttempt } = await import("./workflow/runResume.js");
     const resume = isMidRun(run);
+    const { resumeBlocked, resumeRefused } = await import("./workflow/runFailure.js");
+    const blocked = resume ? resumeBlocked(run, projectPath) : null;
+    if (blocked) {
+      console.error(`Cannot resume ${runId} here: ${blocked.why}.`);
+      // Recorded, or the daemon's resume sweep launches a runner that refuses here every few minutes (runFailure.ts resumeRefused).
+      const refused = resumeRefused(run, deviceId(), blocked.why);
+      if (refused) await cliPost("/cli/workflow-runs/progress", { run_id: runId, ...refused }).catch(() => {});
+      if (refused && blocked.note && run.task_short_id) await cliPost("/cli/work/comment", { short_id: run.task_short_id, comment_type: "note", text: blocked.note, conversation_id: run.primary_conversation_id }).catch(() => {});
+      process.exit(1);
+    }
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
     const { graph, file: graphFile } = daemonRunGraph(run, wf, projectPath, deviceId(), resume);
     if (graphFile) {
@@ -22821,14 +22831,6 @@ workflow
     }
     if (!graph) {
       console.error(`Workflow has no nodes — cannot execute. "${run.workflow_name ?? wf.name}" is neither a pushed workflow nor a shipped template.`);
-      process.exit(1);
-    }
-    if (resume && !fs.existsSync(projectPath)) {
-      console.error(`Cannot resume ${runId} here: its checkout ${projectPath} is not on this machine.`);
-      // Recorded, or the daemon's resume sweep launches a runner that refuses here every few minutes (runFailure.ts resumeRefused).
-      const { resumeRefused } = await import("./workflow/runFailure.js");
-      const refused = resumeRefused(run, deviceId(), `its checkout ${projectPath} is gone`);
-      if (refused) await cliPost("/cli/workflow-runs/progress", { run_id: runId, ...refused }).catch(() => {});
       process.exit(1);
     }
     if (!resume && run.status !== "pending") {
@@ -22935,7 +22937,7 @@ workflow
   .option("--team <name|id>", "Team workspace (default: the active workspace; ignored with --task or --plan)")
   .option("--sessions", "With --json: each station's session too (its report and handoff); large")
   .option("--wait [status|station]", "With --task or --plan: block until its latest run moves (status or station changes), or reaches this status or station; prints the row, exits 0, or 1 if the run finished elsewhere")
-  .option("--timeout <duration>", "With --wait: give up after this long and exit 2 (default 9m)")
+  .option("--timeout <duration>", "With --wait: give up after this long and exit 2: 45 (seconds), 5m, 1h (default 9m)")
   .option("--json", "Machine-readable output: an array of run rows (_id, status, fail_reason, runner_device, task_short_id, current_node_id, gate_decision_short_id, node_statuses [{node_id, status, outcome, session_id, started_at, completed_at}], created_at, updated_at)")
   .action(async (options: any) => {
     const body: Record<string, any> = { limit: options.limit };
@@ -22957,20 +22959,21 @@ workflow
         console.error(`Error: ${options.task ?? options.plan} has no run${options.status ? ` with status ${options.status}` : ""}`);
         process.exit(1);
       }
-      let timeoutMs = 9 * 60_000;
-      try { if (options.timeout) timeoutMs = parseSharedDuration(options.timeout); } catch (e) { console.error(`Error: ${(e as Error).message}`); process.exit(1); }
+      const { waitTimeout } = await import("./sessionsUntil.js");
+      let timeout: { ms: number; words: string };
+      try { timeout = waitTimeout(options.timeout); } catch (e) { console.error(`Error: ${(e as Error).message}`); process.exit(1); }
       const { runWaitVerdict, runWaitPollMs } = await import("./workflow/runsWait.js");
       const { formatRunsTable } = await import("./taskShow.js");
       const start = runs[0];
-      const deadline = Date.now() + timeoutMs;
+      const deadline = Date.now() + timeout.ms;
       for (let row = start; ; ) {
         const verdict = runWaitVerdict(start, row, options.wait);
         if (verdict.done || Date.now() >= deadline) {
           if (options.json) printJson([row]); else console.log(formatRunsTable([row], Date.now(), { long: options.long }));
-          if (!verdict.done) console.error(`Still waiting after ${options.timeout ?? "9m"}`);
+          if (!verdict.done) console.error(`Still waiting after ${timeout.words}`);
           process.exit(verdict.done ? (verdict.met ? 0 : 1) : 2);
         }
-        await new Promise((r) => setTimeout(r, Math.min(runWaitPollMs(Date.now() - (deadline - timeoutMs)), Math.max(0, deadline - Date.now()))));
+        await new Promise((r) => setTimeout(r, Math.min(runWaitPollMs(Date.now() - (deadline - timeout.ms)), Math.max(0, deadline - Date.now()))));
         // Without the --status filter: the run must stay visible once it leaves that status.
         const { status: _status, ...pollBody } = body;
         const next = await fetchRuns({ getCliEndpoint, detectCurrentSessionId }, { ...pollBody, limit: 5 }).catch(() => null);

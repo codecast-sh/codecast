@@ -5,6 +5,7 @@
  * does (devices.ts), so the two cannot disagree about what a change means.
  */
 
+import * as fs from "node:fs";
 import type { Command } from "commander";
 import {
   CLOUD_AGENT_PROVIDERS,
@@ -30,7 +31,7 @@ import { promptHiddenSecret } from "../hiddenSecret.js";
 import { encryptProviderKey } from "../providerKeyCrypto.js";
 import { deviceListView } from "./listView.js";
 import { deviceLine, pickDevice } from "./resolve.js";
-import { sshHostIntent } from "./sshHost.js";
+import { sshHostIntent, sshRouteLines } from "./sshHost.js";
 import { isCurrent, notCurrent, settle, summaryLine, unsettled, verdictLine, versionMark, type Verdict } from "./updateReport.js";
 
 export type Team = { _id: string; name: string; role?: string };
@@ -404,7 +405,7 @@ export function registerDevicesCommand(program: Command): void {
 
   devices
     .command("ssh-host <device> [host]")
-    .description("How to reach a machine over ssh, for attach commands: no host prints the saved one, a host sets it, --clear removes it; an admin may set a team agent box's")
+    .description("How to reach a machine over ssh, for attach commands: no host prints the saved one and whether codecast has a key for it here, a host sets it, --clear removes it; an admin may set a team agent box's")
     .option("--clear", "Remove the saved ssh host")
     .action(async (needle: string, host: string | undefined, o: { clear?: boolean }) => {
       const intent = sshHostIntent(host, o);
@@ -416,7 +417,16 @@ export function registerDevicesCommand(program: Command): void {
       if ("error" in r) die(r.error);
       const d = r.device;
       if (intent.kind === "show") {
-        console.log(d.ssh_host ? `${deviceDisplayName(d)}: ssh ${d.ssh_host}` : `${deviceDisplayName(d)} has no ssh host saved (set one: cast devices ssh-host ${needle} <host>)`);
+        const [{ readHosts, toRemoteHost }, { readCheckHosts }, { sshCommandTo }] = await Promise.all([
+          import("../browser/cloudHost.js"), import("../hosts/adopt.js"), import("../remote/session-move.js"),
+        ]);
+        const manager = own.find((m) => m.device_id === d.cloud_host?.managed_by);
+        for (const l of sshRouteLines({
+          name: deviceDisplayName(d), saved: d.ssh_host, isSelf: d.device_id === localDeviceId(), deviceId: d.device_id,
+          cloudHost: d.cloud_host, registered: readHosts(), checkHosts: readCheckHosts(), keyExists: fs.existsSync,
+          sshCommand: (h) => sshCommandTo(toRemoteHost(h)), managedHere: d.cloud_host?.managed_by === localDeviceId(),
+          ...(manager ? { managerName: deviceDisplayName(manager) } : {}),
+        })) console.log(l);
         return;
       }
       const res = await b.client.mutation(b.api.devices.setDeviceSshHost, {

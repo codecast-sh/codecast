@@ -101,8 +101,8 @@ stage = "before_push"
 
 # Convex goes out before the merge, because web rebuilds the moment main moves
 # (CLAUDE.md "Deploy convex BEFORE you push"); its deploy target, the backend, is
-# declared in .codecast/deploy.toml. Its typecheck stays on: Merge deploys the change
-# rebased onto a main newer than the one CI typechecked it against.
+# declared in .codecast/deploy.toml. deploy.sh typechecks the tree itself unless the
+# landing CI passed this very commit (CAST_LANDING_CI_SHA).
 [[ship.deploy]]
 name = "convex"
 when = ["packages/convex/**", "packages/shared/**", "platform/**"]

@@ -35,7 +35,7 @@ export const TEMPORARY_TRACES: Record<string, TraceEntry> = {
   entity_conversations: { reason: "task", index: true, write: true, note: "a link from a task or plan to the session" },
   projects: { reason: "project", index: true, write: false, note: "a project whose default session this is" },
   decisions: { reason: "decision", index: false, write: true, note: "a decision recorded from the session" },
-  session_decisions: { reason: "decision", index: true, write: true, note: "a `cast decide` card the session asked, or a card posted on it (approval, priority, areas): decision_inbox, stacks, trial cards, re-explains, grants and teams.decision_areas hold its id. The observer's own suggestions (status suggested) are no trace: they have no inbox row and are purged with the session" },
+  session_decisions: { reason: "decision", index: true, write: true, note: "a `cast decide` card the session asked, or a card posted on it (approval, priority, areas): decision_inbox, stacks, trial cards, re-explains, grants and teams.decision_areas hold its id. Old rows of the retired status suggested are no trace: they have no inbox row and are purged with the session" },
   chat_messages: { reason: "chat", index: true, write: true, note: "a chat message the session wrote (origin_session_id), or one that mentions, forks or binds it" },
   message_shares: { reason: "share", index: false, write: true, note: "a link that shares one of the session's messages" },
   event_groups: { reason: "task", index: true, write: true, note: "an event group the session was sent to fix (fix_conversation_id: setGroupFix calls makePermanent, by_fix_conversation finds it for a group that went quiet earlier)" },

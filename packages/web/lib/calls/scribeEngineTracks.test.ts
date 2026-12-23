@@ -11,7 +11,7 @@ mock.module("./asrPipe", () => ({
     return { speaking: false, finish: async () => {}, close: () => void (rec.closed = true) };
   },
 }));
-const { createScribeEngine } = await import("./scribeEngine");
+const { createScribeEngine, failedRetryMs } = await import("./scribeEngine");
 import { getFunctionName } from "convex/server";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { SCRIBE_BEAT_MS } from "@codecast/shared/contracts";
@@ -140,6 +140,88 @@ test("a pipe finished during its reopen wait is not reopened", async () => {
   await engine.stop({ keepLive: true });
 });
 
+// A recognizer refused once (a mint that failed after a drop) used to leave
+// that person out for the rest of the huddle, while everyone else's lines and
+// the lease carried on. It is tried again, each refusal waiting longer, and a
+// look at the room in the meantime neither jumps the wait nor doubles the pipe.
+test("a refused pipe is opened again after a wait that grows, until its words come", async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  const waits: { fn: () => void; ms: number }[] = [];
+  (globalThis as any).setTimeout = (fn: () => void, ms: number) => waits.push({ fn, ms });
+  const engine = createScribeEngine();
+  try {
+    await engine.start({ convex, roomKey: "room" });
+    let opens = 0;
+    let events: any = null;
+    const open = (o: any) => {
+      opens++;
+      events = o.events;
+      return { speaking: false, finish: async () => {}, close: () => {} };
+    };
+    const attach = () => engine.attachPcm("local:mic", open, "u1", "Cam");
+    attach();
+    events.onFailed("refused");
+    expect(engine.getStatus()).toMatchObject({ trackCount: 0, error: "refused" });
+    attach();
+    expect(opens).toBe(1);
+
+    waits[0]!.fn();
+    expect(opens).toBe(2);
+    events.onFailed("refused");
+    waits[1]!.fn();
+    expect(opens).toBe(3);
+    expect(waits.map((w) => w.ms)).toEqual([failedRetryMs(1), failedRetryMs(2)]);
+    expect(failedRetryMs(2)).toBeGreaterThan(failedRetryMs(1));
+    expect(failedRetryMs(50)).toBe(60_000);
+
+    events.onUtterance({ text: "back", t0: 0, t1: 1 });
+    expect(engine.getStatus()).toMatchObject({ trackCount: 1, error: null });
+    events.onFailed("refused");
+    expect(waits[2]!.ms).toBe(failedRetryMs(1));
+    // The run ended while it waited: nothing opens behind it.
+    await engine.stop({ keepLive: true });
+    waits[2]!.fn();
+    expect(opens).toBe(3);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
+
+test("one voice's recovery leaves another's refusal, and a report of lost lines, on show", async () => {
+  const engine = createScribeEngine();
+  await engine.start({ convex, roomKey: "room" });
+  const events: Record<string, any> = {};
+  // A new opener is a new source, so attaching again skips the wait.
+  const attach = (key: string) =>
+    engine.attachPcm(key, (o: any) => {
+      events[key] = o.events;
+      return { speaking: false, finish: async () => {}, close: () => {} };
+    }, key, key);
+  const words = { text: "back", t0: 0, t1: 1 };
+  attach("a");
+  attach("b");
+  events.a.onFailed("refused");
+  events.b.onFailed("refused");
+  attach("a");
+  events.a.onUtterance(words);
+  expect(engine.getStatus().error).toBe("refused");
+  attach("b");
+  events.b.onUtterance(words);
+  expect(engine.getStatus().error).toBeNull();
+
+  events.a.onFailed("refused");
+  events.b.onError("2 line(s) never reached the transcript");
+  attach("a");
+  events.a.onUtterance(words);
+  expect(engine.getStatus().error).toBe("2 line(s) never reached the transcript");
+
+  // The refused voice left the room: its refusal goes with it.
+  events.a.onFailed("refused");
+  engine.detach("a");
+  expect(engine.getStatus().error).toBeNull();
+  await engine.stop({ keepLive: true });
+});
+
 afterAll(() => mock.restore());
 
 // The lease: the huddle scribe beats while it has a recognizer open, so a
@@ -179,13 +261,30 @@ test("a leased run beats only while a recognizer is open", async () => {
     engine.detach("local:TR_9");
     step(SCRIBE_BEAT_MS * 3);
     expect(beats).toHaveLength(2);
+
+    // Every recognizer refused: the retries open pipes, and none of them
+    // renews the lease, so a client that can transcribe takes the room.
+    let events: any = null;
+    const retry = () =>
+      engine.attachPcm("local:TR_9", (o: any) => {
+        events = o.events;
+        return { speaking: false, finish: async () => {}, close: () => {} };
+      }, "u1", "Cam");
+    retry();
+    events.onFailed("refused");
+    retry();
+    step(SCRIBE_BEAT_MS * 2);
+    expect(beats).toHaveLength(2);
+    events.onUtterance({ text: "back", t0: 0, t1: 1 });
+    step(1_000);
+    expect(beats).toHaveLength(3);
     await engine.stop({ keepLive: true });
 
     const unleased = createScribeEngine();
     await unleased.start({ convex: leaseConvex, roomKey: "rec:x" });
     unleased.attach("local:TR_8", { id: "n", readyState: "live" } as unknown as MediaStreamTrack, "u1", "Cam");
     step(SCRIBE_BEAT_MS * 2);
-    expect(beats).toHaveLength(2);
+    expect(beats).toHaveLength(3);
     await unleased.stop({ keepLive: true });
   } finally {
     globalThis.setInterval = realSetInterval;

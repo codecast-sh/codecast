@@ -24,13 +24,13 @@ import { isParkedDecision, type ParkedOn } from '@codecast/shared/contracts/deci
 import { parkedOnOf, useParkCandidates } from '@codecast/web/hooks/useParkCandidates';
 import { appPickDate } from '@/lib/popups';
 import { wakesLabel } from '@codecast/web/lib/priorities';
-import { CHECKING_LABEL, CHECKING_NEXT, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
+import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision } from '@codecast/shared/contracts/decisionChecking';
 
 import { DecisionThread } from '@/components/decisions/DecisionThread';
 import { DecisionReexplain } from '@/components/decisions/DecisionReexplain';
 import { useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
 import { FlowContext } from '@/components/flow/FlowContext';
-import { useDecisionAnswer } from '@/components/decisions/DecisionCard';
+import { openToViewer, useDecisionAnswer } from '@/components/decisions/DecisionCard';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
 // One `cast decide` at a time. The queue (useDecisionQueue) is the same model
@@ -62,7 +62,10 @@ export default function DecisionScreen() {
   // An advisory ask sits outside the stacked queue (isStackedAsk) but is still
   // answerable when a link opens it; read it as a queue item from its row.
   const session = useInboxStore((s) => (row ? s.sessions[row.conversation_id] : undefined));
-  const item = queued ?? (row?.status === 'pending' ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {})[0] : undefined);
+  // A card still with its readers is open to the people it asks (takesAnswerFrom), and reads as settled to anyone else.
+  const viewerId = useInboxStore((s) => String(s.currentUser?._id ?? ''));
+  const forMe = openToViewer(row, detail?.asked_users.length ? detail.asked_users.map((u) => u._id) : undefined, viewerId);
+  const item = queued ?? (row && forMe ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {}, () => true)[0] : undefined);
   const decisionId = item?.decisionId ?? row?._id ?? id ?? '';
 
   const [handoff, setHandoff] = useState<'pass' | 'escalate' | 'park' | null>(null);
@@ -140,6 +143,7 @@ export default function DecisionScreen() {
         <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
           <QueueChip item={item} now={now} />
           <Text style={styles.question} selectable>{item.question}</Text>
+          {row && isCheckingDecision(row) ? <Text style={styles.muted}>{`${CHECKING_LABEL}. ${CHECKING_YOURS}`}</Text> : null}
           {row ? <HandoffNote row={row} /> : null}
           {row ? <ParkNote row={row} now={now} /> : null}
           {askingSessionLine(item) ? (

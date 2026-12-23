@@ -1,0 +1,129 @@
+{
+ "slug": "change",
+ "label": "Change",
+ "description": "One driver session lands the change",
+ "nodes": [
+  {
+   "id": "start",
+   "label": "start",
+   "shape": "Mdiamond",
+   "type": "start"
+  },
+  {
+   "id": "merged",
+   "label": "Merged",
+   "shape": "Msquare",
+   "type": "exit"
+  },
+  {
+   "id": "stopped",
+   "label": "Not merged",
+   "shape": "Msquare",
+   "type": "exit",
+   "stop": "stopped",
+   "machine": true
+  },
+  {
+   "id": "drive__drive",
+   "label": "Drive the landing",
+   "shape": "box",
+   "type": "agent",
+   "backend": "session",
+   "agent": "claude",
+   "segment": "drive",
+   "segment_label": "Drive",
+   "segment_flow": "drive",
+   "timeout": 172800,
+   "prompt": "You drive $task_id to main. You own the landing until main holds it.\n\n## How a round goes\n\nPush the change, then have it judged three ways at once.\n\n## Waiting\n\nLong waits run in the background.\n\n`land` is the only way main moves."
+  },
+  {
+   "id": "drive__presenter",
+   "label": "Posts the card a person answers",
+   "shape": "box",
+   "type": "agent",
+   "segment": "drive",
+   "segment_label": "Drive",
+   "segment_flow": "drive",
+   "subagent_of": "drive__drive",
+   "prompt": "Ask Ship, Revise or Drop."
+  },
+  {
+   "id": "drive__merged",
+   "label": "Merged",
+   "shape": "parallelogram",
+   "type": "command",
+   "segment": "drive",
+   "segment_label": "Drive",
+   "segment_flow": "drive",
+   "segment_exit": "done",
+   "script": "echo '{\"exit\": \"merged\"}'"
+  },
+  {
+   "id": "drive__dropped",
+   "label": "Not merged: dropped",
+   "shape": "Msquare",
+   "type": "exit",
+   "segment": "drive",
+   "segment_label": "Drive",
+   "segment_flow": "drive",
+   "stop": "dropped"
+  },
+  {
+   "id": "drive__stopped",
+   "label": "Not merged",
+   "shape": "Msquare",
+   "type": "exit",
+   "segment": "drive",
+   "segment_label": "Drive",
+   "segment_flow": "drive",
+   "stop": "stopped",
+   "machine": true
+  },
+  {
+   "id": "drive",
+   "label": "Drive",
+   "shape": "diamond",
+   "type": "conditional",
+   "segment": "drive",
+   "segment_label": "Drive",
+   "segment_flow": "drive",
+   "segment_entry": true,
+   "segment_description": "One session pushes, has the change judged and lands it"
+  }
+ ],
+ "edges": [
+  {
+   "from": "start",
+   "to": "drive"
+  },
+  {
+   "from": "drive__merged",
+   "to": "merged",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "drive__merged",
+   "to": "stopped"
+  },
+  {
+   "from": "drive",
+   "to": "drive__drive"
+  },
+  {
+   "from": "drive__drive",
+   "to": "drive__merged",
+   "label": "merged",
+   "condition": "drive__drive.json.outcome = merged"
+  },
+  {
+   "from": "drive__drive",
+   "to": "drive__dropped",
+   "label": "dropped",
+   "condition": "drive__drive.json.outcome = dropped"
+  },
+  {
+   "from": "drive__drive",
+   "to": "drive__stopped"
+  }
+ ]
+}

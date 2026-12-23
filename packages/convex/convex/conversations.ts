@@ -8711,6 +8711,7 @@ async function enrichInboxSessionRow(
     status: conv.status,
     updatedAt: conv.updated_at,
     daemonAlive,
+    activity: conv.activity,
     agentType: conv.agent_type,
     now,
   });
@@ -9008,6 +9009,8 @@ async function enrichInboxSessionRow(
     armed_trigger_kind: conv.armed_trigger_kind ?? null,
     // Denormalized run/blocker wake (see schema), read off the row the same way.
     parked_wake_kind: conv.parked_wake_kind ?? null,
+    pending_since: conv.pending_since ?? null, // how long its queue has waited, and a person's message in it (lib/queueWait.ts)
+    person_waiting_since: conv.person_waiting_since ?? null,
     // What the dormant pin waits on (see schema), for the row's under-line.
     waiting_on: conv.waiting_on ?? null,
     // When the latest turn opened (see schema): a pin older than it parks nothing.
@@ -9178,6 +9181,8 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     // the web from this row, so a missing one splits the two.
     armed_trigger_kind: child.armed_trigger_kind ?? null,
     parked_wake_kind: child.parked_wake_kind ?? null,
+    pending_since: child.pending_since ?? null,
+    person_waiting_since: child.person_waiting_since ?? null,
     waiting_on: child.waiting_on ?? null,
     last_turn_at: child.last_turn_at ?? null,
     pin_predates_user_message: pinPredatesUserMessage(child),
@@ -10708,7 +10713,7 @@ export const PLACEMENT_LIVENESS_FIELDS = [
 // places from the doc and the web from the row, so a field one projection
 // leaves out files the same session two ways.
 export const PLACEMENT_ROW_FIELDS = [
-  "thread_state_status", "thread_state_at", "last_turn_at", "pin_predates_user_message", "parked_wake_kind", "armed_trigger_kind",
+  "thread_state_status", "thread_state_at", "last_turn_at", "pin_predates_user_message", "parked_wake_kind", "armed_trigger_kind", "pending_since", "person_waiting_since",
   "loop_state", "settle_verdict", "owner_told", "last_turn_origin", "pending_api_error", "session_error", "agent_type",
   "inbox_killed_at", "inbox_snoozed_until", "inbox_dismissed_at", "inbox_stashed_at", "inbox_pinned_at", "inbox_rest", "inbox_rest_at", "inbox_closed_at", "inbox_stash_hidden",
 ] as const;
@@ -10855,6 +10860,7 @@ function deriveLivenessAt(
     auq_open: reads.auqOpen,
     open_tasks: openTasks?.tasks ?? null,
     open_tasks_at: openTasks?.at ?? null,
+    activity: conv.activity ?? null,
   };
   const live = deriveLiveAt(facts, now);
   return {

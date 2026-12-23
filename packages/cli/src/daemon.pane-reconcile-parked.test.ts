@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { extractTmuxLiveRegion, paneReconcileTarget } from "./daemon.js";
-import { classifyTmuxLiveState, claudeTurnRunningOnPane } from "./tmuxPaneState.js";
+import { paneReconcileTarget } from "./daemon.js";
+import { classifyTmuxLiveState, claudeTurnRunningOnPane, extractTmuxLiveRegion } from "./tmuxPaneState.js";
 
 // A session that declared itself parked (waiting, dormant, done) while its pane
 // reads busy: only a turn the pane shows running promotes it back to working.

@@ -12,7 +12,8 @@ import {
   MeetingRecordingNote,
 } from "../../components/calls/MeetingOfferToast";
 import { canDetectMeetings, onMeetingDetected, type MeetingOffer } from "../desktopMeetings";
-import { getRecorderStatus, startRecording } from "./recorder";
+import { getRecorderStatus, recorderConvex } from "./recorder";
+import { startOfferedRecording } from "./recordingNotice";
 
 /** One card per app, so an app that starts twice replaces its card rather than
  *  stacking a second one. */
@@ -63,8 +64,10 @@ export async function handleMeetingOffer(offer: MeetingOffer): Promise<void> {
     return;
   }
 
-  const id = await startRecording();
-  if (id) showAutoRecordNote(offer);
+  const started = await startOfferedRecording(recorderConvex(), offer.app);
+  if (started.kind === "started") showAutoRecordNote(offer);
+  // A huddle nobody could be told about waits for the person's yes, in auto too.
+  else if (started.kind === "ask") showMeetingOffer(offer);
   else showRecordFailed(offer, getRecorderStatus().error ?? "Could not start the recording.");
 }
 
