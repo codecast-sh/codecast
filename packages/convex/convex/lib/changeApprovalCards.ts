@@ -305,7 +305,7 @@ export async function postApprovalCard(ctx: { db: any }, a: {
     kind: "single",
     category: "review",
     options: [
-      { label: "Approve merge", description: "Merges it; it goes live with the next deploy" },
+      { label: "Approve merge", description: "Records your approval; it still has to be landed through the repository's own flow" },
       { label: "Revise", description: "It stays unmerged; say what to change" },
       { label: "Drop", description: "It stays unmerged" },
     ],
