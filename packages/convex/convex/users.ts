@@ -242,8 +242,12 @@ export const updateProfile = mutation({
     if (args.name !== undefined && refusesName((await ctx.db.get(userId)) as any, args.name)) {
       throw new Error("While your email is hidden, your name cannot be your address or the part before its @");
     }
-    // A name they choose while hidden is theirs to keep: nothing is put back over it when hiding goes off.
-    if (args.name !== undefined) { updateData.name = args.name; updateData.hidden_name = undefined; }
+    // A name they choose while hidden is theirs to keep: nothing is put back over it when hiding goes off. The profile form sends
+    // the name with every save, so the name already stored is not a choice.
+    if (args.name !== undefined) {
+      updateData.name = args.name;
+      if (args.name !== (await ctx.db.get(userId))?.name) updateData.hidden_name = undefined;
+    }
     if (args.bio !== undefined) updateData.bio = args.bio;
     if (args.title !== undefined) updateData.title = args.title;
     if (args.status !== undefined) updateData.status = args.status;
