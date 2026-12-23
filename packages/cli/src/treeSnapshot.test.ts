@@ -138,6 +138,22 @@ describe("createTurnSnapshot", () => {
     expect(names).toContain("tracked.txt");
   });
 
+  test("snapshots continue when a previously captured directory becomes a symlink", async () => {
+    const { cwd } = repo();
+    const folder = path.join(cwd, "scratch");
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, "note.txt"), "first\n");
+    expect(await createTurnSnapshot(cwd)).not.toBeNull();
+    fs.rmSync(folder, { recursive: true });
+    fs.symlinkSync("tracked.txt", folder);
+    fs.writeFileSync(path.join(cwd, "tracked.txt"), "second\n");
+    const second = await createTurnSnapshot(cwd);
+    expect(second).not.toBeNull();
+    expect(git(cwd, ["show", `${second!.sha}:tracked.txt`])).toBe("second");
+    expect(git(cwd, ["ls-tree", second!.sha, "scratch"])).toStartWith("120000 ");
+    expect(git(cwd, ["diff", "--cached", "--name-only"])).toBe("");
+  });
+
   test("a worktree nested under an untracked dir is never a gitlink, and a pass runs no status inside it", async () => {
     const { cwd } = repo();
     fs.mkdirSync(path.join(cwd, "worktrees"));

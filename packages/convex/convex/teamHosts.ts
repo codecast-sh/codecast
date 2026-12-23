@@ -258,9 +258,10 @@ export const memberGitIdentity = query({
   handler: async (ctx, args) => {
     const user = await ctx.db.get(await requireUserOrToken(ctx, args.api_token));
     // Their own daemon only: the address a git identity written before they hid it carries, so it is replaced (never sent to the admin's daemon).
-    // Once they show it again, the address hiding wrote (their GitHub noreply form) is the one replaced, so commits go out under theirs.
+    // Once they show it again (false, not absent), the address hiding wrote (their GitHub noreply form) is the one replaced, so commits
+    // go out under theirs. A person who never hid it and set the noreply form themselves keeps it.
     const hidingWrote = teamMachineGitIdentity({ github: user?.github_username, github_id: user?.github_id, hide_email: true }).email;
-    return { ...accountGitIdentity(user), replace_email: user?.hide_email ? user.email ?? undefined : hidingWrote === TEAM_MACHINE_FALLBACK_EMAIL ? undefined : hidingWrote };
+    return { ...accountGitIdentity(user), replace_email: user?.hide_email ? user.email ?? undefined : user?.hide_email === false && hidingWrote !== TEAM_MACHINE_FALLBACK_EMAIL ? hidingWrote : undefined };
   },
 });
 
