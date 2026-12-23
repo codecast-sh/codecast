@@ -439,6 +439,8 @@ export interface ResumePoint {
   hands: Record<string, string>;
   /** A fanout's branches that finished green before its runner died: their outputs are in the checkpoint, so only the rest run again. */
   finished: string[];
+  /** When the fanout's round began, before its runner died: a verdict its branches wrote since then is this round's. */
+  round_started?: number;
   from: "checkpoint" | "row";
 }
 
@@ -533,14 +535,17 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
   const gate = node.type === "human"
     ? { node_id: nodeId, response: asked && row.gate_response ? withOptionWords(row.gate_response, row.gate_answer) : null, open: asked && row.status === "paused" && (!!row.gate_decision_id || !!row.gate_card) }
     : null;
-  const finished = node.type === "parallel_fanout" && atCheckpoint?.started ? (atCheckpoint.context[`${nodeId}.finished`] ?? "").split(" ").filter(Boolean) : [];
+  // The round a checkpoint taken inside the fanout stands in; one taken elsewhere holds nothing of a round to go on with.
+  const round = node.type === "parallel_fanout" && atCheckpoint?.started ? atCheckpoint.context : null;
+  const finished = (round?.[`${nodeId}.finished`] ?? "").split(" ").filter(Boolean);
+  const round_started = Number(round?.[`${nodeId}.started_at`]) || undefined;
   const stations = node.type === "parallel_fanout" ? graph.edges.filter((e) => e.from === nodeId).map((e) => e.to).filter((id) => !finished.includes(id)) : [nodeId];
   const hands: Record<string, string> = {};
   for (const id of stations) {
     const hand = atCheckpoint?.context[`${id}.conversation_id`];
     if (hand && graph.nodes.get(id)?.backend === "session") hands[id] = hand;
   }
-  return { node_id: nodeId, visit_counts, completed, node_outcomes, context, gate, hands, finished, from: atCheckpoint ? "checkpoint" : "row" };
+  return { node_id: nodeId, visit_counts, completed, node_outcomes, context, gate, hands, finished, ...(round_started ? { round_started } : {}), from: atCheckpoint ? "checkpoint" : "row" };
 }
 
 /** The fanout `nodeId` is a branch of, or null. */
