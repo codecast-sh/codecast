@@ -29,6 +29,7 @@ import { DecisionBody, DecisionFacts, DecisionLadder, hasDecisionBody } from "./
 import { GateRunChip } from "./decisions/DecisionCompactCard";
 import { useSyncDecisionDetail, useDecisionDetail } from "../hooks/useSyncDecisionDetail";
 import { useJumpToDecisionAsk } from "../hooks/useJumpToDecisionAsk";
+import { useOpenSession } from "../hooks/useOpenSession";
 import { useOpenSessionAfterTalk } from "../hooks/useOpenSessionAfterTalk";
 import { formatTimeAgo } from "../lib/messageNavigator";
 import { useCoarseNow } from "../hooks/useCoarseNow";
@@ -132,6 +133,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     answer: answerItem, gated, answerFreeText: answerItemFreeText, dismiss: dismissItem,
   } = useDecisionAnswer(item);
   const answerDecision = useInboxStore((s) => s.answerDecision);
+  const openSessionRoute = useOpenSession();
   const openAfterTalk = useOpenSessionAfterTalk();
   // A hosted conversation waits on this answer and has no agent to speak of:
   // no dismiss (setting it aside would leave the assistant stuck) and no
@@ -288,9 +290,11 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     // Talking to the session puts it in the inbox and opens it: off the inbox
     // (the /questions stepper) this leaves for the session instead of stepping
     // to the next question; inside the session it ensures inbox membership and
-    // hands the pane back to the thread.
-    openAfterTalk(item.conversationId);
-  }, [answerItemFreeText, openAfterTalk, item.conversationId]);
+    // hands the pane back to the thread. A decide row whose words never reach
+    // the session (a silent one, a priority card) moves on like a pick.
+    if (item.source !== "decide" || isOwnWordsTalk(decisionRow, { text: trimmed })) openAfterTalk(item.conversationId);
+    else onDone();
+  }, [answerItemFreeText, openAfterTalk, onDone, decisionRow, item.source, item.conversationId]);
   const dismiss = useCallback(() => { dismissItem(); onDone(); }, [dismissItem, onDone]);
   // A `cast decide` row can be handed on; a terminal prompt and a hosted
   // assistant's ask (only its owner answers) cannot. A trial's stays put, and so does a priority card (THE RULE on isPriorityCard).
@@ -299,7 +303,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const onExit = stepper?.onExit;
   // Off the inbox (the /questions stepper) "open" must leave for the inbox;
   // exiting the queue afterwards would push /questions back over it.
-  const openSession = useCallback(() => openAfterTalk(item.conversationId), [openAfterTalk, item.conversationId]);
+  const openSession = useCallback(() => openSessionRoute(item.conversationId), [openSessionRoute, item.conversationId]);
 
   // A fold by scrolling is undone by scrolling: wheel up at the top of the
   // sheet hands the pane to the thread, so wheel down at the bottom of the

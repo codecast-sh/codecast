@@ -2,16 +2,27 @@ import { isInboxMember, underOwnersModel } from "@codecast/shared/contracts";
 import { useInboxStore, isSessionHidden } from "../store/inboxStore";
 import { ownersChangeRefusalIn } from "../store/sessionOwnersSlice";
 
-/** Ensure a session the person is talking to or opening from a decision lands
- *  and stays in their inbox: restore if hidden/killed, adopt if nested (flow
- *  station), and add the viewer as an owner under the owners model when not
- *  already a member (never mutating a standing role's managers or stealing a
- *  team session). Platform-free so both web and mobile can call it. */
-export function putSessionInInbox(conversationId: string): void {
+/** Bring a session back to the inbox it already belongs to: restore it if
+ *  hidden or killed, adopt it if nested (a flow station). Owners stay as they
+ *  are, so opening a teammate's session to read it changes nothing for them. */
+export function restoreToInbox(conversationId: string): void {
   const store = useInboxStore.getState();
   const row = store.sessions[conversationId];
-  if (row && (isSessionHidden(row) || row.inbox_killed_at)) store.restoreSession(conversationId);
-  if (row) store.adoptSession(conversationId);
+  if (!row) return;
+  if (isSessionHidden(row) || row.inbox_killed_at) store.restoreSession(conversationId);
+  store.adoptSession(conversationId);
+}
+
+/** The person is talking to this session: restore it, and under the owners
+ *  model add them as an owner when it is not in their inbox yet, so its reply
+ *  reaches them. Only for an answer in their own words or a "Talk to the
+ *  session" press: the owner write is shared and moves who the session reports
+ *  to. A standing role's managers and a team session are never touched.
+ *  Platform-free so both web and mobile can call it. */
+export function putSessionInInbox(conversationId: string): void {
+  restoreToInbox(conversationId);
+  const store = useInboxStore.getState();
+  const row = store.sessions[conversationId];
   const meId = String(store.currentUser?._id ?? "");
   if (
     meId &&

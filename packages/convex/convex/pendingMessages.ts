@@ -57,7 +57,6 @@ export { headOfEachQueue, isControlMessage };
 import { formatJointMessage, jointPartsOf } from "@codecast/shared/contracts/jointMessage";
 import { composerSendContent, jointTurnVouched, pendingAuthors, publicTranscriptOf, SYSTEM_SENDER } from "./sendAttribution";
 import { isBriefOf, withTaskBrief } from "./lib/taskBrief";
-import { typedWords } from "./lib/userSend";
 import { quotesWaiting, stampQuotesSent } from "./quoteDrafts";
 
 export {
@@ -594,10 +593,6 @@ export async function enqueuePendingMessage(
   // four fields on its draft so the panel drops before this lands.
   const answersThreadState = fields.human === true && hasThreadState(conversation);
   const hideWake = isMachineWake(fields);
-  // A person's own send starts a person turn immediately (matching lib/userSend.turnOpener
-  // on transcript sync), so a standing role's thread (is_anchor) never drops into hidden
-  // while the send is on its way to the daemon.
-  const personTurnStart = fields.human === true && !hideWake && !fields.from_conversation_id && typedWords(fields.content) !== null;
   await ctx.db.patch(conversation._id, {
     updated_at: Date.now(),
     has_pending_messages: true,
@@ -605,7 +600,6 @@ export async function enqueuePendingMessage(
     ...wakeHideFields(conversation, { machine: hideWake }),
     ...(fields.origin !== "scheduler" && !fields.quiet && conversation.inbox_snoozed_until ? { inbox_snoozed_until: undefined } : {}),
     ...(answersThreadState ? answeredThreadStateFields() : {}),
-    ...(personTurnStart ? { last_turn_origin: "person" as const, last_turn_by: fromUserId } : {}),
     // New input opens a new turn, which owes its own report (workerSettle.ts).
     ...(conversation.reported_to_parent_at ? { reported_to_parent_at: undefined } : {}),
   });

@@ -297,7 +297,7 @@ function StaleGate({ node }: { node: string }) {
  */
 function TrialDecisionFrame({ card: c, question, answer, children }: { card: TrialCardRow; question: string; answer: React.ReactNode; children?: React.ReactNode }) {
   const d = c.decision;
-  const jumpToSession = useJumpToDecisionAsk(d?.session?._id, d?._id, question);
+  const jumpToSession = useJumpToDecisionAsk(d?.session?._id, d?._id, question, true);
   return (
     <div className="flex flex-col gap-6 lg:flex-row lg:items-start" data-trial-decision={d?.short_id ?? d?._id ?? c.short_id} data-trial-frame={d ? "session" : c.card ? "change" : c.proposal ? "proposal" : "gate"}>
       <div className="min-w-0 flex-1">

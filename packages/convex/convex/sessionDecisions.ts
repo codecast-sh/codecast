@@ -1030,7 +1030,10 @@ async function putInAnswerersInbox(ctx: Ctx, conversationId: Id<"conversations">
   const current = ownersOf(facts);
   if (current.people.includes(String(userId)) || current.implicitStarter === String(userId)) return;
   if (!(await canAccessConversation(ctx, userId, conv))) return;
-  await writeOwnersChange(ctx, userId, conv, { add: [String(userId)] }, { checkEdit: true, hold: "filed" }).catch(() => {});
+  // An agent account never owns a session (assertHumanOwner). Nothing else refuses a person adding themselves, so
+  // a throw past here is a fault: it fails the answer whole rather than leave owner rows without their cache.
+  if ((await ctx.db.get(userId))?.is_bot) return;
+  await writeOwnersChange(ctx, userId, conv, { add: [String(userId)] }, { checkEdit: true, hold: "filed" });
 }
 
 // A web client resolved the row through the dispatch collection patch (the

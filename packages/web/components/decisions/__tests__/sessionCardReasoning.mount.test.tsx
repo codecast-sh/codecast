@@ -428,6 +428,44 @@ test("on an ordinary decision, Return answers with the typed words and opens the
   unmount();
 });
 
+// A silent decision wakes nobody: typed words settle it and the card moves on
+// like a pick. Opening the session with o only opens it: its owners stay.
+test("typed words on a silent decision do not open the session, and o adds no owner", async () => {
+  const { useInboxStore } = await import("../../../store/inboxStore");
+  const real = useInboxStore.getState();
+  real.syncTable("sessionDecisions", [{
+    _id: "d9", short_id: "sd-9", conversation_id: "c1", status: "pending", blocking: true, silent: true, created_at: Date.now() - 60_000,
+    question: "Which shim?", options: [{ label: "Swift" }, { label: "Fork" }],
+  } as any]);
+  const owners: string[] = [];
+  const answers: string[] = [];
+  useInboxStore.setState({
+    currentUser: { _id: "me" } as any,
+    sessions: { ...real.sessions, c1: { _id: "c1", title: "Shim", user_id: "sam", owners_model: true, owned_by_me: false } as any },
+    currentSessionId: null,
+    pendingNavigateId: null,
+    applySessionOwners: ((id: string) => { owners.push(id); }) as any,
+    answerDecision: (async (_id: string, input: any) => { answers.push(input.text); }) as any,
+  });
+  const done: string[] = [];
+  const stepper: any = { position: 1, total: 1, onDone: () => done.push("done"), onSkip: () => {}, onPrev: () => {} };
+  const { pane, unmount } = await mount(<SessionDecisionCard item={{ ...item(true), key: "decide:d9", decisionId: "d9", question: "Which shim?" }} stepper={stepper} />);
+  const box = pane.querySelector("textarea")!;
+  const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!;
+  await act(() => { setValue.call(box, "go with Swift"); box.dispatchEvent(new dom.window.Event("input", { bubbles: true })); });
+  await act(async () => { box.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); await new Promise((r) => setTimeout(r, 0)); });
+  expect(answers).toEqual(["go with Swift"]);
+  expect(done).toEqual(["done"]);
+  expect(useInboxStore.getState().currentSessionId).toBeNull();
+
+  await act(() => { pane.querySelector<HTMLElement>("[data-session-decision]")!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "o", bubbles: true })); });
+  expect(useInboxStore.getState().currentSessionId).toBe("c1");
+  expect(owners).toEqual([]);
+  useInboxStore.setState({ currentUser: real.currentUser, sessions: real.sessions, currentSessionId: real.currentSessionId, pendingNavigateId: real.pendingNavigateId, applySessionOwners: real.applySessionOwners, answerDecision: real.answerDecision });
+  useInboxStore.getState().clearDraft("decision:d9");
+  unmount();
+});
+
 // The docked card answers the same way: Return sends the words as the answer.
 test("on the docked card, Return answers with the typed words", async () => {
   const { useInboxStore } = await import("../../../store/inboxStore");
