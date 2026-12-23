@@ -24,7 +24,8 @@
 // lines. A mark is real or a mention:
 //
 // - in inline code it is a mention only when it stands alone in its own span
-//   (a run of backticks, marks and spaces, a run of the same length). Any other
+//   of one or two backticks (a run of them, marks and spaces, a run of the same
+//   length: three or more are a fence's, so a mark between them is real). Any other
 //   mark is real: what is before it is not read, and neither is the rest of its
 //   paragraph when that holds an odd number of backtick runs;
 // - in a fence it is a mention only when the pairing is certain: the fence
@@ -293,10 +294,21 @@ type Above = "blank" | "code" | "heading" | "item" | "text" | "other";
  * Empty when nothing in it is prose (only code, only a table of ids).
  */
 export function speakableText(content: string | null | undefined): string {
+  return speakableWalk(content).text;
+}
+
+/**
+ * `speakableText` and, beside it, how many times the walk moved the place where
+ * reading starts: a closing tag with no block open that was real (or in doubt),
+ * or text dropped from the start. A read that was given the words of a reply as
+ * they stood is still the same read only while this count is the same: a reply
+ * that grows into one more closer starts somewhere else, whatever its words say.
+ */
+export function speakableWalk(content: string | null | undefined): { text: string; starts: number } {
   const raw = content;
-  if (!raw) return "";
+  if (!raw) return { text: "", starts: 0 };
   // The CLI's own failure rows ("API Error: 529 ...") are state, not a reply.
-  if (isApiErrorBanner(raw.length > INPUT_MAX ? raw.slice(0, INPUT_MAX) : raw)) return "";
+  if (isApiErrorBanner(raw.length > INPUT_MAX ? raw.slice(0, INPUT_MAX) : raw)) return { text: "", starts: 0 };
   let text = raw.replace(/\r\n?/g, "\n").replace(ANSI_RE, "");
   // Blocks a machine wrote come out of the whole message first, so none of one that closes past the cut is read.
   const scan = scanMachineBlocks(text);
@@ -396,6 +408,7 @@ export function speakableText(content: string | null | undefined): string {
   let inTable = false;
   /** Words were dropped from before a closer, or from after one that leaves the pairing of code in doubt. */
   let lostBefore = scan.head;
+  let starts = scan.head ? 1 : 0;
   let lostAfter = scan.tail;
   /** Lines up to here are the rest of a paragraph after a closer with an open backtick in it. */
   let skipUntil = 0;
@@ -404,6 +417,7 @@ export function speakableText(content: string | null | undefined): string {
   const words = (s: string) => /\S/.test(s);
   /** A closer stands in the line, after `before`: everything said so far, and the words before it, were inside a block that was never opened. */
   const dropEverything = (before: string) => {
+    starts++;
     if (!lostBefore && (words(before) || para.some(words) || out.some(words))) lostBefore = true;
     out.length = 0;
     para = [];
@@ -625,7 +639,7 @@ export function speakableText(content: string | null | undefined): string {
     if (lostAfter || cut || (fence && lostInFence)) out.push(READ_ALOUD_CUT_NOTE);
   } else if (lostBefore) out.push(READ_ALOUD_START_NOTE);
   else if (lostAfter) out.push(READ_ALOUD_CUT_NOTE);
-  return out.join("\n");
+  return { text: out.join("\n"), starts };
 }
 
 // ── Chunks ────────────────────────────────────────────────────────────────

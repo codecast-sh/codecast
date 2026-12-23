@@ -17,7 +17,7 @@
 //   for every conversation, and a team the vendor may not receive from is
 //   remembered for that team's conversations only.
 
-import { READ_ALOUD_CUT_NOTE, speakableText, speakChunks, type ReadAloudRefusal, type SpeakChunkResult } from "./readAloud";
+import { READ_ALOUD_CUT_NOTE, speakableWalk, speakChunks, type ReadAloudRefusal, type SpeakChunkResult } from "./readAloud";
 
 export type ReadAloudPhase = "idle" | "loading" | "playing";
 
@@ -64,6 +64,8 @@ export type ReadAloudHost = {
  * nothing is coming and the person is told, not left on "Loading voice".
  */
 export const READ_ALOUD_LOAD_LIMIT_MS = 45_000;
+/** Said (or shown) when the reply was replaced before any of it was read: the "rest" note would be untrue. */
+export const READ_ALOUD_CHANGED = "This reply changed before it was read.";
 /** The line when a part did not come in time. */
 export const READ_ALOUD_TOO_SLOW = "Read aloud took too long";
 
@@ -104,11 +106,15 @@ export function spokenEnd(chunks: readonly string[]): SpokenEnd {
 
 /** The `drift` of a read of `content`, a message whose stored words are `now()` (undefined when it is not held). */
 export function readAloudWatch(content: string | null | undefined, now: () => string | null | undefined): (chars?: number) => ReadAloudDrift | null {
-  const before = speakableText(content);
+  const first = speakableWalk(content);
+  const before = first.text;
   return (chars) => {
     const stored = now();
     if (stored === undefined || stored === content) return null;
-    const after = speakableText(stored);
+    const walk = speakableWalk(stored);
+    const after = walk.text;
+    // The place reading starts moved (a closing tag arrived that drops what stood before it): the parts the service cuts now are other words.
+    if (walk.starts !== first.starts) return "replaced";
     // What was stored goes on from the words at the press: a reply being written. Its last sentence may read another way once it is
     // whole (half a list item, a heading, a link), and what stands before it may not.
     const settled = before.slice(0, Math.max(before.lastIndexOf("\n"), before.lastIndexOf(". ")) + 1);
@@ -186,7 +192,7 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
   };
 
   /** The vendor voice, chunk by chunk. Returns the refusal when nothing played yet. */
-  const vendor = async (id: number, req: ReadAloudRequest): Promise<{ ok: true; cut?: boolean; chars?: number; noted?: boolean } | { ok: false; refusal: ReadAloudRefusal; error: string; played: boolean; busy?: boolean }> => {
+  const vendor = async (id: number, req: ReadAloudRequest): Promise<{ ok: true; cut?: boolean; spoke?: boolean; chars?: number; noted?: boolean } | { ok: false; refusal: ReadAloudRefusal; error: string; played: boolean; busy?: boolean }> => {
     const { fetchChunk, playAudio } = host;
     const messageId = req.messageId;
     if (!fetchChunk || !playAudio) return { ok: false, refusal: "unconfigured", error: NO_VOICE, played: false };
@@ -224,8 +230,8 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
       const open = await host.busy?.(false);
       if (id !== run) return { ok: true };
       if (open) return { ok: false, refusal: "failed", error: open, played, busy: true };
-      // The message was replaced since the read began: this chunk is another text's, and it is not played.
-      if (n > 0 && req.drift?.() === "replaced") return { ok: true, cut: true };
+      // The message was replaced since the read began (also before its first part): this chunk is another text's, and it is not played.
+      if (req.drift?.() === "replaced") return { ok: true, cut: true, spoke: played };
       set({ phase: "playing", voice: "vendor" });
       played = true;
       let finished: boolean;
@@ -239,32 +245,34 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
     }
   };
 
-  const system = async (id: number, text: string): Promise<boolean> => {
-    const { chunks } = speakChunks(text);
-    if (!chunks.length) return false;
+  /** The device's voice, part by part. `replaced` when the message was replaced since the read began: no part of it is read on, and `spoke` says whether any was. */
+  const system = async (id: number, req: ReadAloudRequest): Promise<{ finished: boolean; replaced?: boolean; spoke?: boolean }> => {
+    const { chunks } = speakChunks(req.text);
+    if (!chunks.length) return { finished: false };
     set({ phase: "playing", voice: "system" });
     for (const [n, chunk] of chunks.entries()) {
       const why = await host.busy?.(n === 0);
-      if (id !== run) return true;
+      if (id !== run) return { finished: true };
       if (why) throw new Error(why);
+      if (req.drift?.() === "replaced") return { finished: true, replaced: true, spoke: n > 0 };
       const finished = await play(id, host.speakSystem!(chunk));
-      if (!finished) return true;
+      if (!finished) return { finished: true };
     }
-    return true;
+    return { finished: true };
   };
 
-  /** The note that the rest of a message was not read: said by the device's voice, else the line to show. */
-  const sayRest = async (id: number): Promise<string | null> => {
+  /** The note that the rest of a message was not read (or that it changed before any of it was): said by the device's voice, else the line to show. */
+  const sayRest = async (id: number, note: string): Promise<string | null> => {
     const why = host.speakSystem ? await host.busy?.(false) : null;
     if (id !== run) return null;
     if (host.speakSystem && !why) {
       set({ phase: "playing" });
       try {
-        await play(id, host.speakSystem(READ_ALOUD_CUT_NOTE));
+        await play(id, host.speakSystem(note));
         return null;
       } catch {}
     }
-    return id === run ? READ_ALOUD_CUT_NOTE : null;
+    return id === run ? note : null;
   };
 
   const begin = (req: ReadAloudRequest) => {
@@ -281,7 +289,9 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
         // The words were read to their end (a replaced message, or one that went on growing, is not whole).
         let finished = v?.ok === true;
         const end = v?.ok ? v : spokenEnd(speakChunks(req.text).chunks);
-        const cut = v?.ok === true && !!v.cut;
+        let cut = v?.ok === true && !!v.cut;
+        /** Nothing was read before the reply was replaced. */
+        let unread = cut && v?.ok === true && !v.spoke;
         const refusal: ReadAloudRefusal | null = skipped ?? (v && !v.ok ? v.refusal : null);
         const played = !!v && !v.ok && v.played;
         const busy = !!v && !v.ok && !!v.busy;
@@ -300,16 +310,21 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
         if (!spoke && host.speakSystem && req.text) {
           error = limited ? (REFUSAL_LINES.limited ?? null) : null;
           if (error) set({ error });
-          finished = await system(id, req.text).catch((e) => {
+          const sys = await system(id, req).catch((e) => {
             // With no voice here either, the person is told what the vendor said: a day's limit, or a failure worth another try.
             const why = limited ? error : refusal === "failed" ? FAILED : null;
             throw why && e instanceof Error && e.message === NO_VOICE ? new Error(why) : e;
           });
+          finished = sys.finished;
+          if (sys.replaced) {
+            cut = true;
+            unread = !sys.spoke;
+          }
         } else if (!spoke && !error) {
           error = NO_VOICE;
         }
         // Not when the last words said it already.
-        if (id === run && !error && finished && !end.noted && (cut || req.drift?.(v?.ok ? end.chars : undefined))) error = await sayRest(id);
+        if (id === run && !error && finished && !end.noted && (cut || req.drift?.(v?.ok ? end.chars : undefined))) error = await sayRest(id, unread ? READ_ALOUD_CHANGED : READ_ALOUD_CUT_NOTE);
       } catch (e) {
         if (id !== run) return;
         error = e instanceof Error ? e.message : PLAY_FAILED;
