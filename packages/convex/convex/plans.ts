@@ -50,7 +50,7 @@ import { filePlanUnderProject, sessionDefaultProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
 import { publicPersonLabel } from "./lib/personLabel";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
-import { namedPlanLines } from "./lib/storedAuthors";
+import { namedPlanLines, plansWithNamedLines } from "./lib/storedAuthors";
 export { canAccessPlan };
 
 async function canReadPlanTask(ctx: any, userId: Id<"users">, plan: any, task: any) {
@@ -1133,7 +1133,7 @@ export const list = query({
     }
 
     plans.sort((a: any, b: any) => (b.updated_at || 0) - (a.updated_at || 0));
-    return plans.slice(0, args.limit || 500);
+    return plansWithNamedLines(ctx, auth.userId, plans.slice(0, args.limit || 500));
   },
 });
 
@@ -1629,7 +1629,7 @@ export const webGetByIds = query({
       if (!id) continue;
       const plan = await ctx.db.get(id);
       if (!plan || !(await canAccessPlan(ctx, userId, plan))) continue;
-      result.push(plan.entries ? { ...plan, entries: await namedPlanLines(ctx, userId, plan, plan.entries) } : plan);
+      result.push(plan);
     }
     return enrichPlansWithLiveness(ctx, userId, result);
   },
@@ -1646,7 +1646,7 @@ async function enrichPlansWithLiveness(ctx: any, userId: any, plans: any[]) {
       activeTaskIds.add((conv as any).active_task_id.toString());
     }
   }
-  return plans.map((p: any) => {
+  return (await plansWithNamedLines(ctx, userId, plans)).map((p: any) => {
     const taskIds = (p.task_ids || []).map((id: any) => id.toString());
     const activeAgents = taskIds.filter((id: string) => activeTaskIds.has(id)).length;
     return { ...p, active_agents: activeAgents };

@@ -168,4 +168,20 @@ describe("HideEmailRow", () => {
     expect(line(m)).toBeNull();
     await m.unmount();
   });
+
+  test("two quick presses: the first one's answer, arriving after the second press, says nothing", async () => {
+    const gates: ((v: unknown) => void)[] = [];
+    useInboxStore.getState()._setDispatch(() => new Promise((r) => gates.push(r)), { owner });
+    const m = await mount(undefined);
+    await m.click();
+    await m.click();
+    await settle();
+    await act(async () => { gates[0]({ name: "Teammate", name_changed: true }); });
+    await settle();
+    expect(line(m)).toBeNull();
+    if (gates[1]) await act(async () => { gates[1]({ name: "mia", name_changed: true }); });
+    await settle();
+    expect(line(m)).toBe("Your name is mia again");
+    await m.unmount();
+  });
 });

@@ -35,6 +35,8 @@ async function world(hide: boolean, handedOver = false) {
   if (hide) await w.as(w.mia).mutation(api.users.updatePrivacySettings, { hide_email: true });
   return { ...w, ...ids, max$: w.as(w.max) };
 }
+/** Mia is no longer on the team, so only a row's own account or session can still tell her by name. */
+const leaves = (w: Awaited<ReturnType<typeof world>>) => w.t.run(async (ctx: any) => { for (const m of await ctx.db.query("team_memberships").collect()) if (m.user_id === w.mia) await ctx.db.delete(m._id); });
 const authorsOf = (list: any[]) => list.map((x) => x.author).filter((a) => a !== "Max");
 
 for (const hide of [true, false]) {
@@ -78,6 +80,7 @@ for (const hide of [true, false]) {
 
 test("a session that was handed over still tells who wrote in it", async () => {
   const w = await world(true, true);
+  await leaves(w);
   const page: any = await w.max$.query(api.tasks.webGet, { short_id: "ct-1" });
   expect(authorsOf(page.comments)).toEqual(["Mia", "Mia"]);
 });
@@ -93,14 +96,15 @@ test("a role's, a run's and codecast's own notes keep their names, stored next t
   expect(authorsOf(page.comments)).toEqual(names);
 });
 
-test("a whole address of an account that hides it is the neutral word when nothing tells whose words they are", async () => {
+test("a whole address with no account and no session is told by its text: a member by name, anybody else who hides by the neutral word", async () => {
   const w = await world(true);
   await w.t.run(async (ctx: any) => {
     for (const c of await ctx.db.query("task_comments").collect()) await ctx.db.delete(c._id);
-    for (const [i, author] of [MIA, "max.viewer@example.dev"].entries()) await ctx.db.insert("task_comments", { task_id: w.task, author, text: `n${i}`, comment_type: "note", created_at: 10 + i });
+    await ctx.db.insert("users", { name: "Fay", email: "fay.former@example.dev", hide_email: true });
+    for (const [i, author] of [MIA, "fay.former@example.dev", "max.viewer@example.dev"].entries()) await ctx.db.insert("task_comments", { task_id: w.task, author, text: `n${i}`, comment_type: "note", created_at: 10 + i });
   });
   const page: any = await w.max$.query(api.tasks.webGet, { short_id: "ct-1" });
-  expect(authorsOf(page.comments)).toEqual(["Teammate", "max.viewer@example.dev"]);
+  expect(authorsOf(page.comments)).toEqual(["Mia", "Teammate", "max.viewer@example.dev"]);
 });
 
 test("the shared log a session is handed names its writers without the address", async () => {
@@ -119,4 +123,82 @@ test("an agent's update whose session is gone is named from the account it came 
   await w.t.run((ctx: any) => ctx.db.delete(w.session));
   const list: any = await w.max$.query(api.projectUpdates.webList, { project_id: w.project });
   expect(authorsOf(list)).toEqual(["Mia", "Mia"]);
+  // Its reply and a task's comment have the stored text alone, read against the project's and the task's people.
+  expect(list.flatMap((u: any) => authorsOf(u.comments))).toEqual(["Mia", "Mia"]);
+  const page: any = await w.max$.query(api.tasks.webGet, { short_id: "ct-1" });
+  expect(authorsOf(page.comments)).toEqual(["Mia", "Mia"]);
+});
+
+test("the same after she left the team: the update by its account, its reply and a comment by the neutral word", async () => {
+  const w = await world(true);
+  await leaves(w);
+  await w.t.run((ctx: any) => ctx.db.delete(w.session));
+  const list: any = await w.max$.query(api.projectUpdates.webList, { project_id: w.project });
+  expect(authorsOf(list)).toEqual(["Mia", "Mia"]);
+  expect(list.flatMap((u: any) => authorsOf(u.comments))).toEqual(["Teammate", "Teammate"]);
+  const page: any = await w.max$.query(api.tasks.webGet, { short_id: "ct-1" });
+  expect(authorsOf(page.comments)).toEqual(["Teammate", "Teammate"]);
+});
+
+test("a comment posted from a session somebody else runs is told by its text, for the people of the task alone", async () => {
+  const w = await world(true);
+  await w.t.run(async (ctx: any) => {
+    await ctx.db.patch(w.session, { user_id: w.ada });
+    await ctx.db.insert("users", { name: "Codecast Fan", email: "codecast@elsewhere.dev", hide_email: true });
+    await ctx.db.insert("task_comments", { task_id: w.task, author: "codecast", conversation_id: w.session, text: "Blocked", comment_type: "note", created_at: Date.now() });
+    await ctx.db.insert("task_comments", { task_id: w.task, author: "codecast", text: "Unblocked", comment_type: "note", created_at: Date.now() + 1 });
+  });
+  const page: any = await w.max$.query(api.tasks.webGet, { short_id: "ct-1" });
+  expect(authorsOf(page.comments)).toEqual(["Mia", "Mia", "codecast", "codecast"]);
+});
+
+test("the copy an outside tracker's stamp keeps of the author reads the same", async () => {
+  const w = await world(true);
+  await w.t.run(async (ctx: any) => { for (const c of await ctx.db.query("task_comments").collect()) if (c.author !== "Max") await ctx.db.patch(c._id, { external: { provider: "linear", id: "x1", author: c.author } }); });
+  const page: any = await w.max$.query(api.tasks.webGet, { short_id: "ct-1" });
+  expect(page.comments.filter((c: any) => c.external).map((c: any) => c.external.author)).toEqual(["Mia", "Mia"]);
+});
+
+describe("the lines of a plan, told by their text alone", () => {
+  const lines = async (w: Awaited<ReturnType<typeof world>>, authors: string[]) => {
+    const plan = await w.t.run((ctx: any) => ctx.db.insert("plans", { team_id: w.team, workspace: `team:${w.team}`, user_id: w.ada, short_id: "pl-9", title: "Pl", status: "active", source: "human", task_ids: [], created_at: 1, updated_at: 1,
+      entries: authors.map((author, i) => ({ type: "note", timestamp: 10 + i, content: `l${i}`, author })) }));
+    return { plan, read: async () => authorsOf((await w.max$.query(api.plans.webGet, { short_id: "pl-9" }) as any).entries) };
+  };
+
+  test("in every list of plans, not only on the plan's page", async () => {
+    const w = await world(true);
+    await lines(w, WRITTEN);
+    const lists: any[][] = [
+      await w.max$.query(api.plans.webList, { workspace: "team", team_id: w.team }) as any,
+      await w.max$.query(api.plans.webTeamList, { workspace: "team", team_id: w.team }) as any,
+      await w.t.query(api.plans.list, { api_token: TOKEN, workspace: "team", team_id: w.team }) as any,
+    ];
+    for (const list of lists) {
+      expect(authorsOf(list.find((p) => p.short_id === "pl-9")?.entries ?? [])).toEqual(["Mia", "Mia"]);
+      expect(JSON.stringify(list)).not.toMatch(LEAK);
+    }
+  });
+
+  test("the owner of a plan with no team is named in it", async () => {
+    const w = await world(true);
+    await w.t.run((ctx: any) => ctx.db.insert("plans", { workspace: `user:${w.mia}`, user_id: w.mia, short_id: "pl-8", title: "Pl", status: "active", source: "human", task_ids: [], created_at: 1, updated_at: 1, share_token: "tok-0001-plan-own", entries: [{ type: "note", timestamp: 1, content: "l", author: "mia.cole" }] }));
+    const shared: any = await w.t.query(api.plans.getShared, { share_token: "tok-0001-plan-own" });
+    expect(authorsOf(shared.comments)).toEqual(["Mia"]);
+  });
+
+  test("a former member who hides reads as the neutral word, in full and by the part before the @", async () => {
+    const w = await world(true);
+    await w.t.run((ctx: any) => ctx.db.insert("users", { name: "Fay", email: "fay.former@example.dev", hide_email: true }));
+    expect(await (await lines(w, ["fay.former@example.dev", "fay.former", "fay.form"])).read()).toEqual(["Teammate", "Teammate", "fay.form"]);
+  });
+
+  test("a member who hides nothing keeps a login or a part before the @ that somebody who hides has too", async () => {
+    const w = await world(true);
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.max, { github_username: "mia.cole" });
+      await ctx.db.insert("users", { name: "Other", email: "max.viewer@elsewhere.dev", hide_email: true });
+    });
+    expect(await (await lines(w, ["mia.cole", "max.viewer", MIA])).read()).toEqual(["mia.cole", "max.viewer", "Mia"]);
+  });
 });

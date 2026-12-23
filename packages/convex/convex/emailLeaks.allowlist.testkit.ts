@@ -255,6 +255,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/poolLogins.ts:(top level)", account(14)], // the masking itself: a pooled copy's login and profile name in, the sharer's name out
   ["lib/poolLogins.ts:poolMasks", account(19)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
   ["lib/poolLogins.ts:requestedLogin", account(1)], // the login a request names, resolved back from the label the person was shown
+  ["lib/storedAuthors.ts:holdersOf", match(1)],
   ["lib/switchAsk.ts:notifySwitchAsk", account(2)], // the notice names the login to the person whose accounts they are only
   ["lib/recoveryPass.ts:recoveryTurns", account(3)], // kept on the owner's own recovery_passes row, which no query returns
   ["lib/replayIndex.ts:replayIndexFields", tracked(1)],

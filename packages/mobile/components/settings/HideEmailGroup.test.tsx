@@ -123,3 +123,15 @@ test('the line goes at the next press', async () => {
   await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
   expect(rows.footnote()).toBeUndefined();
 });
+
+test('two quick presses: the first answer, arriving after the second press, says nothing', async () => {
+  const gates: ((v: unknown) => void)[] = [];
+  setStore({ setHideEmail: () => new Promise((r) => gates.push(r)) });
+  const rows = await mount();
+  await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
+  await TestRenderer.act(async () => { rows()[0].props.onValueChange(false); });
+  await TestRenderer.act(async () => { gates[0]({ name: 'Teammate', name_changed: true }); });
+  expect(rows.footnote()).toBeUndefined();
+  await TestRenderer.act(async () => { gates[1]({ name: 'mia', name_changed: true }); });
+  expect(rows.footnote()).toBe('Your name is mia again');
+});
