@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -8,6 +8,9 @@ import { lineRunDir } from "./runner.js";
 import { writeFrozenChange, writePlacedChange, type FrozenChange } from "./flowChangeFile.js";
 
 // Real git: what matters is which worktree git says holds the branch, and that nothing on it or in it moves on a refusal.
+// Each case starts dozens of git processes: past bun's 5 s on a busy machine, whose timeout killed them mid-case and
+// turned Local CI red (ct-117206).
+setDefaultTimeout(60_000);
 let repo: string;
 let savedDir: string | undefined;
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -154,6 +157,45 @@ describe("another run's worktree holding the branch (ct-98893)", () => {
       child.kill("SIGKILL");
     }
   }, 60_000);
+
+  /** `name` on PATH replaced by `script` while `fn` runs. */
+  const withTool = async <T>(name: string, script: string, fn: () => Promise<T>): Promise<T> => {
+    const bin = fs.mkdtempSync(path.join(repo, "bin-"));
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}:${PATH}`;
+    try { return await fn(); } finally { process.env.PATH = PATH; }
+  };
+
+  // ct-117206: a loaded machine cut lsof off, and the caller was told to destroy a worktree nothing was wrong with.
+  test.skipIf(process.platform !== "linux")("on Linux the processes in a tree are read without lsof, so a slow one refuses nothing", async () => {
+    const { treeProcesses } = await import("./runBranch.js");
+    const child = spawn("/bin/sleep", ["30"], { cwd: repo, stdio: "ignore" });
+    try {
+      const got = await withTool("lsof", "kill -9 $$", () => treeProcesses(repo));
+      expect(got?.map((p) => p.pid)).toEqual([child.pid!]);
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+
+  test("a process ps says nothing of still counts while it lives", async () => {
+    const { treeProcesses } = await import("./runBranch.js");
+    const child = spawn("/bin/sleep", ["30"], { cwd: repo, stdio: "ignore" });
+    try {
+      const got = await withTool("ps", "exit 1", () => treeProcesses(repo));
+      expect(got).toEqual([{ pid: child.pid!, command: "its command could not be read", startedAt: 0 }]);
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+
+  test("when the processes cannot be read, it says to try again, and nothing moves", async () => {
+    await runTreeOn(OTHER);
+    await expect(claimRunBranch(repo, OURS, BRANCH, { task: "ct-1", rewrites: false, live: live(), now: later(), processes: async () => null }))
+      .rejects.toThrow(`${BRANCH} is checked out by worktree ${OTHER}, and which processes work in it could not be read (the machine may be busy): run this again, or release it with cast ws destroy ${OTHER}`);
+    expect(fs.existsSync(treeOf(OTHER))).toBe(true);
+  });
 
   test("a freeze over foreign commits refuses before releasing the worktree that holds them", async () => {
     await runTreeOn(OTHER);

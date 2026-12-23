@@ -164,7 +164,8 @@ describe("freshRunBranch", () => {
     }
   }, 60_000);
 
-  test("with no lsof to read, nobody is said to be out of a tree: processesIn throws", () => {
+  // Linux reads /proc and asks no lsof (processCwds.ts).
+  test.skipIf(process.platform === "linux")("with no lsof to read, nobody is said to be out of a tree: processesIn throws", () => {
     const pathEnv = process.env.PATH;
     process.env.PATH = "/nonexistent";
     try {
