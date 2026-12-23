@@ -18,8 +18,10 @@ export type RepoFlow = {
   /** The flow its graph extends, by slug, when it names one. */
   base?: string;
   /** Set on a shipped flow the checkout reports with its start decided there (cli workflow/startFacts.ts): the shipped
-   *  slug it was cut from, and the facts that cut it. Only this marks a reported flow as the library's own. */
+   *  slug it was cut from. Only this marks a reported flow as the library's own. */
   decided_from?: string;
+  /** The facts that decided the start, on any flow cut that way: its graph is the one path they send it, never the whole
+   *  file's. */
   facts?: Record<string, string>;
 };
 

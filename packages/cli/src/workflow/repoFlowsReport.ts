@@ -46,7 +46,7 @@ function flowsOf(files: string[], facts: Record<string, string>, read: ReadFile 
     // A graph that does not parse has nothing to draw: `undrawn` says what stands for it.
     try { snap = flowSnapshot(slug, src, "repo", file, facts, { words: true, read: parserRead }); } catch { if (undrawn) flows.push(undrawn(slug, src)); continue; }
     if (!snap.nodes.length) continue;
-    flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges, ...(snap.extends && snap.extends !== snap.slug ? { base: snap.extends } : {}) });
+    flows.push({ slug: snap.slug, name: snap.name, kind: snap.kind, label: snap.label, description: snap.description, takes: snap.takes, nodes: snap.nodes as RepoFlow["nodes"], edges: snap.edges, ...(snap.extends && snap.extends !== snap.slug ? { base: snap.extends } : {}), ...(snap.cut ? { facts: { ship_mode: facts.ship_mode } } : {}) });
   }
   // A shipped flow whose start this checkout decides another way (its ship mode) runs here as that path alone: the
   // picker shows it so, marked as the library's own (web flowPool buildPool).
