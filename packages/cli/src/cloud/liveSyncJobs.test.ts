@@ -5,6 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { LiveSyncJobs, MIRROR_ACTIVE_WINDOW_MS, MIRROR_ACTIVITY_POLL_MS, MIRROR_LAPTOP_CHECK_MS, type MirrorActivity, type MirrorReport } from "./liveSyncJobs";
 import type { HostSide } from "./liveSync";
+import { pollUntil } from "../test-helpers/pollUntil";
+import { snapshotSlots } from "../wipSnapshot";
 import { runSide, type LandResult, type SnapshotResult } from "./syncSide";
 
 setDefaultTimeout(90_000);
@@ -161,6 +163,31 @@ test("watch only: an edit in the laptop copy stops it; overwrite keeps that edit
   expect(read(path.join(mirrorDir(), "a.txt"))).toBe("host moved on\n");
   const backup = git(mirrorDir(), "for-each-ref", "--format=%(refname)", "refs/codecast/backup/").split("\n")[0]!;
   expect(git(mirrorDir(), "show", `${backup}:a.txt`)).toBe("my laptop edit");
+  await h.jobs.stop("conv1");
+});
+
+// Turn snapshots of other checkouts share the daemon's slots; the web calls the laptop offline when this takes too long.
+test("a person's overwrite waits for no snapshot slot, for tracked or untracked edits", async () => {
+  const h = harness();
+  await h.jobs.handleCommand({ ...spec(), enable: true, mode: "from_cloud" });
+  await h.jobs.pass();
+  fs.writeFileSync(path.join(mirrorDir(), "a.txt"), "my laptop edit\n");
+  fs.writeFileSync(path.join(mirrorDir(), "new.txt"), "my new file\n");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const held = [snapshotSlots.run(() => gate), snapshotSlots.run(() => gate)];
+  let done = false;
+  const overwrite = h.jobs.handleCommand({ ...spec(), enable: true, overwrite: true }).finally(() => { done = true; });
+  try {
+    await pollUntil(() => done || snapshotSlots.waiting() > 0, "the overwrite to finish or queue", { ms: 20_000 });
+    expect({ done, waiting: snapshotSlots.waiting() }).toEqual({ done: true, waiting: 0 });
+  } finally {
+    release();
+    await Promise.all([...held, overwrite]);
+  }
+  const backup = git(mirrorDir(), "for-each-ref", "--format=%(refname)", "refs/codecast/backup/").split("\n")[0]!;
+  expect(git(mirrorDir(), "show", `${backup}:a.txt`)).toBe("my laptop edit");
+  expect(git(mirrorDir(), "show", `${backup}:new.txt`)).toBe("my new file");
   await h.jobs.stop("conv1");
 });
 

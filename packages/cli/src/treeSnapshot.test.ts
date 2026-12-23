@@ -1,10 +1,14 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { CHAIN_DEPTH_CAP, STALE_INDEX_LOCK_MS, chainHead, createTurnSnapshot, diffSnapshots, listChain, snapshotStateDir } from "./treeSnapshot.js";
-import { restoreWipSnapshot, pushWipSnapshot } from "./wipSnapshot.js";
+import { pollUntil } from "./test-helpers/pollUntil.js";
+import { restoreWipSnapshot, pushWipSnapshot, snapshotAdd, snapshotSlots } from "./wipSnapshot.js";
+
+// Real git per test, several commands each: past the 5s default on a loaded machine.
+setDefaultTimeout(180_000);
 
 const tmps: string[] = [];
 function tmpdir(name: string): string {
@@ -132,6 +136,22 @@ describe("createTurnSnapshot", () => {
     expect(names).not.toContain("[id]");
     expect(names).not.toContain("live-reads/a.out");
     expect(names).toContain("tracked.txt");
+  });
+
+  test("snapshots continue when a previously captured directory becomes a symlink", async () => {
+    const { cwd } = repo();
+    const folder = path.join(cwd, "scratch");
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, "note.txt"), "first\n");
+    expect(await createTurnSnapshot(cwd)).not.toBeNull();
+    fs.rmSync(folder, { recursive: true });
+    fs.symlinkSync("tracked.txt", folder);
+    fs.writeFileSync(path.join(cwd, "tracked.txt"), "second\n");
+    const second = await createTurnSnapshot(cwd);
+    expect(second).not.toBeNull();
+    expect(git(cwd, ["show", `${second!.sha}:tracked.txt`])).toBe("second");
+    expect(git(cwd, ["ls-tree", second!.sha, "scratch"])).toStartWith("120000 ");
+    expect(git(cwd, ["diff", "--cached", "--name-only"])).toBe("");
   });
 
   test("a worktree nested under an untracked dir is never a gitlink, and a pass runs no status inside it", async () => {
@@ -284,5 +304,91 @@ describe("createTurnSnapshot", () => {
 
   test("outside a repository: null", async () => {
     expect(await createTurnSnapshot(tmpdir("plain"))).toBeNull();
+  });
+});
+
+/** Take both snapshot slots; the returned call gives them back. */
+function holdSlots(): () => Promise<unknown> {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const held = [snapshotSlots.run(() => gate), snapshotSlots.run(() => gate)];
+  return () => { release(); return Promise.all(held); };
+}
+async function untilQueued(count: number): Promise<void> {
+  await pollUntil(() => snapshotSlots.waiting() >= count, `${count} snapshots to queue for a slot`);
+}
+
+describe("queued snapshots share two slots", () => {
+  test("each add runs single-threaded on its own index", async () => {
+    const { cwd } = repo();
+    const dir = tmpdir("indexes");
+    const before = git(cwd, ["write-tree"]);
+    const trace = (i: number) => path.join(dir, `trace-${i}`);
+    const adds = [0, 1].map(async (i) => {
+      const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, `index-${i}`), GIT_TRACE2_EVENT: trace(i), GIT_TRACE2_CONFIG_PARAMS: "core.preloadindex,index.threads" };
+      await snapshotAdd(cwd, ["add", "-A", "--", "."], env);
+      return execFileSync("git", ["-C", cwd, "write-tree"], { encoding: "utf-8", env: { ...process.env, GIT_INDEX_FILE: env.GIT_INDEX_FILE } }).trim();
+    });
+    expect(await Promise.all(adds)).toEqual([before, before]);
+    for (const i of [0, 1]) {
+      const events = fs.readFileSync(trace(i), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      const settings = Object.fromEntries(events.filter((e) => e.event === "def_param" && e.scope === "command").map((e) => [e.param, e.value]));
+      expect(settings).toMatchObject({ "core.preloadindex": "false", "index.threads": "1" });
+    }
+    expect(git(cwd, ["write-tree"])).toBe(before);
+  });
+
+  // The daemon stops a checkout's turn snapshots for 10 minutes when one took over 5 s (noteSnapshotCost).
+  for (const paths of [undefined, ["tracked.txt"]]) test(`a queued turn snapshot of ${paths ? "named paths" : "the whole tree"} leaves the wait out of its cost`, async () => {
+    const { cwd } = repo();
+    fs.writeFileSync(path.join(cwd, "tracked.txt"), "v2\n");
+    const release = holdSlots();
+    const started = Date.now();
+    const index = path.join((await snapshotStateDir(cwd))!, "wip.index");
+    const pending = createTurnSnapshot(cwd, { paths, queue: true });
+    let indexWhileQueued = false;
+    let waited = 0;
+    try {
+      await untilQueued(1);
+      // Even the first ignore scan needs the private index.
+      indexWhileQueued = fs.existsSync(index);
+      const queuedAt = Date.now();
+      await Bun.sleep(500);
+      waited = Date.now() - queuedAt;
+    } finally {
+      await release();
+    }
+    const snap = (await pending)!;
+    expect(snap.changedPaths).toEqual(["tracked.txt"]);
+    expect(indexWhileQueued).toBe(false);
+    expect(snap.tookMs).toBeLessThanOrEqual(Date.now() - started - waited);
+  });
+
+  // A prompt's snapshot must hold the tree from before the agent writes; "Rewind to here" and the sweep take the same path.
+  test("a snapshot that does not queue waits for no slot, and takes its own checkout's queued one with it", async () => {
+    const [mine, other] = [repo(), repo()];
+    fs.writeFileSync(path.join(mine.cwd, "tracked.txt"), "v2\n");
+    const release = holdSlots();
+    let otherDone = false;
+    const background = createTurnSnapshot(other.cwd, { queue: true }).then((s) => { otherDone = true; return s; });
+    try {
+      await untilQueued(1);
+      const earlier = createTurnSnapshot(mine.cwd, { queue: true });
+      await untilQueued(2);
+      // Both slots stay held throughout: these two resolve without one.
+      const asked = createTurnSnapshot(mine.cwd);
+      const [first, second] = await Promise.all([earlier, asked]);
+      expect(first!.changedPaths).toEqual(["tracked.txt"]);
+      expect(second).toMatchObject({ sha: first!.sha, unchanged: true });
+      expect({ otherDone, waiting: snapshotSlots.waiting() }).toEqual({ otherDone: false, waiting: 1 });
+      // The checkout's next turn end queues again.
+      const later = createTurnSnapshot(mine.cwd, { queue: true });
+      await untilQueued(2);
+      await release();
+      expect((await later)!.unchanged).toBe(true);
+    } finally {
+      await release();
+    }
+    expect(await background).not.toBeNull();
   });
 });

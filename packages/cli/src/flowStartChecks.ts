@@ -114,9 +114,18 @@ export async function checkFlowStart(s: FlowStart, deps: Pick<FlowDeps, "cliPost
   let tip: string | null = null;
   if (s.branch) {
     const { gitTry } = await import("./wipSnapshot.js");
-    const { originHas } = await import("./workflow/originBranch.js");
+    const { landsBranch, nothingBeyondMain, originCommit, originHas, startsFromOrigin } = await import("./workflow/originBranch.js");
     tip = await gitTry(s.top, ["rev-parse", "--verify", "--quiet", `refs/heads/${s.branch}`]);
     if (!tip && !(await originHas(s.top, s.branch))) throw new Error(`No branch ${s.branch} here or on origin`);
+    if (landsBranch(s.graph)) {
+      // The commit the run starts from: origin's when this checkout has none or a superseded one (branchHead), and
+      // always for a pull request placed on another machine, which fetches it from origin.
+      const remote = await originCommit(s.top, s.branch);
+      const fromOrigin = remote && (!tip || (s.pr && s.placedOn) || (await startsFromOrigin(s.top, s.branch, tip, remote, holder?.tree ?? earlier)));
+      const from = fromOrigin ? remote : tip;
+      const nothing = from ? await nothingBeyondMain(s.top, s.branch, from) : null;
+      if (nothing) throw new Error(nothing);
+    }
   }
   if (s.placedOn) {
     if (s.branch && !s.pr) {

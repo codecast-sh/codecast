@@ -191,7 +191,7 @@ export function buildRows(
         key: a.key,
         type: a.type,
         label: a.type === "session"
-          ? session?.title ?? `Session ${a.sessionId!.slice(0, 7)} (not in your fleet)`
+          ? m.sessionTitles?.get(a.sessionId!) ?? session?.title ?? `${a.processes[0].name} · ${a.sessionId!.slice(0, 7)}`
           : a.type === "shared"
             ? a.processes.map((p) => p.name).filter((n, i, all) => all.indexOf(n) === i).slice(0, 2).join(", ")
             : "Not attributed to a session",

@@ -14,7 +14,7 @@ describe("describeProcessIdentity", () => {
     const startSec = 1_789_490_314;
     let nowMs = (startSec + 1000) * 1000;
     const identity = await describeProcessIdentity(44401, {
-      exec: async () => ({ stdout: "   16:40 grok --permission-mode bypassPermissions\n" }),
+      read: async () => ({ stdout: "   16:40 grok --permission-mode bypassPermissions\n" }),
       claims: async () => {
         nowMs += 20_000; // the scan takes 20s
         return [{ sessionId: "01a0a5ef-542d-7bc2-8cd1-04c47bd459db", ts: startSec + 6 }];
@@ -28,7 +28,7 @@ describe("describeProcessIdentity", () => {
 
   it("reports no start time when ps fails, so no registration can be convicted", async () => {
     const identity = await describeProcessIdentity(1, {
-      exec: async () => { throw new Error("timeout"); },
+      read: async () => { throw new Error("timeout"); },
       claims: async () => [],
       now: () => 1_000_000,
     });

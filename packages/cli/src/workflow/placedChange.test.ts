@@ -251,6 +251,21 @@ describe("a change placed on another machine", () => {
     expect(git(box, "rev-parse", branch)).toBe(only);
   });
 
+  // ct-117427: a run on a commit of main's own passed every station, and Land would have said it landed.
+  test("a flow that lands the branch fails at its start when the branch has nothing main lacks; one that does not goes on", async () => {
+    const laptop = path.join(sandbox, "laptop");
+    const box = path.join(sandbox, "box");
+    const branch = "codecast/nothing-new";
+    git(laptop, "push", "-q", "-f", "origin", `main:refs/heads/${branch}`);
+    const tip = git(laptop, "rev-parse", "main");
+    const change: FrozenChange = { source: "pr", base: tip, tip, branch, worktree: "change-ct-655", paths: [], shared: [], held: [], pushed: true };
+    const runDir = lineRunDir(box, change.worktree);
+    const cast = fakeCast(path.join(box, ".codecast", "worktrees"));
+    await expect(preparePlacedChange(box, runDir, { ...change, lands: true }, cast)).rejects.toThrow(`${branch} has no commits that main lacks`);
+    expect(readFrozenChange(runDir)).toBeNull();
+    expect((await preparePlacedChange(box, runDir, change, cast)).tip).toBe(tip);
+  });
+
   test("a worktree the run's machine cannot make fails the run with why", async () => {
     const box = path.join(sandbox, "box");
     const change: FrozenChange = { source: "branch", base: "x", tip: "x", branch: "main", worktree: "no-room", paths: [], shared: [], held: [], pushed: true };
