@@ -6,7 +6,7 @@ import { intAttr, eachChild, Walk } from "../filePreview/walk";
 import type { Scanner } from "../filePreview/xml";
 import { cssColor, readColor, type ColorSpec } from "./color";
 import { isFillName, readFill, readLine } from "./fill";
-import { DECK_MAX_COLS, DECK_MAX_ROWS, DECK_MAX_SPAN } from "./limits";
+import { DECK_MAX_COLS, DECK_MAX_ROWS } from "./limits";
 import type { Box, Cell, Row, Shape } from "./model";
 import { readText, type TextEnv } from "./text";
 import type { Lvl, Style } from "./textStyle";
@@ -74,7 +74,7 @@ function readRow(sc: Scanner, env: TextEnv, index: number, ncols: number, open: 
   eachChild(sc, (name) => {
     if (name !== "a:tc") return;
     const merged = sc.attr("hMerge") === "1" || sc.attr("hMerge") === "true" || sc.attr("vMerge") === "1" || sc.attr("vMerge") === "true";
-    const span = intAttr(sc.attr("gridSpan"), 1, DECK_MAX_SPAN, 1)!;
+    const span = intAttr(sc.attr("gridSpan"), 1, DECK_MAX_COLS, 1)!;
     const rowSpan = intAttr(sc.attr("rowSpan"), 1, DECK_MAX_ROWS, 1)!;
     const vMerge = sc.attr("vMerge") === "1" || sc.attr("vMerge") === "true";
     const at = col;

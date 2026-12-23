@@ -32,11 +32,10 @@ export const DECK_MAX_RUN_CHARS = 100_000;
 /** Characters of speaker notes: of one slide's, and of all. */
 export const DECK_MAX_NOTE_CHARS = 20_000;
 export const DECK_MAX_NOTES_TOTAL = 400_000;
-/** Table cells across the deck, columns and rows of one table, and the span of one cell. */
+/** Table cells across the deck, columns and rows of one table (a span is clamped to the columns left). */
 export const DECK_MAX_CELLS = 20_000;
 export const DECK_MAX_COLS = 64;
 export const DECK_MAX_ROWS = 300;
-export const DECK_MAX_SPAN = 64;
 /** Nesting followed: groups in groups, tables in graphic frames, alternate content, text levels. */
 export const DECK_MAX_NEST = 24;
 export const DECK_MAX_GROUP_DEPTH = 8;
