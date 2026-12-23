@@ -17,6 +17,8 @@ import { setPendingServerLink, usePendingServerLink } from '@/lib/pendingServerL
 import { SERVER_INFO_FUNCTION, accessProxyError, hostOf, probeServer, sameServer, type ServerProbe } from '@/lib/serverUrl';
 import { BOOT_ACCESS_HEADERS, fetchWithHeaders, onProxyDenied, storeAccessHeaders, storedAccessHeaders } from '@/lib/accessHeadersConfig';
 import type { AccessHeader } from '@/lib/accessHeaders';
+import { type CheckCert, certLayerForCheck, forgetClientCert, onClientCertRefused, storeClientCert } from '@/lib/clientCertConfig';
+import { type CertChange, certRefusalMessage } from '@/lib/clientCert';
 import { appAlert } from '@/lib/popups';
 import { showNotice } from '@/lib/undoBar';
 
@@ -24,12 +26,17 @@ const serverInfo = makeFunctionReference<'query', Record<string, never>, { apiLe
 
 const PROBE_TIMEOUT_MS = 10_000;
 
+// A check that is not the form's presents the identity stored for the server it asks.
+const STORED_CERT: CheckCert = { handle: null, keepStored: true };
+
 // A proxy turned the app away at most this often gets a notice.
 const DENIAL_NOTICE_MS = 10 * 60_000;
 
-async function askServerInfo(url: string, headers: readonly AccessHeader[]): Promise<unknown> {
+async function askServerInfo(url: string, headers: readonly AccessHeader[], cert?: CheckCert): Promise<unknown> {
   let denied = 0;
-  const client = new ConvexHttpClient(url, { fetch: fetchWithHeaders(url, headers, (status) => { denied = status; }) });
+  // The identity the form holds is presented to this server for this check only.
+  const layer = cert ? certLayerForCheck(url, cert) : null;
+  const client = new ConvexHttpClient(url, { fetch: fetchWithHeaders(url, headers, (status) => { denied = status; }, layer?.wrap) });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -42,13 +49,14 @@ async function askServerInfo(url: string, headers: readonly AccessHeader[]): Pro
     throw denied ? accessProxyError(denied) : err;
   } finally {
     if (timer) clearTimeout(timer);
+    layer?.done();
   }
 }
 
-/** Asks the server at `input` who it is, sending `headers` to its origin.
- *  Contacts it, so only on a press. */
-export function checkServer(input: string, headers: readonly AccessHeader[] = []): Promise<ServerProbe> {
-  return probeServer(input, (url) => askServerInfo(url, headers));
+/** Asks the server at `input` who it is, sending `headers` to its origin and
+ *  presenting `cert` to it. Contacts it, so only on a press. */
+export function checkServer(input: string, headers: readonly AccessHeader[] = [], cert?: CheckCert): Promise<ServerProbe> {
+  return probeServer(input, (url) => askServerInfo(url, headers, cert));
 }
 
 /** Restarts the JS so lib/convex builds its client for the stored server. */
@@ -81,12 +89,14 @@ function dropPushPrefetch(): void {
 }
 
 /** Makes `url` (null: the build's own) the active server and restarts on it.
- *  Nothing is signed out: each server keeps its own tokens, cache and access
- *  headers, so a server signed in before comes back signed in with a warm cache.
- *  `headers` replaces the server's stored access headers; leave it out to keep
- *  them. The build's own server never gets access headers. `stamp` is the
- *  identity the server reported (pushes and calls are matched on it). */
-export async function switchServer(url: string | null, webOrigin: string | null, headers?: readonly AccessHeader[], stamp: string | null = null): Promise<void> {
+ *  Nothing is signed out: each server keeps its own tokens, cache, access
+ *  headers and certificate, so a server signed in before comes back signed in
+ *  with a warm cache. `headers` replaces the server's stored access headers;
+ *  leave it out to keep them. The build's own server never gets access headers
+ *  or a certificate. `stamp` is the identity the server reported (pushes and
+ *  calls are matched on it). `cert` keeps a staged certificate, removes the
+ *  stored one, or (null) leaves it. */
+export async function switchServer(url: string | null, webOrigin: string | null, headers?: readonly AccessHeader[], stamp: string | null = null, cert: CertChange = null): Promise<void> {
   const target = url && !sameServer(url, DEFAULT_CONVEX_URL) ? url : null;
   const refusal = target ? addRefusal(target) : null;
   if (refusal) {
@@ -97,6 +107,7 @@ export async function switchServer(url: string | null, webOrigin: string | null,
     // The list entry first: the headers are stored under the entry's own key.
     await storeServer(target, webOrigin, stamp);
     if (headers) await storeAccessHeaders(target, headers);
+    storeClientCert(target, cert);
   } catch {
     appAlert("Couldn't switch server", 'The phone could not save the address. Try again.');
     return;
@@ -106,13 +117,15 @@ export async function switchServer(url: string | null, webOrigin: string | null,
 }
 
 /** Takes a server that is not the active one off the list. Its access headers
- *  go first: they are stored under the list entry's key, which is gone after.
+ *  and certificate go first: they are stored under the list entry's key, which
+ *  is gone after.
  *  Then its cache and pending-input files go (best effort: disk left behind
  *  never keeps a server listed), found by the ns the entry held. */
 export async function removeServer(url: string): Promise<void> {
   const ns = nsOf(readServerList(), url, DEFAULT_CONVEX_URL);
   try {
     await storeAccessHeaders(url, null);
+    forgetClientCert(url);
     forgetServer(url);
   } catch {
     appAlert("Couldn't remove the server", 'The phone could not save the list. Try again.');
@@ -140,7 +153,7 @@ export function refreshServerStamps(): Promise<void> {
     ];
     await Promise.all(targets.map(async (t) => {
       try {
-        const probe = await checkServer(t.url, t.headers);
+        const probe = await checkServer(t.url, t.headers, STORED_CERT);
         if (probe.ok && probe.info?.serverStamp) cacheServerStamp(t.listUrl, probe.info.serverStamp);
       } catch {}
     }));
@@ -199,10 +212,22 @@ export function useServerHealth(isAuthenticated: boolean): void {
     });
   }, []);
 
+  // A certificate the server wants, or turned away, says so the same way.
+  useEffect(() => {
+    if (!BOOT_SERVER.custom) return;
+    let lastNoticeAt = 0;
+    return onClientCertRefused((kind) => {
+      const now = Date.now();
+      if (now - lastNoticeAt < DENIAL_NOTICE_MS) return;
+      lastNoticeAt = now;
+      showNotice(certRefusalMessage(BOOT_SERVER.convexUrl, kind));
+    });
+  }, []);
+
   useEffect(() => {
     if (!BOOT_SERVER.custom || !isAuthenticated) return;
     let cancelled = false;
-    void checkServer(BOOT_SERVER.convexUrl, BOOT_ACCESS_HEADERS).then((probe) => {
+    void checkServer(BOOT_SERVER.convexUrl, BOOT_ACCESS_HEADERS, STORED_CERT).then((probe) => {
       if (cancelled || !probe.ok) return;
       if (probe.info) void cacheWebOrigin(probe.info.webOrigin).catch(() => {});
       if (probe.compat !== 'ok') showNotice(`${probe.host} needs an update`);

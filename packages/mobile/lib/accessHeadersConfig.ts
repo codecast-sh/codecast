@@ -14,6 +14,7 @@ import { BOOT_SERVER, DEFAULT_CONVEX_URL, readServerList } from './serverConfig'
 import { nsOf, scopedKey } from './serverList';
 import { sameServer } from './serverUrl';
 import { setServerSourceHeaders } from './serverSources';
+import { withBootCertRefusal, withBootCertSocket } from './clientCertConfig';
 import {
   type AccessHeader,
   headerWebSocket,
@@ -91,9 +92,15 @@ function reportDenied() {
 export const baseFetch: typeof fetch = globalThis.fetch;
 
 /** `fetch` for a request to `serverUrl` with `headers`, unwrapped by the boot
- *  server's: the sign-in form checks a server with the headers typed there. */
-export function fetchWithHeaders(serverUrl: string, headers: readonly AccessHeader[], onDenied: (status: number) => void): typeof fetch {
-  return withAccessHeaders(baseFetch, { serverUrl, headers: INJECT_ACCESS_HEADERS ? headers : [], onDenied });
+ *  server's: the sign-in form checks a server with the headers typed there.
+ *  `inner` wraps the network fetch first (the certificate layer of that check). */
+export function fetchWithHeaders(
+  serverUrl: string,
+  headers: readonly AccessHeader[],
+  onDenied: (status: number) => void,
+  inner: (base: typeof fetch) => typeof fetch = (base) => base,
+): typeof fetch {
+  return withAccessHeaders(inner(baseFetch), { serverUrl, headers: INJECT_ACCESS_HEADERS ? headers : [], onDenied });
 }
 
 /**
@@ -104,7 +111,7 @@ export function fetchWithHeaders(serverUrl: string, headers: readonly AccessHead
  */
 export function installServerFetch(): void {
   if (!INJECT_ACCESS_HEADERS || !BOOT_SERVER.custom || !baseFetch) return;
-  globalThis.fetch = withAccessHeaders(baseFetch, {
+  globalThis.fetch = withAccessHeaders(withBootCertRefusal(baseFetch), {
     serverUrl: BOOT_SERVER.convexUrl,
     headers: BOOT_ACCESS_HEADERS,
     onDenied: reportDenied,
@@ -115,7 +122,7 @@ export function installServerFetch(): void {
  *  the server's socket, a refused handshake reported. */
 export function serverWebSocket(Native: typeof WebSocket | undefined = globalThis.WebSocket): typeof WebSocket | undefined {
   if (!INJECT_ACCESS_HEADERS || !Native || !BOOT_SERVER.custom) return Native;
-  return headerWebSocket(Native, { serverUrl: BOOT_SERVER.convexUrl, headers: BOOT_ACCESS_HEADERS, onDenied: reportDenied });
+  return headerWebSocket(withBootCertSocket(Native), { serverUrl: BOOT_SERVER.convexUrl, headers: BOOT_ACCESS_HEADERS, onDenied: reportDenied });
 }
 
 /**
