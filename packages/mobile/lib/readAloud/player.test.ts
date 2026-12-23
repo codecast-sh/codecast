@@ -79,6 +79,24 @@ class FakeFile {
 mock.module('../optionalNative', () => ({
   optionalNative: (name: string) => (native ? (name === 'ExpoAudio' ? audioModule : { File: FakeFile, Directory: FakeDirectory, Paths: { cache: 'cache' } }) : null),
 }));
+/** The app's state, held by the test: what the player asks at the moment of playing, and what it is told. */
+let appState = 'active';
+const appListeners = new Set<(s: string) => void>();
+const setApp = (next: string) => {
+  appState = next;
+  for (const fn of [...appListeners]) fn(next);
+};
+mock.module('react-native', () => ({
+  AppState: {
+    get currentState() {
+      return appState;
+    },
+    addEventListener: (_: string, fn: (s: string) => void) => {
+      appListeners.add(fn);
+      return { remove: () => void appListeners.delete(fn) };
+    },
+  },
+}));
 mock.module('../calls/callManager', () => ({ getCallSnapshot: () => ({ phase: callPhase }) }));
 mock.module('../recorder', () => ({ getRecorderSnapshot: () => ({ phase: recorderPhase }) }));
 
@@ -105,6 +123,7 @@ beforeEach(() => {
   native = true;
   callPhase = 'idle';
   recorderPhase = 'idle';
+  appState = 'active';
   _resetDictationForTests();
   remote = async () => clip;
   player.bindReadAloudConvex(convex);
@@ -323,4 +342,107 @@ test('the app empties the clip folder when it starts', async () => {
   const layout = await Bun.file(new URL('../../app/_layout.tsx', import.meta.url)).text();
   expect(layout).toContain("import { clearReadAloudClips } from '@/lib/readAloud/available';");
   expect(layout).toMatch(/useEffect\(\(\) => \{ if \(!STORE_SHOTS\) clearReadAloudClips\(\); \}, \[\]\);/);
+});
+
+// The app in front: a voice never starts where nothing can stop it.
+
+/** A service that answers each part when the test says so. */
+function slowService() {
+  const answers = new Map<number, (r: unknown) => void>();
+  remote = (args) => new Promise((resolve) => answers.set(args.chunk, resolve));
+  return { answer: (chunk: number, chunks = 1) => answers.get(chunk)!({ ...clip, chunk, chunks }) };
+}
+const started = () => log.filter((l) => l === 'play').length;
+
+test('leaving the app while the first part loads ends the read, and the part that comes later plays nothing', async () => {
+  const service = slowService();
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  expect(player.readAloudState().phase).toBe('loading');
+  setApp('background');
+  expect(player.readAloudState().phase).toBe('idle');
+  service.answer(0);
+  await flush();
+  expect(started()).toBe(0);
+  expect(files.size).toBe(0);
+  setApp('active');
+  await flush();
+  expect(started()).toBe(0);
+});
+
+test('the control centre or a call banner (inactive) does not end a read that is loading, and its clip waits for the app', async () => {
+  const service = slowService();
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  setApp('inactive');
+  expect(player.readAloudState().phase).toBe('loading');
+  service.answer(0);
+  await flush();
+  // The part is here, and the app is not in front: nothing sounds.
+  expect(started()).toBe(0);
+  expect(files.size).toBe(0);
+  setApp('active');
+  await flush();
+  expect(started()).toBe(1);
+  expect(player.readAloudState()).toMatchObject({ phase: 'playing', voice: 'vendor' });
+  finishListener!({ didJustFinish: true });
+  await flush();
+  expect(player.readAloudState().phase).toBe('idle');
+});
+
+test('a clip that waits for the app is dropped when the app goes to the background instead', async () => {
+  const service = slowService();
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  setApp('inactive');
+  service.answer(0);
+  await flush();
+  setApp('background');
+  await flush();
+  expect(player.readAloudState().phase).toBe('idle');
+  setApp('active');
+  await flush();
+  expect(started()).toBe(0);
+});
+
+test('the first clip arriving while the app is in the background is not played', async () => {
+  const service = slowService();
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  appState = 'background';
+  service.answer(0);
+  await flush();
+  expect(started()).toBe(0);
+  expect(files.size).toBe(0);
+  expect(player.readAloudState().phase).toBe('idle');
+});
+
+test('a clip that plays goes on when the app goes to the background (the phone is locked), and so does the next part that arrives there', async () => {
+  const service = slowService();
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  service.answer(0, 2);
+  await flush();
+  expect(started()).toBe(1);
+  setApp('background');
+  expect(player.readAloudState()).toMatchObject({ phase: 'playing', voice: 'vendor' });
+  finishListener!({ didJustFinish: true });
+  await flush();
+  service.answer(1, 2);
+  await flush();
+  expect(started()).toBe(2);
+  expect(player.readAloudState().phase).toBe('playing');
+});
+
+test('a read pressed again after the app came back starts as usual', async () => {
+  const service = slowService();
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  setApp('background');
+  setApp('active');
+  player.startReadAloud({ conversationId: 'c', messageId: 'm2', text: 'Again.' });
+  await flush();
+  service.answer(0);
+  await flush();
+  expect(started()).toBe(1);
 });

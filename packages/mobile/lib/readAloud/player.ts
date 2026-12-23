@@ -8,6 +8,7 @@
 // where either is missing the action is absent (readAloudAvailable) and a
 // started read says so. There is no system voice here: that needs a native
 // module an installed binary does not have (expo-speech).
+import { AppState } from 'react-native';
 import { api } from '@codecast/convex/convex/_generated/api';
 import type { SpeakChunkResult } from '@codecast/shared/contracts/readAloud';
 import { dictationRunning } from '@codecast/shared/contracts/dictation';
@@ -29,7 +30,7 @@ const CLIP_LIMIT_MS = 5 * 60_000;
 
 let clipSeq = 0;
 
-function playClip(bytes: ArrayBuffer): ReadAloudPlayback {
+function startClip(bytes: ArrayBuffer): ReadAloudPlayback {
   const a = getAudio();
   const fs = getFileSystem();
   if (!a || !fs) throw new Error(READ_ALOUD_NEEDS_UPDATE);
@@ -100,7 +101,62 @@ function playClip(bytes: ArrayBuffer): ReadAloudPlayback {
 }
 
 /** A holder, not module state the shared guards track: one app, one player. */
-const slot: { player: ReadAloud | null; convex: ConvexAction | null; conversationId: string | null; binds: number } = { player: null, convex: null, conversationId: null, binds: 0 };
+const slot: { player: ReadAloud | null; convex: ConvexAction | null; conversationId: string | null; binds: number; played: boolean; watching: boolean } = { player: null, convex: null, conversationId: null, binds: 0, played: false, watching: false };
+
+/**
+ * A clip, once the app is in front. The first clip of a read never starts while it is not: `inactive` is the control
+ * centre, a call banner or the app switcher (the clip waits and starts when the app is active again), and `background`
+ * stops the read (see watchAppState). A clip that already plays is the OS's: locking the phone pauses it and unlocking
+ * resumes it (expo-audio pauses its players as the app enters the background unless the mode says otherwise, and this
+ * one does not), and a later part that arrives in the background plays as it did.
+ */
+function playClip(bytes: ArrayBuffer): ReadAloudPlayback {
+  const app = AppState.currentState;
+  if (slot.played || (app !== 'inactive' && app !== 'background')) {
+    const clip = startClip(bytes);
+    slot.played = true;
+    return clip;
+  }
+  if (app === 'background') {
+    stopReadAloud();
+    return { done: Promise.resolve(), stop: () => {} };
+  }
+  let inner: ReadAloudPlayback | null = null;
+  let stopped = false;
+  let finish!: (err?: Error) => void;
+  const done = new Promise<void>((resolve, reject) => {
+    finish = (err) => (err ? reject(err) : resolve());
+  });
+  const sub = AppState.addEventListener('change', (next) => {
+    if (next !== 'active' || inner || stopped) return;
+    sub.remove();
+    try {
+      inner = startClip(bytes);
+      slot.played = true;
+      inner.done.then(() => finish(), finish);
+    } catch (e) {
+      finish(e instanceof Error ? e : new Error('Read aloud stopped'));
+    }
+  });
+  return {
+    done,
+    stop: () => {
+      stopped = true;
+      sub.remove();
+      inner?.stop();
+      finish();
+    },
+  };
+}
+
+/** Leaving the app while a read still waits for its first sound ends it: nothing in front could stop it. */
+function watchAppState(): void {
+  if (slot.watching) return;
+  slot.watching = true;
+  AppState.addEventListener('change', (next) => {
+    if (next === 'background' && !slot.played && readAloudState().phase !== 'idle') stopReadAloud();
+  });
+}
 
 const host: ReadAloudHost = {
   fetchChunk: async (messageId, chunk): Promise<SpeakChunkResult> => {
@@ -117,6 +173,7 @@ const host: ReadAloudHost = {
 
 function player(): ReadAloud {
   if (!slot.player) slot.player = createReadAloud(host);
+  watchAppState();
   return slot.player;
 }
 
@@ -163,6 +220,7 @@ export function startReadAloud(req: ReadAloudRequest & { conversationId: string 
   if (busy) return busy;
   if (!readAloudAvailable()) return READ_ALOUD_NEEDS_UPDATE;
   slot.conversationId = req.conversationId;
+  slot.played = false;
   player().start({ ...req, scope: req.conversationId });
   return null;
 }
@@ -183,5 +241,6 @@ export function _resetReadAloudForTests(): void {
   slot.convex = null;
   slot.binds = 0;
   slot.conversationId = null;
+  slot.played = false;
   _resetReadAloudModulesForTests();
 }

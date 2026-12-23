@@ -32,6 +32,7 @@ import {
 } from '@codecast/web/lib/messageNavigator';
 import { AuthorFace } from './AuthorFace';
 import { Mono } from '../../constants/fonts';
+import { useReadAloudCover } from '../../lib/readAloud/cover';
 import { CHROME_FONT_CAP, Spacing, Theme, chipShell, chipText, chipTint } from '../../constants/Theme';
 
 // The mobile form of the web message navigator popover
@@ -83,6 +84,7 @@ export function MessageNavigatorSheet({
   onSelect: (id: string) => void;
 }) {
   const Theme = useTheme();
+  useReadAloudCover(visible);
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const [search, setSearch] = useState('');

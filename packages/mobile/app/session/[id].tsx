@@ -216,6 +216,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CollapsibleBody, FadeGradient as LinearGradient, blendOver } from '@/components/CollapsibleBody';
 import { SkillCard, TaskListBlock, TodoWriteBlock } from '@/components/session/TodoBlocks';
 import { serverImageSource } from '@/lib/serverSources';
+import { useReadAloudCover } from '@/lib/readAloud/cover';
 
 type ToolCall = {
   id: string;
@@ -768,6 +769,7 @@ function PlanBlock({ content, timestamp, collapsed: collapsedProp }: { content: 
   const Theme = useTheme();
   const [expanded, setExpanded] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
+  useReadAloudCover(fullscreen);
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [contentExpanded, setContentExpanded] = useState(false);
 
@@ -1393,6 +1395,7 @@ function ToolCallItem({ toolCall, result, expanded, onToggle, images, globalImag
   const [mdOverflowing, setMdOverflowing] = useState(false);
   const [mdExpanded, setMdExpanded] = useState(false);
   const [mdFullscreen, setMdFullscreen] = useState(false);
+  useReadAloudCover(mdFullscreen);
   const [toolContentOverflowing, setToolContentOverflowing] = useState(false);
   const [toolContentFullExpanded, setToolContentFullExpanded] = useState(false);
 
@@ -2359,6 +2362,7 @@ function MessageFullscreen({ message, userName, agentType, conversationId, onClo
 }) {
   const Theme = useTheme();
   const speakerRow = useSessionIdentityRow(conversationId);
+  useReadAloudCover(!!message);
   if (!message) return null;
   const isUser = message.role === 'user';
   return (
@@ -2985,6 +2989,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // fork fields) the moment the sheet opens; the server tree merges in any
   // branch this phone has never seen.
   const [treeModalVisible, setTreeModalVisible] = useState(false);
+  useReadAloudCover(treeModalVisible);
   const forkFamily = useForkTree(conversation as any, treeModalVisible);
   const hasForkFamily = !!conversation?.forked_from || (conversation?.fork_count ?? 0) > 0 || (conversation?.fork_children?.length ?? 0) > 0;
 
@@ -4784,7 +4789,6 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             pill; box-none so the empty width doesn't eat list scrolls. */}
         {/* Sticky prompt pill at the overlay anchor; the handoff strip below
             stacks under it (its top grows by the pill's reported height). */}
-        <ReadAloudRuntime conversationId={id} />
         <StickyPromptBanner
           prompt={stickyPrompt}
           top={insets.top + HEADER_BAR_HEIGHT + floatingHeaderHeight}
@@ -5067,6 +5071,8 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             onReachable={setTerminalMine}
           />
         ) : null}
+        {/* The Stop pill of a read-aloud, in the flow above the composer (a tall draft, attachments and the keyboard lift it). */}
+        <ReadAloudRuntime conversationId={id} />
         <RNView style={styles.composerLayer}>
           <MessageInput
             conversationId={id as Id<"conversations">}

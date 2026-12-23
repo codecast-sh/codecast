@@ -38,7 +38,22 @@ mock.module('@react-navigation/native', () => ({
 mock.module('convex/react', () => ({ useConvex: () => ({ id: 'client' }) }));
 mock.module('@expo/vector-icons', () => ({ Feather: host('Feather') }));
 mock.module('@/components/Themed', () => ({ Text: host('Text') }));
-mock.module('@/constants/Theme', () => ({ Theme: { textMuted: '#999', text: '#000', bgAlt: '#eee', border: '#ccc' } }));
+const light = { textMuted: '#999', text: '#000', bgAlt: '#eee', border: '#ccc' };
+const dark = { textMuted: '#aaa', text: '#fff', bgAlt: '#111', border: '#333' };
+let palette = light;
+const paletteListeners = new Set<() => void>();
+const setPalette = (next: typeof light) => {
+  palette = next;
+  paletteListeners.forEach((l) => l());
+};
+// Like the real ones: the sheet is read through a view of the palette in force, and the hook re-renders on a switch.
+mock.module('@/constants/Theme', () => ({
+  Theme: light,
+  themedStyles: (build: (t: typeof light) => Record<string, unknown>) => new Proxy({}, { get: (_t, key: string) => build(palette)[key] }),
+  useTheme: () => React.useSyncExternalStore((l) => (paletteListeners.add(l), () => paletteListeners.delete(l)), () => palette),
+}));
+const coverStops: string[] = [];
+mock.module('@/lib/readAloud/cover', () => ({ bindReadAloudCover: (stop: () => void) => (coverStops.push('bound'), () => coverStops.push('unbound')) }));
 mock.module('@/lib/popups', () => ({ appAlert: (t: string) => void alerts.push(t) }));
 mock.module('@/lib/calls/callManager', () => ({ subscribeCall: () => () => {} }));
 mock.module('@/lib/recorder', () => ({ subscribeRecorder: () => () => {} }));
@@ -73,6 +88,8 @@ beforeEach(() => {
   calls.length = 0;
   alerts.length = 0;
   state = { messageId: null, phase: 'idle', voice: null, error: null };
+  palette = light;
+  coverStops.length = 0;
 });
 
 async function mount() {
@@ -143,4 +160,58 @@ test('the pill says it is loading until a sound plays, and again while the next 
   await TestRenderer.act(async () => setState({ phase: 'loading' }));
   expect(label()).toBe('Loading voice');
   r.unmount();
+});
+
+const flat = (style: unknown): Record<string, unknown> => Object.assign({}, ...[style].flat(Infinity).filter(Boolean) as object[]);
+
+test('the pill is a block in the flow, not an overlay laid at a guessed height above the bottom', async () => {
+  const r = await mount();
+  await TestRenderer.act(async () => setState({ messageId: 'm', phase: 'playing' }));
+  const styled = r.root.findAll((n) => typeof n.type === 'string' && n.props.style);
+  expect(styled.length).toBeGreaterThan(0);
+  for (const n of styled) {
+    const st = flat(n.props.style);
+    expect(st.position).toBeUndefined();
+    expect(st.bottom).toBeUndefined();
+    expect(st.zIndex).toBeUndefined();
+  }
+  r.unmount();
+});
+
+test('Stop is a filled square', async () => {
+  const r = await mount();
+  await TestRenderer.act(async () => setState({ messageId: 'm', phase: 'playing' }));
+  const stop = r.root.findAll((n) => n.props.accessibilityLabel === 'Stop reading')[0]!;
+  const square = stop.findAll((n) => n.type === 'View' && flat(n.props.style).width === 12)[0]!;
+  expect(flat(square.props.style).backgroundColor).toBe('#000');
+  expect(r.root.findAll((n) => n.type === 'Feather' && n.props.name === 'square')).toHaveLength(0);
+  r.unmount();
+});
+
+test('a light or dark switch repaints the pill, the Stop square and the icons', async () => {
+  const r = await mount();
+  await TestRenderer.act(async () => setState({ messageId: 'm', phase: 'playing' }));
+  const look = () => {
+    const stop = r.root.findAll((n) => n.props.accessibilityLabel === 'Stop reading')[0]!;
+    const pillNode = r.root.findAll((n) => n.props.accessibilityRole === 'summary')[0]!;
+    return [
+      flat(pillNode.props.style).backgroundColor,
+      flat(stop.findAll((n) => n.type === 'View' && flat(n.props.style).width === 12)[0]!.props.style).backgroundColor,
+      r.root.findAll((n) => n.type === 'Feather')[0]!.props.color,
+    ];
+  };
+  expect(look()).toEqual(['#eee', '#000', '#999']);
+  await TestRenderer.act(async () => setPalette(dark));
+  expect(look()).toEqual(['#111', '#fff', '#aaa']);
+  await TestRenderer.act(async () => setState({ phase: 'loading' }));
+  expect(r.root.findAll((n) => n.type === 'ActivityIndicator')[0]!.props.color).toBe('#aaa');
+  r.unmount();
+});
+
+test('the screen hands the covers the way to stop its voice while it is mounted', async () => {
+  const r = await mount();
+  expect(coverStops.filter((c) => c === 'bound')).toHaveLength(1);
+  expect(coverStops.at(-1)).toBe('bound');
+  await TestRenderer.act(async () => r.unmount());
+  expect(coverStops.at(-1)).toBe('unbound');
 });
