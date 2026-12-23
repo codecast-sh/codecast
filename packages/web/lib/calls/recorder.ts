@@ -208,7 +208,7 @@ function me(): { id: string; name: string } {
   const user = useInboxStore.getState().currentUser as any;
   return {
     id: String(user?._id ?? "me"),
-    name: user?.name || user?.email || "Me",
+    name: user?.name || user?.github_username || "Me", // the server names a signed-in speaker itself: no address leaves here
   };
 }
 

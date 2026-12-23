@@ -373,7 +373,7 @@ export function useLineWorkspace(projectId: string | null, graphKey: string | nu
   const roleNames = useInboxStore((s) => (windowOrgTree(s)?.roles ?? []).map((r) => `${r._id}\u0000${r.name ?? r.handle ?? ""}`).join("\n"));
   const names = useShared(() => new Map([
     ...roleNames.split("\n").filter(Boolean).map((x) => x.split("\u0000") as [string, string]),
-    ...roster.map((m) => [m._id, m.name ?? m.email ?? ""] as [string, string]),
+    ...roster.map((m) => [m._id, m.name ?? m.display_name ?? m.email ?? ""] as [string, string]),
   ]), [roster, roleNames]);
   const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   const trialRows = useSharedRows(useTrialProjects(spaceKeys));

@@ -19,6 +19,7 @@
 // (postEvent), so the timeline reads in one order with the words and the
 // typed lines. An event row is nobody's line: it is never relayed to the fed
 // sessions and never "mine".
+import { personNamer, personNameFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { internalMutation, mutation, query, type MutationCtx } from "./_generated/server";
@@ -30,6 +31,7 @@ import { authorizeRoom, canReadRoomlessCall } from "./callRooms";
 import { MAX_ATTACHMENTS, MAX_CALL_CHAT_TEXT } from "./chatText";
 import { chatAttachmentValidator } from "./lib/chatAttachment";
 import { scheduleFaceLeave, scheduleFaceTell } from "./callFace";
+import { callNames } from "./lib/callSpeakers";
 
 const MAX_TEXT = MAX_CALL_CHAT_TEXT;
 const PAGE = 200;
@@ -84,18 +86,20 @@ export const list = query({
           .order("desc")
           .take(take);
     rows.reverse();
+    const namer = personNamer(ctx, userId);
     const users = new Map<string, { name: string; image?: string }>();
     const agents = new Map<string, AgentIdentity | null>();
     for (const r of rows) {
       const key = String(r.user_id);
       if (!users.has(key)) {
         const u = await ctx.db.get(r.user_id);
-        users.set(key, { name: u?.name ?? u?.email ?? "someone", image: u?.image ?? undefined });
+        users.set(key, { name: u ? await namer.name(u) : "someone", image: u?.image ?? undefined });
       }
       if (r.agent_conversation_id && !agents.has(String(r.agent_conversation_id))) {
         agents.set(String(r.agent_conversation_id), await agentIdentity(ctx, r.agent_conversation_id));
       }
     }
+    const shown = await chatNames(ctx, rows);
     return rows.map((r) => {
       const u = users.get(String(r.user_id))!;
       const agent = r.agent_conversation_id ? agents.get(String(r.agent_conversation_id)) ?? null : null;
@@ -108,7 +112,7 @@ export const list = query({
       return {
         _id: r._id,
         user_id: String(r.user_id),
-        user_name: spoken ? agent.name : (r.author_name ?? r.event_guest_name ?? u.name),
+        user_name: spoken ? agent.name : (shown(r, r.author_name) ?? shown(r, r.event_guest_name) ?? u.name),
         user_image: spoken || r.event_guest_name || r.author_name ? undefined : u.image,
         text: r.text,
         attachments: r.attachments,
@@ -120,7 +124,7 @@ export const list = query({
         // A recording's end says why ("pressed", "huddle_ended", "limit",
         // "failed"), and a guest who pressed Stop is named as themselves.
         event_reason: r.event_reason ?? null,
-        event_guest_name: r.event_guest_name ?? null,
+        event_guest_name: shown(r, r.event_guest_name) ?? null,
         // Which run a recording line is about, and what a deleted one had
         // filmed, so the thread marks a deleted run's lines as gone.
         event_run_id: r.event_run_id ?? null,
@@ -190,6 +194,25 @@ export async function postEvent(
   });
 }
 
+/** The names the chat rows carry (a meeting's participant, a guest who pressed Stop), as a reader may read them: through the
+ *  door of the call that holds the row, or of the row's team when no call does (lib/callSpeakers). */
+async function chatNames(ctx: any, rows: Doc<"call_chat_messages">[]): Promise<(r: Doc<"call_chat_messages">, name: string | undefined) => string | undefined> {
+  const keyOf = (r: Doc<"call_chat_messages">) => (r.transcript_id ? String(r.transcript_id) : `team:${r.team_id}`);
+  const groups = new Map<string, { call: any; heard: { speaker_id: string; speaker_name: string }[] }>();
+  for (const r of rows) {
+    for (const name of [r.author_name, r.event_guest_name]) {
+      if (!name) continue;
+      let g = groups.get(keyOf(r));
+      if (!g) groups.set(keyOf(r), (g = { call: (r.transcript_id ? await ctx.db.get(r.transcript_id) : null) ?? { team_id: r.team_id }, heard: [] }));
+      g.heard.push({ speaker_id: "chat", speaker_name: name });
+    }
+  }
+  const doors = new Map<string, Awaited<ReturnType<typeof callNames>>>();
+  for (const [key, g] of groups) doors.set(key, await callNames(ctx, g.call, g.heard));
+  return (r, name) => (name ? doors.get(keyOf(r))?.written({ speaker_id: "chat", speaker_name: name }) ?? name : name);
+}
+
+
 /** The one way a row enters a room's thread: stamped with the huddle it was
  *  said in. A row that names its huddle keeps it; otherwise it belongs to the
  *  room's live record, and with none running it waits unstamped for the
@@ -198,8 +221,11 @@ export async function insertRoomRow(
   ctx: any,
   row: Omit<Doc<"call_chat_messages">, "_id" | "_creationTime">,
 ): Promise<Id<"call_chat_messages">> {
-  const transcript_id = row.transcript_id ?? (await liveTranscriptFor(ctx, row.room_key))?._id;
-  return await ctx.db.insert("call_chat_messages", { ...row, ...(transcript_id ? { transcript_id } : {}) });
+  const call = row.transcript_id ? await ctx.db.get(row.transcript_id) : await liveTranscriptFor(ctx, row.room_key);
+  // A name a meeting's platform showed for someone outside is kept as it was said, unless it is an address of a person who hides theirs.
+  const heard = { speaker_id: "chat", speaker_name: row.author_name ?? "" };
+  const author_name = row.author_name ? (await callNames(ctx, call ?? { team_id: row.team_id }, [heard])).written(heard) : row.author_name;
+  return await ctx.db.insert("call_chat_messages", { ...row, ...(author_name ? { author_name } : {}), ...(call ? { transcript_id: call._id } : {}) });
 }
 
 /** A huddle's record just started: the lines typed in the room since the
@@ -284,7 +310,7 @@ export const post = mutation({
     const live = await liveTranscriptFor(ctx, args.room_key);
     if (!live) return;
     const poster = await ctx.db.get(userId);
-    await relayLineToFeeds(ctx, live._id, poster?.name ?? poster?.email ?? "Someone", text, attachments.map((a) => a.storage_id));
+    await relayLineToFeeds(ctx, live._id, personNameFor(poster, null), text, attachments.map((a) => a.storage_id));
   },
 });
 
@@ -306,14 +332,16 @@ export async function relayLineToFeeds(
     .withIndex("by_transcript", (q: any) => q.eq("transcript_id", transcriptId))
     .collect();
   if (feeds.length === 0) return;
+  const heard = { speaker_id: "chat", speaker_name: name };
+  const shown = (await callNames(ctx, (await ctx.db.get(transcriptId)) ?? { team_id: feeds[0].team_id }, [heard])).written(heard);
   const line = text
-    ? `**${name}**: ${text}`
-    : `**${name}** attached ${imageIds.length === 1 ? "an image" : `${imageIds.length} images`}.`;
+    ? `**${shown}**: ${text}`
+    : `**${shown}** attached ${imageIds.length === 1 ? "an image" : `${imageIds.length} images`}.`;
   for (const feed of feeds) {
     await ctx.scheduler.runAfter(0, internal.transcripts.deliverToSession, {
       as_user: feed.added_by,
       to: String(feed.conversation_id),
-      body: `${huddleChatLineHeader(name)}\n\n${line}`,
+      body: `${huddleChatLineHeader(shown)}\n\n${line}`,
       image_storage_ids: imageIds.length > 0 ? imageIds : undefined,
     });
   }

@@ -255,6 +255,10 @@ upstream, or with none, keeps the commit on HEAD. A change whose every file
 upstream already holds at its frozen content is `landed`: `cast flow run`
 says so and starts nothing (under `--json`, `{landed, upstream}`), and a
 refreeze records it and the run ends done there.
+A named branch or pull request with no commits the default branch lacks does not
+start a flow that lands it (`nothingBeyondMain`, `workflow/originBranch.ts`),
+here or on the machine the run is placed on; a deploy, check or review of a
+landed branch still runs, and so does a run resumed after its change landed.
 Attribution is per file, so a file another session also wrote holds both
 sessions' lines. The freeze takes only this session's lines from it
 (`workflow/ownLines.ts`): each writer's Edit and MultiEdit calls replay onto

@@ -22,7 +22,7 @@ import type { Doc, TableNames } from "./_generated/dataModel";
 
 /** Credentials and ciphertexts, by table. Nothing here crosses a public boundary. */
 export const SECRET_FIELDS = {
-  users: ["github_access_token", "encryption_master_key", "push_token", "voip_push_token", "email_unsub_token"],
+  users: ["github_access_token", "encryption_master_key", "push_token", "voip_push_token", "email_unsub_token", "hidden_name"],
   github_installation_tokens: ["token"],
   cli_auth_requests: ["token"],
   vault_upload_tickets: ["token"],

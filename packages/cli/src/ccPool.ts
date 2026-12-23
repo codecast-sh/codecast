@@ -55,6 +55,9 @@ export interface PoolState {
     email: string;
     name: string;
     contributor_name: string;
+    /** Whether this person may not read the sharer's login, and the label that stands for the copy then. */
+    hidden?: boolean;
+    label?: string;
     tier?: string;
     subscription?: string;
     token_stored_at: number;
@@ -106,6 +109,23 @@ function freeName(base: string, shareId: string): string {
   throw new Error(`no free profile name for ${base}`);
 }
 
+/** What the index keeps of how a copy is shown: whether its sharer's login is theirs to hide, and the label then. */
+const poolDisplayMeta = (copy: PoolState["copies"][number]) => ({ ...(copy.hidden !== undefined ? { pool_hidden: copy.hidden } : {}), ...(copy.hidden && copy.label ? { pool_label: copy.label } : {}) });
+
+/** A copy already installed takes the server's word on whether its sharer hides the login, so a sharer who turns the
+ *  setting on or off reaches the profile without a new token. */
+function refreshPoolDisplay(name: string, copy: PoolState["copies"][number]): void {
+  const index = readProfileIndex();
+  const meta = index.profiles[name];
+  if (!meta || copy.hidden === undefined) return;
+  const next = { ...meta, pool_contributor: copy.contributor_name, pool_hidden: copy.hidden, ...(copy.hidden && copy.label ? { pool_label: copy.label } : {}) };
+  if (!copy.hidden || !copy.label) delete next.pool_label;
+  if (JSON.stringify(next) === JSON.stringify(meta)) return;
+  index.profiles[name] = next;
+  writeProfileIndex(index);
+  invalidateAccountsCache();
+}
+
 /** Keep a pool copy as a token-only profile. The token file's mtime is set to
  *  the holder's store time, so the copy's one-year lifetime is the token's. */
 export function installPoolCopy(copy: PoolState["copies"][number], token: string, now = Date.now()): string {
@@ -123,6 +143,7 @@ export function installPoolCopy(copy: PoolState["copies"][number], token: string
     saved_at: now,
     pool_share_id: copy.share_id,
     pool_contributor: copy.contributor_name,
+    ...poolDisplayMeta(copy),
   };
   writeProfileIndex(index);
   invalidateAccountsCache();
@@ -177,7 +198,7 @@ function adoptCopy(installed: Map<string, string>, wanted: Set<string>, copy: Po
   const index = readProfileIndex();
   for (const [shareId, name] of installed) {
     if (wanted.has(shareId) || !sameAccount(index.profiles[name]?.email, copy.email)) continue;
-    index.profiles[name] = { ...index.profiles[name], pool_share_id: copy.share_id, pool_contributor: copy.contributor_name };
+    index.profiles[name] = { ...index.profiles[name], pool_share_id: copy.share_id, pool_contributor: copy.contributor_name, ...poolDisplayMeta(copy) };
     writeProfileIndex(index);
     invalidateAccountsCache();
     installed.delete(shareId);
@@ -212,7 +233,7 @@ export async function runPoolPass(backend: PoolBackend, configDir: string, now =
   const wanted = new Set(state.copies.map((c) => c.share_id));
   for (const copy of state.copies) {
     const have = installed.get(copy.share_id) ?? adoptCopy(installed, wanted, copy);
-    if (have && sameStoreTime(storedAt(have), copy.token_stored_at)) continue;
+    if (have && sameStoreTime(storedAt(have), copy.token_stored_at)) { refreshPoolDisplay(have, copy); continue; }
     let token: string;
     try {
       token = decryptProviderKeyPayload(configDir, copy.sealed);

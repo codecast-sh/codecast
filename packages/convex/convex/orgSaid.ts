@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { Id } from "./_generated/dataModel";
 import { scopedFetch } from "./data";
 import { namedTextOf, namesRecord, recordWords } from "./lib/orgActivity";
@@ -9,7 +10,7 @@ import { pickStatedGoals, type AskModel, type GoalCandidate, type StatedGoals } 
 import { canReadCall } from "./lib/callReadAccess";
 import { isRoomlessKey } from "@codecast/shared/contracts";
 import { ANALYSIS_CAPS, ANALYSIS_WINDOW_MS } from "./lib/orgAnalysisCaps";
-import { lineSpeakerNames } from "./lib/callSpeakers";
+import { callNames } from "./lib/callSpeakers";
 import type { ProjectRef } from "./orgInit";
 
 // The org analysis's reads of what people said and the goals they stated
@@ -62,7 +63,7 @@ function chatAuthors(ctx: Ctx) {
   const users = new Map<string, any>();
   const userOf = async (id: any) => { const k = String(id); if (!users.has(k)) users.set(k, await ctx.db.get(id)); return users.get(k); };
   return {
-    nameOf: async (m: any) => { const u = await userOf(m.user_id); return (u?.name ?? u?.email ?? "?") as string; },
+    nameOf: async (m: any) => { const u = await userOf(m.user_id); return (u ? personNameFor(u, null) : "?") as string; },
     isPerson: async (m: any) => m.author_kind !== "agent" && !(await userOf(m.user_id))?.is_bot,
   };
 }
@@ -124,10 +125,11 @@ function speakerTurns(segments: Array<{ at: number; by: string; text: string }>)
 }
 const segmentsOf = async (ctx: Ctx, t: any, take: number) => {
   // A voice note's diarized lines are named through its speakers (lib/callSpeakers).
-  const nameOf = await lineSpeakerNames(ctx, t);
-  return ((await ctx.db.query("transcript_segments").withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id)).take(take)) as any[]).map((x) => ({
+  const segs = (await ctx.db.query("transcript_segments").withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id)).take(take)) as any[];
+  const names = await callNames(ctx, t, segs);
+  return segs.map((x) => ({
     at: t.started_at + (x.t0 ?? 0),
-    by: (x.speaker_name ? nameOf(x) : "") || "?",
+    by: names.line(x) || "?",
     text: x.text ?? "",
   }));
 };
@@ -152,7 +154,7 @@ export async function readSaid(ctx: Ctx, userId: Id<"users">, teamId: Id<"teams"
   const calls: SaidCall[] = [];
   let unsummarised = 0;
   for (const t of await readableCalls(ctx, userId, teamId, now)) {
-    const call: SaidCall = { id: t.short_id ?? null, title: t.title ?? null, started_at: t.started_at, ended_at: t.ended_at ?? null, participants: (t.participants ?? []).map((p: any) => p.name), summary: t.summary ? String(t.summary).slice(0, ANALYSIS_CAPS.call_summary_chars) : null, summary_status: t.summary_status ?? null, action_items: (t.action_items ?? []).slice(0, ANALYSIS_CAPS.call_action_items).map((a: any) => String(a).slice(0, 200)) };
+    const call: SaidCall = { id: t.short_id ?? null, title: t.title ?? null, started_at: t.started_at, ended_at: t.ended_at ?? null, participants: (await callNames(ctx, t, [])).people().map((p) => p.name), summary: t.summary ? String(t.summary).slice(0, ANALYSIS_CAPS.call_summary_chars) : null, summary_status: t.summary_status ?? null, action_items: (t.action_items ?? []).slice(0, ANALYSIS_CAPS.call_action_items).map((a: any) => String(a).slice(0, 200)) };
     // A huddle with people in it and no summary (too short for one, or the
     // summary failed) is the gap the reviewer used to read as silence: its
     // own words are read instead, bounded to a few calls and the lines that
@@ -195,7 +197,7 @@ export async function readGoalCandidates(ctx: Ctx, userId: Id<"users">, teamId: 
   const names = new Map<string, string>();
   const nameOfUser = async (id: any) => {
     const k = String(id);
-    if (!names.has(k)) { const u: any = await ctx.db.get(id); names.set(k, u?.name ?? u?.email ?? "?"); }
+    if (!names.has(k)) { const u: any = await ctx.db.get(id); names.set(k, u ? personNameFor(u, null) : "?"); }
     return names.get(k)!;
   };
   // Answered decisions: what a member chose, with the question it answered.

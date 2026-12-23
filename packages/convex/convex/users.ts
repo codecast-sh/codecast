@@ -32,7 +32,7 @@ import { isStaff } from "./lib/staff";
 import { recordAuthorityEvent } from "./lib/authorityEvents";
 import { verifyApiToken } from "./apiTokens";
 import { shareImpactKey } from "@codecast/shared/team";
-import { findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
+import { commandAnswer, commandMasksFor, findSessionCommandByRequest, reissueMissedKills, resumeConversationSession } from "./daemonCommandUtils";
 import { repositoryOfCheckout } from "./lib/checkoutRepository";
 export { repositoryOfCheckout };
 import { PRIVATE_LOCK, resolveTeamForPath, resolveCreationPrivacy, getProfileVisibilityPredicate, isTeamMember, profilePublicSessionVisible, conversationRepository, matchDirectoryMapping, type DirectoryMapping } from "./privacy";
@@ -68,6 +68,8 @@ import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
+import { refusesName, settleName } from "./lib/personNaming";
+import { publicPersonLabel } from "./lib/personLabel";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
@@ -113,6 +115,7 @@ async function getCurrentUserRow(ctx: QueryCtx, userId: Id<"users">) {
     push_token: _pushToken,
     voip_push_token: _voipPushToken,
     email_unsub_token: _unsubToken,
+    hidden_name: _hiddenName,
     ...rest
   } = user;
   // What the token may do, so a screen can offer the connect step without
@@ -233,7 +236,16 @@ export const updateProfile = mutation({
       throw new Error("Not authenticated");
     }
     const updateData: any = {};
-    if (args.name !== undefined) updateData.name = args.name;
+    // While a person hides their address their name never spells one of theirs (lib/personNaming.settleName).
+    if (args.name !== undefined && refusesName((await ctx.db.get(userId)) as any, args.name)) {
+      throw new Error("While your email is hidden, your name cannot be your address or the part before its @");
+    }
+    // A name they choose while hidden is theirs to keep: nothing is put back over it when hiding goes off. The profile form sends
+    // the name with every save, so the name already stored is not a choice.
+    if (args.name !== undefined) {
+      updateData.name = args.name;
+      if (args.name !== (await ctx.db.get(userId))?.name) updateData.hidden_name = undefined;
+    }
     if (args.bio !== undefined) updateData.bio = args.bio;
     if (args.title !== undefined) updateData.title = args.title;
     if (args.status !== undefined) updateData.status = args.status;
@@ -309,6 +321,7 @@ export const addAlternateEmail = mutation({
       throw new Error("Another account already signs in with that address");
     }
     await ctx.db.patch(userId, { alternate_emails: [...mine, email] });
+    await settleName(ctx, userId);
     return { ok: true as const, email, added: true };
   },
 });
@@ -1328,7 +1341,12 @@ export const updatePrivacySettings = mutation({
     if (args.encryption_master_key !== undefined) {
       updateData.encryption_master_key = args.encryption_master_key;
     }
+    const before = (await ctx.db.get(userId))?.name ?? null;
     await ctx.db.patch(userId, updateData);
+    // Turning hiding on replaces a name that spells an address, and turning it off puts the kept name back: the answer carries
+    // the name now stored, and whether the setting changed it.
+    const name = await settleName(ctx, userId);
+    return { name, name_changed: name !== before };
   },
 });
 
@@ -1453,7 +1471,7 @@ function publicUserCard(user: any) {
   return {
     _id: user._id,
     username: user.username,
-    name: user.name,
+    name: publicPersonLabel(user), // never an address, and no name at all reads as the neutral word: the card is public
     avatar_url: user.github_avatar_url ?? user.image ?? null,
     github_username: user.github_username ?? null,
     bio: user.bio ?? null,
@@ -1495,7 +1513,9 @@ export const claimUsername = mutation({
     if (existing && existing._id.toString() !== me.toString()) {
       throw new Error("That username is taken");
     }
+    if (refusesName((await ctx.db.get(me)) as any, username)) throw new Error("While your email is hidden, your handle cannot be your address or the part before its @");
     await ctx.db.patch(me, { username });
+    await settleName(ctx, me);
     return { username };
   },
 });
@@ -4006,12 +4026,12 @@ export const getCommandResult = query({
     if (!userId) return null;
     const cmd = await ctx.db.get(args.command_id);
     if (!cmd || cmd.user_id !== userId) return null;
+    const masks = await commandMasksFor(ctx, userId)([cmd]);
     return {
       executed_at: cmd.executed_at,
       // null while no daemon has picked it up, so a caller can tell waiting from working.
       claimed_at: cmd.claimed_at ?? null,
-      result: cmd.result,
-      error: cmd.error,
+      ...commandAnswer(cmd, masks, "absent"),
     };
   },
 });

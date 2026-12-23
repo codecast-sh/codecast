@@ -40,6 +40,7 @@ import { isTokenRefusal, markConnectionLost, signatureRefusal } from "../lib/sou
 import { resolveSessionConversation } from "../lib/access";
 import { forbidden, invalidScope, requireUser } from "../lib/auth";
 import { siteUrl } from "../lib/siteUrl";
+import { emailHidden } from "../lib/personNaming";
 import { sha256Hex } from "../lib/hash";
 import { INGEST_LIMITS, validateIngestBatch } from "@codecast/shared/contracts/ingest";
 import { parseDuration } from "@codecast/shared/time";
@@ -234,7 +235,7 @@ export const callContext = internalQuery({
     return {
       source: await withManifest(ctx, row),
       user_id: userId,
-      person: user?.email ?? String(userId),
+      person: (emailHidden(user) ? undefined : user?.email) ?? String(userId), // a person who hides their address reaches the product by id
       conversation_id: conversation?._id,
       session: conversation ? conversation.short_id ?? String(conversation._id) : undefined,
       connection_id: await connectionIdForSource(ctx, row),

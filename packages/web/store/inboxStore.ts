@@ -1769,6 +1769,8 @@ export type DecisionDetailItem = {
   grant: HandledDecisionItem["grant"];
   /** Why a pending decision no longer stands and what replaced it (line-versions.md LV1); null while current. */
   superseded?: import("@codecast/shared/contracts/superseded").Superseded;
+  /** What set the work going, in its author's words, and each hop to the session that asked (convex lib/decisionOrigin); absent on rows cached before it existed. */
+  origin?: import("@codecast/shared/contracts/decisionOrigin").DecisionOrigin;
 };
 
 // conversation_id → bucket_id lookup, derived at read time from the assignment
@@ -2648,7 +2650,7 @@ function passDecisionDraft(draft: Draft, decisionId: string, to: { kind: "user" 
   if (detail.decision !== row) detail.decision = { ...row };
   if (to.kind === "user") {
     const m = teamMembersOf(draft).find((u: any) => String(u._id) === to.id) ?? draft.decisionHandoffParties[decisionId]?.people.find((u: any) => u._id === to.id);
-    detail.asked_users = [{ _id: to.id, name: m?.name ?? m?.email ?? "a teammate" }];
+    detail.asked_users = [{ _id: to.id, name: m?.name ?? m?.display_name ?? m?.email ?? "a teammate" }];
     return;
   }
   const r = draft.orgTree?.roles.find((x) => String(x._id) === to.id) ?? (draft as any).viewerRoles?.[to.id];

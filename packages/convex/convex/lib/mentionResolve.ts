@@ -18,6 +18,7 @@ import {
 } from "@codecast/shared/chat";
 import { entityMentionRegex } from "@codecast/shared/entities";
 import { emailLocalHandle } from "../chatText";
+import { emailHidden, hiddenAddressesOf, hidingAddresses } from "./personNaming";
 import { liveRoleByHandle } from "./orgAccess";
 import { workspaceAnchorFor } from "../anchors";
 import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessionLookup";
@@ -118,6 +119,8 @@ export async function slackPersonForHandle(
   ctx: ReadCtx,
   workspaceId: string,
   handle: string,
+  /** The team's people: an address any of them who hides theirs holds (an alternate, any case) is theirs to hide too. */
+  roster: Doc<"users">[] = [],
 ): Promise<Doc<"slack_users"> | null> {
   const want = handle.replace(/^@/, "").toLowerCase();
   if (!want) return null;
@@ -137,13 +140,22 @@ export async function slackPersonForHandle(
     const hits = live.filter(match);
     return hits.length === 1 ? hits[0] : null;
   };
+  // The part before the @ of a Slack person's address answers to a handle only while the person shows their address:
+  // for one who hides it (linked to an account that does, or an address an account that does owns), a guessed handle
+  // would confirm it.
+  const hidden = new Set<string>();
+  const rosterHides = hiddenAddressesOf(roster);
+  for (const r of live.filter((x) => emailLocalHandle(x.email) === want)) {
+    const owner = r.codecast_user_id ? await ctx.db.get(r.codecast_user_id) : null;
+    if (r.codecast_user_id ? emailHidden(owner) : r.email && (rosterHides.has(r.email.trim().toLowerCase()) || (await hidingAddresses(ctx, [r.email])).has(r.email))) hidden.add(r.slack_user_id);
+  }
   return (
     one((r) =>
       (r.handle ?? "").toLowerCase() === want ||
       botHandle(r.handle) === want ||
       botHandle(r.name) === want ||
       botHandle(r.real_name) === want ||
-      emailLocalHandle(r.email) === want)
+      (emailLocalHandle(r.email) === want && !hidden.has(r.slack_user_id)))
     ?? one((r) => firstWord(r.name) === want || firstWord(r.real_name) === want)
   );
 }
@@ -169,7 +181,7 @@ export async function resolveChatMentions(
   const slackPersonFor = async (handle: string) => {
     workspaceIds ??= (await installationsForTeam(ctx, teamId)).map((i) => i.workspace_id);
     for (const workspace of workspaceIds) {
-      const hit = await slackPersonForHandle(ctx, workspace, handle);
+      const hit = await slackPersonForHandle(ctx, workspace, handle, roster);
       if (hit) return hit;
     }
     return null;

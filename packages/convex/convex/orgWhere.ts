@@ -19,7 +19,7 @@ import { roleCardOf } from "./lib/roleRouteUp";
 import { sessionWork } from "./lib/orgOwnership";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { activeTeamMembershipFor } from "./lib/access";
-import { personName } from "./lib/sessionTell";
+import { namerFor } from "./lib/personNaming";
 import { computeProjectContext, sessionProject } from "./projectContext";
 import { teamHasFeature } from "./lib/teamFeatureGuard";
 import { teamRooms } from "./chatAccess";
@@ -90,7 +90,7 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
 
   const reportsToName = async (to: any): Promise<string> => {
     if (to?.kind === "role") { const r = byId.get(String(to.role_id)); return r ? `@${r.handle}` : ""; }
-    if (to?.kind === "user") return personName(await ctx.db.get(to.user_id));
+    if (to?.kind === "user") return namerFor(ctx, userId).name(await ctx.db.get(to.user_id));
     return "";
   };
   // Everyone a role reports to, all equal (org-people.md P3), in one name.
@@ -125,7 +125,7 @@ export async function computeOrgWhere(ctx: { db: any }, userId: Id<"users">, tea
   return {
     workspace: org.workspace,
     session: conv
-      ? { short_id: conv.short_id ?? null, title: conv.title ?? null, person: person ? personName(person) : null, lead: lead ? { short_id: lead.short_id ?? null, title: lead.title ?? null } : null }
+      ? { short_id: conv.short_id ?? null, title: conv.title ?? null, person: person ? await namerFor(ctx, userId).name(person) : null, lead: lead ? { short_id: lead.short_id ?? null, title: lead.title ?? null } : null }
       : null,
     work: { task: ref(task), plan: ref(plan), project: ref(project) },
     seat: { how, handles: seatRoles.map((r) => r.handle) },

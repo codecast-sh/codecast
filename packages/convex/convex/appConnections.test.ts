@@ -382,6 +382,17 @@ describe("listConnections", () => {
     expect(apps.slack.by).toBe("sam@example.com");
   });
 
+  test("an installer who left the team, or hides the address, is named without it", async () => {
+    const t = tables({ slack_installations: [slackRow()] });
+    const mate = t.users.find((u) => u._id === MATE)!;
+    delete mate.name;
+    mate.hide_email = true;
+    expect(byId(await run(ctx(OWNER, t))).slack.by).toBe("Teammate");
+    mate.hide_email = false;
+    t.team_memberships = t.team_memberships.filter((m: any) => m.user_id !== MATE);
+    expect(byId(await run(ctx(OWNER, t))).slack.by).toBe("Teammate");
+  });
+
   test("api_token auth reaches the same answer as a web session", async () => {
     const t = tables({
       slack_installations: [slackRow()],

@@ -26,6 +26,7 @@
 // A leaf module (no function module imports) so callRooms, calls, transcripts
 // and callGuests all reach it without an import cycle.
 import { internal } from "../_generated/api";
+import { callNames } from "./callSpeakers";
 import type { Doc, Id } from "../_generated/dataModel";
 import { CALL_MEMBER_STALE_MS, GUEST_ADMISSION_LAPSE_MS, MAX_ROOM_GUESTS, guestDisplayName, guestIdentity } from "@codecast/shared/contracts";
 
@@ -176,7 +177,7 @@ export async function noteGuestAttendance(
  *  not see. */
 export async function callGuestsOnRecord(
   ctx: any,
-  record: Pick<Doc<"transcripts">, "_id" | "participants">,
+  record: Pick<Doc<"transcripts">, "_id" | "participants" | "team_id">,
 ): Promise<Array<{ name: string; joined_at: number; spoke: boolean }>> {
   const rows: Doc<"call_guest_attendance">[] = await ctx.db
     .query("call_guest_attendance")
@@ -184,11 +185,14 @@ export async function callGuestsOnRecord(
     .collect();
   const voices = new Set((record.participants ?? []).map((p) => p.id));
   const seen = new Set<string>();
+  // A guest types the name they knock under, which may be an address of someone who hides theirs (lib/callSpeakers).
+  const heard = rows.map((r) => ({ speaker_id: "guest", speaker_name: r.name }));
+  const names = await callNames(ctx, record, heard);
   return rows
     .sort((a, b) => a.joined_at - b.joined_at)
     .filter((r) => !seen.has(String(r.guest_id)) && !!seen.add(String(r.guest_id)))
     .map((r) => ({
-      name: guestDisplayName(r.name),
+      name: guestDisplayName(names.written({ speaker_id: "guest", speaker_name: r.name })),
       joined_at: r.joined_at,
       spoke: voices.has(guestIdentity(String(r.guest_id))),
     }));

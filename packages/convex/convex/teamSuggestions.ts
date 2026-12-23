@@ -16,6 +16,7 @@
 // a pending permission (kind "permission", settled when the owner answers
 // that permission). Decided rows keep their disposition, so the author sees
 // what happened to each one.
+import { publicPersonName } from "./lib/personNaming";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { query } from "./functions";
@@ -115,7 +116,7 @@ export function answerers(conversation: Doc<"conversations">): Set<string> {
 }
 
 export function personName(user: any): string {
-  return user?.name || user?.github_username || user?.email?.split("@")[0] || "a teammate";
+  return publicPersonName(user) ?? "a teammate";
 }
 
 /** The owner attending this session right now, or null when none is. */

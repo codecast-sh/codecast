@@ -1,3 +1,4 @@
+import { namerFor, personNameFor } from "./lib/personNaming";
 import { cleanMetrics, metricArgValidator, requireSeries, seriesLookup, type MetricArg } from "./lib/metricSeries";
 import { openPlansOf } from "@codecast/shared/contracts/openPlans";
 import { openPlanLine } from "./lib/orgCoverage";
@@ -702,14 +703,14 @@ export const webUpdates = query({
 // The CLI has no store to derive from, so its two reads join what a terminal
 // prints: the owner's name, each project's title, and the task counts that
 // make the progress line.
-export async function ownerLabel(ctx: Ctx, owner: Owner | undefined): Promise<string | undefined> {
+export async function ownerLabel(ctx: Ctx, owner: Owner | undefined, viewer: Id<"users"> | null = null): Promise<string | undefined> {
   if (!owner) return undefined;
   if (owner.kind === "role") {
     const role = await ctx.db.get(owner.role_id);
     return role ? `@${role.handle}` : undefined;
   }
   const user = await ctx.db.get(owner.user_id);
-  return user?.name || user?.github_username || user?.email || undefined;
+  return user ? (viewer ? namerFor(ctx, viewer).name(user) : personNameFor(user, null)) : undefined;
 }
 
 /** A project's plans read for its open ones; past this the oldest are not seen. */
@@ -741,7 +742,7 @@ async function forTerminal(ctx: Ctx, userId: Id<"users">, initiative: any) {
   return {
     ...initiative,
     ...(Object.keys(series).length ? { series } : {}),
-    owner_label: await ownerLabel(ctx, initiative.owner),
+    owner_label: await ownerLabel(ctx, initiative.owner, userId),
     projects,
     task_counts: projects.reduce((sum, p) => ({
       total: sum.total + p.task_counts.total,
@@ -782,7 +783,7 @@ export const get = query({
       predictions: await goalPredictions(ctx, initiative),
       parent: parent ? brief(parent) : undefined,
       sub_initiatives: children.map(brief),
-      updates: await Promise.all(updates.map(async (u: any) => ({ ...u, by_label: await ownerLabel(ctx, u.by) }))),
+      updates: await Promise.all(updates.map(async (u: any) => ({ ...u, by_label: await ownerLabel(ctx, u.by, userId) }))),
     };
   },
 });

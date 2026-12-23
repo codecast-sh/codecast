@@ -404,12 +404,12 @@ export const recordKeyOf = (list: InitiativeRecordList, entry: any): string => (
 export const recordOpNeedsSignature = (op: InitiativeRecordOp): boolean =>
   op.action === "add" && (op.list === "questions" || op.list === "decisions") && !(isObject(op.entry) && (op.entry.by === null || (typeof op.entry.by === "string" && !!op.entry.by.trim())));
 
-type Signer = { _id: unknown; name?: string | null; github_username?: string | null; email?: string | null; is_bot?: boolean };
-/** Who signs a question or a decision that names nobody: the person's @handle where the roster reads that handle back as them, else their name, their GitHub name or their email. */
+type Signer = { _id: unknown; name?: string | null; github_username?: string | null; email?: string | null; is_bot?: boolean; hide_email?: boolean | null };
+/** Who signs a question or a decision that names nobody: the person's @handle where the roster reads that handle back as them, else their name, their GitHub name, else "Teammate". Never their address: the signature is stored for teammates to read. */
 export function initiativeSignature(me: Signer | null | undefined, roster: readonly Signer[]): string | undefined {
   if (!me) return undefined;
   const handle = memberHandle(me);
-  return handle && String(matchHandle(roster, handle)?._id ?? "") === String(me._id) ? `@${handle}` : me.name || me.github_username || me.email || undefined;
+  return handle && String(matchHandle(roster, handle)?._id ?? "") === String(me._id) ? `@${handle}` : me.name || me.github_username || "Teammate";
 }
 
 /** An entry as the row stores it: cleared fields gone and the rest sorted by name, a source inside it too, so two readings of one entry are the same JSON. */

@@ -39,7 +39,7 @@ type Finder = { source: string; judge?: string | null; subject?: string | null; 
 
 export function useFinderName(): (s: Finder) => string {
   const roster = useTeamRosterIdentity();
-  const names = useMemo(() => new Map(roster.map((m) => [m._id, (m.name ?? m.email ?? "").split(/[\s@]/)[0]] as [string, string]).filter(([, n]) => !!n)), [roster]);
+  const names = useMemo(() => new Map(roster.map((m) => [m._id, (m.name ?? m.display_name ?? m.email ?? "").split(/[\s@]/)[0]] as [string, string]).filter(([, n]) => !!n)), [roster]);
   return useMemo(() => (s: Finder) => {
     if (s.source === "person") return (s.user_id && names.get(s.user_id)) || "A person";
     const judge = findingJudgeLabel(s);

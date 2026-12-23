@@ -350,9 +350,13 @@ export type RecoveryDecision = {
  * sessions it parked, and where the loop moved (or wants to move). The single
  * wording shared by the park card, the settings page and the CLI, so an
  * account change is never explained two different ways. Written in past tense
- * for what was done and future for what is proposed. */
-export function describeDecision(d: RecoveryDecision | undefined | null): string | null {
+ * for what was done and future for what is proposed. The accounts are named
+ * by their login address, so a text for anyone but the machine's owner passes
+ * `{ owner: false }`: it names no account and says the owner decides. */
+export function describeDecision(d: RecoveryDecision | undefined | null, opts: { owner?: boolean } = {}): string | null {
   if (!d) return null;
+  const owner = opts.owner !== false;
+  const active = owner ? d.from_email ?? "the active account" : "the active account";
   const sessions =
     d.parked_count && d.parked_count > 0
       ? `${d.parked_count} session${d.parked_count === 1 ? "" : "s"}`
@@ -360,19 +364,19 @@ export function describeDecision(d: RecoveryDecision | undefined | null): string
   // The cause, when the meters named a pegged window. Without one the honest
   // statement is just that the sessions parked — never invent a reason.
   const cause = d.pegged_window
-    ? `${d.pegged_window} hit its limit on ${d.from_email ?? "the active account"}`
-    : `${d.from_email ?? "the active account"} could not continue`;
-  const target = d.target_email ?? d.target_name?.replace(/^pool-/, "");
+    ? `${d.pegged_window} hit its limit on ${active}`
+    : `${active} could not continue`;
+  const target = owner ? d.target_email ?? d.target_name?.replace(/^pool-/, "") : undefined;
   const standing = d.target_percent != null ? ` (${Math.round(d.target_percent)}% used)` : "";
   switch (d.kind) {
     case "switch":
       return `${cause}, parking ${sessions} — switched to ${target ?? "another account"}${standing} and continued them.`;
     case "propose":
-      return `${cause}, parking ${sessions}. Recommended: ${target ?? "another account"}${standing} — waiting for you to approve the switch.`;
+      return `${cause}, parking ${sessions}. Recommended: ${target ?? "another account"}${standing} — waiting for ${owner ? "you" : "the machine's owner"} to approve the switch.`;
     case "continue":
       // The machine's login had room: sessions that parked on it, or on
       // another account's token, continued there without moving the machine.
-      return `${sessions} parked — continued them on ${target ?? d.from_email ?? "the active account"}, which had room.`;
+      return `${sessions} parked — continued them on ${target ?? active}, which had room.`;
     case "exhausted":
       return `${cause}, parking ${sessions} — every saved account is spent, waiting for the earliest window to reset.`;
   }

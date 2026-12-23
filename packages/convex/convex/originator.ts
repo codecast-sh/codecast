@@ -4,6 +4,7 @@
 // (lib/messageProvenance.ts). The route drives them through
 // lib/originatorChain.readOriginator. /cli/intent/verify (lib/intentHttp.ts)
 // drives citeRun and typedStep through lib/originatorChain.verifyCitation.
+import { publicPersonName } from "./lib/personNaming";
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./functions";
 import { insertTaskComment } from "./tasks";
@@ -16,7 +17,7 @@ import { isNonEmptyMessage } from "./lib/conversationBasics";
 import type { ScanCursor } from "./lib/conversationRead";
 import { commandExpansionName } from "../../web/lib/conversationProcessor";
 import { launchedByProgram, mayBeTyped, messageProvenance, queuedTwin, sameWordsKey, typedPart } from "./lib/messageProvenance";
-import { walkOriginatorChain, type CardFacts, type ChainLink, type ChainStop, type CiteRun, type TypedLine } from "./lib/originatorChain";
+import { chainLoader, walkOriginatorChain, type CardFacts, type ChainLink, type ChainStop, type CiteRun, type TypedLine } from "./lib/originatorChain";
 import { verifyApiToken } from "./apiTokens";
 import { canReadRun } from "./workflow_runs";
 import { cardRef, personAnswersIn, personVerdicts, verdictLabel, type PersonVerdict } from "./lib/taskVerdicts";
@@ -59,26 +60,10 @@ export type CardLine = {
 };
 
 const shortIdOf = (c: Conv) => c.short_id ?? String(c._id).slice(0, 7);
-const nameOf = (u: Doc<"users"> | null) => u?.name || u?.github_username || u?.email?.split("@")[0] || null;
+const nameOf = (u: Doc<"users"> | null) => publicPersonName(u);
 
 async function walkFrom(ctx: any, userId: Id<"users">, start: Conv) {
-  const { hops, stopped } = await walkOriginatorChain<Conv & { _id: any }>({
-    conversation: async (id) => {
-      const nid = ctx.db.normalizeId("conversations", id);
-      return nid ? await ctx.db.get(nid) : null;
-    },
-    canRead: (c) => canOwnerOrTeamAccess(ctx, userId, c),
-    runSpawner: async (id) => {
-      const nid = ctx.db.normalizeId("workflow_runs", id);
-      const run = nid ? await ctx.db.get(nid) : null;
-      return run?.spawner_conversation_id ? { id: String(run.spawner_conversation_id), standIn: !!run.spawner_stand_in } : null;
-    },
-    scheduleCreator: async (id) => {
-      const nid = ctx.db.normalizeId("agent_tasks", id);
-      const task = nid ? await ctx.db.get(nid) : null;
-      return task?.created_by_conversation_id ? String(task.created_by_conversation_id) : null;
-    },
-  }, start);
+  const { hops, stopped } = await walkOriginatorChain<Conv & { _id: any }>(chainLoader(ctx, (c) => canOwnerOrTeamAccess(ctx, userId, c)), start);
   const chain = hops.map(({ conversation: c, link }) => ({
     conversation_id: String(c._id),
     short_id: shortIdOf(c),

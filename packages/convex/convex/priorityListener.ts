@@ -22,7 +22,7 @@ import { activeGroup, openGroup } from "./lib/priorityGroup";
 import { inRollout } from "./lib/prioritySessionGate";
 import { passOn } from "./lib/priorityPassSchedule";
 import type { SessionVisibility } from "./lib/prioritySessionVisibility";
-import { lineSpeakerNames } from "./lib/callSpeakers";
+import { callNames } from "./lib/callSpeakers";
 import { dropDeclined, type CardDraft } from "./lib/priorityCardPass";
 import {
   LISTENER_LINES, LISTENER_MAX_TOKENS, LISTENER_MODEL, LISTENER_SCHEMA, PRIORITY_LISTENER_SYSTEM,
@@ -127,12 +127,12 @@ export const listenInputs = internalQuery({
     if (gate === "skips") return { on: false, reason: "the call is not one the listener reads for this person" };
     const me = String(args.user_id);
     const { segments, isMine } = await callSegments(ctx, t, me);
-    const nameOf = await lineSpeakerNames(ctx, t);
+    const names = await callNames(ctx, t, segments);
     const callId = t.short_id ?? String(t._id);
     const lines = segments
       .filter((s) => s.text.trim())
       .slice(0, LISTENER_LINES)
-      .map((s) => ({ id: `${callId}:${s.seq}`, speaker: nameOf(s) || "Someone", mine: isMine(s), text: s.text.trim() }));
+      .map((s) => ({ id: `${callId}:${s.seq}`, speaker: names.line(s) || "Someone", mine: isMine(s), text: s.text.trim() }));
     if (!lines.length) return { on: false, reason: "the call has no lines" };
     // Routing reads every open priority: an evaluating one still takes what a call says about it, unranked.
     const group = await openGroup(ctx, args.user_id, workspace);

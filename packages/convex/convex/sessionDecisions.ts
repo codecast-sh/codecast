@@ -13,13 +13,14 @@
 // is routed through the org as a race (people in decision_inbox, roles on a
 // ladder that may recommend, a holder that may answer under a grant), it is
 // bound to a task and station, and it may sit in a stack (decisionStacks.ts).
-import { lineFeedHoldsTask } from "./lib/lineFeed";
+import { namerFor } from "./lib/personNaming"; import { lineFeedHoldsTask } from "./lib/lineFeed";
 import { fireRoleNeedsInput } from "./lib/roleRouteUp";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { canAccessConversation, canAccessTask, computeWorkspaceKey, makePermanent } from "./lib/access";
+import { decisionOrigin, newOriginMemo, type OriginMemo } from "./lib/decisionOrigin";
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
@@ -2422,9 +2423,9 @@ async function roleSummary(ctx: Ctx, roleId: Id<"org_roles">) {
     : null;
 }
 
-async function userSummary(ctx: Ctx, userId: Id<"users">) {
+async function userSummary(ctx: Ctx, viewerId: Id<"users">, userId: Id<"users">) {
   const u = await ctx.db.get(userId);
-  return u ? { _id: u._id, name: u.name ?? u.github_username ?? u.email?.split("@")[0] ?? "someone", avatar_url: u.avatar_url ?? u.image } : null;
+  return u ? { _id: u._id, name: await namerFor(ctx, viewerId).name(u), avatar_url: u.avatar_url ?? u.image } : null;
 }
 
 // Everything the document page renders around the row: the doc body, the
@@ -2440,7 +2441,7 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
   }
   const asked_users = [];
   for (const id of row.asked_user_ids ?? [row.user_id]) {
-    const u = await userSummary(ctx, id);
+    const u = await userSummary(ctx, viewerId, id);
     if (u) asked_users.push(u);
   }
   const holder_role = row.holder?.kind === "role" ? await roleSummary(ctx, row.holder.id as Id<"org_roles">) : null;
@@ -2487,12 +2488,11 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
   };
 }
 
-// One decision's page payload: the row with its live session, its context,
-// and what replaced it. Unfiltered: a superseded decision's own page opens,
-// and says what replaced it (line-versions.md LV3).
-async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>) {
+// One decision's page payload: the row with its live session, its context, its origin (lib/decisionOrigin) and
+// what replaced it. Unfiltered: a superseded decision's own page opens and says what replaced it (line-versions.md LV3).
+async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>, originMemo?: OriginMemo) {
   const [live] = await withLiveSession(ctx, [row]);
-  return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo) };
+  return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo), origin: await decisionOrigin(ctx, row as any, viewerId, originMemo) };
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,
@@ -2519,13 +2519,13 @@ export const getWithDocMany = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    const memo = newLineMemo(), agreementMemo = new Map<string, Promise<AgreementMap>>();
+    const memo = newLineMemo(), agreementMemo = new Map<string, Promise<AgreementMap>>(), originMemo = newOriginMemo();
     const out = [];
     for (const id of [...new Set(args.decision_ids)].slice(0, DETAIL_PREFETCH_CAP)) {
       const docId = ctx.db.normalizeId("session_decisions", id);
       const row: DecisionRow | null = docId ? await ctx.db.get(docId) : null;
       if (!row || !(await userMayRead(ctx, userId, row))) continue;
-      out.push(await decisionDetail(ctx, row, userId, memo, agreementMemo));
+      out.push(await decisionDetail(ctx, row, userId, memo, agreementMemo, originMemo));
     }
     return out;
   },

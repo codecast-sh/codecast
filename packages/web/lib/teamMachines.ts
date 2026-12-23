@@ -1,7 +1,7 @@
 // Team machines (docs/architecture/team-machines.md): the rows teamHosts.list
 // returns, and what a surface derives from them. One home: the teamMachines
 // store key; nothing here keeps a second copy.
-import { TEAM_HOST_JOIN_STEPS, TEAM_HOST_JOIN_STEP_LABELS, type TeamHostJoinStep, type TeamHostMemberStatus } from "@codecast/shared/contracts/teamHosts";
+import { TEAM_HOST_JOIN_STEPS, TEAM_HOST_JOIN_STEP_LABELS, teamMachineGitIdentity, type TeamHostJoinStep, type TeamHostMemberStatus } from "@codecast/shared/contracts/teamHosts";
 
 export type TeamMachineMember = {
   _id: string;
@@ -80,4 +80,10 @@ export function membershipPhase(r: TeamMachineMember | undefined): MembershipPha
   if (!r.online) return { kind: "offline" };
   if (!r.claude_signed_in) return { kind: "sign-in" };
   return { kind: "ready" };
+}
+
+/** What the box commits as for this person: the server's own rule, so the confirm shows what the join writes. */
+export function commitsAs(me: any): string {
+  const id = teamMachineGitIdentity({ name: me.name, github: me.github_username, github_id: me.github_id, email: me.email, hide_email: me.hide_email });
+  return id.email ? `${id.name} <${id.email}>` : `${id.name ?? "your account"}, no email`;
 }

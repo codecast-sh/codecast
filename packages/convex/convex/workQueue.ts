@@ -21,6 +21,7 @@ import { mutation, query } from "./functions";
 import type { Doc, Id } from "./_generated/dataModel";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { rankPriorityId } from "./lib/startQueueRank";
+import { personNamer } from "./lib/personNaming";
 import { positionOf, rankMemo, type RankMemo } from "./lib/priorityGroup";
 import { canAccessConversation } from "./lib/access";
 import { readerFor, type Reader } from "./lib/priorityAccess";
@@ -173,6 +174,7 @@ export const list = query({
     let reader: Promise<Reader> | null = null;
     const ranks = { viewer: userId, canRead: async (p: Doc<"priorities">, narrow?: boolean) => (await (reader ??= readerFor(ctx as any, userId))).canRead(p, narrow) };
     const mayRead = async (p: Doc<"priorities">) => String(p.user_id) === String(userId) || (await ranks.canRead(p));
+    const namer = personNamer(ctx, userId);
     const out: QueueRow[] = [];
     for (const [i, r] of rows.entries()) {
       const priorityId = await rankPriorityId(ctx, r);
@@ -190,7 +192,7 @@ export const list = query({
         priority: p ? { id: p.short_id, title: p.title ?? null, rank: await positionOf(ctx, ranks, p, memo), own: String(p.session_id ?? "") === String(r._id) } : null,
         project_path: r.project_path ?? r.git_root ?? null,
         author_user_id: r.author_user_id ? String(r.author_user_id) : null,
-        author_name: author ? author.name ?? author.email ?? null : null,
+        author_name: author ? await namer.name(author) : null,
         pinned: pin ? { device_id: pin, name: names.get(pin) ?? pin } : null,
         queued_at: r.start_queue?.at ?? r._creationTime,
         starts_on: startDevice ? { device_id: startDevice, name: names.get(startDevice) ?? startDevice } : null,

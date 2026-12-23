@@ -451,6 +451,15 @@ describe("a person assigning a task to a role tells it", () => {
     expect(tables.pending_messages.map((r: any) => r.conversation_id)).toEqual(["conversations_standing_ads"]);
   });
 
+  test("the board's assign names a person who hides their address and has no name as Someone", async () => {
+    const { ctx, tables } = await makeCtx([task(7)]);
+    Object.assign(tables.users[0], { name: undefined, email: "ashot.o@example.dev", github_username: undefined, hide_email: true });
+    await (webUpdate as any)._handler(ctx, { short_id: "ct-7", assignee: ADS });
+    const sent = tables.pending_messages.map((r: any) => r.content).join("\n");
+    expect(sent).toContain("Someone assigned you ct-7");
+    expect(sent).not.toContain("ashot.o");
+  });
+
   test("a task inside the role's scope is one line, and it says assigned", async () => {
     const { ctx, tables } = await makeCtx([task(7, { project_id: PROJECT, title: "Fix the pricing copy" })]);
     await cliUpdate(ctx, { short_id: "ct-7", assignee: "@growth" });

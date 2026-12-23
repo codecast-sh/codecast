@@ -5,6 +5,7 @@
 import type { Id } from "../_generated/dataModel";
 import { memberHandle } from "@codecast/shared/chat";
 import { personName } from "./sessionTell";
+import { namerFor } from "./personNaming";
 import { proposedProfile } from "@codecast/shared/contracts/orgPersonProfile";
 import type { PersonProfile } from "@codecast/shared/contracts/personProfile";
 import { collectOrgSessions } from "../org";
@@ -34,6 +35,8 @@ export type PersonEvidenceRow = {
 
 export type PeopleEvidenceInput = {
   members: Array<{ user: any; membership: any }>;
+  /** Each member as the reader names them (`namerFor`), by id: absent, the neutral name with no address. */
+  names?: Map<string, string>;
   sessions: Array<{ id: string; owner: string | null; project_id: string | null }>;
   tasks: Array<{ assignee?: string | null; status: string; project_id?: string | null; updated_at: number; conversation_ids?: string[] }>;
   commits: Array<{ author_email?: string | null }>;
@@ -52,7 +55,7 @@ export function tallyPeopleEvidence(input: PeopleEvidenceInput): PersonEvidenceR
   for (const { user, membership } of input.members) {
     if (user.is_bot) continue;
     rows.set(String(user._id), {
-      user_id: String(user._id), name: personName(user), ...(memberHandle(user) ? { handle: memberHandle(user)! } : {}),
+      user_id: String(user._id), name: input.names?.get(String(user._id)) ?? personName(user), ...(memberHandle(user) ? { handle: memberHandle(user)! } : {}),
       profile: proposedProfile(membership ?? {}),
       sessions: 0, commits: 0, tasks_closed: 0, tasks_open: 0, decisions_answered: 0, calls_led: 0, projects: [], by: new Map(),
     });
@@ -117,6 +120,7 @@ export async function readPeopleEvidence(ctx: Ctx, userId: Id<"users">, teamId: 
     window_days: ANALYSIS_WINDOW_MS / 86_400_000,
     members: tallyPeopleEvidence({
       members: members.filter((m) => m.user),
+      names: new Map(await Promise.all(members.filter((m) => m.user).map(async (m): Promise<[string, string]> => [String(m.user._id), await namerFor(ctx, userId).name(m.user)]))),
       sessions,
       tasks: work.tasks.map((t: any) => ({ assignee: t.assignee ?? null, status: t.status, project_id: t.project_id ? String(t.project_id) : null, updated_at: t.updated_at ?? t._creationTime, conversation_ids: (t.conversation_ids ?? []).map(String) })),
       commits,

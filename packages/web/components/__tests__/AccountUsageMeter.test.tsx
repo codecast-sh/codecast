@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AccountUsageBars, LoginExpiredBadge } from "../AccountUsageMeter";
+import { AccountUsageBars, LoginExpiredBadge, ProfileSignInButton } from "../AccountUsageMeter";
+import { MintTokenButton } from "../MintTokenDialog";
 
 describe("AccountUsageBars", () => {
   test("renders limits without the model mix", () => {
@@ -67,5 +68,19 @@ describe("LoginExpiredBadge", () => {
       <LoginExpiredBadge profile={{ login_expired_at: 1, setup_token: { expires_at: Date.now() - 1 } }} />,
     );
     expect(html).toContain("login expired");
+  });
+});
+
+describe("a pool copy is a teammate's login", () => {
+  const device = { device_id: "box", label: "Box", online: true, profiles: [] };
+  test("it offers no sign-in and no token of its own", () => {
+    const own = { name: "work", email: "work@x.com", login_expired_at: 1 };
+    const copy = { ...own, name: "pool-teammate", pool_share_id: "share_1" };
+    const signIn = (profile: typeof own & { pool_share_id?: string }) => renderToStaticMarkup(<ProfileSignInButton device={device} profile={profile} />);
+    expect(signIn(own)).toContain("sign in again");
+    expect(signIn(copy)).toBe("");
+    const mint = (profile: typeof own & { pool_share_id?: string }) => renderToStaticMarkup(<MintTokenButton device={device} profile={profile} />);
+    expect(mint(own)).toContain("mint token");
+    expect(mint(copy)).toBe("");
   });
 });

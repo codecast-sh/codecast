@@ -355,14 +355,21 @@ describe("applyRecordOp", () => {
 
 describe("initiativeSignature", () => {
   const me = { _id: "u1", name: "Sam A", email: "sam@x.ai" };
-  test("the @handle where the roster reads it back as the person, else their name, GitHub name or email", () => {
+  test("the @handle where the roster reads it back as the person, else their name, GitHub name, else a neutral word", () => {
     expect(initiativeSignature({ ...me, github_username: "SamA" }, [{ ...me, github_username: "SamA" }])).toBe("@sama");
     expect(initiativeSignature(me, [me])).toBe("@sam");
     // Two people the handle cannot tell apart, or a roster that does not hold the person: the name.
     expect(initiativeSignature(me, [me, { _id: "u2", name: "Sam B", email: "sam@y.ai" }])).toBe("Sam A");
     expect(initiativeSignature(me, [])).toBe("Sam A");
-    expect(initiativeSignature({ _id: "u3", email: "first.last@x.ai" }, [])).toBe("first.last@x.ai");
+    expect(initiativeSignature({ _id: "u3", email: "first.last@x.ai" }, [])).toBe("Teammate");
     expect(initiativeSignature(null, [])).toBeUndefined();
+  });
+  test("a person who hides their address is signed by name or a neutral word, never by a handle made from it", () => {
+    const hider = { _id: "u4", email: "devin@x.ai", hide_email: true };
+    expect(initiativeSignature(hider, [hider])).toBe("Teammate");
+    expect(initiativeSignature({ ...hider, name: "Dev" }, [hider])).toBe("Dev");
+    expect(initiativeSignature({ ...hider, github_username: "DevGh" }, [{ ...hider, github_username: "DevGh" }])).toBe("@devgh");
+    expect(initiativeSignature({ _id: "u5", email: "devin@x.ai" }, [{ _id: "u5", email: "devin@x.ai" }])).toBe("@devin");
   });
 });
 

@@ -1,3 +1,4 @@
+import { personNameFor } from "./lib/personNaming";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
 import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
@@ -499,7 +500,7 @@ async function executeCreateComment(
   const commentId = transition.result;
 
   const actor = await ctx.db.get(userId);
-  const actorName = actor?.name || actor?.github_username || actor?.email || "Someone";
+  const actorName = personNameFor(actor, null);
   const notified = new Set<string>();
 
   await ctx.runMutation(internal.notificationRouter.ensureSubscribed, {
@@ -1187,7 +1188,7 @@ async function executeAskAgentInThread(
       if (nameCache.has(key)) name = nameCache.get(key)!;
       else {
         const author = await ctx.db.get(comment.user_id);
-        name = author?.name || author?.github_username || author?.email || "Teammate";
+        name = personNameFor(author, null);
         nameCache.set(key, name);
       }
     }
@@ -1260,10 +1261,12 @@ async function executeAskAgentInThread(
           client_id: `comment-agent:${commentId}`,
         });
       } catch (error) {
-        await writer.patch(commentId, {
-          agent_status: "error",
-          content: `Could not reach the agent: ${error instanceof Error ? error.message : String(error)}`,
-        });
+        // The refusals name a profile only in quotes, so only a name that is the whole quoted text goes. It is the session's own, which the thread's readers do not read (readsSessionAccount).
+        let said = error instanceof Error ? error.message : String(error);
+        const own = validated.conversation;
+        const named = [own.cc_account, own.codex_account, own.claude_profile, own.codex_profile, own.opencode_profile].filter((n): n is string => !!n);
+        for (const name of named) said = said.split(`"${name}"`).join(`"this session's profile"`);
+        await writer.patch(commentId, { agent_status: "error", content: `Could not reach the agent: ${said}` });
       }
       return { commentId, forkConversationId: forkId };
     },

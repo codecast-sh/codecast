@@ -50,4 +50,11 @@ describe("goalSectionMatchesPerson", () => {
     expect(goalSectionMatchesPerson("Samvit", ashot)).toBe(false);
     expect(goalSectionMatchesPerson("", ashot)).toBe(false);
   });
+
+  test("the part before the @ names a person only while they show their address", () => {
+    const hidden = { email: "mia.cole@x.ai", hide_email: true };
+    expect(goalSectionMatchesPerson("mia.cole", hidden)).toBe(false);
+    expect(goalSectionMatchesPerson("mia.cole@x.ai", hidden)).toBe(true);
+    expect(goalSectionMatchesPerson("mia.cole", { email: "mia.cole@x.ai" })).toBe(true);
+  });
 });
