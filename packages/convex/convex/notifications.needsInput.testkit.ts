@@ -110,6 +110,9 @@ export function createCtx(seed: Record<string, Rec[]>) {
         async collect() {
           return run();
         },
+        async *[Symbol.asyncIterator]() {
+          yield* run();
+        },
         async first() {
           return run()[0] ?? null;
         },
