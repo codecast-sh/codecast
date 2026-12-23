@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { CiFailure } from "../../packages/shared/contracts/ciFailures";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { check, heldForLoad, MAIN_RERUNS, OVERLOAD_PER_CORE, MAX_MAIN_RUNS, newestJudged, blamedSession, failingLine, releaseBody, routedTo, runsSaid, sessionLive, tailOf, whose, type Deps, type MainCi, type OnMain, type Tally } from "./local-main-check";
+import { dirname, join } from "node:path";
+import { check, type Settled,heldForLoad, MAIN_RERUNS, OVERLOAD_PER_CORE, MAX_MAIN_RUNS, newestJudged, blamedSession, failingLine, releaseBody, routedTo, runsSaid, sessionLive, tailOf, whose, type Deps, type MainCi, type OnMain, type Tally } from "./local-main-check";
 
 const MAIN = "aaaaaaaaa1111";
 const FILE = "packages/cli/src/x.test.ts";
@@ -218,6 +218,107 @@ describe("check: the last run's failures to an exit code", () => {
     expect(out.ran[0]).toHaveLength(MAX_MAIN_RUNS);
     expect(out.lines.filter((l) => l.includes(`only ${MAX_MAIN_RUNS} files are run on main`))).toHaveLength(2);
   });
+});
+
+describe("check before a red goes to the session (--tree)", () => {
+  const before = (o: Parameters<typeof deps>[0]) => {
+    const { d, out } = deps(o);
+    const settled: Settled[] = [];
+    return { d: { ...d, settle: (s: Settled) => void settled.push(s) }, out, settled };
+  };
+  const other = "packages/web/y.test.ts";
+  const table: Array<[string, Parameters<typeof deps>[0], 0 | 1]> = [
+    ["passes alone on the change: goes on", { onMain: { [FILE]: "cleared" } }, 0],
+    ["fails on both: goes on", { onMain: { [FILE]: "fail" } }, 0],
+    ["fails on the change, and on main fails once then passes: goes on", { onMain: { [FILE]: "flaky" } }, 0],
+    ["main's CI fails it: goes on", { ci: ciFailing([FILE]) }, 0],
+    ["passes on main, fails on the change: back (sd-7284)", { onMain: { [FILE]: "pass" } }, 1],
+    ["main has no such file: back", { onMain: { [FILE]: "missing" } }, 1],
+    ["its run on main was stopped: back", { onMain: { [FILE]: "stopped" } }, 1],
+    ["it found no test to run on main: back", { onMain: { [FILE]: "unrun" } }, 1],
+    ["never run again (no scratch, no time left): back", { problem: "no time" }, 1],
+  ];
+  for (const [name, o, code] of table) {
+    test(name, async () => {
+      const { d, settled } = before(o);
+      expect(await check({ failing: [fail(FILE)] }, "origin/main", d)).toBe(code);
+      expect(settled[0].failing.length).toBe(code);
+    });
+  }
+
+  test("each file is named and counted, and local-ci.json keeps only the session's as failing", async () => {
+    const third = "packages/cli/src/z.test.ts";
+    const { d, out, settled } = before({ onMain: { [FILE]: "cleared", [other]: "fail", [third]: "pass" } });
+    expect(await check({ failing: [fail(FILE), fail(other, "test-web"), fail(third)] }, "origin/main", d)).toBe(1);
+    const said = out.lines.join("\n");
+    expect(said).toContain(`${FILE}: flaky under load: failed in the run and passed alone on this change`);
+    expect(said).toContain(`${other}: not this change's: it fails on main`);
+    expect(said).toContain(`${third}: goes to the session: it passes on main`);
+    expect(out.lines.at(-1)).toBe("Local CI's reds: 1 flaky under load, 1 failing on main too, 1 for the session.");
+    expect(settled[0]).toMatchObject({ failing: [{ file: third }], flaky: [{ file: FILE }], on_main: [{ file: other }] });
+  });
+
+  test("a lint error goes back beside a flaky test", async () => {
+    const { d } = before({ onMain: { [FILE]: "cleared" } });
+    expect(await check({ failing: [fail(FILE), fail("packages/web/a.ts", "lint")] }, "origin/main", d)).toBe(1);
+  });
+
+  test("a job that ran out of time sends nothing back, and the run says it did not finish, never that it passed", async () => {
+    const { d, out } = before({ onMain: { [FILE]: "cleared" } });
+    expect(await check({ failing: [fail(FILE), { ...fail(null, "ci-station"), test: "test-web" }] }, "origin/main", d)).toBe(0);
+    expect(out.lines).toContain("Local CI did not finish: test-web had no verdict.");
+  });
+
+  test(`more than ${MAX_MAIN_RUNS} failing files: all go back and none runs again`, async () => {
+    const { d, out } = before({});
+    expect(await check({ failing: Array.from({ length: MAX_MAIN_RUNS + 1 }, (_, i) => fail(`packages/cli/f${i}.test.ts`)) }, "origin/main", d)).toBe(1);
+    expect(out.ran).toEqual([]);
+  });
+
+  test("the real script: runs each file on the change and on main in a repository", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "send-back-")));
+    try {
+      const repo = join(root, "repo");
+      const env = { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+      const run = (cmd: string[], cwd = repo) => {
+        const r = Bun.spawnSync(cmd, { cwd, env, stdout: "pipe", stderr: "pipe" });
+        return { code: r.exitCode, out: `${r.stdout}${r.stderr}` };
+      };
+      const put = (file: string, text: string) => (mkdirSync(dirname(join(repo, file)), { recursive: true }), writeFileSync(join(repo, file), text));
+      const reads = (name: string) => `import { expect, test } from "bun:test";\nimport { readFileSync } from "node:fs";\ntest("${name}", () => expect(readFileSync(import.meta.dir + "/${name}.txt", "utf8").trim()).toBe("good"));\n`;
+      mkdirSync(repo);
+      run(["git", "init", "-q", "-b", "main"]);
+      put("packages/p/package.json", "{}");
+      for (const [name, state] of [["load", "good"], ["both", "bad"], ["mine", "good"]]) put(`packages/p/${name}.test.ts`, reads(name)), put(`packages/p/${name}.txt`, state);
+      run(["git", "add", "-A"]);
+      run(["git", "commit", "-qm", "main"]);
+      run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"]);
+      put("packages/p/mine.txt", "bad");
+      run(["git", "commit", "-qam", "the change"]);
+      mkdirSync(join(root, "bin"));
+      // ws acquire <name> --branch <b> --start-point <sha>, ws path, ws destroy; every other verb fails, as offline.
+      writeFileSync(join(root, "bin/cast"), `#!/bin/bash\n[ "$1" = ws ] || exit 1\ncase "$2" in acquire) git worktree add -q -b "$5" "${root}/main" "$7" ;; path) echo "${root}/main" ;; destroy) git worktree remove --force "${root}/main" ;; esac\n`);
+      chmodSync(join(root, "bin/cast"), 0o755);
+      const json = join(root, "local-ci.json");
+      const failing = ["load", "both", "mine"].map((n) => fail(`packages/p/${n}.test.ts`));
+      const ask = (files: CiFailure[], ...more: string[]) => {
+        writeFileSync(json, JSON.stringify({ green: false, failing: files }));
+        const r = run([process.execPath, join(import.meta.dir, "local-main-check.ts"), "--json", json, "--onto", "origin/main", "--scratch", "s", "--tree", repo, ...more]);
+        return { ...r, json: JSON.parse(readFileSync(json, "utf8")) };
+      };
+      const all = ask(failing);
+      expect(all.out).toContain("Local CI's reds: 1 flaky under load, 1 failing on main too, 1 for the session.");
+      expect(all.code).toBe(1);
+      expect(all.json.failing.map((f: CiFailure) => f.file)).toEqual(["packages/p/mine.test.ts"]);
+      expect(ask(failing.slice(0, 2)).code).toBe(0);
+      const late = ask(failing.slice(0, 1), "--until", String(Math.floor(Date.now() / 1000)));
+      expect(late.code).toBe(1);
+      expect(late.out).toContain("time ran out before it was run again");
+      expect(run(["git", "worktree", "list"]).out).not.toContain(`${root}/main`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe("what the Release Captain is told", () => {
