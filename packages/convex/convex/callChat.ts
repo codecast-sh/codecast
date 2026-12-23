@@ -31,6 +31,7 @@ import { authorizeRoom, canReadRoomlessCall } from "./callRooms";
 import { MAX_ATTACHMENTS, MAX_CALL_CHAT_TEXT } from "./chatText";
 import { chatAttachmentValidator } from "./lib/chatAttachment";
 import { scheduleFaceLeave, scheduleFaceTell } from "./callFace";
+import { callNames } from "./lib/callSpeakers";
 
 const MAX_TEXT = MAX_CALL_CHAT_TEXT;
 const PAGE = 200;
@@ -200,8 +201,11 @@ export async function insertRoomRow(
   ctx: any,
   row: Omit<Doc<"call_chat_messages">, "_id" | "_creationTime">,
 ): Promise<Id<"call_chat_messages">> {
-  const transcript_id = row.transcript_id ?? (await liveTranscriptFor(ctx, row.room_key))?._id;
-  return await ctx.db.insert("call_chat_messages", { ...row, ...(transcript_id ? { transcript_id } : {}) });
+  const call = row.transcript_id ? await ctx.db.get(row.transcript_id) : await liveTranscriptFor(ctx, row.room_key);
+  // A name a meeting's platform showed for someone outside is kept as it was said, unless it is an address of a person who hides theirs.
+  const heard = { speaker_id: "chat", speaker_name: row.author_name ?? "" };
+  const author_name = row.author_name && call ? (await callNames(ctx, call, [heard])).written(heard) : row.author_name;
+  return await ctx.db.insert("call_chat_messages", { ...row, ...(author_name ? { author_name } : {}), ...(call ? { transcript_id: call._id } : {}) });
 }
 
 /** A huddle's record just started: the lines typed in the room since the
@@ -308,14 +312,16 @@ export async function relayLineToFeeds(
     .withIndex("by_transcript", (q: any) => q.eq("transcript_id", transcriptId))
     .collect();
   if (feeds.length === 0) return;
+  const heard = { speaker_id: "chat", speaker_name: name };
+  const shown = (await callNames(ctx, (await ctx.db.get(transcriptId)) ?? {}, [heard])).written(heard);
   const line = text
-    ? `**${name}**: ${text}`
-    : `**${name}** attached ${imageIds.length === 1 ? "an image" : `${imageIds.length} images`}.`;
+    ? `**${shown}**: ${text}`
+    : `**${shown}** attached ${imageIds.length === 1 ? "an image" : `${imageIds.length} images`}.`;
   for (const feed of feeds) {
     await ctx.scheduler.runAfter(0, internal.transcripts.deliverToSession, {
       as_user: feed.added_by,
       to: String(feed.conversation_id),
-      body: `${huddleChatLineHeader(name)}\n\n${line}`,
+      body: `${huddleChatLineHeader(shown)}\n\n${line}`,
       image_storage_ids: imageIds.length > 0 ? imageIds : undefined,
     });
   }

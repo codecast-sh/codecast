@@ -4,6 +4,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { hashToken } from "./apiTokens";
 import { hideWorld, MIA } from "./hideEmail.testkit";
+import { insertRoomRow, relayLineToFeeds } from "./callChat";
 import { readSaid } from "./orgSaid";
 
 setDefaultTimeout(60_000);
@@ -251,6 +252,29 @@ describe("a call of another team, and a priority's source", () => {
       });
       const line: any = await w.as(w.max).query(api.priorities.callLine, {});
       expect(line.call.participants.map((p: any) => p.name)).toEqual(["Max", hide ? "Teammate" : `Mia ${MIA}`]);
+    }
+  });
+});
+
+describe("a meeting's chat line", () => {
+  test("a name the meeting showed is kept as it was, unless it is an address of a person who hides theirs", async () => {
+    for (const hide of [false, true]) {
+      const w: any = await hideWorld(hide);
+      const out = await w.t.run(async (c: any) => {
+        const t = await c.db.insert("transcripts", { room_key: "rec:abcdefgh-7009", team_id: w.team, started_by: w.max, status: "live", started_at: NOW, routes: [], last_seq: 0, participants: [] } as any);
+        const conversation_id = await c.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "feed-s", short_id: "feedsess", started_at: 1, updated_at: 1, message_count: 0, is_private: false, status: "active", agent_type: "claude_code" } as any);
+        await c.db.insert("call_agent_feeds", { conversation_id, transcript_id: t, room_key: "rec:abcdefgh-7009", team_id: w.team, added_by: w.max } as any);
+        const named: string[] = [];
+        for (const name of [MIA, "Pat"]) {
+          const id = await insertRoomRow(c, { room_key: "rec:abcdefgh-7009", team_id: w.team, user_id: w.max, text: "hi", transcript_id: t, author_name: name } as any);
+          named.push((await c.db.get(id)).author_name);
+          await relayLineToFeeds(c, t, name, "hi");
+        }
+        const jobs = (await c.db.system.query("_scheduled_functions").collect()).map((j: any) => j.args?.[0]?.body as string);
+        return { named, jobs };
+      });
+      expect(out.named).toEqual([hide ? "Teammate" : MIA, "Pat"]);
+      expect(out.jobs.map((b: string) => b.includes(MIA))).toEqual([!hide, false]);
     }
   });
 });
