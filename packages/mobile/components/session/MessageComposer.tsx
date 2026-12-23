@@ -4,7 +4,8 @@
 // the new session sheet's first message both draw it, so a first message can
 // carry what a reply can.
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { StyleSheet, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, ActivityIndicator, Modal, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { StyleSheet, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, ActivityIndicator, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { useConvex } from 'convex/react';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
@@ -529,7 +530,7 @@ export function MessageComposer({
         {actionsRowEl}
       </RNView>
 
-      <Modal visible={expanded} animationType="slide" onRequestClose={() => setExpanded(false)}>
+      <CoverModal visible={expanded} animationType="slide" onRequestClose={() => setExpanded(false)}>
         {/* Android renders a Modal outside the app's root view; the send
             button is a gesture-handler touchable and needs its own root. */}
         <GestureHandlerRootView style={{ flex: 1 }}>
@@ -569,7 +570,7 @@ export function MessageComposer({
           </RNView>
         </KeyboardAvoidingView>
         </GestureHandlerRootView>
-      </Modal>
+      </CoverModal>
     </>
   );
 }

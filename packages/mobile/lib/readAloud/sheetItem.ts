@@ -15,7 +15,7 @@ export function readAloudSheetItem(args: { conversationId: string | undefined; m
   const on = !!(useInboxStore.getState().currentUser as { read_aloud?: string } | null | undefined)?.read_aloud;
   if (!on || !conversationId || !readAloudAvailable()) return null;
   const state = readAloudState();
-  if (state.messageId === messageId && state.phase !== 'idle') return { label: 'Stop reading', icon: 'square', onPress: stopReadAloud };
+  if (state.messageId === messageId && state.phase !== 'idle') return { label: 'Stop reading', icon: 'square', onPress: stopReadAloud, stopsReading: true };
   const text = speakableText(content);
   if (!text) return null;
   return {

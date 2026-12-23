@@ -7,9 +7,10 @@ import {
   TouchableOpacity,
   View as RNView,
   Image as RNImage,
-  Modal,
+
   useWindowDimensions,
 } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { isTrustedImageSrc, isTrustedVideoSrc } from '@/lib/convex';
 import { InlineVideo } from './InlineVideo';
 import { Text as RNText } from '@/components/Themed';
@@ -318,11 +319,11 @@ function MarkdownImage({ src, alt, tiled }: { src: string; alt: string; tiled?: 
       </TouchableOpacity>
       {caption ? <RNText style={mdStyles.imageCaption}>{caption}</RNText> : null}
 <OutsideMessage>
-      <Modal visible={full} transparent animationType="fade" onRequestClose={() => setFull(false)}>
+      <CoverModal visible={full} transparent animationType="fade" onRequestClose={() => setFull(false)}>
         <TouchableOpacity style={mdStyles.imageModal} activeOpacity={1} onPress={() => setFull(false)}>
           <RNImage source={serverImageSource(src)} style={mdStyles.imageFull} resizeMode="contain" />
         </TouchableOpacity>
-      </Modal>
+      </CoverModal>
       </OutsideMessage>
     </RNView>
   );
