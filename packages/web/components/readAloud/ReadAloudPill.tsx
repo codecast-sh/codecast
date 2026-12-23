@@ -27,7 +27,7 @@ export function ReadAloudPill({ className = "" }: { className?: string }) {
       {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin text-sol-text-dim motion-reduce:animate-none" aria-hidden /> : <Volume2 className="h-3.5 w-3.5 text-sol-text-dim" aria-hidden />}
       <span>{label}</span>
       <button type="button" onClick={stopReadAloud} aria-label={t("Stop reading")} title={t("Stop reading")} className="rounded-full p-1.5 text-sol-text-dim transition-colors hover:bg-sol-bg-alt hover:text-sol-text">
-        <Square className="h-3.5 w-3.5" />
+        <Square className="h-3.5 w-3.5" fill="currentColor" />
       </button>
     </div>
   );

@@ -15,7 +15,7 @@ import { subscribeWalkie } from "../../lib/calls/walkie";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { bindReadAloudConvex, readAloudBusy, readAloudState, stopReadAloud, stopReadAloudUnlessFor, subscribeReadAloud } from "../../lib/readAloud/player";
 import { useReadAloudOn } from "../../lib/readAloud/useReadAloud";
-import { CONVERSATION_ATTR } from "../../lib/readAloud/place";
+import { subscribeTranscripts } from "../../lib/readAloud/transcripts";
 import { useWindowPill } from "../../lib/readAloud/useWindowPill";
 import { viewedConversationIds } from "../../lib/readAloud/viewing";
 import { recheckPillSlot } from "../../lib/readAloud/composerSlots";
@@ -56,12 +56,11 @@ export function ReadAloudRuntime() {
     };
     look();
     const h = setInterval(look, PLACE_CHECK_MS);
-    // A transcript that swaps the conversation it draws (the inbox keeps its element) is seen as it happens.
-    const seen = typeof MutationObserver === "undefined" ? null : new MutationObserver(look);
-    seen?.observe(document.body, { subtree: true, attributes: true, attributeFilter: [CONVERSATION_ATTR] });
+    // A transcript that swaps the conversation it draws (the inbox keeps its element) says so as it happens.
+    const seen = subscribeTranscripts(look);
     return () => {
       clearInterval(h);
-      seen?.disconnect();
+      seen();
     };
   }, [viewedKey, activeTabId, state.messageId, state.phase]);
 

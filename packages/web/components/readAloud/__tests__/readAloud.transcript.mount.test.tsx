@@ -67,6 +67,7 @@ const { ConversationView } = await import("../../ConversationView");
 const { ReadAloudRuntime } = await import("../ReadAloudRuntime");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { readAloudState, _resetReadAloudForTests } = await import("../../../lib/readAloud/player");
+const { transcriptShows } = await import("../../../lib/readAloud/transcripts");
 
 const useAuth = () => ({ isLoading: false, isAuthenticated: false, fetchAccessToken: async () => null });
 const client = { clearAuth() {}, setAuth() {}, action: async () => ({ ok: false, reason: "unconfigured", error: "Read aloud is not configured" }), watchQuery() { return { onUpdate() { return () => {}; }, localQueryResult() { return undefined; }, journal() { return undefined; } }; }, connectionState() { return { isWebSocketConnected: true }; }, subscribeToConnectionState() { return () => {}; }, mutation() { throw Error("Unexpected mutation"); }, query() { return Promise.resolve(undefined); } } as any;
@@ -118,11 +119,12 @@ test("scrolling the pressed row out of the drawn range does not end the read, an
 
     // The transcript says which conversation it draws, and the inbox draws the next session in the same element: the voice stops.
     const main = host.querySelector("main[data-cc-conversation]")!;
-    expect(main.getAttribute("data-cc-conversation-id")).toBe(String(conversation._id));
+    expect(transcriptShows(main)).toBe(String(conversation._id));
+    expect(main.hasAttribute("data-cc-conversation-id")).toBe(false);
     const next: ConversationData = { ...conversation, _id: "jx7nexttranscript".padEnd(32, "0") as any, messages: conversation.messages.slice(0, 20), message_count: 20 };
     await act(async () => root.render(view(true, next)));
     expect(host.querySelector("main[data-cc-conversation]")).toBe(main);
-    expect(main.getAttribute("data-cc-conversation-id")).toBe(String(next._id));
+    expect(transcriptShows(main)).toBe(String(next._id));
     await settle(300);
     expect(readAloudState().phase).toBe("idle");
   } finally {
