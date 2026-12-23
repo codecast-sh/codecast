@@ -2596,6 +2596,7 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
       {conversationId ? <TagRequests conversationId={conversationId} /> : null}
       <MessageComposer
         field={field}
+        fit={{ headerBottom: insets.top + HEADER_BAR_HEIGHT, reserve: insets.bottom || 12 }}
         images={images}
         placeholder={placeholder}
         canSend={canSend}
