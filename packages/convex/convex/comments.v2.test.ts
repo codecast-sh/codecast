@@ -812,6 +812,26 @@ describe("comments write-choke coverage", () => {
     expect(commentsFor(gone)[0]).toMatchObject({ agent_status: "error" });
   });
 
+  test("a refusal that names the session's own profile is stored without it", async () => {
+    const forkId = "conversation-comment-fork" as any;
+    const realEnqueue = askAgentDelivery.enqueue;
+    askAgentDelivery.enqueue = (async () => { throw new Error('This machine has no Claude provider profile "mia.cole"'); }) as any;
+    try {
+      const own = { claude_profile: "mia.cole", cc_account: "work-mia.cole" };
+      const ctx = context(OWNER, { conversations: [conversation(CONVERSATION, OWNER, own), conversation(forkId)] }, {
+        async runMutation() {
+          return { conversation_id: forkId };
+        },
+      });
+      await (askAgentInThreadV2 as any)._handler(ctx, { command_id: "ask-own-profile", conversation_id: CONVERSATION, client_id: "optimistic-own" });
+      const said = commentsFor(ctx)[0].content;
+      expect(said).toContain("no Claude provider profile");
+      expect(said).not.toContain("mia.cole");
+    } finally {
+      askAgentDelivery.enqueue = realEnqueue;
+    }
+  });
+
   test("a file:line anchor scopes the agent thread and shows up in the prompt", async () => {
     const forkId = "conversation-comment-fork" as any;
     const ctx = context(OWNER, {
