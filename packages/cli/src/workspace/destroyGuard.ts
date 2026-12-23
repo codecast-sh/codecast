@@ -286,14 +286,17 @@ export async function judgeTree(repoRoot: string, tree: string, opts: JudgeOptio
     try {
       // --directory: a wholly ignored directory is one line, never walked.
       const ignored = (await git(tree, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"])).split("\0").filter(Boolean);
-      const unexpected = ignored.filter((p) => {
+      const observed = ignored.filter((p) => {
         if (isOurs(p) || p.startsWith(".codecast/") || machine(p)) return false;
         if (p.split("/").some((seg) => rebuilt.has(seg)) || p.endsWith(".tsbuildinfo")) return false;
-        return !(p.endsWith("/") ? false : sameFile(path.join(tree, p), path.join(repoRoot, p)));
+        return true;
       }).sort();
+      // Record the tree independently of main. A copied env can stop matching main without
+      // changing here, and an edit here must stay visible even if main receives the same edit.
+      for (const p of observed) seen.files[p] = statKey(path.join(tree, p));
+      const unexpected = observed.filter((p) => p.endsWith("/") || !sameFile(path.join(tree, p), path.join(repoRoot, p)));
       if (unexpected.length) {
         warnings.push(`${plural(unexpected.length, "ignored file")} outside node_modules and build output, lost with the tree: ${listed(unexpected)}`);
-        for (const p of unexpected) seen.files[p] = statKey(path.join(tree, p));
       }
     } catch (err) {
       warnings.push(`its ignored files could not be listed (${why(err)})`);
