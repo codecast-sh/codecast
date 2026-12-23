@@ -11,14 +11,13 @@ The backend uses its existing LiveKit and OpenAI settings. Leave the shared secr
 
 Every poll renews the lease. When the worker gives a call up, a client may take over at once, and for 60 seconds the worker keeps delivering what it had captured, including the sentence being spoken. Its log says why it gave up. Switching transcription off or ending the call discards those words instead. Speakers' turns are sent in parallel, and each speaker's own turns stay in order.
 
-A deploy sends SIGTERM and the worker hands its calls over the same way. `railway.json` gives it 60 seconds for that. Deploy the backend before the worker.
+A deploy sends SIGTERM and the worker hands its calls over the same way. The service variable `RAILWAY_DEPLOYMENT_DRAINING_SECONDS=60` gives it time for that; Railway's default is none. Deploy the backend before the worker.
 
-Merging does not deploy the worker. Once the change is on main and the backend is live, upload only its files, since `railway up` inside the checkout sends the whole repo:
+Merging does not deploy the worker. Once the change is on main and the backend is live, upload only its files, since `railway up` inside the checkout sends the whole repo. The service variable `RAILWAY_DOCKERFILE_PATH=infra/call-scribe/Dockerfile` tells Railway how to build them. Deploy while no huddle is running when you can.
 
 ```bash
 dir=$(mktemp -d)
 git archive origin/main infra/call-scribe packages/shared/contracts/asrEndpointer.ts | tar x -C "$dir"
-cp "$dir/infra/call-scribe/railway.json" "$dir/"
 cd "$dir" && railway up -p <project> -e production -s call-scribe -d
 ```
 
