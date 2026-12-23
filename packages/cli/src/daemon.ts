@@ -15205,7 +15205,10 @@ function tryRegisterSessionProcess(sessionId: string, agentType: AgentClientId):
 }
 
 const psSnapshotLines = createPsSnapshots({ env: SAFE_ENV, log: (line) => log(line) }); // one table for the whole daemon
-const psOneFallback = (cmd: string) => execAsync(cmd, { timeout: 3000, killSignal: "SIGKILL" });
+// How long a one-process ps may take where the table cannot be read in-process. A caller that reads a timeout as "no
+// process" keeps the longer default, or a loaded host loses track of a live session.
+const psWithin3s = (cmd: string) => execAsync(cmd, { timeout: 3000, killSignal: "SIGKILL" });
+const psDefaultWait = (cmd: string) => execAsync(cmd);
 async function psAuxLines(): Promise<string[]> {
   return psSnapshotLines(PS_AUX);
 }
@@ -15477,7 +15480,7 @@ export type ProcessIdentityDeps = {
 export async function describeProcessIdentity(
   pid: number,
   deps: ProcessIdentityDeps = {
-    read: (p) => psOne("etime=,command=", p, psOneFallback),
+    read: (p) => psOne("etime=,command=", p, psWithin3s),
     claims: (p) => hookClaimsForPid(p),
     now: Date.now,
   },
@@ -15518,7 +15521,7 @@ async function processDeclaredSession(pid: number): Promise<string | null> {
 /** The controlling tty of a pid as "/dev/ttysNNN", or "" when it has none. */
 async function ttyOfPid(pid: number): Promise<string> {
   try {
-    const { stdout } = await psOne("tty=", pid, psOneFallback);
+    const { stdout } = await psOne("tty=", pid, psWithin3s);
     const tty = stdout.trim();
     return !tty || tty === "?" || tty === "??" ? "" : normalizeTty(tty);
   } catch {
@@ -15594,7 +15597,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
           // The daemon's own guess for a subagent, which could only have named
           // its parent's pid (isSubagentTranscriptPath). Not this session's process.
           try { fs.unlinkSync(registryFile); } catch {}
-        } else if ((await psOne("comm=", pid, psOneFallback)).stdout.trim()) {
+        } else if ((await psOne("comm=", pid, psDefaultWait)).stdout.trim()) {
           // Alive and a claude-like process.
           const foreign = agentType !== "codex" && await foreignProcessVerdict(sessionId, pid, "registry", typeof reg.ts === "number" ? reg.ts : undefined);
           if (agentType === "codex") {
@@ -15663,7 +15666,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
         let newest: { pid: number; tty: string; startedAt: number } | null = null;
         for (const c of geminiCandidates) {
           try {
-            const { stdout: startOut } = await psOne("lstart=", c.pid, psOneFallback);
+            const { stdout: startOut } = await psOne("lstart=", c.pid, psDefaultWait);
             const startedAt = new Date(startOut.trim()).getTime();
             if (!isNaN(startedAt) && (!newest || startedAt > newest.startedAt)) {
               newest = { pid: c.pid, tty: c.tty, startedAt };
@@ -15830,7 +15833,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
 
               for (const c of unclaimed) {
                 try {
-                  const { stdout: etimeOut } = await psOne("lstart=", c.pid, psOneFallback);
+                  const { stdout: etimeOut } = await psOne("lstart=", c.pid, psDefaultWait);
                   const processStart = new Date(etimeOut.trim()).getTime();
                   const delta = Math.abs(processStart - jsonlBirthMs);
                   if (delta < bestDelta) {
@@ -17303,7 +17306,7 @@ async function paneRouteVerdict(target: string, pid: number): Promise<LivenessVe
     let cur = pid;
     for (let hop = 0; hop < 12 && cur > 1; hop++) {
       if (panePids.has(cur)) return "live";
-      const { stdout: out } = await psOne("ppid=", cur, psOneFallback);
+      const { stdout: out } = await psOne("ppid=", cur, psWithin3s);
       const parent = parseInt(out.trim(), 10);
       if (!Number.isInteger(parent) || parent === cur) return "unverifiable";
       cur = parent;
@@ -28959,7 +28962,7 @@ async function agentInTree(rootPid: number, maxDepth = 4): Promise<number | "abs
 // budget runs out, and that says nothing about what runs there.
 async function agentProcessVerdict(pid: number): Promise<boolean | null> {
   try {
-    const { stdout } = await psOne("comm=", pid, psOneFallback);
+    const { stdout } = await psOne("comm=", pid, psWithin3s);
     return isRecognizedAgentComm(stdout.trim());
   } catch {
     return isProcessRunning(pid) ? null : false;

@@ -6,13 +6,12 @@ import { join } from "node:path";
 import { darwinProcess } from "./darwinProcess.js";
 import { createPsSnapshots, mayBeAgent, nativePsLines, psOne, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
 
-const mac = process.platform === "darwin";
 const refuse = async (cmd: string): Promise<{ stdout: string }> => { throw new Error(`ran ${cmd}`); };
 const dir = mkdtempSync(join(tmpdir(), "ps-snapshot-"));
 const child = spawn("/bin/sleep", ["600"], { stdio: "ignore" });
 afterAll(() => { child.kill("SIGKILL"); rmSync(dir, { recursive: true, force: true }); });
 
-describe.if(mac)("the process table read in-process", () => {
+describe.if(process.platform === "darwin")("the process table read in-process", () => {
   it("answers for one process what ps answers", async () => {
     const ps = (columns: string) => execFileSync("ps", ["-o", columns, "-p", String(child.pid)], { encoding: "utf8", env: { ...process.env, TZ: "UTC", LC_ALL: "C" } }).trim();
     for (const columns of ["comm=", "tty=", "ppid="] as const) expect((await psOne(columns, child.pid!, refuse)).stdout).toBe(ps(columns));
@@ -80,7 +79,7 @@ it("runs ps where the table cannot be read, and shares one read among callers", 
 
 // A child of the daemon waits its turn behind the daemon's git scans: at load
 // 300 each ps or lsof took 5 to 29s, and a new session waited on eight of them.
-it.if(mac)("finds a Claude session's spawner without running ps or lsof", async () => {
+it.if(process.platform === "darwin")("finds a Claude session's spawner without running ps or lsof", async () => {
   const ran = join(dir, "ran");
   for (const name of ["ps", "lsof"]) {
     writeFileSync(join(dir, name), `#!/bin/sh\necho ${name} "$@" >> ${ran}\nexit 1\n`);
