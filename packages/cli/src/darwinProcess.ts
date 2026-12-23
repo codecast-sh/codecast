@@ -19,14 +19,18 @@ export interface DarwinProcess {
   startedAtMs: number;
   /** The executable's name, cut to 16 bytes by the kernel. */
   comm: string;
+  /** Dead, and not yet reaped by its parent. Its pid still answers kill 0. */
+  zombie: boolean;
 }
 
 // struct kinfo_proc (sys/sysctl.h), the same on arm64 and x86_64.
 const KINFO_SIZE = 648;
-const OFFSET = { start: 0, pid: 40, comm: 243, uid: 420, ppid: 560, tdev: 572 };
+const OFFSET = { start: 0, stat: 36, pid: 40, comm: 243, uid: 420, ppid: 560, tdev: 572 };
 const COMM_MAX = 17;
 const CTL_KERN = 1, KERN_PROC = 14, KERN_PROC_ALL = 0, KERN_PROC_PID = 1, KERN_PROCARGS2 = 49;
 const PTY_MAJOR = 16;
+const SZOMB = 5;
+const DEFUNCT = "<defunct>";
 
 type Sysctl = (mib: number[], out: Uint8Array | null) => number | null;
 let sysctl: Sysctl | null | undefined;
@@ -69,6 +73,7 @@ function parseRows(buf: Uint8Array): DarwinProcess[] | undefined {
       tty: ttyName(view.getInt32(at + OFFSET.tdev, true)) ?? "??",
       startedAtMs: Number(view.getBigInt64(at + OFFSET.start, true)) * 1000,
       comm: Buffer.from(end === -1 ? name : name.subarray(0, end)).toString("utf8"),
+      zombie: buf[at + OFFSET.stat] === SZOMB,
     });
   }
   return rows;
@@ -127,12 +132,18 @@ export function darwinExecStrings(pid: number): ExecStrings | undefined {
   return got === null ? undefined : parseExecStrings(execBuf.subarray(0, got));
 }
 
+// ps prints a control character as \012, so a prompt in an argument cannot
+// break its row in two and pass for a row of its own.
+const onOneRow = (s: string) => s.replace(/[\x00-\x1f\x7f]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, "0")}`);
+
 /** The command line as ps prints it: `(comm)` when the arguments cannot be read. */
-export function darwinCommand(p: Pick<DarwinProcess, "pid" | "comm">): string {
-  return darwinExecStrings(p.pid)?.args.join(" ").trim() || `(${p.comm})`;
+export function darwinCommand(p: Pick<DarwinProcess, "pid" | "comm" | "zombie">): string {
+  if (p.zombie) return DEFUNCT;
+  return onOneRow(darwinExecStrings(p.pid)?.args.join(" ").trim() || `(${p.comm})`);
 }
 
 /** The program as ps prints it in `comm`: the name it was exec'd as, path included. */
-export function darwinProgram(p: Pick<DarwinProcess, "pid" | "comm">): string {
+export function darwinProgram(p: Pick<DarwinProcess, "pid" | "comm" | "zombie">): string {
+  if (p.zombie) return DEFUNCT;
   return darwinExecStrings(p.pid)?.args[0] ?? p.comm;
 }

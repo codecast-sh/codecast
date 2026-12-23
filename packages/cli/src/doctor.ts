@@ -830,7 +830,8 @@ async function runE2E(
 
     // Leg 1: watcher picks up the new transcript and creates the conversation.
     let legStart = Date.now();
-    while (!conversationId && Date.now() - legStart < MAPPING_TIMEOUT_MS) {
+    // The long wait is for the daemon. A stub that has written nothing by the short one never will.
+    while (!conversationId && Date.now() - legStart < (fs.existsSync(jsonlPath) ? MAPPING_TIMEOUT_MS : MAPPING_SLOW_MS)) {
       await sleep(POLL_MS);
       conversationId = readConversationMapping(deps.configDir, sessionId) ?? undefined;
     }

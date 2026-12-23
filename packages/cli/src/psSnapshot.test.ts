@@ -37,6 +37,32 @@ describe.if(mac)("the process table read in-process", () => {
     expect(await nativePsLines(PS_PARENTS_ARGS)).toContain(`${child.pid} ${process.pid} /bin/sleep 600`);
   });
 
+  it("keeps a multi-line argument on its process's one row, as ps does", async () => {
+    const many = spawn("/bin/sh", ["-c", "sleep 600; :", "line one\n1 1 tmux has-session\ttab", "--resume", "abc"], { stdio: "ignore" });
+    try {
+      const rows = (await nativePsLines(PS_PARENTS_ARGS))!;
+      expect(rows.filter((l) => !/^\d+ \d+ /.test(l) || l.includes("\n"))).toEqual([]);
+      const ps = execFileSync("ps", ["-ww", "-o", "command=", "-p", String(many.pid)], { encoding: "utf8" }).trim();
+      expect(ps).toContain("line one\\0121 1 tmux has-session\\011tab --resume abc");
+      expect(rows).toContain(`${many.pid} ${process.pid} ${ps}`);
+    } finally {
+      many.kill("SIGKILL");
+    }
+  });
+
+  it("calls a dead process its parent has not reaped defunct, as ps does", async () => {
+    // perl forks a child that exits at once, prints its pid and never waits for it.
+    const parent = spawn("/usr/bin/perl", ["-e", "$|=1; my $p = fork; exit 0 unless $p; print qq($p\\n); sleep 600"], { stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      const pid = Number(await new Promise<string>((r) => parent.stdout!.once("data", (d) => r(String(d)))));
+      while (!darwinProcess(pid)?.zombie) await Bun.sleep(20);
+      expect((await psOne("comm=", pid, refuse)).stdout).toBe("<defunct>");
+      expect(await nativePsLines(PS_PARENTS_ARGS)).toContain(`${pid} ${parent.pid} <defunct>`);
+    } finally {
+      parent.kill("SIGKILL");
+    }
+  });
+
   it("knows a plain program from one that may be an agent", () => {
     expect(mayBeAgent(child.pid!)).toBe(false);
     expect(mayBeAgent(process.pid)).toBe(true); // bun, an interpreter agents run under
