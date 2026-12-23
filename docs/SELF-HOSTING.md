@@ -546,7 +546,7 @@ The phone app, the desktop app, the CLI and the daemon can reach a self-hosted s
 | Cloudflare Access | `CF-Access-Client-Id`, `CF-Access-Client-Secret` |
 | Pangolin | `P-Access-Token-Id`, `P-Access-Token` |
 
-Every client sends the headers only to the server's exact origin (scheme, host and port), never after a redirect to another origin, and never writes a value to a log, an error or a report. Convex sign-in still applies behind the proxy. A setup with no headers behaves as before.
+Every client sends the headers only to the server's exact origin (scheme, host and port) and never writes a value to a log, an error or a report. The desktop app, the CLI and the daemon also never send them after a redirect to another origin. The phone app does the same only in a build that has its native networking part, so an app build from before it sends them on after a redirect. Update the app to get it. Convex sign-in still applies behind the proxy. A setup with no headers behaves as before.
 
 **Phone.** On the sign-in screen, tap **Use another server** (or **Edit** next to your server), enter the address, tap **Add access headers** and fill in the pairs. The app keeps them in the keychain on that phone only. If the proxy turns the app away, the app says so and keeps you signed in.
 
