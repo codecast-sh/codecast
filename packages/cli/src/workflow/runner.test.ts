@@ -755,7 +755,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
       if (route === "/cli/spawn") return reply({ conversation_id: "conv_hand", short_id: "jx7hand" });
       if (route === "/cli/inbox") {
         const next = inboxReads.shift();
-        return reply({ sessions: [next ?? { id: "conv_hand", work_state: workState, is_live: false }] });
+        return reply({ sessions: [next ?? { id: "conv_hand", work_state: workState, is_live: true, agent_status: "idle" }] });
       }
       if (route === "/cli/decide" && body.action === "ls" && body.session_id === "conv_hand") {
         return reply({ decisions: decisionReads.shift() ?? [] });
@@ -1212,7 +1212,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   // about to come back, or read the dead one as settled.
   test("a resumed run waits for the hand it left to come back, without spawning another", async () => {
     const dead = (work_state: string) => ({ id: "conv_left", work_state, is_live: false, agent_status: "stopped", message_count: 40 });
-    inboxReads = [dead("working"), dead("needs_input"), dead("needs_input"), { ...dead("working"), is_live: true, agent_status: "working" }, dead("done")] as any;
+    inboxReads = [dead("working"), dead("needs_input"), dead("needs_input"), { ...dead("working"), is_live: true, agent_status: "working" }, { ...dead("done"), thread_state_status: "done" }] as any;
     pinned = { state: "Halfway through the check", status: "working" };
     pinnedReads = [{ state: "Grounded ct-9", status: "done" }];
     const outcome = await runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, resumed: { node_id: "ground", hands: { ground: "conv_left" } } } as any);
@@ -1328,7 +1328,7 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
   test("a hand read as finished without a handoff is asked once, and its handoff then routes the run", async () => {
     // ct-60376, ct-57854, ct-61269, ct-58286: the hand read idle in the middle
     // of a tool call and the run routed on an empty handoff.
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, agent_status: "stopped", message_count: 22 }];
+    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 22 }];
     handsOffAtRead = 4;
     expect(await run()).toBe("completed");
     const asks = calls.filter(c => c.route === "/cli/messages/send");
@@ -1338,7 +1338,7 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
   }, 30000);
 
   test("a hand that settles again without a handoff fails the station instead of routing", async () => {
-    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: false, agent_status: "stopped", message_count: 22 }];
+    inboxReads = [{ id: "conv_hand", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 22 }];
     expect(await run()).toBe("failed");
     expect(calls.filter(c => c.route === "/cli/messages/send").length).toBe(1);
     const failed = calls.find(c => c.route === "/cli/workflow-runs/progress" && c.body.run_status === "failed");
