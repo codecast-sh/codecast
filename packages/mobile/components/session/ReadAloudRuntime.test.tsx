@@ -27,6 +27,7 @@ const setOn = (v: boolean) => {
 };
 
 mock.module('react-native', () => ({
+  ActivityIndicator: host('ActivityIndicator'),
   StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 },
   TouchableOpacity: host('TouchableOpacity'),
   View: host('View'),
@@ -117,5 +118,29 @@ test('the switch going off stops the voice', async () => {
   calls.length = 0;
   await TestRenderer.act(async () => setOn(false));
   expect(calls).toContain('stop');
+  r.unmount();
+});
+
+test('the same screen opened on another conversation stops the voice of the one it showed', async () => {
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  await TestRenderer.act(async () => { r = TestRenderer.create(<ReadAloudRuntime conversationId="c1" />); });
+  await TestRenderer.act(async () => setState({ messageId: 'm', phase: 'playing' }));
+  calls.length = 0;
+  await TestRenderer.act(async () => r.update(<ReadAloudRuntime conversationId="c2" />));
+  expect(calls).toContain('stop for c1');
+  r.unmount();
+});
+
+test('the pill says it is loading until a sound plays, and again while the next part is awaited', async () => {
+  const r = await mount();
+  const label = () => r.root.findAll((n) => n.type === 'Text').map((n) => n.props.children).join('|');
+  await TestRenderer.act(async () => setState({ messageId: 'm', phase: 'loading' }));
+  expect(label()).toBe('Loading voice');
+  expect(r.root.findAll((n) => n.type === 'ActivityIndicator').length).toBeGreaterThan(0);
+  expect(r.root.findAll((n) => n.props.accessibilityState?.busy === true).length).toBeGreaterThan(0);
+  await TestRenderer.act(async () => setState({ phase: 'playing' }));
+  expect(label()).toBe('Reading aloud');
+  await TestRenderer.act(async () => setState({ phase: 'loading' }));
+  expect(label()).toBe('Loading voice');
   r.unmount();
 });

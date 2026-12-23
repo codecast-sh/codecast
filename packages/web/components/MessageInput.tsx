@@ -1,4 +1,5 @@
 import { captureException } from "@sentry/react";
+import { ReadAloudComposerSlot } from "./readAloud/ReadAloudPill";
 import { awaitingOkIds } from "../lib/decisionQueue";
 import { hostedComposerWords, hostedLastExchange, type HostedLast } from "../lib/hostedComposer";
 import { HostedStatusLine } from "./conversation/HostedStatusLine";
@@ -2406,7 +2407,7 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       onSubmit={handleFormSubmit}
       foot={composerFoot && !composeMode ? <ComposerFoot start={composerFoot} end={<>{rowActions}{sendButton}</>} /> : undefined}
       before={<>
-          {stopDialog}
+          <ReadAloudComposerSlot conversationId={conversationId} className={`mx-auto mb-1.5 ${inline ? "" : "px-4"} ${colWidth}`} />{stopDialog}
           {serverDeleted && !isRestarting && canResume && (
             <div className={`mx-auto mb-2 ${inline ? "" : "px-4"} ${colWidth} ${lightboxImageIndex !== null ? "hidden" : ""}`}>
               <div className="flex items-center justify-between gap-3 rounded-lg border border-sol-orange/40 bg-sol-orange/10 px-3 py-2">
