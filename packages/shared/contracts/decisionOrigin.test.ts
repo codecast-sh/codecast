@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { originSteps, type DecisionOrigin } from "./decisionOrigin";
+import { originGap, originSteps, type DecisionOrigin } from "./decisionOrigin";
 
 const session = (id: string, title: string, extra = {}) => ({ kind: "session" as const, conversation_id: id, title, readable: true, ...extra });
 const brief = (text: string) => ({ launched: true, brief: { text, at: 2, message_id: `m-${text}` } });
@@ -25,5 +25,20 @@ describe("originSteps", () => {
   });
   test("a place the viewer cannot open has no link and no words", () => {
     expect(originSteps({ raw: null, hops: [session("a", "x", { title: undefined, readable: false }), { kind: "call", call_id: "c", readable: false }] }).every((s) => !s.open && !s.text && !s.lead)).toBe(true);
+  });
+});
+
+describe("originGap", () => {
+  const gap = (o: DecisionOrigin) => originGap(o, originSteps(o));
+  test("a person's words need no explanation; an agent's brief does", () => {
+    expect(gap({ raw: said("a"), hops: [session("a", "Mine")] })).toBeNull();
+    expect(gap({ raw: null, hops: [session("a", "Lead"), session("b", "Worker", brief("Go"))] })).toBe("No person asked for this directly");
+  });
+  test("a call the viewer can open is where it started, summary or none", () => {
+    expect(gap({ raw: null, hops: [{ kind: "call", call_id: "c", readable: true }] })).toBeNull();
+  });
+  test("a start out of reach is not told as nobody asking", () => {
+    expect(gap({ raw: null, hops: [session("a", "x", { readable: false })] })).toBe("It started somewhere you cannot open");
+    expect(gap({ raw: null, hops: [session("a", "x")], exhausted: true })).toBe("The chain is too long to read to its start");
   });
 });

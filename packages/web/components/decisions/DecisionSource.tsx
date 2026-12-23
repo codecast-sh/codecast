@@ -17,7 +17,7 @@
 import Link from "next/link";
 import { Suspense, useMemo, useState } from "react";
 import { ArrowDown, ArrowUpRight, Bot, Check, GitBranch, ListTodo, MessageSquare, Phone, X } from "lucide-react";
-import { originSteps, type DecisionOrigin, type DecisionOriginHop, type DecisionOriginStep } from "@codecast/shared/contracts/decisionOrigin";
+import { originGap, originSteps, type DecisionOrigin, type DecisionOriginHop, type DecisionOriginStep } from "@codecast/shared/contracts/decisionOrigin";
 import { entityRoute } from "@codecast/shared/entities";
 import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
 import { teamMembersOf } from "../../lib/activeTeam";
@@ -29,7 +29,8 @@ import { runHref } from "../../lib/decisionLinks";
 import { openSessionAtMessage, isOnThreadRoute } from "../../lib/openSessionAtMessage";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { AuthorAvatar } from "../entityDisplay";
-import { MarkdownRenderer } from "../tools/MarkdownRenderer";
+import { MarkdownBlocks } from "../tools/MarkdownRenderer";
+import { QUOTED_MD_REMARK_PLUGINS } from "../../lib/markdownPlugins";
 import { useT } from "../../hooks/useI18n";
 import "./decisionSource.css";
 
@@ -53,7 +54,7 @@ export function DecisionSource({ decision, className = "" }: { decision: Decisio
         ? <div className="lw-widget"><Suspense fallback={<NoRaw origin={undefined} />}><OriginTrail decision={decision._id} /></Suspense></div>
         : (
           <>
-            {!steps.some((s) => s.lead) && <NoRaw origin={origin} />}
+            <NoRaw origin={origin} steps={steps} />
             {steps.length > 0 && <ol className="dsrc-steps">{steps.map((s) => <Step key={s.key} s={s} />)}</ol>}
           </>
         )}
@@ -146,9 +147,9 @@ function Step({ s }: { s: DecisionOriginStep }) {
           )}
         </div>
         {s.text && (
-          <blockquote className="dsrc-words" data-folded={long && !all ? "" : undefined}>
-            <MarkdownRenderer content={s.text} />
-          </blockquote>
+          <div className="dsrc-words" data-folded={long && !all ? "" : undefined}>
+            <div className="prose prose-invert prose-sm max-w-none"><MarkdownBlocks content={s.text} remarkPlugins={QUOTED_MD_REMARK_PLUGINS} /></div>
+          </div>
         )}
         {long && <button type="button" className="dsrc-all" onClick={() => setAll((v) => !v)} aria-expanded={all} data-source-all>{all ? t("Show less") : t("Read all of it")}</button>}
         {s.truncated && (all || !long) && <div className="dsrc-note">{t("The rest is in the original.")}</div>}
@@ -157,17 +158,11 @@ function Step({ s }: { s: DecisionOriginStep }) {
   );
 }
 
-function NoRaw({ origin }: { origin: DecisionOrigin | undefined }) {
+/** Says why no person's words open the source; nothing when they do. */
+function NoRaw({ origin, steps = [] }: { origin: DecisionOrigin | undefined; steps?: DecisionOriginStep[] }) {
   const t = useT();
-  const hidden = origin?.hops.some((h) => h.kind !== "task" && !h.readable);
-  return (
-    <p className="dsrc-none">
-      {origin === undefined ? t("Finding where this started")
-        : origin.exhausted ? t("The chain is too long to read to its start")
-        : hidden ? t("It started somewhere you cannot open")
-        : t("No person asked for this directly")}
-    </p>
-  );
+  const gap = origin ? originGap(origin, steps) : "Finding where this started";
+  return gap ? <p className="dsrc-none">{t(gap)}</p> : null;
 }
 
 /** The flow's stations in order, this card's one named large, and where each answer goes. */

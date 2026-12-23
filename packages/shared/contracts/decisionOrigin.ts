@@ -98,3 +98,12 @@ export function originSteps(origin: DecisionOrigin): DecisionOriginStep[] {
   if (lead) lead.lead = true;
   return steps;
 }
+
+/** What to say when no person's words open the source: the search stopped short, the viewer may not open where it began,
+ *  or an agent started it by itself. Null when a person's words, or a call they can open, are there. */
+export function originGap(origin: DecisionOrigin, steps: DecisionOriginStep[]): string | null {
+  if (steps.some((s) => (s.lead && !s.agent) || (s.kind === "call" && s.open))) return null;
+  if (origin.exhausted) return "The chain is too long to read to its start";
+  if (origin.hops.some((h) => h.kind !== "task" && !h.readable)) return "It started somewhere you cannot open";
+  return "No person asked for this directly";
+}

@@ -1,7 +1,6 @@
 /* What started a decision and where its flow stands (DecisionSource). The words
-   that set the work going are the largest thing after the question, in the
-   question's own serif; each later handoff hangs off one rail under them. The
-   step is the whole flow as a track. A card among others (dsrc-card) draws the
+   that set the work going are the largest thing after the question; each
+   later handoff hangs off one rail under them. The step is the whole flow as a track. A card among others (dsrc-card) draws the
    same shapes one size down. Sizes follow the panel's own width. */
 .dsrc { container-type: inline-size; --face: 2.5rem; }
 .dsrc-card { --face: 2rem; padding: 0.85rem 0.95rem; border-radius: 0.6rem; background: color-mix(in srgb, var(--sol-violet) 7%, transparent); }
@@ -23,7 +22,7 @@
 .dsrc-open:hover { text-decoration: underline; }
 
 .dsrc-words { margin: 0.35rem 0 0; font-size: 0.95rem; line-height: 1.6; color: var(--sol-text); overflow-wrap: anywhere; }
-.dsrc-step[data-lead] .dsrc-words { padding: 1rem 1.2rem; border-radius: 0.7rem; background: color-mix(in srgb, var(--sol-violet) 10%, transparent); font-family: var(--font-serif), serif; font-size: clamp(1.1rem, 0.85rem + 1.1cqi, 1.4rem); line-height: 1.5; }
+.dsrc-step[data-lead] .dsrc-words { padding: 1rem 1.2rem; border-radius: 0.7rem; background: color-mix(in srgb, var(--sol-violet) 10%, transparent); font-size: clamp(1.1rem, 0.85rem + 1.1cqi, 1.4rem); line-height: 1.5; }
 .dsrc-words :where(h1, h2, h3, h4) { font-size: 1em; font-weight: 600; margin: 0.8em 0 0.2em; }
 .dsrc-words :where(p, ul, ol) { margin: 0.45em 0; }
 .dsrc-words > :first-child, .dsrc-words > :first-child > :first-child { margin-top: 0; }
@@ -63,10 +62,15 @@
 .dsrc-card .dsrc-steps + .dsrc-flow, .dsrc-card .lw-widget + .dsrc-flow { margin-top: 0.9rem; padding-top: 0.9rem; border-top: 1px solid color-mix(in srgb, var(--sol-violet) 22%, transparent); }
 .dsrc-card .dsrc-now-name { font-size: 1.1rem; }
 .dsrc-card .dsrc-now-state { font-size: 0.95rem; }
-/* On a card the track is one line of dots: the stations' names are on the decision's page and on hover. */
+/* On a narrow card the track is one line of dots, named on hover; a card with room names every station. */
 .dsrc-card .dsrc-track { display: flex; margin-top: 0.6rem; }
 .dsrc-card .dsrc-stop { flex: 1 1 0; }
 .dsrc-card .dsrc-stop > :is(a, span) > span { display: none; }
 .dsrc-card .dsrc-dot { width: 1.1rem; height: 1.1rem; margin: 0; }
 .dsrc-card .dsrc-stop::before { top: 0.45rem; }
 .dsrc-card .dsrc-next { margin-top: 0.6rem; font-size: 0.9rem; }
+@container (min-width: 48rem) {
+  .dsrc-card .dsrc-track { display: grid; }
+  .dsrc-card .dsrc-stop > :is(a, span) > span { display: inline; }
+  .dsrc-card .dsrc-dot { margin-bottom: 0.3rem; }
+}

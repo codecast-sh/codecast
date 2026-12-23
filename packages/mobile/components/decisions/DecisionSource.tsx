@@ -14,7 +14,7 @@ import { openAppRoute } from '@/lib/links';
 import { useDecisionFlowPlace, useDecisionOrigin, stepNext, type SourceDecision } from '@codecast/web/lib/decisionSource';
 import { stationItems } from '@codecast/web/lib/flowContext';
 import { formatTimeAgo } from '@codecast/web/lib/messageNavigator';
-import { originSteps, type DecisionOriginStep } from '@codecast/shared/contracts/decisionOrigin';
+import { originGap, originSteps, type DecisionOriginStep } from '@codecast/shared/contracts/decisionOrigin';
 
 const GLYPH = { message: 'message-square', call: 'phone', brief: 'cpu', task: 'check-square', session: 'message-square' } as const;
 
@@ -34,6 +34,7 @@ export function DecisionSource({ decision }: { decision: SourceDecision }) {
   const steps = useMemo(() => (origin ? originSteps(origin) : []), [origin]);
   const items = useMemo(() => (flow ? stationItems(flow.ctx.stations) : []), [flow]);
   if (!steps.length && !flow) return null;
+  const gap = origin && steps.length ? originGap(origin, steps) : null;
   const p = flow?.place ?? null;
   const next = p ? stepNext(p) : null;
   const tone: Record<string, string> = { done: Theme.green, failed: Theme.red, live: Theme.cyan, waiting: Theme.orange, next: Theme.border };
@@ -42,6 +43,7 @@ export function DecisionSource({ decision }: { decision: SourceDecision }) {
   return (
     <View style={styles.box} testID="decision-source">
       {steps.length ? <Text style={[styles.head, { color: Theme.text }]}>What started this</Text> : null}
+      {gap ? <Text style={[styles.text, { color: Theme.textMuted0 }]}>{gap}</Text> : null}
       {steps.map((s, i) => {
         const h = headline(s), route = routeOf(s);
         return (
