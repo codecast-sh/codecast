@@ -13,6 +13,7 @@ import { Text } from '@/components/Themed';
 import { styles } from '@/components/auth/serverStyles';
 import { CONVEX_URL } from '@/lib/convex';
 import { storedAccessHeaders } from '@/lib/accessHeadersConfig';
+import { storedClientCert } from '@/lib/clientCertConfig';
 import { setPendingServerLink, usePendingServerLink } from '@/lib/pendingServerLink';
 import { useAuth } from '@/lib/auth';
 import { hostOf } from '@/lib/serverUrl';
@@ -34,6 +35,7 @@ export default function ServersScreen() {
     input: CONVEX_URL,
     rows: storedAccessHeaders(CONVEX_URL).map((h) => ({ name: h.name, value: '', saved: h.value })),
     savedFor: CONVEX_URL,
+    cert: { saved: storedClientCert(CONVEX_URL), staged: null, removed: false },
   });
   const confirmSignOut = () =>
     appAlert(`Sign out of ${hostOf(CONVEX_URL)}?`, 'Your other servers stay signed in.', [
