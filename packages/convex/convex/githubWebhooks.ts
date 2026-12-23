@@ -1678,9 +1678,10 @@ export const processPushEvent = internalMutation({
       if (conversationId) await makePermanent(ctx, conversationId, "commit");
       await markCommitDirty(ctx, commitId);
       if (branch === payload.repository?.default_branch) onMain.push(commitId);
-      // Landed on the default branch: the tasks it names are merged there, whoever merged them (lib/taskLanded).
-      if (branch === payload.repository?.default_branch && links.task_ids.length) {
-        await recordLanded(ctx, links.task_ids, { sha, at: event.created_at ?? Date.now(), repository, branch });
+      // Landed on the default branch: the tasks it names, or that the branch it came from named, are merged there, whoever merged them (lib/taskLanded).
+      const landing = [...(existing?.task_ids ?? []), ...links.task_ids];
+      if (branch === payload.repository?.default_branch && landing.length) {
+        await recordLanded(ctx, landing, { sha, at: event.created_at ?? Date.now(), repository, branch });
       }
 
       await recordExternalEvent(ctx, {

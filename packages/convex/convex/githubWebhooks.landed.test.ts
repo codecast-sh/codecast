@@ -36,11 +36,11 @@ async function setup() {
     return { team, task };
   });
   let n = 0;
-  const push = async (branch: string, sha: string, at: number) => {
+  const push = async (branch: string, sha: string, at: number, message = "fix(broker): intro email says which side offers what (ct-57458)") => {
     const payload = {
       ref: `refs/heads/${branch}`, after: sha, pusher: { name: "ana" },
       repository: { full_name: REPO, default_branch: "main" },
-      commits: [{ id: sha, message: "fix(broker): intro email says which side offers what (ct-57458)", timestamp: new Date(at).toISOString(), author: { name: "Ana", email: "a@acme.dev", username: "ana" }, modified: ["x.ts"], distinct: true }],
+      commits: [{ id: sha, message, timestamp: new Date(at).toISOString(), author: { name: "Ana", email: "a@acme.dev", username: "ana" }, modified: ["x.ts"], distinct: true }],
     };
     const event_id = await t.run(async (ctx) => ctx.db.insert("github_webhook_events", {
       delivery_id: `d-${n++}`, event_type: "push", payload: JSON.stringify(payload), processed: false, created_at: at,
@@ -80,6 +80,14 @@ describe("a task's landed commit", () => {
     const stacked = await setup();
     await stacked.mergePr("codecast/other", "m4");
     expect(await stacked.landed()).toBeNull();
+  });
+
+  test("a branch's commit fast-forwarded onto the default branch stamps its task, though its message names none", async () => {
+    const s = await setup();
+    await s.push("codecast/change-ct-57458", "f1", NOW + 1000, "Say which side offers what");
+    expect(await s.landed()).toBeNull();
+    await s.push("main", "f1", NOW + 2000, "Say which side offers what");
+    expect(await s.landed()).toMatchObject({ sha: "f1", at: NOW + 2000, branch: "main" });
   });
 
   test("an older landing never replaces a newer one", async () => {
