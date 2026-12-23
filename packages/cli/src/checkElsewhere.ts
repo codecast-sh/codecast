@@ -26,7 +26,7 @@ import type { HostRoom } from "./run/cli.js";
 import { CheckFailure, hasRealErrors, summarize, type FailureKind, type GivenUp, type ProjectOutcome, type ShortHere } from "./checkOutcome.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import { EXIT_BUSY, EXIT_INFRA } from "./infraExit.js";
-import { queueMark } from "./stationQueue.js";
+import { queueMark, type QueueMark } from "./stationQueue.js";
 
 /**
  * What this machine could not judge and another machine may: its admission saying no, a pass here that outlived the
@@ -101,6 +101,8 @@ export interface ElsewhereDeps {
   note: (line: string) => void;
   /** Stop the watcher this ask gave up on, now that another machine has judged the project (stopGivenUp). */
   retire: (project: string, gaveUp: GivenUp) => Promise<unknown>;
+  /** What says whether the ask only waits (by default, this process's own). */
+  mark?: QueueMark;
   /** Seconds since the search began (a clock tests can move). */
   elapsedS?: () => number;
 }
@@ -148,6 +150,7 @@ const NO_HOST = "no other machine is registered to take it (`cast run hosts` lis
 
 export async function checkElsewhere(projects: string[], needGb: number, deps: ElsewhereDeps, budgetS = ELSEWHERE_BUDGET_S): Promise<ElsewhereResult> {
   const began = Date.now();
+  const mark = deps.mark ?? queueMark;
   const elapsedS = deps.elapsedS ?? (() => (Date.now() - began) / 1000);
   const tried: Tried[] = [];
   // Asked before anything is added or sent: `cast run` refuses with exit 1, which would read as type errors.
@@ -182,9 +185,11 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
       const left = Math.floor(budgetS - elapsedS());
       if (left < MIN_HOST_WAIT_S) { tried.push({ machine: id, why: `not tried: the ${Math.round(budgetS / 60)} min for checking elsewhere ran out` }); continue; }
       deps.note(`checking ${projects.join(" ")} on ${id} (${how}), since this machine gave it no verdict`);
-      const worked = queueMark.work();
+      const worked = mark.work();
       if (!worked) { tried.push({ machine: id, why: "not tried: the check was stopped while it was queued" }); break; }
       const { code, said } = await deps.run(id, projects, Math.min(HOST_WAIT_S, left)).finally(worked);
+      // The host keeps a pass that outlived its wait, and the next ask may pick it up there.
+      if (code === 124) mark.leftRunning(projects);
       if (code === 0 || code === 1) return { exit: code, machine: id, tried };
       tried.push({ machine: id, why: exitWhy(code, said), ...(code === 2 || code === EXIT_BUSY ? { full: true } : {}) });
     }

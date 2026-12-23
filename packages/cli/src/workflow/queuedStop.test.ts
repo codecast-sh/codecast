@@ -28,7 +28,7 @@ describe("one station", () => {
     const pid = path.join(tmp, "pid"), mark = path.join(tmp, "mark");
     const began = Date.now();
     // The waiting part in a process group of its own, as flow-check.sh runs each ask.
-    const script = `echo typecheck > "$CAST_STATION_QUEUED"; echo "$CAST_STATION_QUEUED" > ${mark}; set -m; ( echo $BASHPID > ${pid}; exec sleep 50 ) & wait`;
+    const script = `echo typecheck > "$CAST_STATION_QUEUED.new"; mv "$CAST_STATION_QUEUED.new" "$CAST_STATION_QUEUED"; echo "$CAST_STATION_QUEUED" > ${mark}; set -m; ( echo $BASHPID > ${pid}; exec sleep 50 ) & wait`;
     expect(await executeCommand(station(script), ctx, tmp, { unwanted: Promise.resolve(), graceMs: 500 })).toBe("failure");
     expect(Date.now() - began).toBeLessThan(40_000);
     expect(ctx["check.output"]).toStartWith("The typecheck did not run: it was still queued when the review asked for changes");
@@ -43,7 +43,7 @@ describe("one station", () => {
     expect(await executeCommand(station(`echo x > "$CAST_STATION_QUEUED"; rm "$CAST_STATION_QUEUED"; sleep 3; echo clean`), done, tmp, { unwanted: new Promise((r) => setTimeout(r, 1_500)) })).toBe("success");
     expect(done["check.output"]).toBe("clean");
     const again: Record<string, string> = {};
-    expect(await executeCommand(station(`sleep 2; echo typecheck > "$CAST_STATION_QUEUED"; sleep 50`), again, tmp, { unwanted: Promise.resolve(), graceMs: 500 })).toBe("failure");
+    expect(await executeCommand(station(`sleep 2; echo typecheck > "$CAST_STATION_QUEUED.new"; mv "$CAST_STATION_QUEUED.new" "$CAST_STATION_QUEUED"; sleep 50`), again, tmp, { unwanted: Promise.resolve(), graceMs: 500 })).toBe("failure");
     expect(again["check.output"]).toContain("did not run");
   }, 60_000);
 
@@ -87,7 +87,7 @@ test("a round restarted after its review asked for changes stops the queued chec
   const graph = () => parseWorkflowSource(`digraph line {
     start [shape=Mdiamond]
     checks [label="Checks", shape=component]
-    check [label="Check", shape=parallelogram, timeout=60, script="echo typecheck > \\"$CAST_STATION_QUEUED\\"; echo asked >> $run_dir/check.log; sleep 50"]
+    check [label="Check", shape=parallelogram, timeout=60, script="echo typecheck > \\"$CAST_STATION_QUEUED.new\\"; mv \\"$CAST_STATION_QUEUED.new\\" \\"$CAST_STATION_QUEUED\\"; echo asked >> $run_dir/check.log; sleep 50"]
     review [label="Review", backend=session, agent=claude, prompt="review it"]
     read [label="Read", shape=tripleoctagon]
     brief [label="Brief", shape=parallelogram, script="printf %s $stop_reason > $run_dir/brief.txt"]

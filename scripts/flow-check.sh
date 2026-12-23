@@ -29,7 +29,9 @@
 # at some point and the hour still ran out (ct-112332).
 # While it only waits, the file FLOW_CHECK_QUEUED names is there, kept here between asks and by cast check inside one
 # (stationQueue.ts): the flow takes it to stop a check whose answer it no longer needs (ct-116989). Each side takes the
-# file away before it goes on, and only one can, so a check that has started is never stopped for that.
+# file away before it goes on, and only one can, so a check that has started is never stopped for that. A pass that
+# outlived its ask (cast check's `cast: still running:` line) compiles on for the next one: no mark is up until an ask
+# ends without it.
 wait_s="${FLOW_CHECK_WAIT_S:-3500}"
 pause_s="${FLOW_CHECK_PAUSE_S:-60}"
 elsewhere=()
@@ -59,14 +61,19 @@ held=""
 fresh=()
 began=$SECONDS
 left() { echo $((wait_s - (SECONDS - began))); }
+# Whether the last ask left a pass compiling, here or on a host.
+still_running() { grep -q '^cast: still running: ' "$err"; }
 # One ask, in a process group of its own so the deadline can stop all of it
 # (cast check, the cast run it sent to a host, tee). A watcher it started keeps
 # its pass, which a later ask picks up. Exit 142 means the deadline stopped it.
 ask() {
   rm -f "$err.stopped"
+  # Read before the ask empties $err.
+  local mark="${FLOW_CHECK_QUEUED:-}"
+  still_running && mark=""
   set -m
   : > "$err.out"
-  ( { { CAST_QUEUE_MARK="${FLOW_CHECK_QUEUED:-}" cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
+  ( { { CAST_QUEUE_MARK="$mark" CAST_QUEUE_PASSED="$passed" cast check "${elsewhere[@]}" "${fresh[@]}" "$@" 2>&1 1>&3 | tee "$err" >&2; exit "${PIPESTATUS[0]}"; } 3>&1 | tee "$err.out"; exit "${PIPESTATUS[0]}"; } ) &
   local pid=$!
   set +m
   ( while kill -0 "$pid" 2>/dev/null; do
@@ -177,11 +184,15 @@ while :; do
     echo "flow-check: cast check exited $code with no verdict ($why); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
     [ "$last_killed" -eq 1 ] || [ -n "$waiting_since" ] || waiting_since=$SECONDS
     say_waiting
-    [ -n "${FLOW_CHECK_QUEUED:-}" ] && echo typecheck > "$FLOW_CHECK_QUEUED"
-    sleep "$pause_s"
-    if [ -n "${FLOW_CHECK_QUEUED:-}" ] && ! rm "$FLOW_CHECK_QUEUED" 2>/dev/null; then
-      stop "stopped while it waited for a machine with room"
+    # The mark is renamed into place, so whoever takes it reads it whole. One that cannot be written only means the
+    # check is waited for; one that was written and is gone was taken.
+    marked=""
+    if [ -n "${FLOW_CHECK_QUEUED:-}" ] && ! still_running; then
+      if { printf 'typecheck\n%s\n' "$passed" > "$FLOW_CHECK_QUEUED.new" && mv -f "$FLOW_CHECK_QUEUED.new" "$FLOW_CHECK_QUEUED"; } 2>/dev/null; then marked=1; else rm -f "$FLOW_CHECK_QUEUED.new"; fi
     fi
+    sleep "$pause_s"
+    if [ -n "$marked" ] && ! rm "$FLOW_CHECK_QUEUED" 2>/dev/null && [ ! -e "$FLOW_CHECK_QUEUED" ]; then
+      stop "stopped while it waited for a machine with room"
   elif [ "$code" -gt 2 ]; then
     # The stop says what cast check said to do: "exited 70" alone sent a person hunting for the reason.
     hint="$(grep -o 'cast: hint: .*' "$err" | tail -1)"
