@@ -19,6 +19,9 @@
 // A label written onto a row (a notification title, a comment's author) is named
 // for no viewer (`personNameFor(user, null)`): it is read later by people nobody
 // has proved yet, so it never holds an address.
+// Where main wrote only the part before the @, or the text leaves the team (GitHub, Slack,
+// an invite), the name is `publicPersonName(user) ?? <the old word>`: a chosen name or a GitHub
+// login, never an address or a part of one (personNameNull.guard.test.ts lists the rest).
 
 type PersonRow = {
   _id?: unknown;

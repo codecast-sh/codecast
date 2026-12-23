@@ -17,7 +17,8 @@ type PersonRow = {
 
 /** The name somebody outside the team sees for a person, or null when they have shown none. */
 export function publicPersonName(u: PersonRow): string | null {
-  return u?.name?.trim() || u?.github_username || null;
+  const name = u?.name?.trim();
+  return (name && !/[^\s@]+@[^\s@]+/.test(name) ? name : null) || u?.github_username || null;
 }
 
 /** A teammate as somebody outside the team sees them: a chosen name only. */
