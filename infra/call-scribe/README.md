@@ -9,6 +9,10 @@ Build with the repository root as the context and `infra/call-scribe/Dockerfile`
 
 The backend uses its existing LiveKit and OpenAI settings. Leave the shared secret unset on Convex until the worker is running. Setting it enables server ownership on eligible DM and channel huddles. Removing it stops new assignments, rejects the worker's next request and lets outstanding reservations expire. Callers can take over when the 12-second lease expires. In a running call, turning transcription off revokes the assignment immediately.
 
-Check with two test users on different microphones. Confirm a single live transcript, both speakers, matching playback times, and no words during an opt-out. Stop the worker and verify a client resumes on the same call. A gap during connection or takeover is possible. A job is keyed by its reservation id so stale results cannot enter the next run.
+Every poll renews the lease. When the worker gives a call up, a client may take over at once, and for 60 seconds the worker keeps delivering what it had captured, including the sentence being spoken. Its log says why it gave up. Switching transcription off or ending the call discards those words instead. Speakers' turns are sent in parallel, and each speaker's own turns stay in order.
 
-For local checks, run `node --test infra/call-scribe/turns.test.mjs` from the root and `bun test convex/callScribe.test.ts convex/callRecordings.test.ts convex/calls.transcribeStop.test.ts` from packages/convex.
+A deploy sends SIGTERM and the worker hands its calls over the same way. `railway.json` gives it 60 seconds for that. Deploy the backend before the worker.
+
+Check with two test users on different microphones. Confirm a single live transcript, both speakers, matching playback times, and no words during an opt-out. Stop the worker and verify a client resumes on the same call. A gap of a few seconds during connection or takeover is possible. A job is keyed by its reservation id so stale results cannot enter the next run.
+
+For local checks, run `node --experimental-strip-types --test infra/call-scribe/*.test.mjs` from the root and `bun test convex/callScribe.test.ts convex/callRecordings.test.ts convex/calls.transcribeStop.test.ts` from packages/convex.
