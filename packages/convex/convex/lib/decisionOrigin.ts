@@ -15,10 +15,9 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation, canAccessTask } from "./access";
 import { canReadCall } from "./callReadAccess";
 import { chainLoader, walkOriginatorChain, type ChainHop, type ChainStop } from "./originatorChain";
-import { classifyUserSend, isProgramLaunched, isUserMessageNoise, sendQueuedBy, sendText } from "./userSend";
+import { classifyUserSend, isProgramLaunched, isUserMessageNoise, sendQueuedBy, sendText, stripMessageTags } from "./userSend";
 import { isRunLog, stripPastedContent } from "@codecast/shared/contracts";
-import { isHumanOrigin } from "@codecast/shared/tasks";
-import { ORIGIN_TEXT_CAP, type DecisionOrigin, type DecisionOriginHop, type DecisionOriginRaw } from "@codecast/shared/contracts/decisionOrigin";
+import { ORIGIN_TEXT_CAP, type DecisionOrigin, type DecisionOriginBrief, type DecisionOriginHop, type DecisionOriginRaw } from "@codecast/shared/contracts/decisionOrigin";
 
 type Ctx = { db: any };
 type Conv = Doc<"conversations">;
@@ -98,6 +97,11 @@ async function personWords(ctx: Ctx, conv: Conv, launched: boolean, before: numb
   );
 }
 
+/** Whether another prompt opened a turn after these words and before the work left the session: a wake, a
+ *  session's message. What the session did then, it did on that prompt. */
+const turnedSince = async (ctx: Ctx, conv: Conv, words: { at: number }, before: number): Promise<boolean> =>
+  !!(await ctx.db.query("messages").withIndex("by_conversation_nav_prompt", (q: any) => q.eq("conversation_id", conv._id).eq("nav_prompt", true).gt("timestamp", words.at).lte("timestamp", before)).first());
+
 async function nameOf(ctx: Ctx, userId: Id<"users"> | undefined): Promise<string | undefined> {
   if (!userId) return undefined;
   const u = await ctx.db.get(userId);
@@ -107,10 +111,10 @@ async function nameOf(ctx: Ctx, userId: Id<"users"> | undefined): Promise<string
 /** A session and what started it, up to the first with nothing above it; `launched[i]` when a program started hop i. */
 type Walk = { hops: ChainHop<Conv>[]; launched: boolean[]; stopped?: ChainStop };
 
-/** One batch's shared reads: each origin by (task, asking session, moment), and each session's walk, which cards of
- *  one session or one lead share. */
-export type OriginMemo = { origins: Map<string, Promise<DecisionOrigin>>; walks: Map<string, Promise<Walk | null>> };
-export const newOriginMemo = (): OriginMemo => ({ origins: new Map(), walks: new Map() });
+/** One batch's shared reads: each origin by (task, asking session, moment), and each session's walk and brief, which
+ *  cards of one session or one lead share. */
+export type OriginMemo = { origins: Map<string, Promise<DecisionOrigin>>; walks: Map<string, Promise<Walk | null>>; briefs: Map<string, Promise<DecisionOriginBrief | undefined>> };
+export const newOriginMemo = (): OriginMemo => ({ origins: new Map(), walks: new Map(), briefs: new Map() });
 
 /** Whether a program started the session, by its own links. The pointer to a run a person's session started itself
  *  (the Workflow tool) and to a parent a person dragged it under later are not launches. */
@@ -169,8 +173,41 @@ export function decisionOrigin(ctx: Ctx, row: Row, viewerId: Id<"users">, memo: 
   return p;
 }
 
-const sessionHop = (conv: Conv, launched: boolean, readable: boolean): DecisionOriginHop =>
-  ({ kind: "session", conversation_id: String(conv._id), title: readable ? conv.title : undefined, launched, readable });
+/** The message a session or a trigger started this one with. A flow's stations are briefed by the flow itself, the
+ *  same words on every run, so theirs say nothing about this work; nor does the charter a standing session was opened
+ *  with, once later prompts have moved it on by `until`. */
+async function briefOf(ctx: Ctx, walk: Walk, i: number, until: number, memo: OriginMemo): Promise<DecisionOriginBrief | undefined> {
+  const conv = walk.hops[i].conversation, above = walk.hops[i + 1]?.conversation;
+  if (!walk.launched[i] || carriesOn(conv) || isRunLog(conv) || conv.workflow_run_id || (above && isRunLog(above))) return undefined;
+  const key = String(conv._id);
+  let brief = memo.briefs.get(key);
+  if (!brief) {
+    brief = (async () => {
+      const m: Doc<"messages"> | null = await ctx.db.query("messages").withIndex("by_conversation_role_timestamp", (q: any) => q.eq("conversation_id", conv._id).eq("role", "user")).order("asc").first();
+      const text = m && !m.is_encrypted && !m.tool_results?.length ? stripMessageTags(m.content ?? "") : "";
+      return text ? { ...cap(text), at: m!.timestamp, message_id: String(m!._id) } : undefined;
+    })();
+    memo.briefs.set(key, brief);
+  }
+  const given = await brief;
+  return given && conv.agent_task_id && (await turnedSince(ctx, conv, given, until)) ? undefined : given;
+}
+
+async function sessionHop(ctx: Ctx, walk: Walk, i: number, readable: boolean, until: number, memo: OriginMemo): Promise<DecisionOriginHop> {
+  const conv = walk.hops[i].conversation;
+  const brief = readable ? await briefOf(ctx, walk, i, until, memo) : undefined;
+  return { kind: "session", conversation_id: String(conv._id), title: readable ? conv.title : undefined, launched: walk.launched[i], readable, ...(brief ? { brief } : {}) };
+}
+
+const TRACKERS: Record<string, string> = { linear: "Linear", github: "GitHub", kaneo: "Kaneo" };
+
+/** Who wrote a task's text: a person (by hand, in a meeting, from a plan's template or copy), the tracker it was
+ *  synced from, or, for every other source, an agent or a program. */
+async function taskAuthor(ctx: Ctx, task: Doc<"tasks">): Promise<Pick<Extract<DecisionOriginRaw, { kind: "task" }>, "by_name" | "by_agent" | "tracker">> {
+  if (task.source === "import") return task.external ? { tracker: { name: TRACKERS[task.external.provider] ?? task.external.provider, ref: task.external.identifier } } : {};
+  if (["human", "meeting", "template", "fork"].includes(task.source)) return { by_name: await nameOf(ctx, task.user_id) };
+  return { by_agent: true };
+}
 
 /** `whole`: the chain was read to its start, so no words means nobody typed any. `exhausted`: a limit (the walk's
  *  depth, a scan's cap) stopped it short. */
@@ -183,10 +220,14 @@ async function searchUp(ctx: Ctx, from: Id<"conversations">, before: number, row
   for (const [i, hop] of (walk?.hops ?? []).entries()) {
     const conv = hop.conversation;
     const readable = await canAccessConversation(ctx, viewerId, conv);
-    hops.unshift(sessionHop(conv, walk!.launched[i], readable));
-    if (!readable) return { raw: null, hops, whole: false, exhausted: false };
     // The asking session may have been started on a task filed earlier: there, what the person typed up to the card counts.
-    const own = await personWords(ctx, conv, walk!.launched[i], before, conv._id === row.conversation_id ? row.created_at : before);
+    const until = conv._id === row.conversation_id ? row.created_at : before;
+    hops.unshift(await sessionHop(ctx, walk!, i, readable, until, memo));
+    if (!readable) return { raw: null, hops, whole: false, exhausted: false };
+    let own = await personWords(ctx, conv, walk!.launched[i], before, until);
+    // An agent's standing session (a lead, a trigger's) works through many people's asks and its own wakes: the last
+    // thing someone typed there set this going only when it opened the turn the work came out of.
+    if (own && own !== "capped" && walk!.launched[i] && (i > 0 || conv.agent_task_id) && (await turnedSince(ctx, conv, own, until))) own = null;
     if (own === "capped") return { raw: null, hops, whole: false, exhausted: true };
     if (own) {
       const raw: DecisionOriginRaw = {
@@ -227,10 +268,13 @@ async function resolve(ctx: Ctx, row: Row, viewerId: Id<"users">, memo: OriginMe
   // The session the work began in: the one the task was filed from, else the one that asked.
   const filedFrom = task?.created_from_conversation as Id<"conversations"> | undefined;
   const filedElsewhere = !!filedFrom && filedFrom !== row.conversation_id;
-  let found = await searchUp(ctx, filedFrom ?? row.conversation_id, task ? task._creationTime : row.created_at, row, viewerId, memo);
+  // The task's own time bounds only the session it was filed from. Filed from none (by hand, by a sync), it says nothing
+  // about when the asking session was told to work on it, and what that session was told is what counts, up to the card.
+  let found = await searchUp(ctx, filedFrom ?? row.conversation_id, filedFrom ? task!._creationTime : row.created_at, row, viewerId, memo);
   const hops = found.hops;
-  // The task follows the chain it was filed from (its last hop), before a different session that asked.
-  if (taskHop) hops.push(taskHop);
+  // The task follows the chain it was filed from (its last hop), before a different session that asked. One filed from
+  // no session stood before the sessions that picked it up.
+  if (taskHop) filedFrom ? hops.push(taskHop) : hops.unshift(taskHop);
   const has = (h: DecisionOriginHop) => h.kind === "session" && hops.some((x) => x.kind === "session" && x.conversation_id === h.conversation_id);
   if (filedElsewhere) {
     // Nobody typed anything behind the task: whoever picked it up in the asking session set this work going. A chain
@@ -241,8 +285,7 @@ async function resolve(ctx: Ctx, row: Row, viewerId: Id<"users">, memo: OriginMe
       hops.push(...asker.hops.filter((h) => !has(h)));
     } else {
       const walk = await walkOf(ctx, row.conversation_id, memo);
-      const conv = walk?.hops[0].conversation;
-      const hop = conv && sessionHop(conv, walk.launched[0], await canAccessConversation(ctx, viewerId, conv));
+      const hop = walk && (await sessionHop(ctx, walk, 0, await canAccessConversation(ctx, viewerId, walk.hops[0].conversation), row.created_at, memo));
       if (hop && !has(hop)) hops.push(hop);
     }
   }
@@ -250,7 +293,7 @@ async function resolve(ctx: Ctx, row: Row, viewerId: Id<"users">, memo: OriginMe
   // No person's words reachable: the task as it was filed is the rawest thing there is.
   // Its body only for a viewer the task's own workspace admits: a card can be routed to someone it is not readable by.
   if (!raw && task?.description && (await canAccessTask(ctx, viewerId, task))) {
-    raw = { kind: "task", ...cap(task.description), ...(isHumanOrigin(task) ? { by_name: await nameOf(ctx, task.user_id) } : { by_agent: true as const }), at: task._creationTime, task_short_id: task.short_id };
+    raw = { kind: "task", ...cap(task.description), ...(await taskAuthor(ctx, task)), at: task._creationTime, task_short_id: task.short_id };
   }
   return { raw, hops, ...(found.exhausted && !raw ? { exhausted: true } : {}) };
 }

@@ -21,11 +21,14 @@ export type DecisionOriginRaw =
       message_id: string;
     }
   | { kind: "call"; call_id: string; title?: string; summary?: string; at: number }
-  | { kind: "task"; text: string; truncated?: boolean; by_name?: string; /** An agent filed it: the words are its own, whoever's account it ran on. */ by_agent?: true; at: number; task_short_id?: string };
+  | { kind: "task"; text: string; truncated?: boolean; by_name?: string; /** An agent filed it: the words are its own, whoever's account it ran on. */ by_agent?: true; /** It came from an outside tracker: the tracker and its own id for the issue. */ tracker?: { name: string; ref: string }; at: number; task_short_id?: string };
+
+/** What an agent was told when another session or a trigger started it, as written. */
+export type DecisionOriginBrief = { text: string; truncated?: boolean; at: number; message_id: string };
 
 /** One step between the raw thing and the decision, oldest first. */
 export type DecisionOriginHop =
-  | { kind: "session"; conversation_id: string; title?: string; /** Started by a program (a spawn, a run): its first words were a brief, not a person. */ launched?: boolean; readable: boolean }
+  | { kind: "session"; conversation_id: string; title?: string; /** Started by a program (a spawn, a run): its first words were a brief, not a person. */ launched?: boolean; /** The brief it was started with; left out for a flow's own stations, whose brief is the flow's. */ brief?: DecisionOriginBrief; readable: boolean }
   | { kind: "call"; call_id: string; title?: string; readable: boolean }
   | { kind: "task"; short_id?: string; title: string; source?: string };
 
@@ -39,15 +42,59 @@ export type DecisionOrigin = {
 /** How many characters of the raw words ride the payload; the rest opens in place from the message. */
 export const ORIGIN_TEXT_CAP = 6000;
 
-/** The raw thing named in a few words, for a one-line row ("Ashot in Decision card source clarity"). */
-export function originByline(raw: DecisionOriginRaw): string {
-  if (raw.kind === "message") return [raw.by_name ?? "A person", raw.conversation_title ? `in ${raw.conversation_title}` : null].filter(Boolean).join(" ");
-  if (raw.kind === "call") return raw.title ? `Call: ${raw.title}` : "A call";
-  return `${raw.by_agent ? "An agent" : raw.by_name ?? "Someone"} filed ${raw.task_short_id ?? "the task"}`;
-}
+/** One thing that happened on the way to the decision, oldest first: words somebody wrote, or a place the work passed. */
+export type DecisionOriginStep = {
+  key: string;
+  kind: "message" | "call" | "brief" | "task" | "session";
+  /** Who wrote it, when that is known by name. */
+  by?: string;
+  by_user_id?: string;
+  /** An agent wrote it. */
+  agent?: true;
+  /** The session it was written in, or the one the brief started. */
+  title?: string;
+  /** The task's or the tracker issue's own id. */
+  ref?: string;
+  /** The words as written. Absent on a place the work only passed through. */
+  text?: string;
+  truncated?: boolean;
+  at?: number;
+  /** Where it opens; absent when the viewer may not open it. */
+  open?: { kind: "session"; id: string; message_id?: string; at?: number } | { kind: "call"; id: string } | { kind: "task"; id: string };
+  /** The words that set the work going: the person's when there are any, else the first brief, else the task as filed. */
+  lead?: true;
+};
 
-/** The raw words as one line, for a row too narrow for the whole of them. */
-export function originLine(raw: DecisionOriginRaw): string {
-  const t = raw.kind === "call" ? raw.summary ?? raw.title ?? "" : raw.text;
-  return t.replace(/\s+/g, " ").trim();
+/** The origin as an ordered read: every handoff with the words it was made in. */
+export function originSteps(origin: DecisionOrigin): DecisionOriginStep[] {
+  const { raw, hops } = origin;
+  const steps: DecisionOriginStep[] = [];
+  const message = (): DecisionOriginStep | null => raw?.kind !== "message" ? null : {
+    key: `m:${raw.message_id}`, kind: "message", by: raw.by_name, by_user_id: raw.by_user_id, title: raw.conversation_title, text: raw.text, truncated: raw.truncated, at: raw.at,
+    open: { kind: "session", id: raw.conversation_id, message_id: raw.message_id, at: raw.at },
+  };
+  let above: string | undefined;
+  for (const h of hops) {
+    if (h.kind === "call") {
+      const words = raw?.kind === "call" ? raw : null;
+      steps.push({ key: `c:${h.call_id}`, kind: "call", title: h.title, text: words?.summary, at: words?.at, ...(h.readable ? { open: { kind: "call", id: h.call_id } } : {}) });
+    } else if (h.kind === "task") {
+      const words = raw?.kind === "task" ? raw : null;
+      steps.push({
+        key: `t:${h.short_id ?? h.title}`, kind: "task", title: h.title, ref: h.short_id, text: words?.text, truncated: words?.truncated, at: words?.at,
+        by: words?.tracker ? `${words.tracker.name} ${words.tracker.ref}` : words?.by_name, ...(words?.by_agent ? { agent: true as const } : {}),
+        ...(h.short_id ? { open: { kind: "task" as const, id: h.short_id } } : {}),
+      });
+    } else {
+      const open = h.readable ? { kind: "session" as const, id: h.conversation_id } : undefined;
+      if (h.brief) steps.push({ key: `b:${h.conversation_id}`, kind: "brief", by: above, agent: true, title: h.title, text: h.brief.text, truncated: h.brief.truncated, at: h.brief.at, open: { ...open!, message_id: h.brief.message_id, at: h.brief.at } });
+      const typed = raw?.kind === "message" && raw.conversation_id === h.conversation_id ? message() : null;
+      if (typed) steps.push(typed);
+      else if (!h.brief) steps.push({ key: `s:${h.conversation_id}`, kind: "session", title: h.title, ...(h.launched ? { agent: true as const } : {}), ...(open ? { open } : {}) });
+      above = h.title;
+    }
+  }
+  const lead = steps.find((s) => s.text && (s.kind === "message" || s.kind === "call")) ?? steps.find((s) => s.text && s.kind === "task" && !s.agent) ?? steps.find((s) => s.text && s.kind === "brief") ?? steps.find((s) => s.text);
+  if (lead) lead.lead = true;
+  return steps;
 }

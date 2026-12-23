@@ -8,7 +8,7 @@ import schema from "./schema";
 import { hashToken } from "./apiTokens";
 import { allModules } from "./testModules.testkit";
 import { recRoomKey } from "@codecast/shared/contracts";
-import { originByline } from "@codecast/shared/contracts/decisionOrigin";
+import { originSteps } from "@codecast/shared/contracts/decisionOrigin";
 
 setDefaultTimeout(60_000);
 
@@ -310,7 +310,7 @@ test("a task an agent filed is the agent's, never credited to the account it ran
   const { o, path } = await agentFiled();
   expect(o.raw).toMatchObject({ kind: "task", text: "The sweep's write-up.", by_agent: true });
   expect(o.raw.by_name).toBeUndefined();
-  expect(originByline(o.raw)).toBe("An agent filed ct-1");
+  expect(originSteps(o).find((s) => s.lead)).toMatchObject({ kind: "task", agent: true, ref: "ct-1" });
   expect(path).toEqual(["Nightly sweep", "ct-1", "Slow index"]);
 });
 
@@ -330,4 +330,83 @@ test("a session dragged under another still names what the person typed at its t
   });
   expect(o.raw?.text).toBe("Now change the pricing page to 20% off and ask me.");
   expect(launched(o)).toEqual([false]);
+});
+
+/** Ana typed about something else first, then picked up a task no session filed; the card is asked there or by a worker. */
+async function pickedUp(source: string, opts: { typed?: boolean; worker?: boolean; external?: any } = {}) {
+  const { t, ana } = await seed();
+  return t.run(async (ctx: any) => {
+    const { decisionOrigin } = await import("./lib/decisionOrigin");
+    const mine = await ctx.db.insert("conversations", conv(ana, "sess-mine", "My session", 1) as any);
+    const t0 = await startOf(ctx, mine);
+    if (opts.typed !== false) await says(ctx, ana, mine, "fix the login page", t0 - 1_000);
+    const task = await ctx.db.insert("tasks", { user_id: ana, title: "Slow index", short_id: "ct-1", status: "open", source, description: "The index is slow.", external: opts.external, created_at: 1, updated_at: 1, workspace: `user:${String(ana)}` } as any);
+    let asker = mine;
+    if (opts.typed !== false) await says(ctx, ana, mine, "pick up ct-1 and show me two options", (await ctx.db.get(task))._creationTime + 1);
+    if (opts.worker) {
+      await new Promise((r) => setTimeout(r, 20));
+      asker = await ctx.db.insert("conversations", conv(ana, "sess-w", "Worker", 1, { spawned_by_conversation_id: mine }) as any);
+      await program(ctx, asker, "Brief: compare two indexes for ct-1.", (await startOf(ctx, asker)) + 1);
+    }
+    const o: any = await decisionOrigin(ctx, { task_id: task, conversation_id: asker, created_at: (await startOf(ctx, asker)) + 60_000 }, ana);
+    return { o, path: o.hops.map((h: any) => h.short_id ?? h.title) };
+  });
+}
+
+test("a task filed from no session: the words that picked it up, never older ones about something else", async () => {
+  for (const source of ["human", "agent"]) {
+    const direct = await pickedUp(source);
+    expect(direct.o.raw.text).toBe("pick up ct-1 and show me two options");
+    expect(direct.path).toEqual(["ct-1", "My session"]);
+    const viaWorker = await pickedUp(source, { worker: true });
+    expect(viaWorker.o.raw.text).toBe("pick up ct-1 and show me two options");
+    expect(viaWorker.path).toEqual(["ct-1", "My session", "Worker"]);
+  }
+});
+
+test("a synced issue is its tracker's, and a templated or copied task is the person's; neither is an agent's", async () => {
+  const external = { provider: "linear", id: "x", identifier: "ENG-12", url: "https://linear.app/x", remote_updated_at: 1, synced_at: 1 };
+  const synced = (await pickedUp("import", { typed: false, external })).o, issue = synced.raw;
+  expect(issue).toMatchObject({ kind: "task", text: "The index is slow.", tracker: { name: "Linear", ref: "ENG-12" } });
+  expect(issue.by_agent).toBeUndefined();
+  expect(originSteps(synced).find((s) => s.lead)).toMatchObject({ by: "Linear ENG-12" });
+  for (const source of ["template", "fork"]) {
+    const raw = (await pickedUp(source, { typed: false })).o.raw;
+    expect(raw).toMatchObject({ by_name: "Ana" });
+    expect(raw.by_agent).toBeUndefined();
+  }
+});
+
+test("each session an agent started carries the brief it was given, word for word; a flow's station carries none", async () => {
+  const { detail, t, id } = await seed();
+  const d: any = await detail();
+  expect(d.origin.hops.map((h: any) => h.brief?.text)).toEqual([undefined, "Brief: change the pricing copy."]);
+  const { bob, as } = await withBob(t, id);
+  expect(JSON.stringify(((await as(bob)) as any).origin)).not.toContain("Brief:");
+  const [station] = await originsOf([5_000], async (ctx, ana, session) => {
+    const run = await ctx.db.insert("workflow_runs", { user_id: ana, status: "running", node_statuses: [], created_at: 1, updated_at: 1 } as any);
+    const c = await session("Station", { workflow_run_id: run });
+    await program(ctx, c, "The flow's standing brief.", (await startOf(ctx, c)) + 1);
+    return c;
+  });
+  expect(station.hops[0].brief).toBeUndefined();
+});
+
+test("in a lead an agent runs, a person's words count only when they opened the turn that briefed the worker", async () => {
+  const chain = (wake: boolean) => async (ctx: any, ana: any, session: any) => {
+    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Lead", prompt: "Check your area", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
+    const lead = await session("Desk lead", { agent_task_id: trigger }), t0 = await startOf(ctx, lead);
+    await says(ctx, ana, lead, "These cards belong with Cam.", t0 + 1);
+    if (wake) await program(ctx, lead, '<session-message from="jx1">The fee card is wrong.</session-message>', t0 + 2);
+    await new Promise((r) => setTimeout(r, 20));
+    const worker = await session("Fee card", { spawned_by_conversation_id: lead });
+    await program(ctx, worker, "Fix the fee card.", (await startOf(ctx, worker)) + 1);
+    return worker;
+  };
+  const [woken] = await originsOf([5_000], chain(true));
+  expect(woken.raw).toBeNull();
+  expect(woken.exhausted).toBeUndefined();
+  expect(originSteps(woken).find((s) => s.lead)).toMatchObject({ kind: "brief", by: "Desk lead", title: "Fee card", text: "Fix the fee card." });
+  const [asked] = await originsOf([5_000], chain(false));
+  expect(asked.raw?.text).toBe("These cards belong with Cam.");
 });

@@ -7,7 +7,7 @@ import type { DecisionOrigin } from "@codecast/shared/contracts/decisionOrigin";
 import { useInboxStore, type SessionDecisionItem } from "../store/inboxStore";
 import { useSyncDecisionDetail } from "../hooks/useSyncDecisionDetail";
 import { useRunWorkflow, useWorkflowRun } from "../hooks/useSyncWorkflows";
-import { flowContext, flowPlace, runStanding, type FlowPlace } from "./flowContext";
+import { flowContext, flowPlace, runStanding, type FlowContext, type FlowPlace } from "./flowContext";
 
 export type SourceDecision = Pick<SessionDecisionItem, "_id" | "short_id" | "status" | "task_id" | "workflow_run_id" | "gate_node_id" | "conversation_id" | "session_title" | "created_at">;
 
@@ -18,7 +18,7 @@ export function useDecisionOrigin(decisionId: string): DecisionOrigin | undefine
   return useInboxStore((s) => s.decisionDetails[decisionId]?.origin);
 }
 
-export type DecisionFlowPlace = { run: any; name: string; place: FlowPlace | null; standing: string };
+export type DecisionFlowPlace = { run: any; name: string; ctx: FlowContext; place: FlowPlace | null; standing: string };
 
 /** Where the card's run stands, counted from the card's own station. Null off a run. */
 export function useDecisionFlowPlace(decision: SourceDecision): DecisionFlowPlace | null {
@@ -28,7 +28,7 @@ export function useDecisionFlowPlace(decision: SourceDecision): DecisionFlowPlac
     if (!run) return null;
     const ctx = flowContext(run, graph, { decisionId: decision._id, nodeId: decision.gate_node_id });
     const name = flowName({ label: graph?.label ?? run.workflow_label, name: graph?.name ?? run.workflow_name }) || "Flow";
-    return { run, name, place: flowPlace(ctx, graph, decision.status === "pending"), standing: runStanding(run, ctx).words };
+    return { run, name, ctx, place: flowPlace(ctx, graph, decision.status === "pending"), standing: runStanding(run, ctx).words };
   }, [run, graph, decision._id, decision.gate_node_id, decision.status]);
 }
 

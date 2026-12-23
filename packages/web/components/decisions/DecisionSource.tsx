@@ -4,30 +4,34 @@
 // every surface that draws a card: the document page, the queue card, the
 // session dock and the line's decision.
 //
-//   Source  the words a person typed that set the work going (or the call, the
-//           error, the task as filed), whole, with who and when, one click from
-//           the message itself; then every hop from there to this card.
-//   Step    which flow, which numbered step of it this card is, what that step
-//           is waiting on, and what runs after the answer.
+//   Source  every handoff from the words that set the work going down to this
+//           card, each in the words it was made in: what a person typed, the
+//           brief an agent passed on, the task as filed. A line fix opens on
+//           the finding it came from instead.
+//   Step    the whole flow as a track, the station this card is, what it waits
+//           on, and where each answer sends the run.
 //
 // The origin is resolved on the server (convex lib/decisionOrigin) and rides the
 // decision's detail row; the step is read from the run the card pauses.
 
 import Link from "next/link";
-import { Suspense, useState } from "react";
-import { ArrowUpRight, ChevronDown, ChevronUp, GitBranch, MessageSquareQuote, Phone, ListTodo, Bot, User } from "lucide-react";
-import { originByline, originLine, type DecisionOrigin, type DecisionOriginHop, type DecisionOriginRaw } from "@codecast/shared/contracts/decisionOrigin";
+import { Suspense, useMemo, useState } from "react";
+import { ArrowDown, ArrowUpRight, Bot, Check, GitBranch, ListTodo, MessageSquare, Phone, X } from "lucide-react";
+import { originSteps, type DecisionOrigin, type DecisionOriginHop, type DecisionOriginStep } from "@codecast/shared/contracts/decisionOrigin";
 import { entityRoute } from "@codecast/shared/entities";
-import { useTrackedStore } from "../../store/inboxStore";
+import { useInboxStore, useTrackedStore } from "../../store/inboxStore";
+import { teamMembersOf } from "../../lib/activeTeam";
 import { lazyNamed } from "../../lib/lazyNamed";
-import { stepNext, useDecisionFlowPlace, useDecisionOrigin, type SourceDecision } from "../../lib/decisionSource";
+import { stepNext, useDecisionFlowPlace, useDecisionOrigin, type DecisionFlowPlace, type SourceDecision } from "../../lib/decisionSource";
+import { stationItems } from "../../lib/flowContext";
 import { formatTimeAgo } from "../../lib/messageNavigator";
 import { runHref } from "../../lib/decisionLinks";
 import { openSessionAtMessage, isOnThreadRoute } from "../../lib/openSessionAtMessage";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
-import { FlowContextOf } from "../FlowContext";
+import { AuthorAvatar } from "../entityDisplay";
 import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { useT } from "../../hooks/useI18n";
+import "./decisionSource.css";
 
 type Decision = SourceDecision;
 
@@ -35,66 +39,47 @@ type Decision = SourceDecision;
 // command palette reaches this file at boot through the entity cards.
 const OriginTrail = lazyNamed(() => import("../line/widgets/OriginTrail"), "OriginTrail");
 
-/** The full source and step panel, for the decision's own page. */
+/** The full source and step, for the decision's own page. */
 export function DecisionSource({ decision, className = "" }: { decision: Decision; className?: string }) {
   const t = useT();
   const origin = useDecisionOrigin(decision._id);
   const flow = useDecisionFlowPlace(decision);
   const fromSignal = useFromSignal(decision, origin);
+  const steps = useMemo(() => (origin ? originSteps(origin) : []), [origin]);
   return (
-    <section className={`decision-source rounded-lg border border-sol-border/50 bg-sol-bg-alt/20 ${className}`} data-decision-source>
-      <SourceHead label={t("Source")} />
-      <div className="px-3 pb-3">
-        {fromSignal
-          ? <div className="lw-widget"><Suspense fallback={<NoRaw origin={undefined} />}><OriginTrail decision={decision._id} /></Suspense></div>
-          : origin?.raw ? <RawQuote raw={origin.raw} /> : <NoRaw origin={origin} />}
-        {origin && origin.hops.length > 0 && <OriginPath hops={origin.hops} decision={decision} flowName={flow?.name} className="mt-2.5" />}
-      </div>
+    <section className={`dsrc ${className}`} data-decision-source>
+      <h2 className="dsrc-head">{t("What started this")}</h2>
+      {fromSignal
+        ? <div className="lw-widget"><Suspense fallback={<NoRaw origin={undefined} />}><OriginTrail decision={decision._id} /></Suspense></div>
+        : (
+          <>
+            {!steps.some((s) => s.lead) && <NoRaw origin={origin} />}
+            {steps.length > 0 && <ol className="dsrc-steps">{steps.map((s) => <Step key={s.key} s={s} />)}</ol>}
+          </>
+        )}
       {flow && (
         <>
-          <SourceHead label={t("Where it is")} />
-          <div className="px-3 pb-3 space-y-2">
-            <StepLine flow={flow} decision={decision} big />
-            <FlowContextOf run={flow.run} focus={{ decisionId: decision._id, nodeId: decision.gate_node_id }} />
-          </div>
+          <h2 className="dsrc-head dsrc-head-next">{t("Where it is now")}</h2>
+          <FlowTrack flow={flow} decision={decision} />
         </>
       )}
     </section>
   );
 }
 
-/** Two lines for a card in a list: the source's words, then the step. Each opens to the whole. */
+/** The same two facts on a card among others: the words that started it, then the step. The words open in place. */
 export function DecisionSourceLines({ decision, className = "" }: { decision: Decision; className?: string }) {
-  const t = useT();
   const origin = useDecisionOrigin(decision._id);
   const flow = useDecisionFlowPlace(decision);
   const fromSignal = useFromSignal(decision, origin);
-  const [open, setOpen] = useState(false);
-  if (!origin?.raw && !flow && !fromSignal) return null;
+  const lead = useMemo(() => (origin ? originSteps(origin).find((s) => s.lead) : undefined), [origin]);
+  if (!lead && !flow && !fromSignal) return null;
   return (
-    <div className={`decision-source-lines space-y-1 text-meta ${className}`} data-decision-source-lines>
-      {fromSignal ? (
-        <div className="lw-widget"><Suspense fallback={<NoRaw origin={undefined} />}><OriginTrail decision={decision._id} folded /></Suspense></div>
-      ) : origin?.raw ? (
-        <div className="flex items-start gap-1.5 min-w-0">
-          <span className="shrink-0 pt-px text-sol-text-dim uppercase tracking-wide text-meta font-semibold w-12">{t("Source")}</span>
-          <div className="min-w-0 flex-1">
-            {open ? <RawQuote raw={origin.raw} /> : (
-              <button type="button" onClick={() => setOpen(true)} className="block w-full text-left min-w-0 group" title={t("Show the whole source")} data-source-expand>
-                <span className="text-sol-text-muted">{originByline(origin.raw)}{" · "}{formatTimeAgo(origin.raw.at)}: </span>
-                <span className="text-sol-text line-clamp-2 [overflow-wrap:anywhere] group-hover:text-sol-blue">“{originLine(origin.raw)}”</span>
-              </button>
-            )}
-            {open && <button type="button" onClick={() => setOpen(false)} className="mt-1 inline-flex items-center gap-0.5 text-sol-text-dim hover:text-sol-text"><ChevronUp className="w-3 h-3" />{t("Less")}</button>}
-          </div>
-        </div>
-      ) : null}
-      {flow && (
-        <div className="flex items-start gap-1.5 min-w-0">
-          <span className="shrink-0 pt-px text-sol-text-dim uppercase tracking-wide text-meta font-semibold w-12">{t("Step")}</span>
-          <StepLine flow={flow} decision={decision} />
-        </div>
-      )}
+    <div className={`dsrc dsrc-card ${className}`} data-decision-source-lines>
+      {fromSignal
+        ? <div className="lw-widget"><Suspense fallback={<NoRaw origin={undefined} />}><OriginTrail decision={decision._id} folded /></Suspense></div>
+        : lead ? <ol className="dsrc-steps"><Step s={lead} /></ol> : null}
+      {flow && <FlowTrack flow={flow} decision={decision} />}
     </div>
   );
 }
@@ -106,131 +91,124 @@ function useFromSignal(decision: Decision, origin: DecisionOrigin | undefined): 
   return (taskSource ?? hopSource) === "signal";
 }
 
-function SourceHead({ label }: { label: string }) {
-  return <div className="px-3 pt-2.5 pb-1.5 text-meta font-semibold uppercase tracking-wider text-sol-text-dim">{label}</div>;
+const GLYPH = { message: MessageSquare, call: Phone, brief: Bot, task: ListTodo, session: MessageSquare } as const;
+
+function stepHref(open: DecisionOriginStep["open"]): string | null {
+  if (!open) return null;
+  if (open.kind === "session") return `/conversation/${open.id}${open.message_id ? `#msg-${open.message_id}` : ""}`;
+  return open.kind === "call" ? `/calls/${open.id}` : entityRoute("task", open.id);
 }
 
-
-function rawHref(raw: DecisionOriginRaw): string | null {
-  if (raw.kind === "message") return `/conversation/${raw.conversation_id}#msg-${raw.message_id}`;
-  if (raw.kind === "call") return `/calls/${raw.call_id}`;
-  return raw.task_short_id ? entityRoute("task", raw.task_short_id) : null;
+/** Who did what, as a sentence's subject and verb; the words themselves follow it. */
+function useStepWords(s: DecisionOriginStep): { who: string; did: string; what?: string } {
+  const t = useT();
+  if (s.kind === "message") return { who: s.by ?? t("A person"), did: t("typed in"), what: s.title ?? t("a session") };
+  if (s.kind === "call") return { who: t("Call"), did: "", what: s.title ?? (s.open ? undefined : t("you cannot open it")) };
+  if (s.kind === "brief") return { who: s.by ?? t("An agent"), did: s.by ? t("(agent) told") : t("told"), what: s.title ?? t("a new session") };
+  if (s.kind === "task") return { who: s.agent ? t("An agent") : s.by ?? t("Task"), did: s.agent || s.by ? t("filed") : "", what: s.title };
+  return { who: s.agent ? t("Agent session") : t("Session"), did: "", what: s.title ?? (s.open ? t("untitled") : t("you cannot open it")) };
 }
 
-/** The raw thing, whole: who, when, where, then their words as they wrote them. Long words fold to a screen, one click from all of them. */
-function RawQuote({ raw }: { raw: DecisionOriginRaw }) {
+/** One handoff: who, when and where, then the words whole. Long words fold, one press from all of them. */
+function Step({ s }: { s: DecisionOriginStep }) {
   const t = useT();
   const now = useCoarseNow(60_000);
   const [all, setAll] = useState(false);
-  const text = raw.kind === "call" ? raw.summary ?? raw.title ?? "" : raw.text;
-  const long = text.length > 900 || text.split("\n").length > 14;
-  const href = rawHref(raw);
-  const Icon = raw.kind === "call" ? Phone : raw.kind === "task" ? ListTodo : MessageSquareQuote;
+  const avatar = useInboxStore((st) => {
+    if (!s.by_user_id) return undefined;
+    const m = teamMembersOf(st).find((x: any) => String(x?._id) === s.by_user_id) ?? (String(st.currentUser?._id) === s.by_user_id ? (st.currentUser as any) : undefined);
+    return (m?.image || m?.github_avatar_url) as string | undefined;
+  });
+  const { who, did, what } = useStepWords(s);
+  const long = !!s.text && (s.text.length > (s.lead ? 700 : 320) || s.text.split("\n").length > (s.lead ? 10 : 5));
+  const href = stepHref(s.open);
+  const Glyph = GLYPH[s.kind];
+  const open = s.open;
   return (
-    <figure className="m-0 rounded-md border-l-2 border-sol-violet/60 bg-sol-bg/60 pl-3 pr-2 py-2" data-source-raw={raw.kind}>
-      <figcaption className="flex items-center gap-1.5 flex-wrap text-meta text-sol-text-muted">
-        <Icon className="w-3.5 h-3.5 shrink-0 text-sol-violet" aria-hidden />
-        <span className="font-medium text-sol-text">{raw.kind === "message" ? raw.by_name ?? t("A person") : raw.kind === "call" ? t("Call") : raw.by_agent ? t("An agent") : raw.by_name ?? t("Task")}</span>
-        {raw.kind === "message" && raw.conversation_title && <span className="min-w-0 truncate">{t("in {title}", { title: raw.conversation_title })}</span>}
-        {raw.kind === "call" && raw.title && <span className="min-w-0 truncate">{raw.title}</span>}
-        {raw.kind === "task" && <span>{t("filed {task}", { task: raw.task_short_id ?? t("the task") })}</span>}
-        <span className="text-sol-text-dim tabular-nums" title={new Date(raw.at).toLocaleString()}>{formatTimeAgo(raw.at, now)}</span>
-        {href && (
-          <Link
-            href={href}
-            className="ml-auto inline-flex items-center gap-0.5 text-sol-text-dim hover:text-sol-blue no-underline"
-            onClick={(e) => {
-              if (raw.kind !== "message" || !isOnThreadRoute() || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-              e.preventDefault();
-              openSessionAtMessage(raw.conversation_id, raw.message_id, raw.at);
-            }}
-            data-source-open
-          >
-            {raw.kind === "message" ? t("Open the message") : raw.kind === "call" ? t("Open the call") : t("Open the task")}<ArrowUpRight className="w-3 h-3" />
-          </Link>
+    <li className="dsrc-step" data-source-step={s.kind} data-lead={s.lead ? "" : undefined} data-words={s.text ? "" : undefined}>
+      <span className="dsrc-face" data-agent={s.agent ? "" : undefined} aria-hidden>{s.kind === "message" ? <AuthorAvatar name={s.by} avatar={avatar} size="100%" /> : <Glyph />}</span>
+      <div className="min-w-0">
+        <div className="dsrc-by">
+          <b>{who}</b>{did && <span>{did}</span>}{what && <span className="dsrc-what">{what}</span>}
+          {s.ref && <span className="font-mono text-sol-text-dim">{s.ref}</span>}
+          {s.at != null && <time dateTime={new Date(s.at).toISOString()} title={new Date(s.at).toLocaleString()}>{formatTimeAgo(s.at, now)}</time>}
+          {href && (
+            <Link
+              href={href}
+              className="dsrc-open"
+              onClick={(e) => {
+                if (open?.kind !== "session" || !open.message_id || !isOnThreadRoute() || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                e.preventDefault();
+                openSessionAtMessage(open.id, open.message_id, open.at);
+              }}
+              data-source-open
+            >{t("Open")}<ArrowUpRight className="w-3.5 h-3.5" /></Link>
+          )}
+        </div>
+        {s.text && (
+          <blockquote className="dsrc-words" data-folded={long && !all ? "" : undefined}>
+            <MarkdownRenderer content={s.text} />
+          </blockquote>
         )}
-      </figcaption>
-      <div className={`mt-1.5 text-[13px] leading-relaxed text-sol-text [overflow-wrap:anywhere] ${long && !all ? "max-h-72 overflow-hidden [mask-image:linear-gradient(to_bottom,black_80%,transparent)]" : ""}`}>
-        <MarkdownRenderer content={text} />
+        {long && <button type="button" className="dsrc-all" onClick={() => setAll((v) => !v)} aria-expanded={all} data-source-all>{all ? t("Show less") : t("Read all of it")}</button>}
+        {s.truncated && (all || !long) && <div className="dsrc-note">{t("The rest is in the original.")}</div>}
       </div>
-      {long && (
-        <button type="button" onClick={() => setAll((v) => !v)} className="mt-1 inline-flex items-center gap-0.5 text-meta text-sol-text-dim hover:text-sol-text" data-source-all>
-          {all ? <><ChevronUp className="w-3 h-3" />{t("Show less")}</> : <><ChevronDown className="w-3 h-3" />{t("Show all of it")}</>}
-        </button>
-      )}
-      {(raw.kind === "message" || raw.kind === "task") && raw.truncated && (
-        <div className="mt-1 text-meta text-sol-text-dim">{raw.kind === "message" ? t("Longer than shown here; the rest is in the message.") : t("Longer than shown here; the rest is in the task.")}</div>
-      )}
-    </figure>
+    </li>
   );
 }
 
 function NoRaw({ origin }: { origin: DecisionOrigin | undefined }) {
   const t = useT();
-  if (origin === undefined) return <div className="text-meta text-sol-text-dim">{t("Finding where this started")}</div>;
-  const hidden = origin.hops.some((h) => h.kind !== "task" && !h.readable);
-  if (origin.exhausted) return <div className="text-meta text-sol-text-dim">{t("No person's words found within the sessions this card reaches.")}</div>;
-  return <div className="text-meta text-sol-text-dim">{hidden ? t("It started somewhere you cannot open.") : t("No person's words start this chain: an agent began it on its own.")}</div>;
-}
-
-/** Every hop from the raw thing to this card, in order, each one click away. */
-function OriginPath({ hops, decision, flowName: flow, className = "" }: { hops: DecisionOriginHop[]; decision: Decision; flowName?: string; className?: string }) {
-  const t = useT();
-  const items: Array<{ key: string; icon: React.ComponentType<{ className?: string }>; label: string; ref?: string; href?: string | null; title: string }> = [];
-  for (const h of hops) {
-    if (h.kind === "session") items.push({ key: `s:${h.conversation_id}`, icon: h.launched ? Bot : User, label: h.readable ? h.title || t("Untitled session") : t("A session you cannot open"), href: h.readable ? `/conversation/${h.conversation_id}` : null, title: h.launched ? t("A session a program started") : t("A session a person drove") });
-    else if (h.kind === "call") items.push({ key: `c:${h.call_id}`, icon: Phone, label: h.readable ? h.title || t("Call") : t("A call you cannot open"), href: h.readable ? `/calls/${h.call_id}` : null, title: t("The call it came from") });
-    else items.push({ key: `t:${h.short_id ?? h.title}`, icon: ListTodo, label: h.title, ref: h.short_id, href: h.short_id ? entityRoute("task", h.short_id) : null, title: t("The task the work was filed as") });
-  }
-  if (decision.workflow_run_id) items.push({ key: "run", icon: GitBranch, label: flow ? t("{flow} run", { flow }) : t("Run"), href: runHref(decision.workflow_run_id), title: t("The run that asked") });
-  items.push({ key: "this", icon: MessageSquareQuote, label: decision.status === "pending" ? t("This decision") : t("This decision (answered)"), ref: decision.short_id, title: t("You are here") });
+  const hidden = origin?.hops.some((h) => h.kind !== "task" && !h.readable);
   return (
-    <ol className={`flex flex-wrap items-center gap-y-1 text-meta ${className}`} aria-label={t("How it got here")} data-source-path>
-      {items.map((it, i) => {
-        const body = <><it.icon className="w-3 h-3 shrink-0" /><span className="truncate max-w-[18rem]">{it.label}</span>{it.ref && <span className="font-mono text-sol-text-dim">{it.ref}</span>}</>;
-        const cls = `inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border min-w-0 ${it.key === "this" ? "border-sol-blue/40 bg-sol-blue/10 text-sol-text" : "border-sol-border/60 text-sol-text-muted hover:text-sol-text hover:bg-sol-bg-alt"}`;
-        return (
-          <li key={it.key} className="flex items-center min-w-0">
-            {i > 0 && <span className="px-1 text-sol-text-dim" aria-hidden>→</span>}
-            {it.href ? <Link href={it.href} className={`${cls} no-underline`} title={it.title}>{body}</Link> : <span className={cls} title={it.title}>{body}</span>}
-          </li>
-        );
-      })}
-    </ol>
+    <p className="dsrc-none">
+      {origin === undefined ? t("Finding where this started")
+        : origin.exhausted ? t("The chain is too long to read to its start")
+        : hidden ? t("It started somewhere you cannot open")
+        : t("No person asked for this directly")}
+    </p>
   );
 }
 
-const STATE_TONE: Record<string, string> = { waiting: "text-sol-orange", live: "text-sol-cyan", done: "text-sol-green", failed: "text-sol-red", next: "text-sol-text-dim" };
-
-/** "Change · step 11: Decide · waiting on this answer · your answer picks: Ship, Revise or ends: Dropped", with a dot per step reached. */
-function StepLine({ flow, decision, big }: { flow: NonNullable<ReturnType<typeof useDecisionFlowPlace>>; decision: Decision; big?: boolean }) {
+/** The flow's stations in order, this card's one named large, and where each answer goes. */
+function FlowTrack({ flow, decision }: { flow: DecisionFlowPlace; decision: Decision }) {
   const t = useT();
   const p = flow.place;
-  const pending = decision.status === "pending";
+  const { stations, ahead, focus } = flow.ctx;
+  const items = useMemo(() => stationItems(stations), [stations]);
   const next = p && stepNext(p);
+  const waiting = decision.status === "pending" && p?.state === "waiting";
   return (
-    <div className={`min-w-0 flex items-center gap-x-1.5 gap-y-1 flex-wrap ${big ? "text-[13px]" : "text-meta"}`} data-source-step={p ? `${p.step}/${p.reached}` : undefined}>
-      <Link href={runHref(flow.run._id)} className="inline-flex items-center gap-1 font-medium text-sol-violet hover:underline no-underline" title={t("Open the run")}><GitBranch className="w-3.5 h-3.5" />{flow.name}</Link>
-      {p ? (
-        <>
-          <span className="text-sol-text-dim">·</span>
-          <span className="text-sol-text"><span className="tabular-nums">{t("step {n}", { n: p.step })}</span>: <span className="font-medium">{p.label}</span></span>
-          <StepDots step={p.step} total={p.reached} state={p.state} />
-          <span className={STATE_TONE[p.state] ?? "text-sol-text-dim"}>{pending && p.state === "waiting" ? t("waiting on this answer") : flow.standing}</span>
-          {next && <span className="text-sol-text-dim min-w-0">· {next.picks ? t("your answer picks:") : t("next:")}{" "}<span className="text-sol-text-muted">{next.words}</span></span>}
-        </>
-      ) : <span className="text-sol-text-dim">· {flow.standing}</span>}
+    <div className="dsrc-flow" data-source-flow={p ? `${p.step}/${p.reached}` : undefined}>
+      <div className="dsrc-now">
+        <span className="dsrc-now-name">{p ? p.label : flow.standing}</span>
+        {p && <span className="dsrc-now-state" data-state={p.state}>{waiting ? t("waiting on this answer") : flow.standing}</span>}
+        <Link href={runHref(flow.run._id)} className="dsrc-run"><GitBranch className="w-4 h-4" />{p ? t("step {n} of the {flow} flow", { n: p.step, flow: flow.name }) : flow.name}</Link>
+      </div>
+      {items.length > 0 && (
+        <ol className="dsrc-track">
+          {items.map((it) => {
+            const from = it.kind === "one" ? it.index : it.from, to = it.kind === "one" ? it.index : it.to;
+            const s = stations[from], here = focus >= from && focus <= to;
+            const state = it.kind === "one" ? s.state : it.state;
+            const label = it.kind === "one" ? s.label : `${it.name} ×${to - from + 1}`;
+            const body = <><i className="dsrc-dot">{state === "done" && !here ? <Check /> : state === "failed" ? <X /> : null}</i><span>{label}</span></>;
+            return (
+              <li key={`${s.id}:${from}`} className="dsrc-stop" data-state={state} data-here={here ? "" : undefined} aria-current={here ? "step" : undefined}>
+                {it.kind === "one" && s.href && !here ? <Link href={s.href} title={label}>{body}</Link> : <span title={label}>{body}</span>}
+              </li>
+            );
+          })}
+          {!next?.picks && ahead.map((s) => <li key={`ahead:${s.id}`} className="dsrc-stop" data-state="next"><span title={s.label}><i className="dsrc-dot" /><span>{s.label}</span></span></li>)}
+        </ol>
+      )}
+      {next && (
+        <div className="dsrc-next">
+          <ArrowDown className="w-4 h-4" aria-hidden />
+          <span>{next.picks ? t("Your answer sends it to") : t("Then")}</span>
+          {p!.next.map((n) => <b key={n}>{n}</b>)}
+        </div>
+      )}
     </div>
-  );
-}
-
-function StepDots({ step, total, state }: { step: number; total: number; state: string }) {
-  if (total > 24) return null;
-  return (
-    <span className="inline-flex items-center gap-0.5" aria-hidden>
-      {Array.from({ length: total }, (_, i) => (
-        <i key={i} className={`block w-1.5 h-1.5 rounded-full ${i + 1 < step ? "bg-sol-green/70" : i + 1 === step ? (state === "waiting" ? "bg-sol-orange" : state === "failed" ? "bg-sol-red" : "bg-sol-cyan") : "bg-sol-border"}`} />
-      ))}
-    </span>
   );
 }
