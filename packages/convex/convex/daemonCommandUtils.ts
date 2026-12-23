@@ -86,7 +86,7 @@ export function sessionCommandRow(command: Doc<"daemon_commands">, masks?: PoolM
 }
 
 /** The commands whose answer names accounts of the person who sent them: the others (a file read back, git, a terminal)
- *  answer in text the server never touches. daemonCommandAnswers.test.ts places every command kind in one list or the other. */
+ *  answer in text the server never touches. the first test of hideEmail.round6.test.ts places every command kind in one list or the other. */
 export const ACCOUNT_COMMANDS: ReadonlySet<string> = new Set(["switch_account", "start_login"]);
 
 /** A command's result and error as its sender may read them: an account command's through the masks, any other as it is.

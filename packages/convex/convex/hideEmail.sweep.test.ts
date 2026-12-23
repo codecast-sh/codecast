@@ -1,6 +1,6 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { MUTATIONS_LEFT_OUT, storedMarkers, sweepMutations, sweepQueries, sweepWorld } from "./hideEmail.sweep.testkit";
-import { KNOWN_LEAKS, KNOWN_STORED } from "./hideEmail.sweep.known.testkit";
+import { KNOWN_LEAKS, KNOWN_LEAKS_BY_HAND, KNOWN_STORED } from "./hideEmail.sweep.known.testkit";
 
 setDefaultTimeout(240_000);
 
@@ -97,4 +97,14 @@ test("no public mutation stores her address or hands it to a teammate", async ()
   expect(kinds.filter((k) => !KNOWN_STORED.includes(k))).toEqual([]);
   expect(KNOWN_STORED.filter((k) => !kinds.includes(k))).toEqual([]);
   expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);
+});
+
+test("the queries the sweep cannot reach are proved by hand, and each one still leaks", async () => {
+  const { hideWorld, MIA } = await import("./hideEmail.testkit");
+  const { api } = await import("./_generated/api");
+  const w = await hideWorld(true);
+  await w.t.run((c: any) => c.db.insert("mcp_calls", { workspace: `team:${w.team}`, team_id: w.team, server_name: "docs", tool: "search", user_id: w.mia, via: "agent", ms: 0, bytes: 0, arg_bytes: 0, created_at: Date.now(), status: "ok" } as any));
+  const log: any = await w.as(w.ada).query(api.mcpGateway.calls, { name: "docs", team_id: w.team } as any);
+  expect(JSON.stringify(log)).toContain(MIA);
+  expect(KNOWN_LEAKS_BY_HAND).toEqual(["mcpGateway:calls"]);
 });
