@@ -268,9 +268,11 @@ export function isPersonalTriggerEvent(name: string | undefined): boolean {
  * An iMessage handle in the form Messages stores it: E.164 for a phone
  * number (ten digits read as US), lowercase for an email. Anything else is
  * returned trimmed and lowercased, so a filter and an event still compare.
+ * The tag Messages puts after a sender it filters (`+15551230001(smsft)`) is
+ * dropped: the text is still from that number.
  */
 export function canonicalImessageHandle(raw: string): string {
-  const s = raw.trim();
+  const s = raw.trim().replace(/(?:\([a-z_]{1,20}\))+$/i, "");
   if (s.includes("@")) return s.toLowerCase();
   const digits = s.replace(/\D/g, "");
   if (s.startsWith("+") && digits.length >= 8 && digits.length <= 15) return `+${digits}`;
