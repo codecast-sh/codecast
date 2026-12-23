@@ -51,10 +51,8 @@ export default function FlowScreen() {
   const Theme = useTheme();
   const router = useRouter();
   const { id: rawId } = useLocalSearchParams<{ id: string }>();
-  // One repository's own flow among several of its name is `<name>@<owner/name>` (web flowPool workspaceRepoFlows).
-  const [name, repository] = (rawId ?? '').replace(/^flow:/, '').split('@');
-  const named = flowSlugOf(`flow:${name}`);
-  const slug = named && repository ? `${named}@${repository}` : named;
+  // One among several flows of its name is `<name>@<owner/name>` (web flowPool workspaceRepoFlows).
+  const slug = flowSlugOf(`flow:${(rawId ?? '').replace(/^flow:/, '')}`);
   const now = useCoarseNow(30_000);
 
   const space = useActiveWorkspaceKey();
@@ -68,7 +66,7 @@ export default function FlowScreen() {
   const [runId, setRunId] = useState<string | null>(null);
   const [allRuns, setAllRuns] = useState(false);
 
-  if (!flow || !slug) return <ObjectMissing what="Flow" id={named ? flowRefOf(named) : rawId} loading={!!slug && !ready} />;
+  if (!flow || !slug) return <ObjectMissing what="Flow" id={slug ? flowRefOf(slug) : rawId} loading={!!slug && !ready} />;
 
   const entry = libraryEntry(lib, flow.slug);
   const usedBy = flows.filter((f) => f.uses.includes(flow.slug));
@@ -82,7 +80,7 @@ export default function FlowScreen() {
 
   return (
     <>
-      <ObjectHeader type="flow" shortId={flowRefOf(flowRunSlug(flow))} title={flow.label} />
+      <ObjectHeader type="flow" shortId={flowRefOf(flowRunSlug(flow))} refId={flowRefOf(flow.slug)} title={flow.label} />
       <ScrollView style={objectStyles.container} contentContainerStyle={objectStyles.content} testID="flow-screen">
         <RNText style={objectStyles.title}>{flow.label}</RNText>
         <RNView style={objectStyles.chips}>

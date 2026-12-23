@@ -108,12 +108,14 @@ export async function defaultBranchFlows(root: string, remote: string | null, co
 }
 
 /** The commit that last touched any of these paths, by its time (ms) and how many commits lead to it: the state the flows
- *  are in. A revert is a touch, so it stands over the state it undid. Zeros when none ever did; null when a read fails. */
+ *  are in. A revert is a touch, so it stands over the state it undid. Zeros when none ever did; null when a read fails, or
+ *  when a shallow clone's history is cut at that commit: every path reads as touched there, whenever it really was. */
 async function lastTouched(root: string, commit: string, paths: string[]): Promise<{ committed_at: number; position: number } | null> {
-  const log = await gitRaw(root, ["--literal-pathspecs", "log", "-1", "--format=%H %ct", commit, "--", ...paths]);
+  const log = await gitRaw(root, ["--literal-pathspecs", "log", "-1", "--format=%H %ct %P", commit, "--", ...paths]);
   if (log === null) return null;
-  const [sha, at] = log.trim().split(" ");
+  const [sha, at, parent] = log.trim().split(" ");
   if (!sha) return { committed_at: 0, position: 0 };
+  if (!parent && (await gitOut(root, ["rev-parse", "--is-shallow-repository"])) !== "false") return null;
   const position = Number(await gitOut(root, ["rev-list", "--count", sha]));
   return position ? { committed_at: Number(at) * 1000, position } : null;
 }
