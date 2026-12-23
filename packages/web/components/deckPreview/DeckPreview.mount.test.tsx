@@ -291,20 +291,34 @@ test("a caller can draw a failure in its own style", () => {
   expect(document.getElementById("mine")!.textContent).toBe("Can't read this file");
 });
 
-test("a deck that was cut says so and offers Download beside it, and one that was not says nothing", async () => {
+test("a deck cut in its text or shapes, with every slide there, does not say that slides are missing", async () => {
   await rich();
   data = { ...data, cut: true };
   mount(card({ actions: <button>Download</button> }));
   await settle();
+  expect(drawn().textContent).toContain("Some of this presentation is not shown");
+  expect(drawn().textContent).not.toContain("first part");
+  data = { ...data, cut: true, stopped: true };
+  mount(card());
+  expect(drawn().textContent).toContain("Showing the first part of this presentation");
+  expect(drawn().textContent).not.toContain("is not shown");
+});
+
+test("a deck that was cut says so and offers Download beside it, and one that was not says nothing", async () => {
+  await rich();
+  data = { ...data, cut: true, stopped: true };
+  mount(card({ actions: <button>Download</button> }));
+  await settle();
   expect(drawn().textContent).toContain("Showing the first part of this presentation");
   expect([...drawn().querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Download"]);
-  data = { ...data, cut: false };
+  data = { ...data, cut: false, stopped: undefined };
   mount(card({ actions: <button>Download</button> }));
   expect(drawn().textContent).not.toContain("Showing the first part");
+  expect(drawn().textContent).not.toContain("is not shown");
 });
 
 test("a deck cut before its first whole slide is not called empty", () => {
-  data = { ...data, slides: [], cut: true };
+  data = { ...data, slides: [], cut: true, stopped: true };
   mount(card({ actions: <button>Download</button> }));
   expect(drawn().textContent).toContain("Showing the first part of this presentation");
   expect(document.body.textContent).not.toContain("Empty presentation");
@@ -375,15 +389,23 @@ test("a mark for something the page cannot draw is never mirrored or turned over
 });
 
 test("text that runs top to bottom is drawn so, and the other way up for vert270", async () => {
-  const style = async (vert: 90 | 270 | undefined, flips: Record<string, true> = {}) => {
+  const style = async (vert: 90 | 270 | "ea" | undefined, flips: Record<string, true> = {}) => {
     const sh = await drawOne({ k: "sp", ...box, ...flips, geom: "rect", text: { ...words("Tall"), ...(vert ? { vert } : {}) } });
     const t = sh.querySelector<HTMLElement>(".dk-text")!;
-    return { mode: t.style.writingMode, transform: t.style.transform };
+    return { mode: t.style.writingMode, transform: t.style.transform, orientation: t.style.textOrientation };
   };
-  expect(await style(undefined)).toEqual({ mode: "", transform: "" });
-  expect(await style(90)).toEqual({ mode: "vertical-rl", transform: "" });
-  expect(await style(270)).toEqual({ mode: "vertical-rl", transform: "rotate(180deg)" });
-  expect(await style(270, { fh: true })).toEqual({ mode: "vertical-rl", transform: "scaleX(-1) rotate(180deg)" });
+  expect(await style(undefined)).toEqual({ mode: "", transform: "", orientation: "" });
+  // vert and vert270 turn every character on its side, East Asian ones too, and eaVert leaves them upright.
+  expect(await style(90)).toEqual({ mode: "vertical-rl", transform: "", orientation: "sideways" });
+  expect(await style("ea")).toEqual({ mode: "vertical-rl", transform: "", orientation: "" });
+  expect(await style(270)).toEqual({ mode: "vertical-rl", transform: "rotate(180deg)", orientation: "sideways" });
+  expect(await style(270, { fh: true })).toEqual({ mode: "vertical-rl", transform: "scaleX(-1) rotate(180deg)", orientation: "sideways" });
+});
+
+test("a paragraph that ends a cut body is drawn with an ellipsis after its text, in a bullet too, and the others are not", async () => {
+  const para = (text: string, extra = {}) => ({ runs: [{ t: text }], sz: 18, c: "#000000", f: "sans" as const, ...extra });
+  const sh = await drawOne({ k: "sp", ...box, geom: "rect", text: { paras: [para("one"), para("two"), para("three", { cut: true }), para("bullet", { cut: true, bu: { t: "-" } })], anchor: "t", ins: [0, 0, 0, 0] } });
+  expect([...sh.querySelectorAll(".dk-p")].map((p) => p.textContent)).toEqual(["one", "two", "three\u2026", "-bullet\u2026"]);
 });
 
 test("a cropped picture is drawn larger than its box and moved, so that only the part kept shows, and an uncropped one fills its box", async () => {

@@ -90,6 +90,8 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   let cx = 9_144_000;
   let cy = 6_858_000;
   const slideIds: string[] = [];
+  /** Slides are missing: the read stopped before the last one. */
+  let stopped = false;
   // The presentation part itself: one too large to open says so (it is not "damaged"), and one that is not XML is not a deck.
   const presXml = await text(main);
   if (presXml === undefined) throw notPptx();
@@ -105,7 +107,10 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
           const rid = m === "p:sldId" ? sc.attr("r:id") : undefined;
           if (rid) {
             if (slideIds.length < DECK_MAX_SLIDES) slideIds.push(rid);
-            else spend.cut = true;
+            else {
+              spend.cut = true;
+              stopped = true;
+            }
           }
         });
         return Walk.Done;
@@ -118,6 +123,8 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     if (e instanceof Damaged) throw notPptx();
     if (!(e instanceof Cut)) throw e;
     spend.cut = true;
+    // The list of slides was cut short: slides may be missing.
+    stopped = true;
   }
 
   const layers: Shape[][] = [];
@@ -192,6 +199,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   for (const rid of slideIds) {
     if (spend.exhausted) {
       spend.cut = true;
+      stopped = true;
       break;
     }
     const slidePath = presRels.get(rid) && !presRels.get(rid)!.external ? partPath(dir, presRels.get(rid)!.target) : undefined;
@@ -203,7 +211,10 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     const found = layoutPath ? await layoutOf(layoutPath) : null;
     const slide = await readSlide(xml, slidePath, rels, found, ctx);
     // A slide that cannot show its master and layout within the deck's draws is not kept without them: the deck stops before it.
-    if (!slide) break;
+    if (!slide) {
+      stopped = true;
+      break;
+    }
     const notesPath = targetOf(rels, "notesSlide", sdir);
     if (notesPath && !spend.exhausted) {
       const notes = await side(notesPath, (sc) => (openRoot(sc, "p:notes") ? readNotes(sc, spend) : undefined));
@@ -223,7 +234,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
       for (const use of list) use.at(images.length - 1);
     } else for (const use of list) use.unshown(what);
   }
-  return { cx, cy, slides, layers, images, cut: spend.cut };
+  return { cx, cy, slides, layers, images, cut: spend.cut, ...(stopped ? { stopped: true as const } : {}) };
 
   async function readSlide(xml: string, path: string, rels: Map<string, Rel>, found: Found | null, c: LayerCtx): Promise<Slide | null> {
     const master = found?.master;

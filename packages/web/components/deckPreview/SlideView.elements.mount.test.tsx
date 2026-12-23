@@ -52,6 +52,7 @@ const KINDS: Array<[string, Shape]> = [
   ["a shape of one empty paragraph", { ...box, k: "sp", geom: "rect", text: text([para([])]) }],
   ["a shape of many empty paragraphs", { ...box, k: "sp", geom: "rect", text: text(many(50, () => para([]))) }],
   ["a paragraph of one run", { ...box, k: "sp", geom: "rect", text: text([para([{ t: "a" }])]) }],
+  ["a cut paragraph", { ...box, k: "sp", geom: "rect", text: text([para([{ t: "a" }], { cut: true })]) }],
   ["a paragraph of many one-letter runs", { ...box, k: "sp", geom: "rect", text: text([para(many(100, (i) => ({ t: "a", b: i % 2 ? (true as const) : undefined })))]) }],
   ["a paragraph of links", { ...box, k: "sp", geom: "rect", text: text([para(many(100, () => ({ t: "a", href: "https://example.com/" })))]) }],
   ["a paragraph of equations", { ...box, k: "sp", geom: "rect", text: text([para(many(100, () => ({ t: "", eq: true as const })))]) }],

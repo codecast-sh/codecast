@@ -92,6 +92,34 @@ describe("the text of one shape and of one table row is capped in units", () => 
   });
 });
 
+describe("text that was cut ends with an ellipsis", () => {
+  const lastPara = (s: Shape) => {
+    const paras = s.k === "sp" && s.text ? s.text.paras : [];
+    return paras[paras.length - 1];
+  };
+
+  test("the last paragraph of a shape cut at its cap says so, and a shape that was kept whole does not", async () => {
+    const d = await read(heavy(100, 30, 60) + heavy(2, 2, 10, { name: "Small" }));
+    const [cut, whole] = d.slides[0].shapes;
+    expect(lastPara(cut).cut).toBe(true);
+    expect(s_paras(cut).slice(0, -1).some((p) => p.cut)).toBe(false);
+    expect(textOf(cut)).toBeLessThanOrEqual(DECK_MAX_SHAPE_UNITS);
+    expect(lastPara(whole).cut).toBeUndefined();
+  });
+
+  test("so does one cut in the middle of a run, one with breaks past the cap, and the last paragraph of a cell", async () => {
+    expect(lastPara((await read(heavy(1, 1, 400_000))).slides[0].shapes[0]).cut).toBe(true);
+    expect(lastPara((await read(sp({ box: [0, 0, 10, 10], paras: para(run("x") + "<a:br/>".repeat(DECK_MAX_SHAPE_UNITS * 2)) }))).slides[0].shapes[0]).cut).toBe(true);
+    const cell = tc("x").replace(/<a:p>.*<\/a:p>/, Array.from({ length: 400 }, () => para(run("y".repeat(300)))).join(""));
+    const t = (await read(table([0, 0, 100, 100], [10], [tr([cell])]))).slides[0].shapes[0] as Extract<Shape, { k: "tbl" }>;
+    const paras = t.rows[0].cells[0].paras;
+    expect(paras[paras.length - 1].cut).toBe(true);
+    expect(paras.slice(0, -1).some((p) => p.cut)).toBe(false);
+  });
+});
+
+const s_paras = (s: Shape): Para[] => (s.k === "sp" && s.text ? s.text.paras : []);
+
 describe("a tab costs a line", () => {
   const tabs = (n: number) => sp({ box: [0, 0, 10, 10], paras: para(run("a\t".repeat(n))) });
   const paraOf = (d: Awaited<ReturnType<typeof read>>) => (d.slides[0].shapes[0] as Extract<Shape, { k: "sp" }>).text!.paras[0];

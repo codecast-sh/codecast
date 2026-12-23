@@ -55,6 +55,8 @@ export type Para = {
   before?: number;
   after?: number;
   line?: number;
+  /** The text of the shape or cell was cut after this paragraph: the page ends it with an ellipsis. */
+  cut?: true;
 };
 
 export type TextBody = {
@@ -63,8 +65,8 @@ export type TextBody = {
   /** Insets: left, top, right, bottom, in EMU. */
   ins: [number, number, number, number];
   nowrap?: true;
-  /** Text that runs top to bottom: turned a quarter (90) or the other way (270). */
-  vert?: 90 | 270;
+  /** Text that runs top to bottom: turned a quarter (90) or the other way (270), every character on its side, or `"ea"` (eaVert, and mongolianVert and wordArtVert, which are drawn like it) with East Asian characters upright. */
+  vert?: 90 | 270 | "ea";
   /** The title of the slide: the page draws it as a heading. */
   head?: true;
 };
@@ -102,4 +104,6 @@ export type DeckPreviewData = {
   images: PreviewImage[];
   /** The reader stopped before the end (a cap), or cut a shape or some text. */
   cut: boolean;
+  /** The reader stopped before the last slide: slides are missing, and not only a part of one. */
+  stopped?: true;
 };
