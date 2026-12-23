@@ -91,3 +91,32 @@ test("on a team session the caller's own stash counts, not the row's", async () 
   const feed: any = await t.query(api.conversations.feedForCLI, { api_token: token, all_teams: true, mine_only: true, limit: 200, inbox_cards: true });
   expect(titles(feed)).toEqual(["stashed"]);
 });
+
+test("a teammate's session the caller stashed stays out, and -a lists every stashed row again", async () => {
+  const t = await seed();
+  await t.run(async (ctx) => {
+    const lead: any = (await ctx.db.query("conversations").collect()).find((c) => c.title === "lead")!;
+    const mate = await ctx.db.insert("users", { name: "Mate", email: "mate@x.com" } as any);
+    await ctx.db.insert("team_memberships", { user_id: mate, team_id: lead.team_id, role: "member", joined_at: 0, visibility: "full" } as any);
+    for (const title of ["theirs", "theirs stashed"]) {
+      await ctx.db.insert("conversations", { ...Object.fromEntries(Object.entries(lead).filter(([k]) => !k.startsWith("_"))), user_id: mate, title, session_id: title, short_id: title.length > 6 ? "jx7hide" : "jx7show", team_visibility: "full" } as any);
+    }
+  });
+  const list = async (extra: Record<string, unknown> = {}) => titles(await t.query(api.conversations.feedForCLI, { api_token: token, all_teams: true, limit: 200, inbox_cards: true, ...extra }));
+  expect(await list()).toEqual(["lead", "theirs", "theirs stashed"]);
+  const id = await t.run(async (ctx) => (await ctx.db.query("conversations").collect()).find((c) => c.title === "theirs stashed")!._id);
+  await t.mutation(api.conversations.cliSetSessionVisibility, { api_token: token, session: id, action: "dismiss" });
+  expect(await t.run(async (ctx) => (await ctx.db.query("inbox_hides").collect()).length)).toBe(1);
+  expect(await list()).toEqual(["lead", "theirs"]);
+  expect(await list({ show_all: true })).toEqual(["lead", "stashed", "theirs", "theirs stashed"]);
+});
+
+test("a worker its lead's stash rides along with stays out too", async () => {
+  const t = await seed();
+  await t.run(async (ctx) => {
+    const lead: any = (await ctx.db.query("conversations").collect()).find((c) => c.title === "stashed")!;
+    await ctx.db.insert("conversations", { ...Object.fromEntries(Object.entries(lead).filter(([k]) => !k.startsWith("_") && k !== "inbox_stashed_at")), title: "rider", session_id: "rider", spawned_by_conversation_id: lead._id, agent_team_name: "crew", agent_name: "rider", inbox_stash_ride: lead.inbox_stashed_at } as any);
+  });
+  const feed: any = await t.query(api.conversations.feedForCLI, { api_token: token, all_teams: true, mine_only: true, limit: 200, inbox_cards: true });
+  expect(titles(feed)).toEqual(["lead"]);
+});
