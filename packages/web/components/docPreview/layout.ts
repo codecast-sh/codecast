@@ -1,7 +1,8 @@
 // How the blocks of a document are laid out for drawing: consecutive list
 // paragraphs become nested lists (a `ul` or `ol` per level, so a screen reader
 // hears a list), and the whole is cut into pieces small enough to draw one after
-// another instead of in one long task.
+// another instead of in one long task. The same cut is made of a long table's rows and a long list's items.
+import type { CSSProperties } from "react";
 import type { Block, Para } from "./model";
 
 export type ListItem = { para: Para; sub: ListGroup[] };
@@ -45,27 +46,50 @@ export function groupBlocks(blocks: Block[]): Group[] {
 export function weightOf(block: Block): number {
   switch (block.k) {
     case "p": return 3 + block.runs.length;
-    case "table": return 2 + block.rows.reduce((n, row) => n + 1 + row.cells.reduce((m, cell) => m + 2 + cell.blocks.reduce((k, b) => k + weightOf(b), 0), 0), 0);
+    case "table": return 2 + block.rows.reduce((n, row) => n + rowWeight(row), 0);
     case "box": return 2 + block.blocks.reduce((n, b) => n + weightOf(b), 0);
     default: return 2;
   }
 }
 
-const listWeight = (list: ListGroup): number => list.items.reduce((n, item) => n + weightOf(item.para) + item.sub.reduce((m, s) => m + listWeight(s), 0), 1);
+const listWeight = (list: ListGroup): number => list.items.reduce((n, item) => n + itemWeight(item), 1);
 export const groupWeight = (g: Group): number => (g.k === "list" ? listWeight(g.list) : weightOf(g.block));
 
-/** Where each piece of the drawing ends (an index into `groups`), so no piece holds more than `budget` units unless a single group does. */
-export function chunkEnds(groups: Group[], budget: number): number[] {
+/** Where each piece of a drawing ends (an index into `items`), so no piece holds more than `budget` units unless a single item does. */
+export function splitEnds<T>(items: readonly T[], weight: (item: T) => number, budget: number): number[] {
   const ends: number[] = [];
   let spent = 0;
-  groups.forEach((g, i) => {
-    const w = groupWeight(g);
+  items.forEach((item, i) => {
+    const w = weight(item);
     if (spent > 0 && spent + w > budget) {
       ends.push(i);
       spent = 0;
     }
     spent += w;
   });
-  if (groups.length) ends.push(groups.length);
+  if (items.length) ends.push(items.length);
   return ends;
+}
+
+/** The pieces `ends` cut `items` into. */
+export function piecesOf<T>(items: readonly T[], ends: readonly number[]): T[][] {
+  return ends.map((end, i) => items.slice(ends[i - 1] ?? 0, end));
+}
+
+export const chunkEnds = (groups: Group[], budget: number): number[] => splitEnds(groups, groupWeight, budget);
+
+/** What drawing a row, or a list item with its sublists, costs. */
+export const rowWeight = (row: Extract<Block, { k: "table" }>["rows"][number]): number => 1 + row.cells.reduce((m, cell) => m + 2 + cell.blocks.reduce((k, b) => k + weightOf(b), 0), 0);
+export const itemWeight = (item: ListItem): number => weightOf(item.para) + item.sub.reduce((m, s) => m + listWeight(s), 0);
+
+/** Alignment and indents as a paragraph's style. An indent is a share of the width at most, so a narrow card is never left with a letter to a line, and a hanging first line never starts off the page. */
+export function paraStyle(p: Para): CSSProperties | undefined {
+  if (!p.align && !p.ind) return undefined;
+  const f = p.ind?.f;
+  return {
+    ...(p.align ? { textAlign: p.align } : {}),
+    ...(p.ind?.l ? { marginInlineStart: `min(${p.ind.l}px, 40%)` } : {}),
+    ...(p.ind?.r ? { marginInlineEnd: `min(${p.ind.r}px, 20%)` } : {}),
+    ...(f ? { textIndent: f > 0 ? `min(${f}px, 20%)` : `calc(-1 * min(${-f}px, 40%))` } : {}),
+  };
 }
