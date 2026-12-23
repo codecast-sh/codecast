@@ -37,8 +37,8 @@ import { queueMark, STILL_ON_HOST, STILL_RUNNING, type QueueMark } from "./stati
 export const REFUSED_HERE: ReadonlySet<FailureKind> = new Set<FailureKind>(["no-room", "busy", "wait-elapsed", "heap", "died", "no-node"]);
 
 /**
- * How long one `cast check --elsewhere` asks this machine, across all its projects. They are asked in turn, each with
- * a wait of its own, and the hosts only after the last: eight cold programs on a loaded host used up Verify's hour
+ * How long one `cast check --elsewhere` asks this machine, across all its projects. They are asked in turn, or side
+ * by side when there is room, each with a wait of its own, and the hosts only after the last: eight cold programs on a loaded host used up Verify's hour
  * in one ask that had sent nothing anywhere (ct-115826, Dec 21). With ELSEWHERE_BUDGET_S it leaves flow-check time
  * to ask again.
  */
@@ -410,7 +410,7 @@ export async function checkRefusedElsewhere(
   // it ends itself at STUCK_PASS_MS, and another ask may be sharing it.
   for (const x of refused) {
     if (x.failure.detail.gaveUp) await deps.retire(x.project, x.failure.detail.gaveUp);
-    outcomes[outcomes.indexOf(x)] = { project: x.project, errors: result.exit };
+    outcomes[outcomes.indexOf(x)] = { project: x.project, errors: result.exit, machine: result.machine };
   }
   return null;
 }
