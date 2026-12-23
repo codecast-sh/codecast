@@ -22,7 +22,7 @@ type Kind = { kind: string; [k: string]: any };
 const kindOf = (v: unknown): any => (v as Kind | undefined)?.kind;
 
 export type Viewer = "teammate" | "former" | "stranger" | "anon" | "hider";
-export const QUERY_VIEWERS: Viewer[] = ["teammate", "former", "stranger", "anon"];
+export const QUERY_VIEWERS: Viewer[] = ["teammate", "former", "stranger", "anon", "hider"];
 export const MUTATION_VIEWERS: Viewer[] = ["hider", "teammate"];
 
 /** Where her shared login stands when the teammate reads: the share alive and the copy on his machine, the share gone
