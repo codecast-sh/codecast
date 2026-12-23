@@ -75,15 +75,30 @@ export async function rebasedPush(ctx: Ctx, task: Doc<"tasks">, runs: Run[], mes
   return pushed?.kind === "commit" && pushed.title === subject;
 }
 
+/**
+ * Whether a pull request opened since the task's last landing still holds it, read from the rows as they stand now: an
+ * open one that links it, or one its title or branch names that closed with nothing on main, until another it names is
+ * merged there. That second kind may be the task's own abandoned change, so a later mention must not close over it.
+ */
+async function heldByPullRequest(ctx: Ctx, task: Doc<"tasks">, events: Event[], since: number): Promise<boolean> {
+  const ids = new Set(events.flatMap((e) => (e.pr_id && e.kind.startsWith("pr_") && e.created_at > since ? [e.pr_id] : [])));
+  const rows: Array<Doc<"pull_requests"> | null> = await Promise.all([...ids].map((id) => ctx.db.get(id)));
+  const linked = rows.filter((pr): pr is Doc<"pull_requests"> => !!pr?.task_ids?.includes(task._id));
+  if (linked.some((pr) => pr.state === "open")) return true;
+  const named = linked.filter((pr) => extractTaskShortIds(`${pr.title} ${pr.head_ref ?? ""}`).includes(task.short_id?.toLowerCase() ?? ""));
+  const onMain = (pr: Doc<"pull_requests">) => pr.state === "merged" && !pr.merged_off_main;
+  return named.some((pr) => !onMain(pr) && pr.created_at > since && !named.some((other) => onMain(other) && (other.merged_at ?? 0) > pr.created_at));
+}
+
 /** When the task's own change last landed. A stamp from before `own_at` was kept may be a mention's, so it answers nothing. */
 export const ownLandedAt = (task: Doc<"tasks">): number => task.landed?.own_at ?? 0;
 
 /**
  * Where the task's code stands: "unlanded" while the newest of its own pushes is newer than its own newest landing, or
  * a run was given its branch since (a push may not be on record: no GitHub app there, a branch that does not name the
- * task, or one not pushed yet), or a pull request linked to it was opened since and is still open. "landed" once none
- * is so, null when it has no code. A linked pull request may only cite the task, so its merge lands nothing (ownChange);
- * it ends the hold (lib/taskLanded releaseHeld).
+ * task, or one not pushed yet), or a pull request holds it (heldByPullRequest). "landed" once none is so, null when it
+ * has no code. A linked pull request may only cite the task, so its merge lands nothing (ownChange); it ends the hold
+ * (lib/taskLanded releaseHeld).
  */
 export async function changeStands(ctx: Ctx, task: Doc<"tasks">): Promise<"landed" | "unlanded" | null> {
   const runs = await recentRunsOf(ctx, task);
@@ -102,8 +117,7 @@ export async function changeStands(ctx: Ctx, task: Doc<"tasks">): Promise<"lande
     landed = run.created_at;
     break;
   }
-  const opened = new Set(events.flatMap((e) => (e.pr_id && e.kind.startsWith("pr_") && e.created_at > landed ? [e.pr_id] : [])));
-  for (const id of opened) if ((await ctx.db.get(id))?.state === "open") return "unlanded";
+  if (await heldByPullRequest(ctx, task, events, landed)) return "unlanded";
   return landed ? "landed" : null;
 }
 
