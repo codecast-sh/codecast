@@ -200,6 +200,19 @@ describe("slides", () => {
     expect((d.slides[0].shapes[0] as Extract<Shape, { k: "sp" }>).text!.paras[0]).toMatchObject({ runs: [{ t: "Title", b: true, sz: 36 }] });
     expect((d.slides[0].shapes[1] as Extract<Shape, { k: "sp" }>).text!.paras[0].bu?.t).toBe("\u2022");
   });
+
+  test("Keynote's export: every shape placed by hand, Helvetica Neue, a picture with its own extension list, a line with no fill", async () => {
+    // Keynote writes no placeholders, a face by name on every run, bodyPr insets of its own and an extLst in a blip.
+    const text = sp({ name: "Text", txBox: true, box: [635000, 508000, 10922000, 1219200], body: 'lIns="50800" tIns="50800" rIns="50800" bIns="50800" anchor="t"', paras: para(`<a:r><a:rPr lang="en-US" sz="6000" b="1"><a:solidFill><a:srgbClr val="000000"/></a:solidFill><a:latin typeface="Helvetica Neue"/></a:rPr><a:t>Keynote title</a:t></a:r>`, '<a:pPr algn="l"><a:defRPr sz="6000"/></a:pPr>') });
+    const picture = `<p:pic><p:nvPicPr><p:cNvPr id="40" name="photo.jpeg" descr="A photo"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPic"><a:extLst><a:ext uri="{28A0092B-C50C-407E-A947-70E740481C1C}"><a14:useLocalDpi val="0"/></a:ext></a:extLst></a:blip><a:srcRect/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="635000" y="2032000"/><a:ext cx="5000000" cy="3000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:ln w="12700" cap="flat"><a:noFill/><a:miter lim="400000"/></a:ln></p:spPr></p:pic>`;
+    const d = await read(text + picture, { slideRels: { 0: imageRel("rIdPic", "../media/image1.jpeg") }, parts: { "ppt/media/image1.jpeg": jpegOf(640, 480) } });
+    const [t, pc] = d.slides[0].shapes;
+    expect(t).toMatchObject({ k: "sp", text: { paras: [{ sz: 60, runs: [{ t: "Keynote title", b: true }] }] } });
+    expect((t as Extract<Shape, { k: "sp" }>).text!.paras[0].runs[0].f ?? "sans").toBe("sans");
+    expect(pc).toMatchObject({ k: "pic", alt: "A photo" });
+    expect((pc as Extract<Shape, { k: "pic" }>).ln).toBeUndefined();
+    expect(d.images).toHaveLength(1);
+  });
 });
 
 void bodyOf;

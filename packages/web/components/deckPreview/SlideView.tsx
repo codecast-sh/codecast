@@ -5,7 +5,8 @@
 import { memo, type ReactNode } from "react";
 import { useT } from "../../hooks/useI18n";
 import { ErrorBoundary } from "../ErrorBoundary";
-import type { Cell, Para, Placeholder, Shape, Slide } from "./model";
+import type { Cell, Para, Placeholder, Row, Shape, Slide } from "./model";
+import { usePacedRows } from "./usePacedRows";
 import { boxStyle, cellStyle, cq, diagonalStyle, fillStyle, lineStyle, paraStyle, pt, runStyle, type Draw } from "./slideStyle";
 
 
@@ -69,25 +70,32 @@ function Picture({ s, d }: { s: Extract<Shape, { k: "pic" }>; d: Draw }) {
 
 const r4 = (n: number) => Math.round(n * 10_000) / 10_000;
 
+const RowsPiece = memo(function RowsPiece({ rows, d }: { rows: Row[]; d: Draw }) {
+  return (
+    <>
+      {rows.map((row, ri) => (
+        <tr key={ri} style={{ height: cq(row.h, d.cx) }}>
+          {row.cells.map((c: Cell, ci) => {
+            const Tag = c.head ? "th" : "td";
+            return (
+              <Tag key={ci} colSpan={c.span} rowSpan={c.rowSpan} scope={c.head ? "col" : undefined} style={cellStyle(c)}>
+                {c.paras.map((p, i) => <Paragraph key={i} p={p} d={d} />)}
+              </Tag>
+            );
+          })}
+        </tr>
+      ))}
+    </>
+  );
+});
+
 function Table({ s, d }: { s: Extract<Shape, { k: "tbl" }>; d: Draw }) {
   const total = s.cols.reduce((a, b) => a + b, 0);
+  const pieces = usePacedRows(s.rows);
   return (
     <table className="dk-tbl" style={{ width: cq(total, d.cx) }}>
       <colgroup>{s.cols.map((w, i) => <col key={i} style={{ width: cq(w, d.cx) }} />)}</colgroup>
-      <tbody>
-        {s.rows.map((row, ri) => (
-          <tr key={ri} style={{ height: cq(row.h, d.cx) }}>
-            {row.cells.map((c: Cell, ci) => {
-              const Tag = c.head ? "th" : "td";
-              return (
-                <Tag key={ci} colSpan={c.span} rowSpan={c.rowSpan} scope={c.head ? "col" : undefined} style={cellStyle(c)}>
-                  {c.paras.map((p, i) => <Paragraph key={i} p={p} d={d} />)}
-                </Tag>
-              );
-            })}
-          </tr>
-        ))}
-      </tbody>
+      <tbody>{pieces.map((rows, i) => <RowsPiece key={i} rows={rows} d={d} />)}</tbody>
     </table>
   );
 }
