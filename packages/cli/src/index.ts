@@ -4627,13 +4627,13 @@ accountsCmd
   .option("--force", "with --continue: switch even onto an account with no room")
   .action(async (typed: string, options: any) => {
     const pick = poolPick(listProfiles(), typed);
-    const name = pick.name;
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
       // into a still-alive process that holds the old account's token).
-      const reviveArgs = { profile: name, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
-      const probe = await cliPost("/cli/accounts/switch", { ...reviveArgs, dry_run: true });
+      const reviveArgs = { profile: pick.name, include_subagents: options.includeSubagents === true, ...(options.force ? {} : { refuse_spent: true }) };
+      const post = (body: Record<string, any>) => cliPost("/cli/accounts/switch", body, { throwOnError: true }).catch((err: Error) => { console.error(poolMask(listProfiles(), err.message)); process.exit(1); });
+      const probe = await post({ ...reviveArgs, dry_run: true });
       const count = probe.conversations ?? 0;
       const subNote = !options.includeSubagents && (probe.would_dismiss ?? 0) > 0
         ? ` (${probe.would_dismiss} blocked subagent worker(s) dismissed, not revived — add --include-subagents to revive them too)`
@@ -4643,7 +4643,7 @@ accountsCmd
         console.log(`${c.dim}  re-run with --yes to revive all of them, or switch without --continue and nudge sessions individually${c.reset}`);
         process.exit(1);
       }
-      const result = await cliPost("/cli/accounts/switch", reviveArgs);
+      const result = await post(reviveArgs);
       const n = result.conversations ?? 0;
       console.log(
         `${c.green}✓${c.reset} switch to ${c.cyan}${pick.shown}${c.reset} requested on ${result.devices ?? 0} device(s)` +
@@ -4653,7 +4653,7 @@ accountsCmd
       return;
     }
     try {
-      const result = await switchFleetTo(name);
+      const result = await switchFleetTo(pick.name);
       console.log(`${c.green}✓${c.reset} switched to ${c.cyan}${pick.shown}${c.reset}${result.toEmail && !pick.hidden ? ` (${result.toEmail})` : ""}${result.mode === "token" ? " on its setup-token" : ""}`);
       if (result.mode === "fleet") {
         console.log(`${c.dim}  running sessions codecast launched follow within about 30s; the keychain login stays${c.reset}`);

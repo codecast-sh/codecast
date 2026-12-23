@@ -8,9 +8,10 @@
 //   - a label is never equal to a real profile name or login on any of the viewer's machines, nor to another label
 //   - a label that is sent back resolves to the stored name, an exact real name always wins over a label, and a label
 //     that now names more than one account is refused, never guessed
-//   - unknown means masked: a `pool-` name that is no profile of the viewer's machines, no label and no copy of a share
-//     they can read reads as removed, and so does a recorded login that is neither theirs nor on such a share. A share
-//     that is gone, or a copy the daemon has removed, leaves old sessions, results and decisions naming nobody
+//   - a `pool-` name that is no profile of the viewer's machines, no label and no copy of a share they can read stands
+//     for nothing any more and reads as removed. An address is masked when it is a known masked login, or when the same
+//     text names such a removed copy and the address is not the reader's own. Every login the reader holds themselves
+//     (their account's addresses, each profile that is not a pooled copy, their own shares, removed ones too) is theirs
 // The stored device rows keep the real values for the daemon.
 import type { Doc, Id } from "../_generated/dataModel";
 import { loginFor, namerFor } from "./personNaming";
@@ -151,30 +152,27 @@ export class PoolMasks {
     if (login !== raw) return login as T;
     return this.text(raw) as T;
   }
-  /** Free text (a recorded action, a refusal, a daemon's answer) with every real login and profile name that was masked
-   *  replaced, and whatever looks like a pooled copy or a login that the reader cannot place read as removed. */
+  /** Text about accounts (a recorded action, a refusal, an account command's answer) with every real login and profile
+   *  name that was masked replaced, and a pooled copy the reader cannot place read as removed. An address the reader
+   *  cannot place goes with it, but only in text that names such a copy: an address alone is left as it is. */
   text<T extends string | undefined | null>(s: T): T {
     if (!s) return s;
-    let out: string = this.swapRx ? s.replace(this.swapRx, (hit) => this.swapped(hit)) : s;
-    if (this.strict) {
-      out = out.replace(POOL_TOKEN, (hit) => (this.knownProfile(hit) ? hit : REMOVED_PROFILE));
-      out = out.replace(ADDRESS_TOKEN, (hit) => (this.knownLogin(hit) ? hit : REMOVED_SHARE));
-    }
-    return out as T;
+    const out: string = this.swapRx ? s.replace(this.swapRx, (hit) => this.swapped(hit)) : s;
+    if (!this.strict) return out as T;
+    let gone = false;
+    const named = out.replace(POOL_TOKEN, (hit) => (this.knownProfile(hit) ? hit : ((gone = true), REMOVED_PROFILE)));
+    return (gone ? named.replace(ADDRESS_TOKEN, (hit) => (this.knownLogin(hit) ? hit : REMOVED_SHARE)) : named) as T;
   }
-  /** A login a record kept (a decision's target or origin): as the viewer may read it, else removed. */
-  recorded<T extends string | undefined | null>(raw: T): T {
-    if (!raw) return raw;
-    const label = this.loginLabel.get(raw.trim().toLowerCase());
-    if (label) return label as T;
-    return (this.strict && raw.includes("@") && !this.knownLogin(raw) ? REMOVED_SHARE : raw) as T;
+  /** A login recorded beside the profile name it was recorded for: the label when it is masked, removed when the name
+   *  is a copy that stands for nothing any more and the login is not the reader's own, else as it is. */
+  emailOf<T extends string | undefined | null>(raw: T, name?: string | null): T {
+    const shown = this.email(raw);
+    return (!raw || shown !== raw || !name || !this.unplaced(name) || this.knownLogin(raw) ? shown : REMOVED_SHARE) as T;
   }
 
-  /** The real login behind a label this viewer was shown, or the value itself. A real login always wins. */
+  /** The real login behind a label this viewer was shown, or the value itself. */
   unEmail<T extends string | undefined>(shown: T): T {
-    if (!shown) return shown;
-    if (this.realLogins.has(shown.trim().toLowerCase())) return shown;
-    return (this.loginRaw.get(shown.trim().toLowerCase()) ?? shown) as T;
+    return (shown && this.loginRaw.get(shown.trim().toLowerCase())) || shown;
   }
   /** The account a label this viewer was shown stands for, on the machine it was shown for: a profile name, else a login. */
   unAccount<T extends string | undefined>(shown: T, device?: string | null): T {
@@ -194,9 +192,15 @@ export class PoolMasks {
   }
 
   /** A sign-in or token flow row: its login and profile (and a reason that quotes them) as this viewer may read them. */
-  flow<F extends { email?: string; profile?: string; reason?: string } | undefined | null>(f: F, device?: string | null): F {
+  flow<F extends { email?: string; profile?: string; reason?: string; url?: string } | undefined | null>(f: F, device?: string | null): F {
     if (!f || !this.active) return f;
-    return { ...f, ...(f.email ? { email: this.email(f.email) } : {}), ...(f.profile ? { profile: this.name(f.profile, device) } : {}), ...(f.reason ? { reason: this.text(f.reason) } : {}) };
+    const hidden = !!f.email && this.emailOf(f.email, f.profile) !== f.email;
+    return { ...f, ...(f.email ? { email: this.emailOf(f.email, f.profile) } : {}), ...(f.profile ? { profile: this.name(f.profile, device) } : {}), ...(f.reason ? { reason: this.cut(this.text(f.reason)) } : {}), ...(f.url && hidden ? { url: f.url.replace(/([?&])login_hint=[^&#]*(&|(?=#)|$)/i, (_, lead, tail) => (tail === "&" ? lead : "")) } : {}) };
+  }
+  /** A reason the daemon cut at a length can end inside a login: the stub of one masked login, from its first letters on. */
+  private cut(s: string): string {
+    const stub = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]*$/.exec(s)?.[0].toLowerCase();
+    return stub && [...this.loginLabel.keys()].some((l) => l.startsWith(stub)) ? s.slice(0, s.length - stub.length) + REMOVED_SHARE : s;
   }
   profile<P extends Pooled>(p: P, device?: string | null): P {
     if (!this.active || !p.pool_share_id) return p;
@@ -210,7 +214,7 @@ export class PoolMasks {
   /** A recovery decision as stored, with its logins and profile names as this viewer may read them. */
   decision<D extends { target_email?: string; target_name?: string; from_email?: string } | undefined | null>(d: D, device?: string | null): D {
     if (!d || !this.active) return d;
-    return { ...d, target_email: this.recorded(d.target_email), target_name: this.name(d.target_name, device), from_email: this.recorded(d.from_email) };
+    return { ...d, target_email: this.emailOf(d.target_email, d.target_name), target_name: this.name(d.target_name, device), from_email: this.email(d.from_email) };
   }
 }
 
@@ -221,8 +225,12 @@ export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null): Promise
   const devices: Doc<"devices">[] = await ctx.db.query("devices").withIndex("by_user_id", (q: any) => q.eq("user_id", viewerId)).collect();
   const rawOwners = new Map<string, Set<string>>(); // a real profile name -> the shares whose copies carry it ("" for a profile of their own)
   const realLogins = new Set<string>();
+  const own = new Set<string>(); // the logins the viewer holds themselves: their account's addresses and every profile that is no pooled copy
+  const me = await ctx.db.get(viewerId);
+  for (const a of [me?.email, ...(me?.alternate_emails ?? [])]) if (a) own.add(a.trim().toLowerCase());
   const copies: Copy[] = [];
   for (const d of devices) {
+    for (const p of d.codex_accounts?.profiles ?? []) if (p.email) own.add(p.email.trim().toLowerCase());
     const perShare = new Map<string, number>();
     const profiles = [...(d.cc_accounts?.profiles ?? [])].sort((a, b) => (a.name < b.name ? -1 : 1));
     for (const p of profiles) {
@@ -230,6 +238,7 @@ export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null): Promise
       owners.add(p.pool_share_id ?? "");
       rawOwners.set(p.name.toLowerCase(), owners);
       if (p.email) realLogins.add(p.email.trim().toLowerCase());
+      if (!p.pool_share_id && p.email) own.add(p.email.trim().toLowerCase());
       if (!p.pool_share_id) continue;
       const ordinal = (perShare.get(p.pool_share_id) ?? 0) + 1;
       perShare.set(p.pool_share_id, ordinal);
@@ -257,10 +266,12 @@ export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null): Promise
   };
   for (const [id, share] of known) {
     if (!share) {
-      if (copies.some((c) => c.shareId === id)) shares.push({ id, raw: copies.find((c) => c.shareId === id && c.email)?.email ?? "", base: REMOVED_SHARE });
+      const login = copies.find((c) => c.shareId === id && c.email)?.email ?? "";
+      if (login && own.has(login.trim().toLowerCase())) seeShare(login); // their own share, taken back, its copy left on another machine
+      else if (copies.some((c) => c.shareId === id)) shares.push({ id, raw: login, base: REMOVED_SHARE });
       continue;
     }
-    if (String(share.user_id) === String(viewerId)) { seeShare(share.email); continue; }
+    if (String(share.user_id) === String(viewerId) || own.has(share.email.trim().toLowerCase())) { seeShare(share.email); continue; }
     const label = await loginFor(namer, share.email, await ctx.db.get(share.user_id));
     if (label !== share.email) shares.push({ id, raw: share.email, base: label });
     else seeShare(share.email);
@@ -268,7 +279,7 @@ export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null): Promise
   const strictOnly = () => {
     const masks = new PoolMasks([], true);
     for (const d of devices) for (const p of d.cc_accounts?.profiles ?? []) masks.realNames.add(p.name);
-    for (const l of realLogins) masks.realLogins.add(l);
+    for (const l of [...realLogins, ...own]) masks.realLogins.add(l);
     for (const l of visibleLogins) masks.visibleLogins.add(l);
     for (const n of visibleNames) masks.visibleNames.add(n);
     return masks;
@@ -324,7 +335,7 @@ export async function poolMasks(ctx: Ctx, viewerId: Id<"users"> | null): Promise
   for (const s of shares) if (s.raw) pairs.push([derivedName(s.raw), profileOf.get(`${s.id}#1`)!]);
   const masks = new PoolMasks(pairs, true);
   for (const d of devices) for (const p of d.cc_accounts?.profiles ?? []) masks.realNames.add(p.name);
-  for (const l of realLogins) masks.realLogins.add(l);
+  for (const l of [...realLogins, ...own]) masks.realLogins.add(l);
   for (const l of visibleLogins) masks.visibleLogins.add(l);
   for (const n of visibleNames) masks.visibleNames.add(n);
   masks.register({

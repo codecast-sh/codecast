@@ -81,18 +81,29 @@ export function sessionCommandRow(command: Doc<"daemon_commands">, masks?: PoolM
     device_id: command.target_device_id ?? null,
     requested_at: command.created_at,
     executed_at: command.executed_at ?? null,
-    result: masks ? masks.text(command.result) ?? null : command.result ?? null,
-    error: masks ? masks.text(command.error) ?? null : command.error ?? null,
+    ...commandAnswer(command, masks),
   };
 }
 
-/** The masks to read a daemon's answer through, made once per request and only when an answer could hold a pooled copy
- *  or a login. A daemon writes what it removed or switched to (`pool-<part before the @>`, the address), whatever
+/** The commands whose answer names accounts of the person who sent them: the others (a file read back, git, a terminal)
+ *  answer in text the server never touches. daemonCommandAnswers.test.ts places every command kind in one list or the other. */
+export const ACCOUNT_COMMANDS: ReadonlySet<string> = new Set(["switch_account", "start_login"]);
+
+/** A command's result and error as its sender may read them: an account command's through the masks, any other as it is.
+ *  An answer that is not there reads null, or stays absent for the one reader that always left it so. */
+export function commandAnswer(command: { command: string; result?: string | null; error?: string | null }, masks?: PoolMasks | null, absent: null | "absent" = null): { result?: string | null; error?: string | null } {
+  const mask = masks && ACCOUNT_COMMANDS.has(command.command) ? masks : null;
+  const read = (v: string | null | undefined) => (mask ? mask.text(v) : v) ?? (absent === null ? null : undefined);
+  return { result: read(command.result), error: read(command.error) };
+}
+
+/** The masks to read an account command's answer through, made once per request and only when one could hold a pooled
+ *  copy or a login. A daemon writes what it removed or switched to (`pool-<part before the @>`, the address), whatever
  *  version it is, so the server masks the answer for the reader and never trusts the daemon to. */
-export function commandMasksFor(ctx: DbCtx, viewerId: Id<"users">): (commands: Array<{ result?: string | null; error?: string | null }>) => Promise<PoolMasks | null> {
+export function commandMasksFor(ctx: DbCtx, viewerId: Id<"users">): (commands: Array<{ command: string; result?: string | null; error?: string | null }>) => Promise<PoolMasks | null> {
   let made: Promise<PoolMasks> | undefined;
   return async (commands) => {
-    if (!commands.some((c) => /pool-|@/i.test(`${c.result ?? ""} ${c.error ?? ""}`))) return null;
+    if (!commands.some((c) => ACCOUNT_COMMANDS.has(c.command) && /pool-|@/i.test(`${c.result ?? ""} ${c.error ?? ""}`))) return null;
     return await (made ??= poolMasks(ctx, viewerId));
   };
 }

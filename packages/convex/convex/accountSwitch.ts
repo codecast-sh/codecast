@@ -788,7 +788,7 @@ export const requestLoginFlow = mutation({
     const existing = target.cc_login_flow;
     const masks = await poolMasks(ctx, userId);
     if (!args.force && existing?.status === "pending" && now - existing.started_at < LOGIN_FLOW_STALE_MS) {
-      return { device_id: target.device_id, email: masks.email(existing.email), already_pending: true };
+      return { device_id: target.device_id, email: masks.emailOf(existing.email, existing.profile), already_pending: true };
     }
 
     let email = target.cc_accounts?.active_email;
@@ -1312,7 +1312,7 @@ async function enqueueMintFlow(
   if (!row) throw new Error(`No saved profile "${shown}" on that machine`);
   const existing = target.cc_mint_flow;
   if (!opts.force && existing?.profile === profile && existing?.status === "pending" && opts.now - existing.started_at < MINT_FLOW_STALE_MS) {
-    return { device_id: target.device_id, profile: shown, email: masks.email(existing.email), started_at: existing.started_at, already_pending: true };
+    return { device_id: target.device_id, profile: shown, email: masks.emailOf(existing.email, existing.profile), started_at: existing.started_at, already_pending: true };
   }
   const startedAt = Math.max(opts.now, (existing?.started_at ?? 0) + 1);
   await ctx.db.patch(target._id, {

@@ -721,9 +721,8 @@ export const listPool = query({
       }
       return names.get(key)!;
     };
-    const [namer, masks] = [namerFor(ctx, userId), await poolMasks(ctx, userId)];
+    const masks = await poolMasks(ctx, userId);
     const rowFor = async (share: Share, memberIds: Set<string>) => {
-      const sharer = await ctx.db.get(share.user_id);
       const login = masks.shareLabel(share._id) ?? share.email; // a hider's own address is named by them, not shown
       const holder = holderProfile(await holderDevice(ctx, share), share.email);
       const copies = await ctx.db.query("account_pool_copies").withIndex("by_share", (q: any) => q.eq("share_id", share._id)).collect();
@@ -752,7 +751,7 @@ export const listPool = query({
         // Personal rows: the machines it is narrowed to, or null for all of them.
         device_ids: share.device_ids ?? null,
         holder_device_id: share.holder_device_id,
-        profile_name: holder?.name ? (await loginFor(namer, holder.name, sharer)) === holder.name ? holder.name : login : null,
+        profile_name: holder?.name ? masks.profileLabel(String(share._id)) ?? holder.name : null, // a profile is named for a login the reader may not read, so it reads as its label
         tier: holder?.tier ?? null,
         subscription: holder?.subscription ?? null,
         usage: holder?.usage ?? null,
