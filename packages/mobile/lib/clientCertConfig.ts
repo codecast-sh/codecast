@@ -132,8 +132,14 @@ export const BOOT_CLIENT_CERT: { armed: boolean; info: CertInfo | null } = armBo
 function armBootServer(): { armed: boolean; info: CertInfo | null } {
   try {
     const origin = BOOT_SERVER.custom ? originOf(BOOT_SERVER.convexUrl) : null;
-    const native = origin?.startsWith('https://') ? certNative() : null;
-    if (!origin || !native) return { armed: false, info: null };
+    const secure = !!origin?.startsWith('https://');
+    const native = certNative();
+    // The process outlives a reload of the JS, so a launch that arms nothing
+    // says so, or the server before it keeps its identity.
+    if (!origin || !secure || !native) {
+      try { native?.arm('', null); } catch {}
+      return { armed: false, info: null };
+    }
     const key = certKeyFor(BOOT_SERVER.convexUrl);
     const found = native.arm(origin, key);
     return { armed: found.fetch && found.socket, info: key ? native.describe(key) : null };

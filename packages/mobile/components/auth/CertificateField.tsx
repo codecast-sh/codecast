@@ -95,7 +95,7 @@ export function CertificateField({ draft, onChange, disabled }: { draft: CertDra
   if (picked) {
     return (
       <View style={styles.wrap}>
-        <Text style={styles.label}>Certificate</Text>
+        <Text style={styles.label} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>Certificate</Text>
         <Text style={styles.name} numberOfLines={2}>{picked.name}</Text>
         <TextInput
           style={styles.input}
@@ -141,7 +141,7 @@ export function CertificateField({ draft, onChange, disabled }: { draft: CertDra
 
   return (
     <View style={styles.wrap}>
-      <Text style={styles.label}>Certificate</Text>
+      <Text style={styles.label} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>Certificate</Text>
       <View style={styles.row}>
         <View style={styles.text} accessible accessibilityLabel={`Certificate ${info.subject}, ${expiry.expired ? 'expired' : expiry.text}`}>
           <Text style={styles.name} numberOfLines={2}>{info.subject}</Text>

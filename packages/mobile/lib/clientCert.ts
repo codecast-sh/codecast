@@ -56,13 +56,14 @@ export function certChangeOf(draft: CertDraft): CertChange {
 // --- import ------------------------------------------------------------------
 
 /** The reasons an import is refused (the native module's error codes). */
-export type ImportFailure = 'wrong_passphrase' | 'not_p12' | 'no_key' | 'no_cert' | 'unreadable' | 'unavailable';
+export type ImportFailure = 'wrong_passphrase' | 'not_p12' | 'no_key' | 'no_cert' | 'unsupported' | 'unreadable' | 'unavailable';
 
 const IMPORT_FAILURES: Record<string, ImportFailure> = {
   ERR_WRONG_PASSPHRASE: 'wrong_passphrase',
   ERR_NOT_P12: 'not_p12',
   ERR_NO_KEY: 'no_key',
   ERR_NO_CERT: 'no_cert',
+  ERR_UNSUPPORTED_P12: 'unsupported',
   ERR_UNREADABLE: 'unreadable',
 };
 
@@ -78,6 +79,7 @@ const IMPORT_REFUSALS: Record<ImportFailure, string> = {
   not_p12: 'That file is not a .p12 certificate',
   no_key: 'That file has no private key',
   no_cert: 'That file has no certificate',
+  unsupported: "iOS can't read that file's encryption. Export it again in the legacy format",
   unreadable: "Couldn't read that file",
   unavailable: "Couldn't import that certificate",
 };

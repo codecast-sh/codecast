@@ -36,6 +36,7 @@ describe('import refusals', () => {
     expect(importRefusal(importFailureOf({ code: 'ERR_NOT_P12' }))).toBe('That file is not a .p12 certificate');
     expect(importRefusal(importFailureOf({ code: 'ERR_NO_KEY' }))).toBe('That file has no private key');
     expect(importRefusal(importFailureOf({ code: 'ERR_NO_CERT' }))).toBe('That file has no certificate');
+    expect(importRefusal(importFailureOf({ code: 'ERR_UNSUPPORTED_P12' }))).toBe("iOS can't read that file's encryption. Export it again in the legacy format");
     expect(importRefusal(importFailureOf({ code: 'ERR_UNREADABLE' }))).toBe("Couldn't read that file");
   });
 
