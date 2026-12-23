@@ -21,6 +21,7 @@ function ResourcesView() {
         ready={data.ready}
         now={data.now}
         plans={plans}
+        plansPending={data.plansPending}
         runs={data.runs}
         actions={actions}
         openOffload={offload}

@@ -138,7 +138,7 @@ export function useOffloadReview({ plan: livePlan, sessions, initialSelected, in
   });
   const leaving = sumOf(going);
   const poolShare = canMove.reduce((n, c) => n + loadShareOf(c, plan.sourceSample), 0);
-  const achieved = poolShare > 0 ? round5(going.reduce((n, c) => n + loadShareOf(c, plan.sourceSample), 0) / poolShare * 100) : 0;
+  const achieved = poolShare > 0 ? round5(going.reduce((n, c) => n + loadShareOf(c, plan.sourceSample), 0) / poolShare * 100) : canMove.length ? round5(going.length / canMove.length * 100) : 0;
   const source = loadShift(plan.sourceSample, leaving, -1);
   const receiving = plan.destinations
     .map((d) => ({ d, cs: going.filter((c) => destOf(c) === d.deviceId) }))

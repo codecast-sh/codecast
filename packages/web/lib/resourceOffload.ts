@@ -211,7 +211,8 @@ export function sliceForPercent(candidates: OffloadCandidate[], sample: Resource
 
 export function sliceWeighted(weights: { c: Pick<OffloadCandidate, "sessionId" | "disruption">; share: number }[], percent: number) {
   const EPS = 1e-9;
-  const raw = weights.filter(r => r.share > 0);
+  const measured = weights.filter(r => r.share > 0);
+  const raw = measured.length ? measured : weights.map(({ c }) => ({ c, share: 1 }));
   const total = raw.reduce((n, r) => n + r.share, 0);
   const target = Math.max(0, Math.min(100, percent)) / 100;
   if (total === 0 || target === 0) return { ids: [], share: 0 };

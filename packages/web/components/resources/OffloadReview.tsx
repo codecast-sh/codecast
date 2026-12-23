@@ -290,7 +290,7 @@ export type OffloadReviewProps = {
 export function OffloadReview({ plan: livePlan, sessions, sourceName, now, initialSelected, initialPercent, actions, actionsDisabledReason, onClose, onStarted }: OffloadReviewProps) {
   const {
     plan, byId, titleOf, reachable, mode, setMode, canMove, going, destOf, rehearsalOf, bringOf,
-    dialValue, setDial, leaving, source, receiving, hostsUsed, sumOf, midTurn,
+    dialValue, setDial, leaving, poolShare, source, receiving, hostsUsed, sumOf, midTurn,
     allChecked, setAll, check, setBring, pinDestination, shownHost, busy, stayGroups, stayCount, stopping, stoppingOutside,
     wait, setWait, moveBlocked, start, setBackground, picked,
   } = useOffloadReview({ plan: livePlan, sessions, initialSelected, initialPercent, actions, actionsDisabledReason });
@@ -332,7 +332,7 @@ export function OffloadReview({ plan: livePlan, sessions, sourceName, now, initi
           <LoadBar label="Memory" before={source.before.memory} after={going.length ? source.after.memory : undefined} />
         </div>
 
-        <LoadDial value={dialValue} count={going.length} freed={leaving} onChange={setDial} />
+        {canMove.length > 0 && <LoadDial value={dialValue} byCount={!poolShare} count={going.length} freed={leaving} onChange={setDial} />}
 
         {plan.destinations.length === 0 ? (
           <div className="rounded-xl bg-sol-bg-alt px-4 py-3 text-[12px] text-sol-text-secondary">

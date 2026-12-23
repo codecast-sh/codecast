@@ -496,6 +496,12 @@ export default function MigratePanel({ sourceId, sampledCandidates, initialPerce
     return devices.filter((d) => ids.has(d.device_id));
   }, [candidates, devices]);
 
+  if (sourceId && loaded && !usableRemotes.length) {
+    return <SettingsPanel><SettingsCallout>
+      No cloud host available. <Link href="/settings/devices" className="text-sol-cyan hover:underline">Manage devices</Link>
+    </SettingsCallout></SettingsPanel>;
+  }
+
   return (
     <SettingsPanel>
       {sourceId && <LoadDial value={dial ?? (pool ? Math.round(20 * selectedShare / pool) * 5 : 0)}
@@ -511,8 +517,6 @@ export default function MigratePanel({ sourceId, sampledCandidates, initialPerce
       >
         {!loaded ? (
           <div className="text-xs text-sol-text-muted">Loading your machines…</div>
-        ) : sourceId && usableRemotes.length === 0 ? (
-          <SettingsCallout>No cloud host available</SettingsCallout>
         ) : sourceId ? (
           <SelectBox aria-label="Cloud host" value={targetId ?? ""} onChange={e => setTargetId(e.target.value)}>
             <option value="" disabled>Choose a cloud host</option>

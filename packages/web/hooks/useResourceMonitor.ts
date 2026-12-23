@@ -133,7 +133,7 @@ const RUN_WINDOW_MS = 2 * 3600_000;
 const titleSig = (s: InboxSession) => [
   s.session_id, s.title, s.owner_device_id, s.updated_at, s.status, s.inbox_killed_at, s.inbox_closed_at,
   s.inbox_dismissed_at, s.is_subagent, s.parent_conversation_id, s.workflow_run_id, s.migration_batch_id,
-  s.cloud_placement, s.has_pending, s.agent_type, s.project_path, s.worktree_name, s.worktree_branch, s.inbox_stashed_at, s.short_id,
+  s.cloud_placement, s.has_pending, s.agent_type, s.project_path, s.worktree_name, s.worktree_branch, s.inbox_stashed_at,
 ].join("|");
 const isPinnedRow = (r: any) => !!r.inbox_pinned_at;
 const rowIdSig = (r: any) => r._id;
@@ -145,8 +145,8 @@ export function useResourceMonitor() {
   useSyncDevices();
   const devices = useInboxStore((s) => s.machineRoster) as Device[];
   const loaded = devices.length > 0;
-  const { sessions: managed, ready: managedReady } = useManagedSessions();
-  const { candidates } = useMigrationCandidates();
+  const { sessions: managed, ready: managedReady, error: managedError } = useManagedSessions();
+  const { candidates, error: candidatesError } = useMigrationCandidates();
   const { batches } = useMigrationBatches();
   const { rehearsals } = useMoveRehearsals();
   const pinnedIds = useCollectionRows<any>("sessions", { where: isPinnedRow, sig: rowIdSig });
@@ -214,6 +214,7 @@ export function useResourceMonitor() {
     }
     return loads;
   };
-  return { machines, sessions, plans, runs, sampledCandidates, loadByConversation, batches: batches ?? [], rehearsals: rehearsals ?? [], now, ready: loaded || rows.length > 0 };
+  const plansPending = !managedError && !candidatesError && (!managedReady || !candidates);
+  return { machines, sessions, plansPending, plans, runs, sampledCandidates, loadByConversation, batches: batches ?? [], rehearsals: rehearsals ?? [], now, ready: loaded || rows.length > 0 };
 }
 
