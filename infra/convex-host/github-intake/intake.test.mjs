@@ -351,21 +351,48 @@ test("secret rotated, the backend still on the old one: accepted deliveries wait
 test("a set-aside delivery that would replace newer state stays set aside; the rest are sent late", async () => {
   backend.secret = "old";
   const first = await start();
-  const send = (port, id, event, action) => deliver(port, id, { event, body: JSON.stringify({ action, id }) });
+  const send = (port, id, event, action, extra) => deliver(port, id, { event, body: JSON.stringify({ action, id, ...extra }) });
   await send(first.port, "in-progress", "check_run", "created");
   await send(first.port, "moved", "pull_request", "synchronize");
+  await send(first.port, "closed", "pull_request", "closed", { pull_request: { merged: false } });
+  await send(first.port, "merged", "pull_request", "closed", { pull_request: { merged: true } });
   await send(first.port, "opened", "pull_request", "opened");
   await send(first.port, "pushed", "push");
-  await until(async () => (await files("failed")).length === 4, "they are set aside");
+  await until(async () => (await files("failed")).length === 6, "they are set aside");
   await first.stop();
   backend.secret = SECRET;
   await backend.store([{ delivery_id: "completed", body: "{}", signature: sign("{}") }]);
   const second = await start();
-  await until(() => backend.stored.has("opened") && backend.stored.has("pushed"), "the safe ones arrive");
+  await until(() => ["merged", "opened", "pushed"].every((id) => backend.stored.has(id)), "the safe ones arrive");
   await second.requeueFailed();
   await until(async () => (await files("queue")).length === 0, "the queue is clear");
-  assert.deepEqual(backend.order, ["completed", "opened", "pushed"]);
-  assert.equal((await files("failed")).length, 2);
+  assert.deepEqual(backend.order, ["completed", "merged", "opened", "pushed"]);
+  assert.equal((await files("failed")).length, 3);
+});
+
+test("set-aside deliveries count toward the disk limit, after a restart too", async () => {
+  backend.secret = "old";
+  const send = (port, id) => deliver(port, id, { body: "x".repeat(8000) });
+  const size = async () => (await Promise.all((await files("failed")).map((name) => fs.stat(path.join(dir, "failed", name))))).reduce((sum, f) => sum + f.size, 0);
+  const first = await start({ maxSpoolBytes: 50_000 });
+  let taken = 0;
+  for (const id of range(20)) if ((await send(first.port, id)).status === 200) taken++;
+  assert.ok(taken >= 6 && taken <= 7, `${taken} taken`);
+  await until(async () => (await files("failed")).length === taken, "they are set aside");
+  assert.equal(first.status().spool_bytes, await size());
+  await first.stop();
+  const second = await start({ maxSpoolBytes: 50_000 });
+  assert.equal(second.status().spool_bytes, await size());
+  assert.equal((await send(second.port, "more")).status, 0);
+  // A retry moves a file and adds nothing; once it is sent, the room is back.
+  await second.stop();
+  for (const name of await files("failed")) await fs.rm(path.join(dir, "failed", name));
+  const third = await start({ maxSpoolBytes: 50_000 });
+  assert.equal((await deliver(third.port, "push", { event: "push" })).status, 200);
+  await until(async () => (await files("failed")).length === 1, "it is set aside");
+  backend.secret = SECRET;
+  await third.requeueFailed();
+  await until(() => backend.stored.has("push") && third.status().spool_bytes === 0, "it is sent and no longer counted");
 });
 
 test("the kinds sent late are the ones the redelivery script sends", async () => {

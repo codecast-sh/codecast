@@ -23,7 +23,7 @@ const DEFAULTS = {
   batchBytes: 2 * 1024 * 1024,
   // Bigger than this goes to the webhook route. GitHub sends up to 25 MB.
   maxBody: 4 * 1024 * 1024,
-  // The disk is Postgres's too, so the backlog is bounded (about 9 hours at 20 a second).
+  // The disk is Postgres's too, so what is kept, failed/ included, is bounded (about 9 hours at 20 a second).
   maxSpoolBytes: 10 * 1024 ** 3,
   // Caddy gives this service 3 s; a disk slower than this is treated as broken.
   writeTimeoutMs: 2_000,
@@ -42,7 +42,9 @@ const laneOf = (event) => (/^(check_|workflow_|status$|deployment)/.test(event) 
 
 // Set-aside deliveries go in behind whatever came since, so only these kinds
 // are tried again: a late check or synchronize would replace newer state. The
-// rest stay in failed/. The same list as SAFE_LATE in githubMissedDeliveries.ts.
+// rest stay in failed/. The same list as SAFE_LATE in githubMissedDeliveries.ts,
+// but nobody watches this retry, so it holds back a close without a merge too:
+// the pull request may have been reopened since. A merge is final.
 export const SAFE_LATE = new Set([
   "push",
   "pull_request.opened",
@@ -54,7 +56,13 @@ export const SAFE_LATE = new Set([
 ]);
 function safeLate({ event_type, body }) {
   if (SAFE_LATE.has(event_type)) return true;
-  try { return SAFE_LATE.has(`${event_type}.${JSON.parse(body).action}`); } catch { return false; }
+  try {
+    const { action, pull_request } = JSON.parse(body);
+    const kind = `${event_type}.${action}`;
+    return SAFE_LATE.has(kind) && (kind !== "pull_request.closed" || pull_request?.merged === true);
+  } catch {
+    return false;
+  }
 }
 
 const FUNCTION = "githubIntake:storeDeliveries";
@@ -86,9 +94,10 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
     return { name, queue: [], limit: cfg.batchCount, tries: 0, stalled: false, wake: () => {}, interrupt: () => {} };
   }
 
+  const bytesOf = (name) => Number(name.split("-")[3]) || 0;
+
   function enqueue(name) {
-    const [lane, , , size] = name.split("-");
-    spoolBytes += Number(size);
+    const [lane] = name.split("-");
     lanes[lane].queue.push(name);
     lanes[lane].wake();
   }
@@ -123,14 +132,14 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
   // again; the backend drops it by its id.
   async function forget(name) {
     await fs.rm(path.join(queueDir, name), { force: true });
-    spoolBytes -= Number(name.split("-")[3]);
+    spoolBytes -= bytesOf(name);
   }
 
+  // Still on the disk, so still counted.
   async function setAside(name, why) {
     log(`set aside ${name}: ${why}`);
     stats.failed++;
     await fs.rename(path.join(queueDir, name), path.join(failedDir, name));
-    spoolBytes -= Number(name.split("-")[3]);
   }
 
   async function requeueFailed() {
@@ -177,7 +186,7 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
     let timer;
     const late = new Promise((done) => { timer = setTimeout(done, cfg.writeTimeoutMs, "disk too slow"); });
     // A write that lands after its deadline is still sent; the backend drops the second copy.
-    const written = writeDelivery({ id, event, signature, body }).then((name) => { enqueue(name); return null; });
+    const written = writeDelivery({ id, event, signature, body }).then((name) => { spoolBytes += bytesOf(name); enqueue(name); return null; });
     written.catch(() => {}); // The race below reports a failure; one after the deadline has nobody left to tell.
     return Promise.race([written, late]).finally(() => clearTimeout(timer));
   }
@@ -351,8 +360,12 @@ export async function createIntake({ dir, secret, backend, log = console.log, ..
   for (const name of (await fs.readdir(queueDir)).sort()) {
     // Never finished, so never answered.
     if (name.endsWith(".tmp")) await fs.rm(path.join(queueDir, name));
-    else enqueue(name);
+    else {
+      spoolBytes += bytesOf(name);
+      enqueue(name);
+    }
   }
+  for (const name of await fs.readdir(failedDir)) spoolBytes += bytesOf(name);
   // Then what was set aside: a restart is how a corrected secret arrives.
   await requeueFailed();
   // A lane that throws takes the process down: docker restarts it from the disk, and Caddy covers the gap.
