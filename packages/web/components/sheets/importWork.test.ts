@@ -46,6 +46,20 @@ describe("a shared formula copied down a sheet", () => {
     expect(many).toBeLessThan(once + 400);
   });
 
+  test("many different masters are not all held read: past 250,000 characters the ones held are let go", async () => {
+    // 80 masters of 4,000 characters, then a copy of each, twice over: all 80 held read would answer the second round without reading.
+    const n = 80;
+    const text = (i: number) => `${"B1+".repeat(1_333)}C${i + 1}`;
+    const round = (k: number, cell: (i: number) => string) => Array.from({ length: n }, (_, i) => `<row r="${k * n + i + 1}"><c r="A${k * n + i + 1}">${cell(i)}</c></row>`).join("");
+    const copy = (i: number) => `<f t="shared" si="${i}"/>`;
+    const bytes = workbookOf([{ name: "S", xml: `<sheetData>${round(0, (i) => `<f t="shared" ref="A1:A9" si="${i}">${text(i)}</f>`)}${round(1, copy)}${round(2, copy)}</sheetData>` }]);
+    const [table] = await readXlsx(bytes);
+    expect(table.grid[2 * n][0]).toBe(`=${`B${2 * n + 1}+`.repeat(1_333)}C${2 * n + 1}`);
+    expect(table.grid[3 * n - 1][0]).toBe(`=${`B${2 * n + 1}+`.repeat(1_333)}C${3 * n}`);
+    // About 2,666 cuts read one master: once each is 213,000, and both rounds read again are twice that.
+    expect(await cuts(bytes)).toBeGreaterThan(300_000);
+  });
+
   test("a copy that does not fit in the workbook's text is refused, as the one before it was not", async () => {
     // 10,000 characters a copy, against a budget of 100 million.
     const long = "B1+".repeat(3_333) + "B1";
@@ -121,17 +135,21 @@ describe("one dropdown over many ranges", () => {
     return book(`<dataValidations><dataValidation type="list" sqref="${sqref}"><formula1>"${list}"</formula1></dataValidation></dataValidations>`);
   };
 
-  test("stops at 1,000,000 placed options, one range either side of the count", async () => {
-    expect((await readXlsx(lists(1_000, 1_000)))[0].lists).toHaveLength(1_000);
-    const e = await readXlsx(lists(1_001, 1_000)).then(() => null, (err: unknown) => err);
+  test("stops at 4,000,000 placed options, one range either side of the count", async () => {
+    expect((await readXlsx(lists(4_000, 1_000)))[0].lists).toHaveLength(4_000);
+    const e = await readXlsx(lists(4_001, 1_000)).then(() => null, (err: unknown) => err);
     expect(e).toBeInstanceOf(SheetFileError);
     expect((e as SheetFileError).code).toBe("too-large");
     expect((e as SheetFileError).message).toContain("dropdown options");
   });
 
+  test("30 choices on each of 34,000 rows are a file people have", async () => {
+    expect((await readXlsx(lists(34_000, 30)))[0].lists).toHaveLength(34_000);
+  });
+
   test("across the workbook, the ranges of every dropdown count", async () => {
     const two = workbookOf([
-      { name: "S", xml: `<sheetData>${one}</sheetData><dataValidations><dataValidation type="list" sqref="${Array.from({ length: 600 }, (_, i) => `A${i + 1}`).join(" ")}"><formula1>"${Array.from({ length: 1_000 }, (_, i) => `v${i}`).join(",")}"</formula1></dataValidation></dataValidations>` },
+      { name: "S", xml: `<sheetData>${one}</sheetData><dataValidations><dataValidation type="list" sqref="${Array.from({ length: 3_600 }, (_, i) => `A${i + 1}`).join(" ")}"><formula1>"${Array.from({ length: 1_000 }, (_, i) => `v${i}`).join(",")}"</formula1></dataValidation></dataValidations>` },
       { name: "T", xml: `<sheetData>${one}</sheetData><dataValidations><dataValidation type="list" sqref="${Array.from({ length: 401 }, (_, i) => `A${i + 1}`).join(" ")}"><formula1>"${Array.from({ length: 1_000 }, (_, i) => `v${i}`).join(",")}"</formula1></dataValidation></dataValidations>` },
     ]);
     const e = await readXlsx(two).then(() => null, (err: unknown) => err);

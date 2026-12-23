@@ -117,6 +117,8 @@ const NAME_MAX = 255;
 const FORMULA_MAX = 8_192;
 /** The longest copy of a shared formula that is kept without spending: a large sheet of ordinary formulas has a million of them, and is no reason to refuse it. */
 const SHARED_COPY_FREE = 512;
+/** How much shared formula text is held read at once. A read formula weighs a hundred times its text, and a file can list 100,000 different ones. */
+const SHARED_HELD = 250_000;
 const formulaText = (raw: string, room: TextRoom) => (raw.length > FORMULA_MAX ? unescapeWhole(raw, room) : unescape(raw));
 const ATTR_RE = new Map<string, RegExp>();
 /** An attribute's value in a tag's text (which starts with a space). The expressions are kept: a sheet reads this once per cell. */
@@ -131,7 +133,7 @@ export const attr = (tag: string, name: string) => {
  * 32,767 characters. A count past one of these is refused with the import's own error, never cut short,
  * because a list cut short would give a cell another cell's string or format.
  */
-export const LIMIT = { sharedStrings: 1_000_000, formats: 65_490, sheets: 1_000, items: 100_000, options: 1_000_000, arrays: 10_000, styledCells: 2_000_000, gridSlots: 10_000_000, cellText: 32_767, textRuns: 100_000, importText: 100_000_000 } as const;
+export const LIMIT = { sharedStrings: 1_000_000, formats: 65_490, sheets: 1_000, items: 100_000, options: 1_000_000, placedOptions: 4_000_000, arrays: 10_000, styledCells: 2_000_000, gridSlots: 10_000_000, cellText: 32_767, textRuns: 100_000, importText: 100_000_000 } as const;
 
 const tooMany = (what: string) => new SheetFileError(`This workbook has more ${what} than a sheet can hold`, "too-large");
 
@@ -632,6 +634,8 @@ async function readWorkbook(bytes: Uint8Array, room: TextRoom): Promise<Imported
     const arrays: Rect[] = [];
     /** Shared formulas: Excel writes the first of a run in full and the rest by its id; each copy shifts from the first. */
     const sharedF = new Map<string, { text: string; col: number; row: number; shift?: (dCol: number, dRow: number) => string }>();
+    /** The characters of the shared formulas held read. Past SHARED_HELD they are let go, and one is read again when a later copy asks. */
+    let held = 0;
     for (const { row, col, tag, body } of cellsOf(xml, () => { throw tooMany("columns"); })) {
       if (row > MAX_ROWS) continue;
       const type = attr(tag, "t");
@@ -659,7 +663,14 @@ async function readWorkbook(bytes: Uint8Array, room: TextRoom): Promise<Imported
         }
         else if (first) {
           // The first copy reads the formula, and every later one moves it: 49,000 copies of a long formula are not 49,000 readings of it.
-          first.shift ??= shiftFormulaBy(`=${first.text}`);
+          if (!first.shift) {
+            held += first.text.length;
+            if (held > SHARED_HELD) {
+              for (const f of sharedF.values()) f.shift = undefined;
+              held = first.text.length;
+            }
+            first.shift = shiftFormulaBy(`=${first.text}`);
+          }
           formula = first.shift(col - first.col, row - first.row).slice(1);
           // A copy is text the file never wrote, so a long one spends from the workbook's text: 49,000 copies of a formula just under the longest Excel writes are not free.
           if (formula.length > SHARED_COPY_FREE) spend(formula, room);
@@ -720,7 +731,7 @@ async function readWorkbook(bytes: Uint8Array, room: TextRoom): Promise<Imported
         const rect = parseRectA1(part[0]);
         if (!rect) continue;
         if (lists.length >= LIMIT.items) throw tooMany("dropdowns");
-        if ((placed += values.length) > LIMIT.options) throw tooMany("dropdown options");
+        if ((placed += values.length) > LIMIT.placedOptions) throw tooMany("dropdown options");
         lists.push({ rect, values, strict });
       }
     }
