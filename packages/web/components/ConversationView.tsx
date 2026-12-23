@@ -192,7 +192,7 @@ import { useSessionRestart, ghostRestartContextFor } from "../hooks/useSessionRe
 import { devRenderCount, devCountElements } from "../lib/devRenderCount";
 import { MessageInput } from "./MessageInput";
 import { PlanBlock } from "./conversation/blocks/planBlock";
-import { CastBrowserRowContext, ChatWakeContext, HostedAskingContext, HostedCardShownContext } from "../lib/conversationBlockContexts";
+import { CastBrowserRowContext, ChatWakeContext, DecisionReviewsContext, HostedAskingContext, HostedCardShownContext } from "../lib/conversationBlockContexts";
 import { UserIcon } from "./conversation/blocks/shared";
 import { agentColorMap } from "../lib/conversationBlockStyles";
 import { VaultReadyLine } from "./conversation/blocks/VaultRequestCard";
@@ -379,6 +379,7 @@ const ConversationViewInner = (
       return next;
     });
   }, []);
+  const [openReviews, setOpenReviews] = useState<ReadonlyMap<string, readonly string[]>>(() => new Map());
   const prevFeedDensityRef = useRef(feedDensity);
   if (prevFeedDensityRef.current !== feedDensity) {
     prevFeedDensityRef.current = feedDensity;
@@ -588,6 +589,7 @@ const ConversationViewInner = (
     setIsNearBottom(true);
     setDensityState((conversation?._id && DENSITY_BY_CONVERSATION.get(conversation._id)) || resolveDefaultDensity());
     setExpandedGroups(new Set());
+    setOpenReviews(new Map());
     setDiffExpanded(false);
     setShowThinking(false);
     setHighlightedMessageId(null);
@@ -2066,6 +2068,15 @@ const ConversationViewInner = (
   // pinned as it grows.
   const replyStreamKeyRef = useRef<string | null>(null);
   replyStreamKeyRef.current = replyStream?.key ?? null;
+  // An open decision review grows under its bar for as long as its reports
+  // load. While the bar is on screen that growth is below it, so the row is
+  // held; once the reader is past the bar the usual rule keeps their place.
+  const reviewBarOnScreen = (key: string | number | bigint) => {
+    const sc = containerRef.current;
+    if (!sc || openReviews.size === 0) return false;
+    const bar = virtualizer.elementsCache.get(key)?.querySelector("[data-message-decision-review][data-open]");
+    return !!bar && bar.getBoundingClientRect().bottom > sc.getBoundingClientRect().top;
+  };
   adjustScrollForResizeRule(virtualizer, (key) => {
     const hold = scrollHoldRef.current;
     const revealRow = revealRowRef.current;
@@ -2073,17 +2084,30 @@ const ConversationViewInner = (
     return (!!hold && key === hold.key && Date.now() < hold.until)
       || (!!revealRow && String(key) === revealRow.key && Date.now() < revealRow.until)
       || (replyStreamKeyRef.current !== null && String(key) === replyStreamKeyRef.current)
-      || (!!taken && String(key) === taken.key && Date.now() < taken.until);
+      || (!!taken && String(key) === taken.key && Date.now() < taken.until)
+      || reviewBarOnScreen(key);
   });
   const rowLookupRef = useRef({ timeline, getItemKey });
   rowLookupRef.current = { timeline, getItemKey };
-  const toggleReceipt = useCallback((ownerId: string) => {
+  const holdMessageRow = useCallback((ownerId: string) => {
     const { timeline: tl, getItemKey: keyOf } = rowLookupRef.current;
     const index = tl.findIndex((it) => it.type === "message" && (it.data as Message)._id === ownerId);
     if (index >= 0) scrollHoldRef.current = { key: keyOf(index), until: Date.now() + 800 };
     setUserScrolled(true);
+  }, [setUserScrolled]);
+  const toggleReceipt = useCallback((ownerId: string) => {
+    holdMessageRow(ownerId);
     toggleGroup(ownerId);
-  }, [toggleGroup, setUserScrolled]);
+  }, [toggleGroup, holdMessageRow]);
+  const toggleReview = useCallback((messageId: string, refs: readonly string[]) => {
+    holdMessageRow(messageId);
+    setOpenReviews((prev) => {
+      const next = new Map(prev);
+      if (!next.delete(messageId)) next.set(messageId, refs);
+      return next;
+    });
+  }, [holdMessageRow]);
+  const decisionReviews = useMemo(() => ({ open: openReviews, toggle: toggleReview }), [openReviews, toggleReview]);
   // A resize grip (HeightGrip) drags the bottom edge of a frame in a row: the
   // row is held while it is dragged, so its growth never shifts the rows on
   // screen, and the tail unpins, so the bottom follows the pointer instead of
@@ -4531,6 +4555,7 @@ const ConversationViewInner = (
     <BrowserSessionContext.Provider value={browserSession}>
     <RevealAncestryCtx.Provider value={revealAncestry}>
     <ChatWakeContext.Provider value={chatWakeMap}>
+    <DecisionReviewsContext.Provider value={decisionReviews}>
     <HostedAskingContext.Provider value={hostedAsking === true}>
     <HostedCardShownContext.Provider value={hostedOwnCard}>
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
@@ -5930,6 +5955,7 @@ const ConversationViewInner = (
     </ImageGalleryProvider>
     </HostedCardShownContext.Provider>
     </HostedAskingContext.Provider>
+    </DecisionReviewsContext.Provider>
     </ChatWakeContext.Provider>
     </RevealAncestryCtx.Provider>
     </BrowserSessionContext.Provider>

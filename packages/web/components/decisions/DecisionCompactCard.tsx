@@ -121,6 +121,8 @@ const SETTLED_STATE: Record<string, { label: string; className: string }> = {
   checking: { label: CHECKING_LABEL.toLowerCase(), className: "text-sol-blue" },
 };
 
+const askedOfTitle = (askedOf: string) => `Asked of ${askedOf}. Your answer counts, and they are told you answered.`;
+
 /** The compact card drawn from props: the decision, the asking session's row,
  *  the task and stack it is bound to, the clock, and the answer and jump
  *  callbacks. DecisionCompactCard feeds it from the store; a surface outside
@@ -202,6 +204,7 @@ export function DecisionCompactCardView({
   const lineGate = !!(decision.workflow_run_id || decision.station);
   const cardFacts = decision.card ? [
     { key: "asked", className: "cc-nowrap", node: asked },
+    ...(askedOf ? [{ key: "for", className: "cc-nowrap", node: <span title={askedOfTitle(askedOf)} data-decision-asked-of>for {askedOf}</span> }] : []),
     ...(!lineGate ? [{ key: "who", className: "min-w-0", node: <span className="inline-flex min-w-0 gap-1">from <AskingSessionView decision={decision} session={session} onJumpToAsk={onJumpToAsk} label={askingSessionName(session?.title || decision.session_title, taskRef) || "a session"} /></span> }] : []),
     ...(stack ? [{ key: "stack", node: <Link href={`/decisions/stacks/${stack.short_id ?? stack._id}`} className="text-sol-cyan hover:underline">{stack.title}</Link> }] : []),
     ...(decision.holder?.kind === "role" ? [{ key: "lead", className: "cc-nowrap text-sol-green", node: "with a lead" }] : []),
@@ -259,7 +262,7 @@ export function DecisionCompactCardView({
             { key: "chips", plain: true, className: "flex-wrap items-center gap-2 min-w-0", node: (
               <>
                 {!decision.blocking && <span className={`px-1.5 py-0.5 rounded border border-sol-blue/30 text-sol-blue${m ? ` ${modernPill({ tone: "blue" })}` : ""}`}>advisory</span>}
-                {askedOf && <span className={`px-1.5 py-0.5 rounded border border-sol-border text-sol-text-muted${m ? ` ${modernPill({ tone: "neutral" })}` : ""}`} title={`Asked of ${askedOf}. Your answer counts, and they are told you answered.`} data-decision-asked-of>for {askedOf}</span>}
+                {askedOf && <span className={`px-1.5 py-0.5 rounded border border-sol-border text-sol-text-muted${m ? ` ${modernPill({ tone: "neutral" })}` : ""}`} title={askedOfTitle(askedOf)} data-decision-asked-of>for {askedOf}</span>}
                 {/* The category decides who may answer, and only a real one says
                     anything: "unknown" is the absence of a proposal, so it earns no
                     chip here. The document page spells out what it means. */}
