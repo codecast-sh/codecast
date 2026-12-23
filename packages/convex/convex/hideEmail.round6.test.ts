@@ -222,7 +222,7 @@ describe("the account a session runs on", () => {
       expect(((await w.as(w.ada).query((api as any).conversations[name], { conversation_id: hid })) as any)?.cc_account).toBeUndefined();
       expect(((await w.as(w.mia).query((api as any).conversations[name], { conversation_id: hid })) as any).cc_account).toBe("work");
     }
-    expect([readsSessionAccount("a", "a", true), readsSessionAccount("b", "a", false), readsSessionAccount("b", "a", true), readsSessionAccount(null, "a", false)]).toEqual([true, true, false, false]);
+    expect([readsSessionAccount("a", "a", null), readsSessionAccount("b", "a", {}), readsSessionAccount("b", "a", { hide_email: true }), readsSessionAccount("b", "a", null), readsSessionAccount("b", "a", undefined), readsSessionAccount(null, "a", {})]).toEqual([true, true, false, false, false, false]);
   });
   test("a page of the log reads each other owner once, and its owner's own page reads none", async () => {
     const { readRangePage } = await import("./syncLog");
@@ -265,6 +265,29 @@ describe("the account a session runs on", () => {
     expect(after[0].patch).not.toHaveProperty("cc_account");
     expect(after[1].unset ?? []).not.toContain("cc_account");
     expect(((await w.as(w.ada).query((api as any).conversations.getConversation, { conversation_id: conv })) as any)?.cc_account).toBeUndefined();
+  });
+  test("a session whose person is gone reads its account to nobody else, in all four readers and in the log's default", async () => {
+    const { readRangePage, projectAction } = await import("./syncLog");
+    const { stampInboxViewerFields } = await import("./conversations");
+    const w = await hideWorld(false);
+    const conv = await session(w, w.max);
+    const team = `team:${w.team}`;
+    await w.t.run((c: any) => c.db.insert("sync_actions", { scope_key: team, position: 1, entity_type: "conversations", entity_id: String(conv), op: "upsert", ts: 1, patch: { cc_account: "work", message_count: 2 }, access_owner: String(w.max), access_key: team } as any));
+    expect(((await w.as(w.ada).query((api as any).conversations.getConversation, { conversation_id: conv })) as any).cc_account).toBe("work");
+    await w.t.run((c: any) => c.db.delete(w.max));
+    const read = (name: string) => w.as(w.ada).query((api as any).conversations[name], { conversation_id: conv });
+    for (const name of ["getConversation", "getConversationWithMeta"]) expect((await read(name) as any)?.cc_account).toBeUndefined();
+    expect((await read("getProjectInfo") as any)?.cc_account).toBeUndefined();
+    const row: any = await w.t.run(async (c: any) => {
+      const r: any = {};
+      await stampInboxViewerFields(r, await c.db.get(conv), w.ada, null, Object.assign(async (id: any) => c.db.get(id), { ctx: c }) as any);
+      return r;
+    });
+    expect(row).not.toHaveProperty("cc_account");
+    const page: any = await w.t.run((c: any) => readRangePage(c.db, team as any, 0, 10, { userId: String(w.ada), heldKeys: new Set([team]) }, { cargo: true }));
+    expect(page.actions[0].patch).toEqual({ message_count: 2 });
+    const bare = projectAction({ position: 1, entity_type: "conversations", entity_id: "x", op: "upsert", ts: 1, patch: { cc_account: "work", message_count: 2 }, access_owner: String(w.max), access_key: team }, { userId: String(w.ada), heldKeys: new Set([team]) });
+    expect(bare.patch).toEqual({ message_count: 2 });
   });
   test("the project info a resume reads names the account to the session's person, and to a teammate only while that person hides nothing", async () => {
     const w = await hideWorld(true);

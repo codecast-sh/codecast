@@ -2258,7 +2258,7 @@ export const getProjectInfo = query({
       : await recordedRepoForFolder(ctx, conv.user_id, conv.git_root ?? conv.project_path ?? null);
     // Its person reads the account as the machine stores it (a resume re-sources the token from it), anyone else who may read the session only the label they may read.
     const ccAccountForReader = conv.user_id === userId ? conv.cc_account ?? null
-      : readsSessionAccount(userId, conv.user_id, emailHidden((await ctx.db.get(conv.user_id)) as any)) ? (conv.cc_account ? (await poolMasks(ctx, userId)).account(conv.cc_account) : null) : undefined;
+      : readsSessionAccount(userId, conv.user_id, await ctx.db.get(conv.user_id)) ? (conv.cc_account ? (await poolMasks(ctx, userId)).account(conv.cc_account) : null) : undefined;
     return {
       project_path: conv.project_path ?? null,
       git_root: conv.git_root ?? repo?.git_root ?? null,
@@ -8621,7 +8621,7 @@ export async function stampInboxViewerFields(
   if (conv.codex_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { codex_profile: conv.codex_profile, codex_profile_model: conv.codex_profile_model ?? null });
   if (conv.opencode_profile && conv.user_id.toString() === viewerId.toString()) Object.assign(row, { opencode_profile: conv.opencode_profile, opencode_profile_model: conv.opencode_profile_model ?? null });
   // The Claude account a session is pinned to (its setup-token) and the Codex account its process is signed in as (null when it never recorded one, which is not the machine's current login). A profile is often named for the login's address, so only the session's own person gets them, and the others only when that person hides none (a pooled copy reads as this viewer may read it). Explicitly null so a cleared pin clears in an open tab.
-  if (readsSessionAccount(viewerId, conv.user_id, !own && (!author || emailHidden(author)))) Object.assign(row, { cc_account: conv.cc_account ? (await poolMasksOnce(getDoc, viewerId)).account(conv.cc_account) : null, codex_account: conv.codex_account ?? null });
+  if (readsSessionAccount(viewerId, conv.user_id, author)) Object.assign(row, { cc_account: conv.cc_account ? (await poolMasksOnce(getDoc, viewerId)).account(conv.cc_account) : null, codex_account: conv.codex_account ?? null });
   // A team session (the team owns it): this viewer's own triage replaces the
   // row's stamps, and the row says so.
   row.team_session = !!myOwnerRow?.team_id;
