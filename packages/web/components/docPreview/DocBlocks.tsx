@@ -64,15 +64,17 @@ function useProgress(weights: number[], start: Start, inside: Settle): number {
   const coming = useSyncExternalStore(inside.subscribe, inside.pending) > 0;
   const active = more || coming;
   // Registered from an effect, never a render: a render that is dropped leaves nothing behind, and an unmount ends it.
-  // `inside` is read as it is: the lists in the piece just drawn have begun in this flush, before this list's own effects.
+  // `inside` is read as it is: the lists in the piece just drawn have begun in this flush, before this list's own effects, and a render
+  // that ran before them says nothing is coming. This list is not let go of for that moment, or whoever waits for it would go on.
   useWatchEffect(() => {
     if (!active && inside.pending() === 0) return;
     return outside?.begin();
   }, [active, outside, inside]);
+  // A piece asked for in that moment is taken back when `coming` turns true, before its turn of the event loop.
   useWatchEffect(() => {
-    if (!more || coming || inside.pending() > 0) return;
+    if (!more || coming) return;
     return paced(weights[pieces], () => setPieces((n) => n + 1));
-  }, [pieces, weights, more, coming, inside]);
+  }, [pieces, weights, more, coming]);
   return Math.min(pieces, weights.length);
 }
 

@@ -17,6 +17,15 @@ describe("startsFor", () => {
     expect(startsFor(PIECE / 2 + 1, [PIECE])).toEqual(["zero"]);
   });
 
+  test("parts that sit side by side share the budget they are given", () => {
+    expect(startsFor(0, [300, 300, 300], 2_000)).toEqual(["whole", "whole", "whole"]);
+    expect(startsFor(0, [900, 900, 900], 2_000)).toEqual(["whole", "whole", "zero"]);
+    expect(startsFor(0, [900, 5_000, 5], 2_000)).toEqual(["whole", "first", "zero"]);
+    // Half of 700 is free after 300, so a heavy part takes the commit there, where a budget of a piece would leave it nothing.
+    expect(startsFor(300, [5_000], 700)).toEqual(["first"]);
+    expect(startsFor(300, [5_000])).toEqual(["zero"]);
+  });
+
   test("a heavy part still takes the commit when half of it is free", () => {
     expect(startsFor(PIECE / 2, [PIECE * 3])).toEqual(["first"]);
   });
