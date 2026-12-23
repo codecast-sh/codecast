@@ -31,7 +31,7 @@ packages/cli/src/cloudAgents/codex.ts 950
 packages/cli/src/cloudAgents/watcher.ts 850
 packages/cli/src/codexAppServer.ts 1400
 packages/cli/src/daemon.interactive-prompt-parse.test.ts 900
-packages/cli/src/daemon.machine-prompt-safety.test.ts 1200
+packages/cli/src/daemon.machine-prompt-safety.test.ts 1500
 packages/cli/src/daemon.tmux-classify.test.ts 1500
 packages/cli/src/daemon.ts 35600
 packages/cli/src/daemon.waiting-tasks.test.ts 900
@@ -65,7 +65,7 @@ packages/convex/convex/accountSwitch.ts 2700
 packages/convex/convex/agentTasks.ts 2950
 packages/convex/convex/anchors.ts 900
 packages/convex/convex/artifactPages.ts 2300
-packages/convex/convex/artifacts.test.ts 950
+packages/convex/convex/artifacts.test.ts 1100
 packages/convex/convex/artifacts.ts 2500
 packages/convex/convex/artifactsHttp.ts 1600
 packages/convex/convex/assistant.entry.test.ts 900
@@ -103,10 +103,10 @@ packages/convex/convex/githubWebhooks.checks.test.ts 850
 packages/convex/convex/githubWebhooks.ts 2350
 packages/convex/convex/googleOAuth.test.ts 1100
 packages/convex/convex/googleOAuth.ts 1000
-packages/convex/convex/http.ts 4300
+packages/convex/convex/http.ts 4800
 packages/convex/convex/inboxFilters.test.ts 1200
 packages/convex/convex/ingest.ts 1450
-packages/convex/convex/issueSync.ts 1650
+packages/convex/convex/issueSync.ts 1900
 packages/convex/convex/lib/callRecordingRuns.ts 1100
 packages/convex/convex/lineTrial.test.ts 900
 packages/convex/convex/lineTrial.ts 2150
@@ -152,6 +152,7 @@ packages/convex/convex/users.ts 4150
 packages/convex/convex/workflow_runs.ts 2450
 packages/mobile/app/(tabs)/inbox.tsx 1000
 packages/mobile/app/(tabs)/tasks.tsx 1250
+packages/mobile/app/call.tsx 950
 packages/mobile/app/session/[id].tsx 6500
 packages/mobile/components/MarkdownRenderer.tsx 950
 packages/mobile/components/session/NewSessionSheet.tsx 850

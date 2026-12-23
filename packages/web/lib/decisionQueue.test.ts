@@ -4,12 +4,20 @@ import {
   isStackedAsk,
   queueTier,
   sessionHasOpenQuestion,
+  queuesOwnAsk,
   sortQueue,
   type QueueItem,
 } from "./decisionQueue";
 import type { InboxSession, SessionDecisionItem } from "../store/inboxStore";
 
 const T0 = 1_700_000_000_000;
+
+it("does not resolve an agent owner for a session with no open question", () => {
+  const row = { _id: "quiet", owners_model: true, agent_type: "claude_code", agent_status: "idle",
+    get org_role_id() { throw new Error("quiet sessions need no owner allocation"); },
+  } as unknown as InboxSession;
+  expect(queuesOwnAsk(row, undefined)).toBe(false);
+});
 
 function session(over: Partial<InboxSession> = {}): InboxSession {
   return { _id: "s1", agent_status: "idle", updated_at: Date.now(), last_heartbeat: Date.now(), ...(over as any) } as InboxSession;

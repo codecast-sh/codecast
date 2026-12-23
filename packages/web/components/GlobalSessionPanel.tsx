@@ -60,6 +60,7 @@ import { DormantClaimRow } from "./inbox/DormantWakeRows";
 import { ActivityUnderLine, type RowActivity } from "./inbox/ActivityLine";
 import { movedWeight as movedWeightOf } from "../lib/railActivity";
 import { useRailDormantSplit } from "../hooks/useRailDormantSplit";
+import { sessionTriggerRows } from "./inbox/dormantWake";
 import { WAKE_BADGE, RUNNING_BADGE_TONE } from "../lib/triggerBadges";
 import { schedAccent, type SchedAccent } from "../lib/triggerAccent";
 // Who is speaking on each row (docs/architecture/session-characters.md S3).
@@ -1732,7 +1733,8 @@ function SessionListPanelImpl({
     s => s.buckets,
     s => s.bucketAssignments,
     s => inboxFoldsOf(s),
-    s => s.currentSessionId,
+    // Keep the source distinct so removing the prop refreshes the store snapshot.
+    s => activeSessionId != null ? false : s.currentSessionId,
     s => s.pendingSessionCreates,
     s => s.newSessionHolds,
     s => s.showFavorites,
@@ -2200,20 +2202,7 @@ function SessionListPanelImpl({
   // (attribution, not routing), plus, for a run card, the schedule that
   // spawned it. Keyed off partition.rows so bars share the unread state.
   const scheduleBarRowsFor = useCallback((sess: InboxSession): TriggerRow[] => {
-    const rows = schedulePartitionRef.current.rows;
-    const out: TriggerRow[] = [];
-    for (const r of rows) {
-      // Loop rows attach like inject triggers — they name this card's
-      // standing intent.
-      if (
-        r.task.originating_conversation_id === sess._id ||
-        r.task.created_by_conversation_id === sess._id ||
-        (!!sess.agent_task_id && r.task._id === sess.agent_task_id)
-      ) {
-        out.push(r);
-      }
-    }
-    return out;
+    return sessionTriggerRows(schedulePartitionRef.current.rows, sess);
   }, []);
   // Snoozed rows sleep in Sleeping, after its own rows: their line says until when. A row snoozed with
   // its card rides that card (placeInboxRows nests it in subsByParent), drawn as the subagent rows setting says.

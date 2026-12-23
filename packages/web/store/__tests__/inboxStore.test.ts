@@ -7,6 +7,7 @@ import { ingestPlanDetail } from "../../hooks/useSyncPlans";
 import { placeSections } from "./placeTestHarness";
 import { hiddenBucketTree } from "../hiddenBucketTree";
 import { DispatchNotWiredError } from "../mutativeMiddleware";
+import { defaultSessionMachineId } from "../../lib/sessionMachines";
 import { declareViewNav } from "../viewNav";
 
 // Test seeds that place the user ON a conversation via raw setState must
@@ -3026,6 +3027,24 @@ describe("inboxStore.beginOptimisticSession", () => {
       { device_id: "cloud-linux", is_remote: true, online: false, last_seen: 1, platform: "linux", local_project_roots: ["/home/ubuntu/work/repo"] },
     ];
 
+    it("the saved offline Mac reaches session creation without a cloud or worktree override", async () => {
+      const roster = rosterWithHost.map((d) => d.device_id === "laptop"
+        ? { ...d, online: false, reserved_for: "Owner's own work" }
+        : { ...d, online: true });
+      const ui = { default_device: "laptop" };
+      const target = defaultSessionMachineId(roster, { defaultDevice: ui.default_device });
+      useInboxStore.setState({
+        sessions: { stub1: stubOn(target) }, machineRoster: roster,
+        clientState: { ui } as any, isolatedWorktreeMode: false, cloudSessionMode: false,
+      });
+      const { calls, done } = captureCreate(() => { useInboxStore.getState().createSessionFromStub("stub1"); });
+      await done;
+      expect(calls[0]).toMatchObject({ target_device_id: "laptop", project_path: "/Users/me/repo" });
+      expect(calls[0].cloud_device_id).toBeUndefined();
+      expect(calls[0].cloud_workspace).toBeUndefined();
+      expect(calls[0].isolated).toBeUndefined();
+    });
+
     it("createSessionFromStub parks on the stamped cloud host for a laptop folder (flag off)", async () => {
       useInboxStore.setState({
         sessions: { stub1: stubOn("cloud-linux") },
@@ -3039,7 +3058,7 @@ describe("inboxStore.beginOptimisticSession", () => {
       expect(calls[0].isolated).toBeUndefined();
     });
 
-    it("createSessionFromStub sends cloud_workspace 'isolated' by default on a cloud host and no isolated flag (ct-49428)", async () => {
+    it("createSessionFromStub sends cloud_workspace 'isolated' when explicitly picked on a cloud host and no isolated flag (ct-49428)", async () => {
       useInboxStore.setState({
         sessions: { stub1: stubOn("cloud-linux") },
         isolatedWorktreeMode: true,
@@ -3111,19 +3130,27 @@ describe("inboxStore.beginOptimisticSession", () => {
       expect(calls[0].cloud_device_id).toBeUndefined();
     });
 
-    it("setCloudSessionMode resets cloudSharedCheckout either way and leaves isolatedWorktreeMode untouched (ct-49428)", () => {
-      useInboxStore.setState({ isolatedWorktreeMode: true, cloudSessionMode: false, cloudSharedCheckout: false });
+    it("entering cloud mode defaults to the existing checkout and repeated mirrors preserve a hand pick", async () => {
+      expect(useInboxStore.getInitialState().cloudSharedCheckout).toBe(true);
+      expect(useInboxStore.getInitialState().isolatedWorktreeMode).toBe(false);
+      useInboxStore.setState({
+        sessions: { stub1: stubOn("cloud-linux") }, machineRoster: rosterWithHost,
+        isolatedWorktreeMode: false, cloudSessionMode: false, cloudSharedCheckout: false,
+      });
       useInboxStore.getState().setCloudSessionMode(true);
-      expect(useInboxStore.getState().cloudSharedCheckout).toBe(false);
-      useInboxStore.getState().setCloudSharedCheckout(true);
       expect(useInboxStore.getState().cloudSharedCheckout).toBe(true);
-      expect(useInboxStore.getState().isolatedWorktreeMode).toBe(true);
-      useInboxStore.getState().setCloudSessionMode(false);
-      expect(useInboxStore.getState().cloudSharedCheckout).toBe(false);
-      expect(useInboxStore.getState().isolatedWorktreeMode).toBe(true);
-      useInboxStore.getState().setCloudSharedCheckout(true);
+      const { calls, done } = captureCreate(() => { useInboxStore.getState().createSessionFromStub("stub1"); });
+      await done;
+      expect(calls[0]).toMatchObject({ cloud_device_id: "cloud-linux", cloud_workspace: "shared" });
+      expect(calls[0].isolated).toBeUndefined();
+      useInboxStore.getState().setCloudSharedCheckout(false);
       useInboxStore.getState().setCloudSessionMode(true);
       expect(useInboxStore.getState().cloudSharedCheckout).toBe(false);
+      useInboxStore.getState().setCloudSessionMode(false);
+      expect(useInboxStore.getState().cloudSharedCheckout).toBe(true);
+      expect(useInboxStore.getState().isolatedWorktreeMode).toBe(false);
+      useInboxStore.getState().setCloudSessionMode(true);
+      expect(useInboxStore.getState().cloudSharedCheckout).toBe(true);
     });
 
     it("createSession stamps cloud_workspace on the optimistic cloud row (ct-49428)", async () => {

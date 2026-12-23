@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { BUSY_WAIT_MS, capture, castCheckVerdict, typecheck } from "./typecheck";
 
 describe("the convex typecheck before a push", () => {
-  test("takes cast check's row for convex, and runs tsc only where cast is missing", () => {
+  test("takes cast check's row for convex, and runs a native check only where cast is missing", () => {
     const rows = JSON.stringify([{ project: "web", errors: 3 }, { project: "convex", errors: 2, diagnostics: "x.ts(1,1): error" }]);
     expect(castCheckVerdict(0, rows)).toEqual({ errors: 2, diagnostics: "x.ts(1,1): error" });
     expect(castCheckVerdict(0, JSON.stringify([{ project: "convex", errors: 0 }]))).toEqual({ errors: 0, diagnostics: "" });
-    // Only a machine without cast falls back to a plain tsc.
+    // Only a machine without cast falls back to a standalone native check.
     expect(castCheckVerdict(127, rows)).toBeNull();
     // A cast with no verdict (no room, watcher died, queue full, timed out: checkOutcome.ts's exits) is red with its reason: a fresh tsc there is the
     // load that swapped offload-2.
@@ -20,6 +20,24 @@ describe("the convex typecheck before a push", () => {
       expect(r?.diagnostics).toContain(`exit ${code}: ${kind}, the convex typecheck is still queued after 600s`);
     }
     expect(castCheckVerdict(70, "")?.diagnostics).toStartWith("cast check convex gave no verdict (exit 70)");
+  });
+
+  test("a host without cast uses native Bun and never falls back to JavaScript tsc", async () => {
+    for (const code of [0, 1, 127, 124]) {
+      const calls: string[][] = [];
+      const result = await typecheck({}, async (cmd) => {
+        calls.push(cmd);
+        return cmd[0] === "cast" ? { code: 127, stdout: "" } : { code, stdout: code === 1 ? "source.ts(1,1): error TS2322: incompatible type" : "" };
+      });
+      expect(calls).toHaveLength(2);
+      expect(calls[1]!.slice(0, 9)).toEqual(["bun", "check", "--no-script", "--no-pretty", "--all", "--threads", "4", "--incremental", "-p"]);
+      expect(calls[1]!.at(-1)).toEndWith("/convex/tsconfig.json");
+      expect(result.errors).toBe(code === 0 ? 0 : 1);
+      if (code !== 0) expect(result.diagnostics).not.toBe("");
+      if (code === 1) expect(result.diagnostics).toContain("TS2322");
+      if (code === 124) expect(result.diagnostics).toContain("did not finish");
+      if (code === 127) expect(result.diagnostics).toContain("Bun 1.5.0 or newer");
+    }
   });
 
   test("a deploy takes the verdict of `cast check --elsewhere`, and refuses with no verdict anywhere", async () => {

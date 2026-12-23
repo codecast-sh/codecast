@@ -43,7 +43,6 @@ import FeatureDeepDive from "@/app/(marketing)/features/FeatureDeepDivePage";
 import AgentSetup from "@/app/(marketing)/setup/SetupPage";
 
 export { SEO_ROUTES, SITE_URL, seoFor, cardHeading, cardImagePath } from "@/lib/seoRoutes";
-export { buildHead, stripShellMeta, escapeHtml } from "@/lib/seoHead";
 export { buildBlogFeed, BLOG_FEED_PATH } from "@/lib/blogFeed";
 export { CODECAST_MONO_MARK } from "@codecast/shared/render/codecastMark";
 
