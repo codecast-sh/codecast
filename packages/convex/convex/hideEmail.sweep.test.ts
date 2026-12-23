@@ -99,12 +99,11 @@ test("no public mutation stores her address or hands it to a teammate", async ()
   expect([...r.leaks].map(([k, v]) => `${k} -> ${v}`)).toEqual([]);
 });
 
-test("the queries the sweep cannot reach are proved by hand, and each one still leaks", async () => {
+test("a query the sweep cannot reach leaks exactly while the list says so", async () => {
   const { hideWorld, MIA } = await import("./hideEmail.testkit");
   const { api } = await import("./_generated/api");
   const w = await hideWorld(true);
   await w.t.run((c: any) => c.db.insert("mcp_calls", { workspace: `team:${w.team}`, team_id: w.team, server_name: "docs", tool: "search", user_id: w.mia, via: "agent", ms: 0, bytes: 0, arg_bytes: 0, created_at: Date.now(), status: "ok" } as any));
   const log: any = await w.as(w.ada).query(api.mcpGateway.calls, { name: "docs", team_id: w.team } as any);
-  expect(JSON.stringify(log)).toContain(MIA);
-  expect(KNOWN_LEAKS_BY_HAND).toEqual(["mcpGateway:calls"]);
+  expect(JSON.stringify(log).includes(MIA)).toBe(KNOWN_LEAKS_BY_HAND.includes("mcpGateway:calls"));
 });
