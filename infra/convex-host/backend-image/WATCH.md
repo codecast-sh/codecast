@@ -5,7 +5,7 @@ Infrastructure first** (Head of Infrastructure, 2026-12-23).
 
 For whoever watches `switch.sh` change the production backend. Codecast is down
 while it works, so nothing here needs codecast: save this file on the machine you
-watch from, `readings.sh` and `settings.sh` beside it, and have a plain terminal open
+watch from, `switch.sh`, `readings.sh` and `settings.sh` beside it, and have a plain terminal open
 there before `go`.
 
 The restart turns on two settings that make Convex delete replaced document versions
@@ -44,6 +44,17 @@ write down their average. It is the usual level for the peak after the switch, a
 taken later.
 
 All of these from the watching machine, which holds the host's ssh key:
+
+First copy main's current `switch.sh` to the server. The rescue and the way back need it, and
+both refuse with an older one, which `check` and `go` would not show. This restarts nothing,
+and the two hashes must be the same:
+
+```bash
+scp switch.sh convex-prod:switch.sh
+sha256sum switch.sh; ssh convex-prod 'sha256sum switch.sh; grep -c AGAIN switch.sh'   # the count must not be 0
+```
+
+Then:
 
 ```bash
 ssh convex-prod 'systemctl show docker -p ActiveEnterTimestamp; docker inspect -f "{{.State.StartedAt}}" convex-backend-1'
@@ -96,8 +107,8 @@ imsg send <Ashot's number> "Test before the codecast restart. Did this ring? Ple
 The text goes out from Ashot's own account, so it may arrive without a sound: the
 reply has to say that it rang. Without that reply there is no `go` tonight.
 
-Stop if either start time is not the one you expect, `check` ends REFUSED or prints a DRIFT
-line, the backup check does not end BACKUP OK, no snapshot from the last day is `completed`,
+Stop if the server's `switch.sh` has another hash than yours, either start time is not the
+one you expect, `check` ends REFUSED or prints a DRIFT line, the backup check does not end BACKUP OK, no snapshot from the last day is `completed`,
 the Infra lead has not said go, the dry run says anything else, or one of those is missing.
 
 Open the watch in one terminal and leave it. It reconnects by itself:
@@ -131,11 +142,15 @@ ssh convex-prod 'sudo sed -i "/^DOCUMENT_RETENTION_RATE_LIMIT=1024$/d;/^DOCUMENT
 
 ## What the log says, and what you do
 
+This table is for the log of `go`. After a `back` or a rescue, `undo:` is expected and means
+wait, and `DONE` means the old version serves without the settings. Do not run either a second
+time while one is under way.
+
 | Line | Meaning | You |
 |---|---|---|
 | `DONE` | the backend serves with the settings on and passed every check | the readings under After DONE |
 | `REFUSED` | nothing was stopped | take the settings out, read the reason, try another night |
-| `undo:` | the start failed and the script puts the old image back, with the settings still on | `settings-only`: run the rescue below at once. New version: only at `STILL DOWN` |
+| `undo:` after `go` | the start failed and the script puts the old image back, with the settings still on | `settings-only`: run the rescue below at once. New version: only at `STILL DOWN` |
 | `UNDONE` | the old image serves again, with the faster clean-up on | watch the load, as after DONE |
 | `… left alone, but a person should look at that check` | the old image serves, one check fails | look, but do not restart |
 | `Docker has not let go of the old container` | normal: about 2 minutes in December | wait |
