@@ -662,7 +662,7 @@ export const wakeFromSlackEvent = internalMutation({
       thread: args.thread,
       slackUser: args.user,
       name: profile?.name,
-      teammate: linked ? (publicPersonName(linked) ?? String(linked._id)) : undefined,
+      teammate: linked ? (publicPersonName(linked) ?? "(no name shown)") : undefined,
       text: String(args.text),
     });
     await deliverToAnchor(ctx, anchor._id, wake);
