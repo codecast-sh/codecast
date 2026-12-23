@@ -15,6 +15,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation, canAccessTask } from "./access";
 import { canReadCall } from "./callReadAccess";
 import { chainLoader, walkOriginatorChain, type ChainHop, type ChainStop } from "./originatorChain";
+import { isStandingSession } from "./orgOwnership";
 import { classifyUserSend, isProgramLaunched, isUserMessageNoise, sendQueuedBy, sendText, stripMessageTags } from "./userSend";
 import { isRunLog, parseDecisionAnswer, stripPastedContent } from "@codecast/shared/contracts";
 import { cleanUserMessage, isBareNudge } from "../../../web/components/sessionMessage";
@@ -190,10 +191,13 @@ function mayOpen(ctx: Ctx, viewerId: Id<"users">, conv: Conv, memo: OriginMemo):
   return memo.readable.get(key) ?? memo.readable.set(key, canAccessConversation(ctx, viewerId, conv)).get(key)!;
 }
 
+/** A session an agent keeps working in across many asks: a role's seat, or a trigger's run. */
+const worksManyAsks = (c: Conv) => isStandingSession(c) || !!c.agent_task_id;
+
 /** Whether a program started the session, by its own links. The pointer to a run a person's session started itself
  *  (the Workflow tool) and to a parent a person dragged it under later are not launches. */
 async function launchedHere(ctx: Ctx, conv: Conv): Promise<boolean> {
-  if (isRunLog(conv)) return true;
+  if (isRunLog(conv) || isStandingSession(conv)) return true;
   const run = conv.workflow_run_id ? await ctx.db.get(conv.workflow_run_id) : null;
   const ranItself = !!run && String(run.primary_conversation_id) === String(conv._id);
   return isProgramLaunched({
@@ -265,7 +269,7 @@ async function briefOf(ctx: Ctx, walk: Walk, i: number, until: number, memo: Ori
     memo.briefs.set(key, brief);
   }
   const given = await brief;
-  return given && conv.agent_task_id && (await turnedSince(ctx, conv, given, until, memo)) ? undefined : given;
+  return given && worksManyAsks(conv) && (await turnedSince(ctx, conv, given, until, memo)) ? undefined : given;
 }
 
 async function sessionHop(ctx: Ctx, walk: Walk, i: number, readable: boolean, until: number, memo: OriginMemo): Promise<DecisionOriginHop> {
@@ -305,7 +309,7 @@ async function searchUp(ctx: Ctx, from: Id<"conversations">, before: number, row
     // An agent's standing session (a lead, a trigger's) works through many people's asks and its own wakes: what
     // someone typed there set this going only when it opened the turn the work came out of. When their words from
     // before the task did not, the last ones by the card may have.
-    if (walk!.launched[i] && (conv._id !== row.conversation_id || conv.agent_task_id)) {
+    if (walk!.launched[i] && (conv._id !== row.conversation_id || worksManyAsks(conv))) {
       // Words from before the task led to it when nothing came between the two, whatever woke the session since.
       const passed = async (w: Found) => !!w && w !== "capped" && (await turnedSince(ctx, conv, w, w.at <= before ? before : until, memo));
       let aside = false;

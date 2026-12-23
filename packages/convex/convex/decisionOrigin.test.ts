@@ -181,6 +181,12 @@ async function originsOf(cards: number[], build: (ctx: any, ana: any, session: (
 const program = (ctx: any, conversation_id: any, content: string, timestamp: number, extra: Record<string, unknown> = {}) =>
   ctx.db.insert("messages", { conversation_id, role: "user", content, timestamp, nav_prompt: true, client_id: "q1", ...extra });
 const startOf = async (ctx: any, id: any): Promise<number> => (await ctx.db.get(id))._creationTime;
+/** What a role's own session is born with (anchors.ts insertStandingConversation): its seat, and no link to a launcher. */
+async function seatOf(ctx: any, ana: any, name: string) {
+  const standing_role_id = await ctx.db.insert("org_roles", { scope_type: "user", scope_user_id: ana, handle: name.toLowerCase().replace(/ /g, "-"), title: name, status: "active", created_by: ana, created_at: 1, updated_at: 1 } as any);
+  const anchor_id = await ctx.db.insert("anchors", { scope_type: "user", scope_user_id: ana, org_role_id: standing_role_id, host_user_id: ana, bot_user_id: ana, name, status: "active", created_at: 1, updated_at: 1 } as any);
+  return { standing_role_id, anchor_id, persistent: true };
+}
 const gapOf = (o: any) => originGap(o, originSteps(o));
 const launched = (o: any) => o.hops.map((h: any) => h.launched);
 
@@ -402,8 +408,7 @@ test("each session an agent started carries the brief it was given, word for wor
 
 test("in a lead an agent runs, a person's words count only when they opened the turn that briefed the worker", async () => {
   const chain = (wake: boolean) => async (ctx: any, ana: any, session: any) => {
-    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Lead", prompt: "Check your area", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
-    const lead = await session("Desk lead", { agent_task_id: trigger }), t0 = await startOf(ctx, lead);
+    const lead = await session("Desk lead", await seatOf(ctx, ana, "Desk lead")), t0 = await startOf(ctx, lead);
     await says(ctx, ana, lead, "These cards belong with Cam.", t0 + 1);
     if (wake) await program(ctx, lead, '<session-message from="jx1">The fee card is wrong.</session-message>', t0 + 2);
     await new Promise((r) => setTimeout(r, 20));
@@ -423,11 +428,40 @@ test("in a lead an agent runs, a person's words count only when they opened the 
   expect(originSteps(asked).map((s) => s.kind)).toEqual(["message", "brief"]);
 });
 
+test("an old message in a role's session is not the source of what a later wake set going: the role's card, its worker's, or one on a task it filed", async () => {
+  const OLD = "These cards belong with Cam.";
+  const { t, ana } = await seed();
+  await t.run(async (ctx: any) => {
+    const { decisionOrigin } = await import("./lib/decisionOrigin");
+    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Sweep", prompt: "Check your area", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
+    let n = 0;
+    for (const link of [await seatOf(ctx, ana, "Engineering lead"), { agent_task_id: trigger }]) for (const wake of [true, false]) {
+      const role = await ctx.db.insert("conversations", conv(ana, `sess-w${n++}`, "Engineering lead", 1, link) as any), t0 = await startOf(ctx, role);
+      await program(ctx, role, "You are the Engineering lead.", t0 - 3_000);
+      await says(ctx, ana, role, OLD, t0 - 2_000);
+      if (wake) await program(ctx, role, '<session-message from="jx1">The fee card is wrong.</session-message>', t0 - 1_000);
+      const worker = await ctx.db.insert("conversations", conv(ana, `sess-w${n++}`, "Fee card", 1, { spawned_by_conversation_id: role }) as any);
+      await program(ctx, worker, "Fix the fee card.", (await startOf(ctx, worker)) + 1);
+      const task = await ctx.db.insert("tasks", { user_id: ana, title: "Fee card", short_id: `ct-${n}`, status: "open", source: "agent", created_from_conversation: role, description: "The role's write-up.", created_at: 1, updated_at: 1, workspace: `user:${String(ana)}` } as any);
+      for (const card of [{ conversation_id: role }, { conversation_id: worker }, { conversation_id: role, task_id: task }]) {
+        const o: any = await decisionOrigin(ctx, { ...card, created_at: t0 + 60_000 }, ana);
+        expect(o.hops.find((h: any) => h.conversation_id === String(role)).launched).toBe(true);
+        if (wake) {
+          expect(o.raw?.text).not.toBe(OLD);
+          expect(gapOf(o)).toBe("It came out of a session working on several requests");
+        } else {
+          expect(o.raw).toMatchObject({ kind: "message", text: OLD, by_name: "Ana" });
+          expect(gapOf(o)).toBeNull();
+        }
+      }
+    }
+  });
+});
+
 test("a person's own answer and a bare continue carry their ask on, whether the role asks the card or a worker it spawned", async () => {
   const ASK = "Make the annual plan 20% off and ask me before it ships.";
   const role = (worker: boolean) => async (ctx: any, ana: any, session: any) => {
-    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Role", prompt: "Check your area", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
-    const lead = await session("Pricing role", { agent_task_id: trigger }), t0 = await startOf(ctx, lead);
+    const lead = await session("Pricing role", await seatOf(ctx, ana, "Pricing role")), t0 = await startOf(ctx, lead);
     await program(ctx, lead, "You are the pricing role.", t0 - 10);
     await says(ctx, ana, lead, ASK, t0 + 1);
     await says(ctx, ana, lead, formatDecisionAnswer({ id: "k1", question: "Start now?", answer: "Go" }), t0 + 2, { text: "Go", decision: { question: "Start now?", picked: true } });
@@ -514,9 +548,8 @@ test("a role that filed the task itself: the person's request after it is the so
   const { t, ana } = await seed();
   await t.run(async (ctx: any) => {
     const { decisionOrigin } = await import("./lib/decisionOrigin");
-    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Role", prompt: "Check your area", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
     for (const [n, picks, wokenAfter] of [[0, true, false], [1, false, false], [2, true, true]] as const) {
-      const role = await ctx.db.insert("conversations", conv(ana, `sess-r${n}`, "Role", 1, { agent_task_id: trigger }) as any), t0 = await startOf(ctx, role);
+      const role = await ctx.db.insert("conversations", conv(ana, `sess-r${n}`, "Role", 1, await seatOf(ctx, ana, `Role ${n}`)) as any), t0 = await startOf(ctx, role);
       await says(ctx, ana, role, "These cards belong with Cam.", t0 - 2_000);
       await program(ctx, role, '<session-message from="jx1">The index is slow.</session-message>', t0 - 1_000);
       const task = await ctx.db.insert("tasks", { user_id: ana, title: "Slow index", short_id: "ct-1", status: "open", source: "agent", created_from_conversation: role, description: "The role's write-up.", created_at: 1, updated_at: 1, workspace: `user:${String(ana)}` } as any), at = await startOf(ctx, task);
@@ -543,8 +576,7 @@ test("a role that filed the task on a person's request keeps it when its worker 
   const { t, ana } = await seed();
   await t.run(async (ctx: any) => {
     const { decisionOrigin } = await import("./lib/decisionOrigin");
-    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Role", prompt: "Check your area", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
-    const role = await ctx.db.insert("conversations", conv(ana, "sess-r", "Role", 1, { agent_task_id: trigger }) as any), t0 = await startOf(ctx, role);
+    const role = await ctx.db.insert("conversations", conv(ana, "sess-r", "Role", 1, await seatOf(ctx, ana, "Role")) as any), t0 = await startOf(ctx, role);
     await says(ctx, ana, role, ASK, t0 - 1_000);
     const task = await ctx.db.insert("tasks", { user_id: ana, title: "Annual discount", short_id: "ct-1", status: "open", source: "agent", created_from_conversation: role, description: "The role's write-up.", created_at: 1, updated_at: 1, workspace: `user:${String(ana)}` } as any), at = await startOf(ctx, task);
     await program(ctx, role, '<session-message from="jx1">The copy is ready.</session-message>', at + 1_000);
@@ -582,10 +614,10 @@ test("200 open cards from flow stations under a deep chain of leads stay well un
   const { t, ana } = await seed();
   const CARDS = 200, CAP = 4_096, DEPTH = 5;
   const ids = await t.run(async (ctx: any) => {
-    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Lead", prompt: "Check", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
+    const seat = await seatOf(ctx, ana, "Lead");
     let lead: any;
     for (let d = 0; d < DEPTH; d++) {
-      lead = await ctx.db.insert("conversations", conv(ana, `sess-lead${d}`, `Lead ${d}`, 1, d ? { spawned_by_conversation_id: lead } : { agent_task_id: trigger }) as any);
+      lead = await ctx.db.insert("conversations", conv(ana, `sess-lead${d}`, `Lead ${d}`, 1, d ? { spawned_by_conversation_id: lead } : seat) as any);
       await says(ctx, ana, lead, "These cards belong with Cam.", (await startOf(ctx, lead)) - 1_000);
       await program(ctx, lead, '<session-message from="jx1">Next.</session-message>', (await startOf(ctx, lead)) - 900);
     }
