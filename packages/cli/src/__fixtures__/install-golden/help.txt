@@ -23,7 +23,7 @@ Snippets:
   vault         Team keys, logins and sign-ins for agents, never pasted in chat (cast vault)
   computer      Drive a native macOS app (cast computer)
   sim           Drive iOS simulators from a shared pool, on a laptop or a cloud Mac (cast sim)
-  check         Typecheck through one shared tsc watcher per project (cast check)
+  check         Typecheck with Bun’s native compiler (cast check)
   decide        Hand your human one well-formed decision (cast decide)
   limits        Keep working through usage limits (codecast recovers parked sessions)
   orchestration Multi-agent plan execution (/orchestrate)

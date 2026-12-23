@@ -42,6 +42,10 @@ describe("typed poll answers", () => {
     });
   });
 
+  test("ordinary messages do not read their bodies without a declined question", () => {
+    expect(typedPollAnswerTexts([{ role: "user", get content(): string { throw new Error("unneeded body read"); } }])).toEqual({});
+  });
+
   test("the message after a declined question carries its answers to the card", () => {
     const texts = typedPollAnswerTexts([
       { role: "assistant", content: "" },

@@ -1139,6 +1139,9 @@ const ConversationViewInner = (
       conversationExternalEvents,
       { hasMoreAbove, hasMoreBelow },
     ) as TimelineItem[];
+    // An ordinary read has nothing to merge. Avoid normalizing every loaded
+    // user message just to discover that both pending sources are empty.
+    if (pendingMsgs.length === 0 && !serverPending && !provisionalUserRow) return base;
     // Guaranteed render: append any pending messages not already in the timeline.
     // This is the ONLY merge point — the store never mixes pending into messages[].
     const seen = new Set<string>();
