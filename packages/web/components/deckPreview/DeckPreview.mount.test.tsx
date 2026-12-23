@@ -10,7 +10,8 @@ import type { PreviewFailure } from "../filePreview/failure";
 import type { DeckPreviewData } from "./model";
 import { parseDeckPreview } from "./parse";
 import { SAMPLE_TITLES, richDeck } from "./__tests__/sampleDeck";
-import { deckOf, linkRel, para, run, sp, title } from "./__tests__/deckFixture";
+import { deckOf, linkRel, para, run, sp, table, tc, title, tr } from "./__tests__/deckFixture";
+import { PIECE_UNITS, CELL_UNITS, piecesOf } from "./usePacedRows";
 
 let React: typeof import("react");
 let act: typeof import("react").act;
@@ -233,6 +234,34 @@ test("a deck of a thousand slides draws a few of them", async () => {
   await settle();
   expect(drawn().querySelectorAll("section.dk-slide")).toHaveLength(1000);
   expect(drawn().querySelectorAll(".dk-sh").length).toBeLessThan(20);
+});
+
+const bigTable = (rows: number, cols: number) =>
+  deckOf({ slides: [table([0, 0, 12_000_000, 6_000_000], Array.from({ length: cols }, () => 100_000), Array.from({ length: rows }, (_, r) => tr(Array.from({ length: cols }, (_, c) => tc(`${r}.${c}`)))))] });
+
+test("a big table is drawn a piece of rows at a time, whole rows, and all of them in the end and in order", async () => {
+  const rows = 300;
+  const cols = 20;
+  data = await parseDeckPreview(bigTable(rows, cols), "big.pptx");
+  mount(card());
+  const first = drawn().querySelectorAll("tr").length;
+  expect(first).toBeGreaterThan(0);
+  expect(first).toBeLessThan(rows / 2);
+  await settle();
+  const trs = [...drawn().querySelectorAll("tr")];
+  expect(trs).toHaveLength(rows);
+  expect(trs.map((r) => r.firstElementChild!.textContent)).toEqual(Array.from({ length: rows }, (_, r) => `${r}.0`));
+  expect(trs.every((r) => r.children.length === cols)).toBe(true);
+});
+
+test("a table is cut into pieces of whole rows of about the same cost, and a short one is one piece", () => {
+  const row = (n: number) => ({ h: 1, cells: Array.from({ length: n }, () => ({ paras: [] })) });
+  const { pieces, weights } = piecesOf(Array.from({ length: 100 }, () => row(20)));
+  expect(pieces.flat()).toHaveLength(100);
+  expect(pieces.length).toBeGreaterThan(1);
+  expect(weights.slice(0, -1).every((w) => w >= PIECE_UNITS && w < PIECE_UNITS + 20 * CELL_UNITS)).toBe(true);
+  expect(piecesOf([row(3), row(3)]).pieces).toHaveLength(1);
+  expect(piecesOf([]).pieces).toHaveLength(0);
 });
 
 // ── States ──────────────────────────────────────────────────────────────────
