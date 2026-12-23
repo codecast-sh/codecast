@@ -36,6 +36,10 @@ function bringFor(r: MoveRehearsal | undefined, picks: Record<string, boolean> |
 const movableHere = (plan: OffloadPlan) => plan.candidates.filter((c) => plan.destinations.some((d) => movable(c.perDestination[d.deviceId])));
 const round5 = (n: number) => Math.round(n / 5) * 5;
 
+export function movableLoad(plan: OffloadPlan) {
+  return movableHere(plan).reduce((n, c) => n + loadShareOf(c, plan.sourceSample), 0);
+}
+
 /**
  * Where the dial starts. Under pressure: enough of the movable load to bring
  * the hottest measure back to about 70%, all of it when that is not enough.
@@ -45,7 +49,7 @@ export function startingPercent(plan: OffloadPlan): number {
   const sample = plan.sourceSample;
   const peak = Math.max(sample.cpuPercent ?? 0, memoryUsed(sample) / Math.max(sample.memoryTotal, 1) * 100);
   if (!plan.incident || peak <= 70) return 50;
-  const movableShare = movableHere(plan).reduce((n, c) => n + loadShareOf(c, sample), 0);
+  const movableShare = movableLoad(plan);
   if (movableShare <= 0) return 100;
   return Math.min(100, Math.max(10, Math.ceil((((peak - 70) / peak) / movableShare) * 20) * 5));
 }
@@ -138,7 +142,7 @@ export function useOffloadReview({ plan: livePlan, sessions, initialSelected, in
     rss: cs.reduce((a, c) => a + (c.relief.rssHigh ?? 0), 0),
   });
   const leaving = sumOf(going);
-  const poolShare = canMove.reduce((n, c) => n + loadShareOf(c, plan.sourceSample), 0);
+  const poolShare = movableLoad(plan);
   const achieved = poolShare > 0 ? round5(going.reduce((n, c) => n + loadShareOf(c, plan.sourceSample), 0) / poolShare * 100) : canMove.length ? round5(going.length / canMove.length * 100) : 0;
   const source = loadShift(plan.sourceSample, leaving, -1);
   const receiving = plan.destinations

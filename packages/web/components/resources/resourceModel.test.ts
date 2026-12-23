@@ -32,6 +32,8 @@ describe("attribute", () => {
     const machine = { ...laptop, sessionTitles: new Map([["ms-codex", "Fix sync"]]) };
     const rows = buildRows([machine], [], "session");
     expect(rows.find(r => r.label === "Fix sync")).toMatchObject({ session: undefined });
+    const managed = { ...sessions[0], sessionId: "ms-codex", deviceId: laptop.deviceId, title: "Session ms-code" };
+    expect(buildRows([machine], [managed], "session").find(r => r.session === managed)?.label).toBe("Fix sync");
     expect(rows.some(r => r.label.includes("not in your fleet"))).toBe(false);
   });
 

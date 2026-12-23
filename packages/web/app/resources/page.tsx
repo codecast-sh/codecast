@@ -25,9 +25,10 @@ function ResourcesView() {
         runs={data.runs}
         actions={actions}
         openOffload={offload}
+        loadByConversation={data.loadByConversation}
         renderMigration={(sourceId, initialPercent) => (
           <MigratePanel key={sourceId} sourceId={sourceId} sampledCandidates={data.sampledCandidates}
-            initialPercent={initialPercent} loads={data.loadByConversation(sourceId)} />
+            excluded={data.excluded} initialPercent={initialPercent} loads={data.loadByConversation(sourceId)} />
         )}
         queue={queue}
         openQueue={queueOn && typeof window !== "undefined" && window.location.hash === "#queue"}

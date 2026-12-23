@@ -219,6 +219,7 @@ export type ResourceMonitorProps = {
   sampleNotice?: string;
   /** A machine whose offload review opens on arrival (a notification's link). */
   openOffload?: string;
+  loadByConversation?: (sourceId: string) => ReadonlyMap<string, number>;
   renderMigration?: (sourceId: string, initialPercent: number) => import("react").ReactNode;
   /** The work queue, while the work_queue feature is on (components/resources/WorkQueue). */
   queue?: WorkQueueView;

@@ -333,8 +333,9 @@ function BatchCard({ b, devices, now, expandedDefault }: { b: Batch; devices: Ma
 
 // ── The panel ────────────────────────────────────────────────────────────────
 
-export default function MigratePanel({ sourceId, sampledCandidates, initialPercent, loads }: {
+export default function MigratePanel({ sourceId, sampledCandidates, excluded, initialPercent, loads }: {
   sourceId?: string;
+  excluded?: ReadonlySet<string>;
   sampledCandidates?: (source: string) => MigrationCandidate[];
   initialPercent?: number;
   loads?: ReadonlyMap<string, number>;
@@ -349,8 +350,8 @@ export default function MigratePanel({ sourceId, sampledCandidates, initialPerce
 
   const candidates = useMemo(() => {
     const all = candidatesRaw ?? [];
-    return sourceId ? all.filter((c) => c.owner_device_id === sourceId) : all;
-  }, [candidatesRaw, sourceId]);
+    return sourceId ? all.filter((c) => c.owner_device_id === sourceId && !excluded?.has(c._id)) : all;
+  }, [candidatesRaw, sourceId, excluded]);
   const batches = useMemo(() => batchesRaw ?? [], [batchesRaw]);
   const anyRunning = batches.some((b) => b.state === "running");
   const now = useTicker(anyRunning);
@@ -585,7 +586,7 @@ export default function MigratePanel({ sourceId, sampledCandidates, initialPerce
             {!target ? "Choose a destination to see eligible sessions." : candidates.length === 0 ? "No live sessions to move." : eligibleOnly ? "No session here can move to this destination. Untick “movable only” to see why." : "Nothing matches."}
           </div>
         ) : (
-          <div className="max-h-[420px] overflow-y-auto divide-y divide-sol-border/30">
+          <div className={`divide-y divide-sol-border/30 ${sourceId ? "" : "max-h-[420px] overflow-y-auto"}`}>
             {rows.map(({ c, eligible, reason }) => (
               <CandidateRow
                 key={c._id}
