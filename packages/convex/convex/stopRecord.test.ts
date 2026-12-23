@@ -171,3 +171,12 @@ test("a stop that joins an older queued kill is proven after the retry", async (
   await w.report();
   expect((await w.read()).stopped.gone_at).toBeNumber();
 });
+
+test("clearing away a session its run already ended is not a stop of a driver", async () => {
+  const w = await station();
+  await w.kill({ run_id: "run-1" }); await w.report();
+  expect((await w.read()).stopped.gone_at).toBeNumber();
+  setSystemTime(new Date(Date.now() + 60_000));
+  await w.kill();
+  expect((await w.read()).stopped).toMatchObject({ run_id: "run-1", by: null });
+});
