@@ -552,15 +552,19 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
     const saved = context[`${id}.conversation_id`];
     const hand = saved || context[`previous_hand.${id}`] || report?.session_id || context[`${id}.session_id`];
     if (!hand || finished.includes(id)) continue;
-    const freshBranch = newAttempt && !!fanoutOf(graph, id);
-    if (!freshBranch && !saved && report?.status === "completed" && !context[`previous_hand.${id}`]) continue;
-    if (stations.has(id) && !context[`previous_hand.${id}`]) {
+    // A completed station has no outstanding brief, even if a message reopened its session.
+    const branch = fanoutOf(graph, id);
+    const wasCompleted = report ? report.status === "completed" : checkpoint?.completed.includes(id);
+    const freshVisit = newAttempt && (wasCompleted || !!branch);
+    if (!freshVisit && !saved && report?.status === "completed" && !context[`previous_hand.${id}`]) continue;
+    if (!freshVisit && stations.has(id) && !context[`previous_hand.${id}`]) {
       hands[id] = hand;
       context[`${id}.session_id`] ||= hand.slice(0, 7);
       if (!saved && report?.started_at) context[`${id}.hand_at`] = String(report.started_at);
-    } else if (freshBranch || report?.status === "failed" || report?.status === "running" || checkpoint?.node_id === (fanoutOf(graph, id) ?? id)) {
+    } else if (freshVisit || report?.status === "failed" || report?.status === "running" || checkpoint?.node_id === (branch ?? id)) {
       context[`previous_hand.${id}`] = hand;
-      for (const key of ["session_id", "conversation_id", "hand_at"]) delete context[`${id}.${key}`];
+      // A later gate may still need the prior presenter's id even when the run never revisits that station.
+      if (branch) for (const key of ["session_id", "conversation_id", "hand_at"]) delete context[`${id}.${key}`];
     }
   }
 

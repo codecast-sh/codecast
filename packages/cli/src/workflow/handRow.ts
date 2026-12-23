@@ -46,8 +46,9 @@ export const killHand = (session: string, options: RunOptions, kept: boolean): P
  *  null when the read failed, which says nothing about the session. */
 export async function readHandRow(ref: string, options: RunOptions): Promise<any> {
   const read = await cliCall(options, "/cli/inbox", { session_ids: [ref], show_all: true, include_killed: true, limit: 5 });
-  if (!read) return null;
-  return (read.sessions || []).find((r: any) => r.id === ref) ?? (read.sessions || []).find((r: any) => ref.length === 7 && String(r.id).startsWith(ref));
+  if (!Array.isArray(read?.sessions)) return null;
+  if (!read.sessions.length) return undefined;
+  return read.sessions.find((r: any) => r.id === ref) ?? read.sessions.find((r: any) => ref.length === 7 && String(r.id).startsWith(ref)) ?? null;
 }
 
 /** The same, read again while the server does not answer: null only when it did not for the whole grace. */
