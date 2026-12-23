@@ -188,6 +188,12 @@ describe("codecast's change-flow Check", () => {
     const stopped = verify([2, 137], { elsewhere: true, said: [{ err: tried }], env: { FLOW_CHECK_WAIT_S: "4", FLOW_CHECK_PAUSE_S: "2" } });
     expect(stopped.exit).toBe(2);
     expect(stopped.stderr.trim().split("\n").pop()).toBe("flow-check: could not check in 0 min (2 asks): something on this machine kept killing cast check (1 time)");
+    // Killed once, then still running at the deadline: that ask was slow, so the stop names the machines tried, not a killer.
+    const slow = verify([2, 137, 0], { elsewhere: true, said: [{ err: tried }], env: { FLOW_CHECK_WAIT_S: "4", FAKE_CAST_SLEEP: "30", FAKE_CAST_SLEEP_FROM: "3" } });
+    const last = slow.stderr.trim().split("\n").pop()!;
+    expect(slow.exit).toBe(2);
+    expect(last).toStartWith("flow-check: could not check web in 0 min (3 asks, the last still running): earlier, this one (its typecheck queue stayed full)");
+    expect(last).not.toContain("kill");
     expect(r.stderr).toContain("flow-check: cast check exited 137 with no verdict (it was killed); asking again");
     expect(verify([129, 130, 1]).exit).toBe(1);
   }, 15_000);
