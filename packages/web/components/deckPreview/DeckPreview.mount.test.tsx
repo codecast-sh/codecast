@@ -385,3 +385,19 @@ test("text that runs top to bottom is drawn so, and the other way up for vert270
   expect(await style(270)).toEqual({ mode: "vertical-rl", transform: "rotate(180deg)" });
   expect(await style(270, { fh: true })).toEqual({ mode: "vertical-rl", transform: "scaleX(-1) rotate(180deg)" });
 });
+
+test("a cropped picture is drawn larger than its box and moved, so that only the part kept shows, and an uncropped one fills its box", async () => {
+  const png = Uint8Array.from([137, 80, 78, 71]);
+  const draw = async (crop: [number, number, number, number] | undefined) => {
+    data = { cx: 12_192_000, cy: 6_858_000, layers: [], images: [{ bytes: png, type: "image/png" } as never], cut: false, slides: [{ title: "", layers: [], shapes: [{ k: "pic", ...box, at: 0, alt: "p", ...(crop ? { crop } : {}) } as never] }] };
+    mount(card());
+    await settle();
+    return slideAt(0).querySelector<HTMLElement>(".dk-img")!.style;
+  };
+  const whole = await draw(undefined);
+  expect([whole.width, whole.height, whole.left, whole.top]).toEqual(["100%", "100%", "0px", "0px"]);
+  // A fifth cut from the left and a quarter from the top: the picture is a quarter and a third larger than the box.
+  const cut = await draw([0.2, 0.25, 0, 0]);
+  expect([cut.width, cut.height]).toEqual(["125%", "133.3333%"]);
+  expect([cut.left, cut.top]).toEqual(["-25%", "-33.3333%"]);
+});

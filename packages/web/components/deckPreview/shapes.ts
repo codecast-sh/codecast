@@ -13,7 +13,7 @@ import { readColor, rgbOf, type ColorSpec, type Palette, type Rgb } from "./colo
 import { isFillName, mergeLine, readFill, readLine, resolveFill, resolveLine, type SFill, type SLine } from "./fill";
 import { geomOf, place, readPrst, readXfrm, type Geom, type Tf } from "./geometry";
 import type { ImageUses } from "./imageUses";
-import { DECK_MAX_GROUP_DEPTH, DECK_MAX_ROW_UNITS, DECK_MAX_SHAPE_UNITS } from "./limits";
+import { DECK_MAX_GROUP_DEPTH, DECK_MAX_SHAPE_UNITS } from "./limits";
 import type { Box, Fill, Placeholder, Shape, TextBody } from "./model";
 import { findIn, findInMaster, record, typeOf, type PhInfo, type PhMap, type PhRef } from "./placeholders";
 import type { Spend } from "./spend";
@@ -427,7 +427,7 @@ export class ShapeReader {
           isTable = true;
           eachChild(sc, (n) => {
             if (n !== "a:tbl" || !xfrm || nv.hidden) return;
-            const tenv: TextEnv = { spend: env.spend, pal: env.pal, theme: env.theme, rels: env.rels, chain: [env.defStyle], body: {}, layer: !!env.collect, units: new Units(DECK_MAX_ROW_UNITS) };
+            const tenv: Omit<TextEnv, "units"> = { spend: env.spend, pal: env.pal, theme: env.theme, rels: env.rels, chain: [env.defStyle], body: {}, layer: !!env.collect };
             result = readTable(sc, tenv, xfrm);
             return Walk.Done;
           });

@@ -99,7 +99,7 @@ export function DeckSlides({ data, scroll }: { data: DeckPreviewData; scroll: Re
           const r = near.current.get(x.i)!.getBoundingClientRect();
           return [x.i, { gap: Math.max(0, bounds.top - r.bottom, r.top - bounds.bottom), far: Math.abs((r.top + r.bottom) / 2 - mid) }] as const;
         }));
-        ranked = items.sort((a, b) => place.get(a.i)!.gap - place.get(b.i)!.gap || place.get(a.i)!.far - place.get(b.i)!.far || a.i - b.i);
+        ranked = items.sort((a, b) => place.get(a.i)!.gap - place.get(b.i)!.gap || place.get(a.i)!.far - place.get(b.i)!.far);
       }
       const next = chooseDrawn(ranked, NEAR_UNITS);
       setDrawn((prev) => (sameSet(prev, next) ? prev : next));

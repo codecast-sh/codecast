@@ -136,7 +136,7 @@ const SlideShapes = memo(function SlideShapes({ slide, layers, d, near }: { slid
   const plan = planOf(slide, layers);
   const [drawn, setDrawn] = useState(0);
   if (!near && drawn) setDrawn(0);
-  const shown = near ? Math.min(drawn, plan.pieces.length) : 0;
+  const shown = Math.min(drawn, plan.pieces.length);
   useWatchEffect(() => {
     if (!near || shown >= plan.pieces.length) return;
     // Registered from an effect: a render that is dropped leaves nothing in line, and a slide that leaves takes its piece out.
