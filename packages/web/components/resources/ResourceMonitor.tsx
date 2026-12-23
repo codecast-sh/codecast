@@ -9,7 +9,7 @@ import { sustainedResourcePressure } from "@codecast/shared/contracts";
 import { cn } from "../../lib/utils";
 import { isRowTerminal } from "../../lib/migrationPlan";
 import { HealthStrip, MiniTrace } from "./HealthStrip";
-import { startingPercent } from "./offloadReviewState";
+import { movableLoad, startingPercent } from "./offloadReviewState";
 import { LoadDial, OffloadProgress, OffloadReview, OffloadRuns } from "./OffloadReview";
 import { ResourceTable } from "./ResourceTable";
 import {
@@ -138,7 +138,7 @@ function MachineList({ machines, now, onPick, rooms }: { machines: ResourceMachi
   );
 }
 
-export function ResourceMonitor({ machines, sessions, ready, now, plans = [], plansPending = false, runs = [], actions, actionsDisabledReason, sampleNotice, openOffload, renderMigration, queue, openQueue }: ResourceMonitorProps) {
+export function ResourceMonitor({ machines, sessions, ready, now, plans = [], plansPending = false, runs = [], actions, actionsDisabledReason, sampleNotice, openOffload, renderMigration, loadByConversation, queue, openQueue }: ResourceMonitorProps) {
   const reporting = machines.filter((m) => m.snapshot || m.online);
   const defaultMachine = (openQueue ? "all" : undefined)
     ?? (openOffload && machines.some((m) => m.deviceId === openOffload) ? openOffload : undefined)
@@ -163,7 +163,8 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], pl
     if (!source || source.role !== "local") return null;
     const measured = plans.find((p) => p.deviceId === id);
     if (!measured && plansPending && freshness(source, now) === "live" && source.snapshot?.processes.length) return null;
-    if (renderMigration && (!measured || !measured.candidates.length || !source.snapshot?.sample.processCount || source.snapshot.processes.length === 0)) {
+    // An explicit exclusion belongs in review, even if every session stays.
+    if (renderMigration && (!measured || (!measured.candidates.length && !measured.notOffered.length))) {
       return { deviceId: id, manual: true };
     }
     return measured ? { deviceId: id, initialPlan: measured } : null;
@@ -224,6 +225,8 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], pl
   const [percent, setPercent] = React.useState<number>();
   const amount = percent ?? (sourcePlan ? startingPercent(sourcePlan) : 50);
   const nextReview = source && reviewFor(source.deviceId);
+  const byCount = nextReview?.initialPlan ? !movableLoad(nextReview.initialPlan)
+    : !source || !loadByConversation?.(source.deviceId).size;
   const offloadBar = (
     <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-sol-border/30 bg-sol-bg-alt px-4 py-2" data-offload-bar>
       {machine?.role !== "local" && (locals.length ? (
@@ -233,7 +236,7 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], pl
         </select>
       ) : <span className="text-meta text-sol-text-muted">{ready ? "No local machine" : "Loading machines…"}</span>)}
       <div className="res-offload-dial">
-        <LoadDial value={amount} onChange={setPercent} byCount={!source?.snapshot?.processes.length} />
+        <LoadDial value={amount} onChange={setPercent} byCount={byCount} />
       </div>
       <Button type="button" variant="cyan" size="lg" className="res-offload-button gap-2 text-base font-semibold"
         disabled={!nextReview} onClick={() => {

@@ -46,8 +46,14 @@ test("the pressure link waits for a plan and retains its review when samples lap
     expect(container.querySelector(".res-review")).toBeNull();
     await draw([], true, data.machines.map(m => ({ ...m, receivedAt: now - 720000 })));
     expect(container.querySelector(".res-review")).toBeNull();
+    expect(container.querySelector("[data-offload-bar]")?.textContent).toContain("eligible sessions");
     await draw([], true);
     expect(container.querySelector(".res-review")).toBeNull();
+    const excluded = { ...source, candidates: [], notOffered: [{ sessionId: source.candidates[0].sessionId, reason: "Pinned" }] };
+    await draw([excluded]);
+    expect(container.querySelector(".res-review")).toBeTruthy();
+    expect(container.querySelector(".res-review")?.textContent).not.toContain("Manual picker");
+    await act(() => root.render(null));
     await draw(data.plans);
     const panel = container.querySelector(".res-review");
     expect(panel?.querySelector('input[type="range"]')).toBeTruthy();

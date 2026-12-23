@@ -17,7 +17,7 @@ import { deviceDisplayName } from "@codecast/shared/contracts";
 import type { Device } from "../lib/deviceRow";
 import { useSyncDevices } from "./useSyncDevices";
 import { attribute } from "../components/resources/resourceModel";
-import { buildOffloadPlan, loadShareOf } from "../lib/resourceOffload";
+import { buildOffloadPlan, freshResourceMachine, loadShareOf } from "../lib/resourceOffload";
 import { batchAwaitingEcho, effectiveRowStatus, isRowTerminal, type MigrationBatch } from "../lib/migrationPlan";
 import type { MachineRole, OffloadPlan, OffloadRun, ResourceMachine, ResourceSession, ResourceSessionState } from "../components/resources/types";
 
@@ -143,7 +143,7 @@ const RUN_WINDOW_MS = 2 * 3600_000;
 // Module-level so the slice signature over every session is built once, not
 // on each render of the page.
 const titleSig = (s: InboxSession) => [
-  s.session_id, s.title, s.owner_device_id, s.updated_at, s.status, s.inbox_killed_at, s.inbox_closed_at,
+  s.session_id, s.title, s.owner_device_id, s.updated_at, s.status, s.inbox_killed_at, s.inbox_pinned_at, s.inbox_closed_at,
   s.inbox_dismissed_at, s.is_subagent, s.parent_conversation_id, s.workflow_run_id, s.migration_batch_id,
   s.cloud_placement, s.has_pending, s.agent_type, s.project_path, s.worktree_name, s.worktree_branch, s.inbox_stashed_at,
 ].join("|");
@@ -210,6 +210,25 @@ export function useResourceMonitor(offload?: string) {
       .map((b) => batchToRun(b, byConv, machines));
   }, [batches, sessions, machines, now]);
 
+  // The migration roster also includes conversations that must stay here.
+  const excluded = useMemo(() => {
+    const ids = new Set<string>(pinnedIds.map(r => r._id));
+    const excludedSessions = new Set(plans.flatMap(p => p.notOffered.map(n => n.sessionId)));
+    for (const m of machines) {
+      for (const p of m.snapshot?.processes ?? []) {
+        for (const id of p.sharedSessionIds ?? []) excludedSessions.add(id);
+      }
+    }
+    for (const s of sessions) {
+      if (s.state === "dead" || s.state === "hibernated") excludedSessions.add(s.sessionId);
+      if (s.conversationId && excludedSessions.has(s.sessionId)) ids.add(s.conversationId);
+    }
+    for (const s of inbox) if (excludedSessions.has(s.session_id)) ids.add(s._id);
+    for (const row of rows) for (const a of row.session_attendance ?? []) {
+      if (a.conversation_id && excludedSessions.has(a.session_id)) ids.add(a.conversation_id);
+    }
+    return ids;
+  }, [pinnedIds, plans, machines, sessions, inbox, rows]);
   const sampledCandidates = (sourceId: string) => {
     const processes = rows.find(r => r.device_id === sourceId)?.snapshot.processes ?? [];
     return sampledMigrationCandidates(inbox, viewer, sourceId, new Set(processes.flatMap(p => p.sessionId ? [p.sessionId] : [])));
@@ -217,16 +236,19 @@ export function useResourceMonitor(offload?: string) {
   const loadByConversation = (sourceId: string) => {
     const row = rows.find(r => r.device_id === sourceId);
     const loads = new Map<string, number>();
-    if (!row) return loads;
+    const source = machines.find(m => m.deviceId === sourceId);
+    if (!row || !source || !freshResourceMachine(source, now) || !row.snapshot.sample.processCount) return loads;
     const ids = new Map(row.session_attendance?.map(a => [a.session_id, a.conversation_id]));
     for (const s of inbox) if (s.owner_device_id === sourceId) ids.set(s.session_id, s._id);
     for (const { sessionId, usage } of attribute(sourceId, row.snapshot)) {
       const id = sessionId && ids.get(sessionId);
-      if (id) loads.set(id, (loads.get(id) ?? 0) + loadShareOf({ relief: { cpu: usage.cpu, rssHigh: usage.rss } }, row.snapshot.sample));
+      if (!id || excluded.has(id)) continue;
+      const share = loadShareOf({ relief: { cpu: usage.cpu, rssHigh: usage.rss } }, row.snapshot.sample);
+      if (share > 0) loads.set(id, (loads.get(id) ?? 0) + share);
     }
     return loads;
   };
   const plansPending = reportPending || (!managedError && !candidatesError && (!managedReady || !candidates));
-  return { machines, sessions, plansPending, plans, runs, sampledCandidates, loadByConversation, batches: batches ?? [], rehearsals: rehearsals ?? [], now, ready: loaded || rows.length > 0 };
+  return { machines, sessions, plansPending, plans, runs, sampledCandidates, excluded, loadByConversation, batches: batches ?? [], rehearsals: rehearsals ?? [], now, ready: loaded || rows.length > 0 };
 }
 

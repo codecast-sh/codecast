@@ -10,7 +10,7 @@ export function sampledMigrationCandidates(
   if (!viewer) return [];
   return inbox.filter(s =>
     s.user_id === viewer && s.owner_device_id === sourceId && sampled.has(s.session_id) &&
-    s.status !== "completed" && !s.inbox_killed_at && !isClosedSession(s) &&
+    s.status !== "completed" && !s.inbox_pinned_at && !s.inbox_killed_at && !isClosedSession(s) &&
     !s.is_subagent && !s.parent_conversation_id && !s.workflow_run_id && !s.migration_batch_id
   ).map(s => ({
     _id: s._id, short_id: null, title: s.title ?? null,
