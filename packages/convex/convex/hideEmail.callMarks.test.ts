@@ -165,14 +165,19 @@ describe("a login that is a capital word", () => {
 });
 
 describe("a chat line written while no call is live", () => {
-  test("its sender's name is read for an address through the team of the row", async () => {
+  test("its sender's name is read for an address through the team of the row, an alternate address of a teammate included", async () => {
     for (const hide of [false, true]) {
       const w: any = await hideWorld(hide);
+      await w.t.run((c: any) => c.db.patch(w.mia, { alternate_emails: ["mia.alt@example.dev"] }));
       const stored = await w.t.run(async (c: any) => {
-        const id = await insertRoomRow(c, { room_key: "rec:abcdefgh-7105", team_id: w.team, user_id: w.max, text: "hi", author_name: MIA } as any);
-        return (await c.db.get(id)).author_name;
+        const out: string[] = [];
+        for (const name of [MIA, "mia.alt@example.dev"]) {
+          const id = await insertRoomRow(c, { room_key: "rec:abcdefgh-7105", team_id: w.team, user_id: w.max, text: "hi", author_name: name } as any);
+          out.push((await c.db.get(id)).author_name);
+        }
+        return out;
       });
-      expect(stored).toBe(hide ? "Teammate" : MIA);
+      expect(stored).toEqual(hide ? ["Teammate", "Teammate"] : [MIA, "mia.alt@example.dev"]);
     }
   });
 });
