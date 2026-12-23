@@ -113,6 +113,34 @@ describe("a round restarted during its checks reads the verdicts of its own roun
     expect(route()).toEqual(["no verdict"]);
   }, 30000);
 
+  // The run saves its checkpoint on entering the checks, then parks the subject, and only then starts the round: a
+  // runner that dies in between leaves a checkpoint of the new attempt's own, which a plain restart takes as it is.
+  test("a new attempt whose runner dies before its checks begin still reviews again on the next restart", async () => {
+    task = verdictOf(1, "approve");
+    await dieInRound(1);
+    fs.writeFileSync(path.join(runDir, "change.json"), JSON.stringify({ source: "branch", branch: "b", worktree: "w", conversation: "conv_subject" }));
+    hangHand = "conv_subject";
+    calls.length = 0;
+    void resume({ visits_reset_at: Date.now() });
+    await pollUntil(() => calls.some((c) => c.route === "/cli/inbox" && c.body.session_ids?.[0] === "conv_subject"), "the new attempt parking its subject");
+    expect(reviews()).toBe(1);
+    expect(readCheckpoint(runDir, runId)).toMatchObject({ node_id: "checks", started: true });
+    fs.rmSync(path.join(runDir, "change.json"));
+    hangHand = null;
+    expect(await resume()).toBe("completed");
+    expect(reviews()).toBe(2);
+    expect(route()).toEqual(["no verdict"]);
+  }, 30000);
+
+  test("a resume that does not go on with a round leaves nothing of one in the context, wherever it starts", () => {
+    const context = { "checks.started_at": "1000", "checks.finished": "review", "ci.conversation_id": "conv_1", "ci.session_id": "jx1", kept: "yes" };
+    const cp = { run_id: runId, node_id: "checks", started: true, visit_counts: {}, completed: ["start"], node_outcomes: {}, context, at: 2000 };
+    const at = (node: string, over: Partial<ResumeRow> = {}) => resumePoint(checks(), { status: "running", current_node_id: node, ...over }, cp)!.context;
+    expect(at("checks")).toMatchObject(context);
+    expect(at("checks", { visits_reset_at: 3000 })).toEqual({ kept: "yes" });
+    expect(Object.keys(at("brief")).filter((k) => k.startsWith("checks."))).toEqual([]);
+  });
+
   test("a new attempt waits on none of the stopped attempt's hands at its checks", () => {
     const cp = { run_id: runId, node_id: "checks", started: true, visit_counts: {}, completed: ["start"], node_outcomes: {}, context: { "checks.started_at": "1000", "checks.finished": "review", "ci.conversation_id": "conv_1" }, at: 2000 };
     const at = { status: "running", current_node_id: "checks" };

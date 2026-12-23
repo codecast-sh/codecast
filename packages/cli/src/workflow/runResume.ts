@@ -526,6 +526,15 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
 
   if (newAttempt) clearVisits(visit_counts, context);
 
+  // The round a checkpoint taken inside the fanout stands in; one taken elsewhere holds nothing of a round to go on with.
+  // A new attempt starts a round of its own: the change may have been fixed since, and a verdict or a hand of the
+  // stopped attempt speaks for the code before that. What is not gone on with leaves the context too: the run saves a
+  // checkpoint before its next round begins, and a restart from that one would take the old round for its own.
+  const branchesOf = (id: string) => graph.edges.filter((e) => e.from === id).map((e) => e.to);
+  const round = node.type === "parallel_fanout" && atCheckpoint?.started && !newAttempt ? atCheckpoint.context : null;
+  for (const n of graph.nodes.values()) if (n.type === "parallel_fanout" && !(round && n.id === nodeId)) for (const key of ["finished", "started_at"]) delete context[`${n.id}.${key}`];
+  if (newAttempt && node.type === "parallel_fanout") for (const id of branchesOf(nodeId)) for (const key of ["session_id", "conversation_id"]) delete context[`${id}.${key}`];
+
   const asked = !routedOn && row.gate_node_id === nodeId;
   // A gate asked again on a graph that has grown stations before it since the
   // run passed there (a lost card picked up on the graph file as it is now):
@@ -535,13 +544,9 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
   const gate = node.type === "human"
     ? { node_id: nodeId, response: asked && row.gate_response ? withOptionWords(row.gate_response, row.gate_answer) : null, open: asked && row.status === "paused" && (!!row.gate_decision_id || !!row.gate_card) }
     : null;
-  // The round a checkpoint taken inside the fanout stands in; one taken elsewhere holds nothing of a round to go on with.
-  // A new attempt starts a round of its own: the change may have been fixed since, and a verdict or a hand of the
-  // stopped attempt speaks for the code before that.
-  const round = node.type === "parallel_fanout" && atCheckpoint?.started && !newAttempt ? atCheckpoint.context : null;
   const finished = (round?.[`${nodeId}.finished`] ?? "").split(" ").filter(Boolean);
   const round_started = Number(round?.[`${nodeId}.started_at`]) || undefined;
-  const stations = node.type === "parallel_fanout" ? (newAttempt ? [] : graph.edges).filter((e) => e.from === nodeId).map((e) => e.to).filter((id) => !finished.includes(id)) : [nodeId];
+  const stations = node.type === "parallel_fanout" ? (newAttempt ? [] : branchesOf(nodeId)).filter((id) => !finished.includes(id)) : [nodeId];
   const hands: Record<string, string> = {};
   for (const id of stations) {
     const hand = atCheckpoint?.context[`${id}.conversation_id`];
