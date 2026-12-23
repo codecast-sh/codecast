@@ -16263,14 +16263,19 @@ function surfaceHeldDialog(target: string, sessionId: string, conversationId: st
     .catch(() => {});
 }
 
+/** What a prompt check saw on the terminal: the menu this session's card is
+ *  for, the agent's own question (its card comes from the transcript), another
+ *  prompt that gets no card, a screen with no prompt, or no reading at all. */
+type PromptSeen = "card" | "question" | "other" | "none" | "unread";
+
 async function checkForInteractivePrompt(
   tmuxTarget: string,
   sessionId: string,
   conversationId: string,
   syncService: SyncService,
   delayMs = 2000,
-): Promise<void> {
-  if (pendingInteractivePrompts.has(sessionId)) { log(`Skipping prompt check: pending prompt exists for ${sessionId.slice(0, 8)}`); return; }
+): Promise<PromptSeen> {
+  if (pendingInteractivePrompts.has(sessionId)) { log(`Skipping prompt check: pending prompt exists for ${sessionId.slice(0, 8)}`); return "other"; }
 
   await new Promise(resolve => setTimeout(resolve, delayMs));
 
@@ -16297,7 +16302,8 @@ async function checkForInteractivePrompt(
       // This runs both periodically (heartbeatHealthCheck) and right after a warm
       // restart (the recovered-session scan), so a stale "working" can't persist.
       reconcileStatusFromPane(paneContent, sessionId, conversationId, syncService);
-      return;
+      // A pane that has drawn nothing yet says nothing about a menu.
+      return paneContent.trim() ? "none" : "unread";
     }
 
     log(`Interactive prompt detected in session ${sessionId.slice(0, 8)}: "${prompt.question}" with ${prompt.options.length} options (confirmation=${!!prompt.isConfirmation})`);
@@ -16307,19 +16313,19 @@ async function checkForInteractivePrompt(
     // with the login step (signedOutError); no card.
     if (isAgentLoginScreen(paneContent)) {
       log(`Session ${sessionId.slice(0, 8)} is at its agent's login screen; no card`);
-      return;
+      return "other";
     }
     // Claude Code's first-run setup is not a question either: delivery marks
     // setup done and relaunches the pane, and a card would hold that delivery.
     if (isClaudeOnboardingScreen(paneContent)) {
       log(`Session ${sessionId.slice(0, 8)} is at Claude Code's first-run setup; no card`);
-      return;
+      return "other";
     }
     // Claude Code's bypass-permissions warning is a launch dialog, not a
     // question: delivery answers it as the launch path does.
     if (isClaudeBypassWarning(paneContent, true)) {
       log(`Session ${sessionId.slice(0, 8)} is at the bypass-permissions warning; no card`);
-      return;
+      return "other";
     }
     // Claude Code's offer to make auto mode the default: the standing answer is
     // the row that keeps the mode the session runs in. Each read before a key
@@ -16337,7 +16343,7 @@ async function checkForInteractivePrompt(
           "the auto mode offer", tmuxExec, (text) => (isClaudeAutoDefaultOffer(text) ? text.split("\n") : []));
       });
       if (answered) await closeSyntheticPrompt(sessionId, conversationId, syncService, CLAUDE_KEEP_BYPASS_OPTION, earlierCard);
-      if (answered !== false || highlightFailureCount(tmuxTarget) < HIGHLIGHT_HOLD_AFTER_FAILURES) return;
+      if (answered !== false || highlightFailureCount(tmuxTarget) < HIGHLIGHT_HOLD_AFTER_FAILURES) return "other";
     }
     // Codex's update menu is the agent's own startup banner, not a question.
     // A card for it held every message behind it, and its first option runs a
@@ -16345,7 +16351,7 @@ async function checkForInteractivePrompt(
     if (isCodexUpdateDialog(paneContent)) {
       await tmuxExec(["send-keys", "-t", tmuxTarget, "Escape"]);
       log(`Dismissed Codex update menu in ${tmuxTarget} (Escape, never Enter)`);
-      return;
+      return "other";
     }
 
     // Codex's working-directory picker is a launch artifact (see
@@ -16353,7 +16359,7 @@ async function checkForInteractivePrompt(
     // would have to clear on every resume.
     if (isResumeCwdPicker(prompt.question)) {
       await answerResumeCwdPicker(tmuxTarget, paneContent);
-      return;
+      return "other";
     }
 
     // The spend-limit interstitial is a limit park, not a question: emit the
@@ -16376,7 +16382,7 @@ async function checkForInteractivePrompt(
         // fresh park later (after resumed turns superseded the first banner)
         // still re-emits instead of being swallowed by the re-emit guard.
         const bannerUuid = `limit-dialog-${sessionId}-${digest}-${Math.floor(now / 3_600_000)}`;
-        if (lastEmittedSyntheticPrompt.get(sessionId) === bannerUuid) return;
+        if (lastEmittedSyntheticPrompt.get(sessionId) === bannerUuid) return "other";
         pendingInteractivePrompts.set(sessionId, { timestamp: now, options: prompt.options, isConfirmation: !!prompt.isConfirmation, misnumbered: prompt.misnumbered });
         // If the CLI already wrote its own limit banner for this park (it does
         // when the limit cuts a turn mid-flight), that banner syncs via the
@@ -16388,7 +16394,7 @@ async function checkForInteractivePrompt(
         if (cliBannerSynced) {
           lastEmittedSyntheticPrompt.set(sessionId, bannerUuid);
           log(`Limit dialog parked ${sessionId.slice(0, 8)} (${prompt.isConfirmation ? "spend" : "usage"}) — CLI banner already in JSONL, suppressed scraped card`);
-          return;
+          return "other";
         }
         await syncService.addMessages({
           conversationId,
@@ -16396,7 +16402,7 @@ async function checkForInteractivePrompt(
         });
         lastEmittedSyntheticPrompt.set(sessionId, bannerUuid);
         log(`Limit dialog parked ${sessionId.slice(0, 8)} (${prompt.isConfirmation ? "spend" : "usage"}) — emitted limit banner instead of a scraped card`);
-        return;
+        return "other";
       }
     }
 
@@ -16406,7 +16412,7 @@ async function checkForInteractivePrompt(
     // proceed?" Yes/No card under it (jx78mec, 2026-11-04).
     if (permissionRecordPending.has(sessionId)) {
       log(`Skipping scraped card for ${sessionId.slice(0, 8)}: its permission dialog has an Approve/Deny card`);
-      return;
+      return "other";
     }
 
     // If this live menu is a real AskUserQuestion tool call, its tool_use is already
@@ -16428,7 +16434,7 @@ async function checkForInteractivePrompt(
       for (let attempt = 0; attempt < 4; attempt++) {
         if (sessionHasPendingAskUserQuestion(sessionId)) {
           log(`Deferring to JSONL AskUserQuestion card for ${sessionId.slice(0, 8)} (skipping scraped duplicate)`);
-          return;
+          return "question";
         }
         if (attempt < 3) await new Promise(r => setTimeout(r, 500));
       }
@@ -16451,7 +16457,7 @@ async function checkForInteractivePrompt(
     // prompt, not a new one. Distinct prompts have distinct uuids and still emit.
     if (lastEmittedSyntheticPrompt.get(sessionId) === promptUuid) {
       log(`Skipping re-emit of identical synthetic prompt for ${sessionId.slice(0, 8)}`);
-      return;
+      return "card";
     }
 
     // The assistant's reasoning that motivates this question is buffered out of the
@@ -16512,8 +16518,10 @@ async function checkForInteractivePrompt(
     if (terminalDialog) sendAgentStatus(syncService, conversationId, sessionId, "permission_blocked");
     lastEmittedSyntheticPrompt.set(sessionId, promptUuid);
     log(`Synced interactive prompt as AskUserQuestion for session ${sessionId.slice(0, 8)}`);
+    return "card";
   } catch (err) {
     log(`Interactive prompt check failed: ${err instanceof Error ? err.message : String(err)}`);
+    return "unread";
   }
 }
 
@@ -24521,23 +24529,29 @@ async function heartbeatHealthCheck(sessionId: string, reverse?: Readonly<Record
           pendingInteractivePrompts.delete(sessionId);
         }
       } else if (!pending) {
-        await checkForInteractivePrompt(tmux + ":0.0", sessionId, convId, syncServiceRef, 0).catch(() => {});
-        await retireGonePrompt(sessionId, convId, syncServiceRef);
+        const seen = await checkForInteractivePrompt(tmux + ":0.0", sessionId, convId, syncServiceRef, 0).catch((): PromptSeen => "unread");
+        await retireGonePrompt(sessionId, convId, syncServiceRef, seen);
       }
     }
   }
 }
 
 /** Closes a card left open by an earlier daemon, or by a close that failed,
- *  once its menu has been off the screen for 90 s. Exported for tests. */
-export async function retireGonePrompt(sessionId: string, conversationId: string, syncService: SyncService, now = Date.now()): Promise<void> {
-  if (pendingInteractivePrompts.has(sessionId) || !lastEmittedSyntheticPrompt.get(sessionId)?.startsWith("interactive-prompt-")) {
+ *  once the screen was read twice, 90 s apart, with no prompt on it. A screen
+ *  that could not be read says nothing either way. Behind the agent's own
+ *  question the card is only forgotten: the question's message ended it, and a
+ *  close now would be newer than the question and read as its answer. */
+async function retireGonePrompt(sessionId: string, conversationId: string, syncService: SyncService, seen: PromptSeen): Promise<void> {
+  if (seen === "unread") return;
+  const open = !!lastEmittedSyntheticPrompt.get(sessionId)?.startsWith("interactive-prompt-");
+  if (seen !== "none" || !open) {
     syntheticPromptGoneAt.delete(sessionId);
+    if (seen === "question" && open) lastEmittedSyntheticPrompt.delete(sessionId);
     return;
   }
   const goneAt = syntheticPromptGoneAt.get(sessionId);
-  if (goneAt === undefined) syntheticPromptGoneAt.set(sessionId, now);
-  else if (now - goneAt > 90_000) {
+  if (goneAt === undefined) syntheticPromptGoneAt.set(sessionId, Date.now());
+  else if (Date.now() - goneAt > 90_000) {
     syntheticPromptGoneAt.delete(sessionId);
     await closeSyntheticPrompt(sessionId, conversationId, syncService, "Closed in the terminal");
   }
