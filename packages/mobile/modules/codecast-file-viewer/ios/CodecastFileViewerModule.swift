@@ -3,15 +3,38 @@
 // open downloads one file in a session of its own, keeps it in a folder of its
 // own, shows it in Quick Look, and answers when the viewer is closed or the
 // attempt failed. It never rejects: the answer says which. One open at a time.
+//
+// cancel stops the download and nothing else: from the moment the viewer is
+// handed to UIKit the person alone closes it (Done, a swipe down), and a card
+// that scrolls away or unmounts does not take the document with it. With the
+// app lock on, an open also ends when the app reaches the background and waits
+// out an inactive moment before showing (FileViewerWatch).
 
 import ExpoModulesCore
 import Foundation
 import UIKit
 
+/// One open, from the call to the answer.
+private final class OpenState {
+    let id: String
+    let folder: URL
+    let resolve: ([String: Any]) -> Void
+    var download: FileViewerDownload?
+    var watch: FileViewerWatch?
+    /// Set once the viewer is handed to UIKit; cancel reaches nothing after that.
+    var presenting = false
+    var cancelled = false
+
+    init(id: String, folder: URL, resolve: @escaping ([String: Any]) -> Void) {
+        self.id = id
+        self.folder = folder
+        self.resolve = resolve
+    }
+}
+
 public class CodecastFileViewerModule: Module {
     private static let lock = NSLock()
-    private static var active: (id: String, download: FileViewerDownload?, folder: URL, resolve: ([String: Any]) -> Void)?
-    private static var cancelled = Set<String>()
+    private static var active: OpenState?
 
     public func definition() -> ModuleDefinition {
         Name("CodecastFileViewer")
@@ -33,83 +56,113 @@ public class CodecastFileViewerModule: Module {
             let title = (options["title"] as? String) ?? name
             let privacy = (options["privacyCover"] as? Bool) ?? false
 
+            if Self.isBusy() { return reply(Self.failed("busy")) }
+            guard let (folder, target) = FileViewerFiles.prepare(name: name) else { return reply(Self.failed("error")) }
+            let state = OpenState(id: id, folder: folder, resolve: reply)
             Self.lock.lock()
-            if Self.active != nil { Self.lock.unlock(); return reply(Self.failed("busy")) }
+            if Self.active != nil {
+                Self.lock.unlock()
+                FileViewerFiles.remove(folder)
+                return reply(Self.failed("busy"))
+            }
+            Self.active = state
             Self.lock.unlock()
 
-            guard let folder = try? FileViewerFiles.makeFolder(), let target = FileViewerFiles.destination(folder: folder, name: name) else {
-                return reply(Self.failed("error"))
+            if privacy {
+                state.watch = FileViewerWatch { [weak state] in
+                    if let state { Self.abort(state) }
+                }
             }
-            let download = FileViewerDownload(
+            state.download = FileViewerDownload(
                 request: FileViewerRequest(url: url, headers: headers, maxBytes: maxBytes, expectedSize: expected > 0 ? expected : nil, timeout: timeout),
                 destination: target
             ) { result in
                 switch result {
                 case .failure(let reason):
-                    Self.end(id: id)?(Self.failed(reason.rawValue))
+                    Self.finish(state, Self.failed(reason.rawValue))
                 case .success(let file):
-                    Task { @MainActor in
-                        if Self.wasCancelled(id) {
-                            Self.end(id: id)?(Self.failed("cancelled"))
-                            return
-                        }
-                        if let problem = FileViewerSniff.problem(file: file) {
-                            Self.end(id: id)?(Self.failed(problem.rawValue))
-                            return
-                        }
-                        // A locked app that was put away while this downloaded shows nothing on return.
-                        if privacy && UIApplication.shared.applicationState != .active {
-                            Self.end(id: id)?(Self.failed("cancelled"))
-                            return
-                        }
-                        guard FileViewerPresenter.canPreview(file) else {
-                            Self.end(id: id)?(Self.failed("unsupported"))
-                            return
-                        }
-                        let shown = FileViewerPresenter.present(file, title: title, privacy: privacy) {
-                            Self.end(id: id)?(["status": "closed"])
-                        }
-                        if !shown { Self.end(id: id)?(Self.failed("error")) }
-                    }
+                    Task { @MainActor in Self.arrived(state, file: file, title: title, privacy: privacy) }
                 }
             }
-            Self.lock.lock()
-            Self.active = (id, download, folder, reply)
-            Self.lock.unlock()
-            download.start()
+            state.download?.start()
         }
 
-        /// Stops what `id` started: the download, or the viewer if it is already open.
+        /// Stops the download `id` started. Nothing else: an open viewer stays until the person closes it.
         Function("cancel") { (id: String) in
             Self.lock.lock()
             let current = Self.active
             Self.lock.unlock()
             guard let current, current.id == id else { return }
-            Self.lock.lock(); Self.cancelled.insert(id); Self.lock.unlock()
-            if let download = current.download {
-                download.cancel()
-            }
-            Task { @MainActor in FileViewerPresenter.dismiss() }
+            Self.abort(current)
         }
 
         /// Deletes what an earlier run left behind; how many folders went.
         Function("sweep") { () -> Int in FileViewerFiles.sweep() }
     }
 
-    private static func wasCancelled(_ id: String) -> Bool {
+    private static func isBusy() -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return cancelled.contains(id)
+        return active != nil
     }
 
-    /// Ends the open `id`: its folder goes, and its answer is handed back once.
-    private static func end(id: String) -> (([String: Any]) -> Void)? {
+    /// The file is here: check it, then show it.
+    @MainActor
+    private static func arrived(_ state: OpenState, file: URL, title: String, privacy: Bool) {
+        if isCancelled(state) { return finish(state, failed("cancelled")) }
+        if let problem = FileViewerSniff.problem(file: file) { return finish(state, failed(problem.rawValue)) }
+        guard FileViewerPresenter.canPreview(file) else { return finish(state, failed("unsupported")) }
+        guard let watch = state.watch else { return show(state, file: file, title: title, privacy: privacy) }
+        // The app lock is on: not while the app is in the background, and not before it is active again.
+        watch.whenActive { allowed in
+            Task { @MainActor in
+                if allowed { show(state, file: file, title: title, privacy: privacy) } else { finish(state, failed("cancelled")) }
+            }
+        }
+    }
+
+    @MainActor
+    private static func show(_ state: OpenState, file: URL, title: String, privacy: Bool) {
         lock.lock()
-        guard let current = active, current.id == id else { lock.unlock(); return nil }
-        active = nil
-        cancelled.remove(id)
+        let stopped = state.cancelled || active !== state
+        if !stopped { state.presenting = true }
         lock.unlock()
-        FileViewerFiles.remove(current.folder)
-        return current.resolve
+        if stopped { return finish(state, failed("cancelled")) }
+        FileViewerPresenter.present(file, title: title, privacy: privacy, onClose: {
+            finish(state, ["status": "closed"])
+        }, onFailure: {
+            finish(state, failed("error"))
+        })
+    }
+
+    /// Ends the download of `state`, up to the moment the viewer is presented.
+    private static func abort(_ state: OpenState) {
+        lock.lock()
+        guard active === state, !state.presenting else { lock.unlock(); return }
+        state.cancelled = true
+        let download = state.download
+        let watch = state.watch
+        lock.unlock()
+        download?.cancel()
+        // A document that was waiting for the app to be active is not coming.
+        watch?.release()
+    }
+
+    private static func isCancelled(_ state: OpenState) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return state.cancelled
+    }
+
+    /// Ends the open: its folder goes, and its answer is handed back once.
+    private static func finish(_ state: OpenState, _ answer: [String: Any]) {
+        lock.lock()
+        guard active === state else { lock.unlock(); return }
+        active = nil
+        lock.unlock()
+        state.watch?.stop()
+        state.watch = nil
+        state.download = nil
+        FileViewerFiles.remove(state.folder)
+        state.resolve(answer)
     }
 
     private static func failed(_ reason: String) -> [String: Any] {

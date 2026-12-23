@@ -23,6 +23,7 @@ enum FileViewerFailure: String, Error {
     case cancelled
     case empty
     case damaged
+    case unsupported
     case error
 }
 
@@ -81,7 +82,15 @@ final class FileViewerDownload: NSObject, URLSessionDownloadDelegate {
         var urlRequest = URLRequest(url: request.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: request.timeout)
         for (name, value) in request.headers { urlRequest.setValue(value, forHTTPHeaderField: name) }
         let task = session.downloadTask(with: urlRequest)
-        lock.lock(); self.session = session; self.task = task; lock.unlock()
+        lock.lock()
+        if let early = failure {
+            // Cancelled before it began, or while the session was being built: nothing is sent.
+            lock.unlock()
+            session.invalidateAndCancel()
+            return complete(.failure(early))
+        }
+        self.session = session; self.task = task
+        lock.unlock()
         task.resume()
     }
 

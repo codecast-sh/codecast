@@ -37,7 +37,7 @@ export type ViewerOpenOptions = {
   /** What the message says the size is; 0 when unknown. */
   expectedSize: number;
   timeoutMs: number;
-  /** The app lock is on: the viewer is covered when the app stops being active and closed in the background. */
+  /** The app lock is on: an open ends as cancelled when the app reaches the background, a document that arrives while the app is inactive waits for it, and the viewer is covered when the app stops being active and closed in the background. */
   privacyCover: boolean;
 };
 
@@ -47,6 +47,7 @@ export type FileViewerNative = {
   support(): boolean;
   /** Downloads, shows, and resolves when the viewer is closed or the attempt failed. Never rejects. */
   open(options: ViewerOpenOptions): Promise<ViewerOpenResult>;
+  /** Stops the download `id` started, up to the moment the viewer is shown. An open viewer is never closed by it. */
   cancel(id: string): void;
   /** Deletes what an earlier run left behind; how many folders went. */
   sweep(): number;

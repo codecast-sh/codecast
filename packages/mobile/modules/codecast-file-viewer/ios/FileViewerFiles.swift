@@ -27,6 +27,16 @@ enum FileViewerFiles {
         return folder
     }
 
+    /// A new folder for one open and the place for `name` in it, or nil with no folder left behind.
+    static func prepare(name: String) -> (folder: URL, target: URL)? {
+        guard let folder = try? makeFolder() else { return nil }
+        guard let target = destination(folder: folder, name: name) else {
+            remove(folder)
+            return nil
+        }
+        return (folder, target)
+    }
+
     /// The place for `name` in `folder`: one plain component, inside the folder, or nil.
     static func destination(folder: URL, name: String) -> URL? {
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\\"), !name.contains("\0"),

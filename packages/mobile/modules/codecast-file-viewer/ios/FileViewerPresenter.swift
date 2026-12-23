@@ -9,7 +9,10 @@
 // put away: the lock screen is drawn under a presented screen, so the viewer
 // would stay readable in the app switcher and over the lock. It is covered the
 // moment the app stops being active (the switcher's picture is taken then) and
-// closed when the app reaches the background.
+// the whole stack it sits in (a share or print sheet on top of it included) is
+// closed when the app reaches the background. Once the app has been in the
+// background the cover stays until the viewer is gone. A plain inactive and
+// active again (Control Center, a system alert) lifts the cover.
 
 import QuickLook
 import UIKit
@@ -28,6 +31,7 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
     private var onClose: (() -> Void)?
     private let privacy: Bool
     private var cover: UIView?
+    private var wasInBackground = false
 
     init(item: ViewerItem, privacy: Bool, onClose: @escaping () -> Void) {
         self.item = item
@@ -77,10 +81,31 @@ private final class ViewerController: QLPreviewController, QLPreviewControllerDa
     }
 
     @objc private func appBackgrounded() {
-        dismiss(animated: false)
+        wasInBackground = true
+        takeAway()
     }
 
     @objc private func appActive() {
+        // Away in the background: the cover stays until the viewer is gone.
+        guard !wasInBackground else { return }
+        cover?.removeFromSuperview()
+        cover = nil
+    }
+
+    /// Closes the viewer and everything presented over it. Dismissing the viewer itself
+    /// would only take away a sheet on top of it, so the controller below it does the work.
+    func takeAway() {
+        let done: () -> Void = { [weak self] in self?.closed() }
+        if let below = presentingViewController {
+            below.dismiss(animated: false, completion: done)
+        } else {
+            dismiss(animated: false, completion: done)
+        }
+    }
+
+    /// Gone without ever having been shown: no answer to give.
+    func abandon() {
+        onClose = nil
         cover?.removeFromSuperview()
         cover = nil
     }
@@ -102,31 +127,56 @@ enum FileViewerPresenter {
         QLPreviewController.canPreview(url as NSURL)
     }
 
-    /// Presents the viewer over the app's top screen; `onClose` runs once when it is gone. False when nothing could present it.
+    /// Presents the viewer over the app's top screen. `onClose` runs once when it is gone, `onFailure`
+    /// once when it never got on screen. If the top screen is still coming or going (a sheet that is
+    /// closing) it waits for the end of that once, and gives up if the screen is still busy.
     @MainActor
-    static func present(_ url: URL, title: String, privacy: Bool, onClose: @escaping () -> Void) -> Bool {
-        guard current == nil, let top = topController() else { return false }
+    static func present(_ url: URL, title: String, privacy: Bool, onClose: @escaping () -> Void, onFailure: @escaping () -> Void) {
+        guard current == nil else { return onFailure() }
+        attempt(url, title: title, privacy: privacy, onClose: onClose, onFailure: onFailure, waited: false)
+    }
+
+    @MainActor
+    private static func attempt(_ url: URL, title: String, privacy: Bool, onClose: @escaping () -> Void, onFailure: @escaping () -> Void, waited: Bool) {
+        guard let top = topController() else { return onFailure() }
+        if top.isBeingDismissed || top.isBeingPresented {
+            guard !waited else { return onFailure() }
+            let again: () -> Void = {
+                DispatchQueue.main.async { attempt(url, title: title, privacy: privacy, onClose: onClose, onFailure: onFailure, waited: true) }
+            }
+            if let coordinator = top.transitionCoordinator {
+                coordinator.animate(alongsideTransition: nil) { _ in again() }
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: again)
+            }
+            return
+        }
         let controller = ViewerController(item: ViewerItem(url: url, title: title), privacy: privacy) {
             current = nil
             onClose()
         }
         current = controller
-        top.present(controller, animated: true)
-        return true
+        let refuse: () -> Void = {
+            guard current === controller else { return }
+            current = nil
+            controller.abandon()
+            onFailure()
+        }
+        top.present(controller, animated: true) {
+            // Done presenting: it has to be on screen, or nothing will ever close it.
+            if controller.presentingViewController == nil || controller.view.window == nil { refuse() }
+        }
+        // UIKit declines a presentation it cannot make without calling the completion.
+        if controller.presentingViewController == nil && !controller.isBeingPresented { refuse() }
     }
 
-    /// Takes the viewer off the screen, as when the app is asked to cancel.
-    @MainActor
-    static func dismiss() {
-        current?.dismiss(animated: false) { current?.closed() }
-    }
-
+    /// The screen that is on top, whether or not it is still moving.
     @MainActor
     private static func topController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
         var top = scene?.windows.first { $0.isKeyWindow }?.rootViewController
-        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        while let next = top?.presentedViewController { top = next }
         return top
     }
 }
