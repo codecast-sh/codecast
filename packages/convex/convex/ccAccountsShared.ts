@@ -90,6 +90,7 @@ export const ccUsageValidator = v.object({
 // Validator for the daemon-reported account inventory (names/emails/tiers
 // only — never tokens). Stored per device row; consumed by the web switcher.
 const ccAccountsFields = {
+  waiting_for_restart: v.optional(v.array(v.string())),
   active_email: v.optional(v.string()),
   active_uuid: v.optional(v.string()),
   // When the active account last changed on that machine. A usage snapshot
@@ -529,6 +530,7 @@ export function heldModelPin(
 export const ccAutoSwitchStateValidator = v.object({
   last_action_at: v.optional(v.number()),
   last_action: v.optional(v.string()), // "switch:<profile>" | "continue"
+  others_moved_at: v.optional(v.number()), // a person moved sessions on other machines (recordOthersMoved)
   attempts: v.optional(v.array(v.object({ profile: v.string(), at: v.number() }))),
   exhausted_at: v.optional(v.number()),
   next_check_at: v.optional(v.number()),

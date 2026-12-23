@@ -43,7 +43,7 @@ describe("cast ship land holding the lease: a red batch split", () => {
       const v = verdict.get(b.sha) ?? (o.passedBefore?.(has, b.sha) ? "success" : undefined);
       const old = verdict.has(b.sha) ? undefined : o.stale?.(has);
       return {
-        requests: [...(ready.has(b.sha) ? [{ run_kind: "landing", status: o.slow!.now() >= ready.get(b.sha)! ? "completed" : "queued", conclusion: verdict.get(b.sha) }] : []), ...(o.queued?.(has) ? [{ run_kind: "landing", status: "queued" }] : []), ...(old ? [{ run_kind: "landing", status: "completed", conclusion: old }] : [])],
+        requests: [...(ready.has(b.sha) ? [{ run_kind: "landing", status: o.slow!.now() >= ready.get(b.sha)! ? "completed" : "queued", conclusion: verdict.get(b.sha) }] : []), ...(o.queued?.(has) && asks.some((a) => a.sha === b.sha) ? [{ run_kind: "landing", status: "queued" }] : []), ...(old ? [{ run_kind: "landing", status: "completed", conclusion: old }] : [])],
         runs: [...(v ? [run(b.sha, v)] : []), ...(b.sha === o.mainRed ? [run(b.sha, "failure", "main")] : [])],
       };
     };
@@ -76,10 +76,11 @@ describe("cast ship land holding the lease: a red batch split", () => {
       expect(r.code).toBe(0);
       expect(s.marked(r.line, head)).toBe(true);
       expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
-      // The top twice (once more for a flake), and the first 1, 2 and 3 beside its second run.
+      // The top, the holder alone, the top once more for a flake, then the first 2 and 3 beside it.
       expect(p.asks.length).toBe(5);
-      expect(p.asks[0]).toBe(p.asks[1]);
-      expect(new Set(p.asks.slice(2)).size).toBe(3);
+      expect(p.asks[2]).toBe(p.asks[0]);
+      expect(p.asks[1]).toBe(s.git(s.root, "--git-dir", s.origin, "rev-parse", "main~1"));
+      expect(new Set(p.asks).size).toBe(4);
       // run_3's brief sits on its own stacked commit, for its station to read; run_4 gets nothing.
       const marker = onOrigin(s, "refs/heads/land-red/run_3");
       expect(marker).not.toBe("");
@@ -233,17 +234,30 @@ describe("cast ship land holding the lease: a red batch split", () => {
       expect(blockers(s)).toEqual([]);
     } finally { s.done(); }
   }, T);
-  test("a stack CI already passed counts as passed without a run, the holder's tip before its trailer included", async () => {
+  test("a holder's tip CI already passed, before its trailer included, lands alone at once: a batch would be a new commit to pay CI for", async () => {
     const s = setup();
     try {
       const w = three(s);
-      const p = pool(s, { red: w.isThree, passedBefore: (has, sha) => sha === w.head || w.isTwo(has) });
+      const p = pool(s, { red: w.isThree, passedBefore: (_has, sha) => sha === w.head });
+      const r = await s.land(w.head, fast);
+      expect(r.code).toBe(0);
+      expect(p.asks).toEqual([]);
+      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt"]);
+      for (const m of [w.two, w.three]) expect(onOrigin(s, `refs/heads/land/${m.run}`)).toBe(m.sha);
+    } finally { s.done(); }
+  }, T);
+
+  test("a stack CI already passed counts as passed without a run", async () => {
+    const s = setup();
+    try {
+      const w = three(s);
+      const p = pool(s, { red: w.isThree, passedBefore: w.isTwo });
       const r = await s.land(w.head, fast);
       expect(r.code).toBe(0);
       expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
-      // The top twice and nothing else: both shorter stacks were passed already.
-      expect(p.asks.length).toBe(2);
-      expect(p.asks[0]).toBe(p.asks[1]);
+      // The top twice and the holder alone: the stack of two was passed already.
+      expect(p.asks.length).toBe(3);
+      expect(p.asks[2]).toBe(p.asks[0]);
       expect(onOrigin(s, "refs/heads/land-red/run_3")).not.toBe("");
     } finally { s.done(); }
   }, T);

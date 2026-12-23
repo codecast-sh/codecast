@@ -45,7 +45,7 @@ import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
 import { claimFrontier } from "./lib/claimFrontier";
 import { withChatMessageIds } from "./chatMessageIds";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
-import { recordProfileReports } from "./lib/heartbeatProfiles";
+import { recordProfileReports, withRestartQueue } from "./lib/heartbeatProfiles";
 import { recordHeartbeat } from "./lib/recordHeartbeat";
 import {
   serve as repoPublicServe,
@@ -2427,7 +2427,7 @@ http.route({
         wsl_distro: typeof wsl_distro === "string" ? wsl_distro : undefined,
         is_remote_device,
         input_idle_ms,
-        cc_accounts,
+        cc_accounts: withRestartQueue(cc_accounts, body.waiting_for_restart),
         codex_usage,
         codex_accounts,
         provider_key_pubkey,

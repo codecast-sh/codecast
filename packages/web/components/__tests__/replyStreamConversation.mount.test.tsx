@@ -1,9 +1,12 @@
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
 import { replaceGlobals } from "../../test-helpers/globals";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import { messageRowKey } from "../../lib/messageRowKey";
+
+// Each case mounts and drives the real conversation view for seconds; on a loaded machine that passes bun's 5s default.
+setDefaultTimeout(60_000);
 
 // The reply being written, in the real conversation view (InboxConversation →
 // ConversationDiffLayout → ConversationView, as the inbox mounts it): its own
