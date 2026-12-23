@@ -8,8 +8,9 @@ import { join } from "node:path";
 //   1. `readers` is written in one place, callStage.grantRoomBoard, and only on a doc that is a board.
 //   2. A board never becomes another type, so no doc with readers is ever missed for not being a board. Every retype
 //      goes through docTypeChangeAllowed (packages/shared/docs), which refuses to turn a board into anything else.
-// This reads the source: a new writer of `readers`, or a retype that skips the check, fails here and has to be dealt
-// with in the delete's check first.
+// This reads the source: a write call that names `readers`, an assignment of it to an update bag, or a retype on a bag
+// that skips the check fails here and has to be dealt with in the delete's check first. What it cannot see is a bag
+// built whole as a literal and passed by name (`const fields = { readers }; patch(id, fields)`).
 
 const SOURCES = (() => {
   const out: Array<{ file: string; src: string }> = [];
@@ -42,13 +43,35 @@ function enclosingName(src: string, at: number): string {
   return m ? (m[1] ?? m[2]) : "<top>";
 }
 
+/** The text without what its array literals hold: a list built from a local called `readers` writes no such field. */
+function withoutArrays(text: string): string {
+  let out = text;
+  for (let before = ""; before !== out; ) {
+    before = out;
+    out = out.replace(/\[[^[\]]+\]/g, "[]");
+  }
+  return out;
+}
+
+/** A `readers` key of an object literal (named, shorthand or quoted), or a spread of one. A value called `readers` is neither. */
+const READERS_KEY = /[{,]\s*(?:readers\s*[:,}]|["']readers["']\s*:)|\.\.\.[\w.?]*readers\b/;
+
+/** `file:line` of every assignment to `field` on some object: `updates.readers = ...`, `patch["readers"] = ...`. */
+function assignmentsOf(field: string): Array<{ at: string; near: string }> {
+  const re = new RegExp(`(?:\\.${field}|\\[["']${field}["']\\])\\s*=(?![=>])`);
+  return SOURCES.flatMap(({ file, src }) => {
+    const lines = src.split("\n");
+    return lines.flatMap((line, i) => (re.test(line) ? [{ at: `${file}:${i + 1}`, near: `${lines[i - 1] ?? ""}\n${line}` }] : []));
+  });
+}
+
 /** Every `file:function` whose db write (patch, insert or replace) mentions `field` as a key or by spread. */
 function writesOf(field: RegExp): Map<string, string> {
   const out = new Map<string, string>();
   for (const { file, src } of SOURCES) {
     for (const m of src.matchAll(/\.(?:patch|insert|replace)\(/g)) {
       const text = callText(src, m.index! + m[0].length - 1);
-      if (field.test(text)) out.set(`${file}:${enclosingName(src, m.index!)}`, `${m[0].slice(1, -1)}${text.replace(/\s+/g, " ").slice(0, 120)}`);
+      if (field.test(withoutArrays(text))) out.set(`${file}:${enclosingName(src, m.index!)}`, `${m[0].slice(1, -1)}${text.replace(/\s+/g, " ").slice(0, 120)}`);
     }
   }
   return out;
@@ -71,12 +94,22 @@ const READERS_WRITERS: Record<string, string> = {
 
 describe("docs.readers is written only on a board, in one place", () => {
   test("no write of a `readers` key outside the listed writers", () => {
-    const found = writesOf(/(^|[\s{,(])readers\s*[:,}]|\.\.\.[\w.?]*readers\b/);
+    const found = writesOf(READERS_KEY);
     expect([...found.keys()].filter((k) => !(k in READERS_WRITERS)).sort()).toEqual([]);
   }, 120_000);
 
+  test("no field of that name is set on an update bag, the way a doc update adds its other fields", () => {
+    expect(assignmentsOf("readers").map((a) => a.at)).toEqual([]);
+  }, 120_000);
+
+  test("a local called readers is not taken for the field, and each way of writing the field is", () => {
+    const seen = (text: string) => READERS_KEY.test(withoutArrays(text));
+    for (const text of ["(t._id, { speakers, ...(readers ? { recorded_people: readers } : {}) })", "(t._id, { recorded_people: [...(t.recorded_people ?? []), ...readers] })"]) expect(seen(text)).toBe(false);
+    for (const text of ["(d._id, { readers: next })", "(d._id, { title, readers })", "(d._id, { readers, title })", '(d._id, { "readers": next })', "(d._id, { ...args.readers })", "(d._id, { readers: [...old, id] })"]) expect(seen(text)).toBe(true);
+  });
+
   test("every listed writer still writes it, and no doc insert carries it", () => {
-    const found = writesOf(/(^|[\s{,(])readers\s*[:,}]|\.\.\.[\w.?]*readers\b/);
+    const found = writesOf(READERS_KEY);
     expect(Object.keys(READERS_WRITERS).filter((k) => !found.has(k))).toEqual([]);
     for (const [key, text] of found) if (/^insert\(\s*"docs"/.test(text)) throw new Error(`${key} puts readers on a new doc: ${text}`);
   }, 120_000);
@@ -88,14 +121,7 @@ describe("docs.readers is written only on a board, in one place", () => {
 
 describe("a board never becomes another type", () => {
   test("every assignment of a doc_type to an update bag is checked by docTypeChangeAllowed on the line or the one before", () => {
-    const loose: string[] = [];
-    for (const { file, src } of SOURCES) {
-      const lines = src.split("\n");
-      lines.forEach((line, i) => {
-        if (!/\bupdates\.doc_type\s*=[^=]/.test(line)) return;
-        if (!/docTypeChangeAllowed\(/.test(`${lines[i - 1] ?? ""}\n${line}`)) loose.push(`${file}:${i + 1}`);
-      });
-    }
+    const loose = assignmentsOf("doc_type").filter((a) => !/docTypeChangeAllowed\(/.test(a.near)).map((a) => a.at);
     expect(loose).toEqual([]);
   }, 120_000);
 
