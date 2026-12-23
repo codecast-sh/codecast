@@ -42,6 +42,7 @@ describe("workflow/runResume (a run outlives its runner)", () => {
   let handRow: (id: string) => any;
   let spawned: number;
   let runId: string;
+  let task: () => Record<string, unknown>;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-resume-test-"));
@@ -56,6 +57,7 @@ describe("workflow/runResume (a run outlives its runner)", () => {
     hangHand = "conv_build_2";
     gateAnswer = null;
     spawned = 0;
+    task = () => ({ ok: true });
     runId = `run-resume-${Math.random().toString(36).slice(2, 10)}`;
     handRow = (id) => ({ id, work_state: "done", is_live: false });
     globalThis.fetch = (async (url: any, init: any) => {
@@ -70,6 +72,7 @@ describe("workflow/runResume (a run outlives its runner)", () => {
         return reply({ conversation_id: `conv_${node}_${spawned}`, short_id: `jx${node}${spawned}` });
       }
       if (route === "/cli/inbox") return reply({ sessions: [handRow(body.session_ids[0])] });
+      if (route === "/cli/work/get") return reply(task());
       if (route === "/cli/sessions/state/get") return reply({ state: "done", status: "done" });
       if (route === "/cli/workflow-runs/poll-gate") return reply(gateAnswer ? { status: "running", gate_response: gateAnswer } : { status: "paused", gate_response: null });
       return reply({ ok: true });
@@ -492,6 +495,97 @@ describe("workflow/runResume (a run outlives its runner)", () => {
     expect(progress().some((c) => c.body.node_id === "review" && c.body.node_status === "completed" && c.body.session_id === "jxreview1")).toBe(true);
     expect(fs.readFileSync(path.join(runDir, "route.log"), "utf-8")).toBe("merged\n");
   }, 30000);
+
+  // The change flow's checks: the join routes on the verdict the review wrote on the task during the round. Both runs of
+  // Dec 22 (ct-116871, ct-116894) restarted with the review finished and CI still running, and stopped at "No verdict".
+  describe("a round restarted during its checks reads the verdicts of its own round", () => {
+    const checks = () => parseWorkflowSource(`digraph line {
+      start [shape=Mdiamond]
+      checks [label="Checks", shape=component]
+      ci [label="CI", backend=session, agent=claude, prompt="run ci"]
+      review [label="Review", shape=parallelogram, script="mkdir -p $run_dir && echo ran >> $run_dir/review.log"]
+      read [label="Read", shape=tripleoctagon]
+      brief [label="Brief", shape=parallelogram, script="echo briefed >> $run_dir/route.log"]
+      merge [label="Merge", shape=parallelogram, script="echo merged >> $run_dir/route.log"]
+      none [label="No verdict", shape=parallelogram, script="echo no verdict >> $run_dir/route.log"]
+      exit [shape=Msquare]
+      start -> checks
+      checks -> ci
+      checks -> review
+      ci -> read
+      review -> read
+      read -> merge [condition="review_verdict = approve"]
+      read -> brief [condition="review_verdict = changes"]
+      read -> none [condition="review_verdict = none"]
+      brief -> checks
+      merge -> exit
+      none -> exit
+    }`);
+    let taskId: string;
+    let runDir: string;
+    beforeEach(() => {
+      taskId = `ct-${runId}`;
+      runDir = lineRunDir(tmpDir, `line-${taskId}`);
+    });
+    afterEach(() => fs.rmSync(runDir, { recursive: true, force: true }));
+
+    const reviews = () => { try { return fs.readFileSync(path.join(runDir, "review.log"), "utf-8").trim().split("\n").length; } catch { return 0; } };
+    const route = () => fs.readFileSync(path.join(runDir, "route.log"), "utf-8").trim().split("\n");
+    /** The review's verdict of one round, written as that round's review runs and standing on the task from then on. */
+    const verdictOf = (round: number, verdict: string) => {
+      let at = 0;
+      return () => {
+        if (!at && reviews() >= round) at = fs.statSync(path.join(runDir, "review.log")).mtimeMs;
+        return { title: "t", status: "in_progress", ...(at ? { review_verdict: { verdict, at } } : {}) };
+      };
+    };
+    /** Drives the run until its runner dies in `round`, CI still running and that round's review finished. */
+    const dieInRound = async (round: number) => {
+      const hand = `conv_ci · ${taskId}_${round}`;
+      hangOn = "/cli/inbox";
+      hangHand = hand;
+      void runWorkflow(checks(), options({ taskId }));
+      await until(() => readCheckpoint(runDir, runId)?.context["checks.finished"] === "review"
+        && calls.some((c) => c.route === "/cli/inbox" && c.body.session_ids?.[0] === hand));
+      task();
+      hangOn = null;
+      await new Promise((r) => setTimeout(r, 20));
+    };
+    const resume = () => runWorkflow(checks(), options({ taskId, resume: row({ current_node_id: "checks", node_statuses: [{ node_id: "start", status: "completed", outcome: "success", completed_at: 1 }] }) }));
+
+    test("a review that approved before the restart merges, and is not run again", async () => {
+      task = verdictOf(1, "approve");
+      await dieInRound(1);
+      expect(await resume()).toBe("completed");
+      expect(reviews()).toBe(1);
+      expect(route()).toEqual(["merged"]);
+    }, 30000);
+
+    test("the round after the restarted one starts its own clock: the restarted round's verdict is not read twice", async () => {
+      task = verdictOf(1, "changes");
+      await dieInRound(1);
+      expect(await resume()).toBe("completed");
+      expect(reviews()).toBe(2);
+      expect(route()).toEqual(["briefed", "no verdict"]);
+    }, 30000);
+
+    test("a second round restarted during its checks still ignores the first round's verdict", async () => {
+      task = verdictOf(1, "changes");
+      await dieInRound(2);
+      expect(await resume()).toBe("completed");
+      expect(reviews()).toBe(2);
+      expect(route()).toEqual(["briefed", "no verdict"]);
+    }, 30000);
+
+    test("a start time is the restarted round's only when the checkpoint stands in that round", () => {
+      const cp = (node_id: string, started: boolean) => ({ run_id: runId, node_id, started, visit_counts: {}, completed: ["start"], node_outcomes: {}, context: { "checks.started_at": "1000", "checks.finished": "review" }, at: 2000 });
+      const at = { status: "running", current_node_id: "checks" };
+      expect(resumePoint(checks(), at, cp("checks", true))!.round_started).toBe(1000);
+      expect(resumePoint(checks(), at, cp("checks", false))!.round_started).toBeUndefined();
+      // A run moved back to its checks from another station starts a round of its own.
+      expect(resumePoint(checks(), at, cp("merge", true))!.round_started).toBeUndefined();
+    });
+  });
 
   test("a runner names the attempt of the run it drives in its claim", async () => {
     hangOn = "/cli/workflow-runs/gate";
