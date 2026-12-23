@@ -2562,7 +2562,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, command_id, result, error } = body;
+      const { api_token, command_id, result, error, device_id } = body;
 
       if (!api_token || !command_id) {
         return new Response(JSON.stringify({ error: "Missing required fields" }), {
@@ -2576,6 +2576,7 @@ http.route({
         command_id,
         result,
         error,
+        device_id: typeof device_id === "string" ? device_id : undefined,
       });
 
       return new Response(JSON.stringify(res), {
