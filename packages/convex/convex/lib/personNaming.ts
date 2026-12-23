@@ -20,6 +20,9 @@
 // for no viewer (`personNameFor(user, null)`): it is read later by people nobody
 // has proved yet, so it never holds the address of a person who hides theirs. A
 // person who hides nothing is named in it as they were before the setting existed.
+// Where main wrote only the part before the @, or the text leaves the team (GitHub, Slack,
+// an invite), the name is `publicPersonName(user) ?? <the old word>`: a chosen name or a GitHub
+// login, never an address or a part of one (personNameNull.guard.test.ts lists the rest).
 
 type PersonRow = {
   _id?: unknown;
@@ -114,7 +117,8 @@ export function personNameFor(person: PersonRow, viewer: EmailViewer): string {
 /** The name somebody outside the team sees for a person, or null when they have shown none: a name they chose, then
  *  their GitHub username. The one copy: sendAttribution re-exports it. */
 export function publicPersonName(u: PersonRow): string | null {
-  return u?.name?.trim() || u?.github_username || null;
+  const name = u?.name?.trim();
+  return (name && !ADDRESS.test(name) ? name : null) || u?.github_username || null;
 }
 
 /** What a page showed before the setting existed (`before`) for a person who hides nothing: their name, or a part of their
