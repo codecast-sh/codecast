@@ -9,6 +9,7 @@ import { findConversationByAnyRef, findConversationByAnyRefWhere } from "./conve
 import { runMachine, runWorkflowCommandsSince } from "./lib/runMachine";
 import { killConversation } from "./conversations";
 import { askCore, finalizeAnswer, joinStack, normalizeVerdict, personMayResolve, refreshHolder, userMayRead, withdrawCore, GATE_PRESENT_AGAIN, type AnsweredBy } from "./sessionDecisions";
+import { tellAskerRefused } from "./decisionReaders";
 import { adoptedCategory } from "./lib/decisionCategory";
 import { LIVE_RUN_STATUSES } from "./lib/parkedWake";
 import { createStackCore } from "./decisionStacks";
@@ -306,14 +307,13 @@ export async function pauseAtGateCore(
       ...(stackRow ? await joinStack(ctx, stackRow, own, now) : {}),
       updated_at: now,
     });
-    if (own.status === "pending") {
-      const adopted = await ctx.db.get(own._id);
-      if (adopted) await refreshHolder(ctx, adopted as any, now);
-    }
+    const adopted: any = await ctx.db.get(own._id);
+    if (adopted?.status === "pending") await refreshHolder(ctx, adopted, now);
     // The session's options in its own order, each keyed to the edge it names (an answer routes by option index).
     const choices = gateMirror(own.options, args.choices);
     const answered = own.status === "answered" ? { gate_response: gateResponseOf(choices[own.answer_index ?? -1]?.key, own.answer_text, own.options[own.answer_index ?? -1]?.label, own.answer_index !== undefined), status: "running" as const } : {};
     await ctx.db.patch(args.run_id, { gate_decision_id: own._id, gate_choices: choices, ...answered });
+    if (own.status === "checking") await tellAskerRefused(ctx, own._id, now);
     decision = { id: own._id, short_id: own.short_id };
   }
   // A run no session started (a plain shell, say over ssh on another machine) asks from the session its task's change

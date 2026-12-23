@@ -10,6 +10,7 @@
 // readers' mutations and the delivery a pass releases are decisionReaders.ts.
 import { v } from "convex/values";
 import { READER_ANGLES } from "@codecast/shared/contracts/cardReaderBrief";
+import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 
 type DecisionRow = Doc<"session_decisions">;
@@ -50,10 +51,20 @@ export async function openDecisions(ctx: { db: any }, index: "by_conversation_st
     ctx.db.query("session_decisions").withIndex(index, (q: any) => q.eq(field, id).eq("status", status)).collect()))).flat();
 }
 
+/** The readers of a card that have given no verdict on its version. */
+const owing = (c: DecisionRow) => (c.readers ?? []).filter((r) => !(c.checks ?? []).some((k) => k.angle === r.angle));
+
 /** The readers still owing a verdict on a session's checking cards: a station's end stops its session, never these. */
 export async function readersAtWork(ctx: { db: any }, askerId: unknown): Promise<Set<string>> {
   const cards: DecisionRow[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", askerId).eq("status", "checking")).collect();
-  return new Set(cards.flatMap((c) => (c.readers ?? []).filter((r) => !(c.checks ?? []).some((k) => k.angle === r.angle)).map((r) => String(r.conversation_id))));
+  return new Set(cards.flatMap((c) => owing(c).map((r) => String(r.conversation_id))));
+}
+
+/** A card resolved while it was still being read, its asker already stopped: the readers that stop spared have nothing
+ *  left to read and nobody left to stop them. A live asker's readers end with it. */
+export async function stopSparedReaders(ctx: { db: any; scheduler?: any }, row: DecisionRow): Promise<void> {
+  if (!owing(row).length || !(await ctx.db.get(row.conversation_id))?.inbox_killed_at) return;
+  for (const r of owing(row)) await ctx.scheduler?.runAfter(0, internal.cardRescue.stopReader, { conversation_id: r.conversation_id });
 }
 
 /** Whether a message to the card's asker reaches a session that can fix it: one neither killed nor ended, or the
