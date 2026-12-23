@@ -19,7 +19,7 @@ const heavy = (paras: number, runs: number, chars: number, extra = {}) =>
   sp({ name: "Heavy", box: [0, 0, 1000, 1000], paras: Array.from({ length: paras }, () => para(Array.from({ length: runs }, (_, j) => run("x".repeat(chars), j & 1 ? 'b="1"' : "")).join(""))).join(""), ...extra });
 
 describe("the weight of what is read", () => {
-  test("a paragraph weighs its own cost, its runs and its text; a line break is a line; a table is its frame", async () => {
+  test("a paragraph weighs its own cost, its runs and its text; a line break is a line; a table is its frame and a unit for each column", async () => {
     const d = await read(sp({ box: [0, 0, 10, 10], paras: para(run("x".repeat(250)) + run("y", 'b="1"') + "<a:br/>" + run("z")) }) + table([0, 0, 100, 100], [50, 50], [tr([tc("a"), tc("b")])]));
     const [s, t] = d.slides[0].shapes;
     const p = (s as Extract<Shape, { k: "sp" }>).text!.paras[0];
@@ -29,8 +29,8 @@ describe("the weight of what is read", () => {
     const row = (t as Extract<Shape, { k: "tbl" }>).rows[0];
     expect(cellWeight(row.cells[0])).toBe(2 + 3 + 1 + 1);
     expect(rowWeight(row)).toBe(1 + 2 * cellWeight(row.cells[0]));
-    expect(shapeWeight(t)).toBe(2);
-    expect(drawnWeight(t)).toBe(2 + rowWeight(row));
+    expect(shapeWeight(t)).toBe(2 + 2);
+    expect(drawnWeight(t)).toBe(2 + 2 + rowWeight(row));
     expect(PIECE).toBe(400);
   });
 });

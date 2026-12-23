@@ -28,11 +28,11 @@ export const cellWeight = (c: Cell): number => once(c, (x) => 2 + parasWeight(x.
 export const rowWeight = (r: Row): number => once(r, (x) => 1 + x.cells.reduce((n, c) => n + cellWeight(c), 0));
 export const rowsWeight = (rows: readonly Row[]): number => rows.reduce((n, r) => n + rowWeight(r), 0);
 
-/** What a shape costs to put on the page by itself: a table counts as its frame, because its rows are drawn a piece at a time after it. */
+/** What a shape costs to put on the page by itself: a table counts as its frame and one for each column (a `col` is an element), because its rows are drawn a piece at a time after it. */
 export function shapeWeight(s: Shape): number {
   // A shape that is not an object cannot be drawn and weighs a frame: the slide that holds it shows itself broken.
   if (typeof s !== "object" || s === null) return 2;
-  return once(s, (x) => (x.k === "sp" && x.text ? 2 + parasWeight(x.text.paras) : 2));
+  return once(s, (x) => (x.k === "sp" && x.text ? 2 + parasWeight(x.text.paras) : x.k === "tbl" ? 2 + x.cols.length : 2));
 }
 
 const wholeKnown = new WeakMap<Shape, number>();
