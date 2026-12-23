@@ -2,7 +2,8 @@
 # The change flow's Check for codecast: workspace.toml's [verify] command, run
 # by `cast ws check` in the change's worktree. It runs `cast check` and keeps
 # its verdict: 0 clean, 1 type errors (the change's), 2 no machine could judge
-# it (Check stops as "Not checked here"). Every other exit passes through.
+# it (Check stops as "Not checked here"). No other exit is a verdict, so none leaves here: a session was handed a check
+# that had been killed as a failure to fix (three Ship runs, Dec 22).
 # A cast that knows --elsewhere (ct-112974) sends what this machine has no room
 # for to a host that has it (`cast run hosts`), and that host's verdict is the
 # answer. An older cast would read the flag as an unknown option and exit 1, a
@@ -10,9 +11,10 @@
 # names it.
 # No room is not a verdict, so it waits for one (ct-113748): an exit that says
 # no machine had room yet (75: a queue stayed full; 124: the pass outlived the
-# wait; 2 naming every machine tried) is asked again after a pause. 70 (a
-# watcher died, bun or tsc missing) gets one more ask only: waiting does not
-# install a tool. A watcher that ran out of heap is asked again as cast check's
+# wait; 2 naming every machine tried) is asked again after a pause, and so is
+# a cast check something killed. 70 (a watcher died, bun or tsc missing) and
+# any exit not named here get one more ask only: waiting does not install a
+# tool. A watcher that ran out of heap is asked again as cast check's
 # hint says, with the raised cap and --fresh. Asks stop at FLOW_CHECK_WAIT_S, inside
 # the station's own timeout (an hour, and 3 in codecast's change flow): an ask
 # still running then is stopped here, since a Verify the runner kills exits
@@ -98,10 +100,11 @@ ask() {
   return "$code"
 }
 # No room anywhere yet: a later ask may find it. A bare 2 (projects that do not
-# resolve, an old cast that never looked elsewhere) would only say the same again.
+# resolve, an old cast that never looked elsewhere) would only say the same again. 129, 130, 137 and 143 are a cast check
+# stopped by a signal: by the kernel or earlyoom for memory, or by someone clearing processes.
 no_room_yet() {
   case "$1" in
-    75|124) return 0 ;;
+    75|124|129|130|137|143) return 0 ;;
     2) grep -q 'no machine could check' "$err" ;;
     *) return 1 ;;
   esac
@@ -150,13 +153,22 @@ code=$?
 while :; do
   [ "$code" -eq 142 ] && out_of_time
   fresh=()
-  if [ "$code" -eq 70 ]; then
+  if no_room_yet "$code"; then
+    grep -q '^cast: no fit: ' "$err" && out_of_time
+    [ "$(left)" -le "$pause_s" ] && out_of_time
+    why="no room yet"
+    [ "$code" -gt 128 ] && why="it was killed"
+    echo "flow-check: cast check exited $code with no verdict ($why); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
+    [ -n "$waiting_since" ] || waiting_since=$SECONDS
+    say_waiting
+    sleep "$pause_s"
+  elif [ "$code" -gt 2 ]; then
     # The stop says what cast check said to do: "exited 70" alone sent a person hunting for the reason.
     hint="$(grep -o 'cast: hint: .*' "$err" | tail -1)"
     # A hint that names the machines tried is what stop already repeats from $tried.
     [[ "$hint" == *"no machine could check"* ]] && hint=""
     [ "$infra_asked" -eq 1 ] && waited >&2
-    [ "$infra_asked" -eq 1 ] && stop "cast check exited 70 again with no verdict${hint:+ (${hint#cast: hint: })}; exiting 2 (Not checked here)${tried:+: $tried}"
+    [ "$infra_asked" -eq 1 ] && stop "cast check exited $code again with no verdict${hint:+ (${hint#cast: hint: })}; exiting 2 (Not checked here)${tried:+: $tried}"
     infra_asked=1
     heap="$(grep -o 'NODE_OPTIONS=--max-old-space-size=[0-9]*' "$err" | tail -1)"
     if [ -n "$heap" ]; then
@@ -164,15 +176,8 @@ while :; do
       fresh=(--fresh)
       echo "flow-check: cast check exited 70: a watcher ran out of heap; asking once more with ${heap#NODE_OPTIONS=} --fresh, as its hint says" >&2
     else
-      echo "flow-check: cast check exited 70 with no verdict; asking once more" >&2
+      echo "flow-check: cast check exited $code with no verdict; asking once more" >&2
     fi
-  elif no_room_yet "$code"; then
-    grep -q '^cast: no fit: ' "$err" && out_of_time
-    [ "$(left)" -le "$pause_s" ] && out_of_time
-    echo "flow-check: cast check exited $code with no verdict (no room yet); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
-    [ -n "$waiting_since" ] || waiting_since=$SECONDS
-    say_waiting
-    sleep "$pause_s"
   else
     say_adopted
     waited

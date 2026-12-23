@@ -173,10 +173,21 @@ describe("codecast's change-flow Check", () => {
     expect([unresolved.exit, unresolved.asks.length]).toEqual([2, 1]);
   });
 
-  test("any other exit passes through unasked", () => {
-    const r = verify([3, 0]);
-    expect([r.exit, r.asks.length]).toEqual([3, 1]);
-  });
+  test("a cast check something killed is no verdict: it waits and asks again, and never hands the change a failure", () => {
+    // Three Ship runs on Dec 22: each cast check was killed while queued, and its author got a fix turn with no error in it.
+    const killed = { out: "✓ cli: 0 errors", err: "  queued: 2 asks ahead\ncast: unjudged: web" };
+    const r = verify([137, 143, 0], { said: [killed, killed] });
+    expect([r.exit, r.asks]).toEqual([0, ["check", "check web", "check web"]]);
+    expect(r.stderr).toContain("flow-check: cast check exited 137 with no verdict (it was killed); asking again");
+    expect(verify([129, 130, 1]).exit).toBe(1);
+  }, 15_000);
+
+  test("an exit with no meaning here gets one more ask, then stops as Not checked here", () => {
+    expect([verify([3, 0]).exit, verify([3, 1]).exit]).toEqual([0, 1]);
+    const r = verify([139, 139, 0]);
+    expect([r.exit, r.asks.length]).toEqual([2, 2]);
+    expect(r.stderr).toContain("cast check exited 139 again with no verdict");
+  }, 15_000);
 
   test("a cast that can check elsewhere is asked to (ct-112974); one from before it never sees the flag", () => {
     expect(verify([0], { elsewhere: true }).asks).toEqual(["check --elsewhere"]);
