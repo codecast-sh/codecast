@@ -100,6 +100,32 @@ describe("a run at a station its flow no longer has", () => {
     expect([over.ended, over.comments, over.started]).toEqual([[], [], []]);
   });
 
+  // The server keeps a card's answer on the run after it goes on: Revise goes to the builder, then back to landing.
+  test("an answer to a card the run has left since is spent: the revised change gets its fresh run", async () => {
+    for (const gate_response of ["R: say it shorter", "S"]) {
+      const r = await settle({ row: { current_node_id: "land__checks", gate_response, gate_answer: null } });
+      expect([r.started.length, r.told.length]).toEqual([1, 0]);
+      expect(r.comments[0]).not.toContain("answered");
+    }
+  });
+
+  test("a Drop on its way out, and a Revise its builder is still making, start nothing", async () => {
+    const choices = [CHOICES[0], { ...CHOICES[1], target: "revise_brief" }, CHOICES[2]];
+    for (const row of [
+      { current_node_id: "land__dropped", gate_response: "D", gate_answer: "Drop" },
+      { current_node_id: "revise_brief", gate_response: "R", gate_answer: "Revise", gate_choices: choices },
+      { current_node_id: "revise", gate_response: "R", gate_answer: "Revise", waiting_on_session: { node_id: "revise" } },
+    ]) {
+      const r = await settle({ row });
+      expect([r.started.length, r.told.length]).toEqual([0, 1]);
+    }
+  });
+
+  test("a trial's open card, which has no decision of its own, is waited for too", async () => {
+    const r = await settle({ row: { status: "paused", gate_decision_id: null, gate_card: "tc-4", gate_response: null }, answer: null });
+    expect([r.ended, r.started]).toEqual([[], []]);
+  });
+
   test("a card taken back, or a station that was no gate, starts a fresh run and names no answer", async () => {
     for (const o of [{ row: { status: "paused", gate_response: null }, answer: "" }, { row: { current_node_id: "land__checks", gate_node_id: null, gate_decision_id: null, gate_response: null, gate_answer: null } }]) {
       const r = await settle(o);

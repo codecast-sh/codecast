@@ -4,6 +4,8 @@
 // anything else names no option. The server writes replies so that a person's
 // own words, with no option picked, never open that way (convex
 // lib/gateChoices.ts gateResponseOf), so both ends share this one reading.
+import { verdictOfOption } from "./changeVerdict";
+
 /** Whether words with no option picked name a key outright: one bare token, "K: note" or "[K] note" (a dispatcher's
  *  routed note, a person's deliberate pick). "K words" does not count: "A few concerns" is a sentence, not Approve. */
 export function namesGateKey(words: string): boolean {
@@ -27,6 +29,31 @@ export function matchGateChoice<C extends { key: string }>(reply: string, choice
     const k = ch.key.toUpperCase();
     return r === k || r.startsWith(k + ":") || r.startsWith(k + " ") || r.startsWith(`[${k}]`);
   });
+}
+
+type AnsweredRun = {
+  current_node_id?: string | null;
+  gate_node_id?: string | null;
+  gate_response?: string | null;
+  gate_choices?: ReadonlyArray<{ key: string; label: string; target?: string }> | null;
+  waiting_on_session?: { node_id: string } | null;
+};
+
+/**
+ * The answer a run still has to act on, or null. The server keeps a gate's answer on the run after the run goes on, so
+ * the answer to a card the run left is spent: a change sent back with Revise and fixed is on its way to a new card.
+ * It stands while the run is at the gate, for good when it was a Drop, and for a Revise while the run is at the step it
+ * leads to or waits on the session that is making it. `picked`: the picked option's own words.
+ */
+export function standingGateAnswer(run: AnsweredRun, picked?: string | null): string | null {
+  const answer = run.gate_response?.trim();
+  if (!answer) return null;
+  const at = run.current_node_id;
+  if (at && run.gate_node_id === at) return answer;
+  const edge = matchGateChoice(answer, (run.gate_choices ?? []).filter((c) => c.key));
+  const verdict = verdictOfOption(edge?.label ?? picked ?? undefined);
+  if (verdict === "drop") return answer;
+  return verdict === "revise" && !!at && (edge?.target === at || run.waiting_on_session?.node_id === at) ? answer : null;
 }
 
 // An edge out of a gate is an option (the-line.md L4): "[A] Approve :: what happens if chosen". The key is the
