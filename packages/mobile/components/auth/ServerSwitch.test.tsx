@@ -118,11 +118,11 @@ test('the sign-in screen lists the known servers and a tap switches without sign
   await unmount(renderer);
 });
 
-async function checkAndConnect(url: string, rows: Array<{ name: string; value: string; saved?: string }> = []) {
+async function checkAndConnect(url: string, rows: Array<{ name: string; value: string; saved?: string }> = [], cert?: import('@/lib/clientCert').CertDraft) {
   const { ServerForm } = await import('./ServerForm');
   let renderer!: import('react-test-renderer').ReactTestRenderer;
   await TestRenderer.act(async () => {
-    renderer = TestRenderer.create(<ServerForm start={{ input: url, rows: rows as never, savedFor: null }} onClose={() => {}} />);
+    renderer = TestRenderer.create(<ServerForm start={{ input: url, rows: rows as never, savedFor: null, cert }} onClose={() => {}} />);
   });
   const textOf = (n: import('react-test-renderer').ReactTestInstance): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
   const pressing = (label: string) => renderer.root.findAll((n) => n.type === ('TouchableOpacity' as never) && textOf(n) === label)[0];
@@ -134,7 +134,7 @@ test('Connect hands the switch the stamp the server reported, not the address th
   probe = { ok: true, url: 'https://phone-proxy.example.com', host: 'phone-proxy.example.com', compat: 'ok', info: { apiLevel: 1, webOrigin: null, serverStamp: '127.0.0.1:3210' } };
   const { renderer, pressing } = await checkAndConnect('https://phone-proxy.example.com');
   await TestRenderer.act(async () => { pressing('Connect').props.onPress(); });
-  expect(switched).toEqual([['https://phone-proxy.example.com', null, [], '127.0.0.1:3210']]);
+  expect(switched).toEqual([['https://phone-proxy.example.com', null, [], '127.0.0.1:3210', null]]);
   await unmount(renderer);
 });
 
@@ -160,7 +160,7 @@ test('adding a listed server again, with no headers typed, keeps the access head
   // The proxy that needs them is asked with them too.
   expect(checked[0][1]).toEqual([PROXY_HEADER]);
   await TestRenderer.act(async () => { pressing('Connect').props.onPress(); });
-  expect(switched).toEqual([[LISTED, null, [PROXY_HEADER], null]]);
+  expect(switched).toEqual([[LISTED, null, [PROXY_HEADER], null, null]]);
   await unmount(renderer);
 });
 
@@ -170,13 +170,24 @@ test('headers typed for a listed server replace its saved ones, and an unlisted 
   const typed = { name: 'X-Gate', value: 'typed-value' };
   const first = await checkAndConnect(LISTED, [typed]);
   await TestRenderer.act(async () => { first.pressing('Connect').props.onPress(); });
-  expect(switched).toEqual([[LISTED, null, [typed], null]]);
+  expect(switched).toEqual([[LISTED, null, [typed], null, null]]);
   await unmount(first.renderer);
 
   switched.length = 0;
   probe = { ok: true, url: 'https://new.example.com', host: 'new.example.com', compat: 'ok', info: null };
   const second = await checkAndConnect('https://new.example.com');
   await TestRenderer.act(async () => { second.pressing('Connect').props.onPress(); });
-  expect(switched).toEqual([['https://new.example.com', null, [], null]]);
+  expect(switched).toEqual([['https://new.example.com', null, [], null, null]]);
   await unmount(second.renderer);
+});
+
+test('a certificate staged in the form is checked against the server and handed to the switch', async () => {
+  const info = { subject: 'Alice Phone', issuer: 'Example CA', notBefore: 1, notAfter: 4102444800000 };
+  probe = { ok: true, url: 'https://new.example.com', host: 'new.example.com', compat: 'ok', info: null };
+  const { renderer, pressing } = await checkAndConnect('https://new.example.com', [], { saved: null, staged: { handle: 'h9', info }, removed: false });
+  expect(checked[0][2]).toEqual({ handle: 'h9', keepStored: false });
+  await TestRenderer.act(async () => { pressing('Connect').props.onPress(); });
+  expect(switched).toEqual([['https://new.example.com', null, [], null, { kind: 'set', handle: 'h9' }]]);
+  expect(JSON.stringify(renderer.toJSON())).toContain('With certificate Alice Phone');
+  await unmount(renderer);
 });
