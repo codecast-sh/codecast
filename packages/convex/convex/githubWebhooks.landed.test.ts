@@ -214,9 +214,9 @@ describe("a task's landed commit", () => {
       delivery_id: `pr-${n++}`, event_type: "pull_request", action, processed: false, created_at: NOW, payload: JSON.stringify({ action, repository: { full_name: REPO, default_branch: "main" }, pull_request }),
     } as any));
     return {
-      open: async (id: number, title: string, body = "", base_ref = "main") => {
+      open: async (id: number, title: string, body = "", base_ref = "main", head_ref = `feat/${id}`) => {
         await s.t.mutation(internal.githubWebhooks.matchPRToConversation, {
-          event_id: await deliver("opened", {}), repository: REPO, pr_number: id, head_ref: `feat/${id}`, base_ref, github_pr_id: id, title, body, author_username: "ana", head_sha: `h${id}`, created_at: NOW + id * 1000, updated_at: NOW,
+          event_id: await deliver("opened", {}), repository: REPO, pr_number: id, head_ref, base_ref, github_pr_id: id, title, body, author_username: "ana", head_sha: `h${id}`, created_at: NOW + id * 1000, updated_at: NOW,
         });
       },
       edit: async (id: number, title: string, body: string) => {
@@ -251,6 +251,18 @@ describe("a task's landed commit", () => {
     await earlier.close(200, false);
     await earlier.close(2, true);
     expect(await earlier.status()).toBe("in_review");
+  });
+
+  test("with two pull requests open, the first to land leaves the task held until the second closes", async () => {
+    for (const [title, body, head] of [["Web half (ct-57458)", "", "feat/web"], ["Web half", "", "codecast/web-ct-57458"], ["Other (ct-101)", "With ct-57458.", "feat/web"]] as const) for (const merged of [true, false]) {
+      const p = await prs();
+      await p.open(1, "Backend half (ct-57458)", "", "main", "codecast/change-ct-57458");
+      await p.open(2, title, body, "main", head);
+      await p.close(1, true);
+      expect([title, merged, await p.status()]).toEqual([title, merged, "in_review"]);
+      await p.close(2, merged);
+      expect([title, merged, await p.status()]).toEqual([title, merged, "done"]);
+    }
   });
 
   test("a pull request edited to stop naming a task lets it go, and one edited to name it holds it", async () => {
