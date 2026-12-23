@@ -180,16 +180,11 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaS
   const modules = async () => (await Promise.all(Object.entries(allModules)
     .filter(([p]) => !/_generated/.test(p))
     .map(async ([p, load]) => [p.replace(/^\.\//, "").replace(/\.[jt]s$/, ""), await load().catch(() => null)] as const)))
-    .filter((m): m is readonly [string, Record<string, any>] => !!m[1]);
-  // The share links the fill made: one token per table that has one. A function that takes a token is called with each of
-  // them as well, so a public share of every kind is read by whoever asks (the anonymous reader first among them).
-  const shareTokens: string[] = await w.t.run(async (ctx: any) => {
-    const out = new Set<string>();
-    for (const table of Object.keys(schema.tables)) for (const d of await ctx.db.query(table).collect()) for (const f of ["share_token", "token"]) if (typeof d[f] === "string" && d[f].startsWith("tok-0001-")) out.add(d[f]);
-    return [...out];
-  });
-  await w.t.run((ctx: any) => ctx.db.patch(w.mia, { username: "mia-c", public_profile_enabled: true }));
-  return { w, ids, filled, seeded, tables: Object.keys(tables).length, people, caller, argsFor, modules, shareTokens };
+    // Sorted by path: the glob's own order is the file system's, and which module a call reaches first changes what the
+    // world holds when the next one runs.
+    .filter((m): m is readonly [string, Record<string, any>] => !!m[1])
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  return { w, ids, filled, seeded, tables: Object.keys(tables).length, people, caller, argsFor, modules };
 }
 
 /** Where the marker sits in a value, as `path=text`. */
