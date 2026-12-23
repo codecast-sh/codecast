@@ -1,5 +1,4 @@
 import { refuseSeatKill } from "./lib/seatKill";
-import { readersAtWork } from "./lib/cardReaders";
 import { hasDeliverableMessage } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
 import { parkedNow } from "./lib/decisionRing";
@@ -14219,7 +14218,7 @@ export async function enqueueKillAndResume(
 
 /** The kill itself, for every caller that has already authenticated: the
  *  daemon teardown, the completed stamp, and the sweeps that keep it dead. */
-export async function killConversation(ctx: any, userId: Id<"users">, args: { conversation_id: Id<"conversations">; mark_completed?: boolean; session_id?: string }, opts?: { retiring?: boolean; cause?: string; keepWorkspace?: boolean; keepReaders?: boolean }) {
+export async function killConversation(ctx: any, userId: Id<"users">, args: { conversation_id: Id<"conversations">; mark_completed?: boolean; session_id?: string }, opts?: { retiring?: boolean; cause?: string; keepWorkspace?: boolean; spare?: ReadonlySet<string> }) {
   noteWriteCause(ctx, opts?.cause ?? "killSession");
   const conv = await ctx.db.get(args.conversation_id);
   // The runner, or the session's second-party owner — same rule as
@@ -14291,9 +14290,7 @@ export async function killConversation(ctx: any, userId: Id<"users">, args: { co
     // unconditional enqueue above: this mutation IS an explicit kill gesture,
     // so an already-hidden child whose worker came back gets torn down again
     // rather than skipped — the group comes down as one unit.
-    // A station's end spares the readers of its open card (keepReaders): the gate holds that card until they are done.
-    const spare = opts?.keepReaders ? await readersAtWork(ctx, conv._id) : undefined;
-    await cascadeHideToNestedChildren(ctx, conv, { inbox_dismissed_at: Date.now() }, { forceKill: true, cause: opts?.cause ?? "killSession", spare });
+    await cascadeHideToNestedChildren(ctx, conv, { inbox_dismissed_at: Date.now() }, { forceKill: true, cause: opts?.cause ?? "killSession", spare: opts?.spare });
     // A killed session waiting in the work queue never starts.
     await leaveStartQueue(ctx, conv);
     if (!conv.persistent) await subagentEnded(ctx, conv, "killed");
