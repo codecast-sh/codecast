@@ -33,8 +33,7 @@ describe("a closer in code is a mention", () => {
   test("a bare closer in a fence: nothing before or after it is read, and the voice says so", () => {
     expect(speakableText(`${F}\n</think>\n${F}\n\nProse after.`)).toBe(CUT);
     expect(speakableText(`Plan ${S}.\n${F}\nls\n</think>\nRun this: ${F}bash\nnpm i\n${F}\nDone.`)).toBe(START);
-    // A run that ends a list item pairs with nothing in the next item: the closer is outside any fence, and what follows it is the answer.
-    expect(speakableText(`- [ ] Plan ${S} ${F}\nls\n</think>\n- run ${F}bash\nnpm i\n${F}\nDone.`)).toBe(`${START}\nrun\nDone.`);
+    expect(speakableText(`- [ ] Plan ${S} ${F}\nls\n</think>\n- run ${F}bash\nnpm i\n${F}\nDone.`)).toBe(START);
   });
   test("every form of closer, in a fence as a string and in backticks", () => {
     for (const c of CLOSERS) {

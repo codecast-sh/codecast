@@ -176,6 +176,55 @@ describe("a reply that grew while it was read", () => {
     expect(s.said.join(" ")).not.toContain("plan");
   });
 
+  test("a half-written last line that reads another way once it is whole is growth", () => {
+    for (const [then, now] of [
+      ["Intro.\n- Back up the", "Intro.\n- Back up the database.\n- Restart."],
+      ["Intro.\n\n## Wh", "Intro.\n\n## What changed\n\nMore."],
+      ["Intro.\n\n| a | b |", "Intro.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nDone."],
+      ["Intro.\nSee [the do", "Intro.\nSee [the docs](https://example.com/x)."],
+      ["Intro.\nThis is **very", "Intro.\nThis is **very good**."],
+    ] as const) expect(readAloudWatch(then, () => now)()).toBe("grew");
+    // What stands before the last sentence was spoken: when it reads another way, what is stored is no longer what was read.
+    expect(readAloudWatch("I plan this.\nAnd that.\nSo", () => "I plan this.\nAnd that.\nSo it is.</thinking>\nThe answer.")()).toBe("replaced");
+  });
+
+  test("a stop while the note waits for its turn to speak leaves it unsaid", async () => {
+    let free!: () => void;
+    let asked = 0;
+    const said: string[] = [];
+    let end!: () => void;
+    const player = createReadAloud({
+      busy: () => (++asked < 3 ? null : new Promise<null>((res) => (free = () => res(null)))),
+      fetchChunk: async () => audio(0, 1),
+      playAudio: () => ({ done: new Promise<void>((res) => (end = res)), stop: () => end() }),
+      speakSystem: (text) => (said.push(text), { done: Promise.resolve(), stop: () => {} }),
+    });
+    player.start({ messageId: "m", text: "Hello.", drift: () => "grew" });
+    await flush();
+    end();
+    await flush();
+    player.stop();
+    free();
+    await flush();
+    expect(said).toEqual([]);
+    expect(player.state).toMatchObject({ phase: "idle", error: null });
+  });
+
+  test("the note is speech: nothing says loading while it is spoken", async () => {
+    let now = "First part. Second part.";
+    const r = rig({ chunks: 2, hold: new Set([1]) });
+    r.player.start({ messageId: "m", text: now, drift: () => readAloudDrift("First part. Second part.", now) });
+    await flush();
+    now = "Some other words entirely.";
+    r.ends[0]!();
+    await flush();
+    expect(r.player.state.phase).toBe("loading");
+    r.releases.get(1)!();
+    await flush();
+    expect(r.log.at(-1)).toBe(`play say ${READ_ALOUD_CUT_NOTE}`);
+    expect(r.player.state.phase).toBe("playing");
+  });
+
   test("a message the store does not hold is no drift", () => {
     expect(readAloudWatch("Hello.", () => undefined)()).toBeNull();
     expect(readAloudWatch("Hello.", () => "")()).toBe("replaced");

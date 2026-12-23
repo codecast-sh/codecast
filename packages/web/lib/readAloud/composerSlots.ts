@@ -1,29 +1,55 @@
-// Which conversations have a message box that draws the Reading aloud pill
-// above itself. The pill sits in the flow of that box, so it can never cover
-// Send whatever the box holds (a tall draft, attachments, the queue row) or
-// the soft keyboard does. A conversation with no such box (a shared page, a
-// peek, a task's thread) gets the window's own pill instead.
-const mounted = new Map<string, number>();
-const listeners = new Set<() => void>();
-const emit = () => listeners.forEach((fn) => fn());
+// Where the Reading aloud pill is drawn. A message box carries a slot for it
+// above itself, in its own flow, so the pill can never cover Send whatever the
+// box holds (a tall draft, attachments, the queue row) or the soft keyboard
+// does. One slot at most draws it: a box of the conversation being read that is
+// on screen, first of all the one in the transcript the read was pressed in
+// (two panes can show one conversation). With none (a shared page, a peek, a
+// folded pane) the window draws the pill itself.
+import { placeShown } from "./place";
+import { readAloudPlace, readAloudState, subscribeReadAloud } from "./player";
 
-/** A message box for this conversation is drawn. Returns what takes it back. */
-export function mountComposerSlot(conversationId: string): () => void {
-  mounted.set(conversationId, (mounted.get(conversationId) ?? 0) + 1);
-  emit();
+type Slot = { conversationId: string; el: Element };
+const mounted = new Set<Slot>();
+const listeners = new Set<() => void>();
+let picked: Element | null = null;
+
+function pick(): Element | null {
+  const place = readAloudState().phase === "idle" ? null : readAloudPlace();
+  if (!place) return null;
+  // The slot itself draws nothing until it is picked, so what holds it is what must be on screen.
+  const here = [...mounted].filter((s) => s.conversationId === place.conversationId && s.el.parentElement && placeShown(s.el.parentElement));
+  return (here.find((s) => place.owner?.contains(s.el)) ?? here[0])?.el ?? null;
+}
+
+/** Looks again at which slot draws the pill: a box was hidden or shown, which tells nobody. */
+export function recheckPillSlot(): void {
+  const next = pick();
+  if (next === picked) return;
+  picked = next;
+  for (const fn of [...listeners]) fn();
+}
+
+/** A message box for this conversation is drawn, with its slot at `el`. Returns what takes it back. */
+export function mountComposerSlot(conversationId: string, el: Element): () => void {
+  const slot = { conversationId, el };
+  mounted.add(slot);
+  recheckPillSlot();
   return () => {
-    const n = (mounted.get(conversationId) ?? 1) - 1;
-    if (n > 0) mounted.set(conversationId, n);
-    else mounted.delete(conversationId);
-    emit();
+    mounted.delete(slot);
+    recheckPillSlot();
   };
 }
 
-export function hasComposerSlot(conversationId: string | null): boolean {
-  return !!conversationId && mounted.has(conversationId);
+/** The slot that draws the pill now, or null. */
+export function pillSlot(): Element | null {
+  return picked;
 }
 
-export function subscribeComposerSlots(fn: () => void): () => void {
+export function subscribePillSlot(fn: () => void): () => void {
   listeners.add(fn);
-  return () => listeners.delete(fn);
+  const off = subscribeReadAloud(recheckPillSlot);
+  return () => {
+    listeners.delete(fn);
+    off();
+  };
 }
