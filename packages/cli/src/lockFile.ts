@@ -314,7 +314,8 @@ export function withFileLockSync<T>(lockFile: string, fn: () => T, opts: { waitM
 /** A lock taken by tryFileLockSync. */
 export interface HeldFileLock {
   release(): void;
-  /** Make `pid`, a child that does the guarded work, the holder: the lock is free once it exits, with no release. */
+  /** Make `pid`, a child that does the guarded work, the holder: the lock is free once it exits, with no release. A
+   *  hand-over that cannot be written releases the lock. */
   handTo(pid: number): void;
 }
 
@@ -343,6 +344,9 @@ export function tryFileLockSync(lockFile: string, opts: { staleMs: number }): He
         fs.writeFileSync(next, newStamp({ pid }), { mode: 0o600 });
         fs.renameSync(next, lockFile);
       } catch {
+        // A full disk refused the new holder. Free is the safe answer: kept, the lock would name this process, which may
+        // live on for days with no work running.
+        removeIfOurs(lockFile, stamp);
         fs.rmSync(next, { force: true });
       }
     },
