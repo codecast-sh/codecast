@@ -309,9 +309,9 @@ export function buildEntityUrl(type: string, id: string, base: string = CODECAST
  * reference (`flow:change`, `flow:prove-implement`), the way `doc:<id>` names a
  * doc. A slug is lowercase letters, digits and inner hyphens (lineSlug.ts). Where a
  * workspace has several flows of one name, `flow:<slug>@<owner/name>` is that
- * repository's own and `flow:<slug>@codecast` the shipped one (web flowPool).
+ * repository's own, `flow:<slug>@codecast` the shipped one and `flow:<slug>@published` the team's (web flowPool).
  */
-export const FLOW_REF_SOURCE = "flow:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:@(?:[a-z0-9_][a-z0-9_.-]*/[a-z0-9_.-]*[a-z0-9_-]|codecast))?";
+export const FLOW_REF_SOURCE = "flow:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?(?:@(?:[a-z0-9_][a-z0-9_.-]*/[a-z0-9_.-]*[a-z0-9_-]|codecast|published))?";
 const FLOW_REF_RE = new RegExp(`^${FLOW_REF_SOURCE}$`, "i");
 
 /** The slug a `flow:<slug>` reference names, or null when it names none. */

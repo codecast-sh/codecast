@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { flowLoop, runsAtChecks, runsOfLane, runsOfPeople } from "../flowLoop";
+import { flowLoop, runsAtChecks, runsNamed, runsOfLane, runsOfPeople } from "../flowLoop";
 
 const NOW = Date.parse("2026-11-06T12:00:00Z");
 const flow = (slug: string, takes: string[], stations: Array<{ id: string; kind: string }>) => ({ slug, label: slug[0].toUpperCase() + slug.slice(1), takes, stations }) as any;
@@ -69,6 +69,14 @@ describe("a repository whose own change takes the plain name", () => {
   test("the stock flow's checks are still counted, at the station the run names", () => {
     expect(runsAtChecks([of("site", "acme/site", "check__verify"), of("j", "acme/site", "judge__judge")], mixed).map((r) => r._id)).toEqual(["site", "j"]);
   });
+});
+
+test("a lane holds every run of its flow's name, whichever repository's copy it ran", () => {
+  const a = { _id: "a" }, b = { _id: "b" }, c = { _id: "c" }, d = { _id: "d" };
+  const byFlow = new Map([["tidy", [a]], ["tidy@published", [b]], ["tidy@acme/none", [c]], ["tidier", [d]]]);
+  expect(runsNamed(byFlow, "tidy")).toEqual([a, b, c]);
+  expect(runsOfLane("tidy", [], byFlow, [a, b, c, d])).toEqual([a, b, c]);
+  expect(runsOfLane("tidy@published", [], byFlow, [a, b, c, d])).toEqual([b]);
 });
 
 describe("the run list narrowed to a flow", () => {
