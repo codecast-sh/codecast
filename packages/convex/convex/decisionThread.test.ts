@@ -234,7 +234,7 @@ describe("a name on a thread", () => {
       await commentCore(ctx, MATE, { decision: "sd-9", text: "Does this touch checkout?", client_id: "s1" });
       await askCore(ctx, MATE, { decision: "sd-9", client_id: "ask1" });
       const body = String(parseDecisionDiscussion(tables.pending_messages.find((m) => m.client_id === "ask1").content)?.body);
-      expect(body).toContain("Teammate: Does this touch checkout?");
+      expect(body).toContain("Someone: Does this touch checkout?");
       expect(body).not.toContain("samvit");
     }
   });

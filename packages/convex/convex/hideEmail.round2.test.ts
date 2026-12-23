@@ -30,7 +30,7 @@ describe("a nameless person who hides her address", () => {
     const invite = jobs.filter((j: any) => /sendTeamInvite/.test(j.name));
     expect(invite.length).toBe(1);
     expect(JSON.stringify(invite[0].args)).not.toMatch(MARKER);
-    expect(invite[0].args[0].inviter_name).toBe("Teammate");
+    expect(invite[0].args[0].inviter_name).toBe("A teammate");
   });
 
   test("is not an owner to read about in a debug read, even for a co-owner of her session", async () => {

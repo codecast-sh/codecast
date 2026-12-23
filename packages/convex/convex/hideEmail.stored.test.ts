@@ -80,7 +80,7 @@ describe("a stored or sent text holds no address", () => {
     const row = messages(ctx).find((m: any) => m.content === "hello there");
     await ctx.db.patch(ALICE, { hide_email: true }); // hides after acting
     const push = await call(pushContext, ctx, { message_id: row._id });
-    expect(push.author.name).toBe("Teammate");
+    expect(push.author.name).toBe("Someone");
     expect(holds(push.author)).toBe(false);
   });
 
