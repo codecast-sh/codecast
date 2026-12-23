@@ -467,7 +467,9 @@ describe("the subject between its turns: restarted, parked, retired", () => {
     expect((await start(root, graph)).outcome).toBe("completed");
     expect(git(root, "show", "origin/main:a.txt")).toBe("good");
     // Retired through the server's guarded kill, with the transcript length the run read it settled at.
-    expect(routes(s, "/cli/sessions/retire")).toEqual([{ api_token: "tok", session: CONV, expected_message_count: 10 }]);
+    expect(routes(s, "/cli/sessions/retire")).toEqual([{ api_token: "tok", session: CONV, expected_message_count: 10, run_id: "run-9" }]);
+    // The server knows whose change the run carries, so another run's end does not retire the session under it.
+    expect(routes(s, "/cli/workflow-runs/progress").filter((b) => b.subject_conversation_id).map((b) => b.subject_conversation_id)).toEqual([CONV]);
     expect(routes(s, "/cli/sessions/kill")).toEqual([]);
     expect(routes(s, "/cli/deploys/targets")[0]).toMatchObject({ repository: `acme/app-${worlds}` });
     expect(s.sent()).toEqual([]);

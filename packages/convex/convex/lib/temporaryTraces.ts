@@ -80,6 +80,7 @@ export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessi
   if (conv.comment_fork_parent) return "fork";
   if (conv.workflow_run_id) return "workflow";
   if (await first(ctx, "workflow_runs", "by_spawner", "spawner_conversation_id", id)) return "child_session";
+  if (await first(ctx, "workflow_runs", "by_subject_status", "subject_conversation_id", id)) return "child_session";
   if (await first(ctx, "event_groups", "by_fix_conversation", "fix_conversation_id", id)) return "task";
   if (await first(ctx, "tasks", "by_created_from_conversation", "created_from_conversation", id)) return "task";
   if (await first(ctx, "tasks", "by_first_linked_conversation", "first_linked_conversation", id)) return "task";
