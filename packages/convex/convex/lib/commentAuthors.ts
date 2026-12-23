@@ -7,6 +7,7 @@
 import type { Id } from "../_generated/dataModel";
 import { publicPersonLabel } from "./personLabel";
 import { publicStoredAuthor } from "../sendAttribution";
+import { namedFromAccounts } from "./storedAuthors";
 
 type CommentLike = { author_name: string; author_user_id?: Id<"users"> };
 
@@ -31,11 +32,13 @@ export function withPublicEntryAuthors<T extends { author?: string }>(entries: T
   return entries?.map((e) => (e.author === undefined ? e : { ...e, author: publicStoredAuthor(e.author)! }));
 }
 
-/** A task's comments for a stranger: a signed-in author by their account, anyone else by their stored name made safe. */
+/** A task's comments for a stranger: a signed-in author by their account, anyone else by their stored name made safe (a post from
+ *  a session carries no account, so the session tells whether its author hides the address it was stored under). */
 export async function publicTaskComments<T extends { author: string; author_user_id?: Id<"users"> }>(
-  ctx: { db: { get: (id: Id<"users">) => Promise<any> } },
-  comments: T[],
+  ctx: { db: any },
+  rows: T[],
 ): Promise<T[]> {
+  const comments = await namedFromAccounts(ctx, null, rows);
   const live = await withPublicAuthorNames(ctx, comments.map((c) => ({ author_name: c.author, author_user_id: c.author_user_id })));
   return comments.map((c, i) => ({ ...c, author: c.author_user_id ? live[i].author_name : publicStoredAuthor(c.author)! }));
 }

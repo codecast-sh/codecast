@@ -14,19 +14,40 @@ const once = <T>(ctx: { db: any }, key: string, read: () => Promise<T>): Promise
   return found;
 };
 
+const userOf = (ctx: { db: any }, id: unknown) => once(ctx, `user:${String(id)}`, () => ctx.db.get(id));
+
+/** Whose words a row may be, by account: the author it carries, else the account an update was posted from, else the people of the
+ *  session it was posted from (a post from a session carries no author: whoever runs it, and whoever wrote it before a hand over). */
+async function writersOf(ctx: { db: any }, row: Record<string, any>): Promise<any[]> {
+  const own = row.author_user_id ?? row.user_id;
+  if (own) return [await userOf(ctx, own)];
+  if (!row.conversation_id) return [];
+  const conversation = await once(ctx, `conversation:${String(row.conversation_id)}`, () => ctx.db.get(row.conversation_id));
+  return Promise.all([...new Set([conversation?.user_id, conversation?.author_user_id].filter(Boolean))].map((id) => userOf(ctx, id)));
+}
+
+/** A whole address, nothing else. */
+const isWholeAddress = (text: string): boolean => /^[^\s@]+@[^\s@]+$/.test(text.trim());
+/** The neutral word for a whole address some account hides, whoever holds it, else null. */
+const hiddenAddressName = async (ctx: { db: any }, author: string): Promise<string | null> =>
+  isWholeAddress(author) && (await once(ctx, `hiding:${author.trim()}`, () => hidingAddresses(ctx, [author.trim()]))).size ? NEUTRAL_TEAMMATE : null;
+
 /**
- * Rows that name their author by account (a task comment, a project update or one of its comments), with the author named
- * for this reader: a person who hides their address is named the way `namerFor` names them, whatever the row was stamped with,
- * and a row stored under `unnamed` (the word a nameless author is stored under) is named from the account the same way. A person
- * who hides nothing keeps the name they had when they wrote, and a row with no account (an agent's, a system's) is left alone.
+ * Rows whose author can be found by account (a task comment, a project update or one of its comments), with the author named for
+ * this reader. A stored author that spells an address of the person who wrote it, when they hide it, reads as `namerFor` names
+ * them, and so does a row stored under `unnamed` (the word a nameless author is stored under). Any other author is left as
+ * written: a name they had, and the name of a role, a run or codecast itself, which is stored next to the account it ran under.
+ * A row of names reads nothing. Rows are named before anything takes their `conversation_id` off for the reader.
  */
 export async function namedFromAccounts<T extends Record<string, any>>(ctx: { db: any }, readerId: unknown, rows: T[], unnamed?: string): Promise<T[]> {
-  if (!rows.some((r) => r.author_user_id)) return rows;
   const namer = namerFor(ctx, readerId);
   return Promise.all(rows.map(async (r) => {
-    if (!r.author_user_id) return r;
-    const user = await once(ctx, `user:${String(r.author_user_id)}`, () => ctx.db.get(r.author_user_id));
-    return user && (emailHidden(user) || (unnamed !== undefined && r.author === unnamed)) ? { ...r, author: await namer.name(user) } : r;
+    const nameless = unnamed !== undefined && r.author === unnamed;
+    if (!nameless && !couldSpellAddress(r.author)) return r;
+    const writers = (await writersOf(ctx, r)).filter(Boolean);
+    const person = nameless ? writers[0] : writers.find((u) => emailHidden(u) && spellsAddress(u, r.author));
+    const name = person ? await namer.name(person) : nameless ? null : await hiddenAddressName(ctx, r.author);
+    return name === null ? r : { ...r, author: name };
   }));
 }
 
@@ -38,7 +59,7 @@ function hidersAround(ctx: { db: any }, plan: { user_id?: unknown; team_id?: unk
       const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", plan.team_id)).collect();
       for (const m of members) ids.add(String(m.user_id));
     }
-    const people = await Promise.all([...ids].map((id) => once(ctx, `user:${id}`, () => ctx.db.get(id))));
+    const people = await Promise.all([...ids].map((id) => userOf(ctx, id)));
     return people.filter((p) => p && emailHidden(p));
   });
 }
@@ -62,8 +83,8 @@ export async function namedPlanLines<T extends Record<string, any>>(ctx: { db: a
       const closed = foldedText(author);
       const person = hiders.find((h) => (closed.includes("@") ? holdsAddressOf(h, author) : spellsAddress(h, author)));
       if (person) return namer.name(person);
-      // A whole address of an account that hides it and is not on this team (a former member's).
-      return /^[^\s@]+@[^\s@]+$/.test(author.trim()) && (await once(ctx, `hiding:${author.trim()}`, () => hidingAddresses(ctx, [author.trim()]))).size ? NEUTRAL_TEAMMATE : null;
+      // Not on this team (a former member's): the neutral word.
+      return hiddenAddressName(ctx, author);
     })()));
     return found;
   };

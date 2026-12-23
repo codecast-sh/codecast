@@ -13,9 +13,14 @@ export async function seedOldText(w: World, ids: Record<string, any>) {
     const at = Date.now() - 10_000;
     for (const [i, author] of OLD_AUTHORS.entries()) {
       if (ids.tasks) await ctx.db.insert("task_comments", { task_id: ids.tasks, author, author_user_id: w.mia, text: `old comment ${i}`, comment_type: "note", created_at: at + i });
+      if (ids.tasks && ids.conversations) await ctx.db.insert("task_comments", { task_id: ids.tasks, author, conversation_id: ids.conversations, text: `old session comment ${i}`, comment_type: "note", created_at: at + i });
       if (ids.projects) {
         const update = await ctx.db.insert("project_updates", { project_id: ids.projects, user_id: w.mia, author, author_user_id: w.mia, author_kind: "user", kind: "update", title: `old update ${i}`, body: `old update body ${i}`, created_at: at + i, updated_at: at + i });
         await ctx.db.insert("project_update_comments", { update_id: update, project_id: ids.projects, author, author_user_id: w.mia, author_kind: "user", text: `old reply ${i}`, created_at: at + i });
+        if (ids.conversations) {
+          await ctx.db.insert("project_updates", { project_id: ids.projects, user_id: w.mia, author, author_kind: "agent", conversation_id: ids.conversations, kind: "digest", title: `old digest ${i}`, body: `old digest body ${i}`, created_at: at + i, updated_at: at + i });
+          await ctx.db.insert("project_update_comments", { update_id: update, project_id: ids.projects, author, author_kind: "agent", conversation_id: ids.conversations, text: `old session reply ${i}`, created_at: at + i });
+        }
       }
     }
     if (ids.plans) {

@@ -167,6 +167,6 @@ describe("a name that is no address of a hider", () => {
     const w = await world(true);
     await w.t.run((ctx: any) => ctx.db.patch(w.mia, { name: undefined }));
     const web: any = await w.call("teammate", api.tasks.webGet, { short_id: "ta-t" });
-    expect(authorsOf(web.comments)).toEqual(["Teammate", "Teammate", "Teammate"]);
+    expect(authorsOf(web.comments)).toEqual(["Teammate", "Teammate", "Mia"]); // the last is a name she chose, not an address
   });
 });

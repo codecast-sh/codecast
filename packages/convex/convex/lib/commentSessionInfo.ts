@@ -26,7 +26,7 @@ export type CommentSessionInfo = {
 export type CommentSessionCache = Map<string, Promise<CommentSessionInfo | null>>;
 
 export async function attachCommentSessionInfo<
-  T extends { conversation_id?: Id<"conversations"> | null; delivered_to_conversation_id?: Id<"conversations"> | null },
+  T extends { author?: string; conversation_id?: Id<"conversations"> | null; delivered_to_conversation_id?: Id<"conversations"> | null },
 >(
   ctx: { db: any },
   comments: T[],
@@ -52,7 +52,11 @@ export async function attachCommentSessionInfo<
     }
     return hit;
   };
-  return await Promise.all(comments.map(async (c) => {
+  // A comment is read under its author's account, as this reader may know them (lib/storedAuthors): a person who has shown no
+  // name is stored under the neutral word, and one who hides their address may have written under it before. Named first: the
+  // session a comment was posted from tells whose words it holds, and it is taken off below for a reader who may not open it.
+  const named = await namedFromAccounts(ctx, userId, comments, UNNAMED_AUTHOR);
+  return await Promise.all(named.map(async (c) => {
     const session_info = c.conversation_id ? await infoFor(c.conversation_id) : null;
     // A person's comment the owning session received (tasks.ts
     // deliverCommentToOwner): the same compact identity, so the thread can
@@ -82,10 +86,7 @@ export async function taskCommentsWithSessionInfo(
     .query("task_comments")
     .withIndex("by_task_id", (q: any) => q.eq("task_id", taskId))
     .collect();
-  const withInfo = await attachCommentSessionInfo(ctx, comments, userId, cache);
-  // A comment is read under its author's account, as this reader may know them (lib/storedAuthors): a person who has shown no
-  // name is stored under the neutral word and one who hides their address may have written under it before.
-  return namedFromAccounts(ctx, userId, withInfo, UNNAMED_AUTHOR);
+  return attachCommentSessionInfo(ctx, comments, userId, cache);
 }
 
 /** What a task comment is stored under when its author has shown no name. */

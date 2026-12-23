@@ -368,7 +368,7 @@ const taskKind: ThreadKindResolver = {
       _id: String(newest._id),
       user_id: newest.author_user_id ? String(newest.author_user_id) : undefined,
       author_kind: kind === "agent" ? "agent" : "user",
-      author_name: (await displayName(ctx, userId, user)) ?? newest.author,
+      author_name: (await displayName(ctx, userId, user)) ?? withSession.author,
       session_title: withSession.session_info?.title ?? undefined,
       created_at: newest.created_at,
       preview: plainPreview(newest.text, 160),

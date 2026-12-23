@@ -1,0 +1,122 @@
+// Text posted from inside a session before its owner hid her address. Such a post carries no author id: a task comment and a
+// reply were stored under the name of the account the session ran under, which for a person with no name was the part before the
+// @, or the whole address. Its session tells whose words it holds, whether or not the reader may open the session. The name of a
+// role, a run or codecast is stored next to the account it ran under, and stays the role's.
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { api } from "./_generated/api";
+import { hashToken } from "./apiTokens";
+import { hideWorld, MIA } from "./hideEmail.testkit";
+
+setDefaultTimeout(60_000);
+const LEAK = /mia\.cole/i;
+const TOKEN = "p".repeat(64);
+const WRITTEN = [MIA, "mia.cole"];
+
+/** Mia's private session posted twice on a task, a project and its update. `handedOver`: Max runs the session now, she wrote in it. */
+async function world(hide: boolean, handedOver = false) {
+  const w = await hideWorld(false);
+  const ids = await w.t.run(async (ctx: any) => {
+    await ctx.db.patch(w.mia, { name: "Mia" });
+    await ctx.db.insert("api_tokens", { user_id: w.max, token_hash: await hashToken(TOKEN), name: "cli", created_at: 1, last_used_at: 1 } as any);
+    const at = Date.now() - 1_000;
+    const scope = { team_id: w.team, workspace: `team:${w.team}` };
+    const session = await ctx.db.insert("conversations", { user_id: handedOver ? w.max : w.mia, ...(handedOver ? { author_user_id: w.mia } : {}), session_id: "s-mia", short_id: "smia001", agent_type: "claude_code", started_at: 1, updated_at: at, message_count: 1, is_private: true, status: "active" });
+    const project = await ctx.db.insert("projects", { ...scope, user_id: w.ada, title: "P", short_id: "pr-1", status: "active", created_at: 1, updated_at: 1 });
+    const task = await ctx.db.insert("tasks", { ...scope, project_id: project, user_id: w.max, creator_user_id: w.max, title: "T", short_id: "ct-1", task_type: "task", priority: "medium", source: "human", status: "open", share_token: "tok-0001-task", created_at: 1, updated_at: 1 });
+    for (const [i, author] of WRITTEN.entries()) {
+      await ctx.db.insert("task_comments", { task_id: task, author, conversation_id: session, text: `c${i}`, comment_type: "note", created_at: at + i });
+      const update = await ctx.db.insert("project_updates", { project_id: project, short_id: `pu-${i}`, user_id: w.mia, author, author_kind: "agent", conversation_id: session, kind: "digest", body: `u${i}`, created_at: at + i, updated_at: at + i });
+      await ctx.db.insert("project_update_comments", { update_id: update, project_id: project, author, author_kind: "agent", conversation_id: session, text: `r${i}`, created_at: at + i });
+    }
+    await ctx.db.insert("thread_reads", { user_id: w.max, kind: "task", root_key: String(task), task_id: task, team_id: w.team, last_activity_at: at + 1, last_read_at: 0, updated_at: at + 1 });
+    await ctx.db.insert("task_comments", { task_id: task, author: "Max", author_user_id: w.max, text: "mine", comment_type: "note", created_at: 5 });
+    return { session, project, task };
+  });
+  if (hide) await w.as(w.mia).mutation(api.users.updatePrivacySettings, { hide_email: true });
+  return { ...w, ...ids, max$: w.as(w.max) };
+}
+const authorsOf = (list: any[]) => list.map((x) => x.author).filter((a) => a !== "Max");
+
+for (const hide of [true, false]) {
+  const read = hide ? ["Mia", "Mia"] : WRITTEN;
+  describe(hide ? "she hides her address" : "she hides nothing", () => {
+    test("a task's comments, on its page, in its detail and in the Threads list", async () => {
+      const w = await world(hide);
+      const page: any = await w.max$.query(api.tasks.webGet, { short_id: "ct-1" });
+      const detail: any = await w.max$.query(api.taskMining.webGetTaskDetail, { id: "ct-1" });
+      const threads: any = await w.max$.query(api.threads.listMine, {});
+      const thread = threads.payload?.tasks?.[0] ?? threads.tasks?.[0];
+      for (const t of [page, detail, thread]) {
+        expect(authorsOf(t.comments)).toEqual(read);
+        // The reader may not open her session, and is not told which it is.
+        expect(t.comments.every((c: any) => c.conversation_id === undefined)).toBe(true);
+      }
+      const rows: any = await w.max$.query(api.threads.listMineRows, {});
+      expect(JSON.stringify(rows)).toContain(hide ? '"author_name":"Mia"' : '"author_name":"mia.cole"');
+      if (hide) for (const a of [page, detail, threads, rows]) expect(JSON.stringify(a)).not.toMatch(LEAK);
+    });
+
+    test("an agent's updates and replies, on the project, in its timeline and in the feed", async () => {
+      const w = await world(hide);
+      const list: any[] = [...(await w.max$.query(api.projectUpdates.webList, { project_id: w.project }) as any[])].reverse();
+      expect(authorsOf(list)).toEqual(read);
+      expect(list.flatMap((u) => authorsOf(u.comments))).toEqual(read);
+      const timeline: any[] = await w.max$.query(api.projectUpdates.webTimeline, { project_id: w.project }) as any;
+      const feed: any = await w.max$.query(api.org.scopeFeed, { scope: { project_ids: [w.project], plan_ids: [] }, team_id: w.team, kinds: ["update"] });
+      const said = feed.rows.filter((r: any) => r.kind === "update").map((r: any) => r.actor.name).sort();
+      expect(said).toEqual([...read].sort());
+      if (hide) for (const a of [list, timeline, feed]) expect(JSON.stringify(a)).not.toMatch(LEAK);
+    });
+
+    test("a task's share link", async () => {
+      const w = await world(hide);
+      const shared: any = await w.t.query(api.publicShare.getSharedTask, { share_token: "tok-0001-task" });
+      expect(authorsOf(shared.comments)).toEqual(hide ? ["Mia", "Mia"] : ["A teammate", "mia.cole"]);
+    });
+  });
+}
+
+test("a session that was handed over still tells who wrote in it", async () => {
+  const w = await world(true, true);
+  const page: any = await w.max$.query(api.tasks.webGet, { short_id: "ct-1" });
+  expect(authorsOf(page.comments)).toEqual(["Mia", "Mia"]);
+});
+
+test("a role's, a run's and codecast's own notes keep their names, stored next to the account of a person who hides", async () => {
+  const w = await world(true);
+  const names = ["codecast", "line", "Release Captain", "release-flow", "Mia Cole"];
+  await w.t.run(async (ctx: any) => {
+    for (const c of await ctx.db.query("task_comments").collect()) await ctx.db.delete(c._id);
+    for (const [i, author] of names.entries()) await ctx.db.insert("task_comments", { task_id: w.task, author, author_user_id: w.mia, text: `n${i}`, comment_type: "note", created_at: 10 + i });
+  });
+  const page: any = await w.max$.query(api.tasks.webGet, { short_id: "ct-1" });
+  expect(authorsOf(page.comments)).toEqual(names);
+});
+
+test("a whole address of an account that hides it is the neutral word when nothing tells whose words they are", async () => {
+  const w = await world(true);
+  await w.t.run(async (ctx: any) => {
+    for (const c of await ctx.db.query("task_comments").collect()) await ctx.db.delete(c._id);
+    for (const [i, author] of [MIA, "max.viewer@example.dev"].entries()) await ctx.db.insert("task_comments", { task_id: w.task, author, text: `n${i}`, comment_type: "note", created_at: 10 + i });
+  });
+  const page: any = await w.max$.query(api.tasks.webGet, { short_id: "ct-1" });
+  expect(authorsOf(page.comments)).toEqual(["Teammate", "max.viewer@example.dev"]);
+});
+
+test("the shared log a session is handed names its writers without the address", async () => {
+  const w = await world(true);
+  await w.t.run(async (ctx: any) => {
+    const plan = await ctx.db.insert("plans", { team_id: w.team, workspace: `team:${w.team}`, user_id: w.ada, short_id: "pl-1", title: "Pl", status: "active", source: "human", task_ids: [], messaging_policy: "shared-log", created_at: 1, updated_at: 1,
+      entries: WRITTEN.map((author, i) => ({ type: "discovery", timestamp: 10 + i, content: `f${i}`, author })) });
+    await ctx.db.insert("conversations", { user_id: w.max, session_id: "s-max", short_id: "smax001", agent_type: "claude_code", started_at: 1, updated_at: 1, message_count: 1, is_private: true, status: "active", active_plan_id: plan });
+  });
+  const log: any = await w.t.mutation(api.planLog.unread, { api_token: TOKEN, session_id: "s-max" });
+  expect(authorsOf(log.entries)).toEqual(["Mia", "Mia"]);
+});
+
+test("an agent's update whose session is gone is named from the account it came from", async () => {
+  const w = await world(true);
+  await w.t.run((ctx: any) => ctx.db.delete(w.session));
+  const list: any = await w.max$.query(api.projectUpdates.webList, { project_id: w.project });
+  expect(authorsOf(list)).toEqual(["Mia", "Mia"]);
+});

@@ -35,6 +35,7 @@ import { canReadCall } from "./lib/callReadAccess";
 import { docLiveState, docRevision } from "./lib/docBody";
 import { roleCharterOf } from "./lib/roleCharter";
 import { isPriorityCard } from "./lib/priorityCardAccess";
+import { namedFromAccounts } from "./lib/storedAuthors";
 
 // The org page's read side (docs/architecture/org-roles.md S3, S4): one query
 // returns the workspace's reporting tree — people, roles, anchors, and every
@@ -1093,7 +1094,7 @@ export async function computeScopeFeed(
         .withIndex("by_project_created", (q: any) => before(q.eq("project_id", project._id), "created_at", "update"))
         .order("desc")
         .take(take);
-      for (const u of updates) {
+      for (const u of await namedFromAccounts(ctx, resolved.userId, updates)) {
         rows.push({
           kind: "update",
           id: u._id.toString(),

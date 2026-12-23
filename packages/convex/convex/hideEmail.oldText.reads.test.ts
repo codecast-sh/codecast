@@ -25,7 +25,7 @@ test("a task with 100 comments by 5 people, a project with 40 updates by 5 peopl
   const { task, project } = await w.t.run(async (ctx: any) => {
     const task = await ctx.db.insert("tasks", { team_id: w.team, workspace: `team:${w.team}`, user_id: w.ada, creator_user_id: w.ada, title: "T", short_id: "ta-1", task_type: "task", priority: "medium", source: "human", status: "open", created_at: 1, updated_at: 1 });
     const project = await ctx.db.insert("projects", { team_id: w.team, workspace: `team:${w.team}`, user_id: w.ada, title: "P", short_id: "pr-1", status: "active", created_at: 1, updated_at: 1 } as any);
-    for (let i = 0; i < 100; i++) await ctx.db.insert("task_comments", { task_id: task, author: i % 2 ? "mia.cole@example.dev" : "Ada", author_user_id: w.people[i % 5], text: `c${i}`, comment_type: "note", created_at: i + 1 });
+    for (let i = 0; i < 100; i++) await ctx.db.insert("task_comments", { task_id: task, author: i % 5 ? "Ada" : "mia.cole@example.dev", author_user_id: w.people[i % 5], text: `c${i}`, comment_type: "note", created_at: i + 1 });
     for (let i = 0; i < 40; i++) await ctx.db.insert("project_updates", { project_id: project, user_id: w.people[i % 5], author: "x", author_user_id: w.people[i % 5], author_kind: "user", kind: "update", body: `u${i}`, created_at: i + 1, updated_at: i + 1 });
     return { task, project };
   });
@@ -33,13 +33,13 @@ test("a task with 100 comments by 5 people, a project with 40 updates by 5 peopl
     const a = countingDb(ctx.db);
     await taskCommentsWithSessionInfo({ db: a.db }, task, w.max);
     const b = countingDb(ctx.db);
-    await updatesWithComments({ db: b.db }, project, w.max, );
+    await updatesWithComments({ db: b.db }, project, w.max);
     return { task: a.reads, updates: b.reads };
   });
   console.log(`reads: task ${JSON.stringify(counts.task)} updates ${JSON.stringify(counts.updates)}`);
-  // Before: 100 comment rows and 40 update rows. After: the same rows, one read per person (5), and the two memberships that prove the
-  // reader shares a team with the one person who hides (her address is the only one that needed a proof).
-  expect(counts.task.count).toBeLessThanOrEqual(100 + 5 + 2);
+  // Before: 100 comment rows and 40 update rows. After: the same rows, one read per person whose stored name could be an address
+  // (one of the comments' five, all of the updates'), and the two memberships that prove the reader shares a team with her.
+  expect(counts.task.count).toBeLessThanOrEqual(100 + 1 + 2);
   expect(counts.updates.count).toBeLessThanOrEqual(40 + 5 + 2);
 });
 
