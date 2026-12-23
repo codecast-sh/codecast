@@ -8418,19 +8418,21 @@ export default defineSchema({
 
   // The own flows a repository's default branch holds (repoFlows.ts reportDefaultBranch), one row per workspace key
   // that may read them and repository: the team's when the reporter's folder rule shares the checkout, else the
-  // person's own, `team_id` then saying which team's page it is filed on. `committed_at` is the commit's time: the
-  // newest stands. `flows` is shaped as checkout_flows', checked by the mutation's validator.
+  // person's own. `root` is the checkout that read it: the person's folder rules are asked about it again on every
+  // read, so a repository they stop sharing leaves the team at once. `committed_at` is the commit's time and
+  // `position` how many commits lead to it: the newest stands. `flows` is shaped as checkout_flows', checked by the mutation's validator.
   repository_flows: defineTable({
     user_id: v.id("users"),
     workspace: v.string(),
-    team_id: v.optional(v.id("teams")),
+    root: v.string(),
     repository: v.string(),
     hash: v.string(),
     flows: v.array(v.any()),
     committed_at: v.number(),
+    position: v.number(),
     updated_at: v.number(),
   })
-    .index("by_user", ["user_id"])
+    .index("by_user", ["user_id", "repository"])
     .index("by_workspace_repository", ["workspace", "repository"]),
 
   workflows: defineTable({

@@ -36,6 +36,9 @@ const STALE_MS = 14 * 24 * 60 * 60 * 1000;
 /** Repositories a workspace shows at most, and how many of one's newest checkout reports are read for one with flows. */
 const MAX_REPOSITORIES = 30;
 const NEWEST_REPORTS = 5;
+/** Checkout reports the workspace's read may go through for repositories no clone has reported a default branch of: a
+ *  report can be 100 KB, and one query reads at most 16 MB. */
+const FALLBACK_READS = 40;
 
 const reportArgs = { api_token: v.string(), root: v.string(), repository: v.string(), hash: v.string(), flows: v.array(repoFlowValidator) };
 const refusalOf = (a: { root: string; repository: string; flows: unknown[] }) =>
@@ -76,13 +79,22 @@ async function placeOf(ctx: { db: any }, userId: Id<"users">, root: string, repo
   return teamId && (await isTeamMember(ctx as any, userId, teamId)) ? { team: teamId, shared: !isPrivate } : { team: null, shared: false };
 }
 
+/** Where a stored default branch row's author's rules put its repository now: a row stands in a team only while the
+ *  person whose clone wrote it still shares it there. */
+const placeOfRow = (ctx: { db: any }, r: { user_id: Id<"users">; root: string; repository: string }) => placeOf(ctx, r.user_id, r.root, r.repository);
+const sharedIn = async (ctx: { db: any }, r: { user_id: Id<"users">; root: string; repository: string }, team: Id<"teams">) => {
+  const place = await placeOfRow(ctx, r);
+  return place.shared && String(place.team) === String(team);
+};
+
 /**
  * `/cli/repo-flows/default-branch`: the flows a repository's default branch holds. One row per workspace that may read
  * it and repository, whoever reports: the team's when the reporter's folder rule shares the checkout, else their own.
- * The newest commit stands, so a clone that has not fetched never puts an old flow back.
+ * The newest commit stands (of two made in one second, the one further along the branch), so a clone that has not
+ * fetched never puts an old flow back.
  */
 export const reportDefaultBranch = mutation({
-  args: { ...reportArgs, committed_at: v.number() },
+  args: { ...reportArgs, committed_at: v.number(), position: v.number() },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token);
     if (!auth) return { error: "Unauthorized" };
@@ -93,23 +105,21 @@ export const reportDefaultBranch = mutation({
     // A commit dated ahead of the clock would hold its place against every later one.
     const committed_at = Math.min(args.committed_at, now);
     const { team, shared } = await placeOf(ctx, auth.userId, args.root, repository);
-    const own = `user:${auth.userId}`;
-    const workspace = team && shared ? `team:${team}` : own;
-    const rowIn = (key: string) => ctx.db.query("repository_flows").withIndex("by_workspace_repository", (q) => q.eq("workspace", key).eq("repository", repository)).first();
-    // A repository the person has shared since leaves no second copy under their own name.
-    if (workspace !== own) {
-      const mine = await rowIn(own);
-      if (mine) await ctx.db.delete(mine._id);
-    }
-    const row = await rowIn(workspace);
-    const team_id = team ?? undefined;
+    const workspace = team && shared ? `team:${team}` : `user:${auth.userId}`;
+    // What this person reported of it elsewhere (before a rule moved or stopped sharing it) goes; a teammate who still
+    // shares it there reports it again within the day.
+    const mine = await ctx.db.query("repository_flows").withIndex("by_user", (q) => q.eq("user_id", auth.userId).eq("repository", repository)).take(10);
+    for (const r of mine) if (r.workspace !== workspace) await ctx.db.delete(r._id);
+    const row = await ctx.db.query("repository_flows").withIndex("by_workspace_repository", (q) => q.eq("workspace", workspace).eq("repository", repository)).first();
+    const next = { user_id: auth.userId, root: args.root, hash: args.hash, flows: args.flows, committed_at, position: args.position, updated_at: now };
     if (!row) {
-      await ctx.db.insert("repository_flows", { user_id: auth.userId, workspace, team_id, repository, hash: args.hash, flows: args.flows, committed_at, updated_at: now });
+      await ctx.db.insert("repository_flows", { ...next, workspace, repository });
       return { ok: true };
     }
-    if (committed_at < row.committed_at) return { ok: true, older: true };
-    if (row.hash === args.hash) await ctx.db.patch(row._id, { team_id, committed_at, updated_at: now });
-    else await ctx.db.patch(row._id, { user_id: auth.userId, team_id, hash: args.hash, flows: args.flows, committed_at, updated_at: now });
+    const older = committed_at < row.committed_at || (committed_at === row.committed_at && args.position < row.position);
+    // A row its author no longer shares holds no place against one who does.
+    if (older && (!team || !shared || (await sharedIn(ctx, row, team)))) return { ok: true, older: true };
+    await ctx.db.patch(row._id, next);
     return { ok: true };
   },
 });
@@ -120,17 +130,16 @@ const mainRow = (space: string, r: { repository: string; flows: any[]; updated_a
   ({ _id: `main:${space}:${r.repository}`, root: `main:${r.repository}`, repository: r.repository, space, flows: r.flows, updated_at: r.updated_at });
 const checkoutRow = (r: FlowsRow & { _id: unknown }) => ({ _id: r._id, root: r.root, repository: r.repository, flows: r.flows, updated_at: r.updated_at });
 
-/** The default branch rows a viewer reads for a workspace, the newest commit of each repository. A team's: the ones
- *  its members share, and the viewer's own checkouts filed there but not shared. */
-async function mainRowsOf(ctx: { db: any }, userId: Id<"users">, team: Id<"teams"> | null, repository?: string) {
-  const own = `user:${userId}`;
-  const rowsIn = (key: string): Promise<any[]> => ctx.db.query("repository_flows").withIndex("by_workspace_repository", (q: any) => (repository ? q.eq("workspace", key).eq("repository", repository) : q.eq("workspace", key))).take(MAX_REPOSITORIES);
-  const rows = [
-    ...(team ? await rowsIn(`team:${team}`) : []),
-    ...(await rowsIn(own)).filter((r) => String(r.team_id ?? "") === String(team ?? "")),
-  ].filter((r) => r.updated_at > Date.now() - STALE_MS);
+/** The default branch rows a viewer reads for a workspace, the newest commit of each repository: the ones a team's
+ *  members share with it, and the viewer's own whose folder rules file them there, shared or not. */
+async function mainRowsOf(ctx: { db: any }, userId: Id<"users">, team: Id<"teams"> | null, repository?: string): Promise<any[]> {
+  const fresh = (r: any) => r.updated_at > Date.now() - STALE_MS;
+  const inTeam: any[] = team ? await ctx.db.query("repository_flows").withIndex("by_workspace_repository", (q: any) => (repository ? q.eq("workspace", `team:${team}`).eq("repository", repository) : q.eq("workspace", `team:${team}`))).take(MAX_REPOSITORIES) : [];
+  const own: any[] = await ctx.db.query("repository_flows").withIndex("by_user", (q: any) => (repository ? q.eq("user_id", userId).eq("repository", repository) : q.eq("user_id", userId))).take(MAX_REPOSITORIES);
   const newest = new Map<string, any>();
-  for (const r of rows) if (!(newest.get(r.repository)?.committed_at >= r.committed_at)) newest.set(r.repository, r);
+  const take = (r: any) => { const had = newest.get(r.repository); if (!had || r.committed_at > had.committed_at) newest.set(r.repository, r); };
+  for (const r of inTeam.filter(fresh)) if (await sharedIn(ctx, r, team!)) take(r);
+  for (const r of own.filter(fresh)) if (String((await placeOfRow(ctx, r)).team ?? "") === String(team ?? "")) take(r);
   return [...newest.values()];
 }
 
@@ -170,9 +179,11 @@ export const forWorkspace = query({
     const rows: Array<{ repository: string; flows: any[]; updated_at: number }> = [...main];
     // Between the repositories already answered, one row names the next one.
     const known = [...covered].sort();
+    let reads = 0;
     for (let i = 0; i <= known.length && rows.length < MAX_REPOSITORIES; i++) {
       let after = i ? known[i - 1] : "";
-      for (let seen = 0; seen < MAX_REPOSITORIES; seen++) {
+      while (reads < FALLBACK_READS) {
+        reads++;
         const next = await ctx.db.query("checkout_flows").withIndex("by_user_repository_updated", (q) => {
           const from = q.eq("user_id", userId).gt("repository", after);
           return i < known.length ? from.lt("repository", known[i]) : from;
@@ -182,6 +193,7 @@ export const forWorkspace = query({
         const { team } = await placeOf(ctx, userId, next.root, after);
         if (String(team ?? "") !== String(team_id ?? "")) continue;
         const newest = await ctx.db.query("checkout_flows").withIndex("by_user_repository_updated", (q) => q.eq("user_id", userId).eq("repository", next.repository)).order("desc").take(NEWEST_REPORTS);
+        reads += newest.length;
         const row = newest.find((r) => r.flows.some((f) => !f.decided_from));
         if (row) rows.push(row);
       }
