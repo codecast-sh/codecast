@@ -9,7 +9,7 @@
 // to live (lib/ship/sessionShip through sessionShipMap), and the workers it
 // spawned (their own rows, childrenRunningOf).
 import {
-  childrenRunningOf,
+  childRunningAt,
   sessionActivity,
   type PrRef,
   type SessionActivity,
@@ -123,8 +123,8 @@ export function rowActivity<T extends DormantTriggerRow = DormantTriggerRow>(sta
     ? (liveShips ? { ...shipOfLiveRun(live, viewerFactsOf(state, live)), ...(pr ? { pr } : {}) } : null)
     : reachShipOf(sessionShipMap(state).get(row._id), pr);
   const workers = workersBySpawner(state.sessions).get(row._id) ?? [];
-  // childrenRunningOf is the one judge of a running child (alive, not closed).
-  const running = workers.filter((w) => childrenRunningOf([w], now) > 0);
+  // The shared predicate judges whether a child is alive and still running.
+  const running = workers.filter((w) => childRunningAt(w, now));
   const ownRun = row.workflow_run_id ? (state.workflowRuns?.[row.workflow_run_id] as Run | undefined) : undefined;
   return sessionActivity<T>({
     row,
@@ -143,9 +143,9 @@ export function rowActivity<T extends DormantTriggerRow = DormantTriggerRow>(sta
   });
 }
 
-let runsMemo: { runs: unknown; bySpawner: Map<string, Run[]> } | null = null;
-/** The runs each session started, by spawner. */
-function runsBySpawner(state: RailActivityState): Map<string, Run[]> {
+let runsMemo: { runs: unknown; bySpawner: Map<string, Run | null> } | null = null;
+/** The selected live run per session, rebuilt only when run facts change. */
+function liveRunsBySpawner(state: RailActivityState): Map<string, Run | null> {
   if (runsMemo && runsMemo.runs === state.workflowRuns) return runsMemo.bySpawner;
   const bySpawner = new Map<string, Run[]>();
   for (const id in state.workflowRuns ?? {}) {
@@ -155,13 +155,14 @@ function runsBySpawner(state: RailActivityState): Map<string, Run[]> {
     const list = bySpawner.get(by);
     if (list) list.push(r); else bySpawner.set(by, [r]);
   }
-  runsMemo = { runs: state.workflowRuns, bySpawner };
-  return bySpawner;
+  const selected = new Map([...bySpawner].map(([id, runs]) => [id, selectSessionRun(runs)] as const));
+  runsMemo = { runs: state.workflowRuns, bySpawner: selected };
+  return selected;
 }
 
 /** The session's newest live run (pending, running or paused), if the store holds one. */
 export function liveRunOf(state: RailActivityState, rowId: string): Run | null {
-  return selectSessionRun(runsBySpawner(state).get(rowId) ?? []);
+  return liveRunsBySpawner(state).get(rowId) ?? null;
 }
 
 /** Who a held run waits on, as the viewer's store knows it: their open approval card, the card its session asks with. */

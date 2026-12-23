@@ -143,3 +143,24 @@ describe("a card's ship word opens the Deploys page", () => {
     expect(sessionShips([landed], [], { [SHA]: waiting }).get("c")).toMatchObject({ words: "Not live yet · production", sha: SHA });
   });
 });
+
+
+test("unchanged deploy snapshots share the session index while newer snapshots replace it", () => {
+  let reads = 0;
+  const live = { ...dp("dp-old", "live", [], 5), get sessions() { reads++; return [{ conversation_id: "c" }]; } };
+  const deploys = [live];
+  for (let i = 0; i < 20; i++) expect(sessionShips([], deploys, {}, "u1", {}).get("c")?.deploy).toBe("dp-old");
+  expect(reads).toBe(1);
+  const newer = dp("dp-new", "failed", ["c"], 10);
+  expect(sessionShips([], [...deploys, newer]).get("c")?.deploy).toBe("dp-new");
+  expect(sessionShips([], []).get("c")).toBeUndefined();
+});
+
+
+test("the latest deployment preview is selected in one pass", () => {
+  let reads = 0;
+  const nodes = Array.from({ length: 100 }, (_, i) => ({ node_id: "deploy__wait", result_preview: i === 99 ? "web: waiting on main CI at abc (running; held 2m)" : "web: dp-13 sending abc", get started_at() { reads++; return i; } }));
+  const value = runShip(run("r", "c", { current_node_id: "deploy__wait", node_statuses: nodes }));
+  expect(value?.words).toBe("Waiting on main CI");
+  expect(reads).toBe(100);
+});

@@ -23,7 +23,7 @@
  * Kept pure, and out of the component, so the ladder is testable.
  */
 
-import { cloudHostBootable, deviceServesPath, deviceWakesOnUse, isReservedDevice, listedMachines, machineGoneQuiet, platformCanOpenPath, THIS_DEVICE, type CloudHostReport } from "@codecast/shared/contracts";
+import { cloudHostRetired, cloudHostBootable, deviceServesPath, deviceWakesOnUse, isReservedDevice, listedMachines, machineGoneQuiet, platformCanOpenPath, THIS_DEVICE, type CloudHostReport } from "@codecast/shared/contracts";
 
 export type MachineCandidate = {
   device_id: string;
@@ -257,9 +257,10 @@ export type MachineIntentOpts = {
 
 /**
  * Where the person said new work goes, in order: the default they set, their
- * last hand pick, the machine they are sitting at. A default or pick that
- * cannot serve (offline, removed, unable to open the folder) falls through to
- * the next rung rather than highlight a chip that can't run anything.
+ * last hand pick, the machine they are sitting at. A saved default holds
+ * while offline, just like a hand pick in this composer: the server queues
+ * work for it. Removed or incompatible defaults fall through. A remembered
+ * last pick still needs to be available.
  */
 export function intendedMachineId(devices: MachineCandidate[], opts: MachineIntentOpts): string | null {
   // A machine reserved for one job never takes new work by inference (a last
@@ -279,7 +280,10 @@ export function intendedMachineId(devices: MachineCandidate[], opts: MachineInte
   };
   const hereIn = (pool: MachineCandidate[]) => (opts.localDeviceId ? pool.find((d) => d.device_id === opts.localDeviceId)?.device_id ?? null : null);
   const here = hereIn(unreserved);
-  const fromDefault = opts.defaultDevice === THIS_DEVICE ? hereIn(devices) : usable(devices, opts.defaultDevice, true);
+  const saved = devices.find((d) => d.device_id === opts.defaultDevice);
+  const fromDefault = opts.defaultDevice === THIS_DEVICE ? hereIn(devices)
+    : saved && !cloudHostRetired(saved, devices) && (canOpen(saved, opts.projectPath) || opts.wakeOk?.(saved))
+      ? saved.device_id : null;
   return fromDefault ?? usable(unreserved, opts.lastPicked, !here) ?? here;
 }
 
