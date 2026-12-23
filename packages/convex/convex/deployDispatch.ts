@@ -207,7 +207,7 @@ async function gh(token: string, path: string, init?: RequestInit): Promise<Resp
   });
 }
 
-async function installationToken(ctx: any, repository: string, teamId: Id<"teams">): Promise<{ token: string; permissions?: Record<string, string> } | null> {
+export async function installationToken(ctx: any, repository: string, teamId: Id<"teams">): Promise<{ token: string; permissions?: Record<string, string> } | null> {
   const installation: any = await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository, team_id: teamId });
   if (!installation?.installation_id) return null;
   return await getInstallationToken(ctx, { installation_id: installation.installation_id });

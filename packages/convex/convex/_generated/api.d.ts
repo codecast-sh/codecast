@@ -1248,6 +1248,8 @@ import type * as workerSettle from "../workerSettle.js";
 import type * as workflow_runs from "../workflow_runs.js";
 import type * as workflows from "../workflows.js";
 import type * as workspaceKeySchema from "../workspaceKeySchema.js";
+import type * as goneMachines from "../goneMachines.js";
+import type * as orgLineResumes from "../orgLineResumes.js";
 
 import type {
   ApiFromModules,
@@ -1512,6 +1514,7 @@ declare const fullApi: ApiFromModules<{
   githubPrPayload: typeof githubPrPayload;
   githubWebhooks: typeof githubWebhooks;
   goals: typeof goals;
+  goneMachines: typeof goneMachines;
   googleOAuth: typeof googleOAuth;
   googleOAuthSchema: typeof googleOAuthSchema;
   guestSuggestions: typeof guestSuggestions;
@@ -2197,6 +2200,7 @@ declare const fullApi: ApiFromModules<{
   orgInit: typeof orgInit;
   orgLine: typeof orgLine;
   orgLineMerge: typeof orgLineMerge;
+  orgLineResumes: typeof orgLineResumes;
   orgPeople: typeof orgPeople;
   orgProposals: typeof orgProposals;
   orgRelease: typeof orgRelease;
