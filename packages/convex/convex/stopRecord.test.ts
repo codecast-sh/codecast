@@ -78,7 +78,7 @@ test("it is gone once the machine it ran on says so, and no other answer counts"
   await w.report();
   expect((await w.read()).stopped.gone_at).toBeNumber();
   // Asked again, it waits for the machine's word again, and stays the stop it was.
-  await w.kill();
+  await w.kill({ run_id: "run-1" });
   expect((await w.read()).stopped).toMatchObject({ run_id: "run-1", by: null, gone_at: null });
 });
 
@@ -108,4 +108,66 @@ test("a kill from before stops were recorded names nobody, even once a run asks 
   expect((await w.read()).stopped).toMatchObject({ at: 5, cause: "unknown", by: null, run_id: null });
   await w.kill({ run_id: "run-1" });
   expect((await w.read()).stopped).toMatchObject({ at: 5, cause: "unknown", run_id: null });
+});
+
+const undis = (w: any) => w.t.mutation(api.conversations.cliSetSessionVisibility, { session: String(w.hand), action: "undismiss", api_token: TOKEN } as any);
+test("a person's close stands over the run's own later kill", async () => {
+  const w = await station(); const at = Date.now();
+  await w.asUser.mutation(api.dispatch.dispatch, { action: "closeSession", args: [String(w.hand)], patches: { conversations: { [String(w.hand)]: { inbox_dismissed_at: at, inbox_closed_at: at } } } } as any);
+  setSystemTime(new Date(Date.now() + 5000));
+  await w.kill({ run_id: "run-1" });
+  expect((await w.read()).stopped).toMatchObject({ by: "Ada" });
+});
+
+test("a person's kill stands over the run's, whichever came first", async () => {
+  const w = await station();
+  await w.kill();
+  setSystemTime(new Date(Date.now() + 5000));
+  await w.kill({ run_id: "run-1" });
+  expect((await w.read()).stopped).toMatchObject({ by: "Ada" });
+  const other = await station();
+  await other.kill({ run_id: "run-1" });
+  await other.kill();
+  expect((await other.read()).stopped).toMatchObject({ by: "Ada", run_id: null });
+});
+
+test("with no machine on record, one that merely finds no process proves nothing", async () => {
+  const w = await station();
+  await w.t.run((ctx: any) => ctx.db.patch(w.hand, { owner_device_id: undefined }));
+  await w.kill({ run_id: "run-1" });
+  await w.report({ device_id: "desk", result: "no_process" });
+  expect((await w.read()).stopped.gone_at).toBeNull();
+});
+
+test("a session that moved machines is shown gone by the one it is on", async () => {
+  const w = await station();
+  await w.kill({ run_id: "run-1" });
+  await w.t.run((ctx: any) => ctx.db.patch(w.hand, { owner_device_id: "desk" }));
+  await w.report({ device_id: "desk" });
+  await w.kill({ run_id: "run-1" });
+  await w.report({ device_id: "desk" });
+  expect((await w.read()).stopped.gone_at).toBeNumber();
+});
+
+test("a restored session's old proof is spent", async () => {
+  const w = await station();
+  await w.kill({ run_id: "run-1" }); await w.report();
+  setSystemTime(new Date(Date.now() + 5000));
+  await undis(w);
+  expect((await w.read()).stopped).toBeNull();
+  await w.kill({ run_id: "run-1" });
+  expect((await w.read()).stopped.gone_at).toBeNull();
+});
+
+test("a stop that joins an older queued kill is proven after the retry", async () => {
+  const w = await station();
+  const user = (await w.row(w.hand)).user_id;
+  await w.t.run((ctx: any) => ctx.db.insert("daemon_commands", { user_id: user, command: "kill_session", args: JSON.stringify({ conversation_id: w.hand }), created_at: Date.now() - 5000 }));
+  await w.kill({ run_id: "run-1" });
+  expect((await w.kills()).length).toBe(1);
+  await w.report();
+  expect((await w.read()).stopped.gone_at).toBeNull();
+  await w.kill({ run_id: "run-1" });
+  await w.report();
+  expect((await w.read()).stopped.gone_at).toBeNumber();
 });
