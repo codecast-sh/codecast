@@ -168,10 +168,10 @@ test("a field edited here is unconfirmed from the moment its push is scheduled, 
 
 test("a field a read takes Jira's value over is no longer unconfirmed", async () => {
   const { w, a, task, row } = await held(); tick(); const j = jira(J);
-  await external(w, task._id, { unconfirmed: ["title", "labels"] });
+  await external(w, task._id, { unconfirmed: ["title", "status"] });
   tick(); j.f.summary = "Said in Jira"; j.f.updated = jt(Date.now()); await deliver(w, a); await settle();
   expect((await row()).title).toBe("Said in Jira");
-  expect((await row()).external.unconfirmed).toEqual(["labels"]);
+  expect((await row()).external.unconfirmed).toEqual(["status"]);
 });
 
 test("a title of ours that Jira kept without answering us is still ours when a level comes and the lift shows it", async () => {

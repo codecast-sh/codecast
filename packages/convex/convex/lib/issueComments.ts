@@ -48,7 +48,8 @@ export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: Norm
     .withIndex("by_task_created", (q: any) =>
       q.eq("task_id", taskId).gte("created_at", Date.now() - COMMENT_LINK_WINDOW_MS))
     .collect();
-  const twin = recent.find((c: any) => !c.external && same(c.text, comment.body));
+  // A comment of ours marked "not sent" counts too: its answer may have been lost after the provider took it, and it comes back here as the provider's own.
+  const twin = recent.find((c: any) => (!c.external || (c.external.ours && c.external.not_sent && c.external.provider === comment.provider)) && same(c.text, comment.body));
   const external = {
     provider: comment.provider,
     id: comment.id,
@@ -56,7 +57,7 @@ export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: Norm
     author: comment.author,
   };
   if (twin) {
-    // The twin is a comment of ours that the provider shows back: it stays ours, so that a read of it as restricted cannot take it away.
+    // The twin is a comment of ours that the provider shows back: it stays ours, so that a read of it as restricted cannot take it away. The new external has no `not_sent`.
     await ctx.db.patch(twin._id, { external: { ...external, ours: true } });
     return false;
   }

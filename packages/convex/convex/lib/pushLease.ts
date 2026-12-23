@@ -24,6 +24,12 @@ export const unconfirmedAfter = (ext: any, gone: readonly string[]): { unconfirm
   return { unconfirmed: left.length ? left : undefined };
 };
 
+/** The note a push stamps: its own error, then what the adapter keeps of the task's last note when the fields that went through do not replace it (a Jira description that was not sent). */
+export const noteAfter = (adapter: { keptNote?(note: string | undefined, pushed: readonly string[]): string | undefined }, last: string | undefined, error: string | undefined, pushed: readonly string[]): string | undefined => {
+  const kept = adapter.keptNote?.(last, pushed);
+  return kept && !error?.includes(kept) ? [error, kept].filter(Boolean).join(" ").slice(0, 500) : error;
+};
+
 /** Schedule a push of `task`. A Jira push carries the level number the task is at now (a retry its own, in `args`), so one that runs after a level and its lift sends nothing (issue-sync.md S14). */
 export const pushAfter = (ctx: any, wait: number, task: any, args: Record<string, unknown>) =>
   ctx.scheduler.runAfter(wait, internal.issueSync.pushTask, { task_id: task._id, ...(task.external?.provider === "jira" ? { level_n: task.external.level_n ?? 0 } : {}), ...args });

@@ -32,15 +32,17 @@ export async function patchWithDigests(ctx: any, task_id: Id<"tasks">, fields: R
   if (digests) await saveDigests(ctx, task_id, digests);
 }
 
-/** The digests of a task set to exactly `digests` (a row with none holds nothing: it goes with the task or the source, `dropDigests`). */
+/** The digests of a task set to exactly `digests` (a row with none holds nothing). The row goes with its task only (`tasks.adminDeleteTask`): a source removed and added again finds what Jira said still on record. */
 export async function saveDigests(ctx: any, task_id: Id<"tasks">, digests: Record<string, any>): Promise<void> {
   const row = await rowOf(ctx, task_id);
   if (row) await ctx.db.replace(row._id, { task_id, ...digests });
   else if (Object.keys(digests).length > 0) await ctx.db.insert("issue_sync_digests", { task_id, ...digests });
 }
 
-/** A task's row gone: its source was removed and nothing syncs it now. A deleted task's goes with it (`tasks.adminDeleteTask`). Reached from no push or dispatch path. */
-export async function dropDigests(ctx: any, task_id: Id<"tasks">): Promise<void> {
-  const row = await rowOf(ctx, task_id);
-  if (row) await ctx.db.delete(row._id);
+/**
+ * `ctx.db.patch` of a task's `external` that changes none of the digests (a lease, a hold, a note): whatever digests the object carries (it may come from a task read with `withDigests`)
+ * are left out of the task, and the row is not touched. The one way the engine writes an `external` without `patchWithDigests`: no other file patches or inserts one (`jiraDigests.test.ts`).
+ */
+export async function patchExternal(ctx: any, task_id: Id<"tasks">, external: any): Promise<void> {
+  await ctx.db.patch(task_id, { external: splitDigests(external)[0] });
 }

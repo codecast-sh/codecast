@@ -4,7 +4,7 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { parseStoredList, storeList } from "@codecast/shared/tasks";
-import { canonicalLabel, digestsOfSeen, textHash } from "./issueProviders/jiraMapping";
+import { canonicalDescription, canonicalLabel, canonicalLabels, canonicalTitle, digestsOfSeen, labelsSeen, textHash } from "./issueProviders/jiraMapping";
 import { internal } from "../_generated/api";
 import { patchWithDigests, withDigests } from "./issueDigests";
 
@@ -47,6 +47,12 @@ export const wroteAfter = (ext: any, own: Partial<Record<Content, string[]>>): R
     if (ours.length) out[field] = remember(out[field], ours, OWN_KEPT);
   }
   return out;
+};
+/** The unconfirmed fields (edited here, not yet accepted) that a read of Jira shows with our value now: Jira has them, so they are unconfirmed no more. A field in flight or held is the push's to settle. */
+export const shownAsOurs = (task: any, issue: { provider: string; seen?: Record<string, string> }, inFlight: ReadonlySet<string>): string[] => {
+  if (issue.provider !== "jira" || !issue.seen) return [];
+  const ours: Record<string, string> = { title: textHash(canonicalTitle(task.title ?? "")), description: textHash(canonicalDescription(task.description ?? "")), labels: labelsSeen(canonicalLabels(task.labels)) };
+  return (task.external?.unconfirmed ?? []).filter((f: string) => ours[f] !== undefined && !inFlight.has(f) && issue.seen![f] === ours[f]);
 };
 const textDigest = (value: unknown): string => textHash(typeof value === "string" ? value : "");
 const labelList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((l): l is string => typeof l === "string") : []);

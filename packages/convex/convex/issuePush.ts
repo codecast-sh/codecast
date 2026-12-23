@@ -8,10 +8,10 @@ import { LEASE_MS, beginPush, endPush, lostStamp, pushAfter, union } from "./lib
 import { SENT_KEPT } from "./lib/issueMapping";
 import { sourceOf, taskMaySync } from "./lib/issueSyncAccess";
 import { MAX_PUSH_RETRIES, pendingFields, retryDelay } from "./lib/pushRetry";
-import { patchWithDigests, withDigests } from "./lib/issueDigests";
+import { patchExternal, patchWithDigests, withDigests } from "./lib/issueDigests";
 import { commentMayGo, levelIsNews, redactRestricted, sweepRestricted, wroteAfter } from "./lib/issueRestricted";
 
-export { pushStateOf, pushesInOrder, unconfirmedAfter } from "./lib/pushLease";
+export { noteAfter, pushStateOf, pushesInOrder, unconfirmedAfter } from "./lib/pushLease";
 
 const refs = () => (internal as any).issuePush;
 
@@ -79,41 +79,59 @@ export const sweepCopies = internalMutation({
   },
 });
 
+/** What `noteSent` recorded of one write: the digests it added to `sent` and to `wrote_ever` (the ones an earlier write already held are not its to take back), or that the lease is no longer the push's. */
+export type Noted = { lost?: boolean; sent: Record<string, string>; wrote: Record<string, string[]> };
+
 /**
  * What a push is about to write, recorded BEFORE the write (the title, the description and the labels it adds, by digest): a write whose answer never comes (a 502, a dropped
  * connection, an action that died after it) is known for ours when Jira shows it, and the text is ours for a later level (`wrote_ever`, only when Jira did not say it first).
  * A write Jira never took leaves its digest behind: only a text a person typed here, which is on the task and in its history anyway.
+ * The lease is looked at here, in the step right before the write: a push that no longer holds it (another took it over, or it expired) goes no further and records nothing, so an older
+ * push cannot overwrite a newer one. A request already on its way cannot be recalled: this shuts the push that has not sent it yet.
  */
 export const noteSent = internalMutation({
-  args: { task_id: v.id("tasks"), texts: v.record(v.string(), v.array(v.string())) },
-  // The digests of `sent` this call added: the ones an earlier write of the same text had noted stay when this write is refused.
-  handler: async (ctx, args): Promise<Record<string, string>> => {
+  args: { task_id: v.id("tasks"), texts: v.record(v.string(), v.array(v.string())), lease: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<Noted> => {
     const task = await withDigests(ctx, await ctx.db.get(args.task_id));
-    if (!task?.external || task.external.restricted) return {};
+    if (!task?.external || task.external.restricted) return { sent: {}, wrote: {} };
+    if (args.lease !== undefined && task.external.push_lease !== args.lease) return { lost: true, sent: {}, wrote: {} };
     const kept: Record<string, string[]> = { ...task.external.sent };
-    const added: Record<string, string> = {};
+    const sent: Record<string, string> = {};
     for (const [field, [digest]] of Object.entries(args.texts)) {
       if (field === "labels") continue;
-      if (!kept[field]?.includes(digest)) added[field] = digest;
+      if (!kept[field]?.includes(digest)) sent[field] = digest;
       kept[field] = [...(kept[field] ?? []).filter((d) => d !== digest), digest].slice(-SENT_KEPT);
     }
-    await patchWithDigests(ctx, task._id, { external: { ...task.external, sent: kept, wrote_ever: wroteAfter(task.external, args.texts) } });
-    return added;
+    const wrote_ever = wroteAfter(task.external, args.texts);
+    const wrote: Record<string, string[]> = {};
+    for (const [field, list] of Object.entries(wrote_ever)) {
+      const before = new Set((task.external.wrote_ever?.[field] ?? "").split(" "));
+      const added = list.split(" ").filter((d) => d && !before.has(d));
+      if (added.length) wrote[field] = added;
+    }
+    await patchWithDigests(ctx, task._id, { external: { ...task.external, sent: kept, wrote_ever } });
+    return { sent, wrote };
   },
 });
 
-/** A write that Jira refused for good wrote nothing: what `noteSent` recorded of it goes again. */
+/** A write that Jira refused for good wrote nothing: what `noteSent` recorded of it goes again, and nothing older. */
 export const forgetSent = internalMutation({
-  args: { task_id: v.id("tasks"), sent: v.record(v.string(), v.string()) },
+  args: { task_id: v.id("tasks"), sent: v.record(v.string(), v.string()), wrote: v.optional(v.record(v.string(), v.array(v.string()))) },
   handler: async (ctx, args) => {
     const task = await withDigests(ctx, await ctx.db.get(args.task_id));
-    if (!task?.external?.sent) return;
+    if (!task?.external) return;
     const kept: Record<string, string[]> = {};
-    for (const [field, digests] of Object.entries(task.external.sent as Record<string, string[]>)) {
+    for (const [field, digests] of Object.entries((task.external.sent ?? {}) as Record<string, string[]>)) {
       const left = args.sent[field] === undefined ? digests : digests.filter((d) => d !== args.sent[field]);
       if (left.length) kept[field] = left;
     }
-    await patchWithDigests(ctx, task._id, { external: { ...task.external, sent: Object.keys(kept).length ? kept : undefined } });
+    const wrote: Record<string, string> = {};
+    for (const [field, list] of Object.entries((task.external.wrote_ever ?? {}) as Record<string, string>)) {
+      const gone = new Set(args.wrote?.[field] ?? []);
+      const left = list.split(" ").filter((d) => d && !gone.has(d)).join(" ");
+      if (left) wrote[field] = left;
+    }
+    await patchWithDigests(ctx, task._id, { external: { ...task.external, sent: Object.keys(kept).length ? kept : undefined, wrote_ever: Object.keys(wrote).length ? wrote : undefined } });
   },
 });
 
@@ -125,7 +143,7 @@ export const begin = internalMutation({
     // A restricted task takes no lease, and nor does a push that began before a level took the task out: nothing of it is sent or queued.
     if (!task?.external || task.external.restricted || (args.level_n !== undefined && args.level_n !== (task.external.level_n ?? 0))) return { busy: true as const };
     const began = beginPush(task.external, args.fields, Date.now(), args.claim);
-    if (began.busy || !began.granted) await ctx.db.patch(args.task_id, { external: began.external });
+    if (began.busy || !began.granted) await patchExternal(ctx, args.task_id, began.external);
     if (began.busy) return { busy: true as const };
     // A holder that dies never lets go: its lease expires, and what it was pushing goes out again then.
     if (!began.granted) await ctx.scheduler.runAfter(LEASE_MS, refs().expire, { task_id: args.task_id, lease: began.lease! });
@@ -137,7 +155,7 @@ async function release(ctx: any, taskId: any, lease: number, expired: boolean) {
   const task = await ctx.db.get(taskId);
   const ended = task?.external ? endPush(task.external, lease, Date.now(), expired) : null;
   if (!ended) return;
-  await ctx.db.patch(taskId, { external: ended.external });
+  await patchExternal(ctx, taskId, ended.external);
   if (ended.next) await handOff(ctx, taskId, ended.next);
 }
 
@@ -157,7 +175,7 @@ export const expire = internalMutation({
 export async function stampLost(ctx: any, task: any, args: { task_id: any; fields: string[]; built?: { lease?: number; fields?: string[] } }, now: number): Promise<boolean> {
   const lost = lostStamp(task.external, args, now);
   if (!lost) return false;
-  await ctx.db.patch(args.task_id, { external: lost.external });
+  await patchExternal(ctx, args.task_id, lost.external);
   if (lost.next) await handOff(ctx, args.task_id, lost.next);
   return true;
 }
@@ -189,7 +207,7 @@ export const hold = internalMutation({
     const task = await ctx.db.get(args.task_id);
     if (!task?.external || task.external.restricted || args.fields.length === 0) return;
     if (await taskMaySync(ctx, task, await sourceOf(ctx, task))) return void (await sendFields(ctx, task, args.fields));
-    await ctx.db.patch(task._id, { external: { ...task.external, held_fields: union(task.external.held_fields, args.fields) } });
+    await patchExternal(ctx, task._id, { ...task.external, held_fields: union(task.external.held_fields, args.fields) });
   },
 });
 

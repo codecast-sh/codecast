@@ -13,6 +13,8 @@
 // echoing at each other (S4.1). This module is for OUR writes only.
 
 import { pushAfter, union } from "./pushLease";
+import { patchExternal } from "./issueDigests";
+import { JIRA_SENT } from "./issueProviders/jiraMapping";
 import { linkedTaskMoved, movesCriticalPath } from "./priorityLinks";
 
 export const SYNCED_EXTERNAL_FIELDS = ["title", "description", "status", "priority", "assignee", "labels", "parent_id"] as const;
@@ -39,10 +41,11 @@ export async function schedulePushTask(ctx: any, task: any, updates: Record<stri
   if (fields.length === 0) return;
   // Nothing written while a security level is on is ever sent, and nothing waits for the lift (issue-sync.md S14).
   if (task.external.restricted) return;
-  // A Jira edit is unconfirmed from now until a push of it is accepted: a level that comes first names it.
-  if (task.external.provider === "jira") {
+  // A Jira edit is unconfirmed from now until a push of it is accepted: a level that comes first names it. A field Jira is never sent (a priority) has nothing to accept.
+  const sent = fields.filter((f) => JIRA_SENT.includes(f));
+  if (task.external.provider === "jira" && sent.length > 0) {
     const now = await ctx.db.get(task._id);
-    await ctx.db.patch(task._id, { external: { ...now.external, unconfirmed: union(now.external.unconfirmed, fields) } });
+    await patchExternal(ctx, task._id, { ...now.external, unconfirmed: union(now.external.unconfirmed, sent) });
   }
   await pushAfter(ctx, 0, task, { fields });
 }

@@ -154,7 +154,8 @@ describe("what a read of Jira edits of ours, and what a push leaves of Jira's", 
     tick();
     await w.apply(a.source, open({ description: adf("Edited in Jira meanwhile"), updated: editedAt }));
     expect((await row()).description).toBe("Edited in Jira meanwhile");
-    expect((await row()).external.last_error).toBeUndefined();
+    // The note stays after the read that brings Jira's description in: the edit was not sent, and this is the only place that says so.
+    expect((await row()).external.last_error).toContain("changed in Jira");
   });
 
   test("an edit made while the create runs is sent after the link", async () => {

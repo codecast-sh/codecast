@@ -27,11 +27,11 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
-import { handOff, heldAfter, pushApart, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, unconfirmedAfter, withHeld, withPending } from "./issuePush";
+import { handOff, heldAfter, pushApart, pushInOrder, noteAfter, pushStateOf, pushesInOrder, retryPush, stampLost, unconfirmedAfter, withHeld, withPending } from "./issuePush";
 import { beginPush, pushingFields } from "./lib/pushLease";
 import { linkedFieldTs, pushedAfterCreate } from "./lib/issueCreate";
-import { dropDigests, patchWithDigests, saveDigests, splitDigests, withDigests } from "./lib/issueDigests";
-import { createdOwn, keepReplaced, levelIsNews, ownOf, readWrote, redactRestricted, restrictionAfter } from "./lib/issueRestricted";
+import { patchExternal, patchWithDigests, saveDigests, splitDigests, withDigests } from "./lib/issueDigests";
+import { createdOwn, keepReplaced, levelIsNews, ownOf, readWrote, redactRestricted, restrictionAfter, shownAsOurs } from "./lib/issueRestricted";
 import {
   kindFromDiff,
   normalizeGithubComment,
@@ -710,7 +710,7 @@ async function updateTaskFromIssue(
 
   const external = {
     ...externalFor(issue, source, now, task.external),
-    ...unconfirmedAfter(task.external, Object.keys(diff)), // a field the read takes Jira's value over is no longer ours to be confirmed
+    ...unconfirmedAfter(task.external, [...Object.keys(diff), ...shownAsOurs(task, issue, ours)]), // a field the read takes Jira's value over, or finds Jira holding our value, is no longer to be confirmed
     ...(issue.provider === "jira" && issue.deleted && diff.status === "dropped" ? { gone_dropped: true } : {}),
     ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels }, task.labels ?? [], { title: ours.has("title") && news("title") && issue.title !== task.title ? issue.title : undefined, description: ours.has("description") && news("description") && issue.description !== task.description ? issue.description : undefined }, ownOf(task.external))),
   };
@@ -860,9 +860,10 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
     conn = await connectionFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
     if (!conn) return { skipped: "no_connection" };
 
-    const outcome = await adapterFor(ext.provider).pushTask(ctx, conn, info, new Set(args.fields));
+    const outcome = await adapterFor(ext.provider).pushTask(ctx, conn, { ...info, lease }, new Set(args.fields));
     if ("skipped" in outcome) {
       // Jira shows a level the task did not know: news takes the task out and drops what was being sent, no news asks for the fields again.
+      if (outcome.skipped === "lease") await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: args.fields, built }); // stamped as a push that lost its lease: its fields queue behind the holder
       if (outcome.skipped === "restricted") await ctx.runMutation(internal.issuePush.levelFound, { task_id: args.task_id, restricted_at: outcome.restricted_at ?? Date.now(), fields: args.fields, attempt: args.attempt ?? 0, level_n });
       // The provider has no such field: nothing is left to hold for it.
       if (outcome.skipped === "nothing_to_push" && ext.held_fields?.length) {
@@ -928,7 +929,7 @@ export const stampPushed = internalMutation({
     for (const field of args.fields) if (!args.unsent?.includes(field)) field_ts[field] = wrote;
     const pushed_over = pushedOver(task.external, args, now);
     await patchWithDigests(ctx, args.task_id, {
-      external: { ...task.external, field_ts, ...(pushed_over ? { pushed_over } : {}), ...stampSeen(task.external, args), ...(await heldAfter(ctx, task, args.fields)), ...unconfirmedAfter(task.external, args.fields.filter((f) => !args.unsent?.includes(f))), synced_at: now, last_error: args.error },
+      external: { ...task.external, field_ts, ...(pushed_over ? { pushed_over } : {}), ...stampSeen(task.external, args), ...(await heldAfter(ctx, task, args.fields)), ...unconfirmedAfter(task.external, args.fields.filter((f) => !args.unsent?.includes(f) && !task.external.push_queued?.includes(f))), synced_at: now, last_error: noteAfter(adapterFor(task.external.provider), task.external.last_error, args.error, args.fields.filter((f) => !args.unsent?.includes(f))) },
     });
     if (args.refused_labels?.length) await history(ctx, args.task_id, "sync_refused", "labels", undefined, args.refused_labels.join(", "));
   },
@@ -1401,8 +1402,7 @@ async function removeSourceFor(ctx: any, userId: Id<"users">, id: Id<"issue_sync
     .collect();
   for (const task of tasks) {
     if (task.external?.source_id && String(task.external.source_id) === String(id)) {
-      await ctx.db.patch(task._id, { external: { ...task.external, source_id: undefined } });
-      await dropDigests(ctx, task._id);
+      await patchExternal(ctx, task._id, { ...task.external, source_id: undefined }); // the digests stay with the task: the source may be added again
     }
   }
   await ctx.db.delete(id);

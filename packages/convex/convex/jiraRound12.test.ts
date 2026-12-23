@@ -163,6 +163,24 @@ test("a held field refused for good leaves the held list and stays unconfirmed",
   expect(e.unconfirmed).toEqual(["title"]);
 });
 
+// 8. Two groups refused with two different words: the note that stays is the first group's, never the last one's.
+test("two held fields refused apart say the first refusal's words, not the last", async () => {
+  const { w, a, task, row } = await held(); tick(); jira(J);
+  await w.patch(task._id, { workspace: `user:${a.user}` });
+  await web(w, a, row, { title: "Away title", description: "Away description" });
+  expect((await row()).external.held_fields?.slice().sort()).toEqual(["description", "title"]);
+  const inner = globalThis.fetch;
+  globalThis.fetch = (async (i: any, init: any) => {
+    if (init?.method !== "PUT") return inner(i, init);
+    const body = String(init.body);
+    return new Response(JSON.stringify({ errorMessages: [body.includes("summary") ? "title refused" : "description refused"] }), { status: 400 });
+  }) as any;
+  await w.patch(task._id, { workspace: `team:${a.team}` }); await w.t.mutation(internal.issuePush.resume, { task_ids: [task._id] }); await settle(); await quiet(row);
+  const note = (await row()).external.last_error as string;
+  expect(note).toContain("title refused");
+  expect(note).not.toContain("description refused");
+});
+
 // 3. The edits that wait are named at the lift whatever stage their push was at.
 for (const how of ["before", "refused", "failed", "failed, then read"]) test(`an edit Jira has not accepted when the level comes is in the history as not sent (${how})`, async () => {
   const { w, a, task, row } = await held({ labels: ["hr", "pay"] }); tick(); const j = jira({ ...J, labels: ["hr", "pay"] });

@@ -37,12 +37,15 @@ import { scrubEndpoint, scrubbingErrors } from "../issueEndpoint";
 import { OutboundUrlError } from "../outboundUrlGuard";
 import { MAX_PUSH_RETRIES, retryDelay } from "../pushRetry";
 import { diffAgainstTask, dropUnmoved, wasSent, type NormalizedComment, type NormalizedIssue } from "../issueMapping";
+import type { Noted } from "../../issuePush";
+import { patchExternal } from "../issueDigests";
 import { adfLoss } from "./adfLoss";
 import { adfToMarkdown } from "./adfToMarkdown";
 import * as api from "./jiraApi";
 import { markdownToAdf } from "./markdownToAdf";
 import {
   JIRA_FIELDS,
+  JIRA_SENT,
   bareId,
   browseBase,
   canonicalDescription,
@@ -145,9 +148,11 @@ function assertInProject(conn: ProviderConn, head: any, ext: { project_id?: stri
 
 /** The note a task carries while its description is one codecast cannot write back and ours differs from Jira's. */
 const lossNote = (key: string, loss: string): string => `${key}: its description holds ${loss}, which codecast cannot write back, so the description was not sent: edit it in Jira`;
-/** The note while a title or a description Jira changed since the last read is not overwritten: the next read brings Jira's in, and clears it. */
+/** The note while a title or a description Jira changed since the last read is not overwritten: the next read brings Jira's in. A title's note goes with that read, a description's stays (it is the only
+ * word the person gets that their edit was not sent) until the description is edited again or a push of it goes through. */
 const movedNote = (key: string, field: "title" | "description"): string => `${key}: its ${field} changed in Jira since it was last read, so the ${field} was not sent: edit it in Jira`;
-const LOSS_NOTE = /\S+: its description (?:holds|changed in Jira)[\s\S]*?edit it in Jira ?/;
+const LOSS_NOTE = /\S+: its description holds[\s\S]*?edit it in Jira ?/;
+const MOVED_DESCRIPTION_NOTE = /\S+: its description changed in Jira[\s\S]*?edit it in Jira ?/;
 const MOVED_TITLE_NOTE = /\S+: its title changed in Jira[\s\S]*?edit it in Jira ?/;
 
 export const jiraAdapter: IssueProviderAdapter = {
@@ -198,7 +203,9 @@ export const jiraAdapter: IssueProviderAdapter = {
     return applied;
   },
 
-  // Jira's description now stands on the task, so the two no longer differ and the note that said they do goes.
+  keptNote: (note, pushed) => (note && !pushed.includes("description") ? note.match(MOVED_DESCRIPTION_NOTE)?.[0].trim() : undefined),
+
+  // Jira's description now stands on the task, so the two no longer differ and the note that said the task's holds what Jira cannot carry goes.
   async afterUpdate(ctx, task, _issue, applied) {
     if (applied.description === undefined && applied.title === undefined) return;
     const now = await ctx.db.get(task._id);
@@ -209,7 +216,7 @@ export const jiraAdapter: IssueProviderAdapter = {
     if (applied.title !== undefined) rest = rest.replace(MOVED_TITLE_NOTE, "");
     rest = rest.trim();
     if (rest === note.trim()) return;
-    await ctx.db.patch(task._id, { external: { ...now.external, last_error: rest || undefined } });
+    await patchExternal(ctx, task._id, { ...now.external, last_error: rest || undefined });
   },
 
   // Jira rewrites a comment we post (a one-line summary, a list as Jira writes it): the same text in its spelling is the same comment.
@@ -220,7 +227,7 @@ export const jiraAdapter: IssueProviderAdapter = {
     if (!ext.id) return { skipped: "no_issue" };
     // An issue that left the project we hold it under is not ours to write to.
     if (ext.gone) return { skipped: "gone" };
-    if (!["title", "description", "labels", "assignee", "status"].some((f) => want.has(f))) return { skipped: "nothing_to_push" };
+    if (!JIRA_SENT.some((f) => want.has(f))) return { skipped: "nothing_to_push" };
     const id = bare(conn, ext.id);
     // One read first: where the issue lives now, its status, the labels and the description it holds, which a push must not destroy.
     const head = await api.getIssue(conn, id, ["project", "status", "resolution", "summary", "description", "labels", "assignee", "security", "issuerestriction", "updated"]);
@@ -298,14 +305,16 @@ export const jiraAdapter: IssueProviderAdapter = {
       if (Object.keys(fields).length > 0 || update) {
         // Said before it is written, the labels too: an answer that never comes must not make the next edit look like Jira's change, nor lose the words at a later level.
         const texts = { ...("summary" in fields ? { title: [seen.title] } : {}), ...("description" in fields ? { description: [seen.description] } : {}), ...(update ? { labels: (update.labels as Array<{ add?: string }>).flatMap((l) => (l.add ? [textHash(l.add)] : [])) } : {}) };
-        const added: Record<string, string> = info.task_id && Object.keys(texts).length > 0 ? await ctx.runMutation(internal.issuePush.noteSent, { task_id: info.task_id, texts }) : {};
+        const noted: Noted = info.task_id && Object.keys(texts).length > 0 ? await ctx.runMutation(internal.issuePush.noteSent, { task_id: info.task_id, texts, lease: info.lease }) : { sent: {}, wrote: {} };
+        // The lease went to another push since this one began: its write is not ours to make (the one that holds it writes what the task holds now).
+        if (noted.lost) return { skipped: "lease" };
         try {
           await api.updateIssue(conn, id, fields, {}, update);
         } catch (error) {
-          // A refusal that says nothing was written (a 400, a 404) leaves nothing to remember of what this push added: the same text set in Jira later is
+          // A refusal that says nothing was written (a 400, a 404) leaves nothing to remember of what this push added (to `sent` and to `wrote_ever`): the same text set in Jira later is
           // Jira's own edit. A digest an earlier write had noted stays, as does everything after a timeout, a 5xx and a 429, which may have written it.
-          if (info.task_id && Object.keys(added).length > 0 && error instanceof api.JiraApiError && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status)) {
-            await ctx.runMutation(internal.issuePush.forgetSent, { task_id: info.task_id, sent: added });
+          if (info.task_id && (Object.keys(noted.sent).length > 0 || Object.keys(noted.wrote).length > 0) && error instanceof api.JiraApiError && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status)) {
+            await ctx.runMutation(internal.issuePush.forgetSent, { task_id: info.task_id, sent: noted.sent, wrote: noted.wrote });
           }
           throw error;
         }

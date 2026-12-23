@@ -71,6 +71,8 @@ export type AdapterExternal = {
 export type TaskPushInfo = {
   /** The task, for a push that must say something to it before the write (what it is about to send). */
   task_id?: Id<"tasks">;
+  /** The lease the push holds, when it holds one: a write that must be the newest looks at it right before it goes. */
+  lease?: number;
   external: AdapterExternal;
   parent_issue_id?: string | null;
   title: string;
@@ -200,6 +202,8 @@ export interface IssueProviderAdapter {
    * After an inbound read changed (or confirmed) a task we hold: `task` is the row as it was before,
    * `applied` what the read wrote. Runs inside the same mutation, so it may only schedule.
    */
+  /** The part of the task's last note that a push of `pushed` (the fields that went through) leaves standing: a note a read does not clear and no push of its field has replaced. */
+  keptNote?(note: string | undefined, pushed: readonly string[]): string | undefined;
   afterUpdate?(ctx: any, task: any, issue: NormalizedIssue, applied: TaskDiff, resolved?: { assignee?: string }): Promise<void>;
 
   /**

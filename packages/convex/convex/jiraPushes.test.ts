@@ -32,7 +32,9 @@ describe("a push stamps only what it sent", () => {
       await settle();
       const now = await row();
       expect(now[field]).toBe(`Jira new ${field === "title" ? "title" : "desc"}`);
-      expect(now.external.last_error).toBeUndefined();
+      // A title's note goes with the read that brings Jira's title in. A description's stays: it is the person's only word that their edit was not sent (until it is edited again or a push of it goes through).
+      if (field === "title") expect(now.external.last_error).toBeUndefined();
+      else expect(now.external.last_error).toContain("its description changed in Jira");
     });
   }
 
