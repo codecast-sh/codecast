@@ -7,6 +7,7 @@ import * as path from "path";
 import * as os from "os";
 import { parseWorkflowSource } from "./parser.js";
 import { runWorkflow, type RunOptions } from "./runner.js";
+import { writeFrozenChange } from "./flowChangeFile.js";
 import { lineRunsRoot } from "./runDirs.js";
 import type { ResumeRow } from "./runResume.js";
 import { deviceId } from "../remote/device.js";
@@ -132,6 +133,16 @@ describe("workflow/runner (what a free entry tells the server)", () => {
   test("the report after a free self-loop says it was free; the first entry does not", async () => {
     expect(await runWorkflow(land([10, 0]), options())).toBe("completed");
     expect(entries()).toEqual([{ visits: 1, free: false }, { visits: 1, free: true }]);
+  });
+
+  test("the runner's first report names the branch the run was given, and none when it was given none (ct-117744)", async () => {
+    const named = () => calls.filter((c) => c.body.runner_device).map((c) => c.body.branch);
+    expect(await runWorkflow(land([0]), options())).toBe("completed");
+    expect(named()).toEqual([undefined]);
+    calls = [];
+    writeFrozenChange(path.join(lineRunsRoot(tmpDir), `land-${runId}`), { source: "task", base: "", tip: "", branch: "codecast/session-x", worktree: "session-x", paths: [], shared: [], held: [] } as any);
+    expect(await runWorkflow(land([0]), options())).toBe("completed");
+    expect(named()).toEqual(["codecast/session-x"]);
   });
 
   test("the report after a self-loop that spends a visit carries no flag", async () => {
