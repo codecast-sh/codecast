@@ -35,7 +35,8 @@ export function DocPreview({ url, name, size, height = 448, actions, failure }: 
   if (state.status === "failed") return failed(state.failure);
 
   const { blocks, notes, images, cut } = state.data;
-  if (!blocks.length && !notes.length) return <div className="px-3 py-6 text-center text-xs text-sol-text-dim">{t("Empty document")}</div>;
+  // A document cut before its first whole block is not an empty one: it says it was cut, with Download beside it.
+  if (!blocks.length && !notes.length && !cut) return <div className="px-3 py-6 text-center text-xs text-sol-text-dim">{t("Empty document")}</div>;
   return (
     <div className="doc-preview flex min-h-0 flex-col" data-doc-preview>
       {/* A file the page cannot draw (whatever it holds) takes down this card and nothing around it. */}
