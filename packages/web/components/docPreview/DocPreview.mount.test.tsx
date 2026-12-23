@@ -207,13 +207,17 @@ test("a note mark takes the reader to its note and the note's number takes them 
   const note = drawn().querySelector(".dp-notes li")!;
   expect(mark.getAttribute("href")).toBe(`#${note.id}`);
   const back = note.querySelector(".dp-marker a") as HTMLAnchorElement;
-  expect(back.getAttribute("href")).toBe(`#${mark.parentElement!.id}`);
+  expect(back.getAttribute("href")).toBe(`#${mark.id}`);
   expect(back.getAttribute("aria-label")).toBe("Back to note 1 in the text");
   // A press moves the focus and never the address of the page.
   const before = window.location.href;
   act(() => void mark.click());
   expect(window.location.href).toBe(before);
   expect(document.activeElement).toBe(note);
+  // The way back lands on the mark itself, which a keyboard can be on.
+  act(() => void back.click());
+  expect(document.activeElement).toBe(mark);
+  expect(window.location.href).toBe(before);
   const ids = [...drawn().querySelectorAll("[id]")].map((e) => e.id);
   expect(new Set(ids).size).toBe(ids.length);
   // A second preview of the same document draws ids of its own.

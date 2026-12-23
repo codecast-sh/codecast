@@ -3,18 +3,20 @@
 // vetted, and an image is an object URL made here, once for each image, from the
 // bytes and released when the page goes. The drawing is done a piece at a time: a
 // document is cut into pieces of about a page or two, and so are the rows of a
-// long table and the items of a long list, each piece one turn of the event
-// loop. What is drawn whole is one paragraph (at most DOC_PREVIEW_MAX_PARA_ITEMS
-// items) and a table or list small enough to be a single piece; the content of a
-// cell or an item is part of its piece.
+// long table, the items of a long list, the blocks of a cell or a text box and
+// the notes, each piece one turn of the event loop and paced by frame (pace.ts).
+// What is drawn whole is one paragraph, bounded by DOC_PREVIEW_MAX_PARA_ITEMS
+// items, DOC_PREVIEW_MAX_PARA_CHARS characters and DOC_PREVIEW_MAX_PARA_LINES
+// line breaks, and the first piece of each cell of a row (at most DOC_PREVIEW_MAX_COLS).
 import { createContext, memo, useContext, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { solVar, tint } from "../sheets/cellPaint";
 import { FILL_PCT, useReadsOnFill, type ReadsOn } from "../sheetPreview/readableInk";
-import { chunkEnds, groupBlocks, itemWeight, paraStyle, piecesOf, rowWeight, splitEnds, type Group, type ListGroup, type ListItem } from "./layout";
+import { groupBlocks, groupWeight, itemWeight, paraStyle, piecesOf, rowWeight, splitEnds, weightOf, type Group, type ListGroup, type ListItem } from "./layout";
 import type { Block, DocImage, Inline, Para, Placeholder } from "./model";
 import { createOverflowWatch, type OverflowWatch } from "./overflowWatch";
+import { paced } from "./pace";
 
 /** Units of drawing one piece may hold (see layout.weightOf): about a page or two of ordinary text. */
 const PIECE = 400;
@@ -25,15 +27,27 @@ const LookContext = createContext<Look | null>(null);
 /** How many tables the one being drawn sits inside. */
 const TableLevel = createContext(0);
 
-/** The pieces a long run of rows or items is drawn in: the first at once, the rest one per turn of the event loop. */
-function useProgress(ends: number[]): number {
+/**
+ * The pieces a long run of rows, items or blocks is drawn in: the first at once, the rest one at a time, each after the frame
+ * before it has been laid out (see pace.ts). `weights` is what each piece costs to draw.
+ */
+function useProgress(weights: number[]): number {
   const [pieces, setPieces] = useState(1);
   useWatchEffect(() => {
-    if (pieces >= ends.length) return;
-    const timer = setTimeout(() => setPieces((n) => n + 1), 0);
-    return () => clearTimeout(timer);
-  }, [pieces, ends]);
-  return Math.min(pieces, ends.length);
+    if (pieces >= weights.length) return;
+    return paced(weights[pieces], () => setPieces((n) => n + 1));
+  }, [pieces, weights]);
+  return Math.min(pieces, weights.length);
+}
+
+/** `items` cut into pieces of about `PIECE` units, and those drawn so far, with whether they are all drawn. */
+function usePieces<T>(items: readonly T[], weight: (item: T) => number): { shown: T[][]; done: boolean } {
+  const plan = useMemo(() => {
+    const pieces = piecesOf(items, splitEnds(items, weight, PIECE));
+    return { pieces, weights: pieces.map((piece) => piece.reduce((n, item) => n + weight(item), 0)) };
+  }, [items, weight]);
+  const shown = useProgress(plan.weights);
+  return { shown: plan.pieces.slice(0, shown), done: shown >= plan.pieces.length };
 }
 
 const PLACEHOLDER_TEXT: Record<Placeholder, string> = {
@@ -106,8 +120,9 @@ function NoteMark({ n, first }: { n: number; first?: boolean }) {
   const { base } = useContext(LookContext)!;
   const note = `${base}-note-${n}`;
   return (
-    <sup className="dp-fn" id={first ? `${base}-ref-${n}` : undefined}>
-      <a href={`#${note}`} onClick={jump(note)} title={t("Note {n}", { n: String(n) })}>{n}</a>
+    // The id is on the link, which takes focus (a `sup` does not), so that the note's way back lands somewhere a keyboard can be.
+    <sup className="dp-fn">
+      <a id={first ? `${base}-ref-${n}` : undefined} href={`#${note}`} onClick={jump(note)} title={t("Note {n}", { n: String(n) })}>{n}</a>
     </sup>
   );
 }
@@ -159,13 +174,11 @@ const ItemsPiece = memo(function ItemsPiece({ items }: { items: ListItem[] }) {
 
 function ListView({ list }: { list: ListGroup }) {
   const Tag = list.ordered ? "ol" : "ul";
-  const ends = useMemo(() => splitEnds(list.items, itemWeight, PIECE), [list]);
-  const pieces = useMemo(() => piecesOf(list.items, ends), [list, ends]);
-  const shown = useProgress(ends);
+  const { shown } = usePieces(list.items, itemWeight);
   return (
     // `list-style: none` takes the list role away in some screen readers, so it is given back.
     <Tag className="dp-list" role="list">
-      {pieces.slice(0, shown).map((items, i) => <ItemsPiece key={i} items={items} />)}
+      {shown.map((items, i) => <ItemsPiece key={i} items={items} />)}
     </Tag>
   );
 }
@@ -208,15 +221,13 @@ function Table({ rows }: { rows: Row[] }) {
     if (level > 0 || !frame.current) return;
     return overflow.watch(frame.current, setScrolls);
   }, [level, overflow]);
-  const ends = useMemo(() => splitEnds(rows, rowWeight, PIECE), [rows]);
-  const pieces = useMemo(() => piecesOf(rows, ends), [rows, ends]);
-  const shown = useProgress(ends);
+  const { shown } = usePieces(rows, rowWeight);
   return (
     <div ref={frame} className="dp-table" {...(scrolls ? { role: "region", tabIndex: 0, "aria-label": t("Table") } : {})}>
       <table>
         <tbody>
           <TableLevel.Provider value={level + 1}>
-            {pieces.slice(0, shown).map((piece, i) => <RowsPiece key={i} rows={piece} />)}
+            {shown.map((piece, i) => <RowsPiece key={i} rows={piece} />)}
           </TableLevel.Provider>
         </tbody>
       </table>
@@ -239,27 +250,41 @@ const GroupView = memo(function GroupView({ group }: { group: Group }) {
   return group.k === "list" ? <ListView list={group.list} /> : <BlockView block={group.block} />;
 });
 
-/** Blocks drawn at once (a cell, a text box, a note: bounded by the reader's caps, and a piece of a table or a list when inside one). */
+/**
+ * Blocks drawn a piece at a time (a cell, a text box, a note, and the document itself): a cell that holds a whole document's
+ * blocks is no longer one task. What is drawn whole is one paragraph, which the reader caps.
+ */
 function Blocks({ blocks }: { blocks: Block[] }) {
   const groups = useMemo(() => groupBlocks(blocks), [blocks]);
-  return <>{groups.map((g, i) => <GroupView key={i} group={g} />)}</>;
+  const { shown } = usePieces(groups, groupWeight);
+  return <>{shown.map((piece, i) => <Piece key={i} groups={piece} />)}</>;
 }
 
-/** The notes at the end of a document, numbered as the text marks them; each number takes the reader back to the first mark. */
-function Notes({ notes }: { notes: Array<{ n: number; blocks: Block[] }> }) {
+/** One note: a finished note is drawn once, however many arrive after it. */
+const NoteItem = memo(function NoteItem({ note }: { note: { n: number; blocks: Block[] } }) {
   const t = useT();
   const { base } = useContext(LookContext)!;
   return (
+    <li id={`${base}-note-${note.n}`} tabIndex={-1}>
+      <span className="dp-marker">
+        <a href={`#${base}-ref-${note.n}`} onClick={jump(`${base}-ref-${note.n}`)} aria-label={t("Back to note {n} in the text", { n: String(note.n) })}>{note.n}</a>
+      </span>
+      <div className="dp-item-body"><Blocks blocks={note.blocks} /></div>
+    </li>
+  );
+});
+
+const noteWeight = (note: { n: number; blocks: Block[] }) => 1 + note.blocks.reduce((n, b) => n + weightOf(b), 0);
+
+/** The notes at the end of a document, numbered as the text marks them, drawn a piece of notes at a time; each number takes the reader back to the first mark. */
+function Notes({ notes }: { notes: Array<{ n: number; blocks: Block[] }> }) {
+  const t = useT();
+  const { shown } = usePieces(notes, noteWeight);
+  const visible = shown.flat();
+  return (
     <section className="dp-notes" aria-label={t("Notes")}>
       <ol role="list">
-        {notes.map((note) => (
-          <li key={note.n} id={`${base}-note-${note.n}`} tabIndex={-1}>
-            <span className="dp-marker">
-              <a href={`#${base}-ref-${note.n}`} onClick={jump(`${base}-ref-${note.n}`)} aria-label={t("Back to note {n} in the text", { n: String(note.n) })}>{note.n}</a>
-            </span>
-            <div className="dp-item-body"><Blocks blocks={note.blocks} /></div>
-          </li>
-        ))}
+        {visible.map((note) => <NoteItem key={note.n} note={note} />)}
       </ol>
     </section>
   );
@@ -285,13 +310,11 @@ export function DocBody({ blocks, notes, images }: { blocks: Block[]; notes: Arr
   useWatchEffect(() => () => overflow.disconnect(), [overflow]);
   const look = useMemo(() => ({ images, urls, readsOn, overflow, base }), [images, urls, readsOn, overflow, base]);
   const groups = useMemo(() => groupBlocks(blocks), [blocks]);
-  const ends = useMemo(() => chunkEnds(groups, PIECE), [groups]);
-  const pieces = useMemo(() => piecesOf(groups, ends), [groups, ends]);
-  const shown = useProgress(ends);
+  const { shown, done } = usePieces(groups, groupWeight);
   return (
     <LookContext.Provider value={look}>
-      {pieces.slice(0, shown).map((piece, i) => <Piece key={i} groups={piece} />)}
-      {shown >= ends.length && notes.length > 0 && <Notes notes={notes} />}
+      {shown.map((piece, i) => <Piece key={i} groups={piece} />)}
+      {done && notes.length > 0 && <Notes notes={notes} />}
     </LookContext.Provider>
   );
 }
