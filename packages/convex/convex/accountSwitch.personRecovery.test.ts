@@ -45,11 +45,15 @@ test("the inbox sees a machine's waiting sessions until the queue drains", async
     return { userId, device };
   });
   const viewer = t.withIdentity({ subject: `${userId}|session` });
+  const seenAt = async () => (await viewer.query(api.accountSwitch.listAccountProfiles, {}))?.devices[0]?.waiting_seen_at;
   const read = async () => (await viewer.query(api.accountSwitch.listAccountProfiles, {}))?.devices[0]?.waiting_for_restart;
   expect(await read()).toEqual(["a", "b"]);
+  // The client judges by its own clock whether the machine is still there to work through it.
+  expect(await seenAt()).toBe((await t.run(ctx => ctx.db.get(device)))!.last_seen);
   // Saving or switching an account publishes from a process that has no queue.
   await viewer.mutation(api.accountSwitch.publishDeviceAccounts, { device_id: "mac", cc_accounts: { profiles: [] } });
   expect(await read()).toEqual(["a", "b"]);
   await t.run(ctx => ctx.db.patch(device, { cc_accounts: { profiles: [] } }));
   expect(await read()).toBeUndefined();
+  expect(await seenAt()).toBeUndefined();
 });

@@ -129,7 +129,7 @@ test("sessions still queued when their continue stamp expires read as working ev
   const before = useInboxStore.getState();
   useInboxStore.setState({
     clientStateInitialized: true,
-    ...accounts([{ ...machine("Mac", "ashley"), waiting_for_restart: ids }]),
+    ...accounts([{ ...machine("Mac", "ashley"), waiting_for_restart: ids, waiting_seen_at: now }]),
     sessions: Object.fromEntries(ids.map((id) => [id, parked(id, "Mac", {
       session_id: "s-" + id, user_id: VIEWER, owned_by_me: true, status: "active",
       started_at: now - 600_000, updated_at: now, message_count: 5, is_idle: true,
@@ -156,6 +156,10 @@ test("sessions still queued when their continue stamp expires read as working ev
     expect(host.textContent).toContain("Working (2)");
     const placed = () => placeInboxRows(useInboxStore.getState(), { scope: "mine" });
     expect([placed().needsInput.length, placed().working.length]).toEqual([0, 2]);
+    // A machine silent for two minutes no longer vouches for its queue, though the server still calls it online.
+    await act(async () => useInboxStore.setState(accounts([{ ...machine("Mac", "ashley"), waiting_for_restart: ids, waiting_seen_at: now - 121_000 }])));
+    expect(host.textContent).not.toContain("waiting to restart");
+    expect(host.textContent).toContain("Needs You (2)");
     // The same rows with an empty queue are blocked, so the check above can fail.
     await act(async () => useInboxStore.setState(accounts([machine("Mac", "ashley")])));
     expect(host.textContent).not.toContain("waiting to restart");
