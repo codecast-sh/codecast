@@ -17444,7 +17444,8 @@ export type TrustPromptStep =
 // the option text or the codex dialog reads as "no affirmative option" and we
 // press nothing forever (ct-49609). Claude numbers its options too on some
 // builds ("❯ 1. Yes, I trust this folder").
-const TRUST_AFFIRMATIVE_ROW = /^\s*[❯›>]?\s*(?:\d+[.)]\s*)?Yes\b/i;
+// Codex 0.169 words it "Trust and continue" (ct-117244).
+const TRUST_AFFIRMATIVE_ROW = /^\s*[❯›>]?\s*(?:\d+[.)]\s*)?(?:Yes\b|Trust and continue\s*$)/i;
 const isTrustAffirmativeRow = (line: string) => TRUST_AFFIRMATIVE_ROW.test(line);
 
 export function planTrustPromptStep(lines: string[]): TrustPromptStep {

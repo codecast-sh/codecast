@@ -28,6 +28,7 @@ import { Database } from "bun:sqlite";
 import { AGENT_CLIENTS, type AgentClientId } from "@codecast/shared/contracts";
 import { writeShimScript, cleanupShimScript, type ShimOptions } from "./fakeClaudeShim.js";
 import { tmuxRun } from "../tmux.js";
+import { snapshotProcessTable } from "../processTable.js";
 import { injectViaTmux } from "../daemon.js";
 import { classifyLivePaneFor, type TmuxLiveState } from "../tmuxPaneState.js";
 import { parseTranscriptFor } from "../parser.js";
@@ -849,6 +850,10 @@ export function spawnClientPane(client: MatrixClientId, opts: { endpointUrl: str
     tearDown: () => {
       tmuxRun(["kill-session", "-t", tmuxSession]);
       ACTIVE_SESSIONS.delete(tmuxSession);
+      // Codex leaves an app-server running from its temp home after the pane is gone.
+      for (const row of snapshotProcessTable()) {
+        if (row.pid !== process.pid && row.command.startsWith(`${homeDir}/`)) try { process.kill(row.pid, "SIGKILL"); } catch {}
+      }
       // Every client keeps its state under one of these two: the pane's cwd and
       // the temp home its recipe configured. Nothing to clean anywhere else.
       for (const dir of [cwd, homeDir]) {
