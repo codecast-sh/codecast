@@ -53,7 +53,7 @@ export function parseStoredAccessHeaders(raw: string | null | undefined, serverU
   }
 }
 
-function requestUrl(input: unknown): string {
+export function requestUrl(input: unknown): string {
   if (typeof input === 'string') return input;
   if (input && typeof input === 'object') {
     const anyInput = input as { url?: unknown; href?: unknown };
