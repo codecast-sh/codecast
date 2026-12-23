@@ -6,6 +6,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
+import { changeStands } from "./lib/unlandedChange";
 
 setDefaultTimeout(60_000);
 
@@ -47,7 +48,7 @@ async function setup() {
     } as any));
     await t.mutation(internal.githubWebhooks.processPushEvent, { event_id });
   };
-  const mergePr = async (base: string, sha: string, pr: { head_ref?: string; title?: string; body?: string; task_ids?: [] } = {}) => {
+  const mergePr = async (base: string, sha: string, pr: { head_ref?: string; title?: string; body?: string; task_ids?: [] } = {}, merged = true) => {
     const event_id = await t.run(async (ctx) => {
       await ctx.db.insert("pull_requests", {
         team_id: ids.team, github_pr_id: 9, repository: REPO, number: 4, title: "Intro email", body: "", state: "open", author_github_username: "ana",
@@ -55,7 +56,7 @@ async function setup() {
       } as any);
       return ctx.db.insert("github_webhook_events", {
         delivery_id: `d-${n++}`, event_type: "pull_request", processed: false, created_at: NOW,
-        payload: JSON.stringify({ action: "closed", repository: { full_name: REPO, default_branch: "main" }, pull_request: { id: 9, merged: true, merge_commit_sha: sha, merged_at: new Date(NOW).toISOString(), closed_at: new Date(NOW).toISOString() } }),
+        payload: JSON.stringify({ action: "closed", repository: { full_name: REPO, default_branch: "main" }, pull_request: { id: 9, merged, merge_commit_sha: sha, merged_at: merged ? new Date(NOW).toISOString() : null, closed_at: new Date(NOW).toISOString() } }),
       } as any);
     });
     await t.mutation(internal.githubWebhooks.processPRClosedEvent, { event_id });
@@ -162,6 +163,42 @@ describe("a task's landed commit", () => {
       await s.mergePr("main", "p2", { head_ref: "feat/intro", title: "Fix the intro (ct-57458)" });
       const task: any = await s.t.run(async (ctx) => ctx.db.get(s.ids.task));
       expect([own, task.status, task.landed ?? null]).toEqual([own, status, null]);
+    }
+  });
+
+  test("a push and a pull request that name another task first are still this task's (ct-117744)", async () => {
+    const stands = (s: Awaited<ReturnType<typeof setup>>) => s.t.run(async (ctx) => changeStands(ctx, (await ctx.db.get(s.ids.task))!));
+    const other = (s: Awaited<ReturnType<typeof setup>>) => s.t.run(async (ctx) => {
+      await ctx.db.insert("tasks", { short_id: "ct-101", title: "First", status: "open", team_id: s.ids.team, created_by: s.ids.ana, created_at: NOW, updated_at: NOW } as any);
+    });
+    const pushed = await setup();
+    await other(pushed);
+    await pushed.push("codecast/change-ct-57458", "q1", NOW + 1000, "Say which side offers what\n\nFollows ct-101.");
+    expect(await stands(pushed)).toBe("unlanded");
+    await pushed.push("main", "q2", NOW + 2000, "Say which side offers what\n\nFollows ct-101, for ct-57458.");
+    expect(await stands(pushed)).toBe("landed");
+    for (const branch of ["feat/other", "codecast/change-ct-57458"]) {
+      const s = await setup();
+      await other(s);
+      const event_id = await s.t.run(async (ctx) => ctx.db.insert("github_webhook_events", { delivery_id: "o1", event_type: "pull_request", processed: false, created_at: NOW, payload: "{}" } as any));
+      await s.t.mutation(internal.githubWebhooks.matchPRToConversation, {
+        event_id, repository: REPO, pr_number: 5, head_ref: branch, base_ref: "main", github_pr_id: 11, title: "Intro (ct-101)", body: "With ct-57458.", author_username: "ana", head_sha: "h5", created_at: NOW, updated_at: NOW,
+      });
+      expect([branch, await stands(s)]).toEqual([branch, "unlanded"]);
+    }
+  });
+
+  test("a pull request closed unmerged, or merged elsewhere, lets go a task its body cites, never one its title or branch names", async () => {
+    for (const [pr, base, merged, status] of [
+      [{ head_ref: "feat/other", title: "Other work", body: "After ct-57458." }, "main", false, "done"],
+      [{ head_ref: "feat/other", title: "Other work", body: "After ct-57458." }, "stack/base", true, "done"],
+      [{ head_ref: "feat/intro", title: "Fix the intro (ct-57458)" }, "main", false, "in_review"],
+      [{ head_ref: "codecast/change-ct-57458", title: "Fix the intro" }, "main", false, "in_review"],
+    ] as const) {
+      const s = await setup();
+      await s.t.run(async (ctx) => { await ctx.db.patch(s.ids.task, { review_verdict: { verdict: "approve", at: NOW, waits: true } } as any); });
+      await s.mergePr(base, "c2", pr, merged);
+      expect([pr, merged, (await s.t.run(async (ctx) => ctx.db.get(s.ids.task)))?.status]).toEqual([pr, merged, status]);
     }
   });
 
