@@ -75,6 +75,28 @@ export function isClaudeBypassWarning(text: string, stillPainted = false): boole
   return /running in Bypass Permissions mode/i.test(text) && /^[^\S\n]*[❯›>]?[^\S\n]*(?:\d+[.)][^\S\n]*)?Yes,\s*I accept\b/im.test(text);
 }
 
+// Claude Code's one-time offer to make auto mode the default (2.1.356):
+//
+//   Make auto mode your default permission mode?
+//   Auto mode lets Claude handle permission prompts automatically. …
+//   ❯ Yes, set auto mode as my default permission mode
+//     No, keep bypass permissions
+//   enter to confirm · esc to decline
+//
+// claudeOnboarding.ts declines it before launch; this finds one already open
+// when the daemon starts. The whole question, both options and the footer must
+// be the last rows painted: the same words quoted in a conversation, or an
+// offer worded for another mode, are not it. Rows are trimmed and compared
+// whole, so a blank-heavy pane costs one pass.
+export const CLAUDE_KEEP_BYPASS_OPTION = "No, keep bypass permissions";
+export function isClaudeAutoDefaultOffer(text: string): boolean {
+  const rows = text.split("\n").map((line) => line.trim()).filter(Boolean).map((row) => (row.startsWith("❯") ? row.slice(1).trim() : row));
+  return rows.at(-1) === "enter to confirm · esc to decline"
+    && rows.at(-2) === CLAUDE_KEEP_BYPASS_OPTION
+    && rows.at(-3) === "Yes, set auto mode as my default permission mode"
+    && rows.slice(-12, -3).includes("Make auto mode your default permission mode?");
+}
+
 // Claude Code's idle-resume dialog ("This conversation has been inactive for
 // … Resume / Start a new conversation"). CLAUDE_CODE_RESUME_* does not silence it.
 export function isClaudeIdleResumeDialog(text: string): boolean {

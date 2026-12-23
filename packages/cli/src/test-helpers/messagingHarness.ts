@@ -444,6 +444,7 @@ export function seedClaudeHome(homeDir: string, projectCwd: string, opts: { mach
   fs.mkdirSync(path.join(homeDir, ".claude"), { recursive: true });
   fs.writeFileSync(path.join(homeDir, ".claude.json"), JSON.stringify({
     hasCompletedOnboarding: true,
+    hasSeenAutoDefaultNudge: true,
     theme: "dark",
     autoUpdates: false,
     installMethod: "native",
