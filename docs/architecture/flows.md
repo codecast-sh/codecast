@@ -847,7 +847,7 @@ machine has free. When the review of the same round asks for changes while the t
 to Fix findings whatever the typecheck would say, so the check is stopped, its place in the machine's queue is free, and
 the brief says the typecheck did not run (`workflow/queuedStop.ts`). Queued means no part of it works: it is between asks,
 or in this machine's queue with nothing sent to a host, and no pass that outlived its ask is still compiling here or on
-a host. The brief names the projects that had passed. While that holds a file is there (`CAST_STATION_QUEUED`, passed on as
+a host. A host's pass counts until its project passes, since no later ask reads it again. The brief names the projects that had passed. While that holds a file is there (`CAST_STATION_QUEUED`, passed on as
 `FLOW_CHECK_QUEUED`), which the check takes away before it starts and the runner takes to stop it, so only one of
 them can: a typecheck that has started, or that a host has, finishes. An approval, a rejection or no verdict stops nothing, and the
 next round typechecks as usual, with the place in the queue its first ask had. Only when no machine could hold it even when empty does it stop at once, with those numbers; a

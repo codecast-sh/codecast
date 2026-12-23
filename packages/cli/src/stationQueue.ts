@@ -6,7 +6,7 @@
  * starts. scripts/flow-check.sh keeps the same mark between its asks.
  *
  * A pass that outlived its ask's wait compiles on for the next ask to pick up, so it is work too: the ask that left it
- * holds the mark down (leftRunning) and says so on its STILL_RUNNING line, which keeps flow-check.sh's mark down after it.
+ * holds the mark down (leftRunning) and says so on its STILL_RUNNING and STILL_ON_HOST lines, which keep flow-check.sh's mark down after it.
  *
  * The file holds what waits, then the projects that passed already, for whoever stops it to say.
  */
@@ -15,8 +15,9 @@ import * as fs from "node:fs";
 export const QUEUE_MARK_ENV = "CAST_QUEUE_MARK";
 /** The projects that passed on flow-check.sh's earlier asks. */
 export const QUEUE_PASSED_ENV = "CAST_QUEUE_PASSED";
-/** Starts the line on stderr naming the projects whose pass runs on after the ask. */
+/** Start the lines on stderr naming the projects whose pass runs on after the ask, on this machine and on a host. */
 export const STILL_RUNNING = "cast: still running: ";
+export const STILL_ON_HOST = "cast: still running on a host: ";
 
 export class QueueMark {
   private waiting = 0;

@@ -88,6 +88,10 @@ test("a pass a host was left compiling: the check finishes, though the next ask 
   expect(await check([{ cli: "refused", host: 124 }, { cli: "queues, then clean" }])).toMatchObject({ outcome: "success" });
 }, 120_000);
 
+test("a pass a host was left compiling is remembered through an ask that finds no host with room: the check finishes", async () => {
+  expect(await check([{ cli: "refused", host: 124 }, { cli: "refused" }, { cli: "queues, then clean" }])).toMatchObject({ outcome: "success", asks: 3 });
+}, 120_000);
+
 test("only queued: it is stopped, and says which projects had passed", async () => {
   const r = await check([{ web: "queues" }]);
   expect(r).toMatchObject({ outcome: "failure", asks: 1 });
