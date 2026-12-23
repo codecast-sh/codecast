@@ -1,3 +1,5 @@
+import type { PaletteColor } from "@codecast/shared/artifacts/sheets";
+
 // The sheet palette as Excel colors. Its own module so a reader of workbooks (the import, the read-only
 // preview and its worker) takes the table without the sheet engine behind exportFile.
 
@@ -13,3 +15,19 @@ export const PALETTE_HEX: Record<string, { fill: string; text: string }> = {
   magenta: { fill: "FFEAD1DC", text: "FFD33682" },
   gray: { fill: "FFEEEEEE", text: "FF657B83" },
 };
+
+/** The palette color nearest an Excel ARGB, among fills or text colors; none for the defaults (white fill, black text). */
+export function snapColor(argb: string | undefined, as: "fill" | "text"): PaletteColor | undefined {
+  if (!argb || argb.length < 6) return undefined;
+  const rgb = (h: string) => [0, 2, 4].map((i) => parseInt(h.slice(-6).slice(i, i + 2), 16));
+  const [r, g, b] = rgb(argb);
+  if (as === "fill" ? r + g + b > 750 : r + g + b < 120) return undefined;
+  let best: PaletteColor | undefined;
+  let bestD = Infinity;
+  for (const [name, hex] of Object.entries(PALETTE_HEX)) {
+    const [pr, pg, pb] = rgb(hex[as]);
+    const d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2;
+    if (d < bestD) [best, bestD] = [name as PaletteColor, d];
+  }
+  return best;
+}

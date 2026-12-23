@@ -6,6 +6,7 @@
 import { detectSeparator, parseDelimited, type CellStyle, type DelimitedCap } from "@codecast/shared/artifacts/sheets";
 import { SheetFileError } from "../sheets/importFile";
 import type { PreviewFailure } from "../filePreview/failure";
+import { failureOf } from "../filePreview/failureOf";
 import { readXlsxPreview } from "../sheets/xlsxPreview";
 import { isWorkbookName } from "./kind";
 import { isNumberText } from "./numberText";
@@ -132,8 +133,4 @@ export async function parseSheetPreview(bytes: Uint8Array, name: string): Promis
   return { tabs: [delimitedTab(name, bytes)], omittedSheets: 0 };
 }
 
-/** A failure as the data a worker can send back and a card can show. */
-export function failureOf(e: unknown): SheetPreviewFailure {
-  if (e instanceof SheetFileError) return { message: e.message, code: e.code };
-  return { message: "This file couldn't be read", code: "invalid" };
-}
+export { failureOf };
