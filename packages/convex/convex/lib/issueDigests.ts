@@ -32,7 +32,7 @@ export async function patchWithDigests(ctx: any, task_id: Id<"tasks">, fields: R
   if (digests) await saveDigests(ctx, task_id, digests);
 }
 
-/** The digests of a task set to exactly `digests` (a row with none holds nothing). The row goes with its task only (`tasks.adminDeleteTask`): a source removed and added again finds what Jira said still on record. */
+/** The digests of a task set to exactly `digests` (a row with none holds nothing). The row goes with its task only (`tasks.adminDeleteTask`, and a team's deletion, lib/deletionPlans): a source removed and added again finds what Jira said still on record. */
 export async function saveDigests(ctx: any, task_id: Id<"tasks">, digests: Record<string, any>): Promise<void> {
   const row = await rowOf(ctx, task_id);
   if (row) await ctx.db.replace(row._id, { task_id, ...digests });

@@ -155,6 +155,12 @@ describe("coverage map", () => {
     expect(Object.keys(LEFT_OUT).filter((name) => covered.has(name) || !tables[name])).toEqual([]);
   });
 
+  test("every table that hangs off a task by its id alone is in the plan of the team that deletes the task", () => {
+    const ofTask = Object.entries(tables).filter(([, t]) => t.validator.fields.task_id?.tableName === "tasks" && t.validator.fields.task_id.isOptional !== "optional").map(([name]) => name);
+    expect(ofTask).toContain("issue_sync_digests");
+    expect(ofTask.filter((name) => !covered.has(name) && !(name in LEFT_OUT))).toEqual([]);
+  });
+
   test("a table that copies a session's words under source_conversation_id is reached from the session's plan", () => {
     const fromSession = new Set<string>();
     const walkSession = (n: PurgeNode) => { if (n.field === "source_conversation_id") fromSession.add(n.table); n.children?.forEach(walkSession); };

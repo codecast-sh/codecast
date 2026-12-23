@@ -92,6 +92,22 @@ test("a task deleted takes its digests with it", async () => {
   expect(await w.t.run(async (ctx: any) => (await ctx.db.query("issue_sync_digests").collect()).length)).toBe(0);
 });
 
+test("a team deleted takes the digests of its Jira tasks with it", async () => {
+  const { w, a, task, own } = await walked();
+  await w.t.run(async (ctx: any) => {
+    await ctx.db.patch(a.team, { name: "Acme", policy: { regulated_data: true } });
+    const seat = (await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", a.team)).collect()).find((m: any) => m.user_id === a.user);
+    if (seat) await ctx.db.patch(seat._id, { role: "admin" });
+    else await ctx.db.insert("team_memberships", { user_id: a.user, team_id: a.team, role: "admin", joined_at: NOW });
+  });
+  expect(await w.t.run(async (ctx: any) => (await ctx.db.query("issue_sync_digests").collect()).length)).toBe(1);
+  await own.mutation(api.regulatedDeletion.destroyTeam, { team_id: a.team, confirm_name: "Acme" });
+  await settle();
+  expect(await w.t.run(async (ctx: any) => (await ctx.db.query("data_deletions").collect()).map((d: any) => d.status))).toEqual(["done"]);
+  expect(await w.raw(task._id)).toBeNull();
+  expect(await w.t.run(async (ctx: any) => (await ctx.db.query("issue_sync_digests").collect()).length)).toBe(0);
+});
+
 /** The source of `a` removed (from the web or from the CLI) and added again as a new row, as a person who removed a project and added it back does. */
 async function removedAndAdded(w: any, a: any, own: any, cli: boolean) {
   const { _id, _creationTime, ...src } = await w.t.run(async (ctx: any) => await ctx.db.get(a.source));
@@ -146,7 +162,7 @@ test("no public function reads the digests table", () => {
   walk(join(import.meta.dir));
   const allowed = new Set(["issueSyncSchema.ts", "schema.ts", join("lib", "issueDigests.ts")].map((f) => join(import.meta.dir, f)));
   const users = files.filter((f) => !allowed.has(f) && /issue_sync_digests|withDigests|patchWithDigests|saveDigests/.test(readFileSync(f, "utf8")));
-  expect(users.map((f) => f.slice(import.meta.dir.length + 1)).sort()).toEqual(["issuePush.ts", "issueSync.ts", "lib/issueRestricted.ts", "tasks.ts"]);
+  expect(users.map((f) => f.slice(import.meta.dir.length + 1)).sort()).toEqual(["issuePush.ts", "issueSync.ts", "lib/deletionPlans.ts", "lib/issueRestricted.ts", "tasks.ts"]);
   // In those files each use sits inside an internal function or a helper, never a public handler: a `query(`, `mutation(` or `action(` block naming one fails.
   for (const f of users) {
     const text = readFileSync(f, "utf8");

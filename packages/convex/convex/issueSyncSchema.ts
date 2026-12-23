@@ -85,7 +85,7 @@ export const issueSyncSourceKindValidator = v.union(
 export const issueSyncTables = {
   /**
    * What Jira said and what we said to it, as digests, one row a Jira task (lib/issueDigests). A short title can be guessed from its hash, so none of it rides on the task record:
-   * no query, route or export returns this table, and its rows go with the task and with its source.
+   * no query, route or export returns this table, and its rows go with the task only (a source removed leaves them).
    * `seen`: what Jira held per field at the last look. `sent`: the digests of writes that never got an answer, oldest first. `from_jira`: per field, what the last read wrote, and the
    * lists of every text it ever wrote. `wrote_ever`: the texts we wrote, newest last. `pushed_over`: per field a push changed, when it ended and the digest of the value it replaced.
    */
