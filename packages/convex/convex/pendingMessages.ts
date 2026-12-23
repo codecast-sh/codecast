@@ -1901,9 +1901,31 @@ export async function collectDeliverableForOwner(
   ctx: { db: any },
   ownerUserId: Id<"users">,
   deviceId: string,
-  canSee: (message: any, conversation: any, userId: Id<"users">, deviceId: string) => boolean = canDaemonSeePendingMessage,
   spreadAfter?: Id<"conversations">,
 ): Promise<any[]> {
+  return (await readDeliverable(ctx, ownerUserId, deviceId, canDaemonSeePendingMessage, spreadAfter)).map(({ row }) => row);
+}
+
+// The same read for a relay device, which also needs where each session takes its messages.
+export async function collectDeliverableForRelay(
+  ctx: { db: any },
+  ownerUserId: Id<"users">,
+  deviceId: string,
+  spreadAfter?: Id<"conversations">,
+): Promise<any[]> {
+  return (await readDeliverable(ctx, ownerUserId, deviceId, canRelaySeePendingMessage, spreadAfter))
+    .map(({ row, conversation }) => ({ ...row, delivery_target: conversation.delivery_target, session_id: conversation.session_id }));
+}
+
+// Each row comes with its conversation, so a caller never loads one again: DELIVERABLE_READ_BYTES counts only the
+// documents read here.
+async function readDeliverable(
+  ctx: { db: any },
+  ownerUserId: Id<"users">,
+  deviceId: string,
+  canSee: (message: any, conversation: any, userId: Id<"users">, deviceId: string) => boolean,
+  spreadAfter?: Id<"conversations">,
+): Promise<Array<{ row: any; conversation: any }>> {
   // Bounded scans, oldest first. Unbounded collects made this query's cost track
   // the pending BACKLOG, so the exact moment delivery fell behind (backend
   // brownout) was the moment the query grew heavy enough to time out — killing
@@ -1990,7 +2012,10 @@ export async function collectDeliverableForOwner(
       owned.push({ ...row, conversation_agent_type: any.conversation_agent_type, ...sameProfileStamps(any) });
     }
   }
-  return headOfEachQueue(owned).map((row) => spread.length ? { ...row, spread_next: spread.at(-1).conversation_id } : row);
+  return await Promise.all(headOfEachQueue(owned).map(async (row) => ({
+    row: spread.length ? { ...row, spread_next: spread.at(-1).conversation_id } : row,
+    conversation: await conversations.get(String(row.conversation_id)),
+  })));
 }
 
 export const pendingForDevice = query({
@@ -2004,11 +2029,7 @@ export const pendingForDevice = query({
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    const rows = await collectDeliverableForOwner(ctx, authUserId, args.device_id, canRelaySeePendingMessage, args.spread_after);
-    return await Promise.all(rows.map(async (row) => {
-      const conversation = await ctx.db.get(row.conversation_id as Id<"conversations">);
-      return { ...row, delivery_target: conversation?.delivery_target, session_id: conversation?.session_id };
-    }));
+    return await collectDeliverableForRelay(ctx, authUserId, args.device_id, args.spread_after);
   },
 });
 
@@ -2023,7 +2044,7 @@ export const getPendingMessagesForDaemon = query({
     if (!authUserId) {
       throw new Error("Authentication failed: invalid token or session");
     }
-    return await collectDeliverableForOwner(ctx, authUserId, args.device_id, undefined, args.spread_after);
+    return await collectDeliverableForOwner(ctx, authUserId, args.device_id, args.spread_after);
   },
 });
 
