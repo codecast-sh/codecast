@@ -35,8 +35,8 @@ const INJECT_ACCESS_HEADERS = Platform.OS === 'ios';
 // React Native's iOS networking carries every header of a request on to the
 // target of a redirect. The native module takes the named access headers off a
 // request that leaves the server's exact origin (lib/redirectGuard), which
-// needs an app build that has it: an older build sends them on, and so does
-// Android, which sends none. JS names headers to it, never values.
+// needs an app build that has it: an older build sends them on. Android sends no
+// access headers at all (above). JS names headers to it, never values.
 const redirectGuard = createRedirectGuard(() =>
   optionalNative('CodecastClientCert', () => require('../modules/codecast-client-cert').clientCertNative as RedirectGuardNative | null),
 );
