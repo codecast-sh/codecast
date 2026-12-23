@@ -15,7 +15,7 @@ import { memo, useMemo, useState } from "react";
 import Link from "next/link";
 import { useWorkspaceFeature } from "../../../lib/teamFeatures";
 import { useWorkflowRun } from "../../../hooks/useSyncWorkflows";
-import { useNamedFlow, useRunFlow, type FlowLibraryState } from "../../../hooks/useFlowObject";
+import { useCardSession, useNamedFlow, useRunFlow, type FlowLibraryState } from "../../../hooks/useFlowObject";
 import { useFlowPages } from "../../../hooks/useFlowLibrary";
 import { flowBaseName, type AppFlow, type FlowPages } from "../../../lib/line/flowPool";
 import { takesSessionChange } from "@codecast/shared/contracts/flowPool";
@@ -80,16 +80,16 @@ function LibraryAction({ library }: { library: FlowLibraryState }) {
   );
 }
 
-/** One flow, by name: the library's, or one this session defined; given the session, the one its checkout runs. */
-export const FlowCard = memo(function FlowCard({ slug, title, conversationId = null }: { slug: string; title?: string | null; conversationId?: string | null }) {
-  const { flow, library, pool } = useNamedFlow(slug, conversationId);
+/** One flow, by name: the library's, or one this session defined; in a session, the one its checkout runs. */
+export const FlowCard = memo(function FlowCard({ slug, title, conversationId }: { slug: string; title?: string | null; conversationId?: string | null }) {
+  const { flow, library, pool } = useNamedFlow(slug, useCardSession(conversationId));
   const pages = useFlowPages(flow, { from: pool });
   if (flow === undefined) return <div className="lw-widget lw-flow lw-flow-cold" aria-busy data-flow-card={slug} />;
   if (!flow) return <div className="lw-widget"><div className="lw-fence-fallback" data-flow-missing={slug}>No flow <b>{slug}</b> in the library.</div></div>;
   return (
     <div className="lw-widget lw-flow" data-flow-card={flow.slug}>
       <FlowHead flow={flow} pages={pages} title={title} library={library} outlined />
-      <FlowReader flow={flow} described={!!loneStage(flow)} />
+      <FlowReader flow={flow} pool={pool} described={!!loneStage(flow)} />
     </div>
   );
 });
