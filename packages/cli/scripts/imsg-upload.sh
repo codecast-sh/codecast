@@ -7,8 +7,7 @@
 # never overwritten. Uploading before a release is finalized is safe: no CLI
 # points at the object until a published release bakes its hash in.
 #
-# usage: imsg-upload.sh <binaries-dir>   (needs R2_BUCKET, R2_ENDPOINT and AWS credentials; uploads with
-# r2-put.ts, Bun's S3 client, so no aws CLI is needed)
+# usage: imsg-upload.sh <binaries-dir>   (needs R2_BUCKET, R2_ENDPOINT and AWS credentials)
 set -euo pipefail
 
 dir="${1:?usage: imsg-upload.sh <binaries-dir>}"
@@ -26,5 +25,24 @@ actual=$(shasum -a 256 "$dir/imsg" | awk '{print $1}')
 [[ "$actual" == "$sha" ]] || { echo "imsg has sha256 $actual, imsg.json names $sha" >&2; exit 1; }
 
 key="imsg/$sha/imsg"
-bun "$(dirname "$0")/r2-put.ts" "$R2_BUCKET" "$key=$dir/imsg" --if-absent | sed 's/^/imsg: /'
+head_err=$(mktemp)
+trap 'rm -f "$head_err"' EXIT
+if metadata=$(aws s3api head-object --bucket "$R2_BUCKET" --key "$key" --endpoint-url "$R2_ENDPOINT" 2>"$head_err"); then
+  existing=$(jq -r '.ContentLength' <<<"$metadata")
+  if [[ "$existing" != "$size" ]]; then
+    echo "$key already exists with $existing bytes, expected $size; refusing to overwrite it" >&2
+    exit 1
+  fi
+  echo "imsg: $key already uploaded, left as is"
+elif grep -qE '\(404\)|Not Found' "$head_err"; then
+  aws s3 cp "$dir/imsg" "s3://$R2_BUCKET/$key" \
+    --endpoint-url "$R2_ENDPOINT" \
+    --content-type application/octet-stream \
+    --metadata "sha256=$sha" \
+    --no-progress
+  echo "imsg: uploaded $key ($size bytes)"
+else
+  cat "$head_err" >&2
+  exit 1
+fi
 echo "imsg: https://dl.codecast.sh/$key"

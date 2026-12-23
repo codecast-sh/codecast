@@ -2,7 +2,7 @@
   "name": "codecast",
   "private": true,
   "license": "MIT",
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.5.0",
   "workspaces": [
     "packages/*"
   ],
@@ -11,7 +11,7 @@
     "dev": "./dev.sh",
     "build": "turbo run build --filter='!@codecast/electron' --filter='!mobile'",
     "lint": "turbo run lint",
-    "typecheck": "turbo run typecheck",
+    "typecheck": "cast check --all",
     "test": "turbo run test",
     "postinstall": "bash patches/convex-auth-iss-fix.sh && bash scripts/install-githooks.sh"
   },

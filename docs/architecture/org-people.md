@@ -1,6 +1,6 @@
 # People in the org: reporting to roles, several managers, and profiles
 
-Written 2026-11-21. Status: P2, P4, P6 built for people; P3 built for people and roles, where only an admin of the role sets its managers; P5 built. Extends org-staffing.md (roles,
+Written 2026-11-21. Status: P2, P4, P6 built for people; P3 built for people, designed for roles; P5 built. Extends org-staffing.md (roles,
 reporting, the Head of People) and decision areas (decisionAreas.ts).
 
 ## The facts and where they live
@@ -106,13 +106,7 @@ reads `reports_to` alone.
   (`agentTasks.routeUpTargets`).
 - The standing session is owned by every person among its managers, and it
   rides a parent role's card only when no person manages it
-  (`lib/standingSeat.standingReportsToFields`). Adding or removing an owner
-  there (the session header's Add me, the owners menu, `cast own`/`cast
-  disown`) adds or removes that person as a manager
-  (`lib/seatOwnersChange.changeSeatManagers`). Unlike a person's managers, a
-  role's are set only by an admin of the role or its host, so a member can
-  neither join nor leave them from the header and the owners menu offers
-  neither (`mayChangeSeatOwners`, the owners read's `can_edit`).
+  (`lib/standingSeat.standingReportsToFields`).
 - An escalation to a role manager reaches every person above that role
   (`orgLead.peopleAboveRole`, shared by server and web).
 

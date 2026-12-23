@@ -6,7 +6,7 @@
 // the machine's other watchers, evicting idle ones to make room. The CLI's own pass is a fresh whole-program tsc that
 // nothing budgets: on 2026-12-21 a Land's deploy.sh started one on offload-2 beside five watchers holding 18 GB of its
 // 31 GB, the host swapped for 30 minutes until the OOM killer ran, and the deploy lost the repository's lease.
-// A plain tsc runs only where cast is missing. When cast is there but has no verdict (no room on this machine for the
+// A native bun check runs only where cast is missing. When cast is there but has no verdict (no room on this machine for the
 // program: exit 2; a watcher that died: 70; a queue that stayed full: 75; a pass that outlived the wait: 124, as
 // cli/src/checkOutcome.ts lists them), the machine is short of the room a typecheck needs, and a fresh tsc there is
 // the load this avoids. A deploy asks with --elsewhere, as the change flow's Check does: with no verdict here, a host
@@ -66,7 +66,7 @@ const queueFull = (stdout: string): boolean => {
 };
 
 /** `cast check`'s answer for the convex project: its JSON row, or (no row) a red result naming why it had none. Null only
- *  when cast is not installed, the one case a plain tsc answers. */
+ *  when cast is not installed, the one case a standalone native check answers. */
 export function castCheckVerdict(code: number, stdout: string): CheckResult | null {
   if (code === 127) return null;
   let why = "";
@@ -106,8 +106,8 @@ export async function typecheck(o: { elsewhere?: boolean; askMs?: number } = {},
   const viaCast = await askHere(10 * 60_000);
   const verdict = castCheckVerdict(viaCast.code, viaCast.stdout);
   if (verdict) return verdict;
-  const tsc = await run([join(PKG, "node_modules", ".bin", "tsc"), "--noEmit", "-p", join(FUNCTIONS, "tsconfig.json")], PKG, 10 * 60_000);
-  return { errors: tsc.code === 0 ? 0 : 1, diagnostics: tsc.code === TIMED_OUT ? "tsc did not finish in 10 minutes" : tsc.stdout };
+  const native = await run(["bun", "check", "--no-script", "--no-pretty", "--all", "--threads", "4", "--incremental", "-p", join(FUNCTIONS, "tsconfig.json")], PKG, 10 * 60_000);
+  return { errors: native.code === 0 ? 0 : 1, diagnostics: native.code === TIMED_OUT ? "bun check did not finish in 10 minutes" : native.stdout || (native.code === 0 ? "" : `bun check failed (exit ${native.code}); Bun 1.5.0 or newer is required`) };
 }
 
 if (import.meta.main) {
