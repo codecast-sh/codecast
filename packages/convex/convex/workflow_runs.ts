@@ -23,6 +23,7 @@ import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { handedUnmerged } from "@codecast/shared/contracts/mergeOff";
 import { canAccessConversation, canAccessTask, canAccessPlan, computeWorkspaceKey, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
+import { judgedOnly } from "./lib/unlandedChange";
 import { releaseEndedRun } from "./lib/runHold";
 import { repairedClosedAt, repairedLineStatus, statusHistory } from "./lib/lineCauseRepair";
 import { moveTaskStatus } from "./tasks";
@@ -108,10 +109,9 @@ export async function canReadRun(ctx: Ctx, userId: Id<"users">, run: any): Promi
  * becomes in_review) and leaves every other status, such as a review
  * reject's open, where its station put it. Null leaves it.
  *
- * Any other graph (change, a review segment) that completes
- * after its own reviewer approved makes the task done: the approve held the
- * task in review while the run went on (tasks.update), and only the run's
- * own end says the stations after it (Merge, Deploy) passed. A run that stops
+ * Any other graph that completes after its own reviewer approved makes the task done: the approve held the task in
+ * review while the run went on (tasks.update), and only the run's own end says the stations after it (Merge, Deploy)
+ * passed. A run that only judged a change no one has landed passes no approve here (settleRunTask). A run that stops
  * at a stop end (Not merged, Rejected) fails, so it never gets here.
  */
 export function runEndStatus(
@@ -140,7 +140,7 @@ export async function settleRunTask(ctx: Ctx & { runMutation?: any }, run: any, 
     if (!isTerminalTaskStatus(task.status)) await patchTask(ctx, task, { execution_status: "blocked", ...(failReason ? { execution_concerns: failReason } : {}), updated_at: now });
     return;
   }
-  const next = runEndStatus(task.status, runStatus, run, task.review_verdict);
+  const next = runEndStatus(task.status, runStatus, run, task.review_verdict && (await judgedOnly(ctx, task, run)) ? null : task.review_verdict);
   // An approved fix whose merge was left to a person is not live, so the watch its graph's watch station started has
   // nothing to watch: a quiet one would close the problem as resolved, and a new report would reopen it.
   const unwatch = runStatus === "completed" && mergeLeft(run) && task.watch_until !== undefined ? { watch_from: undefined, watch_until: undefined } : null;
@@ -1944,7 +1944,7 @@ export const cancel = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
-    await cancelRunByPerson(ctx, userId, args.id);
+    await cancelRunByPerson(ctx, userId, args.id, Date.now(), `Cancelled by user (${(await ctx.db.get(userId))?.name ?? "no name"})`);
   },
 });
 

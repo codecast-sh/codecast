@@ -501,6 +501,65 @@ describe("a review approve inside a run that is not a line run", () => {
   });
 });
 
+// ct-104341: a review-only run approved, and the task read Done for three weeks with its pull request open. ct-114790:
+// an approve after its landing run had failed closed it, twice in a day.
+describe("an approve on a change that has not landed (ct-117630)", () => {
+  const REVIEW = `digraph review { graph [kind="segment", takes="task,branch"] start [shape=Mdiamond] }`;
+  const CHANGE = `digraph change { graph [kind="line", takes="task,branch"] start [shape=Mdiamond] }`;
+  const approve = (t: any) => t.mutation(api.tasks.update, { api_token: TOKEN, short_id: "ct-1", status: "done", review_verdict: "approve" });
+  const flow = async (s: Awaited<ReturnType<typeof setup>>, source: string) => s.t.run(async (ctx) => {
+    const workflow_id = await ctx.db.insert("workflows", { user_id: s.ids.owner, name: "f", slug: "f", source, nodes: [], edges: [], created_at: T0, updated_at: T0 } as any);
+    await ctx.db.patch(s.ids.runId, { workflow_id, node_statuses: [node("start", T0), node("review", T0 + 10)] } as any);
+  });
+  const push = async (s: Awaited<ReturnType<typeof setup>>, at: number, branch = "codecast/change-ct-1", kind = "commit") => s.t.run(async (ctx) => {
+    await ctx.db.insert("external_events", { source: "github", kind, title: "Fix", branch, task_id: s.ids.taskId, task_ids: [s.ids.taskId], dedupe_key: `${kind}:${at}`, created_at: at } as any);
+  });
+
+  test("a review-only run that completes leaves it approved and in review", async () => {
+    const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "review" });
+    await flow(s, REVIEW);
+    await approve(s.t);
+    await s.finish("completed");
+    const { task, history } = await s.read();
+    expect(task).toMatchObject({ status: "in_review", review_verdict: { verdict: "approve" } });
+    expect(history.some((h: any) => h.new_value === "done")).toBe(false);
+  });
+
+  test("an approve with no run going leaves it in review, after a failed landing and with only a push on record", async () => {
+    const failed = await setup({ status: "in_review", source: "agent" }, { workflow_name: "change", status: "failed" });
+    await flow(failed, CHANGE);
+    await approve(failed.t);
+    expect((await failed.read()).task.status).toBe("in_review");
+    const pushed = await setup({ status: "in_progress", source: "agent" }, { workflow_name: "line", status: "failed" });
+    await push(pushed, T0 + 5);
+    await approve(pushed.t);
+    expect((await pushed.read()).task.status).toBe("in_review");
+  });
+
+  test("landed, by a push to main, a merged pull request or a completed landing flow, it closes; a push after that holds it again", async () => {
+    const landed = { sha: "a".repeat(40), at: T0 + 20, url: "u", repository: "o/r", branch: "main" };
+    for (const how of ["main", "pr", "flow"] as const) {
+      const s = await setup({ status: "in_review", source: "agent", ...(how === "main" ? { landed } : {}) }, { workflow_name: "change", status: how === "flow" ? "completed" : "failed" });
+      await flow(s, CHANGE);
+      if (how !== "flow") await push(s, T0 + 5);
+      if (how === "main") await push(s, T0 + 21, "main");
+      if (how === "pr") await push(s, T0 + 20, undefined, "pr_merged");
+      await approve(s.t);
+      expect([how, (await s.read()).task.status]).toEqual([how, "done"]);
+    }
+    const again = await setup({ status: "in_review", source: "agent", landed }, { workflow_name: "change", status: "failed" });
+    await push(again, T0 + 30);
+    await approve(again.t);
+    expect((await again.read()).task.status).toBe("in_review");
+  });
+
+  test("a task with no code closes on its approve", async () => {
+    const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "research", status: "failed" });
+    await approve(s.t);
+    expect((await s.read()).task.status).toBe("done");
+  });
+});
+
 describe("runEndStatus and repairedLineStatus", () => {
   const nodes = (...ends: string[]) => ({ node_statuses: lineNodes(...ends) });
   test("never overwrites done or dropped", () => {

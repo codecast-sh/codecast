@@ -4,6 +4,7 @@ import { paginationOptsValidator } from "convex/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
+import { unlandedChange } from "./lib/unlandedChange";
 import { releaseEndedRun, type RunEnd } from "./lib/runHold";
 import { projectFromPlan, sessionDefaultProject } from "./lib/planFiling";
 import { resolveActor, roleOfConversation } from "./lib/actor";
@@ -2205,8 +2206,9 @@ export const update = mutation({
     // A review approve inside a live run is one station, not the end: the
     // run decides when the task is done (LE16, runEndStatus), so it stays in
     // review. An approve that closed the task left it done after Land then
-    // stopped the run at Not shipped (ct-98836).
-    if (args.review_verdict === "approve" && statusWrite.status === "done" && (await liveRun(ctx, task))) {
+    // stopped the run at Not shipped (ct-98836). With no run going, approve
+    // is still not landed: a change off the default branch waits in review.
+    if (args.review_verdict === "approve" && statusWrite.status === "done" && ((await liveRun(ctx, task)) || (!isTerminalTaskStatus(task.status) && (await unlandedChange(ctx, task))))) {
       statusWrite.status = "in_review";
     }
     const nextStatus = statusWrite.status;
