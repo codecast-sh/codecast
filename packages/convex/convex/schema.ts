@@ -8706,6 +8706,9 @@ export default defineSchema({
     // The repository the run works in (`owner/name`), from what the person's sessions recorded in its folder: whose
     // own flow of a shared name it ran (web flowOfRun). Unset when no session there saw a remote.
     repository: v.optional(v.string()),
+    // The branch the run was given to judge or land, from its runner: a merge of it is the task's own change, whatever
+    // the branch is called (lib/unlandedChange). A line run makes its own later, named for its task.
+    branch: v.optional(v.string()),
     primary_session_id: v.optional(v.string()),
     primary_conversation_id: v.optional(v.id("conversations")),
     // The session that ran `cast workflow run`: session nodes spawn under it
@@ -8835,6 +8838,7 @@ export default defineSchema({
     .index("by_share_token", ["share_token"])
     // A daemon's sweep for its own live runs whose runner is gone.
     .index("by_runner_device_status", ["runner_device", "status"])
+    .index("by_branch", ["branch"])
     .index("by_user_id", ["user_id"])
     // One person's live runs (sessionMigrations.movabilityFacts), without reading everyone's.
     .index("by_user_status", ["user_id", "status"])

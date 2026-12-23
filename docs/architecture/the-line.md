@@ -58,7 +58,8 @@ named pages (L6), posts a `review` comment and moves the task to `in_review`.
 Verdict (`cast task verdict <ct> approve|changes|reject --note -`) writes
 `review_verdict`; approve closes (a task whose change is not on the default
 branch yet stays in review, approved, and closes when that change lands, not
-one that only mentions the task: lib/unlandedChange, lib/taskLanded), changes reopens to `in_progress`, reject
+one that only mentions the task; an open pull request linked to it holds it
+until merged: lib/unlandedChange, lib/taskLanded), changes reopens to `in_progress`, reject
 reopens as blocked. A verdict is a recorded fact about the task; who wrote
 it never decides whether a close is allowed.
 

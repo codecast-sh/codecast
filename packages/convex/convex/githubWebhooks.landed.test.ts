@@ -33,7 +33,7 @@ async function setup() {
     const task = await ctx.db.insert("tasks", {
       short_id: "ct-57458", title: "Intro email", status: "in_review", team_id: team, created_by: ana, created_at: NOW, updated_at: NOW,
     } as any);
-    return { team, task };
+    return { team, task, ana };
   });
   let n = 0;
   const push = async (branch: string, sha: string, at: number, message = "fix(broker): intro email says which side offers what (ct-57458)") => {
@@ -47,7 +47,7 @@ async function setup() {
     } as any));
     await t.mutation(internal.githubWebhooks.processPushEvent, { event_id });
   };
-  const mergePr = async (base: string, sha: string, pr: { head_ref?: string; title?: string; body?: string } = {}) => {
+  const mergePr = async (base: string, sha: string, pr: { head_ref?: string; title?: string; body?: string; task_ids?: [] } = {}) => {
     const event_id = await t.run(async (ctx) => {
       await ctx.db.insert("pull_requests", {
         team_id: ids.team, github_pr_id: 9, repository: REPO, number: 4, title: "Intro email", body: "", state: "open", author_github_username: "ana",
@@ -61,7 +61,7 @@ async function setup() {
     await t.mutation(internal.githubWebhooks.processPRClosedEvent, { event_id });
   };
   const landed = () => t.run(async (ctx) => (await ctx.db.get(ids.task))?.landed ?? null);
-  return { t, push, mergePr, landed };
+  return { t, ids, push, mergePr, landed };
 }
 
 describe("a task's landed commit", () => {
@@ -70,7 +70,7 @@ describe("a task's landed commit", () => {
     await s.push("codecast/line-ct-57458", "b1", NOW + 1000);
     expect(await s.landed()).toBeNull();
     await s.push("main", "m1", NOW + 2000);
-    expect(await s.landed()).toEqual({ sha: "m1", at: NOW + 2000, url: `https://github.com/${REPO}/commit/m1`, repository: REPO, branch: "main", own_at: 0 });
+    expect(await s.landed()).toEqual({ sha: "m1", at: NOW + 2000, url: `https://github.com/${REPO}/commit/m1`, repository: REPO, branch: "main", own_at: NOW + 2000 });
   });
 
   test("a pull request merged into the default branch stamps it, though its squash names no task; one merged elsewhere does not", async () => {
@@ -116,6 +116,53 @@ describe("a task's landed commit", () => {
     const mentioned = await setup();
     await mentioned.push("main", "o3", NOW + 1000, "Clean up the intro email (ct-57458)\n\nFollows ct-57458, still in review.");
     expect(await mentioned.landed()).toMatchObject({ sha: "o3", own_at: 0 });
+  });
+
+  // The run a review was given a session's branch: neither the branch nor its commits need name the task.
+  const given = (s: Awaited<ReturnType<typeof setup>>, repository = REPO) => s.t.run(async (ctx) => {
+    await ctx.db.insert("workflow_runs", { user_id: s.ids.ana, task_id: s.ids.task, status: "failed", branch: "codecast/session-x", repository, node_statuses: [], created_at: NOW, updated_at: NOW } as any);
+  });
+
+  test("a branch its run was given lands it, merged or fast-forwarded, though nothing names the task; another repository's does not", async () => {
+    const merged = await setup();
+    await given(merged);
+    await merged.mergePr("main", "s1", { head_ref: "codecast/session-x", task_ids: [] });
+    expect(await merged.landed()).toMatchObject({ sha: "s1", branch: "main" });
+    const forwarded = await setup();
+    await given(forwarded);
+    await forwarded.push("codecast/session-x", "s2", NOW + 1000, "Say which side offers what");
+    await forwarded.push("main", "s2", NOW + 2000, "Say which side offers what");
+    expect(await forwarded.landed()).toMatchObject({ sha: "s2", own_at: NOW + 2000 });
+    const elsewhere = await setup();
+    await given(elsewhere, "acme/site");
+    await elsewhere.mergePr("main", "s3", { head_ref: "codecast/session-x", task_ids: [] });
+    expect(await elsewhere.landed()).toBeNull();
+  });
+
+  test("its newest pushed commit rebased by hand lands it, and so does the trailer agents are told to write", async () => {
+    const rebased = await setup();
+    await rebased.push("codecast/change-ct-57458", "r1", NOW + 1000, "Fix the intro (ct-57458)");
+    await rebased.push("main", "r2", NOW + 2000, "Fix the intro (ct-57458)");
+    expect(await rebased.landed()).toMatchObject({ sha: "r2", own_at: NOW + 2000 });
+    const earlier = await setup();
+    await earlier.push("codecast/change-ct-57458", "r3", NOW + 1000, "Fix the intro (ct-57458)");
+    await earlier.push("codecast/change-ct-57458", "r4", NOW + 2000, "Fix its second line (ct-57458)");
+    await earlier.push("main", "r5", NOW + 3000, "Fix the intro (ct-57458)");
+    expect(await earlier.landed()).toMatchObject({ sha: "r5", own_at: 0 });
+    const trailer = await setup();
+    await trailer.push("main", "r6", NOW + 1000, "Fix the intro\n\nCodecast-Plan: pl-1\nCodecast-Task: ct-57458");
+    expect(await trailer.landed()).toMatchObject({ sha: "r6", own_at: NOW + 1000 });
+  });
+
+  test("a pull request that only links an approved task stops holding it once merged; the task's own unlanded push still does", async () => {
+    for (const [own, status] of [[false, "done"], [true, "in_review"]] as const) {
+      const s = await setup();
+      if (own) await s.push("codecast/change-ct-57458", "p1", NOW + 1000);
+      await s.t.run(async (ctx) => { await ctx.db.patch(s.ids.task, { review_verdict: { verdict: "approve", at: NOW, waits: true } } as any); });
+      await s.mergePr("main", "p2", { head_ref: "feat/intro", title: "Fix the intro (ct-57458)" });
+      const task: any = await s.t.run(async (ctx) => ctx.db.get(s.ids.task));
+      expect([own, task.status, task.landed ?? null]).toEqual([own, status, null]);
+    }
   });
 
   test("an older landing never replaces a newer one", async () => {
