@@ -95,6 +95,18 @@ export type PoolFlowSummary = FoldedFlow & {
 
 export const segmentTopOf = (id: string) => id.split(SEGMENT_SEP)[0];
 
+/** A graph with its start sent one way only: that edge, and what it reaches. A run whose facts decide the start carries
+ *  this (cli workflow/startFacts.ts), and so does a repository's report of its flow. */
+export function sentOneWay<N extends { id: string }, E extends { from: string; to: string }>(graph: { nodes: ReadonlyArray<N>; edges: ReadonlyArray<E> }, edge: E): { nodes: N[]; edges: E[] } {
+  const edges = graph.edges.filter((e) => e.from !== edge.from || e === edge);
+  const kept = new Set([edge.from]);
+  for (let frontier = [edge.from]; frontier.length; ) {
+    frontier = edges.filter((e) => frontier.includes(e.from) && !kept.has(e.to)).map((e) => e.to);
+    frontier.forEach((id) => kept.add(id));
+  }
+  return { nodes: graph.nodes.filter((n) => kept.has(n.id)), edges: edges.filter((e) => kept.has(e.from) && kept.has(e.to)) };
+}
+
 /** One attribute of a DOT source's `graph [...]` line, quoted or bare, for the few a pool reads without parsing. */
 export function flowGraphAttr(source: string | null | undefined, key: string): string | null {
   const m = source?.match(new RegExp(`graph\\s*\\[[^\\]]*\\b${key}\\s*=\\s*(?:"([^"]*)"|([\\w.-]+))`));

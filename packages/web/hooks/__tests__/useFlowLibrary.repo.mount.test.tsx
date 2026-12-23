@@ -3,6 +3,9 @@
 // what every one of those runs ran.
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import React, { act } from "react";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { JSDOM } from "jsdom";
 import type { RepoFlow } from "@codecast/shared/contracts/repoFlows";
 import { replaceGlobals } from "../../test-helpers/globals";
@@ -28,8 +31,10 @@ mock.module("../useSyncCollection", () => ({ ...realSyncCollection, useSyncColle
 const { useInboxStore } = await import("../../store/inboxStore");
 const { useFlowLibrary, useFlowPages } = await import("../useFlowLibrary");
 const { useNamedFlow, useRunFlow } = await import("../useFlowObject");
-const { appPool, workspaceRepoFlows } = await import("../../lib/line/flowPool");
+const { appPool, defaultSlugsOf, workspaceRepoFlows } = await import("../../lib/line/flowPool");
 const { flowLibrary, libraryEntry, spineOf } = await import("../../lib/line/flowLibrary");
+const { repoFlowsReport } = await import("../../../cli/src/workflow/repoFlowsReport");
+const { filePushBody } = await import("../../../cli/src/workflow/filePush");
 const { SHIPPED_FLOWS } = await import("../../lib/line/shippedFlows.generated");
 
 const UM = "union-ai/union-mobile";
@@ -297,6 +302,55 @@ describe("a workspace's flow library", () => {
     };
     expect(await see("Repo")).toEqual([["land@published"], ["land", "land@published"]]);
     expect(await see("Team")).toEqual([["land"], ["land"]]);
+  });
+
+  test("a file its repository starts one way is one flow with a push of it, and an edit of it is two", async () => {
+    // What the CLI sends for one file: the report cut to the start this repository takes, and the push whole.
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "flow-start-")));
+    const file = path.join(dir, ".codecast", "flows", "careful.cast");
+    const write = (note: string) => fs.writeFileSync(file, `digraph careful {\n  graph [kind="line", extends="change", label="Careful ship"]\n  direct_check [label="${note}"]\n}\n`);
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      write("Check");
+      const row = { _id: "w1", workspace: "team:t1", user_id: "u1", updated_at: 5, ...JSON.parse(JSON.stringify((await filePushBody(file, "mac")).body)) };
+      const listed = async (mode: string) => {
+        const report = JSON.parse(JSON.stringify(repoFlowsReport(dir, `git@github.com:${UM}.git`, { ship_mode: mode })));
+        seed([main("team:t1", UM, report.flows)], [], [row]);
+        const l = await library();
+        const own = l.flows.find((f) => f.slug === "careful")!;
+        return [own.nodes.length < row.nodes.length, l.flows.filter((f) => f.label === "Careful ship").map((f) => f.slug), libraryEntry(l.lib, "careful")?.live_id];
+      };
+      expect(await listed("pr")).toEqual([false, ["careful"], "w1"]);
+      expect(await listed("direct")).toEqual([true, ["careful"], "w1"]);
+      write("Check twice");
+      expect(await listed("direct")).toEqual([true, ["careful", "careful@published"], null]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a copy a run left behind is listed only for a repository that runs it", async () => {
+    const copy = (over = {}) => ({ _id: "w1", workspace: "user:u1", user_id: "u1", slug: "tidy", name: "tidy", source: 'digraph tidy { graph [kind="line", label="Tidy"] }', nodes: [{ id: "x", label: "Old step", type: "agent" }], edges: [], updated_at: 5, ...over });
+    const see = async (repos: string[], row: object) => {
+      seed([main("user:u1", "me/app", [own("tidy", "Tidy")]), ...repos.map((r) => main("user:u1", r, []))], [], [row]);
+      return (await library("user:u1")).flows.filter((f) => (f.runs_as ?? f.slug) === "tidy").map((f) => f.slug);
+    };
+    expect(await see([], copy())).toEqual(["tidy"]);
+    expect(await see(["me/other"], copy())).toEqual(["tidy", "tidy@published"]);
+    // One the person saved to the library is what their library runs run.
+    expect(await see([], copy({ runs_from: "library" }))).toEqual(["tidy", "tidy@published"]);
+  });
+
+  test("the published flow is a default only where a repository runs it", async () => {
+    const pub = { _id: "w1", workspace: "team:t1", user_id: "u1", slug: "tidy", name: "tidy", source: 'digraph tidy { graph [kind="line", label="Team tidy"] }', nodes: [{ id: "x", label: "Team step", type: "agent" }], edges: [], updated_at: 5 };
+    const see = async (repos: string[]) => {
+      seed([main("team:t1", UM, [own("tidy", "Repo tidy")]), ...repos.map((r) => main("team:t1", r, []))], [], [pub]);
+      const { flows } = await library();
+      expect(flows.some((f) => f.slug === "tidy@published")).toBe(true);
+      return [...defaultSlugsOf(flows, "tidy", false)].sort();
+    };
+    expect(await see([])).toEqual(["tidy"]);
+    expect(await see(["union-ai/site"])).toEqual(["tidy", "tidy@published"]);
   });
 
   test("a repository's segments stay its own when another repository adds one of the same name", () => {
