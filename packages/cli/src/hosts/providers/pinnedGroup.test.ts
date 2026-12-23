@@ -56,7 +56,7 @@ describe("a security group tagged codecast:ssh=pinned", () => {
   test("an SSH timeout names the pin, the address it admits and how to change that one rule", async () => {
     const r = await connect({ GroupId: "sg-1", Tags: [PIN], IpPermissions: [ssh({ CidrIp: "198.51.100.7/32" })] }, { ...HOST, profile: "work" });
     const [first] = r.timeout.split("\n");
-    expect(first).toContain("i-0abc is running but never accepted SSH at 203.0.113.9");
+    expect(first).toContain("i-0abc is running but never accepted SSH at 203.0.113.9; its security group");
     expect(first).toContain("sg-1 is pinned");
     expect(first).toContain("only from 198.51.100.7/32");
     expect(r.timeout).toContain("aws ec2 authorize-security-group-ingress --group-id sg-1 --protocol tcp --port 22 --cidr <this machine's address>/32 --region us-west-2 --profile work");

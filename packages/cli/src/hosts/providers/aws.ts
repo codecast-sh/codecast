@@ -118,6 +118,8 @@ export const EC2_HOURLY_USD: Record<string, number> = {
 
 export const ec2HourlyUsd = (_host: CloudHost, instanceType: string): number | undefined => EC2_HOURLY_USD[instanceType];
 
+const REBOOT_TAG = "codecast:auto-reboot";
+
 export const awsProvider: HostProvider = {
   images: true,
   clones: true,
@@ -149,6 +151,16 @@ export const awsProvider: HostProvider = {
   },
   reboot(host) {
     aws(["ec2", "reboot-instances", "--instance-ids", host.id], host.region, host.profile);
+  },
+  rebootRecord: {
+    read(host) {
+      const inst = awsDescribe(host);
+      if (!inst) throw new Error(`AWS has no instance ${host.id}`);
+      return inst.Tags?.find((t: { Key: string }) => t.Key === REBOOT_TAG)?.Value;
+    },
+    write(host, record) {
+      aws(["ec2", "create-tags", "--resources", host.id, "--tags", JSON.stringify([{ Key: REBOOT_TAG, Value: record }])], host.region, host.profile);
+    },
   },
   async sshBlock(host) {
     const { sshBlock } = await import("./ec2Start.js");

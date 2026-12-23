@@ -353,9 +353,9 @@ export function inspectHost(host: CloudHost): HostInspection {
 }
 
 /** The error for a host that runs and never let this machine in, with what its firewall may have to do with it. */
-export async function neverAcceptedSsh(host: CloudHost, address: string, rebooted: boolean): Promise<Error> {
+export async function neverAcceptedSsh(host: CloudHost, address: string, rebooted: boolean, notRebooted?: string): Promise<Error> {
   const block = await hostProvider(host).sshBlock?.(host).catch(() => undefined);
-  return new Error(`${host.id} is running but never accepted SSH at ${address}${rebooted ? " (even after a reboot)" : ""}${block ? `: ${block}` : ""}`);
+  return new Error(`${host.id} is running but never accepted SSH at ${address}${rebooted ? " (even after a reboot)" : ""}${[notRebooted, block].filter(Boolean).map((why) => `; ${why}`).join("")}`);
 }
 
 /**
@@ -449,8 +449,11 @@ export async function ensureUp(
         // answers again on its own, and its daemon is dead with it: every
         // later wake would wait here and fail the same way. Restart it once.
         if (!opts.runningAt && !rebooted && provider.reboot && provider.impaired?.(host)) {
-          onProgress(`${host.id} is running but its OS is not responding (instance status impaired); rebooting it`);
-          provider.reboot(host);
+          onProgress(`${host.id} is running but its OS is not responding (instance status impaired); asking to reboot it`);
+          const { autoReboot } = await import("../hosts/autoReboot.js");
+          const left = await autoReboot(host, provider);
+          if (left) throw await neverAcceptedSsh(host, address, false, `its OS is not responding and codecast did not reboot it: ${left}`);
+          onProgress(`rebooting ${host.id}`);
           rebooted = true;
           onPhase("booting");
           sshDeadline = Date.now() + bootLeash;
