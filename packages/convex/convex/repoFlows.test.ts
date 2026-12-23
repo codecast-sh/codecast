@@ -166,16 +166,16 @@ describe("what a repository's default branch holds", () => {
     const s = await team();
     await s.report("/um-branch", "h1", [flow("Trying")]);
     await s.main("", 1_000);
-    expect(await s.space(s.ana, s.team)).toEqual([]);
+    expect((await s.space(s.ana, s.team)).map((r: any) => r.flows)).toEqual([[]]);
   });
 
-  test("until a machine reports the default branch, the newest checkout with flows stands in, without the cuts", async () => {
+  test("until a machine reports the default branch, the newest checkout with flows stands in, marked so", async () => {
     const s = await team();
     await s.report("/um", "h1", [flow("Drive"), { ...flow("Ship"), slug: "personal", decided_from: "personal" }]);
     setSystemTime(new Date(Date.now() + 60_000));
     await s.report("/um-empty", "h2", []);
     setSystemTime();
-    expect((await s.space(s.ana, s.team)).map((r: any) => r.flows.map((f: any) => f.label))).toEqual([["Drive"]]);
+    expect((await s.space(s.ana, s.team)).map((r: any) => [r.stand_in, r.flows.map((f: any) => f.label)])).toEqual([[true, ["Drive", "Ship"]]]);
     expect(await s.space(s.ana)).toEqual([]);
   });
 
@@ -186,6 +186,21 @@ describe("what a repository's default branch holds", () => {
     await s.report("/other", "h3", [flow("Side")]);
     expect((await s.space(s.ana)).map((r: any) => [r.repository, r.flows[0].label])).toEqual([["ana/notes", "Mine"]]);
     expect(s.labels(await s.space(s.ana, s.team))).toEqual(["Drive"]);
+  });
+
+  test("a session's repository and its workspace answer one row with one content, cuts included", async () => {
+    const s = await team();
+    await s.main("Drive", 1_000, { flows: [flow("Drive"), { ...flow("Ship"), slug: "personal", decided_from: "personal" }] });
+    expect(await s.read(s.ana, "/um-unreported")).toEqual(await s.space(s.ana, s.team));
+  });
+
+  test("a second clone its person keeps private leaves the team its row, and both stand for their readers", async () => {
+    const s = await team();
+    await s.t.run((ctx) => ctx.db.insert("directory_team_mappings", { user_id: s.ana, path_prefix: "/um-private", team_id: s.team, auto_share: false, created_at: Date.now() } as any));
+    await s.main("Drive", 5_000);
+    await s.main("Private", 1_000, { root: "/um-private" });
+    expect(s.labels(await s.space(s.bo, s.team))).toEqual(["Drive"]);
+    expect(s.labels(await s.space(s.ana, s.team))).toEqual(["Private"]);
   });
 
   test("of two commits made in one second, the one further along the branch stands", async () => {
@@ -220,6 +235,6 @@ describe("what a repository's default branch holds", () => {
       await ctx.db.insert("repository_flows", { user_id: ana, workspace: `user:${ana}`, root: `/r${i}`, repository, hash: "h", flows: [], committed_at: 1, position: 1, updated_at: Date.now() } as any);
       for (let j = 0; j < 30; j++) await ctx.db.insert("checkout_flows", { user_id: ana, root: `/r${i}/${j}`, repository: `${repository}-${j}`, hash: "h", flows: [cut], updated_at: Date.now() } as any);
     });
-    expect(await t.withIdentity({ subject: `${ana}|test` }).query(api.repoFlows.forWorkspace, {})).toEqual([]);
+    expect(await t.withIdentity({ subject: `${ana}|test` }).query(api.repoFlows.forWorkspace, {})).toHaveLength(12);
   });
 });
