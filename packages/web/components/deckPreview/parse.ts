@@ -83,7 +83,11 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   let cx = 9_144_000;
   let cy = 6_858_000;
   const slideIds: string[] = [];
-  const presentation = await side(main, (sc) => {
+  // The presentation part itself: one too large to open says so (it is not "damaged"), and one that is not XML is not a deck.
+  const presXml = await text(main);
+  if (presXml === undefined) throw notPptx();
+  try {
+    const sc = new Scanner(presXml, { left: DECK_MAX_SIDE_EVENTS });
     if (!openRoot(sc, "p:presentation")) throw new Damaged();
     eachChild(sc, (n) => {
       if (n === "p:sldSz") {
@@ -103,9 +107,11 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
         return Walk.Done;
       }
     });
-    return true;
-  });
-  if (!presentation) throw notPptx();
+  } catch (e) {
+    if (e instanceof Damaged) throw notPptx();
+    if (!(e instanceof Cut)) throw e;
+    spend.cut = true;
+  }
 
   const layers: Shape[][] = [];
   const uses = new ImageUses();
@@ -162,6 +168,8 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     const layoutPath = targetOf(rels, "slideLayout", sdir);
     const found = layoutPath ? await layoutOf(layoutPath) : null;
     const slide = await readSlide(xml, slidePath, rels, found, ctx);
+    // A slide that cannot show its master and layout within the deck's draws is not kept without them: the deck stops before it.
+    if (!slide) break;
     const notesPath = targetOf(rels, "notesSlide", sdir);
     if (notesPath && !spend.exhausted) {
       const notes = await side(notesPath, (sc) => (openRoot(sc, "p:notes") ? readNotes(sc, spend) : undefined));
@@ -183,7 +191,7 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   }
   return { cx, cy, slides, layers, images, cut: spend.cut };
 
-  async function readSlide(xml: string, path: string, rels: Map<string, Rel>, found: { layout: Layout; master: Master } | null, c: LayerCtx): Promise<Slide> {
+  async function readSlide(xml: string, path: string, rels: Map<string, Rel>, found: { layout: Layout; master: Master } | null, c: LayerCtx): Promise<Slide | null> {
     const master = found?.master;
     const theme = master?.theme ?? emptyTheme();
     const map = found ? found.layout.map : { bg1: "lt1", tx1: "dk1", bg2: "lt2", tx2: "dk2" };
@@ -230,8 +238,11 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     if (found && showMaster) {
       const wanted = [found.layout.showMaster ? master!.layer : -1, found.layout.layer].filter((i) => i >= 0);
       for (const i of wanted) {
-        if (c.spend.show(layers[i].length)) slide.layers.push(i);
-        else c.spend.cut = true;
+        if (!c.spend.show(layers[i].length)) {
+          c.spend.cut = true;
+          return null;
+        }
+        slide.layers.push(i);
       }
     }
     return slide;
