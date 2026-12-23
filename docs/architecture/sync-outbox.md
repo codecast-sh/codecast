@@ -19,8 +19,10 @@ latest complete cargo snapshot, preserving unsets and omitted-field signals. A
 scope departure queues a tombstone. Membership lifecycle events remain ordered
 events within their slot, including repeated remove/add/remove sequences.
 
-A scheduled worker drains at most 32 slots in one scope, with at most 32 events
-per lifecycle slot. It allocates the existing log positions, updates the log,
+A scheduled worker drains at most `DRAIN_SLOTS` (8) slots in one scope, with at
+most 32 events per lifecycle slot, and reads only slots last saved before the
+pass began. Both keep a pass committing in a busy scope: a save to anything a pass
+read makes it run again. A slot saved later has its own drain. It allocates the existing log positions, updates the log,
 and marks the slot's delivered revision and position in one transaction. Its
 transaction serializes against changes to that entity's slot. A concurrent save
 is either included in the delivery or remains pending afterward; an old scheduled

@@ -8,13 +8,23 @@ import { heldKeysFor } from "./lib/accessKeys";
 import { pendingJob } from "./lib/pendingJob";
 import { scheduleDrain } from "./syncOutboxWriter";
 
+/** The most slots one pass delivers. A slot costs about 20 ms, and a save to any slot the pass read throws the whole
+ *  pass away, so a long pass on a busy scope rarely commits: at 32, five passes were lost for each one that committed
+ *  (2026-12-23). */
+export const DRAIN_SLOTS = 8;
+
 export async function drainSyncOutbox(ctx: any, id: string) {
   if (syncLogDisabled()) return;
   const first = await ctx.db.get(id);
   if (!first?.pending) return;
-  const rows = await ctx.db.query("sync_outbox")
-    .withIndex("by_scope_pending", (q: any) => q.eq("scope_key", first.scope_key).eq("pending", true))
-    .take(32);
+  // The pass reads the scope's pending slots only up to the moment it began. Read to the end of the range, every new
+  // save in the scope landed inside it and threw the pass away. A slot saved later has a drain of its own coming, or,
+  // when it was already pending, moved out of the range this pass read, which runs the pass again. The slot this drain
+  // is for is always within the bound.
+  const began = Math.max(Date.now(), first.updated_at);
+  const waiting = () => ctx.db.query("sync_outbox")
+    .withIndex("by_scope_pending", (q: any) => q.eq("scope_key", first.scope_key).eq("pending", true).lte("updated_at", began));
+  const rows = await waiting().take(DRAIN_SLOTS);
   for (const row of rows) {
     let deliveredRevision = row.revision;
     let remaining;
@@ -48,9 +58,7 @@ export async function drainSyncOutbox(ctx: any, id: string) {
   // One follow-up for the scope, which also covers a lifecycle slot whose
   // events ran past this pass's cap: it is still pending. A slot whose own
   // drain is still waiting already has one.
-  const next = await ctx.db.query("sync_outbox")
-    .withIndex("by_scope_pending", (q: any) => q.eq("scope_key", first.scope_key).eq("pending", true))
-    .first();
+  const next = await waiting().first();
   if (next && (next._id === id || !(await pendingJob(ctx, next.drain_job)))) await scheduleDrain(ctx, next._id);
 }
 
