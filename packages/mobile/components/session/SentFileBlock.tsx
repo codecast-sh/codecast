@@ -20,6 +20,7 @@ import { serverImageSource } from '@/lib/serverSources';
 import { ImageViewer } from '@/components/chat/ImageViewer';
 import { failureText, retryable, viewerExtension, IMAGE_EXTENSIONS, type CardState } from '@/lib/fileViewer';
 import { fileViewerAvailable, sharedFileViewer } from '@/lib/fileViewerConfig';
+import { useAuth } from '@/lib/auth';
 
 export type { SentFileData };
 
@@ -52,6 +53,7 @@ function FileCard({ file }: { file: SentFileData }) {
   const meta = [label, file.size ? formatFileSize(file.size) : ''].filter(Boolean).join(' · ');
   const undelivered = !!file.error;
 
+  const { isBiometricEnabled } = useAuth();
   const key = useId();
   const mounted = useRef(true);
   const [state, setState] = useState<CardState>({ kind: 'idle' });
@@ -85,6 +87,7 @@ function FileCard({ file }: { file: SentFileData }) {
       key,
       { name: file.name, mediaType: file.media_type, size: file.size, url },
       (next) => { if (mounted.current) setState(next); },
+      { privacyCover: isBiometricEnabled },
     );
   };
 
@@ -118,12 +121,13 @@ function FileCard({ file }: { file: SentFileData }) {
       }}
     >
       {kind === 'image' && url ? (
-        <Image source={serverImageSource(url)} style={{ width: 40, height: 40, borderRadius: 6 }} />
+        <Image source={serverImageSource(url)} style={{ width: 40, height: 40, borderRadius: 6, flexShrink: 0 }} />
       ) : (
         <RNView
           style={{
             width: 40,
             height: 40,
+            flexShrink: 0,
             borderRadius: 6,
             alignItems: 'center',
             justifyContent: 'center',
@@ -140,7 +144,8 @@ function FileCard({ file }: { file: SentFileData }) {
         <RNText style={{ fontSize: 13, fontWeight: '600', color: Theme.text }} numberOfLines={1}>
           {file.name}
         </RNText>
-        <RNText style={{ fontSize: 11, color: failed ? Theme.red : Theme.textDim }} numberOfLines={1}>
+        {/* What went wrong, and what to do, has to be readable at the largest text size. */}
+        <RNText style={{ fontSize: 11, color: failed ? Theme.red : Theme.textDim }} numberOfLines={failed || loading ? 3 : 1}>
           {detail}
         </RNText>
         {failed && !!url && (
@@ -150,7 +155,7 @@ function FileCard({ file }: { file: SentFileData }) {
             accessibilityRole="link"
             accessibilityLabel={`Open ${file.name} in browser`}
           >
-            <RNText style={{ fontSize: 11, color: Theme.blue }} numberOfLines={1}>Open in browser</RNText>
+            <RNText style={{ fontSize: 11, color: Theme.blue }} numberOfLines={2}>Open in browser</RNText>
           </TouchableOpacity>
         )}
       </RNView>
