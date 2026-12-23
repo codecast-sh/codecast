@@ -6,7 +6,8 @@ import { WORKER_SETTLE_WORDS, formatScheduledTask, isToolResultCarrier, parseUse
 import { workerSettleWhy } from "./lib/sessionSettle";
 import { isUserMessageNoise, stripMessageTags } from "./lib/userSend";
 import { enqueuePendingMessage } from "./pendingMessages";
-import { drainFleet } from "./subagentFleet";
+import { drainFleet, releaseSubagentSlot } from "./subagentFleet";
+import { startRefusedUntold } from "./lib/refusedStart";
 import { fleetSlotOf } from "./lib/fleetSlots";
 import { internal } from "./_generated/api";
 import { isSpawnedWorker, type WorkerRow } from "./lib/workerSettleTrigger";
@@ -29,6 +30,9 @@ import { distinctShortRef } from "./conversationSessionLookup";
 // 2026-10-14 jx77sf8 took a second, empty turn after nearly every report.
 // Only a report close to the settle counts, so a note sent early in a long
 // turn does not hide the finish; stalls and declared blocks always tell.
+//
+// A worker whose start its machine refused never settles and has no messages
+// (lib/refusedStart.ts). It rides the same message, with the refusal.
 
 const SIBLING_SCAN_LIMIT = 100;
 /** How far back a worker with nothing pinned is searched for a typed line. */
@@ -57,13 +61,18 @@ export function workerSettleFrame(told: Array<Told & { ref: string }>, now: numb
     title: (worker.title ?? "").slice(0, 80),
     why,
     since: now,
-    state: threadStateHeadline(worker.thread_state ?? "") || (typed ?? "").replace(/\s+/g, " ").slice(0, 200),
+    state: (why === "not_started" ? (worker.session_error ?? "").split("\n")[0].slice(0, 300) : threadStateHeadline(worker.thread_state ?? "")) || (typed ?? "").replace(/\s+/g, " ").slice(0, 200),
   }));
   const title = told.length === 1
     ? `Worker ${workers[0].short_id} ${WORKER_SETTLE_WORDS[told[0].why]}`
     : `${told.length} workers settled`;
   const read = told.length === 1 ? `cast read ${workers[0].short_id}` : "cast read <id>";
-  return { title, workers, body: `Read the result with ${read} and act on it.` };
+  const refused = told.filter((t) => t.why === "not_started").length;
+  const body = [
+    ...(refused < told.length ? [`Read the result with ${read} and act on it.`] : []),
+    ...(refused ? ["A worker that could not start ran nothing and its brief was not read: clear the reason it gives, then spawn it again and cast kill the one that failed."] : []),
+  ].join(" ");
+  return { title, workers, body };
 }
 
 /** The last line a person typed into the worker, for a report with nothing
@@ -92,12 +101,13 @@ export async function performTellParent(
   args: { conversation_id: Id<"conversations">; status_ts?: number },
 ): Promise<{ told: number; reason?: string }> {
   const worker: WorkerRow | null = await ctx.db.get(args.conversation_id);
-  if (!worker || !worker.message_count || !isSpawnedWorker(worker)) return { told: 0, reason: "not_worker" };
+  if (!worker || !(worker.message_count || worker.hand_wake_notified_key) || !isSpawnedWorker(worker)) return { told: 0, reason: "not_worker" };
   // A closed worker stopped because the person closed it: its "stopped" is the
   // teardown, not news for its lead (closedSession.ts: machine reports treat a
   // close like a kill).
   if (isClosedSession(worker)) return { told: 0, reason: "closed" };
   const session = await statusOf(ctx, worker._id);
+  const now = Date.now();
   // A newer status change owns its own check.
   if (args.status_ts !== undefined && session?.agent_status_updated_at !== args.status_ts) return { told: 0, reason: "superseded" };
   const parent = await ctx.db.get(worker.parent_conversation_id!);
@@ -105,7 +115,6 @@ export async function performTellParent(
   // send did real work, and its report is a wake for the lead (a real one).
   if (!parent || String(parent.user_id) !== String(worker.user_id) || parent.inbox_killed_at) return { told: 0, reason: "no_parent" };
 
-  const now = Date.now();
   const siblings: WorkerRow[] = await ctx.db
     .query("conversations")
     .withIndex("by_parent_conversation_id", (q: any) => q.eq("parent_conversation_id", parent._id))
@@ -114,7 +123,15 @@ export async function performTellParent(
   const candidates = [worker, ...siblings.filter((s) => String(s._id) !== String(worker._id))];
   const told: Told[] = [];
   for (const c of candidates) {
-    if (!c.message_count || !isSpawnedWorker(c) || c.hand_wake_notified_key === episodeOf(c) || isClosedSession(c)) continue;
+    if (!isSpawnedWorker(c) || isClosedSession(c)) continue;
+    if (!c.message_count) {
+      if (!startRefusedUntold(c, await statusOf(ctx, c._id), now)) continue;
+      // It holds a slot for a run that never began.
+      await releaseSubagentSlot(ctx, c);
+      told.push({ worker: c, why: "not_started" });
+      continue;
+    }
+    if (c.hand_wake_notified_key === episodeOf(c)) continue;
     const status = c === worker ? session : await statusOf(ctx, c._id);
     const why = workerSettleWhy(c, status?.agent_status, now);
     if (why && !reportedItself(c, why, status?.agent_status_updated_at ?? now)) told.push({ worker: c, why });
@@ -124,7 +141,7 @@ export async function performTellParent(
   if (told.length === 0) return { told: 0, reason: "already" };
   const named: Array<Told & { ref: string }> = [];
   for (const t of told) {
-    const typed = threadStateHeadline(t.worker.thread_state ?? "") ? undefined : await lastTypedLine(ctx, t.worker._id);
+    const typed = t.why === "not_started" || threadStateHeadline(t.worker.thread_state ?? "") ? undefined : await lastTypedLine(ctx, t.worker._id);
     // The parent acts on this ref with `cast read`, which opens the caller's
     // own newest match first, so a shared short id could open another session.
     named.push({ ...t, typed, ref: await distinctShortRef(ctx, t.worker) });

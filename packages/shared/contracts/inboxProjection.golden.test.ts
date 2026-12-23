@@ -162,6 +162,9 @@ const GOLDEN_HASH_BY_VERSION: Record<number, string> = {
   // (pinned_done_priority_aside_verdict_asks); an armed --spawn trigger the
   // session created is an exact wake (pinned_dormant_spawn_trigger_3h). No older fixture moved.
   42: "58090f566a3a0e0a",
+  // v43 (ct-117011): a session with no messages whose start was refused needs
+  // input though its brief is queued (refused-start). No older fixture moved.
+  43: "0d07ebfb07d21063",
 };
 
 type Expected = {

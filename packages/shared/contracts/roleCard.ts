@@ -155,6 +155,7 @@ export const WORKER_SETTLE_WORDS: Record<string, string> = {
   stopped: "has stopped",
   permission_blocked: "waits on a permission",
   ended: "ended its turn",
+  not_started: "could not start",
 };
 
 /** The one reader. Tolerates a missing closing tag: a preview slice can cut the body. */

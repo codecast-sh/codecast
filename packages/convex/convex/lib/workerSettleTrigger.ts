@@ -31,6 +31,7 @@ export type WorkerRow = {
   thread_state_msg_count?: number;
   hand_wake_notified_key?: string;
   reported_to_parent_at?: number;
+  session_error?: string;
 };
 
 // A role's hand is a worker like any other: it reports to the session that
