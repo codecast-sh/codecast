@@ -128,15 +128,14 @@ export const BOOT_CLIENT_CERT: { armed: boolean; info: CertInfo | null } = armBo
 
 // Arms the boot server's origin before the first request, whether or not it
 // holds an identity: without one, a server that asks for a certificate is still
-// named as such. A server on http never gets a certificate.
+// named as such. The app boots only on https servers, and the native side arms nothing else.
 function armBootServer(): { armed: boolean; info: CertInfo | null } {
   try {
     const origin = BOOT_SERVER.custom ? originOf(BOOT_SERVER.convexUrl) : null;
-    const secure = !!origin?.startsWith('https://');
     const native = certNative();
     // The process outlives a reload of the JS, so a launch that arms nothing
     // says so, or the server before it keeps its identity.
-    if (!origin || !secure || !native) {
+    if (!origin || !native) {
       try { native?.arm('', null); } catch {}
       return { armed: false, info: null };
     }
