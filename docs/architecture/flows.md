@@ -605,9 +605,15 @@ What that CI passed is named to the before-merge steps as
 that commit without typechecking it a second time under the lease.
 
 A landing CI that fails runs once more; red twice lands
-nothing and exits 7 with the brief. A batch's shorter stacks run beside that
-second run, so a split takes no round of its own; when the second run passes,
-the whole batch lands and they are dropped. A run that ends without a verdict (infra,
+nothing and exits 7 with the brief. A red batch is split beside that second
+run, so a split takes no round of its own: CI is asked for the holder's own
+stack first, then the top's second run, then the longer stacks. When the
+second run passes, the whole batch lands and the stacks are dropped. Otherwise
+the green stacks land, also when the second run gives no verdict, and one red
+run of the top with one red stack that fails on the same test (or the same
+job, when it names no test; `verify`, red in every red run, does not count) is
+enough to blame a landing. A holder whose own tip CI already has a verdict on
+goes alone, with no batch made. A run that ends without a verdict (infra,
 refused, not_triggered) is asked again, three runs at most, and so is each
 shorter stack CI runs on to split a batch red twice on its top. A pool that
 gives no verdict in those asks or within 25 minutes says nothing about the

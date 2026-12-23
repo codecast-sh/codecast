@@ -17,6 +17,7 @@
 // between steps as idle, so a wait that never ended would hold the lease while every landing behind it waited. A pool
 // that gives no verdict within its asks or the budget is exit 4: nothing lands, the lease goes to the next in line and
 // the run keeps its place (landSplit.ts poolHold), since a broken host says nothing about the change.
+import { jobFamily, realFailures } from "../ciFailures.js";
 import type { Exec } from "../lineMerge.js";
 
 export type LandingCiArgs = {
@@ -112,14 +113,16 @@ export function failingJobs(r: Show, kind = "landing"): any[] {
 /** Each failing test, as `job: file test`; a job that names none counts as itself. */
 export const failureLabels = (jobs: any[]): string[] => jobs.flatMap((j: any) => (j.failing?.length ? j.failing.map((f: any) => `${j.name}: ${f.file ?? "?"} ${f.test ?? ""}`.trim()) : [j.name]));
 
-/** Whether two red runs fail on a test in common. A test is itself whatever shard ran it, and a job that names no test
- *  (ci.yml's verify, red in every red run) counts only when neither run names one. */
+/** What a red run failed on: each failing test, itself whatever shard ran it, and each job that names none. */
+const failuresOf = (r: Show): string[] => realFailures(failingJobs(r)).flatMap((j: any) => {
+  const named = (j.failing ?? []).filter((f: any) => f.file || f.test);
+  return named.length ? named.map((f: any) => `${f.file ?? "?"} ${f.test ?? ""}`) : [`job ${jobFamily(j.name)}`];
+});
+
+/** Whether two red runs have a failure in common. */
 export function shareFailure(a: Show, b: Show): boolean {
-  const named = (jobs: any[]) => jobs.flatMap((j: any) => (j.failing ?? []).filter((f: any) => f.file).map((f: any) => `${f.file} ${f.test ?? ""}`));
-  const [x, y] = [failingJobs(a), failingJobs(b)];
-  const [tx, ty] = [named(x), named(y)];
-  const [of, among] = tx.length || ty.length ? [tx, ty] : [failureLabels(x), failureLabels(y)];
-  return of.some((f) => among.includes(f));
+  const among = failuresOf(b);
+  return failuresOf(a).some((f) => among.includes(f));
 }
 
 /** Whether a turn is about the holder's own tip alone, with no batch made: CI has passed it, failed it or is on it

@@ -65,8 +65,9 @@ function messageFile(exec: Exec, at: string, rev: string, scratch: string, runId
   const file = path.join(scratch, "message");
   const msg = exec("git", ["log", "-1", "--format=%B", rev], at);
   if (msg.status !== 0) return { failed: tail(msg.stderr) };
-  // git log ends what it prints with a newline of its own: kept, a commit carried twice would grow a line each time.
-  fs.writeFileSync(file, msg.stdout.replace(/\n$/, ""));
+  // Exactly one newline ends it, whatever the commit had: with none a trailer would join the last line, and with git
+  // log's own on top of the message's a commit carried twice would grow a line each time.
+  fs.writeFileSync(file, `${msg.stdout.replace(/\n+$/, "")}\n`);
   if (!runId) return { file };
   const added = exec("git", ["interpret-trailers", "--in-place", "--if-exists", "addIfDifferent", "--trailer", `${RUN_TRAILER}: ${runId}`, file], at);
   return added.status === 0 ? { file } : { failed: tail(added.stderr) };
