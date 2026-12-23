@@ -9,7 +9,7 @@ import {
   type SpeakerRoster,
   type WireCallSpeaker,
 } from "@codecast/shared/contracts";
-import { emailHidden, foldedText, hiddenAddressesOf, hidingAddresses, NEUTRAL_TEAMMATE, personNameFor } from "./personNaming";
+import { couldSpellAddress, emailHidden, foldedText, hiddenAddressesOf, hidingAddresses, NEUTRAL_TEAMMATE, personNameFor, spellsAddress } from "./personNaming";
 
 /** One entry of `transcripts.speakers`: who voice cluster `key` is. */
 export const callSpeakerValidator = v.object({
@@ -46,9 +46,27 @@ export type CallNames = {
   roster: SpeakerRoster;
 };
 
-const ADDRESS = /[^\s@<>()\[\]{},;:"'`|\\/]+@[^\s@<>()\[\]{},;:"'`|\\/]+/g;
+// An address as it is read in a name: the part before the @ may hold what an address holds (letters, digits, `._%+'-`), the
+// domain letters, digits, hyphens and dots, so a mark around it (`**a@b.c**`, `a@b.c!`, `=a@b.c`, `_a@b.c_`) is not part of it.
+const ADDRESS = /[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/gu;
 const holdsAt = (name: string | null | undefined): boolean => !!name && foldedText(name).includes("@");
 const rosters = new WeakMap<object, Map<string, Set<string>>>();
+
+/** The addresses a name spells, as an account would hold them: as matched, and without the marks an address may start with
+ *  (`_a@b.c` is also `a@b.c`, markdown emphasis being what an underscore in front of a word usually is). */
+const addressesIn = (name: string): string[] => (foldedText(name).match(ADDRESS) ?? []).flatMap((a) => [a, a.replace(/^[._%+'-]+/, "")]);
+
+/** An address is in a text only where the text goes no further as an address: the letter, digit or joiner run in front of
+ *  it is not part of a longer local part (`kelli@` is not `li@`, `x.li@` is not `li@`, `_li@` and `**li@` are), and it is not
+ *  the start of a longer domain (`li@example.dev.au`, `li@example.devx`) while a full stop, a comma or a mark after it is. */
+const BEFORE_RUN = /[\p{L}\p{N}][._%+'-]*$/u;
+const AFTER_RUN = /^(?:[\p{L}\p{N}]|[.-][\p{L}\p{N}])/u;
+const holdsAddress = (plain: string, address: string): boolean => {
+  for (let at = plain.indexOf(address); at >= 0; at = plain.indexOf(address, at + 1)) {
+    if (!BEFORE_RUN.test(plain.slice(0, at)) && !AFTER_RUN.test(plain.slice(at + address.length))) return true;
+  }
+  return false;
+};
 
 /** The addresses of everyone on a team who hides theirs, once per request. */
 async function teamHidden(ctx: any, teamId: unknown): Promise<Set<string>> {
@@ -64,41 +82,48 @@ async function teamHidden(ctx: any, teamId: unknown): Promise<Set<string>> {
   return found;
 }
 
+type Pair = { id: string; name: string | null | undefined };
+
 /**
- * Who hides, decided once per read: the addresses (primary and alternates, lower case) of the people the call names by id
- * (its roster, its voices and its lines), of its team's members, and of any account that owns an address a name holds.
- * Only a call with a name that holds an @ pays for any of it. `eager` also reads the people the lines name by id when no
- * name holds one (a write, which gives a person who hides their own name).
+ * Who hides, decided once per read. The person of a name is read when the name could spell their address (an @, or one
+ * word that is no name) and, for a write, of each line. Only a name that holds an @ pays for more: the people the call
+ * names by id (its roster, voices and lines), its team's members, and the account that owns each address a name holds, found
+ * by its primary address as written or in lower case (an alternate address or a mixed-case primary of an account outside
+ * the call has no index, so a name that is one is not found).
  */
-async function whoHides(ctx: any, t: CallRow, segments: ReadonlyArray<Named>, names: ReadonlyArray<string | null | undefined>, eager = false) {
+async function whoHides(ctx: any, t: CallRow, segments: ReadonlyArray<Named>, pairs: ReadonlyArray<Pair>, ownLines = false) {
   const addresses = new Set<string>();
-  const hidingIds = new Set<string>();
+  const hiders = new Map<string, any>();
   const spelled = new Set<string>();
-  for (const name of names) if (name && holdsAt(name)) for (const a of foldedText(name).match(ADDRESS) ?? []) spelled.add(a.replace(/^[.]+|[.]+$/g, ""));
-  if (!spelled.size && !eager) return { addresses, hidingIds };
-  const ids = new Set<string>([
+  for (const { name } of pairs) if (name && holdsAt(name)) for (const a of addressesIn(name)) spelled.add(a);
+  const every = new Set<string>([
     ...(t.participants ?? []).map((p) => p.id),
     ...(t.speakers ?? []).flatMap((x) => (x.user_id ? [String(x.user_id)] : [])),
     ...segments.map((s) => s.speaker_id),
   ]);
-  for (const id of ids) {
+  const needed = spelled.size ? every : new Set<string>([...pairs.filter((p) => couldSpellAddress(p.name)).map((p) => p.id), ...(ownLines ? segments.map((x) => x.speaker_id) : [])]);
+  for (const id of needed) {
     const userId = ctx.db.normalizeId("users", id);
     const user = userId ? await ctx.db.get(userId) : null;
     if (!user || !emailHidden(user)) continue;
-    hidingIds.add(id);
+    hiders.set(id, user);
     for (const a of hiddenAddressesOf([user])) addresses.add(a);
   }
   if (spelled.size) {
     if (t.team_id) for (const a of await teamHidden(ctx, t.team_id)) addresses.add(a);
     for (const a of await hidingAddresses(ctx, spelled)) addresses.add(a.trim().toLowerCase());
   }
-  return { addresses, hidingIds };
+  return { addresses, hiders };
 }
 
-const masked = (hidden: ReadonlySet<string>) => (name: string): string => {
-  if (!hidden.size || !holdsAt(name)) return name;
+/** A name that holds an address of anyone who hides theirs reads as the neutral word, whole; the name of a person known by
+ *  id who hides theirs reads as their own when it spells an address of theirs (the part before the @ included). */
+const reader = (hidden: { addresses: ReadonlySet<string>; hiders: ReadonlyMap<string, any> }) => (id: string | undefined, name: string): string => {
+  const person = id ? hidden.hiders.get(id) : undefined;
+  if (person && spellsAddress(person, name)) return personNameFor(person, null);
+  if (!hidden.addresses.size || !holdsAt(name)) return name;
   const plain = foldedText(name);
-  for (const a of hidden) if (plain.includes(a)) return NEUTRAL_TEAMMATE;
+  for (const a of hidden.addresses) if (holdsAddress(plain, a)) return NEUTRAL_TEAMMATE;
   return name;
 };
 
@@ -122,19 +147,23 @@ export async function callNames(ctx: any, t: CallRow, segments: ReadonlyArray<Na
   const speakers = t.speakers ?? [];
   const roster = await speakerRoster(ctx, speakers);
   const hidden = await whoHides(ctx, t, segments, [
-    ...(t.participants ?? []).map((p) => p.name),
-    ...speakers.map((x) => x.name),
-    ...segments.map((s) => s.speaker_name),
-    ...Object.values(roster),
+    ...(t.participants ?? []).map((p) => ({ id: p.id, name: p.name })),
+    ...speakers.map((x) => ({ id: String(x.user_id ?? ""), name: x.name })),
+    ...segments.map((s) => ({ id: s.speaker_id, name: s.speaker_name })),
+    ...(Object.entries(roster) as [string, string][]).map(([id, name]) => ({ id, name })),
   ]);
-  const text = masked(hidden.addresses);
-  const safeRoster: SpeakerRoster = Object.fromEntries((Object.entries(roster) as [string, string][]).map(([id, name]) => [id, text(name)]));
+  const read = reader(hidden);
+  const safeRoster: SpeakerRoster = Object.fromEntries((Object.entries(roster) as [string, string][]).map(([id, name]) => [id, read(id, name)]));
   return {
-    written: (s) => text(s.speaker_name),
+    written: (s) => read(s.speaker_id, s.speaker_name),
     roster: safeRoster,
-    line: (s) => text(speakers.length ? resolveLineSpeaker(s, speakers, roster).name : s.speaker_name),
-    people: () => (t.participants ?? []).map((p) => ({ ...p, name: text(p.name) })),
-    voices: () => wireSpeakers(speakers).map((x) => (x.name === undefined ? x : { ...x, name: text(x.name) })),
+    line: (s) => {
+      if (!speakers.length) return read(s.speaker_id, s.speaker_name);
+      const said = resolveLineSpeaker(s, speakers, roster);
+      return read(said.user_id ?? s.speaker_id, said.name);
+    },
+    people: () => (t.participants ?? []).map((p) => ({ ...p, name: read(p.id, p.name) })),
+    voices: () => wireSpeakers(speakers).map((x) => (x.name === undefined ? x : { ...x, name: read(x.user_id ? String(x.user_id) : undefined, x.name) })),
   };
 }
 
@@ -142,13 +171,10 @@ export async function callNames(ctx: any, t: CallRow, segments: ReadonlyArray<Na
  *  to say it is stored under their own name for nobody in particular, and an address of anyone who hides theirs is never
  *  stored, under a person's id or a device's key alike. */
 export async function namesToStore(ctx: any, t: CallRow, segments: ReadonlyArray<Named>): Promise<(s: Named) => string> {
-  const { addresses, hidingIds } = await whoHides(ctx, t, segments, segments.map((s) => s.speaker_name), true);
-  const text = masked(addresses);
-  const own = new Map<string, string>();
-  for (const id of hidingIds) {
-    const userId = ctx.db.normalizeId("users", id);
-    const user = userId ? await ctx.db.get(userId) : null;
-    if (user) own.set(id, personNameFor(user, null));
-  }
-  return (s) => own.get(s.speaker_id) ?? text(s.speaker_name);
+  const hidden = await whoHides(ctx, t, segments, segments.map((s) => ({ id: s.speaker_id, name: s.speaker_name })), true);
+  const read = reader({ addresses: hidden.addresses, hiders: new Map() });
+  return (s) => {
+    const person = hidden.hiders.get(s.speaker_id);
+    return person ? personNameFor(person, null) : read(undefined, s.speaker_name);
+  };
 }

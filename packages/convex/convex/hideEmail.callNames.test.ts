@@ -24,7 +24,18 @@ const NAMES: Array<[string, string, boolean]> = [
   ["full-width letters", "ｍｉａ.ｃｏｌｅ＠example.dev", true],
   ["a name", "Mia", false],
   ["an address of someone who hides nothing", "other.person@example.dev", false],
-  ["an address that ends in hers", `x${MIA}`, true],
+  ["a longer local part ending in hers", `x${MIA}`, false],
+  ["a dotted local part ending in hers", `x.${MIA}`, false],
+  ["a longer domain starting with hers", `${MIA}.au`, false],
+  ["a domain that goes on in the same word", `${MIA}x`, false],
+  ["a full stop after it", `Mail ${MIA}. Thanks`, true],
+  ["a comma after it", `${MIA}, thanks`, true],
+  ["an exclamation mark after it", `${MIA}!`, true],
+  ["a question mark after it", `${MIA}?`, true],
+  ["emphasis around it", `**${MIA}**`, true],
+  ["underscores around it", `_${MIA}_`, true],
+  ["an underscore in front of it", `_${MIA}`, true],
+  ["an equals sign in front of it", `=${MIA}`, true],
 ];
 
 async function seed(hide: boolean, over: { speakers?: boolean } = {}) {
@@ -116,7 +127,9 @@ describe("the names on a call, through every query that prints one", () => {
 
   test("no query gives out her address, or the part before it, in any of its answers", async () => {
     const r = await reads(await seed(true, { speakers: true }));
-    expect(JSON.stringify(r)).not.toMatch(/mia\.cole|mia\.alt/i);
+    // Another address that holds hers (`xmia.cole@`, `x.mia.cole@`, `mia.cole@example.dev.au`, `...devx`) is not hers.
+    const others = JSON.stringify(r).replace(/x\.?mia\.cole@example\.dev|mia\.cole@example\.dev(?:\.au|x)/gi, "");
+    expect(others).not.toMatch(/mia\.cole|mia\.alt/i);
   });
 });
 
