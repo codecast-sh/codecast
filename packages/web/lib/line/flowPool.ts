@@ -112,14 +112,15 @@ export type OwnFlow = RepoFlow & { repository?: string; runs_as?: string };
 export type RepoFlowsRow = { _id: string; root: string; repository: string; flows: RepoFlow[]; updated_at: number; space?: string };
 
 // Every pill and picker asks for the same rows' flows; the pool is memoized on their identity (appPool).
-const ownMemo = new WeakMap<RepoFlow, OwnFlow[]>();
+const ownMemo = new WeakMap<RepoFlow, { key: string; flow: OwnFlow }[]>();
 function ownFlow(f: RepoFlow, repository: string, slug: string, uses?: ReadonlyMap<string, string>): OwnFlow {
-  const held = ownMemo.get(f)?.find((x) => x.repository === repository && x.slug === slug);
-  if (held) return held;
+  const key = [repository, slug, ...(uses ? [...uses.keys()].sort() : [])].join("\n");
+  const held = ownMemo.get(f)?.find((x) => x.key === key);
+  if (held) return held.flow;
   // Its segments are its own repository's: named as the pool names them.
   const nodes = uses?.size ? f.nodes.map((n) => (n.segment_flow && uses.has(n.segment_flow) ? { ...n, segment_flow: uses.get(n.segment_flow)! } : n)) : f.nodes;
   const own: OwnFlow = { ...f, nodes, slug, repository, ...(slug !== f.slug ? { runs_as: f.slug } : {}) };
-  ownMemo.set(f, [...(ownMemo.get(f) ?? []), own]);
+  ownMemo.set(f, [...(ownMemo.get(f) ?? []), { key, flow: own }]);
   return own;
 }
 
