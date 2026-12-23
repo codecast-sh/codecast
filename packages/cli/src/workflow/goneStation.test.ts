@@ -158,10 +158,11 @@ describe("a run at a station its flow no longer has", () => {
   });
 
   test("no task: ended, and both still hear it", async () => {
-    const r = await settle({ run: { taskId: undefined } });
+    const r = await settle({ run: { taskId: undefined }, row: { team_id: "team1" } });
     expect(r.started).toEqual([]);
     expect(r.told).toHaveLength(1);
-    expect(r.posts.some((p) => p.route === "/cli/work/create")).toBe(true);
+    // In the run's team: the folder alone names none on most machines, where @release is nobody (ct-117630).
+    expect(r.posts.find((p) => p.route === "/cli/work/create")?.body).toMatchObject({ assignee: "@release", workspace: "team", team_id: "team1" });
     expect(r.posts.some((p) => p.route === "/cli/work/dep")).toBe(false);
   });
 
