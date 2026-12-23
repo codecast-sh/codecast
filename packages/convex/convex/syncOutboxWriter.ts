@@ -13,8 +13,8 @@ export async function scheduleDrain(ctx: any, id: string, delay = 0): Promise<vo
 
 export function attachSyncOutbox(ctx: any, collector: SyncAckCollector): void {
   collector.receipts = [];
-  // One drain per scope per transaction: a drain delivers up to 32 of the
-  // scope's pending slots and schedules the next, so a second one this
+  // One drain per scope per transaction: a drain delivers up to DRAIN_SLOTS of
+  // the scope's pending slots and schedules the next, so a second one this
   // transaction schedules would wake to find nothing left. Deduping across
   // transactions needs a shared per-scope marker, and that made busy scopes'
   // saves exhaust their retries (plans:updateStatus, 2026-10-14), so it stops
