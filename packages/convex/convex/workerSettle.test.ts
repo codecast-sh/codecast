@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { performTellParent, REPORT_COVERS_SETTLE_MS } from "./workerSettle";
+import { noteRefusedStart } from "./lib/refusedStart";
 import { scheduleWorkerSettle } from "./lib/workerSettleTrigger";
 import { makeFakeDb } from "./testDb";
 
@@ -220,5 +221,64 @@ describe("a spawned worker's settle wakes its parent", () => {
     await scheduleWorkerSettle(ctx, "conversations_run" as any, STATUS_TS);
     await scheduleWorkerSettle(ctx, PARENT as any, STATUS_TS);
     expect(scheduled.map((s) => s.args.conversation_id)).toEqual(["conversations_a"]);
+  });
+});
+
+// ct-117011: `cast spawn --cloud --agent codex` was refused by its machine ("could not make worktree"). The row held
+// its brief unsent with no messages, read as working, and its parent waited on it.
+describe("a worker whose start its machine refused", () => {
+  const WHY = "could not make worktree cloud-eecdc7: fatal: 'codecast/cloud-eecdc7' is already used by worktree";
+  const blank = (id: string, over: Record<string, any> = {}) => worker(id, { message_count: 0, has_pending_messages: true, thread_state: undefined, thread_state_status: undefined, thread_state_at: undefined, thread_state_msg_count: undefined, ...over });
+  const start = (id: string) => JSON.stringify({ agent_type: "codex", conversation_id: `conversations_${id}` });
+  const row = (tables: Record<string, any[]>, id: string) => tables.conversations.find((c) => c._id === `conversations_${id}`);
+  const refuse = async (w: ReturnType<typeof world>, id: string, why = WHY) => {
+    (w.ctx.db as any).normalizeId ??= (_: string, x: string) => x;
+    await noteRefusedStart(w.ctx, start(id), why);
+  };
+
+  test("tells its parent once that it did not start, and why, though it has no messages", async () => {
+    const w = world([blank("a")], []);
+    await refuse(w, "a");
+    expect(row(w.tables, "a").session_error).toBe(WHY);
+    expect(w.scheduled).toEqual([{ delay: expect.any(Number), args: { conversation_id: "conversations_a" } }]);
+    expect(await performTellParent(w.ctx, w.scheduled[0].args)).toEqual({ told: 1 });
+    const [msg] = wakes(w.tables);
+    expect(msg.content).toContain('title="Worker a could not start"');
+    expect(msg.content).toContain('why="not_started"');
+    expect(msg.content).toContain("could not make worktree cloud-eecdc7");
+    expect(await performTellParent(w.ctx, w.scheduled[0].args)).toEqual({ told: 0, reason: "already" });
+  });
+
+  test("a fan-out refused together is one message, and a start refused again tells again", async () => {
+    const w = world([blank("a"), blank("b")], []);
+    await refuse(w, "a");
+    await refuse(w, "b");
+    expect(await performTellParent(w.ctx, w.scheduled[0].args)).toEqual({ told: 2 });
+    expect(await performTellParent(w.ctx, w.scheduled[1].args)).toEqual({ told: 0, reason: "already" });
+    await refuse(w, "a");
+    expect(await performTellParent(w.ctx, w.scheduled[2].args)).toEqual({ told: 1 });
+    expect(wakes(w.tables)).toHaveLength(2);
+  });
+
+  test("one that started after all tells nobody it failed", async () => {
+    const live = { ...session("a", "connected"), last_heartbeat: NOW };
+    const w = world([blank("a")], []);
+    await refuse(w, "a");
+    w.tables.managed_sessions.push(live);
+    expect(await performTellParent(w.ctx, w.scheduled[0].args)).toEqual({ told: 0, reason: "already" });
+    // Running here already, a second machine's refusal says nothing about it.
+    const running = world([blank("a")], [live]);
+    await refuse(running, "a");
+    expect(row(running.tables, "a").session_error).toBeUndefined();
+    expect(running.scheduled).toEqual([]);
+  });
+
+  test("a session with history, or no parent, keeps its own rules", async () => {
+    const w = world([worker("a"), blank("b", { is_subagent: false, parent_conversation_id: undefined })], []);
+    await refuse(w, "a");
+    expect(row(w.tables, "a").session_error).toBeUndefined();
+    await refuse(w, "b");
+    expect(row(w.tables, "b").session_error).toBe(WHY);
+    expect(w.scheduled).toEqual([]);
   });
 });

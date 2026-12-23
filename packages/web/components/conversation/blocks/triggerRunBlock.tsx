@@ -123,6 +123,7 @@ const WORKER_TONE: Record<string, string> = {
   blocked: "text-sol-yellow",
   permission_blocked: "text-sol-yellow",
   stopped: "text-sol-red",
+  not_started: "text-sol-red",
 };
 
 /** One worker's report: who, what it settled on and its pinned line, on one

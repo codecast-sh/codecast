@@ -1,0 +1,80 @@
+{
+  "about": "A start its machine refused (ct-117011): no messages, the brief still queued and a session_error. It needs input, where the queued brief used to read working. The same row with no error, its start under way, stays working.",
+  "epoch": "E",
+  "asking": [],
+  "rows": [
+    {
+      "_id": "refused",
+      "status": "active",
+      "updated_at": "E-2m",
+      "message_count": 0,
+      "is_idle": false,
+      "has_pending_messages": true,
+      "session_error": "could not make worktree cloud-1: fatal: already used by worktree"
+    },
+    {
+      "_id": "starting",
+      "status": "active",
+      "updated_at": "E-1m",
+      "message_count": 0,
+      "is_idle": false,
+      "has_pending_messages": true
+    }
+  ],
+  "expected": {
+    "truncated": [],
+    "tally": {
+      "shown": {
+        "questions": 0,
+        "pinned": 0,
+        "new": 2,
+        "needs_input": 0,
+        "done": 0,
+        "dormant": 0,
+        "working": 0,
+        "idle": 0,
+        "snoozed": 0,
+        "stashed": 0,
+        "dismissed": 0,
+        "hidden": 0
+      },
+      "folded": {
+        "questions": 0,
+        "pinned": 0,
+        "new": 0,
+        "needs_input": 0,
+        "done": 0,
+        "dormant": 0,
+        "working": 0,
+        "idle": 0,
+        "snoozed": 0,
+        "stashed": 0,
+        "dismissed": 0,
+        "hidden": 0
+      }
+    },
+    "set_digest": "774210d772cf580b",
+    "placements": {
+      "refusedz700000000000000000000000": [
+        "new",
+        "needs_input",
+        false
+      ],
+      "startingz80000000000000000000000": [
+        "new",
+        "working",
+        false
+      ]
+    },
+    "sort_at": {
+      "refusedz700000000000000000000000": -120000,
+      "startingz80000000000000000000000": -60000
+    },
+    "sort_order": {
+      "new": [
+        "startingz80000000000000000000000",
+        "refusedz700000000000000000000000"
+      ]
+    }
+  }
+}
