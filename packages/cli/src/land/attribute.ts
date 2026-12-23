@@ -97,7 +97,7 @@ export const CACHE_VERSION = 6;
  * The hash of the code that decides what a cached line credits (attributeCacheRules.test.ts). A change that moves it
  * bumps CACHE_VERSION, or, when it cannot change a credit, only this pin.
  */
-export const CACHE_RULES_HASH = "0013e9f6d1171934";
+export const CACHE_RULES_HASH = "0d398826d4a02e5d";
 
 export function isMidTurn(s: Pick<SessionEdits, "status">): boolean {
   return !!s.status && MID_TURN.has(s.status);
