@@ -10,6 +10,7 @@ import { drainFleet } from "./subagentFleet";
 import { noteRefusedStart, refusedStartTold, refusedStartUntold } from "./lib/refusedStart";
 import { fleetSlotOf } from "./lib/fleetSlots";
 import { internal } from "./_generated/api";
+import { dialogReachesPeople } from "./lib/dialogPeople";
 import { isSpawnedWorker, type WorkerRow } from "./lib/workerSettleTrigger";
 import { distinctShortRef } from "./conversationSessionLookup";
 
@@ -131,9 +132,12 @@ export async function performTellParent(
       told.push({ worker: c, why: "not_started", refused });
       continue;
     }
-    if (openDialogOf(c)) continue;
     const status = c === worker ? session : await statusOf(ctx, c._id);
-    const why = workerSettleWhy(c, status?.agent_status, now);
+    // A terminal dialog is its people's to answer. One that reached none of
+    // them is told here, whatever the worker's status says.
+    const dialog = !!openDialogOf(c) && status?.agent_status !== "stopped";
+    if (dialog && (await dialogReachesPeople(ctx, c))) continue;
+    const why = dialog ? "dialog" : workerSettleWhy(c, status?.agent_status, now);
     if (!why) continue;
     // A worker can go idle without declaring completion. Give its parent one
     // chance to intervene, then wait for completion or an explicit escalation.

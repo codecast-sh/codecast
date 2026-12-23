@@ -159,6 +159,7 @@ export const WORKER_SETTLE_WORDS: Record<string, string> = {
   permission_blocked: "waits on a permission",
   ended: "ended its turn",
   not_started: "could not start",
+  dialog: "shows a dialog only a person can answer",
 };
 
 /** The one reader. Tolerates a missing closing tag: a preview slice can cut the body. */

@@ -1,0 +1,47 @@
+// Where a terminal dialog goes: to its session's people, whatever kind of
+// session it is and whichever features its team has on. Its agent side (the
+// role or session that owns it, the lead of a worker) is stood down only once
+// the dialog is known to have reached a person, and hears it when it has not,
+// so exactly one side is told. The answer is written on the row
+// (dialog_route), and both readers ask here: the needs-input check and a
+// worker's settle.
+import { openDialogOf } from "@codecast/shared/contracts";
+import { notifPreview } from "./notifPreview";
+import { agentOwnerFor } from "./agentOwnerWaits";
+import { escalateWait, waitAudienceOf } from "./inboxOwners";
+import { sessionLabel } from "./sessionLabel";
+import { deliverSessionNotificationToParties } from "./sessionNotify";
+import { dialogIn } from "./terminalDialog";
+
+export function dialogMessage(conv: any, lastMsg: any): string {
+  const machine = openDialogOf(conv)?.machine;
+  return `${machine ? `Dialog on ${machine}` : "Dialog open"}: ${notifPreview(dialogIn(lastMsg)?.question ?? null) ?? "waiting for an answer"}`;
+}
+
+/** Sends the open dialog to its people, once. True when it reached one: they
+ *  were rung, their alert for the same dialog still stands, or the row now
+ *  files under Needs You in their inbox. */
+export async function dialogReachesPeople(ctx: any, conv: any, told?: ReadonlySet<string>): Promise<boolean> {
+  if (!openDialogOf(conv)) return false;
+  if (conv.dialog_route) return conv.dialog_route === "people";
+  // Under the owners model a wait escalated to a person is listed in their
+  // Needs You, whatever their notification settings.
+  let listed = false;
+  const model = await agentOwnerFor(ctx, conv);
+  if (model) {
+    const audience = await waitAudienceOf(ctx, conv, { agentReachable: false });
+    listed = !!audience && (audience.people.length > 0 || !!audience.person);
+    if (listed && (model.agent || model.orphaned) && !model.reachedPeople) await escalateWait(ctx, conv);
+  }
+  const lastMsg = await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
+    .order("desc")
+    .first();
+  const rung = await deliverSessionNotificationToParties(ctx, conv, "session_idle", sessionLabel(conv), dialogMessage(conv, lastMsg), told, { dialog: true });
+  const reached = listed || rung;
+  const stamp = { dialog_route: reached ? "people" as const : "agent" as const, ...(reached ? { needs_input_notified_key: `${conv.message_count ?? 0}:awaiting_input` } : {}) };
+  await ctx.db.patch(conv._id, stamp);
+  Object.assign(conv, stamp);
+  return reached;
+}
