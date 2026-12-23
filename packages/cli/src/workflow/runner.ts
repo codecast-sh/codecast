@@ -1415,14 +1415,16 @@ async function executeFanout(
     return "success";
   }
   const fanin = findFanin(node, graph);
-  const startedAt = Date.now();
+  // A resumed fanout keeps its round's start: a verdict written before the restart is still this round's (ct-117059).
+  const startedAt = state.context[`${node.id}.started_at`] = String((options.resumed?.node_id === node.id && options.resumed.round_started) || Date.now());
   console.log(`${c.dim}  ${branches.length} branches: ${branches.map(b => b.label).join(", ")}${fanin ? ` → ${fanin.label}` : ""}${c.reset}`);
   // A resumed fanout keeps the branches that finished green before its runner died (their outputs are in the
   // checkpoint) and runs only the rest: a CI already read is not polled again for a review that was cut short.
   const kept = new Set(options.resumed?.node_id === node.id ? options.resumed.finished : []);
-  if (options.resumed) options.resumed.finished = [];
+  if (options.resumed) Object.assign(options.resumed, { finished: [], round_started: undefined });
   const finishedKey = `${node.id}.finished`;
   state.context[finishedKey] = [...kept].join(" ");
+  checkpoint();
   const sem = countingSemaphore(4);
   const results = await Promise.all(branches.map(branch => sem.run(async () => {
     if (kept.has(branch.id)) {
@@ -1468,8 +1470,8 @@ async function executeFanout(
     console.log(`  ${outcome === "success" ? c.green + "✓" : c.red + "✗"} ${branch.label}${c.reset}`);
     return { branch, outcome, error: ctx["last_error"] };
   })));
-  // Only a fanout cut short reads it: a later visit runs every branch.
-  delete state.context[finishedKey];
+  // Only a fanout cut short reads them: a later visit is a new round, which runs every branch.
+  for (const key of [finishedKey, `${node.id}.started_at`]) delete state.context[key];
   const failed = results.filter(r => r.outcome !== "success");
   if (fanin) {
     state.context[`${fanin.id}.output`] = results
@@ -1479,7 +1481,7 @@ async function executeFanout(
     state.context[`${fanin.id}.fanout`] = node.id;
     state.context[`${fanin.id}.fanout_outcome`] = failed.length ? "failure" : "success";
     state.context[`${fanin.id}.fanout_failed`] = failed.map((r) => r.branch.id).join(" ");
-    state.context[`${fanin.id}.fanout_started`] = String(startedAt);
+    state.context[`${fanin.id}.fanout_started`] = startedAt;
     state.context[`${fanin.id}.findings`] = failed
       .map(r => `## ${r.branch.label}\n\n${failureExcerpt(`${state.context[`${r.branch.id}.output`] ?? ""}\n${r.error ?? ""}`.trim() || "failed")}`)
       .join("\n\n");
@@ -1735,7 +1737,7 @@ export interface RunOptions {
   /** The resume is the daemon's own, after its runner died: a station it must not run again fails (automaticResumeRefusal). */
   automaticResume?: boolean;
   /** Set by runWorkflow on a resume: the gate and the hand the node it resumes at left open, and why it fails instead of running, each taken once. */
-  resumed?: Pick<ResumePoint, "node_id" | "gate" | "hands" | "finished"> & { refused?: string };
+  resumed?: Pick<ResumePoint, "node_id" | "gate" | "hands" | "finished" | "round_started"> & { refused?: string };
   /**
    * How this run continues in a fresh runner (the daemon's runner passes one
    * that hands off and exits; runResume.ts handOffRun). Given, a gate answered
@@ -2457,7 +2459,7 @@ async function driveRun(
     // A run waiting days at its card can lose its checkout; its branch puts it back, if what it runs first uses it.
     const first = [graph.nodes.get(resumeAt.node_id), ...refreshedOnResume(graph, state.completed)];
     if (!options.dryRun && first.some((n) => n && usesRunTree(n, graph))) await restoreRunTree(cwd, state.context);
-    options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished, refused: (options.automaticResume && automaticResumeRefusal(options.flowSlug, resumeAt.node_id)) || undefined };
+    options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished, round_started: resumeAt.round_started, refused: (options.automaticResume && automaticResumeRefusal(options.flowSlug, resumeAt.node_id)) || undefined };
     console.log(`${c.dim}Resuming at ${graph.nodes.get(resumeAt.node_id)?.label ?? resumeAt.node_id} (state from the ${resumeAt.from})${c.reset}`);
     // The line's own text is read as it is now (line-versions.md LV4).
     for (const node of refreshedOnResume(graph, state.completed)) await executeCommand(node, state.context, cwd, {}, stationEnv(options));

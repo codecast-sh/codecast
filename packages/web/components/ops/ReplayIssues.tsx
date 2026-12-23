@@ -8,7 +8,7 @@ import { REPLAY_ACTIVE_DEFAULT, formatReplayTime, isAnonymous, personKey, person
 import { useOpsReplays, useOpsReplayTally, useOpsSources, useSyncOpsReplayBrowse } from "../../hooks/useSyncOps";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
 import { copyText } from "../../lib/copyText";
-import { relTimeShort } from "../../lib/utils";
+import { formatRelative, relTimeShort } from "../../lib/utils";
 import { useInboxStore } from "../../store/inboxStore";
 import { EntityIdPill } from "../EntityIdPill";
 import { ShareControl } from "../ShareControl";
@@ -205,7 +205,7 @@ export function PersonRecordings({ replay, personKey: who, now }: { replay: OpsR
             <b>{total.toLocaleString()}</b> recording{total === 1 ? "" : "s"}
             {short > 0 && <span className="ops-dim" title={`${short.toLocaleString()} more under ${REPLAY_ACTIVE_DEFAULT} active, on their list`}> +{short.toLocaleString()}</span>}
           </span>
-          <span className="ops-dim" title={new Date(first).toLocaleString()}>since {relTimeShort(first, now)}</span>
+          <span className="ops-dim" title={new Date(first).toLocaleString()}>first {formatRelative(first, now)}</span>
           <Link className="rp-more-link" href={personListHref(who)}>All</Link>
         </span>
       </div>

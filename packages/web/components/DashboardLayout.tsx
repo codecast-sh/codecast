@@ -54,7 +54,7 @@ import { SharingSetupBanner } from "./SharingSetupBanner";
 import { DeviceSetupDialog } from "./permissions/DeviceSetupDialog";
 import { ConnectionBanner } from "./ConnectionBanner";
 import { StorageHealthBanner } from "./StorageHealthBanner";
-import { StatusNoticeStack } from "./StatusNoticeStack";
+import { SidebarSlot, StatusNoticeStack } from "./StatusNoticeStack";
 import { LocalDeviceProbe } from "../hooks/useLocalDeviceId";
 import { TopbarButton } from "./TopbarButton";
 import { TopbarRow } from "./TopbarRow";
@@ -196,21 +196,22 @@ function StripsLine({ one, children }: { one: boolean; children: ReactNode }) {
   return one ? <div data-cc-strips>{children}</div> : <>{children}</>;
 }
 
-const ShellBanners = memo(function ShellBanners() {
+const ShellBanners = memo(function ShellBanners({ sidebarHidden }: { sidebarHidden: boolean }) {
   const stripsOne = useIsModernFocused();
   return <>
     {/* A phone's top bar has no face row, so a call's card has its own line. */}
     <PhoneCallStrip />
 
     {/* Status notices (connection, storage, CLI offline, tmux missing) render
-        nothing here — they publish to StatusNoticeStack, fixed to a corner,
-        so a status that flaps never shifts the layout. The onboarding strips
-        still sit in the flow. */}
+        nothing here: they publish to StatusNoticeStack, drawn at the foot of
+        the sidebar, or over a corner when there is no sidebar, so a status
+        that flaps never shifts the page. The onboarding strips still sit in
+        the flow. */}
     <ErrorBoundary name="Banners" level="inline">
       {/* Modern focused lines the strips up in one wrapper where only the
           first that renders shows (globals.css [data-cc-strips]) and
           dismissing it brings up the next; every other style stacks them. */}
-      <StatusNoticeStack />
+      {sidebarHidden && <StatusNoticeStack />}
       <ConnectionBanner />
       <StripsLine one={stripsOne}>
       <StorageHealthBanner />
@@ -1464,7 +1465,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
           </>}
         />
       </header>
-      <ShellBanners />
+      <ShellBanners sidebarHidden={sidebarHidden} />
 
       <ShellTabBar />
 
@@ -1520,7 +1521,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
               {!isMobile && (
                 // No edge of its own: the split beside it (.cc-split) is the one
                 // hairline between the rail and the page.
-                <div className="h-full bg-sol-bg-alt overflow-auto" data-cc-sidebar-slot>
+                <SidebarSlot hidden={sidebarHidden}>
                   <ErrorBoundary name="Sidebar" level="panel">
                     <Sidebar
                       directoryFilter={directoryFilter}
@@ -1529,7 +1530,7 @@ function DashboardLayoutInner({ children, hideSidebar }: DashboardLayoutProps) {
                       scope={appRail && appWindow === "work" ? "work" : undefined}
                     />
                   </ErrorBoundary>
-                </div>
+                </SidebarSlot>
               )}
             </Panel>
             <Separator className={`${separatorClass} ${sidebarHidden ? "invisible" : ""}`} />

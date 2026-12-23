@@ -101,10 +101,10 @@ describe('the under-lines say what web says', () => {
   });
 
   test('a wait names its target, with the tail and how long', () => {
-    expect(line(ON_PERSON)).toMatchObject({ waiting: { kind: 'person', ref: '@ashot', label: '@ashot', tail: null }, right: 'since 2h', warn: false });
+    expect(line(ON_PERSON)).toMatchObject({ waiting: { kind: 'person', ref: '@ashot', label: '@ashot', tail: null }, right: 'for 2h', warn: false });
     // A session is drawn from its conversation id, its short id the text.
     expect(line(ON_SESSION)).toMatchObject({ waiting: { kind: 'session', ref: id('waitedon'), label: 'jx7abc1', tail: null }, right: null });
-    expect(line(ON_TASK)).toMatchObject({ waiting: { kind: 'task', ref: 'ct-102274', label: 'ct-102274', tail: 'landing' }, right: 'since 1h' });
+    expect(line(ON_TASK)).toMatchObject({ waiting: { kind: 'task', ref: 'ct-102274', label: 'ct-102274', tail: 'landing' }, right: 'for 1h' });
     expect(line(ON_PR)).toMatchObject({ waiting: { kind: 'pr', ref: 'acme/app#259', label: '#259', tail: 'to merge' } });
   });
 
@@ -116,7 +116,7 @@ describe('the under-lines say what web says', () => {
     const held = parked(id('held'), { owner_device_id: 'desk', has_pending: true, pending_since: NOW - 5 * HOUR, updated_at: NOW - 5 * HOUR });
     const roster = { ...state, sessions: { [held._id]: held }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
     const activity = splitDormant(roster, [held], NOW).activity.get(held._id)!;
-    expect(activityLineParts(activity, NOW)).toMatchObject({ label: 'What wakes this session', words: "Studio Mac isn't delivering", right: 'since 5h', warn: false, alert: false });
+    expect(activityLineParts(activity, NOW)).toMatchObject({ label: 'What wakes this session', words: "Studio Mac isn't delivering", right: 'for 5h', warn: false, alert: false });
   });
 
   test('a message just queued is on its way, and a row left on screen changes when its machine reads as stuck', () => {
@@ -124,7 +124,7 @@ describe('the under-lines say what web says', () => {
     const roster = { ...state, sessions: { [fresh._id]: fresh }, machineRoster: [{ device_id: 'desk', label: 'macOS - desk', display_name: 'Studio Mac' }] };
     const at = (now: number) => activityLineParts(splitDormant(roster, [fresh], now).activity.get(fresh._id)!, now);
     expect(at(NOW)).toMatchObject({ words: 'a message on its way', right: 'when it arrives', warn: false, alert: false });
-    expect(at(NOW + 20 * 60_000)).toMatchObject({ words: "Studio Mac isn't delivering", right: 'since 20m' });
+    expect(at(NOW + 20 * 60_000)).toMatchObject({ words: "Studio Mac isn't delivering", right: 'for 20m' });
     // Both apps redraw on this signature alone, so the clock has to move it.
     expect(dormantSplitSig(roster as never, [fresh], NOW + 60_000)).toBe(dormantSplitSig(roster as never, [fresh], NOW));
     expect(dormantSplitSig(roster as never, [fresh], NOW + 20 * 60_000)).not.toBe(dormantSplitSig(roster as never, [fresh], NOW));

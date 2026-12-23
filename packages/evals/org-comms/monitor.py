@@ -160,13 +160,13 @@ def load_injections(path):
     for r in load_jsonl(path):
         try: d = json.loads(r.get("stable_context") or "{}")
         except Exception: continue
-        out[r["conversation_id"]] = {k: d.get(k) for k in ("injected_at", "org", "bytes")}
+        out[r["conversation_id"]] = {k: d.get(k) for k in ("injected_at", "org", "bytes", "parts")}
     return out
 
 
 def saw_guidance(conv, transcripts, injections):
     """Whether a session's start actually showed it the org guidance: the
-    SessionStart hook's output held the whole <org-context> block and Claude
+    SessionStart hook output that carries it held the whole <org-context> block and Claude
     Code did not cut it to a preview ("Output too large").
 
     Read from, in order:
@@ -174,7 +174,8 @@ def saw_guidance(conv, transcripts, injections):
        own output, as Claude Code recorded it;
     2. the injection record the hook writes for every session it runs in
        (conversation_context): exact when it carries `org`/`bytes` (CLIs after
-       2026-11-13); on older records, a record injected after the budget fix
+       2026-11-13; with `parts`, `org` already says the block was shown
+       whole); on older records, a record injected after the budget fix
        counts as saw and one before it as did not see. Checked against 4,919
        sessions whose transcripts gave the real answer (2026-11-13): the
        record agreed on every session that had one (4,631 of 4,631);
@@ -183,17 +184,20 @@ def saw_guidance(conv, transcripts, injections):
        missing record says nothing either way."""
     f = transcripts.get(conv.get("session_id") or "")
     if f:
-        hook = ""
+        shown = False
         with open(f, errors="ignore") as fh:
             for i, line in enumerate(fh):
                 if i > 60: break
                 if '"SessionStart"' not in line: continue
                 try: a = json.loads(line).get("attachment") or {}
                 except Exception: continue
-                if a.get("hookEvent") == "SessionStart": hook += str(a.get("content") or a.get("stdout") or "")
-        return "saw" if "</org-context>" in hook and "Output too large" not in hook else "did not see"
+                if a.get("hookEvent") == "SessionStart":
+                    out = str(a.get("content") or a.get("stdout") or "")
+                    shown = shown or ("</org-context>" in out and "Output too large" not in out)
+        return "saw" if shown else "did not see"
     rec = injections.get(conv.get("_id"))
     if not rec: return "unknown"
+    if rec.get("parts"): return "saw" if rec.get("org") else "did not see"
     if rec.get("org") is not None:
         return "saw" if rec["org"] and (rec.get("bytes") or 0) <= HOOK_CUT_BYTES else "did not see"
     return "saw" if (rec.get("injected_at") or 0) >= GUIDANCE_FIX_MS else "did not see"
