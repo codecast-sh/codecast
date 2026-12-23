@@ -33,31 +33,43 @@ export class GoneProof {
     if (await this.kill()) this.askedAt = performance.now();
   }
 
-  /** Whether this read of the row shows it gone. A server that keeps no record can never say: its stop is taken at its word. */
+  /** Whether this read of the row shows it gone. A read that failed (null) shows nothing; a row that is no longer
+   *  there (undefined) was deleted. A server that keeps no record can never say: its stop is taken at its word. */
   async shows(row: any): Promise<boolean> {
-    if (!row || (row.is_killed && !stopOf(row))) return true;
-    const stop = stopOf(row);
-    if (stop?.gone_at && !row.is_live) return true;
+    if (row === undefined || (row?.is_killed && !stopOf(row))) return true;
+    if (stopOf(row)?.gone_at && !row.is_live) return true;
     await this.ask();
     return false;
   }
 }
 
 /**
- * Stops the session a resumed run's station had before, and waits until it is gone: "gone", or why that cannot be said.
- * "away" when its machine has been offline throughout: that machine runs the stop first thing when it is back
- * (daemonCommandUtils.ts reissueMissedKills), and a host that is gone for good never answers.
+ * Stops a run's session and waits until it is gone: "gone", or why that cannot be said. "away" is a machine offline at
+ * every read, which says nothing about what still runs there, so it counts as gone only when somebody stopped the
+ * session themselves: that is how a person says a machine is never coming back. One that does come back runs the stop
+ * first thing (daemonCommandUtils.ts reissueMissedKills). `onWait` runs at every read and may throw to end the wait.
  */
-export async function stopAndProve(readRow: () => Promise<any>, kill: () => Promise<unknown>, opts: { graceMs: number; pollIntervalMs?: number }): Promise<"gone" | "away" | "unproven"> {
+export async function stopAndProve(readRow: () => Promise<any>, kill: () => Promise<unknown>, opts: { graceMs: number; pollIntervalMs?: number; onWait?: () => Promise<void> }): Promise<"gone" | "away" | "unproven"> {
   const proof = new GoneProof(kill);
   await proof.ask();
   const until = Date.now() + opts.graceMs;
-  let away = false;
+  let away: boolean | null = null;
+  let somebody = false;
   while (Date.now() < until) {
     const row = await readRow();
     if (await proof.shows(row)) return "gone";
-    away = !!stopOf(row)?.machine_away;
+    if (row) {
+      away = away !== false && !!stopOf(row)?.machine_away;
+      somebody = !!stoppedBySomebody(row);
+    }
+    await opts.onWait?.();
     await new Promise((r) => setTimeout(r, opts.pollIntervalMs ?? 10_000));
   }
-  return away ? "away" : "unproven";
+  return !away ? "unproven" : somebody ? "gone" : "away";
 }
+
+/** Why nothing was started in the place of a session not shown to be gone, and what lets the run go on. */
+export const notShownGone = (shortId: string, proof: "away" | "unproven"): string =>
+  proof === "away"
+    ? `its session ${shortId} is not confirmed stopped, because its machine is offline, and a second one could work beside it. Resume the run once that machine is back; if it never will be, stop the session with cast kill ${shortId} first`
+    : `its session ${shortId} is not confirmed stopped by its machine, and a second one would work beside it. Resume the run once that session has ended`;

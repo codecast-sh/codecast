@@ -12,16 +12,6 @@ export type StoppedBy = Infer<typeof stoppedByValidator>;
 
 const UNKNOWN = "unknown";
 
-/** The record a stop writes. The first stop names who; asked again, it only waits for its machine's word afresh. A run
- *  that asks again for a session stopped before stops were recorded does not make that stop its own. */
-export function recordStop(conv: Pick<Doc<"conversations">, "stop_record" | "owner_device_id">, stop: { at: number; cause: string; by?: StoppedBy; already?: boolean }): StopRecord {
-  const kept = conv.stop_record?.at === stop.at ? conv.stop_record : undefined;
-  if (kept) return { ...kept, gone_at: undefined };
-  const device_id = conv.owner_device_id;
-  if (stop.already && stop.by?.run_id) return { at: stop.at, cause: UNKNOWN, device_id };
-  return { at: stop.at, cause: stop.cause, ...stop.by, device_id };
-}
-
 type Stamps = Pick<Doc<"conversations">, "stop_record" | "inbox_killed_at" | "inbox_dismissed_at">;
 
 /** How the row was stopped, or null while it stands: a restored session's record is spent. */
@@ -29,6 +19,17 @@ export function currentStop(conv: Stamps): StopRecord | null {
   const record = conv.stop_record;
   if (record && (record.at === conv.inbox_killed_at || record.at === conv.inbox_dismissed_at)) return record;
   return conv.inbox_killed_at ? { at: conv.inbox_killed_at, cause: UNKNOWN } : null;
+}
+
+/** The record a stop writes. Whoever stopped it first is named, except that a person's or another session's stop stands
+ *  over a run's, whichever came first. Asked again, it waits for its machine's word afresh.
+ *  A run that asks again for a session stopped before stops were recorded does not make that stop its own. */
+export function recordStop(conv: Stamps & Pick<Doc<"conversations">, "owner_device_id">, stop: { at: number; cause: string; by?: StoppedBy; already?: boolean }): StopRecord {
+  const now = { at: stop.at, device_id: conv.owner_device_id ?? conv.stop_record?.device_id, gone_at: undefined };
+  const standing = conv.stop_record && currentStop(conv) === conv.stop_record ? conv.stop_record : undefined;
+  if (standing && (stop.by?.run_id || !(stop.by?.user_id || stop.by?.session) || (!standing.run_id && standing.at === stop.at))) return { ...standing, ...now };
+  if (stop.already && stop.by?.run_id) return { ...now, cause: UNKNOWN };
+  return { ...now, cause: stop.cause, ...stop.by };
 }
 
 // What a machine answers a kill with once it has looked (cli daemon.ts killConversationBackends). Its watchdog also
@@ -47,7 +48,8 @@ export async function noteStopDone(ctx: { db: any }, command: Doc<"daemon_comman
   const conv = id ? await ctx.db.get(id) : null;
   const stop = conv && currentStop(conv);
   if (!stop || stop.gone_at || command.created_at < stop.at - SAME_ACT_MS) return;
-  if (stop.device_id && !(await reportedBy(ctx, command, stop.device_id, report.device_id))) return;
+  // With no machine on record, only one that stopped something itself can say so: every other finds no process either.
+  if (stop.device_id ? !(await reportedBy(ctx, command, stop.device_id, report.device_id)) : !report.result!.startsWith("killed_")) return;
   await ctx.db.patch(id, { stop_record: { ...stop, gone_at: Date.now() } });
 }
 
