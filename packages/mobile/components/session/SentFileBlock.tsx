@@ -18,9 +18,9 @@ import { Theme } from '@/constants/Theme';
 import { openLink } from '@/lib/links';
 import { serverImageSource } from '@/lib/serverSources';
 import { ImageViewer } from '@/components/chat/ImageViewer';
-import { failureText, retryable, viewerExtension, IMAGE_EXTENSIONS, type CardState } from '@/lib/fileViewer';
+import { OPEN_IN_BROWSER_ACTION, cardActions, failureText, tapRoute, type CardState } from '@/lib/fileViewer';
 import { fileViewerAvailable, sharedFileViewer } from '@/lib/fileViewerConfig';
-import { useAuth } from '@/lib/auth';
+import { isAppLockOn } from '@/lib/biometricSetting';
 
 export type { SentFileData };
 
@@ -53,11 +53,12 @@ function FileCard({ file }: { file: SentFileData }) {
   const meta = [label, file.size ? formatFileSize(file.size) : ''].filter(Boolean).join(' · ');
   const undelivered = !!file.error;
 
-  const { isBiometricEnabled } = useAuth();
   const key = useId();
   const mounted = useRef(true);
   const [state, setState] = useState<CardState>({ kind: 'idle' });
   const [pictureUrl, setPictureUrl] = useState<string | null>(null);
+  // The gallery is a screen with hooks of its own: a card that was never a picture opened has none.
+  const [galleryUsed, setGalleryUsed] = useState(false);
   const loading = state.kind === 'loading';
   const failed = state.kind === 'failed';
   // Closing the screen (or scrolling the card away) while it downloads stops it.
@@ -72,23 +73,27 @@ function FileCard({ file }: { file: SentFileData }) {
 
   const press = () => {
     if (!url) return;
-    const ext = viewerExtension(file.name, file.media_type);
-    // A picture opens in the app's own gallery when this build has the viewer.
-    // An older build keeps the in-app browser, as before.
-    if (ext && IMAGE_EXTENSIONS.has(ext) && fileViewerAvailable()) {
+    const sent = { name: file.name, mediaType: file.media_type, size: file.size, url };
+    const route = tapRoute(sent, state, fileViewerAvailable());
+    if (route === 'gallery') {
+      setGalleryUsed(true);
       setPictureUrl(url);
       return;
     }
-    if (failed && !retryable(state.reason)) {
+    if (route === 'browser') {
       openLink(url);
       return;
     }
-    void sharedFileViewer().open(
-      key,
-      { name: file.name, mediaType: file.media_type, size: file.size, url },
-      (next) => { if (mounted.current) setState(next); },
-      { privacyCover: isBiometricEnabled },
-    );
+    // The lock setting is read now, not kept in a hook: this card would draw again on every auth change.
+    void isAppLockOn().then((lockOn) => {
+      if (!mounted.current) return;
+      void sharedFileViewer().open(
+        key,
+        sent,
+        (next) => { if (mounted.current) setState(next); },
+        { privacyCover: lockOn },
+      );
+    });
   };
 
   const detail = undelivered
@@ -107,6 +112,11 @@ function FileCard({ file }: { file: SentFileData }) {
       accessibilityLabel={`${file.name}, ${detail}`}
       accessibilityHint={loading ? 'Cancels opening the file' : 'Opens the file'}
       accessibilityState={{ disabled: !url, busy: loading }}
+      // The link below sits inside this touchable, where a screen reader cannot reach it.
+      accessibilityActions={cardActions(failed, !!url)}
+      onAccessibilityAction={(event) => {
+        if (event.nativeEvent.actionName === OPEN_IN_BROWSER_ACTION && url) openLink(url);
+      }}
       style={{
         flexDirection: 'row',
         alignItems: 'center',
@@ -166,7 +176,7 @@ function FileCard({ file }: { file: SentFileData }) {
         !!url && <Feather name="external-link" size={14} color={Theme.textMuted} />
       )}
     </TouchableOpacity>
-    <ImageViewer uri={pictureUrl} onClose={() => setPictureUrl(null)} />
+    {galleryUsed && <ImageViewer uri={pictureUrl} onClose={() => setPictureUrl(null)} />}
     </>
   );
 }
