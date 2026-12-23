@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatSystemShortDate, formatValue, formatWithCode } from "./format";
+import { formatDateCopy, formatSystemShortDate, formatValue, formatWithCode } from "./format";
 
 // The format codes Excel itself writes: the ones a workbook arrives with.
 describe("formatWithCode on codes Excel writes", () => {
@@ -148,5 +148,46 @@ describe("text between codes decides nothing about m", () => {
     expect(formatWithCode(at, 'yyyy "h" mm')).toBe("2024 h 01");
     expect(formatWithCode(at, 'mm "m"')).toBe("01 m");
     expect(formatWithCode(at, 'h d mm')).toBe("9 6 01");
+  });
+});
+
+describe("formatDateCopy, what a copy of a date cell writes", () => {
+  // 6 January 2024, 21:30:45. British text for the day, 06/01/2024, is 1 June to a sheet.
+  const at = 45297 + (21 * 3600 + 30 * 60 + 45) / 86400;
+
+  test("a date in digits only goes out year first, with the time when the code shows one", () => {
+    for (const code of ["dd/mm/yyyy", "m/d/yy", "m/d/yyyy", "dd.mm.yyyy", "d-m-yy", "yyyy/mm/dd", "dd\\.mm\\.yyyy", "[$-409]m/d/yyyy;@", "[Red]dd/mm/yyyy"]) {
+      expect([code, formatDateCopy(at, code)]).toEqual([code, "2024-01-06"]);
+    }
+    expect(formatDateCopy(at, "dd.mm.yyyy h:mm")).toBe("2024-01-06 21:30");
+    expect(formatDateCopy(at, "m/d/yyyy h:mm AM/PM")).toBe("2024-01-06 21:30");
+    expect(formatDateCopy(at, "dd/mm/yyyy hh:mm:ss")).toBe("2024-01-06 21:30:45");
+    expect(formatDateCopy(at, "ddd dd/mm/yyyy")).toBe("2024-01-06");
+  });
+
+  test("the time is the one the screen shows", () => {
+    // 59.96 seconds with one place shows 0:01:00.0, so the copy says so.
+    expect(formatDateCopy(45297 + 59.96 / 86400, "dd/mm/yyyy hh:mm:ss.0")).toBe("2024-01-06 00:01:00");
+  });
+
+  test("a month in letters stays as shown when a sheet reads it back as the same day, and goes out year first when not", () => {
+    for (const code of ["d mmm yyyy", "d mmmm yyyy", "mmm d, yyyy", "mmmm d, yyyy", "mmmm d yyyy"]) expect([code, formatDateCopy(at, code)]).toEqual([code, undefined]);
+    for (const code of ["d-mmm-yy", "d-mmm-yyyy", "dddd, d mmmm yyyy", "d mmm yyyy hh:mm", "d mmm yy"]) expect([code, typeof formatDateCopy(at, code)]).toEqual([code, "string"]);
+    expect(formatDateCopy(at, "d-mmm-yy")).toBe("2024-01-06");
+    expect(formatDateCopy(at, "d mmm yyyy hh:mm")).toBe("2024-01-06 21:30");
+  });
+
+  test("a code that shows part of a date, only a time, or not a date at all stays as shown", () => {
+    for (const code of ["mmm yyyy", "mm/yyyy", "dddd", "d", "d mmm", "dd/mm", "h:mm", "mm:ss", "[h]:mm", "h:mm AM/PM", "0.00", "General", "@", "[>1]dd/mm/yyyy;0"]) {
+      expect([code, formatDateCopy(at, code)]).toEqual([code, undefined]);
+    }
+    expect(formatDateCopy(-1, "dd/mm/yyyy")).toBeUndefined();
+  });
+
+  test("what the screen and TEXT show does not change", () => {
+    expect(formatWithCode(at, "dd/mm/yyyy")).toBe("06/01/2024");
+    expect(formatWithCode(at, "dd.mm.yyyy h:mm")).toBe("06.01.2024 21:30");
+    expect(formatWithCode(at, "d mmm yyyy")).toBe("6 Jan 2024");
+    expect(formatWithCode(at, "m/d/yy")).toBe("1/6/24");
   });
 });
