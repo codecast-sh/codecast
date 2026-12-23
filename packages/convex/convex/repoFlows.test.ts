@@ -118,9 +118,12 @@ describe("what a repository's default branch holds", () => {
     });
     const now = Date.now();
     const main = (label: string, ago: number, over: Record<string, unknown> = {}) =>
-      s.t.mutation(api.repoFlows.reportDefaultBranch, { api_token: "tok-ana", root: "/um", repository: REPO, hash: label, flows: label ? [flow(label)] : [], committed_at: now - ago, ...over });
+      s.t.mutation(api.repoFlows.reportDefaultBranch, { api_token: "tok-ana", root: "/um", repository: REPO, hash: label, flows: label ? [flow(label)] : [], committed_at: now - ago, position: 1, ...over });
     const space = (u: string, team_id?: string) => s.t.withIdentity({ subject: `${u}|test` }).query(api.repoFlows.forWorkspace, team_id ? { team_id } : {});
-    return { ...s, team, main, space };
+    const share = (u: string, on: boolean) => s.t.run(async (ctx) => {
+      for (const m of await ctx.db.query("directory_team_mappings").collect()) if (m.user_id === u) await ctx.db.patch(m._id, { auto_share: on } as any);
+    });
+    return { ...s, team, main, space, share };
   }
 
   test("the newest commit stands, whoever reports it and in whatever order", async () => {
@@ -183,5 +186,40 @@ describe("what a repository's default branch holds", () => {
     await s.report("/other", "h3", [flow("Side")]);
     expect((await s.space(s.ana)).map((r: any) => [r.repository, r.flows[0].label])).toEqual([["ana/notes", "Mine"]]);
     expect(s.labels(await s.space(s.ana, s.team))).toEqual(["Drive"]);
+  });
+
+  test("of two commits made in one second, the one further along the branch stands", async () => {
+    const s = await team();
+    await s.main("Drive", 1_000, { position: 8 });
+    expect(await s.main("Old", 1_000, { position: 7 })).toEqual({ ok: true, older: true });
+    expect(s.labels(await s.space(s.ana, s.team))).toEqual(["Drive"]);
+  });
+
+  test("a repository its person stops sharing leaves the team at once, and keeps no place against one who shares it", async () => {
+    const s = await team();
+    await s.main("Drive", 1_000);
+    await s.share(s.ana, false);
+    // Before Ana's machine reports again, and after.
+    expect(await s.space(s.bo, s.team)).toEqual([]);
+    expect(await s.read(s.bo, "/um-bo")).toEqual([]);
+    expect(s.labels(await s.space(s.ana, s.team))).toEqual(["Drive"]);
+    // Bo shares it: an older commit of his stands, since Ana's is no longer the team's.
+    await s.main("Bo's", 5_000, { api_token: "tok-bo", root: "/um-bo" });
+    expect(s.labels(await s.space(s.bo, s.team))).toEqual(["Bo's"]);
+    await s.main("Private", 500);
+    expect(s.labels(await s.space(s.bo, s.team))).toEqual(["Bo's"]);
+    expect(s.labels(await s.space(s.ana, s.team))).toEqual(["Private"]);
+  });
+
+  test("a person with many repositories and only cuts reported stays inside what one query may read", async () => {
+    const t = convexTest({ schema, modules, transactionLimits: true } as any);
+    const ana = await t.run((ctx) => ctx.db.insert("users", { name: "Ana" } as any));
+    const cut = { ...flow("Ship"), decided_from: "change", description: "x".repeat(48 * 1024) };
+    for (let i = 0; i < 12; i++) await t.run(async (ctx) => {
+      const repository = `acme/r${String(i).padStart(2, "0")}`;
+      await ctx.db.insert("repository_flows", { user_id: ana, workspace: `user:${ana}`, root: `/r${i}`, repository, hash: "h", flows: [], committed_at: 1, position: 1, updated_at: Date.now() } as any);
+      for (let j = 0; j < 30; j++) await ctx.db.insert("checkout_flows", { user_id: ana, root: `/r${i}/${j}`, repository: `${repository}-${j}`, hash: "h", flows: [cut], updated_at: Date.now() } as any);
+    });
+    expect(await t.withIdentity({ subject: `${ana}|test` }).query(api.repoFlows.forWorkspace, {})).toEqual([]);
   });
 });

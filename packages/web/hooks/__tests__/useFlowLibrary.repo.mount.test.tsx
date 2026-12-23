@@ -28,6 +28,8 @@ mock.module("../useSyncCollection", () => ({ ...realSyncCollection, useSyncColle
 const { useInboxStore } = await import("../../store/inboxStore");
 const { useFlowLibrary } = await import("../useFlowLibrary");
 const { useNamedFlow } = await import("../useFlowObject");
+const { appPool, workspaceRepoFlows } = await import("../../lib/line/flowPool");
+const { flowLibrary } = await import("../../lib/line/flowLibrary");
 const { SHIPPED_FLOWS } = await import("../../lib/line/shippedFlows.generated");
 
 const UM = "union-ai/union-mobile";
@@ -63,8 +65,9 @@ describe("a workspace's flow library", () => {
     expect(l.flows.some((f) => f.slug === "change" && f.where === "shipped")).toBe(false);
     // A run from before runs said their repository counts on it too.
     expect(l.runsOf.get("change")?.map((r) => r._id).sort()).toEqual(["r1", "r2"]);
-    // A flow named in a conversation reads the same pool.
-    expect((await mounted(() => { useInboxStore.setState({ activeTeamId: "t1" } as any); return useNamedFlow("change"); })).flow?.where).toBeDefined();
+    // A flow named outside a session reads the same pool.
+    useInboxStore.setState({ clientState: { ...(useInboxStore.getState() as any).clientState, ui: { active_team_id: "t1" } } } as any);
+    expect((await mounted(() => useNamedFlow("change"))).flow).toMatchObject({ where: "repo", repository: UM });
   });
 
   test("a workspace whose repositories have no flows of their own reads the stock library", async () => {
@@ -91,8 +94,26 @@ describe("a workspace's flow library", () => {
     seed([main("team:t1", UM, [own("change", "Drive")])], [], [{ _id: "w1", workspace: "team:t1", user_id: "u1", slug: "change", name: "change", source: 'digraph change { graph [kind="line", extends="fix.cast"] }', nodes: [{ id: "x", label: "X", type: "agent" }], edges: [], updated_at: 5 }]);
     const e = (await library()).lib.lines.find((x) => x.flow.slug === "change");
     expect(e).toMatchObject({ base: null, flow: { label: "Drive", where: "repo" } });
-    // The published row is still what a team makes live.
-    expect(e?.live_id).toBe("w1");
+    // Make live runs a published row, so an older graph under the name is not offered as this one.
+    expect(e?.live_id).toBeNull();
+  });
+
+  test("a repository's flow keeps its place while a published row of its name is live, and one of its graph can go live", () => {
+    const flow = own("change", "Drive");
+    const row = (over = {}) => ({ _id: "w1", slug: "change", name: "change", source: 'digraph change { graph [kind="line"] }', nodes: flow.nodes, edges: flow.edges, ...over }) as any;
+    const pool = appPool([], workspaceRepoFlows([{ repository: UM, flows: [flow] }]));
+    const at = (r: any, live: any) => flowLibrary(pool, [r], live).lines.find((e) => e.flow.slug === "change");
+    expect(at(row(), null)).toMatchObject({ live_id: "w1" });
+    expect(at(row({ nodes: [{ id: "x", label: "X", type: "agent" }], edges: [] }), { id: "w1", slug: "change" })).toMatchObject({ spine: true, live_id: null, flow: { label: "Drive", repository: UM } });
+  });
+
+  test("a repository's segments stay its own when another repository adds one of the same name", () => {
+    const change = own("change", "B", { nodes: [{ id: "work", label: "Work", type: "agent", segment_flow: "drive" }] as RepoFlow["nodes"], edges: [] });
+    const b = { repository: "b/app", flows: [change, own("drive", "B drive", { kind: "segment" })] };
+    const segment = (a: RepoFlow[]) => workspaceRepoFlows([{ repository: "a/app", flows: a }, b]).find((f) => f.slug === "change@b/app")?.nodes[0].segment_flow;
+    const a = own("change", "A");
+    expect(segment([a])).toBe("drive");
+    expect(segment([a, own("drive", "A drive", { kind: "segment" })])).toBe("drive@b/app");
   });
 
   test("a repository's variant sits under the flow it extends", async () => {
