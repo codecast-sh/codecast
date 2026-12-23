@@ -274,7 +274,13 @@ export function SecretInput({
  * ring that empties as it runs out. Copy sits in the actions column either
  * way, and while masked it fetches the seed and copies the current code.
  */
-export function TotpCode({ seed, fetchSeed, fetching, held, gated }: { seed: string | undefined; fetchSeed?: () => Promise<string | undefined>; fetching?: boolean; held?: string; gated?: boolean }) {
+export function TotpCode({ seed: available, fetchSeed, fetching, held, gated, manual }: { manual?: boolean; seed: string | undefined; fetchSeed?: () => Promise<string | undefined>; fetching?: boolean; held?: string; gated?: boolean }) {
+  // In a message, copying a login field must not display its second factor.
+  const [shown, setShown] = useState(false);
+  useWatchEffect(() => {
+    if (!available) setShown(false);
+  }, [available]);
+  const seed = manual && !shown ? undefined : available;
   const [now, setNow] = useState(() => ({ code: "", remaining: 30, period: 30, refill: false }));
   const [broken, setBroken] = useState(false);
   useWatchEffect(() => {
@@ -317,7 +323,8 @@ export function TotpCode({ seed, fetchSeed, fetching, held, gated }: { seed: str
       label="2FA code"
       actions={
         <>
-          {!seed && <RevealButton label="Show 2FA code" onClick={() => void fetchSeed?.()} disabled={fetching} held={held} gated={gated} data-vault-show-code />}
+          {manual && seed && <RevealButton shown label="Hide 2FA code" onClick={() => setShown(false)} />}
+          {!seed && <RevealButton label="Show 2FA code" onClick={() => void fetchSeed?.().then(value => setShown(!!value))} disabled={fetching} held={held} gated={gated} data-vault-show-code />}
           <CopyButton get={copy} label="Copy code" held={held} gated={!seed && gated} />
         </>
       }

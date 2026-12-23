@@ -18,10 +18,10 @@ export interface BackendRow {
   verb?: string;
 }
 
-// The SDK path's gaps (docs/architecture/claude-sdk-backend.md parity matrix) are named on its row.
+// What each gives next to the other (docs/architecture/claude-sdk-backend.md parity matrix).
 const HINTS: Record<ClaudeBackend, string> = {
   tmux: "A terminal you can watch",
-  sdk: "Never parked when idle",
+  sdk: "Parked when idle, resumes on send",
 };
 
 /** Only a started local Claude or Grok session has a backend to move. */

@@ -8,7 +8,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { pickDoctorProjectDir, exportHasToken, resolveStubRuntime, STUB_SOURCE, loopHangCheck, daemonDownDetail } from "./doctor.js";
+import { conversationCheck, pickDoctorProjectDir, exportHasToken, loopHangCheck, daemonDownDetail } from "./doctor.js";
+import { resolveStubRuntime, STUB_SOURCE } from "./doctorStub.js";
 import { writeDaemonExitStamp, writeHangMarker, type HangMarker } from "./daemonMarkers.js";
 import { parseSessionFile } from "./parser.js";
 import { TEST_SCRATCH_DIRNAME } from "./syncScope.js";
@@ -289,4 +290,10 @@ test("doctor runtime can capture a real child's stdout before using it as a meas
   const result = spawnSync(process.execPath, ["-e", "process.stdout.write('doctor-runtime-ready')"], { encoding: "utf-8" });
   expect(result.stdout, "Subprocess capture failed; invoke this file with an explicit ./ path, not a Bun discovery filter").toBe("doctor-runtime-ready");
   expect(result.status).toBe(0);
+});
+
+test("a conversation that arrives late is slow sync, and only one that never arrives is broken", () => {
+  expect(conversationCheck("jx7abcdefghijkl", 9_000).status).toBe("pass");
+  expect(conversationCheck("jx7abcdefghijkl", 58_000)).toMatchObject({ status: "warn", elapsedMs: 58_000 });
+  expect(conversationCheck(undefined, 180_000)).toMatchObject({ status: "fail", detail: expect.stringContaining("after 180s") });
 });

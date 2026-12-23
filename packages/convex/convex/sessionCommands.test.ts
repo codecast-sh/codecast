@@ -17,8 +17,9 @@ function fixture() {
   return { db, ctx, args };
 }
 
-test("hibernate is authorized, exact identity addressed, device routed and idempotent", async () => {
+for (const backend of ["sdk", "tmux"]) test(`hibernate on ${backend} verifies identity, routes to the owner and deduplicates`, async () => {
   const f = fixture();
+  if (backend === "sdk") f.db._tables.managed_sessions[0].backend = backend;
   const first = await (hibernate as any)._handler(f.ctx, f.args);
   const again = await (hibernate as any)._handler(f.ctx, f.args);
   expect(again).toEqual({ command_id: first.command_id, deduplicated: true });
@@ -30,14 +31,6 @@ test("hibernate is authorized, exact identity addressed, device routed and idemp
   }
   f.db._tables.managed_sessions[0].session_id = "foreign";
   await expect((hibernate as any)._handler(f.ctx, f.args)).rejects.toThrow("identity");
-});
-
-// An Agent SDK session has no pane; its daemon could only answer no-live-pane, so nothing is queued.
-test("hibernate refuses an Agent SDK session and queues no command", async () => {
-  const f = fixture();
-  f.db._tables.managed_sessions[0].backend = "sdk";
-  await expect((hibernate as any)._handler(f.ctx, f.args)).rejects.toThrow("Agent SDK");
-  expect(f.db._tables.daemon_commands).toHaveLength(0);
 });
 
 test("a foreign viewer cannot park or read a command", async () => {
