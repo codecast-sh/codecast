@@ -1943,17 +1943,18 @@ frames are superseded before anyone reads them.`,
         } catch (err) {
           die((err as Error).message);
         }
-        const tabs = raw.filter((t) => t.cast && (o.all || t.sessions?.includes(c.session)));
-        if (!tabs.length) console.log(fmt.muted("  no agent tabs in your Chrome"));
+        // A named tab (--tab) of this same agent is its own tab too, whichever one this command was run for.
+        const siblingIn = (sessions: string[] = []) => sessions.find((sid) => ownerOfSessionKey(sid) === ownerOfSessionKey(c.session));
+        const tabs = raw.filter((t) => t.cast && (o.all || siblingIn(t.sessions)));
+        if (!tabs.length) console.log(fmt.muted(o.all ? "  no agent tabs in your Chrome" : "  this session has no tabs in your Chrome (--all lists other agents')"));
         const clean = await titlesForReading(c, tabs.some((t) => t.sessions?.includes(c.session)));
         for (const t of tabs) {
           const mine = (t.sessions ?? []).includes(c.session);
-          // A named tab (--tab) of this same agent: its own tab, still this agent's.
-          const sibling = (t.sessions ?? []).find((sid) => ownerOfSessionKey(sid) === ownerOfSessionKey(c.session));
+          const sibling = siblingIn(t.sessions);
           const who = mine ? "this session" : sibling ? `this agent's tab ${(routedTab(sibling)?.name ?? tabNameOf(sibling)) || "(default)"}` : (t.sessions ?? []).join(", ") || "no session";
           console.log(`  ${mine ? "*" : "~"} [${t.id}] ${clean(`${t.title || t.url} - ${t.url}`)}  ${fmt.muted(who)}`);
         }
-        console.log(fmt.muted("  * = this session's, ~ = another agent's — `cast browser tab switch <id>` shares one with this session; the human's own tabs are never listed"));
+        console.log(fmt.muted("  * = this session's, ~ = another tab, named beside it — `cast browser tab switch <id>` shares one with this session; the human's own tabs are never listed"));
         process.exit(0);
       }
       const code = await runVerb("tab", ["list"], c);

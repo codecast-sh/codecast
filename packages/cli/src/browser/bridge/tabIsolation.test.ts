@@ -106,20 +106,40 @@ test("the tabs command waits for a slow extension without opening a page", async
       }, 5_200);
     } else dispatch.call(extension.ws, raw);
   });
+  const { status, stderr } = await runTabs("slow-tab-list");
+  expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+  expect(extension.tabs.map(t => t.url)).toEqual([humanUrl]);
+  expect(readBoundTarget("env-slow-tab-list-real")).toBeNull();
+}, 30_000);
+
+/** `cast browser tabs` as the agent session `id`, in a process of its own. */
+async function runTabs(id: string, ...flags: string[]): Promise<{ status: number; stdout: string; stderr: string }> {
   const runner = path.join(dir, "tabs-cli.ts");
   fs.writeFileSync(runner, `import { Command } from ${JSON.stringify(import.meta.resolve("commander"))};
 import { registerEngineCommands } from ${JSON.stringify(path.resolve(import.meta.dir, "../cliEngine.ts"))};
 const program = new Command();
 registerEngineCommands(program.command("browser"), { detectCurrentSessionId: () => null });
-await program.parseAsync(["node", "fixture", "browser", "tabs"]);
+await program.parseAsync(["node", "fixture", "browser", "tabs", ...process.argv.slice(2)]);
 `);
-  const child = Bun.spawn([process.execPath, runner], {
-    env: { ...process.env, CLAUDE_CODE_SESSION_ID: "slow-tab-list" }, stdout: "pipe", stderr: "pipe",
+  const child = Bun.spawn([process.execPath, runner, ...flags], {
+    env: { ...process.env, CLAUDE_CODE_SESSION_ID: id }, stdout: "pipe", stderr: "pipe",
   });
-  const [status, , stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
-  expect(extension.tabs.map(t => t.url)).toEqual([humanUrl]);
-  expect(readBoundTarget("env-slow-tab-list-real")).toBeNull();
+  const [status, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  return { status, stdout, stderr };
+}
+
+test("the tabs command lists a tab the agent opened by name, and no other agent's", async () => {
+  const mine = "env-tabs-mine__docs-real";
+  await ensurePinnedTab(mine, "https://mine.example/");
+  await ensurePinnedTab("env-tabs-other-real", "https://other.example/");
+  const own = readBoundTarget(mine)!;
+  const other = readBoundTarget("env-tabs-other-real")!;
+  const listed = await runTabs("tabs-mine");
+  expect(listed.stdout).toContain(`~ [${own}]`);
+  expect(listed.stdout).toContain("this agent's tab docs");
+  expect(listed.stdout).not.toContain(other);
+  expect((await runTabs("tabs-mine", "--all")).stdout).toContain(other);
+  expect((await runTabs("tabs-none")).stdout).toContain("this session has no tabs in your Chrome");
 }, 30_000);
 
 test("a stale saved tab ID cannot claim a human tab even with a live engine; the session gets a fresh tab instead", async () => {
