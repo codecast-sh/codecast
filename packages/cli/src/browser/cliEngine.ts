@@ -71,6 +71,7 @@ import { opensATab, tabFooterLines, TAB_AFFECTING_VERBS, TAB_CLEANUP_NOTE } from
 import { tokenize } from "./batch.js";
 import { readStepPlan } from "../stepBatch.js";
 import { armVerbDeadline, deadlineSeconds, DEADLINE_ENV, DEFAULT_DEADLINE_S, setStage } from "./deadline.js";
+import { fitViewport, needsRefit, type PageSize, type ViewportEngine } from "./viewportFit.js";
 import { captureFullPage, connectToTab, evalInPage, grantPermissions, type PageCtx } from "./pageEval.js";
 import { ownerKey } from "./owner.js";
 import { runBrowserSync, DEFAULT_SYNC_WAIT_S } from "./sync.js";
@@ -393,8 +394,8 @@ async function setViewport(size: string, c: Ctx): Promise<{ ok: true; lines: str
     fs.writeFileSync(file, `${width} ${height}`);
     return { ok: true, lines: [`${OK} ${label}, applied when \`cast browser open\` opens this session's page`] };
   }
-  const res = runEngine(["set", "viewport", String(width), String(height)], c);
-  if (res.status !== 0) return { ok: false, message: castVoice((res.stderr || res.stdout).trim().split("\n")[0] || "could not resize") };
+  const failed = applyViewport({ width, height }, c);
+  if (failed) return { ok: false, message: failed };
   const lines = [`${OK} ${label}`];
   // Say it plainly: a "mobile" page that is secretly non-touch can show a
   // hover menu no real phone would ever render.
@@ -414,7 +415,57 @@ function applyPendingViewport(c: Ctx): void {
   }
   fs.rmSync(file, { force: true });
   const [w, h] = size.split(/\s+/);
-  if (w && h) runEngine(["set", "viewport", w, h], c);
+  if (w && h) applyViewport({ width: Number(w), height: Number(h) }, c);
+}
+
+/** The engine's viewport for a session, as viewportFit.ts drives it. */
+function viewportEngine(c: Ctx): ViewportEngine {
+  return {
+    set(width, height, scale) {
+      const res = runEngine(["set", "viewport", String(width), String(height), ...(scale ? [String(scale)] : [])], c);
+      return res.status === 0 ? null : castVoice((res.stderr || res.stdout).trim().split("\n")[0] || "could not resize");
+    },
+    read() {
+      const res = runEngine(["eval", "[innerWidth,devicePixelRatio]", "--json"], c);
+      if (res.status !== 0) return null;
+      try {
+        const at = parseEngineJson<{ result?: unknown }>(res).result;
+        return Array.isArray(at) && at.length === 2 && at.every((n) => typeof n === "number") ? (at as [number, number]) : null;
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+/** The size this session's page was last fitted to, for the next site it opens. */
+function fittedViewportPath(session: string): string {
+  return `${pendingViewportPath(session)}-fitted`;
+}
+
+/** Lay the page out at `size`; an error message when it could not be resized. */
+function applyViewport(size: PageSize, c: Ctx): string | null {
+  const failed = fitViewport(size, viewportEngine(c));
+  if (failed) return failed;
+  const file = fittedViewportPath(c.session);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${size.width} ${size.height}`);
+  return null;
+}
+
+/** After an `open`: the site it landed on may have another zoom than the one
+ *  the viewport was fitted on. A courtesy, like the one above. */
+function refitViewport(c: Ctx): void {
+  let size: string;
+  try {
+    size = fs.readFileSync(fittedViewportPath(c.session), "utf-8").trim();
+  } catch {
+    return;
+  }
+  const [width, height] = size.split(/\s+/).map(Number);
+  if (!width || !height) return;
+  const engine = viewportEngine(c);
+  if (needsRefit({ width, height }, engine.read())) fitViewport({ width, height }, engine);
 }
 
 
@@ -884,6 +935,7 @@ export async function runVerb(verb: string, args: string[], o: Ctx, run: RunOpti
       await new Promise((r) => setTimeout(r, run.stallRetryDelayMs ?? STALL_RETRY_DELAY_MS));
       res = await runEngine(call.args, { ...o, narrate: engineStepLabel(verb, call.args) });
     }
+    if (res.status === 0 && call.args[0] === "open") refitViewport(o);
     // A snapshot is the one output we rewrite: names that repeat get their
     // ordinal so the agent can say which one it means, and the ref table is
     // remembered so a stale ref can be recovered by it (refMemory.ts).
