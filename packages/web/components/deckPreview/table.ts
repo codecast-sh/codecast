@@ -76,7 +76,7 @@ function readRow(sc: Scanner, env: TextEnv, index: number, ncols: number, open: 
   const units = new Units(DECK_MAX_ROW_UNITS);
   eachChild(sc, (name) => {
     if (name !== "a:tc") return;
-    const merged = sc.attr("hMerge") === "1" || sc.attr("hMerge") === "true" || sc.attr("vMerge") === "1" || sc.attr("vMerge") === "true";
+    const hMerge = sc.attr("hMerge") === "1" || sc.attr("hMerge") === "true";
     const span = intAttr(sc.attr("gridSpan"), 1, DECK_MAX_COLS, 1)!;
     const rowSpan = intAttr(sc.attr("rowSpan"), 1, DECK_MAX_ROWS, 1)!;
     const vMerge = sc.attr("vMerge") === "1" || sc.attr("vMerge") === "true";
@@ -117,12 +117,17 @@ function readRow(sc: Scanner, env: TextEnv, index: number, ncols: number, open: 
       return Walk.Done;
     }
     if (vMerge) {
-      // A cell under another one's vertical span: it lengthens the one above rather than being a cell.
+      // A cell under another one's vertical span: it lengthens the one above rather than being a cell. One that is taken sideways too is
+      // a part of the cell to its left, which its own row lengthens.
       const above = open[at];
-      if (above) above.rowSpan = (above.rowSpan ?? 1) + 1;
+      if (above && !hMerge) above.rowSpan = (above.rowSpan ?? 1) + 1;
       return Walk.Done;
     }
-    if (merged) return Walk.Done;
+    if (hMerge) {
+      // A cell taken by the one to its left ends what came down its column.
+      open[at] = undefined;
+      return Walk.Done;
+    }
     spend.cell();
     const cell: Cell = { paras: text?.paras ?? [] };
     if (span > 1) cell.span = Math.min(span, ncols - at);

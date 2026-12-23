@@ -33,6 +33,8 @@ export type DeckParts = {
   /** Attributes on the `p:sld` of slide `i` and a background (`p:bg`) before its tree. */
   slideAttrs?: Record<number, string>;
   bgs?: Record<number, string>;
+  /** What follows `p:cSld` in slide `i` (`p:clrMapOvr`). */
+  tails?: Record<number, string>;
   size?: [number, number];
   master?: string;
   layout?: string;
@@ -51,8 +53,8 @@ export type DeckParts = {
   masterOf?: Record<number, string>;
 };
 
-export const slideOf = (shapes: string, attrs = "", bg = "") =>
-  `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NS} ${attrs}><p:cSld>${bg}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shapes}</p:spTree></p:cSld></p:sld>`;
+export const slideOf = (shapes: string, attrs = "", bg = "", tail = "") =>
+  `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${NS} ${attrs}><p:cSld>${bg}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shapes}</p:spTree></p:cSld>${tail}</p:sld>`;
 
 export function deckOf(d: DeckParts): Uint8Array {
   const n = d.slides.length;
@@ -71,7 +73,7 @@ export function deckOf(d: DeckParts): Uint8Array {
   };
   for (let i = 0; i < n; i++) {
     const notes = d.notes?.[i];
-    parts[`ppt/slides/slide${i + 1}.xml`] = slideOf(d.slides[i], d.slideAttrs?.[i] ?? "", d.bgs?.[i] ?? "");
+    parts[`ppt/slides/slide${i + 1}.xml`] = slideOf(d.slides[i], d.slideAttrs?.[i] ?? "", d.bgs?.[i] ?? "", d.tails?.[i] ?? "");
     const own = d.layoutOf?.[i];
     if (own !== undefined) {
       parts[`ppt/slideLayouts/slideLayout${i + 2}.xml`] = own;

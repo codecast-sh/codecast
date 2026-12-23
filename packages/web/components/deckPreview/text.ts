@@ -18,7 +18,7 @@ import { faceOf, type Theme } from "./theme";
 import type { Units } from "./weight";
 
 /** What a text body inherits for its box. */
-export type BodyProps = { anchor?: "t" | "c" | "b"; ins?: Array<number | undefined>; wrap?: boolean; scale?: number; lnRed?: number };
+export type BodyProps = { vert?: 90 | 270; anchor?: "t" | "c" | "b"; ins?: Array<number | undefined>; wrap?: boolean; scale?: number; lnRed?: number };
 
 export type TextEnv = {
   spend: Spend;
@@ -28,8 +28,6 @@ export type TextEnv = {
   /** The styles that apply to the shape, weakest first, before its own list style. */
   chain: Style[];
   body: BodyProps;
-  /** The color a shape's style gives its text when nothing else does. */
-  fontClr?: ColorSpec;
   /** A master or layout: a slide number field shows the number of the slide it is drawn on. */
   layer?: boolean;
   /** What the text of this shape, row or part may still take, in units of drawing: text past it is cut. */
@@ -48,6 +46,9 @@ export function readBodyPr(sc: Scanner, into: BodyProps): void {
     if (v !== undefined) ins[i] = v;
   });
   into.ins = ins;
+  // Text that runs top to bottom: `vert` and `eaVert` turn it a quarter, `vert270` the other way. Anything else is across.
+  const vert = sc.attr("vert");
+  if (vert !== undefined) into.vert = vert === "vert" || vert === "eaVert" ? 90 : vert === "vert270" ? 270 : undefined;
   const wrap = sc.attr("wrap");
   if (wrap !== undefined) into.wrap = wrap !== "none";
   eachChild(sc, (name) => {
@@ -132,7 +133,7 @@ export function readText(sc: Scanner, env: TextEnv, head = false, title?: { plai
   if (!paras.length) return undefined;
   if (title) title.plain = paras.map((p) => p.runs.map((r) => r.t).join("")).join(" ").slice(0, 300);
   const ins = [0, 1, 2, 3].map((i) => body.ins?.[i] ?? INSET[i]) as [number, number, number, number];
-  return { paras, anchor: body.anchor ?? "t", ins, ...(body.wrap === false ? { nowrap: true as const } : {}), ...(head ? { head: true as const } : {}) };
+  return { paras, anchor: body.anchor ?? "t", ins, ...(body.wrap === false ? { nowrap: true as const } : {}), ...(body.vert ? { vert: body.vert } : {}), ...(head ? { head: true as const } : {}) };
 }
 
 function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nums: Numbers): Para {
@@ -148,7 +149,7 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
   let chars = 0;
   let lines = 0;
   const end: Lvl = {};
-  const colorOf = (c: ColorSpec | undefined) => cssColor(c ?? env.fontClr, pal, undefined) ?? "#000000";
+  const colorOf = (c: ColorSpec | undefined) => cssColor(c, pal, undefined) ?? "#000000";
   let sz = 0;
   let color = "";
   let face: Para["f"] = "sans";
@@ -293,12 +294,11 @@ function readPara(sc: Scanner, env: TextEnv, chain: Style[], body: BodyProps, nu
       if (bc !== color) bu.c = bc;
     } else if (runs[0]?.c) bu.c = runs[0].c;
   }
-  if (!(bu && e.bu && e.bu.k === "num")) {
-    nums.count.length = Math.min(nums.count.length, level);
-    nums.type.length = Math.min(nums.type.length, level);
-  } else {
-    nums.count.length = Math.min(nums.count.length, level + 1);
-    nums.type.length = Math.min(nums.type.length, level + 1);
+  // An empty line numbered the way the list is carries it on: it shows no number and does not count. Any other line that is not numbered ends it.
+  if (!(!visible && e.bu?.k === "num" && nums.type[level] === e.bu.type)) {
+    const keep = bu && e.bu && e.bu.k === "num" ? level + 1 : level;
+    nums.count.length = Math.min(nums.count.length, keep);
+    nums.type.length = Math.min(nums.type.length, keep);
   }
   if (bu) para.bu = bu;
   let marL = e.marL;

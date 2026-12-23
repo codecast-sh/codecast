@@ -9,7 +9,7 @@ import type { ImageUses } from "./imageUses";
 import { DECK_MAX_LAYER_SHAPES, DECK_MAX_LAYER_UNITS } from "./limits";
 import type { Fill, Shape } from "./model";
 import type { PhMap } from "./placeholders";
-import { ShapeReader, type ReadEnv } from "./shapes";
+import { ShapeReader, type Again, type ReadEnv } from "./shapes";
 import type { Spend } from "./spend";
 import { newStyle, readListStyle, type Style } from "./textStyle";
 import type { Theme } from "./theme";
@@ -26,8 +26,8 @@ export function readClrMap(xml: string, base: Record<string, string>): Record<st
   return map;
 }
 
-export type Master = { theme: Theme; map: Record<string, string>; styles: { title: Style; body: Style; other: Style }; phs: PhMap; layer: number; bg?: Fill };
-export type Layout = { phs: PhMap; layer: number; bg?: Fill; showMaster: boolean; map: Record<string, string> };
+export type Master = { theme: Theme; map: Record<string, string>; styles: { title: Style; body: Style; other: Style }; phs: PhMap; layer: number; bg?: Fill; bgAgain?: Again };
+export type Layout = { phs: PhMap; layer: number; bg?: Fill; bgAgain?: Again; showMaster: boolean; map: Record<string, string> };
 
 /** What reading a layout or master needs from the deck around it. */
 export type LayerCtx = { spend: Spend; uses: ImageUses; defStyle: Style; layers: Shape[][]; title: { plain: string } };
@@ -39,14 +39,16 @@ function envFor(c: LayerCtx, theme: Theme, map: Record<string, string>, rels: Ma
 }
 
 /** What a `p:cSld` holds, filled as it is read so that a read cut short keeps every shape it finished. */
-export type CSld = { shapes: Shape[]; bg?: Fill };
+export type CSld = { shapes: Shape[]; bg?: Fill; bgAgain?: Again };
 
 /** Reads the shapes, placeholders and background of the `p:cSld` the scanner has just opened into `into`. */
 export function readCSld(sc: Scanner, env: ReadEnv, into: CSld): void {
   const reader = new ShapeReader(env);
   eachChild(sc, (name) => {
     if (name === "p:bg") {
-      into.bg = reader.background(sc);
+      const { fill, again } = reader.background(sc);
+      into.bg = fill;
+      into.bgAgain = again;
       return Walk.Done;
     }
     if (name === "p:spTree") {
@@ -96,7 +98,7 @@ export function readMaster(sc: Scanner, xml: string, c: LayerCtx, theme: Theme, 
       }
     }),
   );
-  return { theme, map, styles, phs: env.collect!, layer: keep(c, cs.shapes), bg: cs.bg };
+  return { theme, map, styles, phs: env.collect!, layer: keep(c, cs.shapes), bg: cs.bg, bgAgain: cs.bgAgain };
 }
 
 export function readLayout(sc: Scanner, xml: string, c: LayerCtx, master: Master, rels: Map<string, Rel>, part: string): Layout {
@@ -114,7 +116,7 @@ export function readLayout(sc: Scanner, xml: string, c: LayerCtx, master: Master
       }
     }),
   );
-  return { phs: env.collect!, layer: keep(c, cs.shapes), bg: cs.bg, showMaster: show !== "0" && show !== "false", map };
+  return { phs: env.collect!, layer: keep(c, cs.shapes), bg: cs.bg, bgAgain: cs.bgAgain, showMaster: show !== "0" && show !== "false", map };
 }
 
 /** The relationship of a type of a part, as a path in the zip. */
