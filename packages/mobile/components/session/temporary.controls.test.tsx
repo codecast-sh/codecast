@@ -42,7 +42,7 @@ let LOCALE = 'en';
 mock.module('sonner', () => ({ toast: { error: () => { throw new Error('the phone mounts no toaster, so a failure must not go to one'); } } }));
 mock.module('@codecast/web/hooks/useI18n', () => ({ useI18n: () => ({ locale: LOCALE, t: (m: string, v?: Record<string, unknown>) => translate(LOCALE as 'en', m, v as never) }) }));
 mock.module('@codecast/web/hooks/useCoarseNow', () => ({ useCoarseNow: () => NOW }));
-mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false, asyncAction: (f: unknown) => f, sync: (f: unknown) => f }));
+mock.module('@codecast/web/store/mutativeMiddleware', () => ({ isParkedDispatchError: () => false, isRefusedDispatchError: () => true, asyncAction: (f: unknown) => f, sync: (f: unknown) => f }));
 mock.module('@codecast/web/lib/errorCause', () => ({ serverErrorText: (e: unknown) => (e instanceof Error ? e.message : String(e)) }));
 mock.module('@codecast/web/lib/entityLinks', () => ({ isConvexId: (id: string) => id.length === 32 }));
 mock.module('@codecast/web/lib/sessionStatus', () => ({ sessionStatusOf: () => 'idle' }));
