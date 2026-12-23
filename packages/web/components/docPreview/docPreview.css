@@ -20,7 +20,10 @@ h5.dp-h, h6.dp-h { color: var(--sol-text-muted); }
 .dp-u.dp-s { text-decoration: underline line-through; }
 .doc-preview a { color: var(--sol-link); text-decoration: underline; text-underline-offset: 2px; }
 .doc-preview-page sup, .doc-preview-page sub { line-height: 0; }
-.dp-fn { font-size: 0.75em; vertical-align: super; line-height: 0; color: var(--sol-link); font-weight: 600; padding: 0 1px; }
+.dp-fn { font-size: 0.75em; vertical-align: super; line-height: 0; font-weight: 600; padding: 0 1px; }
+.dp-fn a, .dp-marker a { color: var(--sol-link); text-decoration: none; }
+.dp-fn a:hover, .dp-marker a:hover { text-decoration: underline; }
+.dp-notes li:target, .dp-notes li:focus { outline: none; }
 .dp-list { margin: 0 0 0.75em; padding: 0; list-style: none; }
 .dp-list .dp-list { margin: 0.2em 0 0; }
 .dp-item { display: flex; gap: 0.55em; align-items: baseline; margin: 0.2em 0; }
@@ -49,7 +52,6 @@ div.dp-ph { display: block; margin: 0 0 0.75em; padding: 6px 10px; }
 .dp-notes ol { margin: 0; padding: 0; list-style: none; }
 .dp-notes li { display: flex; gap: 0.55em; margin: 0.4em 0; }
 .dp-notes .dp-p { margin: 0 0 0.3em; }
-.dp-rest { min-height: 1px; }
 @media (max-width: 480px) {
   .doc-preview { font-size: 14px; }
   h1.dp-h { font-size: 1.5em; }

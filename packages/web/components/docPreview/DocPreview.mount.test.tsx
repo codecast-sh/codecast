@@ -8,7 +8,7 @@ import { closeDomWindow } from "../../test-helpers/domGlobals";
 import type { PreviewFailure } from "../filePreview/failure";
 import type { DocPreviewData } from "./model";
 import { parseDocPreview } from "./parse";
-import { docxOf, linkRel, p, pp, r } from "./__tests__/docxFixture";
+import { docxOf, imageRel, linkRel, p, picture, pngOf, pp, r, tbl, tc, tr } from "./__tests__/docxFixture";
 import { richDocx } from "./__tests__/sampleDoc";
 
 let React: typeof import("react");
@@ -100,7 +100,9 @@ test("a link opens in a new tab without telling the page it came from, and carri
   expect(link.getAttribute("href")).toBe("https://example.com/dashboard");
   expect(link.getAttribute("target")).toBe("_blank");
   expect(link.getAttribute("rel")).toBe("noopener noreferrer nofollow");
-  expect(drawn().querySelectorAll("a").length).toBe(1);
+  // The one address in the document; the note mark is a link too, to the note, and goes nowhere else.
+  expect(drawn().querySelectorAll("a[target]").length).toBe(1);
+  expect([...drawn().querySelectorAll("a:not([target])")].every((a) => a.getAttribute("href")!.includes("-note-") || a.getAttribute("href")!.includes("-ref-"))).toBe(true);
 });
 
 test("text is text: markup in a document is shown as the words it is, and nothing runs", async () => {
@@ -156,9 +158,22 @@ test("an image is never wider than the card, and keeps its own proportions befor
   expect(img.getAttribute("width")).toBe("400");
 });
 
-test("the page and each table take the keyboard, so they scroll without a mouse", async () => {
+/** jsdom lays nothing out: a frame is made to say it overflows, or not. */
+function withWidths(scrollWidth: number, clientWidth: number, run: () => void) {
+  const proto = dom.window.HTMLElement.prototype as any;
+  Object.defineProperty(proto, "scrollWidth", { configurable: true, get() { return this.classList.contains("dp-table") ? scrollWidth : 0; } });
+  Object.defineProperty(proto, "clientWidth", { configurable: true, get() { return this.classList.contains("dp-table") ? clientWidth : 0; } });
+  try {
+    run();
+  } finally {
+    delete proto.scrollWidth;
+    delete proto.clientWidth;
+  }
+}
+
+test("the page takes the keyboard, and so does a table that is wider than its frame", async () => {
   await rich();
-  mount(card());
+  withWidths(500, 100, () => mount(card()));
   await settle();
   const scroll = drawn().querySelector(".doc-preview-scroll")!;
   expect(scroll.getAttribute("tabindex")).toBe("0");
@@ -166,7 +181,83 @@ test("the page and each table take the keyboard, so they scroll without a mouse"
   expect(scroll.getAttribute("aria-label")).toBe("Document");
   const frame = drawn().querySelector(".dp-table")!;
   expect(frame.getAttribute("tabindex")).toBe("0");
+  expect(frame.getAttribute("role")).toBe("region");
   expect(frame.getAttribute("aria-label")).toBe("Table");
+});
+
+test("a table that fits its frame is no stop on the way, and a table in a cell never is", async () => {
+  await rich();
+  withWidths(100, 100, () => mount(card()));
+  await settle();
+  expect(drawn().querySelector(".dp-table")!.hasAttribute("tabindex")).toBe(false);
+  expect(drawn().querySelector(".dp-table")!.hasAttribute("role")).toBe(false);
+  data = await parseDocPreview(docxOf(tbl(tr(tc(tbl(tr(tc(p(r("inner")))))))), {}), "a.docx");
+  withWidths(500, 100, () => mount(card()));
+  await settle();
+  const frames = [...drawn().querySelectorAll(".dp-table")];
+  expect(frames).toHaveLength(2);
+  expect(frames.map((f) => f.hasAttribute("tabindex"))).toEqual([true, false]);
+});
+
+test("a note mark takes the reader to its note and the note's number takes them back, by ids that are the preview's own", async () => {
+  await rich();
+  mount(card());
+  await settle();
+  const mark = drawn().querySelector("sup.dp-fn a") as HTMLAnchorElement;
+  const note = drawn().querySelector(".dp-notes li")!;
+  expect(mark.getAttribute("href")).toBe(`#${note.id}`);
+  const back = note.querySelector(".dp-marker a") as HTMLAnchorElement;
+  expect(back.getAttribute("href")).toBe(`#${mark.parentElement!.id}`);
+  expect(back.getAttribute("aria-label")).toBe("Back to note 1 in the text");
+  // A press moves the focus and never the address of the page.
+  const before = window.location.href;
+  act(() => void mark.click());
+  expect(window.location.href).toBe(before);
+  expect(document.activeElement).toBe(note);
+  const ids = [...drawn().querySelectorAll("[id]")].map((e) => e.id);
+  expect(new Set(ids).size).toBe(ids.length);
+  // A second preview of the same document draws ids of its own.
+  const other = document.createElement("div");
+  document.body.append(other);
+  const second = createRoot(other);
+  act(() => second.render(card()));
+  await settle();
+  const all = [...document.querySelectorAll("[id]")].map((e) => e.id).filter((id) => id.includes("-note-") || id.includes("-ref-"));
+  expect(new Set(all).size).toBe(all.length);
+  act(() => second.unmount());
+});
+
+test("an image used in many places is one object URL, and all of them go when the card does", async () => {
+  const bytes = new Uint8Array(1024);
+  bytes.set(pngOf(4, 4));
+  const uses = 50;
+  data = await parseDocPreview(docxOf(Array.from({ length: uses }, () => p(picture("a"))).join(""), { rels: imageRel("a", "media/a.png"), parts: { "word/media/a.png": bytes } }), "a.docx");
+  mount(card());
+  await settle();
+  const imgs = [...drawn().querySelectorAll("img")];
+  expect(imgs).toHaveLength(uses);
+  expect(made).toHaveLength(1);
+  expect(new Set(imgs.map((i) => i.getAttribute("src"))).size).toBe(1);
+  act(() => root!.unmount());
+  root = null;
+  expect(revoked).toEqual(made);
+});
+
+test("a long table and a long list are drawn a piece at a time, and all of them in the end", async () => {
+  const rows = 3_000;
+  data = await parseDocPreview(docxOf(tbl(...Array.from({ length: rows }, (_, i) => tr(tc(p(r(`row ${i}`))), tc(p(r("x"))))))), "a.docx");
+  mount(card());
+  expect(drawn().querySelectorAll("tr").length).toBeLessThan(rows / 2);
+  await settle();
+  expect(drawn().querySelectorAll("tr").length).toBe(rows);
+  const numbering = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+  const item = (i: number) => pp('<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>', r(`item ${i}`));
+  data = await parseDocPreview(docxOf(Array.from({ length: rows }, (_, i) => item(i)).join(""), { numbering }), "a.docx");
+  mount(card());
+  expect(drawn().querySelectorAll("li").length).toBeLessThan(rows / 2);
+  await settle();
+  expect(drawn().querySelectorAll("li").length).toBe(rows);
+  expect(drawn().querySelectorAll("li")[rows - 1].textContent).toBe(`${rows}.item ${rows - 1}`);
 });
 
 test("a list is a list to a screen reader: a bullet is decoration and a number is read", async () => {
