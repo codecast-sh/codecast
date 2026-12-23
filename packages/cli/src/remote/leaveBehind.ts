@@ -91,7 +91,8 @@ export function leftBehindInRepo(root: string, names = leaveBehindNames()): stri
   const carried = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...specs)[0]
     ?? git("ls-tree", "-r", "-z", "--full-tree", "--name-only", "HEAD").find((f) => isLeftBehind(root, f, names));
   if (carried) throw refuse(`git carries ${carried} with the checkout (it is tracked or not ignored), and that file must stay on this machine`);
-  const commit = git("log", "-1", "-z", "--format=%h", ...SENT_REFS, "--full-history", "-m", "--diff-filter=ACMRT", "--not", "--remotes", "--", ...specs)[0]?.trim();
+  // The person's own log settings can hide a root commit or a merge, or add lines: every one that could is fixed here.
+  const commit = git("-c", "log.showRoot=true", "-c", "log.follow=false", "-c", "log.showSignature=false", "log", "-1", "-z", "--format=%h", ...SENT_REFS, "--full-history", "--diff-merges=separate", "--diff-filter=ACMRT", "--not", "--remotes", "--", ...specs)[0]?.trim();
   if (commit) throw refuse(`commit ${commit} in ${root} holds a file that must stay on this machine, and no remote has that commit yet`);
   const real = fs.realpathSync(root);
   return names.filter((n) => existsUnlinked(real, n)).map((n) => path.join(real, n));

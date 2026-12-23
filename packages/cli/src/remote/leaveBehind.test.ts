@@ -8,7 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { LEFT_BEHIND_BY_DEFAULT, leaveBehindNames, leftBehindInFolder, leftBehindInRepo } from "./leaveBehind.js";
-import { pushPath, type RemoteHost } from "./session-move.js";
+import { pullPath, pushPath, type RemoteHost } from "./session-move.js";
 
 setDefaultTimeout(60_000);
 
@@ -185,6 +185,29 @@ describe("a session's move", () => {
     expect(move(repo).result).not.toBeNull();
   });
 
+  test("the person's git log settings do not hide an unpushed commit: a root commit, or a merge that added the file", () => {
+    fs.appendFileSync(process.env.GIT_CONFIG_GLOBAL!, "[log]\n\tshowRoot = false\n\tdiffMerges = off\n\tfollow = true\n");
+    const root = checkout();
+    git(root, "checkout", "-q", "--orphan", "other");
+    write(root, CONVEX, "ADMINKEY\n");
+    git(root, "add", "-f", CONVEX);
+    git(root, "commit", "-qm", "root");
+    git(root, "checkout", "-q", "-f", "main");
+    expect(() => leftBehindInRepo(root)).toThrow("no remote has that commit yet");
+
+    git(root, "branch", "-qD", "other");
+    expect(leftBehindInRepo(root)).toEqual([]);
+    git(root, "checkout", "-qb", "side");
+    git(root, "commit", "-q", "--allow-empty", "-m", "side");
+    git(root, "checkout", "-qb", "merged", "main");
+    git(root, "merge", "-q", "--no-ff", "--no-commit", "side");
+    write(root, CONVEX, "ADMINKEY\n");
+    git(root, "add", "-f", CONVEX);
+    git(root, "commit", "-qm", "merge");
+    git(root, "checkout", "-q", "main");
+    expect(() => leftBehindInRepo(root)).toThrow("no remote has that commit yet");
+  });
+
   test("a hidden codecast snapshot or a stash that holds a named file does not cross", () => {
     const repo = checkout();
     write(repo, CONVEX, "ADMINKEY\n");
@@ -261,6 +284,24 @@ describe("a brought path", () => {
     expect((await pushPath(host, path.join(plain, "packages/convex"))).left).toEqual([path.join(plain, CONVEX)]);
     expect(onHost("other/packages/convex/a.ts")).toBe(true);
     expect(hostFilesHolding("ADMINKEY")).toEqual([]);
+  });
+
+  test("a folder coming home keeps the file it left, even when the host wrote a newer one and the config stopped naming it", async () => {
+    config(JSON.stringify({ move_leave_behind: "keys/admin" }));
+    const folder = path.join(home, "stuff");
+    write(folder, "notes.txt", "notes\n");
+    write(folder, "keys/admin", "MINE\n");
+    const brought = await pushPath(host, folder);
+    expect(brought.left).toEqual([path.join(folder, "keys/admin")]);
+    config("{}");
+    const later = new Date(Date.now() + 60_000);
+    for (const [rel, text] of [["keys/admin", "HOST\n"], ["notes.txt", "edited there\n"]] as const) {
+      write(path.join(hostHome, "stuff"), rel, text);
+      fs.utimesSync(path.join(hostHome, "stuff", rel), later, later);
+    }
+    expect(await pullPath(host, brought)).toBeNull();
+    expect(fs.readFileSync(path.join(folder, "keys/admin"), "utf-8")).toBe("MINE\n");
+    expect(fs.readFileSync(path.join(folder, "notes.txt"), "utf-8")).toBe("edited there\n");
   });
 
   test("a refusal is reported and copies nothing", async () => {
