@@ -39,6 +39,7 @@ import { MAX_PUSH_RETRIES, retryDelay } from "../pushRetry";
 import { diffAgainstTask, dropUnmoved, wasSent, type NormalizedComment, type NormalizedIssue } from "../issueMapping";
 import type { Noted } from "../../issuePush";
 import { patchExternal } from "../issueDigests";
+import { saidDescription } from "../issueRestricted";
 import { adfLoss } from "./adfLoss";
 import { adfToMarkdown } from "./adfToMarkdown";
 import * as api from "./jiraApi";
@@ -213,6 +214,8 @@ export const jiraAdapter: IssueProviderAdapter = {
     if (!note) return;
     let rest = note;
     if (applied.description !== undefined) rest = rest.replace(LOSS_NOTE, "");
+    // The note of a description that was not sent stays for the first read that follows (it replaces a text a person typed). A read that replaces a description Jira said is a change made after the refusal.
+    if (applied.description !== undefined && saidDescription(task.external, task.description)) rest = rest.replace(MOVED_DESCRIPTION_NOTE, "");
     if (applied.title !== undefined) rest = rest.replace(MOVED_TITLE_NOTE, "");
     rest = rest.trim();
     if (rest === note.trim()) return;
@@ -433,7 +436,11 @@ export const jiraAdapter: IssueProviderAdapter = {
     assertInProject(conn, head, ext);
     // The same look a push of fields takes: a level the task has not read yet takes the comment out too.
     if (isRestrictedIssue(head?.fields)) return { restricted_at: jiraTime(head?.fields?.updated, Date.now()) };
-    const created = await api.createComment(conn, id, markdownToAdf(text));
+    // A post that ends in a timeout, a 5xx or a lost connection may have landed: the error says so, and the comment Jira then delivers is ours (`answer_lost`). A refusal (a 4xx) wrote nothing.
+    const created = await api.createComment(conn, id, markdownToAdf(text)).catch((error) => {
+      const status = error instanceof api.JiraApiError ? error.status : undefined;
+      throw status === undefined || status >= 500 || status === 408 ? Object.assign(error instanceof Error ? error : new Error(String(error)), { answerLost: true }) : error;
+    });
     if (!created?.id) return null;
     const base = browseBase(conn.endpoint?.base_url);
     return { id: scopedId(siteOf(conn), created.id), ...(base ? { url: `${base}/browse/${encodeURIComponent(ext.identifier)}?focusedCommentId=${encodeURIComponent(String(created.id))}` } : {}) };

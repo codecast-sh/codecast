@@ -13,13 +13,22 @@ export const tracked = <T extends World>(t: T): T => {
   return t;
 };
 
-/** Let every job that is due start, and wait until none is running. Jobs a job schedules for now are waited for too. */
+/** The five digests of a Jira task live in a table of their own: a task row (which every teammate reads) never holds one, at any moment a test looks. */
+const DIGESTS = ["from_jira", "wrote_ever", "sent", "seen", "pushed_over"];
+async function noDigestsOnRows(): Promise<void> {
+  for (const t of open) {
+    const rows: any[] = await t.run(async (ctx: any) => await ctx.db.query("tasks").collect());
+    for (const row of rows) for (const k of DIGESTS) if (row.external?.provider === "jira" && k in row.external) throw new Error(`the task ${row._id} holds ${k} on its row (the digests are in issue_sync_digests)`);
+  }
+}
+
+/** Let every job that is due start, and wait until none is running. Jobs a job schedules for now are waited for too. Then no task row may hold a digest: every test of the Jira sync is checked so, at every settle. */
 export async function settle(): Promise<void> {
   for (let round = 0; round < 4; round++) {
     await new Promise<void>((done) => setTimeout(done, 0));
     await Promise.all([...open].map((t) => t.finishInProgressScheduledFunctions()));
   }
-  open.clear();
+  try { await noDigestsOnRows(); } finally { open.clear(); }
 }
 
 /** Run `fn` with convex-test's scheduler timers held: what it schedules stays pending (readable, and runnable by hand) and never runs. */

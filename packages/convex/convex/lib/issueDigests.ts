@@ -24,7 +24,7 @@ export function splitDigests(ext: any): [any, Record<string, any> | null] {
 
 /**
  * `ctx.db.patch` for a Jira task whose `external` is whole and carries its digests (read with `withDigests`): they go to the task's row and never to the task, and a digest the
- * object does not carry is taken out of the row. Every write of an `external` that carries digests goes through here; one that does not (a lease, a held field) is a plain patch.
+ * object does not carry is taken out of the row. Every write of an `external` that carries digests goes through here or `patchExternal`.
  */
 export async function patchWithDigests(ctx: any, task_id: Id<"tasks">, fields: Record<string, any>): Promise<void> {
   const [plain, digests] = splitDigests(fields.external);

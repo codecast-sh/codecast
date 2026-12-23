@@ -48,8 +48,11 @@ export async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: Norm
     .withIndex("by_task_created", (q: any) =>
       q.eq("task_id", taskId).gte("created_at", Date.now() - COMMENT_LINK_WINDOW_MS))
     .collect();
-  // A comment of ours marked "not sent" counts too: its answer may have been lost after the provider took it, and it comes back here as the provider's own.
-  const twin = recent.find((c: any) => (!c.external || (c.external.ours && c.external.not_sent && c.external.provider === comment.provider)) && same(c.text, comment.body));
+  // An unmarked comment of ours with these words is looked for first (its own post is still to be stamped). A comment marked "not sent" counts only when its answer was really lost (`answer_lost`: the post may
+  // have landed), and then by the time the provider says the comment was made, within the window of ours, so that a delivery that comes at the next reconcile finds it too and a refused one never does.
+  const twin = recent.find((c: any) => !c.external && same(c.text, comment.body))
+    ?? (await ctx.db.query("task_comments").withIndex("by_task_created", (q: any) => q.eq("task_id", taskId).gte("created_at", comment.created_at - COMMENT_LINK_WINDOW_MS).lte("created_at", comment.created_at + COMMENT_LINK_WINDOW_MS)).collect())
+      .find((c: any) => c.external?.not_sent && c.external.answer_lost && c.external.provider === comment.provider && same(c.text, comment.body));
   const external = {
     provider: comment.provider,
     id: comment.id,

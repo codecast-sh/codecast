@@ -4,6 +4,7 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { parseStoredList, storeList } from "@codecast/shared/tasks";
+import { overtaken, type NormalizedIssue } from "./issueMapping";
 import { canonicalDescription, canonicalLabel, canonicalLabels, canonicalTitle, digestsOfSeen, labelsSeen, textHash } from "./issueProviders/jiraMapping";
 import { internal } from "../_generated/api";
 import { patchWithDigests, withDigests } from "./issueDigests";
@@ -48,11 +49,14 @@ export const wroteAfter = (ext: any, own: Partial<Record<Content, string[]>>): R
   }
   return out;
 };
-/** The unconfirmed fields (edited here, not yet accepted) that a read of Jira shows with our value now: Jira has them, so they are unconfirmed no more. A field in flight or held is the push's to settle. */
-export const shownAsOurs = (task: any, issue: { provider: string; seen?: Record<string, string> }, inFlight: ReadonlySet<string>): string[] => {
+/**
+ * The unconfirmed fields (edited here, not yet accepted) that a read of Jira shows with our value now: Jira has them, so they are unconfirmed no more. A field in flight or held is the push's to settle,
+ * and a read older than our write of the field, or fetched before a push ended, says nothing about it (`readAfter` judges a read the same way).
+ */
+export const shownAsOurs = (task: any, issue: NormalizedIssue, inFlight: ReadonlySet<string>): string[] => {
   if (issue.provider !== "jira" || !issue.seen) return [];
   const ours: Record<string, string> = { title: textHash(canonicalTitle(task.title ?? "")), description: textHash(canonicalDescription(task.description ?? "")), labels: labelsSeen(canonicalLabels(task.labels)) };
-  return (task.external?.unconfirmed ?? []).filter((f: string) => ours[f] !== undefined && !inFlight.has(f) && issue.seen![f] === ours[f]);
+  return (task.external?.unconfirmed ?? []).filter((f: string) => ours[f] !== undefined && !inFlight.has(f) && issue.seen![f] === ours[f] && issue.remote_updated_at >= (task.external.field_ts?.[f] ?? 0) && !overtaken(task.external, issue, f));
 };
 const textDigest = (value: unknown): string => textHash(typeof value === "string" ? value : "");
 const labelList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((l): l is string => typeof l === "string") : []);
@@ -245,6 +249,8 @@ const SWEEP_RECIPIENTS = 10;
 
 /** Digests of the titles and of the labels a read ever wrote into the task, kept past the restriction to clean copies with. */
 const titlesOf = (ext: any): Set<string> => new Set([...(ext?.from_jira?.title !== undefined ? [ext.from_jira.title] : []), ...digestsOfSeen(ext?.from_jira?.titles_ever)]);
+/** Whether `text` is a description Jira ever said (a read put it on the task, or it was on the task when a level came). */
+export const saidDescription = (ext: any, text: string | undefined): boolean => descriptionsOf(ext).has(textHash(text ?? ""));
 const descriptionsOf = (ext: any): Set<string> => new Set([...(ext?.from_jira?.description !== undefined ? [ext.from_jira.description] : []), ...digestsOfSeen(ext?.from_jira?.descriptions_ever)]);
 /** Whether `text` is a title or a description that a read ever put on the task (or the field went past the bound, and nothing can be told from Jira's). */
 const isEver = (ext: any, field: "title" | "description", text: unknown): boolean => {

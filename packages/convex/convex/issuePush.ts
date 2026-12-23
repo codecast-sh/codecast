@@ -11,7 +11,7 @@ import { MAX_PUSH_RETRIES, pendingFields, retryDelay } from "./lib/pushRetry";
 import { patchExternal, patchWithDigests, withDigests } from "./lib/issueDigests";
 import { commentMayGo, levelIsNews, redactRestricted, sweepRestricted, wroteAfter } from "./lib/issueRestricted";
 
-export { noteAfter, pushStateOf, pushesInOrder, unconfirmedAfter } from "./lib/pushLease";
+export { noteAfter, pushStateOf, pushesInOrder, holdsOf, unconfirmedAfter } from "./lib/pushLease";
 
 const refs = () => (internal as any).issuePush;
 
@@ -48,13 +48,13 @@ export const levelFound = internalMutation({
 
 const NOT_SENT = { external: { provider: "jira" as const, ours: true, not_sent: true } };
 
-/** A Jira comment that is not sent and will not be tried again (its push found the task restricted, filed elsewhere or taken out by a level since, or failed with no retry left): it stays here, and carries the mark `schedulePushComment` writes (S14). */
+/** A Jira comment that is not sent and will not be tried again (`answer_lost` too when its post may have landed: a timeout, a 5xx, a lost connection, and then Jira's delivery of it is this comment; its push found the task restricted, filed elsewhere or taken out by a level since, or failed with no retry left): it stays here, and carries the mark `schedulePushComment` writes (S14). */
 export const markNotSent = internalMutation({
-  args: { comment_id: v.id("task_comments"), level_n: v.optional(v.number()), failed: v.optional(v.boolean()) },
+  args: { comment_id: v.id("task_comments"), level_n: v.optional(v.number()), failed: v.optional(v.boolean()), answer_lost: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<void> => {
     const comment = await ctx.db.get(args.comment_id);
     const task = comment && !comment.external ? await ctx.db.get(comment.task_id) : null;
-    if (task?.external?.provider === "jira" && (args.failed || (args.level_n ?? 0) !== (task.external.level_n ?? 0) || !(await commentMayGo(ctx, task)))) await ctx.db.patch(args.comment_id, NOT_SENT);
+    if (task?.external?.provider === "jira" && (args.failed || (args.level_n ?? 0) !== (task.external.level_n ?? 0) || !(await commentMayGo(ctx, task)))) await ctx.db.patch(args.comment_id, args.failed && args.answer_lost ? { external: { ...NOT_SENT.external, answer_lost: true } } : NOT_SENT);
   },
 });
 
@@ -86,14 +86,15 @@ export type Noted = { lost?: boolean; sent: Record<string, string>; wrote: Recor
  * What a push is about to write, recorded BEFORE the write (the title, the description and the labels it adds, by digest): a write whose answer never comes (a 502, a dropped
  * connection, an action that died after it) is known for ours when Jira shows it, and the text is ours for a later level (`wrote_ever`, only when Jira did not say it first).
  * A write Jira never took leaves its digest behind: only a text a person typed here, which is on the task and in its history anyway.
- * The lease is looked at here, in the step right before the write: a push that no longer holds it (another took it over, or it expired) goes no further and records nothing, so an older
- * push cannot overwrite a newer one. A request already on its way cannot be recalled: this shuts the push that has not sent it yet.
+ * The lease and the level are looked at here, in the step right before the write: a push that no longer holds the lease (another took it over, or it expired) or whose task a level took out goes no
+ * further and records nothing, so an older push cannot overwrite a newer one. A request already on its way cannot be recalled: this shuts the push that has not sent it yet.
  */
 export const noteSent = internalMutation({
   args: { task_id: v.id("tasks"), texts: v.record(v.string(), v.array(v.string())), lease: v.optional(v.number()) },
   handler: async (ctx, args): Promise<Noted> => {
     const task = await withDigests(ctx, await ctx.db.get(args.task_id));
-    if (!task?.external || task.external.restricted) return { sent: {}, wrote: {} };
+    // A task that a level took out since the push began (or one deleted) is not written to either: the push stops here and nothing is queued under a level. Nothing is noted, so no word of ours is taken for Jira's.
+    if (!task?.external || task.external.restricted) return { lost: true, sent: {}, wrote: {} };
     if (args.lease !== undefined && task.external.push_lease !== args.lease) return { lost: true, sent: {}, wrote: {} };
     const kept: Record<string, string[]> = { ...task.external.sent };
     const sent: Record<string, string> = {};

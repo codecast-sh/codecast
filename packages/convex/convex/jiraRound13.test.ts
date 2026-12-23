@@ -25,7 +25,7 @@ test("a comment whose answer was lost comes back from Jira as the same comment, 
   const { w, a, row } = await held(); tick(); jira(J);
   answerWith(504, isComment);
   await w.t.withIdentity({ subject: `${a.user}|s` }).mutation(api.tasks.webAddComment, { short_id: (await row()).short_id, text: "Hello" }); await settle();
-  expect((await w.comments()).find((c: any) => c.text === "Hello")?.external).toEqual({ provider: "jira", ours: true, not_sent: true });
+  expect((await w.comments()).find((c: any) => c.text === "Hello")?.external).toEqual({ provider: "jira", ours: true, not_sent: true, answer_lost: true });
   tick(5000); await w.apply(a.source, open(), theirs("Hello"));
   const all = (await w.comments()).filter((c: any) => c.text === "Hello");
   expect(all.length).toBe(1);
@@ -184,4 +184,12 @@ test("a push of another field that fails says its own error and keeps the note o
   const note = (await row()).external.last_error as string;
   expect(note).toContain("its description changed in Jira");
   expect(note.replace(/\S+: its description changed in Jira[\s\S]*?edit it in Jira ?/, "").trim().length).toBeGreaterThan(0);
+});
+
+test("the note of a description that was not sent goes with a read that brings a change made after the refusal", async () => {
+  const { w, a, row, j } = await refusedDescription();
+  expect((await row()).external.last_error).toContain("its description changed in Jira");
+  tick(15 * 60_000); j.f.description = adf("Jira newer desc"); j.f.updated = jt(Date.now()); await deliver(w, a); await settle();
+  expect((await row()).description).toBe("Jira newer desc");
+  expect((await row()).external.last_error).toBeUndefined();
 });

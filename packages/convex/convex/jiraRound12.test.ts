@@ -258,5 +258,6 @@ test("a Jira comment that fails with no retry carries the mark, and one of anoth
   const { w, a, row } = await held(); tick(); jira(J); const inner = globalThis.fetch;
   globalThis.fetch = (async (i: any, init: any) => init?.method === "POST" && String(i).endsWith("/comment") ? new Response("{}", { status: 503 }) : inner(i, init)) as any;
   await w.t.withIdentity({ subject: `${a.user}|s` }).mutation(api.tasks.webAddComment, { short_id: (await row()).short_id, text: "Hello" }); await settle();
-  expect((await w.comments()).find((c: any) => c.text === "Hello")?.external).toEqual({ provider: "jira", ours: true, not_sent: true });
+  // A 503 may have landed (a 5xx): the mark says so, and Jira's delivery of the same words is this comment.
+  expect((await w.comments()).find((c: any) => c.text === "Hello")?.external).toEqual({ provider: "jira", ours: true, not_sent: true, answer_lost: true });
 });

@@ -27,7 +27,7 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
-import { handOff, heldAfter, pushApart, pushInOrder, noteAfter, pushStateOf, pushesInOrder, retryPush, stampLost, unconfirmedAfter, withHeld, withPending } from "./issuePush";
+import { handOff, heldAfter, pushApart, pushInOrder, noteAfter, pushStateOf, pushesInOrder, retryPush, holdsOf, stampLost, unconfirmedAfter, withHeld, withPending } from "./issuePush";
 import { beginPush, pushingFields } from "./lib/pushLease";
 import { linkedFieldTs, pushedAfterCreate } from "./lib/issueCreate";
 import { patchExternal, patchWithDigests, saveDigests, splitDigests, withDigests } from "./lib/issueDigests";
@@ -781,7 +781,7 @@ export const taskPushContext = internalQuery({
       labels: task.labels ?? [],
       // Cleared here means cleared there: the push unassigns the issue. An
       // agent seat is not a provider user, so it is neither pushed nor a clear.
-      assignee_cleared: !task.assignee,
+      assignee_cleared: !task.assignee, assignee: task.assignee,
       assignee_emails,
       assignee_login,
       user_id: task.user_id,
@@ -854,7 +854,7 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
   }
   const heldIn = new Set<string>(ext.held_fields ?? []);
   if (!apart) args = withHeld(ext, args);
-  const built = { marks: ext.read_n ?? {}, lease, fields: args.fields, began: Date.now(), level_n };
+  const built = { marks: ext.read_n ?? {}, lease, fields: args.fields, began: Date.now(), level_n, sent: holdsOf(info) };
   let conn: ProviderConn | null = null;
   try {
     conn = await connectionFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
@@ -908,7 +908,7 @@ export const stampPushed = internalMutation({
     /** What the push wrote, in the provider's own form (a provider with no update time), so its echo reads as unchanged. */
     seen: v.optional(v.record(v.string(), v.string())),
     /** What the push began against: the read marks, so `seen` is kept only for a field no read has moved since, and the lease it held and the fields it was writing. */
-    built: v.optional(v.object({ marks: v.record(v.string(), v.number()), lease: v.optional(v.number()), fields: v.optional(v.array(v.string())), began: v.optional(v.number()), level_n: v.optional(v.number()) })),
+    built: v.optional(v.object({ marks: v.record(v.string(), v.number()), lease: v.optional(v.number()), fields: v.optional(v.array(v.string())), began: v.optional(v.number()), level_n: v.optional(v.number()), sent: v.optional(v.record(v.string(), v.string())) })),
     error: v.optional(v.string()),
     /** Labels the provider would not take; recorded in the task's history. */
     refused_labels: v.optional(v.array(v.string())),
@@ -929,7 +929,7 @@ export const stampPushed = internalMutation({
     for (const field of args.fields) if (!args.unsent?.includes(field)) field_ts[field] = wrote;
     const pushed_over = pushedOver(task.external, args, now);
     await patchWithDigests(ctx, args.task_id, {
-      external: { ...task.external, field_ts, ...(pushed_over ? { pushed_over } : {}), ...stampSeen(task.external, args), ...(await heldAfter(ctx, task, args.fields)), ...unconfirmedAfter(task.external, args.fields.filter((f) => !args.unsent?.includes(f) && !task.external.push_queued?.includes(f))), synced_at: now, last_error: noteAfter(adapterFor(task.external.provider), task.external.last_error, args.error, args.fields.filter((f) => !args.unsent?.includes(f))) },
+      external: { ...task.external, field_ts, ...(pushed_over ? { pushed_over } : {}), ...stampSeen(task.external, args), ...(await heldAfter(ctx, task, args.fields)), ...unconfirmedAfter(task.external, args.fields.filter((f) => !args.unsent?.includes(f) && (args.built?.sent?.[f] ?? holdsOf(task)[f]) === holdsOf(task)[f])), synced_at: now, last_error: noteAfter(adapterFor(task.external.provider), task.external.last_error, args.error, args.fields.filter((f) => !args.unsent?.includes(f))) },
     });
     if (args.refused_labels?.length) await history(ctx, args.task_id, "sync_refused", "labels", undefined, args.refused_labels.join(", "));
   },
@@ -999,7 +999,7 @@ export const pushComment = internalAction({
     } catch (error) {
       const message = messageFor(error, conn);
       console.error(`issueSync.pushComment ${args.comment_id}: ${message}`);
-      await ctx.runMutation(internal.issuePush.markNotSent, { comment_id: args.comment_id, failed: true }); // never posted twice, so a failed one is not tried again: it says so
+      await ctx.runMutation(internal.issuePush.markNotSent, { comment_id: args.comment_id, failed: true, answer_lost: (error as { answerLost?: boolean } | null)?.answerLost === true }); // never posted twice, so a failed one is not tried again: it says so
       return { error: message };
     }
   },

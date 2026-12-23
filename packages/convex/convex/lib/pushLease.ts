@@ -8,6 +8,7 @@
 // The pure half: what the task holds while a push runs (`issuePush.ts` runs it).
 
 import { internal } from "../_generated/api";
+import { textHash } from "./issueProviders/jiraMapping";
 
 /** Providers whose pushes take the lease. The rest keep a plain push. */
 const ORDERED_PUSH_PROVIDERS = new Set(["kaneo", "jira"]);
@@ -23,6 +24,9 @@ export const unconfirmedAfter = (ext: any, gone: readonly string[]): { unconfirm
   const left = (ext.unconfirmed ?? []).filter((f: string) => !gone.includes(f));
   return { unconfirmed: left.length ? left : undefined };
 };
+
+/** What a push sends of a task, by field and as a digest: the push keeps it, and its stamp clears a field of `unconfirmed` only when the task still holds what was sent (an edit made while the push ran has not reached its own push yet). */
+export const holdsOf = (t: any): Record<string, string> => ({ title: textHash(t.title ?? ""), description: textHash(t.description ?? ""), labels: textHash([...(t.labels ?? [])].sort().join("\u0000")), status: String(t.status ?? ""), assignee: String(t.assignee ?? "") });
 
 /** The note a push stamps: its own error, then what the adapter keeps of the task's last note when the fields that went through do not replace it (a Jira description that was not sent). */
 export const noteAfter = (adapter: { keptNote?(note: string | undefined, pushed: readonly string[]): string | undefined }, last: string | undefined, error: string | undefined, pushed: readonly string[]): string | undefined => {

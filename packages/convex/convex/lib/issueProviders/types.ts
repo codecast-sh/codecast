@@ -202,9 +202,10 @@ export interface IssueProviderAdapter {
    * After an inbound read changed (or confirmed) a task we hold: `task` is the row as it was before,
    * `applied` what the read wrote. Runs inside the same mutation, so it may only schedule.
    */
+  afterUpdate?(ctx: any, task: any, issue: NormalizedIssue, applied: TaskDiff, resolved?: { assignee?: string }): Promise<void>;
+
   /** The part of the task's last note that a push of `pushed` (the fields that went through) leaves standing: a note a read does not clear and no push of its field has replaced. */
   keptNote?(note: string | undefined, pushed: readonly string[]): string | undefined;
-  afterUpdate?(ctx: any, task: any, issue: NormalizedIssue, applied: TaskDiff, resolved?: { assignee?: string }): Promise<void>;
 
   /**
    * How long to wait before pushing the same fields again after this failure, or null to leave the

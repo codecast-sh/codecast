@@ -45,9 +45,9 @@ export const UNREADABLE_NOTE = "Jira says this issue is not there for this accou
 /** The fields a read asks Jira for, on a search and on one issue. */
 export const JIRA_FIELDS = ["summary", "description", "status", "resolution", "assignee", "labels", "updated", "created", "project", "comment", "security", "issuerestriction"] as const;
 
-/** A summary may hold 255 characters. */
 /** The fields a push to Jira sends: an edit of any other (a priority) is never sent, so it is never to be confirmed. */
 export const JIRA_SENT: readonly string[] = ["title", "description", "labels", "assignee", "status"];
+/** A summary may hold 255 characters. */
 export const MAX_SUMMARY_CHARS = 255;
 
 /* ---------------- Ids belong to a site ---------------- */
