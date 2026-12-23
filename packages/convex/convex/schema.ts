@@ -4936,6 +4936,7 @@ export default defineSchema({
       v.literal("deploy_dropped_work"),
       // A deploy that went out by itself (policy auto) failed, addressed to the person it ran as (deploys.onDeployStatus).
       v.literal("auto_deploy_failed"),
+      v.literal("deploy_behind"), // a target stays behind main past its deadline (deployBehind.ts)
       // Production is still paused and the recipient lifts it (deployPause.remindPauses), in working hours.
       v.literal("production_paused"),
       // The last blocker of a task assigned to the recipient cleared and no

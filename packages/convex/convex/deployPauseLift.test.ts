@@ -31,11 +31,14 @@ describe("lifting production's pause", () => {
     await pushMain(t, ctx, [{ n: 2, files: ["api/b.ts"] }], NOW - 60_000);
     t.commit_ci.push({ _id: "rn_2", workspace: WS, team_id: TEAM, repository: REPO, sha: sha(2), name: "union-ci", kind: "runner", run_kind: "main", status: "completed", conclusion: "success", started_at: NOW - 50_000, updated_at: NOW });
     expect(await autoDeployTargetsCore(ctx)).toEqual([{ target: "production", why: "production is paused" }]);
+    // The reason is kept on the target, where `cast line deploy targets` reads it, and goes once a pass gives none.
+    expect(t.deploy_targets[0].auto_held).toMatchObject({ why: "production is paused" });
 
     checks.length = 0;
     expect(await (lift as any)._handler(ctx, as)).toEqual({ lifted: true, repository: REPO });
     expect(checks).toEqual([{ repository: REPO }]);
     expect(await autoDeployTargetsCore(ctx, REPO)).toEqual([{ target: "production", deploy: expect.any(String) }]);
+    expect(t.deploy_targets[0].auto_held).toBeUndefined();
     expect(t.deploys.find((d) => d.trigger === "schedule")).toMatchObject({ sha: sha(2), status: "requested" });
   });
 });
