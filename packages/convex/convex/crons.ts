@@ -506,6 +506,8 @@ crons.interval(
 // start switch is on (learning-loop.md LL5, caps.line_on on the role that leads
 // it), within its slots. Always registered; a line that is off starts nothing.
 crons.interval("start the line for scoped tasks", { minutes: 2 }, (internal as any).orgLine.sweep, {});
+// Runs left on a machine that is gone (goneMachines.ts): ended, and put back in the line's queue, a few a pass.
+crons.interval("end runs whose machine is gone", { minutes: 10 }, (internal as any).goneMachines.sweep, {});
 
 // The deploy stage's role trigger (deploys.md DP4): a role holding a deploy
 // grant asks for a deploy of its project's waiting fixes, within the grant's
