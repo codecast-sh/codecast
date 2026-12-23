@@ -364,15 +364,22 @@ a branch, task or pull request run the worktree must be on the change's branch,
 and origin's tip is the change's, with the run's own unpushed work replayed onto
 it locally: what the branch here holds over the newest commit under it that
 origin is known to have held, and that origin's tip does not hold now. Origin
-held its tip at the last freeze (`remote_tip`), what the run's own stations
-pushed (`pr.json`'s heads and rebases, `rebase.json`'s chain), what this
+held its tip at the last freeze (`remote_tip`; on a run placed on another
+machine, the tip it fetched to start from), what the run's own stations
+pushed (`pr.json`'s heads and rebases, `rebase.json`'s chain up to the last
+head origin had), what this
 checkout fetched since that freeze (the remote-tracking branch's reflog after
 `change.json`'s `frozen_at`; none without one), and its tip now.
 Nothing origin held is replayed, so a commit a force-push or a rewind took off
 origin stays off, and a commit origin already has is not applied twice. A
 branch here that sits on none of those while origin moved (rebased onto newer
 work) refuses; with none recorded at all, all the branch here adds over its
-common commit with origin is the run's own. A
+common commit with origin is the run's own. In a worktree the run's station
+rebased (`rebase.json`), a tip origin moved to since replaces the rebased copy,
+and the same rule holds: what the worktree holds over the newest commit origin
+ever held, from the rebase up, goes straight on origin's tip. When origin never
+held the rebase, the run's unpushed work under the last freeze goes on first,
+then what was made on top of the rebase (ct-116871). A
 change frozen from a checkout carries the edits on top of each later freeze
 (`frozen_tip`, its files in `carried`, apart from `paths`). The worktree is
 read once more before the reset; a write made while the refreeze ran is carried
