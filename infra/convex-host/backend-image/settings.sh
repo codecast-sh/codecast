@@ -3,7 +3,7 @@
 # watching machine, in the directory that holds switch.sh there:
 #
 #   ssh convex-prod 'sudo bash -s rescue' < settings.sh   codecast is down since the restart: removes them and starts it
-#   ssh convex-prod 'sudo bash -s back' < settings.sh     codecast serves: one more restart, without them
+#   ssh convex-prod 'sudo bash -s back' < settings.sh     one more restart, on the old version, without them
 #   ssh convex-prod 'sudo bash -s names' < settings.sh    reads only: the settings that differ from the running backend
 #
 # `switch.sh check` cannot name a setting that was removed, so `back` proves by itself that nothing else goes with them.
@@ -30,31 +30,47 @@ image = env(["image", "inspect"], subprocess.check_output(["docker", "inspect", 
 print(" ".join(sorted({e.split("=", 1)[0] for e in (want - has) | (has - want - image)})))' "$c" "$SERVICE"
 }
 
+# The version the night began with, by the compose file the last switch saved, as `switch.sh back` finds it.
+saved() { ls "$RUNS"/2*/"$FILE" 2>/dev/null | tail -1; }
+
+# Detached from here on: losing the shell changes nothing. Done only when the old image answers without the settings.
+start_old() {
+  local want c
+  want=$(docker image inspect -f '{{.Id}}' "$(sed -n 's/^ *image: \(.*convex-backend.*\)$/\1/p' "$(saved)")") || stop "the old image is not on this host"
+  AGAIN=1 bash "$TOOL" back || exit 1
+  for _ in $(seq 360); do
+    sleep 1
+    c=$(dc ps -q "$SERVICE" 2>/dev/null) && [ "$c" ] && [ "$(timeout 10 docker inspect -f '{{.Image}}' "$c" 2>/dev/null)" = "$want" ] || continue
+    ! timeout 10 docker inspect -f '{{json .Config.Env}}' "$c" | grep -qE "${BOTH/ /|}" || continue
+    [ "$(curl -s -m 3 -o /dev/null -w '%{http_code}' "$URL/version")" = 200 ] || continue
+    echo "$(date -u +%T) codecast answers, on the old version, without the settings"; exit 0
+  done
+  stop "no answer from the old version without the settings after 6 minutes: STILL DOWN, or STUCK in WATCH.md"
+}
+
+# Works again after it stopped halfway: it goes by what the running backend has, not by what the file still held.
 back() {
-  local plan differ
-  answers || stop "codecast does not answer; this is for rescue"
+  local run differ
   ! systemctl is-active -q convex-switch || stop "a switch is still running"
-  # With the settings still in the file, compose must find nothing to change, of any kind.
-  plan=$(dc up -d --no-deps --pull never --dry-run "$SERVICE" 2>&1) || stop "compose cannot plan a restart"
-  ! grep -qi recreate <<<"$plan" || { differ=$(names); stop "something else changed since the backend started: ${differ:-no environment value, so look at $FILE}"; }
+  run=$(saved) && [ "$run" ] || stop "no switch has run here"
+  run=${run%/*}
+  # The compose file must be one the switch wrote, so that putting the old one back changes the image line alone.
+  cmp -s "$DIR/$FILE" "$run/$FILE" || cmp -s "$DIR/$FILE" "$run/new.yml" || stop "$FILE changed since the switch. Nothing was touched"
   remove || stop "cannot edit $DIR/.env"
   differ=$(names)
   [ "$differ" = "$BOTH" ] || { cat /root/convex-env.with-settings >"$DIR/.env"; stop "expected exactly the two settings to differ, found: ${differ:-none}. The file is as it was"; }
   echo "exactly these differ: $differ"
-  ACCEPT_DRIFT=1 bash "$TOOL" go codecast/convex-backend:before-switch
+  start_old
 }
 
 rescue() {
-  grep -q ' undo: ' "$RUNS/last/log" || stop "the log has no undo line, so the start has not failed yet"
+  ! systemctl is-active -q convex-switch || grep -q ' undo: ' "$RUNS/last/log" || stop "the start has not failed yet: no undo line in the log"
   ! answers || stop "codecast answers"
   remove || stop "cannot edit $DIR/.env"
   systemctl stop convex-switch 2>/dev/null # its undo may be waiting 3 minutes on a start that cannot work
-  bash "$TOOL" back || exit 1
-  for _ in $(seq 180); do
-    answers && { echo "$(date -u +%T) codecast answers, without the settings"; exit 0; }
-    sleep 1
-  done
-  stop "still no answer after 3 minutes: STILL DOWN, or STUCK in WATCH.md"
+  start_old
 }
 
+# An older switch.sh ignores AGAIN and would leave the settings on.
+[ "${1:-}" = names ] || grep -q 'AGAIN' "$TOOL" 2>/dev/null || stop "$TOOL is missing or older than this script. Nothing was touched"
 case ${1:-} in names | back | rescue) "$1" ;; *) echo 'say names, back or rescue'; exit 2 ;; esac
