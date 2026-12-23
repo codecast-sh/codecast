@@ -26,7 +26,7 @@ describe("a terminal dialog on an agent-owned session", () => {
   /** One session per entry, each showing `message`. */
   const world = async (owner: Rec, message: Rec = ask(true), ids = ["conv1"], conv: Rec = {}, { model = true, pings = true } = {}) => {
     const w = settledIdleWorld({
-      users: [pings ? withSessionPingsOn({ _id: "u1", notifications_enabled: true, push_token: "tok-u1" }) : { _id: "u1", notifications_enabled: true }, { _id: "bot1", is_bot: true }],
+      users: [pings ? withSessionPingsOn({ _id: "u1", notifications_enabled: true, push_token: "tok-u1" }) : { _id: "u1", notifications_enabled: true, notification_preferences: { session_idle: false } }, { _id: "bot1", is_bot: true }],
       extra: {
         teams: [{ _id: "team1", features: { org: true, ...(model ? { session_owners: true } : {}) } }],
         team_memberships: [{ _id: "tm1", user_id: "u1", team_id: "team1", role: "admin", joined_at: 1, visibility: "full" }],
@@ -177,6 +177,7 @@ describe("a terminal dialog on an agent-owned session", () => {
       await performTellParent(ctx as any, { conversation_id: "conv1" as any });
       expect(tables.pending_messages.map((m) => m.conversation_id)).toEqual(model ? [] : ["parent"]);
       expect(tables.notifications.map((n) => n.quiet)).toEqual(model ? [true] : []);
+      if (!model) expect(tables.pending_messages[0].content).toContain(`Dialog on Studio Mac: ${question}`);
       if (model) expect(await bucket(tables)).toBe("questions");
     }
   });
