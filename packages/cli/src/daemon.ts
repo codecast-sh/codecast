@@ -7839,9 +7839,6 @@ async function executeRemoteCommand(
           requestedEffort,
           assignedClaudeSessionId,
           hasCodexPermissionMode: !!config.agent_permission_modes?.codex,
-          ...(agentType === "antigravity" && !requestedModelOpt?.cliAlias
-            ? { antigravitySettingsModel: (await import("./antigravityLocal.js")).readAntigravitySettingsModel() }
-            : {}),
         });
         if (notifyCodexBypass) {
           const flagFile = path.join(CONFIG_DIR, ".codex-bypass-notified");

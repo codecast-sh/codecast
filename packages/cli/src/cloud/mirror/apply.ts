@@ -13,7 +13,7 @@ import { heldProjects, liftHolds } from "./heldProjects.js";
 import { SNIPPET_CATALOG } from "@codecast/shared/contracts";
 import { isAgentRuntimePath, isDefaultExcluded, isHostLinkedCommand } from "./discovery.js";
 import {
-  dropCodecastHooks, filterHookItem, findAllOwnedSections, joinTomlTables, splitTomlTables, stripOwnedSections, tableFirstSegment,
+  dropCodecastHooks, filterHookItem, findAllOwnedSections, isAntigravityHookSpec, joinTomlTables, splitTomlTables, stripOwnedSections, tableFirstSegment,
   type HookGroup, type MirrorKind, type TomlTable,
 } from "./transform.js";
 
@@ -292,13 +292,35 @@ export function mergeClaudeSettings(
   return merged;
 }
 
-/** codex hooks.json: the laptop's entries plus the host's codecast ones. */
+function stripCodecastTopLevelHooks(obj: Record<string, unknown>, home: string): void {
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === "hooks" || !isAntigravityHookSpec(v)) continue;
+    const kept = dropCodecastHooks(v, home);
+    if (!kept) { delete obj[k]; continue; }
+    obj[k] = { ...Object.fromEntries(Object.entries(v).filter(([, x]) => !Array.isArray(x))), ...kept };
+  }
+}
+
+function pinCodecastTopLevelHooks(target: Record<string, unknown>, current: Record<string, unknown>, home: string): void {
+  stripCodecastTopLevelHooks(target, home);
+  for (const [k, v] of Object.entries(current)) {
+    if (k === "hooks" || !isAntigravityHookSpec(v)) continue;
+    const existing = isAntigravityHookSpec(target[k]) ? target[k] : undefined;
+    const merged = pinCodecastHooks(existing, v, home);
+    if (!merged) continue;
+    const meta = Object.fromEntries(Object.entries(existing ?? v).filter(([, x]) => !Array.isArray(x)));
+    target[k] = { ...meta, ...merged };
+  }
+}
+
+/** codex/cursor/antigravity hooks.json: the laptop's entries plus the host's codecast ones. */
 export function mergeCodexHooks(mirrored: unknown, current: unknown, home: string): Record<string, unknown> {
   const cur = isPlainObject(current) ? current : {};
   const mir = isPlainObject(mirrored) ? mirrored : {};
   const out: Record<string, unknown> = { ...cur, ...mir };
   const hooks = pinCodecastHooks(mir.hooks, cur.hooks, home);
   if (hooks) out.hooks = hooks; else delete out.hooks;
+  pinCodecastTopLevelHooks(out, cur, home);
   return out;
 }
 
@@ -779,6 +801,7 @@ export function finalBytes(file: ParsedFile, current: Buffer | null, home: strin
         const obj = isPlainObject(value) ? structuredClone(value) : {};
         const hooks = dropCodecastHooks(obj.hooks, home);
         if (hooks) obj.hooks = hooks; else delete obj.hooks;
+        if (file.kind === "codex-hooks") stripCodecastTopLevelHooks(obj, home);
         if (file.kind === "claude-settings") {
           delete obj.model;
           delete obj.skipDangerousModePermissionPrompt;
@@ -792,6 +815,7 @@ export function finalBytes(file: ParsedFile, current: Buffer | null, home: strin
       const merged = reconcileFields(clean(parse(previous.source)), clean(original), clean(parse(text)), conflict) as Record<string, unknown>;
       const hooks = pinCodecastHooks(merged.hooks, original.hooks, home);
       if (hooks) merged.hooks = hooks; else delete merged.hooks;
+      if (file.kind === "codex-hooks") pinCodecastTopLevelHooks(merged, original, home);
       if (file.kind === "claude-settings") {
         const env = isPlainObject(merged.env) ? merged.env : {};
         env[FORCE_PERSISTENCE_VAR] = "1";

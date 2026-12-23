@@ -189,11 +189,11 @@ function readJson(file: string, sink?: UnreadablePath[]): unknown {
     noteIfUnreadable(sink, file, err);
     return undefined;
   }
+  if (!raw.trim()) return undefined;
   try {
     return JSON.parse(raw);
   } catch (err) {
-    // The file exists and opened — a parse failure is a half-written or
-    // hand-mangled file, never an empty machine.
+    // Exists and non-empty: a parse failure is mangled JSON, never an empty machine.
     noteUnreadable(sink, file, err);
     return undefined;
   }

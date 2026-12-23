@@ -95,9 +95,9 @@ describe("Antigravity session model reconfiguration and switching", () => {
     }
 
     await authed.mutation(api.users.updateAgentPermissionModes, { antigravity: "auto" });
-    await authed.mutation(api.users.updateAgentDefaultParams, { agent: "antigravity", params: { sandbox: "true" } });
+    await authed.mutation(api.users.updateAgentDefaultParams, { agent: "antigravity", params: { sandbox: "", "add-dir": "/extra" } });
     const updated = await t.run((ctx) => ctx.db.get(userId));
     expect(updated?.agent_permission_modes?.antigravity).toBe("auto");
-    expect(updated?.agent_default_params?.antigravity).toEqual({ sandbox: "true" });
+    expect(updated?.agent_default_params?.antigravity).toEqual({ sandbox: "", "add-dir": "/extra" });
   });
 });

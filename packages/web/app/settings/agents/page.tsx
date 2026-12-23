@@ -140,7 +140,7 @@ export default function AgentsPage() {
       <SettingsSection
         title="Default Parameters"
         icon={SlidersHorizontal}
-        description="Set default CLI flags for each agent. These are passed as --flag value when sessions start."
+        description="Set default CLI flags for each agent. Passed as --flag value (or --flag when value is empty) when sessions start."
       >
         <AgentParams
           name="Claude Code"
@@ -296,8 +296,9 @@ function AgentParams({
   const entries = Object.entries(params ?? {});
 
   const handleAdd = () => {
-    if (!newKey.trim() || !newValue.trim()) return;
+    if (!newKey.trim()) return;
     const key = newKey.replace(/^--/, "").trim();
+    if (!key) return;
     onUpdate({ agent, params: { ...(params ?? {}), [key]: newValue.trim() } });
     setNewKey("");
     setNewValue("");
@@ -317,7 +318,7 @@ function AgentParams({
           {entries.map(([k, v]) => (
             <div key={k} className="flex items-center gap-2 text-sm font-mono">
               <span className="text-sol-text-muted">--{k}</span>
-              <span className="text-sol-text">{v}</span>
+              {v && <span className="text-sol-text">{v}</span>}
               <Button
                 size="sm"
                 variant="ghost"
@@ -338,11 +339,12 @@ function AgentParams({
           placeholder="--flag"
           value={newKey}
           onChange={(e) => setNewKey(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && handleAdd()}
           className="h-8 w-32 font-mono text-sm bg-sol-bg-alt border-sol-border text-sol-text"
         />
         <Input
           type="text"
-          placeholder="value"
+          placeholder="value (optional)"
           value={newValue}
           onChange={(e) => setNewValue(e.target.value)}
           className="h-8 w-40 font-mono text-sm bg-sol-bg-alt border-sol-border text-sol-text"

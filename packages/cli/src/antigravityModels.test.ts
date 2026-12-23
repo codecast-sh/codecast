@@ -94,12 +94,12 @@ describe("antigravity model inventory and launch flags", () => {
   });
 
   test("no-model launch respects saved settings.json model caps", () => {
-    const noModel = (requestedEffort: string, antigravitySettingsModel?: string) =>
+    const noModel = (requestedEffort: string, antigravitySettingsModel?: string | null) =>
       buildLaunchArgs({ agentType: "antigravity", configuredArgs: "", permFlags: null, defaultFlags: null, requestedEffort, antigravitySettingsModel }).binaryArgs;
     expect(noModel("high", "Orchestrator (Neon)")).toEqual([]);
     expect(noModel("xhigh", "Gemini Carbon (Medium)")).toEqual(["--effort", "high"]);
     expect(noModel("xhigh", "Gemini Neon (High)")).toEqual(["--effort", "xhigh"]);
-    expect(noModel("xhigh")).toEqual(["--effort", "high"]);
+    expect(noModel("xhigh", null)).toEqual(["--effort", "high"]);
   });
 
   test("cloud hosts install agy with Google's installer and probe the agy binary", () => {
