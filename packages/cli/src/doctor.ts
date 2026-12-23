@@ -151,7 +151,7 @@ export function conversationCheck(conversationId: string | undefined, elapsedMs:
  */
 export function pickDoctorProjectDir(config: Config, runId: string, override?: string): string | null {
   const candidates = override
-    ? [path.join(override, `e2e-${runId}`)]
+    ? [override]
     : [
         path.join(defaultConfigDir(), "doctor", `e2e-${runId}`),
         ...(config.sync_projects ?? []).map((root) => path.join(root, ".codecast-doctor", `e2e-${runId}`)),
@@ -411,13 +411,13 @@ export async function runDoctor(deps: DoctorDeps, opts: DoctorOptions): Promise<
         const retry = JSON.parse(fs.readFileSync(path.join(deps.configDir, "retry-queue.json"), "utf-8"));
         retryDepth = Array.isArray(retry) ? retry.length : 0;
       } catch {}
-      if (!stuck) return { ok: false, warn: true, detail: `scan still running after 3s, ${retryDepth} retry item(s). See \`cast health\` for the full scan.` };
+      if (!stuck) return { ok: false, warn: true, detail: `scan still running after 3s, ${retryDepth} retry item(s). See \`cast status\` for the full scan.` };
       const backlogBad = stuck.length > 0;
       return {
         ok: !backlogBad,
         warn: true,
         detail: backlogBad
-          ? `${stuck.length} stuck session(s), ${retryDepth} retry item(s) — see \`cast health\``
+          ? `${stuck.length} stuck session(s), ${retryDepth} retry item(s) — see \`cast status\``
           : retryDepth > 0
             ? `${retryDepth} retry item(s) draining`
             : "clear",
@@ -735,7 +735,7 @@ async function runE2E(
   const tmuxName = `codecast-doctor-${runId}`;
   const runtime = resolveStubRuntime()!;
 
-  const scratchDir = pickDoctorProjectDir(deps.config, runId, opts.projectDir);
+  const scratchDir = pickDoctorProjectDir(deps.config, runId, opts.projectDir ? path.join(opts.projectDir, `e2e-${runId}`) : undefined);
   if (!scratchDir) {
     record({
       name: "end-to-end",
