@@ -53,3 +53,23 @@ describe("a person whose name is her address when she turns the setting on", () 
     }
   });
 });
+
+describe("a nameless person's direct send", () => {
+  for (const hide of [true, false]) {
+    test(`is signed ${hide ? "by the neutral word when they hide their address" : "as before, by the part before the @, when they hide nothing"}`, async () => {
+      const w = await hideWorld(hide);
+      const now = Date.now();
+      const stored = await w.t.run(async (ctx: any) => {
+        const conv = await ctx.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "s-jxbcdef", short_id: "jxbcdef", started_at: now, updated_at: now, message_count: 1, status: "active", agent_type: "claude_code", is_private: false, team_visibility: "full", title: "T", workspace: `team:${w.team}` });
+        await ctx.db.insert("collab_grants", { conversation_id: conv, grantee_user_id: w.mia, owner_user_id: w.max, status: "granted", created_at: now, updated_at: now });
+        await ctx.db.insert("managed_sessions", { user_id: w.max, conversation_id: conv, session_id: "s-jxbcdef", last_heartbeat: Date.now() - 5000, agent_status: "idle" });
+        await performSessionSend(ctx, w.mia, { to: "jxbcdef", body: "hello there", direct: true });
+        return (await ctx.db.query("pending_messages").collect()).map((p: any) => p.content as string);
+      });
+      expect(stored.length).toBeGreaterThan(0);
+      for (const c of stored) {
+        if (hide) { expect(c).not.toMatch(MARKER); expect(c).toContain("Teammate"); } else expect(c).toContain("mia.cole");
+      }
+    });
+  }
+});
