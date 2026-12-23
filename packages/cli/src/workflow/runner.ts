@@ -724,7 +724,8 @@ async function waitOnStation(
   // finds it retired, and the station starts anew.
   // Nothing starts beside one that is not shown to be gone, nor in place of one somebody stopped during this attempt:
   // the wait below reads who, and ends the station with it (handStop.ts).
-  let left = !subject ? options.resumed?.hands[node.id] ?? null : null;
+  const previous = !subject && context[`previous_hand.${node.id}`];
+  let left = previous || (!subject ? options.resumed?.hands[node.id] ?? null : null);
   if (options.resumed) delete options.resumed.hands[node.id];
   delete context[`${node.id}.stopped_by`];
   delete context["hand_unproven"];
@@ -764,15 +765,15 @@ async function waitOnStation(
   // The run's row names it by its short id.
   if (leftRow) left = leftRow.id as string;
   const stoppedMeanwhile = () => !!leftRow?.stopped && !!stoppedBySomebody(leftRow) && leftRow.stopped.at >= since;
-  let reattach = !!leftRow && (!isStopped(leftRow) || stoppedMeanwhile());
+  let reattach = !previous && !!leftRow && (!isStopped(leftRow) || stoppedMeanwhile());
   if (reattach && handIsDown(leftRow) && !handFinished(leftRow) && !(await answeredOnTask(left!)) && !(await revivedInTime(readLeft, options))) {
     leftRow = (await knownHandRow(left!, options)) ?? leftRow;
     reattach = stoppedMeanwhile() || (!isStopped(leftRow) && (!handIsDown(leftRow) || !!(await answeredOnTask(left!))));
   }
-  if (left && leftRow && !reattach) {
+  if (left && (previous || leftRow) && !reattach) {
     const name = context[`${node.id}.session_id`] || left.slice(0, 7);
-    if (!isStopped(leftRow)) console.log(`${c.yellow}  ${name} died with the last runner and was not revived; starting ${node.id} again${c.reset}`);
-    const held = await notGone(left, name, `${node.id} was not started again`, leftRow.stopped ? stoppedBySomebody(leftRow) : null);
+    if (!previous && !isStopped(leftRow)) console.log(`${c.yellow}  ${name} died with the last runner and was not revived; starting ${node.id} again${c.reset}`);
+    const held = await notGone(left, name, `${node.id} was not started again`, leftRow?.stopped ? stoppedBySomebody(leftRow) : null);
     if (held) return held;
   }
 
@@ -788,12 +789,11 @@ async function waitOnStation(
   const presenter = !reattach && presentsDecision(node, graph) ? context[`${node.id}.conversation_id`] : undefined;
   let answeredAfter: number | null | undefined;
   if (presenter) {
-    // One somebody stopped is not woken. Stopped during this attempt, it is not replaced either; the run's own stop at
-    // the end of its station is no such thing.
+    // Closing a presenter after its answer leaves the answer intact. Only replace it once it is gone.
     const name = context[`${node.id}.session_id`] || presenter.slice(0, 7);
     const before = await knownHandRow(presenter, options);
     const stopper = before?.stopped ? stoppedBySomebody(before) : null;
-    if (stopper && before.stopped.at >= since) return endedBy(stopper, name);
+    if (stopper && before.stopped.at >= since && context[`${node.id}.outcome`] !== "success" && !(await leftOutcome(presenter))) return endedBy(stopper, name);
     if (!stopper) {
       const pin = await cliCall(options, "/cli/sessions/state/get", { session: presenter });
       const pinnedAt = typeof pin?.at === "number" ? pin.at : null;
@@ -1418,6 +1418,7 @@ async function executeFanout(
     else if (branch.type === "call") outcome = await executeCallNode(branch, graph, ctx, cwd, options);
     // A hand is checkpointed when it starts, so a resumed fanout waits on it rather than starting a second (runResume.ts).
     else if ((branch.type === "agent" || branch.type === "prompt") && branch.backend === "session") outcome = await executeSessionNode(branch, graph, ctx, cwd, options, () => {
+      delete state.context[`previous_hand.${branch.id}`];
       for (const key of handKeys(branch.id)) if (ctx[key]) state.context[key] = ctx[key];
       checkpoint();
     });

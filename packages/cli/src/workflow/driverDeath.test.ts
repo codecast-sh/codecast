@@ -376,6 +376,7 @@ describe("workflow/runner (a driver that dies)", () => {
     globalThis.fetch = (async (u: any, i: any) => {
       const b = JSON.parse(i?.body || "{}");
       if (reached("check") && spawns() === 1) {
+        if (String(u).endsWith("/cli/sessions/state/get")) return new Response(JSON.stringify(none));
         if (String(u).endsWith("/cli/inbox")) { calls.push({ route: "/cli/inbox", body: b }); t += 3 * MIN; setSystemTime(new Date(realNow() + t)); return new Response(JSON.stringify({ sessions: [{ id: "conv_new", message_count: 9, stopped: null, ...after(calls.some((c) => c.route.endsWith("/kill"))) }] })); }
       }
       return f(u, i);
@@ -385,13 +386,13 @@ describe("workflow/runner (a driver that dies)", () => {
     return { trail: calls.map((c) => c.route.split("/").pop() + ":" + (c.body.session ?? c.body.to ?? "")).filter((r) => /^(spawn|kill|send)/.test(r)) };
   };
 
-  test("a presenter not shown gone gets no second beside it, and one somebody stopped is neither woken nor replaced", async () => {
+  test("a presenter not shown gone gets no second beside it, and a closed one with a cleared pin is replaced after proof", async () => {
     const unproven = await presentRun((k) => k ? { ...dead, stopped: stop({ run_id: "run-1" }) } : dead);
     expect(unproven.trail.filter((r) => r.startsWith("spawn"))).toHaveLength(1);
     expect(unproven.trail).toContain("kill:conv_new");
     calls = [];
-    const stopped = await presentRun(() => ({ ...dead, is_killed: true, stopped: stop({ by: "Ashot" }) }));
-    expect(stopped.trail).toEqual(["spawn:"]);
+    const stopped = await presentRun(() => ({ ...dead, is_killed: true, stopped: stop({ by: "Ashot", gone_at: 1 }) }));
+    expect(stopped.trail).toEqual(["spawn:", "spawn:"]);
   }, 30000);
 
   const again = 'joined -> both [condition="outcome = failure"]\n joined -> done [condition="outcome = success"]';
@@ -418,17 +419,30 @@ describe("workflow/runner (a driver that dies)", () => {
     expect(spawns()).toBe(0);
   }, 30000);
 
+  test("a new fan-out attempt waits for proof the previous driver is gone even without a checkpoint", async () => {
+    minutesAt = () => 3;
+    rowAt = () => ({ ...working, stopped: stop({ at: 1, run_id: "run-1", machine_away: true }) });
+    const resume = { status: "running", current_node_id: "both", visits_reset_at: Date.now(), node_statuses: [
+      { node_id: "drive", status: "failed", session_id: "jx7hand" },
+    ] };
+    expect(await run(fan(again), { resumed: undefined, resume })).toBe("failed");
+    expect(failReason()).toContain("not confirmed");
+    expect(spawns()).toBe(0);
+    expect(reads).toBeGreaterThan(0);
+  }, 30000);
+
   test("a fan-out ended by an unproven branch can be resumed once that session is gone", async () => {
     const g = () => { const x = fan(again); x.nodes.get("other")!.script = "sleep 1"; return x; };
     minutesAt = (n) => n < 60 ? 2 : 0;
     rowAt = () => !kills().length ? dead : { ...dead, stopped: stop({ run_id: "run-1" }) };
     expect(await fanRun(g())).toBe("failed");
     expect(failReason()).toContain("not confirmed");
-    const first = calls; calls = [];
+    calls = []; reads = 0;
     minutesAt = () => 0;
     rowAt = () => ({ ...dead, stopped: stop({ at: 1, run_id: "run-1", gone_at: 2 }) });
     const at = Date.now() + 1000;
-    const out = await run(g(), { resumed: undefined, resume: { status: "running", current_node_id: "both", visits_reset_at: at, node_statuses: [] } });
+    const out = await run(g(), { resumed: undefined, resume: { status: "running", current_node_id: "both", visits_reset_at: at, node_statuses: [{ node_id: "drive", status: "failed", session_id: "jx7hand" }] } });
+    expect(reads).toBeGreaterThan(0);
     expect([out, spawns(), failReason()]).toEqual(["completed", 1, ""]);
   }, 30000);
 

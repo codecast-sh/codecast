@@ -542,7 +542,13 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
   const branchesOf = (id: string) => graph.edges.filter((e) => e.from === id).map((e) => e.to);
   const round = node.type === "parallel_fanout" && atCheckpoint?.started && !newAttempt ? atCheckpoint.context : null;
   for (const n of graph.nodes.values()) if (n.type === "parallel_fanout" && !(round && n.id === nodeId)) for (const key of ["finished", "started_at"]) delete context[`${n.id}.${key}`];
-  if (newAttempt && node.type === "parallel_fanout") for (const id of branchesOf(nodeId)) for (const key of ["session_id", "conversation_id"]) delete context[`${id}.${key}`];
+  // A fresh round cannot use an earlier hand's answer. Keep its id solely to prove it gone before spawning,
+  // including across a second restart while another branch is already running.
+  if (newAttempt && node.type === "parallel_fanout") for (const id of branchesOf(nodeId)) {
+    const previous = context[`${id}.conversation_id`] || row.node_statuses?.filter(n => n.node_id === id).at(-1)?.session_id || context[`${id}.session_id`];
+    if (previous && graph.nodes.get(id)?.backend === "session") context[`previous_hand.${id}`] = previous;
+    for (const key of ["session_id", "conversation_id", "hand_at"]) delete context[`${id}.${key}`];
+  }
 
   const asked = !routedOn && row.gate_node_id === nodeId;
   // A gate asked again on a graph that has grown stations before it since the
