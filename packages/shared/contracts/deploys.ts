@@ -36,6 +36,32 @@ export function actionsRunKey(url: string | null | undefined): string | null {
 }
 
 /**
+ * Whether a failed run ended without a runner taking any of its jobs, from GitHub's list of them, or null when the list
+ * does not say (none, a page of more, a job not yet ended). GitHub cancels a job no runner acquired: it has no runner
+ * and no steps (runs 51067962018 and 51051309640, Dec 22). Only cancelled and skipped jobs count: a job that ended
+ * `failure` with no runner was refused (a deployment approval denied), and sending that commit again would override it.
+ */
+export function noRunnerTook(answer: any): boolean | null {
+  const jobs: any[] = Array.isArray(answer?.jobs) ? answer.jobs : [];
+  if (!jobs.length || (answer.total_count ?? jobs.length) > jobs.length) return null;
+  if (jobs.some((j) => j.status !== "completed" || !Array.isArray(j.steps))) return null;
+  const idle = jobs.every((j) => !j.runner_id && !j.steps.length && (j.conclusion === "cancelled" || j.conclusion === "skipped"));
+  return idle && jobs.some((j) => j.conclusion === "cancelled");
+}
+
+/** Whether a runner took any of a run's jobs so far, from GitHub's list of them, or null when it does not say
+ *  (unread, a page of more). A run GitHub lists no jobs for has not started: it waits behind another in its group. */
+export function runnerTookAny(answer: any): boolean | null {
+  if (!Array.isArray(answer?.jobs)) return null;
+  const jobs: any[] = answer.jobs;
+  if (jobs.some((j) => j.runner_id || j.steps?.length)) return true;
+  return (answer.total_count ?? jobs.length) > jobs.length ? null : false;
+}
+
+/** What a deploy says of its run when no runner took it (noRunnerTook). */
+export const noRunnerNote = (run: string) => `GitHub had no runner free for ${run}: the run ended before any of its jobs started, so nothing was tried.`;
+
+/**
  * What started it. `person`: someone pressed Deploy (the Line page, `cast
  * line deploy`). `role`, `schedule`, `count`: the line's own triggers
  * (`[line.deploy] trigger`). `outside`: the team's own deploy path, recorded
@@ -236,6 +262,8 @@ export type DeployView = {
   /** What a deploy of a target asked for (deploys.md DP13): main's head, an earlier sha again, or the rollback; null for a line's deploy or a marker. */
   action?: "deploy" | "redeploy" | "rollback" | null;
   rollback_of?: string | null;
+  /** GitHub had no runner for it, so it tried nothing. */
+  no_runner?: boolean;
   waits_for?: string | null;
   /** Files under its sources that went out uncommitted with the sha. */
   dirty?: number | null;

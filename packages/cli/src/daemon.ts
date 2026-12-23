@@ -129,6 +129,7 @@ import { startMirrorProcess } from "./cloud/mirror/process.js";
 import { releaseSessionMadeWorktrees, releaseSessionWorktree, runTreesInUseVia } from "./worktreeGc.js";
 import { reparentNotice, type ReparentCommandFacts } from "./sessionMoveNotice.js";
 import { defaultRemote, knownValuesInPush, pushWipSnapshot, restoreWipSnapshot } from "./wipSnapshot.js";
+import { reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js";
 import { createTurnSnapshot, type TurnSnapshot } from "./treeSnapshot.js";
 import { hashPath } from "./hash.js";
 import { GIT_PLANE_REPORT_CAP, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
@@ -21864,6 +21865,9 @@ async function runHeartbeatMaintenance(): Promise<void> {
   // Keep each session's working tree recoverable from another machine. See
   // sweepWipSnapshots.
   if (tick % WIP_SNAPSHOT_EVERY_N_FLUSHES === 0) {
+    // First, so a push a killed daemon left is gone before this pass pushes the same ref.
+    const orphans = await reapOrphanWipPushes().catch((e) => { log(`[WIP] orphan push reap error: ${(e as Error)?.message ?? e}`); return 0; });
+    if (orphans) log(`[WIP] ended ${orphans} snapshot push(es) an earlier daemon left running`);
     await sweepWipSnapshots(ids).catch((e) => log(`[WIP] pass error: ${(e as Error)?.message ?? e}`));
   }
 
@@ -22024,6 +22028,8 @@ const wipHeldBack = new Map<string, string>();
  * (a cloned public repo, revoked access) never becomes pushable by waiting, so one
  * permanent failure retires it rather than failing every pass forever. */
 const wipSnapshotGivenUp = new Map<string, string>();
+/** Checkouts whose last push could not finish: snapshotted every pass, pushed again only after a wait. */
+const wipPushBackoff = new WipPushBackoff();
 /** Round-robin cursor so every session gets a turn under MAX_PER_PASS. */
 let wipSweepCursor = 0;
 
@@ -22249,6 +22255,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         skipped++;
         return; // tree unchanged since the last push — no network
       }
+      if (wipPushBackoff.parked(t.cwd)) return; // the snapshot is recorded here; a later push carries the chain
       if (pushed >= WIP_SNAPSHOT_MAX_PUSHES_PER_PASS) {
         // Cap reached: leave the hash unrecorded so the next pass retries this one
         // (the rotation above gives it priority).
@@ -22277,6 +22284,7 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
       });
       if (res.ok) {
         lastPushedWip.set(t.cwd, { tree: snap.tree, sha: snap.sha });
+        wipPushBackoff.clear(t.cwd);
         pushed++;
       } else if (res.permanent) {
         // Not pushable, and waiting won't change that — retire it (logged once)
@@ -22285,6 +22293,8 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         // tells a moved agent only pushed work is present.
         wipSnapshotGivenUp.set(t.cwd, res.error ?? "push refused");
         log(`[WIP] giving up on ${label} (remote not pushable): ${res.error}`);
+      } else if (res.cannotFinish) {
+        log(`[WIP] push of ${label} cannot finish, next try in ${wipPushBackoff.fail(t.cwd) / 60_000} min: ${res.error}`);
       } else {
         log(`[WIP] push failed for ${label}: ${res.error}`);
       }
@@ -22348,6 +22358,7 @@ async function sweepGitPlaneFleet(sessionIds: string[]): Promise<void> {
             log(`[GITPLANE] un-retired wip snapshots for ${cwd}`);
           }
           lastPushedWip.delete(cwd);
+          wipPushBackoff.clear(cwd);
         }
       },
       mintDeviceKey: () => ensureDeviceGitKey(deviceLabel()),
@@ -31209,6 +31220,7 @@ async function main(): Promise<void> {
   const supervised = isManagedByLaunchd() || supervisedBySystemdUnit();
   process.on("exit", (code) => {
     closeDaemonWorkers();
+    stopWipPushes();
     // Reap the opencode serve sidecar on EVERY exit path (crash, self-update respawn,
     // fatal, hard-exit timer) — it isn't spawned detached, but process.exit doesn't
     // kill it either, so without this a dying daemon orphans a live unauthenticated
