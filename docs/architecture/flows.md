@@ -593,8 +593,14 @@ have blames anyone. A test that cannot run is logged and skipped for the rest
 of that batch, and CI judges as before. A repository with no such file runs
 none.
 
+What that CI passed is named to the before-merge steps as
+`CAST_LANDING_CI_SHA`, so `packages/convex/deploy.sh` pushes a clean tree at
+that commit without typechecking it a second time under the lease.
+
 A landing CI that fails runs once more; red twice lands
-nothing and exits 7 with the brief. A run that ends without a verdict (infra,
+nothing and exits 7 with the brief. A batch's shorter stacks run beside that
+second run, so a split takes no round of its own; when the second run passes,
+the whole batch lands and they are dropped. A run that ends without a verdict (infra,
 refused, not_triggered) is asked again, three runs at most, and so is each
 shorter stack CI runs on to split a batch red twice on its top. A pool that
 gives no verdict in those asks or within 25 minutes says nothing about the
@@ -842,7 +848,11 @@ run it still stops resumes at the station its exit names in `resume=` (the
 change flow's pipeline stops name PR: a resume is a new attempt, and Merge
 clears only on that attempt's CI and review), else at the station that failed
 (never a segment's exit step): queued where a line's sweep carries out the queue, else at once on its
-machine. Dropped as another problem's duplicate, its runs wait on that one. A
+machine. A run that cannot go on stays failed, with a note on its task saying
+why: its pull request was closed, its machine was removed from the account, or
+(for one resumed at once) its machine is offline. Its machine fails it again
+when it finds the checkout gone, or finds closed a pull request codecast has no
+row of. Dropped as another problem's duplicate, its runs wait on that one. A
 stop about the change itself (a rejection, findings, a conflict) is never an
 incident, however alike its words read across changes, and neither is
 congestion (main keeps moving, a merge turn not won): nothing is broken, and

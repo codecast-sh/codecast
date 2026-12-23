@@ -8,7 +8,8 @@
 import { taggedVerdict, verdictOfOption } from "@codecast/shared/contracts/changeCard";
 import { isPriorityCard } from "./priorityCardAccess";
 import type { Doc } from "../_generated/dataModel";
-import { OWN_WORDS_LEAD, namesGateKey } from "@codecast/shared/contracts/gateReply";
+import { OWN_WORDS_LEAD, gateEdgeChoices, namesGateKey } from "@codecast/shared/contracts/gateReply";
+import { pinnedVersionOf } from "./runGraph";
 
 export type GateChoice = { key: string; label: string; description?: string; target: string };
 
@@ -43,6 +44,16 @@ export function alignGateChoices(options: ReadonlyArray<{ label: string; route?:
 // options' words whenever they change (followOptions), never kept by position.
 export function gateMirror(options: ReadonlyArray<{ label: string; route?: string }>, choices: ReadonlyArray<GateChoice>): GateChoice[] {
   return alignGateChoices(options, choices.filter((c) => c.key), { shareVerdicts: true }).map((c, i) => (c ? { key: c.key, label: c.label, target: c.target } : { key: "", label: options[i].label, target: "" }));
+}
+
+// Every choice a run's open gate offers, read from the graph the run pinned, or null with none pinned. The mirror keeps
+// only the edges the card's options took, so a card whose options named no edge (sd-7182's "Land it") realigns against
+// these when its presenter routes them, never against what the first alignment left.
+export async function pinnedGateChoices(ctx: { db: any }, run: Pick<Doc<"workflow_runs">, "gate_node_id" | "graph_version_id" | "flow_versions">): Promise<GateChoice[] | null> {
+  if (!run.gate_node_id) return null;
+  const pinned = await pinnedVersionOf(ctx, run);
+  const choices = pinned ? gateEdgeChoices((pinned.graph as { edges?: Array<{ from: string; to: string; label?: string }> }).edges ?? [], run.gate_node_id) : [];
+  return choices.length ? choices : null;
 }
 
 // Where each of a decision's old options sits among its new ones, matched by

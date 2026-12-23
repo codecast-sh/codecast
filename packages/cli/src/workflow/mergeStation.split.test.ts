@@ -76,7 +76,7 @@ describe("cast ship land holding the lease: a red batch split", () => {
       expect(r.code).toBe(0);
       expect(s.marked(r.line, head)).toBe(true);
       expect(subjects(s, `${main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt"]);
-      // The top twice (once more for a flake), then the first 1, 2 and 3 at once.
+      // The top twice (once more for a flake), and the first 1, 2 and 3 beside its second run.
       expect(p.asks.length).toBe(5);
       expect(p.asks[0]).toBe(p.asks[1]);
       expect(new Set(p.asks.slice(2)).size).toBe(3);
@@ -102,6 +102,24 @@ describe("cast ship land holding the lease: a red batch split", () => {
       expect(red.line).toContain("while those were green, so they land without it");
       expect(s.posts.filter((x) => x.path === "/cli/repo-lease").length).toBe(leases);
       expect(onOrigin(s, "refs/heads/land-red/run_3")).toBe("");
+    } finally { s.done(); }
+  }, T);
+
+  test("red once and green when run again: the whole batch lands without waiting for the probes asked beside it, and they are dropped", async () => {
+    const s = setup();
+    try {
+      const w = three(s);
+      let tops = 0, t = 0;
+      // The probes never get a host; the top is red the first time only, and its second run takes a poll.
+      const p = pool(s, { red: (has) => w.isThree(has) && ++tops === 1, queued: (has) => !w.isThree(has), slow: { ms: (has) => (w.isThree(has) ? 10_000 : 0), now: () => t } });
+      const r = await s.land(w.head, { ...fast, landingCi: { budgetMs: 25 * 60_000, now: () => t, sleep: async (ms) => { t += ms; } } });
+      expect(r.code).toBe(0);
+      expect(subjects(s, `${w.main}..${s.originMain()}`)).toEqual(["change: feature.txt", "run_2: two.txt", "run_3: three.txt"]);
+      expect(p.calls.length).toBe(4);
+      expect(t).toBeLessThan(2 * 60_000);
+      for (const n of [1, 2]) expect(onOrigin(s, `refs/heads/land-probe/${RUN}/${n}`)).toBe("");
+      for (const run of ["run_2", "run_3"]) expect(onOrigin(s, `refs/heads/land-red/${run}`)).toBe("");
+      expect(blockers(s)).toEqual([]);
     } finally { s.done(); }
   }, T);
 
@@ -246,12 +264,12 @@ describe("cast ship land holding the lease: a red batch split", () => {
     } finally { s.done(); }
   }, T);
 
-  test("the probes share CI's budget: the top's two runs spend part of it, and one still queued gives up at the same deadline, blaming nobody", async () => {
+  test("the probes share CI's budget: the top's first run spends part of it, and one still queued gives up at the same deadline, blaming nobody", async () => {
     const s = setup();
     try {
       const w = three(s);
       let t = 0;
-      // Each run of the top takes 10 s (seen at the next 15 s poll): the probes start at t = 30 s of a 60 s budget.
+      // Each run of the top takes 10 s (seen at the next 15 s poll): the probes start at t = 15 s of a 60 s budget.
       pool(s, { red: w.isThree, queued: w.isTwo, slow: { ms: (has) => (w.isThree(has) ? 10_000 : 0), now: () => t } });
       const r = await s.land(w.head, { ...fast, landingCi: { budgetMs: 60_000, now: () => t, sleep: async (ms) => { t += ms; } } });
       expect(t).toBe(60_000);

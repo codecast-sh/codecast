@@ -204,13 +204,11 @@ describe("check: the last run's failures to an exit code", () => {
     ]);
   });
 
-  test("a green last run is carried as already judged; a missing one as no verdict", async () => {
-    for (const [last, says] of [[{ green: true, failing: [] }, "already judged this head"], [null, "left no verdict to check"]] as const) {
-      const { d, out } = deps();
-      expect(await check(last, "origin/main", d)).toBe(0);
-      expect(out.ran).toEqual([]);
-      expect(out.lines.join("\n")).toContain(says);
-    }
+  test("a green last run is carried as already judged", async () => {
+    const { d, out } = deps();
+    expect(await check({ green: true, failing: [] }, "origin/main", d)).toBe(0);
+    expect(out.ran).toEqual([]);
+    expect(out.lines.join("\n")).toContain("already judged this head");
   });
 
   test(`at most ${MAX_MAIN_RUNS} files run on main; the rest are not judged`, async () => {

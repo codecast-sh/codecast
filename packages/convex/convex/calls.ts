@@ -5,27 +5,12 @@
 // simply hides call affordances (getCallConfig.enabled === false).
 import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
-import {
-  action,
-  internalMutation,
-  internalQuery,
-  mutation,
-  query,
-} from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
-  authorizeRoom,
-  authorizeRoomInviter,
-  authorizeRoomMembership,
-  clearRoomState,
-  expireRoomGrants,
-  isSeat,
-  liveMembers,
-  readRoomState,
-  upsertRoomState,
-  liveSeat,
-  openRoomDoor,
+  authorizeRoom, authorizeRoomInviter, authorizeRoomMembership, clearRoomState,
+  expireRoomGrants, isSeat, liveMembers, readRoomState, upsertRoomState, liveSeat, openRoomDoor,
 } from "./callRooms";
 import {
   CALL_INVITE_TTL_MS,
@@ -42,6 +27,7 @@ import { channelMemberIds, isRestricted } from "./chatAccess";
 import { bucketTs } from "./presenceState";
 import { inviteAlive, projectMember, roomSeatClass, stampedLanguages } from "./lib/callSeats";
 import { teamFeatureOffMessage, teamHasFeature } from "./lib/teamFeatureGuard";
+import { reserveScribe, releaseScribe } from "./callScribe";
 import { ensureOwnRoute, huddleAlive, idleLiveTranscriptsForRoom, resumeOrEndHuddle } from "./transcripts";
 import { AUTO_RECORD_DELAY_MS, liveRoomRun, noteRecordedPeople, nudgeRecordingForShare, recordingConfigured, recordingOutage, roomFilming, roomRecordingState, stopRoomRecording, teamRecordsHuddles } from "./lib/callRecordingRuns";
 import { liveTranscriptFor, postEvent } from "./callChat";
@@ -425,6 +411,10 @@ export const joinRoom = mutation({
       else await ctx.db.delete(m._id);
     }
 
+    const startScribe = async () => {
+      if (args.deliberate || args.walkie_join) await reserveScribe(ctx, args.room_key, auth.teamId, userId);
+    };
+
     // Walking into a room being filmed puts you in its video, so you may
     // watch it afterwards (canReadCall's recorded_people door).
     await noteRecordedPeople(ctx, args.room_key, [userId]);
@@ -453,6 +443,7 @@ export const joinRoom = mutation({
         joined_at: existing.prewarm ? now : existing.joined_at,
         ...(languages ? { languages } : {}),
       });
+      await startScribe();
       return { room_key: args.room_key };
     }
     await ctx.db.insert("call_members", {
@@ -471,6 +462,7 @@ export const joinRoom = mutation({
       walkie_joined_at: args.walkie_join ? now : undefined,
       languages,
     });
+    await startScribe();
     return { room_key: args.room_key };
   },
 });
@@ -695,15 +687,19 @@ export const invite = mutation({
     // Whoever already holds a seat needs no ring — a toast for the room you
     // are sitting in is noise (the picker excludes them client-side; the
     // server rule is what makes every entry point behave).
-    const seated = new Set(
-      liveMembers(
-        await ctx.db
-          .query("call_members")
-          .withIndex("by_room", (q) => q.eq("room_key", args.room_key))
-          .collect(),
-        now,
-      ).map((m) => String(m.user_id)),
+    const inRoom = liveMembers(
+      await ctx.db
+        .query("call_members")
+        .withIndex("by_room", (q) => q.eq("room_key", args.room_key))
+        .collect(),
+      now,
     );
+    const seated = new Set(inRoom.map((m) => String(m.user_id)));
+    // The channel's buzz announces a huddle that is starting. A caller who
+    // walked into one already running (their client had not heard of it) has
+    // joined it, and buzzes nobody.
+    const mySeat = inRoom.find((m) => String(m.user_id) === String(userId));
+    if (args.ring_channel && mySeat && inRoom.some((m) => m.joined_at < mySeat.joined_at)) return { results: [] };
     // The ring's context line, per recipient. For a people room the server
     // owns it: "with <everyone in the room besides you and the caller>" — a
     // caller-written line would name the recipient to themselves, and a
@@ -1054,6 +1050,8 @@ export const setRoomTranscribeOff = mutation({
     // runs on whichever client held the pipes. Switching it back on is told
     // by the fresh run transcripts.start writes (a manual start).
     if (args.off && !wasOff) {
+      const live = await liveTranscriptFor(ctx, args.room_key);
+      if (live) await releaseScribe(ctx, live._id);
       await postEvent(ctx, { room_key: args.room_key, team_id: seat.team_id, user_id: userId, event: "transcribe_off" });
     }
     // Back on inside the same huddle: its record is still live (off is a gap,
@@ -1070,6 +1068,7 @@ export const setRoomTranscribeOff = mutation({
         await postEvent(ctx, { room_key: args.room_key, team_id: seat.team_id, user_id: userId, event: "transcribe_on" });
       }
     }
+    if (!args.off && wasOff) await reserveScribe(ctx, args.room_key, seat.team_id, userId);
     return { transcribe_off: args.off };
   },
 });

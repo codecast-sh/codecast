@@ -74,7 +74,8 @@ exit 0
 export const TASK_CONTEXT_HOOK = taskContextHookScript("claude");
 export const TASK_CONTEXT_HOOK_CODEX = taskContextHookScript("codex");
 
-const codexHookFile = () => path.join(codecastHooksDir(), "task-context-codex.sh");
+export const TASK_CONTEXT_HOOK_CODEX_FILE = "task-context-codex.sh";
+const codexHookFile = () => path.join(codecastHooksDir(), TASK_CONTEXT_HOOK_CODEX_FILE);
 
 /** Codex runs the same job from its own hooks.json, where Codex is installed
  *  and its hooks are already on (stableContext.ts installCodexSessionStartHook). */

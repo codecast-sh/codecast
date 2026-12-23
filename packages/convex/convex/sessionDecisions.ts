@@ -23,7 +23,6 @@ import { canAccessConversation, canAccessTask, computeWorkspaceKey, makePermanen
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
-import { OBSERVER_FEED_CAP } from "./lib/askObserver";
 import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
@@ -37,7 +36,7 @@ import { roleStartsOnItsOwn } from "./lib/orgCaps";
 import { roleOfConversation } from "./lib/actor";
 import { headOfPeopleIn, routingLeadRole, userCanAccessRole, userCanAdminRole } from "./lib/orgAccess";
 import { approvalOutsideOwners, findDecision, isAskingSession, ownedDecision, resolvedSummary, runAsksThrough, userMayRead } from "./lib/decisionAccess";
-import { gateMirror, gateResponseOf, optionMoves } from "./lib/gateChoices";
+import { gateMirror, gateResponseOf, optionMoves, pinnedGateChoices } from "./lib/gateChoices";
 import { ciEditStamp } from "./lib/ciApproval";
 import { categoryFor, isHumanOnlyCategory, isProtectedCategory } from "./lib/decisionCategory";
 import { pendingQueueDecisions, syncDecisionInbox, viewerPark } from "./lib/decisionInbox";
@@ -75,10 +74,11 @@ import { settlePersonWaitCard } from "./lib/personWait";
 import { currentDecisions, decisionSuperseded, newLineMemo, type LineMemo } from "./lib/superseded";
 import { endRunFields } from "./lib/runEnd";
 import { escalateIfWaitedOn } from "./lib/cardWaiters";
+import { takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { heldDeliveryOf, nextReadFields, OPEN_DECISION_STATUSES, openDecisions, pagelessCardRefusal, readCheckApplies, readDetail, rereadOnEdit } from "./lib/cardReaders";
 import { deliverCard } from "./decisionReaders";
 import { CARD_GATE_NODE_ID, optionVerdict, validateChangeCard, type ChangeCard } from "@codecast/shared/contracts/changeCard";
-import { approvalCardRefusal, approvalStampFor, settleCardApproval } from "./lib/changeApprovalRows";
+import { approvalCardRefusal, approvalStampFor, relayedShipRefusal, settleCardApproval } from "./lib/changeApprovalRows";
 
 export const optionValidator = v.object({
   label: v.string(),
@@ -233,7 +233,7 @@ async function followOptions(ctx: Ctx, row: DecisionRow, options: DecisionRow["o
   if (row.workflow_run_id) {
     const run = await ctx.db.get(row.workflow_run_id);
     if (run?.gate_choices && String(run.gate_decision_id ?? "") === String(row._id)) {
-      await ctx.db.patch(run._id, { gate_choices: gateMirror(options, run.gate_choices), updated_at: now });
+      await ctx.db.patch(run._id, { gate_choices: gateMirror(options, (await pinnedGateChoices(ctx, run)) ?? run.gate_choices), updated_at: now });
     }
   }
   if (sameWords || !row.hops?.some((h: Hop) => h.recommendation !== undefined)) return {};
@@ -806,7 +806,8 @@ export async function answerRefusal(ctx: Ctx, row: DecisionRow, by: AnsweredBy, 
 
 // The one place a decision is resolved, for every path (web resolve, CLI
 // answer, a role under a grant, a stack auto default, a dismissal). First
-// writer wins: a row that is no longer pending is left alone.
+// writer wins: a row that is no longer open is left alone. A card still with
+// its readers takes its own people's answer (takesAnswerFrom) and no other.
 //
 // deliver: send the answer into the asking session as the "Decision: …" user
 // message. The web client does that itself (store answerDecision), so the web
@@ -818,7 +819,7 @@ export async function finalizeAnswer(
   by: AnsweredBy,
   opts: { deliver: boolean; now?: number },
 ): Promise<{ already_resolved: boolean; answer_label?: string; delivered?: boolean; resumed_run?: boolean }> {
-  if (row.status !== "pending") return { already_resolved: true };
+  if (!takesAnswerFrom(row, by.kind === "user" ? by.user_id : null)) return { already_resolved: true };
   const refusal = await answerRefusal(ctx, row, by, verdict);
   if (refusal) throw new Error(refusal);
   const now = opts.now ?? Date.now();
@@ -1030,7 +1031,7 @@ export async function settleClientResolution(
   // the new answer into the session, and the side effects already ran when
   // the row first settled, so the row only learns who answered last, and the
   // waits it met carry the new answer (taskWaits.restateAnswer).
-  if (row.status !== "pending") {
+  if (!takesAnswerFrom(row, userId)) {
     if (patch.status === "answered" && answerOpenToChange(row)) {
       await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
       await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
@@ -1056,8 +1057,8 @@ export async function settleClientResolution(
 // reaches the agent as one more message and changes its course.
 // Pure, so it is unit tested without the dispatch mutation.
 const RESOLUTION_FIELDS = ["status", "answer_index", "answer_text", "answer_json", "resolved_at"];
-export function guardClientResolution(doc: { status?: string; blocking?: boolean; workflow_run_id?: unknown; answered_by?: { kind: string } | null }, safe: Record<string, any>): Record<string, any> {
-  if (doc.status === "pending") return safe;
+export function guardClientResolution(doc: { status?: string; blocking?: boolean; workflow_run_id?: unknown; answered_by?: { kind: string } | null; asked_user_ids?: unknown[]; user_id?: unknown }, safe: Record<string, any>, userId?: unknown): Record<string, any> {
+  if (takesAnswerFrom(doc, userId)) return safe;
   if (safe.status === "answered" && answerOpenToChange(doc as any)) return safe;
   return RESOLUTION_FIELDS.some((f) => f in safe) ? {} : safe;
 }
@@ -2057,7 +2058,7 @@ export const recommend = mutation({
 // a session answers AS the session's human, because they told their agent to
 // in that conversation. It is recorded as their answer with the session as
 // its route (answered_by.via). An agent account speaks for nobody, and a
-// session never answers a question it asked.
+// session never answers a question it asked or Ships a landing (relayedShipRefusal).
 const isChangeCard = (row: DecisionRow): boolean => !!row.card || (!!row.workflow_run_id && row.gate_node_id === CARD_GATE_NODE_ID);
 
 export const SESSION_CANNOT_ANSWER_AS_PERSON =
@@ -2118,16 +2119,18 @@ export async function answerCore(
 ): Promise<any> {
   const row = await findDecision(ctx, args.decision_id);
   if (!row) return { error: "Decision not found" };
-  if (row.status !== "pending") return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
+  if (row.status !== "pending" && row.status !== "checking") return { error: `Decision is already ${row.status}`, ...resolvedSummary(row) };
   const now = Date.now();
   const by = await answererFor(ctx, auth, row, args.session_id, now, !!args.for_human);
   if ("error" in by) return by;
+  // With its readers, only its own people answer (a person at their own word through --for-human among them).
+  if (!takesAnswerFrom(row, by.kind === "user" ? by.user_id : null)) return { error: `Decision is ${row.status}`, ...resolvedSummary(row) };
   const refusal = await answerRefusal(ctx, row, by);
   if (refusal) return { error: refusal };
   const verdict = normalizeVerdict(row, { status: "answered", answer_index: args.answer_index, answer_json: args.answer_json, answer_text: args.answer_text });
   if ("error" in verdict) return verdict;
-  // An approval card's refusal turns on the answer (an author's Approve): refused before anything closes it.
-  const cardRefusal = await approvalCardRefusal(ctx, row as any, by, verdict);
+  // An approval or landing card's refusal turns on the answer (an author's Approve, a relayed Ship): refused before anything closes it.
+  const cardRefusal = (await approvalCardRefusal(ctx, row as any, by, verdict)) ?? (await relayedShipRefusal(ctx, row, by, verdict));
   if (cardRefusal) return { error: cardRefusal };
   const result = await finalizeAnswer(ctx, row, verdict, by, { deliver: true, now });
   return { id: row._id, short_id: row.short_id, ...result, answered_by: { kind: by.kind, id: by.id, ...(by.via ? { via: by.via } : {}) } };
@@ -2198,7 +2201,7 @@ export const resolve = mutation({
     if (!(await userMayRead(ctx, userId, row))) throw new Error("Unauthorized: not your decision");
     // Answering an already-resolved row is a no-op, not an error — two devices
     // can race and the first resolution wins.
-    if (row.status !== "pending") return { already_resolved: true };
+    if (!takesAnswerFrom(row, userId)) return { already_resolved: true };
     const verdict = normalizeVerdict(row, args);
     if ("error" in verdict) throw new Error(verdict.error);
     return finalizeAnswer(ctx, row, verdict, { kind: "user", id: String(userId), user_id: userId, signed_in: true, presence: args.grant }, { deliver: false });
@@ -2647,11 +2650,6 @@ export async function listForUserCore(ctx: Ctx, userId: Id<"users">, now: number
       if (r.asked_user_ids === undefined) out.set(String(r._id), r); // otherwise an inbox row carries it
     }
   }
-  // Open observer suggestions join the same collection, below the agent's own
-  // cards in the conversation. Their suggested status keeps every queue closed.
-  for (const d of await ctx.db.query("session_decisions").withIndex("by_user_observer_state", (q: any) => q.eq("user_id", userId).eq("observer.state", "open")).order("desc").take(OBSERVER_FEED_CAP)) {
-    if (d.status === "suggested") out.set(String(d._id), d);
-  }
   // A decision escalated to this person comes first (decisionHandoff.ts); the rest keep their order.
   const escalatedHere = (d: DecisionRow) => d.status === "pending" && !!d.escalated?.to.some((id) => String(id) === String(userId));
   const rows = Array.from(out.values()).sort((a, b) => Number(escalatedHere(b)) - Number(escalatedHere(a)));
@@ -2664,7 +2662,7 @@ export const listForUser = query({
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
     // A snoozed decision still comes, marked out of the queue with its wake time (decisionRowsForViewer).
-    return decisionRowsForViewer(ctx, userId, await listForUserCore(ctx, userId, Date.now(), true), (row) => row.status !== "suggested");
+    return decisionRowsForViewer(ctx, userId, await listForUserCore(ctx, userId, Date.now(), true), () => true);
   },
 });
 

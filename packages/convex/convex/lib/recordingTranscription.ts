@@ -35,12 +35,14 @@ export const RECORDING_SPEAKER = { id: "mic", name: "Speaker" } as const;
  * times in seconds. A reply without a segments array is still words — the
  * models degrade to a plain transcript under load and for very short audio —
  * so it becomes one segment spanning the whole file rather than nothing.
+ * `speechOnly` leaves out the stretches the model itself says hold no speech.
  * Exported for its test: this is the seam between somebody else's JSON and our
  * rows, and it is the piece most likely to change under us.
  */
 export function parseTranscriptionSegments(
   payload: unknown,
   fallbackDurationMs: number,
+  opts: { speechOnly?: boolean } = {},
 ): { speaker_id: string; speaker_name: string; text: string; t0: number; t1: number }[] {
   const body = (payload ?? {}) as {
     text?: unknown;
@@ -55,6 +57,9 @@ export function parseTranscriptionSegments(
       .map((raw: any) => {
         const text = typeof raw?.text === "string" ? raw.text.trim() : "";
         if (!text) return null;
+        // Whisper's own test for a stretch with no speech in it: it says so,
+        // and is unsure of the words it wrote there anyway.
+        if (opts.speechOnly && raw.no_speech_prob > 0.6 && raw.avg_logprob < -1) return null;
         const t0 = Math.max(0, Math.round((Number(raw?.start) || 0) * 1000));
         const t1 = Math.max(t0, Math.round((Number(raw?.end) || 0) * 1000));
         return { ...speaker, text, t0, t1 };
@@ -66,7 +71,7 @@ export function parseTranscriptionSegments(
       t0: number;
       t1: number;
     }[];
-    if (out.length) return out;
+    if (out.length || (opts.speechOnly && body.segments.length)) return out;
   }
   const whole = typeof body.text === "string" ? body.text.trim() : "";
   if (!whole) return [];
@@ -88,6 +93,8 @@ export async function transcribeAudio(
   audio: Blob,
   filename: string,
   fallbackDurationMs: number,
+  language?: string,
+  opts: { speechOnly?: boolean } = {},
 ): Promise<RecordingSegment[]> {
   if (!process.env.OPENAI_API_KEY) throw new Error("OPENAI_API_KEY is not set");
   const refusal = await openaiRefusal(gate);
@@ -103,10 +110,11 @@ export async function transcribeAudio(
   }
   const form = new FormData();
   form.append("file", audio, filename);
+  if (language) form.append("language", language);
   form.append("model", RECORDING_TRANSCRIBE_MODEL);
   form.append("response_format", "verbose_json");
   const resp = await openaiFetch(gate, "/v1/audio/transcriptions", { method: "POST", body: form });
   if (!resp) throw new Error("OPENAI_API_KEY is not set");
   if (!resp.ok) throw new Error(`OpenAI ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
-  return parseTranscriptionSegments(await resp.json(), fallbackDurationMs);
+  return parseTranscriptionSegments(await resp.json(), fallbackDurationMs, opts);
 }

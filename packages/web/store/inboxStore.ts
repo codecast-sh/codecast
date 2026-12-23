@@ -7924,6 +7924,11 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   // from IDB would be a phantom ring).
   myCalls: { incoming: any[]; outgoing: any[]; membership: any | null };
   callOccupancy: Record<string, any[]>;
+  /** Whether the call feeds can be believed when they show nobody: `answered`
+   *  once calls.getLiveRooms has landed in this window, `caughtUp` while the
+   *  connection is up and has re-answered. Read through lib/calls/roomPresence. */
+  callFeed: { answered: boolean; caughtUp: boolean };
+  setCallFeed: (patch: Partial<InboxStoreState["callFeed"]>) => void;
   callConfig: { enabled: boolean; url?: string } | null;
   // Every huddle running right now in one of my teams (calls.getLiveRooms) —
   // what makes an occupied room visible from anywhere: the sidebar's Live now
@@ -8041,6 +8046,9 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
      *  room again after LiveKit gave up. `phase` stays "connected" through it
      *  (a drop is not the call ending); this is what the surfaces show. */
     reconnecting?: boolean;
+    /** The join has been on its way for longer than a join takes: the
+     *  surfaces say it is still trying (callManager JOIN_STALLED_MS). */
+    stalled?: boolean;
     /** Held sound and unplayed voices, by identity (lib/calls/remoteAudio). */
     audioBlocked?: boolean; unheard?: string[];
     /** This side's own open microphone is not leaving the machine, and the
@@ -16459,6 +16467,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
 
   myCalls: { incoming: [], outgoing: [], membership: null },
   callOccupancy: {},
+  callFeed: { answered: false, caughtUp: true },
   callConfig: null,
   liveRooms: [],
   roomKnocks: [],
@@ -16479,6 +16488,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // persisted (same class as modal toggles).
   setCallState: (patch: Partial<InboxStoreState["call"]>) =>
     set((s: any) => ({ call: { ...s.call, ...patch } })),
+  setCallFeed: (patch: Partial<InboxStoreState["callFeed"]>) =>
+    set((s: any) => ({ callFeed: { ...s.callFeed, ...patch } })),
 
   // Raw set() by the same convention as the call slice: ephemeral media-plane
   // bookkeeping, never persisted and never dispatched. A knock and a lock
@@ -16937,9 +16948,9 @@ function patchMyProfileInDraft(draft: any, patch: MyProfilePatch) {
  */
 function answerDecisionDraft(draft: Draft, decisionId: string, answer: DecisionAnswerInput): void {
   const row = draft.sessionDecisions[decisionId];
-  // Pending, or an answer on record a person is changing (answerOpenToChange):
-  // the new pick is one more message, naming the answer it replaces.
-  if (!row || (row.status !== "pending" && ("dismiss" in answer || !answerOpenToChange(row)))) return;
+  // Open (pending, or still with its readers, whose people the page lets answer: takesAnswerFrom), or an answer on
+  // record a person is changing (answerOpenToChange): the new pick is one more message, naming the answer it replaces.
+  if (!row || (row.status !== "pending" && row.status !== "checking" && ("dismiss" in answer || !answerOpenToChange(row)))) return;
   const replaced = row.status === "answered" ? decisionAnswerLabel(row, { answer_index: row.answer_index, answer_text: row.answer_text, answer_json: row.answer_json }) : undefined;
   // A typed answer still waiting for its pause must not write the draft back.
   cancelDraftWrite(decisionDraftKey(decisionId));

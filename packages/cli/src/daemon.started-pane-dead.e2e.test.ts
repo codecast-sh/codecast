@@ -82,10 +82,14 @@ test.skipIf(!Bun.which("tmux"))("a dead started pane in a session someone split 
 }, 90_000);
 
 test.skipIf(!Bun.which("tmux"))("a started pane whose agent is alive but has drawn nothing yet is left alone", async () => {
-  // An agent process (bun) that has not painted a prompt: a slow start.
-  const { session, dir } = await paneWithLaunch("slow", `exec bun -e ${shellQuote("setInterval(() => {}, 1000)")}`, () => true);
+  // The runner may have another name or be absent from the pane's PATH.
+  // Have the silent agent identify itself without painting a prompt.
+  const agent = 'require("node:fs").writeFileSync("started", String(process.pid)); setInterval(() => {}, 1000)';
+  const { session, dir } = await paneWithLaunch("slow", `exec ${shellQuote(process.execPath)} -e ${shellQuote(agent)}`, () => true);
   try {
-    await pollUntil(() => tmuxRun(["display-message", "-p", "-t", session, "#{pane_current_command}"]).stdout?.trim() === "bun", "the agent to start", { ms: 10_000 });
+    const started = path.join(dir, "started");
+    await pollUntil(() => fs.existsSync(started) && !!fs.readFileSync(started, "utf8"), "the agent to start", { ms: 10_000 });
+    expect(tmuxRun(["display-message", "-p", "-t", session, "#{pane_pid}"]).stdout?.trim()).toBe(fs.readFileSync(started, "utf8"));
     const err = await deliverInto(session, dir, "conv-slow-agent");
     expect(err).not.toBeNull();
     expect(injectFoundNoAgent(err)).toBe(false);

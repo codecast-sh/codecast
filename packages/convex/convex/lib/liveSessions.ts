@@ -49,6 +49,13 @@ export async function listRunningManagedSessions(
   return rows.filter((s) => s.agent_status !== "hibernated");
 }
 
+/** At most `cap` rows, for a reader that spends calls on each: running agents first, then parked ones, newest beat or park first. */
+export function busiestRows<T extends { agent_status?: string; hibernated_at?: number; last_heartbeat: number }>(rows: readonly T[], cap: number): T[] {
+  const parked = (s: T) => Number(s.agent_status === "hibernated");
+  const at = (s: T) => (parked(s) ? s.hibernated_at ?? s.last_heartbeat : s.last_heartbeat);
+  return [...rows].sort((a, b) => parked(a) - parked(b) || at(b) - at(a)).slice(0, cap);
+}
+
 // A row a daemon process stands behind. A hosted assistant conversation's
 // status row (managed_sessions.hosted) is not one: its heartbeat proves a
 // running turn, so daemon-only reads (user-wide daemon liveness, the reaper,

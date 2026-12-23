@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { InvalidArgumentError } from "commander";
-import { countOption, nonNegativeCountOption, stateOption, unknownActionError, withSessionIdHint, SESSION_ID_HINT } from "./argChecks";
+import { countOption, countOrDateOption, nonNegativeCountOption, searchWindow, stateOption, unknownActionError, withSessionIdHint, SESSION_ID_HINT } from "./argChecks";
 
 describe("countOption", () => {
   test("takes a whole number of 1 or more", () => {
@@ -18,6 +18,19 @@ describe("nonNegativeCountOption", () => {
   test("allows 0 for context windows", () => {
     expect(nonNegativeCountOption("0")).toBe(0);
     expect(() => nonNegativeCountOption("x")).toThrow(InvalidArgumentError);
+  });
+});
+
+describe("search --after and --before", () => {
+  test("a number is a message count, a date passes through, anything else names both forms", () => {
+    expect(countOrDateOption("3")).toBe(3);
+    for (const date of ["7d", "2w", "24h", "yesterday", "2026-09-01"]) expect(countOrDateOption(date)).toBe(date);
+    for (const bad of ["x", "-1", ""]) expect(() => countOrDateOption(bad)).toThrow("Pass a number of messages, or a date.");
+  });
+  test("a date sets the search's window and shows no context; a count leaves the window alone", () => {
+    expect(searchWindow({ after: "7d", before: 0 })).toEqual({ after: 0, before: 0, start: "7d", end: undefined });
+    expect(searchWindow({ after: 2, before: "yesterday", start: "2w" })).toEqual({ after: 2, before: 0, start: "2w", end: "yesterday" });
+    expect(() => searchWindow({ after: "7d", before: 0, start: "2w" })).toThrow("pass one");
   });
 });
 

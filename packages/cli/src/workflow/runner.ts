@@ -5,7 +5,7 @@ import { splitReviewNote } from "./reviewNote";
 import { definitionLaunchFlags } from "../agentLaunch.js";
 import { CHEAP_MODEL } from "@codecast/shared/contracts/modelOptions";
 import { NO_CAUSE_HISTORY } from "@codecast/shared/contracts/causeHistory";
-import { matchGateChoice, ownWordsOf } from "@codecast/shared/contracts/gateReply";
+import { gateEdgeChoices, gateEdgeKey, matchGateChoice, ownWordsOf, parseGateEdgeLabel } from "@codecast/shared/contracts/gateReply";
 import { gateDoc } from "@codecast/shared/contracts/changeCard";
 import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
@@ -13,7 +13,7 @@ import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { ParkedClock, taskWaiting } from "./parkedClock.js";
 import { asleepOnItsWait, DEAD_WAIT_WAKE, DeadWait, handFinished, newestSendSince, revivedInTime } from "./asleepHand.js";
 import { fileMachineStop } from "./machineOwner.js";
-import { HandWatch, handTimeouts, steadyTail } from "./handWatch.js";
+import { HandWatch, UnjudgedHand, handTimeouts, steadyTail } from "./handWatch.js";
 import { diskFullFailReason, requeueAfterDiskFull } from "../diskFull.js";
 import { countingSemaphore } from "../semaphore.js";
 import { WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowRunState, NodeOutcome } from "./types";
@@ -38,7 +38,7 @@ import { buildNodePrompt, expandAgentPrompt, expandPromptVars, presentsDecision,
 import { writeSubagentFiles } from "./subagents";
 import * as fs from "fs";
 import * as path from "path";
-import { extractKey, promptUser, waitForEnter } from "./localGate";
+import { promptUser, waitForEnter } from "./localGate";
 import { noteSinceAnswer, reaskSince, withoutReask } from "./reaskSince";
 import { c } from "../colors.js";
 import { cliFetch } from "../cliHttp.js";
@@ -893,6 +893,7 @@ async function waitOnStation(
   // the wait ends when the hand shows no work for a while, not when it has worked long (handWatch.ts).
   const clock = new ParkedClock(startMs);
   const watch = new HandWatch(clock, handTimeouts(node, options));
+  const unjudged = new UnjudgedHand(options.unjudgedQuietMs);
   let lastCount = -1;
   let heldAsleep = false;
   const deadWait = new DeadWait({
@@ -947,6 +948,7 @@ async function waitOnStation(
     if (moved && lastCount >= 0) heldDormant = false;
     if (moved || heldDormant || state === "working" || HAND_AT_WORK.has(row.agent_status ?? "")) watch.active();
     lastCount = row.message_count ?? 0;
+    const noStatusYet = unjudged.holds(row, state, moved);
     // A subject waiting for a person whose transcript has not moved has pinned nothing new: one read of its row and
     // one of the run's status a poll, its clock stopped. Back at work, the run's row says it is fixing again. One killed
     // meanwhile, or held on its task's wait once that clears (subjectTurn.ts taskWaitCleared), is read in full below.
@@ -1119,6 +1121,13 @@ async function waitOnStation(
     }
     if (!subject && pinned?.status === "dormant" && (state !== "done" || asleepOnItsWait(row, pinned.status)) && !row.is_killed && !row.awaiting_input && !row.blocked_on) {
       await holdDormant(row);
+      continue;
+    }
+    // Quiet alone, with no status and nothing the session declared, is no answer yet (UnjudgedHand).
+    if (noStatusYet && !["done", "dormant", "blocked"].includes(pinned?.status)) {
+      if (lastState !== "unjudged") console.log(`${c.dim}  ${shortId}: no status from its daemon, so its quiet is not read as finished yet${c.reset}`);
+      lastState = "unjudged";
+      askedOnce = false;
       continue;
     }
     // A reviewer that left no verdict is asked once to finish before it settles (verdictAsk.ts).
@@ -1490,7 +1499,7 @@ async function executeHumanGate(
   const outEdges = graph.edges.filter(e => e.from === node.id);
   const choices = outEdges
     .filter(e => e.label)
-    .map((e, i) => ({ key: extractKey(e.label!), label: e.label!, target: e.to }));
+    .map((e, i) => ({ key: gateEdgeKey(e.label!), label: e.label!, target: e.to }));
 
   if (choices.length === 0) {
     // No labeled choices, just wait for enter
@@ -1518,16 +1527,9 @@ async function executeHumanGate(
   }
 }
 
-// An edge out of a gate is an option (the-line.md L4): "[A] Approve :: what
-// happens if chosen". The key is the bracketed letter, the label follows,
-// the description follows "::". The label keeps its key so the run's
-// gate_choices mirror reads as before; the server strips it for the option.
-export function parseGateEdgeLabel(label: string): { key: string; label: string; description?: string } {
-  const sep = label.indexOf("::");
-  const head = (sep >= 0 ? label.slice(0, sep) : label).trim();
-  const description = sep >= 0 ? label.slice(sep + 2).trim() : "";
-  return { key: extractKey(head), label: head, ...(description ? { description } : {}) };
-}
+// An edge out of a gate is an option (shared contracts/gateReply.ts parseGateEdgeLabel, which the server reads a run's
+// pinned graph with too). The label keeps its key so the run's gate_choices mirror reads as before.
+export { parseGateEdgeLabel };
 
 export { gateDoc };
 
@@ -1604,9 +1606,8 @@ async function executeRemoteHumanGate(
   options: RunOptions
 ): Promise<NodeOutcome> {
   const outEdges = graph.edges.filter(e => e.from === node.id);
-  const choices = outEdges
-    .filter(e => e.label)
-    .map((e) => ({ ...parseGateEdgeLabel(e.label!), target: e.to }));
+  // The one reading of a gate's edges, which the server reads the run's pinned graph with too (convex pinnedGateChoices).
+  const choices = gateEdgeChoices(graph.edges, node.id);
   const payload = gatePayload(node, graph, context);
   // A resumed run never asks again what its gate already asked: an answer
   // that came while nothing drove the run is taken as given, and a gate
@@ -1724,6 +1725,8 @@ export interface RunOptions {
   presenterGraceMs?: number;
   /** How long a hand asked for its missing handoff has before a finished reading counts (HANDOFF_ASK_GRACE_MS; tests shorten it). */
   handoffAskGraceMs?: number;
+  /** How long a hand with no daemon status stays quiet before it reads as finished (UnjudgedHand; tests shorten it). */
+  unjudgedQuietMs?: number;
   /** How long a reviewer that left no verdict has to take the ask to finish (VERDICT_ASK_GRACE_MS; tests shorten it). */
   verdictAskGraceMs?: number;
   /** How often a subject station held on its task's wait reads the task again (subjectTurn.ts TASK_WAIT_READ_MS; tests shorten it). */ taskWaitReadMs?: number;

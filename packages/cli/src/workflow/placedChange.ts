@@ -42,6 +42,23 @@ export function originOf(dir: string): string | null {
   return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : null;
 }
 
+const behindOriginWords = (branch: string) =>
+  `origin's ${branch} has commits this copy lacks, so pushing it would lose them: pull them in (git fetch origin ${branch}, then rebase or merge), or name the pushed branch with --pr, then run this again`;
+
+/**
+ * Why pushChangeBranch would refuse the named `branch`, or null; pushes nothing and moves no ref. `own` is the worktree
+ * the run takes off the branch first. A hook, or an origin that cannot be reached, only the push finds.
+ */
+export async function pushRefusalOf(top: string, branch: string, own: string | null): Promise<string | null> {
+  const { originCommit, startsFromOrigin } = await import("./originBranch.js");
+  const rev = (ref: string) => { const r = spawnSync("git", ["-C", top, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { encoding: "utf-8" }); return r.status === 0 ? r.stdout.trim() : ""; };
+  const head = rev(`refs/heads/${branch}`);
+  const remote = await originCommit(top, branch);
+  if (!head || !remote || head === remote) return null;
+  if (spawnSync("git", ["-C", top, "merge-base", "--is-ancestor", remote, head], { stdio: "ignore" }).status === 0) return null;
+  return (await startsFromOrigin(top, branch, head, remote, own)) ? null : behindOriginWords(branch);
+}
+
 /**
  * Put the change's branch on origin so the target machine can fetch it. Only a branch this run froze from a session's
  * edits is forced: it is the run's own, and each refreeze rewrites it. A branch the person named (or a task's) is
@@ -56,7 +73,7 @@ export function pushChangeBranch(top: string, change: Pick<FrozenChange, "source
   if (r.status === 0) return null;
   const said = (r.stderr || r.stdout).trim();
   if (!force && /non-fast-forward|fetch first|rejected/i.test(said)) {
-    return `origin's ${change.branch} has commits this copy lacks, so pushing it would lose them: pull them in (git fetch origin ${change.branch}, then rebase or merge), or name the pushed branch with --pr, then run this again`;
+    return behindOriginWords(change.branch);
   }
   return `Could not push ${change.branch} to origin, so the other machine cannot fetch the change: ${said.split("\n").pop()}`;
 }
@@ -86,7 +103,7 @@ export type CastRun = (args: string[], cwd: string) => Promise<{ code: number; o
  */
 export async function preparePlacedChange(projectPath: string, runDir: string, placed: FrozenChange, cast: CastRun, runId?: string, opts: { task?: string; hands?: RunHands; claim?: ClaimBranch } = {}): Promise<FrozenChange> {
   if (!fs.existsSync(projectPath)) throw new Error(`The run's checkout ${projectPath} is not on this machine`);
-  const { fetchBranch, UnpushedCommitsError } = await import("./flowChange.js");
+  const { fetchBranch, UnpushedCommitsError } = await import("./originBranch.js");
   const { writeFrozenChange, acquireFailureWords, acquireStoppedWords } = await loadHelpers();
   // A worktree an earlier run of this change made, read before its branch moves: fetching moves the branch it has
   // checked out, and after that every difference between the old tip and the new one reads as uncommitted there.

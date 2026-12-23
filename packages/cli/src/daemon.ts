@@ -47,6 +47,7 @@ import { Database } from "bun:sqlite";
 import { childErrorDetail, execSync, execFileSync, exec, execFileAsync as _execFileAsync, refuseKeychainCallsWhileLocked, spawn, spawnSync, whichBin } from "./proc.js";
 import { isProcessRunning, readPidFile, releasePidFileIfOwned, tryAcquirePidFileLock } from "./pidFileLock.js";
 export { releasePidFileIfOwned, tryAcquirePidFileLock };
+import { countingSemaphore } from "./semaphore.js";
 import { setSlowSyncSink, timeSyncFs } from "./slowSync.js";
 import { raiseThreadToInteractiveQos } from "./threadQos.js";
 import { poolFile } from "./sim/pool.js";
@@ -304,7 +305,7 @@ import { TokenDecryptError } from "./tokenEncryption.js";
 import { bearerFromStored, secretFromStored } from "./bearerToken.js";
 import { knownValueNames, refreshKnownVault, startKnownValueRedaction, trackKnownValueCwd } from "./knownValueRedaction.js";
 import { VAULT_REFRESH_PATH, vaultRedactionSource } from "./secrets/redactionSource.js";
-import { AGENT_ENV_SCRUB, AGENT_SCRUBBED_ENV_VARS, CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv } from "./agentEnv.js";
+import { AGENT_ENV_SCRUB, CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, scrubAgentEnv, nameUser, cleanTmuxGlobalEnv } from "./agentEnv.js";
 import { handStartedAt, launchTokenLedger } from "./launchToken.js";
 import { waitForHandHost } from "./handHostGrace.js";
 export { AGENT_ENV_SCRUB, AGENT_SCRUBBED_ENV_VARS } from "./agentEnv.js";
@@ -438,7 +439,7 @@ import { attachVaultServer, handleVaultHttp, vaultWatchHub, type VaultServerOpti
 let codeRoutes: { handleCodeHttp: typeof import("./code/codeServer.js").handleCodeHttp; handleLspHttp: typeof import("./code/lsp/lspServer.js").handleLspHttp } | null = null;
 import { VaultMirror, httpMirrorTransport } from "./vault/vaultMirror.js";
 import { enumerateLocalRootsAsync, MAX_PROJECT_ROOTS, recentSessionFolders } from "./projectRoots.js";
-import { buildStableContext, ensureStableHookForLaunch, prepareLaunchStableContext, recordStableContext, refreshStableCache, warmStableCaches, STABLE_WARM_EVERY_MS, type BuildStableContextOptions, type BuiltStableContext } from "./stableContext.js";
+import { buildStableContext, writeStableBlock, ensureStableHookForLaunch, prepareLaunchStableContext, recordStableContext, refreshStableCache, warmStableCaches, STABLE_WARM_EVERY_MS, type BuildStableContextOptions, type BuiltStableContext } from "./stableContext.js";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
@@ -564,8 +565,8 @@ const execAsync = (cmd: string, opts?: any): Promise<{ stdout: string; stderr: s
 };
 
 
-// Drop inherited Claude session markers before SAFE_ENV is captured (see agentEnv.ts).
-scrubAgentEnv(process.env);
+// Drop inherited Claude session markers, and fill a missing USER, before SAFE_ENV is captured (see agentEnv.ts).
+nameUser(scrubAgentEnv(process.env));
 
 const SAFE_ENV = { ...process.env, PATH: ENRICHED_PATH };
 // Sessions the daemon creates are its own, never the work of the agent whose
@@ -6290,7 +6291,9 @@ async function bindSdkSession(conversationId: string, sessionId: string, cwd: st
   if (!syncServiceRef) return;
   syncServiceRef.claimSession(conversationId).catch(logConvexFailure);
   syncServiceRef.markSessionActive(conversationId).catch(logConvexFailure);
-  syncServiceRef.registerManagedSession(sessionId, process.pid, undefined, conversationId, "sdk").catch(logConvexFailure);
+  void syncServiceRef.registerManagedSession(sessionId, process.pid, undefined, conversationId, "sdk")
+    .then((res) => { if (!res || res.notOwner) log(`[claude-sdk] registering ${sessionId.slice(0, 8)} ${res ? "was refused: another device owns it" : "failed; the heartbeat registers it again"}`, "warn"); })
+    .catch(logConvexFailure);
   syncServiceRef.updateSessionAgentStatus(conversationId, "connected").catch(logConvexFailure);
   ensureManagedSessionHeartbeat(sessionId);
 }
@@ -10513,9 +10516,8 @@ export async function writeGrokStableRulesFile(
   const built = await buildCodexStableContext(config, cwd, prefs, conversationId);
   if (!built) return undefined;
   const dir = path.join(CONFIG_DIR, "stable-rules");
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, `${key.replace(/[^A-Za-z0-9_-]/g, "_")}.md`);
-  fs.writeFileSync(file, built.text, { mode: 0o600 });
+  await writeStableBlock(file, built.text);
   if (conversationId && config) {
     recordStableContext(config, { conversation_id: conversationId, data: built.data }).catch(() => {});
   }
@@ -21732,6 +21734,33 @@ async function flushManagedHeartbeats(): Promise<void> {
   }
 }
 
+type HeldBinding = { conversationId: string; tmuxSession?: string; backend?: "sdk" };
+
+/** The conversation of a session this daemon runs right now, in an SDK host or a pane. Null once the conversation moved
+ *  to another session: registering the old id would delete the row of the one that replaced it. */
+function heldSessionBinding(sessionId: string): HeldBinding | null {
+  const sdkConv = claudeSdkBackend?.conversationForSession(sessionId);
+  if (sdkConv) return claudeSdkBackend!.isRunning(sdkConv) ? { conversationId: sdkConv, backend: "sdk" } : null;
+  const tmuxSession = resumeSessionCache.get(sessionId);
+  if (!tmuxSession) return null;
+  const cache = readConversationCache();
+  const conversationId = cache[sessionId];
+  return conversationId && buildReverseConversationCache(cache)[conversationId] === sessionId ? { conversationId, tmuxSession } : null;
+}
+
+/**
+ * Register again a running session the server has no row for. A session registers once, as it starts, and a lost call
+ * left it with no status for good: the server then guessed one from how quiet its transcript was, and a run closed a
+ * builder in the middle of a check (ct-116837). A call lost again is retried after the next strikes.
+ */
+async function reregisterHeldSession(sync: SyncService, sessionId: string, held: HeldBinding): Promise<void> {
+  const res = await sync.registerManagedSession(sessionId, process.pid, held.tmuxSession, held.conversationId, held.backend);
+  log(`[HEARTBEAT-FLUSH] the server had no row for running session ${sessionId.slice(0, 8)}: ${!res ? "registering it failed, will retry" : res.notOwner ? "another device owns it, stopped beating" : "registered it again"}`);
+  if (res?.notOwner) stopManagedSessionHeartbeat(sessionId);
+  const status = lastSentAgentStatus.get(sessionId);
+  if (res && !res.notOwner && status) await sync.updateSessionAgentStatus(held.conversationId, status);
+}
+
 export async function runHeartbeatFlush(): Promise<void> {
   // Capture once so the non-null narrowing holds across the awaits below
   // (a module-level `let` would re-widen to `SyncService | null` after each).
@@ -21763,11 +21792,19 @@ export async function runHeartbeatFlush(): Promise<void> {
     });
     try {
       const answer = await sync.heartbeatManagedSessionsBatch(payload);
-      const disowned = strikeUnknownBeats(unknownBeatStrikes, payload.map((p) => p.session_id), answer?.unknown)
-        // A parked session's row is this daemon's to restore, never to forget.
-        .filter((id) => !hibernatedSessions.has(id));
-      for (const id of disowned) stopManagedSessionHeartbeat(id);
-      if (disowned.length > 0) log(`[HEARTBEAT-FLUSH] stopped beating ${disowned.length} session(s) the server has no row for`);
+      const disowned = strikeUnknownBeats(unknownBeatStrikes, payload.map((p) => p.session_id), answer?.unknown);
+      const lost: string[] = [];
+      for (const id of disowned) {
+        // The server retires the row of a parked session that is finished; the next message resumes it.
+        const parked = hibernatedSessions.has(id);
+        const held = parked ? null : heldSessionBinding(id);
+        // Not awaited: a slow registration must not delay the next batch's beats.
+        if (held) { void reregisterHeldSession(sync, id, held).catch(logConvexFailure); continue; }
+        if (parked) forgetHibernationPark(id);
+        stopManagedSessionHeartbeat(id);
+        lost.push(id.slice(0, 8));
+      }
+      if (lost.length > 0) log(`[HEARTBEAT-FLUSH] stopped beating ${lost.length} session(s) the server has no row for: ${lost.join(", ")}`);
     } catch (err) {
       // A failed send leaves every session in the batch reading as stopped on
       // the server within the liveness window, so it must be visible here.
@@ -21951,7 +21988,9 @@ async function reportCheckoutsAfterSweep(outcomes: import("./land/levelSweep.js"
   };
   await reportCheckouts(outcomes, { post, sendBrief, deviceId: deviceId(), repositoryOf: (root) => readLocalGitContext(root).repository ?? null, log }).catch((e) => log(`[LEVEL] checkout report: ${(e as Error)?.message ?? e}`));
 }
-const WIP_SNAPSHOT_CONCURRENCY = 3;
+// Each one walks a whole checkout. Two leave the disk room for the prompt and
+// turn snapshots that other checkouts take while the sweep runs.
+const WIP_SNAPSHOT_CONCURRENCY = 2;
 // PUSHES per pass, not sessions per pass. Every eligible session is snapshotted
 // every pass (local and cheap), and the tree hash gates the network — so steady
 // state is ~0 pushes no matter how large the fleet. The herd only exists on the
@@ -22335,7 +22374,8 @@ async function sweepGitPlaneFleet(sessionIds: string[]): Promise<void> {
 // away instead of waiting for the next sweep.
 
 const gitActivityTailers = new Map<string, GitActivityTailer>();
-const gitActivityWatchers = new Map<string, { close: () => Promise<void> | void }>();
+const gitActivityOwners = new Map<string, Set<GitActivityTailer>>();
+const gitActivityWatchers = new Map<string, RecursiveWatcher>();
 const gitActivityPollTimers = new Map<string, ReturnType<typeof setTimeout>>();
 /** root -> live conversation ids, from the last git plane sweep. */
 let liveRootSessions = new Map<string, string[]>();
@@ -22348,33 +22388,10 @@ async function syncGitActivityTailers(byRoot: Map<string, { conversationIds: str
   for (const root of byRoot.keys()) {
     if (gitActivityTailers.has(root) || gitActivityPrivate.has(root)) continue;
     const tailer = new GitActivityTailer(root);
-    if (!(await tailer.init(pass).catch(() => false))) continue;
+    if (!(await tailer.init(pass, gitActivityOwners).catch(() => { tailer.release(gitActivityOwners); return false; }))) continue;
     gitActivityTailers.set(root, tailer);
-    // One recursive watch per path, never one per log file: logs/refs/
-    // remotes/origin holds a file per remote branch (550 on a busy repo),
-    // and under bun on macOS each fs.watch rebuilds the process's FSEvents
-    // stream under the lock the JS thread needs. A log FILE is watched
-    // through its parent directory, filtered to its own name.
     try {
-      const watchers: RecursiveWatcher[] = [];
-      for (const target of tailer.watchPaths()) {
-        // A remote log dir that does not exist yet (no fetch on this
-        // checkout) is caught by the per-flush poll; the HEAD log is what
-        // init required.
-        let isFile: boolean;
-        try { isFile = (await fs.promises.stat(target)).isFile(); } catch { continue; }
-        const watcher = new RecursiveWatcher({
-          path: isFile ? path.dirname(target) : target,
-          filter: isFile ? (rel) => rel === path.basename(target) : () => true,
-          maxDepth: isFile ? 1 : 3,
-          rescanIntervalMs: 60_000,
-          callback: () => scheduleGitActivityPoll(root),
-        });
-        watcher.on("error", () => {});
-        watcher.start();
-        watchers.push(watcher);
-      }
-      gitActivityWatchers.set(root, { close: () => { for (const w of watchers) w.stop(); } });
+      await tailer.watch(gitActivityWatchers, scheduleGitActivityPoll);
     } catch (e) {
       log(`[GITACTIVITY] no watcher for ${root}, polling only: ${(e as Error)?.message ?? e}`);
     }
@@ -22386,10 +22403,17 @@ async function syncGitActivityTailers(byRoot: Map<string, { conversationIds: str
 }
 
 function dropGitActivityTailer(root: string): void {
+  const tailer = gitActivityTailers.get(root);
+  if (!tailer) return;
   gitActivityTailers.delete(root);
-  const watcher = gitActivityWatchers.get(root);
-  gitActivityWatchers.delete(root);
-  if (watcher) void Promise.resolve(watcher.close()).catch(() => {});
+  tailer.release(gitActivityOwners);
+  for (const target of tailer.watchPaths()) {
+    if (gitActivityOwners.has(target)) continue;
+    gitActivityWatchers.get(target)?.stop();
+    gitActivityWatchers.delete(target);
+  }
+  clearTimeout(gitActivityPollTimers.get(root));
+  gitActivityPollTimers.delete(root);
 }
 
 function scheduleGitActivityPoll(root: string): void {
@@ -22404,11 +22428,14 @@ function scheduleGitActivityPoll(root: string): void {
 async function pollGitActivity(onlyRoot?: string): Promise<void> {
   if (!syncServiceRef) return;
   const pass = new GitActivityPass();
-  const polled = await Promise.all((onlyRoot ? [onlyRoot] : [...gitActivityTailers.keys()]).map(async (root) => ({ root, events: (await gitActivityTailers.get(root)?.poll(pass).catch(() => [])) ?? [] })));
-  for (const { root, events } of polled) {
-    if (!events.length) continue;
+  const roots = onlyRoot ? [onlyRoot] : [...gitActivityTailers.keys()];
+  const polled = await Promise.all(roots.map(async (root) => {
+    const tailer = gitActivityTailers.get(root);
+    return { root, tailer, events: await tailer?.poll(pass).catch(() => []) };
+  }));
+  for (const { root, tailer, events } of polled) {
+    if (!tailer || !events?.length || gitActivityTailers.get(root) !== tailer) continue;
     const sessions = liveRootSessions.get(root) ?? [];
-    const conversationId = sessions.length === 1 ? sessions[0] : undefined;
     const [origin, branch] = await Promise.all([gitOut(root, ["remote", "get-url", "origin"]), gitOut(root, ["rev-parse", "--abbrev-ref", "HEAD"])]);
     const payload = [];
     for (const event of events) {
@@ -22417,7 +22444,7 @@ async function pollGitActivity(onlyRoot?: string): Promise<void> {
         const count = await gitOut(root, ["rev-list", "--count", `${event.old_sha}..${event.new_sha}`]);
         if (count) commits_count = Number(count);
       }
-      payload.push({ ...event, conversation_id: conversationId, commits_count });
+      payload.push({ ...event, conversation_id: tailer.conversationFor(event, sessions), commits_count });
     }
     const result = await syncServiceRef.recordGitActivity({
       root,
@@ -22425,8 +22452,13 @@ async function pollGitActivity(onlyRoot?: string): Promise<void> {
       remote_url: origin,
       branch: branch && branch !== "HEAD" ? branch : undefined,
       events: payload,
+    }).catch((error) => {
+      // An auth error aborts the pass, including batches still waiting to send.
+      for (const batch of polled) if (batch.events) batch.tailer?.finishDelivery(batch.events, false);
+      throw error;
     });
-    if (!result) continue;
+    tailer.finishDelivery(events, result?.published === true);
+    if (!result || gitActivityTailers.get(root) !== tailer) continue;
     if (result.reason === "private") {
       gitActivityPrivate.add(root);
       dropGitActivityTailer(root);
@@ -22526,17 +22558,19 @@ const repoMirrorPushed = new Map<string, { fingerprint: string; at: number }>();
 /** Roots the server declined as private: not asked again this lifetime. */
 const repoMirrorPrivate = new Set<string>();
 
+const mirrorSlots = countingSemaphore(2);
 async function publishLocalRepos(roots: string[]): Promise<void> {
   if (!syncServiceRef) return;
-  const now = Date.now();
-  for (const root of roots) {
-    if (repoMirrorPrivate.has(root)) continue;
+  for (const root of roots) await mirrorSlots.run(async () => {
+    const now = Date.now();
+    if (!syncServiceRef) return;
+    if (repoMirrorPrivate.has(root)) return;
     const fingerprint = await refsFingerprint(root);
     const last = repoMirrorPushed.get(root);
-    if (last && last.fingerprint === fingerprint && now - last.at < REPO_MIRROR_MAX_AGE_MS) continue;
+    if (last && last.fingerprint === fingerprint && now - last.at < REPO_MIRROR_MAX_AGE_MS) return;
 
     const mirror = await buildRepoMirror(root);
-    if (!mirror) continue;
+    if (!mirror) return;
     // The mirror's commits name no session: a pull or fetch brings in commits
     // written elsewhere, newer than any publish. The reflog tailer
     // (pollGitActivity) attributes the commits this checkout made itself.
@@ -22550,7 +22584,7 @@ async function publishLocalRepos(roots: string[]): Promise<void> {
       rows: mirror.rows,
       commits: mirror.commits,
     });
-    if (!result) continue;
+    if (!result) return;
     if (result.published) {
       repoMirrorPushed.set(root, { fingerprint, at: now });
       log(`[REPOMIRROR] published ${mirror.repository} from ${root}: ${result.rows} rows, ${result.commits_created} new commits`);
@@ -22560,7 +22594,7 @@ async function publishLocalRepos(roots: string[]): Promise<void> {
     } else {
       repoMirrorPushed.set(root, { fingerprint, at: now });
     }
-  }
+  });
 }
 
 // ─── Publishing worktrees ────────────────────────────────────────────────────
@@ -23827,9 +23861,9 @@ export function trackSessionPaneForTests(
 }
 
 /** Test seam: what the daemon believes about one session's pane. `beating` is
- *  the load-bearing one — the server keeps a parked session's row (the stale
- *  reap skips hibernated rows), but a run wake on it counts only while it
- *  beats, so one that stops beating files under Needs You. */
+ *  the load-bearing one — the server keeps the row of a park that still waits
+ *  on something, but a run wake on it counts only while it beats, so one that
+ *  stops beating files under Needs You. */
 export function sessionParkStateForTests(sessionId: string): {
   parked: boolean;
   beating: boolean;
@@ -25558,10 +25592,7 @@ function assertClaudePersistencePin(): void {
 // new pane before our `env -u` prefix runs (see agentEnv.ts). Clearing them
 // there is idempotent and protects panes people open by hand too.
 function scrubTmuxGlobalEnv(): void {
-  if (!hasTmux()) return;
-  for (const v of AGENT_SCRUBBED_ENV_VARS) {
-    try { tmuxExecSync(["set-environment", "-gu", v], { timeout: 3000 }); } catch {}
-  }
+  if (hasTmux()) cleanTmuxGlobalEnv((args) => tmuxExecSync(args, { timeout: 3000 }));
 }
 
 interface ResolvedLiveSession {

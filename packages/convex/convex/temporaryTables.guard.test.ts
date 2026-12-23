@@ -98,7 +98,7 @@ describe("every table that names a session", () => {
     expect(missing).toEqual([]);
   });
 
-  test("a trace is never also purged, except a table whose own delivered rows are content, the observer's suggestions and the runner's own owner and grant rows", () => {
+  test("a trace is never also purged, except a table whose own delivered rows are content, old suggested decision rows and the runner's own owner and grant rows", () => {
     expect(Object.keys(TEMPORARY_TRACES).filter((t) => purged.has(t)).sort()).toEqual(["conversation_read_grants", "pending_messages", "session_decisions", "session_owners"]);
   });
 
