@@ -270,7 +270,7 @@ describe("codecast's change-flow Check", () => {
     fs.writeFileSync(path.join(bin, "sleep"), `#!/bin/sh\nif [ "$1" = 7 ]; then cat "${mark}" >> "${seen}"; [ -z "$TAKE" ] || rm "${mark}"; exit 0; fi\nexec /bin/sleep "$@"\n`, { mode: 0o755 });
     const env = { FLOW_CHECK_QUEUED: mark, FLOW_CHECK_PAUSE_S: "7", PATH: `${bin}:${fakeDir}:${process.env.PATH}` };
     const kept = verify([75, 75, 0], { env });
-    expect([kept.exit, kept.asks.length, fs.readFileSync(seen, "utf-8"), fs.existsSync(mark)]).toEqual([0, 3, "typecheck\ntypecheck\n", false]);
+    expect([kept.exit, kept.asks.length, fs.readFileSync(seen, "utf-8"), fs.existsSync(mark)]).toEqual([0, 3, "typecheck\n \ntypecheck\n \n", false]);
     const taken = verify([75, 0], { env: { ...env, TAKE: "1" } });
     expect([taken.exit, taken.asks.length]).toEqual([2, 1]);
     expect(taken.stderr).toContain("flow-check: stopped while it waited for a machine with room");

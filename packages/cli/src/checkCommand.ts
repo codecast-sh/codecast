@@ -72,7 +72,14 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   const { readChecker } = await import("./checkConfig.js");
   const needOf = (project: string) => learnedP95(repoOf(root), project);
   const { readWatchState } = await import("./check.js");
-  const { queueMark } = await import("./stationQueue.js");
+  const { queueMark, STILL_RUNNING } = await import("./stationQueue.js");
+  // A pass under way in this tree for a project asked about, this ask's or an earlier one's.
+  const noteRunning = async () => {
+    const { isPidAlive } = await import("./pidAlive.js");
+    const on = wanted.map((t) => t.name).filter((p) => { const s = readWatchState(watchDir(root, p)); return !!s?.inProgress && isPidAlive(s.pid); });
+    if (on.length) queueMark.leftRunning();
+    return on;
+  };
   const began = Date.now();
   // What this machine could not hold even with every watcher stopped waits in no line here: it goes to a host now.
   const unfit: import("./checkOutcome.js").ProjectOutcome[] = [];
@@ -88,6 +95,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   for (const target of wanted) {
     const project = target.name;
     if (unfit.some((x) => x.project === project)) continue;
+    await noteRunning();
     try {
       // With hosts to turn to, this machine gets a share of the time, not all of it (HERE_BUDGET_MS).
       let budgetMs: number | undefined;
@@ -103,6 +111,7 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
       // that look phantom there are real: suggesting --fresh again would only restart it in a loop.
       const phantomCount = r.started || o.fresh || r.firstPass ? 0 : r.phantom;
       outcomes.push({ project, errors: r.errors, phantom: phantomCount, globalTsc: r.globalTsc });
+      if (r.errors === 0) queueMark.pass(project);
       // Type errors are the verdict: the rest of the ask is no longer a check that only waits.
       if (hasRealErrors(outcomes.at(-1)!)) queueMark.work();
       // The change has its verdict: what was sent to a host is waited for no longer, and no host is added for it.
@@ -152,6 +161,10 @@ export async function runCheckCommand(projects: string[], o: { fresh?: boolean; 
   // With no verdict, every project still without one, on a line a script can read: the hint names one kind only.
   const unjudged = code !== 0 && code !== 1 ? unjudgedOf(outcomes) : [];
   if (unjudged.length && !o.json) console.error(`cast: unjudged: ${unjudged.join(" ")}`);
+  // A pass that runs on is no check that only waits: flow-check.sh puts no mark up for it (stationQueue.ts).
+  const here = await noteRunning();
+  const left = unjudged.filter((p) => here.includes(p) || queueMark.onHost.has(p));
+  if (left.length && !o.json) console.error(`${STILL_RUNNING}${left.join(" ")}`);
   // No machine could hold these even when empty: flow-check.sh stops rather than wait for room.
   if (nowhere?.unfit) console.error(`cast: no fit: ${unfit.map((x) => x.project).join(" ")}`);
   process.exit(code);

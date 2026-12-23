@@ -2,13 +2,13 @@
  * The mark of a check that only waits (ct-116989): taking it stops the check, and one that has started cannot be
  * taken. The asks run in processes of their own, on the real queue.
  */
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { checkHome, listQueue } from "./check.js";
 import { checkElsewhere, type ElsewhereDeps } from "./checkElsewhere.js";
-import { QueueMark, queueMark } from "./stationQueue.js";
+import { QueueMark } from "./stationQueue.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "./test-helpers/codecastDir.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import { takeQueued } from "./workflow/queuedStop.js";
@@ -52,12 +52,24 @@ test("the mark is there only while all of the check waits", () => {
 test("once taken, nothing of the check may start, and the mark does not come back", () => {
   const m = new QueueMark(file);
   const leave = m.wait();
-  expect(takeQueued(file)).toBe("typecheck");
+  expect(takeQueued(file)).toEqual({ what: "typecheck", passed: [] });
   expect(takeQueued(file)).toBeNull();
   expect(leave()).toBe(false);
   expect(m.work()).toBeNull();
   m.wait();
   expect(there()).toBe(false);
+});
+
+test("a pass left running keeps the mark away for the rest of the ask, and the mark names what had passed", () => {
+  const m = new QueueMark(file);
+  m.pass("cli");
+  m.pass("web");
+  const leave = m.wait();
+  expect(fs.readFileSync(file, "utf-8")).toBe("typecheck\ncli web\n");
+  leave();
+  m.leftRunning(["convex"]);
+  m.wait();
+  expect([there(), [...m.onHost]]).toEqual([false, ["convex"]]);
 });
 
 test("a check nobody gave a mark starts as ever", () => {
@@ -94,7 +106,7 @@ test("an ask in the machine's queue holds the mark until its watcher starts, and
   const second = ask("second", file);
   await pollUntil(there, "the queued ask's mark", { ms: 40_000 });
   expect(listQueue().map((t) => t.project)).toEqual(["second"]);
-  expect(takeQueued(file)).toBe("typecheck");
+  expect(takeQueued(file)).toEqual({ what: "typecheck", passed: [] });
   // The slot frees after the mark was taken: the ask reaches its turn and does not start.
   first.kill(9);
   expect(await second.exited).toBe(3);
@@ -122,23 +134,30 @@ test("a stopped ask leaves the queue with its process, and its program keeps its
   expect(listQueue()[0]!.at).toBe(at);
 }, 120_000);
 
-test("a check a host runs is work: the mark is away for as long as it takes", async () => {
-  const own = queueMark as unknown as { file?: string };
-  const was = own.file;
-  own.file = file;
-  const leave = queueMark.wait();
-  try {
+test("a check a host runs is work: the mark is away for as long as it takes, and stays away when its pass outlived the wait", async () => {
+  for (const [code, after] of [[0, true], [124, false]] as const) {
+    const mark = new QueueMark(file);
+    const leave = mark.wait();
     expect(there()).toBe(true);
     let during = true;
     const deps: ElsewhereDeps = {
+      mark,
       hosts: async () => [{ id: "i-a", info: { host: "h", cpus: 4, memAvailGb: 60, memTotalGb: 64, diskFreeGb: 80, load1: 0, active: 0, queued: 0, slots: 2 } }],
       refusal: () => null, adopt: async () => ({}), note: () => {}, retire: async () => {},
-      run: async () => { during = there(); return { code: 0 }; },
+      run: async () => { during = there(); return { code }; },
     };
-    expect((await checkElsewhere(["web"], 8, deps)).exit).toBe(0);
-    expect([during, there()]).toEqual([false, true]);
-  } finally {
+    expect((await checkElsewhere(["web"], 8, deps)).exit).toBe(code === 0 ? 0 : 2);
+    expect([during, there()]).toEqual([false, after]);
     leave();
-    own.file = was;
   }
+});
+
+test("the mark appears whole: it is never there before its words are", () => {
+  const seen: string[] = [];
+  const write = fs.writeFileSync;
+  const spy = spyOn(fs, "writeFileSync").mockImplementation(((to: any, ...rest: any[]) => { seen.push(String(to)); (write as any)(to, ...rest); }) as any);
+  try { new QueueMark(file).wait(); } finally { spy.mockRestore(); }
+  expect(seen).toEqual([`${file}.new`]);
+  expect(fs.readFileSync(file, "utf-8")).toBe("typecheck\n\n");
+  expect(fs.existsSync(`${file}.new`)).toBe(false);
 });

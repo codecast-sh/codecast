@@ -10,16 +10,22 @@ export const STATION_QUEUED_ENV = "CAST_STATION_QUEUED";
 /** How often a station nobody waits for any more is asked whether it is queued. */
 const LOOK_MS = 1_000;
 
-/** Take a station's mark: the name of what waits, or null when it is not waiting. */
-export function takeQueued(file: string): string | null {
+/** What a station's mark says: what waits, and which parts of it had passed. */
+export type Queued = { what: string; passed: string[] };
+
+/** Take a station's mark, or null when it is not waiting. */
+export function takeQueued(file: string): Queued | null {
   const mine = `${file}.taken`;
   try { fs.renameSync(file, mine); } catch { return null; }
-  try { return fs.readFileSync(mine, "utf-8").trim() || "check"; } catch { return "check"; } finally { fs.rmSync(mine, { force: true }); }
+  let said = "";
+  try { said = fs.readFileSync(mine, "utf-8"); } catch {} finally { fs.rmSync(mine, { force: true }); }
+  const [what = "", passed = ""] = said.split("\n");
+  return { what: what.trim() || "check", passed: passed.split(/\s+/).filter(Boolean) };
 }
 
 /** What the station says of itself, in its record and in the brief. */
-export const queuedStopWords = (what: string): string =>
-  `The ${what} did not run: it was still queued when the review asked for changes, so it was stopped. It runs on the next round.`;
+export const queuedStopWords = ({ what, passed }: Queued): string =>
+  `The ${what} did not ${passed.length ? `finish: ${passed.join(", ")} passed, and the rest` : "run: it"} was still queued when the review asked for changes, so it was stopped. It runs on the next round.`;
 
 /**
  * From `unwanted` on, stop the station as soon as it is queued: `stop` is called once, with its words. The returned
@@ -30,12 +36,12 @@ export function stopWhileQueued(file: string, unwanted: Promise<void> | undefine
   let timer: ReturnType<typeof setTimeout> | undefined;
   const look = () => {
     if (over) return;
-    const what = takeQueued(file);
-    if (what === null) timer = setTimeout(look, LOOK_MS);
-    else { over = true; stop(queuedStopWords(what)); }
+    const queued = takeQueued(file);
+    if (queued === null) timer = setTimeout(look, LOOK_MS);
+    else { over = true; stop(queuedStopWords(queued)); }
   };
   void unwanted?.then(look);
-  return () => { over = true; clearTimeout(timer); fs.rmSync(file, { force: true }); };
+  return () => { over = true; clearTimeout(timer); for (const f of [file, `${file}.new`]) fs.rmSync(f, { force: true }); };
 }
 
 /** The verdict the task holds from `since` on, else "none". */
