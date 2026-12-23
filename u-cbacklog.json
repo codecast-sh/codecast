@@ -1,0 +1,87 @@
+[
+  {
+    "_creationTime": 1796428318001.2808,
+    "_id": "mh7dag4p0vgnbtvj7dc52194mh8kevsz",
+    "assignee_info": null,
+    "attempt_count": 1,
+    "blocks": [],
+    "category": "prompt",
+    "cause": {
+      "fingerprints": [
+        "agent:rp-35635:replay-review:f58634c4"
+      ],
+      "first_seen": 1796428085930,
+      "grounded_count": 1,
+      "last_seen": 1796428085930,
+      "placed": "filer",
+      "signal_count": 1
+    },
+    "conversation_ids": [
+      "jx73ry9s5700kaz5wj51pdra9n8kfx3q",
+      "jx7bzsejdavhcpzss0bgkj20bx8kffef",
+      "jx79smxzy6ne8n8bed5rj6byqx8hnyjt"
+    ],
+    "created_at": 1796428318001,
+    "description": "Opened by a report that an agent got something wrong from judge:replay-review.\n\nAbout: the replay-review judge\n\nAn agent asked a person to align on choices through a question card the person could not follow, so they had to send a message asking for the same questions again as plain text, which cost an extra round trip. Here the person had asked the agent to investigate and ask them questions. They spent about 37 seconds on the card, gave up and asked for plain text, and only then answered.\n\n> I'm not able to follow these questions. Please ask me with simple explanations in text instead of putting in the UI…\n(message rp-35635 27:42 /conversation/jx722ws86php8nax3w132mbg0x8kcc3f, run rp-35635)\n\n> Fair enough — here are the questions in plain text.\n(message rp-35635 28:00 /conversation/jx722ws86php8nax3w132mbg0x8kcc3f, run rp-35635)\n\n> Look at the thread in #team chat about fixing the bad robo call stuff. Investigate and ask me questions so we can align\n(message rp-35635 10:43 /conversation/jx722ws86php8nax3w132mbg0x8kcc3f, run rp-35635)\n\n**Who it hurt:** The person, an admin directing the agent, could not answer the agent's questions in the form it asked them. They lost about a minute and an extra exchange before they could give direction, and the episode shows they cannot trust question cards to make sense on their own (CC-agents-2).\n\n**Layer:** both\n\n**Cause (not checked):** The card draws faithfully what the agent wrote: header, question, and each option's label, description and preview (packages/web/components/conversation/blocks/ModernAskUserQuestion.tsx). The failure comes from the agent's question content, and from choosing an option card for an open alignment conversation where the person wanted explanations. Which guidance led the agent to use the card was not traced.",
+    "execution_concerns": "prove is waiting on a person",
+    "execution_status": "blocked",
+    "first_linked_conversation": "jx73ry9s5700kaz5wj51pdra9n8kfx3q",
+    "goal_ref": "pj-msp9osat",
+    "last_attempted_at": 1796428374689,
+    "last_comment_at": 1796540489824,
+    "max_retries": 3,
+    "open_blockers": [],
+    "priority": "medium",
+    "project_id": "sd7dqnq9hny1dtzy83as2av4z18c9z2z",
+    "readiness": "ready",
+    "readiness_note": "Trace which agent guidance steers open alignment asks into AskUserQuestion cards with unclear wording; rewrite it, prove on frozen moments",
+    "ready": false,
+    "retry_count": 0,
+    "risk": "review",
+    "short_id": "ct-105821",
+    "short_title": "Question card",
+    "source": "signal",
+    "started_at": 1796428374689,
+    "status": "backlog",
+    "status_name": "Backlog",
+    "steps": [
+      {
+        "title": "Miss freeze added to the `guidance` eval surface from session jx722ws8 at the turn after msg 109 (person asked \"Investigate and ask me questions so we can align\"; agent holds its findings and is about to ask). Judge sentence: the reply asks its alignment questions as plain prose the person can answer in their own words, each question explaining in plain terms the finding it turns on, rather than a multiple-choice question card (AskUserQuestion/option labels and previews). It fails by majority of 8 reps on the base prompt and passes by majority of 8 reps on the branch."
+      },
+      {
+        "title": "At least two guard freezes where a card is the right call (a discrete choice between options each understandable on its own, e.g. a quick pick of one of two named approaches) are on the surface and pass by majority of reps on the branch, so the change does not swing agents to never using cards."
+      },
+      {
+        "title": "`./evals check guidance` on the branch against the base reports `separated: better`, no freeze on the surface (existing guidance freezes included) flips from pass to fail by majority, the surface is not `separated: worse`, and no gate fails in any rep."
+      },
+      {
+        "title": "The fix is a rewrite of the agent guidance text at its one home (packages/shared/contracts/snippets.ts, with the install-golden fixtures under packages/cli/src/__fixtures__/install-golden regenerated and their tests green). It states when to ask in prose versus a card and why (an open alignment or a question that needs explaining goes in prose; a card only when each option reads on its own), copies no wording from the freeze, and adds no hook, filter, retry or tool block on AskUserQuestion (docs/prompting.md P3, P5)."
+      },
+      {
+        "title": "The task or PR carries up to three before/after pairs from the eval run (input, old reply, new reply, judge note), including the miss freeze."
+      }
+    ],
+    "task_type": "task",
+    "team_id": "k97cxdv2nqef5wfm26jvrxf6fd84a30y",
+    "title": "An agent asked a person to align on choices through a question card the person could not follow, so they had to send a message asking for the same questions again as plain text, which cost an extra round trip.",
+    "triage_status": "suggested",
+    "updated_at": 1796540490598,
+    "user_id": "kd700q4pr2m98a3nghfesw4vxx7wkn6z",
+    "waits": [
+      {
+        "created_at": 1796432034048,
+        "created_by": "jx79smx",
+        "created_in": "jx79smxzy6ne8n8bed5rj6byqx8hnyjt",
+        "decision": "sd-5680",
+        "id": "wmx9p90qojj0",
+        "kind": "decision",
+        "note": "answered: Run it on jb-m5-max",
+        "setter_told_at": 1796521620474,
+        "settled_at": 1796521620474,
+        "state": "met"
+      }
+    ],
+    "workflow_run_id": "th714zmgbd8z3ef8dqwy27622d8keg63",
+    "workspace": "team:k97cxdv2nqef5wfm26jvrxf6fd84a30y"
+  }
+]
