@@ -4,17 +4,14 @@
 // segments flows are built from as a shelf. A variant names its base with
 // `extends="<file>.cast"` in its graph (a file-pushed variant) or the row's
 // `variant_of` (a flow saved from a session). Pure: no store, no React.
-import { JUDGE_CASE_SOURCE } from "@codecast/shared/contracts/judgeReview";
 import { flowGraphAttr, segmentTopOf } from "@codecast/shared/contracts/flowPool";
-import { asPublished, baseSlugIn, besideOwn, flowRunSlug, libraryFlowNamed, pushedFlow, withSegmentNames, type AppFlow, type PushedFlowRow } from "./flowPool";
+import { baseSlugIn, besideOwn, drawsSame, flowRunSlug, libraryFlowNamed, pushedFlow, withSegmentNames, type AppFlow, type PushedFlowRow } from "./flowPool";
 
 /** A workflows row as the library reads it: the pool's fields, and what a variant's changes are read from. */
 export type LibraryRow = PushedFlowRow & {
   label?: string | null;
   variant_of?: string | null;
   serves?: ReadonlyArray<string> | null;
-  /** Whether a run takes the team's published flow or its repository's file. */
-  runs_from?: "library" | "repo" | null;
   goal?: string | null;
   updated_at?: number;
   nodes: ReadonlyArray<PushedFlowRow["nodes"][number] & Record<string, unknown>>;
@@ -103,16 +100,6 @@ export function variantChange(base: Pick<LibraryRow, "nodes" | "serves">, varian
   };
 }
 
-/** Whether a published row holds the same graph as a listed flow of its name: an older copy under the name is not it. A
- *  station's words count where both hold them (the shipped snapshot has none). */
-const drawsSame = (row: Pick<LibraryRow, "nodes" | "edges">, flow: AppFlow): boolean => {
-  const drawn = (g: { nodes: ReadonlyArray<{ id: string; label?: string }>; edges: ReadonlyArray<{ from: string; to: string; condition?: string }> }) =>
-    JSON.stringify([g.nodes.map((n) => [n.id, n.label ?? ""]), g.edges.map((e) => [e.from, e.to, e.condition ?? ""])]);
-  if (drawn(row) !== drawn(flow)) return false;
-  const words = (n: unknown, k: "prompt" | "script") => (n as Record<string, string | undefined>)[k];
-  return row.nodes.every((n, i) => (["prompt", "script"] as const).every((k) => { const a = words(n, k), b = words(flow.nodes[i], k); return a === undefined || b === undefined || a === b; }));
-};
-
 /** Whether a change has anything to show. */
 export const changesAnything = (c: VariantChange | null): boolean => !!c && (c.added.length + c.removed.length + c.changed.length > 0 || !!c.serves);
 
@@ -134,20 +121,9 @@ export function flowLibrary(pool: ReadonlyArray<AppFlow>, rows: ReadonlyArray<Li
     const f = pushedFlow(r);
     return withSegmentNames(pool, { ...f, kind: "line", label: r.label?.trim() || f.label });
   };
-  // The live flow runs its family's published graphs, whatever a repository keeps under their names (convex
-  // lib/flowRoute.ts flowFamily): each stands beside the repositories' own while others run it, or while any flow listed
-  // under the name is another graph. Null when they are all this one, whose rows then say it.
-  const liveFlow = (r: LibraryRow): AppFlow | null =>
-    besideOwn(pool, repositories, asFlow(r)) ?? (pool.every((f) => flowRunSlug(f) !== r.slug || drawsSame(r, f)) ? null : asPublished(asFlow(r)));
-  const inFamily = (r: LibraryRow) => !!spineRow && r.slug !== spineRow.slug && (flowBaseOf(r) === spineRow.slug || (r.runs_from === "library" && !!r.serves?.includes(JUDGE_CASE_SOURCE)));
-  const spineFlow = spineRow ? liveFlow(spineRow) : null;
+  // A repository's own flow of the live flow's name keeps its place, and the live one stands beside it (besideOwn).
+  const spineFlow = spineRow ? besideOwn(pool, repositories, asFlow(spineRow), spineRow, true) : null;
   if (spineFlow) flows.set(spineFlow.slug, spineFlow);
-  for (const r of rowOf.values()) {
-    if (!inFamily(r) || out.has(r.slug) || flowGraphAttr(r.source, "draft")) continue;
-    const f = liveFlow(r);
-    // Under its plain name no repository has one, and it is listed as any published flow is.
-    if (f && f.slug !== r.slug && !flows.has(f.slug)) flows.set(f.slug, f);
-  }
   const spineSlug = spineFlow?.slug ?? (spineRow ? baseSlugIn(pool, {}, spineRow.slug) : null) ?? libraryFlowNamed(pool, spine?.slug)?.slug ?? spine?.slug ?? null;
   // Rows that extend a flow in the library join it, and their own variants after them.
   const joined = new Set([...flows.values()].map((f) => f.workflowId).filter(Boolean));
@@ -158,7 +134,7 @@ export function flowLibrary(pool: ReadonlyArray<AppFlow>, rows: ReadonlyArray<Li
       // A session's draft is not the library's until it is saved (flowPool publishableFlowSource).
       if (!base || !flows.has(base) || joined.has(r._id) || out.has(r.slug) || r.slug === base || flowGraphAttr(r.source, "draft")) continue;
       joined.add(r._id);
-      const f = flows.get(r.slug)?.repository || !flows.has(r.slug) ? besideOwn(pool, repositories, asFlow(r)) : null;
+      const f = flows.get(r.slug)?.repository || !flows.has(r.slug) ? besideOwn(pool, repositories, asFlow(r), r) : null;
       if (f && !flows.has(f.slug)) { flows.set(f.slug, f); grew = true; }
     }
   }

@@ -126,7 +126,7 @@ describe("a workspace's flow library", () => {
     useInboxStore.setState({ clientState: { ...(useInboxStore.getState() as any).clientState, ui: { active_team_id: "t1" } } } as any);
     const pages = await mounted(() => { const { flow } = useRunFlow(runs[1] as any); return useFlowPages(flow, { run: runs[1] as any }); });
     expect(pages.page).toBe("tidy@published");
-    // Once every repository has its own, nothing runs the published one.
+    // Once every repository has that same graph, there is nothing else to list.
     seed([main("team:t1", UM, [tidy]), main("team:t1", "union-ai/site", [tidy])], runs, rows);
     expect(ofTidy(await library()).map(([slug]) => slug)).toEqual(["tidy", `tidy@${UM}`]);
   });
@@ -245,8 +245,8 @@ describe("a workspace's flow library", () => {
     const all = { tidy: "Repo", tidy2: "Repo 2", cases: "Repo judge", aside: "Repo aside" };
     const both = await see([[UM, all]]);
     expect(both.spine).toBe("tidy@published");
-    // A published flow outside the family is no run's of anyone here, so it stays off.
-    expect(both.rows).toEqual({ "tidy@published": ["tidy2@published"], tidy: ["tidy2"], "cases@published": [], cases: [], aside: [] });
+    // One outside the live flow's family is listed the same way.
+    expect(both.rows).toEqual({ "tidy@published": ["tidy2@published"], tidy: ["tidy2"], "cases@published": [], cases: [], "aside@published": [], aside: [] });
     expect(both.ran).toEqual({ w2: "tidy2@published", w3: "cases@published" });
     // Only the variant's copy differs.
     const variant = await see([[UM, { tidy: "Team", tidy2: "Repo 2" }]]);
@@ -261,6 +261,42 @@ describe("a workspace's flow library", () => {
     expect(mixed.spine).toBe("tidy@published");
     expect(mixed.rows["tidy@published"]).toEqual(["tidy2@published"]);
     expect(mixed.ran.w2).toBe("tidy2@published");
+  });
+
+  test("a published flow whose copy in the repository differs can be made live, moved off and moved back", async () => {
+    const pub = (id: string, slug: string) => ({ _id: id, workspace: "team:t1", user_id: "u1", slug, name: slug, source: `digraph ${slug} { graph [kind="line", label="Team ${slug}"] }`, nodes: [{ id: "x", label: "Team step", type: "agent" }], edges: [], updated_at: 5 });
+    const offers = async (live: string | null) => {
+      seed([main("team:t1", UM, [own("tidy", "Repo tidy")])], [], [pub("w1", "tidy"), pub("w2", "other")]);
+      useInboxStore.setState({ liveFlows: live ? { lf1: { _id: "lf1", workspace: "team:t1", team_id: "t1", flow: { id: live, slug: live === "w1" ? "tidy" : "other", label: "" }, sources: null, on: true, caps: { hands_per_day: null }, hands_today: 0, load: { working: 0, cap: 1 }, waiting: null, queue: [], running: [], hold: null } } : {} } as any);
+      const { lib } = await library();
+      useInboxStore.setState({ liveFlows: {} } as any);
+      return [spineOf(lib)?.slug ?? null, Object.fromEntries(lib.lines.filter((e) => e.live_id).map((e) => [e.flow.slug, e.live_id]))];
+    };
+    const both = { "tidy@published": "w1", other: "w2" };
+    expect(await offers(null)).toEqual([null, both]);
+    expect(await offers("w1")).toEqual(["tidy@published", both]);
+    expect(await offers("w2")).toEqual(["other", both]);
+  });
+
+  test("a run that records library versions ran the published flow; one that records none ran its repository's", async () => {
+    const kept = { _id: "w3", workspace: "team:t1", user_id: "u2", slug: "kept", name: "kept", source: 'digraph kept { graph [kind="line", label="Team kept"] }', nodes: [{ id: "x", label: "Team step", type: "agent" }], edges: [], updated_at: 5 };
+    const of = (id: string, over = {}) => run(id, { workflow_name: "kept", workflow_slug: "kept", workflow_id: "w3", repository: UM, ...over });
+    seed([main("team:t1", UM, [own("kept", "Repo kept")])], [of("detached", { flow_versions: [{ workflow_id: "w3", version_id: "v1" }] }), of("file", { graph_version_id: "v0" })], [kept]);
+    const l = await library();
+    expect(["kept@published", "kept"].map((slug) => (l.runsOf.get(slug) ?? []).map((r) => r._id))).toEqual([["detached"], ["file"]]);
+  });
+
+  test("a published flow names the published segment it runs while the repository's own differs", async () => {
+    const pub = (id: string, slug: string, kind: string, nodes: any[]) => ({ _id: id, workspace: "team:t1", user_id: "u1", slug, name: slug, source: `digraph ${slug} { graph [kind="${kind}", label="Team ${slug}"] land [flow="land"] }`, nodes, edges: [], updated_at: 5 });
+    const step = (label: string) => [{ id: "x", label, type: "agent" }];
+    const see = async (label: string) => {
+      seed([main("team:t1", UM, [own("land", "Repo land", { kind: "segment", nodes: step(label) as any, edges: [] })])], [],
+        [pub("w1", "onefix", "line", [{ id: "land", label: "Land", type: "agent", segment_entry: true, segment_flow: "land" }, { id: "land__x", label: "Team", type: "agent", segment: "land" }]), pub("w2", "land", "segment", step("Team"))]);
+      const l = await library();
+      return [l.flows.find((f) => f.slug === "onefix")?.uses, l.lib.segments.filter((f) => f.slug.startsWith("land")).map((f) => f.slug).sort()];
+    };
+    expect(await see("Repo")).toEqual([["land@published"], ["land", "land@published"]]);
+    expect(await see("Team")).toEqual([["land"], ["land"]]);
   });
 
   test("a repository's segments stay its own when another repository adds one of the same name", () => {
