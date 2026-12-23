@@ -16,7 +16,7 @@ import { FILL_PCT, useReadsOnFill, type ReadsOn } from "../sheetPreview/readable
 import { FIXED_TABLE_WEIGHT, PIECE, cellWeight, columnsOf, groupBlocks, groupWeight, itemWeight, listWeight, paraStyle, piecesOf, rowWeight, splitEnds, startsFor, tableWeight, weightOf, type Start, type Group, type ListGroup, type ListItem } from "./layout";
 import type { Block, DocImage, Inline, Para, Placeholder } from "./model";
 import { createOverflowWatch, type OverflowWatch } from "./overflowWatch";
-import { FRAME_UNITS, createSettle, paced, type Settle } from "./pace";
+import { FRAME_UNITS, createSettle, paced, type Settle } from "../filePreview/pace";
 
 /** What every part of a page shares: the images and the object URL of each, the ink rule, the table watcher, and the prefix of the ids a note mark and its note link by. */
 type Look = { images: DocImage[]; urls: string[]; readsOn: ReadsOn; overflow: OverflowWatch; base: string };
