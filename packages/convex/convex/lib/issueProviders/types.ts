@@ -170,8 +170,8 @@ export interface IssueProviderAdapter {
   createIssue(ctx: any, conn: ProviderConn, source: AdapterSource, info: NewTaskInfo): Promise<CreateOutcome>;
   /** Whether a comment we hold and one the provider gives are one text, when the provider spells what we sent differently (default: equal strings). */
   sameComment?(local: string, remote: string): boolean;
-  /** Post a comment on an issue; null when the issue cannot be addressed (no repo, no number). */
-  pushComment(conn: ProviderConn, ext: AdapterExternal, text: string): Promise<{ id: string; url?: string } | null>;
+  /** Post a comment on an issue; null when the issue cannot be addressed (no repo, no number), and `restricted_at` (Jira's time of the issue's last change) when it sits under a level the task does not know. */
+  pushComment(conn: ProviderConn, ext: AdapterExternal, text: string): Promise<{ id: string; url?: string } | { restricted_at: number } | null>;
 
   /** Judge one webhook delivery: secret, signature, replay window, body (S6). */
   verifyWebhook(req: WebhookRequest): Promise<WebhookVerdict>;

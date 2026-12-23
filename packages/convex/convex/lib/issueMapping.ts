@@ -521,7 +521,7 @@ export function dropUnmoved<D extends TaskDiff>(diff: D, task: DiffableTask, iss
   for (const field of Object.keys(out)) {
     if (keep.has(field) || issue.seen[field] === undefined) continue;
     // The read that lifts a level is an ordinary first read: what we sent before the level (`sent` outlives it, to say whose text a write in flight left) is Jira's value now.
-    const lifting = !!task.external?.restricted && seen?.[field] === undefined;
+    const lifting = !!task.external?.restricted;
     if (issue.seen[field] === seen?.[field] || (!lifting && wasSent(task.external, field, issue.seen[field]))) delete out[field];
     // A field the record holds nothing of, that we have written or are about to (a status set at create, whose push was refused) or
     // that the create could not read back (the status a project starts its issues in, the assignee it gives them): this read only

@@ -176,10 +176,13 @@ export const jiraAdapter: IssueProviderAdapter = {
   diff(task, issue, resolved) {
     const diff = diffAgainstTask(task, issue, resolved);
     // An unassign is known by the account id on record (`seen`). The read that lifts a level has no record (the level takes it out), and
-    // is an ordinary first read: an issue that shows nobody leaves nobody on the task.
+    // is an ordinary first read: an issue that shows nobody leaves nobody on the task, and one that shows a person with no account here
+    // leaves ours no more than Jira's (its name is the label).
     const was = task.external?.seen?.assignee;
-    const unassigned = issue.seen?.assignee === "" && !!task.assignee && !task.assignee.startsWith("agent:");
-    if (diff.assignee === undefined && unassigned && ((was && issue.remote_updated_at >= (task.external?.field_ts?.assignee ?? 0)) || task.external?.restricted)) diff.assignee = null;
+    const ours = !!task.assignee && !task.assignee.startsWith("agent:");
+    const unassigned = issue.seen?.assignee === "" && ours;
+    const unmapped = !!issue.seen?.assignee && resolved?.assignee === undefined && ours;
+    if (diff.assignee === undefined && ((unassigned && was && issue.remote_updated_at >= (task.external?.field_ts?.assignee ?? 0)) || ((unassigned || unmapped) && task.external?.restricted))) diff.assignee = null;
     // Our own write comes back in Jira's spelling. A value that is only ours in that spelling is no edit, so it
     // is left out and the task keeps what its person wrote.
     if (diff.title !== undefined && canonicalTitle(task.title ?? "") === issue.title) delete diff.title;
@@ -307,6 +310,12 @@ export const jiraAdapter: IssueProviderAdapter = {
           throw error;
         }
         wrote = true;
+        if (info.task_id) {
+          // What Jira accepted is ours, in the spelling we wrote and in the one it gives back (a description may not come back as it went in).
+          const back = "description" in fields ? seenOf((await api.getIssue(conn, id, ["description"]).catch(() => undefined))?.fields ?? {})?.description : undefined;
+          const own = { ...("summary" in fields ? { title: [seen.title] } : {}), ...("description" in fields ? { description: [seen.description, ...(back ? [back] : [])] } : {}), ...(update ? { labels: update.labels.flatMap((l: any) => (l.add ? [textHash(l.add)] : [])) } : {}) };
+          if (Object.keys(own).length > 0) await ctx.runMutation(internal.issuePush.noteWrote, { task_id: info.task_id, own });
+        }
         if ("summary" in fields) landed.push("title");
         if ("description" in fields) landed.push("description");
       }
@@ -417,7 +426,10 @@ export const jiraAdapter: IssueProviderAdapter = {
   async pushComment(conn, ext, text) {
     if (!ext.id || ext.gone || !text.trim()) return null;
     const id = bare(conn, ext.id);
-    assertInProject(conn, await api.getIssue(conn, id, ["project"]), ext);
+    const head = await api.getIssue(conn, id, ["project", "security", "issuerestriction", "updated"]);
+    assertInProject(conn, head, ext);
+    // The same look a push of fields takes: a level the task has not read yet takes the comment out too.
+    if (isRestrictedIssue(head?.fields)) return { restricted_at: jiraTime(head?.fields?.updated, Date.now()) };
     const created = await api.createComment(conn, id, markdownToAdf(text));
     if (!created?.id) return null;
     const base = browseBase(conn.endpoint?.base_url);

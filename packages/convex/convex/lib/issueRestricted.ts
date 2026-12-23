@@ -23,6 +23,25 @@ const rememberTexts = (list: string | undefined, add: string[], dropped: string 
   const all = [...new Set([...(list ? list.split(" ") : []), ...add])].filter(Boolean);
   return { list: all.slice(-EVER_KEPT).join(" "), over: dropped || all.length > EVER_KEPT ? "1" : undefined };
 };
+/** How many digests of the texts Codecast wrote are kept a field (`external.wrote_ever`). */
+const OWN_KEPT = 50;
+/** The digests of the texts Codecast wrote that Jira accepted or may have (`wrote_ever`, and `sent` for an answer that never came), per field. They answer one question, whether a text is ours. */
+export const ownOf = (ext: any): Record<Content, Set<string>> => ({
+  title: new Set([...digestsOfSeen(ext?.wrote_ever?.title), ...(ext?.sent?.title ?? [])]),
+  description: new Set([...digestsOfSeen(ext?.wrote_ever?.description), ...(ext?.sent?.description ?? [])]),
+  labels: digestsOfSeen(ext?.wrote_ever?.labels),
+});
+/** What an issue made from a task holds is what the task said: the first `wrote_ever` of a task born here. */
+export const createdOwn = (issue: { title: string; description?: string; labels: readonly string[] }): Record<string, string> | undefined => {
+  const own = wroteAfter(undefined, { title: [textHash(issue.title)], description: issue.description ? [textHash(issue.description)] : [], labels: issue.labels.map(textHash) });
+  return Object.keys(own).length ? own : undefined;
+};
+/** `wrote_ever` with the digests of what a push wrote added. */
+export const wroteAfter = (prev: Record<string, string> | undefined, own: Partial<Record<Content, string[]>>): Record<string, string> => {
+  const out: Record<string, string> = { ...prev };
+  for (const [field, digests] of Object.entries(own)) if (digests?.length) out[field] = remember(out[field], digests, OWN_KEPT);
+  return out;
+};
 const textDigest = (value: unknown): string => textHash(typeof value === "string" ? value : "");
 const labelList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((l): l is string => typeof l === "string") : []);
 
@@ -40,6 +59,7 @@ export function readWrote(
   values: { title?: string; description?: string; labels?: string[] },
   labelsBefore: readonly string[] = [],
   said: { title?: string; description?: string } = {},
+  own: Partial<Record<Content, Set<string>>> = {},
 ): Record<string, string> | undefined {
   if (provider !== "jira") return prev;
   const out: Record<string, string> = { ...prev };
@@ -55,14 +75,15 @@ export function readWrote(
     out.descriptions_ever = ever.list;
     if (ever.over) out.descriptions_over = ever.over;
   }
-  if (values.title !== undefined) {
+  // A text Codecast wrote and Jira holds (or gave back) is the person's own, whoever's it looks like: it is no record of what Jira said.
+  if (values.title !== undefined && !own.title?.has(textDigest(values.title))) {
     out.title = textDigest(values.title);
     // Every title a read wrote, and the title as a session cuts it, to find the copies a later read of another title left behind.
     const ever = rememberTexts(prev?.titles_ever, [textDigest(values.title), textDigest(values.title.slice(0, SESSION_TITLE_CHARS))], prev?.titles_over);
     out.titles_ever = ever.list;
     if (ever.over) out.titles_over = ever.over;
   }
-  if (values.description !== undefined) {
+  if (values.description !== undefined && !own.description?.has(textDigest(values.description))) {
     out.description = textDigest(values.description);
     // Every description a read wrote: one a person put back later is still what Jira said.
     if (values.description) {
@@ -76,7 +97,7 @@ export function readWrote(
     // Jira spells a label its own way (a space becomes a dash): the person's label and Jira's spelling of it are one.
     const before = new Set(labelsBefore.map((l) => textHash(canonicalLabel(l))));
     // What this read added, with what earlier reads added that is still on the task.
-    const wrote = values.labels.map(textHash).filter((d) => !before.has(d) || known.has(d));
+    const wrote = values.labels.map(textHash).filter((d) => (!before.has(d) || known.has(d)) && !own.labels?.has(d));
     const labels = [...new Set(wrote)].sort().join(" ");
     if (labels) out.labels = labels;
     else delete out.labels;
@@ -109,7 +130,7 @@ function contentOf(task: Doc<"tasks">) {
  * wrote, the history rows of the read included, so the person's own text would go with the row that held it: this row is the one
  * that stays (docs S14). Nothing is written for a value that came from Jira, nor for the placeholder.
  */
-export async function keepReplaced(ctx: any, task: Doc<"tasks">, diff: { title?: string; description?: string; labels?: string[]; status?: string; priority?: string; assignee?: string | null }, now: number): Promise<void> {
+export async function keepReplaced(ctx: any, task: Doc<"tasks">, diff: { title?: string; description?: string; labels?: string[]; status?: string; assignee?: string | null }, now: number): Promise<void> {
   const wrote = task.external?.from_jira ?? {};
   const record = digestsOfSeen(wrote.labels);
   const placeholder = restrictedTitle(task.external?.identifier ?? "");
@@ -126,16 +147,40 @@ export async function keepReplaced(ctx: any, task: Doc<"tasks">, diff: { title?:
   // here cannot be named (it is Jira's text under a level), so the row says only that it was not sent.
   const dropped = task.external?.dropped;
   if (dropped) {
-    const rows = ((await ctx.db.query("task_history").withIndex("by_task_id", (q: any) => q.eq("task_id", task._id)).collect()) as any[]).filter((h) => h.actor_type !== "system" && h.action === "updated" && h.created_at >= dropped.at);
-    const edited = (field: string) => dropped.fields.includes(field) || rows.some((h) => h.field === field);
-    for (const field of ["status", "priority", "assignee"] as const) {
+    const since = await editedSince(ctx, task._id, dropped.at);
+    const edited = (field: string) => dropped.fields.includes(field) || since.all || since.fields.has(field);
+    for (const field of ["status", "assignee"] as const) {
       const value = (task as any)[field];
       if (diff[field] !== undefined && value && String(value) !== String(diff[field]) && edited(field)) kept.push([field, String(value)]);
+      // One that was cleared here has no text to keep: the row says it was not sent.
+      else if (diff[field] != null && !value && edited(field)) kept.push([field, `the ${field} cleared here was not sent`]);
     }
-    const removed = rows.some((h) => h.field === "labels" && parseStoredList(h.old_value ?? "").some((l: string) => !parseStoredList(h.new_value ?? "").includes(l)));
-    if (diff.labels !== undefined && (removed || dropped.fields.includes("labels"))) kept.push(["labels", "a label change made here was not sent"]);
+    if (diff.description !== undefined && !task.description && dropped.fields.includes("description")) kept.push(["description", "a description cleared here was not sent"]);
+    if (diff.labels !== undefined && (since.removed || since.all || dropped.fields.includes("labels"))) kept.push(["labels", "a label change made here was not sent"]);
   }
   for (const [field, old_value] of kept) await ctx.db.insert("task_history", { task_id: task._id, actor_type: "system", action: KEPT_ACTION, field, old_value, created_at: now });
+}
+
+/**
+ * What a person edited since `at`, as the history says: the fields with a row of theirs, and whether one of those rows took a label off. The rows are read in pages
+ * that stop at the step's rows and bytes (`SWEEP_ROWS`, `SWEEP_BYTES`), so a long history cannot take the lift past what a transaction may read. Past them nothing is known,
+ * and `all` says to count every field as edited: a row too many costs a line of history, a row too few a person's edit that is nowhere.
+ */
+async function editedSince(ctx: any, taskId: Id<"tasks">, at: number): Promise<{ fields: Set<string>; removed: boolean; all: boolean }> {
+  const out = { fields: new Set<string>(), removed: false, all: false };
+  let [rows, bytes, cursor] = [0, 0, undefined as number | undefined];
+  while (rows < SWEEP_ROWS && bytes < SWEEP_BYTES) {
+    const page: any[] = await ctx.db.query("task_history").withIndex("by_task_id", (q: any) => (cursor === undefined ? q.eq("task_id", taskId).gte("_creationTime", at) : q.eq("task_id", taskId).gt("_creationTime", cursor))).take(SWEEP_PAGE);
+    for (const h of page) {
+      bytes += new TextEncoder().encode(JSON.stringify(h)).length;
+      if (h.actor_type === "system" || h.action !== "updated") continue;
+      out.fields.add(h.field);
+      if (h.field === "labels" && parseStoredList(h.old_value ?? "").some((l: string) => !parseStoredList(h.new_value ?? "").includes(l))) out.removed = true;
+    }
+    if (page.length < SWEEP_PAGE) return out;
+    [rows, cursor] = [rows + page.length + 1, page[page.length - 1]._creationTime];
+  }
+  return { ...out, all: true };
 }
 
 /**
@@ -159,7 +204,7 @@ export const KEPT_ACTION = "text_replaced_by_sync";
  * a restricted read of the same time or before cannot take back.
  */
 export function restrictionAfter(issue: { provider?: string; deleted?: boolean; remote_updated_at: number }, prev: any): Record<string, unknown> {
-  if (issue.deleted && prev?.restricted) return { restricted: true, restricted_at: prev.restricted_at, ...(prev.lifted_at !== undefined ? { lifted_at: prev.lifted_at } : {}), ...(prev.clear_at !== undefined ? { clear_at: prev.clear_at } : {}) };
+  if (issue.deleted && prev?.restricted) return { restricted: true, restricted_at: prev.restricted_at, ...(prev.dropped ? { dropped: prev.dropped } : {}), ...(prev.lifted_at !== undefined ? { lifted_at: prev.lifted_at } : {}), ...(prev.clear_at !== undefined ? { clear_at: prev.clear_at } : {}) };
   // The newest read that found no level: only a read of the issue says a level that is older is gone, never a time our own push stamped nor a deletion
   // or an issue marked gone (their time is our own clock, not Jira's).
   const clear = issue.provider !== "jira" ? {} : !issue.deleted ? { clear_at: Math.max(issue.remote_updated_at, prev?.clear_at ?? 0) } : prev?.clear_at !== undefined ? { clear_at: prev.clear_at } : {};
@@ -242,9 +287,9 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
   // Nothing that waited to be sent is kept, and nothing of the record of what Jira held: the read that lifts the level is an ordinary first read, which
   // brings Jira's value of every field (the text a person replaced stays in the history, `keepReplaced`). Only what the cleaning needs stays, and the digests
   // of our own writes that never got an answer (`sent`), which only answer "is this ours", never what to send.
-  const { assignee_label: _a, state_name: _s, seen: _n, last_error: _e, field_ts: _t, pushed_over: _o, read_n: _r, push_lease: _l, push_fields: _f, push_queued: _q, held_fields: _h, lifted_at: _u, from_jira: _j, ...rest } = ext;
+  const { assignee_label: _a, state_name: _s, seen: _n, last_error: _e, field_ts: _t, pushed_over: _o, read_n: _r, push_lease: _l, push_fields: _f, push_queued: _q, retry_fields: _y, held_fields: _h, lifted_at: _u, from_jira: _j, ...rest } = ext;
   // What waited, by name only: the lift's read says in the history which of a person's edits it replaced.
-  const waiting = [...new Set<string>([...(ext.held_fields ?? []), ...(ext.push_queued ?? []), ...(ext.push_fields ?? [])])];
+  const waiting = [...new Set<string>([...(ext.held_fields ?? []), ...(ext.push_queued ?? []), ...(ext.push_fields ?? []), ...(ext.retry_fields ?? [])])];
   await ctx.db.patch(task._id, {
     ...(gone.title ? { title: placeholder } : {}),
     ...(gone.description ? { description: undefined } : {}),
@@ -255,6 +300,7 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
       ...rest,
       restricted: true,
       restricted_at: at,
+      level_n: (ext.level_n ?? 0) + 1,
       synced_at: now,
       dropped: { at: now, fields: waiting },
       ...(Object.keys(from_jira).length ? { from_jira } : {}),

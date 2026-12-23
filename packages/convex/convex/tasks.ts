@@ -1104,12 +1104,12 @@ async function rollUpParentStart(ctx: any, task: any, newStatus: string | undefi
 // push, which is what keeps provider and codecast from echoing at each other
 // (S4.1).
 
-export async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">) {
+export async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">, marked = true) {
   // A Jira comment is decided where it is written: under a level, or in a workspace that is not the issue's, it is never sent (issue-sync.md S14).
   if (!task?.external) return;
-  // It stays here for good, and the comment says so on itself.
-  if (!(await commentMayGo(ctx, task))) return void (task.external.provider === "jira" && (await ctx.db.patch(commentId, { external: { provider: "jira", ours: true, not_sent: true } })));
-  await ctx.scheduler.runAfter(0, internal.issueSync.pushComment, { comment_id: commentId });
+  // It stays here for good, and the comment says so on itself (a note Codecast writes for itself does not: a person did not write it).
+  if (!(await commentMayGo(ctx, task))) return void (marked && task.external.provider === "jira" && (await ctx.db.patch(commentId, { external: { provider: "jira", ours: true, not_sent: true } })));
+  await ctx.scheduler.runAfter(0, internal.issueSync.pushComment, { comment_id: commentId, level_n: task.external.level_n ?? 0 });
 }
 
 /** A task born in a project whose source mirrors new tasks gets a provider twin. */
@@ -4154,7 +4154,7 @@ export async function spawnSessionForTask(
 export async function notePickupOnIssue(ctx: any, task: any, conversationId: Id<"conversations">): Promise<void> {
   if (!task.external) return;
   const text = `Codecast session ${conversationId.toString().slice(0, 7)} picked this up: ${webBaseUrl()}/conversation/${conversationId}`;
-  await schedulePushComment(ctx, task, await insertTaskComment(ctx, task._id, { author: "codecast", text, comment_type: "note", conversation_id: conversationId }));
+  await schedulePushComment(ctx, task, await insertTaskComment(ctx, task._id, { author: "codecast", text, comment_type: "note", conversation_id: conversationId }), false);
 }
 
 export const assignToAgent = mutation({

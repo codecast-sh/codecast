@@ -27,10 +27,10 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
-import { handOff, heldAfter, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withHeld, withPending } from "./issuePush";
+import { handOff, heldAfter, pushApart, pushInOrder, pushStateOf, pushesInOrder, retryAfter, retryPush, stampLost, withHeld, withPending } from "./issuePush";
 import { beginPush, pushingFields } from "./lib/pushLease";
 import { linkedFieldTs, pushedAfterCreate } from "./lib/issueCreate";
-import { keepReplaced, levelIsNews, readWrote, redactRestricted, restrictionAfter } from "./lib/issueRestricted";
+import { createdOwn, keepReplaced, levelIsNews, ownOf, readWrote, redactRestricted, restrictionAfter } from "./lib/issueRestricted";
 import {
   kindFromDiff,
   normalizeGithubComment,
@@ -224,7 +224,7 @@ function externalFor(
     source_id: source?._id ?? prev?.source_id,
     remote_updated_at: Math.max(issue.remote_updated_at, prev?.remote_updated_at ?? 0),
     synced_at: now,
-    field_ts: prev?.field_ts, pushed_over: prev?.pushed_over, ...pushStateOf(prev), ...goneAfter(issue),
+    field_ts: prev?.field_ts, pushed_over: prev?.pushed_over, wrote_ever: prev?.wrote_ever, level_n: prev?.level_n, ...pushStateOf(prev), ...goneAfter(issue),
     ...readAfter(issue, prev),
     assignee_label: issue.assignee_label,
     state_name: issue.state_name,
@@ -710,8 +710,8 @@ async function updateTaskFromIssue(
 
   const external = {
     ...externalFor(issue, source, now, task.external),
-    ...(issue.provider === "jira" && issue.deleted && (diff.status === "dropped" || task.external?.gone_dropped) ? { gone_dropped: true } : {}),
-    ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels }, task.labels ?? [], { title: ours.has("title") && news("title") && issue.title !== task.title ? issue.title : undefined, description: ours.has("description") && news("description") && issue.description !== task.description ? issue.description : undefined })),
+    ...(issue.provider === "jira" && issue.deleted && diff.status === "dropped" ? { gone_dropped: true } : {}),
+    ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels }, task.labels ?? [], { title: ours.has("title") && news("title") && issue.title !== task.title ? issue.title : undefined, description: ours.has("description") && news("description") && issue.description !== task.description ? issue.description : undefined }, ownOf(task.external))),
   };
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
     // The clock of the newest read moves though nothing changed, or an older read that lands later would not be known for one.
@@ -832,7 +832,7 @@ function messageFor(error: unknown, conn: ProviderConn | null): string {
 
 type PushResult = { pushed?: string[]; skipped?: string; error?: string };
 export const pushTask = internalAction({
-  args: { task_id: v.id("tasks"), fields: v.array(v.string()), lease: v.optional(v.number()), attempt: v.optional(v.number()), since: v.optional(v.number()) },
+  args: { task_id: v.id("tasks"), fields: v.array(v.string()), lease: v.optional(v.number()), attempt: v.optional(v.number()), since: v.optional(v.number()), level_n: v.optional(v.number()) },
   handler: async (ctx, args): Promise<PushResult> => {
     const info: any = await ctx.runQuery(internal.issueSync.taskPushContext, { task_id: args.task_id });
     if (!info) return { skipped: "no_external" };
@@ -840,10 +840,11 @@ export const pushTask = internalAction({
   },
 });
 
-async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[]; attempt?: number; since?: number }, info: any, lease?: number, apart = false): Promise<PushResult> {
+async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[]; attempt?: number; since?: number; level_n?: number }, info: any, lease?: number, apart = false): Promise<PushResult> {
   const ext = info.external;
+  const level_n = args.level_n ?? ext.level_n ?? 0;
   // A retry writes what the task holds now, and leaves a field a later push has written since to that push.
-  args = withPending(ext, args);
+  args = withPending(ext, { ...args, level_n });
   if (args.since !== undefined && args.fields.length === 0) return { skipped: "superseded" };
   if (info.held) {
     await ctx.runMutation(internal.issuePush.hold, { task_id: args.task_id, fields: args.fields });
@@ -851,7 +852,7 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
   }
   const heldIn = new Set<string>(ext.held_fields ?? []);
   if (!apart) args = withHeld(ext, args);
-  const built = { marks: ext.read_n ?? {}, lease, fields: args.fields, began: Date.now() };
+  const built = { marks: ext.read_n ?? {}, lease, fields: args.fields, began: Date.now(), level_n };
   let conn: ProviderConn | null = null;
   try {
     conn = await connectionFor(ctx, ext.provider, info.team_id, info.user_id, ext.repo);
@@ -860,7 +861,7 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
     const outcome = await adapterFor(ext.provider).pushTask(ctx, conn, info, new Set(args.fields));
     if ("skipped" in outcome) {
       // Jira shows a level the task did not know: news takes the task out and drops what was being sent, no news asks for the fields again.
-      if (outcome.skipped === "restricted") await ctx.runMutation(internal.issuePush.levelFound, { task_id: args.task_id, restricted_at: outcome.restricted_at ?? Date.now(), fields: args.fields, attempt: args.attempt ?? 0 });
+      if (outcome.skipped === "restricted") await ctx.runMutation(internal.issuePush.levelFound, { task_id: args.task_id, restricted_at: outcome.restricted_at ?? Date.now(), fields: args.fields, attempt: args.attempt ?? 0, level_n });
       // The provider has no such field: nothing is left to hold for it.
       if (outcome.skipped === "nothing_to_push" && ext.held_fields?.length) {
         await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: args.fields, built, error: ext.last_error });
@@ -885,10 +886,7 @@ async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[];
     if (ext.provider === "jira" && (error as { status?: number } | null)?.status === 400 && heldLeft.length > 0) {
       // A held field refused alone leaves the list (the note stays), else the fields go again apart, the new ones first, so no good one is lost with it.
       if (left.length === 1) await ctx.runMutation(internal.issueSync.stampPushed, { task_id: args.task_id, fields: left, unsent: left, built, error: message.slice(0, 500) });
-      else if (!apart) for (const group of [left.filter((f) => !heldIn.has(f)), ...heldLeft.map((f) => [f])]) {
-        const now: any = group.length > 0 ? await ctx.runQuery(internal.issueSync.taskPushContext, { task_id: args.task_id }) : null;
-        if (now && !now.held) await pushNow(ctx, { ...args, fields: group, since: undefined }, now, lease, true);
-      }
+      else if (!apart) await pushApart(ctx, args.task_id, [left.filter((f) => !heldIn.has(f)), ...heldLeft.map((f) => [f])], built, (now, fields) => pushNow(ctx, { ...args, fields }, now, lease, true));
       return { error: message };
     }
     await retryPush(ctx, adapterFor(ext.provider), error, { ...args, fields: args.fields.filter((f) => !landed?.fields.includes(f)) });
@@ -907,7 +905,7 @@ export const stampPushed = internalMutation({
     /** What the push wrote, in the provider's own form (a provider with no update time), so its echo reads as unchanged. */
     seen: v.optional(v.record(v.string(), v.string())),
     /** What the push began against: the read marks, so `seen` is kept only for a field no read has moved since, and the lease it held and the fields it was writing. */
-    built: v.optional(v.object({ marks: v.record(v.string(), v.number()), lease: v.optional(v.number()), fields: v.optional(v.array(v.string())), began: v.optional(v.number()) })),
+    built: v.optional(v.object({ marks: v.record(v.string(), v.number()), lease: v.optional(v.number()), fields: v.optional(v.array(v.string())), began: v.optional(v.number()), level_n: v.optional(v.number()) })),
     error: v.optional(v.string()),
     /** Labels the provider would not take; recorded in the task's history. */
     refused_labels: v.optional(v.array(v.string())),
@@ -918,7 +916,7 @@ export const stampPushed = internalMutation({
   },
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.task_id);
-    if (!task?.external || task.external.restricted) return; // a push in flight when the level landed records nothing on the restricted task
+    if (!task?.external || task.external.restricted || (args.built?.level_n ?? task.external.level_n ?? 0) !== (task.external.level_n ?? 0)) return; // a push in flight when a level landed (or was lifted since) records nothing
     const now = Date.now();
     if (await stampLost(ctx, task, args, now)) return; // a push whose lease a later one took over records nothing
     const field_ts = { ...(task.external.field_ts ?? {}) };
@@ -928,7 +926,7 @@ export const stampPushed = internalMutation({
     for (const field of args.fields) if (!args.unsent?.includes(field)) field_ts[field] = wrote;
     const pushed_over = pushedOver(task.external, args, now);
     await ctx.db.patch(args.task_id, {
-      external: { ...task.external, field_ts, ...(pushed_over ? { pushed_over } : {}), ...stampSeen(task.external, args), ...(await heldAfter(ctx, task, args.fields)), synced_at: now, last_error: args.error },
+      external: { ...task.external, field_ts, ...(pushed_over ? { pushed_over } : {}), ...stampSeen(task.external, args), ...(await heldAfter(ctx, task, args.fields)), ...retryAfter(task.external, args.fields), synced_at: now, last_error: args.error },
     });
     if (args.refused_labels?.length) {
       await history(ctx, args.task_id, "sync_refused", "labels", undefined, args.refused_labels.join(", "));
@@ -949,6 +947,7 @@ export const commentPushContext = internalQuery({
     return {
       text: comment.text,
       author: comment.author,
+      task_id: task._id,
       external: task.external,
       user_id: task.user_id,
       team_id: task.team_id ?? source?.team_id,
@@ -972,12 +971,12 @@ export const stampComment = internalMutation({
 });
 
 export const pushComment = internalAction({
-  args: { comment_id: v.id("task_comments") },
+  args: { comment_id: v.id("task_comments"), level_n: v.optional(v.number()), attempt: v.optional(v.number()) },
   handler: async (ctx, args): Promise<{ pushed?: boolean; skipped?: string; error?: string }> => {
     const info: any = await ctx.runQuery(internal.issueSync.commentPushContext, { comment_id: args.comment_id });
-    if (!info) {
-      // A Jira comment whose task is restricted or filed elsewhere by now is never sent, and says so (S14).
-      await ctx.runMutation(internal.issuePush.markNotSent, { comment_id: args.comment_id });
+    // A Jira comment whose task is restricted, filed elsewhere or taken out by a level since it was written is never sent, and says so (S14).
+    if (!info || (args.level_n ?? 0) !== (info.external.level_n ?? 0)) {
+      await ctx.runMutation(internal.issuePush.markNotSent, { comment_id: args.comment_id, level_n: args.level_n });
       return { skipped: "no_external" };
     }
     const ext = info.external;
@@ -987,15 +986,14 @@ export const pushComment = internalAction({
       if (!conn) return { skipped: "no_connection" };
       const posted = await adapterFor(ext.provider).pushComment(conn, ext, info.text);
       if (!posted) return { skipped: "no_repo" };
+      if ("restricted_at" in posted) {
+        // A level the task did not know: news takes the task out and the comment stays here with its mark, no news asks for it again.
+        await ctx.runMutation(internal.issuePush.levelFound, { task_id: info.task_id, restricted_at: posted.restricted_at, comment_id: args.comment_id, attempt: args.attempt ?? 0, level_n: args.level_n });
+        return { skipped: "restricted" };
+      }
       // The id write is what stops the echo: the webhook this post triggers
       // arrives with an id we now recognise and is skipped (S4.4).
-      await ctx.runMutation(internal.issueSync.stampComment, {
-        comment_id: args.comment_id,
-        provider: ext.provider,
-        id: posted.id,
-        url: posted.url,
-        author: info.author,
-      });
+      await ctx.runMutation(internal.issueSync.stampComment, { comment_id: args.comment_id, provider: ext.provider, id: posted.id, url: posted.url, author: info.author });
       return { pushed: true };
     } catch (error) {
       const message = messageFor(error, conn);
@@ -1051,7 +1049,7 @@ export const setTaskExternal = internalMutation({
     const linked = externalFor(args.issue as NormalizedIssue, source as SourceDoc | null, now);
     const begun = later.length ? beginPush(linked, later, now) : null;
     await ctx.db.patch(args.task_id, {
-      external: { ...(begun?.external ?? linked), ...optional("field_ts", linkedFieldTs(args.issue.provider, later, now, Object.keys(args.issue.seen ?? {}))) },
+      external: { ...(begun?.external ?? linked), ...optional("field_ts", linkedFieldTs(args.issue.provider, later, now, Object.keys(args.issue.seen ?? {}))), ...optional("wrote_ever", args.issue.provider === "jira" ? createdOwn(args.issue) : undefined) },
       updated_at: now,
     });
     await history(ctx, args.task_id, "synced_to_provider", undefined, undefined, args.issue.identifier);

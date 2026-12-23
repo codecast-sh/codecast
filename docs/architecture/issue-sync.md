@@ -1107,29 +1107,35 @@ the delivery's read, the read a push starts with, the check for issues moved out
   history, and the person's own comments.
 - **Nothing written under a level is ever sent, and the lift is an ordinary first read.** The restriction drops everything that waited:
   `held_fields` (a task filed elsewhere too: the level wins), the push lease and its queue, the retry, `seen`, `field_ts`, `pushed_over` and `read_n`
-  (`sent` stays, see the write whose answer never came, below: it only says whose a text is, and never sends). A push that was in
-  flight may finish its request but records nothing on a restricted task and sends nothing more, and a retry scheduled before the level that
-  runs after its lift finds nothing to send. While the level is on, an edit schedules no push (`schedulePushTask`) and a comment is not asked
+  (`sent` stays, see the write whose answer never came, below, and so does `wrote_ever`, the digests of the titles, descriptions and labels
+  that Jira accepted from us, those of a task made here and the digest of what Jira gave back after a description write: they only say whose a
+  text is, for `readWrote`, the `*_ever` lists and the cleaning of the history, and never send or drop a change of Jira's). The restriction raises
+  `external.level_n`. Every push, retry, late stamp, `lostStamp` queue and scheduled comment push carries the number it began with, and one that finds
+  another number sends nothing, queues nothing and records nothing (a comment gets its mark): no time of Jira's is compared with ours for this.
+  A push that was in flight may finish its request but records nothing, and a retry scheduled before the level that runs after its lift finds
+  another number, and an edit made after the lift goes by its own push. While the level is on, an edit schedules no push (`schedulePushTask`) and a comment is not asked
   for. A person's edit is on the task and stays there, never sent, and no text of Jira's is. The read that lifts the level finds a task with no record, so it brings
   Jira's value of every synced field (title, description, status, priority, assignee, labels), and sends nothing (a text we sent before the level
   is Jira's value then too: `dropUnmoved` does not take it for an echo). A title, a description or
   labels of a person's that this read replaces go to the history first (`keepReplaced`, a row `text_replaced_by_sync` with the old text and nothing of
   Jira's, which the restriction leaves alone), and so does a status, priority or assignee a person changed here and the read replaced, and what
-  waited when the level came (`external.dropped`, the names of the fields, kept to the lift). A label change that did not go says so in its row
-  (a removal that was not sent) and names the label only when the lift's read shows it still on the issue. After that the task is as Jira
+  waited when the level came (`external.dropped`, the names of the fields, kept to the lift, a deletion during the level included). A label change
+  that did not go, and a cleared description or assignee that waited, say so in words and never as a blank row. The assignee is read as a first read
+  too: a Jira assignee with no account here clears ours (an agent's seat stays) and the label shows Jira's name. The history is read in pages that stop
+  at a row and byte budget (`editedSince`): past it every field counts as edited, a row too many rather than a person's edit that is nowhere. After that the task is as Jira
   shows it. A label a person put on while the task was restricted, and a label taken off, are in that case no edit of Jira's: they are replaced like the rest.
 - A comment is decided when it is written. `tasks.schedulePushComment` asks for its push only if, in the transaction that wrote it, the
-  task is not restricted and is filed in the workspace of its source (`commentMayGo`), and a comment whose push finds the task restricted or
-  away is not sent then or later. Such a Jira comment carries the one mark `external: { provider, ours, not_sent }` (no id), written in the
+  task is not restricted and is filed in the workspace of its source (`commentMayGo`), and a comment whose push finds the task restricted,
+  away or at another `level_n` is not sent then or later. The Jira adapter reads `security` before it posts, and a level it finds takes the task out. Such a Jira comment carries the one mark `external: { provider, ours, not_sent }` (no id), written in the
   transaction that wrote it or by `issuePush.markNotSent`, and the lift never clears it: the web comment stream and the phone's task screen
   say "Not sent to Jira", and a restricted task says "Edits stay in Codecast" beside its title on both. A note codecast writes for itself is never
   asked for and gets no mark. Every person's comment (web, phone, CLI, agents) is written by `insertTaskComment` and decided by `schedulePushComment`.
   Linear, GitHub and Kaneo decide at the push as before.
-- A level is news only to a read newer than the lift (`lifted_at`) and not older than the newest read that showed the issue
+- A level is news only to a read not older than the newest read that showed the issue
   without one (`external.clear_at`, Jira's own clock, moved by a read of the issue only, never by a deletion or a task marked gone, whose
   time is our own clock): an older restricted read that lands late takes nothing out of a task that never was lifted. Equal times take
   it out. A pull's answer that an issue left the project, and a push that found a level (`issuePush.levelFound`), are judged by the same
-  rule (`levelIsNews`). A push that finds a level that is no news takes nothing out, and its fields go again through the ordinary retry.
+  rule (`levelIsNews`). A push that finds a level that is no news takes nothing out, and its fields (or its comment) go again through the ordinary retry, a bounded number of times, carrying the number of the push.
   An issue that left the project and came back is open again as on Kaneo, but only when the read that marked it gone dropped it
   (`external.gone_dropped`): a drop a person made before it left stays.
 - A push that finds the level before any read does (the issue has a level, the task does not know yet) takes the task out at once

@@ -46,12 +46,18 @@ export const taskExternalValidator = v.object({
   from_jira: v.optional(v.record(v.string(), v.string())),
   /** Per field, the digests of what pushes wrote that never got an answer (a 502, a dropped connection, a dead action), oldest first: a read of one is our own write. */
   sent: v.optional(v.record(v.string(), v.array(v.string()))),
+  /** Per field (title, description, labels), the digests of the texts Codecast wrote that Jira accepted, newest last: they answer only "is this ours" and survive a level. */
+  wrote_ever: v.optional(v.record(v.string(), v.string())),
+  /** How many times a level took the task out: a push, a retry, a late stamp or a comment carries the number it began with, and one that finds another sends and records nothing. */
+  level_n: v.optional(v.number()),
   /** The time of the read that lifted the level: a restricted read of the same time or before cannot take it back. */
   lifted_at: v.optional(v.number()),
   /** The time of the newest read of the issue that found no level: a restricted read older than it is old news, and one of the same time or later takes the task out. */
   clear_at: v.optional(v.number()),
   /** When a level took the task out (our clock) and the names of the fields that waited to be sent: the lift's read says in the history which edits of a person's it replaced. */
   dropped: v.optional(v.object({ at: v.number(), fields: v.array(v.string()) })),
+  /** The fields of a push that failed and is tried again: they wait by name, so a level that comes first can say which edits it did not send. */
+  retry_fields: v.optional(v.array(v.string())),
   push_fields: v.optional(v.array(v.string())),
   push_queued: v.optional(v.array(v.string())),
   /** Synced fields edited while the task was outside its issue's workspace: not sent, and not overwritten, until the task is back (issue-sync.md S5). Names only. */
