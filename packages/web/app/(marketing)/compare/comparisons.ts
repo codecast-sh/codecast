@@ -116,7 +116,7 @@ export const COMPARISONS: Comparison[] = [
         ],
         cons: [
           "No one button flow to commit, push and open a pull request; that happens through the agent or cast pr.",
-          "A fork branches the conversation but not the files, so there is no rewind of the working tree to an earlier message.",
+          "A fork branches the conversation but not the files. Restoring files is a separate step and needs the optional Rewind snapshots.",
           "No built in terminal or editor: you keep using your own.",
           "The desktop app is macOS only and the phone app is iOS only.",
           "Some agents lack capabilities: Gemini has no live state detection, and OpenCode, Grok and Muse launched from the web run without permission prompts.",
@@ -626,7 +626,7 @@ export const COMPARISONS: Comparison[] = [
         ],
         cons: [
           "Codecast builds edit history from tool calls. Other changes appear in a commit or, if enabled, a Rewind snapshot.",
-          "A fork branches the conversation but not the files: there is no rewind of the working tree to the state it had at an earlier message.",
+          "A fork branches the conversation but not the files. Restoring them is a separate step and needs the optional Rewind snapshots.",
           "Teammates do not get a continuously synced copy of the working tree, and the web app shows diffs, not the whole tree.",
           "Comments anchor to a file and line at a commit, so they do not follow a passage when the code moves.",
           "Drafts are private to the person typing; presence is coarse; nobody edits files inside the conversation.",
@@ -673,7 +673,7 @@ export const COMPARISONS: Comparison[] = [
           },
           {
             label: "Rewind of the conversation and the files together",
-            text: "Delta reverts a thread to any earlier point and the working tree goes with it. Codecast forks a conversation from any message, but the fork's files start from the current checkout, not from the state the files had at that message.",
+            text: "Delta reverts a thread to any earlier point and the working tree goes with it. Codecast forks a conversation from any message, but the fork's files start from the current checkout. Restoring the files is a separate step, needs optional Rewind snapshots turned on beforehand, and is accurate to the turn.",
           },
           {
             label: "A working tree that stays synced for everyone",
