@@ -1,0 +1,43 @@
+import fs from "node:fs"; import http from "node:http"; import path from "node:path"; import os from "node:os";
+import { orgContextBlock } from "@codecast/shared/contracts/orgWhere";
+import { stableHooks } from "./test-helpers/stableHooks.js";
+import { refreshStableCache } from "./stableContext.js";
+const w:any={workspace:{kind:"team",id:"t",name:"Acme"},session:null,work:{task:null,plan:null,project:null},seat:{how:"none",handles:[]},card:null,chain:[],roles:[{handle:"g",name:"G",reports_to:"Dev",scope:["Growth"],whole_workspace:false,seat:false}],people:[],priorities:true,priorities_context:`<priorities>\n${"- pri-7: Ship the beta\n".repeat(140)}</priorities>`};
+w.roles[0].name+="x".repeat(8300-orgContextBlock(w).length);
+const conversations=Array.from({length:10},(_,i)=>({id:`conversation${i}`,title:`Prior ${i}`,updated_at:Date.now(),message_count:3,preview:[]}));
+let recorded=0, sent:string[]=[];
+const server=http.createServer(async(q,r)=>{const c:any[]=[];for await(const x of q)c.push(x);const b=Buffer.concat(c).toString();const u=q.url??"";
+ if(u.startsWith("/v1/")){sent.push(b);r.statusCode=400;r.setHeader("content-type","application/json");return r.end('{"type":"error","error":{"type":"invalid_request_error","message":"stand-in"}}');}
+ if(u==="/cli/stable-context")recorded++;
+ r.setHeader("content-type","application/json");r.end(JSON.stringify(u==="/cli/org/where"?w:u==="/cli/feed"?{conversations}:u==="/cli/workflows/pool"?{flows:[]}:u==="/cli/teams/projects"?{projects:[]}:{}));});
+await new Promise<void>(d=>server.listen(0,"127.0.0.1",d)); const url=`http://127.0.0.1:${(server.address() as any).port}`;
+const home=fs.mkdtempSync(path.join(os.tmpdir(),"stable-e2e-")); process.env.HOME=home; process.env.CODECAST_DIR=home+"/.codecast"; process.env.CODECAST_HARNESS_LEDGER=home+"/ledger";
+const h=stableHooks(home); fs.mkdirSync(h.ccDir,{recursive:true});
+const config={auth_token:"t",convex_url:url,stable_mode:"solo" as const}; fs.writeFileSync(h.ccDir+"/config.json",JSON.stringify({...config,auto_update:false}));
+const cwd=home+"/project"; fs.mkdirSync(cwd);
+h.codecast(`#!/bin/bash\nexec ${process.execPath} ${import.meta.dir}/main.ts "$@"\n`);
+const claude=async(label:string)=>{ sent=[];recorded=0; fs.rmSync(home+"/.claude/projects",{recursive:true,force:true});
+ const p=Bun.spawn(["/usr/local/bin/claude","-p","hi","--model","haiku"],{cwd,stdin:"ignore",stdout:"ignore",stderr:"ignore",env:{HOME:home,PATH:process.env.PATH!,CODECAST_DIR:h.ccDir,ANTHROPIC_API_KEY:"sk-ant-none",ANTHROPIC_BASE_URL:url,CLAUDE_CODE_MAX_RETRIES:"0"}});
+ const t=setTimeout(()=>p.kill(),40000); await p.exited; clearTimeout(t); await Bun.sleep(4000);
+ console.log("==",label,"records:",recorded);
+ for(const d of fs.readdirSync(home+"/.claude/projects"))for(const f of fs.readdirSync(home+"/.claude/projects/"+d).filter(f=>f.endsWith(".jsonl")))for(const l of fs.readFileSync(`${home}/.claude/projects/${d}/${f}`,"utf8").split("\n").filter(Boolean)){const a=JSON.parse(l).attachment;if(a?.hookEvent==="SessionStart")console.log(" transcript:",path.basename(a.command??""),"stdout",(a.stdout??"").length,"content",(a.content??"").length,"cut",String(a.content).includes("Output too large"))}
+ const all=sent.join("\n"); const m=sent.find(b=>b.includes("SessionStart"))??all; const esc=(s:string)=>JSON.stringify(s).slice(1,-1);
+ console.log(" sent to the model: whole org",m.includes(esc(orgContextBlock(w))),"| whole priorities",m.includes(esc(w.priorities_context)),"| flows",m.includes("</flows>"),"| feed end",m.includes("</stable-context>"),"| preview",m.includes("Output too large"));};
+const opts={mode:"solo" as const,global:false,cwd,cacheDir:h.cacheDir};
+await claude("new hooks, no cache (full command)");
+await refreshStableCache(config,opts); await claude("new hooks, folder block");
+const time=async(name:string,run:()=>Promise<any>)=>{const t:number[]=[];for(let i=0;i<60;i++){const a=performance.now();await run();t.push(performance.now()-a)}t.sort((a,b)=>a-b);console.log("time",name,"p50",t[30].toFixed(1),"p90",t[54].toFixed(1),"ms")};
+const pay={session_id:"0b7e2f3c-1111-2222-3333-444455556666",cwd,source:"startup"};
+h.codecast("#!/bin/bash\nexit 0\n");
+const old=fs.readFileSync(import.meta.dir+"/__fixtures__/stable-feed-one-part.sh","utf8"); const cur=fs.readFileSync(h.file("stable-feed.sh"),"utf8"), rest=fs.readFileSync(h.file("stable-feed-rest.sh"));
+const key=fs.readdirSync(h.cacheDir).find(n=>n.startsWith("rendered-dir-org-"))!; const wholeFile=h.cacheDir+"/"+key.replace("-org-","-");
+const mk=()=>{const o=fs.readFileSync(h.cacheDir+"/"+key,"utf8"),r=fs.readFileSync(h.cacheDir+"/"+key.replace("-org-","-rest-"),"utf8");fs.writeFileSync(wholeFile,o+r.slice(r.indexOf("\n")+1))};
+const asOld=()=>{fs.writeFileSync(h.file("stable-feed.sh"),old);fs.rmSync(h.file("stable-feed-rest.sh"));mk()}; const asNew=()=>{fs.writeFileSync(h.file("stable-feed.sh"),cur);fs.writeFileSync(h.file("stable-feed-rest.sh"),rest,{mode:0o755})};
+for(let k=0;k<2;k++){await time("folder block, two hooks at once",()=>h.run(pay));asOld();await time("folder block, old one hook",()=>h.run(pay));asNew();}
+const conv={CODECAST_CONVERSATION_ID:"jx7ddd"};
+await time("launch block, two hooks at once",()=>{fs.writeFileSync(h.cacheDir+"/rendered-org-jx7ddd.txt","o".repeat(8300));fs.writeFileSync(h.cacheDir+"/rendered-rest-jx7ddd.txt","r".repeat(8900));return h.run(pay,conv)});
+asOld();await time("launch block, old one hook",()=>{fs.writeFileSync(h.cacheDir+"/rendered-jx7ddd.txt","r".repeat(9000));return h.run(pay,conv)});
+h.codecast(`#!/bin/bash\nexec ${process.execPath} ${import.meta.dir}/main.ts "$@"\n`);
+fs.rmSync(wholeFile,{force:true}); const s0=JSON.parse(fs.readFileSync(home+"/.claude/settings.json","utf8")); const s1=structuredClone(s0); s1.hooks.SessionStart[0].hooks=s1.hooks.SessionStart[0].hooks.filter((x:any)=>!x.command.includes("rest")); fs.writeFileSync(home+"/.claude/settings.json",JSON.stringify(s1));
+mk(); await claude("old hook");
+server.closeAllConnections();server.close(); fs.rmSync(home,{recursive:true,force:true}); process.exit(0);
