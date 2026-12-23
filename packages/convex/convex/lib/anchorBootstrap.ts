@@ -1,7 +1,7 @@
 // The opening turn of a standing agent: a role's (who it is, whom it reports
 // to, how it works) and the workspace agent's (anchors.ts provisions both).
 
-import { personNameFor } from "./personNaming";
+import { publicPersonName } from "./personNaming";
 import { isHeadOfPeopleRole } from "./orgAccess";
 import { assistantOpeningFor } from "./orgAssistant";
 import { roleStartsOnItsOwn } from "./orgCaps";
@@ -96,7 +96,7 @@ export async function roleBootstrapOf(ctx: { db: any }, role: any): Promise<Role
     return { handle: role.handle, scopeNames, parentName: parent ? `${parent.name} (@${parent.handle})` : "a role", parentHandle: parent?.handle, startsOnItsOwn: roleStartsOnItsOwn(role) };
   }
   const user = role.reports_to?.user_id ? await ctx.db.get(role.reports_to.user_id) : null;
-  const parentName = user ? personNameFor(user, null) : "a person";
+  const parentName = publicPersonName(user) ?? "a person";
   const assistantOpening = role.assistant ? await assistantOpeningFor(ctx, role, parentName) : undefined;
   return { handle: role.handle, scopeNames, parentName, startsOnItsOwn: roleStartsOnItsOwn(role), ...(assistantOpening ? { assistantOpening } : {}) };
 }

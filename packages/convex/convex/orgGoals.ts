@@ -9,7 +9,7 @@
 // moved and what stalled. One computation serves the wake frame and the
 // brief query (org.computeBriefFacts), the health query (a stalled goal is an
 // open stall) and the hourly stall sweep below.
-import { personNameFor } from "./lib/personNaming";
+import { publicPersonName } from "./lib/personNaming";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./functions";
 import type { Id } from "./_generated/dataModel";
@@ -115,7 +115,7 @@ export async function computeReportingPeople(
   for (const uid of ids) {
     const user = await ctx.db.get(uid);
     if (!user || user.is_bot) continue;
-    const name = personNameFor(user, null);
+    const name = publicPersonName(user) ?? "someone";
     const section = sections.find((s) => goalSectionMatchesPerson(s.person, user));
     const goals: BriefGoal[] = [];
     for (const g of section?.goals ?? []) {

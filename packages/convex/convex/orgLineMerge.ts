@@ -11,7 +11,7 @@
 // task, or, for a run a script station of its own graph cleared to land
 // (`clearForMerge`), the person who started it.
 
-import { personNameFor } from "./lib/personNaming";
+import { publicPersonName } from "./lib/personNaming";
 import { mutation, query } from "./functions";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
@@ -180,7 +180,7 @@ export async function personAuthorized(ctx: any, run: any): Promise<PersonAuthor
   if (!stamp || stamp.attempt !== runAttempt(run)) throw new Error(`No role started this run, its graph did not clear it to land, and no person answered Ship on a card, ${NOTHING_AUTHORIZES}`);
   const starter: any = await ctx.db.get(run.user_id);
   if (!starter || starter.is_bot) throw new Error(`No role started this run, an agent account started it, and no person answered Ship on a card, ${NOTHING_AUTHORIZES}`);
-  const name = personNameFor(starter, null);
+  const name = publicPersonName(starter) ?? String(starter._id);
   return { user_id: String(run.user_id), why: `cleared by the run's own graph at ${stamp.node_id} (${stamp.why}), started by ${name}` };
 }
 

@@ -5,7 +5,7 @@
 // reaches agentTasks, sessionDecisions and the whole function graph behind
 // them (ct-92329). Nothing here may import a module that defines functions
 // other than pendingMessages.
-import { personNameFor } from "./personNaming";
+import { publicPersonName } from "./personNaming";
 import { isClosedHidden, isClosedSession } from "@codecast/shared/contracts";
 import type { Id } from "../_generated/dataModel";
 import { callerFirst, distinctShortRef, findConversationByAnyRefWhere } from "../conversationSessionLookup";
@@ -34,7 +34,7 @@ export async function findOwnableConversation(
 // A person's name as the product shows it: display name, then login, then
 // the email's local part. Shared with the role reparent's line.
 export function personName(u: any): string {
-  return personNameFor(u, null);
+  return publicPersonName(u) ?? "a teammate";
 }
 
 // A team role's standing session is team visible, and its wake frame prints
