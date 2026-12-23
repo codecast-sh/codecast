@@ -170,6 +170,30 @@ describe("the default branch's flows", () => {
     expect(sent.map((r) => new Date(r.committed_at).toISOString().slice(0, 10))).toEqual(["2026-12-21", "2026-12-23"]);
   });
 
+  test("a shallow clone cut at the commit it reads reports nothing, since it cannot say when the flows changed", async () => {
+    behindMain();
+    git(root, ["checkout", "-q", "-B", "main", "refs/remotes/origin/main"]);
+    fs.writeFileSync(path.join(root, "README.md"), "later\n");
+    git(root, ["add", "README.md"]);
+    git(root, ["commit", "-qm", "later"], "2026-12-22T00:00:00Z");
+    const clones = fs.mkdtempSync(path.join(os.tmpdir(), "shallow-"));
+    try {
+      const at = async (depth: number) => {
+        const dir = path.join(clones, String(depth));
+        git(root, ["clone", "-q", "--depth", String(depth), "--branch", "main", `file://${root}`, dir]);
+        git(dir, ["remote", "set-url", "origin", REMOTE]);
+        const sent: any[] = [];
+        return [await reportDefaultBranchFlows(dir, async (r) => { sent.push(r); return true; }, path.join(clones, `c${depth}`)), sent[0]?.committed_at];
+      };
+      expect(await at(1)).toEqual(["skipped", undefined]);
+      expect(await at(2)).toEqual(["skipped", undefined]);
+      // The whole history is there: the commit that changed them.
+      expect(await at(50)).toEqual(["sent", Date.parse("2026-12-21T00:00:00Z")]);
+    } finally {
+      fs.rmSync(clones, { recursive: true, force: true });
+    }
+  });
+
   test("a clone with no default branch to read reports none", async () => {
     gitInit(root);
     expect(await reportDefaultBranchFlows(root, async () => true, path.join(root, "cache"))).toBe("skipped");

@@ -33,6 +33,9 @@ const MAX_FLOWS = 40;
  *  A live checkout reports at least daily (repoFlowsReport.ts RESEND_MS). A repository's default branch nobody has
  *  reported for as long is no longer worked in, and is read no more. */
 const STALE_MS = 14 * 24 * 60 * 60 * 1000;
+/** A default branch row nobody has reported for this long holds no place against an older report. Shorter than
+ *  STALE_MS by more than the day between two reports, so the repository never leaves the page while anyone works in it. */
+const HOLDS_MS = STALE_MS - 2 * 24 * 60 * 60 * 1000;
 /** Repositories a workspace shows at most, and how many of one's newest checkout reports are read for one with flows. */
 const MAX_REPOSITORIES = 60;
 const NEWEST_REPORTS = 5;
@@ -121,8 +124,8 @@ export const reportDefaultBranch = mutation({
       return { ok: true };
     }
     const older = committed_at < row.committed_at || (committed_at === row.committed_at && args.position < row.position);
-    // A row its author no longer shares holds no place against one who does.
-    if (older && (!team || !shared || (await sharedIn(ctx, row, team)))) return { ok: true, older: true };
+    // Nor does a row its author no longer shares, against one who does.
+    if (older && now - row.updated_at < HOLDS_MS && (!team || !shared || (await sharedIn(ctx, row, team)))) return { ok: true, older: true };
     await ctx.db.patch(row._id, next);
     return { ok: true };
   },

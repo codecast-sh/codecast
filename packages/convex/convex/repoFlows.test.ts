@@ -136,6 +136,18 @@ describe("what a repository's default branch holds", () => {
     expect(rows.map((r: any) => [r.repository, r.space, r.flows[0].label])).toEqual([[REPO, `team:${s.team}`, "Drive"]]);
   });
 
+  test("an older report takes a silent row's place before the repository would leave the page", async () => {
+    const s = await team();
+    await s.main("Drive", 1_000, { api_token: "tok-bo", root: "/um-bo" });
+    const silent = (days: number) => s.t.run(async (ctx) => { for (const r of await ctx.db.query("repository_flows").collect()) await ctx.db.patch(r._id, { updated_at: Date.now() - days * 24 * 60 * 60 * 1000 }); });
+    await silent(11);
+    expect(await s.main("Old", 9_000)).toEqual({ ok: true, older: true });
+    await silent(13);
+    expect(s.labels(await s.space(s.ana, s.team))).toEqual(["Drive"]);
+    expect(await s.main("Old", 9_000)).toEqual({ ok: true });
+    expect(s.labels(await s.space(s.ana, s.team))).toEqual(["Old"]);
+  });
+
   test("a stale checkout's own report never shows for the workspace, and its own session still reads it", async () => {
     const s = await team();
     await s.main("Drive", 1_000);
