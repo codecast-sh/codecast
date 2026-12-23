@@ -11,6 +11,7 @@ import { confirmPresence } from '@/lib/presence';
 import { copyToClipboard } from '@/lib/clipboard';
 import { Text, TextInput } from './Themed';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
+import { vaultFailure } from '@codecast/web/components/secrets/vaultModel';
 import { vaultOtp } from '@/lib/vaultOtp';
 import { RequestCard } from './settings/VaultPage';
 
@@ -102,8 +103,8 @@ function Fields({ row }: { row: SecretMeta }) {
         clearTimeout(timer.current);
         timer.current = setTimeout(() => show(undefined), typeof value === 'string' ? 45000 : value.remaining * 1000);
       }
-    } catch {
-      setFeedback('Couldn’t ' + (copy ? 'copy' : 'reveal') + ' this field');
+    } catch (error) {
+      setFeedback(vaultFailure(error).error);
     } finally {
       setBusy(false);
     }
@@ -143,8 +144,8 @@ function AskAccess({ row }: { row: SecretMeta }) {
       const res = await ask(row._id, why.trim());
       if (res?.error) setError(res.error);
       else setSent(true);
-    } catch {
-      setError('Couldn’t request access');
+    } catch (error) {
+      setError(vaultFailure(error).error);
     } finally {
       setBusy(false);
     }
