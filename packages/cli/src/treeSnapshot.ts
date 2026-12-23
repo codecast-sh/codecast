@@ -40,6 +40,7 @@ import {
   gitTry,
   parseSnapshotTrailer,
   snapshotAdd,
+  snapshotSlots,
 } from "./wipSnapshot.js";
 import { keyedSerial } from "./invalidateSync.js";
 
@@ -68,7 +69,7 @@ export interface TurnSnapshot {
   /** True when the tree equals the previous snapshot's: `sha` is that snapshot, nothing new was written. */
   unchanged: boolean;
   takenAt: number;
-  /** This checkout's own work: the time its add queued behind other checkouts' is left out. */
+  /** This checkout's own work: the time it queued behind other checkouts' is left out. */
   tookMs: number;
 }
 
@@ -160,7 +161,7 @@ function clearStaleLock(lock: string): void {
 // not race on the index file.
 const serialized = keyedSerial();
 
-// Per checkout, what lets its queued snapshots go without a slot (snapshotAdd).
+// Per checkout, what lets its queued snapshots go without a slot.
 const queues = new Map<string, AbortController>();
 
 /**
@@ -241,7 +242,7 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
  * `opts.paths`: when the caller knows which paths changed (the turn's Edit and
  * Write calls), only those are re-read; the rest of the index is trusted. Pass
  * nothing to walk the whole tree (still cheap: stat only).
- * `opts.queue`: at most two of these add at once across checkouts. Only for a
+ * `opts.queue`: at most two of these scan at once across checkouts. Only for a
  * snapshot nothing waits on (a turn's end). A prompt's must hold the tree from
  * before the agent writes, a person waits on a rewind's, and the sweep has its
  * own limit; those wait only for their own checkout.
@@ -253,7 +254,9 @@ export async function createTurnSnapshot(
   const stateDir = await snapshotStateDir(cwd);
   if (!stateDir) return null;
   const queued = queueSignal(stateDir, opts.queue === true);
-  return serialized(stateDir, async () => {
+  // Wait inside the checkout lock so an interactive snapshot can hurry an
+  // earlier turn. The ignore scan and the add share one slot and one timer.
+  const capture = async (): Promise<TurnSnapshot | null> => {
     const started = Date.now();
     const head = await gitTry(cwd, ["rev-parse", "--verify", "HEAD"]);
     if (!head) return null;
@@ -267,7 +270,6 @@ export async function createTurnSnapshot(
     const env = { ...process.env, GIT_INDEX_FILE: idx };
     const excludes = (opts.exclude ?? []).map((p) => `:(exclude)${p}`);
     await dropUnwanted(top, head, env, { ignored: true });
-    let queuedMs = 0;
     if (opts.paths?.length) {
       // `add -A` on a pathspec stages adds, edits and deletions of just those
       // paths, but it refuses the whole call for a path that matches nothing
@@ -276,9 +278,9 @@ export async function createTurnSnapshot(
       // created then deleted in one turn; a .env it wrote), so filter first:
       // keep a path that is on disk or in the index, and drop the ignored.
       const named = await namedPathsToAdd(cwd, opts.paths, env);
-      if (named.length) queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ...named, ...excludes], env, queued);
+      if (named.length) await snapshotAdd(cwd, ["add", "-A", "--", ...named, ...excludes], env);
     } else {
-      queuedMs = await snapshotAdd(cwd, ["add", "-A", "--", ".", ...excludes], env, queued);
+      await snapshotAdd(cwd, ["add", "-A", "--", ".", ...excludes], env);
     }
     await dropUnwanted(top, head, env, { ignored: false });
     const tree = await git(cwd, ["write-tree"], env);
@@ -293,7 +295,7 @@ export async function createTurnSnapshot(
     if (prev && prev.tree === tree) {
       return {
         sha: prev.sha, tree, base: head, branch, depth: prev.depth,
-        changedPaths: [], changedCount: 0, dirty, unchanged: true, takenAt, tookMs: Date.now() - started - queuedMs,
+        changedPaths: [], changedCount: 0, dirty, unchanged: true, takenAt, tookMs: Date.now() - started,
       };
     }
 
@@ -322,9 +324,10 @@ export async function createTurnSnapshot(
     return {
       sha, tree, base: head, branch, prev: chain?.sha, depth,
       changedPaths: changed.slice(0, CHANGED_PATHS_CAP), changedCount: changed.length,
-      dirty, unchanged: false, takenAt, tookMs: Date.now() - started - queuedMs,
+      dirty, unchanged: false, takenAt, tookMs: Date.now() - started,
     };
-  });
+  };
+  return serialized(stateDir, () => queued ? snapshotSlots.run(capture, { hurry: queued }) : capture());
 }
 
 async function namedPathsToAdd(cwd: string, paths: string[], env: NodeJS.ProcessEnv): Promise<string[]> {

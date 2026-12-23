@@ -113,22 +113,11 @@ async function gitOnce(cwd: string, args: string[], env?: NodeJS.ProcessEnv, std
 
 // Per-checkout serialization still lets a burst of turn ends scan every
 // worktree at once, so those take one of two slots (createTurnSnapshot's `queue`).
-export const snapshotAdds = countingSemaphore(2);
+export const snapshotSlots = countingSemaphore(2);
 
-/**
- * `git add` into a snapshot's own index, with one stat worker. It starts at
- * once, unless given `queuedUntil`: then it waits for a slot until that fires.
- * Returns the ms it queued: that time is other checkouts' work, so a caller
- * timing its own snapshot leaves it out.
- */
-export async function snapshotAdd(cwd: string, args: string[], env: NodeJS.ProcessEnv, queuedUntil?: AbortSignal): Promise<number> {
-  const asked = Date.now();
-  const add = async () => {
-    const queuedMs = Date.now() - asked;
-    await git(cwd, ["-c", "core.preloadindex=false", "-c", "index.threads=1", ...args], env);
-    return queuedMs;
-  };
-  return queuedUntil ? snapshotAdds.run(add, { hurry: queuedUntil }) : add();
+/** Stage into the snapshot's private index with one stat worker. */
+export async function snapshotAdd(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<void> {
+  await git(cwd, ["-c", "core.preloadindex=false", "-c", "index.threads=1", ...args], env);
 }
 
 export async function gitTry(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdin?: string): Promise<string | null> {
