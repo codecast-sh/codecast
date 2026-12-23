@@ -13,7 +13,7 @@ import { useRunWorkflow, useWorkflowBySlug } from "./useSyncWorkflows";
 import { useSessionFlows, type SessionFlow } from "./useLiveFlow";
 import { useSessionCheckoutPool, useWorkspaceFlowPool } from "./useRepoFlows";
 import { MessageIdentity } from "../lib/conversationBlockContexts";
-import { baseSlugIn, editBase, flowBySlug, flowOfRun, flowPagesIn, flowRunSlug, namedForRepo, pushedFlow, type AppFlow } from "../lib/line/flowPool";
+import { baseSlugIn, editBase, flowBaseName, flowBySlug, flowOfRun, flowPagesIn, flowRunSlug, namedForRepo, pushedFlow, type AppFlow } from "../lib/line/flowPool";
 
 /** Where a flow stands with the library: savable (its session-flow row), saved under a slug, or the library's own. */
 export type FlowLibraryState =
@@ -35,7 +35,7 @@ function useSessionFlowOf(workspace: string | null | undefined, hash: string | n
 }
 
 function libraryState(flow: AppFlow | null, row: SessionFlow | null): FlowLibraryState {
-  if (row) return row.saved ? { kind: "saved", slug: row.saved.slug, version: row.saved.version } : { kind: "save", id: row._id, variantOf: row.base ?? flow?.base ?? null };
+  if (row) return row.saved ? { kind: "saved", slug: row.saved.slug, version: row.saved.version } : { kind: "save", id: row._id, variantOf: row.base ?? (flow && flowBaseName(flow)) };
   return flow && (flow.where === "shipped" || flow.where === "team") ? { kind: "library", slug: flow.slug } : null;
 }
 

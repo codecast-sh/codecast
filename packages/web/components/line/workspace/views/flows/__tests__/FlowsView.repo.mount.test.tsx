@@ -20,9 +20,12 @@ const realQuery = { ...(await import("../../../../../../hooks/useQueryNoThrow"))
 mock.module("../../../../../../hooks/useQueryNoThrow", () => ({ ...realQuery, useQueryNoThrow: () => ({ data: undefined }) }));
 const realJourneyViewer = { ...(await import("../../../../../../hooks/useJourneyViewer")) };
 mock.module("../../../../../../hooks/useJourneyViewer", () => ({ ...realJourneyViewer, useJourneyViewer: () => ({ id: "u1", ask: null }) }));
+let owned: any[] = [];
+mock.module("../../../../../../hooks/useOwnedFlows", () => ({ useOwnedFlows: () => owned }));
 const { useInboxStore } = await import("../../../../../../store/inboxStore");
 const { FlowsView } = await import("../FlowsView");
-const { default: FlowFence, FlowCard } = await import("../../../../widgets/FlowFence");
+const { FlowPageContext } = await import("../../../../../../lib/line/flowPageContext");
+const { default: FlowFence, FlowCard, FlowRunCard } = await import("../../../../widgets/FlowFence");
 const { FlowEditCard } = await import("../../../../widgets/FlowEditCard");
 const { EntityIdPill } = await import("../../../../../EntityIdPill");
 const { MessageIdentity } = await import("../../../../../../lib/conversationBlockContexts");
@@ -250,4 +253,89 @@ test("an edit with no graph of its own draws over the shipped flow, never anothe
   });
   // One that extends another flow of its repository draws over that one.
   await inSiteSession(<FlowEditCard edit={{ ...edit, flow: "fast" }} />, (el) => expect(el.textContent).toContain("Drive"));
+});
+
+const inTeam = () => useInboxStore.setState({ clientState: { ...(useInboxStore.getState() as any).clientState, ui: { active_team_id: "t1" } } } as any);
+const tidyRow = (slug = "tidy", label = "Team tidy") => ({ ...published(`w-${slug}`, slug, label) });
+const umTidy = { ...drive, slug: "tidy", name: "tidy", label: "UM tidy" };
+const liveRow = (slug: string, label: string) => ({ _id: "lf1", workspace: "team:t1", team_id: "t1", flow: { id: `w-${slug}`, slug, label }, sources: null, on: true, caps: { hands_per_day: null }, hands_today: 0, load: { working: 0, cap: 1 }, waiting: null, watcher: null, changed_by: null, changed_at: 1, queue: [], running: [], hold: null });
+
+test("Make live names the flow as the team's library does, so the server's row and a teammate's later move show", async () => {
+  inTeam();
+  const store = () => useInboxStore.getState() as any;
+  seed([main(UM, [umTidy]), main(SITE, [])]);
+  useInboxStore.setState({ workflows: { "w-tidy": tidyRow(), "w-other": tidyRow("other", "Other") }, liveFlows: { lf1: liveRow("other", "Other") } } as any);
+  await page(null, async (el) => {
+    await act(async () => (el.querySelector('[data-live-flow-make="tidy@published"]') as HTMLElement).click());
+    await act(async () => (document.querySelector("[data-switch-confirm]") as HTMLElement).click());
+  });
+  expect(store().liveFlows.lf1.flow).toEqual({ id: "w-tidy", slug: "tidy", label: "Team tidy" });
+  await act(async () => { store().syncTable("liveFlows", [liveRow("tidy", "Team tidy")]); });
+  await act(async () => { store().syncTable("liveFlows", [liveRow("other", "Other")]); });
+  expect(store().liveFlows.lf1.flow.label).toBe("Other");
+  // With none live yet, the first start names it the same way.
+  useInboxStore.setState({ liveFlows: {} } as any);
+  await page(null, async (el) => {
+    await act(async () => (el.querySelector('[data-live-flow-make="tidy@published"]') as HTMLElement).click());
+    await act(async () => (document.querySelector("[data-switch-confirm]") as HTMLElement).click());
+  });
+  expect((Object.values(store().liveFlows)[0] as any).flow.slug).toBe("tidy");
+  useInboxStore.setState({ workflows: {}, liveFlows: {} } as any);
+});
+
+test("a session's flow says the name it extends, and a repository's label only where that is the one flow of the name", async () => {
+  inTeam();
+  const session = { _id: "sf1", workspace: "team:t1", graph_hash: "h1", from: "graph", name: "quick", label: "Quick", kind: "line", base: "change", nodes: drive.nodes, edges: drive.edges, run_count: 1, by: [], sessions: [], last_at: 1, saved: null };
+  const says = async () => { let t = ""; await page(null, (el) => { t = el.querySelector('[data-session-flow="sf1"] .flh-name span')?.textContent ?? ""; }); return t; };
+  seed([main(UM, [drive]), main(SITE, [])]);
+  useInboxStore.setState({ sessionFlows: { sf1: session } } as any);
+  expect(await says()).toBe("extends change");
+  seed([main(UM, [drive])]);
+  expect(await says()).toBe("extends Drive");
+  seed([]);
+  expect(await says()).toBe("extends Ship");
+  useInboxStore.setState({ sessionFlows: {} } as any);
+});
+
+test("a line's own page draws the library's flow its runs take, never a repository's copy of the name", async () => {
+  inTeam();
+  const owner = { handle: "lead", name: "Lead", short_id: "or-1" };
+  owned = [{ owner, projects: [], on: true, steps: "tidy", merge: false, reviewAgent: null, deciderId: null }];
+  const el = document.getElementById("root")!;
+  const props = { selection: {}, select: () => {}, href: () => "/x", space: "team:t1", workspace: { names: new Map(), now: 10, needs: [], allRollups: [] }, model: {} } as any;
+  // Union-mobile alone has a copy, then every repository does and the published one is off the library's list.
+  for (const site of [[], [umTidy]]) {
+    seed([main(UM, [umTidy]), main(SITE, site)]);
+    useInboxStore.setState({ workflows: { "w-tidy": tidyRow() } } as any);
+    const root = createRoot(el);
+    await act(async () => root.render(<MemoryRouter><FlowPageContext.Provider value="lead"><FlowsView {...props} /></FlowPageContext.Provider></MemoryRouter>));
+    expect(el.querySelector("[data-flow-overview] .flv-where")?.textContent).toBe("Team tidy");
+    await act(async () => root.unmount());
+  }
+  owned = [];
+  useInboxStore.setState({ workflows: {} } as any);
+});
+
+test("a saved flow's card opens the published one, and Save names what it extends as the library does", async () => {
+  const session = { _id: "sf1", workspace: "team:t1", graph_hash: "h1", from: "graph", name: "tidy", label: "Tidy", kind: "line", base: null, nodes: [{ id: "x", label: "X", type: "agent" }], edges: [], run_count: 1, by: [], sessions: [], last_at: 1, saved: null };
+  const ran = { ...run("r1", SITE)[1] as any, workflow_id: "wold", graph_hash: "h1", workflow_name: "quick" };
+  const old = { ...published("wold", "quick", "Quick", 'draft="1", extends="change.cast"'), nodes: session.nodes, edges: [] };
+  const card = async (look: (el: HTMLElement) => void | Promise<void>) => {
+    const el = document.getElementById("root")!;
+    const root = createRoot(el);
+    await act(async () => root.render(<MemoryRouter><FlowRunCard runId="r1" /></MemoryRouter>));
+    try { await look(el); } finally { await act(async () => root.unmount()); }
+  };
+  const sent: any[] = [];
+  const real = (useInboxStore.getState() as any).saveSessionFlow;
+  seed([main(UM, [drive, umTidy]), main(SITE, [])], [["r1", ran]]);
+  useInboxStore.setState({ workflows: { "w-tidy": tidyRow(), wold: old }, sessionFlows: { sf1: session }, saveSessionFlow: (...a: any[]) => { sent.push(a); }, clientState: { ...(useInboxStore.getState() as any).clientState, ui: { active_team_id: "t1" } } } as any);
+  await card(async (el) => { await act(async () => (el.querySelector("[data-flow-save]") as HTMLElement).click()); });
+  expect(sent).toEqual([["sf1", { variant_of: "change" }]]);
+  useInboxStore.setState({ saveSessionFlow: real, sessionFlows: { sf1: { ...session, saved: { slug: "tidy", version: 2 } } } } as any);
+  await card((el) => { expect(el.querySelector("[data-flow-saved]")?.getAttribute("href")).toContain(encodeURIComponent("tidy@published")); });
+  // Every repository has its own copy: the saved one is off the page, and its name there is not it.
+  seed([main(UM, [drive, umTidy]), main(SITE, [umTidy])], [["r1", ran]]);
+  await card((el) => { expect(el.querySelector("[data-flow-saved]")?.textContent).toContain("Saved"); expect(el.querySelector("[data-flow-saved]")?.hasAttribute("href")).toBe(false); });
+  useInboxStore.setState({ workflows: {}, sessionFlows: {} } as any);
 });

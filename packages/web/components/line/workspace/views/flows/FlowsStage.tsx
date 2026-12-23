@@ -31,6 +31,7 @@ import { VolumePage } from "./VolumePage";
 import { useFlowLoop } from "../../../../../hooks/useFlowLoop";
 import { runsAtChecks, runsLanding, runsNamed, runsOfLane, runsOfPeople } from "../../../../../lib/line/flowLoop";
 import { FlowActivity, type ActivityFilter } from "./FlowActivity";
+import { libraryFlowNamed } from "../../../../../lib/line/flowPool";
 import { useFlowLibrary, type FlowRun } from "../../../../../hooks/useFlowLibrary";
 import type { LineViewProps } from "../types";
 import "./flowsStage.css";
@@ -81,7 +82,7 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
     if (!lane && !at) return null;
     const steps = lane === "off" ? map?.off.steps : map?.lanes.find((l) => l.key === lane)?.steps ?? map?.lanes.flatMap((l) => l.steps);
     const laneWords = lane === "off" ? "Outside the live flows" : lane === "live" ? "Live flows" : lane === "people" ? "A person's session" : lane === "checks" ? "At the checks" : lane ? laneLabel.get(lane) ?? lane : null;
-    const atWords = at ? steps?.find((x) => x.id === at)?.label ?? flows.find((f) => f.slug === at)?.label ?? at : null;
+    const atWords = at ? steps?.find((x) => x.id === at)?.label ?? (libraryFlowNamed(flows, at) ?? flows.find((f) => f.slug === at))?.label ?? at : null;
     return [laneWords, atWords].filter(Boolean).join(" · ");
   }, [selection.lane, selection.at, map, laneLabel, flows]);
   // The runs of every flow in the live family, for the activity rail, each named by its flow when the family has more than one.

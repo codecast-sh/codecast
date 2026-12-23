@@ -16,8 +16,8 @@ import Link from "next/link";
 import { useWorkspaceFeature } from "../../../lib/teamFeatures";
 import { useWorkflowRun } from "../../../hooks/useSyncWorkflows";
 import { useCardSession, useNamedFlow, useRunFlow, type FlowLibraryState } from "../../../hooks/useFlowObject";
-import { useFlowPages } from "../../../hooks/useFlowLibrary";
-import { flowBaseName, type AppFlow, type FlowPages } from "../../../lib/line/flowPool";
+import { useFlowPages, useListedFlows } from "../../../hooks/useFlowLibrary";
+import { flowBaseName, libraryFlowNamed, type AppFlow, type FlowPages } from "../../../lib/line/flowPool";
 import { takesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { journeyOf, runIsLive } from "../../../lib/ship/journey";
 import { JourneyView } from "../../ship/Journey";
@@ -68,9 +68,15 @@ function FlowHead({ flow, pages, title, library, outlined = false, children }: {
 
 /** Save into the team's library (flowLibrary.save through the store), or where the library already holds it. */
 function LibraryAction({ library }: { library: FlowLibraryState }) {
+  const { flows } = useListedFlows();
   if (!library || library.kind === "library") return null;
   if (library.kind === "saved") {
-    return <Link className="lw-flow-saved" href={lineWorkspaceHref(null, { view: "flows", item: library.slug })} data-flow-saved={library.slug}>Saved · {library.slug} v{library.version}</Link>;
+    const words = `Saved · ${library.slug} v${library.version}`;
+    // The plain name can be a repository's own flow on the page, and the saved one off it: then this links nothing.
+    const page = libraryFlowNamed(flows, library.slug)?.slug ?? (flows.some((f) => f.slug === library.slug) ? null : library.slug);
+    return page
+      ? <Link className="lw-flow-saved" href={lineWorkspaceHref(null, { view: "flows", item: page })} data-flow-saved={library.slug}>{words}</Link>
+      : <span className="lw-flow-saved" data-flow-saved={library.slug}>{words}</span>;
   }
   return (
     <button type="button" className="lw-flow-save" data-flow-save={library.id}

@@ -66,6 +66,12 @@ describe("a repository whose own change takes the plain name", () => {
     expect(runsOfPeople([of("app", "acme/app", "drive"), of("site", "acme/site", "check__verify")], mixed, null).map((r) => r._id)).toEqual(["site"]);
   });
 
+  test("a check is named and opened as the library's, never a repository's copy", () => {
+    const ours = { ...flow("check", ["branch"], [{ id: "x", kind: "person" }]), label: "App's check", repository: "acme/app" };
+    const checks = flowLoop({ map: null, library: [ours, ...mixed] as any, runs: [], owned: [], deploys: [], queued: 0, now: NOW }).checks;
+    expect(checks.find((c) => c.slug === "check")).toMatchObject({ label: "Check", page: "check@codecast", person: false });
+  });
+
   test("the stock flow's checks are still counted, at the station the run names", () => {
     expect(runsAtChecks([of("site", "acme/site", "check__verify"), of("j", "acme/site", "judge__judge")], mixed).map((r) => r._id)).toEqual(["site", "j"]);
   });
