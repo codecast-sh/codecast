@@ -8,11 +8,12 @@
 // be read. Save is the team's session-flow row for that graph (convex
 // flowLibrary.sessionFlows, matched by graph hash and workspace): a graph the
 // library holds as it stands is never collected, so it has no row and no Save.
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { useRunWorkflow, useWorkflowBySlug } from "./useSyncWorkflows";
 import { useSessionFlows, type SessionFlow } from "./useLiveFlow";
-import { useSessionCheckoutPool } from "./useRepoFlows";
-import { baseSlugIn, flowBySlug, flowOfRun, flowRunSlug, namedForRepo, pushedFlow, type AppFlow } from "../lib/line/flowPool";
+import { useSessionCheckoutPool, useWorkspaceFlowPool } from "./useRepoFlows";
+import { MessageIdentity } from "../lib/conversationBlockContexts";
+import { baseSlugIn, editBase, flowBySlug, flowOfRun, flowPagesIn, flowRunSlug, namedForRepo, pushedFlow, type AppFlow } from "../lib/line/flowPool";
 
 /** Where a flow stands with the library: savable (its session-flow row), saved under a slug, or the library's own. */
 export type FlowLibraryState =
@@ -54,10 +55,12 @@ export function useRunFlow(run: RunRow | null | undefined): { flow: AppFlow | nu
     if (row && !(itsRow && sameGraph(row, named!))) {
       const ran = pushedFlow(row);
       // An older graph of a listed flow still opens that flow, and what it extends, by the names the pool gives them.
-      const base = ran.base ? baseSlugIn(pool, { repository: named?.repository ?? run.repository ?? undefined }, ran.base) : ran.base;
+      const inPool = (slug: string) => baseSlugIn(pool, { repository: named?.repository ?? run.repository ?? undefined }, slug);
+      const base = ran.base ? inPool(ran.base) : ran.base;
+      const nodes = ran.nodes.map((n) => (n.segment_flow ? { ...n, segment_flow: inPool(n.segment_flow) } : n));
       // A run of a repository the pool does not list opens no page: its flow's name there is another repository's.
       const taken = !named && flowBySlug(pool, ran.slug)?.repository;
-      return { ...ran, base, ...(taken ? { where: "pushed" as const } : {}), ...(itsRow ? { slug: named!.slug, ...(named!.runs_as ? { runs_as: named!.runs_as } : {}) } : {}), ...(run.workflow_label ? { label: run.workflow_label } : {}) };
+      return { ...ran, base, nodes, ...(taken ? { where: "pushed" as const } : {}), ...(itsRow ? { slug: named!.slug, ...(named!.runs_as ? { runs_as: named!.runs_as } : {}) } : {}), ...(run.workflow_label ? { label: run.workflow_label } : {}) };
     }
     if (named) return named;
     if (session) return pushedFlow({ ...session, slug: session.name, source: null, variant_of: session.base });
@@ -77,6 +80,34 @@ export function useNamedFlow(slug: string | null, conversationId?: string | null
   const own = useWorkflowBySlug(inPool || !slug ? null : slug);
   const flow = useMemo(() => inPool ?? (own ? pushedFlow(own) : own === null ? null : undefined), [inPool, own]);
   return { flow, library: libraryState(flow ?? null, null), pool };
+}
+
+/** The session a card is drawn in: the one it is handed, else the message's it sits in; null on a doc or a page. */
+export function useCardSession(conversationId?: string | null): string | null {
+  const identity = useContext(MessageIdentity);
+  return conversationId ?? identity?.conversationId ?? null;
+}
+
+/** The flow a reference (`flow:change`) names, by the workspace's own name for it, which is its page's address. In a
+ *  session's message it is the one that session's repository runs, where the workspace has it. */
+export function useFlowReference(slug: string | null): AppFlow | null | undefined {
+  const session = useCardSession();
+  const { flow, pool } = useNamedFlow(slug, session);
+  const { pool: workspace } = useWorkspaceFlowPool(undefined, !!slug);
+  return useMemo(() => {
+    if (!slug || !session) return flow;
+    const page = flow ? flowPagesIn(workspace, flow, pool).page : null;
+    // A name the workspace's page uses (`change@codecast`) is no name in a checkout.
+    return flowBySlug(workspace, page ?? slug) ?? flow;
+  }, [slug, session, flow, pool, workspace]);
+}
+
+/** What an edit that carries no graph (an older fence) is drawn over (editBase): a flow of its session's checkout, else of the
+ *  workspace, for an edit made in another repository. */
+export function useEditBase(edit: { flow: string; base: string; repository?: string | null; graph?: unknown }, conversationId: string | null): ReturnType<typeof editBase> {
+  const { pool, repository } = useSessionCheckoutPool(conversationId, !edit.graph);
+  const { pool: workspace } = useWorkspaceFlowPool(undefined, !edit.graph);
+  return useMemo(() => (edit.graph ? null : editBase([...pool, ...workspace], { ...edit, repository: edit.repository ?? repository })), [edit, pool, workspace, repository]);
 }
 
 const sameGraph = (row: { nodes: ReadonlyArray<{ id: string }> }, flow: AppFlow) =>

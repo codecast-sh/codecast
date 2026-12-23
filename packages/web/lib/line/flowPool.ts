@@ -217,6 +217,14 @@ export function baseSlugIn(pool: Iterable<Pick<AppFlow, "slug" | "runs_as" | "re
   return (named.find((f) => !!flow.repository && f.repository === flow.repository) ?? named.find((f) => f.where === "shipped"))?.slug ?? base;
 }
 
+/** The flow an edit of a flow is laid over. One that extends its own name extends the shipped flow of that name; any
+ *  other base is its own repository's, else the shipped one, else a published one, never another repository's. */
+export function editBase(pool: ReadonlyArray<AppFlow>, edit: { flow: string; base: string; repository?: string | null }): Pick<AppFlow, "nodes" | "edges"> | null {
+  const named = pool.filter((f) => flowRunSlug(f) === edit.base);
+  const own = edit.base === edit.flow || !edit.repository ? undefined : named.find((f) => f.repository?.toLowerCase() === edit.repository!.toLowerCase());
+  return own ?? SHIPPED_FLOWS.find((f) => f.slug === edit.base) ?? named.find((f) => !f.repository) ?? null;
+}
+
 /** A repository's flow that replaces a library flow of its slug, named with the repository's short name ("Change ·
  *  union-mobile"), so it never reads as the library's own. `repository` is the session's, as its remote names it, for a
  *  flow whose report does not say. */

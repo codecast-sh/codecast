@@ -13,7 +13,7 @@ import { CHROME_FONT_CAP, useTheme } from '@/constants/Theme';
 import { codeFont } from '@/constants/fonts';
 import { CodeRuns } from '@/components/CodeRuns';
 import { useWorkflowRun } from '@codecast/web/hooks/useSyncWorkflows';
-import { useNamedFlow, useRunFlow, type FlowLibraryState } from '@codecast/web/hooks/useFlowObject';
+import { useCardSession, useEditBase, useNamedFlow, useRunFlow, type FlowLibraryState } from '@codecast/web/hooks/useFlowObject';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { flowBaseName, type AppFlow } from '@codecast/web/lib/line/flowPool';
 import { flowDiagram, routeTail, runReached, stepStates, type DiagramStep, type SideRoute, type StepState } from '@codecast/web/lib/line/flowDiagram';
@@ -54,8 +54,9 @@ export const WHO: Record<DiagramStep['kind'], { icon: FeatherName; word: string 
   join: { icon: 'git-merge', word: 'join' },
 };
 
-export function FlowCard({ slug }: { slug: string }) {
-  const { flow, library } = useNamedFlow(slug);
+/** One flow, by name; in a session, the one its checkout runs, as the web's card reads it. */
+export function FlowCard({ slug, conversationId }: { slug: string; conversationId?: string | null }) {
+  const { flow, library } = useNamedFlow(slug, useCardSession(conversationId));
   if (!flow) return null;
   return <FlowBody flow={flow} run={null} library={library} />;
 }
@@ -326,8 +327,8 @@ export function FlowEditCard({ edit, diff = null, dryRun = false }: { edit: Flow
   const viewer = useJourneyViewer(run as any);
   const journey = useMemo(() => (run && runFlow ? journeyOf(runFlow, run, [], viewer) : null), [run, runFlow, viewer]);
   const live = journey?.now.kind === 'live';
-  const { flow: base } = useNamedFlow(edit.graph ? null : edit.base);
-  const drawing = useMemo(() => editDrawing(edit, { base: base ?? null, live }), [edit, base, live]);
+  const base = useEditBase(edit, conversationId);
+  const drawing = useMemo(() => editDrawing(edit, { base, live }), [edit, base, live]);
   const lines = useMemo(() => editLines(edit), [edit]);
   const [fileOpen, setFileOpen] = useState(false);
   const ship = run ? runShip(run as any, viewer.id, null, viewer.ask ?? null) : null;

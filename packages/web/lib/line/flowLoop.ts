@@ -8,11 +8,11 @@
 import { deployPillState } from "../deploys/deployPill";
 import type { FlowMap } from "@codecast/shared/contracts/flowMap";
 import { segmentTopOf } from "@codecast/shared/contracts/flowPool";
-import type { AppFlow } from "./flowPool";
+import { flowOfRun, flowRunSlug, type AppFlow } from "./flowPool";
 import type { OwnedFlow } from "./ownedFlows";
 import { signalCounts } from "./pipeline";
 
-type Run = { _id: string; status: string; workflow_slug?: string; current_node_id?: string | null };
+type Run = { _id: string; status: string; workflow_slug?: string; repository?: string | null; current_node_id?: string | null };
 type Deploy = { status: string; live_at?: number | null; created_at: number; workspace?: string };
 
 /** The deploys a Loop figure counts and its list shows: going out now, live in the last day, failed in the last day. */
@@ -62,10 +62,12 @@ const LANDING = /^(ship|land|merge|push|ready_to_land|rebase)$/;
 
 /** The checks: the segments the Change flow runs before it lands (a new judge joins on its own), else the usual four. */
 function checkSlugs(library: ReadonlyArray<AppFlow>): string[] {
-  const bySlug = new Map(library.map((f) => [f.slug, f]));
-  const changeUses = (bySlug.get("change")?.uses ?? []).filter((u) => !SHIPPING.test(u));
-  return (changeUses.length ? changeUses : CHECK_SEGMENTS).filter((slug) => bySlug.has(slug));
+  // By the names the runs' stations have: a repository's own flow and the stock one beside it are one name there.
+  const uses = library.filter((f) => flowRunSlug(f) === "change").flatMap((f) => (f.uses ?? []).map((u) => runNameOf(library, u))).filter((u) => !SHIPPING.test(u));
+  return (uses.length ? [...new Set(uses)] : CHECK_SEGMENTS).filter((slug) => segmentNamed(library, slug));
 }
+const runNameOf = (library: ReadonlyArray<AppFlow>, slug: string) => { const f = library.find((x) => x.slug === slug); return f ? flowRunSlug(f) : slug; };
+const segmentNamed = (library: ReadonlyArray<AppFlow>, name: string) => library.find((f) => f.slug === name) ?? library.find((f) => flowRunSlug(f) === name);
 
 /** The live runs standing where a change waits to go in: what the Loop's Land counts and its run list (`land`) lists. */
 export function runsLanding<R extends Run>(runs: ReadonlyArray<R>): R[] {
@@ -81,9 +83,8 @@ export function runsAtChecks<R extends Run>(runs: ReadonlyArray<R>, library: Rea
 /** The live runs of a person's session shipping through a flow (one that takes a branch, outside the line's lanes): what
  *  the Loop's "A person's session" counts and its run list (lane `people`) lists. */
 export function runsOfPeople<R extends Run>(runs: ReadonlyArray<R>, library: ReadonlyArray<AppFlow>, map: FlowMap | null): R[] {
-  const bySlug = new Map(library.map((f) => [f.slug, f]));
   const lineSlugs = new Set((map?.lanes ?? []).map((l) => l.key));
-  return runs.filter((r) => LIVE.has(r.status) && !!r.workflow_slug && !lineSlugs.has(r.workflow_slug) && !!bySlug.get(r.workflow_slug)?.takes.includes("branch"));
+  return runs.filter((r) => LIVE.has(r.status) && !!r.workflow_slug && !lineSlugs.has(r.workflow_slug) && !!(flowOfRun(library, r) ?? flowOfRun(library, { ...r, repository: null }))?.takes.includes("branch"));
 }
 
 /** The run list's runs narrowed to the flow the address names (`lane`): one flow's own, the live family's for "live" or
@@ -113,7 +114,7 @@ export function flowLoop(o: {
   const stationOf = (r: Run) => segmentTopOf(r.current_node_id ?? "");
 
   const checks: LoopCheck[] = checkSlugs(o.library).flatMap((slug) => {
-    const seg = bySlug.get(slug)!;
+    const seg = segmentNamed(o.library, slug)!;
     const person = seg.stations.some((s) => s.kind === "person");
     const here = live.filter((r) => stationOf(r) === slug);
     return [{ slug, label: seg.label, person, at: here.length, waiting: here.filter((r) => r.status === "paused").length }];

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { flowLoop, runsAtChecks, runsOfLane } from "../flowLoop";
+import { flowLoop, runsAtChecks, runsOfLane, runsOfPeople } from "../flowLoop";
 
 const NOW = Date.parse("2026-11-06T12:00:00Z");
 const flow = (slug: string, takes: string[], stations: Array<{ id: string; kind: string }>) => ({ slug, label: slug[0].toUpperCase() + slug.slice(1), takes, stations }) as any;
@@ -53,6 +53,21 @@ describe("the whole loop", () => {
     expect(loop.ship).toEqual({ landing: 1, going: 1, liveToday: 1, failedToday: 1, watching: 3 });
     expect(loop.back).toEqual({ regressed: 1, reopened: 1 });
     expect(loop.decisions).toEqual({ you: 2, team: 5 });
+  });
+});
+
+describe("a repository whose own change takes the plain name", () => {
+  const own = { ...flow("change", ["task"], [{ id: "drive", kind: "agent" }]), uses: ["drive"], repository: "acme/app" };
+  const stock = { ...library[0], slug: "change@codecast", runs_as: "change", runs_in: ["acme/site"], uses: ["check@codecast", "judge", "ship", "deploy"] };
+  const mixed = [own, stock, { ...library[3], slug: "check@codecast", runs_as: "check" }, ...library.filter((f) => !["change", "check"].includes(f.slug))] as any;
+  const of = (id: string, repository: string, node: string) => ({ ...run(id, "change", "running", node), repository });
+
+  test("a run counts by the flow its own repository runs", () => {
+    expect(runsOfPeople([of("app", "acme/app", "drive"), of("site", "acme/site", "check__verify")], mixed, null).map((r) => r._id)).toEqual(["site"]);
+  });
+
+  test("the stock flow's checks are still counted, at the station the run names", () => {
+    expect(runsAtChecks([of("site", "acme/site", "check__verify"), of("j", "acme/site", "judge__judge")], mixed).map((r) => r._id)).toEqual(["site", "j"]);
   });
 });
 

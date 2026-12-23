@@ -16,9 +16,16 @@ const realSyncCollection = { ...(await import("../../../../../../hooks/useSyncCo
 mock.module("../../../../../../hooks/useSyncCollection", () => ({ ...realSyncCollection, useSyncCollection: () => ({ ready: true }) }));
 const realPress = { ...(await import("../../../../../../hooks/usePressApproval")) };
 mock.module("../../../../../../hooks/usePressApproval", () => ({ ...realPress, usePressApproval: () => ({ files: null, record: async () => {} }) }));
+const realQuery = { ...(await import("../../../../../../hooks/useQueryNoThrow")) };
+mock.module("../../../../../../hooks/useQueryNoThrow", () => ({ ...realQuery, useQueryNoThrow: () => ({ data: undefined }) }));
+const realJourneyViewer = { ...(await import("../../../../../../hooks/useJourneyViewer")) };
+mock.module("../../../../../../hooks/useJourneyViewer", () => ({ ...realJourneyViewer, useJourneyViewer: () => ({ id: "u1", ask: null }) }));
 const { useInboxStore } = await import("../../../../../../store/inboxStore");
 const { FlowsView } = await import("../FlowsView");
-const { FlowCard } = await import("../../../../widgets/FlowFence");
+const { default: FlowFence, FlowCard } = await import("../../../../widgets/FlowFence");
+const { FlowEditCard } = await import("../../../../widgets/FlowEditCard");
+const { EntityIdPill } = await import("../../../../../EntityIdPill");
+const { MessageIdentity } = await import("../../../../../../lib/conversationBlockContexts");
 const { ShipAgainButton } = await import("../../../../widgets/RunThroughFlow");
 
 const WORDS = "One driver session pushes the change, has CI, an independent review and the prompt panel judge it, sends the builder one brief, and lands it";
@@ -34,7 +41,7 @@ const drive = {
 };
 const main = (repository: string, flows: any[]) => ({ _id: `main:team:t1:${repository}`, root: `main:${repository}`, repository, space: "team:t1", flows, updated_at: 1 });
 const run = (id: string, repository?: string) => [id, { _id: id, workspace: "team:t1", status: "running", workflow_name: "change", created_at: 1, updated_at: 1, ...(repository ? { repository } : {}) }];
-const seed = (rows: any[], runs: any[] = []) => useInboxStore.setState({ currentUser: { _id: "u1" }, teams: [{ _id: "t1", role: "admin" }], repoFlows: Object.fromEntries(rows.map((r) => [r._id, r])), workflowRuns: Object.fromEntries(runs) } as any);
+const seed = (rows: any[], runs: any[] = []) => useInboxStore.setState({ currentUser: { _id: "u1" }, teams: [{ _id: "t1", role: "admin", features: { line: true } }], repoFlows: Object.fromEntries(rows.map((r) => [r._id, r])), workflowRuns: Object.fromEntries(runs) } as any);
 
 async function page(item: string | null, look: (doc: HTMLElement) => void | Promise<void>) {
   const el = document.getElementById("root")!;
@@ -196,4 +203,51 @@ test("Ship again through a flow whose steps are not held confirms first", async 
     await act(async () => root.unmount());
   }
   useInboxStore.setState({ sendMessage: real } as any);
+});
+
+/** What a node draws inside a message of a session of the site, whose repository runs the stock Ship beside union-mobile's own. */
+async function inSiteSession(node: React.ReactNode, look: (el: HTMLElement) => void | Promise<void>, flows: any[] = []) {
+  const s = useInboxStore.getState() as any;
+  useInboxStore.setState({ repoFlows: { ...s.repoFlows, c1: { _id: "c1", root: "/work", repository: SITE, flows, updated_at: 9 } }, sessions: { s1: { _id: "s1", git_root: "/work", git_remote_url: `git@github.com:${SITE}.git`, team_id: "t1" } }, clientState: { ...s.clientState, ui: { active_team_id: "t1" } } } as any);
+  const el = document.getElementById("root")!;
+  const root = createRoot(el);
+  await act(async () => root.render(<MemoryRouter><MessageIdentity.Provider value={{ conversationId: "s1", messageId: "m1" }}>{node}</MessageIdentity.Provider></MemoryRouter>));
+  try { await look(el); } finally { await act(async () => root.unmount()); }
+}
+
+test("a flow a message names, as a fence or a reference, is the one that session's repository runs", async () => {
+  seed([main(UM, [drive]), main(SITE, [])]);
+  await inSiteSession(<FlowFence code='{"flow":"change"}' />, (el) => {
+    expect(el.querySelector(".lw-flow-name")?.textContent).toBe("Ship");
+    expect(el.querySelector("[data-flow-open]")?.getAttribute("data-flow-open")).toBe("change@codecast");
+  });
+  await inSiteSession(<EntityIdPill shortId="flow:change" type="flow" />, (el) => {
+    expect(el.textContent).toContain("Ship");
+    expect(el.innerHTML).not.toContain("Drive");
+  });
+});
+
+test("a step that runs another flow names the one its own repository has", async () => {
+  const check = (label: string) => ({ ...drive, slug: "check", name: "check", kind: "segment", label });
+  const careful = { ...drive, slug: "careful", name: "careful", label: "Careful", nodes: drive.nodes.map((n) => (n.segment_flow ? { ...n, segment_flow: "check" } : n)) };
+  const ours = [careful, check("Site's check")];
+  seed([main("acme/app", [check("Acme's check")]), main(SITE, ours)]);
+  await inSiteSession(<FlowCard slug="careful" />, async (el) => {
+    await act(async () => (el.querySelector('[data-flow-mode="graph"]') as HTMLElement).click());
+    await act(async () => (el.querySelector('[data-fd-pick="drive"], [data-fd-open="drive"]') as HTMLElement).click());
+    const runs = el.querySelector(".fsp-runs-flow")!;
+    expect(runs.textContent).toContain("Site's check");
+    expect(runs.textContent).not.toContain("Acme's");
+  }, ours);
+});
+
+test("an edit with no graph of its own draws over the shipped flow, never another repository's", async () => {
+  const edit = { flow: "change", base: "change", file: "x", graph_hash: "h1", changes: [], repository: UM } as any;
+  seed([main(UM, [drive])]);
+  await inSiteSession(<FlowEditCard edit={edit} />, (el) => {
+    expect(el.textContent).not.toContain("Drive");
+    expect(el.textContent).toContain("Verdicts");
+  });
+  // One that extends another flow of its repository draws over that one.
+  await inSiteSession(<FlowEditCard edit={{ ...edit, flow: "fast" }} />, (el) => expect(el.textContent).toContain("Drive"));
 });

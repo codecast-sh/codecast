@@ -248,7 +248,7 @@ function StepSheet({ flow, step, onClose, onOpenFlow }: { flow: AppFlow; step: D
           {view.runsFlow ? (
             <TouchableOpacity style={[styles.sheetLink, { borderColor: Theme.borderLight }]} onPress={() => onOpenFlow(view.runsFlow!)} testID="flow-step-runs-flow">
               <Feather name="shuffle" size={13} color={Theme.violet} />
-              <RNText style={styles.sheetLinkText}>Runs the {view.runsFlow} flow</RNText>
+              <RNText style={styles.sheetLinkText}>Runs the {view.runsFlow.split('@')[0]} flow</RNText>
               <Feather name="chevron-right" size={14} color={Theme.textDim} />
             </TouchableOpacity>
           ) : null}
