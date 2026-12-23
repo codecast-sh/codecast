@@ -7,7 +7,6 @@ import { validateManifest } from "@codecast/shared/contracts/mods";
 import type { Id } from "./_generated/dataModel";
 import { LOG_CAP } from "./modLogs";
 import { teamSharedMods, withDevice } from "./modLocal";
-import { nameColumn, namerFor } from "./lib/personNaming";
 
 /**
  * Codecast mods (plan pl-839, shared/contracts/mods.ts). The CLI pushes a
@@ -47,7 +46,7 @@ export const webList = query({
     const rows = [...mine, ...shared];
     for (const row of rows) {
       const key = String(row.user_id);
-      if (!owners.has(key)) { const u = await ctx.db.get(row.user_id); owners.set(key, u ? await nameColumn(namerFor(ctx, userId), u) : undefined); }
+      if (!owners.has(key)) owners.set(key, await ctx.db.get(row.user_id));
     }
     // The local half runs in a daemon, never in the page: the web learns only that one exists.
     // Where it runs names the author's machines, so only the author sees that.
@@ -55,7 +54,7 @@ export const webList = query({
       ...row,
       ...(String(row.user_id) === String(userId) ? { local_off, local_devices } : {}),
       has_local: !!local_code,
-      owner_name: owners.get(String(row.user_id)) ?? undefined,
+      owner_name: owners.get(String(row.user_id))?.name ?? undefined,
       is_mine: String(row.user_id) === String(userId),
     }));
   },

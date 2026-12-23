@@ -97,7 +97,7 @@ import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
 import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
 import { ownerPinOverlay, poolMasksOnce } from "./lib/poolLogins";
-import { emailHidden, findMemberByName, inboxNamer, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
+import { emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, withCtx, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, ownersModelOnMemo, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
 import { CHILDREN_HORIZON, nestedOnParentCard, parentOwnedChildFields, sentOnParentCard, withAdoptedChildren } from "./lib/ownedChildRows";
 import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
@@ -8011,7 +8011,7 @@ export const debugConversationVisibility = query({
       },
       convOwner: convOwner ? {
         _id: convOwner._id,
-        name: await nameColumn(namerFor(ctx, userId), convOwner),
+        name: convOwner.name,
         team_id: convOwner.team_id,
       } : null,
       convTeam: convTeam ? { _id: convTeam._id, name: convTeam.name } : null,
@@ -8633,7 +8633,7 @@ export async function stampInboxViewerFields(
   }
   if (conv.owner_user_id) {
     const ownerDoc = await getDoc(conv.owner_user_id);
-    row.owner_name = ownerDoc ? (await nameColumn(namer, ownerDoc)) ?? null : null;
+    row.owner_name = ownerDoc?.name ?? null;
     row.owner_email = await namer.address(ownerDoc);
   }
 }

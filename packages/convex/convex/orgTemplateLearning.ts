@@ -10,7 +10,6 @@
 // is read there too, for the rules in its playbook. What it returns
 // goes to the model and nowhere else: the pass's caller, Codecast's scheduled
 // run, receives lessons that passed the leak check and counts.
-import { nameColumn, namerFor } from "./lib/personNaming";
 import { v } from "convex/values";
 import { action, internalMutation, internalQuery, mutation, query } from "./functions";
 import { internal } from "./_generated/api";
@@ -55,7 +54,7 @@ export async function performLearning(ctx: Ctx, userId: Id<"users">, args: { tea
   const workspace = await callerWorkspace(ctx, userId, args.team_id);
   const row = await optInRow(ctx, workspace);
   const by = row ? await ctx.db.get(row.changed_by) : null;
-  return { workspace, enabled: row?.enabled === true, changed_at: row?.changed_at ?? null, changed_by: by ? (await nameColumn(namerFor(ctx, userId), by)) ?? null : null, can_change: !membership || membership.role === "admin" };
+  return { workspace, enabled: row?.enabled === true, changed_at: row?.changed_at ?? null, changed_by: by?.name ?? null, can_change: !membership || membership.role === "admin" };
 }
 
 /** A team's admin, or the owner of a personal workspace, turns learning on or off for the whole workspace. */

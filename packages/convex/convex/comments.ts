@@ -1,4 +1,4 @@
-import { nameColumn, namerFor, personNameFor, plainNameOf } from "./lib/personNaming";
+import { personNameFor, plainNameOf } from "./lib/personNaming";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
 import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
@@ -381,7 +381,6 @@ function existingCreateMatches(
 async function projectComments(
   ctx: CommentReadCtx,
   comments: ConversationComment[],
-  viewerId: Id<"users">,
 ) {
   const projected = await Promise.all(comments.map(async (comment) => {
     const user = await ctx.db.get(comment.user_id);
@@ -389,7 +388,7 @@ async function projectComments(
       ...comment,
       user: {
         _id: user?._id,
-        name: user ? await nameColumn(namerFor(ctx, viewerId), user) : undefined,
+        name: user?.name,
         image: user?.image,
         github_username: user?.github_username,
         github_avatar_url: user?.github_avatar_url,
@@ -426,7 +425,7 @@ export const getCommentsV2 = query({
       echoedCommandIdsForView(ctx, userId, identity.viewKey),
     ]);
     return grantedView(identity, { grantKeys: [grantKey], viewRevision, commandIds }, {
-      comments: await projectComments(ctx, comments, userId),
+      comments: await projectComments(ctx, comments),
     });
   },
 });
@@ -732,7 +731,7 @@ export const getComments = query({
           ...comment,
           user: {
             _id: user?._id,
-            name: user ? await nameColumn(namerFor(ctx, userId), user) : undefined,
+            name: user?.name,
             image: user?.image,
             github_username: user?.github_username,
             github_avatar_url: user?.github_avatar_url,
@@ -1050,11 +1049,11 @@ export async function getConversationCommentSummaryRows(
   const conversation = await ctx.db.get(conversationId);
   if (!conversation) return [];
   if (!(await canDiscussConversation(ctx, userId, conversation))) return [];
-  return await commentSummaryRows(ctx, await listConversationComments(ctx, conversationId), userId);
+  return await commentSummaryRows(ctx, await listConversationComments(ctx, conversationId));
 }
 
 /** Comments with their author's name and avatar, oldest first. */
-export async function commentSummaryRows(ctx: CommentReadCtx, comments: ConversationComment[], viewerId: Id<"users">) {
+export async function commentSummaryRows(ctx: CommentReadCtx, comments: ConversationComment[]) {
   const commentsWithUsers = await Promise.all(
     comments.map(async (comment) => {
       const user = await ctx.db.get(comment.user_id);
@@ -1062,7 +1061,7 @@ export async function commentSummaryRows(ctx: CommentReadCtx, comments: Conversa
         ...comment,
         user: {
           _id: user?._id,
-          name: user ? await nameColumn(namerFor(ctx, viewerId), user) : undefined,
+          name: user?.name,
           github_username: user?.github_username,
           github_avatar_url: user?.github_avatar_url,
         },

@@ -1,4 +1,4 @@
-import { nameColumn, namerFor } from "./lib/personNaming";
+import { namerFor } from "./lib/personNaming";
 import { normalizeRemoteAddress } from "@codecast/shared/contracts/remoteUrl";
 import { hostsLineWork } from "./ccSwitchAhead";
 import { peerLinkRowsByDevice } from "./lib/peerLinkRows";
@@ -1270,8 +1270,8 @@ export const listAgentBoxes = query({
       out.push({
         device_id: d.device_id,
         owner_user_id: runner._id,
-        bot_name: runner.is_bot ? (await nameColumn(namerFor(ctx, userId), runner)) ?? null : null,
-        runner_name: (await nameColumn(namerFor(ctx, userId), runner)) ?? null,
+        bot_name: runner.is_bot ? runner.name ?? null : null,
+        runner_name: runner.name ?? null,
         is_bot: !!runner.is_bot,
         team_id: teamId,
         can_edit: canEdit,
@@ -1880,7 +1880,7 @@ export const ownerDeviceDisplay = query({
     const runnerUser = await ctx.db.get((conv as any).user_id);
     const runner = runnerUser
       ? {
-          name: (await nameColumn(namerFor(ctx, userId), runnerUser)) ?? null,
+          name: (runnerUser as any).name ?? null,
           is_bot: (runnerUser as any).is_bot ?? false,
         }
       : null;

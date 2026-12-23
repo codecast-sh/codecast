@@ -37,7 +37,7 @@ import { cardNoteLines, commentTargets, liveCardsOnPage } from "./lib/cardPageCo
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { isTeamMember, isVisibilityShareable } from "./privacy";
 import { publicPersonLabel } from "./lib/personLabel";
-import { emailHidden, hidingAddresses, hidingNow, keptAddress, nameColumn, namerFor, typedAddress } from "./lib/personNaming";
+import { emailHidden, hidingAddresses, hidingNow, keptAddress, typedAddress } from "./lib/personNaming";
 import { withPublicAuthorNames } from "./lib/commentAuthors";
 import type { WorkspaceKey } from "./lib/accessKeys";
 import { pageWorkspace, stampPageWorkspace } from "./lib/pageWorkspace";
@@ -2034,7 +2034,7 @@ export async function pagesVisibleTo(
   const authorOf = async (uid: Id<"users">) => {
     if (!authors.has(uid)) {
       const user = await ctx.db.get(uid);
-      authors.set(uid, { name: (user ? await nameColumn(namerFor(ctx, userId), user) : undefined) ?? null, image: user?.image ?? null });
+      authors.set(uid, { name: user?.name ?? null, image: user?.image ?? null });
     }
     return authors.get(uid)!;
   };
