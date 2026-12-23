@@ -369,7 +369,7 @@ async function orgPersonRow(user: any, uid: Id<"users">, userId: Id<"users">, me
   const mine = managers.get(uid.toString()) ?? [];
   return {
     user_id: uid,
-    name: await namer.name(user),
+    name: user.name ?? await namer.name(user),
     handle: memberHandle(user) ?? undefined,
     image: user.image ?? undefined,
     role: membershipById.get(uid.toString())?.role ?? "member",
@@ -812,7 +812,7 @@ function actorCache(ctx: Ctx, readerId: Id<"users">) {
     const roleId = ctx.db.normalizeId("org_roles", key);
     const p: Promise<FeedActor | undefined> = (roleId ? ctx.db.get(roleId) : ctx.db.get(userId)).then(async (u: any) => !u ? undefined
       : roleId ? { name: u.name ?? "", is_bot: true }
-      : { name: await namer.name(u), image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
+      : { name: u.name ?? await namer.name(u), image: u.github_avatar_url || u.image || undefined, is_bot: !!u.bot_kind || undefined }).catch(() => undefined);
     users.set(key, p);
     return p;
   };

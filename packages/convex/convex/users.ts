@@ -70,7 +70,7 @@ import { releaseDeadParentChildrenLater } from "./lib/deadParentRelease";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { daemonHeartbeatArgs, deviceBeatChanged } from "./lib/deviceBeat";
 import { normalizeUsername } from "./lib/username";
-import { nameColumn, namerFor, publicPersonName } from "./lib/personNaming";
+import { publicPersonName } from "./lib/personNaming";
 import { rowOptedOut, schedulePurgePage } from "./lib/telemetryOptOut";
 import {
   CURRENT_USER_GRANT_KEY,
@@ -2174,13 +2174,12 @@ export const getTeamMembers = query({
       .withIndex("by_team_id", (q: any) => q.eq("team_id", args.team_id))
       .collect();
     const users = await Promise.all(memberships.map((m) => ctx.db.get(m.user_id)));
-    const namer = namerFor(ctx, userId);
-    return Promise.all(peopleOf(users).map(async (member) => ({
+    return peopleOf(users).map((member) => ({
       _id: member._id,
-      name: await nameColumn(namer, member),
+      name: member.name,
       github_username: member.github_username,
       github_avatar_url: member.github_avatar_url,
-    })));
+    }));
   },
 });
 
