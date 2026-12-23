@@ -2,8 +2,9 @@
 //
 // A move carries a checkout's gitignored setup files along, and a plain folder
 // whole, so a key only this machine should hold went wherever a session did.
-// The files named here stay. They are matched by the end of their path, so a
-// worktree, a second clone, or a folder that holds the repository counts too.
+// The files named here stay, and everything under a folder named here. They are
+// matched by the end of their path, so a worktree, a second clone, or a folder
+// that holds the repository counts too.
 // Anything that leaves the answer open refuses the move before it copies.
 
 import { execFileSync } from "../proc.js";
@@ -19,6 +20,13 @@ export const LEFT_BEHIND_BY_DEFAULT: readonly string[] = ["packages/convex/.env.
 /** Folders a folder move never carries, at any depth. */
 export const FOLDER_EXCLUDED_NAMES: readonly string[] = ["node_modules", ".git", ".conductor", "dist", ".next", ".DS_Store"];
 
+/**
+ * The refs a first move bundles for the host: all but codecast's hidden
+ * snapshots and the stash, which a clone never keeps as refs but whose
+ * contents would still cross.
+ */
+export const SENT_REFS: readonly string[] = ["--exclude=refs/codecast/*", "--exclude=refs/stash", "--all"];
+
 const refuse = (why: string): Error => new Error(`refused to move: ${why}; nothing was copied`);
 
 /** The names that stay: the defaults and this machine's own. Throws when its config cannot be read. */
@@ -33,6 +41,7 @@ export function leaveBehindNames(configFile = sharedConfigFile(defaultConfigDir(
   const added = (own ?? "").split(",").map((p) => p.trim()).filter(Boolean);
   for (const name of added) {
     try { validateRelativePath(name); } catch { throw refuse(`move_leave_behind names ${JSON.stringify(name)}, which is not a path inside a repository`); }
+    if (/[*?[\]{}!]/.test(name)) throw refuse(`move_leave_behind names ${JSON.stringify(name)}, but it takes exact paths, not patterns`);
   }
   return [...new Set([...LEFT_BEHIND_BY_DEFAULT, ...added])];
 }
@@ -40,26 +49,50 @@ export function leaveBehindNames(configFile = sharedConfigFile(defaultConfigDir(
 // macOS opens a file under any case of its name.
 const fold = (p: string) => p.normalize("NFC").toLowerCase();
 
-/** Whether an absolute path is one of the named files. */
-export function isLeftBehind(file: string, names: readonly string[]): boolean {
-  return names.some((n) => fold(file).endsWith(`/${fold(n)}`));
+/** Whether `rel` under `root` is a named file, or sits in a named folder there. */
+export function isLeftBehind(root: string, rel: string, names: readonly string[]): boolean {
+  const file = fold(path.join(root, rel));
+  const under = fold(`/${rel}/`);
+  return names.some((n) => file.endsWith(`/${fold(n)}`) || under.includes(`/${fold(n)}/`));
+}
+
+/** `files` without the ones that stay, which are added to `left` as absolute paths. */
+export function withoutLeftBehind(root: string, files: string[], left: string[] = []): string[] {
+  const names = leaveBehindNames();
+  return files.filter((rel) => {
+    if (!isLeftBehind(root, rel, names)) return true;
+    const file = path.join(root, rel);
+    if (!left.some((l) => l === file || file.startsWith(`${l}/`))) left.push(file);
+    return false;
+  });
+}
+
+export function reportLeft(left: string[]): void {
+  if (left.length) console.error(`  left on this machine: ${left.join(", ")}`);
 }
 
 /**
  * A repository's named files that exist, as absolute paths. Throws when git
- * itself would carry one (it is tracked, or not ignored), or when one is
- * reached through a symlink, which could put its contents under another name.
+ * itself would carry one, or when one is reached through a symlink, which
+ * could put its contents under another name. Git carries what HEAD or the
+ * index tracks, what is not ignored, and what any commit it sends holds that
+ * no remote has.
  */
 export function leftBehindInRepo(root: string, names = leaveBehindNames()): string[] {
-  let carried: string;
-  try {
-    carried = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
-      ...names.map((n) => `:(top,icase,glob)**/${n.replace(/[[\]*?\\]/g, "\\$&")}`)], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], env: process.env, maxBuffer: 64 * 1024 * 1024 });
-  } catch {
-    throw refuse(`git could not say whether it carries the files to leave behind in ${root}`);
-  }
-  const first = carried.split("\0").filter(Boolean)[0];
-  if (first) throw refuse(`git carries ${first} with the checkout (it is tracked or not ignored), and that file must stay on this machine`);
+  const specs = names.flatMap((n) => [`:(top,icase,glob)**/${n}`, `:(top,icase,glob)**/${n}/**`]);
+  const git = (...args: string[]) => {
+    try {
+      return execFileSync("git", ["-C", root, ...args], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], env: process.env, maxBuffer: 256 * 1024 * 1024 }).split("\0").filter(Boolean);
+    } catch {
+      throw refuse(`git could not say whether it carries the files to leave behind in ${root}`);
+    }
+  };
+  // The snapshot a move sends starts from HEAD, whatever the index says since.
+  const carried = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...specs)[0]
+    ?? git("ls-tree", "-r", "-z", "--full-tree", "--name-only", "HEAD").find((f) => isLeftBehind(root, f, names));
+  if (carried) throw refuse(`git carries ${carried} with the checkout (it is tracked or not ignored), and that file must stay on this machine`);
+  const commit = git("log", "-1", "-z", "--format=%h", ...SENT_REFS, "--full-history", "-m", "--diff-filter=ACMRT", "--not", "--remotes", "--", ...specs)[0]?.trim();
+  if (commit) throw refuse(`commit ${commit} in ${root} holds a file that must stay on this machine, and no remote has that commit yet`);
   const real = fs.realpathSync(root);
   return names.filter((n) => existsUnlinked(real, n)).map((n) => path.join(real, n));
 }
@@ -82,13 +115,15 @@ function existsUnlinked(root: string, rel: string): boolean {
 }
 
 /**
- * The named files anywhere under a folder that moves as files, as absolute
+ * The named files and folders anywhere under a folder that moves as files, as absolute
  * paths. Throws when part of it cannot be read. A folder that is not there
  * holds none.
  */
 export function leftBehindInFolder(dir: string, names = leaveBehindNames()): string[] {
   if (!fs.existsSync(dir)) return [];
   const root = fs.realpathSync(dir);
+  const holder = names.find((n) => fold(`${root}/`).includes(`/${fold(n)}/`));
+  if (holder) throw refuse(`${root} is in a folder named ${holder}, which must stay on this machine`);
   const found: string[] = [];
   const parts = names.map((n) => n.split("/"));
   const visit = (at: string): void => {
@@ -102,7 +137,8 @@ export function leftBehindInFolder(dir: string, names = leaveBehindNames()): str
     for (const e of entries) {
       if (FOLDER_EXCLUDED_NAMES.includes(e.name)) continue;
       const file = path.join(at, e.name);
-      if (e.isDirectory()) visit(file);
+      if (isLeftBehind(root, path.relative(root, file), names) && !e.isSymbolicLink()) found.push(file);
+      else if (e.isDirectory()) visit(file);
       else if (e.isSymbolicLink()) {
         for (const p of parts) {
           for (let i = 1; i <= p.length; i++) {
@@ -111,7 +147,7 @@ export function leftBehindInFolder(dir: string, names = leaveBehindNames()): str
             }
           }
         }
-      } else if (isLeftBehind(file, names)) found.push(file);
+      }
     }
   };
   visit(root);

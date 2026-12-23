@@ -7,13 +7,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { claudeProjectDirName } from "../projectPathResolver.js";
-import { leaveBehindNames, leftBehindInFolder, leftBehindInRepo } from "./leaveBehind.js";
+import { LEFT_BEHIND_BY_DEFAULT, leaveBehindNames, leftBehindInFolder, leftBehindInRepo } from "./leaveBehind.js";
 import { pushPath, type RemoteHost } from "./session-move.js";
 
 setDefaultTimeout(60_000);
 
-const CONVEX = "packages/convex/.env.local";
-const OUTREACH = "outreach/backend/.env";
+const [CONVEX, SECOND] = LEFT_BEHIND_BY_DEFAULT as [string, string];
 let dir: string, home: string, hostHome: string, host: RemoteHost;
 let saved: NodeJS.ProcessEnv;
 
@@ -28,7 +27,7 @@ const hostFilesHolding = (text: string) => spawnSync("grep", ["-rlF", text, host
 function checkout(ignore = ".env\n.env.local\n"): string {
   const repo = path.join(home, "src", "app");
   write(repo, ".gitignore", ignore);
-  write(repo, ".codecast/workspace.toml", `[setup]\ncopy = [".env", "packages/convex", "${OUTREACH}"]\n`);
+  write(repo, ".codecast/workspace.toml", `[setup]\ncopy = [".env", "packages/convex", "${SECOND}"]\n`);
   write(repo, "main.txt", "main\n");
   git(home, "init", "-q", repo);
   fs.rmSync(path.join(repo, ".git", "info", "exclude"), { force: true });
@@ -37,18 +36,25 @@ function checkout(ignore = ".env\n.env.local\n"): string {
   write(repo, ".env", "ORDINARY\n");
   return repo;
 }
-const addNamed = (root: string) => { write(root, CONVEX, "ADMINKEY\n"); write(root, OUTREACH, "ADMINKEY\n"); };
+const addNamed = (root: string) => { write(root, CONVEX, "ADMINKEY\n"); write(root, SECOND, "ADMINKEY\n"); };
 
 /** pushSession, and pullSession after it when asked, in a process whose HOME is the fixture's. */
-function move(cwd: string, opts: { bring?: string[]; back?: boolean; forget?: boolean } = {}) {
+function move(cwd: string, opts: { bring?: string[]; back?: boolean; forget?: boolean; breakConfig?: boolean } = {}) {
   const projects = path.join(home, ".claude", "projects", claudeProjectDirName(cwd));
   fs.mkdirSync(projects, { recursive: true });
   fs.writeFileSync(path.join(projects, "s1.jsonl"), JSON.stringify({ type: "user", cwd }) + "\n");
   const script = `const m = await import(${JSON.stringify(path.join(import.meta.dir, "session-move.ts"))});
     const host = ${JSON.stringify(host)};
+    const { moveHome } = await import(${JSON.stringify(path.join(import.meta.dir, "../migrate/io.ts"))});
     const r = await m.pushSession("s1", host, ${JSON.stringify({ bring: opts.bring })});
     if (${!!opts.forget}) (await import("node:fs")).writeFileSync(${JSON.stringify(path.join(home, ".codecast/config.json"))}, "{}");
-    if (${!!opts.back}) await m.pullSession("s1", host, r);
+    if (${!!opts.breakConfig}) {
+      const fs = await import("node:fs");
+      fs.mkdirSync(${JSON.stringify(path.join(home, ".codecast"))}, { recursive: true });
+      fs.writeFileSync(${JSON.stringify(path.join(home, ".codecast/config.json"))}, "{ not json");
+      fs.appendFileSync(r.remoteProjectDir + "/s1.jsonl", JSON.stringify({ type: "user", text: "HOSTLINE" }) + "\\n");
+    }
+    if (${!!opts.back}) await m.pullSession("s1", host, moveHome({ sessionId: "s1", localCwd: r.localCwd, remoteCwd: r.remoteCwd, remoteRoot: r.remoteRoot, remoteProjectDir: r.remoteProjectDir }, r));
     console.log("RESULT" + JSON.stringify(r)); process.exit(0);`;
   const r = spawnSync(process.execPath, ["-e", script], { encoding: "utf-8", env: process.env });
   const line = r.stdout.split("\n").find((l) => l.startsWith("RESULT"));
@@ -85,7 +91,7 @@ describe("a session's move", () => {
     addNamed(repo);
     write(repo, "packages/convex/other.env.local", "x\n");
     const { result, stderr } = move(repo);
-    expect(result?.left?.sort()).toEqual([path.join(repo, OUTREACH), path.join(repo, CONVEX)].sort());
+    expect(result?.left?.sort()).toEqual([path.join(repo, SECOND), path.join(repo, CONVEX)].sort());
     expect(stderr).toContain(`left on this machine: `);
     expect(stderr).toContain(path.join(repo, CONVEX));
     expect(fs.readFileSync(path.join(hostHome, "src/app/.env"), "utf-8")).toBe("ORDINARY\n");
@@ -119,7 +125,7 @@ describe("a session's move", () => {
     expect(onHost("stuff/notes.txt")).toBe(true);
     expect(hostFilesHolding("ADMINKEY")).toEqual([]);
     expect(fs.existsSync(path.join(folder, "clones/app", CONVEX))).toBe(true);
-    expect(fs.existsSync(path.join(folder, "clones/app", OUTREACH))).toBe(true);
+    expect(fs.existsSync(path.join(folder, "clones/app", SECOND))).toBe(true);
   });
 
   test("coming home keeps a file that was left even when the config has stopped naming it", () => {
@@ -150,6 +156,79 @@ describe("a session's move", () => {
     expect(brought.result).toBeNull();
     expect(brought.stderr).toContain(`git carries ${CONVEX}`);
     expect(fs.readdirSync(hostHome)).toEqual([]);
+  });
+
+  test("refuses when HEAD still tracks a named file that the index and .gitignore have let go", () => {
+    const repo = checkout();
+    write(repo, CONVEX, "ADMINKEY\n");
+    git(repo, "add", "-f", CONVEX);
+    git(repo, "commit", "-qm", "oops");
+    git(repo, "rm", "-q", "--cached", CONVEX);
+    const { result, stderr } = move(repo);
+    expect(result).toBeNull();
+    expect(stderr).toContain(`git carries ${CONVEX}`);
+    expect(fs.readdirSync(hostHome)).toEqual([]);
+  });
+
+  test("refuses when an unpushed commit on any branch holds a named file, and goes once a remote has it", () => {
+    const repo = checkout();
+    git(repo, "checkout", "-qb", "side");
+    write(repo, CONVEX, "ADMINKEY\n");
+    git(repo, "add", "-f", CONVEX);
+    git(repo, "commit", "-qm", "oops");
+    git(repo, "checkout", "-q", "main");
+    const { result, stderr } = move(repo);
+    expect(result).toBeNull();
+    expect(stderr).toContain("no remote has that commit yet");
+    expect(fs.readdirSync(hostHome)).toEqual([]);
+    git(repo, "update-ref", "refs/remotes/origin/side", "side");
+    expect(move(repo).result).not.toBeNull();
+  });
+
+  test("a hidden codecast snapshot or a stash that holds a named file does not cross", () => {
+    const repo = checkout();
+    write(repo, CONVEX, "ADMINKEY\n");
+    git(repo, "stash", "push", "-qa");
+    git(repo, "update-ref", "refs/codecast/cloud/old", "stash@{0}^3");
+    const secret = git(repo, "rev-parse", `stash@{0}^3:${CONVEX}`);
+    expect(move(repo).result).not.toBeNull();
+    const kept = spawnSync("git", ["-C", path.join(hostHome, "src/app"), "cat-file", "-e", secret], { env: process.env });
+    expect(git(path.join(hostHome, "src/app"), "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "HEAD"));
+    expect(kept.status).not.toBe(0);
+  });
+
+  test("everything under a folder the config names stays in a checkout", () => {
+    config(JSON.stringify({ move_leave_behind: "secrets" }));
+    const repo = checkout(".env\nsecrets/\n");
+    write(repo, ".codecast/workspace.toml", `[setup]\ncopy = [".env", "secrets"]\n`);
+    write(repo, "secrets/deep/admin.key", "ADMINKEY\n");
+    expect(move(repo).result?.left).toEqual([path.join(repo, "secrets")]);
+    expect(onHost("src/app/.env")).toBe(true);
+    expect(hostFilesHolding("ADMINKEY")).toEqual([]);
+  });
+
+  test("a plain folder leaves a named folder, and refuses to move from inside one", async () => {
+    config(JSON.stringify({ move_leave_behind: "secrets" }));
+    const folder = path.join(home, "stuff");
+    write(folder, "notes.txt", "notes\n");
+    write(folder, "secrets/deep/admin.key", "ADMINKEY\n");
+    expect(move(folder, { back: true, forget: true }).result?.left).toEqual([path.join(folder, "secrets")]);
+    expect(onHost("stuff/notes.txt")).toBe(true);
+    expect(hostFilesHolding("ADMINKEY")).toEqual([]);
+    expect(fs.existsSync(path.join(folder, "secrets/deep/admin.key"))).toBe(true);
+    config(JSON.stringify({ move_leave_behind: "secrets" }));
+    expect((await pushPath(host, path.join(folder, "secrets/deep"))).error).toContain("in a folder named secrets");
+    expect(hostFilesHolding("ADMINKEY")).toEqual([]);
+  });
+
+  test("a refusal on the way home comes before the transcript is copied back", () => {
+    const folder = path.join(home, "stuff");
+    write(folder, "notes.txt", "notes\n");
+    const projects = path.join(home, ".claude", "projects", claudeProjectDirName(folder));
+    const { result, stderr } = move(folder, { back: true, breakConfig: true });
+    expect(result).toBeNull();
+    expect(stderr).toContain("cannot be read, so the files to leave behind are unknown");
+    expect(fs.readFileSync(path.join(projects, "s1.jsonl"), "utf-8")).not.toContain("HOSTLINE");
   });
 
   test("refuses before anything crosses when the config cannot be read", () => {
@@ -214,6 +293,8 @@ describe("what stays", () => {
   test("a config that names no usable path refuses", () => {
     config(JSON.stringify({ move_leave_behind: "../up" }));
     expect(() => leaveBehindNames()).toThrow("not a path inside a repository");
+    config(JSON.stringify({ move_leave_behind: "*.pem" }));
+    expect(() => leaveBehindNames()).toThrow("not patterns");
     config(JSON.stringify({ move_leave_behind: ["a"] }));
     expect(() => leaveBehindNames()).toThrow("not a comma-separated list");
   });

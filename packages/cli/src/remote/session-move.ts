@@ -31,7 +31,7 @@ import { AGENT_AUTH_RECEIVER } from "./agentAuthReceiver.py.js";
 import { deviceId as localDeviceId } from "./device.js";
 import { readLocalConfig } from "../config/readLocalConfig.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
-import { FOLDER_EXCLUDED_NAMES, isLeftBehind, leaveBehindNames, leftBehindInFolder, leftBehindInRepo } from "./leaveBehind.js";
+import { FOLDER_EXCLUDED_NAMES, leftBehindInFolder, leftBehindInRepo, reportLeft, SENT_REFS, withoutLeftBehind } from "./leaveBehind.js";
 import { CLAUDE_PROJECTS, resolveLocalSession } from "./localSession.js";
 import { applySnapshotFastForward, buildSnapshotMessage, CLOUD_SEED_EXCLUDES, createWipSnapshot, isWipSnapshotMessage, remoteSnapshotScript, SNAPSHOT_IDENTITY, snapshotTreeShell } from "../wipSnapshot.js";
 import { defaultConfigDir } from "../config/configDir.js";
@@ -272,9 +272,9 @@ export function ensureRemoteRepo(host: RemoteHost, localCwd: string, remotePath:
     repairRemoteOrigin(host, localCwd, remotePath);
     return;
   }
-  // Bundle everything reachable; scp; clone on the remote.
+  // Bundle every branch and tag; scp; clone on the remote.
   const bundle = path.join(os.tmpdir(), `codecast-bundle-${Date.now()}.bundle`);
-  git(localCwd, ["bundle", "create", bundle, "--all"]);
+  git(localCwd, ["bundle", "create", bundle, ...SENT_REFS]);
   const remoteBundle = `/tmp/${path.basename(bundle)}`;
   execFileSync("scp", [...sshBase(host), bundle, `${sshDestination(host)}:${remoteBundle}`], { stdio: "pipe" });
   // No repo-local identity: the host's ~/.gitconfig carries the mirrored
@@ -1040,7 +1040,7 @@ export async function pushSession(sessionId: string, host: RemoteHost, opts: { s
 
   // 0. what stays here, settled for every folder before anything crosses: a
   //    refusal must not leave half a move behind it.
-  const left = opts.skipTree ? [] : repo ? leftBehindInRepo(root) : leftBehindInFolder(s.cwd);
+  const left = repo ? leftBehindInRepo(root) : leftBehindInFolder(s.cwd);
   for (const p of opts.bring ?? []) leftInPath(p);
 
   // 1. credential (fresh — token TTL ~1h). An unusable local credential skips
@@ -1101,10 +1101,6 @@ const movesAsRepo = (p: string) => isWorktree(p) && gitRootOf(p) === p;
 /** The credential files bringing `p` leaves on this machine; throws when that cannot be told. */
 export function leftInPath(p: string): string[] {
   return movesAsRepo(p) ? leftBehindInRepo(p) : leftBehindInFolder(p);
-}
-
-function reportLeft(left: string[]): void {
-  if (left.length) console.error(`  left on this machine: ${left.join(", ")}`);
 }
 
 /** A linked worktree seeds from the host's checkout of its main repository, so only its own snapshot crosses. */
@@ -1232,6 +1228,8 @@ export async function pullSession(
   move: MoveResult,
   opts: { aloneInCheckout?: (remoteRoot: string) => Promise<boolean>; hostFolderInRepo?: boolean; leaveFiles?: boolean } = {},
 ): Promise<{ ff: boolean; reason?: string; appliedWork?: boolean; conflicts?: string[]; hostKept?: string; hostCleared?: boolean }> {
+  // A refusal to touch the folder comes before anything is copied back.
+  if (!opts.leaveFiles && !isWorktree(move.localCwd) && !homeFolderKept(move, { remote: remoteHome(host), local: laptopHome() })) leftBehindInFolder(move.localCwd);
   // transcript back (rsync into the project dir)
   const remoteJsonl = path.posix.join(move.remoteProjectDir, `${sessionId}.jsonl`);
   const localProjectDir = path.join(CLAUDE_PROJECTS, claudeProjectDirName(move.localCwd));
@@ -1339,14 +1337,8 @@ export function copyGitignoredFiles(
     return [];
   }
 
-  const names = leaveBehindNames();
   const copied: string[] = [];
-  for (const rel of files) {
-    if (isLeftBehind(path.join(root, rel), names)) {
-      const file = path.join(root, rel);
-      if (opts.left && !opts.left.includes(file)) opts.left.push(file);
-      continue;
-    }
+  for (const rel of withoutLeftBehind(root, files, opts.left)) {
     let destDir: string;
     try {
       destDir = path.posix.dirname(containedRemotePath(remoteCwd, rel));
