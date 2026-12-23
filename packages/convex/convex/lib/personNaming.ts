@@ -394,18 +394,32 @@ export async function loginFor(namer: Namer, login: string, sharer: PersonRow): 
   return (await namer.address(sharer)) ? login : namer.name(sharer);
 }
 
-/** The one comparison of a text with a person's addresses: the text holds an @, or it is (case and the spaces around it
- *  aside, and with a `pool-` in front or a number after, as a machine derives a profile name) an address of theirs or the
- *  part before its @. `loginFor` reads a shared login with it and `settleName` writes a name with it. */
+const INVISIBLE = /[\u00AD\u200B-\u200F\u2028-\u202E\u2060-\u2064\uFEFF]/g;
+/** A text as it is compared: width and case folded, zero-width characters and the punctuation or spaces at its edges gone. */
+const plainText = (text: string): string => text.normalize("NFKC").replace(INVISIBLE, "").toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+/** The ways one text can be written: as it is, and without accents. */
+const spelledAs = (text: string): string[] => {
+  const plain = plainText(text);
+  return plain ? [...new Set([plain, plain.normalize("NFD").replace(/\p{M}/gu, "").normalize("NFC")])] : [];
+};
+
+/** The one comparison of a text with a person's addresses: the text holds an @, or it is an address of theirs, the part
+ *  before its @ as written, or that part before a `+` (`mia.cole+work`). Case, accents, zero-width characters and the
+ *  punctuation or spaces at its edges do not tell them apart, and a `pool-` in front or a number after is how a machine
+ *  derives a profile name. A name with a space in it (`Mia Cole` for `mia.cole@`) is not one: it reads as a name.
+ *  `loginFor` reads a shared login with it and `settleName` writes a name with it. */
 export function spellsAddress(person: PersonRow, text: string | null | undefined): boolean {
-  const shown = text?.trim().toLowerCase();
+  if (!text) return false;
+  if (text.normalize("NFKC").includes("@")) return true;
+  const shown = plainText(text);
   if (!shown) return false;
-  if (shown.includes("@")) return true;
   const bare = shown.replace(/^pool-/, "");
-  const spellings = new Set([shown, bare, bare.replace(/-\d+$/, "")]);
+  const spellings = new Set([shown, bare, bare.replace(/-\d+$/, "")].flatMap(spelledAs));
   return [person?.email, ...(person?.alternate_emails ?? [])].some((a) => {
-    const address = a?.trim().toLowerCase();
-    return !!address && (spellings.has(address) || spellings.has(address.split("@")[0].replace(/[^a-z0-9._-]/g, "")));
+    const address = a?.normalize("NFKC").toLowerCase().trim();
+    if (!address) return false;
+    const local = address.split("@")[0];
+    return [address, local, local.split("+")[0], local.replace(/[^a-z0-9._-]/g, "")].flatMap(spelledAs).some((w) => spellings.has(w));
   });
 }
 
