@@ -12,7 +12,7 @@ inputs:
   bun-version:
     description: >
       The bun a job runs on: the version the repo pins, unless the job names its own.
-    default: "1.4.4"
+    default: "1.5.0"
 runs:
   using: composite
   steps:

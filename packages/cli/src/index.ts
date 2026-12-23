@@ -5717,7 +5717,7 @@ program
 
 program
   .command("check [projects...]")
-  .description("Typecheck this tree through one shared tsc watcher per project. Use this instead of `tsc --noEmit`.")
+  .description("Typecheck this tree with Bun’s native compiler. Use this instead of `tsc --noEmit`.")
   .addHelpText(
     "after",
     `
@@ -5725,14 +5725,14 @@ Projects are named in the tree's ${CHECK_CONFIG_REL_PATH} ([projects] name = "pa
 with no project given, the ones this tree's changes reach: those whose program holds a file
 changed since the fork point from origin's default branch (committed, staged, unstaged or
 untracked), or one in the same folder, and every one when nothing changed. Without that file, the tsconfig nearest this
-directory. A project can also be a directory or a tsconfig path. One watcher serves every
-session on the tree and re-checks only what changed, so an answer takes seconds. checker = "bun"
-at its top runs one \`bun check\` per ask instead (\`cast guide check\`).
+directory. A project can also be a directory or a tsconfig path. Bun check is the default;
+asks on the same unchanged tree share a run in flight. An explicit top-level checker = "tsc"
+keeps the shared JavaScript watcher (\`cast guide check\`). Missing or old Bun exits 70.
 
   cast check                            the projects this tree's changes reach
   cast check --all                      every project
   cast check cli web                    two projects by name
-  cast check cli --fresh                restart the watcher first (it reports errors not on disk)
+  cast check cli --fresh                force a full check; restart a tsc watcher if selected
   cast check --changed-since origin/main
   cast check --elsewhere                with no room here, a slow pass or a dead watcher, check on a host
   cast check-status                     the watchers on this machine and their learned sizes
@@ -5743,7 +5743,7 @@ stayed full or the watcher's answer was stale; 124 the pass outlived the wait an
 (75 with --elsewhere, when no host answered either).
 Whenever a failure has a next action, the last stderr line is "cast: hint: <next action>".`,
   )
-  .option("--fresh", "Restart the watcher before asking (the escape hatch for a watcher that lost track)")
+  .option("--fresh", "Force a full check without sharing or reusing Bun’s cache; restart the watcher when checker is tsc")
   .option("--changed-since <ref>", "Only the projects whose program holds a file changed since <ref> (committed or not)")
   .option("--all", "Every project, whatever this tree changed")
   .option("--json", "Machine-readable: { project, errors, diagnostics } per project")
@@ -5758,7 +5758,8 @@ program
   .description("Run one typecheck watcher in the foreground (internal; `cast check` starts these detached)")
   .option("--bun <bin>", "One bun check run instead")
   .option("--run <id>", "Its id")
-  .action(async (root: string, project: string, tsconfig: string, o: { bun?: string; run?: string }) => {
+  .option("--fresh", "Force a full Bun check")
+  .action(async (root: string, project: string, tsconfig: string, o: { bun?: string; run?: string; fresh?: boolean }) => {
     const { runCheckProcess } = await import("./checkBun.js");
     await runCheckProcess(root, project, tsconfig, o);
   });

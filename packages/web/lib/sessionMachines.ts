@@ -71,10 +71,11 @@ type SelectionOpts = Parameters<typeof defaultMachineId>[1];
  * (`isCloudHost(selected)`), never stored beside it.
  *
  * Ladder: owner if (online || cloud host) → your saved default → your last
- * hand pick (both if online || cloud host, and able to open the folder) →
+ * hand pick (if online || cloud host, and able to open the folder) →
  * the machine this client runs on → the checkout holder → any online local →
  * the usual remote rungs (sd-2611: a remembered choice outranks "the machine
  * I'm on", so the Studio you picked stays picked from the laptop).
+ * A saved default stays selected while offline so starts queue for it.
  * No toggle rung: memory above the owner rung is what let an eagerly-created
  * laptop-owned row render as "Cloud Linux" without ever being parked.
  */
@@ -218,7 +219,7 @@ export function machineChipTitle(d: SessionMachine, roster: SessionMachine[]): s
   const seen = `last seen ${compactAge(Date.now() - d.last_seen)} ago`;
   if (cloudHostRetired(d, roster)) return `${name}${where} no longer exists: its laptop stopped reporting it, ${seen}. Remove it in Settings → Devices`;
   if (isCloudHost(d)) return `${name}${where} is asleep, ${seen} — it boots when the session starts`;
-  return `${name} is offline, ${seen} — will fall back to an online machine with this repo`;
+  return `${name} is offline, ${seen}. The session will wait for it to reconnect`;
 }
 
 /**

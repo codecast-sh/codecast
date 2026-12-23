@@ -118,12 +118,16 @@ export type ChildRunningRow = {
  * it is alive, as every other reader judges it: its heartbeat inside the
  * window and its status the trusted one (trustedStatusAt), never a closed row.
  */
+export function childRunningAt(c: ChildRunningRow, now: number): boolean {
+  if (c.inbox_killed_at || c.inbox_dismissed_at || !rowHeartbeatAliveAt(c, now)) return false;
+  const status = trustedStatusAt({ ...c, updated_at: c.updated_at ?? 0 }, now);
+  return (status != null && ACTIVE_AGENT_STATUSES.has(status)) || (c.producing_until != null && now < c.producing_until);
+}
+
 export function childrenRunningOf(children: ReadonlyArray<ChildRunningRow>, now: number): number {
-  return children.filter((c) => {
-    if (c.inbox_killed_at || c.inbox_dismissed_at || !rowHeartbeatAliveAt(c, now)) return false;
-    const status = trustedStatusAt({ ...c, updated_at: c.updated_at ?? 0 }, now);
-    return (status != null && ACTIVE_AGENT_STATUSES.has(status)) || (c.producing_until != null && now < c.producing_until);
-  }).length;
+  let count = 0;
+  for (const child of children) if (childRunningAt(child, now)) count++;
+  return count;
 }
 
 // ── Verbs ────────────────────────────────────────────────────────────────────
