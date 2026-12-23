@@ -24,6 +24,7 @@ import { handedUnmerged } from "@codecast/shared/contracts/mergeOff";
 import { canAccessConversation, canAccessTask, canAccessPlan, computeWorkspaceKey, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
 import { judgedOnly } from "./lib/unlandedChange";
+import { closeApprovedLanded } from "./lib/taskLanded";
 import { releaseEndedRun } from "./lib/runHold";
 import { repairedClosedAt, repairedLineStatus, statusHistory } from "./lib/lineCauseRepair";
 import { moveTaskStatus } from "./tasks";
@@ -99,15 +100,12 @@ export async function canReadRun(ctx: Ctx, userId: Id<"users">, run: any): Promi
 // ── LE16: status follows the line ────────────────────────────────────────────
 
 /**
- * The status a run's end leaves its task in (the-line-end-to-end.md LE16).
- * A status the line already decided stands: done and dropped are never
- * overwritten. A line run that shipped makes the cause done (the watch is the
- * window after done), unless its merge station left the merge to a person:
- * the approved fix is not on the default branch, so it waits in review to
- * land. One that parked returns it to open, to wait for admission. Any other
- * completed run hands work it was still doing to a person (in_progress
- * becomes in_review) and leaves every other status, such as a review
- * reject's open, where its station put it. Null leaves it.
+ * The status a run's end leaves its task in (the-line-end-to-end.md LE16). A status the line already decided stands:
+ * done and dropped are never overwritten. A line run that shipped makes the cause done (the watch is the window after
+ * done), unless its merge station left the merge to a person: the approved fix is not on the default branch, so it waits
+ * in review to land. One that parked returns it to open, to wait for admission. Any other completed run hands work it
+ * was still doing to a person (in_progress becomes in_review) and leaves every other status, such as a review reject's
+ * open, where its station put it. Null leaves it.
  *
  * Any other graph that completes after its own reviewer approved makes the task done: the approve held the task in
  * review while the run went on (tasks.update), and only the run's own end says the stations after it (Merge, Deploy)
@@ -146,6 +144,7 @@ export async function settleRunTask(ctx: Ctx & { runMutation?: any }, run: any, 
   const unwatch = runStatus === "completed" && mergeLeft(run) && task.watch_until !== undefined ? { watch_from: undefined, watch_until: undefined } : null;
   if (!next) {
     if (unwatch && !isTerminalTaskStatus(task.status)) await patchTask(ctx, task, { ...unwatch, updated_at: now });
+    if (runStatus === "completed") await closeApprovedLanded(ctx, task._id, run.user_id, now);
   } else {
     const end = lineRunOutcome(run);
     await moveTaskStatus(ctx, task, next, { actorUserId: run.user_id, now, runEnd: { ...run, status: runStatus }, ...(next === "done" && end ? { closedAt: end.at } : {}), ...(unwatch ? { extra: unwatch } : {}) });
@@ -1944,7 +1943,7 @@ export const cancel = mutation({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Unauthorized");
-    await cancelRunByPerson(ctx, userId, args.id, Date.now(), `Cancelled by user (${(await ctx.db.get(userId))?.name ?? "no name"})`);
+    await cancelRunByPerson(ctx, userId, args.id);
   },
 });
 
@@ -1967,14 +1966,15 @@ export const cancelFromCli = mutation({
   },
 });
 
-/** A person stops a run: the run ends, and its task says so, as when a run
- *  fails, instead of reading in progress with nothing running and nothing to
- *  restart it. */
-export async function cancelRunByPerson(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs">, now = Date.now(), reason = "Cancelled by user"): Promise<void> {
+/** A person stops a run: it ends naming them (or in `said`), and its task says so, as when a run fails, instead of
+ *  reading in progress with nothing running and nothing to restart it. */
+export async function cancelRunByPerson(ctx: Ctx, userId: Id<"users">, runId: Id<"workflow_runs">, now = Date.now(), said?: string): Promise<void> {
   const run = await ctx.db.get(runId);
   if (!run || !(await canReadRun(ctx, userId, run))) throw new Error("Not found");
   if (!(await canCancelRun(ctx, userId, run))) throw new Error("Unauthorized: not your run");
   const live = run.status !== "completed" && run.status !== "failed";
+  const name = (await ctx.db.get(userId))?.name;
+  const reason = said ?? (name ? `Cancelled by user (${name})` : "Cancelled by user");
   await cancelCore(ctx, run, now, reason);
   if (live && run.task_id) await settleRunTask(ctx, run, "failed", reason, now);
 }
