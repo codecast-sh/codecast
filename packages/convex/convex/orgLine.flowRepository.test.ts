@@ -189,9 +189,43 @@ describe("a run starts in its flow's repository", () => {
 
   test("a shared flow saved in one repository still runs from another", async () => {
     const at = await seated([host("tool", TOOL), host("product", PRODUCT)]);
-    const change = { name: "change", slug: "change", source: `digraph change { graph [kind="line", takes="branch"] }`, nodes: [], edges: [], repository: PRODUCT, library: "switch" as const, save: true };
-    await upsertWorkflowFor(at.ctx, HOST as any, change);
-    await (createFromCli as any)._handler(at.ctx, { api_token: TOKEN, workflow_name: "change", task_id: "ct-1", project_path: "/srv/growth", detach: true, run_on_device: "laptop" });
-    expect(at.tables.workflow_runs.map((r) => r.project_path)).toEqual(["/srv/growth"]);
+    for (const [slug, kind] of [["change", "line"], ["review", "segment"]]) {
+      const flow = { name: slug, slug, source: `digraph ${slug} { graph [kind="${kind}", takes="task,branch"] }`, nodes: [], edges: [], repository: PRODUCT, library: "switch" as const, save: true };
+      await upsertWorkflowFor(at.ctx, HOST as any, flow);
+      await (createFromCli as any)._handler(at.ctx, { api_token: TOKEN, workflow_name: slug, task_id: "ct-1", project_path: "/srv/growth", detach: true, run_on_device: "laptop", force: true });
+    }
+    expect(at.tables.workflow_runs.map((r) => r.project_path)).toEqual(["/srv/growth", "/srv/growth"]);
+  });
+
+  test("with no line machine for it anywhere, a flow of the role's own repository runs on the runner's own machine, as before its save", async () => {
+    const own = { ...onefix, slug: "line", name: "line", repository: normalizeGitOrigin(TOOL)! };
+    const live = { live_flows: [{ _id: "live_flows_1", workspace: `team:${TEAM}`, team_id: TEAM, workflow_id: own._id, on: true, changed_by: HOST, changed_at: 1, created_at: 1 }] };
+    for (const extra of [live, { live_flows: [] }]) {
+      const swept = await seated([], own, extra);
+      expect((await lineQueueFor(swept.ctx, swept.tables.org_roles[0], NOW)).items.map((i) => i.waiting)).toEqual([null]);
+      await sweepCore(swept.ctx, NOW);
+      const asked = await seated([], own, extra);
+      await byHand(asked.ctx);
+      const web = await seated([], own, extra);
+      await startLineCauseCore(web.ctx, HOST as any, "tasks_1" as any);
+      expect([swept, asked, web].map((at) => placed(at.tables))).toEqual([[[undefined, "/srv/growth"]], [[undefined, "/srv/growth"]], [[undefined, "/srv/growth"]]]);
+    }
+  });
+
+  test("with line machines that offer it but are out, it waits for them, by the sweep and by hand", async () => {
+    const own = { ...onefix, repository: normalizeGitOrigin(TOOL)! };
+    const asleep = { ...host("tool", TOOL), last_seen: NOW - 3_600_000 };
+    const at = await seated([asleep], own);
+    const why = "no line machine can run its flow now: tool is offline";
+    expect((await liveFlowView(at.ctx, at.tables.live_flows[0], NOW)).waiting).toBe(why);
+    expect((await sweepCore(at.ctx, NOW)).started).toEqual([]);
+    expect(await byHand(at.ctx)).toMatchObject({ run_id: null, queued: expect.stringContaining(why) });
+    expect(at.tables.workflow_runs).toEqual([]);
+  });
+
+  test("a run by hand from a folder whose repository only its sessions recorded is held to it too", async () => {
+    const at = await seated([host("tool", TOOL)], onefix, { live_flows: [] });
+    at.tables.conversations.push({ _id: "conversations_old", user_id: HOST, git_root: "/old/tool", project_path: "/old/tool", git_remote_url: TOOL, updated_at: 1 });
+    await expect((createFromCli as any)._handler(at.ctx, { api_token: TOKEN, workflow_name: "onefix", task_id: "ct-1", project_path: "/old/tool", detach: true, run_on_device: "laptop" })).rejects.toThrow(NONE);
   });
 });

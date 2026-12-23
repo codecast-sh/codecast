@@ -187,7 +187,7 @@ export type RecordedRepo = { git_root?: string | null; git_remote_url: string };
  *  runs, or every machine that does is `out` (offline, or without the sign-in of an agent the flow needs). */
 export type PoolGap =
   | { gap: "no_repository"; folder?: string }
-  | { gap: "no_machines"; origin: string }
+  | { gap: "no_machines"; origin: string; /** The role's own folder is in that repository, so its runner's machine can take the run. */ seated?: true }
   | { gap: "all_out"; origin: string; out: MachineOut[] };
 
 type PoolAsk = {
@@ -246,7 +246,7 @@ export async function findLinePool(ctx: Ctx, o: PoolAsk): Promise<LinePool | Poo
   const shared = await slotsFor(ctx, team, origin, now, needs, o.known);
   const out = [...outOf(devices), ...outOf(team)];
   if (shared.length) return { origin, subpath, slots: shared, out };
-  return out.length ? { gap: "all_out", origin, out } : { gap: "no_machines", origin };
+  return out.length ? { gap: "all_out", origin, out } : { gap: "no_machines", origin, ...(seated === origin ? { seated: true as const } : {}) };
 }
 
 /** `known`: the machines a pass already read (orgLine passSlots), by device and origin; a slot taken through one pool is taken in all. */

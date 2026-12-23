@@ -40,8 +40,8 @@ import { libraryOfRun, runFlowVersions, teamLibraryFlowFor } from "./flowVersion
 import { GATE_COMPOSES_CARDS, ingestSnapshotArgs } from "./lib/workflowGraphValidators";
 import { requeueForSweep } from "./orgLine";
 import { admitRoleRun } from "./lib/lineLoad";
-import { notStarted, unfitWords } from "./lineRefusal";
-import { checkoutOriginOf, flowAgents } from "./lib/linePlacement";
+import { askedCheckout, notStarted, unfitWords } from "./lineRefusal";
+import { flowAgents } from "./lib/linePlacement";
 import { flowRepository } from "./lib/flowRoute";
 import { normalizeGitOrigin } from "@codecast/shared/contracts";
 import { withRunnerNames } from "./lib/runnerNames";
@@ -955,7 +955,7 @@ export const createFromCli = mutation({
       ? await ctx.db.query("devices").withIndex("by_user_device", (q) => q.eq("user_id", userId).eq("device_id", args.run_on_device!)).first()
       : null;
     const repository = flowRepository(workflowRow);
-    const checkout = chosen ? normalizeGitOrigin(args.place_origin ?? "") : checkoutOriginOf(asker, args.project_path);
+    const checkout = chosen ? normalizeGitOrigin(args.place_origin ?? "") : repository ? await askedCheckout(ctx, asker, userId, args.project_path) : null;
     const unfit = asker ? unfitWords(asker, { flow: workflowName, needs, lineRun, repository, checkout, now }) : null;
 
     // A detached line run on a problem whose role's runs work on a pool of

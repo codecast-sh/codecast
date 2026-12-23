@@ -209,9 +209,12 @@ A library flow can belong to a repository (`workflows.repository`, named by
 the checkout it was last saved from). Its runs then take only machines that
 offer that repository, whatever folder the role's session sits in, and work at
 the checkout's root unless the role's folder is in the same repository. With
-no such machine they wait and say why; they never start on the runner's own
-machine, and they use no place that a problem behind them could take. A flow
-that takes a session's change (`change` and its variants), or whose graph says
+no line machine declared for it anywhere, they run on the runner's own machine
+if the role's folder is in that repository. Otherwise they wait and say why: a
+role in another repository never starts them on its own machine, and declared
+machines that are offline or signed out are waited for. A run that waits uses
+no place that a problem behind it could take. A flow that takes a branch
+(`change` and its variants, segments such as `review`), or whose graph says
 `repository="any"`, is shared: a save ties it to no repository, and clears one
 an earlier save named. A flow that names none, and any flow outside the
 library, follows the role's folder as above.

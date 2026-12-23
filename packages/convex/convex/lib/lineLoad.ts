@@ -86,15 +86,31 @@ async function countRunnerLoad(ctx: Ctx, runner: string, roles?: any[]): Promise
  * A pool's working runs live only on its slots, which a pass shares among every pool on the same machines, so a pool
  * load keeps no count of its own (loadWorking reads it); the runner's own machine keeps its count on the load.
  */
-export type LineLoad = { runner: string; cap: number; pool: LinePool } | (RunnerLoad & { pool: null; /** Why no machine takes a run whose flow names its repository: it waits, and never starts on the runner's own. */ gap?: string });
+export type LineLoad = { runner: string; cap: number; pool: LinePool } | (RunnerLoad & { pool: null; /** Why nothing takes a run whose flow names its repository, the runner's own machine included (heldGap): it waits. */ gap?: string });
 export const loadWorking = (load: LineLoad): number => (load.pool ? poolWorking(load.pool) : load.working);
 /** Loads read once per pass and shared by every start in it, keyed by runner, folder and what the run asks. */
 export type LineLoads = Map<string, LineLoad>;
 
 /**
+ * A gap that holds a run whose flow names its repository. Line machines are opt in, so with none declared for the
+ * repository a role that works in it keeps its runner's own machine. Machines that are declared and out (offline, or
+ * signed out) hold it: they are where its runs go, and they come back.
+ */
+const heldGap = (found: LinePool | PoolGap, repository: string | undefined): found is Exclude<PoolGap, { gap: "no_repository" }> =>
+  !!repository && "gap" in found && found.gap !== "no_repository" && !(found.gap === "no_machines" && found.seated);
+
+/** Whether a run whose flow names `repository` may start with no pool machine picked for it, on its runner's own. */
+export async function ownMachineTakes(ctx: Ctx, role: any, now: number, repository: string | undefined): Promise<boolean> {
+  if (!repository) return true;
+  const found = await rolePool(ctx, role, now, { repository });
+  return "gap" in found && !heldGap(found, repository);
+}
+
+/**
  * The load a role's next run meets: its pool's slots when a machine of its runner, else of its team, offers its
  * checkout; else its runner's own machine. Every pool machine must be able to start the agents the run needs. A run
- * whose flow names its repository takes that repository's machines, and with none it has no room anywhere (`gap`).
+ * whose flow names its repository takes that repository's machines, or the runner's own when none is declared for it
+ * and the role works in it; else it has no room anywhere (`gap`).
  */
 export async function lineLoadFor(ctx: Ctx, role: any, now: number, loads: LineLoads = new Map(), roles?: any[], ask: RunAsk = {}): Promise<LineLoad> {
   const seat = await seatOf(ctx, role);
@@ -105,7 +121,7 @@ export async function lineLoadFor(ctx: Ctx, role: any, now: number, loads: LineL
   const pool = "gap" in found ? null : found;
   let load: LineLoad;
   if (pool) load = { runner: seat.runner, cap: poolCap(pool), pool };
-  else if (ask.repository && "gap" in found && found.gap !== "no_repository") load = { runner: seat.runner, working: 0, cap: 0, pool: null, gap: poolGapWords(found, "its flow") };
+  else if (heldGap(found, ask.repository)) load = { runner: seat.runner, working: 0, cap: 0, pool: null, gap: poolGapWords(found, "its flow") };
   else {
     // Every role seated on this runner with no pool shares the one machine: one load, read once, claimed through any of them.
     const own = `runner:${seat.runner}`;

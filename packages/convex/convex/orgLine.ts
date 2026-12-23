@@ -23,7 +23,7 @@ import { lineSlugOf } from "./orgRoles";
 import { flowsOf, isLineRunSlug, lineRouteFor, liveFlowOn, workspaceFlows } from "./workflows";
 import { seatPlace } from "./lib/seatPlace";
 import { deviceWorking, readOnce, readOnlyPass, runsWaitingOnAPerson, slotRuns } from "./lib/linePlacement";
-import { claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, seatOf, type LineLoad, type LineLoads, type RunPlace } from "./lib/lineLoad";
+import { claimSlot, freeSlots, LINE_RUNS_PER_RUNNER, lineLoadFor, loadWorking, ownMachineTakes, seatOf, type LineLoad, type LineLoads, type RunPlace } from "./lib/lineLoad";
 import { flowRepository } from "./lib/flowRoute";
 import { allRolesInBoundary, projectLeadRole, resolveRoleRef, userCanAccessRole } from "./lib/orgAccess";
 import { taskWork } from "./lib/orgOwnership";
@@ -286,12 +286,6 @@ export async function startLineRun(ctx: Ctx, role: any, task: any, now = Date.no
   return runId;
 }
 
-/**
- * One run of a graph as the role, on its seat: startLineRun's for a cause,
- * and a graph the line runs beside its causes with no task of its own (a
- * wrong finding's diagnosis, learning-loop.md LL11), which names its subject
- * in the goal.
- */
 /** The workflows row a role's run of `slug` on `task` takes, for the person its seat runs as; `waiting` when its team's
  *  live flow routes the task nowhere yet. */
 export async function flowOfStart(ctx: Ctx, seatId: Id<"users">, slug: string, task?: any): Promise<{ workflow: any; waiting?: string }> {
@@ -347,6 +341,12 @@ async function lineTurns(ctx: Ctx, role: any, now: number, loads: LineLoads, rol
   };
 }
 
+/**
+ * One run of a graph as the role, on its seat: startLineRun's for a cause,
+ * and a graph the line runs beside its causes with no task of its own (a
+ * wrong finding's diagnosis, learning-loop.md LL11), which names its subject
+ * in the goal.
+ */
 export async function startRoleRun(ctx: Ctx, role: any, o: { slug: string; task?: any; goal: string; now: number; place?: RunPlace }): Promise<{ runId: Id<"workflow_runs">; primaryConvId: Id<"conversations"> }> {
   const { slug, task, now } = o;
   const anchor = role.anchor_id ? await ctx.db.get(role.anchor_id) : null;
@@ -359,7 +359,7 @@ export async function startRoleRun(ctx: Ctx, role: any, o: { slug: string; task?
   const { workflow, waiting } = await flowOfStart(ctx, seatId, slug, task);
   if (waiting) throw new ConvexError(`${task?.short_id ?? "this problem"} waits: ${waiting} in its team's live flow`);
   // Every caller admits the run first, which gives it a machine or keeps it waiting.
-  if (!o.place && flowRepository(workflow)) throw new ConvexError(`${workflow.name} runs in ${flowRepository(workflow)}, and no machine offering it was picked for this run`);
+  if (!o.place && !(await ownMachineTakes(ctx, role, now, flowRepository(workflow)))) throw new ConvexError(`${workflow.name} runs in ${flowRepository(workflow)}, and no machine offering it was picked for this run`);
 
   // L8 is createRunCore's: the run's ACCESS key comes from the task's own
   // workspace, so a task private to its owner inside a team keeps a private
@@ -590,7 +590,7 @@ export async function startPlanned(ctx: Ctx, p: { role_id: string; task_id: stri
   const task = await ctx.db.get(p.task_id);
   if (!task || task.status !== "open" || task.workflow_run_id || task.ephemeral) return null;
   const repository = await repositoryOfStart(ctx, role, task);
-  if (p.place ? !(await slotStillFree(ctx, role, p.place, repository)) : repository) return null;
+  if (p.place ? !(await slotStillFree(ctx, role, p.place, repository)) : !(await ownMachineTakes(ctx, role, now, repository))) return null;
   const runId = String(await startLineRun(ctx, role, task, now, p.place));
   if (flow) await ctx.db.patch(flow._id, { counters: { day: utcDay(now), hands: flowHands(flow, now) + 1 } });
   return runId;

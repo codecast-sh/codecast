@@ -2,12 +2,20 @@
 // machines comes first, since that is what someone has to change, then why it needed one of them. On Dec 21 every such
 // refusal opened with the asking Mac's missing sign-in, and full machines, a problem in no project and a lead whose
 // repository nothing named were all read as that one fault (ct-116369).
-import { agentDisplayName, deviceDisplayName } from "@codecast/shared/contracts";
-import { missingAgentOn, poolCap, type LinePool, type PoolGap } from "./lib/linePlacement";
+import { agentDisplayName, deviceDisplayName, normalizeGitOrigin } from "@codecast/shared/contracts";
+import type { Id } from "./_generated/dataModel";
+import { recordedRepoForFolder } from "./lib/checkoutRepository";
+import { checkoutOriginOf, missingAgentOn, poolCap, type LinePool, type PoolGap } from "./lib/linePlacement";
 import { outWords, poolGapWords } from "./lib/poolGap";
 import { rolePool } from "./lib/lineLoad";
 
 const runs = (n: number) => `${n} run${n === 1 ? "" : "s"}`;
+
+/** The repository of the folder a run was asked for from: what its machine reports, else what the person's sessions
+ *  there recorded, since a machine reports only checkouts with live sessions. */
+export async function askedCheckout(ctx: { db: any }, device: any, userId: Id<"users">, folder: string | undefined): Promise<string | null> {
+  return checkoutOriginOf(device, folder) ?? normalizeGitOrigin((await recordedRepoForFolder(ctx, userId, folder ?? null))?.git_remote_url ?? "");
+}
 
 /** Why a machine is no place for a run it was asked for on, or null when it can take it. `checkout`: the repository the
  *  run would work in there; one other than the flow's own is no place for it. */

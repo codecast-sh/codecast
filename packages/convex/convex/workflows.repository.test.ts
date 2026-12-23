@@ -39,8 +39,8 @@ describe("a library flow's repository", () => {
   test("a flow shared by every repository is tied to none by a save, and saying so later clears what one named", async () => {
     const { t, save, row } = await world();
     const from = { library: "switch", repository: "git@github.com:Acme/Tool.git" };
-    // The library's Change, a team's variant of it, and a flow that says so outright.
-    const shared = { change: `digraph change { graph [kind="line", takes="branch"] }`, "tool-change": `digraph v { graph [extends="change"] }`, tidy: `digraph tidy { graph [kind="line", takes="task", repository="any"] }` };
+    // The library's Change, a team's variant of it, a segment that works on a branch, and a flow that says so outright.
+    const shared = { review: `digraph review { graph [kind="segment", takes="task,branch"] }`, change: `digraph change { graph [kind="line", takes="branch"] }`, "tool-change": `digraph v { graph [extends="change"] }`, tidy: `digraph tidy { graph [kind="line", takes="task", repository="any"] }` };
     for (const [slug, source] of Object.entries(shared)) expect((await row((await save("h1", { ...from, slug, source })).id)).repository).toBeUndefined();
 
     const { id } = await save("h1", from);
