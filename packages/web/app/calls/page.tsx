@@ -174,12 +174,12 @@ function CallListRow({ call, selected, place, below }: { call: any; selected: bo
   const filmed = (!recording || !!call.screen) && !!call.filmed;
   const filmingNow = useRoomRecordingOn(live && !recording ? call.room_key : null);
   const people: any[] = call.participants || [];
-  // Nobody spoke and nothing was filmed: only typed lines keep it listed.
+  // No lines and nothing was filmed: only typed lines keep it listed.
   const silent = !recording && !meeting && !live && !filmed && people.length === 0;
   // A string out of the selector, so the row re-renders only when the name
   // itself changes, not on every write to the collections it reads.
   const title = useInboxStore((s) =>
-    callTitle({ ...call, place }, s as any, { untitled: silent ? "Typed huddle, nothing said" : undefined }),
+    callTitle({ ...call, place }, s as any, { untitled: silent ? "Typed huddle, no transcript" : undefined }),
   );
   return (
     <div className={`border-b border-sol-border/15 border-l-2 ${selected ? "border-l-sol-cyan bg-sol-bg-alt/60" : "border-l-transparent"}`}>
@@ -212,7 +212,7 @@ function CallListRow({ call, selected, place, below }: { call: any; selected: bo
           <Phone className="h-3 w-3 shrink-0 text-sol-text-dim" />
         )}
         </span>
-        {/* An ended huddle nobody spoke in is only listed when something was
+        {/* An ended huddle with no transcript is only listed when something was
             typed or answered in it (the history drops empty ones), so it says
             that, quietly, and the eye lands on the calls with a name. */}
         <span
@@ -240,15 +240,15 @@ function CallListRow({ call, selected, place, below }: { call: any; selected: bo
                 ? "listening"
                 : call.transcribe_status === "pending"
                   ? "transcribing…"
-                  : "nothing was said"}
+                  : "no transcript"}
           </span>
         ) : live && people.length === 0 ? (
-          <span className="text-meta italic text-sol-text-dim">no one spoke yet</span>
+          <span className="text-meta italic text-sol-text-dim">no transcript yet</span>
         ) : silent ? null : (
           <>
           {/* What a filmed call holds, said on the line itself, so a call
-              filmed while nobody spoke still says what it is. */}
-          {filmed && <span className="shrink-0 text-meta text-sol-text-muted">{people.length > 0 ? "video ·" : "video, nobody spoke"}</span>}
+              filmed with no transcript still says what it is. */}
+          {filmed && <span className="shrink-0 text-meta text-sol-text-muted">{people.length > 0 ? "video ·" : "video, no transcript"}</span>}
           <span className="min-w-0 truncate text-meta">
             {people.map((p: any, i: number) => (
               <span key={p.id} className={speakerColor(p.id)}>

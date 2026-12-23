@@ -8711,6 +8711,7 @@ async function enrichInboxSessionRow(
     status: conv.status,
     updatedAt: conv.updated_at,
     daemonAlive,
+    activity: conv.activity,
     agentType: conv.agent_type,
     now,
   });
@@ -10855,6 +10856,7 @@ function deriveLivenessAt(
     auq_open: reads.auqOpen,
     open_tasks: openTasks?.tasks ?? null,
     open_tasks_at: openTasks?.at ?? null,
+    activity: conv.activity ?? null,
   };
   const live = deriveLiveAt(facts, now);
   return {

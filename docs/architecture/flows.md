@@ -848,7 +848,11 @@ run it still stops resumes at the station its exit names in `resume=` (the
 change flow's pipeline stops name PR: a resume is a new attempt, and Merge
 clears only on that attempt's CI and review), else at the station that failed
 (never a segment's exit step): queued where a line's sweep carries out the queue, else at once on its
-machine. Dropped as another problem's duplicate, its runs wait on that one. A
+machine. A run that cannot go on stays failed, with a note on its task saying
+why: its pull request was closed, its machine was removed from the account, or
+(for one resumed at once) its machine is offline. Its machine fails it again
+when it finds the checkout gone, or finds closed a pull request codecast has no
+row of. Dropped as another problem's duplicate, its runs wait on that one. A
 stop about the change itself (a rejection, findings, a conflict) is never an
 incident, however alike its words read across changes, and neither is
 congestion (main keeps moving, a merge turn not won): nothing is broken, and

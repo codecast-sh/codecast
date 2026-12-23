@@ -1,0 +1,62 @@
+{
+ "slug": "gate",
+ "label": "Gate",
+ "description": "Ask a person whether it lands",
+ "nodes": [
+  {
+   "id": "start",
+   "label": "start",
+   "shape": "Mdiamond",
+   "type": "start"
+  },
+  {
+   "id": "present",
+   "label": "Present",
+   "shape": "parallelogram",
+   "type": "command",
+   "script": "echo present"
+  },
+  {
+   "id": "approved",
+   "label": "Approved",
+   "shape": "Msquare",
+   "type": "exit"
+  },
+  {
+   "id": "revise",
+   "label": "Revise",
+   "shape": "Msquare",
+   "type": "exit",
+   "stop": "revise"
+  },
+  {
+   "id": "unpresented",
+   "label": "Not presented",
+   "shape": "Msquare",
+   "type": "exit",
+   "stop": "nobody was asked"
+  }
+ ],
+ "edges": [
+  {
+   "from": "start",
+   "to": "present"
+  },
+  {
+   "from": "present",
+   "to": "approved",
+   "condition": "outcome = success"
+  },
+  {
+   "from": "present",
+   "to": "revise",
+   "label": "revise",
+   "condition": "outcome = failure and present.exit_code = 4"
+  },
+  {
+   "from": "present",
+   "to": "unpresented",
+   "condition": "outcome = failure"
+  }
+ ]
+}

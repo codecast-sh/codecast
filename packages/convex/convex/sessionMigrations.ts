@@ -56,6 +56,8 @@ import { findSharedCheckoutOccupant } from "./cloudPlacement";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { resolveLabelConvIds } from "./buckets";
 import { isDaemonManagedRow, listLiveManagedSessions } from "./lib/liveSessions";
+import { collectMigrationCandidates, SELECTOR_LIVE_CANDIDATES, UNCHECKED_REASON } from "./lib/migrationCandidates";
+export { collectMigrationCandidates };
 import { isClosedSession } from "@codecast/shared/contracts";
 import { invalidBringPaths } from "@codecast/shared/contracts/moveRehearsal";
 import {
@@ -95,22 +97,31 @@ function newBatchId(): string {
  * (every one, by_primary_status: a person's session that launched several points
  * at its newest alone) and its pointer name the run, and a step the runner
  * reported by its session id names it itself. An account holds thousands of
- * live runs (parked at a queue for weeks), too many to scan.
+ * live runs (parked at a queue for weeks), too many to scan. Each lookup is a
+ * call against Convex's 4,096 a query, so the lookups stop at a budget and a
+ * session past it is `unread`: it stays where it is and says why.
  */
-export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runParents: Set<string> };
+export type MovabilityFacts = { live: Set<string>; stepRefs: Set<string>; runParents: Set<string>; unread?: Set<string> };
+export const MOVABILITY_CALLS = 2_000;
 
-export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ workflow_run_id?: string; parent_conversation_id?: string }>): Promise<MovabilityFacts> {
+export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, convs: ReadonlyArray<{ _id?: string; is_subagent?: boolean; workflow_run_id?: string; parent_conversation_id?: string }>): Promise<MovabilityFacts> {
   const live = new Set(
     (await listLiveManagedSessions(ctx, userId)).filter((s) => s.conversation_id && isDaemonManagedRow(s)).map((s) => String(s.conversation_id)),
   );
   const runs = new Map<string, any>();
-  const byId = async (id: string | undefined) => { if (id && !runs.has(String(id))) runs.set(String(id), await ctx.db.get(id)); };
+  let calls = 0;
+  const byId = async (id: string | undefined) => { if (id && !runs.has(String(id))) { calls++; runs.set(String(id), await ctx.db.get(id)); } };
   const parentsRead = new Set<string>();
-  for (const c of convs) {
+  const unread = new Set<string>();
+  // Sessions that could move on their own first: a subagent with no agent is held whatever its run says.
+  const nested = (c: { _id?: string; is_subagent?: boolean }) => Number(!!c.is_subagent && !live.has(String(c._id)));
+  for (const c of convs.filter((x: any) => !x.unchecked).sort((a, b) => nested(a) - nested(b))) {
+    if (calls >= MOVABILITY_CALLS) { unread.add(String(c._id)); continue; }
     await byId(c.workflow_run_id);
     const parentId = c.parent_conversation_id ? String(c.parent_conversation_id) : null;
     if (!parentId || parentsRead.has(parentId)) continue;
     parentsRead.add(parentId);
+    calls += 3;
     await byId((await ctx.db.get(parentId))?.workflow_run_id);
     for (const status of ["running", "paused"] as const) {
       for (const r of await ctx.db.query("workflow_runs").withIndex("by_primary_status", (q: any) => q.eq("primary_conversation_id", parentId).eq("status", status)).collect()) runs.set(String(r._id), r);
@@ -123,7 +134,7 @@ export async function movabilityFacts(ctx: { db: any }, userId: Id<"users">, con
     if (run.primary_conversation_id) runParents.add(String(run.primary_conversation_id));
     for (const n of run.node_statuses ?? []) if (n.status === "running" && n.session_id) stepRefs.add(n.session_id);
   }
-  return { live, stepRefs, runParents };
+  return { live, stepRefs, runParents, unread };
 }
 
 /** Why a conversation cannot move on its own, or null when it can. */
@@ -135,53 +146,22 @@ export function heldReason(c: { _id: string; session_id?: string; is_subagent?: 
     || (!!c.parent_conversation_id && facts.runParents.has(String(c.parent_conversation_id)));
   if (isStep) return "a workflow step stays with its run";
   if (c.is_subagent && !facts.live.has(id)) return "a subagent moves with its parent";
+  if (facts.unread?.has(id)) return UNCHECKED_REASON;
   return null;
 }
 
 export async function annotateHeld<T extends { _id: string; workflow_run_id?: string; parent_conversation_id?: string; standing_role_id?: string }>(ctx: { db: any }, userId: Id<"users">, convs: T[]): Promise<Array<T & { held: string | null; template_host: TemplateHost | null }>> {
   const facts = await movabilityFacts(ctx, userId, convs);
+  const hosts = new Map<string, TemplateHost | null>();
   const out: Array<T & { held: string | null; template_host: TemplateHost | null }> = [];
-  for (const c of convs) out.push({ ...c, held: heldReason(c as any, facts), template_host: await templateHostOf(ctx, c) });
-  return out;
-}
-
-
-/**
- * The live, movable-in-principle sessions of a user, by owner device: every
- * conversation each device owns (plus the unowned ones) that has not ended or
- * been killed or closed, and every live session's conversation, subagents included (a
- * worker with its own process moves on its own; heldReason says which).
- * Bounded per device so a long history stays one small pass. Shared by the web
- * roster and the CLI selectors.
- */
-export async function collectMigrationCandidates(ctx: { db: any }, userId: Id<"users">, devices: Array<{ device_id: string }>): Promise<any[]> {
-  const ownerIds: Array<string | undefined> = [...devices.map((d) => d.device_id), undefined];
-  const out: any[] = [];
-  for (const ownerId of ownerIds) {
-    const rows = await ctx.db
-      .query("conversations")
-      .withIndex("by_owner_device", (q: any) => q.eq("user_id", userId).eq("owner_device_id", ownerId))
-      .order("desc")
-      .take(300);
-    for (const c of rows) {
-      if (c.status === "completed" || c.inbox_killed_at || isClosedSession(c) || c.is_subagent) continue;
-      out.push(c);
-    }
-  }
-  // The per-device window is the newest 300 by creation, and a machine running
-  // spawned workers and workflow steps creates that many in a day, so a session
-  // live since yesterday falls out of it. Every live session's conversation is a
-  // candidate whatever its age.
-  const seen = new Set(out.map((c) => String(c._id)));
-  for (const s of await listLiveManagedSessions(ctx, userId, { aliveMs: 24 * 60 * 60 * 1000 })) {
-    if (!s.conversation_id || seen.has(String(s.conversation_id))) continue;
-    seen.add(String(s.conversation_id));
-    const c = await ctx.db.get(s.conversation_id);
-    if (!c || c.user_id !== userId || c.status === "completed" || c.inbox_killed_at || isClosedSession(c)) continue;
-    out.push(c);
+  for (const c of convs) {
+    const role = String(c.standing_role_id ?? "");
+    if (!hosts.has(role)) hosts.set(role, await templateHostOf(ctx, c));
+    out.push({ ...c, held: (c as any).unchecked ? UNCHECKED_REASON : heldReason(c as any, facts), template_host: hosts.get(role)! });
   }
   return out;
 }
+
 
 /**
  * A selector picks sessions by what they ARE rather than by id — the agent's
@@ -213,7 +193,7 @@ export async function resolveSelector(
   userId: Id<"users">,
   devices: Array<{ device_id: string }>,
   selector: MigrationSelector,
-): Promise<{ conversations: any[] } | { error: string }> {
+): Promise<{ conversations: any[]; unchecked?: any[] } | { error: string }> {
   const hasTerm = !!(selector.label || selector.from_device_id || selector.project || selector.all);
   if (!hasTerm) return { conversations: [] };
   let labelIds: Set<string> | null = null;
@@ -222,9 +202,12 @@ export async function resolveSelector(
     if ("error" in resolved) return { error: resolved.error };
     labelIds = resolved.convIds;
   }
-  const all = await collectMigrationCandidates(ctx, userId, devices);
+  // The label is judged by id, so it narrows the live sessions before any is read.
+  const all = await collectMigrationCandidates(ctx, userId, devices, { cap: SELECTOR_LIVE_CANDIDATES, only: labelIds ?? undefined });
   return {
-    conversations: all.filter((c) =>
+    // Whether these match a device or project is unknown, so the caller names them as left behind.
+    unchecked: all.filter((c) => c.unchecked),
+    conversations: all.filter((c) => !c.unchecked &&
       (!labelIds || labelIds.has(c._id.toString())) &&
       (!selector.from_device_id || c.owner_device_id === selector.from_device_id) &&
       (!selector.project || matchesProject(c.project_path, selector.project))),
@@ -284,6 +267,7 @@ export async function performCreateBatch(
     const picked = await resolveSelector(ctx, userId, devices, args.selector);
     if ("error" in picked) throw new Error(picked.error);
     conversations.push(...picked.conversations);
+    for (const c of picked.unchecked ?? []) skipped.push({ conversation_id: String(c._id), reason: UNCHECKED_REASON });
   }
   // A move to a cloud host under a team policy with cloud hosts off: refused
   // for a request from an enrolled device and for any row in the team's workspace.

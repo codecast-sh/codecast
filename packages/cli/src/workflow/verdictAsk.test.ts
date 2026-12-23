@@ -28,7 +28,7 @@ describe("workflow/runner (a reviewer that settles with no verdict)", () => {
     origFetch = globalThis.fetch;
     calls = [];
     // ct-102683's reviewer: live, its last message a tool call, read needs_input.
-    row = { id: "conv_rev", work_state: "needs_input", is_live: true, message_count: 30 };
+    row = { id: "conv_rev", work_state: "needs_input", is_live: true, agent_status: "idle", message_count: 30 };
     pinned = null;
     task = { status: "in_progress" };
     onAsk = () => {};
