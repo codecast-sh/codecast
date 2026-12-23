@@ -495,9 +495,11 @@ export async function targetRows(ctx: any, workspace: string, repository?: strin
 }
 
 /** What a target runs: its live reader's last read (a health or version endpoint), which a box restarted on an old image
- *  moves back with no deploy, else its last live deploy's commit. */
+ *  moves back with no deploy, else its last live deploy's commit. A reader that stopped answering keeps the last sha it
+ *  saw, so a deploy that went live after that read is the newer word. */
 export function runningOf(t: Doc<"deploy_targets">, live: Doc<"deploys"> | null): { sha: string | null; version?: string; read_at: number | null } {
-  return t.last_read?.sha ? { sha: t.last_read.sha, version: t.last_read.version ?? live?.version, read_at: t.last_read.at } : { sha: live?.sha ?? null, version: live?.version, read_at: null };
+  const outrun = !!t.last_read?.error && t.last_read.sha_at !== undefined && !!live?.sha && (live.live_at ?? live.created_at) > t.last_read.sha_at;
+  return t.last_read?.sha && !outrun ? { sha: t.last_read.sha, version: t.last_read.version ?? live?.version, read_at: t.last_read.at } : { sha: live?.sha ?? null, version: live?.version, read_at: null };
 }
 
 /**

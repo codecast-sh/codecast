@@ -105,7 +105,7 @@ export const deployTables = {
     head_sha: v.optional(v.string()),
     head_at: v.optional(v.number()),
     // What a json reader last read, so a poll records a deploy only when it changes.
-    last_read: v.optional(v.object({ sha: v.optional(v.string()), version: v.optional(v.string()), at: v.number(), error: v.optional(v.string()) })),
+    last_read: v.optional(v.object({ sha: v.optional(v.string()), version: v.optional(v.string()), at: v.number(), /* when it last named a commit; `at` moves on a failed read too */ sha_at: v.optional(v.number()), error: v.optional(v.string()) })),
     // Why the automatic deploy last sent nothing though commits wait, and since when; absent when nothing holds them.
     auto_held: v.optional(v.object({ why: v.string(), at: v.number() })),
     // Its live commit lacks a main commit that passed CI longer ago than its deadline (deployBehind.ts): the oldest
