@@ -47,14 +47,17 @@ const shortDates = new Map<string, Intl.DateTimeFormat>();
  * Excel's built-in short date (number format 14), which a file names by number only: Excel prints it in the
  * reader's own regional format, 1/6/2024 in the US and 06/01/2024 in Britain. Only that built-in id means this;
  * a code of the same letters ("m/d/yyyy") is the code's own and prints as written (formatWithCode).
+ * It is text to look at: a sheet reads 06/01/2024 as June, so whatever leaves the screen is written by formatDate.
  */
 export function formatSystemShortDate(serial: number, locale: string = readerLocale()): string {
   let f = shortDates.get(locale);
   if (!f) {
+    // One calendar for every reader: Thai and Persian locales would otherwise count the year from another start.
+    const parts = { calendar: "gregory", year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC" } as const;
     try {
-      f = new Intl.DateTimeFormat(locale, { year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC" });
+      f = new Intl.DateTimeFormat(locale, parts);
     } catch {
-      f = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC" });
+      f = new Intl.DateTimeFormat("en-US", parts);
     }
     shortDates.set(locale, f);
   }

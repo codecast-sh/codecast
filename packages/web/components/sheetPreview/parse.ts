@@ -34,6 +34,8 @@ export type SheetPreviewTab = {
   lookRows?: Array<Uint16Array | null>;
   /** Cells that link out, only to http(s) and mailto addresses. */
   links?: Array<{ col: number; row: number; href: string }>;
+  /** The day (a serial) of each cell drawn as the reader's own short date, by row and then column, which is what a copy writes. */
+  days?: Map<number, Map<number, number>>;
   /** Formulas the file holds no result for: they draw as blank cells, so the footer counts them. */
   uncalculated?: number;
 };
@@ -127,6 +129,7 @@ export async function parseSheetPreview(bytes: Uint8Array, name: string, locale?
         ...(t.widths ? { widths: t.widths } : {}),
         ...(t.looks ? { looks: t.looks, lookRows: t.lookRows } : {}),
         ...(t.links ? { links: t.links } : {}),
+        ...(t.days ? { days: t.days } : {}),
         ...(t.uncalculated ? { uncalculated: t.uncalculated } : {}),
       })),
     };
