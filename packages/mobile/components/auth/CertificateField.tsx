@@ -44,9 +44,15 @@ export function CertificateField({ draft, onChange, disabled }: { draft: CertDra
   pickedRef.current = picked;
 
   // The picker's copy of the file holds a private key: it goes with the prompt
-  // (import, cancel, replace or leaving the form).
-  useEffect(() => () => {
-    if (pickedRef.current) discardPickedFile(pickedRef.current.uri);
+  // (import, cancel, replace or leaving the form). A pick or an import
+  // still running when the form goes has no one left to go to, so it is dropped.
+  const left = useRef(false);
+  useEffect(() => {
+    left.current = false;
+    return () => {
+      left.current = true;
+      if (pickedRef.current) discardPickedFile(pickedRef.current.uri);
+    };
   }, []);
 
   if (!supported) return null;
@@ -58,6 +64,10 @@ export function CertificateField({ draft, onChange, disabled }: { draft: CertDra
     setError(null);
     const file = await pickFile();
     if (!file) return;
+    if (left.current) {
+      discardPickedFile(file.uri);
+      return;
+    }
     if (picked) discardPickedFile(picked.uri);
     setPicked(file);
     setPassphrase('');
@@ -79,6 +89,10 @@ export function CertificateField({ draft, onChange, disabled }: { draft: CertDra
     setError(null);
     try {
       const result = await stageClientCert(picked.uri, typed);
+      if (left.current) {
+        discardStagedCert(result.handle);
+        return;
+      }
       if (draft.staged) discardStagedCert(draft.staged.handle);
       discardPickedFile(picked.uri);
       setPicked(null);
