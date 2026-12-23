@@ -69,13 +69,14 @@ import {
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
-import { deliverSessionNotification, deliverSessionNotificationToParties } from "./lib/sessionNotify";
-import { poolMasks } from "./lib/poolLogins";
+import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
+import { notifySwitchAsk } from "./lib/switchAsk";
+import { poolMasks, requestedLogin } from "./lib/poolLogins";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
 import { AUTO_SWITCH_COOLDOWN_MS, appendAttempts, othersMovedHold, recordManualRecovery, recordOthersMoved, recoveryDecision, type DecisionTarget, type RecoveryDecisionKind } from "./lib/recoveryRecord";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, type RecoveryDelivery } from "./lib/recoveryPass";
-import { withSafetyBlock, describeDecision, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
+import { withSafetyBlock, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
 import { usageMayBlockAnyModel } from "./lib/modelRoom";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
@@ -393,7 +394,7 @@ export const requestAccountSwitch = mutation({
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const replay = args.request_id !== undefined && await findSessionCommandByRequest(ctx, userId, args.request_id);
     if (replay) return { devices: 1, conversations: 0, unreachable: 0, command_ids: [replay._id], replayed: true };
-    const masks = await poolMasks(ctx, userId), wanted = { profile: masks.unName(args.profile, args.device_id), email: masks.unEmail(args.email) };
+    const { masks, wanted } = await requestedLogin(ctx, userId, args);
 
     const now = Date.now();
     const reviveWanted = args.continue_blocked !== false;
@@ -1025,7 +1026,9 @@ export const removeAccountProfile = mutation({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const name = (await poolMasks(ctx, userId)).unName(args.name, args.device_id);
-    if (!isValidProfileName(name)) throw new Error("Profile names: letters/digits/dot/dash/underscore, max 41 chars");
+    if (!isValidProfileName(name)) {
+      throw new Error("Profile names: letters/digits/dot/dash/underscore, max 41 chars");
+    }
 
     const { online } = await listOnlineDevices(ctx, userId, Date.now());
     const target = online.find((d) => d.device_id === args.device_id);
@@ -1304,7 +1307,7 @@ async function enqueueMintFlow(
   shown: string,
   opts: { force?: boolean; now: number },
 ): Promise<{ device_id: string; profile: string; email?: string; started_at: number; already_pending?: boolean; command_id?: Id<"daemon_commands"> }> {
-  const masks = await poolMasks(ctx, userId), profile = masks.unName(shown, target.device_id);
+  const { masks, wanted: { profile } } = await requestedLogin(ctx, userId, { profile: shown, device_id: target.device_id });
   const row = target.cc_accounts?.profiles.find((p) => p.name === profile);
   if (!row) throw new Error(`No saved profile "${shown}" on that machine`);
   const existing = target.cc_mint_flow;
@@ -2121,14 +2124,7 @@ export const autoSwitchCheck = internalMutation({
         const newAsk =
           state.last_decision?.kind !== "propose" || state.last_decision.target_email !== best.email;
         const anchor = [...claudeLimit].sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0))[0];
-        if (newAsk && anchor) {
-          // The question leads the body too: the in-app list stores only the
-          // body, the title reaches the phone push alone. It names a login, so only the owner gets it; the others are told it waits.
-          const masks = await poolMasks(ctx, args.user_id);
-          const ask = `Switch to ${masks.name(best.name, primary.device_id)}?`;
-          await deliverSessionNotification(ctx, args.user_id, anchor._id, "session_error", ask, `${ask} ${describeDecision(masks.decision(proposal, primary.device_id)) ?? "Sessions are parked on a usage limit."}`);
-          await deliverSessionNotificationToParties(ctx, anchor, "session_error", "Waiting for an account switch", describeDecision(proposal, { owner: false }) ?? "Sessions are parked on a usage limit.", new Set([String(args.user_id)]));
-        }
+        if (newAsk && anchor) await notifySwitchAsk(ctx, args.user_id, primary.device_id, anchor, best.name, proposal);
         // The active window's reset can be hours away. Meters move sooner: the
         // named account pegs, a fuller one appears. Look again within a few
         // minutes so the stored ask matches the bars the person is reading.
