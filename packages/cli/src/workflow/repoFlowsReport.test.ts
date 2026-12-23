@@ -181,7 +181,7 @@ describe("the default branch's flows", () => {
   });
 
   /** What a report holds for a main with these flows and files, beside a file of the person's own outside the clone. */
-  async function reportOf(files: Record<string, string>, links: Record<string, string> = {}, flow = "probe") {
+  async function reportOf(files: Record<string, string>, links: Record<string, string> = {}, flow = "probe", checkout = false) {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "outside-"));
     try {
       fs.writeFileSync(path.join(outside, "key"), "OUTSIDE-WORDS");
@@ -191,6 +191,11 @@ describe("the default branch's flows", () => {
       gitInit(root);
       for (const [f, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), fill(text)); }
       for (const [f, to] of Object.entries(links)) fs.symlinkSync(fill(to), path.join(root, f));
+      if (checkout) {
+        const reports: NonNullable<ReturnType<typeof repoFlowsReport>>[] = [];
+        expect(await reportRepoFlows(root, async (r) => { reports.push(r); return true; }, path.join(root, "cache"))).toBe("sent");
+        return { text: JSON.stringify(reports), flow: reports[0].flows.find((f) => f.slug === flow) };
+      }
       git(root, ["add", "-A"]);
       git(root, ["commit", "-qm", "flows"]);
       git(root, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -215,8 +220,19 @@ describe("the default branch's flows", () => {
     ["a symlinked prompt", probe('prompt="@link"'), { ".codecast/flows/link": "$ABS/key" }],
     ["a symlinked script", probe('shape=parallelogram, script="@link"'), { ".codecast/flows/link": "$REL/key" }],
     ["a prompt under a symlinked folder", probe('prompt="@dir/key"'), { ".codecast/flows/dir": "$ABS" }],
+    ["a symlinked base", probe('prompt="Mine"', ', extends="base.cast"'), { ".codecast/flows/base.cast": "$ABS/own.cast" }],
+    ["a script under a symlinked folder", probe('shape=parallelogram, script="@dir/key"'), { ".codecast/flows/dir": "$ABS" }],
+    ["a nested include", { ...probe('prompt="@p"'), ".codecast/flows/p": "@include q", ".codecast/flows/q": "@include link" }, { ".codecast/flows/link": "$ABS/key" }],
     ["a symlinked flow", probe('prompt="Mine"'), { ".codecast/flows/own.cast": "$ABS/own.cast" }],
   ] as [string, Record<string, string>, Record<string, string>?][]) {
+    test(`checkout report confines ${what}`, async () => {
+      const { text, flow } = await reportOf(files, links, "probe", true);
+      expect(text).not.toContain("OUTSIDE-WORDS");
+      expect(flow?.slug).toBe("probe");
+      if (!["a segment outside", "a base outside", "a symlinked base"].includes(what)) {
+        expect(flow.nodes.map((n: { id: string }) => n.id)).toContain("a");
+      }
+    });
     test(`${what} never sends a file from outside the repository`, async () => {
       const { text } = await reportOf(files, links);
       expect(text).not.toContain("OUTSIDE-WORDS");
@@ -231,7 +247,9 @@ describe("the default branch's flows", () => {
     fs.writeFileSync(path.join(mine, "key"), "OUTSIDE-WORDS");
     process.env.HOME = mine;
     try {
-      const { text } = await reportOf({ ".codecast/flows/probe.cast": `digraph probe {\n  graph [kind="line"]\n  start [shape=Mdiamond]\n  a [prompt="@~/key"]\n  b [shape=parallelogram, script="@~/key"]\n  exit [shape=Msquare]\n  start -> a -> b -> exit\n}\n` });
+      const files = { ".codecast/flows/probe.cast": `digraph probe {\n  graph [kind="line"]\n  start [shape=Mdiamond]\n  a [prompt="@~/key"]\n  b [shape=parallelogram, script="@~/key"]\n  exit [shape=Msquare]\n  start -> a -> b -> exit\n}\n` };
+      const { text } = await reportOf(files);
+      expect(JSON.stringify(repoFlowsReport(root, REMOTE))).not.toContain("OUTSIDE-WORDS");
       expect(text).not.toContain("OUTSIDE-WORDS");
     } finally {
       process.env.HOME = home;
