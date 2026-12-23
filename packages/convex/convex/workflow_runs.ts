@@ -1275,8 +1275,8 @@ export const updateProgress = mutation({
     graph_hash: v.optional(v.string()),
     // LE14: each station's own hash in that graph (parser.graphNodeHashes).
     graph_nodes: v.optional(v.array(v.object({ id: v.string(), h: v.string() }))),
-    // The machine driving the run, sent when a runner takes it (runResume.ts).
-    runner_device: v.optional(v.string()),
+    // The machine driving the run (runResume.ts) and the session its change came from, sent when a runner takes it.
+    runner_device: v.optional(v.string()), subject_conversation_id: v.optional(v.string()),
     // What a call node cost (learning-loop.md LL1, LL10).
     cost_usd: v.optional(v.number()),
     // How many times the run has entered the node (its limit is the graph's max_visits).
@@ -1330,7 +1330,7 @@ export const updateProgress = mutation({
       // A runner's first report names the graph it loaded, so a restart a re-pin asked for has happened.
       ...(args.graph_hash ? { graph_hash: args.graph_hash, restart_runner_at: undefined, ...repin } : {}),
       ...(args.graph_nodes?.length ? { graph_nodes: args.graph_nodes } : {}),
-      ...(args.runner_device ? { runner_device: args.runner_device } : {}),
+      ...(args.runner_device ? { runner_device: args.runner_device } : {}), ...(args.subject_conversation_id ? { subject_conversation_id: ctx.db.normalizeId("conversations", args.subject_conversation_id) ?? undefined } : {}),
       ...(args.waiting_on_session !== undefined || args.run_status === "completed" || args.run_status === "failed"
         ? { waiting_on_session: args.run_status === "completed" || args.run_status === "failed" ? undefined : (args.waiting_on_session ?? undefined) }
         : {}),

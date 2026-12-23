@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import {
+  reviveStampsOf,
   placeInboxRows,
   placementDecisionsSig,
   pendingSendWakeSig,
@@ -54,7 +55,7 @@ export function useMinePlacement(enabled = true): PlacedInbox | null {
     // data; these signatures only gate the re-render. See store/wakeSig.ts.
     s => sessionsWakeSig(s.sessions),
     s => s.sessionsWithQueuedMessages,
-    s => s.blockedReviveRequestedAt,
+    s => reviveStampsOf(s),
     s => pendingSendWakeSig(s.pendingMessages),
     s => s.currentUser?._id,
     s => resolveShowOld(s.clientState.ui),
@@ -71,6 +72,6 @@ export function useMinePlacement(enabled = true): PlacedInbox | null {
   return useMemo(
     () => (enabled ? placeInboxRows(s, { scope: "mine", now: coarseNow }) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [enabled, sessionsWakeSig(s.sessions), meId, s.sessionsWithQueuedMessages, s.blockedReviveRequestedAt, pendingSendWakeSig(s.pendingMessages), resolveShowOld(s.clientState.ui), placementDecisionsSig(s.sessionDecisions), s.questionResolutions, coarseNow],
+    [enabled, sessionsWakeSig(s.sessions), meId, s.sessionsWithQueuedMessages, reviveStampsOf(s), pendingSendWakeSig(s.pendingMessages), resolveShowOld(s.clientState.ui), placementDecisionsSig(s.sessionDecisions), s.questionResolutions, coarseNow],
   );
 }

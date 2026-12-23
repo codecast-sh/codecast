@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Exec } from "../lineMerge.js";
 import { generatorsFor, type Generator } from "./generatedFiles";
+import { carryCommits } from "./landBatch";
 
 const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 const tail = (text: string) => lines(text).slice(-5).join(" | ");
@@ -17,6 +18,8 @@ export function rebaseOnto(exec: Exec, at: string, repo: string, onto: string, g
   if (git("merge-base", "--is-ancestor", onto, "HEAD").status !== 0) {
     const blocked = clearUntrackedBlockers(exec, at, repo, onto);
     if (blocked) return { reason: blocked };
+    const same = rebasedSame(exec, at, onto);
+    if (same && git("checkout", "-q", "--detach", same).status === 0) return { sha: same, taken: [] };
     for (let step = git("rebase", "-q", onto), stops = 0; step.status !== 0; stops++) {
       const conflicted = lines(git("diff", "--name-only", "--diff-filter=U").stdout);
       // A stop that comes back however often it is resolved is no rebase going forward.
@@ -39,6 +42,18 @@ export function rebaseOnto(exec: Exec, at: string, repo: string, onto: string, g
     }
   }
   return { sha: git("rev-parse", "HEAD").stdout.trim(), taken: [...taken] };
+}
+
+/** HEAD's own commits on `onto` as commits that come out the same each time (carryCommits), where `git rebase` dates them
+ *  anew: a turn at the lease that comes back to the same `onto`, or to the stack a batch had it in, meets the commit CI
+ *  already judged (ct-117060). Null leaves it to git: a merge among them, a conflict, or a commit `onto` holds already,
+ *  which a rebase drops. */
+function rebasedSame(exec: Exec, at: string, onto: string): string | null {
+  const revs = (...a: string[]) => lines(exec("git", ["rev-list", "--reverse", "--topo-order", ...a], at).stdout);
+  const own = revs(`${onto}..HEAD`);
+  if (!own.length || revs("--no-merges", "--cherry-pick", "--right-only", `${onto}...HEAD`).length !== own.length) return null;
+  const carried = carryCommits(exec, at, onto, own);
+  return "tip" in carried && !carried.emptied ? carried.tip : null;
 }
 
 /** An untracked file where `onto` tracks the same path stops a rebase ("untracked working tree files would be

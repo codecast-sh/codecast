@@ -70,9 +70,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["accountSwitch.ts:completeLoginFlow", account(2)],
   ["accountSwitch.ts:enqueueMintFlow", account(4)],
   ["accountSwitch.ts:listAccountProfiles", account(2)], // each read through the viewer's PoolMasks: a pooled copy whose sharer hides the login reads as their name,
-  ["accountSwitch.ts:recordManualRecovery", account(3)],
-  ["accountSwitch.ts:recoveryDecision", account(4)],
-  ["accountSwitch.ts:removeAccountProfile", account(3)],
+      ["accountSwitch.ts:removeAccountProfile", account(3)],
   ["accountSwitch.ts:reportMintFlow", account(2)],
   ["accountSwitch.ts:requestAccountSwitch", account(10)], // the target the person sent, resolved back from a pooled copy's label to the real login,
   ["accountSwitch.ts:requestLoginFlow", account(4)], // the answer names a pooled copy by its sharer when they hide the login, the daemon is sent the real one,
@@ -231,6 +229,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["issueSync.ts:providerAssignee", other(2, "returns the assignee's address and alternate addresses, which the push sends to the connected tracker only to find the person there")],
   ["issueSync.ts:resolveProviderUser", tracker(3)],
   ["issueSync.ts:taskPushContext", other(1, "a teammate's addresses go to the connected tracker only to find the person there")],
+  ["lib/recoveryRecord.ts:recordManualRecovery", account(3)],
+  ["lib/recoveryRecord.ts:recoveryDecision", account(4)], // the switch notice names the logins to the device's owner only
   ["lib/actor.ts:displayName", name(1)],
   ["lib/anchorBootstrap.ts:roleBootstrapOf", name(1)],
   ["lib/changeApprovalCards.ts:nameOfUser", name(1)],
@@ -278,6 +278,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/poolLogins.ts:requestedLogin", account(1)], // the login a request names, resolved back from the label the person was shown
   ["lib/switchAsk.ts:notifySwitchAsk", account(2)], // the notice names the login to the person whose accounts they are only
   ["lib/recoveryPass.ts:recoveryTurns", account(3)], // kept on the owner's own recovery_passes row, which no query returns
+  ["lib/recoveryRecord.ts:recordManualRecovery", account(3)],
+  ["lib/recoveryRecord.ts:recoveryDecision", next(4, "the login addresses of the person's own device, which autoSwitchCheck puts in a notice to every owner of the session (describeDecision)")],
   ["lib/replayIndex.ts:replayIndexFields", tracked(1)],
   ["lib/replayReads.ts:browseCore", tracked(5)],
   ["lib/replayReads.ts:searchCore", tracked(1)],

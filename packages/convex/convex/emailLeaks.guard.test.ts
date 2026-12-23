@@ -501,7 +501,7 @@ test("what reached another person, another person's machine or a connected produ
     "issueSync.ts:taskPushContext",
     "issueSync.ts:newTaskPushContext",
     "http.ts:(top level)", // /cli/search and /cli/feed answer with what the namer gives the caller
-    "accountSwitch.ts:recoveryDecision", // the switch notice names the logins to the device's owner only
+    "lib/recoveryRecord.ts:recoveryDecision", // the switch notice names the logins to the device's owner only
     "lineTrial.ts:trialQuota", // the trial's login goes to the person who turned the trial on only
     "conversations.ts:searchForCLI", // the rows /cli/search answers with carry no owner_email or author_email
     "conversations.ts:feedForCLI",

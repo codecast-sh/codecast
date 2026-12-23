@@ -16,6 +16,7 @@ import {
   SessionData, SwipeableSessionItem, InboxRowEnvProvider, sessionTitle, SharedBlockerCard,
 } from '@/components/SessionItem';
 import {
+  reviveStampsOf,
   useInboxStore, type InboxSession, type BucketItem,
   chipMatchesSession, chipFilterOpts, chipFilterSection, chipFilterSections, resolveInboxViewMode, subagentKeepOf, flatViewSessions, convBucketMap,
   groupSessionsForLabelView, sortLabels,
@@ -418,7 +419,7 @@ export function InboxView({ panel = false, currentId, onOpenSession, onExit, onO
   // The trigger bars under each card, as the ⋯ menu sets them (lib/cardBars).
   const cardBars = useInboxStore((s) => resolveCardBars(s.clientState?.ui as never));
   // Read here once for every row (components/SessionItem InboxRowEnv).
-  const reviveByConv = useInboxStore((s) => s.blockedReviveRequestedAt);
+  const reviveByConv = useInboxStore((s) => reviveStampsOf(s));
 
   const openRole = useCallback((roleShortId: string) => router.push(`/org/${roleShortId}`), [router]);
 

@@ -8,6 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createGitCapabilityStore } from "./gitCapability";
 import { keepReason, lockHolds, probeWorktree, releaseSessionMadeWorktrees, releaseSessionWorktree, releaseTree, runTreesInUseVia, type WorktreeProbe } from "./worktreeGc";
+import { sweepLockPath, sweepTrashDetached, TRASH_PREFIX, worktreeRoots, WORKTREES_DIR } from "./workspace/trash";
 import { acquireWorkspace } from "./workspace/lifecycle";
 import { readState, recordWorkspaceSession } from "./workspace/contract";
 
@@ -563,6 +564,27 @@ describe("releaseTree", () => {
     }
     expect(fs.readFileSync(path.join(wt, "a.txt"), "utf-8")).toBe("a\n");
     expect(sh(wt, "git", ["status", "--porcelain"])).toBe("");
+  }, 30_000);
+
+  test("an agent's tree released while another delete runs is found by a later sweep", async () => {
+    const { repo } = makeRepo();
+    fs.mkdirSync(path.join(repo, WORKTREES_DIR), { recursive: true });
+    const wt = path.join(repo, ".claude", "worktrees", "agent-abc");
+    sh(repo, "git", ["worktree", "add", "-q", "-b", "agent-abc", wt]);
+    const lock = sweepLockPath(repo)!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }));
+    try {
+      await releaseTree(repo, wt);
+    } finally {
+      fs.rmSync(lock);
+    }
+    expect(fs.readdirSync(path.dirname(wt))).toEqual([]);
+    const [name] = fs.readdirSync(path.join(repo, WORKTREES_DIR)).filter((n) => n.startsWith(TRASH_PREFIX));
+    const longAgo = new Date(Date.now() - 3 * 60 * 60_000);
+    fs.utimesSync(path.join(repo, WORKTREES_DIR, name), longAgo, longAgo);
+    const removed: string[][] = [];
+    expect(sweepTrashDetached(await worktreeRoots(repo), (_f, args) => { removed.push(args); })).toHaveLength(1);
+    expect(removed).toHaveLength(1);
   }, 30_000);
 
   test("lockHolds reads the pid out of a lock reason", () => {

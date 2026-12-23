@@ -1,7 +1,7 @@
 import { useHeldMemo } from '@/hooks/useHeldMemo';
 import {
   useInboxStore, placeInboxRows, sessionsWakeSig, pendingSendWakeSig, resolveShowOld,
-  teamInboxIdsOf,
+  teamInboxIdsOf, reviveStampsOf,
 } from '@codecast/web/store/inboxStore';
 import { INBOX_CLOCK_MS, useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 
@@ -33,11 +33,13 @@ export function useInboxPlacement(held = false) {
   const teamInboxIds = useInboxStore(teamInboxIdsOf);
   const meId = useInboxStore((s) => s.currentUser?._id?.toString?.() ?? null);
   const livenessHeldAt = useInboxStore((s) => s.livenessHeldAt);
+  // Continue stamps and the machines' restart queues: either moves a blocked row.
+  const reviveStamps = useInboxStore((s) => reviveStampsOf(s));
   const placed = useHeldMemo(
     held,
     () => placeInboxRows(useInboxStore.getState(), { focusedId: currentSessionId, now: coarseNow }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sessionsSig/pendingSendSig stand in for the churny refs; coarseNow drives the deadline signature
-    [sessionsSig, pendingSendSig, inboxScope, meId, teamInboxIds, showOld, currentSessionId, pendingSessionCreates, sessionsWithQueuedMessages, coarseNow, livenessHeldAt],
+    [sessionsSig, pendingSendSig, inboxScope, meId, teamInboxIds, showOld, currentSessionId, pendingSessionCreates, sessionsWithQueuedMessages, coarseNow, livenessHeldAt, reviveStamps],
   );
   return { placed, sessionsSig, pendingSendSig, coarseNow, currentSessionId, sessionsWithQueuedMessages };
 }
