@@ -1,7 +1,7 @@
 import { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation } from "./access";
 import { identityFieldsOf } from "./sessionIdentityFields";
-import { namerFor } from "./personNaming";
+import { namedFromAccounts } from "./storedAuthors";
 
 // A comment posted from inside a session carries a conversation_id back-link;
 // the web renders the session's title as the comment author (an agent's
@@ -83,11 +83,9 @@ export async function taskCommentsWithSessionInfo(
     .withIndex("by_task_id", (q: any) => q.eq("task_id", taskId))
     .collect();
   const withInfo = await attachCommentSessionInfo(ctx, comments, userId, cache);
-  // A person who has shown no name is stored under the neutral word (never a part of their address): their teammate reads
-  // them from their account, the way every other surface names a person for this reader.
-  return Promise.all(withInfo.map(async (c) => c.author === UNNAMED_AUTHOR && c.author_user_id
-    ? { ...c, author: await namerFor(ctx, userId).name(await ctx.db.get(c.author_user_id)) }
-    : c));
+  // A comment is read under its author's account, as this reader may know them (lib/storedAuthors): a person who has shown no
+  // name is stored under the neutral word and one who hides their address may have written under it before.
+  return namedFromAccounts(ctx, userId, withInfo, UNNAMED_AUTHOR);
 }
 
 /** What a task comment is stored under when its author has shown no name. */

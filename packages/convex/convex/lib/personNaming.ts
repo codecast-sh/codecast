@@ -115,10 +115,13 @@ export function personNameFor(person: PersonRow, viewer: EmailViewer): string {
 }
 
 /** Whether a text holds an address: it has the shape of one (a full-width @ folded), or it is one of this person's own spaced out. */
-const holdsAddress = (person: PersonRow, text: string): boolean => {
-  const folded = foldedText(text);
-  const closed = folded.replace(/\s+/g, "");
-  return ADDRESS.test(folded) || [person?.email, ...(person?.alternate_emails ?? [])].some((a) => !!a?.trim() && closed.includes(a.trim().toLowerCase()));
+const holdsAddress = (person: PersonRow, text: string): boolean => ADDRESS.test(foldedText(text)) || holdsAddressOf(person, text);
+
+/** Whether a text holds one of this person's own addresses (the primary or an alternate, spaced out or not): unlike
+ *  `spellsAddress`, true of nobody else's. */
+export const holdsAddressOf = (person: PersonRow, text: string): boolean => {
+  const closed = foldedText(text).replace(/\s+/g, "");
+  return [person?.email, ...(person?.alternate_emails ?? [])].some((a) => !!a?.trim() && closed.includes(a.trim().toLowerCase()));
 };
 
 /** The name somebody outside the team sees for a person, or null when they have shown none: a name they chose, then

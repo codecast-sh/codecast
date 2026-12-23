@@ -11,6 +11,7 @@ import { makeFunctionReference } from "convex/server";
 import { api } from "./_generated/api";
 import schema from "./schema";
 import { hideWorld, MIA } from "./hideEmail.testkit";
+import { seedOldText } from "./hideEmail.oldText.testkit";
 import { allModules } from "./testModules.testkit";
 
 /** The marker: the address in full and the part before the @, in any case. */
@@ -116,6 +117,9 @@ export async function sweepWorld(opts: { hide?: boolean; coOwner?: boolean; viaS
     }
   }
   owner = w.mia;
+  // Text written before she hid her address: a task comment, a project update (and a comment on it) and the lines of a plan,
+  // each under her full address, the part before the @ and a name she chose (hideEmail.oldText.testkit).
+  await seedOldText(w, ids);
   // A pooled copy of her account on the teammate's machine, under the profile name a machine derives from her login,
   // with the decision and the session that name it, and her own machine holding the account as `mia.cole`.
   await w.t.run(async (ctx: any) => {

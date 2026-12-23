@@ -13,6 +13,8 @@ import { artifactUrl } from "./lib/artifactRules";
 import { sessionCardFor } from "./lib/sessionCard";
 import { teamVisibleConvTeam } from "./privacy";
 import { workspaceKey, type WorkspaceKey } from "./lib/accessKeys";
+import { namedFromAccounts } from "./lib/storedAuthors";
+import { UNNAMED_AUTHOR } from "./lib/commentSessionInfo";
 
 /** A refusal the agent should read (bad id, unknown workspace), not a crash. */
 export class ToolInputError extends Error {}
@@ -162,7 +164,7 @@ async function readTask(ctx: Ctx, userId: Id<"users">, args: any) {
     description: task.description ?? "",
     plan: plan && (await canAccessPlan(ctx, userId, plan)) ? { id: plan.short_id, title: plan.title } : null,
     created_at: iso(task.created_at),
-    comments: comments.reverse().map((c: any) => ({ author: c.author, type: c.comment_type, text: c.text, at: iso(c.created_at) })),
+    comments: (await namedFromAccounts(ctx, userId, comments as any[], UNNAMED_AUTHOR)).reverse().map((c: any) => ({ author: c.author, type: c.comment_type, text: c.text, at: iso(c.created_at) })),
   };
 }
 

@@ -50,6 +50,7 @@ import { filePlanUnderProject, sessionDefaultProject } from "./lib/planFiling";
 import { messagingPolicyValidator } from "./lib/messagingPolicyValidator";
 import { publicPersonLabel } from "./lib/personLabel";
 import { withPublicEntryAuthors } from "./lib/commentAuthors";
+import { namedPlanLines } from "./lib/storedAuthors";
 export { canAccessPlan };
 
 async function canReadPlanTask(ctx: any, userId: Id<"users">, plan: any, task: any) {
@@ -963,7 +964,7 @@ export const get = query({
     }
 
     // Merge legacy arrays + new entries into unified comments timeline
-    const comments = mergePlanEntries(plan);
+    const comments = await namedPlanLines(ctx, auth.userId, plan, mergePlanEntries(plan));
 
     // The blockers and parents the plan's tasks name outside it, so the CLI's
     // planReadiness resolves them instead of holding them unknown (TG1).
@@ -973,7 +974,8 @@ export const get = query({
       searched: outside.searched,
     };
 
-    return { ...plan, tasks, doc_content, doc_revision, comments, graph_outside };
+    // The log lines, as `comments` above, name their authors for this reader.
+    return { ...plan, entries: plan.entries ? await namedPlanLines(ctx, auth.userId, plan, plan.entries) : plan.entries, tasks, doc_content, doc_revision, comments, graph_outside };
   },
 });
 
@@ -1193,7 +1195,7 @@ export const snippet = query({
       goal: plan.goal,
       doc_content: docContent,
       acceptance_criteria: plan.acceptance_criteria,
-      comments: mergePlanEntries(plan),
+      comments: await namedPlanLines(ctx, auth.userId, plan, mergePlanEntries(plan)),
     });
     if (record) lines.push(record);
 
@@ -1459,10 +1461,11 @@ export const webGet = query({
     }
 
     const author = await ctx.db.get(plan.user_id);
-    const comments = mergePlanEntries(plan);
+    const comments = await namedPlanLines(ctx, userId, plan, mergePlanEntries(plan));
 
     return {
       ...plan,
+      entries: plan.entries ? await namedPlanLines(ctx, userId, plan, plan.entries) : plan.entries,
       tasks,
       sessions,
       doc_content,
@@ -1626,7 +1629,7 @@ export const webGetByIds = query({
       if (!id) continue;
       const plan = await ctx.db.get(id);
       if (!plan || !(await canAccessPlan(ctx, userId, plan))) continue;
-      result.push(plan);
+      result.push(plan.entries ? { ...plan, entries: await namedPlanLines(ctx, userId, plan, plan.entries) } : plan);
     }
     return enrichPlansWithLiveness(ctx, userId, result);
   },
@@ -1808,7 +1811,7 @@ export const webPlanContext = query({
       status: plan.status,
       tasks,
       progress: { total: tasks.filter(t => t.status !== "dropped").length, done, in_progress: inProgress },
-      recent_log: mergePlanEntries(plan).filter(e => e.type === "progress").slice(-3),
+      recent_log: await namedPlanLines(ctx, userId, plan, mergePlanEntries(plan).filter(e => e.type === "progress").slice(-3)),
     };
   },
 });
@@ -1918,7 +1921,8 @@ export const getShared = query({
       if (doc && isSameWorkspace(doc, workspaceForResource(plan))) doc_content = doc.content;
     }
 
-    const comments = mergePlanEntries(plan);
+    // Nobody is proved here: a line whose author spells an address of someone who hides it reads as the neutral name.
+    const comments = await namedPlanLines(ctx, null, plan, mergePlanEntries(plan));
 
     return {
       _id: plan._id,

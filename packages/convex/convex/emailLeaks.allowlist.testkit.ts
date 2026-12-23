@@ -219,7 +219,6 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/recoveryRecord.ts:recordManualRecovery", account(3)],
   ["lib/recoveryRecord.ts:recoveryDecision", account(4)], // the switch notice names the logins to the device's owner only
   ["lib/conversationBasics.ts:attachSenderIdentities", named(1)],
-  ["lib/commentSessionInfo.ts:taskCommentsWithSessionInfo", named(1)],
   ["lib/conversationVisibility.ts:patchConversationVisibility", row(1, "picks the visibility fields of a conversation row")],
   ["lib/decisionAudience.ts:resolveAskedPeople", match(3)],
   ["lib/emailProof.ts:confirmEmailCode", self(1)],

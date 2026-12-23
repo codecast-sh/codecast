@@ -7,6 +7,8 @@ import { verifyApiToken } from "./apiTokens";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { canAccessProject, canAccessTask, canAccessPlan, canAccessDoc, requireAccessibleProject, makePermanent } from "./lib/access";
 import { nextShortId } from "./counters";
+import { namedFromAccounts, namedPlanLines } from "./lib/storedAuthors";
+import { UNNAMED_AUTHOR } from "./lib/commentSessionInfo";
 
 // Project updates: posts on a project's Updates tab (human status posts and
 // agent digests) plus their comment threads, and the project timeline — one
@@ -100,19 +102,22 @@ async function insertComment(
 // on a project with years of digests behind it.
 const MAX_UPDATES_READ = 200;
 
-async function updatesWithComments(ctx: any, projectId: Id<"projects">) {
+export async function updatesWithComments(ctx: any, projectId: Id<"projects">, readerId: unknown) {
   const updates = await ctx.db
     .query("project_updates")
     .withIndex("by_project_created", (q: any) => q.eq("project_id", projectId))
     .order("desc")
     .take(MAX_UPDATES_READ);
+  // Each post and comment names its author as this reader may know them (lib/storedAuthors): one that was written before the
+  // author hid their address read it back.
+  const named = await namedFromAccounts(ctx, readerId, updates as any[]);
   return Promise.all(
-    updates.map(async (u: any) => ({
+    named.map(async (u: any) => ({
       ...u,
-      comments: await ctx.db
+      comments: await namedFromAccounts(ctx, readerId, await ctx.db
         .query("project_update_comments")
         .withIndex("by_update_created", (q: any) => q.eq("update_id", u._id))
-        .collect(),
+        .collect()),
     })),
   );
 }
@@ -210,7 +215,7 @@ export async function buildProjectTimeline(
     )
     .order("desc")
     .take(TIMELINE_MAX_UPDATES);
-  for (const u of updates) {
+  for (const u of await namedFromAccounts(ctx, userId, updates as any[])) {
     push({
       ts: u.created_at,
       type: "update_posted",
@@ -225,13 +230,13 @@ export async function buildProjectTimeline(
       },
     });
   }
-  const updateComments = await ctx.db
+  const updateComments = await namedFromAccounts(ctx, userId, await ctx.db
     .query("project_update_comments")
     .withIndex("by_project_created", (q: any) =>
       q.eq("project_id", project._id).gte("created_at", since),
     )
     .order("desc")
-    .take(TIMELINE_MAX_UPDATE_COMMENTS);
+    .take(TIMELINE_MAX_UPDATE_COMMENTS));
   const updateById = new Map<string, any>(updates.map((u: any) => [String(u._id), u]));
   for (const c of updateComments) {
     const u = updateById.get(String(c.update_id));
@@ -295,11 +300,11 @@ export async function buildProjectTimeline(
         new_value: h.new_value,
       });
     }
-    const comments = await ctx.db
+    const comments = await namedFromAccounts(ctx, userId, await ctx.db
       .query("task_comments")
       .withIndex("by_task_created", (q: any) => q.eq("task_id", t._id))
       .order("desc")
-      .take(TIMELINE_PER_TASK_ROWS);
+      .take(TIMELINE_PER_TASK_ROWS), UNNAMED_AUTHOR);
     for (const c of comments) {
       push({
         ts: c.created_at,
@@ -340,7 +345,7 @@ export async function buildProjectTimeline(
       actor: await userName(ctx, userId, names, p.user_id),
       plan: planRef,
     });
-    for (const e of p.entries ?? []) {
+    for (const e of await namedPlanLines(ctx, userId, p, p.entries ?? [])) {
       push({
         ts: e.timestamp,
         type: "plan_entry",
@@ -381,7 +386,7 @@ export const webList = query({
     if (!userId) return null;
     const project = await ctx.db.get(args.project_id);
     if (!project || !(await canAccessProject(ctx, userId, project))) return null;
-    return updatesWithComments(ctx, args.project_id);
+    return updatesWithComments(ctx, args.project_id, userId);
   },
 });
 
@@ -564,7 +569,7 @@ export const listUpdates = query({
     if (!auth) throw new Error("Unauthorized");
     const project = await ctx.db.get(args.id);
     if (!project || !(await canAccessProject(ctx, auth.userId, project))) return null;
-    return updatesWithComments(ctx, args.id);
+    return updatesWithComments(ctx, args.id, auth.userId);
   },
 });
 
