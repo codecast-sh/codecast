@@ -97,6 +97,12 @@ describe("paragraphs and runs", () => {
     expect(paras(d.slides[0].shapes[0]).map((p) => p.bu?.t)).toEqual(["1.", "a)", "b)", "2.", undefined, "I.", "II."]);
   });
 
+  test("a bullet follows the color of the first run unless it names its own", async () => {
+    const white = '<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>';
+    const d = await read(bodyOf(para(run("Light", white)), para(run("Plain")), para(run("Own", white), '<a:pPr><a:buClr><a:srgbClr val="FF0000"/></a:buClr><a:buChar char="&#8226;"/></a:pPr>')));
+    expect(paras(d.slides[0].shapes[0]).map((p) => p.bu?.c)).toEqual(["#ffffff", undefined, "#ff0000"]);
+  });
+
   test("an empty paragraph has no bullet and keeps its height", async () => {
     const d = await read(bodyOf(para(run("one")), '<a:p><a:endParaRPr sz="1000"/></a:p>', para(run("two"))));
     const p = paras(d.slides[0].shapes[0]);
