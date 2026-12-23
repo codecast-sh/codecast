@@ -617,7 +617,9 @@ test("the header's Add opens the call's one list: teammates, roles and agents, l
   expect(add.textContent?.trim()).toBe("Add");
   await act(() => add.click());
   expect(pick.kinds).toEqual(["person", "role", "session", "doc"]);
-  expect(pick.exclude).toEqual(["u-in", "u-ringing", "conv_other"]);
+  // Someone still ringing stays on the list, which marks them (ct-117638).
+  expect(pick.exclude).toEqual(["u-in", "conv_other"]);
+  expect(pick.roomKey).toBe(ROOM);
   // A teammate is rung into this room; nothing is routed for them.
   pick.onPick({ kind: "person", id: "u-ann", label: "Ann" }, { query: "" });
   expect(rung).toEqual([[ROOM, ["u-ann"]]]);
