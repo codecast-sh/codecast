@@ -24,7 +24,8 @@ const action = mock(async (_: unknown, args: { grant?: string }) =>
 mock.module('react-native', () => ({ AppState, TouchableOpacity: 'Button', View: 'View' }));
 mock.module('@react-navigation/native', () => ({ useIsFocused: () => true }));
 mock.module('@codecast/web/hooks/useSyncSecrets', () => ({ useHeldSecrets: () => [row], useSecretsLoaded: () => true }));
-mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: mock() }));
+const askSecretAccess = async () => { throw new Error('Uncaught Error: Managers unavailable'); };
+mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: (select: (store: unknown) => unknown) => select({ askSecretAccess }) }));
 mock.module('@/constants/Theme', () => ({ useTheme: () => ({}) }));
 mock.module('@/lib/convex', () => ({ convex: { action } }));
 mock.module('@/lib/presence', () => ({ confirmPresence: confirm }));
@@ -64,6 +65,25 @@ test('the server can require a passkey handoff and backgrounding masks the resul
     act(() => change('background'));
     expect(rendered()).not.toContain('Hide 2FA code');
   } finally {
+    act(() => tree.unmount());
+  }
+});
+
+test('a failed passkey or access request shows the specific refusal', async () => {
+  let tree!: import('react-test-renderer').ReactTestRenderer;
+  const render = () => <VaultFence code="sec-22" />;
+  await act(async () => { tree = create(render()); });
+  try {
+    confirm.mockRejectedValueOnce(new Error('Uncaught Error: Passkey expired'));
+    await act(async () => { tree.root.findByProps({ accessibilityLabel: 'Reveal Password' }).props.onPress(); });
+    expect(JSON.stringify(tree.toJSON())).toContain('Passkey expired');
+    row.status = 'locked';
+    act(() => tree.update(render()));
+    act(() => tree.root.findByType('Input' as never).props.onChangeText('Testing'));
+    await act(async () => { await tree.root.findByType('Button' as never).props.onPress(); });
+    expect(JSON.stringify(tree.toJSON())).toContain('Managers unavailable');
+  } finally {
+    row.status = 'ready';
     act(() => tree.unmount());
   }
 });
