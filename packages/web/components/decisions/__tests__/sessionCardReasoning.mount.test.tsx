@@ -388,8 +388,9 @@ test("on a run gate, there is no own-words box and nothing asks the session", as
   unmount();
 });
 
-// Off a run, Return sends the typed words as the answer and the card moves on.
-test("on an ordinary decision, Return answers with the typed words", async () => {
+// Off a run, Return sends the typed words as the answer and opens the session
+// (instead of stepping to the next decision in the queue).
+test("on an ordinary decision, Return answers with the typed words and opens the session", async () => {
   const { useInboxStore } = await import("../../../store/inboxStore");
   useInboxStore.getState().syncTable("sessionDecisions", [{
     _id: "d6", short_id: "sd-6", conversation_id: "c1", status: "pending", blocking: true, created_at: Date.now() - 60_000,
@@ -398,6 +399,9 @@ test("on an ordinary decision, Return answers with the typed words", async () =>
   const calls: string[] = [];
   const real = useInboxStore.getState();
   useInboxStore.setState({
+    sessions: { ...real.sessions, c1: { _id: "c1", title: "Shim", inbox_stashed_at: 1_000 } as any },
+    currentSessionId: null,
+    pendingNavigateId: null,
     answerDecision: (async (_id: string, input: any) => { calls.push(`answer:${input.text}`); }) as any,
   });
   const card = { ...item(true), key: "decide:d6", decisionId: "d6", question: "Which shim?" };
@@ -415,8 +419,11 @@ test("on an ordinary decision, Return answers with the typed words", async () =>
   };
   await typeAndPress("go with Swift, revisit after the spike");
   expect(calls).toEqual(["answer:go with Swift, revisit after the spike"]);
-  expect(done).toEqual(["done"]);
-  useInboxStore.setState({ answerDecision: real.answerDecision });
+  expect(done).toEqual([]);
+  const after = useInboxStore.getState();
+  expect(after.currentSessionId).toBe("c1");
+  expect(after.sessions.c1.inbox_stashed_at).toBeNull();
+  useInboxStore.setState({ answerDecision: real.answerDecision, sessions: real.sessions, currentSessionId: real.currentSessionId, pendingNavigateId: real.pendingNavigateId });
   useInboxStore.getState().clearDraft("decision:d6");
   unmount();
 });

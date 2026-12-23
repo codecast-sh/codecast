@@ -4681,6 +4681,11 @@ export function placeInboxRows(
     } else if (bucket === "new" && deps.pendingSendIds.has(s._id)) {
       bucket = "working";
       work_state = "working";
+    } else if (bucket === "hidden" && deps.pendingSendIds.has(s._id)) {
+      // A person just sent into a standing role's thread: it leaves hidden for
+      // working until the server's last_turn_origin = "person" echo lands.
+      bucket = "working";
+      work_state = "working";
     }
     return { bucket, work_state, below_fold: belowFold.has(s._id) };
   };

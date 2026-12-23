@@ -1,9 +1,10 @@
 import { useCallback } from "react";
 import { useConvex, type ConvexReactClient } from "convex/react";
 import { api } from "@codecast/convex/convex/_generated/api";
-import { useInboxStore, isConvexId, isSessionHidden } from "../store/inboxStore";
+import { useInboxStore, isConvexId } from "../store/inboxStore";
 import { findDecisionAnchorMessage } from "../lib/decisionQueue";
 import { useOpenSession } from "./useOpenSession";
+import { putSessionInInbox } from "../lib/putSessionInInbox";
 import { requestThreadView } from "../lib/decisionOpenRegistry";
 
 /** Where a decision was asked: the `cast decide` call's message, found in the
@@ -52,11 +53,9 @@ export function useJumpToDecisionAsk(
     // shown as a peek that is gone once the viewer moves on. A flow station
     // finishes killed, and a killed row is off the list even while open.
     // A nested asker (a flow station) is adopted: it stands alone in the inbox
-    // from now on instead of riding a run log nobody lists.
-    const store = useInboxStore.getState();
-    const row = store.sessions[conversationId];
-    if (row && (isSessionHidden(row) || row.inbox_killed_at)) store.restoreSession(conversationId);
-    if (row) store.adoptSession(conversationId);
+    // from now on instead of riding a run log nobody lists. Under the owners
+    // model, a non-standing session not yet in the viewer's inbox adds them.
+    putSessionInInbox(conversationId);
     // The person asked for the conversation: its decision card folds so the thread shows.
     requestThreadView(conversationId);
     openSession(conversationId);

@@ -100,4 +100,26 @@ describe("useJumpToDecisionAsk", () => {
     expect(st.sessions[CONV].inbox_adopted_at).toBeGreaterThan(0);
     await act(async () => root.unmount());
   });
+
+  it("under the owners model, puts a non-owned non-standing session into the viewer's inbox without touching standing roles", async () => {
+    const { putSessionInInbox } = await import("../../lib/putSessionInInbox");
+    const ME = "u".repeat(32);
+    const ROLE_HAND = "h".repeat(32);
+    const SEAT = "s".repeat(32);
+    const ownersCalls: Array<[string, any]> = [];
+    const realApply = useInboxStore.getState().applySessionOwners;
+    useInboxStore.setState({
+      currentUser: { _id: ME, name: "Me" },
+      sessions: {
+        [ROLE_HAND]: { _id: ROLE_HAND, title: "Worker", owners_model: true, owned_by_me: false, org_role_id: "r1" },
+        [SEAT]: { _id: SEAT, title: "CEO", owners_model: true, owned_by_me: false, standing_role_id: "r_ceo", is_anchor: true },
+      },
+      applySessionOwners: ((id: string, change: any) => { ownersCalls.push([id, change]); }) as any,
+    } as any);
+
+    putSessionInInbox(ROLE_HAND);
+    putSessionInInbox(SEAT);
+    expect(ownersCalls).toEqual([[ROLE_HAND, { add: [ME] }]]);
+    useInboxStore.setState({ applySessionOwners: realApply } as any);
+  });
 });

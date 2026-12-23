@@ -14,7 +14,7 @@ import { queueTier, messagesSinceAsk, optionPageSlugs, findDecisionAnchorMessage
 import { isOnThreadRoute } from "../lib/openSessionAtMessage";
 import { decisionHref, ladderRecommendation, ladderRecommenders } from "../lib/decisionLinks";
 import { DecisionAnswerControls } from "./decisions/DecisionAnswerControls";
-import { heldForWords, reviseAnswer, takesReviseNote } from "../lib/decisionAnswer";
+import { heldForWords, isOwnWordsTalk, reviseAnswer, takesReviseNote } from "../lib/decisionAnswer";
 import { RunFallbackLine } from "./decisions/RunFallbackLine";
 import { DecisionSourceLines } from "./decisions/DecisionSource";
 import { DecisionPlace } from "./decisions/DecisionPlace";
@@ -29,7 +29,7 @@ import { DecisionBody, DecisionFacts, DecisionLadder, hasDecisionBody } from "./
 import { GateRunChip } from "./decisions/DecisionCompactCard";
 import { useSyncDecisionDetail, useDecisionDetail } from "../hooks/useSyncDecisionDetail";
 import { useJumpToDecisionAsk } from "../hooks/useJumpToDecisionAsk";
-import { useOpenSession } from "../hooks/useOpenSession";
+import { useOpenSessionAfterTalk } from "../hooks/useOpenSessionAfterTalk";
 import { formatTimeAgo } from "../lib/messageNavigator";
 import { useCoarseNow } from "../hooks/useCoarseNow";
 import { MarkdownRenderer } from "./tools/MarkdownRenderer";
@@ -132,7 +132,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     answer: answerItem, gated, answerFreeText: answerItemFreeText, dismiss: dismissItem,
   } = useDecisionAnswer(item);
   const answerDecision = useInboxStore((s) => s.answerDecision);
-  const openSessionRoute = useOpenSession();
+  const openAfterTalk = useOpenSessionAfterTalk();
   // A hosted conversation waits on this answer and has no agent to speak of:
   // no dismiss (setting it aside would leave the assistant stuck) and no
   // agent in the wording.
@@ -285,8 +285,12 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
     const trimmed = text.trim();
     if (!trimmed || !answerItemFreeText(trimmed)) return;
     toast.success("Answer sent", { description: trimmed.length > 140 ? `${trimmed.slice(0, 140)}…` : trimmed });
-    onDone();
-  }, [answerItemFreeText, onDone]);
+    // Talking to the session puts it in the inbox and opens it: off the inbox
+    // (the /questions stepper) this leaves for the session instead of stepping
+    // to the next question; inside the session it ensures inbox membership and
+    // hands the pane back to the thread.
+    openAfterTalk(item.conversationId);
+  }, [answerItemFreeText, openAfterTalk, item.conversationId]);
   const dismiss = useCallback(() => { dismissItem(); onDone(); }, [dismissItem, onDone]);
   // A `cast decide` row can be handed on; a terminal prompt and a hosted
   // assistant's ask (only its owner answers) cannot. A trial's stays put, and so does a priority card (THE RULE on isPriorityCard).
@@ -295,7 +299,7 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const onExit = stepper?.onExit;
   // Off the inbox (the /questions stepper) "open" must leave for the inbox;
   // exiting the queue afterwards would push /questions back over it.
-  const openSession = useCallback(() => openSessionRoute(item.conversationId), [openSessionRoute, item.conversationId]);
+  const openSession = useCallback(() => openAfterTalk(item.conversationId), [openAfterTalk, item.conversationId]);
 
   // A fold by scrolling is undone by scrolling: wheel up at the top of the
   // sheet hands the pane to the thread, so wheel down at the bottom of the
@@ -382,8 +386,9 @@ export function SessionDecisionCard({ item, stepper, asks, onPick, startSize, al
   const answerRich = useCallback((input: Parameters<typeof answerDecision>[1]) => {
     if (!item.decisionId) return;
     answerDecision(item.decisionId, input);
-    onDone();
-  }, [item.decisionId, answerDecision, onDone]);
+    if (isOwnWordsTalk(decisionRow, input)) openAfterTalk(item.conversationId);
+    else onDone();
+  }, [item.decisionId, item.conversationId, decisionRow, answerDecision, openAfterTalk, onDone]);
   const sendNote = useCallback((text: string) => { const input = reviseAnswer(noteRevise, text); if (input) answerRich(input); }, [noteRevise, answerRich]);
 
   // Where this ask sits among its own session's open asks, when there are

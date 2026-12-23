@@ -26,7 +26,8 @@ import { decisionQueueItems } from '@codecast/web/lib/decisionQueue';
 import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
-import { heldForWords, leadingBox, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { heldForWords, isOwnWordsTalk, leadingBox, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
+import { putSessionInInbox } from '@codecast/web/lib/putSessionInInbox';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
@@ -55,7 +56,7 @@ export function openToViewer(row: SessionDecisionItem | undefined, askedIds: str
  * answer (which adopts a row read by id from outside the viewer's queue).
  * `after` runs once the answer is in.
  */
-export function useDecisionAnswer(source: Parameters<typeof approveNeedsPresence>[0] | undefined, decisionId: string, after?: () => void) {
+export function useDecisionAnswer(source: Parameters<typeof approveNeedsPresence>[0] | undefined, decisionId: string, after?: (input: DecisionAnswerInput) => void) {
   const confirming = useRef(false);
   return useCallback(async (input: DecisionAnswerInput) => {
     if (source && 'index' in input && input.index !== undefined && approveNeedsPresence(source, input.index)) {
@@ -74,7 +75,7 @@ export function useDecisionAnswer(source: Parameters<typeof approveNeedsPresence
     }
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     useInboxStore.getState().answerDecision(decisionId, input);
-    after?.();
+    after?.(input);
   }, [source, decisionId, after]);
 }
 
@@ -98,7 +99,11 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   const item = row && forMe ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {}, () => true)[0] : undefined;
   const decisionId = row?._id ?? decisionRef;
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
-  const answer = useDecisionAnswer(row, decisionId);
+  const answer = useDecisionAnswer(row, decisionId, (input) => {
+    if (!row || !isOwnWordsTalk(row, input)) return;
+    putSessionInInbox(row.conversation_id);
+    if (!docked) router.push(`/session/${row.conversation_id}` as never);
+  });
   const look = appAnswerLook(Theme);
   const fade = docked ? Theme.bgAlt : Theme.card;
 

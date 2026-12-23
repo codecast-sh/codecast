@@ -23,6 +23,8 @@ import { approvalScope, closedDecisionWords, type ReportRun } from "../../lib/li
 import { lineRefHref } from "../../lib/line/lineWorkspaceUrl";
 import { causeDoubt } from "../../lib/line/lineTrace";
 import { chosenOptions, ladderRecommendation } from "../../lib/decisionLinks";
+import { isOwnWordsTalk } from "../../lib/decisionAnswer";
+import { useOpenSessionAfterTalk } from "../../hooks/useOpenSessionAfterTalk";
 import { EntityIdPill } from "../EntityIdPill";
 import { Button } from "../ui/button";
 import { AskAgain } from "../line/AskAgain";
@@ -109,10 +111,12 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   const verdictBar = (answerInOptions || changeable) && !!cardAnswerIndexes(decision);
   const chosen = new Set<number>(chosenOptions(decision));
 
+  const openAfterTalk = useOpenSessionAfterTalk();
   const onAnswer = useCallback((input: DecisionAnswerInput) => {
     adoptDecision(decision._id);
     answerDecision(decision._id, input);
-  }, [adoptDecision, answerDecision, decision._id]);
+    if (isOwnWordsTalk(decision, input)) openAfterTalk(decision.conversation_id);
+  }, [adoptDecision, answerDecision, decision, openAfterTalk]);
   const onDismiss = useCallback(() => onAnswer({ dismiss: true }), [onAnswer]);
   // The store action flips the row on the draft (the page re-renders as
   // pending at once); the reopenDecision side effect does the server write.

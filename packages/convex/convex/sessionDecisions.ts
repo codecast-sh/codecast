@@ -24,7 +24,8 @@ import { decisionOrigin, newOriginMemo, type OriginMemo } from "./lib/decisionOr
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
-import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession } from "@codecast/shared/contracts";
+import { formatSessionMessage, pickAnsweredDecision, formatDecisionAnswer, decisionAnswerClientId, answerOpenToChange, isHostedAgentType, isClosedSession, isRunLog } from "@codecast/shared/contracts";
+import { ownersOf } from "@codecast/shared/contracts/sessionOwners";
 import type { Doc, Id } from "./_generated/dataModel";
 import { emitNotification } from "./notificationRouter";
 import { nextShortId } from "./counters";
@@ -51,8 +52,9 @@ import { areaHandoff, coverPeople, noticeAreaOwner, ownPersonAnswers, routeByAre
 import { settleAreasCard } from "./decisionAreas";
 import { settleFolderMoveCard } from "./lib/folderMove";
 export { syncDecisionInbox };
-import { humanStarterUser, listSessionOwnerIds, listSessionPartyIds, sessionOwnerRow } from "./sessionOwners";
-import { overlayViewerTriage } from "./lib/viewerTriage";
+import { humanStarterUser, listSessionOwnerIds, listSessionPartyIds, ownersModelOn, sessionOwnerFactsOf, sessionOwnerRow } from "./sessionOwners";
+import { writeOwnersChange } from "./lib/ownersChange";
+import { isTeamOwnedConversation, overlayViewerTriage } from "./lib/viewerTriage";
 import { buildLadder, workspaceAdmins, type Hop } from "./lib/roleLadder";
 export { buildLadder, workspaceAdmins };
 import { resolveAskedPeople } from "./lib/decisionAudience";
@@ -1014,6 +1016,23 @@ async function noticeAnsweredForPeople(ctx: Ctx, row: DecisionRow, verdict: Verd
   });
 }
 
+// Talking to the asking session in your own words puts that session in your
+// inbox under the owners model, even when it was not loaded in the client's
+// inbox list yet (a role's hand, a worker, a teammate's session). Standing role
+// seats and team sessions are left untouched: a seat's owners are its managers
+// on the org chart, and a team session is already in every member's inbox.
+async function putInAnswerersInbox(ctx: Ctx, conversationId: Id<"conversations">, userId: Id<"users">) {
+  const conv = await ctx.db.get(conversationId);
+  if (!conv || conv.standing_role_id || conv.anchor_id || isRunLog(conv)) return;
+  if (!(await ownersModelOn(ctx, conv))) return;
+  if (await isTeamOwnedConversation(ctx, conv._id, conv)) return;
+  const facts = await sessionOwnerFactsOf(ctx, conv);
+  const current = ownersOf(facts);
+  if (current.people.includes(String(userId)) || current.implicitStarter === String(userId)) return;
+  if (!(await canAccessConversation(ctx, userId, conv))) return;
+  await writeOwnersChange(ctx, userId, conv, { add: [String(userId)] }, { checkEdit: true, hold: "filed" }).catch(() => {});
+}
+
 // A web client resolved the row through the dispatch collection patch (the
 // store's answerDecision). The client already sent the answer message into
 // the session, so nothing is delivered here; the row gets its answered_by
@@ -1029,6 +1048,14 @@ export async function settleClientResolution(
   presence?: string,
 ) {
   if (patch.status !== "answered" && patch.status !== "dismissed") return;
+  const ownWordsTalk =
+    patch.status === "answered" &&
+    !!patch.answer_text?.trim() &&
+    patch.answer_index === undefined &&
+    patch.answer_json === undefined &&
+    !row.workflow_run_id &&
+    !row.silent &&
+    !isPriorityCard(row);
   // A person changing an answer on record (answerOpenToChange): the client sent
   // the new answer into the session, and the side effects already ran when
   // the row first settled, so the row only learns who answered last, and the
@@ -1037,6 +1064,7 @@ export async function settleClientResolution(
     if (patch.status === "answered" && answerOpenToChange(row)) {
       await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
       await scheduleDecisionSettle(ctx as any, row, { user_id: userId });
+      if (ownWordsTalk) await putInAnswerersInbox(ctx, row.conversation_id, userId);
     }
     return;
   }
@@ -1050,6 +1078,7 @@ export async function settleClientResolution(
   await ctx.db.patch(row._id, { answered_by: { kind: "user", id: String(userId) }, resolved_by: userId, resolved_at: now });
   const consumed = await settleResolution(ctx, row, verdict, by, now);
   if (row.workflow_run_id && !consumed) await deliverAnswer(ctx, row, verdict, by);
+  if (ownWordsTalk) await putInAnswerersInbox(ctx, row.conversation_id, userId);
 }
 
 // The dispatch rail's pending guard (first writer wins on every rail): a

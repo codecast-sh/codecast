@@ -32,6 +32,8 @@ import { useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
 import { FlowContext } from '@/components/flow/FlowContext';
 import { DecisionSource } from '@/components/decisions/DecisionSource';
 import { openToViewer, useDecisionAnswer } from '@/components/decisions/DecisionCard';
+import { isOwnWordsTalk } from '@codecast/web/lib/decisionAnswer';
+import { putSessionInInbox } from '@codecast/web/lib/putSessionInInbox';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
 // One `cast decide` at a time. The queue (useDecisionQueue) is the same model
@@ -87,7 +89,16 @@ export default function DecisionScreen() {
   }, [nextId, router]);
 
   const source = item ?? row;
-  const answer = useDecisionAnswer(source, decisionId, goNext);
+  const afterAnswer = useCallback((input: DecisionAnswerInput) => {
+    const convId = item?.conversationId ?? row?.conversation_id;
+    if (convId && isOwnWordsTalk(row ?? { workflow_run_id: item?.runId }, input)) {
+      putSessionInInbox(convId);
+      router.replace(`/session/${convId}` as never);
+      return;
+    }
+    goNext();
+  }, [item?.conversationId, item?.runId, row, router, goNext]);
+  const answer = useDecisionAnswer(source, decisionId, afterAnswer);
 
   if (!source) {
     return (
