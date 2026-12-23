@@ -8,26 +8,20 @@
 // under the asking session, and returns without waiting. Each reader ends
 // with `cast decide read`. The asker is told once a round is complete: the
 // card reached its people, or the findings to fix before it can.
-import * as fs from "fs";
-import * as path from "path";
 import { spawn } from "./proc.js";
 import { castArgv } from "./ciPoolHost.js";
+import { readFileLines } from "./codeAnchorLocal.js";
 import { repoRootOf } from "./reviewCommand.js";
 import { PRESENTER_ADDENDUM, READER_ANGLES, readerBrief, type CardToRead, type ReaderAngle } from "@codecast/shared/contracts/cardReaderBrief";
 
 export const READER_VERDICTS = ["pass", "revise", "stand_down"] as const;
 
-/** The repository's presenter addendum for a checkout, or null when it has none. */
+/** The repository's presenter addendum, or null when it has none: main's copy, since a checkout can be weeks behind it, else the checkout's own. */
 export function repoAddendum(cwd: string = process.cwd()): string | null {
   const root = repoRootOf(cwd);
   if (!root) return null;
-  const file = path.join(root, PRESENTER_ADDENDUM);
-  try {
-    const text = fs.readFileSync(file, "utf-8").trim();
-    return text || null;
-  } catch {
-    return null;
-  }
+  const lines = readFileLines(root, PRESENTER_ADDENDUM, "origin/HEAD") ?? readFileLines(root, PRESENTER_ADDENDUM);
+  return lines?.join("\n").trim() || null;
 }
 
 /** The stdin `cast spawn --subagent -- - -` reads: one brief per reader, split on lines holding only `---`. */

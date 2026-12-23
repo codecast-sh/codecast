@@ -83,6 +83,22 @@ describe("the repository addendum", () => {
     expect(withAddendum("# Base\n", null)).toBe("# Base");
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  test("is main's copy when the checkout is older than main", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "addendum-"));
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "ignore" });
+    const [main, old] = [path.join(dir, "main"), path.join(dir, "old")];
+    const write = (text: string) => { fs.writeFileSync(path.join(main, ".codecast", "presenter.md"), text); git(main, "add", "."); git(main, "commit", "-qm", text); };
+    fs.mkdirSync(path.join(main, ".codecast"), { recursive: true });
+    git(main, "init", "-qb", "main");
+    write("Old rule.");
+    git(dir, "clone", "-q", main, old);
+    write("New rule.");
+    git(old, "fetch", "-q");
+    expect(fs.readFileSync(path.join(old, ".codecast", "presenter.md"), "utf-8")).toBe("Old rule.");
+    expect(repoAddendum(old)).toBe("New rule.");
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 describe("how the CLI shows a read card", () => {
