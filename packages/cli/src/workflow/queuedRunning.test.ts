@@ -29,6 +29,7 @@ beforeEach(() => {
     const { repoRoot, watchDir, writeWatchState } = await import(${JSON.stringify(path.join(SRC, "check.ts"))});
     const { CheckFailure } = await import(${JSON.stringify(path.join(SRC, "checkOutcome.ts"))});
     const { queueMark } = await import(${JSON.stringify(path.join(SRC, "stationQueue.ts"))});
+    const { hostWords } = await import(${JSON.stringify(path.join(SRC, "checkElsewhere.ts"))});
     const { runCheckCommand } = await import(${JSON.stringify(path.join(SRC, "checkCommand.ts"))});
     const { machineMemoryProbe } = await import(${JSON.stringify(path.join(SRC, "watcherMemory.ts"))});
     Object.assign(machineMemoryProbe, { platform: "linux", totalBytes: () => 64 * 2 ** 30, read: () => ({ availableBytes: 60 * 2 ** 30, swapUsedBytes: 0, swapTotalBytes: 0 }) });
@@ -41,6 +42,7 @@ beforeEach(() => {
       ask: async (target) => {
         const state = (inProgress) => writeWatchState(watchDir(repoRoot(), target.name), { pid: ${process.pid}, project: target.name, tsconfig: target.tsconfig, root: repoRoot(), startedAt: 1, inProgress, askedAt: Date.now() });
         if (does[target.name] === "compiles") { state(true); throw new CheckFailure("still running", "wait-elapsed"); }
+        if (does[target.name] === "killed") { process.kill(process.pid, "SIGKILL"); await Bun.sleep(10_000); }
         if (does[target.name] === "refused") throw new CheckFailure("no room", "busy");
         if (does[target.name] === "queues" || does[target.name] === "queues, then clean") {
           const leave = queueMark.wait();
@@ -54,7 +56,12 @@ beforeEach(() => {
       hosts: (_root, note, signal) => ({
         signal, note, refusal: () => null, adopt: async () => ({ why: "none", noOther: true }), retire: async () => {},
         hosts: async () => does.host ? [{ id: "i-a", info: { host: "h", cpus: 4, memAvailGb: 60, memTotalGb: 64, diskFreeGb: 80, load1: 0, active: 0, queued: 0, slots: 2 } }] : [],
-        run: async () => ({ code: does.host }),
+        run: async () => {
+          if (does.host === "killed") { process.kill(process.pid, "SIGKILL"); await Bun.sleep(10_000); }
+          const heard = hostWords((text) => process.stderr.write(text));
+          if (does.says) heard.hear(does.says);
+          return { code: does.host, ...heard.end() };
+        },
       }),
     });
   `);
@@ -91,6 +98,24 @@ test("a pass a host was left compiling: the check finishes, though the next ask 
 test("a pass a host was left compiling is remembered through an ask that finds no host with room: the check finishes", async () => {
   expect(await check([{ cli: "refused", host: 124 }, { cli: "refused" }, { cli: "queues, then clean" }])).toMatchObject({ outcome: "success", asks: 3 });
 }, 120_000);
+
+test("a host left compiling one of its projects is remembered whatever it exited with", async () => {
+  for (const host of [2, 70, 75]) {
+    fs.rmSync(path.join(dir, "asks"), { force: true });
+    const says = "cast: unjudged: cli web\ncast: still running: cli\n";
+    expect([host, await check([{ cli: "refused", web: "refused", host, says }, { cli: "refused", web: "refused" }])]).toMatchObject([host, { outcome: "success", asks: 3 }]);
+  }
+}, 240_000);
+
+test("an ask killed while a host compiles is remembered through an ask that finds no host", async () => {
+  expect(await check([{ cli: "refused", host: "killed" }, { cli: "refused" }])).toMatchObject({ outcome: "success", asks: 3 });
+}, 120_000);
+
+test("an ask killed before it could say what runs puts no mark up; the next one, only queued, is stopped", async () => {
+  expect(await check([{ cli: "killed" }])).toMatchObject({ outcome: "success", asks: 2 });
+  fs.rmSync(path.join(dir, "asks"));
+  expect(await check([{ cli: "killed" }, { cli: "refused" }])).toMatchObject({ outcome: "failure", asks: 2 });
+}, 240_000);
 
 test("only queued: it is stopped, and says which projects had passed", async () => {
   const r = await check([{ web: "queues" }]);

@@ -26,7 +26,7 @@ import type { HostRoom } from "./run/cli.js";
 import { CheckFailure, hasRealErrors, summarize, type FailureKind, type GivenUp, type ProjectOutcome, type ShortHere } from "./checkOutcome.js";
 import { BUILTIN_JOBS } from "./run/client.js";
 import { EXIT_BUSY, EXIT_INFRA } from "./infraExit.js";
-import { queueMark, type QueueMark } from "./stationQueue.js";
+import { queueMark, STILL_ON_HOST, STILL_RUNNING, type QueueMark } from "./stationQueue.js";
 
 /**
  * What this machine could not judge and another machine may: its admission saying no, a pass here that outlived the
@@ -97,7 +97,7 @@ export interface ElsewhereDeps {
   /** Add one of this person's own hosts for checks, none of `have` (hosts/adopt.ts adoptForCheck). */
   adopt: (have: string[]) => Promise<{ adopted?: { id: string }; why?: string; noOther?: true }>;
   /** `cast check <projects>` on that host through `cast run`, waiting at most `maxWaitS`. */
-  run: (host: string, projects: string[], maxWaitS: number) => Promise<{ code: number; /** Why it failed, as it said itself (failureSaid). */ said?: string }>;
+  run: (host: string, projects: string[], maxWaitS: number) => Promise<{ code: number; /** Why it failed, as it said itself (failureSaid). */ said?: string; /** The projects it said it compiles on. */ left?: string[] }>;
   note: (line: string) => void;
   /** Stop the watcher this ask gave up on, now that another machine has judged the project (stopGivenUp). */
   retire: (project: string, gaveUp: GivenUp) => Promise<unknown>;
@@ -141,7 +141,7 @@ const RUN_PROGRESS = /^(run \S+ on |running on |queued|picked )/;
 export function failureSaid(stderr: string): string | undefined {
   const lines = stderr.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").split(/[\r\n]+/).map((l) => l.trim()).reverse();
   const after = (prefix: string, not = /^$/) => lines.find((l) => l.startsWith(prefix) && !not.test(l))?.slice(prefix.length);
-  const last = after("cast: ", /^cast: (hint|unjudged): /);
+  const last = after("cast: ", /^cast: (hint|unjudged|still running( on a host)?): /);
   const said = (after("✗ ") ?? (last && !RUN_PROGRESS.test(last) ? last : after("cast: hint: ")))?.replace(/\.$/, "");
   return said && said.length > 200 ? `${said.slice(0, 199)}…` : said;
 }
@@ -187,9 +187,11 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
       deps.note(`checking ${projects.join(" ")} on ${id} (${how}), since this machine gave it no verdict`);
       const worked = mark.work();
       if (!worked) { tried.push({ machine: id, why: "not tried: the check was stopped while it was queued" }); break; }
-      const { code, said } = await deps.run(id, projects, Math.min(HOST_WAIT_S, left)).finally(worked);
-      // The host keeps a pass that outlived its wait, and the next ask may pick it up there.
-      if (code === 124) mark.leftRunning(projects);
+      const { code, said, left: on = [] } = await deps.run(id, projects, Math.min(HOST_WAIT_S, left)).finally(worked);
+      // The host keeps a pass that outlived its wait, and the next ask may pick it up there. Its exit names one kind of
+      // failure, so a pass of several can run on whatever it was; 124 is this side's wait, which ends before the host says.
+      const running = code === 124 ? projects : projects.filter((p) => on.includes(p));
+      if (running.length) mark.leftRunning(running);
       if (code === 0 || code === 1) return { exit: code, machine: id, tried };
       tried.push({ machine: id, why: exitWhy(code, said), ...(code === 2 || code === EXIT_BUSY ? { full: true } : {}) });
     }
@@ -247,6 +249,30 @@ export function nowhereWords(projects: string[], tried: Tried[], here: string, r
 export const remoteCheckArgv = (host: string, projects: string[], maxWaitS = HOST_WAIT_S): string[] =>
   ["run", `--host=${host}`, "--queue-wait", String(Math.min(300, maxWaitS)), "--max-wait", String(maxWaitS), "--", "cast", "check", ...projects];
 
+/**
+ * A host run's stderr, passed on to `write` a line at a time. Its `cast: still running:` line is about that host, so it
+ * goes on as STILL_ON_HOST: flow-check.sh reads the other as a pass on this machine. The end says why it failed and what
+ * it compiles on.
+ */
+export function hostWords(write: (text: string) => void): { hear: (text: string) => void; end: () => { said?: string; left: string[] } } {
+  let kept = "";
+  let partial = "";
+  const left: string[] = [];
+  const pass = (text: string) => {
+    if (text) write(text.replace(new RegExp(`^${STILL_RUNNING}(.*)`, "gm"), (_, names: string) => { left.push(...names.trim().split(/\s+/)); return STILL_ON_HOST + names; }));
+  };
+  return {
+    hear: (text) => {
+      kept = (kept + text).slice(-16_384);
+      partial += text;
+      const whole = partial.lastIndexOf("\n") + 1;
+      pass(partial.slice(0, whole));
+      partial = partial.slice(whole);
+    },
+    end: () => { pass(partial); partial = ""; return { said: failureSaid(kept), left }; },
+  };
+}
+
 /** The real machines and runs: the hosts `cast run` picks among, and `cast run --host <id> -- cast check <projects>` from `root`, its output streamed here. */
 export const realDeps = (root: string, note: (line: string) => void, signal?: AbortSignal): ElsewhereDeps => ({
   signal,
@@ -270,14 +296,13 @@ export const realDeps = (root: string, note: (line: string) => void, signal?: Ab
     const [command, ...args] = selfExecArgv(...remoteCheckArgv(host, projects, maxWaitS));
     return new Promise((resolve) => {
       const child = spawn(command!, args, { cwd: root, stdio: ["ignore", "inherit", "pipe"] });
-      // Streamed on as it comes; the end is kept, where the failure is.
-      let end = "";
-      child.stderr!.setEncoding("utf-8").on("data", (d: string) => { process.stderr.write(d); end = (end + d).slice(-16_384); });
+      const heard = hostWords((text) => process.stderr.write(text));
+      child.stderr!.setEncoding("utf-8").on("data", heard.hear);
       // An interrupt is what cancels the run on the host too: any other signal only stops following it. That call takes up to 15 s.
       const cancel = () => { child.kill("SIGINT"); setTimeout(() => child.kill("SIGKILL"), 20_000).unref(); };
       if (signal?.aborted) cancel(); else signal?.addEventListener("abort", cancel, { once: true });
       child.on("error", (err) => resolve({ code: 70, said: err.message }));
-      child.on("close", (code) => resolve({ code: code ?? 70, said: failureSaid(end) }));
+      child.on("close", (code) => resolve({ code: code ?? 70, ...heard.end() }));
     });
   },
   retire: (project, gaveUp) => stopGivenUp(root, project, gaveUp),
