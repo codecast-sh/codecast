@@ -23,6 +23,8 @@ import { isTerminalTaskStatus } from "@codecast/shared/tasks";
 import { handedUnmerged } from "@codecast/shared/contracts/mergeOff";
 import { canAccessConversation, canAccessTask, canAccessPlan, computeWorkspaceKey, parseWorkspaceKey, requireAccessiblePlan, requireAccessibleTask, resolveWorkspaceKey, workspaceGrantsAccess } from "./lib/access";
 import { patchTask } from "./lib/taskWrite";
+import { judgedOnly } from "./lib/unlandedChange";
+import { closeApprovedLanded } from "./lib/taskLanded";
 import { releaseEndedRun } from "./lib/runHold";
 import { repairedClosedAt, repairedLineStatus, statusHistory } from "./lib/lineCauseRepair";
 import { moveTaskStatus } from "./tasks";
@@ -98,20 +100,16 @@ export async function canReadRun(ctx: Ctx, userId: Id<"users">, run: any): Promi
 // ── LE16: status follows the line ────────────────────────────────────────────
 
 /**
- * The status a run's end leaves its task in (the-line-end-to-end.md LE16).
- * A status the line already decided stands: done and dropped are never
- * overwritten. A line run that shipped makes the cause done (the watch is the
- * window after done), unless its merge station left the merge to a person:
- * the approved fix is not on the default branch, so it waits in review to
- * land. One that parked returns it to open, to wait for admission. Any other
- * completed run hands work it was still doing to a person (in_progress
- * becomes in_review) and leaves every other status, such as a review
- * reject's open, where its station put it. Null leaves it.
+ * The status a run's end leaves its task in (the-line-end-to-end.md LE16). A status the line already decided stands:
+ * done and dropped are never overwritten. A line run that shipped makes the cause done (the watch is the window after
+ * done), unless its merge station left the merge to a person: the approved fix is not on the default branch, so it waits
+ * in review to land. One that parked returns it to open, to wait for admission. Any other completed run hands work it
+ * was still doing to a person (in_progress becomes in_review) and leaves every other status, such as a review reject's
+ * open, where its station put it. Null leaves it.
  *
- * Any other graph (change, a review segment) that completes
- * after its own reviewer approved makes the task done: the approve held the
- * task in review while the run went on (tasks.update), and only the run's
- * own end says the stations after it (Merge, Deploy) passed. A run that stops
+ * Any other graph that completes after its own reviewer approved makes the task done: the approve held the task in
+ * review while the run went on (tasks.update), and only the run's own end says the stations after it (Merge, Deploy)
+ * passed. A run that only judged a change no one has landed passes no approve here (settleRunTask). A run that stops
  * at a stop end (Not merged, Rejected) fails, so it never gets here.
  */
 export function runEndStatus(
@@ -121,8 +119,8 @@ export function runEndStatus(
   verdict?: { verdict: string; at: number } | null,
 ): "done" | "open" | "in_review" | null {
   if (runStatus !== "completed" || isTerminalTaskStatus(taskStatus)) return null;
-  // Handed to the role behind it, nothing merged yet: the task waits where it is until the role's merge goes live
-  // (deployCarries.recordOutsideMerge completes the run then, and settles the task again).
+  // Handed to the role behind it, nothing merged yet: the task waits where it is until the role's merge lands, which
+  // closes it if approved (lib/taskLanded); else until that goes live (deployCarries.recordOutsideMerge).
   if (handedUnmerged({ status: runStatus, ...run })) return taskStatus === "in_progress" ? "in_review" : null;
   const end = lineRunOutcome(run)?.kind;
   if (end === "shipped" && !mergeLeft(run ?? {})) return "done";
@@ -140,12 +138,13 @@ export async function settleRunTask(ctx: Ctx & { runMutation?: any }, run: any, 
     if (!isTerminalTaskStatus(task.status)) await patchTask(ctx, task, { execution_status: "blocked", ...(failReason ? { execution_concerns: failReason } : {}), updated_at: now });
     return;
   }
-  const next = runEndStatus(task.status, runStatus, run, task.review_verdict);
+  const next = runEndStatus(task.status, runStatus, run, task.review_verdict && (await judgedOnly(ctx, task, run)) ? null : task.review_verdict);
   // An approved fix whose merge was left to a person is not live, so the watch its graph's watch station started has
   // nothing to watch: a quiet one would close the problem as resolved, and a new report would reopen it.
   const unwatch = runStatus === "completed" && mergeLeft(run) && task.watch_until !== undefined ? { watch_from: undefined, watch_until: undefined } : null;
   if (!next) {
     if (unwatch && !isTerminalTaskStatus(task.status)) await patchTask(ctx, task, { ...unwatch, updated_at: now });
+    if (runStatus === "completed") await closeApprovedLanded(ctx, task._id, run.user_id, now);
   } else {
     const end = lineRunOutcome(run);
     await moveTaskStatus(ctx, task, next, { actorUserId: run.user_id, now, runEnd: { ...run, status: runStatus }, ...(next === "done" && end ? { closedAt: end.at } : {}), ...(unwatch ? { extra: unwatch } : {}) });
@@ -1263,7 +1262,7 @@ export const updateProgress = mutation({
     // LE14: each station's own hash in that graph (parser.graphNodeHashes).
     graph_nodes: v.optional(v.array(v.object({ id: v.string(), h: v.string() }))),
     // The machine driving the run (runResume.ts) and the session its change came from, sent when a runner takes it.
-    runner_device: v.optional(v.string()), subject_conversation_id: v.optional(v.string()),
+    runner_device: v.optional(v.string()), subject_conversation_id: v.optional(v.string()), branch: v.optional(v.string()),
     // What a call node cost (learning-loop.md LL1, LL10).
     cost_usd: v.optional(v.number()),
     // How many times the run has entered the node (its limit is the graph's max_visits).
@@ -1317,7 +1316,7 @@ export const updateProgress = mutation({
       // A runner's first report names the graph it loaded, so a restart a re-pin asked for has happened.
       ...(args.graph_hash ? { graph_hash: args.graph_hash, restart_runner_at: undefined, ...repin } : {}),
       ...(args.graph_nodes?.length ? { graph_nodes: args.graph_nodes } : {}),
-      ...(args.runner_device ? { runner_device: args.runner_device } : {}), ...(args.subject_conversation_id ? { subject_conversation_id: ctx.db.normalizeId("conversations", args.subject_conversation_id) ?? undefined } : {}),
+      ...(args.runner_device ? { runner_device: args.runner_device } : {}), ...(args.branch ? { branch: args.branch } : {}), ...(args.subject_conversation_id ? { subject_conversation_id: ctx.db.normalizeId("conversations", args.subject_conversation_id) ?? undefined } : {}),
       ...(args.waiting_on_session !== undefined || args.run_status === "completed" || args.run_status === "failed"
         ? { waiting_on_session: args.run_status === "completed" || args.run_status === "failed" ? undefined : (args.waiting_on_session ?? undefined) }
         : {}),
