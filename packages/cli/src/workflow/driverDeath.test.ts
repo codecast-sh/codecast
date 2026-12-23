@@ -45,6 +45,7 @@ describe("workflow/runner (a driver that dies)", () => {
   let minutesAt: (n: number) => number;
   let wakeStatus: () => string;
   let runStatus: () => string;
+  let inboxFails: (n: number) => boolean;
   let lines: string[];
 
   const kills = () => calls.filter((c) => c.route === "/cli/sessions/kill");
@@ -60,6 +61,7 @@ describe("workflow/runner (a driver that dies)", () => {
     lines = [];
     minutesAt = () => 0;
     wakeStatus = () => "delivered";
+    inboxFails = () => false;
     runStatus = () => "running";
     pinAt = () => none;
     let shift = 0;
@@ -79,6 +81,7 @@ describe("workflow/runner (a driver that dies)", () => {
         const id = body.session_ids[0];
         if (id === "conv_new") return reply({ sessions: [{ id, message_count: 5, work_state: "done", is_live: true, agent_status: "idle" }] });
         reads++;
+        if (inboxFails(reads)) return new Response(JSON.stringify({ error: "busy" }), { status: 503 });
         const passed = minutesAt(reads) * MIN;
         if (passed) { setSystemTime(new Date(Date.now() + passed)); shift += passed; }
         return reply({ sessions: [{ id, message_count: 25, ...rowAt(reads) }] });
@@ -220,5 +223,169 @@ describe("workflow/runner (a driver that dies)", () => {
     calls = [];
     expect(await run(flow(), { resumed: { node_id: "drive", hands: { drive: "conv_hand" }, since: at + 1 } })).toBe("completed");
     expect(spawns()).toBe(1);
+  }, 30000);
+
+  // A read that failed says nothing about the driver: it is neither gone nor stopped.
+  test("a failed read of the driver a resumed run left is read again, never taken for its death", async () => {
+    inboxFails = (n) => n === 1;
+    rowAt = (n) => n < 6 ? working : { ...working, work_state: "done", agent_status: "idle" };
+    pinAt = (n) => n < 6 ? none : merged;
+    expect(await run()).toBe("completed");
+    expect([spawns(), kills().length]).toEqual([0, 0]);
+  }, 30000);
+
+  test("a failed read while the proof is awaited, or after the revive grace, proves nothing", async () => {
+    minutesAt = () => 2;
+    for (const fails of [() => kills().length === 1, (n: number) => n === 12]) {
+      let once = 0;
+      reads = 0;
+      calls = [];
+      inboxFails = (n) => fails(n) && once++ === 0;
+      rowAt = () => !kills().length ? dead : { ...dead, stopped: stop({ run_id: "run-1" }) };
+      expect(await run()).toBe("failed");
+      expect([once > 0, spawns()]).toEqual([true, 0]);
+    }
+  }, 30000);
+
+  test("an offline machine is no proof, at the last read or at every one, unless somebody stopped the driver themselves", async () => {
+    minutesAt = () => 2;
+    for (const offlineFrom of [10, 1]) {
+      let after = 0;
+      reads = 0;
+      calls = [];
+      rowAt = () => !kills().length ? dead : { ...dead, stopped: stop({ run_id: "run-1", machine_away: ++after >= offlineFrom }) };
+      expect(await run()).toBe("failed");
+      expect([spawns(), failReason().includes("its machine is offline")]).toEqual([0, offlineFrom === 1]);
+    }
+    const at = Date.now();
+    rowAt = () => ({ ...dead, stopped: stop({ at, by: "Ashot", machine_away: true }) });
+    expect(await run(flow(), { resumed: { node_id: "drive", hands: { drive: "conv_hand" }, since: at + 1 } })).toBe("completed");
+    expect(spawns()).toBe(1);
+  }, 30000);
+
+  test("a driver stopped on an error is shown gone before the failure edge is taken", async () => {
+    minutesAt = (n) => n > 3 ? 2 : 0;
+    const signedOut = { ...working, work_state: "needs_input", agent_status: "idle", blocked_on: "auth" };
+    rowAt = (n) => n < 3 ? working : !kills().length ? signedOut : { ...signedOut, stopped: stop({ run_id: "run-1" }) };
+    expect(await run()).toBe("failed");
+    expect([reached("settle"), kills().length > 0]).toEqual([false, true]);
+    reads = 0;
+    calls = [];
+    rowAt = (n) => n < 3 ? working : !kills().length ? signedOut : { ...dead, stopped: stop({ run_id: "run-1", gone_at: Date.now() }) };
+    await run();
+    expect([reached("settle"), failReason().includes("auth error")]).toEqual([true, true]);
+  }, 30000);
+
+  test("a driver that died with an idle status saved is woken like any other", async () => {
+    minutesAt = (n) => n > 3 && n < 60 ? 10 : 0;
+    rowAt = (n) => n < 3 ? working : n < 60 ? { ...dead, agent_status: "idle" } : { ...working, work_state: "done", agent_status: "idle" };
+    pinAt = (n) => n < 60 ? none : merged;
+    expect(await run()).toBe("completed");
+    expect(wakes().length).toBe(1);
+  }, 30000);
+
+  test("a driver that died before it was ever read live has not finished, whatever status it saved", async () => {
+    minutesAt = () => 1;
+    rowAt = () => !kills().length ? { ...dead, agent_status: "idle", message_count: 4 } : { ...dead, stopped: stop({ run_id: "run-1", gone_at: Date.now() }) };
+    const f = globalThis.fetch;
+    globalThis.fetch = (async (u: any, i: any) => String(u).endsWith("/cli/spawn") ? new Response(JSON.stringify({ conversation_id: "conv_hand", short_id: "jx7hand" })) : f(u, i)) as typeof fetch;
+    await run(flow(), { resumed: undefined });
+    expect([wakes().length, reached("settle"), reached("merged")]).toEqual([1, true, false]);
+    expect(failReason()).toContain("did not come back when woken");
+  }, 30000);
+
+  test("one failed read of the pin does not turn a finished driver into a stopped one", async () => {
+    rowAt = (n) => n < 3 ? working : { ...dead, stopped: stop({ by: "Ashot" }) };
+    pinAt = () => merged;
+    const f = globalThis.fetch;
+    let failed = 0;
+    globalThis.fetch = (async (u: any, i: any) => String(u).endsWith("state/get") && failed++ === 0 ? new Response("{}", { status: 503 }) : f(u, i)) as typeof fetch;
+    expect([await run(), failReason()]).toEqual(["completed", ""]);
+  }, 30000);
+
+  test("a stopped reviewer passes on its own verdict only, not on another reviewer's", async () => {
+    const g = parseWorkflowSource(`digraph r {
+      start [shape=Mdiamond]
+      drive [backend=session, agent=claude, reviewer=true, prompt="review"]
+      merged [shape=Msquare]
+      start -> drive -> merged
+    }`);
+    const f = globalThis.fetch;
+    rowAt = (n) => n < 3 ? working : { ...dead, is_killed: true, stopped: stop({ by: "Ashot" }) };
+    for (const [by, ends] of [["conv_other", "failed"], ["conv_hand", "completed"]] as const) {
+      reads = 0;
+      globalThis.fetch = (async (u: any, i: any) => String(u).endsWith("/cli/work/get") ? new Response(JSON.stringify({ short_id: "ct-9", status: "in_progress", review_verdict: { at: Date.now() + 1000, verdict: "approve", by_conversation_id: by } })) : f(u, i)) as typeof fetch;
+      expect(await run(g)).toBe(ends);
+    }
+  }, 30000);
+
+  const fan = (join: string) => parseWorkflowSource(`digraph f {
+    start [shape=Mdiamond]
+    both [shape=component]
+    drive [backend=session, agent=claude, prompt="land it", max_visits=3]
+    other [shape=parallelogram, script="true"]
+    joined [shape=tripleoctagon]
+    done [shape=Msquare]
+    start -> both
+    both -> drive
+    both -> other
+    drive -> joined
+    other -> joined
+    ${join}
+  }`);
+  const fanRun = (g: any) => run(g, { resumed: { node_id: "both", hands: { drive: "conv_hand" }, finished: [] } });
+
+  test("a fan-out's branch somebody stopped, or that is not shown gone, is not started again past the fan-in", async () => {
+    const again = 'joined -> both [condition="outcome = failure"]\n joined -> done [condition="outcome = success"]';
+    rowAt = (n) => n < 3 ? working : { ...dead, stopped: stop({ by: "Ashot" }) };
+    expect(await fanRun(fan(again))).toBe("failed");
+    expect([spawns(), failReason().includes("stopped by Ashot")]).toEqual([0, true]);
+    calls = [];
+    reads = 0;
+    minutesAt = () => 2;
+    rowAt = () => !kills().length ? dead : { ...dead, stopped: stop({ run_id: "run-1" }) };
+    expect(await fanRun(fan(again))).toBe("failed");
+    expect([spawns(), failReason().includes("not confirmed")]).toEqual([0, true]);
+  }, 30000);
+
+  test("a fan-in reads who stopped its branch", async () => {
+    rowAt = (n) => n < 3 ? working : { ...dead, stopped: stop({ by: "Ashot" }) };
+    expect(await fanRun(fan('joined -> done [condition="drive.stopped_by = Ashot"]'))).toBe("completed");
+    expect(spawns()).toBe(0);
+  }, 30000);
+
+  const present = parseWorkflowSource(`digraph p {
+    start [shape=Mdiamond]
+    present [backend=session, agent=claude, prompt="present"]
+    check [shape=parallelogram, script="false"]
+    decide [shape=hexagon, asker=present, prompt="ok?"]
+    done [shape=Msquare]
+    start -> present
+    present -> check
+    check -> present [condition="check.visits < 2"]
+    check -> decide [condition="outcome = success"]
+    decide -> done [label="[Y] Yes"]
+  }`);
+  const presentRun = async (after: (killed: boolean) => any) => {
+    const f = globalThis.fetch; let t = 0;
+    globalThis.fetch = (async (u: any, i: any) => {
+      const b = JSON.parse(i?.body || "{}");
+      if (reached("check") && spawns() === 1) {
+        if (String(u).endsWith("/cli/inbox")) { calls.push({ route: "/cli/inbox", body: b }); t += 3 * MIN; setSystemTime(new Date(realNow() + t)); return new Response(JSON.stringify({ sessions: [{ id: "conv_new", message_count: 9, ...after(calls.some((c) => c.route.endsWith("/kill"))) }] })); }
+      }
+      return f(u, i);
+    }) as any;
+    const realNow = (() => { const b = Date.now(); const p0 = process.hrtime.bigint(); return () => b + Number((process.hrtime.bigint() - p0) / 1000000n); })();
+    await run(present, { resumed: undefined, presenterGraceMs: 10 * MIN });
+    return { trail: calls.map((c) => c.route.split("/").pop() + ":" + (c.body.session ?? c.body.to ?? "")).filter((r) => /^(spawn|kill|send)/.test(r)) };
+  };
+
+  test("a presenter not shown gone gets no second beside it, and one somebody stopped is neither woken nor replaced", async () => {
+    const unproven = await presentRun((k) => k ? { ...dead, stopped: stop({ run_id: "run-1" }) } : dead);
+    expect(unproven.trail.filter((r) => r.startsWith("spawn"))).toHaveLength(1);
+    expect(unproven.trail).toContain("kill:conv_new");
+    calls = [];
+    const stopped = await presentRun(() => ({ ...dead, is_killed: true, stopped: stop({ by: "Ashot" }) }));
+    expect(stopped.trail).toEqual(["spawn:"]);
   }, 30000);
 });
