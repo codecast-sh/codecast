@@ -294,15 +294,21 @@ One that has not come back 20 minutes after the wake landed, or that died again
 soon after each of three wakes, is stopped, and its
 station fails on the same edge as above once its machine reports the process
 gone, so what that edge starts never works beside it. A hand asleep, still
-starting, or on a machine that has not taken the wake is waited for. A resumed
-run that starts a station again holds to the same proof.
+starting, or on a machine that has not taken the wake is waited for. Every other
+way a hand's station fails (an error it does not come back from, no handoff, no
+turn run, a time limit inside a fan-out), a presenter that does not come back
+and a resumed run that starts a station again hold to the same proof. Without it
+in 20 minutes the run ends there and says so, taking no edge. An offline machine
+is no proof: for one that will never be back, a person stops the session with
+`cast kill` and resumes the run.
 
 Every stop is recorded on the session with who made it (`conversations.stop_record`,
 `convex/lib/stopRecord.ts`). A hand somebody stopped before it answered sets
 `<station>.stopped_by` to their name and routes only on an edge whose condition
 names `stopped_by` (`drive -> told [condition="drive.stopped_by"]`). An edge
 that asks only about the outcome does not take it, nor does `retry_target`:
-without one the run ends there, saying who.
+without one the run ends there, saying who. The same holds for a branch of a
+fan-out: its fan-in routes only on an edge naming `stopped_by`.
 
 ## L12. The merge step
 

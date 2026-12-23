@@ -1,3 +1,4 @@
+import { rowAfterKill } from "../test-helpers/stoppedRow";
 import { describe, test, expect, beforeEach, afterEach, setSystemTime } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -829,7 +830,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
       if (route === "/cli/spawn") return reply({ conversation_id: "conv_hand", short_id: "jx7hand" });
       if (route === "/cli/inbox") {
         const next = inboxReads.shift();
-        return reply({ sessions: [next ?? { id: "conv_hand", work_state: workState, is_live: true, agent_status: "idle" }] });
+        return reply({ sessions: [rowAfterKill(calls, next ?? { id: "conv_hand", work_state: workState, is_live: true, agent_status: "idle" } as any)] });
       }
       if (route === "/cli/sessions/state/get") return reply(pinnedReads.shift() ?? pinned);
       if (route === "/cli/workflow-runs/poll-gate") return reply(gateReply);
@@ -1312,7 +1313,7 @@ describe("workflow/runner (a station whose edges route on the handoff)", () => {
       if (route === "/cli/spawn") return reply({ conversation_id: "conv_hand", short_id: "jx7hand" });
       if (route === "/cli/inbox") {
         if (calls.filter(c => c.route === "/cli/inbox").length >= handsOffAtRead) task = handedOff;
-        return reply({ sessions: [inboxReads.length > 1 ? inboxReads.shift() : inboxReads[0]] });
+        return reply({ sessions: [rowAfterKill(calls, (inboxReads.length > 1 ? inboxReads.shift() : inboxReads[0]) as any)] });
       }
       if (route === "/cli/sessions/state/get") return reply(pinned);
       if (route === "/cli/work/get") return reply(task);
@@ -1571,7 +1572,7 @@ describe("workflow/runner (a station that presents a decision, sent back to)", (
       if (route === "/cli/inbox") {
         // Brought back, it works a while and then pins again.
         if (readsSinceSend >= 0 && ++readsSinceSend === 4) pin = { state: "Corrected the decision", status: "done", at: 200 };
-        return reply({ sessions: [{ id: "conv_presenter", work_state: pin.status || "working", is_live: readsSinceSend > 0, message_count: 12 }] });
+        return reply({ sessions: [{ id: "conv_presenter", work_state: pin.status || "working", is_live: readsSinceSend > 0, message_count: 12, thread_state_status: pin.status }] });
       }
       if (route === "/cli/sessions/state/get") return reply(pin);
       return reply({ ok: true });
