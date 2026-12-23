@@ -20,6 +20,7 @@ import { v } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { verifyApiToken } from "./apiTokens";
 import { canAccessConversation, canAccessTask, computeWorkspaceKey, makePermanent } from "./lib/access";
+import { decisionOrigin, newOriginMemo, type OriginMemo } from "./lib/decisionOrigin";
 import { isTeamMember, teamVisibleConvTeam } from "./privacy";
 import { withDecisionFacts } from "./lib/decisionRowFacts";
 import { decisionTeamOf } from "./lib/decisionTeam";
@@ -2487,12 +2488,11 @@ async function decisionContext(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">
   };
 }
 
-// One decision's page payload: the row with its live session, its context,
-// and what replaced it. Unfiltered: a superseded decision's own page opens,
-// and says what replaced it (line-versions.md LV3).
-async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>) {
+// One decision's page payload: the row with its live session, its context, its origin (lib/decisionOrigin) and
+// what replaced it. Unfiltered: a superseded decision's own page opens and says what replaced it (line-versions.md LV3).
+async function decisionDetail(ctx: Ctx, row: DecisionRow, viewerId: Id<"users">, memo?: LineMemo, agreementMemo?: Map<string, Promise<AgreementMap>>, originMemo?: OriginMemo) {
   const [live] = await withLiveSession(ctx, [row]);
-  return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo) };
+  return { decision: { ...live, reexplain: row.status === "pending" ? await viewerReexplain(ctx, row, viewerId) : null }, ...(await decisionContext(ctx, row, viewerId, agreementMemo)), superseded: await decisionSuperseded(ctx, row, memo), origin: await decisionOrigin(ctx, row as any, viewerId, originMemo) };
 }
 
 // The document page (D4): the decision, its doc body, task title, stack,
@@ -2519,13 +2519,13 @@ export const getWithDocMany = query({
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
     if (!userId) return [];
-    const memo = newLineMemo(), agreementMemo = new Map<string, Promise<AgreementMap>>();
+    const memo = newLineMemo(), agreementMemo = new Map<string, Promise<AgreementMap>>(), originMemo = newOriginMemo();
     const out = [];
     for (const id of [...new Set(args.decision_ids)].slice(0, DETAIL_PREFETCH_CAP)) {
       const docId = ctx.db.normalizeId("session_decisions", id);
       const row: DecisionRow | null = docId ? await ctx.db.get(docId) : null;
       if (!row || !(await userMayRead(ctx, userId, row))) continue;
-      out.push(await decisionDetail(ctx, row, userId, memo, agreementMemo));
+      out.push(await decisionDetail(ctx, row, userId, memo, agreementMemo, originMemo));
     }
     return out;
   },

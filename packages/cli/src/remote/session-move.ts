@@ -1339,6 +1339,7 @@ except Exception:
 d.setdefault("hasCompletedOnboarding", True)
 d.setdefault("theme", "dark")
 d.setdefault("bypassPermissionsModeAccepted", True)
+d.setdefault("hasSeenAutoDefaultNudge", True)
 d.setdefault("projects", {})
 d["projects"][sys.argv[1]] = {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True, "allowedTools": [], "projectOnboardingSeenCount": 1}
 json.dump(d, open(p, "w"), indent=1)

@@ -720,27 +720,31 @@ export function normalizeTotpSeed(seed: string): string | null {
   return /^otpauth:/i.test(seed.trim()) ? seed.trim() : p.secret;
 }
 
-async function hotp(key: Uint8Array<ArrayBuffer>, counter: number, digits: number, algorithm: TotpAlgorithm): Promise<string> {
+async function signCounter(key: Uint8Array<ArrayBuffer>, msg: Uint8Array<ArrayBuffer>, algorithm: TotpAlgorithm) {
+  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: algorithm }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", k, msg));
+}
+
+async function hotp(key: Uint8Array<ArrayBuffer>, counter: number, digits: number, algorithm: TotpAlgorithm, sign: typeof signCounter): Promise<string> {
   const msg = new Uint8Array(8);
   let c = counter;
   for (let i = 7; i >= 0; i--) {
     msg[i] = c & 0xff;
     c = Math.floor(c / 256);
   }
-  const k = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash: algorithm }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, msg));
+  const mac = await sign(key, msg, algorithm);
   const off = mac[mac.length - 1] & 0x0f;
   const bin = ((mac[off] & 0x7f) << 24) | (mac[off + 1] << 16) | (mac[off + 2] << 8) | mac[off + 3];
   return String(bin % 10 ** digits).padStart(digits, "0");
 }
 
 /** The code for a seed at `atMs`, and how many seconds it stays valid. */
-export async function totp(seed: string, atMs: number = Date.now()): Promise<{ code: string; remaining: number; period: number }> {
+export async function totp(seed: string, atMs: number = Date.now(), sign = signCounter): Promise<{ code: string; remaining: number; period: number }> {
   const p = totpParams(seed);
   if (!p) throw new Error("this 2FA seed is not a base32 secret or otpauth:// link: store the site's setup key again");
   const key = base32Decode(p.secret)!;
   const step = Math.floor(atMs / 1000 / p.period);
-  const code = await hotp(key, step, p.digits, p.algorithm);
+  const code = await hotp(key, step, p.digits, p.algorithm, sign);
   return { code, remaining: p.period - (Math.floor(atMs / 1000) % p.period), period: p.period };
 }
 

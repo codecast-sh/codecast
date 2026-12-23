@@ -17,14 +17,14 @@ export const REVEAL_IDLE_MS = 45_000;
  * window loses focus, and when the component goes, moves to another secret or
  * the secret's value changes (`version`: its value_updated_at, which a replace
  * or restore moves).
- * A login's 2FA seed stays for the component's life, so its code keeps ticking
+ * In a conversation the seed drops with the password. In Vault it keeps ticking
  * while the panel is open; `seed` is undefined until fetched, null when the
  * login has none. Each fetch records a reveal on the server before the value
  * leaves it. A passkey secret (`touchId`) confirms with a passkey before
  * each fetch (lib/passkeyPresence); cancelled, the fetch answers null. A
  * sample Vault's value comes from the sample, with no server call or passkey.
  */
-export function useReveal(id: string, version?: number, touchId?: boolean) {
+export function useReveal(id: string, version?: number, touchId?: boolean, clearSeedOnDrop = false) {
   const reveal = useAction(api.secrets.reveal);
   const confirm = usePresence();
   const sample = useSampleVault();
@@ -33,7 +33,7 @@ export function useReveal(id: string, version?: number, touchId?: boolean) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const inflight = useRef<Promise<SecretPayload | null> | null>(null);
-  // Bumped by every drop, so a fetch that lands after one is handed to its caller but not kept.
+  // Bumped by every drop, so an inline result cannot reveal or copy after focus is lost.
   const generation = useRef(0);
   const idle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const shown = `${id}@${version ?? ""}`;
@@ -43,8 +43,9 @@ export function useReveal(id: string, version?: number, touchId?: boolean) {
     clearTimeout(idle.current);
     generation.current++;
     setPayload(null);
+    if (clearSeedOnDrop) setSeed(undefined);
     inflight.current = null;
-  }, []);
+  }, [clearSeedOnDrop]);
   const touch = useCallback(() => {
     clearTimeout(idle.current);
     idle.current = setTimeout(drop, REVEAL_IDLE_MS);
@@ -71,13 +72,14 @@ export function useReveal(id: string, version?: number, touchId?: boolean) {
     setError(null);
     inflight.current = (sample ? Promise.resolve(sample.reveal(id)) : withPresence(() => confirm("reveal", id), fetchValue, !!touchId))
       .then((res: any) => {
+        if (clearSeedOnDrop && (gen !== generation.current || shown !== shownRef.current)) return null;
         if (res === NOT_CONFIRMED) return null;
         if (res?.error) {
           setError(res.error);
           return null;
         }
         const p = res.payload as SecretPayload;
-        // A blur mid-fetch keeps the seed; moving to another secret or value does not.
+        // Only the Vault panel keeps the seed across a blur.
         if (shown === shownRef.current) setSeed((p as LoginPayload).totp_seed ?? null);
         if (gen === generation.current) {
           setPayload(p);
@@ -94,6 +96,6 @@ export function useReveal(id: string, version?: number, touchId?: boolean) {
         if (gen === generation.current) inflight.current = null;
       });
     return inflight.current;
-  }, [id, shown, payload, reveal, touch, confirm, touchId, sample]);
+  }, [id, shown, payload, reveal, touch, confirm, touchId, sample, clearSeedOnDrop]);
   return { payload, seed, error, loading, load, drop };
 }

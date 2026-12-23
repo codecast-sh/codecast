@@ -23,6 +23,7 @@ import { Input } from "../ui/input";
 import { api } from "@codecast/convex/convex/_generated/api";
 import { Label } from "../ui/label";
 import { Switch } from "../ui/switch";
+import { useT } from "../../hooks/useI18n";
 import { useQueryNoThrow } from "../../hooks/useQueryNoThrow";
 import { TEAM_ICONS, TEAM_COLORS } from "../TeamIcon";
 import { TeamFlowShell, type TeamFlowStep } from "../team/TeamFlowShell";
@@ -69,6 +70,7 @@ export type SetupFlowMode = "welcome" | "create";
 
 export function SetupFlow({ mode }: { mode: SetupFlowMode }) {
   const router = useRouter();
+  const t = useT();
   const { user } = useCurrentUser();
   const welcome = mode === "welcome";
 
@@ -87,6 +89,12 @@ export function SetupFlow({ mode }: { mode: SetupFlowMode }) {
   // one, and this is how a coworker who signs up alone finds this one.
   const [findable, setFindable] = useState(true);
   const workDomain = useQueryNoThrow(api.teamDiscovery.myWorkDomain, {}).data;
+  const domainTeams = useQueryNoThrow(api.teamDiscovery.teamsForMyDomain, {}).data;
+  const inTeam = useInboxStore((s) => (s.teams ?? []).length > 0);
+  // Null is the server's "none open to you". Undefined is still loading or
+  // failed, a list of declined asks is not empty, and a person already in a
+  // team was let in: none of those may claim there is no team.
+  const noneOpenAt = domainTeams === null && !inTeam ? (workDomain?.domain ?? null) : null;
   const [identity, setIdentity] = useState<TeamIdentity>(() => ({
     icon: randomPick(TEAM_ICONS),
     color: randomPick(TEAM_COLORS),
@@ -279,69 +287,76 @@ export function SetupFlow({ mode }: { mode: SetupFlowMode }) {
   };
 
   if (key === "team") {
+    const firstTeam = welcome && !created;
     const canLeave = created || !welcome || solo;
     return (
       <TeamFlowShell
         {...shell}
         onStepSelect={created && nameValid ? selectStep : undefined}
-        heading={welcome && !created ? "Start your team" : "Name your team"}
-        description={welcome && !created ? "Chat, calls, tasks and your agents, shared with the people you build with." : "Pick a name, an icon and a color. You can change them later."}
+        heading={firstTeam ? "Start your team" : "Name your team"}
+        description={firstTeam ? "Chat, calls, tasks and your agents, shared with the people you build with." : "Pick a name, an icon and a color. You can change them later."}
         onBack={canLeave ? goBack : undefined}
         backLabel={created ? "Back" : "Cancel"}
-        onSkip={welcome && !created ? () => { setSolo(true); setStep(1); } : undefined}
+        onSkip={firstTeam ? () => { setSolo(true); setStep(1); } : undefined}
         skipLabel="Just me for now"
         formId={NAME_FORM_ID}
         continueLabel={created ? "Save and continue" : "Create team"}
         continueDisabled={!nameValid || !user}
       >
-        <form id={NAME_FORM_ID} onSubmit={create} className="space-y-6">
-          {welcome && !created && <DomainTeams />}
-          <div>
-            <div className="flex items-baseline justify-between">
-              <Label htmlFor="teamName" className="text-sol-text">Team name</Label>
-              <span
-                className={cn(
-                  "text-xs tabular-nums transition-opacity",
-                  nearNameLimit ? "opacity-100" : "opacity-0",
-                  trimmed.length > NAME_MAX ? "text-sol-red" : "text-sol-text-dim",
-                )}
-                aria-live={nearNameLimit ? "polite" : undefined}
-                aria-hidden={nearNameLimit ? undefined : true}
-              >
-                {trimmed.length}/{NAME_MAX}
-              </span>
+        <div className="space-y-6">
+          {/* Beside the form, not in it: the emailed code is a form of its own. */}
+          {firstTeam && <DomainTeams found={domainTeams} noneOpenAt={noneOpenAt} />}
+          <form id={NAME_FORM_ID} onSubmit={create} className="space-y-6">
+            <div>
+              <div className="flex items-baseline justify-between">
+                <Label htmlFor="teamName" className="text-sol-text">Team name</Label>
+                <span
+                  className={cn(
+                    "text-xs tabular-nums transition-opacity",
+                    nearNameLimit ? "opacity-100" : "opacity-0",
+                    trimmed.length > NAME_MAX ? "text-sol-red" : "text-sol-text-dim",
+                  )}
+                  aria-live={nearNameLimit ? "polite" : undefined}
+                  aria-hidden={nearNameLimit ? undefined : true}
+                >
+                  {trimmed.length}/{NAME_MAX}
+                </span>
+              </div>
+              <Input
+                id="teamName"
+                value={name}
+                onChange={(e) => { setName(e.target.value); if (createError) setCreateError(""); }}
+                placeholder="Acme Robotics"
+                maxLength={NAME_MAX + 20}
+                autoFocus
+                autoComplete="off"
+                aria-invalid={trimmed.length > NAME_MAX || undefined}
+                className="mt-1.5 h-11 text-base bg-sol-bg-alt border-sol-border text-sol-text focus-visible:ring-[var(--team-flow-accent)]"
+              />
+              {trimmed.length > NAME_MAX && (
+                <p className="mt-1.5 text-xs text-sol-red">Use {NAME_MAX} characters or fewer.</p>
+              )}
+              {firstTeam && noneOpenAt && trimmed.length <= NAME_MAX && (
+                <p className="mt-1.5 text-xs text-sol-text-dim">{t("Use your company's name, so every group can join.")}</p>
+              )}
             </div>
-            <Input
-              id="teamName"
-              value={name}
-              onChange={(e) => { setName(e.target.value); if (createError) setCreateError(""); }}
-              placeholder="Acme Robotics"
-              maxLength={NAME_MAX + 20}
-              autoFocus
-              autoComplete="off"
-              aria-invalid={trimmed.length > NAME_MAX || undefined}
-              className="mt-1.5 h-11 text-base bg-sol-bg-alt border-sol-border text-sol-text focus-visible:ring-[var(--team-flow-accent)]"
-            />
-            {trimmed.length > NAME_MAX && (
-              <p className="mt-1.5 text-xs text-sol-red">Use {NAME_MAX} characters or fewer.</p>
+
+            <TeamIdentityPicker value={identity} onChange={setIdentity} />
+
+            {!created && workDomain?.domain && workDomain.proven && (
+              <label className="flex items-center justify-between gap-4 rounded-lg border border-sol-border bg-sol-bg-alt/40 px-4 py-3">
+                <span className="text-sm text-sol-text">Let @{workDomain.domain} coworkers find this team</span>
+                <Switch checked={findable} onCheckedChange={setFindable} aria-label={`Let @${workDomain.domain} coworkers find this team`} />
+              </label>
             )}
-          </div>
 
-          <TeamIdentityPicker value={identity} onChange={setIdentity} />
-
-          {!created && workDomain?.domain && workDomain.proven && (
-            <label className="flex items-center justify-between gap-4 rounded-lg border border-sol-border bg-sol-bg-alt/40 px-4 py-3">
-              <span className="text-sm text-sol-text">Let @{workDomain.domain} coworkers find this team</span>
-              <Switch checked={findable} onCheckedChange={setFindable} aria-label={`Let @${workDomain.domain} coworkers find this team`} />
-            </label>
-          )}
-
-          {createError && (
-            <div role="alert" className="p-3 bg-sol-red/10 border border-sol-red/20 rounded-lg">
-              <p className="text-sm text-sol-red">{createError}</p>
-            </div>
-          )}
-        </form>
+            {createError && (
+              <div role="alert" className="p-3 bg-sol-red/10 border border-sol-red/20 rounded-lg">
+                <p className="text-sm text-sol-red">{createError}</p>
+              </div>
+            )}
+          </form>
+        </div>
       </TeamFlowShell>
     );
   }

@@ -255,6 +255,10 @@ upstream, or with none, keeps the commit on HEAD. A change whose every file
 upstream already holds at its frozen content is `landed`: `cast flow run`
 says so and starts nothing (under `--json`, `{landed, upstream}`), and a
 refreeze records it and the run ends done there.
+A named branch or pull request with no commits the default branch lacks does not
+start a flow that lands it (`nothingBeyondMain`, `workflow/originBranch.ts`),
+here or on the machine the run is placed on; a deploy, check or review of a
+landed branch still runs, and so does a run resumed after its change landed.
 Attribution is per file, so a file another session also wrote holds both
 sessions' lines. The freeze takes only this session's lines from it
 (`workflow/ownLines.ts`): each writer's Edit and MultiEdit calls replay onto
@@ -843,7 +847,14 @@ ask only). In codecast's own change flow it waits up to 3 hours
 (`direct_typecheck`), and says so on its station while it does (`cast flow
 waiting`): the run's page shows the wait and the asks so far, and the step's
 output ends with how long it waited. The line names what the program needs beside what each
-machine has free. Only when no machine could hold it even when empty does it stop at once, with those numbers; a
+machine has free. When the review of the same round asks for changes while the typecheck is only queued, the wait ends there: the run goes
+to Fix findings whatever the typecheck would say, so the check is stopped, its place in the machine's queue is free, and
+the brief says the typecheck did not run (`workflow/queuedStop.ts`). Queued means no part of it works: it is between asks,
+or in this machine's queue with nothing sent to a host, and no pass that outlived its ask is still compiling here or on
+a host. A host's pass counts until its project passes, since no later ask reads it again. After an ask that was killed nothing counts as queued until the next one has looked. The brief names the projects that had passed. While that holds a file is there (`CAST_STATION_QUEUED`, passed on as
+`FLOW_CHECK_QUEUED`), which the check takes away before it starts and the runner takes to stop it, so only one of
+them can: a typecheck that has started, or that a host has, finishes. An approval, a rejection or no verdict stops nothing, and the
+next round typechecks as usual, with the place in the queue its first ask had. Only when no machine could hold it even when empty does it stop at once, with those numbers; a
 machine it could not look at (a failed lookup, one that is stopped or silent) is waited for. Type errors found on any
 machine fail the change, whatever the hosts say of the rest: found here, they also cancel the run on a host and add none. When a queue stayed full, the line before
 the stop's says how many live watchers held it, how many were mid-pass, and how

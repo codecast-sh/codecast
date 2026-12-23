@@ -30,6 +30,7 @@ import { DecisionThread } from '@/components/decisions/DecisionThread';
 import { DecisionReexplain } from '@/components/decisions/DecisionReexplain';
 import { useViewerReexplain } from '@codecast/web/lib/decisionReexplain';
 import { FlowContext } from '@/components/flow/FlowContext';
+import { DecisionSource } from '@/components/decisions/DecisionSource';
 import { openToViewer, useDecisionAnswer } from '@/components/decisions/DecisionCard';
 import { teamMembersOf } from '@codecast/web/lib/activeTeam';
 
@@ -108,9 +109,9 @@ export default function DecisionScreen() {
   const words = decisionWords(reexplain.text ?? contextMd, detail?.doc?.content);
 
   const title = queued ? `${position + 1} of ${decideQueue.length}` : 'Decision';
-  // A gate on a flow: the whole flow around the station that asks, every station one tap away.
-  const runId = row?.workflow_run_id ?? null;
-  const flow = runId ? <FlowContext runId={runId} focus={{ decisionId: row?._id ?? decisionId, nodeId: row?.gate_node_id }} /> : null;
+  // What started it and where its flow stands, every station one tap away. A priority card says its own source.
+  const origin = !row ? null : !isPriorityCard(row) ? <DecisionSource decision={row} />
+    : row.workflow_run_id ? <FlowContext runId={row.workflow_run_id} focus={{ decisionId: row._id, nodeId: row.gate_node_id }} /> : null;
 
   // Settled: say how, and move on.
   if (!item) {
@@ -129,7 +130,7 @@ export default function DecisionScreen() {
               <Text style={styles.session} numberOfLines={1}>{row.session_title || 'Open the conversation'} ›</Text>
             </TouchableOpacity>
           ) : null}
-          {flow}
+          {origin}
           {nextId ? <AnswerButton look={look} label="Next decision" onPress={goNext} /> : null}
         </ScrollView>
       </>
@@ -151,7 +152,7 @@ export default function DecisionScreen() {
               <Text style={styles.session} numberOfLines={1}>{askingSessionLine(item)} ›</Text>
             </TouchableOpacity>
           ) : null}
-          {flow}
+          {origin}
 
           {/* The reasoning folds, so the answers stay in reach without scrolling. */}
           {words ? (
