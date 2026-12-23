@@ -41,14 +41,16 @@ const LABEL = "Hide my email from teammates";
 const owner = {};
 let calls: { action: string; args: unknown[] }[] = [];
 let refuse: ((fail: () => void) => void) | null = null;
+let answer: unknown = null;
 
 beforeEach(() => {
   calls = [];
   refuse = null;
+  answer = null;
   useInboxStore.getState()._setDispatch(async (action: string, args: unknown[]) => {
     calls.push({ action, args });
     if (refuse) await new Promise<void>((_, reject) => refuse!(() => reject(new Error("Uncaught Error: no"))));
-    return null;
+    return answer;
   }, { owner });
 });
 afterEach(() => useInboxStore.getState()._clearDispatch(owner));
@@ -71,7 +73,7 @@ describe("HideEmailRow", () => {
     const m = await mount(undefined);
     expect(m.sw().getAttribute("aria-checked")).toBe("false");
     expect(m.container.textContent).toContain(LABEL);
-    expect(m.container.textContent).toContain("Team admins still see it on the team page.");
+    expect(m.container.textContent).toContain("Team admins still see it on the team page. Text written before stays as it was, except task comments, project updates and plan notes.");
     await m.unmount();
   });
 
@@ -109,6 +111,61 @@ describe("HideEmailRow", () => {
     await settle();
     expect(m.stored()).toBeUndefined();
     expect(m.sw().getAttribute("aria-checked")).toBe("false");
+    await m.unmount();
+  });
+
+  const line = (m: { container: HTMLElement }) => m.container.querySelector('[role="status"]')?.textContent ?? null;
+
+  test("turning it on says the name changed, with the new name", async () => {
+    answer = { name: "Teammate", name_changed: true };
+    const m = await mount(undefined);
+    expect(line(m)).toBeNull();
+    await m.click();
+    await settle();
+    expect(line(m)).toBe("Your name is now Teammate, because the old one was part of your address");
+    await m.unmount();
+  });
+
+  test("turning it off says the name is back", async () => {
+    answer = { name: "mia", name_changed: true };
+    const m = await mount(true);
+    await m.click();
+    await settle();
+    expect(line(m)).toBe("Your name is mia again");
+    await m.unmount();
+  });
+
+  test("no line when the name did not change", async () => {
+    answer = { name: "Mia", name_changed: false };
+    const m = await mount(undefined);
+    await m.click();
+    await settle();
+    expect(line(m)).toBeNull();
+    await m.unmount();
+  });
+
+  test("the line goes at the next press and a refused press shows none", async () => {
+    answer = { name: "Teammate", name_changed: true };
+    const m = await mount(undefined);
+    await m.click();
+    await settle();
+    expect(line(m)).not.toBeNull();
+    answer = { name: "Teammate", name_changed: false };
+    await m.click();
+    await settle();
+    expect(line(m)).toBeNull();
+    await m.unmount();
+  });
+
+  test("a write that is refused shows no line", async () => {
+    let refuseNow!: () => void;
+    refuse = (fail) => { refuseNow = fail; };
+    answer = { name: "Teammate", name_changed: true };
+    const m = await mount(undefined);
+    await m.click();
+    await act(async () => { refuseNow(); });
+    await settle();
+    expect(line(m)).toBeNull();
     await m.unmount();
   });
 });

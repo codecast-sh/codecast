@@ -13,6 +13,7 @@ const listeners = new Set<() => void>();
 const setStore = (next: any) => { storeState = { ...storeState, ...next }; listeners.forEach((l) => l()); };
 const writes: boolean[] = [];
 let refused = false;
+let answer: unknown = null;
 mock.module('@codecast/web/store/inboxStore', () => {
   const useInboxStore = (selector: (s: any) => unknown) =>
     React.useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => selector(storeState));
@@ -31,6 +32,7 @@ beforeAll(async () => {
 beforeEach(() => {
   writes.length = 0;
   refused = false;
+  answer = null;
   listeners.clear();
   storeState = {
     currentUser: { _id: 'u1' },
@@ -40,6 +42,7 @@ beforeEach(() => {
       const before = storeState.currentUser;
       setStore({ currentUser: { _id: 'u1', ...(enabled ? { hide_email: true } : {}) } });
       if (refused) queueMicrotask(() => setStore({ currentUser: before }));
+      return refused ? Promise.reject(new Error('no')) : Promise.resolve(answer);
     },
   };
 });
@@ -47,7 +50,9 @@ beforeEach(() => {
 async function mount() {
   let r!: import('react-test-renderer').ReactTestRenderer;
   await TestRenderer.act(async () => { r = TestRenderer.create(<HideEmailGroup />); });
-  return () => r.root.findAll((n) => n.type === ('ToggleRow' as any));
+  const rows = () => r.root.findAll((n) => n.type === ('ToggleRow' as any));
+  rows.footnote = () => r.root.findAll((n) => n.type === ('SettingsGroup' as any))[0].props.footnote as string | undefined;
+  return rows;
 }
 
 const LABEL = 'Hide my email from teammates';
@@ -55,7 +60,7 @@ const LABEL = 'Hide my email from teammates';
 test('off when the field is absent, with the one line about team admins', async () => {
   const rows = await mount();
   expect(rows().map((n) => [n.props.label, n.props.value])).toEqual([[LABEL, false]]);
-  expect(rows()[0].props.description).toBe('Team admins still see it on the team page.');
+  expect(rows()[0].props.description).toBe('Team admins still see it on the team page. Text written before stays as it was, except task comments, project updates and plan notes.');
 });
 
 test('on when the field is true', async () => {
@@ -80,4 +85,41 @@ test('a refused write goes back', async () => {
   await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
   expect(writes).toEqual([true]);
   expect(rows()[0].props.value).toBe(false);
+});
+
+test('turning it on says the name changed, with the new name', async () => {
+  answer = { name: 'Teammate', name_changed: true };
+  const rows = await mount();
+  expect(rows.footnote()).toBeUndefined();
+  await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
+  expect(rows.footnote()).toBe('Your name is now Teammate, because the old one was part of your address');
+});
+
+test('turning it off says the name is back', async () => {
+  answer = { name: 'mia', name_changed: true };
+  setStore({ currentUser: { _id: 'u1', hide_email: true } });
+  const rows = await mount();
+  await TestRenderer.act(async () => { rows()[0].props.onValueChange(false); });
+  expect(rows.footnote()).toBe('Your name is mia again');
+});
+
+test('no line when the name did not change, and none after a refused write', async () => {
+  answer = { name: 'Mia', name_changed: false };
+  const rows = await mount();
+  await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
+  expect(rows.footnote()).toBeUndefined();
+  refused = true;
+  answer = { name: 'Teammate', name_changed: true };
+  await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
+  expect(rows.footnote()).toBeUndefined();
+});
+
+test('the line goes at the next press', async () => {
+  answer = { name: 'Teammate', name_changed: true };
+  const rows = await mount();
+  await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
+  expect(rows.footnote()).toBeDefined();
+  answer = { name: 'Teammate', name_changed: false };
+  await TestRenderer.act(async () => { rows()[0].props.onValueChange(true); });
+  expect(rows.footnote()).toBeUndefined();
 });
