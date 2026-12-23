@@ -162,9 +162,9 @@ infra_asked=0
 ask "$@"
 code=$?
 while :; do
+  last_killed=0
   [ "$code" -eq 142 ] && out_of_time
   fresh=()
-  last_killed=0
   if no_room_yet "$code"; then
     [ "$code" -gt 128 ] && last_killed=1 && killed=$((killed + 1))
     grep -q '^cast: no fit: ' "$err" && out_of_time
