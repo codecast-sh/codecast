@@ -3852,6 +3852,7 @@ export const updateAgentPermissionModes = mutation({
     codex: v.optional(v.union(v.literal("default"), v.literal("full_auto"), v.literal("bypass"))),
     gemini: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
     muse: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
+    antigravity: v.optional(v.union(v.literal("default"), v.literal("auto"), v.literal("bypass"))),
   },
   handler: async (ctx, args) => {
     const userId = await getAuthUserId(ctx);
@@ -3862,6 +3863,7 @@ export const updateAgentPermissionModes = mutation({
         codex: args.codex,
         gemini: args.gemini,
         muse: args.muse,
+        antigravity: args.antigravity,
       },
     });
     return userId;
@@ -3895,7 +3897,7 @@ export const getAgentDefaultParams = query({
 export const updateAgentDefaultParams = mutation({
   args: {
     api_token: v.optional(v.string()),
-    agent: v.union(v.literal("claude"), v.literal("codex"), v.literal("gemini"), v.literal("cursor"), v.literal("muse")),
+    agent: v.union(v.literal("claude"), v.literal("codex"), v.literal("gemini"), v.literal("cursor"), v.literal("muse"), v.literal("antigravity")),
     params: v.record(v.string(), v.string()),
   },
   handler: async (ctx, args) => {

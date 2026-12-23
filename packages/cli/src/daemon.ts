@@ -90,6 +90,7 @@ import type { CodexHomePin } from "./profileShared.js";
 import { accountProblem, launchAccountOf } from "./profileShared.js";
 export { buildAppServerStreamingTailMessages };
 import { reconcileClaudeSettingsModel } from "./claudeDefaultModel.js";
+import { reconcileAntigravitySettingsModel } from "./antigravityDefaultModel.js";
 import { formatHarnessChange, harnessCauseEnv, markHarnessChangesSent, removeHarnessFile, unsentHarnessChanges, withHarnessCause, writeHarnessFile, type HarnessChange } from "./harness.js";
 import { ensureCapabilityInventoryFresh, pendingCapabilityPayload, markCapabilityPayloadSent, pendingCapabilityContents, markCapabilityContentsSent, startCapabilitySourceWatcher, recordConvergenceSignals } from "./capabilities/heartbeat.js";
 import { reconcileFromHeartbeat } from "./capabilities/reconcile.js";
@@ -6247,6 +6248,14 @@ async function sendHeartbeat(): Promise<void> {
       } catch (err) {
         log(`[DEFAULT-MODEL] settings.json reconcile failed: ${err instanceof Error ? err.message : String(err)}`);
       }
+      try {
+        const agyCause = { why: `codecast default antigravity model is ${data.default_models?.antigravity}`, automatic: true };
+        if (withHarnessCause(agyCause, () => reconcileAntigravitySettingsModel(data.default_models))) {
+          log(`[DEFAULT-MODEL] antigravity settings.json model -> ${data.default_models?.antigravity} (codecast default)`);
+        }
+      } catch (err) {
+        log(`[DEFAULT-MODEL] antigravity settings.json reconcile failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   } catch (err) {
     log(`Heartbeat error: ${err instanceof Error ? err.message : String(err)}`);
@@ -7830,6 +7839,9 @@ async function executeRemoteCommand(
           requestedEffort,
           assignedClaudeSessionId,
           hasCodexPermissionMode: !!config.agent_permission_modes?.codex,
+          ...(agentType === "antigravity" && !requestedModelOpt?.cliAlias
+            ? { antigravitySettingsModel: (await import("./antigravityLocal.js")).readAntigravitySettingsModel() }
+            : {}),
         });
         if (notifyCodexBypass) {
           const flagFile = path.join(CONFIG_DIR, ".codex-bypass-notified");
@@ -17632,7 +17644,7 @@ export class UnreadableScreenError extends Error {
 // in, so the message is held with the one step that frees it.
 function signedOutError(agentType: string | undefined, screen?: string): InputBlockedError {
   const agent = agentType === "cursor" ? "cursor-agent" : agentType === "antigravity" ? "agy" : agentType ?? "the agent";
-  const login = agentType === "cursor" ? "cursor-agent login" : agentType === "antigravity" ? "agy" : agentType === "codex" || agentType === "grok" || agentType === "muse" ? `${agentType} login` : "its login";
+  const login = agentType === "cursor" ? "cursor-agent login" : agentType === "antigravity" ? "agy login" : agentType === "codex" || agentType === "grok" || agentType === "muse" ? `${agentType} login` : "its login";
   return new InputBlockedError(`${agent} is signed out on this machine`, `${agent} is signed out on this machine: run \`${login}\` there, then restart the session`, screen);
 }
 

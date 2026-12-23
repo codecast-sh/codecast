@@ -491,6 +491,7 @@ export default defineSchema({
       codex: v.optional(v.union(v.literal("default"), v.literal("full_auto"), v.literal("bypass"))),
       gemini: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
       muse: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
+      antigravity: v.optional(v.union(v.literal("default"), v.literal("auto"), v.literal("bypass"))),
     })),
     // Settings → Agents "Claude sessions run in": the backend new Claude
     // sessions start on. Unset = DEFAULT_CLAUDE_BACKEND (shared/contracts).
@@ -502,6 +503,7 @@ export default defineSchema({
       gemini: v.optional(v.record(v.string(), v.string())),
       cursor: v.optional(v.record(v.string(), v.string())),
       muse: v.optional(v.record(v.string(), v.string())),
+      antigravity: v.optional(v.record(v.string(), v.string())),
     })),
     available_agents: v.optional(v.array(v.object({
       name: v.string(),

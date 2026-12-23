@@ -172,23 +172,28 @@ export const MUSE_EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "
 
 // Antigravity CLI's `--model` takes the base model id and `--effort` the
 // level, and the transcript records the pair joined (`--model gemini-4-neon
-// --effort low` ran as `gemini-4-neon-low`; agy 1.5.14, 2026-11-22). The ids
-// below are the base names of the Gemini rows `agy models` printed on a Google
-// AI Ultra account that day; the listing also offers Claude and GPT-OSS rows,
-// left out here because only the Gemini family was launched through the flag.
-// Keys are bare ids, not `provider/model`, so antigravity is a STATIC client.
+// --effort low` ran as `gemini-4-neon-low`; verified on agy 1.6.3, 2026-12-23).
+// Curated fallback + labels/hints/context windows for the models `agy models`
+// publishes; live device inventories (`dynamic: "bare"`) override the order and
+// membership per account/plan while reusing these curated labels and metadata.
+// Context windows are set only where Antigravity documents them (512K for Neon
+// and Helium, https://antigravity.google/docs/models.md).
 export const ANTIGRAVITY_MODEL_OPTIONS: ModelOption[] = [
   { key: "default", label: "Default", hint: "Your Antigravity configured model" },
-  { key: "gemini-4-neon", label: "Gemini 4 Neon", hint: "Balance of intelligence, cost and latency", cliAlias: "gemini-4-neon" },
-  { key: "gemini-4-argon", label: "Gemini 4 Argon", hint: "Gemini 4 Argon", cliAlias: "gemini-4-argon" },
-  { key: "gemini-4-carbon", label: "Gemini 4 Carbon", hint: "Gemini 4 Carbon", cliAlias: "gemini-4-carbon" },
-  { key: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", hint: "Gemini 4 Hydrogen, the smaller model", cliAlias: "gemini-4-hydrogen" },
-  { key: "gemini-3.8-flash", label: "Gemini 3.8 Flash", hint: "Fast, previous generation", cliAlias: "gemini-3.8-flash" },
+  { key: "gemini-4-neon", label: "Gemini 4 Neon", hint: "Flagship Gemini reasoning model", cliAlias: "gemini-4-neon", contextWindow: 512_000 },
+  { key: "gemini-4-carbon", label: "Gemini 4 Carbon", hint: "Frontier Gemini reasoning model", cliAlias: "gemini-4-carbon" },
+  { key: "gemini-helium", label: "Gemini Helium", hint: "Fast, high-efficiency model for coding and subagents", cliAlias: "gemini-helium", contextWindow: 512_000 },
+  { key: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", hint: "Compact Gemini model available on all plans", cliAlias: "gemini-4-hydrogen" },
+  { key: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", hint: "Gemini 4 Neon planner with fast executor", cliAlias: "gemini-pro-orchestrator-neon" },
+  { key: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)", hint: "Gemini 4 Carbon planner with fast executor", cliAlias: "gemini-pro-orchestrator" },
+  { key: "claude-opus-5-5", label: "Claude Opus 5.5", hint: "Anthropic flagship model via Antigravity", cliAlias: "claude-opus-5-5" },
+  { key: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", hint: "Balanced Anthropic model via Antigravity", cliAlias: "claude-sonnet-5-5" },
 ];
 
-// `--effort` (agy --help: low|medium|high|xhigh|max). The models' own menus
-// run low..high, and Neon and Hydrogen add xhigh; no listed model offers max,
-// so the picker carries the union of what the models list.
+// `--effort` (agy --help: none|low|medium|high|xhigh|max). The adjustable
+// models publish low..high, and Neon/Helium/Hydrogen add xhigh; per-model
+// clamping lives in agyEffortForModel so picking xhigh on a high-capped model
+// or any effort on Orchestrator never crashes a launch.
 export const ANTIGRAVITY_EFFORT_LEVELS = ["low", "medium", "high", "xhigh"] as const;
 
 // ---------------------------------------------------------------------------
@@ -315,11 +320,70 @@ export function agyBaseModelIds(ids: string[]): string[] {
   return out;
 }
 
-/** Whether agy takes `--effort` with this model: its Gemini models do, the
- *  Claude and GPT-OSS rows refuse it ("--effort is not supported for model
- *  claude-sonnet-4-6", agy 1.5.14). No model means agy's own Gemini default. */
+/** Whether agy takes `--effort` with this model (measured on agy 1.6.3):
+ *  - Adjustable Gemini models (`gemini-4-neon`, `gemini-4-carbon`,
+ *    `gemini-helium`, `gemini-4-hydrogen`, legacy `gemini-3.8-flash`, etc.)
+ *    and versioned Claude 5+ models (`claude-opus-5-5`, `claude-sonnet-5-5`)
+ *    accept `--effort`.
+ *  - Orchestrator presets (`gemini-pro-orchestrator*`), legacy Claude 4 rows
+ *    (`claude-sonnet-4-6`, `claude-opus-4-6-thinking`), and GPT-OSS rows
+ *    refuse `--effort` at launch ("--effort is not supported for model …").
+ *  - Omitting `--model` lets agy's own default model decide (adjustable). */
 export function agyModelTakesEffort(model: string | undefined): boolean {
-  return !model || model.startsWith("gemini-");
+  if (!model) return true;
+  if (model.includes("orchestrator") || model.endsWith("-thinking")) return false;
+  if (model.startsWith("gemini-")) return true;
+  if (/^claude-(?:opus|sonnet|haiku)-(?:[5-9]|\d{2,})\b/.test(model)) return true;
+  return false;
+}
+
+/** Whether this adjustable agy model supports `xhigh` (measured on agy 1.6.3:
+ *  Gemini Neon, Helium, and Hydrogen publish `-xhigh`; Gemini Carbon and
+ *  Claude Opus/Sonnet 5.5 cap at `high` and hard-error on `--effort xhigh`).
+ *  When `model` is omitted (`undefined`), agy validates `--effort` against the
+ *  saved `settings.json` model, which may cap at `high` — so `undefined` returns
+ *  false unless the caller knows the saved label allows `xhigh`. */
+export function agyModelSupportsXhigh(model: string | undefined): boolean {
+  return model === "gemini-4-neon" || model === "gemini-helium" || model === "gemini-4-hydrogen";
+}
+
+/** Whether a saved `settings.json` display label (e.g. `"Gemini Neon (High)"`,
+ *  `"Orchestrator (Neon)"`, `"Claude Opus 5.5 (Medium)"`) accepts `--effort`
+ *  and whether it accepts `xhigh`. */
+export function agySettingsLabelEffortCaps(label: string | undefined): { adjustable: boolean; xhigh: boolean } | null {
+  if (!label) return null;
+  const lower = label.toLowerCase();
+  if (lower.includes("orchestrator") || lower.includes("(thinking)") || lower.includes("gpt-oss")) {
+    return { adjustable: false, xhigh: false };
+  }
+  const xhigh = lower.includes("neon") || lower.includes("helium") || lower.includes("hydrogen");
+  return { adjustable: true, xhigh };
+}
+
+/** The `--effort` value safe to pass to `agy` for `model`, or undefined when
+ *  `model` refuses `--effort` or `effort` is not an Antigravity level. Clamps
+ *  `xhigh` → `high` on models that cap at `high` (or when `model` is omitted
+ *  and the saved `settings.json` label is unknown or high-capped). Passing
+ *  `settingsModelLabel` lets no-`--model` launches also omit `--effort` when
+ *  `settings.json` is set to a non-adjustable model like Orchestrator. */
+export function agyEffortForModel(
+  model: string | undefined,
+  effort: string | undefined,
+  settingsModelLabel?: string,
+): string | undefined {
+  if (!effort || !(ANTIGRAVITY_EFFORT_LEVELS as readonly string[]).includes(effort)) return undefined;
+  if (model) {
+    if (!agyModelTakesEffort(model)) return undefined;
+    if (effort === "xhigh" && !agyModelSupportsXhigh(model)) return "high";
+    return effort;
+  }
+  const saved = agySettingsLabelEffortCaps(settingsModelLabel);
+  if (saved) {
+    if (!saved.adjustable) return undefined;
+    if (effort === "xhigh" && !saved.xhigh) return "high";
+    return effort;
+  }
+  return effort === "xhigh" ? "high" : effort;
 }
 
 // Conservative shape for a dynamic model key: `provider/model` (aggregators nest,

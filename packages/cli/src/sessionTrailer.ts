@@ -274,14 +274,27 @@ export interface SessionTrailerDeps {
 export async function sessionTrailerHookOutput(input: string, deps: SessionTrailerDeps): Promise<string> {
   const envSetting = trailerSetting(deps.env.CODECAST_SESSION_TRAILER);
   if (envSetting === "off") return "";
-  let hook: { session_id?: unknown; cwd?: unknown; tool_name?: unknown; tool_input?: Record<string, unknown> };
+  let hook: {
+    session_id?: unknown;
+    conversationId?: unknown;
+    cwd?: unknown;
+    tool_name?: unknown;
+    tool_input?: Record<string, unknown>;
+    toolCall?: { name?: unknown; args?: Record<string, unknown> };
+  };
   try {
     hook = JSON.parse(input);
   } catch {
     return "";
   }
-  const command = hook.tool_input?.command;
-  if (hook.tool_name !== "Bash" || typeof command !== "string" || typeof hook.session_id !== "string") return "";
+  const isAntigravity = hook.toolCall?.name === "run_command" && typeof hook.toolCall?.args?.CommandLine === "string";
+  const sessionId = typeof hook.session_id === "string"
+    ? hook.session_id
+    : typeof hook.conversationId === "string"
+      ? hook.conversationId
+      : null;
+  const command = isAntigravity ? hook.toolCall!.args!.CommandLine : hook.tool_input?.command;
+  if ((!isAntigravity && hook.tool_name !== "Bash") || typeof command !== "string" || !sessionId) return "";
   // Placeholder first: the lookups below cost a process or a request, and most
   // commands that mention "git" and "commit" still add nothing.
   if (addCommitTrailer(command, "x") === null) return "";
@@ -302,9 +315,9 @@ export async function sessionTrailerHookOutput(input: string, deps: SessionTrail
     deps.log("codecast: git is older than 2.32 (no `commit --trailer`); commit left without a Codecast-Session trailer");
     return "";
   }
-  const conversationId = await deps.conversationFor(hook.session_id);
+  const conversationId = await deps.conversationFor(sessionId);
   if (!conversationId) {
-    deps.log(`codecast: session ${hook.session_id} has not synced yet; commit left without a Codecast-Session trailer`);
+    deps.log(`codecast: session ${sessionId} has not synced yet; commit left without a Codecast-Session trailer`);
     return "";
   }
   // The id comes from a local file or a server answer and lands in the
@@ -317,7 +330,7 @@ export async function sessionTrailerHookOutput(input: string, deps: SessionTrail
   const always = (dir: string) => envSetting === "always" || settingOf(dir) === "always";
   let visible: boolean | null = true;
   if (findGitCommits(command).some((site) => !site.named && keep(site.dir) && !always(site.dir))) {
-    visible = await deps.teamVisible(hook.session_id, conversationId);
+    visible = await deps.teamVisible(sessionId, conversationId);
     if (visible !== true) {
       deps.log(visible === false
         ? "codecast: this session is private to you, so its commit gets no Codecast-Session trailer (git config codecast.sessionTrailer always adds it anyway)"
@@ -327,6 +340,12 @@ export async function sessionTrailerHookOutput(input: string, deps: SessionTrail
   const trail = (dir: string) => keep(dir) && (visible === true || always(dir));
   const rewritten = addCommitTrailer(command, `${SESSION_TRAILER_KEY}: ${sessionTrailerValue(conversationId, deps.webUrl)}`, trail);
   if (!rewritten) return "";
+  if (isAntigravity) {
+    return JSON.stringify({
+      decision: "allow",
+      overwrite: { CommandLine: rewritten },
+    });
+  }
   return JSON.stringify({
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
