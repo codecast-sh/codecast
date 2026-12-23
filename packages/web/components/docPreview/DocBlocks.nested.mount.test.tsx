@@ -108,9 +108,9 @@ test("a row of cells that each hold forty blocks draws a piece at a time too", a
 test("a list item that holds a long sublist draws it a piece at a time", async () => {
   const sub = { k: "p", list: { ordered: false, level: 1, label: "-" }, runs: [{ k: "t", text: "x\n".repeat(40) }] } as Para;
   const top = { k: "p", list: { ordered: false, level: 0, label: "-" }, runs: [{ k: "t", text: "top" }] } as Para;
-  data = { blocks: [top, ...Array.from({ length: 40 }, () => sub)], notes: [], images: [], cut: false };
+  data = { blocks: [top, ...Array.from({ length: 120 }, () => sub)], notes: [], images: [], cut: false };
   const drawn = await drawAll();
-  expect(drawn.total).toBeGreaterThanOrEqual(40 * 40 * 2);
+  expect(drawn.total).toBeGreaterThanOrEqual(120 * 40 * 2);
   expect(drawn.widest).toBeLessThanOrEqual(FRAME_CHARS);
 });
 
@@ -147,4 +147,12 @@ test("the notes come after everything in the body has come in, nested pieces inc
   expect(host.querySelector(".dp-notes")).not.toBeNull();
   expect(states.some((s) => !s.notes && s.body < bodyChars)).toBe(true);
   expect(states.filter((s) => s.notes).every((s) => s.body >= bodyChars)).toBe(true);
+});
+
+test("a note that holds a lot draws a piece at a time", async () => {
+  const note = { n: 1, blocks: Array.from({ length: 120 }, () => lines(40)) as Block[] };
+  data = { blocks: [{ k: "p", runs: [{ k: "t", text: "text" }] }], notes: [note], images: [], cut: false };
+  const drawn = await drawAll();
+  expect(drawn.total).toBeGreaterThanOrEqual(120 * 40 * 2);
+  expect(drawn.widest).toBeLessThanOrEqual(FRAME_CHARS);
 });
