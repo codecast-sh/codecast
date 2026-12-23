@@ -126,8 +126,11 @@ test("a stopped ask leaves the queue with its process, and its program keeps its
   const second = ask("second", file);
   await pollUntil(there, "the queued ask's mark", { ms: 40_000 });
   const at = listQueue()[0]!.at;
+  // As the runner stops a station: TERM, then KILL, since a TERM that lands as the ask lets go of a lock is lost (lockFile.ts).
   second.kill(15);
+  const kill = setTimeout(() => second.kill(9), 1_000);
   await second.exited;
+  clearTimeout(kill);
   expect(listQueue()).toEqual([]);
   ask("second");
   await pollUntil(() => listQueue().length === 1, "the next ask in the queue", { ms: 40_000 });
@@ -148,6 +151,8 @@ test("a check a host runs is work: the mark is away for as long as it takes, and
     };
     expect((await checkElsewhere(["web"], 8, deps)).exit).toBe(code === 0 ? 0 : 2);
     expect([during, there()]).toEqual([false, after]);
+    // What the host passed is named to whoever stops the rest.
+    if (after) expect(takeQueued(file)!.passed).toEqual(code === 0 ? ["web"] : []);
     leave();
   }
 });

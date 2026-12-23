@@ -187,11 +187,16 @@ export async function checkElsewhere(projects: string[], needGb: number, deps: E
       deps.note(`checking ${projects.join(" ")} on ${id} (${how}), since this machine gave it no verdict`);
       const worked = mark.work();
       if (!worked) { tried.push({ machine: id, why: "not tried: the check was stopped while it was queued" }); break; }
-      const { code, said, left: on = [] } = await deps.run(id, projects, Math.min(HOST_WAIT_S, left)).finally(worked);
-      // The host keeps a pass that outlived its wait, and the next ask may pick it up there. Its exit names one kind of
-      // failure, so a pass of several can run on whatever it was; 124 is this side's wait, which ends before the host says.
-      const running = code === 124 ? projects : projects.filter((p) => on.includes(p));
-      if (running.length) mark.leftRunning(running);
+      let ran: Awaited<ReturnType<ElsewhereDeps["run"]>>;
+      try {
+        ran = await deps.run(id, projects, Math.min(HOST_WAIT_S, left));
+        if (ran.code === 0) for (const p of projects) mark.pass(p);
+        // The host keeps a pass that outlived its wait, and the next ask may pick it up there. Its exit names one kind of
+        // failure, so a pass of several can run on whatever it was; 124 is this side's wait, which ends before the host says.
+        const running = ran.code === 124 ? projects : projects.filter((p) => ran.left?.includes(p));
+        if (running.length) mark.leftRunning(running);
+      } finally { worked(); }
+      const { code, said } = ran;
       if (code === 0 || code === 1) return { exit: code, machine: id, tried };
       tried.push({ machine: id, why: exitWhy(code, said), ...(code === 2 || code === EXIT_BUSY ? { full: true } : {}) });
     }
