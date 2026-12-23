@@ -136,8 +136,11 @@ owns this kind of call (wording a named person owns, an approval a named person
 gives), the call is theirs once: when the record shows they already answered
 this same call on an earlier card, the need is met, and a new card re-asks it
 whoever it goes to, unless what they answered has since changed in a way that
-could change their answer. What is left then (a reviewer wanting more proof,
-proof that cannot run) is the session's. Otherwise check only that the card
+could change their answer, or the record shows that the step that carries the
+answer out has refused it, so only a new answer from them will do. A card asked
+again after such a refusal says so and quotes the earlier answer; one that does
+not is a revise. What is left then (a reviewer wanting more proof, proof that
+cannot run) is the session's. Otherwise check only that the card
 goes to that person and that its question is the real one. Check that every
 answer offered is really open: an answer a rule forbids, or one the asker
 could never carry out, is not.
