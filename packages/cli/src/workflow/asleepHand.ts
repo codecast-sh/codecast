@@ -75,7 +75,7 @@ export function newestSendSince(sends: Send[], sentAt: number): Send | undefined
 const SEND_OVER = new Set(["delivered", "failed", "undeliverable", "cancelled"]);
 
 /** What DeadWait asks of the runner. Each may fail; `clientId` lets a wake be sent again without landing twice. */
-export type DeadWaitActions = { wake(clientId: string): Promise<unknown>; sends(): Promise<{ sends?: Send[] } | null>; kill(): Promise<unknown> };
+export type DeadWaitActions = { wake(clientId: string): Promise<unknown>; sends(): Promise<{ sends?: Send[] } | null> };
 
 /**
  * A hand whose process died before it pinned an outcome. For one that was waiting, a wake it had armed inside that process, such as a command it left in the
@@ -100,7 +100,7 @@ export class DeadWait {
     if (performance.now() - this.backAt >= BACK_FOR_GOOD_MS) this.landed = 0;
   }
 
-  /** A poll that reads the hand down: true once it is given up and stopped. One parked on a limit or an error is
+  /** A poll that reads the hand down: true once it is given up, for the runner to stop. One parked on a limit or an error is
    *  recovery's to bring back, not ours to wake. */
   async gone(row: any): Promise<boolean> {
     this.backAt = null;
@@ -111,10 +111,7 @@ export class DeadWait {
       }
       this.since ??= performance.now();
       if (performance.now() - this.since < DEAD_WAIT_CONFIRM_MS) return false;
-      if (this.landed >= WAKES_IN_A_ROW) {
-        await this.act.kill();
-        return true;
-      }
+      if (this.landed >= WAKES_IN_A_ROW) return true;
       this.wake = { sentAt: Date.now(), sent: false, overAt: null };
     }
     const wake = this.wake;
@@ -130,8 +127,6 @@ export class DeadWait {
       }
       return false;
     }
-    if (performance.now() - wake.overAt < this.graceMs) return false;
-    await this.act.kill();
-    return true;
+    return performance.now() - wake.overAt >= this.graceMs;
   }
 }

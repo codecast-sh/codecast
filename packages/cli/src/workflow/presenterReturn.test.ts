@@ -65,7 +65,7 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
       if (route === "/cli/inbox") {
         const id = body.session_ids?.[0];
         const h = hands[id];
-        return reply({ sessions: h ? [{ id, session_id: `uuid-${id}`, work_state: "done", is_live: h.live, is_killed: h.killed, message_count: 12 }] : [] });
+        return reply({ sessions: h ? [{ id, session_id: `uuid-${id}`, work_state: "done", is_live: h.live, is_killed: h.killed, message_count: 12, thread_state_status: "done" }] : [] });
       }
       if (route === "/cli/sessions/state/get") {
         const h = hands[body.session];
