@@ -1,7 +1,3 @@
-// A message that names several decisions gets one bar under it: every open
-// one it names counts, whoever it is asked of, the bar says how many wait on
-// the viewer, and its button opens them as full decision pages, flipped in the
-// order the message names them, starting at the first one asked of the viewer.
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import React, { act } from "react";
 import { JSDOM } from "jsdom";
@@ -9,6 +5,7 @@ import { replaceGlobals } from "../../../test-helpers/globals";
 import { closeDomWindow } from "../../../test-helpers/domGlobals";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true, url: "https://codecast.sh/inbox" });
+let resizeCards: (() => void) | undefined;
 const restoreGlobals = replaceGlobals({
   window: dom.window, document: dom.window.document, navigator: dom.window.navigator,
   HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, Node: dom.window.Node,
@@ -16,13 +13,19 @@ const restoreGlobals = replaceGlobals({
   localStorage: dom.window.localStorage, getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   IS_REACT_ACT_ENVIRONMENT: true, CSS: { escape: (s: string) => s }, MutationObserver: dom.window.MutationObserver,
   requestAnimationFrame: (f: any) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout,
-  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IntersectionObserver: class { observe() {} disconnect() {} },
+  ResizeObserver: class {
+    constructor(private notify: () => void) {}
+    observe() { resizeCards = this.notify; }
+    disconnect() { resizeCards = undefined; }
+  }, IntersectionObserver: class { observe() {} disconnect() {} },
 });
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 
 const pushed: string[] = [];
 mock.module("next/link", () => ({ default: ({ href, children, ...rest }: any) => React.createElement("a", { href, ...rest }, children) }));
+const navigation = await import("next/navigation");
 mock.module("next/navigation", () => ({
+  ...navigation,
   useRouter: () => ({ push: (href: string) => { pushed.push(href); }, replace: () => {} }),
   useSearchParams: () => new URLSearchParams(), usePathname: () => "/inbox", useParams: () => ({}),
 }));
@@ -60,16 +63,20 @@ const button = (host: Element, text: string) => [...host.querySelectorAll("butto
 
 const go = async (host: Element) => {
   await act(async () => { button(host, "Go through them")!.click(); });
-  return pushed.at(-1);
+  expect(pushed).toEqual([]);
+  expect(button(host, "Collapse")?.getAttribute("aria-expanded")).toBe("true");
 };
 
-test("counts every named open decision and opens them full page, in the message's order", async () => {
+test("counts every named open decision and opens them inline, in the message's order", async () => {
   const { host, unmount } = await mount("Fix cards: sd-4, @[Question 3 sd-3], sd-5, sd-1 and sd-2. Then sd-1 again; ct-9 is a task.");
   expect(host.textContent).toContain("4 open decisions");
   expect(host.textContent).toContain("3 asked of you");
   expect(host.textContent).toContain("1 answered");
-  // Starts on the first one asked of the viewer; the set keeps the message's order, answered ones included.
-  expect(await go(host)).toBe("/decisions/sd-3?set=sd-4,sd-3,sd-5,sd-1,sd-2");
+  await go(host);
+  expect(host.textContent).toMatch(/Question 4.*Question 3.*Question 1.*Question 2/s);
+  expect(host.textContent).not.toContain("Question 5");
+  await act(async () => { button(host, "Collapse")!.click(); });
+  expect(host.textContent).not.toContain("Question 3");
   await unmount();
 });
 
@@ -78,7 +85,8 @@ test("decisions all asked of someone else still get the bar", async () => {
   const { host, unmount } = await mount("Waiting on Jason: sd-6 and sd-7.");
   expect(host.textContent).toContain("2 open decisions");
   expect(host.textContent).toContain("0 asked of you");
-  expect(await go(host)).toBe("/decisions/sd-6?set=sd-6,sd-7");
+  await go(host);
+  expect(host.textContent).toMatch(/Question 6.*Question 7/s);
   await unmount();
 });
 
@@ -101,6 +109,33 @@ test("a named decision outside the viewer's queue counts once its page row arriv
   expect(host.textContent).toBe("");
   await act(async () => { useInboxStore.setState({ decisionDetails: { d9: { _id: "d9", decision: dec(9) } } } as any); });
   expect(host.textContent).toContain("2 open decisions");
-  expect(await go(host)).toBe("/decisions/sd-9?set=sd-9,sd-8");
+  await go(host);
+  expect(host.textContent).toMatch(/Question 9.*Question 8/s);
+  await unmount();
+});
+
+test("only the two open questions named here appear and answering removes one", async () => {
+  const { host, unmount } = await mount("Review sd-1, sd-5 and sd-3.");
+  const scroll = mock(() => {});
+  host.querySelector<HTMLElement>("[data-message-decision-review]")!.scrollIntoView = scroll;
+  await go(host);
+  const measure = async () => {
+    resizeCards?.();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  };
+  await measure();
+  expect(scroll).toHaveBeenCalledWith({ block: "start" });
+  await measure();
+  expect(scroll).toHaveBeenCalledTimes(2);
+  window.dispatchEvent(new dom.window.Event("wheel"));
+  expect(host.textContent).toMatch(/Question 1.*Question 3/s);
+  expect(host.textContent).not.toMatch(/Question [245]/);
+  await act(async () => {
+    useInboxStore.setState({ sessionDecisions: { ...useInboxStore.getState().sessionDecisions, d1: dec(1, { status: "answered" }) } } as any);
+  });
+  expect(host.textContent).not.toContain("Question 1");
+  expect(host.textContent).toContain("Question 3");
+  await measure();
+  expect(scroll).toHaveBeenCalledTimes(2);
   await unmount();
 });
