@@ -8,7 +8,7 @@ import { Timer } from "lucide-react";
 import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
-import { refusedTitle, settledDeleteNow } from "../../store/temporaryDelete";
+import { refusedTitle, settledDeleteNow, toastDeleted } from "../../store/temporaryDelete";
 import { releaseDeleteWitness } from "../../store/temporarySlice";
 import { startDeleteNow } from "../../store/temporaryReview";
 import { useT } from "../../hooks/useI18n";
@@ -66,7 +66,7 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
             // Accepted: the view moves on, if it is still on this session. Refused: it stays, the tail is read again (the binding asks
             // the open conversation for it) and the refusal names this session.
             settledDeleteNow(store(), id)
-              .then((answer) => { if (!answer || answer.status === "expired") store().leaveDeletedSession(id); })
+              .then((answer) => { if (!answer || answer.status === "expired") { store().leaveDeletedSession(id); toastDeleted(title, () => store().keepTemporary(id).catch(fail)); } })
               .catch(failDelete);
           }}
         />

@@ -294,14 +294,15 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
       const held = heldDelete.get(id);
       heldDelete.delete(id);
       const press = newPress(held ?? { rev: heldRev(row, learnedRev.get(id)), messages: null, transcript: null, tail: null });
-      if (!row || row.phase !== "active") return { press };
       const now = Date.now();
+      // pressedAt rides beside the press in the outbox row: a send made long after it is refused for good (store/temporaryDelete deadDeleteNow).
+      if (!row || row.phase !== "active") return { press, pressedAt: now };
       row.phase = "expired";
       row.expired_at = now;
       row.delete_at = now + GRACE_MS;
       // Gone from the lists. The conversation on screen stays until the server answers (leaveDeletedSession), so a refusal lands on it.
       setHidden(this, id, now);
-      return { press };
+      return { press, pressedAt: now };
     }) as unknown as TemporarySliceActions["deleteTemporaryNow"],
     leaveDeletedSession: sync(function (this: Draft, id: string) {
       if ((this as unknown as { currentSessionId?: string | null }).currentSessionId !== id) return;

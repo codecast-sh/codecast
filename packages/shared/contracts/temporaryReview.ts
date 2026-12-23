@@ -25,8 +25,11 @@ export function stableJson(v: unknown): string {
 
 /** What a row says: its text, thinking, tool calls and results, images, files and subtype. */
 export function contentOf(m: Pick<Row, (typeof FIELDS)[number]>): string {
-  return stableJson(FIELDS.map((f) => m[f]));
+  return stableJson(FIELDS.map((f) => nothingToRead(m[f]) ? null : m[f]));
 }
+
+/** A field with nothing in it reads the same as one that is absent (a row cached before the field was kept has `images: []` or none). */
+const nothingToRead = (v: unknown): boolean => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
 
 /** The key a window drops a row sent twice by (the store's messageReplayKey): the message uuid, or else every field of the row. */
 export function replayKeyOf(m: Row): string {

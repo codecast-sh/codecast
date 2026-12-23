@@ -23,3 +23,21 @@ export function deleteTemporaryLedger(t: TranslateFn, r: { title: string; messag
     keep: t("Cancel"),
   };
 }
+
+/** A shorter idle limit while sessions run: the limit is one setting, so it moves every running countdown, and some of them to within the
+ *  hour. The review states the count and the nearest, and the limit changes only on its confirm. */
+export function shortenIdleLedger(t: TranslateFn, r: { count: number; soonest: string; from: string; to: string }): SwitchLedger {
+  return {
+    name: t("Expire after idle for"),
+    subject: t("Temporary sessions"),
+    shift: [r.from, r.to],
+    figures: [{ value: String(r.count), label: t("{count, plural, one {session expires within the hour} other {sessions expire within the hour}}", { count: r.count }), tone: "warn" }],
+    rows: [
+      { k: t("Nearest"), v: r.soonest, tone: "warn" },
+      { k: t("Applies"), v: t("To running sessions too") },
+      { k: t("Undo"), v: t("Keep them from Recently expired") },
+    ],
+    confirm: t("Shorten the limit"),
+    keep: t("Keep {limit}", { limit: r.from }),
+  };
+}

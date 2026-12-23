@@ -9,6 +9,11 @@ describe("what a row says", () => {
     expect(stableJson({ b: 1, a: [undefined, null, { z: 1, y: undefined }] })).toBe(stableJson({ a: [null, null, { z: 1 }], b: 1 }));
   });
 
+  test("a field with nothing in it reads as one that is absent: a row cached before a field was kept is the row the server holds", () => {
+    expect(contentOf({ role: "user", content: "x", images: [], files: [], thinking: "", tool_calls: [] })).toBe(contentOf({ role: "user", content: "x" }));
+    expect(contentOf({ role: "user", content: "x", images: [{ storage_id: "s" }] })).not.toBe(contentOf({ role: "user", content: "x", images: [] }));
+  });
+
   test("a same-length edit, an added image, an added file, a subtype and a grown tool result each change it: lengths are never read", () => {
     const base = contentOf(row("a", { content: "no " }));
     for (const change of [{ content: "yes" }, { images: [{ storage_id: "s" }] }, { files: [{ name: "a" }] }, { subtype: "compact_boundary" }, { thinking: "hm" }, { tool_results: [{ tool_use_id: "t", content: "ok" }] }, { role: "user" }]) {

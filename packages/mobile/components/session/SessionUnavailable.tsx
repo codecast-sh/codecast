@@ -7,20 +7,20 @@ import { StyleSheet, Pressable, View } from 'react-native';
 import { Text } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
 import { useI18n } from '@codecast/web/hooks/useI18n';
-import { keepSession, useExpiredOwnerMark } from './temporaryControls';
+import { keepSessionOrThrow, useExpiredOwnerMark, useKeepOnExpiredNote } from './temporaryControls';
 
 export function SessionUnavailable({ id, failed, email }: { id: string; failed: boolean; email?: string | null }) {
   const Theme = useTheme();
   const { t } = useI18n();
-  const mark = useExpiredOwnerMark(id, failed);
+  const { shown: mark, keeping, keep } = useKeepOnExpiredNote(useExpiredOwnerMark(id, failed));
   if (mark) {
     return (
       <View style={styles.wrap} testID="session-expired">
-        <Text style={styles.title}>{t('This session expired')}</Text>
+        <Text style={styles.title}>{keeping ? t('Keeping this session') : t('This session expired')}</Text>
         {mark.row.title ? <Text style={styles.detail}>{mark.row.title}</Text> : null}
-        <Text style={[styles.detail, { color: Theme.red }]}>{mark.line}</Text>
-        <Pressable onPress={() => { void keepSession(t, id); }} style={styles.keep} accessibilityRole="button" accessibilityLabel={t('Keep')} testID="session-expired-keep">
-          <Text style={styles.keepText}>{t('Keep')}</Text>
+        {keeping ? null : <Text style={[styles.detail, { color: Theme.red }]}>{mark.line}</Text>}
+        <Pressable onPress={() => keep(() => keepSessionOrThrow(t, id))} disabled={keeping} style={[styles.keep, keeping ? { opacity: 0.6 } : null]} accessibilityRole="button" accessibilityLabel={keeping ? t('Keeping this session') : t('Keep')} testID="session-expired-keep">
+          <Text style={styles.keepText}>{keeping ? t('Keeping…') : t('Keep')}</Text>
         </Pressable>
       </View>
     );

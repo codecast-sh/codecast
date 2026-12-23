@@ -17,7 +17,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { useCoarseNow } from "./useCoarseNow";
 import { useT } from "./useI18n";
 import { useSyncCollection } from "./useSyncCollection";
-import { useDeletingNow } from "../store/temporaryDelete";
+import { useDeletingNow, useGoingAway } from "../store/temporaryDelete";
 
 export function useSyncTemporarySessions(): void {
   useSyncCollection("temporarySessions", api.sessionDelete.listTemporary, {});
@@ -42,8 +42,8 @@ export function useTemporaryDeleteWords(): string {
 export function useTemporaryComposerWords(conversationId: string | undefined | null): string | null {
   const t = useT();
   const phase = useInboxStore((s) => (conversationId ? s.temporarySessions?.[conversationId]?.phase : undefined));
-  const deleting = useDeletingNow(conversationId);
-  return deleting ? null : temporaryComposerWords(t, phase);
+  const going = useGoingAway(conversationId);
+  return going ? null : temporaryComposerWords(t, phase);
 }
 
 export type TemporaryMark = {

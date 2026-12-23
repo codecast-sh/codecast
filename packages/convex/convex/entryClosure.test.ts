@@ -16,7 +16,7 @@ import { staticClosure } from "./staticClosure.testkit";
 // it). Raise a budget only for growth the entry itself needs.
 const BUDGETS: Record<string, number> = {
   "users.ts": 160,
-  "conversations.ts": 201, // 2026-12-20: main sat at 200, and placing a new session by its owner's repo link (lib/repoLinkPlacement, a leaf over lib/access) is the one more
+  "conversations.ts": 202, // 2026-12-20: main sat at 200, and placing a new session by its owner's repo link (lib/repoLinkPlacement, a leaf over lib/access) is the one more. 2026-12-23: readForPress signs the newest page with lib/temporaryTail, a leaf with no convex imports, which the delete compares with in the same mutation
   "agentTasks.ts": 180,
   "messages.ts": 150,
   "idleSummary.ts": 150,

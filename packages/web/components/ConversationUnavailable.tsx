@@ -3,6 +3,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { useT } from "../hooks/useI18n";
 import { useExpiredOwnerMark } from "../hooks/useTemporarySessions";
+import { useKeepOnExpiredNote } from "../hooks/useKeepOnExpiredNote";
 import { temporaryErrorText } from "../lib/temporaryErrors";
 
 /** What a signed-in viewer sees for a conversation the server will not hand
@@ -21,21 +22,21 @@ import { temporaryErrorText } from "../lib/temporaryErrors";
  *  teaches them nothing about whether the session exists. */
 export function ConversationUnavailable({ id, actionLabel, onAction, failed }: { id?: string | null; actionLabel?: string; onAction?: () => void; failed?: boolean }) {
   const email = useInboxStore((s) => s.currentUser?.email as string | undefined);
-  const mark = useExpiredOwnerMark(id, failed);
+  const { shown: mark, keeping, keep: pressKeep } = useKeepOnExpiredNote(useExpiredOwnerMark(id, failed));
   const t = useT();
   if (mark) {
-    const keep = () => useInboxStore.getState().keepTemporary(id as string).catch((e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); });
+    const keep = () => pressKeep(() => useInboxStore.getState().keepTemporary(id as string).catch((e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); throw e; }));
     return (
       <div className="h-full flex-1 flex items-center justify-center" data-conversation-expired>
         <div className="text-center max-w-sm px-4">
-          <div className="text-sm text-sol-text">{t("This session expired")}</div>
+          <div className="text-sm text-sol-text">{keeping ? t("Keeping this session") : t("This session expired")}</div>
           {mark.row.title && <p className="mt-1 text-xs text-sol-text-muted break-words">{mark.row.title}</p>}
-          <p className="mt-1 text-xs text-sol-red">{mark.line}</p>
+          {!keeping && <p className="mt-1 text-xs text-sol-red">{mark.line}</p>}
           <div className="mt-4 flex items-center justify-center gap-2">
-            <button onClick={keep} className="px-3 py-1 rounded border border-sol-border text-xs text-sol-text hover:bg-sol-bg-alt transition-colors" data-conversation-expired-keep>
-              {t("Keep")}
+            <button onClick={keep} disabled={keeping} className="px-3 py-1 rounded border border-sol-border text-xs text-sol-text hover:bg-sol-bg-alt transition-colors disabled:opacity-60" data-conversation-expired-keep>
+              {keeping ? t("Keeping…") : t("Keep")}
             </button>
-            {onAction && actionLabel && (
+            {!keeping && onAction && actionLabel && (
               <button onClick={onAction} className="px-3 py-1 rounded border border-sol-border text-xs text-sol-text-secondary hover:bg-sol-bg-alt transition-colors">
                 {actionLabel}
               </button>

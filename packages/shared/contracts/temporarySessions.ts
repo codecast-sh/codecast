@@ -49,6 +49,31 @@ export function temporaryExpiresAt(lastActiveAt: number | undefined, createdAt: 
   return Math.max(lastActiveAt ?? 0, createdAt) + idleMs;
 }
 
+/** What a shorter idle limit does to the sessions running now. The limit is one setting, read live (a session's expiry is its last
+ *  activity plus it), so lowering it moves every running countdown at once. This counts the active sessions that would run out within
+ *  `withinMs` under the new limit (a running countdown pulled nearer, or one already past it that goes at once), and names the nearest. A limit that is not shorter moves no
+ *  countdown nearer, so it counts nothing. */
+export function sessionsExpiringSooner(
+  rows: ReadonlyArray<{ phase: string; created_at: number; lastActive?: number }>,
+  currentMs: number,
+  nextMs: number,
+  now: number,
+  withinMs: number = HOUR,
+): { count: number; soonest: number | null } {
+  if (nextMs >= currentMs) return { count: 0, soonest: null };
+  let count = 0;
+  let soonest: number | null = null;
+  for (const r of rows) {
+    if (r.phase !== "active") continue;
+    const before = temporaryExpiresAt(r.lastActive, r.created_at, currentMs);
+    const after = temporaryExpiresAt(r.lastActive, r.created_at, nextMs);
+    if (after >= before || after > now + withinMs) continue;
+    count++;
+    soonest = soonest === null ? after : Math.min(soonest, after);
+  }
+  return { count, soonest };
+}
+
 /** What a countdown says before it is worded: whole days and hours from an hour up, whole minutes under it, and "under" for the last
  *  minute. Every unit rounds down, so a countdown never reads more time than is left (a clock a minute behind, or one that ticks every
  *  half minute, only ever makes it read short). */

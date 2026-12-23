@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
 import { __temporarySimSlots, holdDeleteWitness, learnRev, markPostCreate, markWhenCreated, releaseDeleteWitness, setTemporaryMarkFailureReporter } from "../temporarySlice";
-import { makeDispatchBinding } from "../../lib/dispatchBinding";
+import { makeAppDispatch } from "../../lib/hostedKick";
 import { temporaryErrorText } from "../../lib/temporaryErrors";
 import { setFollowerTee } from "../syncReplication";
 import { applyMutAsHost, recordingFollowerTee } from "./replicationTestKit";
 import { type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
+
+/** The dispatch the app runs: the server binding inside every wrapper it puts around it (lib/hostedKick), so what these prove is what the app sends through. */
+const appDispatch = (call: Parameters<typeof makeAppDispatch>[0], state?: Parameters<typeof makeAppDispatch>[2]) => makeAppDispatch(call, async () => {}, state);
 
 // The press of a button travels with the write (convex lib/temporaryPress): made when it is pressed, returned from the action as its
 // result, which the engine keeps unchanged in the outbox. And the Temporary intent a person turned off reaches the sync host too.
@@ -339,7 +342,7 @@ describe("a Make temporary the server ignored", () => {
     useInboxStore.setState({ temporarySessions: {}, pending: {}, sessions: { [ID]: { _id: ID } }, conversations: { [ID]: { _id: ID } } } as any);
   });
   afterEach(() => { st()._clearDispatch(owner); setTemporaryMarkFailureReporter(() => {}); });
-  const answers = (answer: unknown) => st()._setDispatch(makeDispatchBinding(async () => answer), { owner });
+  const answers = (answer: unknown) => st()._setDispatch(appDispatch(async () => answer), { owner });
 
   it("kept since the person looked: the kept row takes the painted one's place, the person reads one line, and the next press names the revision the answer carried", async () => {
     answers({ phase: "permanent", ignored: true, reason: "kept", rev: 7 });
@@ -387,7 +390,7 @@ describe("after a Keep, the window shows every later state of the session", () =
   afterEach(() => { setFollowerTee(st(), null); st()._clearDispatch(owner); });
 
   it("Keep on the laptop, Make temporary on the phone, Delete now on the phone: each state shows", async () => {
-    st()._setDispatch(makeDispatchBinding(async () => ({ phase: "permanent", rev: 3 })), { owner });
+    st()._setDispatch(appDispatch(async () => ({ phase: "permanent", rev: 3 })), { owner });
     await st().keepTemporary(ID);
     await later();
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "kept", rev: 3 });
@@ -401,7 +404,7 @@ describe("after a Keep, the window shows every later state of the session", () =
   });
 
   it("the session's 301st kept row is not in the feed: the row goes with the push, and the next press still names the revision the Keep left", async () => {
-    st()._setDispatch(makeDispatchBinding(async () => ({ phase: "permanent", rev: 7 })), { owner });
+    st()._setDispatch(appDispatch(async () => ({ phase: "permanent", rev: 7 })), { owner });
     await st().keepTemporary(ID);
     await later();
     feed([]);
@@ -414,7 +417,7 @@ describe("after a Keep, the window shows every later state of the session", () =
 
   it("a Make temporary pressed behind the Keep, before its answer, keeps its painted row", async () => {
     let release!: (v: unknown) => void;
-    st()._setDispatch(makeDispatchBinding(() => new Promise((r) => { release = r; })), { owner });
+    st()._setDispatch(appDispatch(() => new Promise((r) => { release = r; })), { owner });
     const keep = st().keepTemporary(ID);
     useInboxStore.setState({ temporarySessions: { [ID]: row({ rev: 2 }) } } as any);
     release({ phase: "permanent", rev: 3 });
@@ -425,7 +428,7 @@ describe("after a Keep, the window shows every later state of the session", () =
 
   it("two windows: the follower's Keep reaches the host with the kept row, and the host shows the phone's later states", async () => {
     const muts: any[] = [];
-    st()._setDispatch(makeDispatchBinding(async () => ({ phase: "permanent", rev: 3 })), { owner });
+    st()._setDispatch(appDispatch(async () => ({ phase: "permanent", rev: 3 })), { owner });
     setFollowerTee(st(), recordingFollowerTee(muts));
     try { await st().keepTemporary(ID); await later(); } finally { setFollowerTee(st(), null); }
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "kept" });

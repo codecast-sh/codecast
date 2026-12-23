@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createTranslator } from "../i18n/translate";
-import { graceLine, heldRev, isPrivateForTemporary, limitLabel, permanentNotice, shortSpanLabel, spanLabel, temporaryChipLine, temporaryComposerWords, temporaryDeleteWords, temporaryExpiresAt, temporaryStateLine } from "./temporarySessions";
+import { graceLine, heldRev, isPrivateForTemporary, limitLabel, permanentNotice, sessionsExpiringSooner, shortSpanLabel, spanLabel, temporaryChipLine, temporaryComposerWords, temporaryDeleteWords, temporaryExpiresAt, temporaryStateLine } from "./temporarySessions";
 
 const t = createTranslator("en");
 const MIN = 60_000;
@@ -152,5 +152,20 @@ describe("the revision a press names", () => {
     expect(heldRev(undefined, 6)).toBe(6);
     expect(heldRev({}, undefined)).toBeNull();
     expect(heldRev(null, undefined)).toBeNull();
+  });
+});
+
+describe("a shorter idle limit and the running sessions", () => {
+  const H = 3_600_000;
+  const now = 10 * H;
+  const run = (lastActive: number) => ({ phase: "active", created_at: lastActive - H, lastActive });
+  test("counts the active sessions pulled to within the hour, the nearest named, and nothing for a limit that is not shorter", () => {
+    // 11 minutes left under 1 hour (49 minutes idle), and 4 hours of idle left.
+    const rows = [run(now - 49 * 60_000), run(now - 5 * 60_000), { ...run(now - 2 * H), phase: "kept" }, { ...run(now - 3 * 60_000), phase: "expired" }];
+    expect(sessionsExpiringSooner(rows, H, 15 * 60_000, now)).toEqual({ count: 2, soonest: now - 34 * 60_000 });
+    expect(sessionsExpiringSooner(rows, H, 4 * H, now)).toEqual({ count: 0, soonest: null });
+    expect(sessionsExpiringSooner(rows, H, H, now)).toEqual({ count: 0, soonest: null });
+    // A limit that still leaves a running session more than the hour (7 days to 1 day) asks nothing.
+    expect(sessionsExpiringSooner([run(now - 60_000)], 7 * 24 * H, 24 * H, now)).toEqual({ count: 0, soonest: null });
   });
 });

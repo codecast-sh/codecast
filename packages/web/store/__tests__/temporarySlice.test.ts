@@ -2,9 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createOptionsFromStub, useInboxStore } from "../inboxStore";
 import { isTemporaryStub, markWhenCreated, setTemporaryMarkFailureReporter, startedTemporary } from "../temporarySlice";
 import { settledDeleteNow } from "../temporaryDelete";
-import { makeDispatchBinding } from "../../lib/dispatchBinding";
+import { makeAppDispatch } from "../../lib/hostedKick";
 import { declareViewNav } from "../viewNav";
 import type { TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
+
+/** The dispatch the app runs: the server binding inside every wrapper it puts around it (lib/hostedKick), so what these prove is what the app sends through. */
+const appDispatch = (call: Parameters<typeof makeAppDispatch>[0], state?: Parameters<typeof makeAppDispatch>[2]) => makeAppDispatch(call, async () => {}, state);
 
 // The controls of a temporary session in the store: each paints the draft in the same tick and rides dispatch to the side effect
 // of the same name (convex/dispatchSettings.ts); a refusal rolls the draft back; a new-session stub with its Temporary switch on is
@@ -30,7 +33,7 @@ describe("temporary sessions in the store", () => {
       sessions: { [ID]: { _id: ID, title: "One-off question" } }, conversations: { [ID]: { _id: ID } },
     } as any);
     // The real binding: a Delete now answer is settled where the dispatch succeeds (settleDeleteNowAnswer).
-    st()._setDispatch(makeDispatchBinding(async ({ action, args }) => {
+    st()._setDispatch(appDispatch(async ({ action, args }) => {
       calls.push({ action, args });
       return answer(action);
     }), { owner });

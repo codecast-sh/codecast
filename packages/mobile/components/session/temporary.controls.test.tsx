@@ -86,7 +86,7 @@ mock.module('@codecast/web/hooks/useTemporarySessions', () => ({
   useTemporaryDeleteWords: () => temporaryDeleteWords(tActive, useStore((s) => s.temporarySettings?.idle_ms)),
   useTemporaryComposerWords: (id: string | null | undefined) => {
     const phase = useStore((s) => (id ? s.temporarySessions?.[id]?.phase : undefined));
-    return useDeletingNow(id) ? null : temporaryComposerWords(tActive, phase);
+    return useGoingAway(id) ? null : temporaryComposerWords(tActive, phase);
   },
   // The hook's own rule is the shared function (ownerIsToldExpired); only the store it reads from is stood in for here.
   useExpiredOwnerMark: (id: string | null, failed?: boolean) => {
@@ -98,6 +98,8 @@ mock.module('@codecast/web/hooks/useTemporarySessions', () => ({
   useTemporaryIdleMs: () => useStore((s) => s.temporarySettings?.idle_ms ?? 3_600_000),
 }));
 let useDeletingNow: typeof import('@codecast/web/store/temporaryDelete').useDeletingNow;
+let useGoingAway: typeof import('@codecast/web/store/temporaryDelete').useGoingAway;
+let releaseGoingAway: typeof import('@codecast/web/store/temporaryDelete').releaseGoingAway;
 function useStore(pick: (s: any) => any) {
   return React.useSyncExternalStore((l) => { const ls = (globalThis as any).__tempListeners as Set<() => void>; ls.add(l); return () => ls.delete(l); }, () => pick(state));
 }
@@ -119,7 +121,7 @@ beforeAll(async () => {
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
   slice = await import('@codecast/web/store/temporarySlice');
-  ({ useDeletingNow } = await import('@codecast/web/store/temporaryDelete'));
+  ({ useDeletingNow, useGoingAway, releaseGoingAway } = await import('@codecast/web/store/temporaryDelete'));
   ({ TemporaryChip } = await import('./TemporaryChip'));
   ({ SessionUnavailable } = await import('./SessionUnavailable'));
   ({ TemporaryNoticeBar } = await import('./TemporaryNoticeBar'));
@@ -133,6 +135,7 @@ beforeAll(async () => {
 const ok = () => Promise.resolve();
 beforeEach(() => {
   REVIEW = null;
+  releaseGoingAway();
   calls.length = 0; leftSessions.length = 0; sheets.length = 0; alerts.length = 0; pushed.length = 0;
   state = {
     currentUser: { _id: 'me' },
@@ -410,6 +413,29 @@ describe('a session the phone cannot open', () => {
     expect(text).toContain('Deleted in 23 hours');
     expect(text).not.toContain('belongs to someone');
     press(byId(r.root, 'session-expired-keep')[0]);
+    expect(calls).toEqual([`keep ${ID}`]);
+  });
+
+  // Keep takes the row out of the expired list at once, so the screen would fall back to the note for a session nobody can open until
+  // the server answered. It says it is keeping instead, before the answer and after it.
+  test('pressing Keep never says the session is gone: it says it is keeping until the session replaces the screen', async () => {
+    state.temporarySessions = { [ID]: expired };
+    let answer!: () => void;
+    state.keepTemporary = (id: string) => {
+      calls.push(`keep ${id}`);
+      state = { ...state, temporarySessions: {} };
+      TestRenderer.act(() => { for (const l of (globalThis as any).__tempListeners as Set<() => void>) l(); });
+      return new Promise<void>((r) => { answer = r; });
+    };
+    const r = render(<SessionUnavailable id={ID} failed={false} email="me@example.com" />);
+    press(byId(r.root, 'session-expired-keep')[0]);
+    expect(allText(r)).toContain('Keeping this session');
+    expect(allText(r)).toContain('Rename photos');
+    expect(allText(r)).not.toContain("isn't available");
+    expect(byId(r.root, 'session-expired-keep')[0].props.disabled).toBe(true);
+    await TestRenderer.act(async () => { answer(); await new Promise((res) => setTimeout(res, 10)); });
+    expect(allText(r)).toContain('Keeping this session');
+    expect(allText(r)).not.toContain("isn't available");
     expect(calls).toEqual([`keep ${ID}`]);
   });
 

@@ -6,6 +6,7 @@ import { useI18n } from '@codecast/web/hooks/useI18n';
 import { releaseDeleteWitness, setTemporaryMarkFailureReporter } from '@codecast/web/store/temporarySlice';
 import { startDeleteNow } from '@codecast/web/store/temporaryReview';
 import { tActive } from '@codecast/shared/i18n';
+import { useKeepOnExpiredNote } from '@codecast/web/hooks/useKeepOnExpiredNote';
 import { useExpiredOwnerMark, useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark } from '@codecast/web/hooks/useTemporarySessions';
 import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
@@ -38,6 +39,11 @@ const failDelete = (t: Translate) => (e: unknown) => {
 
 export function keepSession(t: Translate, id: string, store: Store = useInboxStore.getState()) {
   return store.keepTemporary(id).catch(fail(t));
+}
+
+/** The same Keep for a note that has to know it failed (the expired session's screen keeps saying "Keeping" until it knows): told, then thrown. */
+export function keepSessionOrThrow(t: Translate, id: string, store: Store = useInboxStore.getState()) {
+  return store.keepTemporary(id).catch((e: unknown) => { fail(t)(e); throw e; });
 }
 
 export function makeTemporary(t: Translate, id: string, store: Store = useInboxStore.getState()) {
@@ -86,4 +92,4 @@ export function useTemporaryRows(conversationId: string | null | undefined, sess
   return [{ key: 'temporary', label: deleteWords, icon: 'clock' as const, onPress: () => { void makeTemporary(t, id); } }];
 }
 
-export { useExpiredOwnerMark, useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark };
+export { useExpiredOwnerMark, useKeepOnExpiredNote, useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark };

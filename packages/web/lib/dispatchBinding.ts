@@ -9,11 +9,11 @@ import { stampDeliveryReceipts } from "./syncDeliveryReceipts";
 import { toast } from "sonner";
 import { humanizeConvexError } from "@codecast/shared/contracts";
 import { isChatRoomRefusal, releaseHeldAnswer, useInboxStore } from "../store/inboxStore";
-import { isPermanentDispatchError } from "../store/mutativeMiddleware";
+import { isPermanentDispatchError, isRefusedDispatchError } from "../store/mutativeMiddleware";
 import { dropRejectedOrgIntent } from "../store/orgSlice";
 import { isAckSettledLockKey } from "../store/ackSettledLocks";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
-import { settleDeleteNowAnswer } from "../store/temporaryDelete";
+import { deadDeleteNow, deleteNowNotSent, settleDeleteNowAnswer } from "../store/temporaryDelete";
 import { forgetPaint, learnRev, reportMarkIgnored, requestTailRefetch } from "../store/temporarySlice";
 import { offerRollbackToHost, offerRowsToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
@@ -88,7 +88,7 @@ export function makeDispatchBinding(
     // A Record or Stop press that is no longer a moment never leaves the
     // browser: refused here as final, so the outbox drops it instead of
     // delivering it into a room nobody is still asking to film.
-    const dead = deadRecordingPress(action, args);
+    const dead = deadRecordingPress(action, args) ?? deadDeleteNow(action, result);
     if (dead) return Promise.reject(dead);
     const settle = recordWrite(action, args, patches);
     return send(action, args, patches, result, lockIds).then(
@@ -129,7 +129,8 @@ export function makeDispatchBinding(
         }
         return res;
       },
-      (err) => { settle({ err }); throw err; },
+      // A Delete now that did not get through is not queued for later: the person was told it needs a connection (deadDeleteNow).
+      (err) => { settle({ err }); throw deleteNowNotSent(action, err, isRefusedDispatchError(err)); },
     );
   };
 

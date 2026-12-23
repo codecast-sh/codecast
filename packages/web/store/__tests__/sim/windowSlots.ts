@@ -62,6 +62,7 @@ export const WINDOW_SLOTS: Record<string, SlotClass> = {
   "store/temporaryReview.ts:windows": "window",
   "store/temporaryReview.ts:inFlight": "transient",
   "store/temporaryDelete.ts:awaited": "transient",
+  "store/temporaryDelete.ts:going": "transient",
   "store/temporaryDelete.ts:listeners": "transient",
   "store/temporaryDelete.ts:reportRefusal": { shared: "where a refusal of a Delete now nobody is waiting on is told: the platform sets it once at boot (a toast on the web, an alert on the phone), the same for every window" },
   // A server-deleted session the prune skipped while it was open: per-store hide state.

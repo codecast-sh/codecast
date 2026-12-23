@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { useInboxStore } from "../inboxStore";
-import { applyDispatchFailure, makeDispatchBinding } from "../../lib/dispatchBinding";
+import { applyDispatchFailure } from "../../lib/dispatchBinding";
+import { makeAppDispatch } from "../../lib/hostedKick";
 import { setGestureChannelFactory } from "../gestureBridge";
 import { setFollowerTee } from "../syncReplication";
 import { registerTailRefetcher } from "../temporarySlice";
 import { refusalWords, setDeleteNowRefusalReporter, settledDeleteNow } from "../temporaryDelete";
 import { applyMutAsHost, recordingFollowerTee } from "./replicationTestKit";
 import type { TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
+
+/** The dispatch the app runs: the server binding inside every wrapper it puts around it (lib/hostedKick), so what these prove is what the app sends through. */
+const appDispatch = (call: Parameters<typeof makeAppDispatch>[0], state?: Parameters<typeof makeAppDispatch>[2]) => makeAppDispatch(call, async () => {}, state);
 
 const ID = "k17temporaryconversationid000000";
 const st = () => useInboxStore.getState();
@@ -20,7 +24,7 @@ const hiddenAt = () => ({ session: (st().sessions[ID] as any)?.temporary_expired
 // What the server pushes after it answered Delete now. The dispatch is the real binding, because the lock ids the write planted reach
 // the settle only through it (lib/dispatchBinding), and the feeds spell the hiding as null the way the server's rows do.
 const owner = {};
-const bind = (answer: () => unknown) => st()._setDispatch(makeDispatchBinding(async () => answer()), { owner });
+const bind = (answer: () => unknown) => st()._setDispatch(appDispatch(async () => answer()), { owner });
 const lockKeys = () => Object.keys(st().pending).filter((k) => k.includes(ID));
 const expiredPush = (at: number) => [row({ phase: "expired", expired_at: at, delete_at: at + 86_400_000 }), at] as const;
 const pushAll = (temp: TemporaryRow[], hiding: number | null) => { pushSessions({ temporary_expired_at: hiding }); pushConversations({ temporary_expired_at: hiding }); pushTemporary(temp); };
@@ -389,7 +393,7 @@ describe("the other controls and the pushes after their answer", () => {
   it("a mark the server ignored takes the painted row back and leaves no lock", async () => {
     // The real binding: the answer is settled where the dispatch succeeds.
     st()._clearDispatch(owner);
-    st()._setDispatch(makeDispatchBinding(async () => ({ phase: "permanent", ignored: true })), { owner });
+    st()._setDispatch(appDispatch(async () => ({ phase: "permanent", ignored: true })), { owner });
     await st().markTemporary(ID);
     expect(st().temporarySessions[ID]).toBeUndefined();
     expect(locks()).toEqual([]);
@@ -399,7 +403,7 @@ describe("the other controls and the pushes after their answer", () => {
 
   it("a mark the server applied keeps the painted row", async () => {
     st()._clearDispatch(owner);
-    st()._setDispatch(makeDispatchBinding(async () => ({ phase: "active" })), { owner });
+    st()._setDispatch(appDispatch(async () => ({ phase: "active" })), { owner });
     await st().markTemporary(ID);
     expect(st().temporarySessions[ID]).toMatchObject({ phase: "active" });
   });
@@ -629,7 +633,7 @@ describe("no press leaves a lock that hides the session's later states", () => {
   for (const c of cases) {
     it(`${c.name}, answered: the feed's next state shows`, async () => {
       begin(c);
-      st()._setDispatch(makeDispatchBinding(async () => c.answer), { owner });
+      st()._setDispatch(appDispatch(async () => c.answer), { owner });
       await c.press().catch(() => undefined);
       await new Promise((r) => setTimeout(r, 0));
       if (c.shows) expect(st().temporarySessions[ID]).toMatchObject(c.shows);
@@ -646,7 +650,7 @@ describe("no press leaves a lock that hides the session's later states", () => {
 
     it(`${c.name}, refused for good: the row is as it was and the feed's next state shows`, async () => {
       begin(c);
-      st()._setDispatch(makeDispatchBinding(async () => { throw new Error("Uncaught Error: Only a session of its own can be temporary"); }), { owner });
+      st()._setDispatch(appDispatch(async () => { throw new Error("Uncaught Error: Only a session of its own can be temporary"); }), { owner });
       st()._setDispatchError(applyDispatchFailure);
       await c.press().catch(() => undefined);
       await new Promise((r) => setTimeout(r, 0));
@@ -661,7 +665,7 @@ describe("no press leaves a lock that hides the session's later states", () => {
 
   it("a Make temporary refused for good over a kept session keeps the kept row's own revision and age, and a Keep after it works", async () => {
     useInboxStore.setState({ temporarySessions: { [ID]: row({ phase: "kept", rev: 6, created_at: 5 }) }, pending: {}, sessions: { [ID]: sessionRow() }, conversations: { [ID]: { _id: ID } } } as any);
-    st()._setDispatch(makeDispatchBinding(async (a) => { if (a.action === "markTemporary") throw new Error("Uncaught Error: Only a session of its own can be temporary"); return { phase: "permanent", rev: 8 }; }), { owner });
+    st()._setDispatch(appDispatch(async (a) => { if (a.action === "markTemporary") throw new Error("Uncaught Error: Only a session of its own can be temporary"); return { phase: "permanent", rev: 8 }; }), { owner });
     st()._setDispatchError(applyDispatchFailure);
     await st().markTemporary(ID).catch(() => undefined);
     await new Promise((r) => setTimeout(r, 0));
@@ -683,7 +687,7 @@ describe("no press leaves a lock that hides the session's later states", () => {
   for (const answer of ignoredKeeps) {
     it(`a resent Keep the server ignored because the session is ${answer.phase} shows that row, and the feed's next state shows after it`, async () => {
       useInboxStore.setState({ temporarySessions: {}, pending: {}, sessions: { [ID]: sessionRow() }, conversations: { [ID]: { _id: ID } } } as any);
-      st()._setDispatch(makeDispatchBinding(async () => answer), { owner });
+      st()._setDispatch(appDispatch(async () => answer), { owner });
       await st().keepTemporary(ID);
       await new Promise((r) => setTimeout(r, 0));
       expect(st().temporarySessions[ID]).toEqual({ _id: ID, conversation_id: ID, phase: answer.phase, rev: 7, created_at: 4000, ...(answer.phase === "expired" ? { expired_at: 9000, delete_at: 99_000 } : {}) });
@@ -696,7 +700,7 @@ describe("no press leaves a lock that hides the session's later states", () => {
   it("a Keep the server ignored because the session is being deleted, or is kept by something pointing at it, draws no kept row", async () => {
     for (const answer of [{ phase: "deleting", rev: 3, ignored: true, created_at: 1 }, { phase: "permanent", rev: 3, permanent_reason: "plan", created_at: 1 }]) {
       useInboxStore.setState({ temporarySessions: {}, pending: {}, sessions: { [ID]: sessionRow() }, conversations: { [ID]: { _id: ID } } } as any);
-      st()._setDispatch(makeDispatchBinding(async () => answer), { owner });
+      st()._setDispatch(appDispatch(async () => answer), { owner });
       await st().keepTemporary(ID);
       await new Promise((r) => setTimeout(r, 0));
       expect(st().temporarySessions[ID]).toBeUndefined();
@@ -707,7 +711,7 @@ describe("no press leaves a lock that hides the session's later states", () => {
   it("an answered Make temporary forgets what it painted over, so no later failure puts a stale row back", async () => {
     const { __temporarySimSlots } = await import("../temporarySlice");
     useInboxStore.setState({ temporarySessions: { [ID]: row({ phase: "kept", rev: 6 }) }, pending: {}, sessions: { [ID]: sessionRow() }, conversations: { [ID]: { _id: ID } } } as any);
-    st()._setDispatch(makeDispatchBinding(async () => ({ phase: "active", rev: 7 })), { owner });
+    st()._setDispatch(appDispatch(async () => ({ phase: "active", rev: 7 })), { owner });
     await st().markTemporary(ID);
     await new Promise((r) => setTimeout(r, 0));
     expect(__temporarySimSlots().get().paintedOver.has(ID)).toBe(false);
@@ -723,7 +727,7 @@ describe("no press leaves a lock that hides the session's later states", () => {
   it("a refused mark does not take back a row the feed brought since", async () => {
     useInboxStore.setState({ temporarySessions: { [ID]: kept(6) }, pending: {}, sessions: { [ID]: sessionRow() }, conversations: { [ID]: { _id: ID } } } as any);
     let fail!: () => void;
-    st()._setDispatch(makeDispatchBinding(() => new Promise((_, rej) => { fail = () => rej(new Error("Uncaught Error: Only a session of its own can be temporary")); })), { owner });
+    st()._setDispatch(appDispatch(() => new Promise((_, rej) => { fail = () => rej(new Error("Uncaught Error: Only a session of its own can be temporary")); })), { owner });
     st()._setDispatchError(applyDispatchFailure);
     const mark = st().markTemporary(ID).catch(() => undefined);
     pushTemporary([row({ rev: 7 })]);
@@ -744,7 +748,7 @@ describe("an answer behind the feed", () => {
   it("a Make temporary answered 'kept' at revision 4 leaves the row the feed delivered at revision 6", async () => {
     useInboxStore.setState({ temporarySessions: {} } as any);
     let answer!: (v: unknown) => void;
-    st()._setDispatch(makeDispatchBinding(() => new Promise((r) => { answer = r; })), { owner });
+    st()._setDispatch(appDispatch(() => new Promise((r) => { answer = r; })), { owner });
     const mark = st().markTemporary(ID);
     pushTemporary([row({ rev: 6 })]);
     answer({ phase: "permanent", ignored: true, reason: "kept", rev: 4 });
@@ -755,7 +759,7 @@ describe("an answer behind the feed", () => {
   it("a Delete now answered 'kept' at revision 4 leaves the row the feed delivered at revision 6", async () => {
     useInboxStore.setState({ temporarySessions: { [ID]: row({ rev: 2 }) } } as any);
     let answer!: (v: unknown) => void;
-    st()._setDispatch(makeDispatchBinding(() => new Promise((r) => { answer = r; })), { owner });
+    st()._setDispatch(appDispatch(() => new Promise((r) => { answer = r; })), { owner });
     const del = st().deleteTemporaryNow(ID).catch(() => undefined);
     pushTemporary([row({ rev: 6 })]);
     answer({ status: "permanent", reason: "kept", rev: 4 });
@@ -773,7 +777,7 @@ describe("a Delete now the server refused because the window holds none of the e
   afterEach(() => st()._clearDispatch(owner));
   it("says so in words of its own, to the press that waits, and does not say a message came", async () => {
     useInboxStore.setState({ temporarySessions: { [ID]: row({ rev: 2 }) }, pending: {}, sessions: { [ID]: sessionRow() }, conversations: { [ID]: { _id: ID } }, currentSessionId: null } as any);
-    st()._setDispatch(makeDispatchBinding(async () => ({ status: "changed", unloaded: true, rev: 2 })), { owner });
+    st()._setDispatch(appDispatch(async () => ({ status: "changed", unloaded: true, rev: 2 })), { owner });
     await expect(settledDeleteNow(st() as any, ID)).rejects.toThrow(/latest messages haven't loaded/);
     expect(refusalWords({ status: "changed", unloaded: true })).not.toMatch(/new message/);
     expect(refusalWords({ status: "changed" })).toMatch(/changed since you looked/);

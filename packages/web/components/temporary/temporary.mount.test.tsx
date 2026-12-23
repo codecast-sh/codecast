@@ -18,6 +18,7 @@ const restoreGlobals = replaceGlobals({
   requestAnimationFrame: (f: any) => setTimeout(f, 0), cancelAnimationFrame: clearTimeout,
 });
 
+const { releaseGoingAway } = await import("../../store/temporaryDelete");
 const { useInboxStore } = await import("../../store/inboxStore");
 const { registerTailRefetcher } = await import("../../store/temporarySlice");
 const { declareViewNav } = await import("../../store/viewNav");
@@ -57,6 +58,7 @@ const showing = (id: string) => registerReviewWindow(id, {
 });
 let unregister: Array<() => void> = [];
 beforeEach(() => {
+  releaseGoingAway();
   unregister = [showing(ID), showing("jx" + "b".repeat(30))];
   calls = [];
   presses = [];
@@ -372,11 +374,16 @@ describe("the header marker", () => {
     let refetched: number;
     let unregister: () => void;
     let realError: typeof toast.error;
+    let realSuccess: typeof toast.success;
+    const said: Array<{ text: string; description?: string; action?: { label: string; onClick: () => void } }> = [];
     const view = (id: string | null) => { declareViewNav("gesture"); useInboxStore.setState({ currentSessionId: id } as any); };
     beforeEach(async () => {
-      const { makeDispatchBinding } = await import("../../lib/dispatchBinding");
-      toasts.length = 0; answers = []; refetched = 0;
+      const { makeAppDispatch } = await import("../../lib/hostedKick");
+      const appDispatch = (call: any) => makeAppDispatch(call, async () => {});
+      toasts.length = 0; said.length = 0; answers = []; refetched = 0;
       realError = toast.error;
+      realSuccess = toast.success;
+      (toast as any).success = (text: string, opts?: { description?: string; action?: { label: string; onClick: () => void } }) => { said.push({ text, description: opts?.description, action: opts?.action }); return "id"; };
       (toast as any).error = (text: string, opts?: { description?: string }) => { toasts.push({ text, description: opts?.description }); return "id"; };
       unregister = registerTailRefetcher(ID, () => { refetched += 1; });
       const rows = (id: string, title: string) => ({ _id: id, session_id: id, title, agent_type: "claude_code", updated_at: Date.now() - 60_000, message_count: 4, is_idle: true });
@@ -386,9 +393,9 @@ describe("the header marker", () => {
         sessions: { [ID]: rows(ID, "Rename photos"), [OTHER]: rows(OTHER, "Elsewhere") }, conversations: { [ID]: { _id: ID }, [OTHER]: { _id: OTHER } },
       } as any);
       st()._clearDispatch(owner);
-      st()._setDispatch(makeDispatchBinding((args) => { calls.push({ action: args.action, args: args.args }); return new Promise((r) => { answers.push(r); }); }), { owner });
+      st()._setDispatch(appDispatch((args) => { calls.push({ action: args.action, args: args.args }); return new Promise((r) => { answers.push(r); }); }), { owner });
     });
-    afterEach(() => { (toast as any).error = realError; unregister(); view(null); });
+    afterEach(() => { (toast as any).error = realError; (toast as any).success = realSuccess; unregister(); view(null); });
     const confirmDelete = async (m: Awaited<ReturnType<typeof mount>>) => {
       await open(m.q("[data-temporary-pill]")!);
       await act(async () => item("Delete now")!.click());
@@ -420,6 +427,14 @@ describe("the header marker", () => {
       await answer({ status: "expired" });
       expect(marked).toBe(false);
       expect(st().currentSessionId).not.toBe(ID);
+      // The answer comes before the view has gone: the expired session's box does not offer to bring it back in that moment either.
+      expect(st().temporarySessions[ID].phase).toBe("expired");
+      expect(words).toBeNull();
+      // The view moved on, so a delete that went through says so, names the session and where it can be brought back from, and Undo is a Keep.
+      expect(said.map((x) => ({ text: x.text, description: x.description, action: x.action?.label }))).toEqual([{ text: "Deleted: Rename photos", description: "It stays in Recently expired for a day. Undo keeps it.", action: "Undo" }]);
+      calls.length = 0;
+      await act(async () => { said[0].action!.onClick(); await new Promise((r) => setTimeout(r, 20)); });
+      expect(calls).toEqual([{ action: "keepTemporary", args: [ID] }]);
       await m.unmount();
     });
 
@@ -431,10 +446,19 @@ describe("the header marker", () => {
       expect(st().currentSessionId).toBe(ID);
       expect(toasts).toEqual([{ text: "Not deleted: Rename photos", description: "A new message came in, so this session was not deleted" }]);
       expect(refetched).toBe(1);
+      expect(said).toEqual([]);
       expect(st().temporarySessions[ID].phase).toBe("active");
       const pill = m.q("[data-temporary-pill]") as HTMLButtonElement;
       expect(pill.disabled).toBe(false);
       expect(pill.textContent).toBe("59 min left");
+      // The next update of the temporary list arrives (through the dispatch the app builds, which every refusal went through): the
+      // countdown and Keep are still there.
+      st().syncTable("temporarySessions", [{ _id: ID, conversation_id: ID, phase: "active", created_at: st().temporarySessions[ID].created_at, rev: 2 }] as any);
+      await tick();
+      expect((m.q("[data-temporary-pill]") as HTMLButtonElement).textContent).toBe("59 min left");
+      await open(m.q("[data-temporary-pill]")!);
+      expect(item("Keep")).toBeTruthy();
+      await act(async () => { document.body.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
       await confirmDelete(m);
       await answer({ status: "expired" });
       expect(calls.filter((c) => c.action === "deleteTemporaryNow")).toHaveLength(2);
@@ -679,6 +703,51 @@ describe("Settings › Temporary sessions", () => {
     await tick();
     expect(calls).toEqual([{ action: "setTemporaryIdle", args: [4 * HOUR] }]);
     expect(st().temporarySettings!.idle_ms).toBe(4 * HOUR);
+    await m.unmount();
+  });
+
+  // The limit is one setting read live, so a shorter one pulls every running countdown nearer. One with 11 minutes left went to under a
+  // minute, without a word. The person is asked first, with the count, and nothing is written until the confirm.
+  test("a shorter limit that would expire running sessions within the hour asks first, and writes only on its confirm", async () => {
+    const now = Date.now();
+    useInboxStore.setState({
+      temporarySessions: { run1: { _id: "run1", conversation_id: "run1", phase: "active", created_at: now - 2 * HOUR }, run2: { _id: "run2", conversation_id: "run2", phase: "active", created_at: now - 2 * HOUR } },
+      sessions: { run1: { _id: "run1", updated_at: now - 49 * 60_000 }, run2: { _id: "run2", updated_at: now - 5 * 60_000 } },
+    } as any);
+    const m = await mount(<TemporarySessionsSection />);
+    const select = m.q('select[aria-label="Expire after idle for"]') as HTMLSelectElement;
+    await act(async () => { select.value = String(15 * 60_000); select.dispatchEvent(new w.Event("change", { bubbles: true })); });
+    await tick();
+    expect(calls).toEqual([]);
+    expect(st().temporarySettings!.idle_ms).toBe(HOUR);
+    const review = document.body.textContent!;
+    expect(review).toContain("session");
+    expect(review).toContain("Shorten the limit");
+    expect(review).toContain("Keep 1 hour");
+    // Keeping the limit writes nothing.
+    const keepLimit = [...document.body.querySelectorAll("button")].find((b) => b.textContent!.startsWith("Keep 1 hour"))!;
+    await act(async () => keepLimit.click());
+    await tick();
+    expect(calls).toEqual([]);
+    expect(st().temporarySettings!.idle_ms).toBe(HOUR);
+    await act(async () => { select.value = String(15 * 60_000); select.dispatchEvent(new w.Event("change", { bubbles: true })); });
+    await tick();
+    const shorten = [...document.body.querySelectorAll("button")].find((b) => b.textContent!.startsWith("Shorten the limit"))!;
+    await act(async () => shorten.click());
+    await tick();
+    expect(calls).toEqual([{ action: "setTemporaryIdle", args: [15 * 60_000] }]);
+    await m.unmount();
+  });
+
+  test("a shorter limit that leaves every running session more than the hour writes at once", async () => {
+    const now = Date.now();
+    useInboxStore.setState({ temporarySettings: { idle_ms: 7 * 24 * HOUR, default_idle_ms: HOUR }, temporarySessions: { run1: { _id: "run1", conversation_id: "run1", phase: "active", created_at: now - 5 * 60_000 } }, sessions: { run1: { _id: "run1", updated_at: now - 60_000 } } } as any);
+    const m = await mount(<TemporarySessionsSection />);
+    const select = m.q('select[aria-label="Expire after idle for"]') as HTMLSelectElement;
+    await act(async () => { select.value = String(24 * HOUR); select.dispatchEvent(new w.Event("change", { bubbles: true })); });
+    await tick();
+    expect(calls).toEqual([{ action: "setTemporaryIdle", args: [24 * HOUR] }]);
+    expect(document.body.textContent).not.toContain("Shorten the limit");
     await m.unmount();
   });
 
