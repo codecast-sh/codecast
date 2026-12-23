@@ -365,6 +365,13 @@ export function diffAgainstTask(
 }
 
 /**
+ * GitHub's event is older than what the task already took from the issue: it came late, or beside the event that
+ * followed it. It is still news (a feed row, a trigger), but its fields are out of date.
+ */
+export const overtakenIssue = (task: { external?: { remote_updated_at?: number } } | null, issue: NormalizedIssue): boolean =>
+  issue.provider === "github" && issue.remote_updated_at < (task?.external?.remote_updated_at ?? 0);
+
+/**
  * The feed kind (S8) a change deserves when no webhook action named one: a
  * reconcile pull or an import sees only the diff it applied. Empty diff, no
  * kind — a pull that moved nothing is not an event.

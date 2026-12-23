@@ -29,7 +29,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
 import { heldAfter, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, withHeld, withPending } from "./issuePush";
 import {
-  kindFromDiff,
+  kindFromDiff, overtakenIssue,
   normalizeGithubComment,
   normalizeGithubIssue,
   normalizeLinearComment,
@@ -525,6 +525,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   const now = Date.now();
   const source: SourceDoc | null = args.source_id ? await ctx.db.get(args.source_id) : null;
   let task = await taskByExternal(ctx, issue.provider, issue.id);
+  const older = overtakenIssue(task, issue);
   let created = false;
   let diff: TaskDiff = {};
 
@@ -533,14 +534,14 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
     if (args.comment_only || issue.deleted || !source) return { skipped: "no_task" };
     task = await createTaskFromIssue(ctx, source, issue, now);
     created = true;
-  } else if (!args.comment_only) {
+  } else if (!args.comment_only && !older) {
     diff = await updateTaskFromIssue(ctx, source, task, issue, now);
     task = await ctx.db.get(task._id);
   }
   if (!task) return { skipped: "no_task" };
 
   let parentPending = false;
-  if (!args.comment_only) {
+  if (!args.comment_only && !older) {
     const link = await linkParent(ctx, task, issue);
     parentPending = link === "pending";
     if (link === "moved") {
@@ -551,7 +552,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
 
   let landed = 0;
   for (const comment of args.comments ?? []) {
-    if (await upsertComment(ctx, task._id, comment)) landed++;
+    if (await upsertComment(ctx, task._id, comment, args.github_action === "created")) landed++;
   }
 
   // A webhook names its kind. A pull (import, reconcile) does not, so the
@@ -562,7 +563,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
     ?? kindFromDiff(diff, created, task.status)
     ?? (landed > 0 ? "issue_commented" : undefined);
 
-  await maybeDelegate(ctx, source, task, issue);
+  if (!older) await maybeDelegate(ctx, source, task, issue);
   if (kind) {
     await recordFeedEvent(ctx, source, task, issue, kind, now);
     await fireTriggers(ctx, source, issue, kind, args.github_action, kind === "issue_commented");
@@ -705,7 +706,7 @@ async function updateTaskFromIssue(
  * stop); we wrote the identical text moments ago and the webhook beat our own
  * id patch (link that row instead of duplicating it); otherwise it is new.
  */
-async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: NormalizedComment): Promise<boolean> {
+async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: NormalizedComment, firstText = false): Promise<boolean> {
   if (!comment.id) return false;
   const existing = await ctx.db
     .query("task_comments")
@@ -714,7 +715,7 @@ async function upsertComment(ctx: any, taskId: Id<"tasks">, comment: NormalizedC
     .first();
 
   if (existing) {
-    if (comment.deleted) return false;
+    if (comment.deleted || firstText) return false; // A stored text is the same as the first, or an edit of it.
     if (existing.text !== comment.body) await ctx.db.patch(existing._id, { text: comment.body });
     return false;
   }

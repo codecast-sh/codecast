@@ -67,7 +67,7 @@ import { committedSessionIds } from "./lib/prSessions";
 import { withPrParts } from "./lib/prParts";
 import { noticeCaptainRevertMerged, postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
-import { autoMergeFrom, mapReviewState, prMetadataFrom } from "./githubPrPayload";
+import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -852,12 +852,15 @@ export const processReviewEvent = internalMutation({
       .query("reviews")
       .withIndex("by_github_review_id", (q) => q.eq("github_review_id", review.id))
       .first();
+    // A dismissal is final: any other state is this review's older news, such as a late `submitted`.
+    if (existing?.state === "dismissed" && state !== "dismissed") return { success: true, reason: "Dismissed since" };
     const changed = !existing || existing.state !== state || (existing.body ?? "") !== (review.body ?? "");
 
     if (existing) {
       await ctx.db.patch(existing._id, {
         state,
-        body: review.body ?? undefined,
+        // `submitted` carries the first text, so a stored one is the same or an edit.
+        body: (event.action === "submitted" && existing.body) || (review.body ?? undefined),
         submitted_at: submittedAt,
         commit_sha: review.commit_id,
         html_url: review.html_url,
@@ -1635,11 +1638,12 @@ export const processPushEvent = internalMutation({
     const repository: string = normalizeRepository(payload.repository?.full_name);
     const commits: any[] = payload.commits ?? [];
     const ref: string = payload.ref ?? "";
+    const pushedAt = pushTime(payload, event.created_at ?? Date.now());
 
     // A tag push usually carries no commits (they arrived on the branch), so
     // it is read before the empty-push check below.
     if (repository && ref.startsWith("refs/tags/")) {
-      return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), event.created_at);
+      return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), pushedAt);
     }
     if (!repository || commits.length === 0) {
       return { success: true, reason: "No commits in push event", commits_created: 0 };
@@ -1735,7 +1739,7 @@ export const processPushEvent = internalMutation({
       if (branch === payload.repository?.default_branch) onMain.push(commitId);
       // Landed on the default branch: the tasks it names are merged there, whoever merged them (lib/taskLanded).
       if (branch === payload.repository?.default_branch && links.task_ids.length) {
-        await recordLanded(ctx, links.task_ids, { sha, at: event.created_at ?? Date.now(), repository, branch });
+        await recordLanded(ctx, links.task_ids, { sha, at: pushedAt, repository, branch });
       }
 
       await recordExternalEvent(ctx, {
@@ -1760,7 +1764,7 @@ export const processPushEvent = internalMutation({
     }
 
     // Main's order, for each target's waiting queue (deploys.md DP12).
-    if (onMain.length) await stampMainOrder(ctx, onMain, event.created_at ?? Date.now());
+    if (onMain.length) await stampMainOrder(ctx, onMain, pushedAt);
 
     await recordExternalEvent(ctx, {
       source: "github",
