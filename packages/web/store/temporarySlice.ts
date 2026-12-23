@@ -10,7 +10,7 @@ import { offerFields } from "./hostOffer";
 import { isConvexId } from "../lib/entityLinks";
 import { temporaryErrorText } from "../lib/temporaryErrors";
 import type { DeleteNowOutcome } from "./temporaryDelete";
-import { DEFAULT_TEMPORARY_IDLE_MS, heldRev, messagesWitness, type KeepAnswer, type TemporaryRow, type TranscriptWitness } from "@codecast/shared/contracts/temporarySessions";
+import { DEFAULT_TEMPORARY_IDLE_MS, heldRev, type KeepAnswer, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
 const GRACE_MS = 24 * 60 * 60_000;
 
@@ -231,17 +231,11 @@ export function learnRev(id: string, rev: unknown): void {
   if (learnedRev.size > LEARNED_MEMORY) learnedRev.delete(learnedRev.keys().next().value as string);
 }
 
-type WitnessState = { temporarySessions: Record<string, TemporaryRow>; messages?: Record<string, any[]>; pagination?: Record<string, { replaysDropped?: number; witness?: TranscriptWitness } | undefined> };
-
-/** What a Delete now names right now, from a store state: the count and revision the loaded messages were last in step with (the
- *  witness their read stamped), never the live row's, which runs ahead of what the window shows. */
-export function deleteWitness(state: WitnessState, id: string): DeleteWitness {
-  return { rev: heldRev(state.temporarySessions?.[id], learnedRev.get(id)), ...messagesWitness(state.pagination?.[id]?.witness, state.messages?.[id], state.pagination?.[id]?.replaysDropped ?? 0) };
-}
-
-/** The dialog of Delete now opened: what the person sees now is what its press names, whenever they confirm. */
-export function holdDeleteWitness(state: WitnessState, id: string): void {
-  heldDelete.set(id, deleteWitness(state, id));
+/** The dialog of Delete now opened, after the review (store/temporaryReview) read the end of the session: its press names the three
+ *  values of that read, whenever the person confirms. A message that arrives behind the dialog is not seen by the person, and the
+ *  server refuses it. */
+export function holdDeleteWitness(state: { temporarySessions: Record<string, TemporaryRow> }, id: string, witness: { messages: number; transcript: number; tail: string }): void {
+  heldDelete.set(id, { rev: heldRev(state.temporarySessions?.[id], learnedRev.get(id)), ...witness });
 }
 
 /** The dialog closed without a press. */
@@ -295,10 +289,11 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
     }) as unknown as TemporarySliceActions["keepTemporary"],
     deleteTemporaryNow: asyncAction(function (this: Draft, id: string) {
       const row = this.temporarySessions[id];
-      // What the person was looking at: the dialog's, when it captured one as it opened, else what the window holds now.
+      // What the person was looking at: the dialog's, taken from the server's read when it opened. A press with none (the dialog never
+      // opened, or the read never came) names no messages, which the server answers as "the latest messages haven't loaded".
       const held = heldDelete.get(id);
       heldDelete.delete(id);
-      const press = newPress(held ?? deleteWitness(this as unknown as WitnessState, id));
+      const press = newPress(held ?? { rev: heldRev(row, learnedRev.get(id)), messages: null, transcript: null, tail: null });
       if (!row || row.phase !== "active") return { press };
       const now = Date.now();
       row.phase = "expired";

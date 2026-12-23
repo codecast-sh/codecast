@@ -9,7 +9,7 @@ import type { Id } from "./_generated/dataModel";
 import { allModules } from "./testModules.testkit";
 import type { PurgeNode } from "./lib/purgeTree";
 import { revOf } from "./lib/temporaryPress";
-import { TAIL_ROWS, tailSignature } from "@codecast/shared/contracts/temporarySessions";
+import { pressTail } from "./lib/temporaryTail";
 
 setDefaultTimeout(240_000);
 export const tables = (schema as any).tables as Record<string, any>;
@@ -113,14 +113,15 @@ export const live = (w: World, conv: Id<"conversations">, status: string, ageMs 
 export const due = (t: any) =>
   t.run(async (ctx: any) => { for (const r of await ctx.db.query("temporary_sessions").collect()) await ctx.db.patch(r._id, { delete_at: Date.now() - 1000, created_at: Date.now() + 60_000 }); });
 
-/** What a window shows the person about a session, as its press names it (lib/temporaryPress): the row's revision, the message count and
- *  transcript revision of the list row, and the signature of the tail of messages it holds (all of them, as the rows are stored). */
-export async function seen(w: World, conv: unknown): Promise<{ rev: number | null; messages: number; transcript: number; tail: string }> {
+/** What a window names in its press: the row's revision, and the message count, transcript revision and signature of the server's own
+ *  read of the end of the session (conversations.readForPress), as the dialog's press carries them. */
+export async function seen(w: World, conv: unknown): Promise<{ rev: number | null; messages: number; transcript: number; tail: string | null }> {
   return w.t.run(async (ctx: any) => {
     const c = await ctx.db.get(conv);
     const r = await ctx.db.query("temporary_sessions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conv)).first();
-    const rows = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).order("desc").take(TAIL_ROWS + 1);
-    return { rev: r ? revOf(r) : null, messages: c?.message_count ?? 0, transcript: c?.transcript_revision ?? 0, tail: tailSignature(rows) };
+    // A stub id is no conversation yet: it has nothing to read.
+    const signature = c ? (await pressTail(ctx, c)).signature : null;
+    return { rev: r ? revOf(r) : null, messages: c?.message_count ?? 0, transcript: c?.transcript_revision ?? 0, tail: signature };
   });
 }
 const seqs = new Map<string, number>();

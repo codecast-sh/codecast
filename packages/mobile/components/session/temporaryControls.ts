@@ -3,7 +3,8 @@
 // once and its rows go a day later, and the screen of the session is left (`onDeleted`, which the screen supplies: lib/leaveSessionScreen). A refusal from the server (the agent still runs) reads out
 // in an alert, as does a refused mark after a create (the phone mounts no toaster, so the store's default toast would show nothing).
 import { useI18n } from '@codecast/web/hooks/useI18n';
-import { holdDeleteWitness, releaseDeleteWitness, setTemporaryMarkFailureReporter } from '@codecast/web/store/temporarySlice';
+import { releaseDeleteWitness, setTemporaryMarkFailureReporter } from '@codecast/web/store/temporarySlice';
+import { startDeleteNow } from '@codecast/web/store/temporaryReview';
 import { tActive } from '@codecast/shared/i18n';
 import { useExpiredOwnerMark, useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark } from '@codecast/web/hooks/useTemporarySessions';
 import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
@@ -48,9 +49,11 @@ export function dismissNotice(t: Translate, id: string, store: Store = useInboxS
 }
 
 /** Delete now behind its confirm: nothing is written until the destructive button is pressed. */
-export function confirmDeleteNow(t: Translate, id: string, title: string, store: Store = useInboxStore.getState(), onDeleted?: () => void) {
-  // What the alert shows is what its press names: captured as it opens, so a message that arrives behind it is not "seen".
-  holdDeleteWitness(store as unknown as Parameters<typeof holdDeleteWitness>[0], id);
+export async function confirmDeleteNow(t: Translate, id: string, title: string, store: Store = useInboxStore.getState(), onDeleted?: () => void) {
+  // One fresh read of the end of the session first (the web pill's own function): the alert opens only when it is on screen, and its
+  // press names what the server held then. Otherwise one short line says why not.
+  const why = await startDeleteNow(id);
+  if (why) { appAlert(t('Not deleted'), why); return; }
   appAlert(
     t('Delete this session now?'),
     t('"{title}" is hidden at once and its messages are deleted in a day. Keep works until then.', { title: title || t('Untitled session') }),

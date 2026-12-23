@@ -6,7 +6,6 @@ import { planSyncChange } from "@codecast/shared/team/syncPlan";
 import { approvesCommandRun } from "@codecast/shared/contracts/commandRun";
 import { GOAL_IDLE_LIMIT_MS, GOAL_MAX_ROUNDS, GOAL_MAX_STALLS, GOAL_RESUME_RESET, goalCanPause, goalCanResume, sessionGoalOf } from "@codecast/shared/contracts/sessionGoal";
 import { isHeadOfPeopleRole } from "@codecast/shared/contracts/orgLead";
-import { moveWitness, stampWitness, type TranscriptAnswer, type TranscriptWitness } from "@codecast/shared/contracts/temporarySessions";
 import { livenessMapOf } from "@codecast/shared/contracts/inboxSplit";
 import { cleanReservationPurpose, pinnableAgentIds, toolBlockerSig, type ToolBlockerRow } from "@codecast/shared/contracts";
 import { parseStagePinRef, stagePinRowId } from "@codecast/shared/contracts/stagePins";
@@ -1223,14 +1222,7 @@ export type PaginationState = {
   loadedStartIndex: number;
   isSearchingForTarget: boolean;
   initialized: boolean;
-  /** Rows of the last full read of the window that were dropped as the same message sent twice (a batch with no uuids sent again). */
-  replaysDropped?: number;
-  /** The count and revision the loaded messages were last in step with, from the server answer that carried them (what Delete now names). */
-  witness?: TranscriptWitness;
 };
-
-/** What a read that fills a window passes with its rows: the server answer's count and revision, which the store stamps beside them. */
-export type ReadMeta = Partial<PaginationState> & { answered?: TranscriptAnswer };
 
 export type ConversationMeta = Record<string, any>;
 
@@ -7249,9 +7241,9 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   markKilling: (id: string) => void;
 
   // -- Message actions --
-  setMessages: (convId: string, msgs: Message[], meta?: ReadMeta, source?: "cache") => void;
-  mergeMessages: (convId: string, msgs: Message[], direction: "prepend" | "append", meta?: ReadMeta) => void;
-  applyTailMessages: (convId: string, anchorTs: number, msgs: Message[], lastTimestamp: number | null, answered?: TranscriptAnswer) => void;
+  setMessages: (convId: string, msgs: Message[], meta?: Partial<PaginationState>, source?: "cache") => void;
+  mergeMessages: (convId: string, msgs: Message[], direction: "prepend" | "append", meta?: Partial<PaginationState>) => void;
+  applyTailMessages: (convId: string, anchorTs: number, msgs: Message[], lastTimestamp: number | null) => void;
   setUserMessages: (convId: string, msgs: UserMessage[], source?: "cache") => void;
   dropConversationContent: (convId: string) => void;
   addOptimisticMessage: (convId: string, content: string, images?: Array<OptimisticImage>, clientId?: string) => string;
@@ -8210,7 +8202,8 @@ function serverRowChanged(local: Message, server: Message): boolean {
     || local.subtype !== server.subtype
     || JSON.stringify(local.tool_calls ?? null) !== JSON.stringify(server.tool_calls ?? null)
     || JSON.stringify(local.tool_results ?? null) !== JSON.stringify(server.tool_results ?? null)
-    || JSON.stringify(local.images ?? null) !== JSON.stringify(server.images ?? null);
+    || JSON.stringify(local.images ?? null) !== JSON.stringify(server.images ?? null)
+    || JSON.stringify((local as any).files ?? null) !== JSON.stringify((server as any).files ?? null);
 }
 
 function dedupeReplayedMessages(messages: Message[]): Message[] {
@@ -14072,11 +14065,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     delete this.pagination[convId];
   }),
 
-  setMessages: sync(function (this: Draft, convId: string, msgs: Message[], readMeta?: ReadMeta, source?: "cache") {
-    const { answered, ...meta } = readMeta ?? {};
-    const received = msgs.length;
+  setMessages: sync(function (this: Draft, convId: string, msgs: Message[], meta?: Partial<PaginationState>, source?: "cache") {
     msgs = dedupeReplayedMessages(msgs);
-    const replaysDropped = received - msgs.length;
     prunePendingEchoes(this, convId, msgs);
     // Server data only — pending messages are merged at read time.
     //
@@ -14095,11 +14085,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     );
     const merged = newerLocal.length > 0 ? [...msgs, ...newerLocal] : msgs;
     this.messages[convId] = merged;
-    // What a full read dropped is what the list row's count still has beyond the window (the cache keeps its own, as it wrote it).
-    // The witness is the answer's, for the rows it returned (newer local rows came after it): a read with no answer leaves none, and a
-    // window restored from disk keeps the one it was written with.
-    const witness = source === "cache" ? meta.witness : stampWitness(answered, msgs.length + replaysDropped);
-    const pag = { ...(this.pagination[convId] || DEFAULT_PAGINATION), ...meta, ...(source === "cache" ? {} : { replaysDropped }), witness };
+    const pag = { ...(this.pagination[convId] || DEFAULT_PAGINATION), ...meta };
     this.pagination[convId] = pag;
     if (source !== "cache") writeConversationMessages(convId, plainMessages(merged), plain(pag));
     evictInactiveMessages(this, convId);
@@ -14114,7 +14100,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // preserved (a recovery fetch can race ahead of the subscription). An empty
   // tail result changes nothing: deletes of old rows reconcile through the
   // message-count watermark refetch, never through an empty window.
-  applyTailMessages: sync(function (this: Draft, convId: string, anchorTs: number, msgs: Message[], lastTimestamp: number | null, answered?: TranscriptAnswer) {
+  applyTailMessages: sync(function (this: Draft, convId: string, anchorTs: number, msgs: Message[], lastTimestamp: number | null) {
     msgs = dedupeReplayedMessages(msgs);
     if (msgs.length === 0) return;
     prunePendingEchoes(this, convId, msgs);
@@ -14128,15 +14114,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
     // kept rows; the feed assumes ascending order, so sort unconditionally.
     merged.sort((a: Message, b: Message) => a.timestamp - b.timestamp);
     this.messages[convId] = merged;
-    const was = this.pagination[convId] || DEFAULT_PAGINATION;
-    const pag = { ...was, initialized: true, witness: moveWitness(was.witness, answered, merged.length + (was.replaysDropped ?? 0)) };
+    const pag = { ...(this.pagination[convId] || DEFAULT_PAGINATION), initialized: true };
     this.pagination[convId] = pag;
     writeConversationMessages(convId, plainMessages(merged), plain(pag));
     evictInactiveMessages(this, convId);
   }),
 
-  mergeMessages: sync(function (this: Draft, convId: string, msgs: Message[], direction: "prepend" | "append", readMeta?: ReadMeta) {
-    const { answered, ...meta } = readMeta ?? {};
+  mergeMessages: sync(function (this: Draft, convId: string, msgs: Message[], direction: "prepend" | "append", meta?: Partial<PaginationState>) {
     msgs = dedupeReplayedMessages(msgs);
     prunePendingEchoes(this, convId, msgs);
     // A row the server sends again is the server's newer copy: a row fetched
@@ -14158,7 +14142,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
       const key = messageReplayKey(m);
       return !key || !existingReplayKeys.has(key);
     });
-    if (unique.length === 0 && !readMeta && !refreshed) return;
+    if (unique.length === 0 && !meta && !refreshed) return;
 
     const merged = direction === "prepend"
       ? [...unique, ...existing]
@@ -14166,12 +14150,8 @@ const inboxStoreConfig = (set: any, get: any) => ({
     merged.sort((a: Message, b: Message) => a.timestamp - b.timestamp);
     // Server data only — pending messages are merged at read time
     this.messages[convId] = merged;
-    const was = this.pagination[convId];
-    // Older rows the window now holds were part of the count it was in step with all along; rows after are in step when the count says so.
-    const held = merged.length + (was?.replaysDropped ?? 0);
-    const witness = direction === "prepend" ? (was?.witness && { ...was.witness, held: was.witness.held + unique.length }) : moveWitness(was?.witness, answered, held);
-    const pag = readMeta || witness !== was?.witness ? { ...(was || DEFAULT_PAGINATION), ...meta, witness } : was;
-    if (pag !== was) this.pagination[convId] = pag;
+    const pag = meta ? { ...(this.pagination[convId] || DEFAULT_PAGINATION), ...meta } : this.pagination[convId];
+    if (meta) this.pagination[convId] = pag;
     writeConversationMessages(convId, plainMessages(merged), plain(pag));
     evictInactiveMessages(this, convId);
   }),

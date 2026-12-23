@@ -9,7 +9,8 @@ import { toast } from "sonner";
 import { useInboxStore } from "../../store/inboxStore";
 import { isParkedDispatchError } from "../../store/mutativeMiddleware";
 import { refusedTitle, settledDeleteNow } from "../../store/temporaryDelete";
-import { holdDeleteWitness, releaseDeleteWitness } from "../../store/temporarySlice";
+import { releaseDeleteWitness } from "../../store/temporarySlice";
+import { startDeleteNow } from "../../store/temporaryReview";
 import { useT } from "../../hooks/useI18n";
 import { useTemporaryMark } from "../../hooks/useTemporarySessions";
 import { temporaryErrorText } from "../../lib/temporaryErrors";
@@ -51,8 +52,8 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           <DropdownMenuItem onSelect={() => store().keepTemporary(conversationId).catch(fail)}>{t("Keep")}</DropdownMenuItem>
-          {/* What the dialog shows is what its press names: captured as it opens, so a message that arrives behind it is not "seen". */}
-          {active && <DropdownMenuItem onSelect={() => { holdDeleteWitness(store(), conversationId); setReviewing(conversationId); }}>{t("Delete now")}</DropdownMenuItem>}
+          {/* The dialog opens after one fresh read of the end of the session: what it names is what the server held then. */}
+          {active && <DropdownMenuItem onSelect={() => { void startDeleteNow(conversationId).then((why) => { if (why) toast(why); else setReviewing(conversationId); }); }}>{t("Delete now")}</DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
       {reviewing === conversationId && (

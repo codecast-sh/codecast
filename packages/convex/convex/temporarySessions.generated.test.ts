@@ -1,30 +1,35 @@
 // Two devices press at random against one session while a third place writes to it, with offline spells, answers that never arrive
 // (the press goes again), reloads, resends in between and every order of arrival the engine can produce: its sends overtake a retrying
 // one (the store's outbox orders by the cells a write touches, and these presses touch none), so any order is allowed here.
-// The windows build their presses with the same functions the store does (shared contracts/temporarySessions: heldRev and
-// messagesWitness) from a view they refresh the way the feed and the message list do: each window keeps its messages in the real store,
-// reads the newest page (a snapshot) when it opens, a revision moves or a count is not explained, and otherwise only the tail past the
-// newest row it held when it opened, so a message dated below that row (the runs with a clock ahead) never reaches it by itself. Any throw fails the run: the world has no
-// refusal a press may expect.
+// The windows build their presses with the same functions the store does (shared contracts/temporarySessions: heldRev, and for Delete
+// now the review of store/temporaryReview: one fresh read of the newest page, compared with the rows the window shows) from a view they
+// refresh the way the feed and the message list do: each window keeps its messages in the real store, reads the newest page (a
+// snapshot) when it opens or a revision moves, a small read for a count it cannot explain, and otherwise only the tail past the newest
+// row it held when it opened, so a message dated below that row (the runs with a clock ahead) never reaches it by itself. Any throw
+// fails the run: the world has no refusal a press may expect. What a delete that applied hid is checked against what the person saw:
+// every row the server held then was on screen with that content (the review's rule), and the count was the one the press named.
+// (The search over Delete now alone, with edits and late answers, is temporarySessions.review.generated.test.ts.)
 import { afterAll, describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
-import { heldRev, messagesWitness, tailSignature } from "@codecast/shared/contracts/temporarySessions";
+import { heldRev } from "@codecast/shared/contracts/temporarySessions";
+import { contentOf, unseenRows } from "@codecast/shared/contracts/temporaryReview";
+import { putNewestPage } from "../../web/store/temporaryReview";
 import { useInboxStore } from "../../web/store/inboxStore";
 import { HOUR, convOf, rowOf, setup, temporary, type World } from "./temporarySessions.testkit";
 
 type P = { window: string; seq: number; rev: number | null; messages?: number | null; transcript?: number | null; tail?: string | null };
-type Entry = { id: string; action: string; press: P; told?: "told" | "silent"; held?: string };
+type Entry = { id: string; action: string; press: P; told?: "told" | "silent"; held?: Record<string, string> };
 type Win = {
   name: string; windowId: string; seq: number; learned?: number; online: boolean; loaded: boolean;
   view: { row?: { phase: string; rev: number } };
-  /** The window's messages and their pagination (the witness among them), as the store holds them for this window. */
+  /** The window's messages and their pagination, as the store holds them for this window. */
   msgs: any[]; pag?: any; anchor: number; seenRev: number; snapshotAt?: number;
   queue: Entry[]; lost: Entry[];
 };
 
 /** What the runs did, so a pass that exercised nothing fails: every kind of answer and of write happens often enough. */
 const SEEDS = 240;
-const stats = { unseenRefused: 0, snapshots: 0, endedKept: 0, applied: 0, told: 0, silent: 0, deleteApplied: 0, deleteTold: 0, keepNoRow: 0, countFell: 0, grew: 0, fastRows: 0, banners: 0, bannersGone: 0, markAfterKeep: 0, expiredEnd: 0, sameWindowEnd: 0 };
+const stats = { unseenRefused: 0, reviewLoaded: 0, snapshots: 0, endedKept: 0, applied: 0, told: 0, silent: 0, deleteApplied: 0, deleteTold: 0, keepNoRow: 0, countFell: 0, grew: 0, fastRows: 0, banners: 0, bannersGone: 0, markAfterKeep: 0, expiredEnd: 0, sameWindowEnd: 0 };
 
 const rng = (seed: number) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const ordinary = (w: World) => w.t.run((ctx: any) => ctx.db.insert("conversations", { user_id: w.me, team_id: w.team, agent_type: "claude_code", session_id: crypto.randomUUID(), started_at: 1, updated_at: Date.now() - 3 * HOUR, message_count: 0, status: "active", is_private: true, team_visibility: "private", title: "One-off" })) as Promise<any>;
@@ -44,8 +49,8 @@ async function run(seed: number, unmarked: boolean) {
   // The row as the person could see it. A silent press records its seq, so the seqs are compared apart.
   const snapshot = async (withSeqs = false) => { const r: any = await rowOf(w.t, conv); const { seqs, ...rest } = r ?? {}; return JSON.stringify([withSeqs ? r : rest, (await convOf(w.t, conv))?.temporary_expired_at !== undefined, (await convOf(w.t, conv))?.message_count]); };
   const all = async () => w.t.run(async (ctx: any) => ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).collect());
-  /** Which rows a list of them is: what a window held is compared with what the server has by this, never by the count or the tail. */
-  const idsOf = (rows: readonly any[]) => rows.map((m) => String(m._id)).sort().join();
+  /** What a list of rows says, by row: what a window showed is compared with what the server has by this, never by a count or a length. */
+  const saidBy = (rows: readonly any[]) => Object.fromEntries(rows.map((m) => [String(m._id), contentOf(m)]));
 
   const cid = String(conv);
   /** Runs one read of a window with that window's messages in the real store, and takes them back out. */
@@ -58,7 +63,7 @@ async function run(seed: number, unmarked: boolean) {
   const snapshotOf = (d: Win) => inWindow(d, async () => {
     const res: any = await query(api.conversations.listMessages, { paginationOpts: { numItems: 50, cursor: null } });
     const page = [...(res?.page ?? [])].reverse();
-    useInboxStore.getState().setMessages(cid, page, { hasMoreAbove: !res?.isDone, initialized: true, answered: res });
+    useInboxStore.getState().setMessages(cid, page, { hasMoreAbove: !res?.isDone, initialized: true });
     d.anchor = page.length ? page[page.length - 1].timestamp - 1 : 0;
     d.snapshotAt = (await convOf(w.t, conv))?.message_count;
     stats.snapshots++;
@@ -66,10 +71,10 @@ async function run(seed: number, unmarked: boolean) {
   /** The live tail past the anchor the window opened with. */
   const tailOf = (d: Win) => inWindow(d, async () => {
     const res: any = await query(api.conversations.listMessagesTail, { after_timestamp: d.anchor });
-    if (res) useInboxStore.getState().applyTailMessages(cid, d.anchor, res.messages ?? [], res.last_timestamp ?? null, res);
+    if (res) useInboxStore.getState().applyTailMessages(cid, d.anchor, res.messages ?? [], res.last_timestamp ?? null);
   });
-  /** One pass of the recovery poll: a revision that moved reads the newest page, and so does a count the window could not explain
-   *  once the read forward from its newest row found nothing newer. */
+  /** One pass of the recovery poll: a revision that moved reads the newest page, and a count the window could not explain, once the
+   *  read forward from its newest row found nothing newer, reads a few of the newest rows once per count and ADDS them. */
   async function recover(d: Win) {
     const c = await convOf(w.t, conv);
     if (!c || !d.msgs.length) return;
@@ -79,10 +84,15 @@ async function run(seed: number, unmarked: boolean) {
     if (d.msgs.length >= count) return;
     await inWindow(d, async () => {
       const res: any = await query(api.conversations.getNewMessages, { after_timestamp: d.msgs[d.msgs.length - 1].timestamp - 1 });
-      if (res?.messages?.length) useInboxStore.getState().mergeMessages(cid, res.messages, "append", { initialized: true, answered: res });
+      if (res?.messages?.length) useInboxStore.getState().mergeMessages(cid, res.messages, "append", { initialized: true });
     });
-    const witness = d.pag?.witness;
-    if ((!witness || witness.count !== count || witness.revision !== revision) && d.snapshotAt !== count) await snapshotOf(d);
+    if (d.msgs.length < count && d.snapshotAt !== count) {
+      d.snapshotAt = count;
+      await inWindow(d, async () => {
+        const res: any = await query(api.conversations.listMessages, { paginationOpts: { numItems: 50, cursor: null } });
+        if (res?.page?.length) useInboxStore.getState().mergeMessages(cid, [...res.page].reverse(), "append");
+      });
+    }
   }
   /** What a window shows after it reads the feed and its messages (the sync of a real window). */
   async function sync(d: Win) {
@@ -96,8 +106,21 @@ async function run(seed: number, unmarked: boolean) {
     const base = { window: d.windowId, seq: ++d.seq, rev: heldRev(d.view.row, d.learned) };
     // A Keep takes the row out of the window's store (the real client deletes it), so its next press names only what the window learned.
     if (action === "keepTemporary") d.view = { ...d.view, row: undefined };
-    return action === "deleteTemporaryNow" ? { ...base, ...messagesWitness(d.pag?.witness, d.msgs, d.pag?.replaysDropped ?? 0) } : base;
+    return base;
   };
+  /** Delete now's review (store/temporaryReview): one fresh read; the press names its three values when every row of the newest page is
+   *  on screen with that content, and otherwise the rows are put on screen and no press is made. */
+  async function buildDelete(d: Win): Promise<Entry | null> {
+    const read: any = await query(api.conversations.readForPress, {});
+    if (!read || unseenRows(d.msgs, read.page).length) {
+      if (read) await inWindow(d, async () => putNewestPage(cid, read));
+      stats.reviewLoaded++;
+      return null;
+    }
+    if (read.tail_signature === null) return null;
+    const base = { window: d.windowId, seq: ++d.seq, rev: heldRev(d.view.row, d.learned) };
+    return { id: `${d.name}${++n}`, action: "deleteTemporaryNow", press: { ...base, messages: read.message_count, transcript: read.transcript_revision, tail: read.tail_signature }, held: saidBy(read.page) };
+  }
   // What the test knows of the server without asking it: told answers, per press.
   const toldWhen = new Map<string, string>();
   const first = new Map<string, "told" | "silent" | "applied">();
@@ -115,8 +138,7 @@ async function run(seed: number, unmarked: boolean) {
     const beforeSeqs = await snapshot(true);
     const rowBefore = await rowOf(w.t, conv);
     const convBefore = await convOf(w.t, conv);
-    const tailBefore = tailSignature(await all());
-    const idsBefore = idsOf(await all());
+    const saidBefore = saidBy(await all());
     const answer = await send(e.action, e.press); // any throw fails the run
     const rowAfter = await rowOf(w.t, conv);
     const kind: "told" | "silent" | "applied" =
@@ -128,7 +150,7 @@ async function run(seed: number, unmarked: boolean) {
     if (e.action === "deleteTemporaryNow" && kind === "applied") stats.deleteApplied++;
     if (e.action === "deleteTemporaryNow" && kind === "told") stats.deleteTold++;
     // A window that never saw what the session holds is refused: the press that deletes only ever names rows the window read.
-    if (e.action === "deleteTemporaryNow" && kind === "told" && e.held !== idsBefore) stats.unseenRefused++;
+    if (e.action === "deleteTemporaryNow" && kind === "told" && JSON.stringify(e.held) !== JSON.stringify(saidBefore)) stats.unseenRefused++;
     if (e.action === "keepTemporary" && !rowBefore && kind === "applied") stats.keepNoRow++;
     if (kind !== "applied") expect(await snapshot()).toBe(before);
     // ...and an ignored one that was told is not remembered, so its resend gets the same answer.
@@ -152,10 +174,8 @@ async function run(seed: number, unmarked: boolean) {
     if (e.action === "deleteTemporaryNow" && kind === "applied") {
       expect(e.press.messages).toBe(convBefore?.message_count ?? 0);
       expect(e.press.transcript).toBe(convBefore?.transcript_revision ?? 0);
-      // The tail the window named is the tail the session had: a window that held only part of it named none and was told so.
-      expect(e.press.tail).toBe(tailBefore);
-      // ...and so were all the rows, the ones outside the tail too: a row that came or went behind it moves the revision, or the count.
-      expect(e.held).toBe(idsBefore);
+      // Every row the server held then was on screen with that content when the person looked: the rows, not their count or a tail.
+      expect(saidBefore).toEqual(e.held!);
     }
     // A press that changed a row it did not just create saw it: it named its revision, or came right after its own window's applied
     // press that had itself seen the row, with nothing in between. A Keep always applies, seen or not, but only a Keep that saw counts.
@@ -216,7 +236,10 @@ async function run(seed: number, unmarked: boolean) {
     // Delete now is offered by a window that shows a temporary row (a session with none has nothing to delete).
     const action = pick(d.view.row ? ["markTemporary", "markTemporary", "keepTemporary", "deleteTemporaryNow"] as const : ["markTemporary", "markTemporary", "keepTemporary"] as const);
     if (d.online && rand() < 0.5) await sync(d); // a window that is online has usually heard the server's last push
-    const e: Entry = { id: `${d.name}${++n}`, action, press: build(d, action), held: idsOf(d.msgs) };
+    // Delete now reads the end of the session first, which needs a connection: an offline window makes no press.
+    if (action === "deleteTemporaryNow" && !d.online) continue;
+    const e: Entry | null = action === "deleteTemporaryNow" ? await buildDelete(d) : { id: `${d.name}${++n}`, action, press: build(d, action) };
+    if (!e) continue;
     if (d.online && rand() < 0.4) await writeOne(true); // a write lands between the press being made and arriving
     if (d.online) await deliver(d, e, true); else d.queue.push(e);
   }
@@ -261,6 +284,7 @@ afterAll(() => {
   expect(stats.deleteApplied).toBeGreaterThan(10);
   expect(stats.deleteTold).toBeGreaterThan(10);
   expect(stats.unseenRefused).toBeGreaterThan(10);
+  expect(stats.reviewLoaded).toBeGreaterThan(10);
   expect(stats.snapshots).toBeGreaterThan(100);
   expect(stats.keepNoRow).toBeGreaterThan(5);
   expect(stats.countFell).toBeGreaterThan(10);

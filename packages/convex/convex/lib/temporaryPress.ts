@@ -14,7 +14,7 @@
 //    window's Make temporary after it is ignored as a mark over a kept session.
 //  - An ignored press is not remembered. Its resend meets the same row and gets the same answer, so a lost answer is told at the
 //    resend. Revisions only go up, so a press ignored once cannot apply later by its own revision.
-//  - Delete now also names what the window held of the messages (messagesSame below), since a message does not touch the row.
+//  - Delete now also names the end of the session the server showed the window (messagesSame below), since a message does not touch the row.
 //
 // A press with no window (a build older than this field) names nothing: a Make temporary on a session that has a row is ignored, and
 // so is a Delete now. Nothing is lost that a client of this change has, since the controls and their witnesses ship together.
@@ -75,12 +75,13 @@ export function applied(row: Pressed | null | undefined, press: Press | undefine
 }
 
 /** Whether the messages are as the press saw them: the count, the transcript revision (a delete or an edit far behind the head bumps it)
- *  and the signature of the tail (shared/contracts/temporarySessions tailSignature, computed by both sides from the rows they hold).
- *  The count alone can stay level or fall (a banner superseded by the answer, a branch switch, a message deleted beside one added),
- *  and a message can grow under one id or get its thinking or tool result, so the messages near the head are what moves with every
- *  turn. A value the press lacks cannot match, so a window with no list row is ignored, and so is one that holds only part of the tail. */
-export function messagesSame(conv: { message_count?: number; transcript_revision?: number } | null, tails: string | readonly string[], press: Press | undefined): boolean {
+ *  and the signature of the rows near the head (lib/temporaryTail). All three were given to the window by the server's own read of the
+ *  end of the session (conversations.readForPress), and the signature is recomputed here by the same function, so the window computes
+ *  nothing: it only names what it was told. The count alone can stay level or fall (a banner superseded by the answer, a branch switch, a
+ *  message deleted beside one added), and a message can grow under one id or get its thinking or tool result, so the rows near the head
+ *  are what moves with every turn. A value the press lacks cannot match, so a window that never read the end is ignored. */
+export function messagesSame(conv: { message_count?: number; transcript_revision?: number } | null, tail: string, press: Press | undefined): boolean {
   if ((conv?.message_count ?? 0) !== (press?.messages ?? -1)) return false;
   if ((conv?.transcript_revision ?? 0) !== (press?.transcript ?? -1)) return false;
-  return typeof press?.tail === "string" && (typeof tails === "string" ? [tails] : tails).includes(press.tail);
+  return press?.tail === tail;
 }

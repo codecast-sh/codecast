@@ -10,7 +10,7 @@ import { CONVERSATION_ROW_TABLES, conversationRowEffects } from "./lib/conversat
 import { dropPrioritySession } from "./lib/prioritySessionCount";
 import { isRegulatedTeam } from "./lib/accessLog";
 import { mayDeleteRegulated, startDeletion } from "./regulatedDeletion";
-import { TAIL_ROWS, tailSignature, tailSignatureWithoutReplays } from "@codecast/shared/contracts/temporarySessions";
+import { pressTail } from "./lib/temporaryTail";
 import { applied, messagesSame, pressOrder, pressSaw, revOf, withSeq, type Press } from "./lib/temporaryPress";
 import { DEFAULT_IDLE_MS, agentIsRunning, MAX_IDLE_MS, MIN_IDLE_MS, PURGE_LEASE_MS, deleteTemporarySessionRows, expireTemporary, idleMsFor, keepTemporary as keepTemporarySession, markTemporary as markTemporarySession } from "./lib/temporarySessions";
 import { temporaryRowOf } from "./lib/accessKeys";
@@ -198,19 +198,21 @@ export const deleteTemporaryNow = mutation({
     const now = Date.now();
     // A session whose agent still runs is busy, whatever the press saw: a lost "busy" answer sent again says busy again.
     if (conv && conv.agent_type !== "codecast" && await agentIsRunning(ctx, conv, now, { recentWrites: false })) return { status: "busy" as const };
-    // THE COMPARE AND THE DELETE ARE ONE TRANSACTION. What the press saw (revision, count, transcript revision, tail signature) is read
-    // against the rows below and acted on by expireTemporary further down, inside this one mutation, so nothing can arrive between the
-    // two: a write that lands first is seen by the compare, one that lands after waits for this commit (and finds the row expired,
-    // which a newer message revives). Never move the compare into a query, into an earlier mutation or behind a scheduled function:
-    // the verdict would be about a moment that has passed (temporarySessions.sameMutation.test.ts reads this handler and holds it).
-    // The person looked at the row as it was (its revision) and at the messages as they were (lib/temporaryPress): anything newer is
-    // work or a change they have not seen, and Delete now would hide it. Ignored and told, not remembered: the same press sent again
-    // meets the same row and gets the same answer.
-    const newest = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", row.conversation_id)).order("desc").take(TAIL_ROWS + 1);
-    // Either as the server holds the rows or as a window that drops a batch sent twice holds them (shared tailSignatureWithoutReplays).
-    const tail = [tailSignature(newest), tailSignatureWithoutReplays(newest)];
-    // A window that named no tail (it holds only part of the end, such as one opened on a search hit) is told so, not told a message came.
-    if (!messagesSame(conv, tail, press)) return !press ? { status: "changed" as const, rev: revOf(row) } : press.tail == null ? { status: "changed" as const, unloaded: true as const, rev: revOf(row) } : { status: "revived" as const, rev: revOf(row) };
+    // THE COMPARE AND THE DELETE ARE ONE TRANSACTION. What the press named (the count, the revision and the signature the server gave
+    // the window when it read the end of the session: conversations.readForPress) is compared with the rows below and acted on by
+    // expireTemporary further down, inside this one mutation, so nothing can arrive between the two: a write that lands first is seen by
+    // the compare, one that lands after waits for this commit (and finds the row expired, which a newer message revives). Never move the
+    // compare into a query, into an earlier mutation or behind a scheduled function: the verdict would be about a moment that has passed
+    // (temporarySessions.sameMutation.test.ts reads this handler and holds it). The window's own state is not asked: it named only what
+    // the server told it, and the server recomputes it here with the same function (lib/temporaryTail).
+    // The person looked at the row as it was (its revision) and at the messages as they were: anything newer is work or a change they
+    // have not seen, and Delete now would hide it. Ignored and told, not remembered: the same press sent again meets the same row and
+    // gets the same answer.
+    const { signature } = await pressTail(ctx, conv ?? { _id: row.conversation_id, updated_at: 0 });
+    // A session with more rows inside the margin than a page holds cannot be signed: refused, as unseen work would be.
+    if (signature === null) return { status: "changed" as const, burst: true as const, rev: revOf(row) };
+    // A window that named no signature (it never read the end, or the read failed) is told so, not told a message came.
+    if (!messagesSame(conv, signature, press)) return !press ? { status: "changed" as const, rev: revOf(row) } : press.tail == null ? { status: "changed" as const, unloaded: true as const, rev: revOf(row) } : { status: "revived" as const, rev: revOf(row) };
     if (!pressSaw(row, press)) return { status: (row.revived_rev ?? 0) > (press?.rev ?? 0) ? ("revived" as const) : ("changed" as const), rev: revOf(row) };
     const outcome = await expireTemporary(ctx, row, now, { force: true });
     const after = await ctx.db.get(row._id) as Doc<"temporary_sessions"> | null;

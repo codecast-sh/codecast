@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { HOUR, convOf, phase, pressNow, rowOf, seen, setup, sweep, temporary, type World } from "./temporarySessions.testkit";
 import { parsePress, revOf } from "./lib/temporaryPress";
-import { tailSignature } from "@codecast/shared/contracts/temporarySessions";
+import { PRESS_PAGE_ROWS } from "./lib/temporaryTail";
 
 type P = Record<string, unknown>;
 const send = (w: World, action: string, conv: unknown, p?: P) =>
@@ -421,9 +421,10 @@ describe("Delete now", () => {
   });
 });
 
-// What the press names of the messages: the count, the transcript revision, and the signature of the tail (the messages within two
-// minutes of the newest, by id and by the lengths of their text, thinking, tool inputs and results). A message that grows under one id,
-// a banner deleted while the answer is added, and a branch switch leave the count where it was.
+// What the press names of the messages: the count, the transcript revision, and the signature the server computed over its own rows
+// within two minutes of the newest (lib/temporaryTail: each row's id and what it says, not lengths), all three taken from the one read
+// the window made before it asked. A message that grows under one id, a banner deleted while the answer is added, and a branch switch
+// leave the count where it was.
 describe("Delete now names the newest message", () => {
   const insert = (w: World, conv: any, over: Record<string, unknown>) => w.t.run((ctx: any) => ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: "x", timestamp: Date.now(), ...over })) as Promise<any>;
   const patch = (w: World, id: any, over: Record<string, unknown>) => w.t.run((ctx: any) => ctx.db.patch(id, over));
@@ -431,20 +432,6 @@ describe("Delete now names the newest message", () => {
     expect(await send(w, "deleteTemporaryNow", conv, press as any)).toMatchObject({ status: "revived" });
     expect(await hidden(w, conv)).toBe(false);
   };
-
-  // An assistant batch with no uuids sent twice leaves two rows, and a window keeps the first: it names the tail it holds, which the
-  // server accepts as its own tail read that way (and only that way: the other row's id is not the window's).
-  test("two rows of one batch sent twice: the window that kept the first names a tail the server accepts, one that kept the other does not", async () => {
-    const w = await setup();
-    const conv = await temporary(w, 10 * 60_000);
-    const t = Date.now();
-    const first = await insert(w, conv, { content: "one", timestamp: t });
-    const second = await insert(w, conv, { content: "one", timestamp: t });
-    await w.t.run((ctx: any) => ctx.db.patch(conv, { message_count: 2 }));
-    const held = (id: any) => w.t.run(async (ctx: any) => tailSignature([await ctx.db.get(id)]));
-    await refused(w, conv, await pressNow(w, conv, { tail: await held(second) }));
-    expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv, { tail: await held(first) }))).toMatchObject({ status: "expired" });
-  });
 
   // The count and the transcript revision are checked beside the tail: a message that is not in the tail's reach (deleted from far
   // behind the head, or an edit that bumped the revision) still moves them.
@@ -486,23 +473,39 @@ describe("Delete now names the newest message", () => {
     await refused(w, conv, press);
   });
 
-  test("an edit beyond the margin is the transcript revision's, and the rows beyond the thirty-second newest inside it are no one's", async () => {
+  test("an edit to any row inside the margin is refused however far down the page it sits, and so is an edit beyond it (the revision's)", async () => {
     const w = await setup();
     const conv = await temporary(w, 10 * 60_000);
     const t = Date.now();
     const rows: any[] = [];
     for (let i = 0; i < 40; i++) rows.push(await insert(w, conv, { content: `m${i}`, timestamp: t - (40 - i) * 100 }));
     await w.t.run((ctx: any) => ctx.db.patch(conv, { message_count: 40 }));
-    const press = await pressNow(w, conv);
-    await patch(w, rows[0], { content: "edited, 40th from the head and inside the margin" });
-    expect(await send(w, "deleteTemporaryNow", conv, press as any)).toMatchObject({ status: "expired" });
-    const again = await temporary(w, 10 * 60_000);
-    const mine: any[] = [];
-    for (let i = 0; i < 40; i++) mine.push(await insert(w, again, { content: `m${i}`, timestamp: t - (40 - i) * 100 }));
-    await w.t.run((ctx: any) => ctx.db.patch(again, { message_count: 40 }));
-    const second = await pressNow(w, again);
-    await patch(w, mine[39], { content: "the newest, edited" });
-    await refused(w, again, second);
+    for (const edited of [0, 17, 39]) {
+      const press = await pressNow(w, conv);
+      await patch(w, rows[edited], { content: `edited ${edited}` });
+      await refused(w, conv, press);
+    }
+  });
+
+  test("a same-length edit and an edit that only adds an image or a file are refused: the signature reads what rows say, not their lengths", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const id = await insert(w, conv, { content: "no ", timestamp: Date.now() });
+    await w.t.run((ctx: any) => ctx.db.patch(conv, { message_count: 1 }));
+    for (const change of [{ content: "yes" }, { images: [{ media_type: "image/png", storage_id: "s1" }] }, { files: [{ name: "a.txt", storage_id: "s2" }] }, { subtype: "compact_boundary" }]) {
+      const press = await pressNow(w, conv);
+      await patch(w, id, change);
+      await refused(w, conv, press);
+    }
+  });
+
+  test("more rows inside the margin than a page holds cannot be signed: Delete now is refused as a burst, and nothing is deleted", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const t = Date.now();
+    await w.t.run(async (ctx: any) => { for (let i = 0; i < PRESS_PAGE_ROWS + 5; i++) await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: `m${i}`, timestamp: t - (PRESS_PAGE_ROWS + 5 - i) * 10 }); await ctx.db.patch(conv, { message_count: PRESS_PAGE_ROWS + 5 }); });
+    expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv))).toMatchObject({ status: "changed", burst: true });
+    expect(await hidden(w, conv)).toBe(false);
   });
 
   test("a tie in timestamps at the cut leaves the whole group out, on both sides alike", async () => {
@@ -512,6 +515,22 @@ describe("Delete now names the newest message", () => {
     for (let i = 0; i < 34; i++) await insert(w, conv, { content: `m${i}`, timestamp: i < 3 ? t - 1000 : t - 1000 + i });
     await w.t.run((ctx: any) => ctx.db.patch(conv, { message_count: 34 }));
     expect(await send(w, "deleteTemporaryNow", conv, await pressNow(w, conv))).toMatchObject({ status: "expired" });
+  });
+
+  test("a late image patched into a recent user row behind the head is an edit the transcript revision sees", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000);
+    const t = Date.now();
+    const user = (extra: Record<string, unknown>) => w.as(w.me).mutation(api.messages.addMessages, { conversation_id: conv, messages: [{ role: "user", content: "look at this", timestamp: t - 4 * 60_000, ...extra }] } as any);
+    await user({});
+    await say(w, conv, "a1", "an answer", t);
+    const before = (await seen(w, conv)).transcript;
+    const storage = await w.t.run((ctx: any) => ctx.storage.store(new Blob(["png"])));
+    await user({ images: [{ media_type: "image/png", storage_id: storage }] });
+    const rows = await w.t.run((ctx: any) => ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).collect());
+    expect(rows.filter((r: any) => r.role === "user")).toHaveLength(1);
+    expect(rows.find((r: any) => r.role === "user").images).toHaveLength(1);
+    expect((await seen(w, conv)).transcript).toBe(before + 1);
   });
 
   test("a streaming message that grows under one id is not hidden unseen, and the person's second press applies", async () => {

@@ -9,6 +9,7 @@ import { makeSimBackend } from "@codecast/convex/convex/simBackend.testing";
 import { useInboxStore } from "../../inboxStore";
 import { applyCollectionFeed } from "../../../hooks/useSyncCollection";
 import { settledDeleteNow } from "../../temporaryDelete";
+import { putNewestPage, registerReviewWindow, startDeleteNow } from "../../temporaryReview";
 import { isParkedDispatchError } from "../../mutativeMiddleware";
 import { temporaryErrorText } from "../../../lib/temporaryErrors";
 import { Net, type Delivery } from "./net";
@@ -63,15 +64,30 @@ export function kit(seed: number, rows = 3) {
   const shown = (w: SimWindow) => { const r = (w.store.getState() as any).temporarySessions[ID]; return r?.phase ?? "none"; };
   const hidden = (w: SimWindow) => !!((w.store.getState() as any).sessions[ID]?.temporary_expired_at);
   const quiet = (p: Promise<any>, w: SimWindow) => p.catch((e: any) => { if (!isParkedDispatchError(e)) told.push({ at: now(), win: `press:${w.name}`, text: temporaryErrorText(e) }); });
-  const press = (w: SimWindow, what: "keep" | "mark" | "del") => w.run(() => {
+  /** What the session's view registers while it is mounted (hooks/useNewestRows): the review's read, the rows on screen, and the way to
+   *  put the newest page there. The read goes straight to the backend (a read that waited on the net would hold the window's turn open). */
+  const showSession = (w: SimWindow) => registerReviewWindow(ID, {
+    read: () => backend.clientFor({ kind: "user", userId }).query(api.conversations.readForPress, { conversation_id: ID } as any) as Promise<any>,
+    shown: () => (useInboxStore.getState().messages[ID] ?? []) as any[],
+    put: (r) => putNewestPage(ID, r),
+  });
+  /** `del` is what the pill does: the review first, then the press that names its read. `reviews` counts the reads, `lines` the one
+   *  short line each refused review told. */
+  const reviews = { count: 0, lines: [] as string[] };
+  const press = (w: SimWindow, what: "keep" | "mark" | "del", opts: { view?: boolean } = {}) => w.run(async () => {
     const st = useInboxStore.getState();
-    void quiet(what === "keep" ? st.keepTemporary(ID) : what === "mark" ? st.markTemporary(ID) : settledDeleteNow(st, ID), w);
+    if (what !== "del") { void quiet(what === "keep" ? st.keepTemporary(ID) : st.markTemporary(ID), w); return; }
+    if (opts.view !== false) showSession(w);
+    reviews.count++;
+    const why = await startDeleteNow(ID);
+    if (why) { reviews.lines.push(why); told.push({ at: now(), win: `press:${w.name}`, text: why }); return; }
+    void quiet(settledDeleteNow(st, ID), w);
   });
   const say = (uuid: string, content = "new words") => backend.clientFor({ kind: "user", userId }).mutation(api.messages.addMessages, { conversation_id: ID, messages: [{ message_uuid: uuid, role: "assistant", content, timestamp: now() }] } as any);
   const sweep = () => backend.runInternal("sessionDelete:sweepTemporary", { phase: "active" });
   const makeIdle = () => { const r = row(); if (r) r.created_at = now() - 3 * 3600_000; const c = backend.db._tables.conversations.find((x: any) => x._id === ID); c.updated_at = now() - 3 * 3600_000; for (const m of backend.db._tables.messages) if (m.conversation_id === ID && m.timestamp > c.updated_at) m.timestamp = c.updated_at; };
   const device = (name: string) => new SimDevice(world, { userId }, name);
   const dirty = () => { for (const w of windows.values()) for (const c of (w as any).live.keys()) net.markDirty(c); };
-  return { ID, userId, backend, get net() { return net; }, windows, told, events, failNext, wire, row, server, shown, hidden, press, say, sweep, makeIdle, device, dirty, world, internal };
+  return { ID, userId, backend, get net() { return net; }, windows, told, events, failNext, wire, row, server, shown, hidden, press, reviews, say, sweep, makeIdle, device, dirty, world, internal };
 }
 export type Kit = ReturnType<typeof kit>;

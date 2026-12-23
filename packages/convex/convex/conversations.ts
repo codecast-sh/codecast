@@ -1,3 +1,4 @@
+import { pressTail } from "./lib/temporaryTail";
 import { refuseSeatKill } from "./lib/seatKill";
 import { hasDeliverableMessage } from "./lib/closeAside";
 import { rowAsks } from "./lib/rowAsks";
@@ -2314,14 +2315,6 @@ export const getMessagesAroundTimestamp = query({
   },
 });
 
-// The count and revision the rows of an answer stand beside. A read of messages carries them from the same transaction as the rows,
-// so a window that stores both knows which count its rows were in step with: the live watermark runs ahead of a window whenever a
-// message lands below the newest row the window holds (a machine with a fast clock), and Delete now must name the former (see
-// messagesWitness in shared/contracts/temporarySessions).
-function transcriptWitnessOf(conversation: { message_count?: number; transcript_revision?: number }) {
-  return { message_count: conversation.message_count ?? 0, transcript_revision: conversation.transcript_revision ?? 0 };
-}
-
 export const getNewMessages = query({
   args: {
     conversation_id: v.string(),
@@ -2362,7 +2355,6 @@ export const getNewMessages = query({
       has_more: hasMore,
       updated_at: conversation.updated_at,
       title: conversation.title,
-      ...transcriptWitnessOf(conversation),
     });
   },
 });
@@ -2411,7 +2403,6 @@ export const listMessagesTail = query({
       messages: await attachSenderIdentities(ctx, conversation, messages, accessLevel),
       last_timestamp: messages.length > 0 ? messages[messages.length - 1].timestamp : null,
       has_more: hasMore,
-      ...transcriptWitnessOf(conversation),
     });
   },
 });
@@ -2435,7 +2426,10 @@ export const getTranscriptWatermark = query({
     if ((await checkConversationAccess(ctx, authUserId, conversation, args.share_token)) === "denied") {
       return null;
     }
-    return transcriptWitnessOf(conversation);
+    return {
+      message_count: conversation.message_count ?? 0,
+      transcript_revision: conversation.transcript_revision ?? 0,
+    };
   },
 });
 
@@ -2517,7 +2511,30 @@ export const listMessages = query({
       .order("desc")
       .paginate(args.paginationOpts);
     const page = await attachSenderIdentities(ctx, conversation, result.page, accessLevel);
-    return { ...result, page: sanitizeConvexObjectKeys(page), ...transcriptWitnessOf(conversation) };
+    return { ...result, page: sanitizeConvexObjectKeys(page) };
+  },
+});
+
+// The one read a Delete now makes before it asks (store/temporaryReview): the newest page of the session, and from the same transaction
+// the count, the revision and the signature of the rows the delete will compare (lib/temporaryTail). The window shows the page or is put
+// right by it, and the press names these three values and nothing the window computed, so the delete meets them again only when
+// nothing has moved since this read.
+export const readForPress = query({
+  args: { conversation_id: v.string(), share_token: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const authUserId = await getAuthUserId(ctx);
+    const conversation = await getConversationByRawId(ctx, args.conversation_id);
+    if (!conversation) return null;
+    const accessLevel = await checkConversationAccess(ctx, authUserId, conversation, args.share_token);
+    if (accessLevel === "denied") return null;
+    const { page, hasMoreAbove, signature } = await pressTail(ctx, conversation);
+    return {
+      page: sanitizeConvexObjectKeys((await attachSenderIdentities(ctx, conversation, [...page].reverse(), accessLevel))),
+      has_more_above: hasMoreAbove,
+      message_count: conversation.message_count ?? 0,
+      transcript_revision: conversation.transcript_revision ?? 0,
+      tail_signature: signature,
+    };
   },
 });
 

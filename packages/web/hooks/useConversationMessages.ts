@@ -13,8 +13,7 @@ import { mergeUnconfirmedMessages } from "./conversationMessageMerge";
 import { HOSTED_AGENT_TYPE } from "@codecast/shared/contracts/assistant";
 import { conversationRenderEqual, metaWakeSig } from "./conversationRenderSig";
 import { withClearedInboxStamps } from "../store/syncProtocol";
-import { registerTailRefetcher } from "../store/temporarySlice";
-import { witnessBehind } from "@codecast/shared/contracts/temporarySessions";
+import { useNewestRows } from "./useNewestRows";
 import { shareTokenArg } from "../lib/shareTokenScope";
 import { aroundWindowArgs, primedAroundWindow, deepenConversation, fetchMessagesAround, fetchOlderMessages, fetchOlderPage, readForward, rereadAnchor, WARM_DEEP_ROWS } from "./inboxWarm";
 
@@ -247,7 +246,6 @@ export function useConversationMessages(
       state.setMessages(conversationId, page, {
         hasMoreAbove: res ? !res.isDone : false,
         initialized: true,
-        answered: res,
       });
       setTailState({
         id: conversationId,
@@ -262,13 +260,8 @@ export function useConversationMessages(
     }
   }, [convex, convId, conversationId]);
 
-  // A Delete now the server refused because this window's messages differ from its own asks for one more read of the end of the
-  // session (store temporarySlice requestTailRefetch): the snapshot replaces the window with what the server holds now.
-  // eslint-disable-next-line no-restricted-syntax -- registers the re-read for the lifetime of the mount
-  useEffect(() => {
-    if (!useNormalMode) return;
-    return registerTailRefetcher(conversationId, () => { void fetchSnapshot(); });
-  }, [useNormalMode, conversationId, fetchSnapshot]);
+  const shownRef = useRef<readonly Message[]>([]), leaveTargetRef = useRef<() => void>(() => {});
+  const fetchMissing = useNewestRows(conversationId, convId, canQuery, useNormalMode, shownRef, leaveTargetRef);
 
   // Cold open: wait for the IDB hydration verdict, then either anchor on the
   // cached tail (zero network) or pay the one snapshot round trip.
@@ -334,7 +327,7 @@ export function useConversationMessages(
     const anchor = tailAnchorRef.current;
     if (anchor === null) return;
     if (forkCopying && (useInboxStore.getState().messages[conversationId]?.length ?? 0) > 0) return;
-    useInboxStore.getState().applyTailMessages(conversationId, anchor, res.messages ?? [], res.last_timestamp ?? null, res);
+    useInboxStore.getState().applyTailMessages(conversationId, anchor, res.messages ?? [], res.last_timestamp ?? null);
     // A burst past the server cap: advance the anchor so the next subscription
     // continues from where this result ended.
     if (res.has_more && res.last_timestamp != null) {
@@ -442,6 +435,7 @@ export function useConversationMessages(
   const lastRevisionRef = useRef<{ id: string; rev: number } | null>(null);
   const settledRef = useRef<{ id: string; count: number } | null>(null);
   const snapshottedRef = useRef<string | null>(null);
+  const lastSeenRef = useRef<{ id: string; count: number; held: number } | null>(null);
   // eslint-disable-next-line no-restricted-syntax -- polled recovery; effect manages its own interval
   useEffect(() => {
     if (!canQuery || targetMode) return; // recovery only applies to live normal-mode view
@@ -483,6 +477,9 @@ export function useConversationMessages(
         return;
       }
       countMismatchRef.current.ticks = 0;
+      // What the last tick saw, to tell whether a count that went up was explained by rows that came in.
+      const prev = lastSeenRef.current?.id === conversationId ? lastSeenRef.current : null;
+      lastSeenRef.current = { id: conversationId, count: serverCount, held: local.length };
       if (local.length >= serverCount) return;
       // A read forward that found nothing past the newest local row settles
       // this count: the rows it is short of are older than the window held
@@ -497,10 +494,11 @@ export function useConversationMessages(
         const after = (useInboxStore.getState().messages[conversationId] ?? []).length;
         if (fetched !== null && after <= before) {
           settledRef.current = { id: conversationId, count: serverCount };
-          // Nothing newer, yet the loaded rows are not in step with the count (a message landed below the newest row this window holds, as with
-          // a clock ahead): one snapshot per count that was not explained, also when it does not close the gap (a count one too high).
+          // Nothing newer, yet the count went up by more than the rows that came in (a message landed below the newest row, as with a
+          // clock ahead): one small read per count, ADDED to the window. A long thread opened on its tail is not asked.
           const key = `${conversationId}.${serverCount}`;
-          if (witnessBehind(useInboxStore.getState().pagination[conversationId]?.witness, serverCount, revision) && snapshottedRef.current !== key) { snapshottedRef.current = key; void fetchSnapshot(); }
+          const missing = prev ? (serverCount - prev.count) - (after - prev.held) : 0;
+          if (missing > 0 && snapshottedRef.current !== key) { snapshottedRef.current = key; void fetchMissing(missing + 16); }
         }
         // null is unauth/no-access: a transient failure, logged so it doesn't
         // silently strand the UI in the loading state.
@@ -519,7 +517,7 @@ export function useConversationMessages(
     tick();
     const id = setInterval(tick, 1_000);
     return () => clearInterval(id);
-  }, [conversationId, canQuery, targetMode, convex, convId, fetchSnapshot]);
+  }, [conversationId, canQuery, targetMode, convex, convId, fetchSnapshot, fetchMissing]);
 
   // =============================================
   // READ FROM STORE (primary source of truth - never waits on Convex)
@@ -751,6 +749,7 @@ export function useConversationMessages(
     // until it answers, the previous window (or the cached tail) stays.
     ? ((targetInitializedRef.current ? targetAroundData ?? aroundData : aroundData ?? targetAroundData)?.messages ?? mergedMessages)
     : mergedMessages;
+  shownRef.current = rawMessages;
 
   // Resolve image URLs as soon as messages arrive — BEFORE the virtualized
   // ImageBlocks mount — so an image scrolled into view never waits on the
@@ -901,6 +900,8 @@ export function useConversationMessages(
     setTargetIsLoadingOlder(false);
     setTargetIsLoadingNewer(false);
   }, []);
+
+  leaveTargetRef.current = () => { if (targetMode) jumpToEnd(); };
 
   const jumpToTimestamp = useCallback((ts: number) => {
     const gen = ++jumpGenRef.current;

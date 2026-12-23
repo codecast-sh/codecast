@@ -294,12 +294,8 @@ export class SimWindow implements RealmWindow {
       this.mount(feed, api.conversations.listMessagesTail, () => ({ conversation_id: conversationId, after_timestamp: anchor }), (res) => {
         const sig = JSON.stringify(res ?? null);
         if (!res || sig === applied) return;
-        const first = applied === null;
         applied = sig;
-        // The window opens with a read of the newest page, which stamps what its messages are in step with (the hook's snapshot); here
-        // the tail from the start is that whole read, and the tail after it moves the witness on as the hook's does.
-        if (first && !(useInboxStore.getState().messages[conversationId]?.length)) useInboxStore.getState().setMessages(conversationId, res.messages ?? [], { hasMoreAbove: false, initialized: true, answered: res });
-        else useInboxStore.getState().applyTailMessages(conversationId, anchor, res.messages ?? [], res.last_timestamp ?? null, res);
+        useInboxStore.getState().applyTailMessages(conversationId, anchor, res.messages ?? [], res.last_timestamp ?? null);
         // A burst past the server cap: the next result continues where this one ended.
         if (res.has_more && res.last_timestamp != null) anchor = res.last_timestamp - 1;
       }),

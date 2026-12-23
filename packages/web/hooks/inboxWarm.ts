@@ -146,7 +146,7 @@ export async function readForward(convex: ConvexClient, conversationId: string, 
     });
     if (result === null) return fetched > 0 ? fetched : null;
     if (!result.messages?.length) break;
-    useInboxStore.getState().mergeMessages(conversationId, result.messages, "append", { initialized: true, answered: result });
+    useInboxStore.getState().mergeMessages(conversationId, result.messages, "append", { initialized: true });
     fetched += result.messages.length;
     if (!result.has_more || result.last_timestamp == null) break;
     cursor = result.last_timestamp;
@@ -310,7 +310,6 @@ function runCold(convex: ConvexClient, action: Extract<WarmAction, { kind: "cold
         useInboxStore.getState().setMessages(id, [...page].reverse(), {
           hasMoreAbove: !res.isDone,
           initialized: true,
-          answered: res,
         });
         syncedCount.set(id, serverCount);
       }

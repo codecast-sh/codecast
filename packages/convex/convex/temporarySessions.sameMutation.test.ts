@@ -27,7 +27,7 @@ describe("the compare and the delete are one mutation", () => {
 
   test("the handler reads the messages, compares the press and deletes, in that order, in one body", () => {
     const at = (needle: string) => { const i = handler.indexOf(needle); expect(i).toBeGreaterThan(0); return i; };
-    expect(at('query("messages")')).toBeLessThan(at("messagesSame("));
+    expect(at("pressTail(")).toBeLessThan(at("messagesSame("));
     expect(at("messagesSame(")).toBeLessThan(at("pressSaw("));
     expect(at("pressSaw(")).toBeLessThan(at("expireTemporary("));
     expect(handler).toContain("args: { conversation_id: v.id(\"conversations\"), press: pressArg }");
@@ -63,11 +63,17 @@ const send = (w: World, conv: unknown, press: unknown) =>
   w.as(w.me).mutation(api.dispatch.dispatch, { action: "deleteTemporaryNow", args: [String(conv)], result: { press } } as any) as Promise<any>;
 const hidden = async (w: World, conv: any) => (await convOf(w.t, conv))?.temporary_expired_at !== undefined;
 
+const edit = (w: World, conv: any, patch: Record<string, unknown>) =>
+  w.t.run(async (ctx: any) => { const m = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv)).first(); await ctx.db.patch(m._id, patch); });
+
 /** What can arrive between a press and its delete that the press did not see. Each is applied after the press is taken, so the only
  *  way the delete can refuse is by comparing against the rows as they are when it runs. */
 const UNSEEN: { name: string; arrives: (w: World, conv: any) => Promise<unknown>; status: "revived" | "changed" }[] = [
   { name: "a new message from the agent", arrives: (w, conv) => say(w, conv, "u-new", "while you were deciding"), status: "revived" },
   { name: "two messages in a row", arrives: async (w, conv) => { await say(w, conv, "u-a", "one"); await say(w, conv, "u-b", "two", Date.now() + 5); }, status: "revived" },
+  { name: "an edit in place that keeps its length", arrives: (w, conv) => edit(w, conv, { content: "jello" }), status: "revived" },
+  { name: "an image added to a row", arrives: (w, conv) => edit(w, conv, { images: [{ media_type: "image/png", storage_id: "s1" }] }), status: "revived" },
+  { name: "a row removed by its uuid", arrives: (w, conv) => w.as(w.me).mutation(api.messages.deleteMessagesByUuid, { conversation_id: conv, message_uuids: ["u0"] } as any), status: "revived" },
   { name: "a change to the session that moves its count and no message", arrives: (w, conv) => w.t.run(async (ctx: any) => ctx.db.patch(conv, { message_count: ((await ctx.db.get(conv))?.message_count ?? 0) + 7 })), status: "revived" },
 ];
 

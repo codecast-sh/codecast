@@ -21,7 +21,7 @@ const restoreGlobals = replaceGlobals({
 const { useInboxStore } = await import("../../store/inboxStore");
 const { registerTailRefetcher } = await import("../../store/temporarySlice");
 const { declareViewNav } = await import("../../store/viewNav");
-const { tailSignature } = await import("@codecast/shared/contracts/temporarySessions");
+const { registerReviewWindow } = await import("../../store/temporaryReview");
 const { TemporaryPill } = await import("./TemporaryPill");
 const { TemporaryNotice } = await import("./TemporaryNotice");
 const { NewSessionTemporarySwitch } = await import("./NewSessionTemporarySwitch");
@@ -45,7 +45,19 @@ const owner = {};
 let calls: Array<{ action: string; args: any[] }>;
 let presses: any[];
 
+/** The hook's side of Delete now's review: a read of the end of the session as the store holds it (what the window shows is the page, so
+ *  nothing is unseen), with the values the server would name for it. */
+const showing = (id: string) => registerReviewWindow(id, {
+  read: async () => {
+    const rows = (st().messages[id] ?? []) as any[];
+    return { page: rows, has_more_above: false, message_count: (st().conversations[id] as any)?.message_count ?? rows.length, transcript_revision: 0, tail_signature: `${rows.length}.sig` };
+  },
+  shown: () => (st().messages[id] ?? []) as any[],
+  put: () => {},
+});
+let unregister: Array<() => void> = [];
 beforeEach(() => {
+  unregister = [showing(ID), showing("jx" + "b".repeat(30))];
   calls = [];
   presses = [];
   useInboxStore.setState({
@@ -55,7 +67,7 @@ beforeEach(() => {
   } as any);
   st()._setDispatch(async (action: string, args: any[], _patches: any, result: any) => { calls.push({ action, args }); presses.push(result?.press); return null; }, { owner });
 });
-afterEach(() => st()._clearDispatch(owner));
+afterEach(() => { st()._clearDispatch(owner); for (const off of unregister) off(); });
 
 async function mount(el: any) {
   const container = document.createElement("div");
@@ -132,7 +144,47 @@ describe("the header marker", () => {
     await m.unmount();
   });
 
-  test("closing the review without confirming lets go of the witness it took, so a later press names what the window holds then", async () => {
+  test("rows the window did not show are put on screen and no dialog opens; the next press reads again and opens it", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } }, conversations: { [ID]: { _id: ID, message_count: 2 } }, messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "first" }] } } as any);
+    const server = [{ _id: "m1", timestamp: 1, content: "first" }, { _id: "m2", timestamp: 2, content: "second" }];
+    let reads = 0;
+    unregister.push(registerReviewWindow(ID, {
+      read: async () => { reads++; return { page: server, has_more_above: false, message_count: 2, transcript_revision: 0, tail_signature: "2.sig" } as any; },
+      shown: () => (st().messages[ID] ?? []) as any[],
+      put: (r) => { useInboxStore.setState({ messages: { [ID]: r.page } } as any); },
+    }));
+    const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={2} />);
+    await open(m.q("[data-temporary-pill]")!);
+    await act(async () => item("Delete now")!.click());
+    await tick();
+    expect(body("[data-switch-review]")).toBeNull();
+    expect(calls).toEqual([]);
+    expect(reads).toBe(1);
+    await open(m.q("[data-temporary-pill]")!);
+    await act(async () => item("Delete now")!.click());
+    await tick();
+    expect(reads).toBe(2);
+    expect(body("[data-switch-review]")).not.toBeNull();
+    await act(async () => body("[data-switch-confirm]")!.click());
+    await tick();
+    expect(presses.at(-1)).toMatchObject({ messages: 2, transcript: 0, tail: "2.sig" });
+    await m.unmount();
+  });
+
+  test("no answer from the server: no dialog opens and nothing is written", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } } } as any);
+    unregister.push(registerReviewWindow(ID, { read: async () => { throw new Error("offline"); }, shown: () => [], put: () => {} }));
+    const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={2} />);
+    await open(m.q("[data-temporary-pill]")!);
+    await act(async () => item("Delete now")!.click());
+    await tick();
+    expect(body("[data-switch-review]")).toBeNull();
+    expect(calls).toEqual([]);
+    expect(st().temporarySessions[ID].phase).toBe("active");
+    await m.unmount();
+  });
+
+  test("closing the review without confirming lets go of the values it took, so a later press names what the window holds then", async () => {
     useInboxStore.setState({
       temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } },
       sessions: { [ID]: { _id: ID, message_count: 0, updated_at: Date.now() } }, conversations: { [ID]: { _id: ID, message_count: 0 } }, messages: {},
@@ -206,12 +258,11 @@ describe("the header marker", () => {
     await m.unmount();
   });
 
-  test("a message that arrives behind the open review is not seen: the press names the messages of the moment it opened", async () => {
+  test("a message that arrives behind the open review is not seen: the press names the read the review made when it opened", async () => {
     useInboxStore.setState({
       temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() } },
       sessions: { [ID]: { _id: ID, message_count: 2, updated_at: Date.now() } }, conversations: { [ID]: { _id: ID, message_count: 2 } },
       messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "first" }, { _id: "m2", timestamp: 2, content: "second" }] },
-      pagination: { [ID]: { witness: { count: 2, revision: 0, held: 2 } } },
     } as any);
     const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={2} />);
     await open(m.q("[data-temporary-pill]")!);
@@ -220,11 +271,10 @@ describe("the header marker", () => {
     useInboxStore.setState({
       sessions: { [ID]: { _id: ID, message_count: 3, updated_at: Date.now() } }, conversations: { [ID]: { _id: ID, message_count: 3 } },
       messages: { [ID]: [{ _id: "m1", timestamp: 1, content: "first" }, { _id: "m2", timestamp: 2, content: "second" }, { _id: "m3", timestamp: 3, content: "arrived behind the dialog" }] },
-      pagination: { [ID]: { witness: { count: 3, revision: 0, held: 3 } } },
     } as any);
     await act(async () => body("[data-switch-confirm]")!.click());
     await tick();
-    expect(presses.at(-1)).toMatchObject({ messages: 2, tail: tailSignature([{ _id: "m1", timestamp: 1, content: "first" }, { _id: "m2", timestamp: 2, content: "second" }]) });
+    expect(presses.at(-1)).toMatchObject({ messages: 2, transcript: 0, tail: "2.sig" });
     await m.unmount();
   });
 

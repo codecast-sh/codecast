@@ -8,7 +8,7 @@ import React from 'react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setActiveLocale, tActive, translate } from '@codecast/shared/i18n';
-import { ownerIsToldExpired, permanentNotice, tailSignature, temporaryChipLine, temporaryComposerWords, temporaryDeleteWords, temporaryStateLine } from '@codecast/shared/contracts/temporarySessions';
+import { ownerIsToldExpired, permanentNotice, temporaryChipLine, temporaryComposerWords, temporaryDeleteWords, temporaryStateLine } from '@codecast/shared/contracts/temporarySessions';
 
 const host = (name: string) => name;
 mock.module('react-native', () => ({
@@ -49,6 +49,17 @@ mock.module('@codecast/web/lib/sessionStatus', () => ({ sessionStatusOf: () => '
 mock.module('@codecast/web/lib/decisionQueue', () => ({ pendingDecisionConvIds: () => new Set() }));
 mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatusMark') }));
 
+// The review before Delete now (store/temporaryReview) is the web's own function and has its own tests; here it answers as the hook's read
+// would, and holds the values of the read for the press as the real one does.
+let REVIEW: string | null = null;
+let slice: any;
+mock.module('@codecast/web/store/temporaryReview', () => ({
+  startDeleteNow: async (id: string) => {
+    if (REVIEW) return REVIEW;
+    slice.holdDeleteWitness({ temporarySessions: {} }, id, { messages: 2, transcript: 0, tail: '2.sig' });
+    return null;
+  },
+}));
 const NOW = 1_800_000_000_000;
 const ID = 'k17temporaryconversationid000000';
 const calls: string[] = [];
@@ -107,6 +118,7 @@ beforeAll(async () => {
   const error = console.error;
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
+  slice = await import('@codecast/web/store/temporarySlice');
   ({ useDeletingNow } = await import('@codecast/web/store/temporaryDelete'));
   ({ TemporaryChip } = await import('./TemporaryChip'));
   ({ SessionUnavailable } = await import('./SessionUnavailable'));
@@ -120,6 +132,7 @@ beforeAll(async () => {
 
 const ok = () => Promise.resolve();
 beforeEach(() => {
+  REVIEW = null;
   calls.length = 0; leftSessions.length = 0; sheets.length = 0; alerts.length = 0; pushed.length = 0;
   state = {
     currentUser: { _id: 'me' },
@@ -142,6 +155,8 @@ function render(el: React.ReactElement) {
   TestRenderer.act(() => { r = TestRenderer.create(el); });
   return r;
 }
+/** The review before Delete now is one async step (the read of the end of the session): let it and the alert behind it settle. */
+const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 const press = (n: Inst) => TestRenderer.act(() => { n.props.onPress(); });
 const active = { _id: ID, conversation_id: ID, phase: 'active', created_at: NOW - 1000 };
 
@@ -194,12 +209,12 @@ describe('temporary chip', () => {
     expect(calls).toEqual([`keep ${ID}`]);
   });
 
-  test('Delete now writes nothing until its destructive button is pressed', () => {
+  test('Delete now writes nothing until its destructive button is pressed', async () => {
     state.temporarySessions = { [ID]: active };
     press(byId(render(<TemporaryChip conversationId={ID} title="Fix login" />).root, 'temporary-chip')[0]);
     const del = sheets[0].items[1];
     expect(del.destructive).toBe(true);
-    TestRenderer.act(() => { del.onPress(); });
+    await TestRenderer.act(async () => { del.onPress(); await flush(); });
     expect(calls).toEqual([]);
     expect(alerts[0].title).toBe('Delete this session now?');
     expect(alerts[0].message).toContain('Fix login');
@@ -213,26 +228,36 @@ describe('temporary chip', () => {
     expect(calls).toEqual([`delete ${ID}`]);
   });
 
-  test('the dialog takes what the person sees when it opens, and lets go of it when it is cancelled', async () => {
-    const { __temporarySimSlots } = await import('@codecast/web/store/temporarySlice');
-    const held = () => __temporarySimSlots().get().heldDelete.get(ID);
+  test('the dialog takes the values of the review\'s read when it opens, and lets go of them when it is cancelled', async () => {
+    const held = () => slice.__temporarySimSlots().get().heldDelete.get(ID);
     state.temporarySessions = { [ID]: active };
-    state.pagination = { [ID]: { witness: { count: 2, revision: 0, held: 2 } } };
-    state.messages = { [ID]: [{ _id: 'm1', timestamp: 1, content: 'a' }, { _id: 'm2', timestamp: 2, content: 'b' }] };
     press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
-    TestRenderer.act(() => { sheets[0].items[1].onPress(); });
-    expect(held()).toMatchObject({ messages: 2, tail: tailSignature(state.messages[ID]) });
-    state.pagination = { [ID]: { witness: { count: 3, revision: 0, held: 3 } } };
-    expect(held()).toMatchObject({ messages: 2 });
+    await TestRenderer.act(async () => { sheets[0].items[1].onPress(); await flush(); });
+    expect(held()).toMatchObject({ messages: 2, transcript: 0, tail: '2.sig' });
     TestRenderer.act(() => { alerts[0].buttons![0].onPress?.(); });
     expect(held()).toBeUndefined();
+  });
+
+  test('when the review opens no dialog, one short line says why and nothing is written', async () => {
+    state.temporarySessions = { [ID]: active };
+    for (const line of ['New messages just loaded. Look at them, then press Delete now again', 'Delete now needs a connection']) {
+      REVIEW = line;
+      sheets.length = 0; alerts.length = 0;
+      press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
+      await TestRenderer.act(async () => { sheets[0].items[1].onPress(); await flush(); });
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0].title).toBe('Not deleted');
+      expect(alerts[0].message).toBe(line);
+      expect(alerts[0].buttons).toBeUndefined();
+      expect(calls).toEqual([]);
+    }
   });
 
   test('a busy answer (not a throw) takes the paint back and reads out why; a permanent one shows the notice instead', async () => {
     state.temporarySessions = { [ID]: active };
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'busy' });
     press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
-    TestRenderer.act(() => { sheets[0].items[1].onPress(); });
+    await TestRenderer.act(async () => { sheets[0].items[1].onPress(); await flush(); });
     TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     expect(alerts[1].message).toContain('still running');
@@ -249,7 +274,7 @@ describe('temporary chip', () => {
     let left = 0;
     const r = render(<TemporaryChip conversationId={ID} title="First" onDeleted={() => { left += 1; }} />);
     press(byId(r.root, 'temporary-chip')[0]);
-    TestRenderer.act(() => { sheets[0].items[1].onPress(); });
+    await TestRenderer.act(async () => { sheets[0].items[1].onPress(); await flush(); });
     TestRenderer.act(() => { r.update(<TemporaryChip conversationId={B} title="Second" onDeleted={() => { left += 1; }} />); });
     expect(alerts[0].message).toContain('First');
     TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
@@ -261,26 +286,26 @@ describe('temporary chip', () => {
   test('leaves the session screen once the delete is accepted, and stays when something kept it', async () => {
     state.temporarySessions = { [ID]: active };
     let left = 0;
-    const open = () => {
+    const open = async () => {
       press(byId(render(<TemporaryChip conversationId={ID} title="t" onDeleted={() => { left += 1; }} />).root, 'temporary-chip')[0]);
-      TestRenderer.act(() => { sheets[sheets.length - 1].items[1].onPress(); });
+      await TestRenderer.act(async () => { sheets[sheets.length - 1].items[1].onPress(); await flush(); });
       TestRenderer.act(() => { alerts[alerts.length - 1].buttons![1].onPress?.(); });
     };
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'expired', delete_at: NOW });
-    open();
+    await open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     expect(left).toBe(1);
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'permanent', reason: 'plan' });
-    open();
+    await open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'busy' });
-    open();
+    await open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'revived' });
-    open();
+    await open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     state.deleteTemporaryNow = () => Promise.resolve({ status: 'changed' });
-    open();
+    await open();
     await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     expect(left).toBe(1);
   });
@@ -290,24 +315,24 @@ describe('temporary chip', () => {
     state.temporarySessions = { [ID]: active };
     const order: string[] = [];
     state.leaveDeletedSession = (id: string) => { leftSessions.push(id); order.push('leave'); };
-    const open = () => {
+    const open = async () => {
       press(byId(render(<TemporaryChip conversationId={ID} title="t" onDeleted={() => { order.push('screen'); }} />).root, 'temporary-chip')[0]);
-      TestRenderer.act(() => { sheets[sheets.length - 1].items[1].onPress(); });
+      await TestRenderer.act(async () => { sheets[sheets.length - 1].items[1].onPress(); await flush(); });
       TestRenderer.act(() => { alerts[alerts.length - 1].buttons![1].onPress?.(); });
     };
     const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
     for (const answer of [{ status: 'expired', delete_at: NOW }, undefined]) {
       state.deleteTemporaryNow = () => Promise.resolve(answer);
-      open(); await settle();
+      await open(); await settle();
     }
     expect(leftSessions).toEqual([ID, ID]);
     expect(order).toEqual(['leave', 'screen', 'leave', 'screen']);
     for (const answer of [{ status: 'busy' }, { status: 'revived' }, { status: 'changed' }, { status: 'permanent', reason: 'plan' }]) {
       state.deleteTemporaryNow = () => Promise.resolve(answer);
-      open(); await settle();
+      await open(); await settle();
     }
     state.deleteTemporaryNow = () => Promise.reject(new Error('offline'));
-    open(); await settle();
+    await open(); await settle();
     expect(leftSessions).toEqual([ID, ID]);
     expect(order).toHaveLength(4);
   });
@@ -324,7 +349,7 @@ describe('temporary chip', () => {
     const chip = () => byId(r.root, 'temporary-chip')[0];
     expect(textOf(chip())).toBe('12 min left');
     press(chip());
-    TestRenderer.act(() => { sheets[0].items[1].onPress(); });
+    await TestRenderer.act(async () => { sheets[0].items[1].onPress(); await flush(); });
     TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
     // The paint of the press marks the row expired, whose box would offer to bring it back.
     TestRenderer.act(() => { state.temporarySessions = { [ID]: { ...active, phase: 'expired', delete_at: NOW + 86_400_000 } }; (globalThis as any).__tempListeners.forEach((l: () => void) => l()); });
@@ -360,7 +385,7 @@ describe('temporary chip', () => {
     state.temporarySessions = { [ID]: active };
     state.deleteTemporaryNow = () => Promise.reject(new Error('This session\'s agent is still running'));
     press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
-    TestRenderer.act(() => { sheets[0].items[1].onPress(); });
+    await TestRenderer.act(async () => { sheets[0].items[1].onPress(); await flush(); });
     TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
     await Promise.resolve(); await Promise.resolve();
     expect(alerts[1].message).toContain('still running');
@@ -464,7 +489,7 @@ describe('a Delete now sent again with no press waiting', () => {
     state.deleteTemporaryNow = () => new Promise((r) => { answer = r; });
     state.temporarySessions = { [ID]: active };
     press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
-    TestRenderer.act(() => { sheets[sheets.length - 1].items[1].onPress(); });
+    await TestRenderer.act(async () => { sheets[sheets.length - 1].items[1].onPress(); await flush(); });
     TestRenderer.act(() => { alerts[alerts.length - 1].buttons![1].onPress?.(); });
     const before = alerts.length;
     settleDeleteNowAnswer(bus, ID, { status: 'busy' });

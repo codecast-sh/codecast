@@ -1,7 +1,7 @@
-// A Delete now names the count and the revision of the transcript its window saw, plus the tail of the newest rows. A row that came or
-// went behind the tail (one message dated ahead by a machine with a fast clock leaves the tail holding only that message) is seen only
-// through those two numbers, so one rule must hold: at one transcript_revision the count only grows, and every write that takes a row
-// away raises the revision (lib/accessKeys messageCountPatch). Each path below removes rows beside new rows, so the count ends where it was.
+// A Delete now names the count, the revision and the server's signature of the newest page. One message dated ahead by a machine with a
+// fast clock used to leave the tail holding only that message, so a row that came or went behind it was seen only through the count and the
+// revision. The signature now signs every page row's id and place, so each path below, which removes rows beside new rows and ends at the
+// same count, still changes the signature, and the old press is refused.
 import { describe, expect, test } from "bun:test";
 import { api } from "./_generated/api";
 import { HOUR, convOf, phase, pressNow, seen, setup, temporary, type World } from "./temporarySessions.testkit";
@@ -38,7 +38,9 @@ for (const [name, ahead] of [["10 minutes", 10 * 60_000], ["3 hours", 3 * HOUR]]
   test("the batch path: a real question and answer retract the errors, the count stays at 3 and the old Delete now is refused", async () => {
     const { w, conv, t, offline } = await scene(ahead);
     await add(w, conv, [{ message_uuid: "q", role: "user", content: "and now?", timestamp: t + 10 }, { message_uuid: "a", role: "assistant", content: "done", timestamp: t + 11 }]);
-    expect(await seen(w, conv)).toMatchObject({ messages: 3, tail: offline.tail });
+    const now = await seen(w, conv);
+    expect(now.messages).toBe(3);
+    expect(now.tail).not.toBe(offline.tail);
     await refused(w, conv, offline);
     await appliesAfterReread(w, conv);
   });
@@ -47,7 +49,9 @@ for (const [name, ahead] of [["10 minutes", 10 * 60_000], ["3 hours", 3 * HOUR]]
     const { w, conv, t, offline } = await scene(ahead);
     await addOne(w, conv, { message_uuid: "q", role: "user", content: "and now?", timestamp: t + 10 });
     await addOne(w, conv, { message_uuid: "a", role: "assistant", content: "done", timestamp: t + 11 });
-    expect(await seen(w, conv)).toMatchObject({ messages: 3, tail: offline.tail });
+    const now = await seen(w, conv);
+    expect(now.messages).toBe(3);
+    expect(now.tail).not.toBe(offline.tail);
     await refused(w, conv, offline);
     await appliesAfterReread(w, conv);
   });
@@ -56,7 +60,9 @@ for (const [name, ahead] of [["10 minutes", 10 * 60_000], ["3 hours", 3 * HOUR]]
     const { w, conv, t, offline } = await scene(ahead);
     expect(await drop(w, conv, ["b1", "b2"])).toEqual({ deleted: 2 });
     await add(w, conv, [{ message_uuid: "q", role: "user", content: "and now?", timestamp: t + 10 }, { message_uuid: "a", role: "assistant", content: "done", timestamp: t + 11 }]);
-    expect(await seen(w, conv)).toMatchObject({ messages: 3, tail: offline.tail });
+    const now = await seen(w, conv);
+    expect(now.messages).toBe(3);
+    expect(now.tail).not.toBe(offline.tail);
     await refused(w, conv, offline);
     await appliesAfterReread(w, conv);
   });
