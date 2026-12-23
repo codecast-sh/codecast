@@ -3,9 +3,12 @@
 // ⇧ preview the cards a ⇧-click leaves. Each seeded row is a way a view draws
 // other cards than its placed sections hold (GlobalSessionPanel cardsFor).
 import { replaceGlobals } from "../../test-helpers/globals";
-import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
 import { JSDOM } from "jsdom";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
+
+// Each case mounts and drives the real panel for seconds; on a loaded machine that passes bun's 5s default.
+setDefaultTimeout(60_000);
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://app.test/inbox", pretendToBeVisual: true });
 const restoreGlobals = replaceGlobals({

@@ -36,7 +36,8 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
-import { destroyMarkOf, removeAtLowPriority, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
+import { procReading } from "../processCwds.js";
+import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
 
 /** Where each remote's `refs/backup/*` is fetched to: `<BACKUP_REFS><remote>/<rest>`. */
 export const BACKUP_REFS = "refs/codecast/remote-backup/";
@@ -134,13 +135,16 @@ export function fetchOnce(repoRoot: string): () => Promise<string | null> {
   return () => (run ??= fetchRemotes(repoRoot));
 }
 
-/** HEAD of every worktree git lists outside `roots`: commits checked out there are held there. */
+/**
+ * HEAD of every worktree git lists outside `roots`: commits checked out there are held there. One on a branch with no
+ * commit lists an all-zero HEAD, which names nothing; passed on, it failed the check of every other tree.
+ */
 function otherHeads(list: string, roots: readonly string[]): string[] {
   const heads: string[] = [];
   let at = "";
   for (const line of list.split("\n")) {
     if (line.startsWith("worktree ")) at = line.slice("worktree ".length);
-    else if (line.startsWith("HEAD ") && !roots.some((r) => at === r || at.startsWith(`${r}/`))) heads.push(line.slice("HEAD ".length));
+    else if (line.startsWith("HEAD ") && !/^HEAD 0+$/.test(line) && !roots.some((r) => at === r || at.startsWith(`${r}/`))) heads.push(line.slice("HEAD ".length));
   }
   return heads;
 }
@@ -192,14 +196,17 @@ function procProcesses(roots: readonly string[]): TreeProcess[] | null {
   return found;
 }
 
-/** Elsewhere: lsof's process id, short command name and file names (-Fpcn), never the arguments. */
+/**
+ * Elsewhere: lsof's process id, short command name and file names (-Fpcn), never the arguments. -nP: it lists sockets
+ * too, and without it looks up a host name for each connection (5 to 9 s on a Mac where -nP takes 0.1 s).
+ */
 async function lsofProcesses(roots: readonly string[]): Promise<TreeProcess[] | null> {
   let out: string;
   try {
-    out = String((await execFileAsync("lsof", ["-w", "-Fpcn"], { encoding: "utf-8", timeout: 60_000, maxBuffer: 256 * 1024 * 1024 })).stdout);
+    out = String((await execFileAsync("lsof", ["-nP", "-w", "-Fpcn"], { encoding: "utf-8", timeout: 60_000, maxBuffer: 256 * 1024 * 1024 })).stdout);
   } catch (err: any) {
-    // lsof exits 1 when some processes cannot be read, with the rest on stdout.
-    if (err?.killed || err?.code === "ENOENT") return null;
+    // lsof exits 1 when some processes cannot be read, with the rest on stdout. Killed, it printed only a part.
+    if (err?.killed || err?.signal || err?.code === "ENOENT") return null;
     out = String(err?.stdout ?? "");
   }
   if (!out.trim()) return null;
@@ -215,7 +222,7 @@ async function lsofProcesses(roots: readonly string[]): Promise<TreeProcess[] | 
 }
 
 export const readTreeProcesses: ReadProcesses = async (roots) =>
-  process.platform === "linux" && fs.existsSync("/proc/self/fd") ? procProcesses(roots) : lsofProcesses(roots);
+  procReading.available() && fs.existsSync("/proc/self/fd") ? procProcesses(roots) : lsofProcesses(roots);
 
 // ---------------------------------------------------------------------------
 // the judgment
@@ -596,8 +603,7 @@ export function newWork(before: TreeSeen, now: TreeSeen, headLine: () => string)
 export async function reapDestroyed(trash: string, deps: { processes?: ReadProcesses; tell?: (mark: DestroyMark, body: string) => Promise<string> } = {}): Promise<ReapResult> {
   const mark = readDestroyMark(trash);
   if (!mark?.seen) {
-    await removeAtLowPriority([trash]);
-    return { deleted: true };
+    return deleteChecked(trash);
   }
   const now = await judgeTree(mark.repoRoot, trash, { formerPath: mark.formerPath, shared: mark.shared, processes: deps.processes, noRemote: true });
   const deferred = now.holds.filter((h) => h.kind === "unchecked" && !mark.seen.unchecked.includes(h.key)).map((h) => h.line);
@@ -605,8 +611,7 @@ export async function reapDestroyed(trash: string, deps: { processes?: ReadProce
   const head = await git(trash, ["log", "-1", "--format=%h %s", "HEAD"]).then((s) => s.trim(), () => now.seen.head.slice(0, 10));
   const changed = newWork(mark.seen, now.seen, () => head);
   if (!changed.length) {
-    await removeAtLowPriority([trash]);
-    return { deleted: true };
+    return deleteChecked(trash);
   }
   const keptAt = restoreTrash(trash, mark);
   const again = `cast ws destroy ${path.basename(keptAt)}${mark.forced ? " --force" : ""}`;
@@ -617,6 +622,11 @@ export async function reapDestroyed(trash: string, deps: { processes?: ReadProce
   ].join("\n");
   const told = await (deps.tell ?? tellAsker)(mark, body);
   return { deleted: false, keptAt, changed, told };
+}
+
+/** Delete a judged tree, or leave it for a later sweep, which judges it again, while another delete holds the sweep lock. */
+async function deleteChecked(trash: string): Promise<ReapResult> {
+  return await removeUnderSweepLock(trash) ? { deleted: true } : { deleted: false, deferred: ["another delete is running on this disk"] };
 }
 
 function restoreTrash(trash: string, mark: DestroyMark): string {

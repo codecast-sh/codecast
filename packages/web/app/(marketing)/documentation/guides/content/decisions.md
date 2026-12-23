@@ -47,7 +47,7 @@ Some questions don't need to hold the agent up. When the agent has a sensible de
 
 ![A question docked above the message box while the agent keeps working, with two option buttons, an answer field and Open](/documentation/decisions/steer-dock.webp "A question the agent is working around, docked above the message box.")
 
-When a message names several open decisions, a bar above it counts them, and **Go through them** opens exactly those as full pages you flip through.
+When a message names several open decisions, a bar below it counts them, and **Go through them** opens exactly those right there, under the message. One asked of a teammate says whose it is, and each keeps your answer on it until you press **Collapse**.
 
 ## On your phone
 

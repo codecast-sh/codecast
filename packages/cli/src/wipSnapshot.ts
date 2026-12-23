@@ -38,11 +38,13 @@
  * needs nothing from the database.
  */
 
+import { countingSemaphore } from "./semaphore.js";
 import { execFile } from "./proc.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { runWipPush } from "./wipPush.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -108,6 +110,15 @@ async function gitOnce(cwd: string, args: string[], env?: NodeJS.ProcessEnv, std
     child.stdin?.on("error", () => {});
     child.stdin?.end(stdin);
   });
+}
+
+// Per-checkout serialization still lets a burst of turn ends scan every
+// worktree at once, so those take one of two slots (createTurnSnapshot's `queue`).
+export const snapshotSlots = countingSemaphore(2);
+
+/** Stage into the snapshot's private index with one stat worker. */
+export async function snapshotAdd(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<void> {
+  await git(cwd, ["-c", "core.preloadindex=false", "-c", "index.threads=1", ...args], env);
 }
 
 export async function gitTry(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdin?: string): Promise<string | null> {
@@ -230,7 +241,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
     const env = { ...process.env, GIT_INDEX_FILE: path.join(indexDir, "index") };
     await git(cwd, ["read-tree", "HEAD"], env);
     const pathspecs = [".", ...exclude.map((p) => `:(exclude)${p}`)];
-    await git(cwd, ["add", "-u", "--", ...pathspecs], env);
+    await snapshotAdd(cwd, ["add", "-u", "--", ...pathspecs], env);
     const { stdout: others } = await execFileAsync("git", ["-C", cwd, "ls-files", "--others", "--exclude-standard", "-z", "--", ...pathspecs], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     // Without --directory the only entries ending in "/" are directories
     // holding a .git (a worktree or clone nested under an untracked dir).
@@ -240,7 +251,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
     if (paths) {
       const pathspec = path.join(indexDir, "paths");
       fs.writeFileSync(pathspec, paths, { mode: 0o600 });
-      await git(cwd, ["--literal-pathspecs", "add", "-A", `--pathspec-from-file=${pathspec}`, "--pathspec-file-nul"], env);
+      await snapshotAdd(cwd, ["--literal-pathspecs", "add", "-A", `--pathspec-from-file=${pathspec}`, "--pathspec-file-nul"], env);
     }
     return await git(cwd, ["write-tree"], env);
   } finally {
@@ -264,9 +275,24 @@ export async function createWipSnapshot(cwd: string, opts: { exclude?: string[] 
 }
 
 /**
+ * Git must not fetch an object a partial clone lacks: what it lacks came from
+ * origin, so origin needs no copy. A git too old to know the variable ignores it.
+ */
+const NO_LAZY_FETCH = { GIT_NO_LAZY_FETCH: "1" };
+
+/** Does this checkout hold only part of its history's objects, and fetch the rest on demand? */
+async function isPartialClone(cwd: string): Promise<boolean> {
+  return !!(await gitTry(cwd, ["config", "--get-regexp", "^(remote\\..*\\.(promisor|partialclonefilter)|extensions\\.partialclone)$"]));
+}
+
+/**
  * Push a snapshot to its hidden ref. Force, because the ref is a mailbox holding
- * only the latest state — its history is worthless and old snapshots should fall
- * out of the remote's GC.
+ * only the latest state: its history is worthless and old snapshots should fall
+ * out of the remote's GC. An older push still running cannot undo a newer one:
+ * the remote refuses an update whose ref moved after the push read it.
+ *
+ * `cannotFinish`: it ran out its limit and was ended with its children, or the
+ * clone lacks objects the push needs. Trying again soon fails the same way.
  */
 export async function pushWipSnapshot(
   cwd: string,
@@ -277,27 +303,38 @@ export async function pushWipSnapshot(
     /** Identity override — the device fallback key when it is the credential
      * that works for this repo (gitIdentity.gitEnvFor). */
     env?: NodeJS.ProcessEnv;
+    timeoutMs?: number;
   },
-): Promise<{ ok: boolean; error?: string; permanent?: boolean }> {
+): Promise<{ ok: boolean; error?: string; permanent?: boolean; cannotFinish?: boolean }> {
   if (!opts.conversationIds.length) return { ok: true };
-  try {
-    // One invocation carrying every session's refspec. Sessions sharing a
-    // checkout share the snapshot commit (the message has no per-session
-    // trailer), so this is a single object upload plus N cheap ref updates —
-    // one network round trip instead of N. On this machine that is ~50 sessions
-    // collapsing to 6 repos.
-    await git(cwd, [
-      "push",
-      "--force",
-      opts.remote,
-      ...opts.conversationIds.map((id) => `${opts.sha}:${wipRef(id)}`),
-    ], opts.env);
-    return { ok: true };
-  } catch (e) {
-    const err = e as { stderr?: string | Buffer; message?: string };
-    const error = (err.stderr?.toString() || err.message || String(e)).slice(0, 300);
-    return { ok: false, error, permanent: isPermanentPushFailure(error) };
-  }
+  // With no fetching on demand, the push must learn what origin has by asking:
+  // the refs origin lists may all be newer than this clone, and git would then
+  // pack history whose blobs the clone never had. Nor may it send a thin pack:
+  // git then reads origin's version of each changed file as a delta base, and
+  // after a soft reset or a squash the clone never had those.
+  const partial = await isPartialClone(cwd);
+  // One invocation carrying every session's refspec. Sessions sharing a
+  // checkout share the snapshot commit (the message has no per-session
+  // trailer), so this is a single object upload plus N cheap ref updates —
+  // one network round trip instead of N. On this machine that is ~50 sessions
+  // collapsing to 6 repos.
+  const { code, stderr, timedOut } = await runWipPush([
+    "-C", cwd,
+    ...(partial ? ["-c", "push.negotiate=true"] : []),
+    "push",
+    "--force",
+    // A person's push.followTags makes git look up every ref origin has. In a
+    // partial clone each one it lacks is a fetch of its own: 39,000 of them on
+    // union-mobile, so the push never ended (ct-117143). It would push their tags too.
+    "--no-follow-tags",
+    ...(partial ? ["--no-thin"] : []),
+    opts.remote,
+    ...opts.conversationIds.map((id) => `${opts.sha}:${wipRef(id)}`),
+  ], { env: { ...(opts.env ?? process.env), ...NO_LAZY_FETCH }, timeoutMs: opts.timeoutMs });
+  if (timedOut) return { ok: false, error: "push did not finish in time and was stopped", cannotFinish: true };
+  if (code === 0) return { ok: true };
+  const error = (stderr.replace(/^warning: lazy fetching disabled.*\n/gm, "").trim() || `git push ended with ${code ?? "a signal"}`).slice(0, 300);
+  return { ok: false, error, permanent: isPermanentPushFailure(error), cannotFinish: /eof before pack header|promisor remote/.test(stderr) };
 }
 
 /** A file a push would upload larger than this is not read for known values: a credential sits in a config file, not a dump. */
@@ -312,6 +349,8 @@ const SCAN_BATCH_BYTES = 32 * 1024 * 1024;
  * not only the tip's. Text blobs up to SCAN_MAX_BYTES are read and handed to
  * `find` (knownValueNames), which names the values it sees. The result holds
  * paths and secret names, never a value.
+ *
+ * A blob a partial clone lacks is skipped, not fetched: it came from origin.
  */
 export async function knownValuesInPush(
   cwd: string,
@@ -320,7 +359,7 @@ export async function knownValuesInPush(
   find: (text: string) => string[],
 ): Promise<Array<{ path: string; names: string[] }>> {
   const pathOf = new Map<string, string>();
-  for (const line of (await git(cwd, ["rev-list", "--objects", "--ignore-missing", sha, "--not", ...exclude])).split("\n")) {
+  for (const line of (await git(cwd, ["rev-list", "--objects", "--missing=allow-any", "--ignore-missing", sha, "--not", ...exclude])).split("\n")) {
     const space = line.indexOf(" ");
     if (space > 0 && line.length > space + 1) pathOf.set(line.slice(0, space), line.slice(space + 1));
   }

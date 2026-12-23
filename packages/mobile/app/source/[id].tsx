@@ -17,6 +17,7 @@ import { CHROME_FONT_CAP, Spacing, themedStyles, useTheme, type Palette } from '
 import { appAlert } from '@/lib/popups';
 import { ActionButton, ObjectHeader, ObjectMissing, MoreToggle, SectionLabel, FactChip, objectStyles } from '@/components/objects/ObjectParts';
 import { GroupRow, ReplayRow, Vital, ago, opsStyles } from '@/components/ops/OpsRows';
+import { waitedFor } from '@codecast/web/lib/threadState';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useOpsGroups, useOpsReplays, useOpsSources, useOpsWatches, useSyncOpsGroups, useSyncOpsReplays, useSyncOpsSourceOpenGroups, useSyncOpsSources, useSyncOpsWatches } from '@codecast/web/hooks/useSyncOps';
@@ -86,7 +87,7 @@ function SourceBody({ source }: { source: OpsSource }) {
 
         {health.reason ? (
           <RNView style={[styles.banner, { borderColor: color + '44', borderLeftColor: color, backgroundColor: color + '10' }]}>
-            <RNText style={[styles.bannerTitle, { color }]}>{health.label}{health.since ? ` · since ${ago(health.since, now).replace(' ago', '')}` : ''}</RNText>
+            <RNText style={[styles.bannerTitle, { color }]}>{health.label}{health.since ? ` · ${waitedFor(health.since, now)}` : ''}</RNText>
             <RNText style={styles.bannerBody} numberOfLines={5}>{health.reason}</RNText>
           </RNView>
         ) : null}

@@ -1,9 +1,12 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { notLiveYet, parkable } from "./subjectPark";
+import { notLiveYet, parkable, startSubjectParker } from "./subjectPark";
+
+// Real git in one test: past the 5s default on a loaded machine.
+setDefaultTimeout(30_000);
 
 // Whether a landed change is live, as a parked subject asks it: a target the change's files touch only through what
 // its `unless` exempts (tests) is not waited on. The server's row says what each target exempts, the checkout's
@@ -35,13 +38,34 @@ describe("notLiveYet reads what each target exempts", () => {
   });
 });
 
-// The daemon parks a tmux pane; an Agent SDK subject has none and only ever answers no-live-pane.
 describe("parkable", () => {
-  const settled = { work_state: "dormant", is_live: true, agent_status: "idle" };
-  test("a settled live pane is parkable; an SDK session, a parked one and a working one are not", () => {
-    expect(parkable(settled)).toBe(true);
-    expect(parkable({ ...settled, claude_backend: "sdk" })).toBe(false);
-    expect(parkable({ ...settled, agent_status: "hibernated" })).toBe(false);
-    expect(parkable({ ...settled, work_state: "working" })).toBe(false);
+  for (const claude_backend of [null, "sdk"]) test(`${claude_backend ?? "tmux"}: asked in exactly the statuses the daemon parks from`, () => {
+    const settled = { work_state: "dormant", is_live: true, claude_backend };
+    for (const agent_status of ["idle", "dormant", "done", undefined]) expect(parkable({ ...settled, agent_status })).toBe(true);
+    for (const agent_status of ["working", "waiting", "permission_blocked", "starting", "hibernated"]) expect(parkable({ ...settled, agent_status })).toBe(false);
+    expect(parkable({ ...settled, agent_status: "idle", work_state: "working" })).toBe(false);
+    expect(parkable({ ...settled, agent_status: "idle", is_live: false })).toBe(false);
   });
+});
+
+test("a workflow asks once to park an SDK host that pinned itself dormant and leaves an active turn alone", async () => {
+  const subject = { conversationId: "conversation", shortId: "subject" };
+  const row = { id: subject.conversationId, claude_backend: "sdk", work_state: "dormant", is_live: true, agent_status: "working" };
+  const requests: unknown[] = [];
+  const parker = startSubjectParker(async (route, body) => {
+    if (route === "/cli/inbox") return { sessions: [row] };
+    requests.push({ route, body });
+    return true;
+  }, subject, 60_000, () => {});
+  try {
+    parker.bind({});
+    await parker.tick();
+    expect(requests).toHaveLength(0);
+    row.agent_status = "dormant";
+    await parker.tick();
+    await parker.tick();
+    expect(requests).toEqual([{ route: "/cli/sessions/hibernate", body: { session: subject.conversationId } }]);
+  } finally {
+    await parker.stop();
+  }
 });

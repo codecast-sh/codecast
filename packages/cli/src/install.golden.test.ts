@@ -256,14 +256,14 @@ function runInstall(slug: string, seed?: string, runs = 1, extraArgs: string[] =
 
 /** The one token in a written section that moves on every release: the version
  *  stamp above the end marker. Masked so the fixtures pin that a stamp was
- *  written, not which release wrote it. */
+ *  written, not which release wrote it, and matched by shape: a release tag
+ *  fetched while the suite runs changes what the CLI under test stamps. */
 function maskVersion(text: string): string {
-  return text.split(pkgVersion).join("@VERSION@");
+  return text.replace(/(<!-- cast )\d+\.\d+\.\d+(?= -->)/g, "$1@VERSION@");
 }
 
 // The version the CLI under test stamps: a source run reports the newest release tag when it is above
-// package.json's (frozen since releases moved onto tags), so masking package.json's alone stops matching
-// the first time a release is tagged above it.
+// package.json's (frozen since releases moved onto tags).
 const pkgVersion = getVersion();
 
 function walk(dir: string): string[] {

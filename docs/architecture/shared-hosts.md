@@ -90,6 +90,7 @@ These are answered in configuration, with no login and no interactive accept (ve
 - **Onboarding and theme:** `hasCompletedOnboarding` and `theme` in `~/.claude.json`.
 - **Trust:** `projects[$HOME].hasTrustDialogAccepted`. Trust is inherited by every folder under a trusted one, so this covers every worktree.
 - **The bypass-permissions consent:** `skipDangerousModePermissionPrompt: true` in `~/.claude/settings.json`. The `.claude.json` `bypassPermissionsModeAccepted` flag alone still shows the dialog.
+- **The auto mode offer:** `hasSeenAutoDefaultNudge: true` in `~/.claude.json`, which is what answering "No, keep bypass permissions" records (2.1.356). The daemon writes it on every machine at start (`claudeOnboarding.ts`).
 
 ## What a person runs
 

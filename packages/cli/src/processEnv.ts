@@ -5,6 +5,7 @@
 // yet still names the session. A process's exec environment never changes,
 // so each one is read once per process generation.
 import fs from "node:fs";
+import { darwinExecStrings, darwinProcess, darwinProgram } from "./darwinProcess.js";
 import { AGENT_START_JITTER_MS, type ProcessInfo } from "./resourceMonitor.js";
 import { sessionIdFromEnv } from "./sessionIdentity.js";
 import { execFileAsync } from "./proc.js";
@@ -51,48 +52,13 @@ export function pickEnv(strings: Iterable<string>): Env {
   return out;
 }
 
-/** KERN_PROCARGS2 layout: int argc, exec path, NUL padding, argc args, then env strings until an empty one. */
-export function parseProcArgs2(buf: Uint8Array): Env {
-  if (buf.length < 4) return {};
-  const argc = new DataView(buf.buffer, buf.byteOffset, buf.byteLength).getInt32(0, true);
-  const dec = new TextDecoder();
-  let i = 4;
-  const next = () => { const start = i; while (i < buf.length && buf[i] !== 0) i++; const s = dec.decode(buf.subarray(start, i)); i++; return s; };
-  next(); // exec path
-  while (i < buf.length && buf[i] === 0) i++;
-  for (let a = 0; a < argc && i < buf.length; a++) next();
-  const env: string[] = [];
-  while (i < buf.length) { const s = next(); if (!s) break; env.push(s); }
-  return pickEnv(env);
-}
-
-let darwinReader: ((pid: number) => Env | null) | null | undefined;
-function darwinEnv(pid: number): Env | null {
-  if (darwinReader === undefined) {
-    darwinReader = null;
-    try {
-      const { dlopen, FFIType, ptr } = require("bun:ffi") as typeof import("bun:ffi");
-      const lib = dlopen("libSystem.B.dylib", { sysctl: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.i32 } });
-      const buf = new Uint8Array(1 << 20); // kern.argmax
-      const mib = new Int32Array([1 /* CTL_KERN */, 49 /* KERN_PROCARGS2 */, 0]);
-      const len = new BigUint64Array(1);
-      darwinReader = (p) => {
-        mib[2] = p;
-        len[0] = BigInt(buf.length);
-        if (lib.symbols.sysctl(ptr(mib), 3, ptr(buf), ptr(len), null, 0) !== 0) return null;
-        return parseProcArgs2(buf.subarray(0, Number(len[0])));
-      };
-    } catch {
-      // No FFI (not under bun): attribution falls back to the process tree alone.
-    }
-  }
-  return darwinReader ? darwinReader(pid) : null;
-}
-
 function readEnv(pid: number): Env | null {
   try {
     if (process.platform === "linux") return pickEnv(fs.readFileSync(`/proc/${pid}/environ`, "latin1").split("\0"));
-    if (process.platform === "darwin") return darwinEnv(pid);
+    if (process.platform === "darwin") {
+      const exec = darwinExecStrings(pid);
+      return exec ? pickEnv(exec.env) : null;
+    }
   } catch {}
   return null;
 }
@@ -128,6 +94,9 @@ export function followsCredentialStore(pid: number, storeDir: string, read: (pid
 
 type TtyRow = { ppid: number; tty: string; comm: string };
 async function psTtyRow(pid: number): Promise<TtyRow | null> {
+  const p = darwinProcess(pid);
+  // `comm` as ps prints it: the program the process was exec'd as, with its path.
+  if (p !== undefined) return p && { ppid: p.ppid, tty: p.tty, comm: darwinProgram(p) };
   try {
     const m = (await execFileAsync("ps", ["-o", "ppid=,tty=,comm=", "-p", String(pid)], { timeout: 5_000 })).stdout.trim().match(/^(\d+)\s+(\S+)\s+(.+)$/);
     return m ? { ppid: Number(m[1]), tty: m[2], comm: m[3] } : null;
