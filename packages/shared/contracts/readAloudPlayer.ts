@@ -51,7 +51,21 @@ export type ReadAloudHost = {
    */
   busy?(first: boolean): string | null | Promise<string | null>;
   now?: () => number;
+  /** Run `fn` after `ms`, and give back what cancels it. A test injects its own clock; the default is the platform's timer. */
+  after?(fn: () => void, ms: number): () => void;
 };
+
+/**
+ * How long a part of a message is waited for. A part is at most 1200 characters,
+ * about 80 seconds of speech, which the voice service makes in a few seconds
+ * (it answers whole, not as a stream) and the app downloads as a clip of about
+ * a megabyte. A slow but healthy answer, on a bad connection or a busy service,
+ * takes under ten seconds, so 45 seconds is more than four times that: past it
+ * nothing is coming and the person is told, not left on "Loading voice".
+ */
+export const READ_ALOUD_LOAD_LIMIT_MS = 45_000;
+/** The line when a part did not come in time. */
+export const READ_ALOUD_TOO_SLOW = "Read aloud took too long";
 
 /** What to read. `text` is the message's speakable text as this device has it:
  *  the device's own voice reads it, the vendor voice never does (the server
@@ -183,12 +197,25 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
       if (why) return { busy: why };
       return fetchChunk(messageId, n).catch((): SpeakChunkResult => ({ ok: false, reason: "failed", error: FAILED }));
     };
+    // A part is waited for READ_ALOUD_LOAD_LIMIT_MS from when it is wanted: a late answer is dropped.
+    const after = host.after ?? ((fn: () => void, ms: number) => {
+      const h = setTimeout(fn, ms);
+      return () => clearTimeout(h);
+    });
+    const within = (part: Promise<SpeakChunkResult | { busy: string }>): Promise<SpeakChunkResult | { busy: string }> =>
+      new Promise((resolve) => {
+        const cancel = after(() => resolve({ ok: false, reason: "failed", error: READ_ALOUD_TOO_SLOW }), READ_ALOUD_LOAD_LIMIT_MS);
+        part.then(
+          (got) => (cancel(), resolve(got)),
+          () => (cancel(), resolve({ ok: false, reason: "failed", error: FAILED })),
+        );
+      });
     let pending = fetchAt(0);
     let played = false;
     for (let n = 0; ; n++) {
       // The last clip ended before the next part arrived: nothing sounds, and the person sees that it is loading.
       if (n > 0 && (await Promise.race([pending, null])) === null && id === run) set({ phase: "loading" });
-      const got = await pending;
+      const got = await within(pending);
       if (id !== run) return { ok: true };
       if ("busy" in got) return { ok: false, refusal: "failed", error: got.busy, played, busy: true };
       if (!got.ok) return { ok: false, refusal: got.reason, error: got.error, played };
