@@ -201,9 +201,120 @@ describe("the account a session runs on", () => {
     expect(await as(w.ada)).toBe(prof(w.share));
     expect(await as(w.out)).toBe(REMOVED_PROFILE);
   });
+  test("the conversation reads and the sync log say what the inbox row says, through one question", async () => {
+    const { readRangePage } = await import("./syncLog");
+    const { readsSessionAccount } = await import("./lib/poolLogins");
+    const w = await hideWorld(true);
+    const [open, hid] = [await session(w, w.max), await session(w, w.mia, { session_id: "s2", short_id: "s2" })];
+    const team = `team:${w.team}`;
+    for (const [conv, owner] of [[open, w.max], [hid, w.mia]] as const) {
+      await w.t.run((c: any) => c.db.insert("sync_actions", { scope_key: team, position: owner === w.max ? 1 : 2, entity_type: "conversations", entity_id: String(conv), op: "upsert", ts: 1, patch: { cc_account: "work", codex_account: "codex@example.dev", claude_profile: "p" }, access_owner: String(owner), access_key: team } as any));
+    }
+    const log = async (viewer: any) => (await w.t.run((c: any) => readRangePage(c.db, team as any, 0, 10, { userId: String(viewer), heldKeys: new Set([team]) }, { cargo: true })) as any).actions.map((a: any) => a.patch);
+    const [seenOpen, seenHid] = await log(w.ada);
+    expect(seenOpen).toMatchObject({ cc_account: "work", codex_account: "codex@example.dev" });
+    expect(seenOpen).not.toHaveProperty("claude_profile");
+    expect(seenHid).not.toHaveProperty("cc_account");
+    expect(seenHid).not.toHaveProperty("codex_account");
+    expect((await log(w.mia))[1]).toMatchObject({ cc_account: "work", claude_profile: "p" });
+    for (const name of ["getConversation", "getConversationWithMeta"] as const) {
+      expect(((await w.as(w.ada).query((api as any).conversations[name], { conversation_id: open })) as any).cc_account).toBe("work");
+      expect(((await w.as(w.ada).query((api as any).conversations[name], { conversation_id: hid })) as any)?.cc_account).toBeUndefined();
+      expect(((await w.as(w.mia).query((api as any).conversations[name], { conversation_id: hid })) as any).cc_account).toBe("work");
+    }
+    expect([readsSessionAccount("a", "a", true), readsSessionAccount("b", "a", false), readsSessionAccount("b", "a", true), readsSessionAccount(null, "a", false)]).toEqual([true, true, false, false]);
+  });
+  test("a page of the log reads each other owner once, and its owner's own page reads none", async () => {
+    const { readRangePage } = await import("./syncLog");
+    const w = await hideWorld(true);
+    const team = `team:${w.team}`;
+    const ids = [await session(w, w.max), await session(w, w.max, { session_id: "s2", short_id: "s2" }), await session(w, w.mia, { session_id: "s3", short_id: "s3" })];
+    await w.t.run(async (c: any) => { for (const [i, id] of ids.entries()) await c.db.insert("sync_actions", { scope_key: team, position: i + 1, entity_type: "conversations", entity_id: String(id), op: "upsert", ts: 1, patch: { cc_account: "work" }, access_owner: String(i < 2 ? w.max : w.mia), access_key: team } as any); });
+    const gets = (viewer: any) => w.t.run(async (c: any) => {
+      let n = 0;
+      const db = new Proxy(c.db, { get: (o: any, k: string) => k === "get" ? (...a: any[]) => { n++; return o.get(...a); } : typeof o[k] === "function" ? o[k].bind(o) : o[k] });
+      await readRangePage(db, team as any, 0, 10, { userId: String(viewer), heldKeys: new Set([team]) }, { cargo: true });
+      return n;
+    });
+    expect(await gets(w.ada)).toBe(2);
+    expect(await gets(w.max)).toBe(1);
+  });
+  test("a pooled copy a teammate reads over a non-hider's session reads as that teammate may read it, in the log too", async () => {
+    const { readRangePage } = await import("./syncLog");
+    const w = await world();
+    const team = `team:${w.team}`;
+    const conv = await session(w, w.max, { cc_account: "pool-mia.cole" });
+    await w.t.run((c: any) => c.db.insert("sync_actions", { scope_key: team, position: 1, entity_type: "conversations", entity_id: String(conv), op: "upsert", ts: 1, patch: { cc_account: "pool-mia.cole" }, access_owner: String(w.max), access_key: team } as any));
+    const page: any = await w.t.run((c: any) => readRangePage(c.db, team as any, 0, 10, { userId: String(w.ada), heldKeys: new Set([team]) }, { cargo: true }));
+    expect(page.actions[0].patch.cc_account).toBe(prof(w.share));
+    expect(JSON.stringify(page)).not.toMatch(LEAK);
+  });
+  test("a person who turns hiding on drops the field from every later read and from the log, old and new rows alike (a client that already holds the row keeps it until it rebuilds the row: a listed limit)", async () => {
+    const { readRangePage } = await import("./syncLog");
+    const w = await hideWorld(false);
+    const team = `team:${w.team}`;
+    const conv = await session(w, w.mia);
+    const act = (position: number, patch: object, unset?: string[]) => w.t.run((c: any) => c.db.insert("sync_actions", { scope_key: team, position, entity_type: "conversations", entity_id: String(conv), op: "upsert", ts: 1, patch, ...(unset ? { unset } : {}), access_owner: String(w.mia), access_key: team } as any));
+    await act(1, { cc_account: "work" });
+    const read = async () => (await w.t.run((c: any) => readRangePage(c.db, team as any, 0, 10, { userId: String(w.ada), heldKeys: new Set([team]) }, { cargo: true })) as any).actions;
+    expect((await read())[0].patch).toMatchObject({ cc_account: "work" });
+    expect(((await w.as(w.ada).query((api as any).conversations.getConversation, { conversation_id: conv })) as any).cc_account).toBe("work");
+    await w.t.run((c: any) => c.db.patch(w.mia, { hide_email: true }));
+    await act(2, { message_count: 2 }, ["cc_account"]);
+    const after = await read();
+    expect(after[0].patch).not.toHaveProperty("cc_account");
+    expect(after[1].unset ?? []).not.toContain("cc_account");
+    expect(((await w.as(w.ada).query((api as any).conversations.getConversation, { conversation_id: conv })) as any)?.cc_account).toBeUndefined();
+  });
+  test("the overlay adds the fields for a teammate or co-owner of a non-hider, and has nothing to add to the owner's own row", async () => {
+    const { ownerPinOverlay } = await import("./lib/poolLogins");
+    const w = await hideWorld(true);
+    const conv = { user_id: w.max, cc_account: "work", codex_account: "codex@example.dev", cc_account_model_pin: { family: "fable", profile: "work", at: 1 } };
+    const of = (viewer: any, access: string, owner?: any) => w.t.run((c: any) => ownerPinOverlay(c, conv, viewer, access, owner));
+    expect(await of(w.max, "owner")).toEqual({});
+    expect(await of(w.ada, "team")).toEqual(conv.cc_account_model_pin ? { cc_account: "work", codex_account: "codex@example.dev", cc_account_model_pin: conv.cc_account_model_pin } : {});
+    expect(await of(w.ada, "owner")).toMatchObject({ cc_account: "work" });
+    expect(await of(w.ada, "team", { hide_email: true })).toEqual({});
+    expect(await of(w.ada, "none")).toEqual({});
+    expect(await of(w.ada, "shared")).toEqual({});
+    expect(await of(null, "team")).toEqual({});
+  });
   test("the fields stay on the owner-only list that sends a client to refetch the row", async () => {
     const { INBOX_OWNER_ROW_FIELDS } = await import("@codecast/shared/contracts");
     expect(INBOX_OWNER_ROW_FIELDS as readonly string[]).toEqual(expect.arrayContaining(["cc_account", "codex_account"]));
+  });
+});
+
+describe("a person who hides nothing reads as on main", () => {
+  const joined = async (hide: boolean) => {
+    const { addTeamMember } = await import("./teams");
+    const w = await hideWorld(hide);
+    const nn = await w.t.run((c: any) => c.db.insert("users", { email: "new.person@example.dev", ...(hide ? { hide_email: true } : {}) }));
+    await w.t.run(async (c: any) => addTeamMember(c, nn, await c.db.get(w.team), "invite", nn, { skipSeatCheck: true } as any));
+    const jobs = await w.t.run((c: any) => c.db.system.query("_scheduled_functions").collect());
+    return jobs.filter((j: any) => /recordTeamActivity/.test(j.name)).map((j: any) => j.args[0].title);
+  };
+  test("the activity title of a join is stored text, so it holds no address of anyone, whether they hide it now or later", async () => {
+    expect(await joined(false)).toEqual(["Teammate joined Crew"]);
+    expect(await joined(true)).toEqual(["Teammate joined Crew"]);
+  });
+  test("a session list names its author by the part of the address a person shows, and by the neutral word when they hide", async () => {
+    const authors = async (hide: boolean) => {
+      const w = await hideWorld(hide);
+      await w.t.run((c: any) => c.db.insert("conversations", { user_id: w.mia, team_id: w.team, session_id: "s1", short_id: "abcdefg", started_at: now, updated_at: now, message_count: 1, status: "active", agent_type: "claude_code", is_private: false, team_visibility: "full", workspace: `team:${w.team}` } as any));
+      return ((await w.as(w.max).query(api.conversations.listConversations, { filter: "team", limit: 5 } as any)) as any).conversations.map((x: any) => x.author_name);
+    };
+    expect(await authors(false)).toEqual(["mia.cole"]);
+    expect(await authors(true)).toEqual(["Teammate"]);
+  });
+  test("the name a person's own name or the part before the @ stands in for follows whether they hide", async () => {
+    const { beforeOrNamed } = await import("./lib/personNaming");
+    const namer = (address: string | null) => ({ name: async () => "Teammate", address: async () => address }) as any;
+    expect(await beforeOrNamed(namer("a@example.dev"), { email: "a@example.dev" } as any, "a")).toBe("a");
+    expect(await beforeOrNamed(namer("a@example.dev"), { email: "a@example.dev", hide_email: true } as any, "a")).toBe("Teammate");
+    expect(await beforeOrNamed(namer("a@example.dev"), { email: "a@example.dev" } as any, "")).toBe("Teammate");
+    expect(await beforeOrNamed(namer(null), { email: "a@example.dev" } as any, "a")).toBe("Teammate");
+    expect(await beforeOrNamed(namer(null), { name: "Ann", email: "a@example.dev" } as any, "Ann")).toBe("Ann");
   });
 });
 
