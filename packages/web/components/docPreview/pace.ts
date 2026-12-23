@@ -68,6 +68,8 @@ export function createSettle(): Settle {
   return {
     begin() {
       count++;
+      // Told of a beginning too: a list that drew its last piece must see the lists inside it begin, or it cannot see them end.
+      tell();
       let open = true;
       return () => {
         if (!open) return;
