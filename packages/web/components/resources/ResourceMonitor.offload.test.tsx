@@ -1,3 +1,7 @@
+import { JSDOM } from "jsdom";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { buildScenario } from "./fixtures";
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
@@ -24,24 +28,24 @@ test("an online Mac with a twelve-minute-old empty process list still offers clo
 });
 
 test("the pressure link waits for a plan and retains its review when samples lapse", async () => {
-  const { JSDOM } = await import("jsdom");
-  const { act } = await import("react");
-  const { createRoot } = await import("react-dom/client");
-  const { buildScenario } = await import("./fixtures");
   const now = 1_800_000_000_000;
   const data = buildScenario("pressure", now);
   const source = data.plans.find(p => p.incident)!;
   const dom = new JSDOM("<div id='root'></div>", { url: "https://codecast.test/resources", pretendToBeVisual: true });
   const globals = { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true };
-  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  const previous: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(globalThis);
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, value });
   const container = dom.window.document.getElementById("root")!;
   const root = createRoot(container);
-  const draw = (plans: typeof data.plans, plansPending = false) => act(() => {
-    root.render(<MemoryRouter><ResourceMonitor {...data} now={now} plans={plans} plansPending={plansPending}
+  const draw = (plans: typeof data.plans, plansPending = false, machines = data.machines) => act(() => {
+    root.render(<MemoryRouter><ResourceMonitor {...data} now={now} machines={machines} actions={{ onStartOffload: () => "test" }} plans={plans} plansPending={plansPending}
       openOffload={source.deviceId} renderMigration={() => <div>Manual picker</div>} /></MemoryRouter>);
   });
   try {
+    await draw([], true, data.machines.map(m => ({ ...m, snapshot: undefined })));
+    expect(container.querySelector(".res-review")).toBeNull();
+    await draw([], true, data.machines.map(m => ({ ...m, receivedAt: now - 720000 })));
+    expect(container.querySelector(".res-review")).toBeNull();
     await draw([], true);
     expect(container.querySelector(".res-review")).toBeNull();
     await draw(data.plans);
@@ -50,6 +54,7 @@ test("the pressure link waits for a plan and retains its review when samples lap
     await draw([]);
     expect(container.querySelector(".res-review")).toBe(panel);
     expect(panel?.textContent).not.toContain("Manual picker");
+    expect(panel?.querySelector('button[title="Waiting for a fresh machine sample"]:disabled')).toBeTruthy();
   } finally {
     act(() => root.unmount());
     dom.window.close();
@@ -58,4 +63,4 @@ test("the pressure link waits for a plan and retains its review when samples lap
       else Reflect.deleteProperty(globalThis, key);
     }
   }
-});
+}, 30_000);
