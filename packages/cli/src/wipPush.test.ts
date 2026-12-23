@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import { loadScaledMs } from "./test-helpers/machineLoad.js";
 import { snapshotProcessTableAsync, type ProcRow } from "./processTable.js";
+import { createTurnSnapshot } from "./treeSnapshot.js";
 import { createWipSnapshot, knownValuesInPush, pushWipSnapshot, wipRef } from "./wipSnapshot.js";
 import { orphanWipPushes, reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js";
 
@@ -85,6 +86,25 @@ describe("a partial clone's snapshot push", () => {
     expect(git(origin, "show", `${snap.sha}:b`)).toBe("edited");
     expect(packs(clone)).toBe(before);
     expect(missing(clone)).toBe(lacked);
+  });
+
+  test("lands from a HEAD moved to a commit whose files were never checked out", async () => {
+    const { origin, writer, clone } = partial();
+    fs.writeFileSync(path.join(writer, "c"), "c\n".repeat(200));
+    fs.writeFileSync(path.join(writer, "a"), "a3\n");
+    git(writer, "commit", "-qam", "upstream");
+    git(writer, "push", "-q", "origin", "main");
+    git(clone, "fetch", "-q", "origin");
+    git(clone, "reset", "-q", "--soft", "origin/main");
+    fs.writeFileSync(path.join(clone, "b"), "edited\n");
+    // The snapshot holds the old a and c; git would read upstream's, which the clone lacks, as delta bases.
+    const snap = (await createTurnSnapshot(clone))!;
+    const before = packs(clone);
+    expect(await pushWipSnapshot(clone, { remote: "origin", conversationIds: ["mine"], sha: snap.sha })).toEqual({ ok: true });
+    expect(at(origin, "mine")).toBe(snap.sha);
+    expect(git(origin, "show", `${snap.sha}:c`)).toBe("c");
+    expect(packs(clone)).toBe(before);
+    git(origin, "fsck", "--connectivity-only");
   });
 
   test("is scanned for known values without fetching, and a value in a new file is still found", async () => {
