@@ -49,7 +49,18 @@ export function isResumeCwdPicker(text: string): boolean {
 // each carried their own trust patterns, and the launch one knew only claude's
 // wording, so a cold codex pane in an untrusted directory classified "booting"
 // for its whole 120s budget and never bound (ct-49609, ct-49749).
+//
+// 0.169 reworded it, and asks once the first message is submitted (ct-117244):
+//
+//   › 1. Trust and continue
+//     2. Back to Agent Command Center
+//     enter continue · esc back
+//
+// Matched on the row that trusts and codex's own footer: the other row names
+// wherever this launch came from.
 export function isCodexTrustDialog(text: string): boolean {
+  if (/^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Trust and continue[^\S\n]*$/im.test(text)
+    && /^[^\S\n]*enter continue · esc \w+[^\S\n]*$/im.test(text)) return true;
   return /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*Yes,\s*continue\b/im.test(text)
     && /^[^\S\n]*(?:[›❯>][^\S\n]*)?\d+[.)][^\S\n]*No,\s*quit\b/im.test(text);
 }
@@ -497,6 +508,8 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   // last few lines, so "Update available!" has usually scrolled out of it by the
   // time we classify. What is always in view is a numbered option row carrying
   // the selection cursor, together with the "Press enter to continue" footer.
+  // 0.169's footer is "enter continue · esc skip"; that menu is known by its
+  // three option rows (isCodexUpdateDialog).
   //
   // That pair is specific enough to be safe. A Claude warning banner has the same
   // footer but no numbered options, so it stays "warning" and still gets Enter. An
