@@ -241,6 +241,47 @@ describe("the default branch's flows", () => {
     });
   }
 
+  test("a blocked segment keeps the checkout's conditional routes and labels", async () => {
+    const { flow } = await reportOf({
+      ".codecast/flows/probe.cast": `digraph probe {
+        start [shape=Mdiamond]
+        test [label="Test"]
+        repair [label="Repair"]
+        s [flow="seg"]
+        ask [label="Ask"]
+        exit [shape=Msquare]
+        start -> test
+        test -> repair [condition="outcome = failure"]
+        test -> s [condition="outcome = success"]
+        s -> ask
+        ask -> exit [label="Yes"]
+      }`,
+    }, { ".codecast/flows/seg.cast": "$ABS/own.cast" }, "probe", true);
+    expect(flow.edges).toEqual([
+      { from: "start", to: "test" },
+      { from: "test", to: "repair", condition: "outcome = failure" },
+      { from: "test", to: "s", condition: "outcome = success" },
+      { from: "s", to: "ask" },
+      { from: "ask", to: "exit", label: "Yes" },
+    ]);
+  });
+
+  test("an outside base leaves only the variant's remaining steps", async () => {
+    const { flow } = await reportOf({
+      ".codecast/flows/probe.cast": `digraph probe {
+        graph [extends="$ABS/own.cast"]
+        a [removed=true]
+        lint [label="Lint"]
+      }`,
+    }, {}, "probe", true);
+    expect(flow.nodes.map((n: { id: string }) => n.id)).toEqual(["lint"]);
+  });
+
+  test("an empty default-branch flow still shadows its shipped namesake", async () => {
+    const { flow } = await reportOf({ ".codecast/flows/change.cast": "" }, {}, "change");
+    expect(flow).toMatchObject({ slug: "change", nodes: [], edges: [] });
+  });
+
   test("a checkout cannot borrow its parent’s flows or point the entire flows directory outside", () => {
     const nested = path.join(root, "nested");
     fs.mkdirSync(path.join(nested, ".codecast"), { recursive: true });
