@@ -175,8 +175,8 @@ async function teamMemberIds(ctx: Ctx, teamId: string): Promise<string[]> {
 }
 
 /** The repository a machine reports for a folder: its deepest checkout that holds it. */
-export function checkoutOriginOf(device: { git_plane?: Array<{ root: string; origin?: string }> | null }, folder: string | undefined): string | null {
-  const held = (device.git_plane ?? []).filter((g) => g.origin && folder && pathUnderRoot(folder, g.root)).sort((a, b) => b.root.length - a.root.length)[0];
+export function checkoutOriginOf(device: { git_plane?: Array<{ root: string; origin?: string }> | null } | null, folder: string | undefined): string | null {
+  const held = (device?.git_plane ?? []).filter((g) => g.origin && folder && pathUnderRoot(folder, g.root)).sort((a, b) => b.root.length - a.root.length)[0];
   return held ? normalizeGitOrigin(held.origin!) : null;
 }
 
