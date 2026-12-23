@@ -38,6 +38,33 @@ export function formatFixed(n: number, dp: number, group = true): string {
   return (neg && rounded !== 0 ? "-" : "") + body;
 }
 
+/** The locale of whoever is reading, for what a file leaves to their system (Excel's built-in short date). Read here and nowhere else; callers that must be fixed pass one in. */
+export const readerLocale = (): string => (typeof navigator !== "undefined" && navigator.language) || "en-US";
+
+const shortDates = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * Excel's built-in short date (number format 14), which a file names by number only: Excel prints it in the
+ * reader's own regional format, 1/6/2024 in the US and 06/01/2024 in Britain. Only that built-in id means this;
+ * a code of the same letters ("m/d/yyyy") is the code's own and prints as written (formatWithCode).
+ */
+export function formatSystemShortDate(serial: number, locale: string = readerLocale()): string {
+  let f = shortDates.get(locale);
+  if (!f) {
+    try {
+      f = new Intl.DateTimeFormat(locale, { year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC" });
+    } catch {
+      f = new Intl.DateTimeFormat("en-US", { year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC" });
+    }
+    shortDates.set(locale, f);
+  }
+  const d = serialToDate(serial);
+  const at = new Date(0);
+  // setUTCFullYear, not Date.UTC, which reads the years 0 to 99 as 1900 to 1999.
+  at.setUTCFullYear(d.y, d.m - 1, d.d);
+  return f.format(at);
+}
+
 /** A time of day or a duration: 9:05, 14:30:15, or 27:30 past a day (hours keep counting, as a timesheet needs). */
 export function formatTime(v: number): string {
   const total = Math.round(Math.abs(v) * 86400);

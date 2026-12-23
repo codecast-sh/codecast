@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatValue, formatWithCode } from "./format";
+import { formatSystemShortDate, formatValue, formatWithCode } from "./format";
 
 // The format codes Excel itself writes: the ones a workbook arrives with.
 describe("formatWithCode on codes Excel writes", () => {
@@ -48,6 +48,29 @@ describe("formatWithCode on codes Excel writes", () => {
 });
 
 // 45297 is 6 January 2024.
+describe("Excel's built-in short date (format 14) follows the reader's locale", () => {
+  test("each locale prints its own order and separators", () => {
+    expect(formatSystemShortDate(45297, "en-US")).toBe("1/6/2024");
+    expect(formatSystemShortDate(45297, "en-GB")).toBe("06/01/2024");
+    expect(formatSystemShortDate(45297, "de-DE")).toBe("6.1.2024");
+    expect(formatSystemShortDate(45297, "ja-JP")).toBe("2024/1/6");
+  });
+
+  test("the day is the file's, whatever the machine's time zone", () => {
+    expect(formatSystemShortDate(61, "en-US")).toBe("3/1/1900");
+    expect(formatSystemShortDate(45297.99999, "en-US")).toBe("1/6/2024");
+  });
+
+  test("a locale the engine does not know falls back to the US one", () => {
+    expect(formatSystemShortDate(45297, "not a locale")).toBe("1/6/2024");
+  });
+
+  test("a code of the same letters is the code's own and never follows the locale", () => {
+    expect(formatWithCode(45297, "m/d/yyyy")).toBe("1/6/2024");
+    expect(formatWithCode(45297, "dd/mm/yyyy")).toBe("06/01/2024");
+  });
+});
+
 describe("a negative time under a time-only code", () => {
   // Minus 5 minutes 30 seconds. Excel fills such a cell with ####; the sheet shows the duration, signed, as its time format does.
   const v = -330 / 86400;
