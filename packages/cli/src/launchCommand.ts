@@ -351,12 +351,29 @@ export function buildLaunchArgs(input: LaunchArgsInput): LaunchArgsResult {
   return { binaryArgs: args, notifyCodexBypass };
 }
 
+/** Last `--model <val>` or `--model=<val>` in an argv list (stopping at `--`). */
+function lastModelFlagValue(args: readonly string[]): string | undefined {
+  let found: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--") break;
+    if (arg === "--model") {
+      const next = args[i + 1];
+      if (next && next !== "--") { found = next.replace(/^(['"])(.*)\1$/, "$2"); i++; }
+    } else if (arg.startsWith("--model=")) {
+      const val = arg.slice("--model=".length).replace(/^(['"])(.*)\1$/, "$2");
+      if (val) found = val;
+    }
+  }
+  return found;
+}
+
 /** Per-session model/effort, appended AFTER config/default flags so the
  *  per-session choice wins (both CLIs take the last occurrence). Shared by
  *  TUI launch and print mode. */
 export function appendModelEffortFlags(
   args: string[],
-  input: { agentType: AgentClientId; modelAlias?: string; requestedEffort?: string; antigravitySettingsModel?: string | null },
+  input: { agentType: AgentClientId; modelAlias?: string; requestedEffort?: string; antigravitySettingsModel?: string | null; priorArgs?: readonly string[] },
 ): void {
   const { agentType } = input;
   // A cloud choice runs on the provider's machines (cloudAgents/), never as a local flag.
@@ -410,10 +427,11 @@ export function appendModelEffortFlags(
     // `xhigh`), so agyEffortForModel omits or clamps unsupported levels. When
     // no --model is passed, agy validates against settings.json's saved model.
     if (modelAlias) args.push("--model", modelAlias);
-    const settingsModel = !modelAlias
+    const effectiveModel = modelAlias ?? lastModelFlagValue(args) ?? (input.priorArgs ? lastModelFlagValue(input.priorArgs) : undefined);
+    const settingsModel = !effectiveModel
       ? (input.antigravitySettingsModel !== undefined ? (input.antigravitySettingsModel ?? undefined) : readAntigravitySettingsModel())
       : undefined;
-    const effort = agyEffortForModel(modelAlias, input.requestedEffort, settingsModel);
+    const effort = agyEffortForModel(effectiveModel, input.requestedEffort, settingsModel);
     if (effort) args.push("--effort", effort);
   }
 }
