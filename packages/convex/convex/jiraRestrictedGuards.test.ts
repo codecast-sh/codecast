@@ -44,7 +44,8 @@ describe("what a restriction drops from the task's external record, and what it 
     const after = (await row()).external;
     // The title and the labels were Jira's and went: nothing of them is recorded but the digests that find a copy of them. The description is the person's, and its record stays.
     expect(Object.keys(after.from_jira ?? {}).sort()).toEqual(["description", "descriptions_ever", "labels_ever", "titles_ever"]);
-    expect(Object.keys(after.seen ?? {}).sort()).toEqual(["assignee", "description", "status"]);
+    // The lift is an ordinary first read: nothing of what was seen is kept.
+    expect(after.seen).toBeUndefined();
   });
 
   test("a restricted read that comes later moves the time forward, and a read in between stays out", async () => {

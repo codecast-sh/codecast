@@ -301,7 +301,7 @@ export type DiffableTask = {
   priority?: string;
   assignee?: string;
   labels?: string[];
-  external?: { field_ts?: Record<string, number>; pushed_over?: Record<string, { at: number; was: string }>; assignee_label?: string; seen?: Record<string, string>; gone?: boolean; restricted?: boolean; sent?: Record<string, string[]> };
+  external?: { field_ts?: Record<string, number>; pushed_over?: Record<string, { at: number; was: string }>; assignee_label?: string; seen?: Record<string, string>; gone?: boolean; gone_dropped?: boolean; restricted?: boolean; sent?: Record<string, string[]> };
 };
 
 /** Does the provider show anyone on the issue at all? */
@@ -520,7 +520,9 @@ export function dropUnmoved<D extends TaskDiff>(diff: D, task: DiffableTask, iss
   const ours = task.external?.field_ts ?? {};
   for (const field of Object.keys(out)) {
     if (keep.has(field) || issue.seen[field] === undefined) continue;
-    if (issue.seen[field] === seen?.[field] || wasSent(task.external, field, issue.seen[field])) delete out[field];
+    // The read that lifts a level is an ordinary first read: what we sent before the level (`sent` outlives it, to say whose text a write in flight left) is Jira's value now.
+    const lifting = !!task.external?.restricted && seen?.[field] === undefined;
+    if (issue.seen[field] === seen?.[field] || (!lifting && wasSent(task.external, field, issue.seen[field]))) delete out[field];
     // A field the record holds nothing of, that we have written or are about to (a status set at create, whose push was refused) or
     // that the create could not read back (the status a project starts its issues in, the assignee it gives them): this read only
     // records it. What it shows is how the provider was left, and the next read judges by it.

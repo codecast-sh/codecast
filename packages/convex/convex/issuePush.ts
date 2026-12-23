@@ -2,14 +2,13 @@
 // the fields a push of any task holds back while the task is outside its issue's
 // workspace (S5).
 import { v } from "convex/values";
-import type { Id } from "./_generated/dataModel";
 import { internalMutation } from "./functions";
 import { internal } from "./_generated/api";
 import { LEASE_MS, beginPush, endPush, lostStamp, union } from "./lib/pushLease";
 import { SENT_KEPT } from "./lib/issueMapping";
 import { sourceOf, taskMaySync } from "./lib/issueSyncAccess";
-import { pendingFields } from "./lib/pushRetry";
-import { levelIsNews, markCommentWaiting, redactRestricted, restrictedTitle, sweepRestricted } from "./lib/issueRestricted";
+import { MAX_PUSH_RETRIES, pendingFields, retryDelay } from "./lib/pushRetry";
+import { commentMayGo, levelIsNews, redactRestricted, sweepRestricted } from "./lib/issueRestricted";
 
 export { pushStateOf, pushesInOrder } from "./lib/pushLease";
 
@@ -22,59 +21,35 @@ export async function handOff(ctx: any, taskId: any, next: { lease: number; fiel
 }
 
 /**
- * A push of a restricted task: nothing is sent, and what was asked for waits for the lift in `external.held_fields`, the list a task filed elsewhere keeps (lib/issueRestricted `afterLift`). A push that
- * finds the level before any read has (`restricted_at`: the time Jira gives the issue's last change) takes the task out at once, with
- * the fields it was sending held, and the time puts that against the reads still to come as a read of the level would.
+ * A push found a security level before any read did (`restricted_at`: the time Jira gives the issue's last change). When that is news the task is
+ * taken out at once, and nothing it was sending waits for the lift. A level older than the newest read that found none is not news: the task
+ * stays as it is, and the answer is false so that the push is asked for again (issue-sync.md S14).
  */
-export const holdForLift = internalMutation({
-  args: { task_id: v.id("tasks"), fields: v.array(v.string()), restricted_at: v.optional(v.number()) },
-  handler: async (ctx, args) => {
+export const levelFound = internalMutation({
+  args: { task_id: v.id("tasks"), restricted_at: v.number(), fields: v.optional(v.array(v.string())), attempt: v.optional(v.number()) },
+  handler: async (ctx, args): Promise<boolean> => {
     const task = await ctx.db.get(args.task_id);
     const ext: any = task?.external;
-    if (!task || !ext) return;
-    if (!ext.restricted && (args.restricted_at === undefined || ext.provider !== "jira" || !levelIsNews(ext, args.restricted_at))) {
-      // The level was lifted between the push's look at the task and this hold: nothing waits for a lift any more, so the fields go now.
-      // What the lift's own push already carries (the fields on the list) is not sent twice.
-      const fresh = args.fields.filter((f) => !(ext.held_fields ?? []).includes(f));
-      if (args.restricted_at === undefined && fresh.length > 0) await sendFields(ctx, args.task_id, fresh);
-      return;
+    if (!task || !ext || ext.provider !== "jira") return false;
+    if (!ext.restricted && !levelIsNews(ext, args.restricted_at)) {
+      const attempt = (args.attempt ?? 0) + 1;
+      if (args.fields?.length && attempt <= MAX_PUSH_RETRIES) await ctx.scheduler.runAfter(retryDelay(undefined, attempt), internal.issueSync.pushTask, { task_id: task._id, fields: args.fields, attempt, since: Date.now() });
+      return false;
     }
-    // Of a restricted task the title is the placeholder and the description is gone until a person writes one: such a field has nothing of ours to send, and the lift gives it Jira's.
-    const ours = !ext.restricted ? args.fields : args.fields.filter((f) => !(f === "title" && task.title === restrictedTitle(ext.identifier)) && !(f === "description" && !task.description));
-    const held = { ...ext, held_fields: union(ext.held_fields, ours) };
-    await ctx.db.patch(args.task_id, { external: held });
-    if (!ext.restricted) await redactRestricted(ctx, { ...task, external: held }, args.restricted_at!, Date.now());
+    await redactRestricted(ctx, task, args.restricted_at, Date.now());
+    return true;
   },
 });
 
-/**
- * A comment a person asked to push that finds its task restricted: it is marked, and the lift sends the marked ones (and only those:
- * a note codecast writes for itself is never asked for, and never goes). A comment that Jira holds already loses its mark.
- */
-export const holdComment = internalMutation({
+/** A Jira comment whose push found the task restricted or filed elsewhere by now: it stays here, and carries the mark `schedulePushComment` writes (S14). */
+export const markNotSent = internalMutation({
   args: { comment_id: v.id("task_comments") },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<void> => {
     const comment = await ctx.db.get(args.comment_id);
-    const task = comment ? await ctx.db.get(comment.task_id) : null;
-    if (!comment || comment.external || !task?.external) return await unmarkComment(ctx, comment?.task_id, args.comment_id);
-    const may = await taskMaySync(ctx, task, await sourceOf(ctx, task));
-    // Marked only while the task is restricted and where it syncs: a comment written elsewhere stays there. A mark made earlier outlives a move
-    // away, and `resume` sends it when the task is back.
-    if (task.external.restricted) return void (await markCommentWaiting(ctx, task, args.comment_id, may));
-    // The level was lifted between the push's look and now: the comment goes, when the task is where it syncs.
-    if (may) await ctx.scheduler.runAfter(0, internal.issueSync.pushComment, { comment_id: args.comment_id });
+    const task = comment && !comment.external ? await ctx.db.get(comment.task_id) : null;
+    if (task?.external?.provider === "jira" && !(await commentMayGo(ctx, task))) await ctx.db.patch(args.comment_id, { external: { provider: "jira", ours: true, not_sent: true } });
   },
 });
-
-/** A comment was sent (or is gone): its mark goes. */
-export async function unmarkComment(ctx: any, taskId: Id<"tasks"> | undefined, commentId: Id<"task_comments">): Promise<void> {
-  const task = taskId ? await ctx.db.get(taskId) : null;
-  const waiting: Id<"task_comments">[] | undefined = task?.external?.comments_waiting;
-  if (!task || !waiting?.includes(commentId)) return;
-  const rest = waiting.filter((id) => id !== commentId);
-  const { comments_waiting: _w, ...external } = task.external;
-  await ctx.db.patch(task._id, { external: rest.length ? { ...external, comments_waiting: rest } : external });
-}
 
 const sweepValidator = v.object({
   stage: v.union(v.literal("comments"), v.literal("history"), v.literal("events"), v.literal("notifications")),
@@ -100,12 +75,18 @@ export const sweepCopies = internalMutation({
 /** What a push is about to write, recorded before the write: a write whose answer never comes (a 502, a dropped connection, an action that died after it) is known for ours when Jira shows it. */
 export const noteSent = internalMutation({
   args: { task_id: v.id("tasks"), sent: v.record(v.string(), v.string()) },
-  handler: async (ctx, args) => {
+  // The digests this call added: the ones an earlier write of the same text had noted stay when this write is refused.
+  handler: async (ctx, args): Promise<Record<string, string>> => {
     const task = await ctx.db.get(args.task_id);
-    if (!task?.external || task.external.restricted) return;
+    if (!task?.external || task.external.restricted) return {};
     const kept: Record<string, string[]> = { ...task.external.sent };
-    for (const [field, digest] of Object.entries(args.sent)) kept[field] = [...(kept[field] ?? []).filter((d) => d !== digest), digest].slice(-SENT_KEPT);
+    const added: Record<string, string> = {};
+    for (const [field, digest] of Object.entries(args.sent)) {
+      if (!kept[field]?.includes(digest)) added[field] = digest;
+      kept[field] = [...(kept[field] ?? []).filter((d) => d !== digest), digest].slice(-SENT_KEPT);
+    }
     await ctx.db.patch(task._id, { external: { ...task.external, sent: kept } });
+    return added;
   },
 });
 
@@ -130,7 +111,8 @@ export const begin = internalMutation({
   args: { task_id: v.id("tasks"), fields: v.array(v.string()), claim: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.task_id);
-    if (!task?.external) return { busy: true as const };
+    // A restricted task takes no lease: nothing of it is sent.
+    if (!task?.external || task.external.restricted) return { busy: true as const };
     const began = beginPush(task.external, args.fields, Date.now(), args.claim);
     if (began.busy || !began.granted) await ctx.db.patch(args.task_id, { external: began.external });
     if (began.busy) return { busy: true as const };
@@ -181,10 +163,7 @@ export async function pushInOrder<T>(ctx: any, args: { task_id: any; fields: str
   if (slot.busy) return { skipped: "queued" };
   try {
     const info = await ctx.runQuery(internal.issueSync.taskPushContext, { task_id: args.task_id });
-    if (info) return await run(ctx, { task_id: args.task_id, fields: slot.fields, attempt: args.attempt, since: args.since }, info, slot.lease);
-    // The level landed between the first look at the task and the lease: what this push took (`slot.fields`, with what was queued) waits for the lift, like what the first look found.
-    await ctx.runMutation(refs().holdForLift, { task_id: args.task_id, fields: slot.fields });
-    return { skipped: "no_external" };
+    return info ? await run(ctx, { task_id: args.task_id, fields: slot.fields, attempt: args.attempt, since: args.since }, info, slot.lease) : { skipped: "no_external" };
   } finally {
     await ctx.runMutation(refs().end, { task_id: args.task_id, lease: slot.lease });
   }
@@ -197,7 +176,7 @@ export const hold = internalMutation({
   args: { task_id: v.id("tasks"), fields: v.array(v.string()) },
   handler: async (ctx, args) => {
     const task = await ctx.db.get(args.task_id);
-    if (!task?.external || args.fields.length === 0) return;
+    if (!task?.external || task.external.restricted || args.fields.length === 0) return;
     if (await taskMaySync(ctx, task, await sourceOf(ctx, task))) return void (await sendFields(ctx, task._id, args.fields));
     await ctx.db.patch(task._id, { external: { ...task.external, held_fields: union(task.external.held_fields, args.fields) } });
   },
@@ -209,13 +188,8 @@ export const resume = internalMutation({
   handler: async (ctx, args) => {
     for (const id of args.task_ids) {
       const task = await ctx.db.get(id);
-      // A restricted task sends nothing until the level is lifted, and the lift sends what it holds.
-      if (!task?.external || task.external.restricted || !(await taskMaySync(ctx, task, await sourceOf(ctx, task)))) continue;
-      const held = task.external.held_fields;
-      if (held?.length) await sendFields(ctx, id, held);
-      // The comments marked while the task was restricted and lifted while it was away: one a second, the oldest first, as the lift sends them.
-      const marked: Id<"task_comments">[] = task.external.comments_waiting ?? [];
-      for (const [i, comment_id] of marked.entries()) await ctx.scheduler.runAfter(i * 1000, internal.issueSync.pushComment, { comment_id });
+      const held = task?.external?.held_fields;
+      if (held?.length && (await taskMaySync(ctx, task, await sourceOf(ctx, task)))) await sendFields(ctx, id, held);
     }
   },
 });
@@ -233,8 +207,8 @@ type Retry = { task_id: any; fields: string[]; attempt?: number; since?: number 
 /** Every push that may go carries the fields still held, so one whose resume failed goes with the next edit. */
 export const withHeld = <A extends { fields: string[] }>(ext: any, args: A): A => (ext.held_fields?.length ? { ...args, fields: union(args.fields, ext.held_fields) } : args);
 
-/** A retry's fields without the ones a later push has written since the push it repeats gave up (lib/pushRetry). */
-export const withPending = <A extends Retry>(ext: any, args: A): A => (args.since === undefined ? args : { ...args, fields: pendingFields(ext, args.fields, args.since) });
+/** A retry's fields without the ones a later push has written since the push it repeats gave up (lib/pushRetry). A retry that gave up before a level was lifted sends nothing: what was waiting went with the level. */
+export const withPending = <A extends Retry>(ext: any, args: A): A => (args.since === undefined ? args : { ...args, fields: ext?.lifted_at !== undefined && args.since < ext.lifted_at ? [] : pendingFields(ext, args.fields, args.since) });
 
 /**
  * After a push failed: schedule the same fields again if the provider's adapter says this failure is worth

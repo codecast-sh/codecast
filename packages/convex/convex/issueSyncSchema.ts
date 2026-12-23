@@ -36,6 +36,8 @@ export const taskExternalValidator = v.object({
   push_lease: v.optional(v.number()),
   /** The task is no longer in the provider project we hold it under (deleted or moved out): nothing is pushed to it. */
   gone: v.optional(v.boolean()),
+  /** Jira: the read that marked the task gone dropped it, so the read that finds the issue back in the project undoes that drop and no other. */
+  gone_dropped: v.optional(v.boolean()),
   /** The issue sits under a Jira security level: its content was taken out and nothing syncs until the level is lifted (lib/issueRestricted). */
   restricted: v.optional(v.boolean()),
   /** The time of the read that found it so (the issue's `updated`): a read fetched before it, or at it, is skipped. */
@@ -48,11 +50,11 @@ export const taskExternalValidator = v.object({
   lifted_at: v.optional(v.number()),
   /** The time of the newest read of the issue that found no level: a restricted read older than it is old news, and one of the same time or later takes the task out. */
   clear_at: v.optional(v.number()),
-  /** Comments a person asked to push (`schedulePushComment`) that found the task restricted: sent once it is lifted, each mark cleared when its comment is. No other comment is ever sent by the lift. */
-  comments_waiting: v.optional(v.array(v.id("task_comments"))),
+  /** When a level took the task out (our clock) and the names of the fields that waited to be sent: the lift's read says in the history which edits of a person's it replaced. */
+  dropped: v.optional(v.object({ at: v.number(), fields: v.array(v.string()) })),
   push_fields: v.optional(v.array(v.string())),
   push_queued: v.optional(v.array(v.string())),
-  /** Synced fields edited while the task was outside its issue's workspace, or restricted (Jira), or waiting to be sent when the level was set: not sent, and not overwritten, until the task is back or the level lifted (issue-sync.md S5). Names only. */
+  /** Synced fields edited while the task was outside its issue's workspace: not sent, and not overwritten, until the task is back (issue-sync.md S5). Names only. */
   held_fields: v.optional(v.array(v.string())),
   assignee_label: v.optional(v.string()),
   state_name: v.optional(v.string()),
@@ -62,9 +64,12 @@ export const taskExternalValidator = v.object({
 /** S1.2 */
 export const taskCommentExternalValidator = v.object({
   provider: issueProviderValidator,
-  id: v.string(),
+  /** The provider's id of the comment. Absent on a Jira comment that was never sent (`not_sent`). */
+  id: v.optional(v.string()),
   url: v.optional(v.string()),
   author: v.optional(v.string()),
+  /** A Jira comment written while the task was restricted or filed elsewhere: it stays here, for good, and the thread says so (issue-sync.md S14). */
+  not_sent: v.optional(v.boolean()),
   /** Posted from here: a provider that reads it back as restricted (Jira's internal comments) must not take it away again. */
   ours: v.optional(v.boolean()),
 });

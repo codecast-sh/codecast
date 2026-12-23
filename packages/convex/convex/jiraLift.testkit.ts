@@ -23,7 +23,8 @@ export async function held(o: any = {}) {
   return { w, a, task, row: () => w.task(task._id) };
 }
 
-export type FakeState = { f: Record<string, any>; puts: any[]; fail: boolean; noAccount?: boolean };
+/** `fail` makes every write answer with that status: true is a 429. */
+export type FakeState = { f: Record<string, any>; puts: any[]; fail: boolean | number; noAccount?: boolean };
 
 /** Jira with state: a PUT is applied and stamps `updated` at the time it arrives, as Jira does. */
 export function jira(f: Record<string, any>, o: Partial<FakeState> = {}): FakeState {
@@ -32,7 +33,7 @@ export function jira(f: Record<string, any>, o: Partial<FakeState> = {}): FakeSt
     if (c.method === "GET" && c.path === "/rest/api/3/issue/10001") return { body: issue({}, st.f) };
     if (c.method === "GET" && c.path.endsWith("/transitions")) return { body: { transitions: [transition("31", "Start", "In Progress", "indeterminate")] } };
     if (c.method === "GET" && c.path === "/rest/api/3/user/assignable/search" && st.noAccount) return { body: [] };
-    if (st.fail) return { status: 429, body: {} };
+    if (st.fail) return { status: st.fail === true ? 429 : st.fail, body: { errorMessages: ["refused"] } };
     if (c.method === "PUT" && c.path === "/rest/api/3/issue/10001") {
       st.puts.push(c.body);
       st.f.updated = jt(Date.now());
@@ -58,7 +59,7 @@ export function jira(f: Record<string, any>, o: Partial<FakeState> = {}): FakeSt
 }
 
 /** Every table of the database, as one string: for "this text is nowhere". The records Convex keeps of a scheduled job's arguments are the system's own and not in it (issue-sync.md S14, "Not reached"). */
-export async function everywhere(w: Awaited<ReturnType<typeof world>>, _taskId?: any): Promise<string> {
+export async function everywhere(w: Awaited<ReturnType<typeof world>>, _taskId?: any, skip: string[] = []): Promise<string> {
   // The sync log's outbox writes its rows a moment after a save, on a timer: what a save left there is looked at once it has been delivered, not when the machine is fast enough.
   await settle();
   for (let pass = 0; pass < 5; pass++) {
@@ -69,6 +70,7 @@ export async function everywhere(w: Awaited<ReturnType<typeof world>>, _taskId?:
   return await w.t.run(async (ctx: any) => {
     const out: Record<string, unknown> = {};
     for (const name of Object.keys((schema as any).tables)) {
+      if (skip.includes(name)) continue;
       const rows = await ctx.db.query(name).collect();
       if (rows.length > 0) out[name] = rows;
     }
@@ -76,8 +78,9 @@ export async function everywhere(w: Awaited<ReturnType<typeof world>>, _taskId?:
   });
 }
 
-export const expectNowhere = async (w: Awaited<ReturnType<typeof world>>, taskId: any, words: string[]) => {
-  const all = await everywhere(w, taskId);
+/** `skip` leaves tables out: a test that moves a task with a raw patch leaves the sync log's rows of its old workspace, which a real move replaces. */
+export const expectNowhere = async (w: Awaited<ReturnType<typeof world>>, taskId: any, words: string[], skip: string[] = []) => {
+  const all = await everywhere(w, taskId, skip);
   for (const word of words) expect(all).not.toContain(word);
 };
 

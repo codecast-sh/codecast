@@ -175,9 +175,11 @@ export const jiraAdapter: IssueProviderAdapter = {
 
   diff(task, issue, resolved) {
     const diff = diffAgainstTask(task, issue, resolved);
-    // Jira's account id of the assignee is on record (`seen`), so an unassign is known without the name a restriction takes out.
+    // An unassign is known by the account id on record (`seen`). The read that lifts a level has no record (the level takes it out), and
+    // is an ordinary first read: an issue that shows nobody leaves nobody on the task.
     const was = task.external?.seen?.assignee;
-    if (diff.assignee === undefined && was && issue.seen?.assignee === "" && task.assignee && !task.assignee.startsWith("agent:") && issue.remote_updated_at >= (task.external?.field_ts?.assignee ?? 0)) diff.assignee = null;
+    const unassigned = issue.seen?.assignee === "" && !!task.assignee && !task.assignee.startsWith("agent:");
+    if (diff.assignee === undefined && unassigned && ((was && issue.remote_updated_at >= (task.external?.field_ts?.assignee ?? 0)) || task.external?.restricted)) diff.assignee = null;
     // Our own write comes back in Jira's spelling. A value that is only ours in that spelling is no edit, so it
     // is left out and the task keeps what its person wrote.
     if (diff.title !== undefined && canonicalTitle(task.title ?? "") === issue.title) delete diff.title;
@@ -186,16 +188,10 @@ export const jiraAdapter: IssueProviderAdapter = {
     // A field a push has in flight shows a value the read cannot judge. A field Jira still holds as we last saw it (or as our push
     // wrote it) brings nothing new: ours stays, the one a refused push could not send, the one a failed push waits to send, the status
     // an In review that the workflow cannot hold stands on. Once Jira's moves it applies, as on Kaneo, whoever else edited the field.
-    // A task that was gone and is back in the project was dropped here, and `seen` still holds the status it had: its status comes back from Jira.
-    const reopened = !!task.external?.gone && task.status === "dropped";
+    // A task that was gone and is back in the project was dropped by that read, and `seen` still holds the status it had: its status comes back from Jira.
+    // A drop a person made before the issue left is theirs and stays.
+    const reopened = !!task.external?.gone && !!task.external?.gone_dropped && task.status === "dropped";
     const applied = dropUnmoved(diff, task, issue, reopened ? new Set(["status"]) : undefined);
-    // The read that lifts a level: a label a person put on the task while it was restricted stays next to Jira's, and is pushed after.
-    // A label that Jira held when the level was set and does not hold now was taken off there, and stays off: only a label never known to
-    // Jira (put on here meanwhile) is kept.
-    if (task.external?.restricted && applied.labels !== undefined) {
-      const held = digestsOfSeen(task.external.seen?.labels);
-      applied.labels = [...new Set([...issue.labels, ...(task.labels ?? []).filter((l) => !held.has(textHash(l)))])];
-    }
     return applied;
   },
 
@@ -299,14 +295,14 @@ export const jiraAdapter: IssueProviderAdapter = {
       if (Object.keys(fields).length > 0 || update) {
         // Said before it is written: an answer that never comes must not make the next edit look like Jira's change.
         const sent = Object.fromEntries((["title", "description"] as const).filter((f) => (f === "title" ? "summary" : f) in fields).map((f) => [f, seen[f]]));
-        if (info.task_id && Object.keys(sent).length > 0) await ctx.runMutation(internal.issuePush.noteSent, { task_id: info.task_id, sent });
+        const added: Record<string, string> = info.task_id && Object.keys(sent).length > 0 ? await ctx.runMutation(internal.issuePush.noteSent, { task_id: info.task_id, sent }) : {};
         try {
           await api.updateIssue(conn, id, fields, {}, update);
         } catch (error) {
-          // A refusal that says nothing was written (a 400, a 404) leaves nothing to remember: the same text set in Jira later is Jira's own edit.
-          // A timeout, a 5xx and a 429 may have written it, and stay.
-          if (info.task_id && Object.keys(sent).length > 0 && error instanceof api.JiraApiError && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status)) {
-            await ctx.runMutation(internal.issuePush.forgetSent, { task_id: info.task_id, sent });
+          // A refusal that says nothing was written (a 400, a 404) leaves nothing to remember of what this push added: the same text set in Jira later is
+          // Jira's own edit. A digest an earlier write had noted stays, as does everything after a timeout, a 5xx and a 429, which may have written it.
+          if (info.task_id && Object.keys(added).length > 0 && error instanceof api.JiraApiError && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status)) {
+            await ctx.runMutation(internal.issuePush.forgetSent, { task_id: info.task_id, sent: added });
           }
           throw error;
         }

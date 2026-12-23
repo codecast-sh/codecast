@@ -44,7 +44,7 @@ any other task field.
 ### S1.2 `task_comments.external` (optional object)
 
 ```ts
-external: { provider: "linear" | "github", id: string, url?: string, author?: string }
+external: { provider: "linear" | "github" | "kaneo" | "jira", id?: string, url?: string, author?: string, not_sent?: boolean }
 ```
 
 Index: `by_external ["external.provider", "external.id"]`. A comment with
@@ -288,9 +288,8 @@ workspace, or no connection, is a no.
 - A completed push takes its fields off the list. One that fails leaves them,
   and the next push of the task carries them too.
 - Jira follows the same list. Its three ways out (`taskPushContext`, `commentPushContext`, `newTaskPushContext`) ask `taskMaySync`
-  where they read the task's content, and every send, a field push, a comment, a new issue and whatever a lift sends, goes through
-  one of them. A restricted task keeps its held fields in this list too (S14): nothing goes before the level is lifted and the task
-  is back where it syncs, and the lift sends them once. Jira keeps its own conflict rule on top: a held field is left out of `seen`,
+  where they read the task's content, and every send, a field push, a comment and a new issue, goes through
+  one of them. A security level drops the list with everything else that waited (S14). Jira keeps its own conflict rule on top: a held field is left out of `seen`,
   so a push that finds Jira changed it meanwhile writes nothing over it, and the next read gives Jira the win.
 
 `issueSync.pushComment` posts one comment (`commentCreate` or
@@ -946,10 +945,10 @@ therefore uses the mechanism Kaneo has (S13), the same code (`dropUnmoved` in `l
   it is about to write of the title and the description before it writes (`external.sent`, a digest per field, the last four of each),
   and Jira showing one of them is our own write: the guard of the next push and `dropUnmoved` count it as ours, so the person's next
   edit goes out and the read that shows the first one puts nothing back over the second. A read that shows one settles it (and those
-  before it), a read that shows something else says Jira moved on, an answered push of the field clears them, and a restriction keeps
-  them for the fields that stay (digests only, so a newer edit made under the level is still judged against the write that may have
-  landed) and takes them away for a field that goes. A write Jira refused for good (a 400, a 404: nothing was written) is forgotten again
-  at once, so the same text typed in Jira later is Jira's own edit. A timeout, a 5xx and a 429 may have written it and stay.
+  before it), a read that shows something else says Jira moved on, an answered push of the field clears them, and a restriction keeps them, only to say that a text coming back is ours. A read
+  records a text as Jira's only when it differs from the record and is not one of these, so a person's own words are never taken for Jira's. A write Jira refused
+  for good (a 400, a 404: nothing was written) is forgotten again at once, but only the digest that very push added, so the same text typed in
+  Jira later is Jira's own edit and an earlier unanswered write is not forgotten with it. A timeout, a 5xx and a 429 may have written it and stay.
 - A remote field applies only when Jira has moved off what we saw. A read that shows Jira unchanged leaves a local edit that never
   got there (a 429, a status no transition reaches, an assignee Jira would not take) where it is, whatever Jira's `updated` says.
   When both sides changed the same field since `seen`, Jira wins, as on Kaneo.
@@ -1091,52 +1090,61 @@ the delivery's read, the read a push starts with, the check for issues moved out
   unverified against a real site (see Not checked against a live site).
 - A task already held whose issue gets a level stops syncing and has what Jira wrote into it taken out (`lib/issueRestricted.ts`).
   One rule holds for every task, imported ones too: a value goes when a read of Jira wrote it, and stays when a person or an agent
-  wrote it here (a local edit, a description Jira refused, the text of a task made here, a label put on here). The record of it is
-  `external.from_jira`, and it never holds a text. The title and the description have a digest of what the last read put there: a
-  field whose value still matches goes, one that differs was changed since and stays, and so does a field no read ever wrote. A title that
-  matches any title a read ever wrote goes too (`titles_ever`), and a description that matches any description a read ever wrote goes
-  too (`descriptions_ever`): a person who put an earlier text of Jira's back wrote nothing that Jira did not. The
-  labels are judged one by one: the record holds the digests of the labels that reads added (a label already on the task when a read
-  came, or one pushed from here, is the person's; a label is compared in Jira's spelling, so "needs review" put on here and the "needs-review"
-  Jira reads back are one label, the person's), and each of them is taken off the task while the person's stay. A person who typed
-  exactly what Jira had written cannot be told from the read, so that text goes too. A description a person edited stays whole, so
-  one edited by adding a word to Jira's can still hold most of Jira's text: that is the rule of this section, and is open to change.
-  The record also keeps, past the restriction, the digests of every title (`titles_ever`, the title as a session cuts it included) and
-  every description (`descriptions_ever`) a read wrote and of every label a read added (`labels_ever`): they find the copies a later
-  read of another value left behind, and the texts a person put back. Both values of every history row of the title and the
-  description are checked against them, whoever wrote the row, and a value that Jira ever had goes while the row stays (a row that
-  says a person changed the title keeps what the person wrote). A text that a person changed by one letter is the person's, as
-  before. The digests are bounded (200 a field, the title and its cut as a session makes it counted as two): a field that goes past
-  the bound is marked (`titles_over`, `descriptions_over`) and every text of it is taken for Jira's, whoever wrote it, which costs a
-  person's own text on that task and nothing else. A text a person types while the task is held is theirs and is not cleaned: the
-  cleaning looks at what the task held when the level came.
-  One rule is applied to a copy, another to the task's own fields. The task's own title, description and labels keep what a person
-  wrote. A copy (a session's names, a history row, a notification, a feed row) is taken out whenever it may hold what Jira said,
-  without asking whose text it looks like: the person's own text is safe on the task or in the row kept for it.
-  The title becomes `<key> (restricted in Jira)` when it goes, the description is cleared when it goes, and
-  `external.restricted` is set (nothing is read into the task and nothing is pushed from it, comments included, and a push that
-  was on its way when the level landed records nothing). The comments Jira brought in are deleted (a person's own comment, and one
-  of ours that Jira shows back, stay, until Jira shows back a text that is not ours: a comment of ours that was edited in Jira holds
-  Jira's text and is Jira's, so it goes). The labels digests of `external.seen` are digests too, so no label name of Jira's stays in
-  the record.
-  What a read replaced of a person's, and a restriction leaves: a read that replaces a title, a description or labels a person wrote
-  writes a second history row (`text_replaced_by_sync`) with the person's old text and nothing of Jira's, and the restriction leaves
-  those rows alone. The rows of the read itself (`updated` by the `system` actor) are deleted, whatever they held, and a row a
-  person or an agent wrote stays, without the old value when that was Jira's (the row after a read, or the first row of an imported
-  task) and without the labels the record names. The activity rows of Jira (`external_events` with source `jira`) lose the title
-  and the summary (a commit or a pull request that names the task is not Jira's and stays). Every notification about the task is replaced
-  whenever a read ever wrote the title, whatever it says: for everyone who could have been sent one (the owner, the assignee, whoever
-  follows the task and every member of the team the task is routed to, which is the source's team when the task has none). The short
-  name made from the title and the description is cleared with them, and a name that a model made for a title or a description the task
-  no longer holds when it came back is not stored (`setShortTitle`). A session of the task (linked to it, or working it) whose title is
-  a title that ever came from Jira, in any of the forms above, takes the placeholder as its title, and so does an earlier title of the
-  session that was one; a session named by a person keeps its name. Every session of the task loses its short title, which is made from the
-  title and is made again from the new one. A feed row scheduled before the level and written after it takes the placeholder
-  (`externalEvents.record` looks at the task when it runs). The search index follows the title. What stays:
-  the key and link, the status and its history, and the person's own comments.
-  The time of our last push of a field (`field_ts`) and the record of what Jira held (`seen`) go with each field that goes, so
-  that after the lift a read applies Jira's value as a first read, and an edit made then is judged against it and not against a
-  value that is no longer here. A field that stays keeps both.
+  wrote it here. The record of it is `external.from_jira`, and it never holds a text. The title and the description have a digest of
+  what the last read put there: a field whose value still matches goes, one that differs was changed since and stays, and so does a field no
+  read ever wrote. A title or a description that matches any a read ever wrote goes too (`titles_ever`, `descriptions_ever`): a person who
+  put an earlier text of Jira's back wrote nothing that Jira did not. The labels are judged one by one (the digests of the labels reads
+  added, `labels_ever` for the copies), in Jira's spelling. A person who typed exactly what Jira had written cannot be told from the read, so
+  that text goes too. The digests are bounded (200 a field): a field that goes past the bound is marked (`titles_over`,
+  `descriptions_over`) and every text of it is taken for Jira's, which costs a person's own text on that task and nothing else. A text a
+  person types while the task is restricted is theirs and is not cleaned.
+  A copy (a session's names, a history row, a notification, a feed row) is taken out whenever it may hold what Jira said, without
+  asking whose text it looks like: the person's own text is safe on the task or in the row kept for it. The title becomes
+  `<key> (restricted in Jira)`, the description is cleared, and `external.restricted` is set. The comments Jira brought in are deleted
+  (a person's own, and one of ours that Jira shows back, stay, until Jira shows back a text that is not ours). The activity rows of Jira
+  lose the title and the summary, every notification about the task is replaced, the short name and the sessions' names made from the title
+  go (a session a person named keeps its name), the search index follows the title. What stays: the key and link, the status and its
+  history, and the person's own comments.
+- **Nothing written under a level is ever sent, and the lift is an ordinary first read.** The restriction drops everything that waited:
+  `held_fields` (a task filed elsewhere too: the level wins), the push lease and its queue, the retry, `seen`, `field_ts`, `pushed_over` and `read_n`
+  (`sent` stays, see the write whose answer never came, below: it only says whose a text is, and never sends). A push that was in
+  flight may finish its request but records nothing on a restricted task and sends nothing more, and a retry scheduled before the level that
+  runs after its lift finds nothing to send. While the level is on, an edit schedules no push (`schedulePushTask`) and a comment is not asked
+  for. A person's edit is on the task and stays there, never sent, and no text of Jira's is. The read that lifts the level finds a task with no record, so it brings
+  Jira's value of every synced field (title, description, status, priority, assignee, labels), and sends nothing (a text we sent before the level
+  is Jira's value then too: `dropUnmoved` does not take it for an echo). A title, a description or
+  labels of a person's that this read replaces go to the history first (`keepReplaced`, a row `text_replaced_by_sync` with the old text and nothing of
+  Jira's, which the restriction leaves alone), and so does a status, priority or assignee a person changed here and the read replaced, and what
+  waited when the level came (`external.dropped`, the names of the fields, kept to the lift). A label change that did not go says so in its row
+  (a removal that was not sent) and names the label only when the lift's read shows it still on the issue. After that the task is as Jira
+  shows it. A label a person put on while the task was restricted, and a label taken off, are in that case no edit of Jira's: they are replaced like the rest.
+- A comment is decided when it is written. `tasks.schedulePushComment` asks for its push only if, in the transaction that wrote it, the
+  task is not restricted and is filed in the workspace of its source (`commentMayGo`), and a comment whose push finds the task restricted or
+  away is not sent then or later. Such a Jira comment carries the one mark `external: { provider, ours, not_sent }` (no id), written in the
+  transaction that wrote it or by `issuePush.markNotSent`, and the lift never clears it: the web comment stream and the phone's task screen
+  say "Not sent to Jira", and a restricted task says "Edits stay in Codecast" beside its title on both. A note codecast writes for itself is never
+  asked for and gets no mark. Every person's comment (web, phone, CLI, agents) is written by `insertTaskComment` and decided by `schedulePushComment`.
+  Linear, GitHub and Kaneo decide at the push as before.
+- A level is news only to a read newer than the lift (`lifted_at`) and not older than the newest read that showed the issue
+  without one (`external.clear_at`, Jira's own clock, moved by a read of the issue only, never by a deletion or a task marked gone, whose
+  time is our own clock): an older restricted read that lands late takes nothing out of a task that never was lifted. Equal times take
+  it out. A pull's answer that an issue left the project, and a push that found a level (`issuePush.levelFound`), are judged by the same
+  rule (`levelIsNews`). A push that finds a level that is no news takes nothing out, and its fields go again through the ordinary retry.
+  An issue that left the project and came back is open again as on Kaneo, but only when the read that marked it gone dropped it
+  (`external.gone_dropped`): a drop a person made before it left stays.
+- A push that finds the level before any read does (the issue has a level, the task does not know yet) takes the task out at once
+  and drops the fields it was sending, with the time Jira gives the issue's last change as `restricted_at`: a read fetched before it
+  is skipped, and the read that lifts the level is later than it.
+- The read that found the level keeps its time (`external.restricted_at`). A read fetched before it, or at the same time, is skipped while the
+  task is restricted, so a read that began before the level was set cannot put the content back. The read that lifts the level keeps its time too
+  (`external.lifted_at`), and a restricted read of the same time or before is skipped: it cannot take the lift back. A deletion of a restricted
+  issue leaves the task restricted. An issue that moved to another project and also got a level has its content taken out before the task is
+  marked gone, also when it was already marked.
+- A task is found by the workspace of the source, and, when none is there, by the source that linked it (`external.source_id`): a
+  task whose workspace changed since is still read, and taken out, and not imported a second time as a team task. A task of another
+  workspace or another source is never taken.
+- A page fetched before the level was set can import an issue that is not held. The next read that finds the level takes the task out:
+  a pull asks for the issues changed since the one before, and the issue changed when the level was set.
 - The cleaning of the copies is read in pages. The transaction of the restriction marks the task, redacts it and its sessions, and
   nothing else. The comments, the history, the activity rows and the notifications are cleaned in scheduled steps
   (`issuePush.sweepCopies`, the first one too), each safe to run again, which stop when the level has been lifted. A step reads at most
@@ -1144,66 +1152,12 @@ the delivery's read, the read a push starts with, the check for issues moved out
   Japanese description is three bytes a character, and a history row holds two of them), and a row may be 1 MiB, so a step ends having
   read at most 2 MiB and one page, far below the 16 MiB a Convex transaction may read. A page that ends inside the rows of one time and reads
   nothing newer is followed by one twice as long, so the rows of one time are not gone past (only a time held by more rows than a step
-  reads, or by more bytes than it may, is). A step that fails ends the chain, and nothing but a later read starts it again: the next
+  reads, or by more bytes than it may, is). The step past the comments of one time is taken only when a page deleted nothing: a page that deleted made room for the rest of the time. A step that fails ends the chain, and nothing but a later read starts it again: the next
   read of the issue that is still restricted begins the cleaning over from the comments (every step is safe to run again). The notification
   step goes through ten people at a time and carries the last person it did, not a place in the list: the list is made again at every step
   from the team's members and the task's followers, so a member who joined or left meanwhile does not move the rest. A person who left the team
   before their step is no longer in the list, and a notification of theirs that quoted the title stays. Until the last step has run, a row it
   has not reached still holds what it held.
-- What waited to be pushed is held for the lift. A push that was running or queued when the level landed is cancelled (its lease
-  is cleared) and its fields, with the ones edited while the task is restricted (a push of a restricted task sends nothing and
-  records the fields instead, `issuePush.holdForLift`), are kept in `external.held_fields`, the list a task filed outside its
-  issue's workspace keeps (S5), without a field that went (its value is no longer here to send) and without a title that is still
-  the placeholder or a description that is still gone (nothing of ours). The read that lifts the level takes none of them (a field
-  that waits is ours until it is sent) and sends each once, with the value the task holds then. The read does not take them for read
-  either, as a Jira field in the list is left out of `seen`: the push that carries one finds a Jira that moved on since, writes nothing
-  over it and lets the next read bring it in, as every push of Jira does. A text Jira said of a field in the list, or of a field our own push is sending, is on the record
-  of every text it had (`titles_ever`, `descriptions_ever`), so a person who types it back has still typed what Jira said. A label a person put on while the task is restricted
-  stays next to Jira's when the level is lifted, and is pushed then. A label that Jira held when the level was set (the record keeps
-  its digest while the label stays on the task) and does not hold when it is lifted was taken off there, and stays off. The comments
-  a person asked to push while the task was restricted are sent when it is lifted, one a second, the oldest first. A comment is sent
-  only if something asked for it: the push of a comment (`tasks.schedulePushComment`) that finds the task restricted marks the comment
-  (`external.comments_waiting`, 200 at most), the lift sends the marked ones, and the mark goes when the comment is sent. A mark still
-  there when a new level comes (the post failed, or the level was back before it went) stays for the next lift. A note codecast writes
-  for itself (an unblock, a hand-off) is never asked for and so never marked: it stays here, however long the task was restricted. A
-  comment deleted before the lift loses its mark.
-- An edit made while the task is restricted goes on the list in the transaction that wrote it (`schedulePushTask` in `lib/taskWrite.ts`,
-  which schedules no push for a restricted task), and a comment asked for in that state is marked in the transaction that wrote it
-  (`tasks.schedulePushComment`). So a lift that lands before any push has looked finds them, and a push that finds the lift after
-  the hold (`holdForLift` and `holdComment` ask again) sends them itself. A comment is marked only where the task syncs
-  (`taskMaySync`: a note written in another workspace stays there, and a mark made earlier outlives a move away). `issuePush.resume` sends
-  the marks of a task that is back and lifted, one a second, and nothing of a task that is still restricted. A Jira label a person took off
-  while the task is filed elsewhere or in flight is remembered through the restriction as a digest of the label, never its text, and the lift
-  takes it off in Jira.
-- A level is news only to a read newer than the lift (`lifted_at`) and not older than the newest read that showed the issue
-  without one (`external.clear_at`, Jira's own clock): an older restricted read that lands late takes nothing out of a task that never was
-  lifted. Equal times take it out, and a time our own push stamped is not a read, so it moves nothing. A pull's answer that an issue left the
-  project and a push that found a level are judged by the same rule (`levelIsNews`). An issue that left the project and came back is open
-  again, as on Kaneo. The strict step past comments of one time (the cleaning) is taken only when a page deleted nothing: a page that deleted
-  made room for the rest of the time.
-- A push that finds the level before any read does (the issue has a level, the task does not know yet) takes the task out at once
-  and holds the fields it was sending, with the time Jira gives the issue's last change as `restricted_at`: a read fetched before it
-  is skipped, and the read that lifts the level is later than it. A read that is only a comment's delivery is taken for a read of
-  the issue whole when it finds the task restricted and the level gone, so what it writes is written by a read that lifts the
-  level and a later level takes it out.
-- The read that found the level keeps its time (`external.restricted_at`). A read of the issue or of its comments that was fetched
-  before it, or at the same time, is skipped while the task is restricted, so a read that began before the level was set cannot
-  put the content back; a later restricted read moves the time forward. The read that lifts the level keeps its time too
-  (`external.lifted_at`), and a restricted read of the same time or before is skipped: it cannot take the lift back. A deletion of
-  a restricted issue leaves the task restricted. An issue that moved to another project and also got a level has its content taken
-  out before the task is marked gone, also when it was already marked: a gone task is not asked about again by a pull, so without
-  a delivery nothing reads it again, and it keeps whatever it held when it was last read.
-- A task is found by the workspace of the source, and, when none is there, by the source that linked it (`external.source_id`): a
-  task whose workspace changed since (its session was made private) is still read, and taken out, and not imported a second time
-  as a team task. A task of another workspace or another source is never taken. A private task is imported again, as a task of the
-  team, when its source is removed and added back (the new source is not the one that linked it) or when its issue moves to another
-  imported project (the other source's task of that workspace does not exist, the link names the old project).
-- A page fetched before the level was set can import an issue that is not held (the read that found the level was skipped, as it
-  held nothing). The next read that finds the level takes the task out: a pull asks for the issues changed since the one before, and
-  the issue changed when the level was set.
-- When the level is removed, the next read applies Jira's title, description, labels and comments over what went. A field that was
-  kept (a person's own) stays unless Jira moved off what we last saw of it, as for any read. An unassign made in Jira meanwhile is
-  applied, told by the account id on record and not by the name that went.
 - Not reached: a copy outside the database such as a backup or a push already delivered to a phone, and a row of the sync log that
   sits in a scope the task has since left. The sync log's own rows for the task take the restriction like any save (the merged row
   holds the placeholder once the outbox has written it, a few tens of milliseconds after the save), and the test that runs random

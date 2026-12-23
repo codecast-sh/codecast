@@ -1,7 +1,6 @@
 // A Jira task follows the task's workspace like every linked task (issue-sync.md S5): while it is filed elsewhere its edits wait in
 // `external.held_fields`, nothing reads them out earlier and nothing drops them, and one that is back sends each field once with
-// its newest value. Every send to Jira asks `taskMaySync` where it reads the task's content, and a task that is restricted keeps
-// its edits in the same list until the level is lifted.
+// its newest value. Every send to Jira asks `taskMaySync` where it reads the task's content.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
@@ -43,6 +42,9 @@ async function home() {
     await filed(`team:${h.a.team}`);
     await h.w.t.mutation(internal.issuePush.resume, { task_ids: [h.task._id] });
     await settle();
+    // The send the resume scheduled runs on a real timer and may not have started when `settle` returns (a loaded machine): wait for it to be done
+    // (the list empties when the send lands), which is what made a test of the send find no write once in twenty runs.
+    for (let i = 0; i < 80 && ((await h.row()).external.held_fields?.length ?? 0) > 0; i++) { await new Promise((r) => setTimeout(r, 25)); await settle(); }
   };
   return { ...h, j, out, away, back, filed };
 }
@@ -156,35 +158,32 @@ test("a hold asked for as the task comes back is a push instead, and a held fiel
   expect((await row()).external.held_fields).toBeUndefined();
 });
 
-test("a restricted task keeps its edits in the one list, sends none until the level is lifted, and then sends each once with its newest value", async () => {
+test("a restricted task sends nothing and keeps no list: its edits are never sent, and the lift brings Jira's text", async () => {
   const { w, a, task, row, j, out } = await home();
   tick();
   await w.apply(a.source, secret());
   await edit(w, a, task._id, "title", "Typed one");
   await push(w, task._id, ["title"]);
-  await edit(w, a, task._id, "title", "Typed two");
-  await push(w, task._id, ["title"]);
   await edit(w, a, task._id, "description", "Typed words");
   await push(w, task._id, ["description"]);
-  expect((await row()).external.held_fields).toEqual(["title", "description"]);
+  expect((await row()).external.held_fields).toBeUndefined();
   expect(out).toEqual([]);
   tick();
   await w.apply(a.source, open());
   await settle();
-  expect(written(out)).toHaveLength(1);
-  expect(j.f.summary).toBe("Typed two");
-  expect(JSON.stringify(j.f.description)).toContain("Typed words");
+  expect(out).toEqual([]);
+  expect([(await row()).title, (await row()).description]).toEqual([SECRET, "The details"]);
+  expect(j.f.summary).toBe(SECRET);
   expect((await row()).external.held_fields).toBeUndefined();
 });
 
-test("a restricted task that is also filed elsewhere sends nothing at the lift, and sends its held edits when it is back", async () => {
-  const { w, a, task, row, j, out, away, back } = await home();
+test("a restricted task that is also filed elsewhere sends nothing at the lift nor when it is back", async () => {
+  const { w, a, task, row, out, away, back } = await home();
   tick();
   await w.apply(a.source, secret());
   await edit(w, a, task._id, "title", "Typed while restricted");
   await push(w, task._id, ["title"]);
   await away();
-  // the move is a resume too: a restricted task is not sent before its level is lifted
   await w.t.mutation(internal.issuePush.resume, { task_ids: [task._id] });
   await settle();
   expect(out).toEqual([]);
@@ -192,11 +191,10 @@ test("a restricted task that is also filed elsewhere sends nothing at the lift, 
   await w.apply(a.source, open());
   await settle();
   expect(out).toEqual([]);
-  expect((await row()).external.held_fields).toEqual(["title"]);
-  await back();
-  expect(written(out)).toHaveLength(1);
-  expect(j.f.summary).toBe("Typed while restricted");
   expect((await row()).external.held_fields).toBeUndefined();
+  await back();
+  expect(out).toEqual([]);
+  expect((await row()).title).toBe(SECRET);
 });
 
 test("a title or description Jira said while the task held its own is still Jira's text when a person types it back, and goes with a level", async () => {
@@ -275,21 +273,20 @@ test("a new issue is created only from a task filed in the source's workspace", 
   expect(posted()).toHaveLength(1);
 });
 
-test("what a lift sends goes through the same check: a restricted task filed elsewhere sends neither fields nor comments at the lift", async () => {
-  const { w, a, task, row, out, away } = await home();
+test("a field held for a task filed elsewhere is dropped by a level, and the lift and the return send nothing", async () => {
+  const { w, a, task, row, out, away, back } = await home();
+  await away();
+  await edit(w, a, task._id, "title", "Typed away");
+  await push(w, task._id, ["title"]);
+  expect((await row()).external.held_fields).toEqual(["title"]);
   tick();
   await w.apply(a.source, secret());
-  const comment = await w.t.run(async (ctx: any) => await ctx.db.insert("task_comments", { task_id: task._id, author: "Ana", text: "Mine", comment_type: "note", created_at: Date.now() }));
-  await w.t.action(internal.issueSync.pushComment, { comment_id: comment });
-  expect((await row()).external.comments_waiting).toEqual([comment]);
-  await edit(w, a, task._id, "title", "Typed while restricted");
-  await push(w, task._id, ["title"]);
-  await away();
+  expect((await row()).external.held_fields).toBeUndefined();
   tick();
   await w.apply(a.source, open());
   await settle();
+  await back();
   expect(out).toEqual([]);
-  expect((await row()).external.held_fields).toEqual(["title"]);
 });
 
 test("every way out to a provider reads the task through a context that asks taskMaySync, and a new one is noticed", () => {

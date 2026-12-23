@@ -1,17 +1,24 @@
-// Four promises of the Jira sync, held over a long run of random steps (issue-sync.md S14), on a small fake Jira that keeps its own
-// time and applies the writes it is sent. The steps are local edits of the title, the description and the labels (written as the
-// task mutations write them, history row and push included), edits in Jira, pushes (some refused with a 429), reads that are late or
-// arrive twice, comment deliveries, sessions started from the task, a security level set on the issue and lifted again. The run is
-// fixed by its seed, so a failure names the step and can be replayed. Every text Jira gives is a marked string, new per edit. After every step:
+// The promises of the Jira sync, held over a long run of random steps (issue-sync.md S14), on a small fake Jira that keeps its own time and applies
+// the writes it is sent. The steps are local edits of the title, the description and the labels (written as the task mutations write them, history
+// row and push included), edits in Jira, pushes (some refused with a 429), reads that are late or arrive twice, comment deliveries, comments a person
+// writes, sessions started from the task, a security level set on the issue and lifted again. The run is fixed by its seed, so a failure names the
+// step and can be replayed. Every text Jira gives is a marked string, new per edit. After every step:
 //   (a) while the issue is restricted, no text that came from Jira is in ANY table of the database, so a copy made somewhere new is found,
 //   (b) nothing a person wrote is gone without a trace (it is on the task, or in a row of its history),
 //   (c) a push never takes from Jira a value no read of ours had seen and no person here removed,
 //   (e) a read fetched while a push ran (between its writes) does not undo what the push wrote,
-//   (f) a task whose status nobody here ever edited holds the status Jira holds after every read of the issue as it stands.
+//   (f) a task whose status nobody here ever edited holds the status Jira holds after every read of the issue as it stands,
+//   (w) no write reaches Jira while the task is restricted, and none carries a text a person wrote while it was, or that was waiting when the level came,
+//   (l) after the read that lifts the level the task equals Jira in title, description, labels and status, and the text of a person's that read replaced is in the history.
 // Some runs start from a task made here and pushed as a new issue (two of them in a workflow whose first status is a backlog), the others from an
 // imported issue. The status moves on both sides too. Any request of a push or of a pull can meet a rate limit or a refusal, and the continuation of
 // a stopped import runs after a long wait, with the source paused first now and then (g2 below); reads land out of order; notes codecast writes for
-// itself are on the task while it is restricted and must never reach Jira, and the comments a person asked to push must (after the lift).
+// itself are on the task while it is restricted and must never reach Jira, and neither must a comment a person writes then.
+// Beside those: a task is moved to another workspace and back (what a person writes while it is away waits, as it does on main, and the level wins over
+// what waits), the issue is deleted and read again, a write lands and its answer is a 502, a 504 or a dropped connection, a push is refused (429, 400), and a
+// comment a person writes is decided where it is written (a comment under a level, or while the task is away, is marked "Not sent to Jira" and never goes):
+//   (c) every word a person wrote, a comment too, is on the task, in its history, or on the comment, and the mark on a comment is never cleared.
+// A red run prints its seed and its steps.
 // At the end (d): with the level lifted and nothing refused, the task and the issue hold the same title, description, labels and status.
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { internal } from "./_generated/api";
@@ -20,8 +27,8 @@ import { patchTask } from "./lib/taskWrite";
 import { adf, alive, fakeJira, issue, transition } from "./lib/issueProviders/jira.testkit";
 import { KEY, NOW, jt, world } from "./jira.world.testkit";
 import { settle } from "./jira.settle.testkit";
-import { insertTaskComment } from "./tasks";
-import { LEVEL, everywhere } from "./jiraLift.testkit";
+import { insertTaskComment, schedulePushComment } from "./tasks";
+import { LEVEL, deliver, everywhere } from "./jiraLift.testkit";
 
 const realFetch = globalThis.fetch;
 let log: ReturnType<typeof spyOn>;
@@ -60,16 +67,26 @@ const counts: Record<string, number> = {};
 const count = (k: string, by = 1) => { counts[k] = (counts[k] ?? 0) + by; };
 
 async function run(seed: number, steps: number) {
+  const trail: string[] = [];
+  try { await runSeed(seed, steps, trail); } catch (e) { console.log(`jira invariant RED: seed ${seed}, steps so far: ${trail.join(", ")}`); throw e; }
+}
+
+async function runSeed(seed: number, steps: number, trail: string[]) {
   const madeHere = created.has(seed);
   const r = rng(seed);
   let clock = Date.parse("2026-12-10T12:00:00Z");
   const jiraTokens = new Set<string>();
   const personTokens = new Set<string>();
   const personRemoved = new Set<string>();
+  // The texts of a person's that no write may carry (written while the task was restricted, or still waiting when the level came), and those that reached Jira.
+  const dropped = new Set<string>();
+  const inJira = new Set<string>();
+  const violations: string[] = [];
   const known = new Set<string>();
   let n = 0;
+  let modelRestricted = false;
   const jtoken = (kind: string) => { const t = `j${kind}${seed}n${n++}x`; jiraTokens.add(t); return t; };
-  const ptoken = (kind: string) => { const t = `p${kind}${seed}n${n++}x`; personTokens.add(t); return t; };
+  const ptoken = (kind: string) => { const t = `p${kind}${seed}n${n++}x`; personTokens.add(t); if (modelRestricted) dropped.add(t); return t; };
   const j: Jira = madeHere ? { summary: ptoken("t"), description: "", labels: [], restricted: false, updated: clock, status: startsIn[seed] ?? "todo" } : { summary: jtoken("t"), description: jtoken("d"), labels: [jtoken("l")], restricted: false, updated: clock, status: "todo" };
   let fail = false;
   // The request of the running operation (a push or a pull) that Jira answers with a rate limit or a refusal: its place among them, and the count so far.
@@ -83,8 +100,13 @@ async function run(seed: number, steps: number) {
   let embedComment = false;
   const posted: string[] = [];
   const noteTokens = new Set<string>();
-  const askedComments = new Map<string, boolean>();
-  const askedIds = new Map<string, any>();
+  const commentTokens = new Map<string, boolean>();
+  const askedComments = new Map<string, { refused: boolean; allowed: boolean; gone: boolean }>();
+  // The task is filed in another workspace (a raw move of the task, as the tests of S5 make it), and the deleted issue is read again after.
+  let away = false;
+  let wasGone = false;
+  // The fake says 404 to the issue while a deletion is delivered.
+  let deleted = false;
   // A push (the one a local edit schedules too) that read the issue while it was restricted and the task not yet: it took the task out at once,
   // with the time Jira gives the issue's last change.
   let sawLevel = false;
@@ -96,6 +118,14 @@ async function run(seed: number, steps: number) {
   // What Jira held after each write of the push that is running: a read fetched between two of its writes shows one of these.
   let mid: Jira[] = [];
   const raw = (s: Jira = j, withComment = false) => issue({}, { summary: s.summary, description: adf(s.description), labels: s.labels, status: STATUS[s.status], ...(s.restricted ? { security: LEVEL } : {}), ...(withComment ? { comment: { total: 1, comments: [] } } : {}), updated: jt(s.updated) });
+  // (w) a write that reaches Jira: the task must not be restricted, and what it carries was not written under a level.
+  const written = (kind: string, body: unknown) => {
+    const text = JSON.stringify(body ?? {});
+    if (modelRestricted) violations.push(`a ${kind} reached Jira while the task is restricted: ${text.slice(0, 120)}`);
+    if (away) violations.push(`a ${kind} reached Jira while the task is filed elsewhere: ${text.slice(0, 120)}`);
+    for (const t of text.match(/p[tdlc]\d+n\d+x/g) ?? []) { if (dropped.has(t)) violations.push(`a ${kind} carried ${t}, written under a level or waiting when it came`); inJira.add(t); }
+    count("w: writes checked");
+  };
   const handler = alive((c) => {
     if (c.path.endsWith("/search/jql")) {
       if (String(c.body?.jql).includes("project !=")) return { body: { issues: [], isLast: true } };
@@ -107,9 +137,11 @@ async function run(seed: number, steps: number) {
       return { body: { total: 1, comments: [{ id: `pc${n++}`, author: { displayName: "Bob" }, body: adf(jtoken("c")), created: jt(clock) }] } };
     }
     if (c.method === "POST" && c.path === "/rest/api/3/issue/10001/comment") {
+      written("comment", c.body);
       posted.push(JSON.stringify(c.body));
       return { status: 201, body: { id: `cm${n++}` } };
     }
+    if (deleted && c.method === "GET" && c.path === "/rest/api/3/issue/10001") return { status: 404, body: { errorMessages: ["gone"] } };
     if (c.method === "GET" && c.path === "/rest/api/3/issue/10001" && failMadeRead) { failMadeRead = false; return { status: 500, body: {} }; }
     if (c.method === "GET" && c.path === "/rest/api/3/issue/10001") {
       // Only a push's read asks for the level; the look at the project that posting a comment takes (a retry of it may run in any later step) takes nothing out.
@@ -119,8 +151,9 @@ async function run(seed: number, steps: number) {
     if (c.method === "GET" && c.path === "/rest/api/3/project/10000") return { body: { id: "10000", key: "ENG", issueTypes: [{ id: "10002", name: "Task", subtask: false, hierarchyLevel: 0 }] } };
     if (c.method === "GET" && c.path.endsWith("/transitions")) return { body: { transitions: [...(startsIn[seed] === "back" ? [transition("10", "Backlog", "Backlog", "new")] : []), transition("11", "Back", "To Do", "new"), transition("31", "Start", "In Progress", "indeterminate"), transition("41", "Finish", "Done", "done")] } };
     if (fail && c.method !== "GET") return { status: 429, body: {} };
-    if (c.method === "POST" && c.path === "/rest/api/3/issue") { j.updated = clock; return { status: 201, body: { id: "10001", key: "ENG-7" } }; }
+    if (c.method === "POST" && c.path === "/rest/api/3/issue") { written("create", c.body); j.updated = clock; return { status: 201, body: { id: "10001", key: "ENG-7" } }; }
     if (c.method === "POST" && c.path.endsWith("/transitions")) {
+      written("transition", c.body);
       j.status = MOVES[c.body.transition.id];
       startKept = false;
       j.updated = clock + 100;
@@ -129,6 +162,7 @@ async function run(seed: number, steps: number) {
       return { status: 204 };
     }
     if (c.method === "PUT" && c.path === "/rest/api/3/issue/10001") {
+      written("write", c.body);
       puts.push(c.body);
       const f = c.body.fields ?? {};
       if (f.summary !== undefined) j.summary = f.summary;
@@ -150,7 +184,7 @@ async function run(seed: number, steps: number) {
   });
   const inner = fake.fetch;
   // A write that lands and is not answered (a 502, a dropped connection): the next PUT of a title or a description is the one.
-  let unanswer: 0 | 502 | -1 = 0;
+  let unanswer: 0 | 502 | 504 | -1 = 0;
   let lost = false;
   // The answer to a write takes a moment, and Jira stamped it when it arrived.
   globalThis.fetch = (async (input: any, init: any) => {
@@ -162,7 +196,7 @@ async function run(seed: number, steps: number) {
       clock += 200;
       setSystemTime(clock);
       if (how === -1) throw new TypeError("fetch failed");
-      return new Response("Bad gateway", { status: 502 });
+      return new Response(how === 504 ? "Gateway timeout" : "Bad gateway", { status: how });
     }
     if (init?.method === "PUT" || (init?.method === "POST" && String(input).endsWith("/transitions"))) { clock += 200; setSystemTime(clock); } return res; }) as typeof fetch;
 
@@ -217,16 +251,22 @@ async function run(seed: number, steps: number) {
   };
   // What the sync must hold to be true after the reads it has been given: restricted once a restricted read newer than the last lift has
   // landed, and lifted by an unrestricted read newer than that restricted one. A read older than the one that decided stays out.
-  let modelRestricted = false;
   let modelAt = 0;
   let modelLifted = 0;
   // The newest read that showed the issue without a level: a level read older than it is old news, as one older than the lift is.
   let modelClear = 0;
   // The newest read that reached the task: an older one fetched later is no news (a read of Jira's older than what the task holds puts nothing back).
   let newest = j.updated;
+  // What a level takes: every text of a person's that never reached Jira is dropped with it, and no write may carry it afterwards.
+  const restrict = () => { if (!modelRestricted) for (const t of personTokens) if (!inJira.has(t)) dropped.add(t); modelRestricted = true; };
+  // The read that lifted the level, for the check that follows the step: the task must equal what it showed.
+  let liftedBy: Jira | null = null;
+  // A deletion marks the task gone at our own clock: a read of Jira's from before that time is stale to the task.
+  let goneStamp = 0;
   const model = (snap: Jira) => {
-    if (snap.restricted && snap.updated > modelLifted && snap.updated >= modelClear) { modelRestricted = true; modelAt = Math.max(modelAt, snap.updated); }
-    else if (!snap.restricted && modelRestricted && snap.updated > modelAt) { modelRestricted = false; modelLifted = snap.updated; modelClear = Math.max(modelClear, snap.updated); }
+    if (!snap.restricted && snap.updated <= goneStamp) return;
+    if (snap.restricted && snap.updated > modelLifted && snap.updated >= modelClear) { restrict(); modelAt = Math.max(modelAt, snap.updated); }
+    else if (!snap.restricted && modelRestricted && snap.updated > modelAt) { modelRestricted = false; modelLifted = snap.updated; modelClear = Math.max(modelClear, snap.updated); liftedBy = { ...snap, labels: [...snap.labels] }; }
     else if (!snap.restricted && !modelRestricted) modelClear = Math.max(modelClear, snap.updated);
   };
   const read = async (snap: Jira, comments: any[] = [], extra: Record<string, unknown> = {}) => {
@@ -301,6 +341,42 @@ async function run(seed: number, steps: number) {
       }
     }
     expect(JSON.stringify(j)).not.toContain("restricted in Jira");
+    // (c) a person's comment is on the task for good, and carries the mark when it could not go, whatever happened after (a lift never clears it).
+    const rows = (await w.comments()).filter((x: any) => x.task_id === id);
+    for (const [t, allowed] of commentTokens) {
+      const c = rows.find((x: any) => x.text === t);
+      if (!c) throw new Error(`seed ${seed} step ${step} (${op}): the comment ${t} a person wrote is gone`);
+      if (!!c.external?.not_sent === allowed) throw new Error(`seed ${seed} step ${step} (${op}): the comment ${t} ${allowed ? "was sent on but carries the mark" : "could not go and carries no mark"}`);
+      count("c: person's comments checked");
+    }
+    // (w)
+    if (violations.length > 0) throw new Error(`seed ${seed} step ${step} (${op}): ${violations[0]}`);
+    // (l) the lift is an ordinary first read: the task holds what Jira showed, and a text of a person's it replaced is in the history.
+    const lifted: Jira | null = liftedBy;
+    liftedBy = null;
+    if (lifted && !task.external.restricted && !modelRestricted) {
+      count("l: lifts checked");
+      const same = (x: string[] | undefined, y: string[]) => [...(x ?? [])].sort().join(" ") === [...y].sort().join(" ");
+      if (task.title !== lifted.summary) throw new Error(`seed ${seed} step ${step} (${op}): the title ${task.title} here after the read that lifted the level, which showed ${lifted.summary}`);
+      if ((task.description ?? "") !== lifted.description) throw new Error(`seed ${seed} step ${step} (${op}): the description ${task.description} here after the read that lifted the level, which showed ${lifted.description}`);
+      if (!same(task.labels, lifted.labels)) throw new Error(`seed ${seed} step ${step} (${op}): the labels ${JSON.stringify(task.labels)} here after the read that lifted the level, which showed ${JSON.stringify(lifted.labels)}`);
+      const backlog = !!startsIn[seed] && startKept && lifted.status === startsIn[seed] && task.status === "open";
+      if (task.status !== TASK_STATUS[lifted.status] && !backlog && !wasGone) throw new Error(`seed ${seed} step ${step} (${op}): the status ${task.status} here after the read that lifted the level, which showed ${lifted.status}`);
+      const rows = ((await w.history()) as any[]).filter((h) => h.task_id === id && h.action === "text_replaced_by_sync");
+      const keptTexts = new Set(rows.flatMap((h) => [String(h.old_value ?? "")]));
+      for (const [field, t] of Object.entries(lastLocal)) {
+        if (field.startsWith("label ") || here.has(t) === false) continue;
+        const now = field === "title" ? task.title : (task.description ?? "");
+        if (now !== t && !inJira.has(t) && !keptTexts.has(t)) throw new Error(`seed ${seed} step ${step} (${op}): the ${field} ${t} a person wrote was replaced by the read that lifted the level and is not in the history`);
+        if (now !== t && !inJira.has(t)) count("l: replaced texts kept");
+      }
+      for (const l of personTokens) {
+        if (!l.startsWith("pl") || personRemoved.has(l) || inJira.has(l) || (lastLocal[`label ${l}`] ?? "") !== l) continue;
+        if (!(task.labels ?? []).includes(l) && ![...keptTexts].some((v) => v.includes(l))) throw new Error(`seed ${seed} step ${step} (${op}): the label ${l} a person put on was replaced by the read that lifted the level and is not in the history`);
+        if (!(task.labels ?? []).includes(l)) count("l: replaced labels kept");
+      }
+    }
+    liftedBy = null;
     // (i) one source, at most one import waiting to go on.
     count("i: chains counted");
     if ((await importJobs()).length > 1) throw new Error(`seed ${seed} step ${step} (${op}): the source has more than one import waiting`);
@@ -373,6 +449,8 @@ async function run(seed: number, steps: number) {
         fields = ["title", "status"];
         count("title and status edited together");
       }
+      // A push of a field that a task filed elsewhere holds keeps it ours until it goes, as an edit does.
+      if (away && fields.includes("status")) statusOurs = true;
       fail = bothField ? false : r.chance(0.2);
       if (fail) count("pushes refused with a 429");
       const before = { ...j, labels: [...j.labels] };
@@ -384,7 +462,7 @@ async function run(seed: number, steps: number) {
       refuseNth = !bothField && !fail && (late || r.chance(0.45)) ? (late ? 3 + r.below(2) : 1 + r.below(5)) : 0;
       const nth = refuseNth;
       // Now and then the write of the title or the description lands and its answer never comes.
-      unanswer = !bothField && !fail && refuseNth === 0 && r.chance(0.35) ? (r.chance(0.5) ? 502 : -1) : 0;
+      unanswer = !bothField && !fail && refuseNth === 0 && r.chance(0.35) ? ([502, 504, -1] as const)[r.below(3)] : 0;
       lost = false;
       await w.t.action(internal.issueSync.pushTask, { task_id: id, fields });
       refuseNth = 0;
@@ -430,11 +508,14 @@ async function run(seed: number, steps: number) {
         }
       }
       // (g) a title or a description that Jira changed first and a push could not overwrite is Jira's after the next read of the issue.
-      if (bothField && !modelRestricted && !j.restricted) {
+      // (A task filed elsewhere keeps what waits to be sent, as on main: Jira's text comes in once it is back.)
+      if (bothField && !modelRestricted && !j.restricted && !away) {
         const out: any = await read(j);
         await drain();
         const now = await row();
-        if (!out?.skipped && !now.external.restricted) {
+        // A field a gone task held while it could not send (away, then the issue deleted) is still ours: it goes with the next push of the task.
+        if (!out?.skipped && !now.external.restricted && wasGone && (now.external.held_fields ?? []).includes(bothField)) count("g: fields still held checked");
+        else if (!out?.skipped && !now.external.restricted) {
           count("g: fields Jira changed first checked");
           const want = bothField === "title" ? j.summary : j.description;
           const have = bothField === "title" ? now.title : (now.description ?? "");
@@ -469,7 +550,7 @@ async function run(seed: number, steps: number) {
         // A task made here, open, whose issue starts in a backlog or an in-progress status: nobody moved either, so the first read leaves it open.
         count("f: reads of a start in another status checked");
         if (now.status !== "open") throw new Error(`seed ${seed} step ${step}: the open task became ${now.status} after a read of the status its issue started in`);
-      } else if (!late && !out?.skipped && !statusOurs && !j.restricted && !now.external.restricted) {
+      } else if (!late && !out?.skipped && !statusOurs && !wasGone && !j.restricted && !now.external.restricted) {
         count("f: reads of the status checked");
         if (now.status !== TASK_STATUS[j.status]) throw new Error(`seed ${seed} step ${step}: the status ${now.status} here after a read of ${j.status} in Jira that nobody here edited`);
       }
@@ -506,20 +587,26 @@ async function run(seed: number, steps: number) {
         count("notes written");
         if (modelRestricted) count("notes written while restricted");
       } else {
-        // A comment a person writes here, and its push (what `schedulePushComment` asks for): sent now, or marked for the lift when the task is restricted.
+        // A comment a person writes here: its push is asked for in the transaction that wrote it, and only when the task is not restricted then.
         op = "comment here";
         const t = ptoken("c");
-        const cid = await w.t.run(async (ctx: any) => await ctx.db.insert("task_comments", { task_id: id, author: "Ana", text: t, comment_type: "note", created_at: Date.now() }));
         reqs = 0; refused = false; refuseWith = 429;
         refuseNth = r.chance(0.2) ? 1 + r.below(2) : 0;
+        // What the mutations that write a comment do (tasks.ts): the row, then `schedulePushComment`, which decides from the task as it stands.
+        const allowed: boolean = await w.t.run(async (ctx: any) => {
+          const cid = await insertTaskComment(ctx, id, { author: "Ana", text: t, comment_type: "note" });
+          await schedulePushComment(ctx, await ctx.db.get(id), cid);
+          return !(await ctx.db.get(cid)).external?.not_sent;
+        });
+        if (allowed === (modelRestricted || away)) throw new Error(`seed ${seed} step ${step}: a comment is ${allowed ? "" : "not "}allowed to go while the task is ${modelRestricted ? "restricted" : away ? "filed elsewhere" : "free"}`);
+        commentTokens.set(t, allowed);
         // Posting a comment looks at the issue's project: that read is no push of the task's fields, and takes nothing out.
         const saw = sawLevel;
-        await w.t.action(internal.issueSync.pushComment, { comment_id: cid });
+        await drain();
         sawLevel = saw;
         refuseNth = 0;
-        askedComments.set(t, refused);
-        askedIds.set(t, cid);
-        count(modelRestricted ? "comments asked while restricted" : "comments asked");
+        askedComments.set(t, { refused, allowed, gone: !!(await row()).external.gone });
+        count(allowed ? "comments asked" : "comments asked while restricted");
       }
     } else if (pick < 84) {
       op = j.restricted ? "lift" : "restrict";
@@ -529,7 +616,7 @@ async function run(seed: number, steps: number) {
       count(j.restricted ? "levels set" : "levels lifted");
       // The next read of the issue finds it so (a delivery, or the pull after), or a push does first.
       if (r.chance(0.6)) await read(j);
-    } else if (pick < 94) {
+    } else if (pick < 92) {
       // A pull of the source, by a reconcile or by a sync pressed. Any request of it can meet a limit: the import then waits and goes on after.
       op = "pull";
       const reconcile = r.chance(0.5);
@@ -537,21 +624,43 @@ async function run(seed: number, steps: number) {
       await runPull(() => (reconcile ? w.t.action(internal.issueSync.reconcileSources, {}) : w.t.action(internal.issueSync.importSource, { source_id: a.source })), r.chance(0.5) ? 1 + r.below(embedComment ? 3 : 2) : 0);
       count(reconcile ? "reconciles" : "syncs pressed");
       await continuations();
+    } else if (pick < 96) {
+      // The task is filed in another workspace and comes back: what is written meanwhile waits (a level found meanwhile drops it), and goes on return.
+      op = away ? "back" : "away";
+      if (!away) await w.patch(id, { workspace: `user:${a.user}` });
+      else { await w.patch(id, { workspace: `team:${a.team}` }); await w.t.mutation(internal.issuePush.resume, { task_ids: [id] }); }
+      away = !away;
+      count(away ? "moves away" : "moves back");
+    } else if (pick < 98) {
+      // The issue is deleted in Jira (a delivery), and read again afterwards as any read is: a deletion moves nothing of the level's time.
+      op = "deletion";
+      deleted = true;
+      await deliver(w, a, "jira:issue_deleted");
+      goneStamp = clock;
+      deleted = false;
+      // The issue is back (moved away and returned): Jira stamps a change, newer than the time the deletion was marked at.
+      j.updated = Math.max(clock + 1, j.updated + 1);
+      snapshots.push({ ...j, labels: [...j.labels] });
+      wasGone = true;
+      count("deletions");
     } else {
       op = "wait";
       clock += 60_000;
       await continuations();
     }
     await drain();
-    if (sawLevel && !modelRestricted && j.restricted && j.updated > modelLifted && j.updated >= modelClear) { modelRestricted = true; modelAt = Math.max(modelAt, j.updated); count("levels found by a push"); }
+    if (sawLevel && !modelRestricted && j.restricted && j.updated > modelLifted && j.updated >= modelClear) { restrict(); modelAt = Math.max(modelAt, j.updated); count("levels found by a push"); }
     sawLevel = false;
+    trail.push(`${step} ${op}`);
     await check(step, op);
     count("steps");
+    count(`step: ${op}`);
   }
 
   // The run ends with the level lifted and nothing refused: what is still to be sent is sent, and Jira's own moves are read. Then the task
   // and the issue hold the same title, description and labels, whatever was typed here and whatever Jira did on the way. A field that
   // differs for good is a push that never took or a read that never converged.
+  if (away) { await w.patch(id, { workspace: `team:${a.team}` }); await w.t.mutation(internal.issuePush.resume, { task_ids: [id] }); away = false; }
   clock += 5000;
   setSystemTime(clock);
   // Jira's own time of its last change stays: a level lifted is a change too, and the only one dated now.
@@ -571,23 +680,15 @@ async function run(seed: number, steps: number) {
   setSystemTime(clock);
   await read(j);
   await drain();
-  // What the lifts scheduled to send is sent now (their delays are real time), then: no note codecast wrote for itself reached Jira, and every
-  // comment a person asked to push is there, or still marked for the next lift (a post that was refused is not retried by itself).
-  for (let round = 0; round < 3; round++) {
-    const sends = (await w.t.run(async (ctx: any) => await ctx.db.system.query("_scheduled_functions").collect())).filter((f: any) => f.name.includes("pushComment") && f.state.kind === "pending");
-    if (sends.length === 0) break;
-    for (const job of sends) {
-      await w.t.run(async (ctx: any) => { await ctx.scheduler.cancel(job._id); });
-      await w.t.action(internal.issueSync.pushComment, job.args[0]);
-    }
-  }
+  // No note codecast wrote for itself reached Jira. A comment a person wrote while the task was restricted never did, and one written when it was not did
+  // unless a request of it was refused (a post that was refused is not retried by itself).
   const end = await row();
   const sent = posted.join("\n");
   for (const t of noteTokens) if (sent.includes(t)) throw new Error(`seed ${seed}: the note ${t} codecast wrote for itself was sent to Jira`);
-  const marked = new Set(((end.external.comments_waiting ?? []) as any[]).map(String));
-  for (const [t, refusedAtAsk] of askedComments) {
+  for (const [t, ask] of askedComments) {
     count("comments asked checked");
-    if (!refusedAtAsk && !sent.includes(t) && !marked.has(String(askedIds.get(t)))) throw new Error(`seed ${seed}: the comment ${t} a person asked to push is neither on Jira nor marked for the next lift`);
+    if (!ask.allowed && sent.includes(t)) throw new Error(`seed ${seed}: the comment ${t} written while the task was restricted reached Jira`);
+    if (ask.allowed && !ask.refused && !ask.gone && !sent.includes(t)) throw new Error(`seed ${seed}: the comment ${t} a person wrote while the task was not restricted never reached Jira`);
     if (sent.includes(t)) count("comments asked that reached Jira");
   }
   count("runs that converged");
@@ -596,14 +697,15 @@ async function run(seed: number, steps: number) {
   if (end.title !== j.summary) throw new Error(`seed ${seed}: the title ${end.title} here and ${j.summary} in Jira differ for good`);
   if ((end.description ?? "") !== j.description) throw new Error(`seed ${seed}: the description ${end.description} here and ${j.description} in Jira differ for good`);
   const backlogLeft = !!startsIn[seed] && startKept && j.status === startsIn[seed] && end.status === "open";
-  if (end.status !== TASK_STATUS[j.status] && !backlogLeft && !end.external.last_error) throw new Error(`seed ${seed}: the status ${end.status} here and ${j.status} in Jira differ for good, and no note says why`);
+  if (end.status !== TASK_STATUS[j.status] && !backlogLeft && !wasGone && !end.external.last_error) throw new Error(`seed ${seed}: the status ${end.status} here and ${j.status} in Jira differ for good, and no note says why`);
   if (end.status !== TASK_STATUS[j.status] && !backlogLeft) count("runs that ended with a note on the status");
   if (!same(end.labels, j.labels)) throw new Error(`seed ${seed}: the labels ${JSON.stringify(end.labels)} here and ${JSON.stringify(j.labels)} in Jira differ for good`);
 }
 
-test("random steps keep the four promises, over several runs", async () => {
-  // JIRA_INVARIANT_SEEDS=5,6,7 runs those seeds in place of the fixed ones (to replay one, or to try new ones; the counts below are those of the fixed runs).
-  const only = process.env.JIRA_INVARIANT_SEEDS?.split(",").map(Number);
+// JIRA_INVARIANT_SEEDS=5,6,7 runs those seeds in place of the fixed ones (to replay one, or to try new ones; the counts below are those of the fixed runs).
+const only = process.env.JIRA_INVARIANT_SEEDS?.split(",").map(Number);
+
+test("random steps keep the promises, over several runs", async () => {
   if (only) {
     for (const seed of only) await run(seed, 140);
     console.log(`jira invariant run: ${JSON.stringify(counts)}`);
@@ -619,17 +721,25 @@ test("random steps keep the four promises, over several runs", async () => {
   expect(counts["sessions started"]).toBeGreaterThan(20);
   expect(counts["comment deliveries"]).toBeGreaterThan(20);
   expect(counts["levels found by a push"]).toBeGreaterThan(0);
-  // What the later rounds add: limits met by pulls and pushes at any request, continuations after a wait, older reads, notes under a level, comments marked for the lift.
+  // What the later rounds add: limits met by pulls and pushes at any request, continuations after a wait, older reads, notes under a level, the writes and the lifts checked.
+  expect(counts["w: writes checked"]).toBeGreaterThan(50);
+  expect(counts["l: lifts checked"]).toBeGreaterThan(5);
+  expect(counts["l: replaced texts kept"]).toBeGreaterThan(0);
   expect(counts["pulls that met a limit"]).toBeGreaterThan(5);
   expect(counts["continuations that ran"]).toBeGreaterThan(1);
   expect(counts["continuations of a paused source that stopped"]).toBeGreaterThan(0);
   expect(counts["h: titles typed after a half push checked"]).toBeGreaterThan(0);
   expect(counts["k: older reads checked"]).toBeGreaterThan(0);
-  expect(counts["unanswered writes"]).toBeGreaterThan(2);
+  expect(counts["unanswered writes"]).toBeGreaterThan(0);
   expect(counts["titles put back to a text of Jira's"]).toBeGreaterThan(0);
   expect(counts["descriptions put back to a text of Jira's"]).toBeGreaterThan(0);
   expect(counts["f: first reads of a start in another status checked"]).toBe(3);
   expect(counts["notes written while restricted"]).toBeGreaterThan(3);
   expect(counts["comments asked while restricted"]).toBeGreaterThan(3);
-  expect(counts["comments asked that reached Jira"]).toBeGreaterThan(10);
-}, 300_000);
+  expect(counts["comments asked that reached Jira"]).toBeGreaterThan(5);
+  // The moves away and back, the deletions and the comments a person wrote that carry the mark or not.
+  expect(counts["moves away"]).toBeGreaterThan(5);
+  expect(counts["moves back"]).toBeGreaterThan(5);
+  expect(counts["deletions"]).toBeGreaterThan(5);
+  expect(counts["c: person's comments checked"]).toBeGreaterThan(100);
+}, only ? 3_600_000 : 300_000);

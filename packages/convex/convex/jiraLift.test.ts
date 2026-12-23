@@ -77,7 +77,7 @@ describe("labels are judged one by one", () => {
     expect(j.puts.length).toBe(1);
   });
 
-  test("a label a person kept next to Jira's is pushed after the lift and Jira's labels are not touched", async () => {
+  test("a label a person kept next to Jira's is replaced at the lift, kept in the history, and never pushed", async () => {
     const { w, a, task, row } = await held({ labels: ["hr"] });
     const j = jira({ summary: SECRET, labels: ["hr", "new-in-jira"] });
     await w.patch(task._id, { labels: ["hr", "mine"] });
@@ -87,9 +87,11 @@ describe("labels are judged one by one", () => {
     tick();
     await w.apply(a.source, open({ labels: ["hr", "new-in-jira"] }));
     await settle();
-    expect([...(await row()).labels].sort()).toEqual(["hr", "mine", "new-in-jira"]);
-    expect(j.puts.at(-1)).toEqual({ fields: {}, update: { labels: [{ add: "mine" }] } });
-    expect([...j.f.labels].sort()).toEqual(["hr", "mine", "new-in-jira"]);
+    expect([...(await row()).labels].sort()).toEqual(["hr", "new-in-jira"]);
+    expect(j.puts).toEqual([]);
+    expect([...j.f.labels].sort()).toEqual(["hr", "new-in-jira"]);
+    const rows = (await w.history()).filter((h: any) => h.action === "text_replaced_by_sync" && h.field === "labels");
+    expect(rows.map((h: any) => h.old_value)).toEqual(["mine"]);
   });
 });
 

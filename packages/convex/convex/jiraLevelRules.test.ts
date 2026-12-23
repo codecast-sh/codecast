@@ -7,7 +7,7 @@ import { KEY, NOW, jt, world } from "./jira.world.testkit";
 import { readAfter } from "./lib/issueMapping";
 import { finishPull } from "./lib/issueImport";
 import { holding, settle } from "./jira.settle.testkit";
-import { sweepRestricted } from "./lib/issueRestricted";
+import { levelIsNews, sweepRestricted } from "./lib/issueRestricted";
 import { SECRET, deliver, edit, everywhere, held, jira, open, push, secret, tick } from "./jiraLift.testkit";
 
 const realFetch = globalThis.fetch;
@@ -156,15 +156,6 @@ test("a description Jira shows while ours is held is a text Jira said, so a leve
   expect(await everywhere(w)).not.toContain("Hidden D");
 });
 
-test("a restricted task with no description of its own holds no description for the lift to send", async () => {
-  const { w, a, task, row } = await held();
-  tick();
-  await w.apply(a.source, secret());
-  expect((await row()).external.restricted).toBe(true);
-  await w.t.mutation(internal.issuePush.holdForLift, { task_id: task._id, fields: ["description", "labels"], restricted_at: Date.now() });
-  expect((await row()).external.held_fields).toEqual(["labels"]);
-});
-
 test("a write is not recorded as sent on a restricted task", async () => {
   const { w, a, task, row } = await held();
   tick();
@@ -255,8 +246,26 @@ test("a push that found a level older than the newest unrestricted read takes th
   const older = Date.now() + 1000;
   tick();
   await w.apply(a.source, open({ summary: "New title" }));
-  await w.t.mutation(internal.issuePush.holdForLift, { task_id: task._id, fields: ["title"], restricted_at: older });
+  expect(await w.t.mutation(internal.issuePush.levelFound, { task_id: task._id, restricted_at: older })).toBe(false);
   expect((await row()).external.restricted).toBeUndefined();
-  expect((await row()).external.held_fields).toBeUndefined();
   expect((await row()).title).toBe("New title");
+});
+
+test("a push that found a level newer than every read takes the task out and drops what it was sending", async () => {
+  const { w, a, task, row } = await held();
+  await w.patch(task._id, { external: { ...(await row()).external, push_queued: ["title"], held_fields: ["description"] } });
+  tick();
+  expect(await w.t.mutation(internal.issuePush.levelFound, { task_id: task._id, restricted_at: Date.now() })).toBe(true);
+  const ext = (await row()).external;
+  expect([ext.restricted, ext.push_queued, ext.held_fields]).toEqual([true, undefined, undefined]);
+  expect((await row()).title).not.toBe(SECRET);
+});
+
+test("a level read at the very time of the lift is old news, and one a moment later is news", () => {
+  const ext = { lifted_at: 500, clear_at: 400 };
+  expect(levelIsNews(ext, 500)).toBe(false);
+  expect(levelIsNews(ext, 501)).toBe(true);
+  // the newest unrestricted read decides the same way when it is the later one: a tie takes the task out
+  expect(levelIsNews({ lifted_at: 100, clear_at: 700 }, 699)).toBe(false);
+  expect(levelIsNews({ lifted_at: 100, clear_at: 700 }, 700)).toBe(true);
 });

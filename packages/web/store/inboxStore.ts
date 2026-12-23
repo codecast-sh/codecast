@@ -1426,10 +1426,14 @@ export type TaskExternal = {
   assignee_label?: string;
   state_name?: string;
   last_error?: string;
+  /** A Jira security level hides the issue: edits stay in Codecast (S14). */
+  restricted?: boolean;
 };
 
-/** S1.2: a comment pulled from, or pushed to, the provider. */
-export type TaskCommentExternal = { provider: IssueProvider; id: string; url?: string; author?: string };
+/** S1.2: a comment pulled from, or pushed to, the provider. `not_sent` marks
+ *  a comment written under a security level, or while the task was filed
+ *  elsewhere: it has no provider id and never goes. */
+export type TaskCommentExternal = { provider: IssueProvider; id?: string; url?: string; author?: string; not_sent?: boolean };
 
 /** Every kind with an "anyone with the link" switch besides conversations. */
 export type PublicShareKind = Exclude<SharedObjectKind, "message">;

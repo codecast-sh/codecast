@@ -242,7 +242,7 @@ describe("what a restriction takes out of a task: what a read of Jira wrote, and
     expect(rows.map((h) => [h.actor_type, h.field, h.old_value, h.new_value])).toEqual([["user", "title", "", "My own title"], ["agent", "labels", "", "mine"]]);
   });
 
-  test("when the level is lifted a kept local text stays while Jira holds what we last saw, and gives way when Jira moved", async () => {
+  test("the lift is an ordinary first read: Jira's text takes the place of a kept local text whether Jira moved or not, and the local text is in the history", async () => {
     const mk = async () => {
       const h = await held();
       await h.w.patch(h.task._id, { description: TYPED });
@@ -250,12 +250,12 @@ describe("what a restriction takes out of a task: what a read of Jira wrote, and
       setSystemTime(Date.now() + 60_000);
       return h;
     };
-    const same = await mk();
-    await same.w.apply(same.a.source, issue({}, { summary: SECRET, description: adf("The details"), labels: ["hr"], updated: jt(Date.now()) }));
-    expect((await same.row()).description).toBe(TYPED);
-    const moved = await mk();
-    await moved.w.apply(moved.a.source, issue({}, { summary: SECRET, description: adf("Jira changed it"), labels: ["hr"], updated: jt(Date.now()) }));
-    expect((await moved.row()).description).toBe("Jira changed it");
+    for (const [said, now] of [["The details", "The details"], ["Jira changed it", "Jira changed it"]]) {
+      const h = await mk();
+      await h.w.apply(h.a.source, issue({}, { summary: SECRET, description: adf(said), labels: ["hr"], updated: jt(Date.now()) }));
+      expect((await h.row()).description).toBe(now);
+      expect((await h.w.history()).filter((x: any) => x.action === "text_replaced_by_sync").map((x: any) => [x.field, x.old_value])).toEqual([["description", TYPED]]);
+    }
   });
 
   test("an activity row of a commit or a pull request that names the task is left alone, one of Jira's is not", async () => {
@@ -424,27 +424,24 @@ describe("a push or a comment that was on its way when the level landed", () => 
       if (once && init?.method === "PUT") { once = false; await w.apply(a.source, secret({ updated: jt(Date.now() + 5000) })); }
       return out;
     }) as typeof fetch;
-    const was = (await row()).external.seen?.title;
     await w.patch(task._id, { title: "New title" });
     await w.t.action(internal.issueSync.pushTask, { task_id: task._id, fields: ["title"] });
     const now = await row();
     // The title was the person's edit, so it stays. The push that was on its way records nothing on a task that is restricted.
     expect(now.title).toBe("New title");
     expect(now.external.restricted).toBe(true);
-    expect(now.external.seen?.title).toBe(was);
+    expect(now.external.seen).toBeUndefined();
     expect(now.external.field_ts?.title).toBeUndefined();
     puts.length = 0;
     setSystemTime(Date.now() + 60_000);
     summary = "Set in Jira";
     await w.apply(a.source, issue({}, { summary, description: adf("The details"), labels: ["hr"], updated: jt(Date.now()) }));
-    // The edit that waited is ours until it is sent (S5): the lifting read leaves it, and the push it brings finds Jira's newer title and writes nothing over it.
-    expect((await row()).title).toBe("New title");
+    // The lift is an ordinary first read: Jira's title comes in, the person's goes to the history, and nothing is sent.
+    expect((await row()).title).toBe("Set in Jira");
     await settle();
     expect(puts).toEqual([]);
     expect((await row()).external.held_fields).toBeUndefined();
-    setSystemTime(Date.now() + 60_000);
-    await w.apply(a.source, issue({}, { summary, description: adf("The details"), labels: ["hr"], updated: jt(Date.now()) }));
-    expect((await row()).title).toBe("Set in Jira");
+    expect((await w.history()).filter((h: any) => h.action === "text_replaced_by_sync").map((h: any) => [h.field, h.old_value])).toEqual([["title", "New title"]]);
   });
 
   test("the push's own read asks for the level and the padlock, and a restricted answer sends nothing", async () => {

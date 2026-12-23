@@ -93,7 +93,7 @@ function windowed(issues: any[], limited: () => boolean, wait: string, me: () =>
 }
 const importJobs = async (w: any) => (await w.scheduled()).filter((x: any) => x.name.includes("importSource"));
 
-test("a push that crosses the level between its first look and its lease keeps its fields for the lift", async () => {
+test("a push that crosses the level between its first look and its lease takes no lease and keeps nothing for the lift", async () => {
   const { w, a, task, row } = await held();
   tick();
   const j = jira({ summary: SECRET, description: adf("The details"), labels: ["hr"] });
@@ -105,6 +105,8 @@ test("a push that crosses the level between its first look and its lease keeps i
     await w.apply(a.source, secret());
     await pushInOrder(ctx, { task_id: task._id, fields: ["description"] }, (async () => ({})) as any);
   }).catch(async (e: any) => { throw e; });
-  expect((await row()).external.held_fields).toEqual(["description"]);
-  void j; void LEVEL;
+  const ext = (await row()).external;
+  expect([ext.held_fields, ext.push_lease, ext.push_queued]).toEqual([undefined, undefined, undefined]);
+  expect(j.puts).toEqual([]);
+  void LEVEL;
 });

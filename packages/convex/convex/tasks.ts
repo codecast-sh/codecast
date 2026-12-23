@@ -4,7 +4,7 @@ import { paginationOptsValidator } from "convex/server";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./functions";
 import { verifyApiToken } from "./apiTokens";
 import { patchTask } from "./lib/taskWrite";
-import { markCommentWaiting } from "./lib/issueRestricted";
+import { commentMayGo } from "./lib/issueRestricted";
 import { releaseEndedRun, type RunEnd } from "./lib/runHold";
 import { projectFromPlan, sessionDefaultProject } from "./lib/planFiling";
 import { resolveActor, roleOfConversation } from "./lib/actor";
@@ -1104,11 +1104,11 @@ async function rollUpParentStart(ctx: any, task: any, newStatus: string | undefi
 // push, which is what keeps provider and codecast from echoing at each other
 // (S4.1).
 
-async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">) {
+export async function schedulePushComment(ctx: any, task: any, commentId: Id<"task_comments">) {
+  // A Jira comment is decided where it is written: under a level, or in a workspace that is not the issue's, it is never sent (issue-sync.md S14).
   if (!task?.external) return;
-  // A comment a person asked to push under a security level is marked in the transaction that wrote it, so a lift that lands before its push has
-  // looked still finds it (issue-sync.md S14). The push goes on as ever: it finds the mark, or the lift.
-  if (task.external.restricted) await markCommentWaiting(ctx, task, commentId);
+  // It stays here for good, and the comment says so on itself.
+  if (!(await commentMayGo(ctx, task))) return void (task.external.provider === "jira" && (await ctx.db.patch(commentId, { external: { provider: "jira", ours: true, not_sent: true } })));
   await ctx.scheduler.runAfter(0, internal.issueSync.pushComment, { comment_id: commentId });
 }
 

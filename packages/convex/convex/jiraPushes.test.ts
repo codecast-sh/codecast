@@ -91,7 +91,7 @@ describe("a push stamps only what it sent", () => {
 });
 
 describe("a push that finds the level before any read", () => {
-  test("takes the task out at once, holds what it was sending, and sends it after the lift", async () => {
+  test("takes the task out at once, drops what it was sending, and sends nothing after the lift", async () => {
     const { w, a, task, row } = await held();
     const j = jira({ summary: SECRET, description: adf("The details"), labels: ["hr"], security: LEVEL });
     tick();
@@ -100,7 +100,7 @@ describe("a push that finds the level before any read", () => {
     expect(await push(w, task._id, ["description"])).toEqual({ skipped: "restricted" });
     const hidden = await row();
     expect(hidden.external.restricted).toBe(true);
-    expect(hidden.external.held_fields).toEqual(["description"]);
+    expect([hidden.external.held_fields, hidden.external.push_queued, hidden.external.push_lease]).toEqual([undefined, undefined, undefined]);
     expect(hidden.title).toBe(PLACEHOLDER);
     expect(hidden.description).toBe("Typed here");
     // A read fetched before the level (or at its time) is older news than the push found.
@@ -110,7 +110,8 @@ describe("a push that finds the level before any read", () => {
     j.f.updated = jt(Date.now());
     await deliver(w, a);
     await settle();
-    expect(JSON.stringify(j.f.description)).toContain("Typed here");
+    expect(j.puts).toEqual([]);
+    expect((await row()).description).toBe("The details");
     expect((await row()).external.held_fields).toBeUndefined();
   });
 
@@ -150,7 +151,7 @@ describe("labels and comments across a level", () => {
     expect((await row()).labels).toEqual(["hr"]);
   });
 
-  test("a label put on while the task was restricted, that Jira never held, goes to Jira after the lift", async () => {
+  test("a label put on while the task was restricted is not sent: the lift brings Jira's labels and the person's is in the history", async () => {
     const { w, a, task, row } = await held({ labels: ["hr"] });
     const j = jira({ summary: SECRET, description: adf("The details"), labels: ["hr"] });
     tick();
@@ -163,27 +164,21 @@ describe("labels and comments across a level", () => {
     j.f.updated = jt(Date.now());
     await deliver(w, a);
     await settle();
-    expect(j.f.labels.sort()).toEqual(["hr", "new-here"]);
-    expect((await row()).labels?.sort()).toEqual(["hr", "new-here"]);
+    expect(j.puts).toEqual([]);
+    expect(j.f.labels).toEqual(["hr"]);
+    expect((await row()).labels).toEqual(["hr"]);
+    expect((await w.history()).filter((h: any) => h.action === "text_replaced_by_sync" && h.field === "labels").map((h: any) => h.old_value)).toEqual(["new-here"]);
   });
 
-  test("the comments a person asked to push while the task was restricted are sent when it is lifted, and no others", async () => {
+  test("a comment a person wrote while the task was restricted is never sent, by its push or by the lift", async () => {
     const { w, a, task } = await held();
     tick();
     await w.apply(a.source, secret());
-    const [mine, sent] = await w.t.run(async (ctx: any) => [
-      await ctx.db.insert("task_comments", { task_id: task._id, author: "Ana", text: "written while restricted", comment_type: "note", created_at: Date.now() + 10 }),
-      await ctx.db.insert("task_comments", { task_id: task._id, author: "Ana", text: "already sent", comment_type: "note", created_at: Date.now() + 20, external: { provider: "jira", id: "c9", ours: true } }),
-    ]);
-    // The push of a comment the person wrote finds the level and marks it for the lift. A note nobody asked to push is never marked.
-    const [, quiet] = await w.t.run(async (ctx: any) => [0, await ctx.db.insert("task_comments", { task_id: task._id, author: "codecast", text: "an internal note", comment_type: "note", created_at: Date.now() + 30 })]);
+    const mine = await w.t.run(async (ctx: any) => await ctx.db.insert("task_comments", { task_id: task._id, author: "Ana", text: "written while restricted", comment_type: "note", created_at: Date.now() + 10 }));
     expect(await w.t.action(internal.issueSync.pushComment, { comment_id: mine })).toEqual({ skipped: "no_external" });
     tick();
     await holding(async () => { await w.apply(a.source, open()); });
-    const jobs = (await w.scheduled()).filter((x) => x.name.includes("pushComment"));
-    expect(jobs.map((x) => x.args[0].comment_id)).not.toContain(quiet);
-    expect(jobs.map((x) => x.args[0].comment_id)).toEqual([mine]);
-    expect(jobs.map((x) => x.args[0].comment_id)).not.toContain(sent);
+    expect((await w.scheduled()).filter((x) => x.name.includes("pushComment"))).toEqual([]);
   });
 });
 
