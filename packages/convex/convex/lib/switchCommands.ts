@@ -74,6 +74,9 @@ export async function insertSwitchCommands(
   // primary is online: they cannot switch until it is back, and saving the
   // account on them would not help, so they are not unswitchable.
   waitingOnPrimaryDevices: string[];
+  // The machines this plan acted on: sent the switch, or owning a session it
+  // continued. A machine it skipped is not among them.
+  deviceIds: string[];
   commandIds: Id<"daemon_commands">[];
   sentIds: Id<"conversations">[];
   restartIds: Map<Id<"conversations">, Id<"daemon_commands">>;
@@ -182,6 +185,7 @@ export async function insertSwitchCommands(
   let unswitchable = 0;
   const unswitchableDevices: string[] = [];
   const waitingOnPrimaryDevices: string[] = [];
+  const deviceIds: string[] = [];
   for (const [deviceId, convs] of groups) {
     const device = deviceFor(deviceId);
     // A host on a fleet store of its own (line-pool copies) switches under
@@ -214,6 +218,7 @@ export async function insertSwitchCommands(
       }
     }
     routed += convs.length;
+    deviceIds.push(deviceId);
     // A switch restarts every targeted blocked session because its process is
     // bound to the credential it read at launch. That holds on the fleet store
     // too: a running Claude Code does not pick up a rewritten store, so a
@@ -294,7 +299,7 @@ export async function insertSwitchCommands(
       );
     }
   }
-  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, commandIds, sentIds, restartIds };
+  return { devices: commandIds.length, routed, restarted, messaged, unswitchable, unswitchableDevices, waitingOnPrimaryDevices, deviceIds, commandIds, sentIds, restartIds };
 }
 
 // The machines that own parked sessions but are offline, by label. With no

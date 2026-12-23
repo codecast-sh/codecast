@@ -69,7 +69,7 @@ import {
   BLOCKED_FLAG_CLEAR,
 } from "./ccAccountsShared";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
-import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
+import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork, MANUAL_TARGET_HOLD_MS } from "./ccSwitchAhead";
 import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
@@ -531,23 +531,22 @@ export const requestAccountSwitch = mutation({
     }
 
     if (res.devices > 0 || res.messaged > 0) {
-      const targeted: Doc<"devices">[] = [];
-      for (const id of res.commandIds) {
-        const row = await ctx.db.get(id);
-        const device = row
-          ? onlineById.get(row.target_device_id) ?? (primary?.device_id === row.target_device_id ? primary : undefined)
-          : undefined;
-        if (device) targeted.push(device);
-      }
-      if (primary) targeted.push(primary);
       const email = args.email ?? targetAccountEmail(primary?.cc_accounts, { profile: args.profile, email: args.email });
-      await stampManualRecovery(
-        ctx,
-        targeted,
-        blocked,
-        now,
-        (args.profile || args.email) ? { profile: args.profile, email } : undefined,
-      );
+      const switchTo = (args.profile || args.email) ? { profile: args.profile, email } : undefined;
+      const acted = new Set(res.deviceIds);
+      // A whole-fleet switch to the account the primary already runs on sends
+      // it nothing to do, and still says where the person wants the fleet.
+      if (primary && !selected && email && fleetAccount(primary.cc_accounts, now).email === email) acted.add(primary.device_id);
+      // Each machine decides from its own row (recoveryFleet), so each one that
+      // was acted on holds the target. A machine sent no switch never arrives on
+      // that account, and waiting for it to would stop its recovery
+      // (awaitsManualTarget), so it records none: one press can send the
+      // primary to one account and another machine to a second.
+      for (const id of acted) {
+        const device = onlineById.get(id);
+        if (device) await recordManualRecovery(ctx, device, blocked, now, switchTo);
+      }
+      if (primary && !acted.has(primary.device_id)) await coolDownRecovery(ctx, primary, blocked, now);
     }
 
     return {
@@ -617,6 +616,13 @@ async function spentTargetRefusal(
   );
 }
 
+/** The attempts a continue of these sessions counts as, one per provider. */
+function continueKeys(blocked: Doc<"conversations">[]): Set<string> {
+  return new Set(blocked
+    .filter((c) => c.pending_api_error_kind === "limit")
+    .map((c) => c.agent_type === "codex" ? AUTO_SWITCH_CODEX_CONTINUE_KEY : AUTO_SWITCH_CONTINUE_KEY));
+}
+
 // A recovery a person started: recorded as "manual" (so the loop's cooldown
 // and attempt memory see it) with the decision it amounts to, so the park card
 // can follow it the same way it follows the loop's own.
@@ -628,9 +634,6 @@ async function recordManualRecovery(
   switchTo?: { profile?: string; email?: string },
 ): Promise<void> {
   const state = device.cc_auto_switch_state ?? {};
-  const keys = new Set(blocked
-    .filter((c) => c.pending_api_error_kind === "limit")
-    .map((c) => c.agent_type === "codex" ? AUTO_SWITCH_CODEX_CONTINUE_KEY : AUTO_SWITCH_CONTINUE_KEY));
   const profiles = device.cc_accounts?.profiles ?? [];
   const switching = !!(switchTo?.profile || switchTo?.email);
   const targetEmail = switching
@@ -649,28 +652,32 @@ async function recordManualRecovery(
         ? recoveryDecision(device, switching ? "switch" : "continue", blocked.length, now, target ?? { email: targetEmail })
         : undefined,
       exhausted_at: undefined,
-      attempts: appendAttempts(state.attempts, keys, now),
+      attempts: appendAttempts(state.attempts, continueKeys(blocked), now),
     },
   });
 }
 
-// The laptop that sent the switch is not the only machine the loop reads.
-// Each cloud host decides from its own row (recoveryFleet), so a hold written
-// only on the laptop leaves those hosts free to hop the moment their next
-// check runs.
-async function stampManualRecovery(
+// A person moved sessions on other machines. The primary's loop recovers those
+// machines' parks too, so it waits out its cooldown and remembers the attempt,
+// and an account it was recommending has had its answer. What the person last
+// told this machine itself to do still stands.
+async function coolDownRecovery(
   ctx: { db: any },
-  devices: Doc<"devices">[],
+  device: Doc<"devices">,
   blocked: Doc<"conversations">[],
   now: number,
-  switchTo?: { profile?: string; email?: string },
 ): Promise<void> {
-  const seen = new Set<string>();
-  for (const device of devices) {
-    if (seen.has(device.device_id)) continue;
-    seen.add(device.device_id);
-    await recordManualRecovery(ctx, device, blocked, now, switchTo);
-  }
+  const state = device.cc_auto_switch_state ?? {};
+  const stands = state.last_action === "manual" && state.last_action_at != null &&
+    now - state.last_action_at < (state.last_decision?.kind === "switch" ? MANUAL_TARGET_HOLD_MS : AUTO_SWITCH_COOLDOWN_MS);
+  await ctx.db.patch(device._id, {
+    cc_auto_switch_state: {
+      ...state,
+      ...(stands ? {} : { last_action_at: now, last_action: undefined, last_decision: undefined }),
+      exhausted_at: undefined,
+      attempts: appendAttempts(state.attempts, continueKeys(blocked), now),
+    },
+  });
 }
 
 const SWITCH_CONTINUE_POLL_MS = 3_000;
@@ -2669,6 +2676,10 @@ export const listAccountProfiles = query({
           launch_profile: d.cc_accounts?.launch_profile,
           fleet_store: d.cc_accounts?.fleet_store,
           waiting_for_restart: d.cc_accounts?.waiting_for_restart,
+          // When the machine last said so. A dead machine writes nothing to run
+          // this query again, so the client ages the queue by its own clock.
+          // Sent only beside a queue, so an idle machine's beat changes nothing.
+          waiting_seen_at: d.cc_accounts?.waiting_for_restart?.length ? d.last_seen : undefined,
           login_flow: d.cc_login_flow,
           session_tokens: true,
           mint_flow: d.cc_mint_flow,
