@@ -341,10 +341,22 @@ async function chromePage(cdpPort, url) {
     },
     /** The page as Chrome's own port sees it: frame and pointer included. */
     storeShot: (name) => storeShot(cdp, sessionId, name),
-    /** Top-left pixel of a capture that skips the bridge. */
+    /**
+     * Top-left pixel of a capture that skips the bridge. The bridge keeps a
+     * background tab drawing while it is captured; this path gets none of
+     * that, and in a headed Chrome its first capture can stall where the next
+     * answers in about a second. So: a short first try, then one more. If both
+     * stall, the reason takes the pixel's place, and the check that compares
+     * it fails while the run goes on.
+     */
     async topLeftPixel() {
-      const shot = await cdp.send("Page.captureScreenshot", { format: "png" }, sessionId);
-      return pngTopLeftPixel(Buffer.from(shot.data, "base64"));
+      const capture = (ms) => cdp.send("Page.captureScreenshot", { format: "png" }, sessionId, ms);
+      try {
+        const shot = await capture(3_000).catch(() => capture(10_000));
+        return pngTopLeftPixel(Buffer.from(shot.data, "base64"));
+      } catch (err) {
+        return [err.message];
+      }
     },
     close: () => cdp.ws.close(),
   };
