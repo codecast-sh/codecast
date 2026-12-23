@@ -4,6 +4,7 @@
 // background work, a /loop, a workflow run, a queued start, a limit pick-up),
 // cancel an armed trigger or drop queued messages; then it shows this review
 // first.
+import { nestParentIdOf } from "@codecast/convex/convex/ccAccountsShared";
 import { closeInFlightReason, type InFlightReason } from "@codecast/shared/contracts";
 import type { InboxSession } from "../../store/inboxStore";
 import { inFlightFactsOfRow, type CloseRow } from "../../lib/sessionClose";
@@ -39,8 +40,14 @@ function cutOffOf(s: InboxSession, now: number): string | null {
  *  question instead, store undoActions askRetireInstead), so it counts for
  *  nothing here; a persistent anchor's kill is dormancy that keeps its
  *  triggers and queue (convex cleanup.ts), so only what it would cut off counts. */
-export function killReviewOf(sessions: InboxSession[], tasks: TaskRow[], now = Date.now()): SwitchLedger | null {
+export function killReviewOf(sessions: InboxSession[], tasks: TaskRow[], now = Date.now(), rows: Record<string, InboxSession> = {}): SwitchLedger | null {
   const killed = sessions.filter((s) => !s.standing_role_id);
+  // The stop also reaches the selected agents' nested workers. Count each once.
+  const selected = new Set(killed.map(s => s._id));
+  for (const row of Object.values(rows)) {
+    const parent = nestParentIdOf(row);
+    if (parent && selected.has(parent) && !selected.has(row._id) && !row.standing_role_id && !row.inbox_killed_at) killed.push(row);
+  }
   const retiring = killed.filter((s) => !s.persistent);
   const cut = killed.flatMap((s) => { const lost = cutOffOf(s, now); return lost ? [{ s, lost }] : []; });
   const working = cut.map((c) => titleOf(c.s));

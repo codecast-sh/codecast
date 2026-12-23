@@ -63,7 +63,7 @@ export function workerSettleFrame(told: Array<Told & { ref: string }>, now: numb
     ? `Worker ${workers[0].short_id} ${WORKER_SETTLE_WORDS[told[0].why]}`
     : `${told.length} workers settled`;
   const read = told.length === 1 ? `cast read ${workers[0].short_id}` : "cast read <id>";
-  return { title, workers, body: `Read the result with ${read} and act on it.` };
+  return { title, workers, body: `Read the result with ${read} and act on it. Keep open questions in full in the \`cast state --status\` pin. If nothing changes for the person, finish quietly after setting the pin.` };
 }
 
 /** The last line a person typed into the worker, for a report with nothing

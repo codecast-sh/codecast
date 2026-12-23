@@ -20,7 +20,6 @@ app/u/[username]/page.tsx 4
 components/CommandPalette.tsx 1
 components/ConfigEditor.tsx 2
 components/CreateTaskModal.tsx 1
-components/GlobalSessionPanel.tsx 1
 components/OrchestrationDashboard.tsx 5
 components/PlanTaskHoverCard.tsx 1
 components/editor/CollabDocEditor.tsx 1

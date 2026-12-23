@@ -18,6 +18,7 @@
 import type { Command } from "commander";
 import { randomBytes } from "node:crypto";
 import { CAST_HANDOFF_METHOD } from "./bridge/protocol.js";
+import { touchBoundTarget } from "./pinnedTab.js";
 import { isRealSession } from "./engine.js";
 import { connectToTab } from "./pageEval.js";
 import { readHandoffState, subscribeToPage, type BrowserSubDeps } from "./subscribe.js";
@@ -58,7 +59,9 @@ async function sendHandoff(deps: BrowserSubDeps, params: Record<string, unknown>
   const c = await connectToTab(tab);
   if ("error" in c) throw new Error(c.hint ? `${c.error} (${c.hint})` : c.error);
   try {
-    return await c.conn.send<HandoffReply>(CAST_HANDOFF_METHOD, params, c.sessionId, 20_000);
+    const reply = await c.conn.send<HandoffReply>(CAST_HANDOFF_METHOD, params, c.sessionId, 20_000);
+    if (params.text) touchBoundTarget(tab.session);
+    return reply;
   } catch (err) {
     const msg = (err as Error).message;
     // An extension from before handoffs passes the method on to Chrome, which does not know it.

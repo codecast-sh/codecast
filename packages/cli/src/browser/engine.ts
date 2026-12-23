@@ -183,7 +183,7 @@ export interface EngineOptions {
  */
 export function engineSession(detectSessionId?: () => string | null, env: NodeJS.ProcessEnv = process.env): string {
   const key = ownerKey(detectSessionId, env);
-  return withTabName(key ? engineSessionKey(key) : "default", env[BROWSER_TAB_ENV]);
+  return withTabName(key ? engineSessionKey(key) : "default", env[BROWSER_TAB_ENV], destination);
 }
 
 /** An owner key as the engine session name: names end up in paths and process
@@ -204,22 +204,42 @@ const SESSION_KEY_MAX = 60;
  */
 export const BROWSER_TAB_ENV = "CAST_BROWSER_TAB";
 
+// Two bridges can assign the same numeric Chrome tab id. Keep their engine
+// sockets, pinned tabs and element references separate across invocations.
+let destination: string | undefined;
+export function setBrowserDestination(value?: string): void {
+  destination = value;
+}
+
 /** Between the owner part of a key and its tab name. Flattened owner keys
  *  never hold `__` (uuids and pane ids flatten to single `-`/`_` runs only
  *  from `:`/`%`, and names are sanitized to drop `_`). */
 const TAB_SEPARATOR = "__";
 
+/** One letter, so a name beside it stays readable; a laptop's port never is one. */
+const HOST_ROUTE = "h";
+
 /** A session key with a tab name on it, kept within SESSION_KEY_MAX once a
  *  mode suffix is added; a long name is shortened with a hash so two long
  *  names never collapse into one tab. */
-export function withTabName(base: string, name: string | undefined): string {
+export function withTabName(base: string, name: string | undefined, target?: string): string {
   const clean = (name ?? "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
-  if (!clean) return base;
+  // The browser this tab is in, ahead of its name (routedTab reads it back).
+  // A sanitized name holds no underscore, so no name can pass for a route.
+  const route = target === "host" ? `${HOST_ROUTE}_` : target ? `${Number(target.slice("link-".length)).toString(36)}_` : "";
+  if (!route && !clean) return base;
   const room = SESSION_KEY_MAX - MODE_SUFFIX_MAX - TAB_SEPARATOR.length;
   const owner = base.slice(0, room - 8);
-  const left = room - owner.length;
-  const tab = clean.length <= left ? clean : `${clean.slice(0, left - 5)}-${createHash("sha1").update(clean).digest("hex").slice(0, 4)}`;
-  return `${owner}${TAB_SEPARATOR}${tab}`;
+  const left = room - owner.length - route.length;
+  let tab = clean;
+  if (clean.length > left) {
+    const digest = createHash("sha1").update(clean).digest("hex");
+    // A route beside a very long owner leaves 3 characters, too few for hex to tell names apart.
+    const hash = (route ? BigInt(`0x${digest}`).toString(36) : digest).slice(0, Math.min(4, left));
+    const stem = clean.slice(0, Math.max(0, left - 5));
+    tab = stem ? `${stem}-${hash}` : hash;
+  }
+  return `${owner}${TAB_SEPARATOR}${route}${tab}`;
 }
 
 /**
@@ -240,6 +260,13 @@ export function requestTabName(name: string | undefined, env: NodeJS.ProcessEnv 
 export function tabNameOf(session: string): string | null {
   const i = baseSessionKey(session).lastIndexOf(TAB_SEPARATOR);
   return i >= 0 ? baseSessionKey(session).slice(i + TAB_SEPARATOR.length) : null;
+}
+
+/** The browser a session key names (this host, or a laptop link's port in base
+ *  36) and the tab's own name, even outside the command that selected it. */
+export function routedTab(session: string) {
+  const match = /^([a-z0-9]+)_(.*)$/.exec(tabNameOf(session) ?? "");
+  return match ? { destination: match[1] === HOST_ROUTE ? "host" : match[1], name: match[2] } : null;
 }
 
 /** The agent behind a session key: no mode suffix and no tab name. What

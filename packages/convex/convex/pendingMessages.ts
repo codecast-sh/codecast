@@ -29,7 +29,7 @@ import { clearViewerTriageOnSend, hideViewerClosesOnWake, isTeamOwnedConversatio
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
 import { requireUser } from "./lib/auth";
 import { runLocalCommand } from "./localFirstCommands";
-import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
+import { composerChannel, insertEnqueuedPendingMessage, wakeHostedConversation, type WakeScheduler, putAheadOfMachineRows, isAlreadyRepended, type PendingRowFields, releaseQueuedRows, isFinishedSession, reviveConversationOnDelivery, UNOWNED_TARGET_DEVICE } from "./pendingMessageWrites";
 import { answeredThreadStateFields, formatUserMessage, hasThreadState, HEARTBEAT_ALIVE_MS, isHostedAgentType, isReviveClientId, isMachineWake, wakeHideFields, SETTLE_VERDICT_STATUSES, formatSessionMessage, sendArrival, trustedAgentStatus, SESSION_MESSAGE_OPEN_TAG, type SendArrival, type SessionMessageIntent } from "@codecast/shared/contracts";
 import { autoRecoveryEnabled, listOnlineDevices, releaseUnreachableWorkerPark } from "./ccAccountsShared";
 import { resolveOwnerDeviceView } from "./lib/ownerDevice";
@@ -541,7 +541,11 @@ export async function enqueuePendingMessage(
     if (existing) return existing._id;
   }
 
-  if (conversation.ended_at) {
+  // Delayed reports, account recovery and triggers can arrive after Done.
+  // Record them as undelivered without scheduling a turn or clearing the hide.
+  const finished = isFinishedSession(conversation);
+  const reopen = fields.human === true && fromUserId === conversation.user_id && !isMachineWake(fields) && !fields.from_conversation_id;
+  if (conversation.ended_at || (finished && !reopen)) {
     const messageId = await insertEnqueuedPendingMessage(ctx, {
       conversationId: conversation._id,
       fromUserId,
@@ -683,7 +687,7 @@ export async function enqueuePendingMessage(
   // pin standing — nobody answered anything. The web store clears the same
   // four fields on its draft so the panel drops before this lands.
   const answersThreadState = fields.human === true && hasThreadState(conversation);
-  const hideWake = isMachineWake(fields);
+  const hideWake = isMachineWake(fields) || fields.human === false || !!fields.from_conversation_id;
   await ctx.db.patch(conversation._id, {
     updated_at: Date.now(),
     has_pending_messages: true,
@@ -1032,7 +1036,7 @@ export async function performSessionSend(
   // standing session behind `cast role wake`); it skips the `to` lookup.
   // `name`: what a send from no session reads as (the daemon's checkout sweep); a session or another person names itself.
   // `token_id`: the API token the sender came through, for the audit of a send that claims the session.
-  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; queue?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string }
+  args: { to: string; from?: string; name?: string; body: string; client_id?: string; raw?: boolean; direct?: boolean; wake?: boolean; queue?: boolean; quiet?: boolean; intent?: SessionMessageIntent; image_storage_ids?: Id<"_storage">[]; target?: any; token_id?: Id<"api_tokens">; typed?: string; automated?: boolean }
 ): Promise<{
   // null when the send waits as a suggestion for the owner (suggestion_id).
   message_id: Id<"pending_messages"> | null;
@@ -1184,6 +1188,10 @@ export async function performSessionSend(
     }
   }
 
+  if (isFinishedSession(target) && (authUserId !== target.user_id || fromRef || args.automated || args.raw)) {
+    throw new Error("The session is done. Its owner can reopen it from the archive.");
+  }
+
   // A killed session is not restarted by another session's send unless the
   // sender started it: someone retired it, and the send says so and stops
   // unless the sender passes --wake. A merely idle session always takes the
@@ -1207,7 +1215,11 @@ export async function performSessionSend(
   // own (the daemon's checkout sweep) may name its source; across users the
   // person's own name stands, so a caller cannot speak as someone else.
   const senderName = senderUser?.name || senderUser?.github_username || senderUser?.email?.split("@")[0] || undefined;
-  const fromName = isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
+  const fromName = args.automated && !fromRef
+    ? (isCrossUser && senderName ? `Automation via ${senderName}` : "Automation")
+    : isCrossUser ? senderName : !fromRef ? args.name?.trim() || undefined : undefined;
+  // Scripts can run outside a session too. Raw sends carry picker commands.
+  const human = !fromRef && !args.raw && !args.automated;
 
   const messageId = await enqueuePendingMessage(ctx, target, authUserId, {
     content: args.raw
@@ -1221,10 +1233,8 @@ export async function performSessionSend(
     // undelivered (planStuckSendNotify decides which waits are worth saying).
     from_conversation_id: fromConversationId,
     actor_token_id: args.token_id,
-    // No sender session means a person typed this (a link collaborator's
-    // composer, a detached `cast send`). A raw send is the model/effort
-    // picker's slash command, a gesture rather than a message.
-    human: !fromRef && !args.raw, ...(args.direct && !fromRef && !args.raw && !args.token_id ? composerChannel(args.typed) : {}),
+    human,
+    ...(args.direct && human && !args.token_id ? composerChannel(args.typed) : {}),
     queue: !!args.queue && !!args.direct,
     // Only a session hands work over out of sight; a person's send always shows the session.
     quiet: !!args.quiet && !!senderConversation && !args.raw && !args.direct,
@@ -1907,7 +1917,8 @@ export async function collectDeliverableForOwner(
   // This device's and unowned conversations' rows are read first, by the device each was queued for (target_device_id):
   // read as the account's 500 oldest, one device's stuck backlog hid every other device's messages (Dec 1). Small
   // account-wide reads still find rows from before the stamp or for a conversation moved since. At most 400 rows.
-  // A full device read adds the oldest row of up to 50 more sessions past spreadAfter (at most 450 rows); each row carries spread_next, where that walk stopped, to pass back as spread_after.
+  // A full device read rotates through 50 more sessions and includes 12 recent
+  // human sends on every page. Leave room for the older heads fetched below.
   const scan = (index: string, field: string, take: number, device?: string) => ctx.db
     .query("pending_messages")
     .withIndex(index, (q: any) => {
@@ -1919,7 +1930,15 @@ export async function collectDeliverableForOwner(
     scan("by_owner_status_device", "owner_user_id", DEVICE_READ_LIMIT, deviceId), scan("by_owner_status_device", "owner_user_id", 100, UNOWNED_TARGET_DEVICE),
     scan("by_owner_status", "owner_user_id", 50), scan("by_user_status", "from_user_id", 50),
   ]);
-  const spread = reads[0].length === DEVICE_READ_LIMIT ? await oldestRowOfOtherSessions(ctx, ownerUserId, deviceId, reads[0], spreadAfter) : [];
+  // The rotation sees just the first insertion in each session. A person can
+  // move a later send ahead of it. Include both in headOfEachQueue so the
+  // chosen order survives a backlog, even before the next rotation.
+  const [spread, recentHuman] = reads[0].length === DEVICE_READ_LIMIT ? await Promise.all([
+    oldestRowOfOtherSessions(ctx, ownerUserId, deviceId, reads[0], spreadAfter),
+    ctx.db.query("pending_messages").withIndex("by_owner_status_device_human", (q: any) =>
+      q.eq("owner_user_id", ownerUserId).eq("status", "pending").eq("target_device_id", deviceId).eq("human", true)
+    ).order("desc").take(12),
+  ]) : [[], []];
 
   // DPM-02: this query reads pending rows and their conversations only. Owner
   // mismatch is decided from the conversation row alone (canDaemonSeePendingMessage),
@@ -1928,7 +1947,7 @@ export async function collectDeliverableForOwner(
   const owned = [];
   const seen = new Set<string>();
   const conversations = new Map<string, Promise<any>>();
-  for (const message of [...reads.flat(), ...spread]) {
+  for (const message of [...reads.flat(), ...recentHuman, ...spread]) {
     const key = message._id.toString();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1946,9 +1965,23 @@ export async function collectDeliverableForOwner(
   const oldest = new Map<string, any>();
   for (const m of owned) if (!oldest.has(String(m.conversation_id)) || m._creationTime < oldest.get(String(m.conversation_id))._creationTime) oldest.set(String(m.conversation_id), m);
   for (const [id, head] of oldest) {
-    const [older] = await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) =>
-      q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
-    if (older && canSee(older, await conversations.get(id), ownerUserId, deviceId)) owned.push({ ...older, conversation_agent_type: head.conversation_agent_type, ...sameProfileStamps(head) });
+    // A full scan may see only the first insertion. Compare the earliest
+    // moved row with the first unmoved row, even after the recent sends
+    // window has rolled past this conversation.
+    const candidates = reads[0].length === DEVICE_READ_LIMIT
+      ? await Promise.all([false, true].map(moved =>
+          ctx.db.query("pending_messages").withIndex("by_conversation_status_queue", (q: any) => {
+            const pending = q.eq("conversation_id", head.conversation_id).eq("status", "pending");
+            if (moved) return pending.gt("queue_at", undefined);
+            const original = pending.eq("queue_at", undefined);
+            return head.queue_at === undefined ? original.lt("created_at", head.created_at) : original;
+          }).first()))
+      : await ctx.db.query("pending_messages").withIndex("by_conversation_status", (q: any) =>
+          q.eq("conversation_id", head.conversation_id).eq("status", "pending").lt("_creationTime", head._creationTime)).take(1);
+    for (const row of candidates) {
+      if (!row || seen.has(String(row._id)) || !canSee(row, await conversations.get(id), ownerUserId, deviceId)) continue;
+      owned.push({ ...row, conversation_agent_type: head.conversation_agent_type, ...sameProfileStamps(head) });
+    }
   }
   return headOfEachQueue(owned).map((row) => spread.length ? { ...row, spread_next: spread.at(-1).conversation_id } : row);
 }
@@ -2938,5 +2971,50 @@ export const resetInjectedMessages = mutation({
     }
 
     return { reset };
+  },
+});
+
+// The daemon probes before stopping a host. Only after the original timer is
+// gone does it submit the durable handoff. A repeated submission can schedule
+// another check, but the transaction below consumes an arm only once.
+const loopTicket = {
+  conversation_id: v.id("conversations"), session_id: v.string(), device_id: v.string(),
+  armed_at: v.number(), wakeup_at: v.number(), prompt: v.string(),
+};
+type LoopTicket = { session_id: string; device_id: string; armed_at: number; wakeup_at: number; prompt: string };
+function currentLoop(conv: import("./_generated/dataModel").Doc<"conversations">, ticket: LoopTicket) {
+  const loop = conv.loop_state;
+  return conv.agent_type === "claude_code" && conv.session_id === ticket.session_id &&
+    conv.owner_device_id === ticket.device_id && !conv.inbox_killed_at && !conv.ended_at &&
+    !isClosedSession(conv) && loop?.status === "armed" && loop.armed_at === ticket.armed_at &&
+    loop.wakeup_at === ticket.wakeup_at && loop.prompt === ticket.prompt && ticket.prompt.trim() ? loop : null;
+}
+
+export const transferLoop = mutation({
+  args: { ...loopTicket, probe: v.boolean(), api_token: v.optional(v.string()) },
+  handler: async (ctx, { api_token, probe, ...ticket }): Promise<"stale" | "ready" | "scheduled"> => {
+    const user = await getAuthenticatedUserId(ctx, api_token);
+    if (!user) throw new Error("Not authenticated");
+    const conv = await ctx.db.get(ticket.conversation_id);
+    if (!conv || conv.user_id !== user || !currentLoop(conv, ticket)) return "stale";
+    if (probe) return "ready";
+    await ctx.scheduler.runAt(Math.max(Date.now(), ticket.wakeup_at), internal.pendingMessages.fireTransferredLoop, ticket);
+    return "scheduled";
+  },
+});
+
+export const fireTransferredLoop = internalMutation({
+  args: loopTicket,
+  handler: async (ctx, ticket) => {
+    const conv = await ctx.db.get(ticket.conversation_id);
+    if (!conv) return;
+    const loop = currentLoop(conv, ticket);
+    if (!loop || Date.now() < loop.wakeup_at) return;
+    await enqueuePendingMessage(ctx, conv, conv.user_id, {
+      origin: "scheduler", content: ticket.prompt,
+      client_id: `parked-loop-${ticket.session_id}-${loop.armed_at}`,
+    });
+    const now = Date.now();
+    await ctx.db.patch(conv._id, { loop_state: { ...loop, status: "waking", event_at: now, fired_at: now } });
   },
 });

@@ -2,6 +2,7 @@ import type { ConvoMessage } from '@platform/evals';
 import { UsageError } from '@platform/evals/cli';
 
 import {
+  askTime,
   askAnswerRequest,
   askTerms,
   askTermsRequest,
@@ -117,10 +118,13 @@ export function parseAskCall(text: string): { target: string | null; question: s
   return { target: target === 'self' ? null : target, question };
 }
 
-export async function askSurfaceRequests(snap: AskSnap, termsReply: string | null) {
+/** When the question was asked: the freeze's moment (capture sets it to the ask's own message time), as prod passes Date.now(). */
+const askedAt = (asOf: string | undefined): number | undefined => (asOf ? Date.parse(asOf) : undefined);
+
+export async function askSurfaceRequests(snap: AskSnap, termsReply: string | null, now?: number) {
   const terms = askTerms(snap.question, termsReply);
   const read = await readRows(snap.rows.map(asMessage), terms);
-  return { terms, read, ...askAnswerRequest({ question: snap.question, title: snap.title, read, termCount: terms.length }) };
+  return { terms, read, ...askAnswerRequest({ question: snap.question, title: snap.title, read, termCount: terms.length, now }) };
 }
 
 const impl: SurfaceImpl = {
@@ -162,7 +166,7 @@ const impl: SurfaceImpl = {
 
   async replay(snap: AskSnap, ctx) {
     const termsCall = await ctx.call(askTermsRequest(snap.question));
-    const { terms, read, context, request } = await askSurfaceRequests(snap, termsCall.text);
+    const { terms, read, context, request } = await askSurfaceRequests(snap, termsCall.text, askedAt(ctx.freeze.asOf));
     const answer = await ctx.call(request);
     const shown = new Set(context.shownLines);
     const parsed: AskParsed = {
@@ -185,13 +189,14 @@ const impl: SurfaceImpl = {
     ];
   },
 
-  describe(snap: AskSnap): ConvoMessage[] {
+  describe(snap: AskSnap, o?: { asOf?: string }): ConvoMessage[] {
     // The judge's view: the question, then the lines the question's own words
     // select (the answer's selection also used the terms call's words).
     const terms = questionTerms(snap.question);
-    const lines = snap.rows.map((r, i) => ({ id: r._id, ...toAskLine(asMessage(r), i + 1, terms) }));
+    // Each line carries its send time, as the answer's excerpts do, so a time claim can be checked.
+    const lines = snap.rows.map((r, i) => ({ id: r._id, at: r.timestamp, ...toAskLine(asMessage(r), i + 1, terms) }));
     const context = selectAskContext(lines, { budget: JUDGE_CONTEXT_CHARS, termCount: terms.length });
-    const at = snap.rows.length ? snap.rows[snap.rows.length - 1]!.timestamp : 0;
+    const at = askedAt(o?.asOf) ?? snap.rows.at(-1)?.timestamp ?? 0;
     const msg = (n: number, direction: ConvoMessage['direction'], text: string): ConvoMessage => ({
       n,
       id: `ask-${n}`,
@@ -203,7 +208,7 @@ const impl: SurfaceImpl = {
       text,
     });
     return [
-      msg(1, 'in', `Question about the session "${snap.title}" (${snap.rows.length} messages): ${snap.question}`),
+      msg(1, 'in', `Question about the session "${snap.title}" (${snap.rows.length} messages), asked at ${askTime(at)} UTC: ${snap.question}`),
       msg(2, 'system', `Excerpts of that session, with gaps marked:\n${context.text}`),
     ];
   },

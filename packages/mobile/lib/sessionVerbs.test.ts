@@ -50,9 +50,9 @@ describe("what Kill asks first", () => {
 
   test("names the triggers it cancels", () => {
     const r = killReview(settled, [trigger("Daily digest"), trigger("CI check")])!;
-    expect(r.title).toBe("Kill session: Fix the sync");
+    expect(r.title).toBe("Finish session?: Fix the sync");
     expect(r.message).toContain("Triggers: 2 triggers canceled (Daily digest, CI check)");
-    expect(r.confirm).toBe("Kill it");
+    expect(r.confirm).toBe("Done");
     expect(r.keep).toBe("Keep it");
   });
 
@@ -85,9 +85,9 @@ describe("one reviewed Kill for every phone surface (the menu, a Stashed row)", 
 
   test("a set-aside session mid-turn asks first, and kills only on confirm", () => {
     const k = run({ ...settled, is_idle: false }, []);
-    expect(k.calls).toEqual(["ask Kill session: Fix the sync"]);
+    expect(k.calls).toEqual(["ask Finish session?: Fix the sync"]);
     k.confirm();
-    expect(k.calls).toEqual(["ask Kill session: Fix the sync", `hold ${ID}`]);
+    expect(k.calls).toEqual(["ask Finish session?: Fix the sync", `hold ${ID}`]);
   });
 
   test("a session with nothing to lose goes straight behind the undo bar", () => {

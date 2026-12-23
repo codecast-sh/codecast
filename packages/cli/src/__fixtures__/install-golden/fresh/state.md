@@ -12,9 +12,11 @@ Pin a short state on this session saying where the work stands. The human sees i
 
 `done` and `dormant` cover only the turn that declares them, and a message from the human takes the pin down, so declare again at the end of each turn. Never park an ask in prose and go dormant: queue it with `cast decide`, then declare dormant.
 
-The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Then up to three lines, one line each, only when they carry something:
+A worker report or automatic wake is a chance to act internally. If the person has nothing new to act on or learn, finish quietly after setting `cast state --status`. When a reply matters, tell them what changed. Leave standing questions in the pin.
 
-- `You:` what the human must do or decide: the card, link or choice, never a command to type
+The first line says where the work stands **now**, for a reader with no context: one thought, about 60 characters, plain words; if it waits on someone, name them. Include only the details that matter. The pin holds the current questions across turns. Keep it within 1,200 characters, giving questions priority over progress.
+
+- `You:` one line per open question. Write each question in full with the choices or facts needed to answer it. Keep its decision card for answering and remove the question once settled.
 - `Done:` what is finished, short items joined by ` · `; proof counts ("tests green")
 - `Next:` what happens next and when, in local time: the running job, your next step, or what wakes you
 

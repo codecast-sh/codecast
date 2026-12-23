@@ -118,7 +118,7 @@ describe("command menu keyboard reuse", () => {
 
   test("lifecycle commands use the registered backspace family", () => {
     expect(paletteActionForKey(event(), actions)?.key).toBe("session_stash");
-    expect(paletteActionForKey(event({ shiftKey: true }), actions)?.key).toBe("session_close");
+    expect(paletteActionForKey(event({ shiftKey: true }), actions)?.key).toBe("session_kill");
     expect(paletteActionForKey(event({ altKey: true }), actions)?.key).toBe("session_dim");
     expect(paletteActionForKey(event({ ctrlKey: false, shiftKey: true }), actions)?.key).toBe("session_defer");
     expect(paletteActionForKey(event({ ctrlKey: false, altKey: true, shiftKey: true }), actions)?.key).toBe("session_dormant");
@@ -130,13 +130,9 @@ describe("command menu keyboard reuse", () => {
     }
   });
 
-  test("the old kill key closes: Close owns its chord, and Kill has no key of its own", () => {
-    const close = actions.find((a) => a.key === "session_close")!;
-    const kill = actions.find((a) => a.key === "session_kill")!;
-    expect(close.shortcutAction).toBe("session.close");
-    expect(kill.shortcutAction).toBeUndefined();
-    expect(kill.hotkey).toBeUndefined();
-    expect(paletteActionForKey(event({ shiftKey: true }), actions)?.key).toBe("session_close");
+  test("Done uses the reviewed stop action and has no competing filing command", () => {
+    expect(actions.find(a => a.key === "session_kill")?.label).toBe("Done");
+    expect(actions.some(a => a.key === "session_close" || a.key === "session_done")).toBe(false);
   });
 
   test("duplicate Alt-letter commands no longer run", () => {
@@ -298,7 +294,7 @@ describe("palette item ranking", () => {
     const row = { _id: "c1", agent_type: "claude_code", session_id: "s1", user_id: "u1" };
     const dev = paletteActions("session", [row], "u1", false).map((a) => a.label);
     expect(dev).toContain("Rename session…");
-    expect(dev).toContain("Kill session");
+    expect(dev).toContain("Done");
     expect(dev).toContain("Sleep: a machine wakes it");
   });
 
@@ -310,9 +306,9 @@ describe("palette item ranking", () => {
     const rows = [session, { ...session, _id: "session-2", parent_conversation_id: "p", git_branch: "main" }, { ...session, _id: "session-3" }];
     const actions = paletteActions("session", rows, "me", true);
     const got = actions.map(a => a.key);
-    expect(got).toEqual(expect.arrayContaining(["bucket", "device", "session_stash", "session_kill", "session_done", "session_pin", "character"]));
+    expect(got).toEqual(expect.arrayContaining(["bucket", "device", "session_stash", "session_kill", "session_pin", "character"]));
     for (const one of ["agent_switch", "agent_fork", "agent_handoff", "model", "rename", "session_parent", "session_branch", "session_files", "open", "copy"]) expect(got).not.toContain(one);
-    expect(actions.find(a => a.key === "session_kill")?.label).toBe("Kill 3 sessions");
+    expect(actions.find(a => a.key === "session_kill")?.label).toBe("Done with 3 sessions");
     expect(actions.find(a => a.key === "bucket")?.label).toBe("Label 3 sessions…");
   });
   test("a teammate: follow where they are, reach them, then their place in the org", () => {

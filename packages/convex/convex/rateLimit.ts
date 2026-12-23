@@ -81,15 +81,3 @@ export async function checkRateLimit(
     request_count: existing.request_count + count,
   });
 }
-
-/** Give back one count taken at `takenAt`, for work that turned out to cost
- *  nothing. A window opened since never held it. Only for a limit low enough
- *  to keep one counter row (rateLimitShards). */
-export async function refundRateLimit(ctx: MutationCtx, userId: Id<"users">, endpoint: string, takenAt: number): Promise<void> {
-  const row = await ctx.db
-    .query("rate_limits")
-    .withIndex("by_user_endpoint", (q) => q.eq("user_id", userId).eq("endpoint", endpoint))
-    .first();
-  if (!row || row.window_start > takenAt || row.request_count <= 0) return;
-  await ctx.db.patch(row._id, { request_count: row.request_count - 1 });
-}

@@ -3,38 +3,39 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, query } from "./functions";
-import { appendSyncAction, isLifecycleEntity, makeSyncAckCollector, syncLogDisabled } from "./syncLog";
+import { appendOutboxBatch, isLifecycleEntity, syncLogDisabled } from "./syncLog";
 import { heldKeysFor } from "./lib/accessKeys";
 import { pendingJob } from "./lib/pendingJob";
 import { scheduleDrain } from "./syncOutboxWriter";
+
+const BATCH_SIZE = 32;
 
 export async function drainSyncOutbox(ctx: any, id: string) {
   if (syncLogDisabled()) return;
   const first = await ctx.db.get(id);
   if (!first?.pending) return;
-  const rows = await ctx.db.query("sync_outbox")
-    .withIndex("by_scope_pending", (q: any) => q.eq("scope_key", first.scope_key).eq("pending", true))
-    .take(32);
-  for (const row of rows) {
-    let deliveredRevision = row.revision;
-    let remaining;
-    let position = row.position;
-    if (isLifecycleEntity(row.entity_type)) {
-      const events = (row.events ?? []).slice(0, 32);
-      for (const event of events) {
-        const ack = makeSyncAckCollector();
-        await appendSyncAction(ctx.db, ack, row.scope_key, row.entity_type, row.entity_id, event.op);
-        position = ack.positions.at(-1)!.position;
-        deliveredRevision = event.revision;
-      }
-      remaining = row.events?.slice(events.length);
-    } else {
-      const ack = makeSyncAckCollector();
-      await appendSyncAction(ctx.db, ack, row.scope_key, row.entity_type, row.entity_id, row.op, {
-        cargo: row.cargo, access: async () => row.access ?? null,
-      });
-      position = ack.positions.at(-1)!.position;
-    }
+  // A new slot schedules its own drain. Leave the future end of the index
+  // out of this transaction so a new save there cannot invalidate the batch.
+  // Read one extra slot to continue without scanning the index again.
+  const through = Math.max(Date.now(), first.updated_at);
+  const batch = await ctx.db.query("sync_outbox")
+    .withIndex("by_scope_pending", (q: any) => q.eq("scope_key", first.scope_key).eq("pending", true).lte("updated_at", through))
+    .take(BATCH_SIZE + 1);
+  const rows = batch.slice(0, BATCH_SIZE);
+  const slots = rows.map((row: any) => {
+    const events = isLifecycleEntity(row.entity_type) ? (row.events ?? []).slice(0, 32) : null;
+    return {
+      entityType: row.entity_type, entityId: row.entity_id,
+      ops: events ? events.map((event: { op: string }) => event.op) : [row.op],
+      extra: { cargo: row.cargo, access: async () => row.access ?? null },
+      revision: events?.at(-1)?.revision ?? row.revision,
+      remaining: events ? row.events?.slice(events.length) : undefined,
+    };
+  });
+  const positions = await appendOutboxBatch(ctx.db, first.scope_key, slots);
+  await Promise.all(rows.map(async (row: any, i: number) => {
+    const { remaining, revision: deliveredRevision } = slots[i];
+    const position = slots[i].ops.length ? positions[i] : row.position;
     const pending = !!remaining?.length;
     await ctx.db.patch(row._id, {
       delivered_revision: deliveredRevision, position, pending,
@@ -44,13 +45,11 @@ export async function drainSyncOutbox(ctx: any, id: string) {
     // Another save's drain for a slot this pass delivered would wake to find
     // nothing: cancel it. The running drain is the one scheduled for `id`.
     if (!pending && row._id !== id && (await pendingJob(ctx, row.drain_job))) await ctx.scheduler.cancel(row.drain_job);
-  }
-  // One follow-up for the scope, which also covers a lifecycle slot whose
-  // events ran past this pass's cap: it is still pending. A slot whose own
-  // drain is still waiting already has one.
-  const next = await ctx.db.query("sync_outbox")
-    .withIndex("by_scope_pending", (q: any) => q.eq("scope_key", first.scope_key).eq("pending", true))
-    .first();
+  }));
+  // A lifecycle slot can still have events left. It precedes the overflow
+  // slot in the same index order and needs the next pass first.
+  const unfinished = slots.findIndex((slot: any) => slot.remaining?.length);
+  const next = unfinished < 0 ? batch[BATCH_SIZE] : rows[unfinished];
   if (next && (next._id === id || !(await pendingJob(ctx, next.drain_job)))) await scheduleDrain(ctx, next._id);
 }
 

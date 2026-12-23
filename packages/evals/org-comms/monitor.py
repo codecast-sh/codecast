@@ -34,19 +34,21 @@ BASELINE = os.path.join(HOME, "baseline.json")
 USER_ENV = "CODECAST_ORG_COMMS_USER"
 
 
-def convex_data(table, limit, out):
-    """`npx convex data` against prod, with the repo-root .env.local moved aside
-    the way packages/convex/run.sh does (its anonymous pointer hijacks the CLI)."""
-    env_local, hold = os.path.join(REPO, ".env.local"), os.path.join(REPO, ".env.local.orgcomms-hold")
-    moved = os.path.exists(env_local)
-    if moved: os.rename(env_local, hold)
-    try:
-        env = {k: v for k, v in os.environ.items() if k != "CONVEX_DEPLOYMENT"}
-        with open(out, "w") as f:
-            subprocess.run(["npx", "convex", "data", table, "--limit", str(limit), "--format", "jsonl"],
-                           cwd=os.path.join(REPO, "packages/convex"), env=env, stdout=f, stderr=subprocess.DEVNULL, check=True)
-    finally:
-        if moved and os.path.exists(hold): os.rename(hold, env_local)
+def convex_data(table, since_ms, out, fields=None, where=None):
+    """Every row of a prod table created since `since_ms`, paged by export.ts
+    (`convex data` returns the newest N rows, which on a busy week is less than
+    the window asked for). It fails rather than leave a short file."""
+    args = ["bun", os.path.join(HERE, "export.ts"), table, "--since", str(int(since_ms)), "--out", out]
+    if fields: args += ["--fields", ",".join(fields)]
+    if where: args += ["--where", where]
+    subprocess.run(args, check=True)
+
+
+def export_since(exp, days, default):
+    """The start of the window the exports on disk were made for, in ms."""
+    p = os.path.join(exp, "window.json")
+    window = json.load(open(p)) if os.path.exists(p) else {}
+    return window["since"] if window.get("days") == days else default
 
 
 def load_jsonl(p):
@@ -132,10 +134,11 @@ def fill_long_lived(convs, short, msgs, user):
     want = {m["conversation_id"] for m in msgs if m["conversation_id"] not in convs}
     want |= {m["sender"] for m in msgs if m["sender"] not in ("unknown", "codecast") and not short.get(m["sender"])}
     want = sorted(want)
-    for i in range(0, len(want), 25):
-        out = subprocess.run(["cast", "sessions", *want[i:i + 25], "--json"], capture_output=True, text=True, timeout=300).stdout
-        try: rows = json.loads(out).get("sessions", [])
-        except Exception: continue
+    def look_up(ids):
+        try: return json.loads(subprocess.run(["cast", "sessions", *ids, "--json"], capture_output=True, text=True, timeout=300).stdout).get("sessions", [])
+        except Exception: return []
+    with ThreadPoolExecutor(4) as ex: found = list(ex.map(look_up, [want[i:i + 25] for i in range(0, len(want), 25)]))
+    for rows in found:
         for r in rows:
             add({"_id": r["id"], "short_id": r["id"][:7], "title": r.get("title"), "parent_conversation_id": None,
                  "standing_role_id": (r.get("role") or {}).get("handle"), "session_id": r.get("session_id"),
@@ -234,29 +237,35 @@ def main():
     os.makedirs(run, exist_ok=True)
     exp = os.path.join(HOME, "export")
     os.makedirs(exp, exist_ok=True)
-    if not a.skip_export:
-        print("exporting pending_messages and conversations from prod…", flush=True)
-        convex_data("pending_messages", 60000, os.path.join(exp, "pending.jsonl"))
-        # 100,000 is the most one `convex data` call returns (about four
-        # weeks of every user's sessions in late October); fill_long_lived
-        # places the older senders.
-        convex_data("conversations", 100000, os.path.join(exp, "convs.jsonl"))
-        # Every session's injection record: the guidance split's source for
-        # senders whose transcript is not on this machine (saw_guidance).
-        convex_data("conversation_context", 100000, os.path.join(exp, "injections.jsonl"))
-        # A workflow node's session records no parent and no short id; its
-        # run names the session that started it (spawner_conversation_id).
-        convex_data("workflow_runs", 100000, os.path.join(exp, "workflow_runs.jsonl"))
-
+    since = (datetime.datetime.now() - datetime.timedelta(days=a.days)).timestamp() * 1000
     keep = ["_id", "_creationTime", "short_id", "title", "user_id", "parent_conversation_id", "spawned_by_conversation_id", "standing_role_id", "org_role_id", "session_id", "workflow_run_id"]
-    convs = {r["_id"]: {k: r.get(k) for k in keep} for r in load_jsonl(os.path.join(exp, "convs.jsonl"))}
-    # One export holds only the newest 100,000 sessions (about two weeks by late
-    # November), so a long-lived session's lead falls out of it while it still
-    # sends. Every export is merged into a lineage cache that keeps each
-    # session's row once seen, and a session missing from this export is read
-    # from there.
     cache_path = os.path.join(HOME, "lineage.jsonl")
     cached = {r["_id"]: r for r in load_jsonl(cache_path)} if os.path.exists(cache_path) else {}
+    # A rerun on the same export keeps that export's window, so it draws the
+    # same sample and reuses the transcripts and labels already on disk.
+    if a.skip_export: since = export_since(exp, a.days, since)
+    if not a.skip_export:
+        print("exporting from prod…", flush=True)
+        # Sessions reach back to the newest one the lineage cache holds, so a
+        # skipped week leaves no hole in it.
+        convs_since = min([since] + ([max(r.get("_creationTime") or 0 for r in cached.values())] if cached else []))
+        jobs = [("pending_messages", since, "pending.jsonl", None, f"from_user_id={a.user}"),
+                ("conversations", convs_since, "convs.jsonl", keep, None),
+                # Every session's injection record: the guidance split's source for
+                # senders whose transcript is not on this machine (saw_guidance).
+                ("conversation_context", since - 30 * 86400_000, "injections.jsonl", ["conversation_id", "stable_context"], None),
+                # A workflow node's session records no parent and no short id; its
+                # run names the session that started it (spawner_conversation_id).
+                ("workflow_runs", 0, "workflow_runs.jsonl", ["_id", "_creationTime", "workflow_name", "spawner_conversation_id", "primary_conversation_id"], None)]
+        with ThreadPoolExecutor(len(jobs)) as ex:
+            list(ex.map(lambda j: convex_data(j[0], j[1], os.path.join(exp, j[2]), j[3], j[4]), jobs))
+        json.dump({"since": since, "days": a.days}, open(os.path.join(exp, "window.json"), "w"))
+
+    convs = {r["_id"]: {k: r.get(k) for k in keep} for r in load_jsonl(os.path.join(exp, "convs.jsonl"))}
+    # An export holds the window's sessions, and a long-lived session's lead is
+    # older than that while it still sends. Every export is merged into a
+    # lineage cache that keeps each session's row once seen, and a session
+    # missing from this export is read from there.
     cached.update(convs)
     if not a.skip_export or not os.path.exists(cache_path):
         with open(cache_path + ".tmp", "w") as f:
@@ -272,7 +281,6 @@ def main():
         # sessions (about one in nine rows) store none.
         c["short_id"] = c.get("short_id") or c["_id"][:7]
         short[c["short_id"]].append(c)
-    since = (datetime.datetime.now() - datetime.timedelta(days=a.days)).timestamp() * 1000
     msgs = []
     for r in load_jsonl(os.path.join(exp, "pending.jsonl")):
         if r["_creationTime"] < since or r.get("from_user_id") != a.user or not r["content"].startswith("<session-message"): continue
@@ -331,7 +339,13 @@ def main():
         p = os.path.join(ctx_dir, m["_id"] + ".txt")
         if not os.path.exists(p) or os.path.getsize(p) < 50:
             url = f"https://codecast.sh/conversation/{m['conversation_id']}#msg-{m['echo_message_id']}"
-            with open(p, "w") as f: subprocess.run(["cast", "read", url, "-c", "4"], stdout=f, stderr=subprocess.STDOUT, timeout=300)
+            # One transcript that cannot be read costs its case, never the run
+            # (a read timed out at a load of 900 and ended it, 2026-12-22).
+            try:
+                with open(p, "w") as f: subprocess.run(["cast", "read", url, "-c", "4"], stdout=f, stderr=subprocess.STDOUT, timeout=300)
+            except subprocess.TimeoutExpired:
+                open(p, "w").close()
+                print(f"no transcript for {m['_id']}: cast read timed out", flush=True)
         return p
     print(f"reading {len(sample)} messages in their recipients' transcripts…", flush=True)
     with ThreadPoolExecutor(6) as ex: list(ex.map(fetch, sample))

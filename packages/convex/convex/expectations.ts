@@ -507,9 +507,10 @@ async function personSaid(ctx: Ctx, project: Doc<"projects">, c: ExpectationCita
     const segments: any[] = (await ctx.db.query("transcript_segments").withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id)).take(CALL_SEGMENTS_READ))
       .filter((s: any) => seq === null || Math.abs(s.seq - seq) <= 3);
     // A voice note's line carries a voice key; the person it is counts only
-    // when a person said so (source "person"), never a voice match's guess.
+    // when a person said so (source "person") or it came through the
+    // recorder's own microphone ("track"), never a voice match's guess.
     const voiceOf = new Map<string, string>();
-    for (const sp of t.speakers ?? []) if (sp.source === "person" && sp.user_id) voiceOf.set(sp.key, String(sp.user_id));
+    for (const sp of t.speakers ?? []) if ((sp.source === "person" || sp.source === "track") && sp.user_id) voiceOf.set(sp.key, String(sp.user_id));
     const runs: Array<{ speaker: string; text: string }> = [];
     for (const s of segments) {
       const speaker = voiceOf.get(s.speaker_id) ?? s.speaker_id;

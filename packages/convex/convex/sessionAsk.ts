@@ -220,7 +220,7 @@ export async function answerQuestion(ctx: ActionCtx, args: AskArgs): Promise<Ask
     const line = idToLine.get(change.message_id);
     if (line !== undefined) extraFiles.set(line, [...(extraFiles.get(line) ?? []), change.path]);
   }
-  const { context, request } = askAnswerRequest({ question, title: head.conversation.title, read, termCount: terms.length, extraFiles });
+  const { context, request } = askAnswerRequest({ question, title: head.conversation.title, read, termCount: terms.length, extraFiles, now: Date.now() });
   const answer = await callModelMetered({ ...request, label: "Ask answer", timeout_ms: ASK_ANSWER_MS, gate });
   const reply = answer.reply;
   // Name the API's own reason: an empty credit balance or a refused request

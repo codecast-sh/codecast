@@ -69,17 +69,17 @@ describe("shapeSettleTail", () => {
 });
 
 describe("buildSettlePrompt / parseSettleReply", () => {
-  test("labels the final message and offers only needs_input | done | machine_wait", () => {
+  test("labels the final message and offers only needs_input | done | machine_wait | stalled", () => {
     const p = buildSettlePrompt(shapeSettleTail([{ role: "assistant", content: "ok" }]));
     expect(p).toContain("[FINAL MESSAGE — the settle]: ok");
-    expect(p).toContain("VERDICT: <needs_input | done | machine_wait>");
+    expect(p).toContain("VERDICT: <needs_input | done | machine_wait | stalled>");
     expect(p).not.toMatch(/\bdormant\b/);
   });
 
   test("follow-ups offered beyond the asked-for work leave it done", () => {
     const p = buildSettlePrompt(shapeSettleTail([{ role: "assistant", content: "ok" }]));
     expect(p).toContain("An audit asked for as an audit is finished when the report lands (done).");
-    expect(p).toContain("Whatever comes after the delivery and goes beyond the ask leaves it done");
+    expect(p).toContain("optional follow-ups beyond the request leave it done");
     expect(p).not.toContain("even optional");
   });
 
@@ -201,11 +201,12 @@ describe("classifySettle gate", () => {
     return await t.mutation(internal.idleSummary.classifySettle, { conversation_id });
   };
 
-  test("a done claim gets the call; a dormant or waiting one does not", async () => {
+  test("checks done claims and expired waits, leaves fresh parks alone", async () => {
     expect(await run("done")).toEqual({ scheduled: true });
     expect(await run("idle")).toEqual({ scheduled: true });
-    expect(await run("dormant")).toEqual({ scheduled: false, reason: "declared" });
-    expect(await run("waiting")).toEqual({ scheduled: false, reason: "declared" });
+    expect(await run("dormant", { updated_at: Date.now() })).toEqual({ scheduled: false, reason: "declared" });
+    expect(await run("waiting", { updated_at: Date.now() })).toEqual({ scheduled: false, reason: "declared" });
+    expect(await run("dormant")).toEqual({ scheduled: true });
     expect(await run("working")).toEqual({ scheduled: false, reason: "status_working" });
   });
 

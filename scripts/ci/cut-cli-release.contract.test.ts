@@ -129,9 +129,28 @@ describe("only darwin is built on the Mac; finalize builds the rest on Linux", (
   test("finalize builds the other three with the builder's imsg pin and adds them to the manifest", () => {
     const build = (finalize.jobs.finalize.steps as any[]).find((s) => s.name === "Build the non-macOS binaries").run as string;
     expect(build).toContain("CODECAST_IMSG_PIN=$(jq -c '.imsg // empty' $RUNNER_TEMP/release-expected.json)");
-    expect(build).toContain("for target in linux-arm64 linux-x64 windows-x64; do");
     expect(build).toContain("'.artifacts[$artifact] = {sha256: $sha, size: $size}'");
   });
+
+  test("finalize prepares once on current sources and still builds all targets on older sources", async () => {
+    const build = finalize.jobs.finalize.steps.find(s => s.name === "Build the non-macOS binaries").run as string;
+    const loop = build.slice(build.indexOf("targets=("), build.indexOf('bun "$GITHUB_WORKSPACE'));
+    for (const current of [false, true]) {
+      const result = Bun.spawnSync(["bash", "-c", `
+        set -euo pipefail
+        output_root=out
+        bun() { echo "$*"; }
+        ${loop.replace("scripts/build-with-native.ts", "/dev/stdin")}
+      `], { stdin: Buffer.from(current ? await script("build-with-native.ts") : "") });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      const calls = result.stdout.toString().trim().split("\n");
+      expect(calls).toHaveLength(current ? 1 : 3);
+      for (const call of calls) expect(call).toContain("--minify --sourcemap");
+      for (const file of ["linux-arm64", "linux-x64", "windows-x64.exe"]) {
+        expect(calls.join(" ")).toContain("=out/codecast-" + file);
+      }
+    }
+  }, 30000);
 
   test("build-binaries.sh builds only the targets named, and leaves no other target's binary behind", () => {
     const { mkdtempSync, mkdirSync, rmSync, writeFileSync, readdirSync } = require("node:fs") as typeof import("node:fs");
@@ -145,11 +164,22 @@ describe("only darwin is built on the Mac; finalize builds the rest on Linux", (
       mkdirSync(out);
       writeFileSync(join(out, "codecast-linux-x64"), "stale");
       // The compile step itself, stubbed to touch its --outfile.
-      const loop = binaries.slice(start, end).replace(/bun scripts\/build-with-native\.ts [^\n]*--outfile="\$outfile"/, ': > "$outfile"');
+      const loop = `
+        bun() {
+          echo "compile"
+          for arg in "$@"; do
+            case "$arg" in
+              --outfile=*|--also-darwin-x64=*) : > "\${arg#*=}" ;;
+            esac
+          done
+        }
+        ${binaries.slice(start, end)}`;
       const run = (targets?: string) => Bun.spawnSync(["bash", "-c", `set -e\nOUTPUT_DIR=${out}\n${loop}`], {
         env: { ...process.env, ...(targets === undefined ? {} : { CODECAST_BUILD_TARGETS: targets }) },
       });
-      expect(run("darwin-arm64 darwin-x64").exitCode).toBe(0);
+      const pair = run("darwin-arm64 darwin-x64");
+      expect(pair.exitCode).toBe(0);
+      expect(pair.stdout.toString().split("\n").filter(line => line === "compile")).toHaveLength(1);
       expect(readdirSync(out).sort()).toEqual(["codecast-darwin-arm64", "codecast-darwin-x64"]);
       expect(run().exitCode).toBe(0);
       expect(readdirSync(out).sort()).toEqual(["codecast-darwin-arm64", "codecast-darwin-x64", "codecast-linux-arm64", "codecast-linux-x64", "codecast-windows-x64.exe"]);

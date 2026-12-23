@@ -239,7 +239,14 @@ jobs:
           (
             cd "$build_root/packages/cli"
             bash scripts/guard-no-src-shadow.sh
-            for target in linux-arm64 linux-x64 windows-x64; do
+            # A rerun can build a source older than this workflow.
+            targets=(linux-arm64 linux-x64 windows-x64)
+            flags=(--minify --sourcemap)
+            if grep -q 'const finalizeTargets =' scripts/build-with-native.ts; then
+              targets=(linux-arm64)
+              flags+=("--also-linux-x64=$output_root/codecast-linux-x64" "--also-windows-x64=$output_root/codecast-windows-x64.exe")
+            fi
+            for target in "${targets[@]}"; do
               if [[ "$target" == "windows-x64" ]]; then
                 artifact="codecast-$target.exe"
               else
@@ -249,9 +256,7 @@ jobs:
                 --compile \
                 --no-compile-autoload-dotenv \
                 --target="bun-$target" \
-                --minify \
-                --sourcemap \
-                --outfile="$output_root/$artifact"
+                "${flags[@]}" --outfile="$output_root/$artifact"
             done
             bun "$GITHUB_WORKSPACE/packages/cli/scripts/verify-no-autoload.ts" "$output_root/codecast-linux-x64"
           )
@@ -697,12 +702,15 @@ jobs:
           # and nothing can tell a half-uploaded release from a finished one
           # (ct-49566). gh resolves a draft by tag name, so every verb below
           # works unchanged.
+          files=()
+          for artifact in "${artifacts[@]}"; do
+            files+=("$RUNNER_TEMP/cli-release/$artifact")
+          done
           created_draft=false
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            files=()
-            for artifact in "${artifacts[@]}"; do
-              files+=("$RUNNER_TEMP/cli-release/$artifact")
-            done
+          read_release() {
+            release_state=$(gh release view "$tag" --json assets,isPrerelease)
+          }
+          if ! read_release 2>/dev/null; then
             gh release create "$tag" "${files[@]}" \
               --draft \
               --verify-tag \
@@ -711,28 +719,37 @@ jobs:
             # GitHub serves a new draft by its tag a few seconds after creating it; a
             # view before then says "release not found" and stopped dp-6847 here.
             for attempt in $(seq 1 20); do
-              gh release view "$tag" >/dev/null 2>&1 && break
+              read_release && break
               sleep 3
             done
           fi
           echo "created_draft=$created_draft" >> "$GITHUB_OUTPUT"
 
-          for artifact in "${artifacts[@]}"; do
-            expected_sha=$(sha256sum "$RUNNER_TEMP/cli-release/$artifact" | awk '{print $1}')
-            expected_digest="sha256:$expected_sha"
-            asset_name=$(gh release view "$tag" --json assets --jq \
-              ".assets[] | select(.name == \"$artifact\") | .name")
-            if [[ -z "$asset_name" ]]; then
+          # GitHub returns every asset together. Refresh the list only after
+          # an upload or while GitHub is still computing digests.
+          missing=$(jq -r '($ARGS.positional - [.assets[].name])[]' --args "${artifacts[@]}" <<<"$release_state")
+          if [[ -n "$missing" ]]; then
+            while IFS= read -r artifact; do
               gh release upload "$tag" "$RUNNER_TEMP/cli-release/$artifact"
+            done <<<"$missing"
+            read_release
+          fi
+          for attempt in $(seq 1 10); do
+            if jq -e '([.assets[] | select((.digest // "") != "") | .name]) as $ready |
+                ($ARGS.positional - $ready | length) == 0' --args "${artifacts[@]}" <<<"$release_state" >/dev/null; then
+              break
             fi
-
-            digest=""
-            for attempt in $(seq 1 10); do
-              digest=$(gh release view "$tag" --json assets --jq \
-                ".assets[] | select(.name == \"$artifact\") | .digest")
-              [[ -n "$digest" ]] && break
+            if [[ "$attempt" -lt 10 ]]; then
               sleep 3
-            done
+              read_release
+            fi
+          done
+
+          checksums=$(sha256sum "${files[@]}")
+          while read -r expected_sha file; do
+            artifact=${file##*/}
+            expected_digest="sha256:$expected_sha"
+            digest=$(jq -r --arg name "$artifact" '.assets[] | select(.name == $name) | .digest // empty' <<<"$release_state")
             if [[ -z "$digest" ]]; then
               verify_dir="$RUNNER_TEMP/cli-github/$artifact"
               mkdir -p "$verify_dir"
@@ -750,9 +767,8 @@ jobs:
               echo "::error::$tag asset $artifact has digest $digest, expected $expected_digest"
               exit 1
             fi
-          done
+          done <<<"$checksums"
 
-          release_state=$(gh release view "$tag" --json isPrerelease)
           if [[ "$(jq -r '.isPrerelease' <<<"$release_state")" != "false" ]]; then
             echo "::error::$tag unexpectedly exists as a prerelease"
             exit 1

@@ -126,6 +126,20 @@ const POLL_MS = 750;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+// A ledger scan can take minutes on a busy disk. Let the live probe run
+// while it finishes. Only a completed scan can report a clear backlog.
+export async function doctorBacklog(scan: DoctorDeps["getStuckSyncs"], budgetMs = 3000) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      scan(),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), budgetMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ── the stand-in agent ────────────────────────────────────────────────────────
 // Constant source, parameterized entirely via argv, written into the scratch
 // dir at run time. CommonJS + zero dependencies so any node/bun on PATH runs it.
@@ -210,7 +224,7 @@ export function resolveStubRuntime(): string | null {
  */
 export function pickDoctorProjectDir(config: Config, runId: string, override?: string): string | null {
   const candidates = override
-    ? [override]
+    ? [path.join(override, `e2e-${runId}`)]
     : [
         path.join(defaultConfigDir(), "doctor", `e2e-${runId}`),
         ...(config.sync_projects ?? []).map((root) => path.join(root, ".codecast-doctor", `e2e-${runId}`)),
@@ -450,12 +464,13 @@ export async function runDoctor(deps: DoctorDeps, opts: DoctorOptions): Promise<
   passive.push({
     name: "sync backlog",
     run: async () => {
-      const stuck = await deps.getStuckSyncs();
+      const stuck = await doctorBacklog(deps.getStuckSyncs);
       let retryDepth = 0;
       try {
         const retry = JSON.parse(fs.readFileSync(path.join(deps.configDir, "retry-queue.json"), "utf-8"));
         retryDepth = Array.isArray(retry) ? retry.length : 0;
       } catch {}
+      if (!stuck) return { ok: false, warn: true, detail: `scan still running after 3s, ${retryDepth} retry item(s). See \`cast health\` for the full scan.` };
       const backlogBad = stuck.length > 0;
       return {
         ok: !backlogBad,
@@ -792,8 +807,10 @@ async function runE2E(
   say("");
   say(fmt.muted("  End-to-end sync round-trip"));
 
-  fs.mkdirSync(scratchDir, { recursive: true });
-  const realScratch = fs.realpathSync(scratchDir);
+  // Cleanup removes this tree and server conversations with this path prefix.
+  // Claim a fresh directory even if a previous run used the same short id.
+  fs.mkdirSync(path.dirname(scratchDir), { recursive: true });
+  const realScratch = fs.realpathSync(fs.mkdtempSync(scratchDir + "-"));
   const jsonlPath = path.join(os.homedir(), ".claude", "projects", claudeProjectDirName(realScratch), `${sessionId}.jsonl`);
   const registryPath = path.join(deps.configDir, "session-registry", `${sessionId}.json`);
   const stubPath = path.join(realScratch, "stub.cjs");

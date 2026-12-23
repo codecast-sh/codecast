@@ -13,7 +13,8 @@
 import { createContext, useContext } from "react";
 import type React from "react";
 import { useInboxStore } from "../store/inboxStore";
-import { animatedCloseSessions, animatedHideSessions } from "../store/undoActions";
+import { requestDone } from "../components/inbox/SessionActions";
+import { animatedHideSessions } from "../store/undoActions";
 import { selectionIdsFor, useInboxSelection } from "../lib/inboxSelection";
 import { isSessionSetAside } from "../lib/sessionRetirement";
 import { useTriggerKillNotice } from "./useTriggerKillNotice";
@@ -42,7 +43,7 @@ export function useFeedCardTriage(id: string, own: boolean, open: () => void) {
         session={session}
         labels={false}
         fadeGround="var(--sol-card-hover)"
-        onClose={() => { void animatedCloseSessions(selectionIdsFor(id)); }}
+        onClose={() => { requestDone(selectionIdsFor(id)); }}
       />
       <ContextMenu state={menu}>{() => <FeedCardMenu id={id} open={open} />}</ContextMenu>
     </>
@@ -64,7 +65,7 @@ function FeedCardMenu({ id, open }: { id: string; open: () => void }) {
       <BulkSessionMenuItems
         sessions={sessions}
         onStash={(ids) => { void animatedHideSessions(ids, "stash"); }}
-        onClose={(ids) => { void animatedCloseSessions(ids); }}
+        onClose={(ids) => { requestDone(ids); }}
         onKill={killManyWithNotice}
         onClear={clear}
       />

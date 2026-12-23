@@ -75,6 +75,24 @@ async function pressMidRecording(c: Awaited<ReturnType<typeof mountComposer>>, p
   await flush();
 }
 
+test("the stash shortcut only stashes after a message goes out", async () => {
+  const events: string[] = [];
+  const c = await mountComposer({ initialDraft: "Finish the work", props: {
+    conversationId: SESSION, onGateSend: undefined,
+    onDidSend: () => events.push("sent"),
+    onSendAndDismiss: () => events.push("stashed"),
+  } });
+  try {
+    const chord = { altKey: true, shiftKey: true };
+    await c.key("Enter", chord);
+    expect(events).toEqual(["sent", "stashed"]);
+    await c.key("Enter", chord);
+    expect(events).toEqual(["sent", "stashed"]);
+  } finally {
+    await c.unmount();
+  }
+});
+
 test("Send and stash mid-recording sends the whole sentence, then stashes", async () => {
   let dismissed = 0;
   const c = await mountComposer({ props: { onGateSend: undefined, conversationId: SESSION, onSendAndDismiss: () => { dismissed++; } } });

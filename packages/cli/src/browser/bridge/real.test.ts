@@ -523,6 +523,32 @@ describe("a remote host's browser", () => {
   describe("with the extension cast put in the host's own Chrome", () => {
     const hostPaired = (extra: Partial<BridgeState> = {}) =>
       writeBridgeState({ port: 41998, token: "t".repeat(64), extensionSeenAt: Date.now(), hostChrome: true, ...extra });
+    test("cloud tab creation and cleanup follow the stored machine", async () => {
+      const { sessionEndpoint } = await import("../engineReap.js");
+      const { CdpConnection } = await import("../cdp.js");
+      const { withTabName } = await import("../engine.js");
+      const host = await startBridgeHost({ port: await freePort(), token: TEST_TOKEN });
+      try {
+        hostPaired({ port: host.port, token: TEST_TOKEN });
+        const ext = await new FakeExtension([]).connect(host.port);
+        const key = realSessionKey(withTabName("env-example", "login", "host"));
+        const endpoint = await sessionEndpoint(key);
+        expect(endpoint).toMatchObject({ port: host.port, session: key });
+        const conn = await CdpConnection.fromPort(endpoint!);
+        try {
+          await conn.send("Target.createTarget", { url: "about:blank" });
+          const created = ext.seen.find(m => m.op === "tabs.create");
+          expect(created.background).toBe(true);
+          expect(ext.seen.some(m => m.op === "tabs.activate")).toBe(false);
+          const missing = realSessionKey(withTabName("env-example", "login", "link-49100"));
+          expect(await sessionEndpoint(missing)).toBeNull();
+        } finally {
+          conn.close();
+        }
+      } finally {
+        await host.close();
+      }
+    });
     let prevOptOut: string | undefined;
     beforeEach(() => { prevOptOut = process.env.CAST_BROWSER_HOST_EXTENSION; delete process.env.CAST_BROWSER_HOST_EXTENSION; });
     afterEach(() => {
@@ -566,6 +592,19 @@ describe("a remote host's browser", () => {
       process.env.CAST_BROWSER_HOST_EXTENSION = "0";
       await prepareHostChrome("open");
       expect(stickyTarget("s5")).toBe("clone");
+    });
+
+    test("explicit host sync stays on the box and a dead laptop never falls back", async () => {
+      hostPaired({ hostPid: process.pid, extensionConnected: true });
+      fs.writeFileSync(path.join(dir, "browser", "laptop-link.json"), JSON.stringify({ v: 1, port: await freePort(), token: "k".repeat(64), hostId: "i-test", laptop: "laptop-1", linkedAt: Date.now() }));
+      await expect(selectHostBrowser(undefined, "laptop")).rejects.toThrow();
+      await expect(selectHostBrowser(undefined, "unknown")).rejects.toThrow("no linked laptop matches");
+      expect(await selectHostBrowser(undefined, "host")).toBeNull();
+      await prepareHostChrome("sync");
+      expect(isRealMode({}, "test")).toBe(false);
+      await prepareHostChrome("status");
+      expect(hostOwnsBrowser()).toBe(true);
+      expect(isRealMode({}, "test")).toBe(true);
     });
 
     test("the laptop's link is still asked first", async () => {

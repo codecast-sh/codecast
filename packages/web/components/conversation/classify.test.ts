@@ -81,3 +81,12 @@ describe("session message intent", () => {
     expect((kindOf('<session-message from="jx7c6zk">\nq?\n</session-message>') as any).intent).toBeUndefined();
   });
 });
+
+test("a task wait wakes the session without speaking for its owner", () => {
+  const content = 'ct-7 ("Fix checkout") is unblocked: the blocker ct-8 was removed. Nothing it waits on is open any more, so continue the work.';
+  const message = { _id: "m", role: "user", content, timestamp: 1 } as const;
+  const wake = classifyUserMessage({ ...message, client_id: "task-wait:task:removed:dependency" });
+  expect(wake).toEqual({ kind: "task_wait", body: content });
+  expect(isStickyWorthy(wake)).toBe(false);
+  expect(classifyUserMessage(message)).toEqual({ kind: "normal" });
+});

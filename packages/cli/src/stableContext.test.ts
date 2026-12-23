@@ -1,3 +1,4 @@
+import { loadScaledMs } from "./machineLoad.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import { PRIORITIES_CONTEXT } from "@codecast/shared/contracts/priorities";
 import fs from "fs";
@@ -221,10 +222,15 @@ describe("stable-context at session start", () => {
     const asked: string[] = [];
     const inner = serve();
     globalThis.fetch = (async (input: unknown, init?: RequestInit) => { asked.push(String(input)); return inner(input as string, init); }) as typeof fetch;
-    expect(await warmStableCaches(config, cacheDir, now)).toBe(1);
+    expect(await warmStableCaches(config, cacheDir, now, () => 8)).toBe(0);
+    expect(asked).toEqual([]);
+    expect(files().map(cwdOf).sort()).toEqual([idle, live].sort());
+    const first = warmStableCaches(config, cacheDir, now, () => 1);
+    expect(await warmStableCaches(config, cacheDir, now, () => 1)).toBe(0);
+    expect(await first).toBe(1);
     expect(files().map(cwdOf).sort()).toEqual([idle, live].sort());
     expect(asked.some((u) => u.endsWith("/cli/org/where"))).toBe(true);
-  });
+  }, loadScaledMs(15_000));
 
   test("a workspace with priorities on says how to act on the person's own, with or without roles", async () => {
     const roleless = { ...where, roles: [], seat: { how: "none" as const, handles: [] }, priorities: true };

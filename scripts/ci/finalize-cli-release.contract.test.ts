@@ -52,6 +52,32 @@ describe("the job as a whole", () => {
 describe("the release is born a draft", () => {
   const create = step("Create or verify GitHub release");
 
+  test("one GitHub snapshot verifies all five digests and rejects a changed binary", () => {
+    const dir = mkdtempSync(join(tmpdir(), "release-assets-"));
+    try {
+      mkdirSync(join(dir, "cli-release"));
+      const assets = getRequiredReleaseAssetNames().map(name => {
+        writeFileSync(join(dir, "cli-release", name), name);
+        return { name, digest: "sha256:" + createHash("sha256").update(name).digest("hex") };
+      });
+      const run = () => execFileSync("bash", ["-c", `
+        gh() {
+          [[ "$1 $2" == "release view" ]] || return 1
+          echo view >> "$RUNNER_TEMP/views"
+          cat "$RUNNER_TEMP/state"
+        }
+        ${create.run}
+      `], { env: { ...process.env, RUNNER_TEMP: dir, RELEASE_VERSION: "1.2.3", GITHUB_OUTPUT: join(dir, "output") }, stdio: "pipe" });
+      writeFileSync(join(dir, "state"), JSON.stringify({ assets, isPrerelease: false }));
+      run();
+      expect(readFileSync(join(dir, "views"), "utf8").trim().split("\n")).toHaveLength(1);
+      writeFileSync(join(dir, "cli-release", assets[4]!.name), "changed");
+      expect(run).toThrow(/has digest/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+
   test("gh release create asks for a draft", () => {
     expect(create.run).toContain("gh release create");
     expect(create.run).toMatch(/gh release create "\$tag" "\$\{files\[@\]\}" \\\n\s*--draft\b/);
@@ -405,7 +431,7 @@ describe("the build it made (ct-102056)", () => {
   test("a new draft is read back until GitHub serves it by its tag", () => {
     const create = step("Create or verify GitHub release").run;
     const made = create.indexOf("created_draft=true");
-    const wait = create.indexOf('gh release view "$tag" >/dev/null 2>&1 && break');
+    const wait = create.indexOf('read_release && break');
     expect(made).toBeGreaterThan(-1);
     expect(wait).toBeGreaterThan(made);
   });

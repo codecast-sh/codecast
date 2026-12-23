@@ -7,7 +7,10 @@
 // item shape can never drift between agents.
 
 import crypto from "crypto";
+import { machineLoadFactor } from "./machineLoad.js";
 import fs from "fs";
+import { writeFileAtomicAsync } from "./fsAtomic.js";
+import { keyedSerial } from "./invalidateSync.js";
 import path from "path";
 import {
   isExcludedStableItem,
@@ -112,12 +115,19 @@ function readJson<T>(file: string): T | null {
   }
 }
 
-function writeJson(file: string, value: unknown): void {
+// A slow disk must not stop the daemon from taking messages. Keep writes
+// to each cache file in order when several sessions start together.
+const serializeCacheWrite = keyedSerial();
+function writeCache(file: string, text: string): Promise<void> {
+  return serializeCacheWrite(file, async () => {
+    await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await writeFileAtomicAsync(file, text);
+  });
+}
+
+async function writeJson(file: string, value: unknown): Promise<void> {
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    await writeCache(file, JSON.stringify(value));
   } catch {
     // A cache that cannot be written only costs the next start its wait.
   }
@@ -215,8 +225,8 @@ export async function refreshStableCache(config: StableContextConfig | null, opt
     pool: live.pool ?? prev.pool,
     where: live.where ?? prev.where,
   };
-  writeJson(scope.file, { at: Date.now(), opts: { mode: opts.mode, global: opts.global, cwd: opts.cwd }, reads } satisfies StableCacheFile);
-  if (opts.session && live.where) writeJson(scope.sessionFile(opts.session), { at: Date.now(), where: live.where });
+  await writeJson(scope.file, { at: Date.now(), opts: { mode: opts.mode, global: opts.global, cwd: opts.cwd }, reads } satisfies StableCacheFile);
+  if (opts.session && live.where) await writeJson(scope.sessionFile(opts.session), { at: Date.now(), where: live.where });
   await writeDirBlock(config, opts);
   return reads;
 }
@@ -262,10 +272,9 @@ async function writeDirBlock(config: StableContextConfig, opts: BuildStableConte
   const key = dirBlockKey(opts.mode, opts.global, opts.cwd);
   if (!key) return;
   const files = dirBlockFiles(key, opts.cacheDir);
-  writeJson(files.meta, { at: Date.now(), opts: base, data: built.data } satisfies DirBlockMeta);
+  await writeJson(files.meta, { at: Date.now(), opts: base, data: built.data } satisfies DirBlockMeta);
   try {
-    fs.writeFileSync(`${files.text}.${process.pid}.tmp`, `${dirBlockHeader(opts.mode, opts.global, opts.cwd)}\n${wrapForClient("claude", built.text)}`, { mode: 0o600 });
-    fs.renameSync(`${files.text}.${process.pid}.tmp`, files.text);
+    await writeCache(files.text, `${dirBlockHeader(opts.mode, opts.global, opts.cwd)}\n${wrapForClient("claude", built.text)}`);
   } catch {}
 }
 
@@ -303,11 +312,23 @@ const STABLE_WARM_ACTIVE_MS = 6 * 60 * 60_000;
 /** The daemon re-reads a cache once it is older than this. */
 export const STABLE_WARM_EVERY_MS = 10 * 60_000;
 
-/** Refresh the caches recent starts used, so a directory that sat idle does not start cold. */
-export async function warmStableCaches(config: StableContextConfig | null, dir = stableCacheDir(), now = Date.now()): Promise<number> {
+const warming = new Set<string>();
+
+/** Timer ticks can overlap when a busy machine takes longer than the refresh interval. */
+export async function warmStableCaches(config: StableContextConfig | null, dir = stableCacheDir(), now = Date.now(), load = machineLoadFactor): Promise<number> {
+  if (warming.has(dir)) return 0;
+  warming.add(dir);
+  try {
+    return await warmStablePass(config, dir, now, load);
+  } finally {
+    warming.delete(dir);
+  }
+}
+
+async function warmStablePass(config: StableContextConfig | null, dir: string, now: number, load: () => number): Promise<number> {
   let names: string[];
   try {
-    names = fs.readdirSync(dir).filter((n) => /^[0-9a-f]{32}\.json$/.test(n));
+    names = (await fs.promises.readdir(dir)).filter((n) => /^[0-9a-f]{32}\.json$/.test(n));
   } catch {
     return 0;
   }
@@ -315,25 +336,29 @@ export async function warmStableCaches(config: StableContextConfig | null, dir =
   for (const name of names) {
     const file = path.join(dir, name);
     let usedAt = 0;
-    try { usedAt = fs.statSync(file).mtimeMs; } catch { continue; }
-    const cached = readJson<StableCacheFile>(file);
+    try { usedAt = (await fs.promises.stat(file)).mtimeMs; } catch { continue; }
+    let cached: StableCacheFile;
+    try { cached = JSON.parse(await fs.promises.readFile(file, "utf8")); } catch { continue; }
     if (!cached?.opts) continue;
     // Old org reads for single sessions are never read again.
     // A removed worktree never starts a session again.
     const gone = !!cached.opts.cwd && !fs.existsSync(cached.opts.cwd);
-    if (gone || now - usedAt > STABLE_WARM_USED_WITHIN_MS) { fs.rmSync(file, { force: true }); continue; }
+    if (gone || now - usedAt > STABLE_WARM_USED_WITHIN_MS) { await fs.promises.rm(file, { force: true }); continue; }
     if (now - usedAt > STABLE_WARM_ACTIVE_MS || now - cached.at < STABLE_WARM_EVERY_MS) continue;
+    // Each warm fans out to backend requests and Git. Leave room for actual
+    // starts under load, while still expiring obsolete files on this pass.
+    if (load() > 1) continue;
     await refreshStableCache(config, { ...cached.opts, cacheDir: dir });
     // A refresh is not a use: keep the use time the window is judged by.
-    try { fs.utimesSync(file, new Date(usedAt), new Date(usedAt)); } catch {}
+    try { await fs.promises.utimes(file, new Date(usedAt), new Date(usedAt)); } catch {}
     warmed++;
   }
   // Per-session leftovers: org reads, and blocks rendered for a launch whose hook never ran.
   // A folder's block the warmer no longer refreshes is past serving (stable-feed.sh serves a day at most).
-  for (const name of fs.readdirSync(dir).filter((n) => n.startsWith("org-") || n.startsWith("rendered-"))) {
+  for (const name of (await fs.promises.readdir(dir)).filter((n) => n.startsWith("org-") || n.startsWith("rendered-"))) {
     const file = path.join(dir, name);
     const maxAge = name.startsWith("rendered-dir-") ? DIR_BLOCK_MAX_AGE_MS : SESSION_WHERE_MAX_AGE_MS;
-    try { if (now - fs.statSync(file).mtimeMs > maxAge) fs.rmSync(file, { force: true }); } catch {}
+    try { if (now - (await fs.promises.stat(file)).mtimeMs > maxAge) await fs.promises.rm(file, { force: true }); } catch {}
   }
   return warmed;
 }
@@ -360,13 +385,11 @@ export async function prepareLaunchStableContext(config: StableContextConfig | n
   const auth = { auth_token: config.auth_token, convex_url: config.convex_url, site_url: config.site_url };
   const scope = stableScope(auth, opts);
   const own = await within(fetchOrgWhere(scope.siteUrl, auth.auth_token, opts.session, opts.cwd), LAUNCH_ORG_BUDGET_MS);
-  if (own) writeJson(scope.sessionFile(opts.session), { at: Date.now(), where: own });
+  if (own) await writeJson(scope.sessionFile(opts.session), { at: Date.now(), where: own });
   const built = await buildStableContext(config, { ...opts, start: { budgetMs: LAUNCH_ORG_BUDGET_MS, source: "startup", launched: true } });
   if (!built) return;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(`${file}.${process.pid}.tmp`, wrapForClient("claude", built.text), { mode: 0o600 });
-    fs.renameSync(`${file}.${process.pid}.tmp`, file);
+    await writeCache(file, wrapForClient("claude", built.text));
   } catch {
     return;
   }
@@ -423,7 +446,7 @@ export async function buildStableContext(
   } else {
     reads = await liveStableReads(auth, opts, opts.start?.budgetMs);
     stale = !!opts.start && (!reads.feed || !reads.mods || !reads.pool || !reads.where);
-    if (opts.start && !stale) writeJson(scope.file, { at: Date.now(), opts: { mode: opts.mode, global: opts.global, cwd: opts.cwd }, reads } satisfies StableCacheFile);
+    if (opts.start && !stale) await writeJson(scope.file, { at: Date.now(), opts: { mode: opts.mode, global: opts.global, cwd: opts.cwd }, reads } satisfies StableCacheFile);
   }
 
   try {

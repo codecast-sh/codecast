@@ -74,6 +74,11 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
     const row = s.sessions[conversationId];
     return row ? sidebarStatusOf(s, row, now) : undefined;
   });
+  const classifiedAsk = useInboxStore((s) => {
+    const row = s.sessions[conversationId];
+    return placed === "blocked" && row?.settle_verdict === "needs_input"
+      ? row.idle_summary?.trim() : undefined;
+  });
   // Every other pull request the session links, beside it.
   const prSig = useInboxStore((s) => sessionPullRequestsSig(s as any, conversationId));
   const linkedPrs = useMemo(() => titledSessionPullRequests(useInboxStore.getState() as any, conversationId), [prSig, conversationId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -120,6 +125,7 @@ export const ThreadStatePanel = memo(function ThreadStatePanel({
       threadStateAt={threadStateAt}
       threadStateMsgCount={threadStateMsgCount}
       threadStateStatus={threadStateStatus}
+      classifiedAsk={classifiedAsk}
       placed={placed}
       messageCount={messageCount}
       now={now}
@@ -144,6 +150,7 @@ export function ThreadStatePanelView({
   threadStateAt,
   threadStateMsgCount,
   threadStateStatus,
+  classifiedAsk,
   placed,
   messageCount,
   now,
@@ -161,6 +168,7 @@ export function ThreadStatePanelView({
   threadStateMsgCount?: number | null;
   threadStateStatus?: string | null;
   /** The status the sidebar shows the session under (sidebarStatusOf); omitted, the declared status stands. */
+  classifiedAsk?: string;
   placed?: ThreadStateStatus | null;
   messageCount?: number | null;
   now: number;
@@ -195,13 +203,21 @@ export function ThreadStatePanelView({
     now,
     placed,
   );
+  const asks = view?.rows.filter(row => row.label && ASK_LABELS.has(row.label)) ?? [];
+  const showSummary = classifiedAsk && asks.length === 0;
+  const question = showSummary ? (
+    <div className="mx-auto conv-col px-3 py-2 text-ui leading-relaxed break-words">
+      <AskLine text={classifiedAsk} onOpenDecision={onOpenDecision} />
+    </div>
+  ) : null;
   const otherPrs = prStatus ? linkedPrs.filter((p) => p.id !== String(prStatus.pr_id)) : linkedPrs;
   if (!view) {
     // Alone (no pinned state, no shepherd), the strip earns its place only
     // when a pull request still moves or carries this session's own commits.
-    if (!prStatus && !otherPrs.some((p) => p.state === "open" || p.state === "draft" || p.tier === "committed")) return null;
+    if (!prStatus && !otherPrs.some((p) => p.state === "open" || p.state === "draft" || p.tier === "committed")) return question;
     return (
       <div className="relative z-20 bg-sol-bg pt-1.5">
+        {question}
         <div className="mx-auto conv-col px-2 sm:px-4 pb-1.5 flex items-center gap-1 flex-wrap">
           <PrStack shepherd={prStatus} prs={otherPrs} />
         </div>
@@ -288,12 +304,16 @@ export function ThreadStatePanelView({
               </button>
             </div>
           </div>
+          {question}
+          {collapsed && asks.length > 0 && (
+            <div className="px-3 pb-2.5"><StateRows rows={asks} onOpenDecision={onOpenDecision} /></div>
+          )}
           <PriorityPinLineView line={priorityLine} />
           {!collapsed && view.rows.length > 0 && (
             <div className="px-3 pb-2.5">
               <div
                 ref={bodyRef}
-                className={`relative overflow-hidden transition-[max-height] duration-300 ${expanded ? "max-h-[1200px]" : "max-h-64"}`}
+                className={`relative overflow-hidden transition-[max-height] duration-300 ${expanded ? "max-h-none" : "max-h-80"}`}
               >
                 <StateRows rows={view.rows} onOpenDecision={onOpenDecision} />
                 {overflows && !expanded && (

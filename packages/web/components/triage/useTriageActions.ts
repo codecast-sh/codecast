@@ -6,10 +6,10 @@ import type { UserRest } from "@codecast/shared/contracts";
 import { overlayConversationId } from "../../store/workspace";
 import { tabShowsSession } from "../../store/stageSplit";
 import {
-  animatedCloseSessions,
   animatedHideSession,
   animatedSetSessionRest,
 } from "../../store/undoActions";
+import { requestDone } from "../inbox/SessionActions";
 import { checkMilestone } from "../../tips/useTips";
 import { noteTriageKeyUse } from "./graduation";
 
@@ -34,15 +34,14 @@ export function useTriageActions(isOnInboxPage: boolean) {
     return true;
   }, []);
 
-  // Shared body of stash/close; the only difference is the mode. The teardown
-  // a close asks for happens SERVER-side on the hide data transition
-  // (dispatch.applyPatches), so neither caller asks for it.
+  // Done must finish its review before the selection moves.
   // `advance: false` acts on a row without moving the selection off the one
   // the user is viewing (a chord aimed at a hovered row, shortcuts/actions.ts).
   const hide = useCallback((id: string, mode: "stash" | "close", source: TriageSource = "key", advance = true) => {
     const store = useInboxStore.getState();
     if (mode === "stash") checkMilestone("m-first-stash");
     // A pane showing it keeps it, so nothing is selected in its place.
+    if (mode === "close") return requestDone([id]);
     if (advance && !isOnInboxPage && !tabShowsSession(store.tabs.find((t) => t.id === store.activeTabId), [id])) {
       const ordered = store.visualOrder();
       const idx = ordered.findIndex((s) => s._id === id);
@@ -50,8 +49,7 @@ export function useTriageActions(isOnInboxPage: boolean) {
         ?? ordered.find((s) => s._id !== id);
       if (next) store.selectPanelSession(next._id);
     }
-    if (mode === "close") void animatedCloseSessions([id]);
-    else animatedHideSession(id, mode);
+    animatedHideSession(id, mode);
     closeOverlayIfCurrent(id);
     if (source === "key") noteTriageKeyUse();
   }, [isOnInboxPage, closeOverlayIfCurrent]);

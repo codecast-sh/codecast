@@ -38,6 +38,7 @@
  * needs nothing from the database.
  */
 
+import { countingSemaphore } from "./semaphore.js";
 import { execFile } from "./proc.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -89,7 +90,18 @@ export async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, 
   }
 }
 
+// Per-checkout serialization still lets a burst of turns scan every worktree
+// at once. Bound both the daemon's concurrent walks and Git's stat workers.
+const snapshotAdds = countingSemaphore(2);
+
 async function gitOnce(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdin?: string): Promise<string> {
+  if (env?.GIT_INDEX_FILE && (args[0] === "add" || (args[0] === "--literal-pathspecs" && args[1] === "add"))) {
+    return snapshotAdds.run(() => runGit(cwd, ["-c", "core.preloadindex=false", "-c", "index.threads=1", ...args], env, stdin));
+  }
+  return runGit(cwd, args, env, stdin);
+}
+
+async function runGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv, stdin?: string): Promise<string> {
   if (stdin === undefined) {
     const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], {
       encoding: "utf-8",

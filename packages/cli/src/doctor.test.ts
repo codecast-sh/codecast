@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { pickDoctorProjectDir, exportHasToken, resolveStubRuntime, STUB_SOURCE, loopHangCheck, daemonDownDetail } from "./doctor.js";
+import { doctorBacklog, pickDoctorProjectDir, exportHasToken, resolveStubRuntime, STUB_SOURCE, loopHangCheck, daemonDownDetail } from "./doctor.js";
 import { writeDaemonExitStamp, writeHangMarker, type HangMarker } from "./daemonMarkers.js";
 import { parseSessionFile } from "./parser.js";
 import { TEST_SCRATCH_DIRNAME } from "./syncScope.js";
@@ -18,6 +18,11 @@ import type { ProcRow } from "./processTable.js";
 import type { killProcessTree } from "./processTable.js";
 
 const baseConfig = { auth_token: "t", convex_url: "https://x.example" } as unknown as Config;
+
+test("a slow backlog scan leaves the live probe free to run without reporting a clear queue", async () => {
+  expect(await doctorBacklog(() => new Promise<never>(() => {}), 5)).toBeNull();
+  expect(await doctorBacklog(() => [])).toEqual([]);
+});
 
 describe("pickDoctorProjectDir", () => {
   test("sync all: defaults to a dir under the config dir", () => {
@@ -51,7 +56,7 @@ describe("pickDoctorProjectDir", () => {
     const bad = path.join(os.tmpdir(), TEST_SCRATCH_DIRNAME, "sub");
     expect(pickDoctorProjectDir({ ...baseConfig, sync_mode: "all" } as Config, "x", bad)).toBeNull();
     const good = path.join(os.tmpdir(), "fine");
-    expect(pickDoctorProjectDir({ ...baseConfig, sync_mode: "all" } as Config, "x", good)).toBe(good);
+    expect(pickDoctorProjectDir({ ...baseConfig, sync_mode: "all" } as Config, "x", good)).toBe(path.join(good, "e2e-x"));
   });
 });
 

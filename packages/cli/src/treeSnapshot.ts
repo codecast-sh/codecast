@@ -41,6 +41,7 @@ import {
   parseSnapshotTrailer,
 } from "./wipSnapshot.js";
 import { keyedSerial } from "./invalidateSync.js";
+import { countingSemaphore } from "./semaphore.js";
 
 export const CHAIN_DEPTH_CAP = 400;
 /** How many changed paths a snapshot carries by name; the count is always exact. */
@@ -158,6 +159,10 @@ function clearStaleLock(lock: string): void {
 // not race on the index file.
 const serialized = keyedSerial();
 
+// Prompt and turn snapshots bypass the periodic sweep's concurrency limit.
+// Across checkouts, 45 simultaneous ignore walks stalled this Mac's daemon.
+const snapshotChecks = countingSemaphore(2);
+
 /**
  * Entries the persistent index must not carry into the next pass, unless HEAD
  * tracks them (a tracked file matching an ignore pattern is still content, a
@@ -183,29 +188,30 @@ const serialized = keyedSerial();
  * index and every path is root-relative.
  */
 async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, opts: { ignored: boolean }): Promise<void> {
-  const candidates = new Set<string>();
-  if (opts.ignored) {
-    const listed = await gitTry(top, ["ls-files", "-z", "--cached", "--ignored", "--exclude-standard"], env);
-    for (const p of (listed ?? "").split("\0")) if (p) candidates.add(p);
-  }
-  // `ls-files -s -z`: "<mode> <sha> <stage>\t<path>\0"; 160000 is a gitlink.
-  const staged = await gitTry(top, ["ls-files", "-s", "-z"], env);
-  for (const entry of (staged ?? "").split("\0")) {
-    if (!entry.startsWith("160000 ")) continue;
-    const tab = entry.indexOf("\t");
-    if (tab > 0) candidates.add(entry.slice(tab + 1));
-  }
-  if (!candidates.size) return;
-  const list = [...candidates];
-  // A newly ignored node_modules can name tens of thousands of paths: past a
-  // few hundred, list HEAD whole rather than risk the argument limit. A failed
-  // listing drops nothing, since dropping is only right for what HEAD lacks.
-  const tracked = await gitTry(top, list.length > 500
-    ? ["ls-tree", "-r", "-z", "--name-only", head]
-    : ["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", head, "--", ...list]);
-  if (tracked === null) return;
-  const inHead = new Set((tracked ?? "").split("\0").filter(Boolean));
-  const drop = list.filter((p) => !inHead.has(p));
+  // Only additions to HEAD can be removed. Compare the private index with
+  // the tree in Git, so a clean checkout never needs an ignore lookup or a
+  // list of all its tracked files. A rename's destination is also an addition.
+  const drop = await snapshotChecks.run(async () => {
+    const changes = await git(top, [
+      "diff-index", "--cached", "--no-renames", "--diff-filter=A", "--ignore-submodules=none", "--raw", "-z", head, "--",
+    ], env);
+    const fields = changes.split("\0");
+    const links: string[] = [];
+    const files: string[] = [];
+    // Raw -z records alternate between a header and the literal path.
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const name = fields[i + 1];
+      if (fields[i].startsWith(":000000 160000 ")) links.push(name);
+      else if (opts.ignored) files.push(name);
+    }
+    if (!files.length) return links;
+
+    // Prefix paths to preserve leading whitespace through the git helper's
+    // trim. --no-index lets Git apply current rules to previously staged files.
+    const input = files.map(name => "./" + name).join("\0");
+    const ignored = await git(top, ["check-ignore", "--no-index", "-z", "--stdin"], env, input);
+    return links.concat(ignored.split("\0").filter(Boolean).map(name => name.slice(2)));
+  });
   // Not `git rm --cached`: before it drops a gitlink it runs `git status
   // --porcelain -uall` inside that checkout, untracked walk and all, which is
   // the very cost this removes. update-index edits the index and nothing else.

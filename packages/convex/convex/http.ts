@@ -2424,7 +2424,12 @@ http.route({
         wsl_distro: typeof wsl_distro === "string" ? wsl_distro : undefined,
         is_remote_device,
         input_idle_ms,
-        cc_accounts,
+        // Older clients may already include the queue in the inventory.
+        // Ignore a malformed optional report so presence still updates.
+        cc_accounts: cc_accounts && Array.isArray(body.waiting_for_restart) &&
+          body.waiting_for_restart.every((id: unknown) => typeof id === "string")
+          ? { ...cc_accounts, waiting_for_restart: body.waiting_for_restart }
+          : cc_accounts,
         codex_usage,
         codex_accounts,
         provider_key_pubkey,

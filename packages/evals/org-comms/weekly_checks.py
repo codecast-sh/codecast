@@ -113,9 +113,10 @@ def main():
     if not a.user: a.user = json.load(open(monitor.BASELINE)).get("user")
     exp = os.path.join(monitor.HOME, "export")
     if not a.skip_export:
-        monitor.convex_data("chat_agent_quota", 100000, os.path.join(exp, "chat_agent_quota.jsonl"))
-        monitor.convex_data("chat_channels", 100000, os.path.join(exp, "chat_channels.jsonl"))
-    since = (datetime.datetime.now() - datetime.timedelta(days=a.days)).timestamp() * 1000
+        monitor.convex_data("chat_agent_quota", 0, os.path.join(exp, "chat_agent_quota.jsonl"))
+        monitor.convex_data("chat_channels", 0, os.path.join(exp, "chat_channels.jsonl"))
+    # The message and session exports are monitor.py's, so the window is theirs.
+    since = monitor.export_since(exp, a.days, (datetime.datetime.now() - datetime.timedelta(days=a.days)).timestamp() * 1000)
     run_dir = os.path.join(monitor.HOME, "runs", datetime.date.today().isoformat())
     os.makedirs(run_dir, exist_ok=True)
     out = {"dm_cap": dm_cap(exp, since), "repeats": repeats(exp, since, a.user), "guidance": guidance_split(run_dir, exp)}

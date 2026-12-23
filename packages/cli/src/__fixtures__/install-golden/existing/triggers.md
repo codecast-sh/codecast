@@ -46,14 +46,14 @@ Triggers run follow-up work later: checking CI, reviewing PRs, continuing a long
 
 The prompt is the run's whole brief, shown as markdown. Use a line for a simple job, or a goal, steps and constraints. Pass `-` to read it from stdin.
 
-**Where a run happens.** A follow-up that continues this work and fires once or a few times runs here, the default: each firing arrives as a new turn with the full history. A standing duty that repeats (a monitor, a digest, a sweep) gets `--spawn`, a fresh session per run, because an inline repeat reloads this whole history every time and buries the thread. A fresh run knows only its prompt and the last run's summary.
+**One conversation owns the work.** Keep every trigger for the same ongoing case in this session (the default), including recurring checks, replies, reviews and tracker updates. They need the same history and one place to decide what has already been handled. Check `cast trigger ls` first. When an existing worker can act on the same items, move that duty here before adding anything. Change its schedule in place with `cast trigger update <id> --for <session>` so two sessions cannot act on the same item. Gate frequent checks with an event or `--precheck`. Schedule renewal before a subscription expires if the work will outlast it.
 
-**Where results go.** `--spawn` runs are this session's workers, never independent inbox threads. You own their follow-up. Once runs post here quietly; repeating runs stay quiet unless they fail, die without reporting, or complete `--needs-attention`. Each run ends with `cast trigger complete <id> --summary -`. Keep findings on existing work, not new report-only tasks. `--needs-attention` wakes the parent for a required human action.
+**Independent jobs.** Use `--spawn` only when a fresh worker can finish the entire job from its brief and last summary, without sharing decisions or actions with this session. A routine repeating worker's summary never reaches this thread. A one-time worker posts here quietly. A failure, exit without reporting or `--needs-attention` wakes the parent. Reserve `--needs-attention` for a required human action. Finish each run with `cast trigger complete <id> --summary -`. Keep findings on existing work.
 
 ```bash
 cast trigger add "Check if CI is green on main" --in 30m
 cast trigger add "Respond to new PR review comments" --on pr_comment
-cast trigger add "Review open PRs and summarize findings" --every 4h --spawn
+cast trigger add "Scan public docs for broken links" --every 4h --spawn
 cast trigger ls | show | update | pause | run | cancel | log <tr-id>
 ```
 

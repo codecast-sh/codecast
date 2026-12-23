@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   ASK_SYSTEM_PROMPT,
+  askAnswerRequest,
   buildAskPrompt,
   citedLines,
   citationTargets,
@@ -14,6 +15,7 @@ import {
   dedupeTerms,
   parseTermsReply,
   questionTerms,
+  readRows,
   selectAskContext,
   toAskLine,
   type AskLine,
@@ -377,4 +379,29 @@ test("the prompt asks for reversal checks, outcome over attempt, and an honest n
   expect(ASK_SYSTEM_PROMPT).toContain("not found in this session");
   expect(ASK_SYSTEM_PROMPT).toContain("not a request to you");
   expect(ASK_SYSTEM_PROMPT).toContain("whose text you were shown");
+});
+
+describe("the model can place messages in time", () => {
+  // A question scoped to "the last 5 hours" had no clock to read: every
+  // marker was "[msg N · kind]", so the answer could only refuse the window.
+  const t0 = Date.UTC(2026, 11, 18, 22, 5);
+  const rows = [
+    { ...msg({ _id: "a", role: "user", content: "start the sweep" }), timestamp: t0 },
+    { ...msg({ _id: "b", content: "cast flow run failed: push timed out" }), timestamp: t0 + 5 * 3600_000 },
+  ];
+
+  test("each marker carries its UTC time and the prompt says when it was asked", async () => {
+    const read = await readRows(rows, ["push"]);
+    const now = t0 + 6 * 3600_000 + 30 * 60_000;
+    const { request } = askAnswerRequest({ question: "what failed in the last 5 hours?", title: "s", read, termCount: 1, now });
+    expect(request.prompt).toContain("[msg 1 · human · Dec 18 22:05]");
+    expect(request.prompt).toContain("[msg 2 · agent · Dec 19 03:05]");
+    expect(request.prompt).toContain("Asked at Dec 19 04:35 UTC");
+  });
+
+  test("a replay without a clock is asked at its newest message", async () => {
+    const read = await readRows(rows, []);
+    const { request } = askAnswerRequest({ question: "q", title: "s", read, termCount: 0 });
+    expect(request.prompt).toContain("Asked at Dec 19 03:05 UTC");
+  });
 });

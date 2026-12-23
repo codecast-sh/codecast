@@ -244,3 +244,42 @@ test("the backlog count groups rows by owner and device, with the oldest of each
   expect(said).not.toContain("xxxx");
   expect(said).not.toContain("mine");
 });
+
+test("a person moving a message first reaches the first scan even past the device and rotation limits", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const { target, report, prompt } = await t.run(async (ctx) => {
+    const busy = await conversation(ctx, user, "laptop");
+    for (let i = 0; i < 200; i++) await queue(ctx, user, busy, "busy", "laptop");
+    const ids = [];
+    for (let i = 0; i < 61; i++) ids.push(await conversation(ctx, user, "laptop"));
+    const target = ids.sort().pop()!;
+    for (const id of ids) await queue(ctx, user, id, "background", "laptop");
+    const report = await queue(ctx, user, target, "scheduled report", "laptop");
+    const prompt = await queue(ctx, user, target, "my question", "laptop");
+    await ctx.db.patch(prompt, { human: true });
+    return { target, report, prompt };
+  });
+  const head = () => t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, "laptop"))
+    .filter(row => row.conversation_id === target).map(row => row._id));
+  expect(await head()).toEqual([report]);
+  await t.run(ctx => ctx.db.patch(prompt, { queue_at: 0 }));
+  expect(await head()).toEqual([prompt]);
+});
+
+test("rotation respects queue order after newer sends fill the recent human window", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const { target, prompt } = await t.run(async (ctx) => {
+    const busy = await conversation(ctx, user, "laptop");
+    for (let i = 0; i < 200; i++) await queue(ctx, user, busy, "busy", "laptop");
+    const target = await conversation(ctx, user, "laptop");
+    await queue(ctx, user, target, "scheduled", "laptop");
+    const prompt = await queue(ctx, user, target, "question", "laptop");
+    await ctx.db.patch(prompt, { human: true, queue_at: 0 });
+    for (let i = 0; i < 12; i++) await ctx.db.patch(await queue(ctx, user, busy, "later", "laptop"), { human: true });
+    return { target, prompt };
+  });
+  const rows = await t.run(ctx => collectDeliverableForOwner(ctx, user, "laptop"));
+  expect(rows.filter(row => row.conversation_id === target).map(row => row._id)).toEqual([prompt]);
+});

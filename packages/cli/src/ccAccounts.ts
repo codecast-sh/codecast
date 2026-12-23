@@ -3186,8 +3186,24 @@ export function invalidateAccountsCache(): void {
   asyncAccountsCache.invalidate();
 }
 
+// Restart queues register here because the daemon loads their module only when a switch needs it.
+type RestartQueue = { readonly waiting: string[] };
+const restartQueues = new Set<RestartQueue>();
+export const trackSwitchQueue = (queue: RestartQueue): void => void restartQueues.add(queue);
+export const untrackSwitchQueue = (queue: RestartQueue): void => void restartQueues.delete(queue);
+export const waitingForRestart = (): string[] => [...restartQueues].flatMap(queue => queue.waiting);
+
 export function getAccountsHeartbeatPayloadAsync(): Promise<AccountsHeartbeatPayload | null> {
   return asyncAccountsCache.get();
+}
+
+// Older heartbeat routes ignore new top-level fields. An unknown key inside
+// cc_accounts rejects the entire heartbeat, including the machine's presence.
+export async function accountHeartbeatFields() {
+  const inventory = await getAccountsHeartbeatPayloadAsync();
+  if (!inventory) return {};
+  const waiting = waitingForRestart();
+  return { cc_accounts: inventory, waiting_for_restart: waiting.length ? waiting : undefined };
 }
 
 /** A cached snapshot as the heartbeat may send it. `source` and `polled_at` are
