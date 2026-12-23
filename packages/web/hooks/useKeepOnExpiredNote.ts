@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { useInboxStore } from "../store/inboxStore";
-import { isParkedDispatchError } from "../store/mutativeMiddleware";
+import { isRefusedDispatchError } from "../store/mutativeMiddleware";
 import { useMountEffect } from "./useMountEffect";
 import type { TemporaryMark } from "./useTemporarySessions";
 
@@ -23,13 +23,16 @@ export function useKeepOnExpiredNote(id: string | null | undefined, mark: Tempor
   const latest = useRef<{ id: string; mark: TemporaryMark } | null>(null);
   if (id && mark) latest.current = { id, mark };
   const alive = useRef(true);
-  useMountEffect(() => () => { alive.current = false; });
+  // The watch on the store for the answer of the last Keep: it ends with the answer, with the next press, or with the view.
+  const unwatch = useRef<() => void>(() => {});
+  useMountEffect(() => () => { alive.current = false; unwatch.current(); });
   const keep = useCallback((run: () => Promise<unknown>) => {
     const held = latest.current;
     if (!held || held.id !== id) return;
     const clear = () => { if (alive.current) setPressed((p) => (p?.id === held.id ? null : p)); };
     let taken = false;
-    const off = useInboxStore.subscribe((s: any) => {
+    unwatch.current();
+    const off = unwatch.current = useInboxStore.subscribe((s: any) => {
       const row = s.temporarySessions?.[held.id];
       if (!row) { taken = true; return; }
       if (!taken) return;
@@ -38,8 +41,9 @@ export function useKeepOnExpiredNote(id: string | null | undefined, mark: Tempor
     });
     setPressed(held);
     setRefusedId(null);
-    // A Keep that could not be sent stays queued and the note holds. Any other failure is the caller's to tell, and the note comes back at once.
-    run().catch((e: unknown) => { if (!isParkedDispatchError(e)) { off(); clear(); } });
+    // A Keep that could not be sent, or lost its connection on the way, stays queued and the note holds. One the server refused for good
+    // is the caller's to tell, and the note comes back at once.
+    run().catch((e: unknown) => { if (isRefusedDispatchError(e)) { off(); clear(); } });
   }, [id]);
   const mine = pressed && pressed.id === id ? pressed : null;
   return { shown: mark ?? mine?.mark ?? null, keeping: !!mine, refused: refusedId === id && !mine, keep };

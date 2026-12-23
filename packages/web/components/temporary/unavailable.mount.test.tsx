@@ -104,6 +104,20 @@ describe("a link to a session that expired", () => {
     await m.unmount();
   });
 
+  // A connection that drops while the Keep is on its way leaves it in the queue too: it is sent again, so the note holds.
+  test("a Keep whose connection dropped keeps saying so, and one the server refused for good does not", async () => {
+    for (const [error, holds] of [[new Error("Failed to fetch"), true], [Object.assign(new Error("[CONVEX M(dispatch)] Uncaught ConvexError: Not yours"), { name: "ConvexError", data: "Not yours" }), false]] as const) {
+      st()._setDispatch(async () => { throw error; }, { owner });
+      useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any);
+      const m = await mount(<ConversationUnavailable id={ID} actionLabel="Back to inbox" onAction={() => {}} />);
+      await act(async () => (m.container.querySelector("[data-conversation-expired-keep]") as HTMLElement).click());
+      await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+      expect(m.container.textContent!.includes("Keeping this session")).toBe(holds);
+      expect(m.container.textContent).toContain(holds ? "Keeping…" : "This session expired");
+      await m.unmount();
+    }
+  });
+
   // The page is one mounted note, asked for another session after the first (the address changes under it): what A's Keep pressed is A's.
   test("the Keeping note belongs to the session it was pressed on, not to the next one the page is asked for", async () => {
     const C = "k17temporaryconversationid00000c";
