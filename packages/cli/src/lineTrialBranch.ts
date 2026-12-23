@@ -39,8 +39,10 @@ export function processesIn(tree: string): Array<{ pid: number; command: string 
   if (read) return read.filter((p) => inside(p.pid, p.cwd)).map(({ pid, command }) => ({ pid, command }));
   const r = spawnSync("lsof", ["-a", "-d", "cwd", "-F", "pcn"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, env: process.env });
   const out = r.stdout ?? "";
-  // No lsof, or one that read nothing (it always lists this process): an unread tree is never taken as empty.
-  if (r.error || !out.trim()) throw new Error(`Could not read which processes sit in ${tree} (lsof ${r.error ? r.error.message : "printed nothing"})`);
+  // No lsof, one killed partway, or one that read nothing (it always lists this process): an unread tree is never taken
+  // as empty.
+  const failed = r.error ? r.error.message : r.signal ? `was killed by ${r.signal}` : out.trim() ? null : "printed nothing";
+  if (failed) throw new Error(`Could not read which processes sit in ${tree} (lsof ${failed})`);
   const found: Array<{ pid: number; command: string }> = [];
   let pid = 0;
   let command = "";

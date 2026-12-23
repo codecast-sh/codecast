@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { procReading } from "./processCwds";
 import { freshRunBranch, ownersOf, processesIn, type RunHands } from "./lineTrialBranch";
 import { lineRunDir } from "./workflow/runner";
 import { watchDir, writeWatchState } from "./check";
@@ -164,13 +165,15 @@ describe("freshRunBranch", () => {
     }
   }, 60_000);
 
-  // Linux reads /proc and asks no lsof (processCwds.ts).
-  test.skipIf(process.platform === "linux")("with no lsof to read, nobody is said to be out of a tree: processesIn throws", () => {
+  test("with no lsof to read, nobody is said to be out of a tree: processesIn throws", () => {
     const pathEnv = process.env.PATH;
+    const { available } = procReading;
+    procReading.available = () => false; // as on a Mac, which has no /proc
     process.env.PATH = "/nonexistent";
     try {
       expect(() => processesIn("/tmp/some-tree")).toThrow("Could not read which processes sit in /tmp/some-tree");
     } finally {
+      procReading.available = available;
       process.env.PATH = pathEnv;
     }
   });
