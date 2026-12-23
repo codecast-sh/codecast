@@ -36,6 +36,20 @@ describe("a library flow's repository", () => {
     expect((await row(id)).repository).toBe("github.com/acme/product");
   });
 
+  test("a flow shared by every repository is tied to none by a save, and saying so later clears what one named", async () => {
+    const { t, save, row } = await world();
+    const from = { library: "switch", repository: "git@github.com:Acme/Tool.git" };
+    // The library's Change, a team's variant of it, and a flow that says so outright.
+    const shared = { change: `digraph change { graph [kind="line", takes="branch"] }`, "tool-change": `digraph v { graph [extends="change"] }`, tidy: `digraph tidy { graph [kind="line", takes="task", repository="any"] }` };
+    for (const [slug, source] of Object.entries(shared)) expect((await row((await save("h1", { ...from, slug, source })).id)).repository).toBeUndefined();
+
+    const { id } = await save("h1", from);
+    expect((await row(id)).repository).toBe("github.com/acme/tool");
+    await save("h2", { ...from, source: shared.tidy });
+    expect((await row(id)).repository).toBeUndefined();
+    expect((await t.mutation(internal.workflows.stampRepositories, { flows: [{ id, slug: "onefix", repository: "github.com/acme/tool" }], dry: false })).flows[0]).toMatchObject({ after: null, note: "runs in any repository" });
+  });
+
   test("the stamp is a dry run unless told, writes once, and a second run changes nothing", async () => {
     const { t, save, row } = await world();
     const { id } = await save("h1", { library: "switch" });

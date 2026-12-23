@@ -6,6 +6,7 @@ import { lineQueueFor, sweepCore } from "./orgLine";
 import { startLineCauseCore } from "./lineCause";
 import { HOST, NOW, ROLE, TEAM, fixtures, task } from "./orgLine.testkit";
 import { createFromCli } from "./workflow_runs";
+import { upsertWorkflowFor } from "./workflows";
 
 // A run starts in the repository its flow belongs to, whatever folder its role's standing session sits in. On Dec 23
 // two onefix runs (ct-117146, ct-117147) went to a machine offering codecast, because @head-of-growth's session works
@@ -147,5 +148,50 @@ describe("a run starts in its flow's repository", () => {
     tables.tasks.push(task({ _id: "tasks_2", short_id: "ct-2" }));
     await sweepCore(ctx, NOW);
     expect(tables.workflow_runs.map((r) => [r.task_id, r.runner_device]).sort()).toEqual([["tasks_1", "product"], ["tasks_2", "tool"]]);
+  });
+
+  // The role's own line (no live flow) starts ct-1, whose judge finding onefix serves, ahead of ct-2, whose flow names no repository.
+  const ownLine = async (devices: any[], role: Record<string, any> = {}) => {
+    const line = { ...onefix, _id: "workflows_line", slug: "line", name: "line", repository: undefined, ...role };
+    const at = await seated(devices, { ...onefix, serves: ["judge"] }, { live_flows: [], signals: [{ _id: "signals_1", task_id: "tasks_1", source: "Judge", created_at: 1 }] });
+    at.tables.workflows.push(line);
+    at.tables.tasks.push(task({ _id: "tasks_2", short_id: "ct-2", created_at: 2 }), task({ _id: "tasks_3", short_id: "ct-3", created_at: 3 }));
+    return at;
+  };
+  const startedOn = (tables: Record<string, any[]>) => tables.workflow_runs.map((r) => [r.task_id, r.runner_device]);
+  const waits = async (at: { ctx: any; tables: Record<string, any[]> }) => (await lineQueueFor(at.ctx, at.tables.org_roles[0], NOW)).items.map((i) => [i.short_id, i.waiting]);
+  const slots = (h: any, runs: number) => ({ ...h, line_slots: [{ ...h.line_slots[0], runs }] });
+
+  test("a problem no machine can take uses no place: the next one starts, and each says its own reason", async () => {
+    const at = await ownLine([slots(host("tool", TOOL), 1)]);
+    expect(await waits(at)).toEqual([["ct-1", NONE], ["ct-2", null], ["ct-3", "1 run working on its machines"]]);
+    const swept = await sweepCore(at.ctx, NOW);
+    expect(startedOn(at.tables)).toEqual([["tasks_2", "tool"]]);
+    expect(swept.skipped_busy).toEqual([ROLE]);
+  });
+
+  test("a gap at the role's own repository holds only the problems that need it", async () => {
+    const OTHER = normalizeGitOrigin("git@github.com:Acme/Other.git")!;
+    const at = await ownLine([slots(host("product", PRODUCT), 1)], { repository: OTHER });
+    const gap = `no machine offers ${OTHER} for line runs`;
+    expect(await waits(at)).toEqual([["ct-1", null], ["ct-2", gap], ["ct-3", gap]]);
+    await sweepCore(at.ctx, NOW);
+    expect(startedOn(at.tables)).toEqual([["tasks_1", "product"]]);
+  });
+
+  test("a problem that waits for a machine spends none of the role's hands for the day", async () => {
+    const at = await ownLine([host("tool", TOOL)]);
+    at.tables.org_roles[0].caps = { ...at.tables.org_roles[0].caps, hands_per_day: 1 };
+    expect(await waits(at)).toEqual([["ct-1", NONE], ["ct-2", null], ["ct-3", "hands cap reached"]]);
+    expect((await sweepCore(at.ctx, NOW)).skipped_capped).toEqual([ROLE]);
+    expect(startedOn(at.tables)).toEqual([["tasks_2", "tool"]]);
+  });
+
+  test("a shared flow saved in one repository still runs from another", async () => {
+    const at = await seated([host("tool", TOOL), host("product", PRODUCT)]);
+    const change = { name: "change", slug: "change", source: `digraph change { graph [kind="line", takes="branch"] }`, nodes: [], edges: [], repository: PRODUCT, library: "switch" as const, save: true };
+    await upsertWorkflowFor(at.ctx, HOST as any, change);
+    await (createFromCli as any)._handler(at.ctx, { api_token: TOKEN, workflow_name: "change", task_id: "ct-1", project_path: "/srv/growth", detach: true, run_on_device: "laptop" });
+    expect(at.tables.workflow_runs.map((r) => r.project_path)).toEqual(["/srv/growth"]);
   });
 });
