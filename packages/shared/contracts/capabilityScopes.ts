@@ -62,12 +62,23 @@ export function normalizeGitOrigin(originUrl: string): string | null {
   } else {
     // URL forms: strip scheme, then credentials.
     rest = rest.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, "");
-    const at = rest.indexOf("@");
+    // The last @ before the path: a password may hold one itself.
+    const at = rest.split("/", 1)[0]!.lastIndexOf("@");
     if (at !== -1) rest = rest.slice(at + 1);
   }
   rest = rest.replace(/\.git$/, "").replace(/\/+$/, "").toLowerCase();
   if (!rest.includes("/")) return null;
   return rest;
+}
+
+/**
+ * The repository a flow belongs to (workflows.repository), from its checkout's remote: `host/owner/name`, as line
+ * machines report theirs. Null for a remote on this machine (a path, a file URL) and for anything the normal form does
+ * not spell, so no credential or query that rode on the remote is ever kept.
+ */
+export function flowRepositoryOf(remote: string | undefined | null): string | null {
+  const origin = remote ? normalizeGitOrigin(remote) : null;
+  return origin && /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?(\/[a-z0-9._~-]+)+$/.test(origin) ? origin : null;
 }
 
 /**

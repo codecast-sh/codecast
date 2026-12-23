@@ -6,6 +6,12 @@
 import * as fs from "node:fs";
 import { parseWorkflowFile } from "./parser.js";
 import type { WorkflowGraph } from "./types.js";
+import { flowRepositoryOf } from "@codecast/shared/contracts";
+import { flowCopyRepo } from "./flowCopy.js";
+import { originOf } from "./placedChange.js";
+
+/** The repository the checkout at `root` is a clone of; a repo flow's default-branch copy is its repo's (flowCopy.ts). */
+const repositoryAt = (root: string) => flowRepositoryOf(originOf(flowCopyRepo(root) ?? root));
 
 export async function filePushBody(filePath: string, device: string): Promise<{ graph: WorkflowGraph; slug: string; origin: { file: string } | null; body: Record<string, unknown> }> {
   const graph = parseWorkflowFile(filePath);
@@ -13,6 +19,7 @@ export async function filePushBody(filePath: string, device: string): Promise<{ 
   const { graphToPushPayload } = await import("./runner.js");
   const { nodes, edges, stack, serves } = graphToPushPayload(graph);
   const origin = (await import("../lineGraphEdit.js")).graphOrigin(filePath, graph, device);
+  const repository = origin && repositoryAt(origin.root);
   return {
     graph, slug, origin,
     body: {
@@ -24,6 +31,7 @@ export async function filePushBody(filePath: string, device: string): Promise<{ 
       ...(serves ? { serves } : {}),
       model_stylesheet: graph.model_stylesheet,
       ...(origin ? { origin } : {}),
+      ...(repository ? { repository } : {}),
     },
   };
 }
