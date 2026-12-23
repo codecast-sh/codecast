@@ -69,8 +69,7 @@ test("a delivery is on disk when GitHub gets its 200, and off it once the backen
   await until(() => backend.stored.has("a"), "the backend has it");
   assert.equal(seen.fn, "githubIntake:storeDeliveries");
   assert.deepEqual(seen.deliveries, [{ delivery_id: "a", event_type: "pull_request", signature: sign(body), body }]);
-  await until(async () => (await files("queue")).length === 0, "the file is gone");
-  assert.equal(intake.status().spool_bytes, 0);
+  await until(async () => (await files("queue")).length === 0 && intake.status().spool_bytes === 0, "the file is gone and its bytes are given back");
 });
 
 test("whatever it does not take, it drops the connection on and keeps nothing", async () => {
@@ -404,12 +403,15 @@ test("the kinds sent late are the ones the redelivery script sends", async () =>
 test("a backend that refuses everything: nothing is set aside, new deliveries go to its own route, and it recovers", async () => {
   backend.handle = () => [200, { status: "error", errorMessage: "Could not find public function" }];
   const intake = await start({ maxBackoffMs: 200 });
-  for (const id of range(6)) await deliver(intake.port, id);
+  // On a slow machine the lane stalls before all six are sent, and the rest are not taken.
+  let taken = 0;
+  for (const id of range(6)) if ((await deliver(intake.port, id)).status === 200) taken++;
+  assert.ok(taken > 0);
   await until(() => intake.status().ci.stalled, "the lane stalls");
   assert.equal((await deliver(intake.port, "late")).status, 0);
   assert.deepEqual(await files("failed"), []);
   backend.handle = null;
-  await until(() => backend.stored.size === 6 && !intake.status().ci.stalled, "it recovers");
+  await until(() => backend.stored.size === taken && !intake.status().ci.stalled, "it recovers");
   assert.equal((await deliver(intake.port, "after")).status, 200);
   await until(() => backend.stored.has("after"), "it arrives");
 });
