@@ -51,6 +51,9 @@ export async function revivedInTime(readRow: () => Promise<any>, opts: { reviveG
 
 // How long a hand reads stopped before it is woken: past a resume in progress and the watchdog's own pass.
 const DEAD_WAIT_CONFIRM_MS = 5 * 60_000;
+// A hand brought back this often that died again each time within the settling time is not coming back for good.
+const WAKES_IN_A_ROW = 3;
+const BACK_FOR_GOOD_MS = 10 * 60_000;
 
 /** What a hand that reads stopped during its own dormant wait is sent. Any message brings a dead session back; one whose
  *  daemon was only silent gets it too, with its work still running, so it asks for a check before anything is restarted. */
@@ -82,16 +85,21 @@ export type DeadWaitActions = { wake(clientId: string): Promise<unknown>; sends(
 export class DeadWait {
   private since: number | null = null;
   private wake: { sentAt: number; sent: boolean; overAt: number | null } | null = null;
+  private backAt: number | null = null;
+  private wakes = 0;
   constructor(private readonly act: DeadWaitActions, private readonly graceMs = REVIVE_GRACE_MS) {}
 
   /** The hand reads live, or asleep on its wait. */
   back(): void {
     this.since = this.wake = null;
+    this.backAt ??= performance.now();
+    if (performance.now() - this.backAt >= BACK_FOR_GOOD_MS) this.wakes = 0;
   }
 
   /** A poll that reads the hand down: true once it is given up and stopped. One parked on a limit or an error is
    *  recovery's to bring back, not ours to wake. */
   async gone(row: any): Promise<boolean> {
+    this.backAt = null;
     if (!this.wake) {
       if ((row?.agent_status ?? "stopped") !== "stopped" || row?.blocked_on) {
         this.since = null;
@@ -99,6 +107,11 @@ export class DeadWait {
       }
       this.since ??= performance.now();
       if (performance.now() - this.since < DEAD_WAIT_CONFIRM_MS) return false;
+      if (this.wakes >= WAKES_IN_A_ROW) {
+        await this.act.kill();
+        return true;
+      }
+      this.wakes++;
       this.wake = { sentAt: Date.now(), sent: false, overAt: null };
     }
     const wake = this.wake;
