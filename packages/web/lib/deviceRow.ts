@@ -37,6 +37,7 @@ export type Device = {
     /** Does the session trailer hook add Codecast-Session to commits here?
      *  Absent from daemons that predate the setting. */
     session_trailer?: boolean;
+    wip_snapshots_enabled?: boolean;
   };
   /** The cast version the daemon runs, a newer release it could take, and
    *  whether it is below the fleet minimum (Settings > Daemon). */
