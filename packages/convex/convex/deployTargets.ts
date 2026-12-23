@@ -47,6 +47,7 @@ import { COMMITS_MAX, commitBySha, deployCommitsOf, mainAtOf, mainCommitsAfter, 
 import { requestTargetDeployCore } from "./deployTargetRequest";
 import { lastTriedDeploy, targetSending } from "./deploySendHold";
 export { requestTargetDeployCore };
+import { noteAutoHeld } from "./deployBehind";
 import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPause";
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
 import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
@@ -337,7 +338,9 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
   const out: Array<{ target: string; deploy?: string; why?: string }> = [];
   const all: Doc<"deploy_targets">[] = await (repository ? ctx.db.query("deploy_targets").withIndex("by_repository_name", (q: any) => q.eq("repository", repository)) : ctx.db.query("deploy_targets")).take(500);
   const rows = all.filter((r: Doc<"deploy_targets">) => r.policy === "auto" && r.runs === "here" && !r.retired_at && r.command && r.device_id && r.root);
+  const began: number[] = [];
   for (const t of rows) {
+    began.push(out.length);
     if (await activePauseOf(ctx, t.workspace, t.repository)) { out.push({ target: t.name, why: "production is paused" }); continue; }
     const s = await targetState(ctx, t);
     const bySha = canRedeploySha(t);
@@ -366,6 +369,8 @@ export async function autoDeployTargetsCore(ctx: any, repository?: string): Prom
       out.push({ target: t.name, why: err instanceof Error ? err.message : String(err) });
     }
   }
+  // Each target's reason, when this pass gave one, is what `cast line deploy targets` shows for its waiting commits.
+  for (const [n, t] of rows.entries()) await noteAutoHeld(ctx, t, began[n] < (began[n + 1] ?? out.length) ? out[began[n]].why : undefined);
   return out;
 }
 

@@ -407,6 +407,9 @@ export async function targetState(ctx: any, t: Doc<"deploy_targets">, viewer?: I
     open: open ? { ...(await deployLine(ctx, open, caches, undefined, reader)), steps: open.run_id ? await deployStepsOf(ctx, open.run_id) : [], commit_rows: (open.commits ?? []).map((c) => ({ sha: c.sha })) } : null,
     history: await Promise.all(history.map((d) => deployLine(ctx, d, caches, countsOf(d), reader))),
     last_read: t.last_read ?? null,
+    // Why the automatic deploy last sent nothing, and whether it is past its deadline behind main (deployBehind.ts).
+    auto_held: t.auto_held ?? null,
+    behind: t.behind ?? null,
     queue: {
       // False when the live sha is not on main as codecast knows it (no deploy yet, or main's order not backfilled).
       known: after.known,
