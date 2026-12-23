@@ -26,12 +26,10 @@ export const taskExternalValidator = v.object({
   remote_updated_at: v.number(),
   synced_at: v.number(),
   field_ts: v.optional(v.record(v.string(), v.number())),
-  /** What the provider held per synced field at the last look (a provider with no update time). */
+  /** What the provider held per synced field at the last look (Kaneo: a Jira task's is in `issue_sync_digests`). */
   seen: v.optional(v.record(v.string(), v.string())),
   /** Reads that changed each field's `seen`: a push is recorded only past no read since it began. */
   read_n: v.optional(v.record(v.string(), v.number())),
-  /** Per field a Jira push changed: the time the push ended and the digest of the value it replaced (a read fetched before that, still showing it, says nothing). */
-  pushed_over: v.optional(v.record(v.string(), v.object({ at: v.number(), was: v.string() }))),
   /** The push running on this task: the time it began, the fields it writes, and the fields pushes that found it running want sent next (lib/pushLease). */
   push_lease: v.optional(v.number()),
   /** The task is no longer in the provider project we hold it under (deleted or moved out): nothing is pushed to it. */
@@ -42,12 +40,6 @@ export const taskExternalValidator = v.object({
   restricted: v.optional(v.boolean()),
   /** The time of the read that found it so (the issue's `updated`): a read fetched before it, or at it, is skipped. */
   restricted_at: v.optional(v.number()),
-  /** Per content field, a digest of what the last read of the issue wrote there: what a restriction takes out (lib/issueRestricted). */
-  from_jira: v.optional(v.record(v.string(), v.string())),
-  /** Per field, the digests of what pushes wrote that never got an answer (a 502, a dropped connection, a dead action), oldest first: a read of one is our own write. */
-  sent: v.optional(v.record(v.string(), v.array(v.string()))),
-  /** Per field (title, description, labels), the digests of the texts Codecast wrote that Jira accepted, newest last: they answer only "is this ours" and survive a level. */
-  wrote_ever: v.optional(v.record(v.string(), v.string())),
   /** How many times a level took the task out: a push, a retry, a late stamp or a comment carries the number it began with, and one that finds another sends and records nothing. */
   level_n: v.optional(v.number()),
   /** The time of the read that lifted the level: a restricted read of the same time or before cannot take it back. */
@@ -56,8 +48,8 @@ export const taskExternalValidator = v.object({
   clear_at: v.optional(v.number()),
   /** When a level took the task out (our clock) and the names of the fields that waited to be sent: the lift's read says in the history which edits of a person's it replaced. */
   dropped: v.optional(v.object({ at: v.number(), fields: v.array(v.string()) })),
-  /** The fields of a push that failed and is tried again: they wait by name, so a level that comes first can say which edits it did not send. */
-  retry_fields: v.optional(v.array(v.string())),
+  /** The fields edited here that Jira has not accepted: one enters when its push is scheduled and leaves when a push of it is accepted or a read takes Jira's value over it. A level names them in `dropped`. */
+  unconfirmed: v.optional(v.array(v.string())),
   push_fields: v.optional(v.array(v.string())),
   push_queued: v.optional(v.array(v.string())),
   /** Synced fields edited while the task was outside its issue's workspace: not sent, and not overwritten, until the task is back (issue-sync.md S5). Names only. */
@@ -89,6 +81,21 @@ export const issueSyncSourceKindValidator = v.union(
 );
 
 export const issueSyncTables = {
+  /**
+   * What Jira said and what we said to it, as digests, one row a Jira task (lib/issueDigests). A short title can be guessed from its hash, so none of it rides on the task record:
+   * no query, route or export returns this table, and its rows go with the task and with its source.
+   * `seen`: what Jira held per field at the last look. `sent`: the digests of writes that never got an answer, oldest first. `from_jira`: per field, what the last read wrote, and the
+   * lists of every text it ever wrote. `wrote_ever`: the texts we wrote, newest last. `pushed_over`: per field a push changed, when it ended and the digest of the value it replaced.
+   */
+  issue_sync_digests: defineTable({
+    task_id: v.id("tasks"),
+    seen: v.optional(v.record(v.string(), v.string())),
+    sent: v.optional(v.record(v.string(), v.array(v.string()))),
+    from_jira: v.optional(v.record(v.string(), v.string())),
+    wrote_ever: v.optional(v.record(v.string(), v.string())),
+    pushed_over: v.optional(v.record(v.string(), v.object({ at: v.number(), was: v.string() }))),
+  }).index("by_task_id", ["task_id"]),
+
   /** S1.3: one imported container -> one codecast project. */
   issue_sync_sources: defineTable({
     provider: issueProviderValidator,

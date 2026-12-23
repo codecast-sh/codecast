@@ -160,7 +160,7 @@ test("a write is not recorded as sent on a restricted task", async () => {
   const { w, a, task, row } = await held();
   tick();
   await w.apply(a.source, secret());
-  await w.t.mutation(internal.issuePush.noteSent, { task_id: task._id, sent: { title: "digest" } });
+  await w.t.mutation(internal.issuePush.noteSent, { task_id: task._id, texts: { title: ["digest"] } });
   expect((await row()).external.sent).toBeUndefined();
 });
 

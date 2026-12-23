@@ -8,6 +8,7 @@ import { KEY, NOW, jt } from "./jira.world.testkit";
 import { holding, settle } from "./jira.settle.testkit";
 import { LEVEL, SECRET, deliver, edit, held, jira, push, tick } from "./jiraLift.testkit";
 import { commentMayGo, restrictionAfter } from "./lib/issueRestricted";
+import { patchWithDigests, withDigests } from "./lib/issueDigests";
 
 const realFetch = globalThis.fetch;
 let log: ReturnType<typeof spyOn>;
@@ -21,7 +22,7 @@ const lift = async (w: World, a: any, j: any, o: any = {}) => { tick(); delete j
 const web = async (w: World, a: any, row: any, args: any) => { await w.t.withIdentity({ subject: `${a.user}|s` }).mutation(api.tasks.webUpdate, { short_id: (await row()).short_id, ...args }); await settle(); };
 const kept = async (w: World, field?: string) => (await w.history()).filter((h: any) => h.action === "text_replaced_by_sync" && (!field || h.field === field)).map((h: any) => [h.field, h.old_value]);
 const pending = async (w: World, name: string) => (await w.t.run(async (ctx: any) => await ctx.db.system.query("_scheduled_functions").collect())).filter((x: any) => x.name.includes(name) && x.state.kind === "pending");
-const external = (w: World, id: any, over: Record<string, unknown>) => w.t.run(async (ctx: any) => { const t = await ctx.db.get(id); await ctx.db.patch(id, { external: { ...t.external, ...over } }); });
+const external = (w: World, id: any, over: Record<string, unknown>) => w.t.run(async (ctx: any) => { const t = await withDigests(ctx, await ctx.db.get(id)); await patchWithDigests(ctx, id, { external: { ...t.external, ...over } }); });
 const aComment = (w: World, id: any) => w.t.run(async (ctx: any) => await ctx.db.insert("task_comments", { task_id: id, author: "Ana", text: "A word", comment_type: "note", created_at: Date.now() }));
 const marked = async (w: World, id: any) => (await w.t.run(async (ctx: any) => await ctx.db.get(id))).external;
 
@@ -137,26 +138,40 @@ test("a held field refused apart is not pushed when the task has left the worksp
   expect((await row()).external.held_fields).toEqual(["labels"]);
 });
 
-test("what was in flight, queued, held or waiting for a retry when the level came is named in the note the lift reads", async () => {
+test("the fields edited here that Jira has not accepted when the level came are named in the note the lift reads, and nothing else waits", async () => {
   const { w, a, task, row } = await held(); tick(); const j = jira(J);
-  await external(w, task._id, { held_fields: ["status"], push_queued: ["labels"], push_fields: ["description"], retry_fields: ["title"] });
+  await external(w, task._id, { unconfirmed: ["status", "labels", "description", "title"], held_fields: ["status"], push_queued: ["labels"], push_fields: ["description"] });
   await lvl(w, a, j);
   const e = (await row()).external;
   expect([...e.dropped.fields].sort()).toEqual(["description", "labels", "status", "title"]);
   // Only the names stay: nothing waits to be sent under the level.
-  for (const key of ["held_fields", "push_queued", "push_fields", "retry_fields"]) expect(e[key]).toBeUndefined();
+  for (const key of ["unconfirmed", "held_fields", "push_queued", "push_fields"]) expect(e[key]).toBeUndefined();
 });
 
-test("a field that waited for a retry is no longer waiting once a push of it has gone", async () => {
-  const { w, a, task, row } = await held(); tick(); jira(J);
+test("a field edited here is unconfirmed from the moment its push is scheduled, stays so through a push that fails or is refused, and leaves when a push of it is accepted", async () => {
+  const { w, a, task, row } = await held(); tick(); const j = jira(J);
   const real = globalThis.fetch;
   globalThis.fetch = (async (i: any, init: any) => (init?.method === "PUT" ? new Response("x", { status: 503 }) : real(i, init))) as any;
-  await edit(w, a, task._id, "title", "Second");
-  await holding(async () => { await push(w, task._id, ["title"]); });
-  expect((await row()).external.retry_fields).toEqual(["title"]);
+  await holding(async () => { await web(w, a, row, { title: "Second" }); });
+  expect((await row()).external.unconfirmed).toEqual(["title"]);
+  // The push met a 503 and waits for its retry: still unconfirmed. A refusal for good leaves it so too.
+  await quiet(row);
+  expect((await row()).external.unconfirmed).toEqual(["title"]);
+  globalThis.fetch = (async (i: any, init: any) => (init?.method === "PUT" ? new Response(JSON.stringify({ errorMessages: ["no"] }), { status: 400 }) : real(i, init))) as any;
+  await push(w, task._id, ["title"]); await settle(); await quiet(row);
+  expect((await row()).external.unconfirmed).toEqual(["title"]);
   globalThis.fetch = real;
   await push(w, task._id, ["title"]); await settle(); await quiet(row);
-  expect((await row()).external.retry_fields).toBeUndefined();
+  expect(j.f.summary).toBe("Second");
+  expect((await row()).external.unconfirmed).toBeUndefined();
+});
+
+test("a field a read takes Jira's value over is no longer unconfirmed", async () => {
+  const { w, a, task, row } = await held(); tick(); const j = jira(J);
+  await external(w, task._id, { unconfirmed: ["title", "labels"] });
+  tick(); j.f.summary = "Said in Jira"; j.f.updated = jt(Date.now()); await deliver(w, a); await settle();
+  expect((await row()).title).toBe("Said in Jira");
+  expect((await row()).external.unconfirmed).toEqual(["labels"]);
 });
 
 test("a title of ours that Jira kept without answering us is still ours when a level comes and the lift shows it", async () => {
@@ -179,7 +194,7 @@ test("an assignee cleared here that waited when the level came says so in words 
   const j = jira({ ...J, assignee: { accountId: "acc-cat", displayName: "Cat", emailAddress: "cat@acme.dev" } });
   tick(); await deliver(w, a); await settle();
   expect((await row()).assignee).toBe(String(cat));
-  await external(w, task._id, { held_fields: ["assignee"] });
+  await external(w, task._id, { unconfirmed: ["assignee"] });
   await w.patch(task._id, { assignee: undefined });
   await lvl(w, a, j);
   await lift(w, a, j);
@@ -212,7 +227,7 @@ test("a status or an assignee edited under the level and replaced by the lift is
 test("a label taken off here that waited when the level came, and one taken off under it, are in the history in words and no blank row is made", async () => {
   const { w, a, task, row } = await held({ labels: ["hr", "pay"] }); tick(); const j = jira({ ...J, labels: ["hr", "pay"] });
   tick(); await deliver(w, a); await settle();
-  await external(w, task._id, { held_fields: ["labels"] });
+  await external(w, task._id, { unconfirmed: ["labels"] });
   await lvl(w, a, j);
   await lift(w, a, j);
   expect(await kept(w, "labels")).toEqual([["labels", "a label change made here was not sent"]]);
@@ -221,7 +236,7 @@ test("a label taken off here that waited when the level came, and one taken off 
 test("a description cleared here that waited when the level came says so in words when the lift replaces it, and a blank row is never written", async () => {
   const { w, a, task, row } = await held(); tick(); const j = jira(J);
   await web(w, a, row, { description: "" });
-  await external(w, task._id, { held_fields: ["description"] });
+  await external(w, task._id, { unconfirmed: ["description"] });
   await lvl(w, a, j);
   await lift(w, a, j, { description: adf("Jira words") });
   expect((await row()).description).toBe("Jira words");
@@ -233,7 +248,7 @@ const gone = () => { const inner = globalThis.fetch; globalThis.fetch = (async (
 
 test("the note of what waited stays through a deletion of the issue during the level", async () => {
   const { w, a, task, row } = await held(); tick(); const j = jira(J);
-  await external(w, task._id, { held_fields: ["labels"] });
+  await external(w, task._id, { unconfirmed: ["labels"] });
   await lvl(w, a, j);
   const before = (await row()).external.dropped;
   expect(before.fields).toEqual(["labels"]);

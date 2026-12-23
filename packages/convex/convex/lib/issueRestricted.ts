@@ -6,6 +6,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { parseStoredList, storeList } from "@codecast/shared/tasks";
 import { canonicalLabel, digestsOfSeen, textHash } from "./issueProviders/jiraMapping";
 import { internal } from "../_generated/api";
+import { patchWithDigests, withDigests } from "./issueDigests";
 
 /** What stays on a task whose issue is restricted: its key, and nothing the issue said. */
 export const restrictedTitle = (identifier: string): string => `${identifier} (restricted in Jira)`;
@@ -14,8 +15,8 @@ export const restrictedTitle = (identifier: string): string => `${identifier} (r
 const CONTENT_FIELDS = ["title", "description", "labels"] as const;
 type Content = (typeof CONTENT_FIELDS)[number];
 
-/** A list of digests with `add` on its end, the oldest dropped past `cap`. */
-const remember = (list: string | undefined, add: string[], cap: number): string => [...new Set([...(list ? list.split(" ") : []), ...add])].filter(Boolean).slice(-cap).join(" ");
+/** A list of digests with `add` on its end (one that is there already moves to it), the oldest dropped past `cap`. */
+const remember = (list: string | undefined, add: string[], cap: number): string => [...new Set([...(list ? list.split(" ") : []).filter((d) => !add.includes(d)), ...add])].filter(Boolean).slice(-cap).join(" ");
 /** How many digests of the texts a field ever had are kept (`EVER_KEPT`). Past it the oldest go and the field is marked (`over`): what is then unknown is taken for Jira's. */
 const EVER_KEPT = 200;
 /** `list` with `add` on its end, within `EVER_KEPT`, and whether a digest was dropped now or before. */
@@ -36,10 +37,15 @@ export const createdOwn = (issue: { title: string; description?: string; labels:
   const own = wroteAfter(undefined, { title: [textHash(issue.title)], description: issue.description ? [textHash(issue.description)] : [], labels: issue.labels.map(textHash) });
   return Object.keys(own).length ? own : undefined;
 };
-/** `wrote_ever` with the digests of what a push wrote added. */
-export const wroteAfter = (prev: Record<string, string> | undefined, own: Partial<Record<Content, string[]>>): Record<string, string> => {
-  const out: Record<string, string> = { ...prev };
-  for (const [field, digests] of Object.entries(own)) if (digests?.length) out[field] = remember(out[field], digests, OWN_KEPT);
+const EVER_OF: Record<Content, string> = { title: "titles_ever", description: "descriptions_ever", labels: "labels_ever" };
+/** `wrote_ever` with the digests of what a push wrote added: only a text Jira never said first. What Jira ever said is Jira's, whoever put it back. */
+export const wroteAfter = (ext: any, own: Partial<Record<Content, string[]>>): Record<string, string> => {
+  const out: Record<string, string> = { ...ext?.wrote_ever };
+  for (const [field, digests] of Object.entries(own)) {
+    const said = digestsOfSeen(ext?.from_jira?.[EVER_OF[field as Content]]);
+    const ours = (digests ?? []).filter((d) => !said.has(d));
+    if (ours.length) out[field] = remember(out[field], ours, OWN_KEPT);
+  }
   return out;
 };
 const textDigest = (value: unknown): string => textHash(typeof value === "string" ? value : "");
@@ -115,8 +121,7 @@ export function readWrote(
  * person happens to have typed the same as Jira's goes too, as the two cannot be told apart.
  */
 function contentOf(task: Doc<"tasks">) {
-  const wrote = task.external?.from_jira ?? {};
-  const record = digestsOfSeen(wrote.labels);
+  const record = labelsOf(task.external);
   return {
     // Any title or description Jira ever had: a person who put an earlier one back wrote nothing that Jira did not.
     title: isEver(task.external, "title", task.title),
@@ -131,8 +136,7 @@ function contentOf(task: Doc<"tasks">) {
  * that stays (docs S14). Nothing is written for a value that came from Jira, nor for the placeholder.
  */
 export async function keepReplaced(ctx: any, task: Doc<"tasks">, diff: { title?: string; description?: string; labels?: string[]; status?: string; assignee?: string | null }, now: number): Promise<void> {
-  const wrote = task.external?.from_jira ?? {};
-  const record = digestsOfSeen(wrote.labels);
+  const record = labelsOf(task.external);
   const placeholder = restrictedTitle(task.external?.identifier ?? "");
   const kept: Array<[string, string]> = [];
   if (diff.title !== undefined && task.title && task.title !== placeholder && !isEver(task.external, "title", task.title)) kept.push(["title", task.title]);
@@ -259,13 +263,14 @@ const labelsOf = (ext: any): Set<string> => new Set([...digestsOfSeen(ext?.from_
  * What is bounded stays in this transaction (the task, its sessions). The rest is read in pages (`sweepRestricted`): the first runs here, and a
  * task with more rows than `SWEEP_ROWS` goes on in scheduled steps that stop when the level is lifted.
  */
-export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number, now: number): Promise<{ redacted: boolean }> {
+export async function redactRestricted(ctx: any, held: Doc<"tasks">, at: number, now: number): Promise<{ redacted: boolean }> {
+  const task = await withDigests(ctx, held);
   const ext: any = task.external;
   if (!ext) return { redacted: false };
   if (ext.restricted) {
     // A newer read of a task already held also starts its cleaning again: a step that failed ends the chain, and this is what restarts it.
     if (at > (ext.restricted_at ?? 0)) {
-      await ctx.db.patch(task._id, { external: { ...ext, restricted_at: at } });
+      await patchWithDigests(ctx, task._id, { external: { ...ext, restricted_at: at } });
       await startSweep(ctx, task, titlesOf(ext).size > 0);
     }
     return { redacted: false };
@@ -287,10 +292,9 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
   // Nothing that waited to be sent is kept, and nothing of the record of what Jira held: the read that lifts the level is an ordinary first read, which
   // brings Jira's value of every field (the text a person replaced stays in the history, `keepReplaced`). Only what the cleaning needs stays, and the digests
   // of our own writes that never got an answer (`sent`), which only answer "is this ours", never what to send.
-  const { assignee_label: _a, state_name: _s, seen: _n, last_error: _e, field_ts: _t, pushed_over: _o, read_n: _r, push_lease: _l, push_fields: _f, push_queued: _q, retry_fields: _y, held_fields: _h, lifted_at: _u, from_jira: _j, ...rest } = ext;
+  const { assignee_label: _a, state_name: _s, seen: _n, last_error: _e, field_ts: _t, pushed_over: _o, read_n: _r, push_lease: _l, push_fields: _f, push_queued: _q, unconfirmed: _y, held_fields: _h, lifted_at: _u, from_jira: _j, ...rest } = ext;
   // What waited, by name only: the lift's read says in the history which of a person's edits it replaced.
-  const waiting = [...new Set<string>([...(ext.held_fields ?? []), ...(ext.push_queued ?? []), ...(ext.push_fields ?? []), ...(ext.retry_fields ?? [])])];
-  await ctx.db.patch(task._id, {
+  await patchWithDigests(ctx, task._id, {
     ...(gone.title ? { title: placeholder } : {}),
     ...(gone.description ? { description: undefined } : {}),
     ...(gone.labels.length ? { labels: labelList(task.labels).filter((l) => !gone.labels.includes(l)) } : {}),
@@ -302,7 +306,7 @@ export async function redactRestricted(ctx: any, task: Doc<"tasks">, at: number,
       restricted_at: at,
       level_n: (ext.level_n ?? 0) + 1,
       synced_at: now,
-      dropped: { at: now, fields: waiting },
+      dropped: { at: now, fields: ext.unconfirmed ?? [] },
       ...(Object.keys(from_jira).length ? { from_jira } : {}),
     },
     updated_at: now,
@@ -348,7 +352,8 @@ const STAGES: Sweep["stage"][] = ["comments", "history", "events", "notification
  * from, or null when it is done. Every action is safe to repeat. It does nothing for a task that is no longer restricted: a level
  * lifted meanwhile has had its comments and fields read in again, and those are not for this step to take out.
  */
-export async function sweepRestricted(ctx: any, task: Doc<"tasks">, sweep: Sweep, maxRows = SWEEP_ROWS): Promise<Sweep | null> {
+export async function sweepRestricted(ctx: any, held: Doc<"tasks">, sweep: Sweep, maxRows = SWEEP_ROWS): Promise<Sweep | null> {
+  const task = await withDigests(ctx, held);
   const ext: any = task.external;
   if (!ext?.restricted) return null;
   const placeholder = restrictedTitle(ext.identifier);

@@ -942,7 +942,7 @@ therefore uses the mechanism Kaneo has (S13), the same code (`dropUnmoved` in `l
   delivery applies the whole issue it read like any other. A restricted task, and the read that lifts its level, are judged by the
   level's own times (below).
 - A write whose answer never came (a 502, a dropped connection, an action that died after the PUT) may have landed. The push says what
-  it is about to write of the title and the description before it writes (`external.sent`, a digest per field, the last four of each),
+  it is about to write of the title and the description before it writes (`sent` of the digests table, a digest per field, the last four of each, no label),
   and Jira showing one of them is our own write: the guard of the next push and `dropUnmoved` count it as ours, so the person's next
   edit goes out and the read that shows the first one puts nothing back over the second. A read that shows one settles it (and those
   before it), a read that shows something else says Jira moved on, an answered push of the field clears them, and a restriction keeps them, only to say that a text coming back is ours. A read
@@ -955,7 +955,8 @@ therefore uses the mechanism Kaneo has (S13), the same code (`dropUnmoved` in `l
 - Jira's pushes take the task's lease, one at a time, and a field a push is writing is left alone by a read meanwhile. The time of
   a push (`field_ts`) is the time it began, not the time it ended: Jira stamps `updated` when the write arrives, and an edit made in
   Jira while the push ran is later than the beginning and earlier than the end, which a read would otherwise take for older than
-  our write and never bring in.
+  our write and never bring in. A push of several groups (`pushApart`) can outlast the lease (5 minutes) on a very slow Jira, and the lease is not renewed: a push that took it over is judged by the
+  number and by its own read, as any push is. Two refusals in one push leave a note naming the first.
 - A push does not take from Jira what the last read of ours did not see. A title or a description whose value in Jira is no longer
   the one on record (`seen`) is not sent: the push says so in the task's note (`its description changed in Jira since it was last
   read`), and the next read brings Jira's value in, with the usual rule that Jira wins. A label is added when it is not on record
@@ -1004,6 +1005,10 @@ therefore uses the mechanism Kaneo has (S13), the same code (`dropUnmoved` in `l
 The one extra rule is the echo of our own write in Jira's spelling. The adapter's `diff` drops a
 title, description or label set that equals ours once both are written the way Jira writes them
 (`canonicalTitle`, `canonicalLabels`, `canonicalDescription`), so a push is not undone by its own return.
+A description write is not read back: Jira may give the text back respelled (case, formatting, whitespace, punctuation), and a second request would also see an edit someone made in Jira
+between the two. What a read finds is Jira's, whatever it looks like. A person's own words are known by the digests noted before the write (below), and the only cost is a known limit: when
+Jira respells a description we wrote, a second edit of it made before the next read of the issue is refused as a change of Jira's (the push says so in the task's note, and the person's text stays on the task and in its history),
+and the read that brings Jira's spelling in puts the words of that text in the history. A level takes Jira's spelling out like any text of Jira's.
 
 **Webhooks.** An administrator creates the webhook in Jira (Settings, System, WebHooks), with the URL
 `/api/webhooks/jira?source=<id>` from `setupWebhook` and its secret. Jira Cloud signs the exact body with it:
@@ -1105,28 +1110,41 @@ the delivery's read, the read a push starts with, the check for issues moved out
   lose the title and the summary, every notification about the task is replaced, the short name and the sessions' names made from the title
   go (a session a person named keeps its name), the search index follows the title. What stays: the key and link, the status and its
   history, and the person's own comments.
+- **The digests are not on the task.** A hash of a short title or label can be guessed, so `seen` (of a Jira task), `sent`, `from_jira` with its lists, `wrote_ever` and `pushed_over` are one row a Jira task in the table `issue_sync_digests` (`lib/issueDigests`, one row, index `by_task_id`), and the task record never holds them.
+  No client query, no sync log row, no CLI or HTTP route, no export and no dispatch answer returns a row of it: only the engine reads it (`issueSync`, `issuePush`, `lib/issueRestricted`), through `withDigests`, and writes it through `patchWithDigests`,
+  which takes the digests out of an `external` it is given and keeps the row to exactly what that `external` carries. A lease or a hold is a plain patch of the task and never touches the row. Only the two deletes below remove a row: no push or dispatch path does, so a row left with no digest holds nothing.
+  The row goes when the task is deleted (`tasks.adminDeleteTask`, the one path that deletes a task row) and when its source is removed (`removeSource`, `cliRemoveSource`), and its absence reads as no digests. Kaneo keeps its `seen` where it was.
+  The table is new in this change: nothing was deployed with the digests on the task, so there is no migration. `jiraDigests.test.ts` reads every public task query, the CLI's and the sync log as a teammate who joined after the level, and finds neither a name nor a hash;
+  it checks the two delete paths and fails when a public function reads the table.
+- **Our words are noted before the write.** The adapter notes the texts of a push before it sends them (`noteSent`: `sent` for the title and the description, `wrote_ever` for those and for the labels it adds), so a write that lands and whose answer is lost (a 502, a dropped connection, a dead action) leaves them
+  noted at any level that comes after. A write that never reached Jira leaves the same digests behind: they say only "this text is ours", it is a text a person typed here, which is on the task and in its history, and a text Jira had said first is never noted (the rule below), so a digest of
+  it can neither send nor drop anything and costs no more than its bytes (bounded, 50 a field). A write Jira refused for good takes its `sent` digest back (`forgetSent`) and keeps `wrote_ever`.
 - **Nothing written under a level is ever sent, and the lift is an ordinary first read.** The restriction drops everything that waited:
-  `held_fields` (a task filed elsewhere too: the level wins), the push lease and its queue, the retry, `seen`, `field_ts`, `pushed_over` and `read_n`
-  (`sent` stays, see the write whose answer never came, below, and so does `wrote_ever`, the digests of the titles, descriptions and labels
-  that Jira accepted from us, those of a task made here and the digest of what Jira gave back after a description write: they only say whose a
-  text is, for `readWrote`, the `*_ever` lists and the cleaning of the history, and never send or drop a change of Jira's). The restriction raises
-  `external.level_n`. Every push, retry, late stamp, `lostStamp` queue and scheduled comment push carries the number it began with, and one that finds
-  another number sends nothing, queues nothing and records nothing (a comment gets its mark): no time of Jira's is compared with ours for this.
+  `held_fields` (a task filed elsewhere too: the level wins), the push lease and its queue, `unconfirmed`, `seen`, `field_ts`, `pushed_over` and `read_n`
+  (`sent` stays, see the write whose answer never came, above, and so does `wrote_ever`, the digests of the titles, descriptions and labels
+  we wrote or are about to write, noted before the write goes out, and those of a task made here: they only say whose a
+  text is, for `readWrote`, the `*_ever` lists and the cleaning of the history, and never send or drop a change of Jira's). One rule for the title, the description
+  and each label: what Jira ever said is Jira's (`from_jira` and its `*_ever` lists, a label it removed before the level too), and `wrote_ever` speaks only for a
+  text Jira never brought first, so a text a person typed back after Jira had said it goes with the level. A text sent again moves to the end of its list, which keeps 50. The restriction raises
+  `external.level_n`. Every scheduled push carries the number from the moment it is scheduled (the first push of an edit, a hand-off, a follow-up of the lease, a retry), as do a late stamp, a `lostStamp` queue and a
+  scheduled comment push, and `pushNow` compares it once, with the row it has just read, so a level and its lift between the groups of one push (`pushApart`) sends nothing either. One that finds
+  another number sends nothing, queues nothing and records nothing (a comment gets its mark): no time of Jira's is compared with ours for this. A job without a number runs at the
+  task's current number: none exists, the Jira sync is not shipped.
   A push that was in flight may finish its request but records nothing, and a retry scheduled before the level that runs after its lift finds
   another number, and an edit made after the lift goes by its own push. While the level is on, an edit schedules no push (`schedulePushTask`) and a comment is not asked
   for. A person's edit is on the task and stays there, never sent, and no text of Jira's is. The read that lifts the level finds a task with no record, so it brings
-  Jira's value of every synced field (title, description, status, priority, assignee, labels), and sends nothing (a text we sent before the level
+  Jira's value of every synced field (title, description, status, assignee, labels: priority is not synced), and sends nothing (a text we sent before the level
   is Jira's value then too: `dropUnmoved` does not take it for an echo). A title, a description or
   labels of a person's that this read replaces go to the history first (`keepReplaced`, a row `text_replaced_by_sync` with the old text and nothing of
-  Jira's, which the restriction leaves alone), and so does a status, priority or assignee a person changed here and the read replaced, and what
-  waited when the level came (`external.dropped`, the names of the fields, kept to the lift, a deletion during the level included). A label change
+  Jira's, which the restriction leaves alone), and so does a status or assignee a person changed here and the read replaced, and what
+  waited when the level came (`external.dropped.fields`, kept to the lift, a deletion during the level included). That list is `external.unconfirmed`: the fields edited here that Jira has not confirmed. A field enters it when its push is scheduled and leaves it when a push of it is accepted or a read takes Jira's value over it, so a push that failed or was refused for good keeps it there, and the lift names it. A label change
   that did not go, and a cleared description or assignee that waited, say so in words and never as a blank row. The assignee is read as a first read
   too: a Jira assignee with no account here clears ours (an agent's seat stays) and the label shows Jira's name. The history is read in pages that stop
   at a row and byte budget (`editedSince`): past it every field counts as edited, a row too many rather than a person's edit that is nowhere. After that the task is as Jira
   shows it. A label a person put on while the task was restricted, and a label taken off, are in that case no edit of Jira's: they are replaced like the rest.
 - A comment is decided when it is written. `tasks.schedulePushComment` asks for its push only if, in the transaction that wrote it, the
   task is not restricted and is filed in the workspace of its source (`commentMayGo`), and a comment whose push finds the task restricted,
-  away or at another `level_n` is not sent then or later. The Jira adapter reads `security` before it posts, and a level it finds takes the task out. Such a Jira comment carries the one mark `external: { provider, ours, not_sent }` (no id), written in the
+  away or at another `level_n` is not sent then or later. The Jira adapter reads `security` before it posts, and a level it finds takes the task out. A comment that was never sent and will not be tried again, after the last attempt at "restricted, no news" or a failure with none left, carries the same mark. Such a Jira comment carries the one mark `external: { provider, ours, not_sent }` (no id), written in the
   transaction that wrote it or by `issuePush.markNotSent`, and the lift never clears it: the web comment stream and the phone's task screen
   say "Not sent to Jira", and a restricted task says "Edits stay in Codecast" beside its title on both. A note codecast writes for itself is never
   asked for and gets no mark. Every person's comment (web, phone, CLI, agents) is written by `insertTaskComment` and decided by `schedulePushComment`.

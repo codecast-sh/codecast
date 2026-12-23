@@ -27,9 +27,10 @@ import {
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { issueProviderValidator, issueSyncSourceKindValidator } from "./issueSyncSchema";
-import { handOff, heldAfter, pushApart, pushInOrder, pushStateOf, pushesInOrder, retryAfter, retryPush, stampLost, withHeld, withPending } from "./issuePush";
+import { handOff, heldAfter, pushApart, pushInOrder, pushStateOf, pushesInOrder, retryPush, stampLost, unconfirmedAfter, withHeld, withPending } from "./issuePush";
 import { beginPush, pushingFields } from "./lib/pushLease";
 import { linkedFieldTs, pushedAfterCreate } from "./lib/issueCreate";
+import { dropDigests, patchWithDigests, saveDigests, splitDigests, withDigests } from "./lib/issueDigests";
 import { createdOwn, keepReplaced, levelIsNews, ownOf, readWrote, redactRestricted, restrictionAfter } from "./lib/issueRestricted";
 import {
   kindFromDiff,
@@ -209,7 +210,7 @@ function externalFor(
   source: SourceDoc | null,
   now: number,
   prev?: any,
-): TaskExternal {
+): TaskExternal & Record<string, any> {
   return {
     provider: issue.provider,
     id: issue.id,
@@ -538,7 +539,7 @@ export async function applyRemoteInner(ctx: any, args: ApplyArgs) {
   // A source removed while its pull or delivery was running is no workspace to read into: the lookup by id alone would take the
   // first task with that id in any workspace (a team that synced the project before and removed it holds one).
   if (args.source_id && !source) return { skipped: "no_source" };
-  let task = await taskByExternal(ctx, issue.provider, issue.id, source?.workspace, source?._id);
+  let task = await withDigests(ctx, await taskByExternal(ctx, issue.provider, issue.id, source?.workspace, source?._id));
   // An issue under a security level is no issue of the team's to read: one not held is not imported, one held is taken out and left.
   if (issue.restricted && !issue.deleted) {
     // A read that was fetched before the level was lifted (or at that time) is older news than the lift.
@@ -659,6 +660,7 @@ async function createTaskFromIssue(ctx: any, source: SourceDoc, issue: Normalize
   const short_id = await nextShortId(ctx.db, "ct");
   const closed = issue.status === "done" || issue.status === "dropped";
 
+  const [external, digests] = splitDigests({ ...externalFor(issue, source, now), ...optional("from_jira", readWrote(issue.provider, undefined, { title: issue.title || issue.identifier, description: issue.description, labels: issue.labels })) });
   const id = await db.insert("tasks", {
     project_id: source.project_id,
     short_id,
@@ -675,11 +677,9 @@ async function createTaskFromIssue(ctx: any, source: SourceDoc, issue: Normalize
     retry_count: 0,
     max_retries: 3,
     closed_at: closed ? now : undefined,
-    external: {
-      ...externalFor(issue, source, now),
-      ...optional("from_jira", readWrote(issue.provider, undefined, { title: issue.title || issue.identifier, description: issue.description, labels: issue.labels })),
-    },
+    external,
   } as any);
+  if (digests) await saveDigests(ctx, id, digests);
 
   await history(ctx, id, "synced_from_provider", undefined, undefined, issue.identifier);
   return await ctx.db.get(id);
@@ -710,12 +710,13 @@ async function updateTaskFromIssue(
 
   const external = {
     ...externalFor(issue, source, now, task.external),
+    ...unconfirmedAfter(task.external, Object.keys(diff)), // a field the read takes Jira's value over is no longer ours to be confirmed
     ...(issue.provider === "jira" && issue.deleted && diff.status === "dropped" ? { gone_dropped: true } : {}),
     ...optional("from_jira", readWrote(issue.provider, task.external?.from_jira, { title: diff.title, description: diff.description, labels: diff.labels }, task.labels ?? [], { title: ours.has("title") && news("title") && issue.title !== task.title ? issue.title : undefined, description: ours.has("description") && news("description") && issue.description !== task.description ? issue.description : undefined }, ownOf(task.external))),
   };
   if (Object.keys(diff).length === 0 && externalFacts(external) === externalFacts(task.external)) {
     // The clock of the newest read moves though nothing changed, or an older read that lands later would not be known for one.
-    if (issue.provider === "jira" && external.remote_updated_at > (task.external?.remote_updated_at ?? 0)) await ctx.db.patch(task._id, { external });
+    if (issue.provider === "jira" && external.remote_updated_at > (task.external?.remote_updated_at ?? 0)) await patchWithDigests(ctx, task._id, { external });
     return diff;
   }
 
@@ -733,7 +734,7 @@ async function updateTaskFromIssue(
   const fields = ([...(["status", "title", "assignee", "priority"] as const), ...traced] as const).filter((f) => diff[f] !== undefined);
   await recordTaskChange(ctx, task._id, SYNC, fields.map((f): TaskFieldChange => [f, task[f], diff[f]]), now);
   if (issue.provider === "jira") await keepReplaced(ctx, task, diff, now);
-  await ctx.db.patch(task._id, patch);
+  await patchWithDigests(ctx, task._id, patch);
   if (movesCriticalPath(task, patch)) await linkedTaskMoved(ctx, task, patch);
 
   if (diff.status && task.plan_id) {
@@ -753,7 +754,7 @@ async function updateTaskFromIssue(
 export const taskPushContext = internalQuery({
   args: { task_id: v.id("tasks") },
   handler: async (ctx, args) => {
-    const task = await ctx.db.get(args.task_id);
+    const task = await withDigests(ctx, await ctx.db.get(args.task_id));
     if (!task?.external || task.external.restricted) return null;
     const source = await sourceOf(ctx, task);
     if (!(await taskMaySync(ctx, task, source))) return { external: task.external, held: true as const };
@@ -843,6 +844,7 @@ export const pushTask = internalAction({
 async function pushNow(ctx: any, args: { task_id: Id<"tasks">; fields: string[]; attempt?: number; since?: number; level_n?: number }, info: any, lease?: number, apart = false): Promise<PushResult> {
   const ext = info.external;
   const level_n = args.level_n ?? ext.level_n ?? 0;
+  if (level_n !== (ext.level_n ?? 0)) return { skipped: "level" }; // scheduled before a level took the task out: the number is the row's, or the push is not ours to send
   // A retry writes what the task holds now, and leaves a field a later push has written since to that push.
   args = withPending(ext, { ...args, level_n });
   if (args.since !== undefined && args.fields.length === 0) return { skipped: "superseded" };
@@ -915,7 +917,7 @@ export const stampPushed = internalMutation({
     replaced: v.optional(v.record(v.string(), v.string())),
   },
   handler: async (ctx, args) => {
-    const task = await ctx.db.get(args.task_id);
+    const task = await withDigests(ctx, await ctx.db.get(args.task_id));
     if (!task?.external || task.external.restricted || (args.built?.level_n ?? task.external.level_n ?? 0) !== (task.external.level_n ?? 0)) return; // a push in flight when a level landed (or was lifted since) records nothing
     const now = Date.now();
     if (await stampLost(ctx, task, args, now)) return; // a push whose lease a later one took over records nothing
@@ -925,12 +927,10 @@ export const stampPushed = internalMutation({
     const wrote = task.external.provider === "jira" && args.built?.began !== undefined ? args.built.began : now;
     for (const field of args.fields) if (!args.unsent?.includes(field)) field_ts[field] = wrote;
     const pushed_over = pushedOver(task.external, args, now);
-    await ctx.db.patch(args.task_id, {
-      external: { ...task.external, field_ts, ...(pushed_over ? { pushed_over } : {}), ...stampSeen(task.external, args), ...(await heldAfter(ctx, task, args.fields)), ...retryAfter(task.external, args.fields), synced_at: now, last_error: args.error },
+    await patchWithDigests(ctx, args.task_id, {
+      external: { ...task.external, field_ts, ...(pushed_over ? { pushed_over } : {}), ...stampSeen(task.external, args), ...(await heldAfter(ctx, task, args.fields)), ...unconfirmedAfter(task.external, args.fields.filter((f) => !args.unsent?.includes(f))), synced_at: now, last_error: args.error },
     });
-    if (args.refused_labels?.length) {
-      await history(ctx, args.task_id, "sync_refused", "labels", undefined, args.refused_labels.join(", "));
-    }
+    if (args.refused_labels?.length) await history(ctx, args.task_id, "sync_refused", "labels", undefined, args.refused_labels.join(", "));
   },
 });
 
@@ -998,6 +998,7 @@ export const pushComment = internalAction({
     } catch (error) {
       const message = messageFor(error, conn);
       console.error(`issueSync.pushComment ${args.comment_id}: ${message}`);
+      await ctx.runMutation(internal.issuePush.markNotSent, { comment_id: args.comment_id, failed: true }); // never posted twice, so a failed one is not tried again: it says so
       return { error: message };
     }
   },
@@ -1048,7 +1049,7 @@ export const setTaskExternal = internalMutation({
     const later = args.issue.provider === "jira" ? pushedAfterCreate(adapterFor("jira"), task, args.issue as NormalizedIssue, args.then ?? []) : (args.then ?? []);
     const linked = externalFor(args.issue as NormalizedIssue, source as SourceDoc | null, now);
     const begun = later.length ? beginPush(linked, later, now) : null;
-    await ctx.db.patch(args.task_id, {
+    await patchWithDigests(ctx, args.task_id, {
       external: { ...(begun?.external ?? linked), ...optional("field_ts", linkedFieldTs(args.issue.provider, later, now, Object.keys(args.issue.seen ?? {}))), ...optional("wrote_ever", args.issue.provider === "jira" ? createdOwn(args.issue) : undefined) },
       updated_at: now,
     });
@@ -1401,6 +1402,7 @@ async function removeSourceFor(ctx: any, userId: Id<"users">, id: Id<"issue_sync
   for (const task of tasks) {
     if (task.external?.source_id && String(task.external.source_id) === String(id)) {
       await ctx.db.patch(task._id, { external: { ...task.external, source_id: undefined } });
+      await dropDigests(ctx, task._id);
     }
   }
   await ctx.db.delete(id);

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } f
 import { adf } from "./lib/issueProviders/jira.testkit";
 import { KEY, jt } from "./jira.world.testkit";
 import { settle } from "./jira.settle.testkit";
+import { patchWithDigests, withDigests } from "./lib/issueDigests";
 import { SECRET, edit, held, jira, open, push, tick } from "./jiraLift.testkit";
 
 const realFetch = globalThis.fetch;
@@ -18,7 +19,7 @@ describe("a read fetched while a push runs", () => {
   async function pushed(recorded?: string) {
     const { w, a, task, row } = await held();
     // A record of the status that is not what Jira holds (it moved there since, unread): the replaced value is Jira's own, as the push saw it.
-    if (recorded) await w.t.run(async (ctx: any) => { const t = await ctx.db.get(task._id); await ctx.db.patch(task._id, { external: { ...t.external, seen: { ...t.external.seen, status: recorded } } }); });
+    if (recorded) await w.t.run(async (ctx: any) => { const t = await withDigests(ctx, await ctx.db.get(task._id)); await patchWithDigests(ctx, task._id, { external: { ...t.external, seen: { ...t.external.seen, status: recorded } } }); });
     tick();
     const j = jira({ summary: SECRET, description: adf("The details"), labels: ["hr"] });
     const began = Date.now();

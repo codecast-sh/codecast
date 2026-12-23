@@ -4937,7 +4937,7 @@ export const adminDeleteTask = internalMutation({
       .withIndex("by_short_id", (q) => q.eq("short_id", args.short_id))
       .first();
     if (!task) return { found: false };
-    for (const table of ["task_comments", "task_history"] as const) {
+    for (const table of ["task_comments", "task_history", "issue_sync_digests"] as const) {
       const rows = await ctx.db
         .query(table)
         .withIndex("by_task_id", (q: any) => q.eq("task_id", task._id))

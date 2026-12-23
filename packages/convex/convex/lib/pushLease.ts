@@ -7,6 +7,8 @@
 // Pushes then land in the order they read, and each reads what is newest.
 // The pure half: what the task holds while a push runs (`issuePush.ts` runs it).
 
+import { internal } from "../_generated/api";
+
 /** Providers whose pushes take the lease. The rest keep a plain push. */
 const ORDERED_PUSH_PROVIDERS = new Set(["kaneo", "jira"]);
 export const pushesInOrder = (provider: string | undefined): boolean => ORDERED_PUSH_PROVIDERS.has(provider ?? "");
@@ -15,6 +17,16 @@ export const pushesInOrder = (provider: string | undefined): boolean => ORDERED_
 export const LEASE_MS = 5 * 60_000;
 
 export const union = (a: readonly string[] | undefined, b: readonly string[] | undefined): string[] => [...new Set([...(a ?? []), ...(b ?? [])])];
+
+/** The fields still unconfirmed (`external.unconfirmed`: edited here, not yet accepted by Jira) once `gone` were accepted, or a read took Jira's value over them. */
+export const unconfirmedAfter = (ext: any, gone: readonly string[]): { unconfirmed?: string[] } => {
+  const left = (ext.unconfirmed ?? []).filter((f: string) => !gone.includes(f));
+  return { unconfirmed: left.length ? left : undefined };
+};
+
+/** Schedule a push of `task`. A Jira push carries the level number the task is at now (a retry its own, in `args`), so one that runs after a level and its lift sends nothing (issue-sync.md S14). */
+export const pushAfter = (ctx: any, wait: number, task: any, args: Record<string, unknown>) =>
+  ctx.scheduler.runAfter(wait, internal.issueSync.pushTask, { task_id: task._id, ...(task.external?.provider === "jira" ? { level_n: task.external.level_n ?? 0 } : {}), ...args });
 const live = (ext: any, now: number): boolean => ext?.push_lease !== undefined && now - ext.push_lease < LEASE_MS;
 
 /**

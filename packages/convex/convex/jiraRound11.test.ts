@@ -36,18 +36,16 @@ for (const field of ["title", "description"] as const) test(`a ${field} we sent,
   expect(end.includes("Person first words")).toBe(true);
 });
 
-test("a description that Jira gives back reformatted is the person's own words too when a second level comes", async () => {
+test("a description that Jira gives back respelled is Jira's own text: a level takes it out, and what the person typed stays in the history", async () => {
   const { w, a, task, row } = await held(); tick(); const j = jira(J);
   const inner = globalThis.fetch;
-  globalThis.fetch = (async (i: any, init: any) => { const r = await inner(i, init); if (init?.method === "PUT") j.f.description = adf("Person first words, as Jira spells them"); return r; }) as any;
+  globalThis.fetch = (async (i: any, init: any) => { const r = await inner(i, init); if (init?.method === "PUT") j.f.description = adf("Person first words."); return r; }) as any;
   await web(w, a, row, { description: "Person first words" }); await settle();
   tick(); await deliver(w, a); await settle();
-  expect((await row()).description).toBe("Person first words, as Jira spells them");
-  await lvl(w, a, j); await web(w, a, row, { description: "Person second words" });
-  await lift(w, a, j); expect((await row()).description).toBe("Person first words, as Jira spells them");
-  await lvl(w, a, j);
-  await lift(w, a, j, { summary: "Jira new", description: adf("Jira new") });
-  expect(await everywhere(w, task._id, skip)).toContain("Person first words, as Jira spells them");
+  expect((await row()).description).toBe("Person first words.");
+  await lvl(w, a, j); await lift(w, a, j); await lvl(w, a, j);
+  expect(await everywhere(w, task._id, skip)).not.toContain("Person first words.");
+  expect((await w.history()).filter((h: any) => h.action === "text_replaced_by_sync").map((h: any) => h.old_value)).toContain("Person first words");
 });
 
 test("a task made here and pushed as a new issue keeps what it made as its own words", async () => {
@@ -200,8 +198,7 @@ test("the note Codecast writes when a session picks the task up carries no mark 
 test("a label taken off here that waited for its retry when the level came says in the history that it was not sent", async () => {
   const { w, a, task, row } = await held({ labels: ["hr", "pay"] }); tick(); const j = jira({ ...J, labels: ["hr", "pay"] });
   await deliver(w, a); await settle(); j.fail = true;
-  await edit(w, a, task._id, "labels", ["hr"]);
-  await holding(async () => { await push(w, task._id, ["labels"]); });
+  await holding(async () => { await web(w, a, row, { labels: ["hr"] }); });
   j.fail = false; await lvl(w, a, j); await lift(w, a, j);
   expect(await kept(w)).toContainEqual(["labels", "a label change made here was not sent"]);
 });

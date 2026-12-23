@@ -9,6 +9,7 @@ import { serializeEndpoint } from "./lib/issueEndpoint";
 import { normalizeJiraComment, normalizeJiraIssue, scopedId, siteKey } from "./lib/issueProviders/jiraMapping";
 import { CONN, EMAIL, TOKEN } from "./lib/issueProviders/jira.testkit";
 import { tracked } from "./jira.settle.testkit";
+import { patchWithDigests, withDigests } from "./lib/issueDigests";
 
 export const KEY = "test-connection-secrets-key";
 export const NOW = Date.parse("2026-12-10T12:00:00Z");
@@ -39,11 +40,13 @@ export async function world() {
     await ctx.db.insert("team_memberships", { user_id: user, team_id: who.team, role: "member", joined_at: NOW - 1, visibility: "full" });
     return user;
   });
-  const tasks = async () => (await t.run(async (ctx: any) => await ctx.db.query("tasks").collect())) as any[];
-  const task = async (id: any) => (await t.run(async (ctx: any) => await ctx.db.get(id))) as any;
+  // A task as the engine reads it, its digests on its `external` (`raw` is the record a client is sent).
+  const tasks = async () => (await t.run(async (ctx: any) => await Promise.all((await ctx.db.query("tasks").collect()).map((x: any) => withDigests(ctx, x))))) as any[];
+  const task = async (id: any) => (await t.run(async (ctx: any) => await withDigests(ctx, await ctx.db.get(id)))) as any;
+  const raw = async (id: any) => (await t.run(async (ctx: any) => await ctx.db.get(id))) as any;
   const comments = async () => (await t.run(async (ctx: any) => await ctx.db.query("task_comments").collect())) as any[];
   const src = async (id: any) => (await t.run(async (ctx: any) => await ctx.db.get(id))) as any;
-  const patch = (id: any, p: any) => t.run(async (ctx: any) => { await ctx.db.patch(id, p); });
+  const patch = (id: any, p: any) => t.run(async (ctx: any) => { await patchWithDigests(ctx, id, p); });
   const scheduled = async () => (await t.run(async (ctx: any) => (await ctx.db.system.query("_scheduled_functions").collect()).map((x: any) => ({ name: x.name, args: x.args })))) as any[];
   const history = async () => (await t.run(async (ctx: any) => await ctx.db.query("task_history").collect())) as any[];
   // A restriction cleans the copies of the task in scheduled steps (`sweepCopies`). A test that looks at the copies right after a read runs the due steps itself,
@@ -72,6 +75,6 @@ export async function world() {
     user_id: who.user, team_id: who.team, workspace: `team:${who.team}`, project_id: who.project, short_id: "ct-1", title: "Fix the sync", task_type: "task", status: "open",
     priority: "medium", source: "human", created_at: NOW, updated_at: NOW, attempt_count: 0, retry_count: 0, max_retries: 3, ...over,
   }));
-  return { t, mk, person, tasks, task, comments, src, patch, scheduled, history, apply, applyBare, local, sweep };
+  return { t, mk, person, tasks, task, raw, comments, src, patch, scheduled, history, apply, applyBare, local, sweep };
 }
 export type World = Awaited<ReturnType<typeof world>>;

@@ -296,9 +296,9 @@ export const jiraAdapter: IssueProviderAdapter = {
     try {
       let wrote = false;
       if (Object.keys(fields).length > 0 || update) {
-        // Said before it is written: an answer that never comes must not make the next edit look like Jira's change.
-        const sent = Object.fromEntries((["title", "description"] as const).filter((f) => (f === "title" ? "summary" : f) in fields).map((f) => [f, seen[f]]));
-        const added: Record<string, string> = info.task_id && Object.keys(sent).length > 0 ? await ctx.runMutation(internal.issuePush.noteSent, { task_id: info.task_id, sent }) : {};
+        // Said before it is written, the labels too: an answer that never comes must not make the next edit look like Jira's change, nor lose the words at a later level.
+        const texts = { ...("summary" in fields ? { title: [seen.title] } : {}), ...("description" in fields ? { description: [seen.description] } : {}), ...(update ? { labels: (update.labels as Array<{ add?: string }>).flatMap((l) => (l.add ? [textHash(l.add)] : [])) } : {}) };
+        const added: Record<string, string> = info.task_id && Object.keys(texts).length > 0 ? await ctx.runMutation(internal.issuePush.noteSent, { task_id: info.task_id, texts }) : {};
         try {
           await api.updateIssue(conn, id, fields, {}, update);
         } catch (error) {
@@ -310,12 +310,6 @@ export const jiraAdapter: IssueProviderAdapter = {
           throw error;
         }
         wrote = true;
-        if (info.task_id) {
-          // What Jira accepted is ours, in the spelling we wrote and in the one it gives back (a description may not come back as it went in).
-          const back = "description" in fields ? seenOf((await api.getIssue(conn, id, ["description"]).catch(() => undefined))?.fields ?? {})?.description : undefined;
-          const own = { ...("summary" in fields ? { title: [seen.title] } : {}), ...("description" in fields ? { description: [seen.description, ...(back ? [back] : [])] } : {}), ...(update ? { labels: (update.labels as Array<{ add?: string }>).flatMap((l) => (l.add ? [textHash(l.add)] : [])) } : {}) };
-          if (Object.keys(own).length > 0) await ctx.runMutation(internal.issuePush.noteWrote, { task_id: info.task_id, own });
-        }
         if ("summary" in fields) landed.push("title");
         if ("description" in fields) landed.push("description");
       }
