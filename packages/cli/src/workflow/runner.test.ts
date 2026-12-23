@@ -1226,7 +1226,8 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   test("a resumed run does not wait again on a hand that was stopped", async () => {
     // A Ctrl-C ends the run and the server stops its hands; a later resume
     // that reattached to the stopped hand read it as settled, with half a turn.
-    inboxReads = [{ id: "conv_left", work_state: "needs_input", is_live: true, is_killed: true, message_count: 9 } as any];
+    const stopped = { id: "conv_left", work_state: "needs_input", is_live: true, is_killed: true, message_count: 9 } as any;
+    inboxReads = [stopped, stopped]; // as it was found, and as the proof that it is gone
     const outcome = await runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, resumed: { node_id: "ground", hands: { ground: "conv_left" } } } as any);
     expect(outcome).toBe("completed");
     expect(calls.filter(c => c.route === "/cli/spawn")).toHaveLength(1);
