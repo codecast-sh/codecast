@@ -4,8 +4,6 @@
 // personNaming: the people are read once per request, so a list costs one read per person and not one per row.
 import { couldSpellAddress, emailHidden, foldedText, hidingAddresses, holdsAddressOf, namerFor, NEUTRAL_TEAMMATE, spellsAddress } from "./personNaming";
 
-type Authored = { author: string; author_user_id?: any };
-
 // Every read below is kept for the request (one `ctx.db`), the way callSpeakers keeps its own.
 const kept = new WeakMap<object, Map<string, Promise<any>>>();
 const once = <T>(ctx: { db: any }, key: string, read: () => Promise<T>): Promise<T> => {
@@ -22,7 +20,7 @@ const once = <T>(ctx: { db: any }, key: string, read: () => Promise<T>): Promise
  * and a row stored under `unnamed` (the word a nameless author is stored under) is named from the account the same way. A person
  * who hides nothing keeps the name they had when they wrote, and a row with no account (an agent's, a system's) is left alone.
  */
-export async function namedFromAccounts<T extends Authored>(ctx: { db: any }, readerId: unknown, rows: T[], unnamed?: string): Promise<T[]> {
+export async function namedFromAccounts<T extends Record<string, any>>(ctx: { db: any }, readerId: unknown, rows: T[], unnamed?: string): Promise<T[]> {
   if (!rows.some((r) => r.author_user_id)) return rows;
   const namer = namerFor(ctx, readerId);
   return Promise.all(rows.map(async (r) => {
@@ -53,7 +51,7 @@ function hidersAround(ctx: { db: any }, plan: { user_id?: unknown; team_id?: unk
  * word. A line whose author is a name, or no address of a person who hides, is left as it is, and a plan whose authors are
  * all names reads nothing.
  */
-export async function namedPlanLines<T extends { author?: string }>(ctx: { db: any }, readerId: unknown, plan: { user_id?: unknown; team_id?: unknown }, lines: T[]): Promise<T[]> {
+export async function namedPlanLines<T extends Record<string, any>>(ctx: { db: any }, readerId: unknown, plan: { user_id?: unknown; team_id?: unknown }, lines: T[]): Promise<T[]> {
   if (!lines.some((l) => couldSpellAddress(l.author))) return lines;
   const hiders = await hidersAround(ctx, plan);
   const namer = namerFor(ctx, readerId);

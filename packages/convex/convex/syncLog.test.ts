@@ -912,7 +912,8 @@ describe("source guards", () => {
     expect(access).not.toContain("sync_actions");
   });
   test("every task_comments insert goes through insertTaskComment (the last_comment_at stamp)", () => {
-    const offenders = sources().filter((f) => f !== "tasks.ts" && /\.insert\(\s*"task_comments"/.test(readFileSync(join(DIR, f), "utf8")));
+    // A testkit seeds rows in a bare test db (the hide-email sweep fills every table first, sync heads included), no replica reads them.
+    const offenders = sources().filter((f) => f !== "tasks.ts" && !f.endsWith(".testkit.ts") && /\.insert\(\s*"task_comments"/.test(readFileSync(join(DIR, f), "utf8")));
     expect(offenders).toEqual([]);
     expect((readFileSync(join(DIR, "tasks.ts"), "utf8").match(/\.insert\(\s*"task_comments"/g) ?? []).length).toBe(1);
   }, 120_000);
