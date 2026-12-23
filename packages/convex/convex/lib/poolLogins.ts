@@ -371,3 +371,13 @@ export async function accountOfRunFor(ctx: Ctx, viewerId: Id<"users"> | null): P
   const masks = await poolMasks(ctx, viewerId);
   return (run) => (!run.account ? null : run.claim_device && mine.has(run.claim_device) ? masks.account(run.account, run.claim_device) : `the ${run.claim_device ?? "runner"} account`);
 }
+
+/** The account a request names, as the machines store it: what the person sent may be a label they were shown. */
+export async function requestedLogin<A extends { profile?: string; email?: string; device_id?: string }>(
+  ctx: Ctx,
+  viewerId: Id<"users">,
+  asked: A,
+): Promise<{ masks: PoolMasks; wanted: { profile: A["profile"]; email?: string } }> {
+  const masks = await poolMasks(ctx, viewerId);
+  return { masks, wanted: { profile: masks.unName(asked.profile, asked.device_id), email: masks.unEmail(asked.email) } };
+}
