@@ -496,6 +496,22 @@ async function backgroundTabsDraw(bridge, targetIds) {
   }
   check("bridge: two still background tabs give four screenshots in a row", shots.every((n) => n > 1000), JSON.stringify(shots));
 
+  // A viewer who opens the tab while a capture is drawing it (DRAW_AFTER_MS in), over and over.
+  const opens = [];
+  for (const [i, targetId] of targetIds.entries()) {
+    const viewer = (await bridge.send("Target.attachToTarget", { targetId, flatten: true })).sessionId;
+    for (const wait of [300, 330, 360, 400]) {
+      const shot = bridge.send("Page.captureScreenshot", { format: "png" }, sessions[i]).then((r) => r.data.length > 1000, () => false);
+      await sleep(wait);
+      const open = await bridge.send("Page.startScreencast", { format: "jpeg", quality: 50 }, viewer).then(() => "ok", (err) => err.message);
+      opens.push(open === "ok" && !(await Promise.race([shot, sleep(5000)])) ? "no screenshot" : open);
+      await bridge.send("Page.stopScreencast", {}, viewer);
+      await sleep(200);
+    }
+    await bridge.send("Target.detachFromTarget", { sessionId: viewer });
+  }
+  check("bridge: a live view opens while a screenshot is being taken, and both work", opens.every((o) => o === "ok"), JSON.stringify(opens));
+
   const frames = new Map(sessions.map((id) => [id, 0]));
   const onFrame = (e) => {
     const m = JSON.parse(String(e.data));
