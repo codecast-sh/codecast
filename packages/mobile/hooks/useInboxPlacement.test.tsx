@@ -17,7 +17,7 @@ const blocked = {
   started_at: now - 3_600_000, updated_at: now, pending_api_error: true, pending_api_error_kind: 'limit',
 };
 const queueOf = (ids: string[]) => ({
-  settingsData: { [settingsDataKey('accountProfiles', 'me')!]: { value: { devices: [{ online: true, waiting_for_restart: ids }] } } },
+  settingsData: { [settingsDataKey('accountProfiles', 'me')!]: { value: { devices: [{ waiting_seen_at: now, waiting_for_restart: ids }] } } },
 }) as never;
 
 test('a blocked session changes section when only the restart queue changes', async () => {

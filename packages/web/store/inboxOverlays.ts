@@ -24,8 +24,8 @@ import { liveFactsOf } from "../lib/liveness";
 // | triage_gesture | moves or removes the row        | until ack or HIDDEN_OVERRIDE_SETTLE_MS   |
 // | focused        | stays visible while open        | while focused; never counted outside WS  |
 // | pending_send   | Needs You → Working           | while the queue/outbox holds the send    |
-// | revive         | Needs You → Working           | BLOCKED_REVIVE_TTL_MS (120s), or while   |
-// |                |                                 | an online machine still queues it        |
+// | revive         | Needs You → Working           | BLOCKED_REVIVE_TTL_MS (120s) after the   |
+// |                |                                 | ask, or a machine's last word it queues  |
 // | draft_blank    | renders a `new` row locally     | rendering only, never counts             |
 export const DECLARED_INBOX_OVERLAYS = [
   "create_stub",
@@ -159,23 +159,28 @@ type RestartQueueState = {
   settingsData?: Record<string, { value?: any } | undefined>;
   currentUser?: { _id?: unknown } | null;
 };
-const NO_QUEUE: readonly string[] = [];
-let queueMemo: { value: unknown; ids: readonly string[] } = { value: undefined, ids: NO_QUEUE };
-function queuedRestartIds(state: RestartQueueState): readonly string[] {
+/** Session id and when its machine last reported it waiting, by id. */
+type QueuedRestart = readonly [id: string, seenAt: number];
+const NO_QUEUE: readonly QueuedRestart[] = [];
+let queueMemo: { value: unknown; queue: readonly QueuedRestart[] } = { value: undefined, queue: NO_QUEUE };
+function queuedRestarts(state: RestartQueueState): readonly QueuedRestart[] {
   const me = state.currentUser?._id;
   const value = me ? state.settingsData?.[settingsDataKey("accountProfiles", String(me)) ?? ""]?.value : undefined;
-  if (value === queueMemo.value) return queueMemo.ids;
-  const devices: Array<{ online: boolean; waiting_for_restart?: string[] }> = value?.devices ?? [];
-  const ids = [...new Set(devices.flatMap((d) => (d.online ? d.waiting_for_restart ?? [] : [])))].sort();
-  queueMemo = { value, ids: ids.length ? ids : NO_QUEUE };
-  return queueMemo.ids;
+  if (value === queueMemo.value) return queueMemo.queue;
+  const devices: Array<{ waiting_for_restart?: string[]; waiting_seen_at?: number }> = value?.devices ?? [];
+  const seen = new Map<string, number>();
+  for (const d of devices) {
+    for (const id of d.waiting_for_restart ?? []) seen.set(id, Math.max(seen.get(id) ?? 0, d.waiting_seen_at ?? 0));
+  }
+  queueMemo = { value, queue: seen.size ? [...seen].sort(([a], [b]) => (a < b ? -1 : 1)) : NO_QUEUE };
+  return queueMemo.queue;
 }
 
 let stampsMemo: {
   raw: Record<string, number>;
-  ids: readonly string[];
+  queue: readonly QueuedRestart[];
   sessions: Record<string, any> | undefined;
-  queued: readonly string[];
+  queued: readonly QueuedRestart[];
   out: Record<string, number>;
 } | null = null;
 const NO_STAMPS: Record<string, number> = {};
@@ -184,8 +189,9 @@ const NO_STAMPS: Record<string, number> = {};
  * flight" reader (placement, the counts, the blocked chip, the banner). A
  * person's own continue is a stamp that ages out after BLOCKED_REVIVE_TTL_MS;
  * a machine working through its restart queue can take longer, so a blocked
- * session it still holds reads as asked for and never ages out (Infinity)
- * until the machine drops it or goes offline. A safety stop is a person's to
+ * session it still holds reads as asked for when the machine last reported it.
+ * Each heartbeat renews that, and a machine that stops beating lets it age out
+ * by the reader's own clock, with no server push needed. A safety stop is a person's to
  * review whatever is queued. Returns the store's own stamps while nothing is
  * queued, and the same object until an answer changes, so it can be subscribed.
  * Every card asks on every store publish, so the inputs are compared by
@@ -198,23 +204,23 @@ export function reviveStampsOf(
   },
 ): Record<string, number> {
   const raw = state.blockedReviveRequestedAt ?? NO_STAMPS;
-  const ids = queuedRestartIds(state);
-  if (ids.length === 0) return raw;
+  const queue = queuedRestarts(state);
+  if (queue.length === 0) return raw;
   const { sessions } = state;
   const memo = stampsMemo;
-  if (memo && memo.raw === raw && memo.ids === ids && memo.sessions === sessions) return memo.out;
-  const queued = ids.filter((id) => {
+  if (memo && memo.raw === raw && memo.queue === queue && memo.sessions === sessions) return memo.out;
+  const queued = queue.filter(([id]) => {
     const row = sessions?.[id];
     return !!row?.pending_api_error && withSafetyBlock(row).pending_api_error_kind !== "safety";
   });
   let out = raw;
-  if (memo && memo.raw === raw && memo.queued.length === queued.length && memo.queued.every((id, i) => id === queued[i])) {
+  if (memo && memo.raw === raw && memo.queued.length === queued.length && memo.queued.every(([id, at], i) => id === queued[i][0] && at === queued[i][1])) {
     out = memo.out;
   } else if (queued.length > 0) {
     out = { ...raw };
-    for (const id of queued) out[id] = Infinity;
+    for (const [id, at] of queued) out[id] = Math.max(raw[id] ?? 0, at);
   }
-  stampsMemo = { raw, ids, sessions, queued, out };
+  stampsMemo = { raw, queue, sessions, queued, out };
   return out;
 }
 
