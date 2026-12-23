@@ -9,6 +9,8 @@ import { deviceDisplayName, endedEscalationPatch, fnv1a32, openDialogOf } from "
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { HEARTBEAT_ALIVE_MS, NEEDS_INPUT_AUQ_CHECK_DELAY_MS } from "../inboxFilters";
+import { isPersonAnswer } from "./askAnswer";
+import { personTurnStampPatch } from "./userSend";
 
 type Db = { db: any };
 type Message = { role?: string; timestamp?: number; tool_calls?: Array<{ name: string; input?: unknown }> };
@@ -40,15 +42,14 @@ async function dialogStamps(ctx: Db, conv: any, messageCount: number, message: M
   };
 }
 
-/** The stamps of an open dialog, moved to `messageCount`: messages no newer
- *  than its card landed late, so the dialog is still what the session shows.
- *  The marks of who was told about it carry the count too. */
+/** The stamps of the wait that stands, moved to `messageCount`: what landed is
+ *  older than what the session shows, so it ended nothing. The marks of who was told about it carry the count too. */
 function carriedStamps(conv: any, messageCount: number): Record<string, unknown> {
   const from = conv.message_count ?? 0;
   const moved = (key: unknown) => (typeof key === "string" && key.startsWith(`${from}:`) ? `${messageCount}${key.slice(String(from).length)}` : key);
   const marks = ["needs_input_notified_key", "hand_wake_notified_key"].filter((k) => moved(conv[k]) !== conv[k]);
   return {
-    dialog_count: messageCount,
+    ...(conv.dialog_count != null ? { dialog_count: messageCount } : {}),
     ...(conv.wait_up_count != null && from <= conv.wait_up_count ? { wait_up_count: messageCount } : {}),
     ...Object.fromEntries(marks.map((k) => [k, moved(conv[k])])),
   };
@@ -61,6 +62,32 @@ export async function waitStampsPatch(ctx: Db, conv: any, messageCount: number, 
   if (openDialogOf(conv) && conv.dialog_at != null && (newest?.timestamp ?? Infinity) <= conv.dialog_at) return carriedStamps(conv, messageCount);
   const dialog = dialogIn(newest);
   return { ...endedEscalationPatch(conv, messageCount), ...(dialog ? await dialogStamps(ctx, conv, messageCount, newest!, dialog) : {}) };
+}
+
+const CLOSED_AT_TERMINAL = new Set(["Closed in the terminal", "Timed out in the terminal"]);
+
+/** The daemon learns that a dialog left the screen a minute or more after it
+ *  did, or at its next start. When the session has said something since, that
+ *  close belongs right behind its card: as the newest message it would read as
+ *  the reply to a question the agent asked in between. It is stored there and
+ *  moves nothing else. Null for every other batch. */
+export async function writeLateDialogClose(ctx: Db, conv: any, messages: Array<Message & { message_uuid?: string; content?: string; tool_results?: Array<{ tool_use_id: string; content: string }> }>) {
+  const [close] = messages;
+  const result = close?.tool_results?.[0];
+  if (messages.length !== 1 || !close.message_uuid || close.content || !result?.tool_use_id.startsWith("interactive-prompt-") || !CLOSED_AT_TERMINAL.has(result.content)) return null;
+  const byUuid = (uuid: string) => ctx.db.query("messages").withIndex("by_conversation_uuid", (q: any) => q.eq("conversation_id", conv._id).eq("message_uuid", uuid)).first();
+  const [card, stored, newest] = await Promise.all([
+    byUuid(result.tool_use_id), byUuid(close.message_uuid),
+    ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id)).order("desc").first(),
+  ]);
+  if (!card || stored || newest._id === card._id) return null;
+  const id: Id<"messages"> = await ctx.db.insert("messages", { conversation_id: conv._id, message_uuid: close.message_uuid, role: "user", content: "", tool_results: [result], timestamp: card.timestamp });
+  const count = (conv.message_count ?? 0) + 1;
+  await ctx.db.patch(conv._id, {
+    message_count: count, ...carriedStamps(conv, count), transcript_revision: (conv.transcript_revision ?? 0) + 1,
+    ...(isPersonAnswer(result) ? personTurnStampPatch(conv, close.timestamp ?? Date.now()) : {}),
+  });
+  return { inserted: 1, ids: [id] };
 }
 
 /** An open question landed: the needs-input check runs shortly. A dialog's
