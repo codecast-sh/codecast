@@ -5,12 +5,18 @@
 import { memo, useMemo, useReducer, useRef, useState } from "react";
 import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
+import { paced } from "../filePreview/pace";
 import type { DeckPreviewData, Slide } from "./model";
 import { SlideBody } from "./SlideView";
 import { fillStyle, outlineOf, type Draw } from "./slideStyle";
 
 /** Slides drawn before the page has said which are near. */
 const FIRST_DRAWN = 3;
+/** Slides put on the page at once, and then in pieces of this many as the pacer lets them through: 1,000 at once was a task of 110 ms. */
+const FIRST_SLIDES = 100;
+const SLIDE_PIECE = 200;
+/** What a piece of slides costs the pacer (its frame holds 2,000 units). */
+const PIECE_UNITS = 1_000;
 
 const SlideCard = memo(function SlideCard({ slide, index, total, data, urls, near }: { slide: Slide; index: number; total: number; data: DeckPreviewData; urls: string[]; near: boolean }) {
   const t = useT();
@@ -65,6 +71,13 @@ export function DeckSlides({ data, scroll }: { data: DeckPreviewData; scroll: Re
     return next;
   }, undefined, () => new Set(Array.from({ length: Math.min(FIRST_DRAWN, slides.length) }, (_, i) => i)));
   const root = useRef<HTMLDivElement>(null);
+  // A long deck is put on the page a piece at a time, every slide in the end and in order; each undrawn slide is only its shell.
+  const [onPage, setOnPage] = useState(FIRST_SLIDES);
+  useWatchEffect(() => {
+    if (onPage >= slides.length) return;
+    return paced(PIECE_UNITS, () => setOnPage((n) => n + SLIDE_PIECE));
+  }, [onPage, slides.length]);
+  const count = Math.min(onPage, slides.length);
 
   useWatchEffect(() => {
     const box = root.current;
@@ -84,11 +97,11 @@ export function DeckSlides({ data, scroll }: { data: DeckPreviewData; scroll: Re
     );
     box.querySelectorAll("[data-dk-slot]").forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, [watching, slides, scroll]);
+  }, [watching, slides, scroll, count]);
 
   return (
     <div className="dk-slides" ref={root}>
-      {slides.map((slide, i) => (
+      {slides.slice(0, count).map((slide, i) => (
         <SlideCard key={i} slide={slide} index={i} total={slides.length} data={data} urls={urls} near={!watching || near.has(i)} />
       ))}
     </div>
