@@ -87,6 +87,20 @@ describe("page breaks", () => {
     expect(text(data.blocks[2] as Para)).toBe("Chapter");
   });
 
+  test("a break at the start of a numbered heading comes before it, and the heading keeps its number and its text", async () => {
+    const styles = `<w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/></w:style>`;
+    const numbering = `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`;
+    const numPr = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+    const data = await read(p(r("before")) + pp('<w:pStyle w:val="H1"/>' + numPr, '<w:r><w:br w:type="page"/></w:r>' + r("Second chapter")), { styles, numbering });
+    expect(data.blocks.map((b) => b.k)).toEqual(["p", "pb", "p"]);
+    expect((data.blocks[2] as Para).h).toBe(1);
+    expect(text(data.blocks[2] as Para)).toBe("1. Second chapter");
+    // And one that has its text first still ends the paragraph there.
+    const after = await read(pp('<w:pStyle w:val="H1"/>' + numPr, r("One") + '<w:r><w:br w:type="page"/></w:r>' + r("two")), { styles, numbering });
+    expect(after.blocks.map((b) => b.k)).toEqual(["p", "pb", "p"]);
+    expect(text(after.blocks[0] as Para)).toBe("1. One");
+  });
+
   test("a break at the start of a list item comes before it and leaves its number", async () => {
     const numbering = `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`;
     const data = await read(pp('<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>', '<w:r><w:br w:type="page"/></w:r>' + r("item")), { numbering });
