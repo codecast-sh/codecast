@@ -7,11 +7,13 @@ import { join, relative } from "node:path";
 // theirs must never be sent, printed or put into other text. This lists every read of those three fields in a convex
 // module outside the door, and why each returns no name: an id, a key, a count, a membership check, a write that goes
 // back to the same row, or a field of something that is no call. A new read fails here until it is listed, or goes
-// through the door. It sees the forms `x.participants`, `{ participants } = x` and `x["participants"]`.
+// through the door. It sees `x.participants`, `x["participants"]`, and the field in an object pattern or shorthand with or without a default
+// (`({ speaker_name })`, `{ participants = [] } = t`); a spread or a returned row is read by hideEmail.callReaders.test.
 
-const FIELD = /\.(?:participants|speakers|speaker_name)\b|\{[^}=]*\b(?:participants|speakers|speaker_name)\b[^}=]*\}\s*=[^=>]|\[\s*["'](?:participants|speakers|speaker_name)["']\s*\]/g;
+const FIELD = /\.(?:participants|speakers|speaker_name)\b|\{[^{}]*[,{]\s*(?:participants|speakers|speaker_name)\b(?!\s*:)[^{}]*\}|\[\s*["'](?:participants|speakers|speaker_name)["']\s*\]/g;
 
 const READS: Record<string, { count: number; why: string }> = {
+  "callRecordings.ts": { count: 1, why: "LiveKit's own participant list, handed on as a shorthand, not a call's stored roster" },
   "callRooms.ts": { count: 1, why: "membership: is this person on the roster (ids only)" },
   "chat.ts": { count: 1, why: "the roster's user ids decide who a huddle digest's room holds" },
   "expectations.ts": { count: 1, why: "voice key to user id, for who a priority's line was said by" },
@@ -69,6 +71,21 @@ describe("a call's names leave the server through lib/callSpeakers", () => {
     const seen = Object.fromEntries([...found].sort());
     const listed = Object.fromEntries(Object.entries(READS).map(([file, r]) => [file, r.count]));
     expect(seen).toEqual(listed);
+  });
+
+  test("the names a call's chat rows carry are read in callChat.ts alone, and only to be set through the door or tested for being there", () => {
+    // `author_name` (a meeting's participant) and `event_guest_name` (a guest who pressed Stop) are typed by someone outside. The
+    // reads: `shown(r, ...)` of the list (callNames on the call that holds the row, or on its team), the truthiness of one for the
+    // avatar and for "mine", the loop that builds the list's names, and insertRoomRow's pass of the sent name through the door.
+    const chat = /\.(?:author_name|event_guest_name)\b/g;
+    const files = new Map<string, number>();
+    for (const file of sources(root)) {
+      const text = code(readFileSync(file, "utf8"));
+      if (!text.includes("call_chat_messages") || file.endsWith("schema.ts") || file.endsWith("Schema.ts")) continue;
+      const n = (text.match(chat) ?? []).length;
+      if (n) files.set(relative(root, file), n);
+    }
+    expect(Object.fromEntries([...files].sort())).toEqual({ "callChat.ts": 11 });
   });
 
   test("the door is the only module that turns them into names", () => {
