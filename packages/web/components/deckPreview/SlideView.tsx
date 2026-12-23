@@ -23,6 +23,8 @@ function Paragraph({ p, d, as: Tag = "p" }: { p: Para; d: Draw; as?: "p" | "span
     if (r.href) inner = <a href={r.href} target="_blank" rel="noopener noreferrer nofollow">{inner}</a>;
     return <span key={i} className={cls} style={runStyle(r, d.cx)}>{inner}</span>;
   });
+  // The text of this shape was cut here.
+  if (p.cut) runs.push(<span key="cut" className="dk-more">{"\u2026"}</span>);
   const className = ["dk-p", Tag === "span" ? "dk-block" : "", FACE[p.f]].filter(Boolean).join(" ");
   if (p.bu) {
     const hang = Math.max(0, -(p.ind ?? 0));
@@ -46,7 +48,11 @@ function Text({ s, d }: { s: Extract<Shape, { k: "sp" }>; d: Draw }) {
   // and a vertical flip turns it upside down (the box's flip and the mirror make a half turn). Both flips are a half turn of the box.
   const turns = [!!s.fh !== !!s.fv ? "scaleX(-1)" : "", text.vert === 270 ? "rotate(180deg)" : ""].filter(Boolean);
   if (turns.length) style.transform = turns.join(" ");
-  if (text.vert) style.writingMode = "vertical-rl";
+  // `vert` and `vert270` turn every character on its side (East Asian ones too), and the East Asian direction leaves them upright.
+  if (text.vert) {
+    style.writingMode = "vertical-rl";
+    if (text.vert !== "ea") style.textOrientation = "sideways";
+  }
   const Wrap = text.head ? "h3" : "div";
   return (
     <Wrap className={`dk-text${text.nowrap ? " dk-nowrap" : ""}`} style={style}>

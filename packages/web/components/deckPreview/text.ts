@@ -19,7 +19,7 @@ import { faceOf, type Theme } from "./theme";
 import type { Units } from "./weight";
 
 /** What a text body inherits for its box. */
-export type BodyProps = { vert?: 90 | 270; anchor?: "t" | "c" | "b"; ins?: Array<number | undefined>; wrap?: boolean; scale?: number; lnRed?: number };
+export type BodyProps = { vert?: 90 | 270 | "ea"; anchor?: "t" | "c" | "b"; ins?: Array<number | undefined>; wrap?: boolean; scale?: number; lnRed?: number };
 
 export type TextEnv = {
   spend: Spend;
@@ -47,9 +47,11 @@ export function readBodyPr(sc: Scanner, into: BodyProps): void {
     if (v !== undefined) ins[i] = v;
   });
   into.ins = ins;
-  // Text that runs top to bottom: `vert` and `eaVert` turn it a quarter, `vert270` the other way. Anything else is across.
+  // Text that runs top to bottom: `vert` turns it a quarter and `vert270` the other way, every character on its side. `eaVert` runs
+  // down with East Asian characters upright, and `mongolianVert` and `wordArtVert` are drawn the same way (the page has no
+  // Mongolian script direction and no stacked letters). Anything else is across.
   const vert = sc.attr("vert");
-  if (vert !== undefined) into.vert = vert === "vert" || vert === "eaVert" ? 90 : vert === "vert270" ? 270 : undefined;
+  if (vert !== undefined) into.vert = vert === "vert" ? 90 : vert === "vert270" ? 270 : vert === "eaVert" || vert === "mongolianVert" || vert === "wordArtVert" ? "ea" : undefined;
   const wrap = sc.attr("wrap");
   if (wrap !== undefined) into.wrap = wrap !== "none";
   eachChild(sc, (name) => {
@@ -106,6 +108,9 @@ type Numbers = { count: number[]; type: string[] };
 
 /** Reads the text of the element the scanner has just opened (`p:txBody` or a cell's `a:txBody`). */
 export function readText(sc: Scanner, env: TextEnv, head = false, title?: { plain: string }): TextBody | undefined {
+  // Whether this body's text was cut is told apart from the deck's, which stays cut however this ends.
+  const was = env.spend.cut;
+  env.spend.cut = false;
   const body: BodyProps = { ...env.body };
   const chain = [...env.chain];
   const paras: Para[] = [];
@@ -130,8 +135,12 @@ export function readText(sc: Scanner, env: TextEnv, head = false, title?: { plai
       return Walk.Done;
     }
   });
+  const cutHere = env.spend.cut;
+  env.spend.cut ||= was;
   while (paras.length && !paras[paras.length - 1].runs.length) paras.pop();
   if (!paras.length) return undefined;
+  // The page ends a cut body with an ellipsis: a mark on the paragraph, so that no text, character or weight is added to what the caps hold.
+  if (cutHere) paras[paras.length - 1].cut = true;
   if (title) title.plain = paras.map((p) => p.runs.map((r) => r.t).join("")).join(" ").slice(0, 300);
   const ins = [0, 1, 2, 3].map((i) => body.ins?.[i] ?? INSET[i]) as [number, number, number, number];
   return { paras, anchor: body.anchor ?? "t", ins, ...(body.wrap === false ? { nowrap: true as const } : {}), ...(body.vert ? { vert: body.vert } : {}), ...(head ? { head: true as const } : {}) };

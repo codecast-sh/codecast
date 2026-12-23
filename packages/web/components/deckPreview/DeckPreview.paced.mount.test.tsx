@@ -264,6 +264,32 @@ test("when the view comes to rest the slides drawn are chosen again for where it
   expect(sectionOf(0).textContent).toContain("b0m0x");
 });
 
+test("when the view is resized the slides drawn are chosen again for where it is", async () => {
+  data = await parseDeckPreview(deckOf({ slides: Array.from({ length: 40 }, (_, s) => Array.from({ length: 40 }, (_, i) => lines(i, `r${s}m`)).join("")) }), "resize.pptx");
+  const observers = fakeObserver();
+  const sizes: Array<() => void> = [];
+  const before = (globalThis as any).ResizeObserver;
+  (globalThis as any).ResizeObserver = class { constructor(cb: () => void) { sizes.push(cb); } observe() {} disconnect() {} unobserve() {} };
+  try {
+    mount(card());
+    const scroll = document.querySelector(".deck-preview-scroll")!;
+    let offset = 0;
+    (scroll as any).getBoundingClientRect = () => ({ top: offset, bottom: offset + 300, left: 0, right: 100, width: 100, height: 300 });
+    sections().forEach((el, i) => ((el as any).getBoundingClientRect = () => ({ top: i * 120, bottom: i * 120 + 100, left: 0, right: 100, width: 100, height: 100 })));
+    act(() => observers[0].cb(sections().map((target) => ({ target, isIntersecting: true }))));
+    await settle();
+    expect(drawnSlides()).toEqual([0, 1, 2, 3, 4]);
+    // The window grows and the view now spans other slides, with none crossing the edge of the near set: when it stops changing the choice is made again.
+    offset = 3000;
+    act(() => sizes.forEach((cb) => cb()));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 250))));
+    await settle();
+    expect(drawnSlides()).toEqual([24, 25, 26, 27, 28]);
+  } finally {
+    (globalThis as any).ResizeObserver = before;
+  }
+});
+
 test("another deck in the card takes the place of the slides drawn, and the first commit after the swap draws none of it", async () => {
   const build = (tag: string) => parseDeckPreview(deckOf({ slides: Array.from({ length: 3 }, (_, s) => Array.from({ length: 40 }, (_, i) => lines(i, `${tag}${s}m`)).join("")) }), "swap.pptx");
   data = await build("a");

@@ -195,13 +195,13 @@ describe("text that runs top to bottom", () => {
   const vert = async (v: string) => (await read(sp({ box: [0, 0, 1000, 1000], txBox: true, body: v ? `vert="${v}"` : "", paras: para(run("v")) }))).slides[0].shapes[0];
   const turn = (s: Shape) => (s.k === "sp" ? s.text?.vert : undefined);
 
-  test("vert, eaVert and vert270 are read, and horizontal text, stacked text and a word-art direction are not vertical", async () => {
+  test("vert and vert270 turn everything on its side, and eaVert, mongolianVert and wordArtVert (which the page draws as eaVert) keep East Asian text upright; horizontal text and the rest are not vertical", async () => {
     expect(turn((await vert("vert"))!)).toBe(90);
-    expect(turn((await vert("eaVert"))!)).toBe(90);
     expect(turn((await vert("vert270"))!)).toBe(270);
+    for (const v of ["eaVert", "mongolianVert", "wordArtVert"]) expect(turn((await vert(v))!)).toBe("ea");
     expect(turn((await vert("horz"))!)).toBeUndefined();
     expect(turn((await vert(""))!)).toBeUndefined();
-    expect(turn((await vert("wordArtVert"))!)).toBeUndefined();
+    expect(turn((await vert("wordArtVertRtl"))!)).toBeUndefined();
   });
 
   test("a placeholder takes the direction of its layout's, and its own wins", async () => {

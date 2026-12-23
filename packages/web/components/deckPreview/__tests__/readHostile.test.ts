@@ -126,6 +126,7 @@ describe("what a master multiplies", () => {
     expect(d.slides.length).toBeLessThan(DECK_MAX_SLIDES);
     expect(drawn).toBeLessThanOrEqual(DECK_MAX_DRAWN);
     expect(d.cut).toBe(true);
+    expect(d.stopped).toBe(true);
     // Every slide that is kept shows its master whole.
     expect(d.slides.every((s) => s.layers.length === 1)).toBe(true);
     expect(d.layers).toHaveLength(1);
@@ -145,6 +146,7 @@ describe("what a master multiplies", () => {
     const d = await read(Array.from({ length: DECK_MAX_SLIDES + 20 }, () => "<p:sp/>"));
     expect(d.slides).toHaveLength(DECK_MAX_SLIDES);
     expect(d.cut).toBe(true);
+    expect(d.stopped).toBe(true);
   });
 });
 

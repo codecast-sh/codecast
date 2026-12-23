@@ -118,7 +118,7 @@ export function DeckSlides({ data, scroll }: { data: DeckPreviewData; scroll: Re
       { root: scroll.current, rootMargin: "150% 0px" },
     );
     box.querySelectorAll("[data-dk-slot]").forEach((el) => observer.observe(el));
-    // When the view comes to rest the nearest are chosen again: those in it first.
+    // When the view comes to rest, or is resized, the nearest are chosen again: those in it first.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const rest = () => {
       clearTimeout(timer);
@@ -126,8 +126,12 @@ export function DeckSlides({ data, scroll }: { data: DeckPreviewData; scroll: Re
     };
     const area = scroll.current;
     area?.addEventListener("scroll", rest, { passive: true });
+    // A resize changes which slides are in the view and how heavy the near ones are to lay out, and no slide crosses an edge to say so.
+    const sizer = typeof ResizeObserver !== "undefined" && area ? new ResizeObserver(rest) : undefined;
+    if (area) sizer?.observe(area);
     return () => {
       observer.disconnect();
+      sizer?.disconnect();
       clearTimeout(timer);
       area?.removeEventListener("scroll", rest);
     };
