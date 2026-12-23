@@ -32,6 +32,13 @@ const relOfType = (rels: Map<string, Rel>, type: string): string | undefined => 
   return undefined;
 };
 
+/** A part's text by its byte order mark: UTF-16 as Word's older tools and some converters write it, else UTF-8. */
+function decode(data: Uint8Array): string {
+  if (data[0] === 0xff && data[1] === 0xfe) return new TextDecoder("utf-16le").decode(data.subarray(2));
+  if (data[0] === 0xfe && data[1] === 0xff) return new TextDecoder("utf-16be").decode(data.subarray(2));
+  return new TextDecoder().decode(data);
+}
+
 /** An image that cannot be shown becomes the placeholder that says why. */
 function toPlaceholder(use: Extract<Inline, { k: "img" }>, what: Placeholder): void {
   const alt = use.alt;
@@ -46,16 +53,21 @@ export async function parseDocPreview(bytes: Uint8Array, name: string): Promise<
   const zip = openZip(bytes, DOC_PREVIEW_ZIP, () => false, () => true);
   const text = async (path: string | undefined): Promise<string | undefined> => {
     const data = path && zip.has(path) ? await zip.read(path) : undefined;
-    return data ? new TextDecoder().decode(data) : undefined;
+    return data ? decode(data) : undefined;
   };
-  /** A small part: damage in it costs the document its looks, not its text. */
+  /** Something a small part could not give (it inflates past a cap, it is damaged): the document says it is not all there. */
+  let sideCut = false;
+  /** A small part: damage in it, or a size past the caps, costs the document its looks, not its text. */
   const side = async <T>(path: string | undefined, read: (sc: Scanner) => T): Promise<T | undefined> => {
-    const xml = await text(path);
-    if (xml === undefined) return undefined;
     try {
+      const xml = await text(path);
+      if (xml === undefined) return undefined;
       return read(new Scanner(xml, { left: DOC_PREVIEW_MAX_SIDE_EVENTS }));
     } catch (e) {
-      if (e instanceof Cut || e instanceof Damaged) return undefined;
+      if (e instanceof Cut || e instanceof Damaged || e instanceof SheetFileError) {
+        sideCut = true;
+        return undefined;
+      }
       throw e;
     }
   };
@@ -80,6 +92,7 @@ export async function parseDocPreview(bytes: Uint8Array, name: string): Promise<
   const xml = await text(main);
   if (xml === undefined) throw notDocx();
   const ctx = new Ctx(styles, numbering, { left: DOC_PREVIEW_MAX_EVENTS }, DOC_PREVIEW_MAX_IMAGES);
+  ctx.cut = sideCut;
   ctx.rels = rels;
   ctx.dir = dir;
   let blocks: Block[];
@@ -96,16 +109,17 @@ export async function parseDocPreview(bytes: Uint8Array, name: string): Promise<
     const wanted = new Set(ctx.noteOrder.filter((n) => n.kind === kind).map((n) => n.id));
     if (!wanted.size || ctx.events.left <= 0) continue;
     const part = partOf(type, `word/${type}.xml`);
-    const noteXml = await text(part);
-    if (noteXml === undefined) continue;
-    ctx.rels = await relsOf(part);
     ctx.fields = [];
     ctx.fieldOverflow = 0;
     try {
+      const noteXml = await text(part);
+      if (noteXml === undefined) continue;
+      ctx.rels = await relsOf(part);
       for (const [id, got] of readNotes(ctx, new Scanner(noteXml, ctx.events), tag, wanted)) bodies.set(`${kind}:${id}`, got);
     } catch (e) {
-      if (e instanceof Damaged) continue;
-      if (e instanceof Cut) ctx.cut = true;
+      // A notes part past a cap, or damaged, costs the document its notes: it says so.
+      if (e instanceof Damaged || e instanceof SheetFileError) ctx.cut = true;
+      else if (e instanceof Cut) ctx.cut = true;
       else throw e;
     }
   }

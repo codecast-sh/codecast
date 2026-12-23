@@ -55,9 +55,24 @@ function bulletOf(text: string, level: number): string {
   return text.slice(0, 4);
 }
 
+/** One `w:lvl`: its level (`w:ilvl`) and what it says. */
+function readLvl(sc: Scanner, fallbackAt: number): { at: number; level: Level } {
+  const at = intAttr(sc.attr("w:ilvl"), 0, DOC_PREVIEW_MAX_LIST_LEVEL, fallbackAt) ?? 0;
+  const level: Level = { start: 1, fmt: "decimal", text: "" };
+  eachChild(sc, (n) => {
+    if (n === "w:start") level.start = intAttr(sc.attr("w:val"), 0, MAX_COUNT, 1) ?? 1;
+    else if (n === "w:numFmt") level.fmt = (sc.attr("w:val") ?? "decimal").slice(0, 40);
+    else if (n === "w:lvlText") level.text = unescapeUpTo(sc.attr("w:val") ?? "", 64);
+  });
+  return { at, level };
+}
+
+type Abstract = { levels: Level[]; /** The numbering style this definition is (`w:styleLink`), and the one it only points at (`w:numStyleLink`). */ link?: string; useLink?: string };
+type Num = { abstract: number; start: Map<number, number>; levels: Map<number, Level> };
+
 export class Numbering {
-  private abstracts = new Map<number, Level[]>();
-  private nums = new Map<number, { abstract: number; start: Map<number, number> }>();
+  private abstracts = new Map<number, Abstract>();
+  private nums = new Map<number, Num>();
   private counters = new Map<number, Array<number | undefined>>();
   private overridden = new Set<string>();
 
@@ -68,30 +83,34 @@ export class Numbering {
       if (sc.type !== 1) continue;
       if (sc.name === "w:abstractNum") {
         const id = intAttr(sc.attr("w:abstractNumId"), 0, MAX_COUNT);
-        const levels: Level[] = [];
+        const abstract: Abstract = { levels: [] };
         eachChild(sc, (name) => {
-          if (name !== "w:lvl") return;
-          const at = intAttr(sc.attr("w:ilvl"), 0, DOC_PREVIEW_MAX_LIST_LEVEL, levels.length) ?? 0;
-          const level: Level = { start: 1, fmt: "decimal", text: "" };
-          eachChild(sc, (n) => {
-            if (n === "w:start") level.start = intAttr(sc.attr("w:val"), 0, MAX_COUNT, 1) ?? 1;
-            else if (n === "w:numFmt") level.fmt = (sc.attr("w:val") ?? "decimal").slice(0, 40);
-            else if (n === "w:lvlText") level.text = unescapeUpTo(sc.attr("w:val") ?? "", 64);
-          });
-          levels[at] = level;
-          return Walk.Done;
+          if (name === "w:lvl") {
+            const { at, level } = readLvl(sc, abstract.levels.length);
+            abstract.levels[at] = level;
+            return Walk.Done;
+          }
+          if (name === "w:styleLink") abstract.link = sc.attr("w:val");
+          else if (name === "w:numStyleLink") abstract.useLink = sc.attr("w:val");
         });
-        if (id !== undefined && numbering.abstracts.size < DOC_PREVIEW_MAX_NUMBERINGS && !numbering.abstracts.has(id)) numbering.abstracts.set(id, levels);
+        if (id !== undefined && numbering.abstracts.size < DOC_PREVIEW_MAX_NUMBERINGS && !numbering.abstracts.has(id)) numbering.abstracts.set(id, abstract);
       } else if (sc.name === "w:num") {
         const id = intAttr(sc.attr("w:numId"), 0, MAX_COUNT);
-        const num = { abstract: -1, start: new Map<number, number>() };
+        const num: Num = { abstract: -1, start: new Map(), levels: new Map() };
         eachChild(sc, (name) => {
           if (name === "w:abstractNumId") num.abstract = intAttr(sc.attr("w:val"), 0, MAX_COUNT, -1) ?? -1;
           else if (name === "w:lvlOverride") {
             const at = intAttr(sc.attr("w:ilvl"), 0, DOC_PREVIEW_MAX_LIST_LEVEL);
             eachChild(sc, (n) => {
-              const start = n === "w:startOverride" ? intAttr(sc.attr("w:val"), 0, MAX_COUNT) : undefined;
-              if (at !== undefined && start !== undefined) num.start.set(at, start);
+              if (n === "w:startOverride") {
+                const start = intAttr(sc.attr("w:val"), 0, MAX_COUNT);
+                if (at !== undefined && start !== undefined) num.start.set(at, start);
+              } else if (n === "w:lvl") {
+                // An override may carry a whole level of its own.
+                const got = readLvl(sc, at ?? 0);
+                num.levels.set(got.at, got.level);
+                return Walk.Done;
+              }
             });
             return Walk.Done;
           }
@@ -102,15 +121,29 @@ export class Numbering {
     return numbering;
   }
 
+  /** The definition a list uses and the id its counters are kept under: one that only points at a numbering style (`w:numStyleLink`) takes the levels of the definition that is that style. */
+  private definition(id: number): { id: number; levels: Level[] } | undefined {
+    const abstract = this.abstracts.get(id);
+    if (!abstract) return undefined;
+    if (!abstract.levels.length && abstract.useLink) {
+      for (const [other, candidate] of this.abstracts) {
+        if (candidate.link === abstract.useLink && candidate.levels.length) return { id: other, levels: candidate.levels };
+      }
+    }
+    return { id, levels: abstract.levels };
+  }
+
   /** What the next paragraph of list `numId` at `level` is numbered. Undefined for a list the file does not define: the paragraph is plain text. */
   next(numId: number, level: number): ListInfo | undefined {
     const num = this.nums.get(numId);
-    const levels = num && this.abstracts.get(num.abstract);
-    if (!num || !levels) return undefined;
+    const found = num && this.definition(num.abstract);
+    if (!num || !found) return undefined;
+    const { levels } = found;
     const at = Math.min(level, DOC_PREVIEW_MAX_LIST_LEVEL);
-    const def: Level = levels[at] ?? { start: 1, fmt: "decimal", text: `%${at + 1}.` };
-    let counters = this.counters.get(num.abstract);
-    if (!counters) this.counters.set(num.abstract, (counters = Array.from({ length: LEVELS }, () => undefined)));
+    const levelOf = (l: number): Level | undefined => num.levels.get(l) ?? levels[l];
+    const def: Level = levelOf(at) ?? { start: 1, fmt: "decimal", text: `%${at + 1}.` };
+    let counters = this.counters.get(found.id);
+    if (!counters) this.counters.set(found.id, (counters = Array.from({ length: LEVELS }, () => undefined)));
     // A list that starts over at a number of its own does so the first time a paragraph uses it.
     const key = `${numId}:${at}`;
     const over = num.start.get(at);
@@ -118,12 +151,13 @@ export class Numbering {
       this.overridden.add(key);
       counters[at] = over - 1;
     }
+    // Any item, a bullet too, starts the deeper levels over.
+    for (let deeper = at + 1; deeper < LEVELS; deeper++) counters[deeper] = undefined;
     if (def.fmt === "bullet") return { ordered: false, level: at, label: bulletOf(def.text, at) };
     counters[at] = counters[at] === undefined ? def.start : Math.min(MAX_COUNT, counters[at]! + 1);
-    for (let deeper = at + 1; deeper < LEVELS; deeper++) counters[deeper] = undefined;
     const label = def.text.replace(/%([1-9])/g, (_m, d: string) => {
       const l = Number(d) - 1;
-      const lv = levels[l];
+      const lv = levelOf(l);
       return formatNumber(counters![l] ?? lv?.start ?? 1, lv?.fmt ?? "decimal");
     });
     return { ordered: true, level: at, label };

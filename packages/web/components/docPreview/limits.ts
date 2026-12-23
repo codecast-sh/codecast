@@ -11,7 +11,7 @@
  * 10 MB document is mostly images, which are stored as they are, and inflates to little more.
  */
 export const DOC_PREVIEW_ZIP = { entries: 2_000, entryBytes: 48 * 1024 * 1024, totalBytes: 96 * 1024 * 1024 } as const;
-/** Tags and attributes the reader looks at, counted over every part it reads: a few bytes can spell millions of empty elements. */
+/** Tags the reader steps over, counted over every part it reads (attributes cost nothing extra): a few bytes can spell millions of empty elements. */
 export const DOC_PREVIEW_MAX_EVENTS = 6_000_000;
 /** The same, for one small part (styles, numbering, relationships), so a part of nothing cannot spend the document's. */
 export const DOC_PREVIEW_MAX_SIDE_EVENTS = 400_000;
@@ -20,9 +20,15 @@ export const DOC_PREVIEW_MAX_TAG_CHARS = 16_384;
 /** Blocks kept (paragraphs, tables, rules, boxes, at any depth) and characters of text across the document. */
 export const DOC_PREVIEW_MAX_BLOCKS = 50_000;
 export const DOC_PREVIEW_MAX_CHARS = 5_000_000;
-/** Runs read (empty ones too) and table cells kept. */
+/**
+ * Inline items kept across the document (a piece of text, an image, a note mark, a placeholder: every one goes in through
+ * `Ctx.inline`), table cells and rows kept (through `Ctx.cell` and `Ctx.spendCell`), and the items one paragraph may hold.
+ */
 export const DOC_PREVIEW_MAX_RUNS = 400_000;
 export const DOC_PREVIEW_MAX_CELLS = 30_000;
+export const DOC_PREVIEW_MAX_PARA_ITEMS = 20_000;
+/** Columns a row may span in all, however many cells and spans it says: a row of 29,000 cells of 64 columns is a table the page could not lay out. */
+export const DOC_PREVIEW_MAX_COLS = 1_000;
 /** Text one run keeps; the rest is cut before it is unescaped. */
 export const DOC_PREVIEW_MAX_RUN_CHARS = 200_000;
 /** Footnotes and endnotes kept. */
@@ -42,6 +48,8 @@ export const DOC_PREVIEW_MAX_ROWSPAN = 1_000;
 export const DOC_PREVIEW_MAX_LIST_LEVEL = 8;
 /** Pixels an indent may take (a larger one is a mistake, and would leave no room for the text). */
 export const DOC_PREVIEW_MAX_INDENT_PX = 400;
+/** Places the document draws an image (a part used many times is still one image, but each use is an element). */
+export const DOC_PREVIEW_MAX_IMAGE_USES = 1_000;
 /** Images kept, the bytes of each and of all of them, and the pixels of one (read from its header: a small file can decode to gigabytes). */
 export const DOC_PREVIEW_MAX_IMAGES = 100;
 export const DOC_PREVIEW_MAX_IMAGE_BYTES = 12 * 1024 * 1024;

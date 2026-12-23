@@ -67,11 +67,13 @@ describe("the zip", () => {
 });
 
 describe("the budgets of a read", () => {
-  test("more empty runs than a document may spend stops the read at a whole paragraph and says so", async () => {
-    const empty = "<w:r/>".repeat(DOC_PREVIEW_MAX_RUNS / 4);
-    const data = await read(Array.from({ length: 6 }, (_, i) => p(r(`para ${i}`) + empty)).join(""));
+  test("more items than a document may keep stop the read at a whole paragraph and say so", async () => {
+    // Two looks that alternate never join, so each run is an item; a paragraph of 15,000 of them is within what a paragraph may hold.
+    const items = "<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r>".repeat(7_500);
+    const count = Math.ceil(DOC_PREVIEW_MAX_RUNS / 15_000) + 3;
+    const data = await read(Array.from({ length: count }, (_, i) => p(r(`para ${i}`) + items)).join(""));
     expect(data.cut).toBe(true);
-    expect(paras(data).length).toBeLessThan(6);
+    expect(paras(data).length).toBeLessThan(count);
     expect(paras(data).length).toBeGreaterThan(0);
     for (const para of paras(data)) expect(para.runs.length).toBeGreaterThan(0);
   });
@@ -229,7 +231,8 @@ describe("a part that is not XML", () => {
   test("a part that is not text at all is not a document", async () => {
     const noise = new Uint8Array(1_000_000).map((_, i) => (i * 2654435761) >>> 24);
     const error = await parseDocPreview(docxWithBody(noise), "a.docx").then(() => null, (e) => e);
-    expect(error).toBeNull();
+    expect(error).toBeInstanceOf(SheetFileError);
+    expect((error as SheetFileError).code).toBe("invalid");
   });
 
   test("a damaged styles or numbering part costs the document its looks, not its text", async () => {
@@ -266,10 +269,15 @@ describe("no pattern backtracks", () => {
     expect(grows(times)).toBeLessThan(12);
   });
 
-  test("a list text of percent signs, and attributes that nearly match", async () => {
+  test("a list text of percent signs is read to the number in it, in a moment, at any length of text after it", async () => {
+    // A label pattern that backtracked would take minutes on the sixty signs; a linear one takes microseconds. The bound is
+    // whole seconds, so that a slow machine or a noisy neighbour cannot fail it, and the label proves the pattern did its work.
     const lvlText = "%".repeat(60) + "%1";
-    const times = await linear((n) => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${r("x".repeat(n))}</w:p>`, () => ({ numbering: `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="${lvlText}"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>` }));
-    expect(grows(times)).toBeLessThan(12);
+    const numbering = `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="${lvlText}"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`;
+    const body = `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${r("x".repeat(400_000))}</w:p>`;
+    const [data, ms] = await timed(() => read(body, { numbering }));
+    expect(paras(data)[0].list?.label).toBe("%".repeat(60) + "1");
+    expect(ms).toBeLessThan(10_000);
   });
 
   test("tags as long as a tag may be, full of attributes that nearly match the one asked for", async () => {

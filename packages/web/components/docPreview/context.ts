@@ -9,11 +9,13 @@ import {
   DOC_PREVIEW_MAX_CELLS,
   DOC_PREVIEW_MAX_CHARS,
   DOC_PREVIEW_MAX_HREF,
+  DOC_PREVIEW_MAX_IMAGE_USES,
   DOC_PREVIEW_MAX_NOTES,
+  DOC_PREVIEW_MAX_PARA_ITEMS,
   DOC_PREVIEW_MAX_RELS,
   DOC_PREVIEW_MAX_RUNS,
 } from "./limits";
-import type { Inline } from "./model";
+import type { Cell, Inline, Row } from "./model";
 import type { Numbering } from "./numbering";
 import type { Styles } from "./styles";
 import { Cut, type Events, type Scanner } from "./xml";
@@ -49,6 +51,16 @@ export function partPath(dir: string, target: string): string | undefined {
   return segments.join("/");
 }
 
+/** A target as the zip names its part: a percent-encoded address (a space is `%20`) is decoded; one that is not valid encoding is left as it is. */
+function decoded(target: string): string {
+  if (!target.includes("%")) return target;
+  try {
+    return decodeURIComponent(target);
+  } catch {
+    return target;
+  }
+}
+
 export class Ctx {
   /** The read stopped short, or cut a run's text. */
   cut = false;
@@ -56,6 +68,7 @@ export class Ctx {
   private blocks = DOC_PREVIEW_MAX_BLOCKS;
   private chars = DOC_PREVIEW_MAX_CHARS;
   private runs = DOC_PREVIEW_MAX_RUNS;
+  private imageUseCount = 0;
   private cells = DOC_PREVIEW_MAX_CELLS;
   /** Open fields, innermost last; one nested past the limit is counted, not kept. */
   fields: Field[] = [];
@@ -72,8 +85,24 @@ export class Ctx {
   constructor(readonly styles: Styles, readonly numbering: Numbering, readonly events: Events, readonly maxImages: number) {}
 
   spendBlock() { if (--this.blocks < 0) throw new Cut(); }
-  spendRun() { if (--this.runs < 0) throw new Cut(); }
   spendCell() { if (--this.cells < 0) throw new Cut(); }
+  /**
+   * The one door an inline item goes through into a paragraph (or any list of them): it spends the budget of items, and a
+   * paragraph past its own cap drops the rest of its items and says so. Nothing else pushes to `runs`.
+   */
+  inline(into: Inline[], item: Inline): void {
+    if (into.length >= DOC_PREVIEW_MAX_PARA_ITEMS) {
+      this.cut = true;
+      return;
+    }
+    if (--this.runs < 0) throw new Cut();
+    into.push(item);
+  }
+  /** The one door a cell goes through into a row: it spends the budget of cells. Nothing else pushes to `cells`. */
+  cell(row: Row, cell: Cell): void {
+    this.spendCell();
+    row.cells.push(cell);
+  }
   /** Room left for text; spending it all ends the read. */
   room(): number {
     if (this.chars <= 0) throw new Cut();
@@ -104,15 +133,15 @@ export class Ctx {
     return rel?.external && rel.target.length <= DOC_PREVIEW_MAX_HREF ? safeLink(rel.target) : undefined;
   }
 
-  /** The number a note is shown with, giving it the next when it is new; undefined once a document has more notes than are kept. */
-  noteNumber(kind: NoteKind, id: string): number | undefined {
+  /** The number a note is shown with, giving it the next when it is new (`first`); undefined once a document has more notes than are kept. */
+  noteNumber(kind: NoteKind, id: string): { n: number; first: boolean } | undefined {
     const key = `${kind}:${id}`;
     const known = this.notes.get(key);
-    if (known !== undefined) return known;
+    if (known !== undefined) return { n: known, first: false };
     if (this.noteOrder.length >= DOC_PREVIEW_MAX_NOTES) return undefined;
     this.noteOrder.push({ kind, id });
     this.notes.set(key, this.noteOrder.length);
-    return this.noteOrder.length;
+    return { n: this.noteOrder.length, first: true };
   }
 
   /** The path of the image part a relationship names, and whether the image is kept: a document with more images than are kept shows the rest as placeholders. */
@@ -120,9 +149,11 @@ export class Ctx {
     const rel = id === undefined ? undefined : this.rels.get(id);
     if (!rel) return {};
     if (rel.external) return { linked: true };
-    const part = partPath(this.dir, rel.target);
+    const part = partPath(this.dir, decoded(rel.target));
     if (!part) return {};
     if (!this.imageUses.has(part) && this.imageUses.size >= this.maxImages) return {};
+    // Each place an image is drawn is an element of the page, so the places are capped as well as the parts.
+    if (++this.imageUseCount > DOC_PREVIEW_MAX_IMAGE_USES) return {};
     return { part };
   }
 }

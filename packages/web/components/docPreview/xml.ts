@@ -15,6 +15,96 @@ export class Damaged extends Error {}
 /** Tags a reader may still step over. One budget is shared by every part of a document. */
 export type Events = { left: number };
 
+/** The namespaces a document reader knows, by address (transitional and strict), and the prefix this reader spells each with. */
+const KNOWN_NAMESPACES: Record<string, string> = {
+  "http://schemas.openxmlformats.org/wordprocessingml/2006/main": "w",
+  "http://purl.oclc.org/ooxml/wordprocessingml/main": "w",
+  "http://schemas.openxmlformats.org/officeDocument/2006/relationships": "r",
+  "http://purl.oclc.org/ooxml/officeDocument/relationships": "r",
+  "http://schemas.openxmlformats.org/officeDocument/2006/math": "m",
+  "http://purl.oclc.org/ooxml/officeDocument/math": "m",
+  "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing": "wp",
+  "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing": "wp",
+  "http://schemas.openxmlformats.org/drawingml/2006/main": "a",
+  "http://purl.oclc.org/ooxml/drawingml/main": "a",
+  "http://schemas.openxmlformats.org/drawingml/2006/chart": "c",
+  "http://purl.oclc.org/ooxml/drawingml/chart": "c",
+  "http://schemas.openxmlformats.org/drawingml/2006/diagram": "dgm",
+  "http://purl.oclc.org/ooxml/drawingml/diagram": "dgm",
+  "http://schemas.microsoft.com/office/drawing/2014/chartex": "cx",
+  "http://schemas.openxmlformats.org/markup-compatibility/2006": "mc",
+  "urn:schemas-microsoft-com:vml": "v",
+  "urn:schemas-microsoft-com:office:office": "o",
+  // The package's relationships are read without a prefix.
+  "http://schemas.openxmlformats.org/package/2006/relationships": "",
+};
+
+/** Which prefix a part spells each namespace with, when it is not the one this reader reads: python's `ns0`, a strict document's, a default namespace. */
+class Spelling {
+  private to = new Map<string, string>();
+  private from = new Map<string, string>();
+  private fallback = "";
+
+  /** Reads the `xmlns` declarations of the part's root tag, or undefined when they are the ones this reader spells (the usual file). */
+  static of(xml: string): Spelling | undefined {
+    let at = 0;
+    let lt = -1;
+    for (let hops = 0; hops < 64; hops++) {
+      lt = xml.indexOf("<", at);
+      if (lt < 0) return undefined;
+      const c = xml.charCodeAt(lt + 1);
+      if (c !== 33 && c !== 63) break;
+      const end = xml.startsWith("<!--", lt) ? xml.indexOf("-->", lt + 4) : xml.indexOf(c === 63 ? "?>" : ">", lt + 2);
+      if (end < 0) return undefined;
+      at = end + 1;
+      lt = -1;
+    }
+    if (lt < 0) return undefined;
+    const gt = xml.indexOf(">", lt);
+    if (gt < 0 || gt - lt > DOC_PREVIEW_MAX_TAG_CHARS) return undefined;
+    const tag = xml.slice(lt, gt);
+    const spelling = new Spelling();
+    let any = false;
+    for (let i = tag.indexOf(" xmlns", 0), seen = 0; i >= 0 && seen < 200; i = tag.indexOf(" xmlns", i + 1), seen++) {
+      const eq = tag.indexOf("=", i);
+      const q = eq < 0 ? "" : tag[eq + 1];
+      if (q !== '"' && q !== "'") continue;
+      const close = tag.indexOf(q, eq + 2);
+      if (close < 0) break;
+      const prefix = tag.slice(i + 6, eq).replace(/^:/, "");
+      const canon = KNOWN_NAMESPACES[tag.slice(eq + 2, close)];
+      if (prefix === "" && tag[i + 6] !== "=") continue;
+      if (prefix === "") {
+        // The default namespace: its elements carry no prefix.
+        if (canon) {
+          spelling.fallback = canon;
+          any = true;
+        }
+      } else if (canon !== undefined && canon !== prefix) {
+        spelling.to.set(prefix, canon);
+        if (canon) spelling.from.set(canon, prefix);
+        any = true;
+      }
+    }
+    return any ? spelling : undefined;
+  }
+
+  element(name: string): string {
+    const colon = name.indexOf(":");
+    if (colon < 0) return this.fallback ? `${this.fallback}:${name}` : name;
+    const mapped = this.to.get(name.slice(0, colon));
+    if (mapped === undefined) return name;
+    return mapped === "" ? name.slice(colon + 1) : mapped + name.slice(colon);
+  }
+
+  attribute(name: string): string {
+    const colon = name.indexOf(":");
+    if (colon < 0) return name;
+    const actual = this.from.get(name.slice(0, colon));
+    return actual === undefined ? name : actual + name.slice(colon);
+  }
+}
+
 const QUOTE_D = 34;
 const QUOTE_S = 39;
 const GT = 62;
@@ -30,8 +120,11 @@ export class Scanner {
   /** Tags opened and not yet closed, as the part spells them. */
   depth = 0;
   private at = 0;
+  private readonly spelling: Spelling | undefined;
 
-  constructor(private readonly xml: string, private readonly events: Events) {}
+  constructor(private readonly xml: string, private readonly events: Events) {
+    this.spelling = Spelling.of(xml);
+  }
 
   /** Steps to the next opening or closing tag; false at the end of the part. Comments, declarations and processing instructions are stepped over. */
   next(): boolean {
@@ -80,6 +173,7 @@ export class Scanner {
         nameEnd++;
       }
       this.name = xml.slice(lt + (closing ? 2 : 1), nameEnd);
+      if (this.spelling) this.name = this.spelling.element(this.name);
       this.from = lt;
       this.to = gt + 1;
       this.at = gt + 1;
@@ -93,6 +187,7 @@ export class Scanner {
 
   /** The value of an attribute of the tag the last `next()` found, as the part wrote it (still escaped); undefined when it has none. */
   attr(name: string): string | undefined {
+    if (this.spelling) name = this.spelling.attribute(name);
     const tag = this.xml.slice(this.from, this.to);
     for (const q of ['"', "'"]) {
       const needle = `${name}=${q}`;
@@ -114,13 +209,28 @@ export class Scanner {
     while (this.depth > target) if (!this.next()) return;
   }
 
-  /** After an opening tag that is not empty: the raw text up to the next tag (still escaped, and as long as the part has it), leaving the closing tag to be found by `next()`. */
+  /**
+   * After an opening tag that is not empty: the raw text of the element (still escaped, and as long as the part has it),
+   * leaving its closing tag to be found by `next()`. A comment inside the text is stepped over and a CDATA section is part
+   * of it (with its `&` escaped, so that the caller's unescape gives it back as written).
+   */
   text(): string {
     if (this.empty) return "";
-    const lt = this.xml.indexOf("<", this.at);
-    const end = lt < 0 ? this.xml.length : lt;
-    const raw = this.xml.slice(this.at, end);
-    this.at = end;
-    return raw;
+    const xml = this.xml;
+    let out = "";
+    for (let hops = 0; ; hops++) {
+      const lt = xml.indexOf("<", this.at);
+      const end = lt < 0 ? xml.length : lt;
+      out += xml.slice(this.at, end);
+      this.at = end;
+      if (lt < 0 || hops >= 64) return out;
+      const comment = xml.startsWith("<!--", lt);
+      if (!comment && !xml.startsWith("<![CDATA[", lt)) return out;
+      if (--this.events.left < 0) throw new Cut();
+      const close = xml.indexOf(comment ? "-->" : "]]>", lt + (comment ? 4 : 9));
+      if (close < 0) throw new Damaged();
+      if (!comment) out += xml.slice(lt + 9, close).replaceAll("&", "&amp;");
+      this.at = close + 3;
+    }
   }
 }

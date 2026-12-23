@@ -29,8 +29,8 @@ export type Inline =
   /** An image: `at` indexes `DocPreviewData.images`; width and height are the size the document gave it, in px. */
   | { k: "img"; at: number; alt: string; w?: number; h?: number }
   | { k: "ph"; what: Placeholder; alt?: string }
-  /** A footnote or endnote mark; `n` is its number as shown. */
-  | { k: "fn"; n: number };
+  /** A footnote or endnote mark; `n` is its number as shown, and `first` marks the first mention of that note (the one the note links back to). */
+  | { k: "fn"; n: number; first?: true };
 
 export type ListInfo = { ordered: boolean; level: number; label: string };
 
