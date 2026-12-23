@@ -321,8 +321,8 @@ describe("a person who hides nothing reads as on main", () => {
     const jobs = await w.t.run((c: any) => c.db.system.query("_scheduled_functions").collect());
     return jobs.filter((j: any) => /recordTeamActivity/.test(j.name)).map((j: any) => j.args[0].title);
   };
-  test("the activity title of a join is stored text, so it holds no address of anyone, whether they hide it now or later", async () => {
-    expect(await joined(false)).toEqual(["Teammate joined Crew"]);
+  test("the activity title of a join names the address of a person who shows it, and the neutral word for one who hides it", async () => {
+    expect(await joined(false)).toEqual(["new.person@example.dev joined Crew"]);
     expect(await joined(true)).toEqual(["Teammate joined Crew"]);
   });
   test("a session list names its author by the part of the address a person shows, and by the neutral word when they hide", async () => {
@@ -373,6 +373,28 @@ describe("a person who hides nothing reads as on main", () => {
     expect(await beforeOrNamed(namer("a@example.dev"), { email: "a@example.dev" } as any, "")).toBe("Teammate");
     expect(await beforeOrNamed(namer(null), { email: "a@example.dev" } as any, "a")).toBe("Teammate");
     expect(await beforeOrNamed(namer(null), { name: "Ann", email: "a@example.dev" } as any, "Ann")).toBe("Ann");
+  });
+});
+
+describe("the names on a call", () => {
+  // A client sent the speaker's address as the name: it reads as sent while the speaker hides nothing, and as the neutral word once they hide.
+  const call = async (hide: boolean) => {
+    const w: any = await hideWorld(hide);
+    await w.t.run((ctx: any) => ctx.db.patch(w.team, { features: { calls: true, org: true, transcripts: true, line: true } }));
+    const id = await w.t.run((ctx: any) => ctx.db.insert("transcripts", { room_key: "rec:abcdefgh-1234", team_id: w.team, started_by: w.mia, status: "live", started_at: now, routes: [], last_seq: 0, participants: [{ id: String(w.mia), name: MIA }] } as any));
+    await w.as(w.mia).mutation(api.transcripts.appendSegments, { transcript_id: id, segments: [{ speaker_id: String(w.mia), speaker_name: MIA, text: "hello", t0: 0, t1: 5 }] });
+    // A row an older client wrote under a device's key names no person: the address it holds decides.
+    await w.t.run((c: any) => c.db.insert("transcript_segments", { transcript_id: id, seq: 2, speaker_id: "mic", speaker_name: MIA, text: "old", t0: 6, t1: 7 }));
+    await w.as(w.mia).mutation(api.transcripts.setRecordingScope, { transcript_id: id, team_id: w.team });
+    const read = async (viewer: any) => {
+      const r: any = await w.as(viewer).query(api.transcripts.webGetCall, { transcript_id: id });
+      return [r.segments.map((x: any) => x.speaker_name), r.participants.map((p: any) => p.name)];
+    };
+    return { teammate: await read(w.max), self: await read(w.mia) };
+  };
+  test("a speaker's address reads as sent while they hide nothing, and as the neutral word once they hide", async () => {
+    expect(await call(false)).toEqual({ teammate: [[MIA, MIA], [MIA]], self: [[MIA, MIA], [MIA]] });
+    expect(await call(true)).toEqual({ teammate: [["Teammate", "Teammate"], ["Teammate"]], self: [["Teammate", "Teammate"], ["Teammate"]] });
   });
 });
 
