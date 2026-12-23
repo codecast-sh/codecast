@@ -77,6 +77,13 @@ describe("SentFileBlock", () => {
     expect(render([file({ name: "old.xls", media_type: "application/vnd.ms-excel" })])).not.toContain("Preview");
   });
 
+  test("a Word document previews as a page; the old binary format stays a download", () => {
+    const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    expect(render([file({ name: "plan.docx", media_type: docx })])).toContain("Preview");
+    expect(render([file({ name: "plan.docx", media_type: "application/octet-stream" })])).toContain("Preview");
+    expect(render([file({ name: "old.doc", media_type: "application/msword" })])).not.toContain("Preview");
+  });
+
   test("a single file sent to be read opens with its card; several stay closed", () => {
     expect(render([file({ display: "render" })])).toContain("<object");
     expect(render([file({ display: "render" }), file({ name: "b.pdf", storage_id: "st_2", display: "render" })]))
