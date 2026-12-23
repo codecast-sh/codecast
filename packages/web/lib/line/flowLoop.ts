@@ -87,11 +87,17 @@ export function runsOfPeople<R extends Run>(runs: ReadonlyArray<R>, library: Rea
   return runs.filter((r) => LIVE.has(r.status) && !!r.workflow_slug && !lineSlugs.has(r.workflow_slug) && !!(flowOfRun(library, r) ?? flowOfRun(library, { ...r, repository: null }))?.takes.includes("branch"));
 }
 
+/** Every run of a flow's name, for a lane, which holds the runs of that name in every repository: a repository's own copy,
+ *  the one beside it and one the library does not list are `<name>@…` (useFlowLibrary runsOf). */
+export function runsNamed<R>(byFlow: ReadonlyMap<string, R[]>, name: string): R[] {
+  return [...byFlow].flatMap(([key, runs]) => (key === name || key.startsWith(`${name}@`) ? runs : []));
+}
+
 /** The run list's runs narrowed to the flow the address names (`lane`): one flow's own, the live family's for "live" or
  *  none named, every other library flow's for "off". The people and checks lanes pool their own, so they get the family. */
 export function runsOfLane<R extends { _id: string }>(lane: string | null, family: R[], byFlow: ReadonlyMap<string, R[]>, all: R[]): R[] {
   if (!lane || lane === "live" || lane === "people" || lane === "checks") return family;
-  if (lane !== "off") return byFlow.get(lane) ?? [];
+  if (lane !== "off") return runsNamed(byFlow, lane);
   const inFamily = new Set(family.map((r) => r._id));
   return all.filter((r) => !inFamily.has(r._id));
 }
@@ -124,7 +130,7 @@ export function flowLoop(o: {
   const laneSum = (k: "running" | "waiting" | "stalled") => lanes.reduce((n, l) => n + l.steps.reduce((m, s) => m + s[k], 0), 0);
   const sources = map?.sources ?? [];
   const owned = o.owned;
-  const liveFlows = lanes.map((l) => bySlug.get(l.key)).filter((f): f is AppFlow => !!f);
+  const liveFlows = lanes.map((l) => o.library.find((f) => f.workflowId && flowRunSlug(f) === l.key) ?? bySlug.get(l.key)).filter((f): f is AppFlow => !!f);
   const shipped = map?.shipped ?? [];
 
   return {

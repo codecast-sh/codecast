@@ -62,24 +62,27 @@ export function useRepoFlows(root: string | null, repository: string | null): Ow
   return useMemo(() => { const row = checkoutRow(rows, root); return row ? ownFlowsOf(row) : NONE; }, [rows, root]);
 }
 
-/** The own flows of every repository of a workspace, as their default branches hold them; none while unknown. */
-function useWorkspaceRepoFlows(space: string | null, enabled: boolean): OwnFlow[] {
+const NO_REPOS: { flows: OwnFlow[]; repositories: string[] } = { flows: [], repositories: [] };
+
+/** The own flows of every repository of a workspace, as their default branches hold them, and those repositories; none while unknown. */
+function useWorkspaceRepoFlows(space: string | null, enabled: boolean): { flows: OwnFlow[]; repositories: string[] } {
   // The answer is whole for its workspace: a repository it lacks has no flows of its own any more, or left it.
   const syncOpts = useMemo(() => ({ isDelta: true, pruneAbsentScope: (r: Partial<RepoFlowsRow>) => !!r.space && r.space === space }), [space]);
   const team = space?.startsWith("team:") ? space.slice(5) : null;
   useSyncCollection("repoFlows", FOR_WORKSPACE, space && enabled ? (team ? { team_id: team } : {}) : "skip", { syncOpts });
   const where = useMemo(() => (r: RepoFlowsRow) => !!space && r.space === space, [space]);
   const rows = useCollectionRows<RepoFlowsRow>("repoFlows", { where, sig: rowSig });
-  return useMemo(() => (enabled && rows.length ? workspaceRepoFlows(rows, !team) : NONE), [rows, enabled, team]);
+  return useMemo(() => (enabled && rows.length ? { flows: workspaceRepoFlows(rows, !team), repositories: rows.map((r) => r.repository).sort() } : NO_REPOS), [rows, enabled, team]);
 }
 
 /** A workspace's pool (the active one's unless `space` names one): its repositories' own flows in place of the library's
- *  of the same name, then the library's and the published ones. `rows`: the published rows, for what they extend. */
-export function useWorkspaceFlowPool(space?: string | null, enabled = true): { pool: AppFlow[]; rows: any[] } {
+ *  of the same name, then the library's and the published ones. `rows`: the published rows, for what they
+ *  extend; `repositories`: the workspace's, as reported. */
+export function useWorkspaceFlowPool(space?: string | null, enabled = true): { pool: AppFlow[]; rows: any[]; repositories: string[] } {
   const active = useActiveWorkspaceKey();
-  const repoFlows = useWorkspaceRepoFlows(space ?? active, enabled);
+  const { flows: repoFlows, repositories } = useWorkspaceRepoFlows(space ?? active, enabled);
   const rows = usePoolFlowRows(space, enabled);
-  return { pool: useMemo(() => appPool(rows, repoFlows), [rows, repoFlows]), rows };
+  return { pool: useMemo(() => appPool(rows, repoFlows, repositories), [rows, repoFlows, repositories]), rows, repositories };
 }
 
 /**

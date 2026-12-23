@@ -26,7 +26,7 @@ const realSyncCollection = { ...(await import("../useSyncCollection")) };
 mock.module("../useSyncCollection", () => ({ ...realSyncCollection, useSyncCollection: () => ({ ready: true }) }));
 
 const { useInboxStore } = await import("../../store/inboxStore");
-const { useFlowLibrary } = await import("../useFlowLibrary");
+const { useFlowLibrary, useFlowPages } = await import("../useFlowLibrary");
 const { useNamedFlow, useRunFlow } = await import("../useFlowObject");
 const { appPool, workspaceRepoFlows } = await import("../../lib/line/flowPool");
 const { flowLibrary } = await import("../../lib/line/flowLibrary");
@@ -106,6 +106,42 @@ describe("a workspace's flow library", () => {
     expect(s.flows.find((f) => f.slug === "change")).toMatchObject({ where: "shipped" });
     expect(s.flows.find((f) => f.slug === "change")!.uses).toContain(`${seg}@codecast`);
     expect(s.flows.find((f) => f.slug === `${seg}@codecast`)?.where).toBe("shipped");
+  });
+
+  test("a flow the team published stays beside a repository's own copy while another repository still runs it", async () => {
+    const tidy = own("tidy", "Tidy");
+    const row = (id: string, slug: string, attrs: string, over = {}) => ({ _id: id, workspace: "team:t1", user_id: "u1", slug, name: slug, source: `digraph g { graph [${attrs}, label="${slug}", takes="branch"] }`, nodes: tidy.nodes, edges: tidy.edges, updated_at: 5, ...over });
+    const rows = [row("w1", "tidy", 'kind="line"'), row("w2", "tidier", 'kind="line", extends="tidy.cast"')];
+    const runs = [run("um", { repository: UM, workflow_name: "tidy", workflow_id: "w1" }), run("site", { repository: "union-ai/site", workflow_name: "tidy", workflow_id: "w1" })];
+    const ofTidy = (l: Library) => l.flows.filter((f) => (f.runs_as ?? f.slug) === "tidy").map((f) => [f.slug, f.where, (l.runsOf.get(f.slug) ?? []).map((r) => r._id)]);
+    seed([main("team:t1", UM, []), main("team:t1", "union-ai/site", [])], runs, rows);
+    expect(ofTidy(await library())).toEqual([["tidy", "team", ["um", "site"]]]);
+    seed([main("team:t1", UM, [tidy]), main("team:t1", "union-ai/site", [])], runs, rows);
+    const l = await library();
+    expect(ofTidy(l).sort()).toEqual([["tidy", "repo", ["um"]], ["tidy@published", "team", ["site"]]]);
+    // A published flow extending it extends the published one, and only one row offers Make live.
+    expect(l.lib.lines.find((e) => e.flow.slug === "tidy@published")).toMatchObject({ live_id: "w1", variants: [{ flow: { slug: "tidier" } }] });
+    expect(l.lib.lines.find((e) => e.flow.slug === "tidy")?.live_id).toBeNull();
+    // The site run's card draws it and opens it.
+    useInboxStore.setState({ clientState: { ...(useInboxStore.getState() as any).clientState, ui: { active_team_id: "t1" } } } as any);
+    const pages = await mounted(() => { const { flow } = useRunFlow(runs[1] as any); return useFlowPages(flow, { run: runs[1] as any }); });
+    expect(pages.page).toBe("tidy@published");
+    // Once every repository has its own, nothing runs the published one.
+    seed([main("team:t1", UM, [tidy]), main("team:t1", "union-ai/site", [tidy])], runs, rows);
+    expect(ofTidy(await library()).map(([slug]) => slug)).toEqual(["tidy", `tidy@${UM}`]);
+  });
+
+  test("a published flow that is live is the spine, whatever kind it says it is, and its steps name what it runs", () => {
+    const flow = own("tidy", "Tidy", { nodes: [{ id: "drive", label: "D", type: "agent" }, { id: "drive__x", label: "X", type: "agent" }] as any, edges: [] });
+    const row = (kind: string) => ({ _id: "w1", workspace: "team:t1", slug: "tidy", name: "tidy", source: `digraph tidy { graph [${kind}label="Live"] }`, nodes: flow.nodes, edges: [] }) as any;
+    const seg = { _id: "w9", workspace: "team:t1", slug: "drive", name: "drive", source: 'digraph drive { graph [kind="segment"] }', nodes: [{ id: "x", label: "X", type: "agent" }], edges: [] } as any;
+    const repos = [{ repository: UM, flows: [flow, own("drive", "Drive", { kind: "segment" })] }, { repository: "union-ai/site", flows: [] }];
+    const names = repos.map((r) => r.repository);
+    for (const kind of ['kind="line", ', ""]) {
+      const rows = [row(kind), seg];
+      const spine = flowLibrary(appPool(rows, workspaceRepoFlows(repos), names), rows, { id: "w1", slug: "tidy" }, [], names).lines[0];
+      expect(spine).toMatchObject({ spine: true, live_id: "w1", flow: { slug: "tidy@published", runs_as: "tidy", uses: ["drive@published"] } });
+    }
   });
 
   test("a flow sits under the one it extends: its own repository's of that name, else the stock one", async () => {

@@ -29,7 +29,7 @@ import { FlowList } from "./FlowList";
 import { FlowLoop } from "./FlowLoop";
 import { VolumePage } from "./VolumePage";
 import { useFlowLoop } from "../../../../../hooks/useFlowLoop";
-import { runsAtChecks, runsLanding, runsOfLane, runsOfPeople } from "../../../../../lib/line/flowLoop";
+import { runsAtChecks, runsLanding, runsNamed, runsOfLane, runsOfPeople } from "../../../../../lib/line/flowLoop";
 import { FlowActivity, type ActivityFilter } from "./FlowActivity";
 import { useFlowLibrary, type FlowRun } from "../../../../../hooks/useFlowLibrary";
 import type { LineViewProps } from "../types";
@@ -87,7 +87,7 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
   // The runs of every flow in the live family, for the activity rail, each named by its flow when the family has more than one.
   const runs = useMemo(() => {
     const keys = map?.lanes.length ? map.lanes.map((l) => l.key) : live?.flow.slug ? [live.flow.slug] : [];
-    return keys.flatMap((k) => runsOf.get(k) ?? []);
+    return keys.flatMap((k) => runsNamed(runsOf, k));
   }, [map?.lanes, live, runsOf]);
   const laneRuns = useMemo(() => runsOfLane(selection.lane, runs, runsOf, libRuns), [selection.lane, runs, runsOf, libRuns]);
   const atCheck = useMemo(() => runsAtChecks(libRuns, flows), [libRuns, flows]);
@@ -153,7 +153,7 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
   return (
     <div className="fs" data-flows-stage={live.flow.slug ?? undefined}>
       <section className="fll-live fs-live" data-live-flow={live._id} data-on={live.on ? "" : undefined}>
-        <LiveFlowHead live={live} workspace={workspace} stalled={stalled} onStalled={() => showRuns("stalled")} flows={map?.lanes.length} onOpenFlow={(slug) => select({ view: "flows", item: slug, run: null })}>
+        <LiveFlowHead live={live} workspace={workspace} stalled={stalled} onStalled={() => showRuns("stalled")} flows={map?.lanes.length} onOpenFlow={(slug) => select({ view: "flows", item: flows.find((f) => f.workflowId === live.flow.id)?.slug ?? slug, run: null })}>
           {/* The whole loop a change moves through, what moved through the line over a window, or the live flows one by one. */}
           <div className="lw-seg fs-view" role="tablist" aria-label="Show">
             {STAGE_VIEWS.map((v) => (

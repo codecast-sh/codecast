@@ -17,7 +17,7 @@ export type FlowRun = { _id: string; status: string; run_kind?: string; current_
 export function useListedFlows(space?: string | null): { lib: FlowLibrary; flows: AppFlow[]; live: LiveFlow | null } {
   const active = useActiveWorkspaceKey();
   const of = space ?? active;
-  const { pool: every, rows } = useWorkspaceFlowPool(space);
+  const { pool: every, rows, repositories } = useWorkspaceFlowPool(space);
   const personal = !!of?.startsWith("user:");
   const names = useTeamRetiredFlows(of);
   const live = useLiveFlow(of);
@@ -27,8 +27,8 @@ export function useListedFlows(space?: string | null): { lib: FlowLibrary; flows
     // One repository's own `change` is that repository's: a personal workspace's others still ship through `personal`,
     // so the terms are read without the repositories' flows.
     const kept = new Set(workspacePool(every.filter((f) => !f.repository), personal));
-    return flowLibrary(unretired(every.filter((f) => !!f.repository || kept.has(f)), retired), rows as LibraryRow[], spine, retired);
-  }, [every, rows, personal, names, spine]);
+    return flowLibrary(unretired(every.filter((f) => !!f.repository || kept.has(f)), retired), rows as LibraryRow[], spine, retired, repositories);
+  }, [every, rows, repositories, personal, names, spine]);
   return { lib, flows: useMemo(() => libraryFlows(lib), [lib]), live };
 }
 
