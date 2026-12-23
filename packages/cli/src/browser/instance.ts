@@ -394,7 +394,8 @@ export async function launchManagedChrome(opts: LaunchOptions): Promise<number> 
         stdio: ["ignore", "ignore", "ignore"],
         detached: true,
       })
-    : spawnScoped("shared", bin, args, { stdio: ["ignore", logFd, logFd], detached: true, env });
+    : // In the home directory: a browser that outlives this command must not hold the worktree it was started from.
+      spawnScoped("shared", bin, args, { stdio: ["ignore", logFd, logFd], detached: true, env, cwd: os.homedir() });
   if (typeof logFd === "number") fs.closeSync(logFd);
   let spawnError: Error | null = null;
   child.on("error", (err) => {
