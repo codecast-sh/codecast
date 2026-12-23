@@ -411,7 +411,7 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   if (!subject) {
     await recordBriefTree(cwd, context);
     const sentAt = Date.now();
-    const outcome = await executeSessionNode(node, graph, context, tree!, options);
+    const outcome = await executeSessionNode(node, graph, context, tree!, options, checkpoint);
     return outcome === "success" ? refreezeAfterFix(node, graph, context, cwd, options, sentAt, "the change") : outcome;
   }
   const row = await subjectRow((route, body) => cliCall(options, route, body), subject);
@@ -756,7 +756,7 @@ async function waitOnStation(
   const { answersByHandoff, verdictSince, answeredOnTask, leftOutcome } = handAnswers(node, graph, context, options);
   const readLeft = () => readHandRow(left!, options);
   let leftRow = left ? await knownHandRow(left, options) : undefined;
-  if (leftRow === null) {
+  if (left && !leftRow) {
     context["last_error"] = `${node.id} was not started again: its last session, ${left!.slice(0, 7)}, could not be read, so it is not confirmed stopped`;
     context["killed_hand"] = context["hand_unproven"] = left!.slice(0, 7);
     context["station_dead"] = node.id;
@@ -770,7 +770,7 @@ async function waitOnStation(
     leftRow = (await knownHandRow(left!, options)) ?? leftRow;
     reattach = stoppedMeanwhile() || (!isStopped(leftRow) && (!handIsDown(leftRow) || !!(await answeredOnTask(left!))));
   }
-  if (left && (previous || leftRow) && !reattach) {
+  if (left && !reattach) {
     const name = context[`${node.id}.session_id`] || left.slice(0, 7);
     if (!previous && !isStopped(leftRow)) console.log(`${c.yellow}  ${name} died with the last runner and was not revived; starting ${node.id} again${c.reset}`);
     const held = await notGone(left, name, `${node.id} was not started again`, leftRow?.stopped ? stoppedBySomebody(leftRow) : null);
@@ -826,7 +826,6 @@ async function waitOnStation(
     console.log(`  ${c.green}waiting again on${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
   } else if (answeredAfter !== undefined) {
     hand = { conversationId: presenter!, shortId: context[`${node.id}.session_id`] || presenter!.slice(0, 7) };
-    onSpawned?.();
     console.log(`  ${c.green}back to${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
   } else {
     const spawned = await spawnHand(node, graph, context, cwd, options, agent, model, worktreeName);
@@ -836,8 +835,11 @@ async function waitOnStation(
     context[`${node.id}.conversation_id`] = hand.conversationId;
     // When this hand started, kept with it so a runner that takes over the wait reads its work since then (verdictAsk.ts).
     context[`${node.id}.hand_at`] = String(Date.now());
-    onSpawned?.();
     console.log(`  ${c.green}spawned${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
+  }
+  if (!subject) {
+    delete context[`previous_hand.${node.id}`];
+    onSpawned?.();
   }
   const { conversationId, shortId } = hand;
 

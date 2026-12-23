@@ -3,12 +3,14 @@
 // the station passed with no outcome and no reason, and the run ended "Not merged". The run then started a second driver
 // while the first one's kill had expired unrun, so nothing had shown the first was gone.
 import { describe, test, expect, beforeEach, afterEach, setSystemTime, spyOn } from "bun:test";
+import { execFileSync } from "node:child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import nodeOs from "node:os";
 import { parseWorkflowSource } from "./parser.js";
-import { runWorkflow, type RunOptions } from "./runner.js";
+import { checkpointPath } from "./runResume.js";
+import { lineRunDir, runSlug, runWorkflow, type RunOptions } from "./runner.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 isolateCodecastDirEachTest("cast-wf-death-");
 
@@ -38,6 +40,7 @@ describe("workflow/runner (a driver that dies)", () => {
   let tmpDir: string;
   let calls: Array<{ route: string; body: any }>;
   let reads: number;
+  let firstSpawnIsDriver: boolean;
   let restore: Array<() => void>;
   let rowAt: (n: number) => Record<string, unknown>;
   let pinAt: (n: number) => Record<string, unknown>;
@@ -57,8 +60,10 @@ describe("workflow/runner (a driver that dies)", () => {
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cast-wf-death-"));
+    execFileSync("git", ["init", "-q", tmpDir]);
     calls = [];
     reads = 0;
+    firstSpawnIsDriver = false;
     lines = [];
     minutesAt = () => 0;
     wakeStatus = () => "delivered";
@@ -80,6 +85,7 @@ describe("workflow/runner (a driver that dies)", () => {
       const reply = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
       // One from before stops were recorded refuses an argument it does not know.
       if (oldServer && route === "/cli/sessions/kill" && "run_id" in body) return new Response(JSON.stringify({ error: "ArgumentValidationError" }), { status: 500 });
+      if (route === "/cli/spawn" && firstSpawnIsDriver && spawns() === 1) return reply({ conversation_id: "conv_hand", short_id: "jx7hand" });
       if (route === "/cli/spawn") return reply({ conversation_id: "conv_new", short_id: "jx7new" });
       if (route === "/cli/inbox") {
         const id = body.session_ids[0];
@@ -418,6 +424,68 @@ describe("workflow/runner (a driver that dies)", () => {
     await run();
     expect(spawns()).toBe(0);
   }, 30000);
+
+  for (const prior of ["gone", "unconfirmed", "answered"]) {
+    test(`first driver through restart when ${prior}`, async () => {
+      firstSpawnIsDriver = true;
+      minutesAt = () => 3;
+      rowAt = () => prior === "answered" ? { ...dead, thread_state_status: "done" }
+        : { ...dead, stopped: stop({ run_id: "run-1", machine_away: true }) };
+      pinAt = () => prior === "answered" ? merged : none;
+      const first = await run(flow(), { resumed: undefined });
+      expect(spawns()).toBe(1);
+      expect(first).toBe(prior === "answered" ? "completed" : "failed");
+      if (prior !== "answered") {
+        expect(failReason()).toContain("not confirmed");
+        if (prior === "gone") rowAt = () => ({ ...dead, stopped: stop({ run_id: "run-1", gone_at: 2 }) });
+        await run(flow(), { resumed: undefined, resume: { status: "running", current_node_id: "start", visits_reset_at: Date.now() + 1 } });
+      }
+      expect(spawns()).toBe(prior === "gone" ? 2 : 1);
+    });
+  }
+
+  for (const pathToDriver of ["row", "checkpoint", "earlier", "earlier row", "parallel", "earlier parallel", "earlier parallel row", "subject fallback"]) {
+    for (const prior of ["gone", "unconfirmed", "answered"]) {
+      test(`driver proof via ${pathToDriver} when ${prior}`, async () => {
+        const parallel = pathToDriver.includes("parallel");
+        const earlier = pathToDriver.startsWith("earlier");
+        const fallback = pathToDriver === "subject fallback";
+        const g = parallel ? fan(again) : flow();
+        if (fallback) {
+          g.nodes.get("drive")!.backend = "subject";
+          execFileSync("git", ["init", "-q", path.join(tmpDir, ".codecast/worktrees/probe")]);
+        }
+        const station = parallel ? "both" : "drive";
+        const file = checkpointPath(lineRunDir(tmpDir, runSlug(g, { task_id: "ct-9" }, "run")), "run-1");
+        if (!pathToDriver.endsWith("row")) {
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          fs.writeFileSync(file, JSON.stringify({ run_id: "run-1", node_id: station, started: true, at: 1, completed: [], visit_counts: {}, node_outcomes: {},
+            context: { "drive.conversation_id": "conv_hand", ...(fallback ? { worktree: "probe" } : {}) } }));
+        }
+        const resume = { status: "running", current_node_id: earlier ? "start" : station, visits_reset_at: Date.now(),
+          node_statuses: pathToDriver.endsWith("row") ? [{ node_id: "drive", status: "failed", session_id: "jx7hand" }] : [] };
+        minutesAt = () => 3;
+        rowAt = () => prior === "answered" && !earlier && !parallel
+          ? { ...dead, thread_state_status: "done" }
+          : { ...dead, stopped: stop({ at: 1, run_id: "run-1", gone_at: prior === "unconfirmed" ? null : 2, machine_away: prior === "unconfirmed" }) };
+        pinAt = () => prior === "answered" ? merged : none;
+        const attempt = () => run(g, { resumed: undefined, resume: { ...resume, visits_reset_at: Date.now() + 1 } });
+        await attempt();
+        expect(reads).toBeGreaterThan(0);
+        if (prior === "unconfirmed") {
+          expect(failReason()).toContain("not confirmed");
+          expect(spawns()).toBe(0);
+          calls = []; reads = 0;
+          await attempt();
+          expect(spawns()).toBe(0);
+          expect(reads).toBeGreaterThan(0);
+          expect(failReason()).toContain("not confirmed");
+        } else {
+          expect(spawns()).toBe(prior === "answered" && !earlier && !parallel ? 0 : 1);
+        }
+      }, 15000);
+    }
+  }
 
   test("a new fan-out attempt waits for proof the previous driver is gone even without a checkpoint", async () => {
     minutesAt = () => 3;
