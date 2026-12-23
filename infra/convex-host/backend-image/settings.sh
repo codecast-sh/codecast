@@ -65,6 +65,8 @@ back() {
 
 rescue() {
   ! systemctl is-active -q convex-switch || grep -q ' undo: ' "$RUNS/last/log" || stop "the start has not failed yet: no undo line in the log"
+  # The same `undo:` line also follows a `back` or a rescue, and stopping that start would only prolong the outage.
+  ! systemctl is-active -q convex-switch || ! grep -q 'to start it again' "$RUNS/last/log" || stop "it is already being started without the settings: wait for the log's last line"
   ! answers || stop "codecast answers"
   remove || stop "cannot edit $DIR/.env"
   systemctl stop convex-switch 2>/dev/null # its undo may be waiting 3 minutes on a start that cannot work
