@@ -191,7 +191,7 @@ export function webReadAloudHost(convex: () => ConvexAction | null, busy?: ReadA
       if (!c) return { ok: false, reason: "failed", error: "Read aloud failed" };
       return (await c.action(api.dictation.speakMessage, { message_id: messageId, chunk })) as SpeakChunkResult;
     },
-    playAudio: typeof Audio === "undefined" ? undefined : playClip,
+    playAudio: typeof Audio === "undefined" ? undefined : (audio, mime) => playClip(audio, mime),
     speakSystem: hasSystemVoice() ? sayText : undefined,
   };
 }

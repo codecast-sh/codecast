@@ -12,13 +12,15 @@ import { placeShowsConversation, placeShown } from "./place";
 
 /** Where a read was asked for: its conversation, and the element it was pressed in. */
 type Place = { conversationId: string; owner: Element | null };
+/** The same as it is kept: the id is asked for each time, because a session made here (a fork) gets its real one while it is read. */
+type HeldPlace = { idNow: () => string; owner: Element | null };
 
 /** The window's player and what it is reading for. A plain holder: each browser window loads its own copy. */
 const slot: {
   player: ReadAloud | null;
   convex: ConvexAction | null;
   /** Where the message being read was asked for. */
-  place: Place | null;
+  place: HeldPlace | null;
 } = {
   player: null,
   convex: null,
@@ -81,15 +83,16 @@ export function subscribeReadAloud(fn: () => void): () => void {
   return player().subscribe(fn);
 }
 
-type Asked = ReadAloudRequest & { conversationId: string; owner?: Element | null };
+/** `idNow`: the id the conversation has by now, for one pressed under a temporary id. */
+type Asked = ReadAloudRequest & { conversationId: string; idNow?: () => string; owner?: Element | null };
 
 /** Read this message now. Returns the line to show when it may not start, else null. */
 export function startReadAloud(req: Asked): string | null {
   const busy = readAloudBusy();
   if (busy) return busy;
-  const { conversationId, owner, ...rest } = req;
+  const { conversationId, idNow, owner, ...rest } = req;
   const p = player();
-  slot.place = { conversationId, owner: owner ?? null };
+  slot.place = { idNow: idNow ?? (() => conversationId), owner: owner ?? null };
   p.start({ ...rest, scope: conversationId });
   claimVoiceAcrossWindows();
   return null;
@@ -97,7 +100,7 @@ export function startReadAloud(req: Asked): string | null {
 
 /** Where the message being read was asked for, or null when nothing plays. */
 export function readAloudPlace(): Readonly<Place> | null {
-  return slot.place;
+  return slot.place && { conversationId: slot.place.idNow(), owner: slot.place.owner };
 }
 
 export function stopReadAloud(): void {
@@ -114,7 +117,7 @@ export function stopReadAloud(): void {
 export function stopReadAloudUnlessFor(shown: readonly string[]): void {
   const p = slot.player;
   if (!p || p.state.phase === "idle") return;
-  const place = slot.place;
+  const place = readAloudPlace();
   if (place && (shown.includes(place.conversationId) || (place.owner && placeShown(place.owner) && placeShowsConversation(place.owner, place.conversationId)))) return;
   p.stop();
 }

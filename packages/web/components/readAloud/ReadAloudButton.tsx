@@ -12,6 +12,11 @@ import { recheckReadAloudPlace, toggleReadAloud, useReadAloudOn, useReadingThis 
 
 type Props = { conversationId: string | undefined; messageId: string; content: string | undefined };
 
+/** Stop, filled as on the pill. */
+function StopIcon({ className }: { className?: string }) {
+  return <Square className={className} fill="currentColor" />;
+}
+
 function Toolbar({ conversationId, messageId, content }: Props) {
   const t = useT();
   const playing = useReadingThis(messageId);
@@ -21,7 +26,7 @@ function Toolbar({ conversationId, messageId, content }: Props) {
   const label = playing ? t("Stop reading") : t("Read aloud");
   return (
     <button onClick={(e) => toggleReadAloud({ conversationId, messageId, content, playing, from: e.currentTarget })} className={TOOLBAR_BTN} title={label} aria-label={label} aria-pressed={playing}>
-      {playing ? <Square className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+      {playing ? <StopIcon className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
     </button>
   );
 }
@@ -31,7 +36,7 @@ function MenuItem({ conversationId, messageId, content }: Props) {
   const playing = useReadingThis(messageId);
   if (!conversationId) return null;
   return (
-    <CtxItem icon={playing ? Square : Volume2} onSelect={() => toggleReadAloud({ conversationId, messageId, content, playing })}>
+    <CtxItem icon={playing ? StopIcon : Volume2} onSelect={() => toggleReadAloud({ conversationId, messageId, content, playing })}>
       {playing ? t("Stop reading") : t("Read aloud")}
     </CtxItem>
   );
