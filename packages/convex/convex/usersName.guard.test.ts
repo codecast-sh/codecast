@@ -76,7 +76,7 @@ describe("every writer of a person's name keeps it from spelling their address w
     }
     expect(count(found)).toEqual({
       "anchors.ts: anchor.bot_user_id as Id<\"users\">": 1, // a bot's own name (is_bot): no address
-      "lib/personNaming.ts: userId": 1, // settleName: the rule itself
+      "lib/personNaming.ts: userId": 2, // settleName: the rule itself, and putting back the name it replaced
       "users.ts: userId": 4, // updateProfile (refuses first) and the settings patches that share its identifier
       "users.ts: result.userId": 1, // the CLI sync-settings patch, which shares the identifier and sets no name
     });
@@ -89,7 +89,7 @@ describe("every writer of a person's name keeps it from spelling their address w
     const claim = users.slice(users.indexOf("export const claimUsername"));
     expect(claim.slice(0, claim.indexOf("\n});"))).toMatch(/if \(refusesName\(.*username\)\) throw new Error\("While your email is hidden[^\n]*\n\s+await ctx\.db\.patch\(me, \{ username \}\);\n\s+await settleName\(ctx, me\);/);
     const privacy = users.slice(users.indexOf("export const updatePrivacySettings"));
-    expect(privacy.slice(0, privacy.indexOf("\n});"))).toMatch(/await ctx\.db\.patch\(userId, updateData\);\n[^\n]*\n\s+return \{ name: await settleName\(ctx, userId\) \};/);
+    expect(privacy.slice(0, privacy.indexOf("\n});"))).toMatch(/await ctx\.db\.patch\(userId, updateData\);\n[^\n]*\n[^\n]*\n\s+const name = await settleName\(ctx, userId\);\n\s+return \{ name, name_changed: name !== before \};/);
     expect(users).toMatch(/alternate_emails: \[\.\.\.mine, email\] \}\);\n\s+await settleName\(ctx, userId\);/);
     expect(files.find((f) => f.rel === "accountEmail.ts")!.src).toMatch(/alternate_emails: others \}\);\n\s+await settleName\(ctx, user\._id\);/);
     // A sign-in (and a GitHub link, which signs in) fills fields from the provider, in a callback of the auth library that this module hooks.
