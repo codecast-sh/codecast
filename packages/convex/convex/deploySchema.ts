@@ -109,8 +109,8 @@ export const deployTables = {
     // Why the automatic deploy last sent nothing though commits wait, and since when; absent when nothing holds them.
     auto_held: v.optional(v.object({ why: v.string(), at: v.number() })),
     // Its live commit lacks a main commit that passed CI longer ago than its deadline (deployBehind.ts): the oldest
-    // such commit, when it passed, and when its owner was told. Cleared once it catches up.
-    behind: v.optional(v.object({ sha: v.string(), passed_at: v.number(), told_at: v.number() })),
+    // such commit, when it passed, what the target ran then, and when its owner was told. Cleared once it catches up.
+    behind: v.optional(v.object({ sha: v.string(), passed_at: v.number(), running: v.string(), told_at: v.number() })),
     // A target the checkout no longer declares keeps its row (its deploys still name it) and stops showing.
     retired_at: v.optional(v.number()),
     published_at: v.number(),

@@ -494,12 +494,17 @@ export async function targetRows(ctx: any, workspace: string, repository?: strin
   return rows.filter((r) => !r.retired_at);
 }
 
+/** What a target runs: its live reader's last read (a health or version endpoint), which a box restarted on an old image
+ *  moves back with no deploy, else its last live deploy's commit. */
+export function runningOf(t: Doc<"deploy_targets">, live: Doc<"deploys"> | null): { sha: string | null; version?: string; read_at: number | null } {
+  return t.last_read?.sha ? { sha: t.last_read.sha, version: t.last_read.version ?? live?.version, read_at: t.last_read.at } : { sha: live?.sha ?? null, version: live?.version, read_at: null };
+}
+
 /**
  * How far a line's deploy target is behind main, for `cast line deploy` (ct-114502). A stage that lists only the
  * shipped fixes no live deploy carried says nothing is waiting while production sits commits behind main and every
- * deploy fails at its gate: 29 did over ten hours on Dec 18-19 while the stage said every fix was live. The sha
- * production runs is its live reader's last read (a health or version endpoint), else its last live deploy's; with
- * neither, how far behind it is stays unknown.
+ * deploy fails at its gate: 29 did over ten hours on Dec 18-19 while the stage said every fix was live. With no sha
+ * production is known to run (runningOf), how far behind it is stays unknown.
  */
 export async function targetBehind(ctx: any, workspace: string, target: string | null | undefined): Promise<DeployTargetBehind | null> {
   const name = target?.trim().toLowerCase();
@@ -507,16 +512,15 @@ export async function targetBehind(ctx: any, workspace: string, target: string |
   if (!t) return null;
   const deploys = (await targetDeploys(ctx, workspace, t.name)).filter((d) => !d.repository || d.repository === t.repository);
   const live = liveDeployOf(deploys) ?? null;
-  const read = t.last_read?.sha ? t.last_read : null;
-  const sha = read?.sha ?? live?.sha ?? null;
+  const { sha, version, read_at } = runningOf(t, live);
   // No sha at all (no read, no live deploy): main's last two weeks would be counted, which measures nothing.
-  const { after, waiting } = sha ? await waitingOn(ctx, t, sha, read?.version ?? live?.version) : { after: null, waiting: [] };
+  const { after, waiting } = sha ? await waitingOn(ctx, t, sha, version) : { after: null, waiting: [] };
   const failed = deploys.filter((d) => d.status === "failed" && d.created_at > (live?.created_at ?? 0));
   return {
     target: t.name,
     repository: t.repository,
     live_sha: sha,
-    read_at: read?.at ?? null,
+    read_at,
     behind: after?.known ? waiting.length : null,
     head_sha: after?.commits.at(-1)?.sha ?? sha,
     failed: failed.length,

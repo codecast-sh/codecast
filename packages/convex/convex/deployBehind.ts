@@ -1,9 +1,10 @@
 // A deploy target that stays behind main says so (ct-112966). A target can stop moving with nothing failing: one that
 // deploys itself on a push has no deploy of ours to fail (a box ran day-old code for 24 hours), and an automatic one
-// whose send never comes only reads "4 commits waiting". Every 10 minutes each target's live commit is held against
+// whose send never comes only reads "4 commits waiting". Every 10 minutes the commit each target runs is held against
 // main: once it lacks a commit that ships to it and passed CI longer ago than the target's deadline, one event is
 // raised (`cast events ls`) and the person who publishes the target is told, once. Catching up raises a second event
-// and clears it. A paused production raises nothing, and a lift gives the target its whole deadline again. This only
+// and clears it. A pause quiets the targets it holds, and its lift gives
+// them their whole deadline again. This only
 // reads and tells: nothing here sends, retries or pauses a deploy.
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery } from "./functions";
@@ -11,8 +12,9 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { commitCiState, decidingCi, deployDeadlineMs } from "@codecast/shared/contracts/deployTargets";
 import { liveDeployOf } from "@codecast/shared/contracts/deploys";
+import { activePauseOf } from "./deployPause";
 import { deployCiRows } from "./deployTargetsCi";
-import { targetDeploys, waitingOn } from "./deployTargetsState";
+import { runningOf, targetDeploys, waitingOn } from "./deployTargetsState";
 import { recordExternalEventOnce } from "./externalEvents";
 import { emitNotification } from "./notificationRouter";
 
@@ -34,20 +36,23 @@ async function passedAt(ctx: any, t: Doc<"deploy_targets">, c: Doc<"commits">, n
 }
 
 type Judged = {
-  live: { short_id: string; sha: string };
+  /** The commit the target runs, and the deploy that put it there. */
+  running: string;
+  deploy: string | null;
   /** The oldest passed commit the target lacks past its deadline. */
   late: { sha: string; passed_at: number } | null;
-  /** The commit its owner was told about is still not live. */
-  told_waits: boolean;
-  /** Production is paused, or was within the deadline. */
+  waiting: boolean;
+  /** Production is paused, or was within the deadline, and the pause is what holds this target. */
   quiet: boolean;
 };
 
-/** Whether a target is past its deadline behind main; null when it has no live commit placed on main. */
+/** Whether a target is past its deadline behind main; null when what it runs is not known, or not placed on main. */
 export async function judgeTarget(ctx: any, t: Doc<"deploy_targets">, now: number): Promise<Judged | null> {
-  const live = liveDeployOf((await targetDeploys(ctx, t.workspace, t.name)).filter((d) => !d.repository || d.repository === t.repository));
-  if (!live?.sha) return null;
-  const { after, waiting } = await waitingOn(ctx, t, live.sha, live.version);
+  const deploys = (await targetDeploys(ctx, t.workspace, t.name)).filter((d) => !d.repository || d.repository === t.repository);
+  const live = liveDeployOf(deploys) ?? null;
+  const { sha, version } = runningOf(t, live);
+  if (!sha) return null;
+  const { after, waiting } = await waitingOn(ctx, t, sha, version);
   if (!after.known) return null;
   const since = now - deployDeadlineMs(t, t.runs === "here" && t.policy === "press");
   // A runner tests the whole tree, so any later main commit it passed vouches for the oldest waiting one; a GitHub
@@ -60,16 +65,14 @@ export async function judgeTarget(ctx: any, t: Doc<"deploy_targets">, now: numbe
     const at = await passedAt(ctx, t, c, now);
     if (at !== null && at <= since) { late = { sha: c.sha, passed_at: at }; break; }
   }
-  // The standing pause, or one lifted within the deadline.
-  const pauses = (lifted?: true) => ctx.db.query("deploy_pauses").withIndex("by_workspace_repository_lifted", (q: any) => {
-    const r = q.eq("workspace", t.workspace).eq("repository", t.repository);
-    return lifted ? r.gt("lifted_at", since) : r.eq("lifted_at", undefined);
-  }).first();
+  // A pause stops only what codecast sends: a target that deploys itself on a push is not held by one.
+  const lifted = () => ctx.db.query("deploy_pauses").withIndex("by_workspace_repository_lifted", (q: any) => q.eq("workspace", t.workspace).eq("repository", t.repository).gt("lifted_at", since)).first();
   return {
-    live: { short_id: live.short_id, sha: live.sha },
+    running: sha,
+    deploy: (deploys.find((d) => d.sha === sha) ?? live)?.short_id ?? null,
     late,
-    told_waits: !!t.behind && (after.truncated || after.commits.some((c) => c.sha === t.behind!.sha)),
-    quiet: !!(await pauses()) || !!(await pauses(true)),
+    waiting: waiting.length > 0,
+    quiet: t.runs === "here" && (!!(await activePauseOf(ctx, t.workspace, t.repository)) || !!(await lifted())),
   };
 }
 
@@ -82,21 +85,27 @@ export async function noteBehind(ctx: any, t: Doc<"deploy_targets">, j: Judged, 
     kind, title, sha, dedupe_key: `${kind}:${t._id}:${at}`, created_at: now,
   });
   if (t.behind) {
-    if (j.late || j.told_waits) return null;
+    if (j.late) {
+      // It moved partway, or a later commit is the late one now: the row follows, and nobody is told again.
+      if (j.late.sha !== t.behind.sha || j.running !== t.behind.running) await ctx.db.patch(t._id, { behind: { ...j.late, running: j.running, told_at: t.behind.told_at } });
+      return null;
+    }
+    // A verdict that changed under it is not catching up: the target moved, or nothing waits for it any more.
+    if (j.waiting && j.running === t.behind.running) return null;
     await ctx.db.patch(t._id, { behind: undefined });
-    await event("deploy_caught_up", `${t.name} caught up with main: ${j.live.short_id} is live at ${j.live.sha.slice(0, 7)}`, j.live.sha, t.behind.told_at);
+    await event("deploy_caught_up", `${t.name} caught up with main: it runs ${j.running.slice(0, 7)}`, j.running, t.behind.told_at);
     return "cleared";
   }
   if (!j.late || j.quiet) return null;
-  await ctx.db.patch(t._id, { behind: { ...j.late, told_at: now } });
-  const title = `${t.name} is behind main: it runs ${j.live.sha.slice(0, 7)}, and ${j.late.sha.slice(0, 7)} passed CI ${hours(now - j.late.passed_at)} ago`;
+  await ctx.db.patch(t._id, { behind: { ...j.late, running: j.running, told_at: now } });
+  const title = `${t.name} is behind main: it runs ${j.running.slice(0, 7)}, and ${j.late.sha.slice(0, 7)} passed CI ${hours(now - j.late.passed_at)} ago`;
   await event("deploy_behind", title, j.late.sha, now);
   await emitNotification(ctx, {
     event_type: "deploy_behind",
     entity_type: "deploy",
-    entity_id: j.live.short_id,
+    entity_id: j.deploy ?? t.name,
     link: `/deploys?target=${encodeURIComponent(t.name)}&repo=${encodeURIComponent(t.repository)}`,
-    message: `${title}. Nothing is paused.${t.auto_held ? ` The automatic deploy last said: ${t.auto_held.why}.` : ""}`,
+    message: `${title}.${t.auto_held ? ` The automatic deploy last said: ${t.auto_held.why}.` : ""}`,
     recipient_ids: [t.publisher_user_id],
   });
   return "raised";
@@ -116,7 +125,7 @@ export const judge = internalQuery({
 });
 
 export const note = internalMutation({
-  args: { target_id: v.id("deploy_targets"), now: v.number(), judged: v.object({ live: v.object({ short_id: v.string(), sha: v.string() }), late: v.union(v.null(), v.object({ sha: v.string(), passed_at: v.number() })), told_waits: v.boolean(), quiet: v.boolean() }) },
+  args: { target_id: v.id("deploy_targets"), now: v.number(), judged: v.object({ running: v.string(), deploy: v.union(v.null(), v.string()), late: v.union(v.null(), v.object({ sha: v.string(), passed_at: v.number() })), waiting: v.boolean(), quiet: v.boolean() }) },
   handler: async (ctx, args): Promise<"raised" | "cleared" | null> => {
     const t = await ctx.db.get(args.target_id);
     return t ? await noteBehind(ctx, t, args.judged, args.now) : null;

@@ -578,7 +578,7 @@ describe("cast line deploy targets", () => {
     expect(paused).toStartWith("acme/app: production paused by Ana: work goes out in batches. Ana or the Release Captain lifts it. Paused 3h ago");
     expect(paused.match(/held: production is paused/g)).toHaveLength(1);
     expect(paused).not.toContain("not sent");
-    const open = formatTargets({ targets: [{ ...t, behind: { sha: "9f8e7d6c5b4a", passed_at: NOW - 4 * 3_600_000, told_at: NOW } }], productions: [{ repository: "acme/app", pause: null }] }, NOW);
+    const open = formatTargets({ targets: [{ ...t, behind: { sha: "9f8e7d6c5b4a", passed_at: NOW - 4 * 3_600_000, running: live.sha, told_at: NOW } }], productions: [{ repository: "acme/app", pause: null }] }, NOW);
     expect(open).not.toContain("paused");
     expect(open).toContain("  not sent: dp-8 failed on 1a2b3c4 (since 2h ago)\n  behind main past its deadline: 9f8e7d6c5 passed CI 4h ago");
   });
