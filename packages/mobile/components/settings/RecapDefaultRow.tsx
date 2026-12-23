@@ -2,14 +2,14 @@
 // (always, from N new messages, off). A session's own choice, in its "…" sheet,
 // wins over this. The same `clientState.ui` keys the web's setting writes.
 import { useInboxStore } from '@codecast/web/store/inboxStore';
-import { useAnySessionRecapEnabled } from '@codecast/web/hooks/useRecapSettings';
 import { recapPrefsOf } from '@codecast/web/lib/recapSetting';
 import { showActionSheet } from '@/lib/popups';
+import { useAnyWorkspaceFeatureState } from '@/lib/teamFeatures';
 import { recapDefaultChoices, recapDefaultLabel } from '@/lib/recapTile';
 import { NavRow, SettingsGroup } from './SettingsUI';
 
 export function RecapDefaultRow() {
-  const enabled = useAnySessionRecapEnabled();
+  const enabled = useAnyWorkspaceFeatureState('session_recap');
   const mode = useInboxStore((s) => s.clientState.ui?.recap_mode);
   const min = useInboxStore((s) => s.clientState.ui?.recap_min);
   const updateClientUI = useInboxStore((s) => s.updateClientUI);

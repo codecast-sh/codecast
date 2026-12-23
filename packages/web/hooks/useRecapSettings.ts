@@ -1,19 +1,13 @@
 import { useCallback, useMemo } from "react";
 import { useInboxStore } from "../store/inboxStore";
 import { foldPatch, recapPrefsOf, sessionChoicePatch, type RecapMode, type RecapPrefs, type RecapSessionChoice } from "../lib/recapSetting";
-import { teamHasFeature, workspaceHasFeatureIn } from "../lib/teamFeatureRule";
+import { workspaceKeyHasFeatureIn } from "../lib/teamFeatureRule";
+import { sessionWorkspaceOf } from "./useRepoFlows";
 
-/** Whether the "Since you looked" recap feature is on for this session's workspace. */
+/** Whether the "Since you looked" recap feature is on for this session's workspace, as the server's recapFeatureOn
+ *  asks it. A session whose workspace is not known yet: off, never borrowed from the viewer's other teams. */
 export function useSessionRecapEnabled(conversationId: string | undefined): boolean {
-  return useInboxStore((s) => {
-    const teamId = conversationId ? s.sessions?.[conversationId]?.team_id ?? null : null;
-    return workspaceHasFeatureIn(s.teams, teamId, "session_recap");
-  });
-}
-
-/** Whether any of the viewer's teams has the "Since you looked" recap feature on. */
-export function useAnySessionRecapEnabled(): boolean {
-  return useInboxStore((s) => (s.teams ?? []).some((t: any) => teamHasFeature(s.teams, t?._id, "session_recap")));
+  return useInboxStore((s) => !!conversationId && workspaceKeyHasFeatureIn(s.teams, sessionWorkspaceOf(s, conversationId), "session_recap"));
 }
 
 /** The person's recap settings for one session, and the writes that change them.

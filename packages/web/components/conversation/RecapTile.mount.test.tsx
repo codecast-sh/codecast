@@ -32,8 +32,9 @@ mock.module("../../hooks/useRecap", () => ({
   useRecap: (id: string | undefined, point: number, enabled: boolean) => { recapAsked.push({ id, point, enabled }); return enabled ? recap : undefined; },
 }));
 // What is waiting is read the real way: the real hook (useTrackedStore and all) over the store's own rows.
-const setWorld = (world: { decisions?: Record<string, any>; sessions?: Record<string, any> }) =>
-  store.setState({ sessionDecisions: world.decisions ?? {}, sessions: world.sessions ?? {}, questionResolutions: {}, currentUser: { _id: "me" } } as any);
+// Every session is open (a conversations row, in the person's own workspace) and in the inbox only when a test says so.
+const setWorld = (world: { decisions?: Record<string, any>; sessions?: Record<string, any>; conversations?: Record<string, any> }) =>
+  store.setState({ sessionDecisions: world.decisions ?? {}, sessions: world.sessions ?? {}, conversations: world.conversations ?? { c1: { _id: "c1" }, c2: { _id: "c2" } }, questionResolutions: {}, currentUser: { _id: "me" } } as any);
 const answered: number[] = [];
 mock.module("../../hooks/useDecisionAnswer", () => ({
   useDecisionAnswer: (item: any) => ({
@@ -84,6 +85,28 @@ describe("when the tile is due", () => {
     await show(visit(34));
     expect(container().querySelector("[data-recap-tile]")).toBeNull();
     expect(recapAsked).toEqual([]);
+  });
+
+  test("with one team on and one off, a session follows its own team, whether it is in the inbox or only opened", async () => {
+    const teams = [{ _id: "t1", features: { session_recap: true } }, { _id: "t2", features: {} }];
+    const drawn = async (world: Parameters<typeof setWorld>[0]) => {
+      store.setState({ teams });
+      setWorld(world);
+      recapAsked.length = 0;
+      await show();
+      const tile = container().querySelector("[data-recap-tile]") !== null;
+      await React.act(async () => root.unmount());
+      expect(recapAsked.length > 0).toBe(tile);
+      return tile;
+    };
+    const opened = (team_id?: string) => ({ conversations: { c1: { _id: "c1", team_id } } });
+    expect(await drawn(opened("t2"))).toBe(false);
+    expect(await drawn(opened("t1"))).toBe(true);
+    expect(await drawn({ ...opened("t2"), sessions: { c1: sessionRow("c1", { team_id: "t2" }) } })).toBe(false);
+    expect(await drawn({ ...opened("t2"), sessions: { c1: sessionRow("c1") } })).toBe(false);
+    // The person's own session borrows from their teams; one the store does not hold is not taken for it.
+    expect(await drawn(opened())).toBe(true);
+    expect(await drawn({ conversations: {} })).toBe(false);
   });
 
   test("a session under the person's N draws nothing and asks for nothing", async () => {
