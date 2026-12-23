@@ -1,7 +1,7 @@
 // A vault workbook the grid draws only part of has the same way to the whole file as the file card:
 // Download, beside what it says is missing, saving the file under its own name. The address the grid opened with
 // carries a capability that expires, so the press asks the vault for the address as it stands then.
-// Run: bun test components/vault/VaultSheetView.mount.test.tsx
+// Run: bun test components/vault/VaultFilePreview.mount.test.tsx
 import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from "bun:test";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 import type { SheetPreviewData } from "../sheetPreview/parse";
@@ -9,7 +9,7 @@ import type { SheetPreviewData } from "../sheetPreview/parse";
 let React: typeof import("react");
 let act: typeof import("react").act;
 let createRoot: typeof import("react-dom/client").createRoot;
-let VaultSheetView: typeof import("./VaultSheetView").VaultSheetView;
+let VaultFilePreview: typeof import("./VaultFilePreview").VaultFilePreview;
 let dom: import("jsdom").JSDOM;
 let data: SheetPreviewData = { tabs: [], omittedSheets: 0 };
 
@@ -33,7 +33,7 @@ beforeAll(async () => {
   React = await import("react");
   act = React.act;
   ({ createRoot } = await import("react-dom/client"));
-  ({ VaultSheetView } = await import("./VaultSheetView"));
+  ({ VaultFilePreview } = await import("./VaultFilePreview"));
   realCreate = document.createElement.bind(document);
 });
 
@@ -45,7 +45,7 @@ afterAll(() => {
   closeDomWindow(dom);
 });
 
-const ep = { port: 41999, token: "daemon-for-test" } as unknown as Parameters<typeof VaultSheetView>[0]["endpoint"];
+const ep = { port: 41999, token: "daemon-for-test" } as unknown as Parameters<typeof VaultFilePreview>[0]["endpoint"];
 const rows = [["a", "b"], ["1", "2"]];
 /** What the vault's daemon is asked, in order, and how it answers. */
 let asked: string[] = [];
@@ -82,7 +82,7 @@ beforeEach(() => {
 
 async function mount(url: string | null) {
   const root = createRoot(document.getElementById("root")!);
-  await act(async () => root.render(<VaultSheetView path="Budget/q3.xlsx" title="q3.xlsx" url={url} endpoint={ep} vaultId={vaultId} onRetry={() => {}} />));
+  await act(async () => root.render(<VaultFilePreview kind="sheet" path="Budget/q3.xlsx" title="q3.xlsx" url={url} endpoint={ep} vaultId={vaultId} onRetry={() => {}} />));
   // The grid is its own chunk: look again until it has landed (there is no time it must land within).
   for (let i = 0; i < 2_000 && !document.querySelector("table"); i++) await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
   return root;

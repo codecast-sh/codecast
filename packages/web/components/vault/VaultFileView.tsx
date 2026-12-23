@@ -16,8 +16,9 @@ import { bufferKey, useCodeStore } from "../../store/codeStore";
 import { VaultFileHeader } from "./VaultFileHeader";
 import { CodeFileBar } from "../code/CodeFileBar";
 import { useVaultEntryState } from "./useVaultEntry";
+import { isDocxName } from "../docPreview/kind";
 import { isWorkbookName } from "../sheetPreview/kind";
-import { VaultSheetView } from "./VaultSheetView";
+import { VaultFilePreview } from "./VaultFilePreview";
 
 /** Bytes, in the unit a person would say out loud. */
 function formatSize(bytes: number): string {
@@ -103,21 +104,22 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
     if (unreachable) void useVaultStore.getState().reconnect();
     else setAttempt((n) => n + 1);
   };
-  // A workbook's URL needs the vault capability, which is minted on first ask; look again until held.
+  // The URL of a workbook or document needs the vault capability, which is minted on first ask; look again until held.
   const [, askAgain] = useState(0);
-  const [sheetEpoch, setSheetEpoch] = useState(0);
-  // A workbook on this machine reads as a grid, built here from the daemon's bytes. A vault on
-  // another machine mirrors text only, so its workbooks keep "No preview".
-  const isSheet = kind === "binary" && !isRemote && isWorkbookName(path);
-  const sheetSrc = isSheet && endpoint && vaultId ? vaultAssetUrl(endpoint, vaultId, path) : null;
+  const [previewEpoch, setPreviewEpoch] = useState(0);
+  // A workbook on this machine reads as a grid and a Word document as a page, built here from the daemon's
+  // bytes. A vault on another machine mirrors text only, so its workbooks and documents keep "No preview".
+  const previewKind = kind === "binary" && !isRemote ? (isWorkbookName(path) ? "sheet" : isDocxName(path) ? "doc" : null) : null;
+  const isPreview = previewKind !== null;
+  const previewSrc = isPreview && endpoint && vaultId ? vaultAssetUrl(endpoint, vaultId, path) : null;
   // The address changes under an open grid: its capability is renewed or expires, the daemon restarts or goes
   // away. The grid keeps the one it was opened with until the file changes or a retry, so none of that reads
   // the file again or takes it off the screen.
-  const sheetKey = `${vaultId ?? ""}:${path}@${entry?.mtime ?? ""}#${sheetEpoch}`;
+  const previewKey = `${vaultId ?? ""}:${path}@${entry?.mtime ?? ""}#${previewEpoch}`;
   const [opened, setOpened] = useState<{ key: string; url: string } | null>(null);
-  const heldSheetUrl = opened?.key === sheetKey ? opened.url : sheetSrc;
-  if (heldSheetUrl && opened?.key !== sheetKey) setOpened({ key: sheetKey, url: heldSheetUrl });
-  const waitingForUrl = isSheet && !!endpoint && !!vaultId && !heldSheetUrl;
+  const heldUrl = opened?.key === previewKey ? opened.url : previewSrc;
+  if (heldUrl && opened?.key !== previewKey) setOpened({ key: previewKey, url: heldUrl });
+  const waitingForUrl = isPreview && !!endpoint && !!vaultId && !heldUrl;
   useWatchEffect(() => {
     if (!waitingForUrl) return;
     const timer = setInterval(() => askAgain((n) => n + 1), 400);
@@ -125,7 +127,7 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
   }, [waitingForUrl, path]);
   // No address yet, for want of a daemon or of its capability. A long wait says so and offers Retry, as a
   // text file does; the grid opens by itself if the address still comes.
-  const [sheetStalled, retrySheet] = useStalled(isSheet && !heldSheetUrl, sheetKey);
+  const [previewStalled, retryPreview] = useStalled(isPreview && !heldUrl, previewKey);
   const missing = entryState === "missing";
   // A text path with nothing on disk, in a vault this machine writes: the
   // editor stays (CodeFileView opens an empty buffer under that name, created
@@ -175,11 +177,11 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
         return <iframe src={assetSrc} title={title} className="w-full h-[70vh] rounded border border-sol-border/30" />;
       }
     }
-    if (isSheet) {
-      if (unreachable && !heldSheetUrl) return couldNotRead;
-      if (sheetStalled) return <DaemonReconnecting path={path} onRetry={retrySheet} />;
+    if (isPreview) {
+      if (unreachable && !heldUrl) return couldNotRead;
+      if (previewStalled) return <DaemonReconnecting path={path} onRetry={retryPreview} />;
       // The capability the URL carries can still be on its way; the ticker above asks again until it lands.
-      return <VaultSheetView key={sheetKey} path={path} title={title} url={heldSheetUrl} endpoint={endpoint} vaultId={vaultId} size={size} onRetry={() => setSheetEpoch((n) => n + 1)} />;
+      return <VaultFilePreview key={previewKey} kind={previewKind} path={path} title={title} url={heldUrl} endpoint={endpoint} vaultId={vaultId} size={size} onRetry={() => setPreviewEpoch((n) => n + 1)} />;
     }
     if (kind === "text") {
       if (!readFailed) {
