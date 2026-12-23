@@ -120,6 +120,19 @@ describe('redirectGuard', () => {
     expect(guard.around(inner, SERVER, [])).toBe(inner);
   });
 
+  test('a guard that could not be put in place is asked for again, not taken as done', () => {
+    let inPlace = false;
+    const calls: string[] = [];
+    const guard = createRedirectGuard(() => ({ guardHeaders: (origin) => { calls.push(origin); return inPlace; } }));
+    guard.keep(SERVER, HEADERS);
+    guard.keep(SERVER, HEADERS);
+    expect(calls).toHaveLength(2);
+    inPlace = true;
+    guard.keep(SERVER, HEADERS);
+    guard.keep(SERVER, HEADERS);
+    expect(calls).toHaveLength(3);
+  });
+
   test('without the module nothing is called and requests still go out', async () => {
     const guard = createRedirectGuard(() => null);
     guard.keep(SERVER, HEADERS);

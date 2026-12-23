@@ -48,8 +48,9 @@ export function createRedirectGuard(getNative: () => RedirectGuardNative | null)
     try {
       const native = getNative();
       if (!native) return;
-      native.guardHeaders(origin, names);
-      if (sig) told.set(origin, sig);
+      const inPlace = native.guardHeaders(origin, names);
+      // One that is not in place is asked for again by the next request that names headers.
+      if (sig && inPlace) told.set(origin, sig);
       else told.delete(origin);
     } catch {}
   }
