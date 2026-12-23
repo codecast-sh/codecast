@@ -254,8 +254,9 @@ test("a document that is unmounted half drawn leaves nothing behind, and one dra
 });
 
 test("a table of the weight where automatic columns get too slow has equal fixed ones, and a smaller one keeps its own", async () => {
-  const rowsFor = (n: number) => Array.from({ length: n }, () => [cell(lines(60)), cell(lines(60)), cell(lines(60))]);
-  const rows = Math.ceil(FIXED_TABLE_WEIGHT / (3 * 63)) + 20;
+  // Two cells in each row, the first across two columns: three columns.
+  const rowsFor = (n: number) => Array.from({ length: n }, () => [{ ...cell(lines(60)), span: 2 }, cell(lines(60)), cell(lines(60))].slice(0, 2));
+  const rows = Math.ceil(FIXED_TABLE_WEIGHT / (2 * 63)) + 20;
   data = { blocks: [table(...rowsFor(rows))], notes: [], images: [], cut: false };
   let host = mount(preview());
   expect(host.querySelector("table")!.classList.contains("dp-fixed")).toBe(true);
@@ -265,4 +266,52 @@ test("a table of the weight where automatic columns get too slow has equal fixed
   host = mount(preview());
   expect(host.querySelector("table")!.classList.contains("dp-fixed")).toBe(false);
   expect(host.querySelector("colgroup")).toBeNull();
+});
+
+test("the sublists of one item that together fit a frame are all drawn in the first commit", async () => {
+  const sub = (ordered: boolean) => ({ k: "p", list: { ordered, level: 1, label: ordered ? "1." : "-" }, runs: [{ k: "t", text: "x\n".repeat(100) }] }) as Para;
+  const top = { k: "p", list: { ordered: false, level: 0, label: "-" }, runs: [{ k: "t", text: "top" }] } as Para;
+  // Three bullets of 100 lines, then three numbered ones: two sublists of 300 units each in one item.
+  data = { blocks: [top, sub(false), sub(false), sub(false), sub(true), sub(true), sub(true)], notes: [], images: [], cut: false };
+  const host = mount(preview());
+  expect(host.querySelectorAll("ul ul, ul ol").length).toBe(2);
+  expect(host.textContent!.length).toBeGreaterThanOrEqual(3 + 6 * 100 * 2);
+  await settleDown(host);
+});
+
+test("nothing is on screen below a table inside a cell while a part of it is still to come, and the cell's own blocks wait for it", async () => {
+  const inner = table(...Array.from({ length: 12 }, () => Array.from({ length: 4 }, () => cell(lines(100)))));
+  const outerCell = cell(inner, para("after in the cell"), para("x\n".repeat(900)), para("after two in the cell"));
+  data = { blocks: [table([outerCell])], notes: [], images: [], cut: false };
+  const host = mount(preview());
+  const full = 12 * 4 * 100 * 2;
+  let early = 0;
+  const stop = watchOrder(host, (text) => {
+    if (text.includes("after in the cell") && text.split("after in the cell")[0].length < full) early++;
+  });
+  await settleDown(host);
+  stop();
+  expect(host.textContent).toContain("after two in the cell");
+  expect(early).toBe(0);
+});
+
+test("a list that ends in the commit where the lists inside its last piece begin does not let go of what waits for it", async () => {
+  // The last row of the table holds a heavy table of its own: it begins as the rows list draws its last piece.
+  const inner = table(...Array.from({ length: 12 }, () => Array.from({ length: 4 }, () => cell(lines(100)))));
+  const rows: Cell[][] = [...Array.from({ length: 6 }, () => [cell(lines(10)), cell(lines(10))]), [cell(inner), cell(lines(10))]];
+  data = { blocks: [table(...rows), para("after the table")], notes: [{ n: 1, blocks: [para("the note")] }], images: [], cut: false };
+  const host = mount(preview());
+  const full = 12 * 4 * 100 * 2;
+  let early = 0;
+  let notesEarly = 0;
+  const stop = watchOrder(host, (text) => {
+    const before = text.split("after the table")[0];
+    if (text.includes("after the table") && before.length < 6 * 2 * 20 + full + 20) early++;
+    if (host.querySelector(".dp-notes") && !text.includes("after the table")) notesEarly++;
+  });
+  await settleDown(host);
+  stop();
+  expect(host.textContent).toContain("the note");
+  expect(early).toBe(0);
+  expect(notesEarly).toBe(0);
 });
