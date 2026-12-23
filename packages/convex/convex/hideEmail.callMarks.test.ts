@@ -3,6 +3,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { api, internal } from "./_generated/api";
 import { hideWorld, MIA } from "./hideEmail.testkit";
+import { insertRoomRow } from "./callChat";
 import { namesToStore } from "./lib/callSpeakers";
 import { loginFor } from "./lib/personNaming";
 
@@ -160,5 +161,18 @@ describe("a login that is a capital word", () => {
     const namer: any = { address: async () => null, name: async () => "Pat" };
     expect(await loginFor(namer, "Mia", { email: "mia@example.dev" })).toBe("Pat");
     expect(await loginFor(namer, "Zed", { email: "mia@example.dev" })).toBe("Zed");
+  });
+});
+
+describe("a chat line written while no call is live", () => {
+  test("its sender's name is read for an address through the team of the row", async () => {
+    for (const hide of [false, true]) {
+      const w: any = await hideWorld(hide);
+      const stored = await w.t.run(async (c: any) => {
+        const id = await insertRoomRow(c, { room_key: "rec:abcdefgh-7105", team_id: w.team, user_id: w.max, text: "hi", author_name: MIA } as any);
+        return (await c.db.get(id)).author_name;
+      });
+      expect(stored).toBe(hide ? "Teammate" : MIA);
+    }
   });
 });
