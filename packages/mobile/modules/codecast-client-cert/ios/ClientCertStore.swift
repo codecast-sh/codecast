@@ -211,7 +211,14 @@ enum ClientCertStore {
         }
     }
 
-    static func remove(_ key: String) {
-        SecItemDelete(query(key) as CFDictionary)
+    /// Forgets the identity kept for `key`. Nothing to delete is fine, a keychain that
+    /// refuses is not: the caller must not go on as if it were gone.
+    static func remove(_ key: String) throws {
+        let status = SecItemDelete(query(key) as CFDictionary)
+        switch status {
+        case errSecSuccess, errSecItemNotFound: return
+        case errSecInteractionNotAllowed, errSecAuthFailed: throw ClientCertError.locked
+        default: throw ClientCertError.keychain
+        }
     }
 }

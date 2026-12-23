@@ -96,7 +96,7 @@ public class CodecastClientCertModule: Module {
         }
 
         Function("remove") { (key: String) in
-            ClientCertStore.remove(key)
+            try ClientCertStore.remove(key)
         }
 
         /// Arms the server this launch is on, before its first request.
