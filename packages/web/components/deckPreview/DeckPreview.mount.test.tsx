@@ -333,3 +333,55 @@ test("a slide the page cannot draw takes down only itself, and a deck it cannot 
   expect(document.getElementById("beside")!.textContent).toBe("beside");
   expect(document.body.textContent).toContain("Can't read this file");
 });
+
+// ── Text in a flipped shape, and text that runs top to bottom ───────────────
+
+const box = { x: 0, y: 0, w: 1_000_000, h: 500_000 };
+const words = (t: string) => ({ paras: [{ runs: [{ t }], sz: 18, c: "#000000", f: "sans" as const }], anchor: "t" as const, ins: [0, 0, 0, 0] as [number, number, number, number] });
+async function drawOne(shape: Record<string, unknown>) {
+  data = { cx: 12_192_000, cy: 6_858_000, layers: [], images: [], cut: false, slides: [{ title: "", layers: [], shapes: [shape as never] }] };
+  mount(card());
+  await settle();
+  return slideAt(0).querySelector(".dk-sh") as HTMLElement;
+}
+
+test("text is never mirrored: a horizontal flip leaves it as it is, a vertical flip turns it upside down, both turn it as the box does", async () => {
+  const turn = async (flips: Record<string, true>) => {
+    const sh = await drawOne({ k: "sp", ...box, ...flips, geom: "rect", text: words("Hello") });
+    return { box: sh.style.transform, text: (sh.querySelector(".dk-text") as HTMLElement).style.transform };
+  };
+  expect(await turn({})).toEqual({ box: "", text: "" });
+  // Mirrored with the box: undone in the text, which then reads as it should.
+  expect(await turn({ fh: true })).toEqual({ box: "scaleX(-1)", text: "scaleX(-1)" });
+  // Flipped over with the box: a half turn is what PowerPoint draws, which is the flip and a mirror on top of it.
+  expect(await turn({ fv: true })).toEqual({ box: "scaleY(-1)", text: "scaleX(-1)" });
+  // Both flips are a half turn of the box, and so of the text.
+  expect(await turn({ fh: true, fv: true })).toEqual({ box: "scaleX(-1) scaleY(-1)", text: "" });
+});
+
+test("a mark for something the page cannot draw is never mirrored or turned over, and a picture keeps both its flips", async () => {
+  const mark = async (flips: Record<string, true>) => (await drawOne({ k: "ph", ...box, ...flips, what: "chart" })).querySelector<HTMLElement>(".dk-ph")!.style.transform;
+  expect(await mark({})).toBe("");
+  expect(await mark({ fh: true })).toBe("scaleX(-1)");
+  expect(await mark({ fv: true })).toBe("scaleY(-1)");
+  expect(await mark({ fh: true, fv: true })).toBe("scaleX(-1) scaleY(-1)");
+  const png = Uint8Array.from([137, 80, 78, 71]);
+  data = { cx: 12_192_000, cy: 6_858_000, layers: [], images: [{ bytes: png, type: "image/png" } as never], cut: false, slides: [{ title: "", layers: [], shapes: [{ k: "pic", ...box, fh: true, fv: true, at: 0, alt: "p" } as never] }] };
+  mount(card());
+  await settle();
+  const sh = slideAt(0).querySelector<HTMLElement>(".dk-sh")!;
+  expect(sh.style.transform).toBe("scaleX(-1) scaleY(-1)");
+  expect(sh.querySelector<HTMLElement>(".dk-img")!.style.transform).toBe("");
+});
+
+test("text that runs top to bottom is drawn so, and the other way up for vert270", async () => {
+  const style = async (vert: 90 | 270 | undefined, flips: Record<string, true> = {}) => {
+    const sh = await drawOne({ k: "sp", ...box, ...flips, geom: "rect", text: { ...words("Tall"), ...(vert ? { vert } : {}) } });
+    const t = sh.querySelector<HTMLElement>(".dk-text")!;
+    return { mode: t.style.writingMode, transform: t.style.transform };
+  };
+  expect(await style(undefined)).toEqual({ mode: "", transform: "" });
+  expect(await style(90)).toEqual({ mode: "vertical-rl", transform: "" });
+  expect(await style(270)).toEqual({ mode: "vertical-rl", transform: "rotate(180deg)" });
+  expect(await style(270, { fh: true })).toEqual({ mode: "vertical-rl", transform: "scaleX(-1) rotate(180deg)" });
+});
