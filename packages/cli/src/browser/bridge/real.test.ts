@@ -199,6 +199,29 @@ describe("real.json's lock", () => {
     expect(fs.readFileSync(lock, "utf-8")).toBe(held);
     expect(ownedRealTab("session:a")).toBe(tab);
   }, 60_000);
+
+  test("a prune that waited keeps a claim written while it waited", async () => {
+    rememberRealTab("session:dead", "GONE");
+    const lock = path.join(dir, "browser", "real.json.lock");
+    const file = path.join(dir, "browser", "real.json");
+    const queued = path.join(dir, "queued");
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now(), token: "session b" }));
+    const prune = Bun.spawn(["bun", "-e", `
+      const { pruneRealTabs } = await import(${JSON.stringify(path.resolve(import.meta.dir, "real.ts"))});
+      require("node:fs").writeFileSync(${JSON.stringify(queued)}, "");
+      pruneRealTabs(new Set());`], { env: { ...process.env, CODECAST_DIR: dir }, stdout: "ignore", stderr: "pipe" });
+    while (!fs.existsSync(queued) && prune.exitCode === null) await Bun.sleep(20);
+    await Bun.sleep(1_000);
+    expect(prune.exitCode).toBeNull();
+    // Session b, holding the lock, claims a tab it opened after the prune read Chrome's list.
+    const state = JSON.parse(fs.readFileSync(file, "utf-8"));
+    fs.writeFileSync(file, JSON.stringify({ ...state, tabsBySession: { ...state.tabsBySession, "session:b": "NEW" } }));
+    fs.rmSync(lock);
+    const code = await prune.exited;
+    expect({ code, stderr: await new Response(prune.stderr).text() }).toEqual({ code: 0, stderr: "" });
+    expect(ownedRealTab("session:dead")).toBeUndefined();
+    expect(ownedRealTab("session:b")).toBe("NEW");
+  }, 60_000);
 });
 
 describe("resolveRealTarget", () => {

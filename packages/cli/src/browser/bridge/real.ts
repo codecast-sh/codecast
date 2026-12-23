@@ -432,11 +432,19 @@ export function ownedRealTab(sessionKey: string | null): string | undefined {
   return readRealState().tabsBySession?.[keyOf(sessionKey)];
 }
 
-/** Drop claims on tabs that no longer exist. */
-export function pruneRealTabs(live: Set<string>): void {
+const claimedRealTabs = (): Set<string> => new Set(Object.values(readRealState().tabsBySession ?? {}));
+
+/**
+ * Drop claims on tabs that no longer exist. `live` is Chrome's list as it was
+ * before this waits for the lock, so a tab another session opened and claimed
+ * since is missing from it too: only a tab in `claimed`, the claims on file
+ * before the list was read, counts as gone.
+ */
+export function pruneRealTabs(live: Set<string>, claimed: Set<string> = claimedRealTabs()): void {
+  const gone = new Set([...claimed].filter((id) => !live.has(id)));
   updateRealState((s) => {
     const tabs = s.tabsBySession ?? {};
-    const kept = Object.fromEntries(Object.entries(tabs).filter(([, id]) => live.has(id)));
+    const kept = Object.fromEntries(Object.entries(tabs).filter(([, id]) => !gone.has(id)));
     return Object.keys(kept).length === Object.keys(tabs).length ? null : { ...s, tabsBySession: kept };
   });
 }
@@ -594,8 +602,9 @@ export async function requireRealBridge(start?: BridgeHostStarter, deps?: RealCh
 
 /** Live page targets in the real Chrome; also prunes stale ownership. */
 export async function listRealTargets(state: ProvenBridge): Promise<CdpTarget[]> {
+  const claimed = claimedRealTabs();
   const targets = await listTargets(bridgeEndpoint(state));
-  pruneRealTabs(new Set(targets.map((t) => t.targetId)));
+  pruneRealTabs(new Set(targets.map((t) => t.targetId)), claimed);
   return targets;
 }
 
