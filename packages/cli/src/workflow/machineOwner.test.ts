@@ -120,6 +120,8 @@ describe("a run that stops", () => {
     const said = calls.find((c) => c.route === "/cli/work/comment")!.body.text;
     expect(said).toContain("could not be found or filed (");
     expect(said).toContain("Nobody answers to @release in your personal workspace");
+    // Said outright: a private task's folder may be mapped to a team, which would read the stop.
+    expect(calls.find((c) => c.route === "/cli/work/create")?.body).toMatchObject({ workspace: "personal" });
     expect(calls.some((c) => c.route === "/cli/work/dep")).toBe(false);
   });
 

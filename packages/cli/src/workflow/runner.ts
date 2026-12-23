@@ -1984,7 +1984,7 @@ async function returnTaskOnFailure(options: RunOptions, graph: WorkflowGraph, st
     const owned = graph.machine_owner
       ? await fileMachineStop((route, body) => cliCall(options, route, body, (said) => { refused = said; }), {
         owner: graph.machine_owner, flow: graph.name, flowLabel: graph.label, stopId: stoppedAt.id, stopLabel: stoppedAt.label || stoppedAt.id,
-        why, taskId: options.taskId, projectPath: state.context["project_path"], teamId: /^team:(.+)$/.exec(closed?.workspace ?? "")?.[1], ...(options.runId ? { runUrl: runPageUrl(options.runId) } : {}),
+        why, taskId: options.taskId, projectPath: state.context["project_path"], workspace: closed?.workspace, ...(options.runId ? { runUrl: runPageUrl(options.runId) } : {}),
       })
       : null;
     await runComment(options, "note", `${why}${owned ? `\n\nFiled for ${graph.machine_owner} as ${owned}; this problem waits on it.` : graph.machine_owner ? `\n\nThe task for ${graph.machine_owner} could not be found or filed${refused ? ` (${refused})` : ""}, so nothing waits on it yet.` : ""}${output}`, { toOwner: !subjectOf(state.context) });
