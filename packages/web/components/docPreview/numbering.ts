@@ -74,6 +74,9 @@ export class Numbering {
   private abstracts = new Map<number, Abstract>();
   private nums = new Map<number, Num>();
   private counters = new Map<number, Array<number | undefined>>();
+  /** What `definition` answered for each id, a miss too, so a paragraph never rescans the definitions; and the definition each numbering style link names. */
+  private resolved = new Map<number, { id: number; levels: Level[] } | null>();
+  private byLink: Map<string, number> | undefined;
   private overridden = new Set<string>();
 
   /** Reads the numbering part; the scanner is at its start. */
@@ -123,12 +126,24 @@ export class Numbering {
 
   /** The definition a list uses and the id its counters are kept under: one that only points at a numbering style (`w:numStyleLink`) takes the levels of the definition that is that style. */
   private definition(id: number): { id: number; levels: Level[] } | undefined {
+    const known = this.resolved.get(id);
+    if (known !== undefined) return known ?? undefined;
+    const found = this.resolveDefinition(id);
+    this.resolved.set(id, found ?? null);
+    return found;
+  }
+
+  private resolveDefinition(id: number): { id: number; levels: Level[] } | undefined {
     const abstract = this.abstracts.get(id);
     if (!abstract) return undefined;
     if (!abstract.levels.length && abstract.useLink) {
-      for (const [other, candidate] of this.abstracts) {
-        if (candidate.link === abstract.useLink && candidate.levels.length) return { id: other, levels: candidate.levels };
+      // One pass over the definitions for all the links of the document, the first definition with levels winning each.
+      if (!this.byLink) {
+        this.byLink = new Map();
+        for (const [other, candidate] of this.abstracts) if (candidate.link && candidate.levels.length && !this.byLink.has(candidate.link)) this.byLink.set(candidate.link, other);
       }
+      const other = this.byLink.get(abstract.useLink);
+      if (other !== undefined) return { id: other, levels: this.abstracts.get(other)!.levels };
     }
     return { id, levels: abstract.levels };
   }

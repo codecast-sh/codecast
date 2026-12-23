@@ -36,8 +36,9 @@ function jpeg(b: Uint8Array): Found | undefined {
 }
 
 /**
- * A GIF's logical screen says one size and each of its frames its own, and a decoder allocates for the frame: the
- * size is the larger of the screen and every frame descriptor the header chain reaches (within a bounded walk).
+ * A GIF's logical screen says one size and each of its frames a place and a size, and a decoder allocates for the frame: the size
+ * is the largest extent (left plus width, top plus height) of the screen and every frame. The walk goes to the end of the bytes
+ * (each step moves forward, and an image is read only up to the size cap), so no run of padding hides a frame from it.
  */
 function gif(b: Uint8Array): Found | undefined {
   let w = le16(b, 6);
@@ -45,12 +46,12 @@ function gif(b: Uint8Array): Found | undefined {
   if (b.length < 13) return undefined;
   const packed = b[10];
   let i = 13 + (packed & 0x80 ? 3 * (1 << ((packed & 7) + 1)) : 0);
-  for (let blocks = 0; blocks < 4096 && i < b.length; blocks++) {
+  while (i < b.length) {
     const marker = b[i];
     if (marker === 0x2c) {
       if (i + 10 > b.length) break;
-      w = Math.max(w, le16(b, i + 5));
-      h = Math.max(h, le16(b, i + 7));
+      w = Math.max(w, le16(b, i + 1) + le16(b, i + 5));
+      h = Math.max(h, le16(b, i + 3) + le16(b, i + 7));
       const local = b[i + 9];
       i += 10 + (local & 0x80 ? 3 * (1 << ((local & 7) + 1)) : 0) + 1;
     } else if (marker === 0x21) i += 2;
@@ -69,15 +70,16 @@ function webp(b: Uint8Array): Found | undefined {
     return { type: "image/webp", w: 1 + (b[21] | ((b[22] & 0x3f) << 8)), h: 1 + ((b[22] >> 6) | (b[23] << 2) | ((b[24] & 0x0f) << 10)) };
   }
   if (ascii(b, 12, "VP8X")) {
-    // The canvas, and the frames of an animation: a frame is decoded at its own size.
+    // The canvas, and the frames of an animation: a frame is decoded at its own size and place (its offsets are stored halved).
+    // The walk goes to the end of the bytes: every chunk is at least eight bytes long.
     let w = 1 + le24(b, 24);
     let h = 1 + le24(b, 27);
     let i = 12;
-    for (let chunks = 0; chunks < 4096 && i + 8 <= b.length; chunks++) {
+    while (i + 8 <= b.length) {
       const size = b[i + 4] | (b[i + 5] << 8) | (b[i + 6] << 16) | (b[i + 7] << 24);
       if (ascii(b, i, "ANMF") && i + 8 + 16 <= b.length) {
-        w = Math.max(w, 1 + le24(b, i + 8 + 6));
-        h = Math.max(h, 1 + le24(b, i + 8 + 9));
+        w = Math.max(w, 2 * le24(b, i + 8) + 1 + le24(b, i + 8 + 6));
+        h = Math.max(h, 2 * le24(b, i + 8 + 3) + 1 + le24(b, i + 8 + 9));
       }
       if (size < 0) break;
       i += 8 + size + (size & 1);

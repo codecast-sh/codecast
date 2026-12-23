@@ -42,7 +42,8 @@ const KNOWN_NAMESPACES: Record<string, string> = {
 /** Which prefix a part spells each namespace with, when it is not the one this reader reads: python's `ns0`, a strict document's, a default namespace. */
 class Spelling {
   private to = new Map<string, string>();
-  private from = new Map<string, string>();
+  /** For each namespace, the other prefixes the part spells it with (the prefix this reader uses is tried first, as written). */
+  private from = new Map<string, string[]>();
   private fallback = "";
 
   /** Reads the `xmlns` declarations of the part's root tag, or undefined when they are the ones this reader spells (the usual file). */
@@ -82,7 +83,7 @@ class Spelling {
         }
       } else if (canon !== undefined && canon !== prefix) {
         spelling.to.set(prefix, canon);
-        if (canon) spelling.from.set(canon, prefix);
+        if (canon) spelling.from.set(canon, [...(spelling.from.get(canon) ?? []), prefix]);
         any = true;
       }
     }
@@ -97,11 +98,11 @@ class Spelling {
     return mapped === "" ? name.slice(colon + 1) : mapped + name.slice(colon);
   }
 
-  attribute(name: string): string {
+  /** The other spellings of an attribute's name in this part, for a part that spells one namespace with more than one prefix. */
+  attributes(name: string): string[] {
     const colon = name.indexOf(":");
-    if (colon < 0) return name;
-    const actual = this.from.get(name.slice(0, colon));
-    return actual === undefined ? name : actual + name.slice(colon);
+    if (colon < 0) return [];
+    return (this.from.get(name.slice(0, colon)) ?? []).map((actual) => actual + name.slice(colon));
   }
 }
 
@@ -187,15 +188,17 @@ export class Scanner {
 
   /** The value of an attribute of the tag the last `next()` found, as the part wrote it (still escaped); undefined when it has none. */
   attr(name: string): string | undefined {
-    if (this.spelling) name = this.spelling.attribute(name);
     const tag = this.xml.slice(this.from, this.to);
-    for (const q of ['"', "'"]) {
-      const needle = `${name}=${q}`;
-      for (let i = tag.indexOf(needle); i >= 0; i = tag.indexOf(needle, i + 1)) {
-        const before = tag.charCodeAt(i - 1);
-        if (before === 32 || before === 9 || before === 10 || before === 13) {
-          const end = tag.indexOf(q, i + needle.length);
-          return end < 0 ? undefined : tag.slice(i + needle.length, end);
+    // The name as the caller spells it, then every other prefix the part gives its namespace: a prefix the part binds right is never replaced.
+    for (const spelled of this.spelling ? [name, ...this.spelling.attributes(name)] : [name]) {
+      for (const q of ['"', "'"]) {
+        const needle = `${spelled}=${q}`;
+        for (let i = tag.indexOf(needle); i >= 0; i = tag.indexOf(needle, i + 1)) {
+          const before = tag.charCodeAt(i - 1);
+          if (before === 32 || before === 9 || before === 10 || before === 13) {
+            const end = tag.indexOf(q, i + needle.length);
+            return end < 0 ? undefined : tag.slice(i + needle.length, end);
+          }
         }
       }
     }
