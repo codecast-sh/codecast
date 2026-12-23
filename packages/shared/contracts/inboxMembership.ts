@@ -241,6 +241,20 @@ export interface OwnersModelRow {
   user_rest?: string | null;
   /** The waiting episode the needs-input push last covered: "<message_count>:<kind>" (escalatedAsks). */
   needs_input_notified_key?: string | null;
+  /** The terminal's own dialog it shows (openDialogOf). */
+  dialog_count?: number | null;
+  dialog_key?: string | null;
+  dialog_machine?: string | null;
+}
+
+type DialogRow = Pick<OwnersModelRow, "message_count" | "dialog_count" | "dialog_key" | "dialog_machine">;
+
+/** The terminal's own dialog on the row's screen: which one on which machine,
+ *  and the machine's name. A count, as waitReachedPeople is: the next message,
+ *  the daemon's close included, ends it on every replica at once. */
+export function openDialogOf(row: DialogRow): { key: string; machine: string | null } | null {
+  if (row.dialog_count == null || !row.dialog_key || (row.message_count ?? 0) > row.dialog_count) return null;
+  return { key: row.dialog_key, machine: row.dialog_machine ?? null };
 }
 
 /** The current wait reached the people: stamped, and no message since. A
@@ -256,8 +270,10 @@ export function waitReachedPeople(row: OwnersModelRow): boolean {
  *  needs-input push and the daemon's permission push both write for the
  *  episode they cover, so a row the escalated window seats, which reads no
  *  liveness, still files under questions. Only an episode at the row's
- *  current message count counts. */
+ *  current message count counts. A terminal dialog asks for as long as it is
+ *  open, whatever the session's liveness reads. */
 export function escalatedAsks(row: OwnersModelRow): boolean {
+  if (openDialogOf(row)) return true;
   if (!underOwnersModel(row) || !waitReachedPeople(row) || !row.needs_input_notified_key) return false;
   const sep = row.needs_input_notified_key.indexOf(":");
   const count = Number(row.needs_input_notified_key.slice(0, sep));
@@ -267,11 +283,13 @@ export function escalatedAsks(row: OwnersModelRow): boolean {
 
 /** The stamps to clear once a message follows an escalation: it has ended
  *  (waitReachedPeople), so its person's inbox and the escalation index drop
- *  it. Empty while it stands or when there is none. */
-export function endedEscalationPatch(conv: { wait_up_count?: number | null }, messageCount: number): Record<string, undefined> {
-  return conv.wait_up_count != null && messageCount > conv.wait_up_count
-    ? { wait_up_at: undefined, wait_up_count: undefined, wait_up_person: undefined }
-    : {};
+ *  it, and a terminal dialog's with them. Empty while they stand or when there
+ *  are none. */
+export function endedEscalationPatch(conv: { wait_up_count?: number | null; dialog_count?: number | null }, messageCount: number): Record<string, undefined> {
+  return {
+    ...(conv.wait_up_count != null && messageCount > conv.wait_up_count ? { wait_up_at: undefined, wait_up_count: undefined, wait_up_person: undefined } : {}),
+    ...(conv.dialog_count != null && messageCount > conv.dialog_count ? { dialog_count: undefined, dialog_key: undefined, dialog_machine: undefined } : {}),
+  };
 }
 
 /** The row is in the viewer's inbox under the model: they hold an owner row,
