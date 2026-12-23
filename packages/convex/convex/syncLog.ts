@@ -17,7 +17,8 @@ import { query } from "./_generated/server";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import type { ChangeEntity, ChangeScope } from "./changeLog";
 import { accessStampFromDoc, authorizedFor, heldKeysFor, isUserGrant, type AccessStamp } from "./lib/accessKeys";
-import { namesPooledCopy, poolMasks, type PoolMasks } from "./lib/poolLogins";
+import { namesPooledCopy, poolMasks, readsSessionAccount, SESSION_ACCOUNT_FIELDS, type PoolMasks } from "./lib/poolLogins";
+import { emailHidden } from "./lib/personNaming";
 import type { Id } from "./_generated/dataModel";
 export { accessStampFromDoc, authorizedFor, type AccessStamp };
 
@@ -641,8 +642,10 @@ export type RangeAction = {
 };
 
 // A conversation's fields that name the owner's own setup and ride only the owner's
-// cargo: the provider profile is a machine-local id (see conversationForAccess).
-const OWNER_ONLY_CARGO_FIELDS: ReadonlySet<string> = new Set(["claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model", "cc_account", "codex_account", "cc_account_model_pin"]);
+// cargo: the provider profile is a machine-local id (see conversationForAccess). The account fields ride a teammate's
+// cargo too while their owner hides nothing (readsSessionAccount).
+const OWNER_ONLY_CARGO_FIELDS: ReadonlySet<string> = new Set(["claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model", ...SESSION_ACCOUNT_FIELDS]);
+const SETUP_ONLY_CARGO_FIELDS: ReadonlySet<string> = new Set([...OWNER_ONLY_CARGO_FIELDS].filter((k) => !(SESSION_ACCOUNT_FIELDS as readonly string[]).includes(k)));
 
 // Per-caller projection (E4): the row as written for a reader who may see its
 // cargo; a bare `delete` for one who may not. A row with no stamp ships no
@@ -653,6 +656,8 @@ export function projectAction(
   row: any,
   viewer: { userId: string; heldKeys: ReadonlySet<string> } | undefined,
   includeCargo: boolean = true,
+  // Whether the row's owner hides their address, known only to a caller that read them: unknown keeps the account fields back.
+  ownerHides: boolean = true,
 ): RangeAction {
   const base = {
     position: row.position,
@@ -668,7 +673,7 @@ export function projectAction(
   // Owner-only fields ride the owner's own cargo and nobody else's. No viewer, or
   // any viewer who is not the row's owner (a teammate holding the team grant),
   // gets the row without them, as getConversationWithMeta's team projection does.
-  const hide = row.entity_type === "conversations" && viewer?.userId !== row.access_owner ? OWNER_ONLY_CARGO_FIELDS : null;
+  const hide = row.entity_type === "conversations" && viewer?.userId !== row.access_owner ? (readsSessionAccount(viewer?.userId, row.access_owner, ownerHides) ? SETUP_ONLY_CARGO_FIELDS : OWNER_ONLY_CARGO_FIELDS) : null;
   const patch = hide && row.patch ? Object.fromEntries(Object.entries(row.patch).filter(([k]) => !hide.has(k))) : row.patch;
   const unset = hide && row.unset ? row.unset.filter((k: string) => !hide.has(k)) : row.unset;
   return {
@@ -716,16 +721,25 @@ export async function readRangePage(
   const actions: RangeAction[] = [];
   let bytes = 0;
   let masks: PoolMasks | undefined;
+  const hides = new Map<string, boolean>();
   for (let i = 0; i < page.length; i++) {
     const row = page[i];
     const pending = isLifecycleEntity(row.entity_type) ? null : await db
       .query("sync_outbox")
       .withIndex("by_scope_entity", (q: any) => q.eq("scope_key", scopeKey).eq("entity_id", row.entity_id))
       .unique();
+    // Only a row another person reads and that carries an account field costs a read of its owner, once per owner on the page.
+    let ownerHides = true;
+    if (opts.cargo && !pending?.pending && viewer && row.entity_type === "conversations" && row.access_owner && viewer.userId !== row.access_owner
+      && [...Object.keys(row.patch ?? {}), ...(row.unset ?? [])].some((k) => (SESSION_ACCOUNT_FIELDS as readonly string[]).includes(k))) {
+      const key = String(row.access_owner);
+      if (!hides.has(key)) hides.set(key, emailHidden(await db.get(row.access_owner)));
+      ownerHides = hides.get(key)!;
+    }
     const a = pending?.pending
       ? projectAction({ ...row, op: pending.op, access_owner: pending.access?.access_owner,
           access_key: pending.access?.access_key, access_grants: pending.access?.access_grants }, viewer, false)
-      : projectAction(row, viewer, !!opts.cargo);
+      : projectAction(row, viewer, !!opts.cargo, ownerHides);
     const size = a.patch ? cargoBytes(a) + 64 : 64;
     if (actions.length > 0 && bytes + size > RANGE_PAGE_MAX_BYTES) {
       page = page.slice(0, i);
@@ -734,7 +748,7 @@ export async function readRangePage(
     }
     bytes += size;
     // The account a session is pinned to is a profile named on the owner's machine: a pooled copy of a login its sharer hides reads as its label, as it does on the owner's other reads.
-    const pin = a.entity_type === "conversations" && viewer?.userId === row.access_owner ? a.patch : undefined;
+    const pin = a.entity_type === "conversations" && viewer ? a.patch : undefined;
     if (pin && namesPooledCopy(typeof pin.cc_account === "string" ? pin.cc_account : undefined, pin.cc_account_model_pin)) {
       masks ??= await poolMasks({ db }, viewer!.userId as Id<"users">);
       const held = pin.cc_account_model_pin;

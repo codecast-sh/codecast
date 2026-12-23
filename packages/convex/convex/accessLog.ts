@@ -11,7 +11,7 @@ import { internalMutation, mutation, query } from "./functions";
 import type { Id } from "./_generated/dataModel";
 import { recordRowAccess, recordStaffRead } from "./lib/accessLog";
 import { checkConversationAccess } from "./privacy";
-import { personNamer } from "./lib/personNaming";
+import { beforeOrNamed, personNamer } from "./lib/personNaming";
 import { readableConversation } from "./conversations";
 import { resolveCallRef } from "./callReads";
 import { requireTeamAdmin } from "./lib/access";
@@ -124,7 +124,7 @@ export const listForTeam = query({
       const key = String(id);
       if (!names.has(key)) {
         const u = await ctx.db.get(id);
-        names.set(key, u ? { name: await namer.name(u), address: await namer.address(u) } : null);
+        names.set(key, u ? { name: await beforeOrNamed(namer, u, u.name || u.email || "Unknown"), address: await namer.address(u) } : null);
       }
       return names.get(key);
     };

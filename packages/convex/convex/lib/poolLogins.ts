@@ -14,7 +14,7 @@
 //     (their account's addresses, each profile that is not a pooled copy, their own shares, removed ones too) is theirs
 // The stored device rows keep the real values for the daemon.
 import type { Doc, Id } from "../_generated/dataModel";
-import { loginFor, namerFor } from "./personNaming";
+import { emailHidden, loginFor, namerFor } from "./personNaming";
 
 type Pooled = { name?: string; email?: string; pool_share_id?: string };
 type Ctx = { db: any };
@@ -353,14 +353,36 @@ export function namesPooledCopy(account: string | null | undefined, pin: { profi
   return pooled(account) || pooled(pin?.profile) || !!pin?.tried?.some((t) => pooled(t.profile));
 }
 
-/** What an owner's own read of a session says about the account it is pinned to: the profile name and the profiles the
- *  pin tried, as this viewer may read them. Nothing for anyone else's session, whose row never holds it. */
-export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown; cc_account?: string | null; cc_account_model_pin?: { profile?: string; tried?: Array<{ profile: string; at: number }> } | null }, viewerId: unknown): Promise<Record<string, unknown>> {
+/** The fields of a session that name the account it runs on. */
+export const SESSION_ACCOUNT_FIELDS = ["cc_account", "codex_account", "cc_account_model_pin"] as const;
+
+/** Who reads them: the session's person, and anyone else who may read the session while that person hides nothing. The
+ *  inbox row, the conversation reads and the sync log all ask this. */
+export function readsSessionAccount(viewerId: unknown, ownerId: unknown, ownerHides: boolean): boolean {
+  return viewerId != null && (String(viewerId) === String(ownerId) || !ownerHides);
+}
+
+/** What a read of a session says about the account it is pinned to, as this viewer may read it: the profile name and the
+ *  profiles the pin tried, a pooled copy of a login its sharer hides reading as its label. The owner's read already holds
+ *  the fields, so this only rewrites them; a teammate or co-owner (`access` owner or team) gets them added while the
+ *  session's person hides nothing, `owner` being their row when the caller has it. */
+export async function ownerPinOverlay(ctx: Ctx, conversation: { user_id: unknown; cc_account?: string | null; codex_account?: string | null; cc_account_model_pin?: { profile?: string; tried?: Array<{ profile: string; at: number }> } | null }, viewerId: unknown, access: string, owner?: { hide_email?: boolean | null } | null): Promise<Record<string, unknown>> {
+  if (viewerId == null) return {};
+  const own = String(viewerId) === String(conversation.user_id);
+  if (!own) {
+    if (access !== "owner" && access !== "team") return {};
+    const person = owner === undefined ? await ctx.db.get(conversation.user_id as Id<"users">) : owner;
+    if (!readsSessionAccount(viewerId, conversation.user_id, emailHidden(person as any))) return {};
+  }
   const pin = conversation.cc_account_model_pin;
-  if (viewerId == null || String(viewerId) !== String(conversation.user_id) || !namesPooledCopy(conversation.cc_account, pin)) return {};
-  const masks = await poolMasks(ctx, viewerId as Id<"users">);
-  if (!masks.active) return {};
-  return { ...(conversation.cc_account ? { cc_account: masks.account(conversation.cc_account) } : {}), ...(pin ? { cc_account_model_pin: masks.pin(pin) } : {}) };
+  const fields: Record<string, unknown> = {};
+  for (const k of SESSION_ACCOUNT_FIELDS) if ((conversation as any)[k] !== undefined) fields[k] = (conversation as any)[k];
+  const masks = namesPooledCopy(conversation.cc_account, pin) ? await poolMasks(ctx, viewerId as Id<"users">) : null;
+  if (masks?.active) {
+    if (conversation.cc_account) fields.cc_account = masks.account(conversation.cc_account);
+    if (pin) fields.cc_account_model_pin = masks.pin(pin);
+  } else if (own) return {};
+  return fields;
 }
 
 const forGetDoc = new WeakMap<object, Map<string, Promise<PoolMasks>>>();

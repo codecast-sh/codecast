@@ -1,4 +1,4 @@
-import { namerFor, personNamer } from "./lib/personNaming";
+import { beforeOrNamed, namerFor, personNamer } from "./lib/personNaming";
 import { v, type ObjectType, type Validator } from "convex/values";
 import { predictionPatch } from "./predictions";
 import { paginationOptsValidator } from "convex/server";
@@ -1471,7 +1471,7 @@ export const snippet = query({
     const namer = personNamer(ctx, auth.userId);
     for (const uid of userIds) {
       const u = await ctx.db.get(uid) as any;
-      if (u) userMap.set(uid.toString(), await namer.name(u));
+      if (u) userMap.set(uid.toString(), await beforeOrNamed(namer, u, u.name || u.email || "unknown"));
     }
 
     let sessionPlans: { title: string; doc_type: string }[] = [];
@@ -3005,13 +3005,13 @@ async function enrichTasks(ctx: any, userId: Id<"users">, result: any[], thread:
     if (ctx.db.normalizeId("org_roles", uid)) return;
     try {
       const u = await ctx.db.get(uid as Id<"users">);
-      if (u) userMap.set(uid, { name: await namer.name(u), image: u.image || u.github_avatar_url, github_username: u.github_username });
+      if (u) userMap.set(uid, { name: await beforeOrNamed(namer, u, u.name || u.email || "Unknown"), image: u.image || u.github_avatar_url, github_username: u.github_username });
     } catch {
       const lower = uid.toLowerCase();
       const u = await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", uid)).first()
         || await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", lower)).first();
       if (u) {
-        userMap.set(uid, { name: await namer.name(u), image: u.image || u.github_avatar_url, github_username: u.github_username });
+        userMap.set(uid, { name: await beforeOrNamed(namer, u, u.name || u.email || "Unknown"), image: u.image || u.github_avatar_url, github_username: u.github_username });
       }
     }
   }));
@@ -3431,7 +3431,7 @@ export const webTaskOrigins = query({
       const key = uid.toString();
       if (nameCache.has(key)) return nameCache.get(key);
       let name: string | undefined;
-      try { const u = await ctx.db.get(uid as Id<"users">); name = u ? await namerFor(ctx, userId).name(u) : undefined; } catch {}
+      try { const u = await ctx.db.get(uid as Id<"users">); name = u ? await beforeOrNamed(namerFor(ctx, userId), u, u.name || u.email || undefined) : undefined; } catch {}
       nameCache.set(key, name);
       return name;
     };
@@ -3488,7 +3488,7 @@ export async function performWebActiveSessions(ctx: { db: any }, userId: Id<"use
       const cached = nameCache.get(key);
       if (cached) return cached;
       const p: Promise<string | undefined> = ctx.db.get(uid as Id<"users">)
-        .then(async (u: any) => (u ? await namerFor(ctx, userId).name(u) : undefined))
+        .then(async (u: any) => (u ? await beforeOrNamed(namerFor(ctx, userId), u, u.name || u.email || undefined) : undefined))
         .catch(() => undefined);
       nameCache.set(key, p);
       return p;
