@@ -161,8 +161,6 @@ export const forConversation = query({
   handler: async (ctx, args) => {
     const user = await getAuthUserId(ctx);
     if (!user) return [];
-    const commands = await recentConversationCommands(ctx, user, args.conversation_id);
-    const masks = await commandMasksFor(ctx, user)(commands);
-    return commands.map((c) => sessionCommandRow(c, masks));
+    return (await recentConversationCommands(ctx, user, args.conversation_id)).map((c) => sessionCommandRow(c));
   },
 });

@@ -116,4 +116,21 @@ describe("cast accounts", () => {
     expect(hiddenOne).not.toMatch(LEAK);
     expect(castWith(withTokens("pool-zed"), "use", "pool-zed").out).toContain("switched to pool-zed (zed@example.dev)");
   });
+  test("use --continue prints the server's refusal with the copy's name and login as its label", async () => {
+    const server = Bun.serve({ port: 0, fetch: () => Response.json({ error: "Not switched: pool-mia.cole (mia.cole@example.dev) is spent" }, { status: 400 }) });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "pool-display-"));
+    try {
+      fs.mkdirSync(path.join(home, ".codecast"));
+      fs.writeFileSync(path.join(home, ".codecast", "cc-accounts.json"), JSON.stringify({ profiles: Object.fromEntries(Object.entries(store).map(([k, v]: any) => [k, (({ name: _n, ...rest }) => rest)(v)])) }));
+      fs.writeFileSync(path.join(home, ".codecast", "config.json"), JSON.stringify({ auth_token: "t", convex_url: `http://127.0.0.1:${server.port}` }));
+      const run = Bun.spawn([process.execPath, path.join(import.meta.dir, "index.ts"), "accounts", "use", "pool-mia-xyz123", "--continue"], { env: { PATH: process.env.PATH ?? "", HOME: home, CODECAST_DIR: path.join(home, ".codecast") }, stdout: "pipe", stderr: "pipe" });
+      const out = `${await new Response(run.stdout).text()}${await new Response(run.stderr).text()}`;
+      await run.exited;
+      expect(out).toContain("Not switched: pool-mia-xyz123 (pool-mia-xyz123) is spent");
+      expect(out).not.toMatch(LEAK);
+    } finally {
+      server.stop(true);
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
