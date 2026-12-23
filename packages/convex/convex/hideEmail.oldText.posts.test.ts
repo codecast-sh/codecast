@@ -144,12 +144,12 @@ test("a comment posted from a session somebody else runs is told by its text, fo
   const w = await world(true);
   await w.t.run(async (ctx: any) => {
     await ctx.db.patch(w.session, { user_id: w.ada });
-    await ctx.db.insert("users", { name: "Codecast Fan", email: "codecast@elsewhere.dev", hide_email: true });
-    await ctx.db.insert("task_comments", { task_id: w.task, author: "codecast", conversation_id: w.session, text: "Blocked", comment_type: "note", created_at: Date.now() });
-    await ctx.db.insert("task_comments", { task_id: w.task, author: "codecast", text: "Unblocked", comment_type: "note", created_at: Date.now() + 1 });
+    await ctx.db.insert("users", { name: "Someone", email: "release-flow@elsewhere.dev", hide_email: true });
+    await ctx.db.insert("task_comments", { task_id: w.task, author: "release-flow", conversation_id: w.session, text: "Blocked", comment_type: "note", created_at: Date.now() });
+    await ctx.db.insert("task_comments", { task_id: w.task, author: "release-flow", text: "Unblocked", comment_type: "note", created_at: Date.now() + 1 });
   });
   const page: any = await w.max$.query(api.tasks.webGet, { short_id: "ct-1" });
-  expect(authorsOf(page.comments)).toEqual(["Mia", "Mia", "codecast", "codecast"]);
+  expect(authorsOf(page.comments)).toEqual(["Mia", "Mia", "release-flow", "release-flow"]);
 });
 
 test("the copy an outside tracker's stamp keeps of the author reads the same", async () => {
@@ -160,9 +160,9 @@ test("the copy an outside tracker's stamp keeps of the author reads the same", a
 });
 
 describe("the lines of a plan, told by their text alone", () => {
-  const lines = async (w: Awaited<ReturnType<typeof world>>, authors: string[]) => {
+  const lines = async (w: Awaited<ReturnType<typeof world>>, authors: string[], session_id?: string) => {
     const plan = await w.t.run((ctx: any) => ctx.db.insert("plans", { team_id: w.team, workspace: `team:${w.team}`, user_id: w.ada, short_id: "pl-9", title: "Pl", status: "active", source: "human", task_ids: [], created_at: 1, updated_at: 1,
-      entries: authors.map((author, i) => ({ type: "note", timestamp: 10 + i, content: `l${i}`, author })) }));
+      entries: authors.map((author, i) => ({ type: "note", timestamp: 10 + i, content: `l${i}`, author, ...(session_id ? { session_id } : {}) })) }));
     return { plan, read: async () => authorsOf((await w.max$.query(api.plans.webGet, { short_id: "pl-9" }) as any).entries) };
   };
 
@@ -201,4 +201,52 @@ describe("the lines of a plan, told by their text alone", () => {
     });
     expect(await (await lines(w, ["mia.cole", "max.viewer", MIA])).read()).toEqual(["mia.cole", "max.viewer", "Mia"]);
   });
+
+  test("an address written in capitals or with a full-width @ is still hers", async () => {
+    const w = await world(true);
+    await w.t.run((ctx: any) => ctx.db.insert("users", { name: "Fay", email: "fay.former@example.dev", hide_email: true }));
+    expect(await (await lines(w, ["Fay.Former@Example.dev", "fay.former＠example.dev", "FAY.FORMER", "Mia.Cole@example.dev"])).read()).toEqual(["Teammate", "Teammate", "Teammate", "Mia"]);
+  });
+
+  test("a role's or a run's line keeps its word when somebody who hides has it before the @", async () => {
+    const w = await world(true);
+    const { standing, primary } = await w.t.run(async (ctx: any) => {
+      const quinn = await ctx.db.insert("users", { name: "Quinn", email: "reviewer@example.dev", hide_email: true });
+      await ctx.db.insert("team_memberships", { user_id: quinn, team_id: w.team, role: "member", joined_at: 1, visibility: "full" });
+      const role = await ctx.db.insert("org_roles", { team_id: w.team, name: "reviewer", handle: "reviewer", status: "active", created_by: w.ada, created_at: 1, updated_at: 1 } as any);
+      const base = { user_id: w.max, agent_type: "claude_code", started_at: 1, updated_at: 1, message_count: 1, is_private: true, status: "active" };
+      await ctx.db.insert("conversations", { ...base, session_id: "s-role", standing_role_id: role });
+      return { standing: "s-role", primary: String(await ctx.db.insert("conversations", { ...base, session_id: "s-run", is_workflow_primary: true })) };
+    });
+    expect(await (await lines(w, ["reviewer"], standing)).read()).toEqual(["reviewer"]);
+    await w.t.run(async (ctx: any) => { for (const p of await ctx.db.query("plans").collect()) await ctx.db.delete(p._id); });
+    expect(await (await lines(w, ["reviewer"], primary)).read()).toEqual(["reviewer"]);
+    await w.t.run(async (ctx: any) => { for (const p of await ctx.db.query("plans").collect()) await ctx.db.delete(p._id); });
+    const mixed = await lines(w, ["reviewer", "reviewer"], standing);
+    await w.t.run(async (ctx: any) => { const p = await ctx.db.get(mixed.plan); await ctx.db.patch(p._id, { entries: p.entries.map((e: any, i: number) => (i ? { ...e, session_id: undefined } : e)) }); });
+    expect(await mixed.read()).toEqual(["reviewer", "Quinn"]);
+  });
+
+  test("a name a member goes by is left when only a stranger who hides has it before the @", async () => {
+    const w = await world(true);
+    await w.t.run(async (ctx: any) => {
+      await ctx.db.patch(w.max, { name: "alex", github_username: "alexk" });
+      await ctx.db.insert("users", { name: "Someone", email: "alex@elsewhere.dev", hide_email: true });
+    });
+    expect(await (await lines(w, ["alex"])).read()).toEqual(["alex"]);
+  });
+});
+
+test("codecast's own words are never looked up, whoever has such an address", async () => {
+  const w = await world(true);
+  await w.t.run(async (ctx: any) => {
+    const lina = await ctx.db.insert("users", { name: "Lina", email: "line@example.dev", hide_email: true });
+    await ctx.db.insert("team_memberships", { user_id: lina, team_id: w.team, role: "member", joined_at: 1, visibility: "full" });
+    for (const c of await ctx.db.query("task_comments").collect()) await ctx.db.delete(c._id);
+    await ctx.db.insert("task_comments", { task_id: w.task, author: "line", conversation_id: w.session, text: "n", comment_type: "note", created_at: 10 });
+  });
+  const read = async () => authorsOf((await w.max$.query(api.tasks.webGet, { short_id: "ct-1" }) as any).comments);
+  expect(await read()).toEqual(["line"]);
+  await w.t.run((ctx: any) => ctx.db.delete(w.session));
+  expect(await read()).toEqual(["line"]);
 });

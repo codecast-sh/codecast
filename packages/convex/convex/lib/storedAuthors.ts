@@ -20,17 +20,25 @@ const once = <T = any>(ctx: Ctx, key: string, read: () => Promise<T>): Promise<T
 
 const userOf = (ctx: Ctx, id: unknown): Promise<any> => once(ctx, `user:${String(id)}`, () => ctx.db.get(id));
 
+const conversationOf = (ctx: Ctx, id: unknown): Promise<any> => once(ctx, `conversation:${String(id)}`, () => ctx.db.get(id));
+/** The session a plan's line names: the agent's session id, or for a run the conversation's own id. */
+const sessionNamed = (ctx: Ctx, ref: string): Promise<any> => once(ctx, `session:${ref}`, async () => {
+  const session = await ctx.db.query("conversations").withIndex("by_session_id", (q: any) => q.eq("session_id", ref)).first();
+  const id = session ? null : ctx.db.normalizeId("conversations", ref);
+  return session ?? (id ? await conversationOf(ctx, id) : null);
+});
+
 /** Whose words a row may be, by account: the author it carries, else the account an update was posted from, else the people of the
  *  session it was posted from (a post from a session carries no author: whoever runs it, and whoever wrote it before a hand over). */
 async function writersOf(ctx: Ctx, row: Record<string, any>): Promise<any[]> {
   const own = row.author_user_id ?? row.user_id;
   if (own) return [await userOf(ctx, own)];
   if (!row.conversation_id) return [];
-  const conversation: any = await once(ctx, `conversation:${String(row.conversation_id)}`, () => ctx.db.get(row.conversation_id));
+  const conversation = await conversationOf(ctx, row.conversation_id);
   return Promise.all([...new Set([conversation?.user_id, conversation?.author_user_id].filter(Boolean))].map((id) => userOf(ctx, id)));
 }
 
-/** How many accounts are read for one part before the @ (`info@`, `john@`). */
+/** How many accounts are read for one part before the @ (`info@`, `john@`). A part more accounts than this share points at nobody. */
 const HOLDERS_READ = 100;
 
 /** The accounts whose primary address a stored author is, or is the part before the @ of, wherever they are now: found by the index
@@ -53,23 +61,45 @@ const belongs = async (ctx: Ctx, place: Place, person: any): Promise<boolean> =>
   String(person._id) === String(place?.user_id) || (!!place?.team_id && !!(await once(ctx, `member:${String(place.team_id)}:${String(person._id)}`, () =>
     ctx.db.query("team_memberships").withIndex("by_user_team", (q: any) => q.eq("user_id", person._id).eq("team_id", place.team_id)).first())));
 
+/** What codecast signs its own notes with: never a person's words, whoever has such an address. */
+const OWN_WORDS = new Set(["line", "codecast", "ground", "retitle"]);
+
+/** The people and the role bots of a place who hide nothing, by the name they go by. Read only once a stored name was found to be
+ *  the part before the @ of somebody elsewhere who hides it. */
+const goesBy = async (ctx: Ctx, place: Place, name: string): Promise<boolean> => {
+  if (!place?.team_id) return false;
+  const team: any[] = await once(ctx, `team:${String(place.team_id)}`, async () => {
+    const members = await ctx.db.query("team_memberships").withIndex("by_team_id", (q: any) => q.eq("team_id", place.team_id)).collect();
+    return (await Promise.all(members.map((m: any) => userOf(ctx, m.user_id)))).filter(Boolean);
+  });
+  return team.some((u) => !emailHidden(u) && foldedText(u.name ?? "").trim() === foldedText(name).trim());
+};
+
+/** Where an author's words stand: the place, and the session they were posted from when one is known. */
+type Where = { place: () => Promise<Place>; session: () => Promise<any>; outsiders?: boolean };
+
 /**
  * What an author reads as when only the stored text tells who it was: the name of a member of the place who hides the address it
  * spells, else the neutral word when an account that is not there (a former member's) hides it, else null (left as written).
- * A part before the @ that is also the login, or the part before the @, of a member who hides nothing tells nobody apart, and is
- * left. `outsiders` false looks at the members alone.
+ * A part before the @ is a word somebody else can have too, so it is left when it is codecast's own, when a role or a run said it,
+ * when it is the login or the part before the @ of a member who hides nothing, and, for an account that is not there, when it is
+ * the name a member goes by. `outsiders` false looks at the members alone. Nothing past the first lookup is read when nobody hides.
  */
-async function hiddenHolderName(ctx: Ctx, namer: Namer, author: string, placeOf: () => Promise<Place>, outsiders = true): Promise<string | null> {
+async function hiddenHolderName(ctx: Ctx, namer: Namer, author: string, where: Where): Promise<string | null> {
+  const whole = author.includes("@");
+  if (!whole && OWN_WORDS.has(author)) return null;
   const holders = await holdersOf(ctx, author);
   const hiders = holders.filter(emailHidden);
   if (!hiders.length) return null;
-  const place = await placeOf();
-  if (!author.includes("@")) {
+  const place = await where.place();
+  if (!whole) {
+    const session = await where.session();
+    if (session?.standing_role_id || session?.is_workflow_primary) return null;
     const sameLogin: any[] = await once(ctx, `login:${author}`, () => ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", author.trim())).take(HOLDERS_READ));
     for (const u of [...holders, ...sameLogin]) if (!emailHidden(u) && (await belongs(ctx, place, u))) return null;
   }
   for (const u of hiders) if (await belongs(ctx, place, u)) return namer.name(u);
-  return outsiders ? NEUTRAL_TEAMMATE : null;
+  return where.outsiders === false || (!whole && (await goesBy(ctx, place, author))) ? null : NEUTRAL_TEAMMATE;
 }
 
 /**
@@ -94,7 +124,11 @@ export async function namedFromAccounts<T extends Record<string, any>>(ctx: Ctx,
     const own = r.author_user_id ?? r.user_id;
     if (!r.author.includes("@") && (own ? writers.length > 0 : !r.conversation_id)) return null;
     const placeId = r.task_id ?? r.project_id;
-    return hiddenHolderName(ctx, namer, r.author, () => once(ctx, `place:${String(placeId)}`, async () => (placeId ? ctx.db.get(placeId) : null)), r.author.includes("@") || writers.length === 0);
+    return hiddenHolderName(ctx, namer, r.author, {
+      place: () => once(ctx, `place:${String(placeId)}`, async () => (placeId ? ctx.db.get(placeId) : null)),
+      session: async () => (r.conversation_id ? conversationOf(ctx, r.conversation_id) : null),
+      outsiders: r.author.includes("@") || writers.length === 0,
+    });
   };
   return Promise.all(rows.map(async (r) => {
     const name = await nameOf(r);
@@ -104,14 +138,19 @@ export async function namedFromAccounts<T extends Record<string, any>>(ctx: Ctx,
 
 /**
  * A plan's log lines with their stored author named for this reader (`readerId` null for a reader nobody has proved). A line
- * carries no user id, only the name its writer had, so the text alone tells (`hiddenHolderName`).
+ * carries no user id, only the name its writer had and the session it came from, so the text tells (`hiddenHolderName`).
  */
 export async function namedPlanLines<T extends Record<string, any>>(ctx: Ctx, readerId: unknown, plan: Place, lines: T[]): Promise<T[]> {
   const namer = namerFor(ctx, readerId);
   const names = new Map<string, Promise<string | null>>();
-  const nameOf = (author: string) => names.get(author) ?? names.set(author, hiddenHolderName(ctx, namer, author, async () => plan)).get(author)!;
+  const nameOf = (author: string, sessionId?: string) => {
+    const key = `${sessionId ?? ""} ${author}`;
+    let name = names.get(key);
+    if (!name) names.set(key, (name = hiddenHolderName(ctx, namer, author, { place: async () => plan, session: async () => (sessionId ? sessionNamed(ctx, sessionId) : null) })));
+    return name;
+  };
   return Promise.all(lines.map(async (l) => {
-    const name = couldSpellAddress(l.author) ? await nameOf(l.author) : null;
+    const name = couldSpellAddress(l.author) ? await nameOf(l.author, l.session_id) : null;
     return name === null ? l : { ...l, author: name };
   }));
 }
