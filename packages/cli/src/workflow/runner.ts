@@ -11,16 +11,18 @@ import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
 import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { ParkedClock, taskWaiting } from "./parkedClock.js";
-import { asleepOnItsWait, DEAD_HAND_WAKE, DEAD_WAIT_WAKE, DeadWait, handFinished, handIsDown, newestSendSince, readsFinished, REVIVE_GRACE_MS, revivedInTime } from "./asleepHand.js";
+import { asleepOnItsWait, DEAD_HAND_WAKE, DEAD_WAIT_WAKE, DeadWait, handFinished, handIsDown, readsFinished, REVIVE_GRACE_MS, revivedInTime } from "./asleepHand.js";
 import { isStopped, keepsStops, notShownGone, stopAndProve, stoppedBySomebody } from "./handStop.js";
 import { fileMachineStop } from "./machineOwner.js";
+import { cliCall } from "./cliCall.js";
+import { briefDeliveredAt, CLOCK_SKEW_MS, handAnswers, handedOff, handKeys, HANDOFF_ASK_GRACE_MS, killHand, knownHandRow, presenterBack, readHandRow, retirePresenter } from "./handRow.js";
 import { HandWatch, UnjudgedHand, handTimeouts, steadyTail } from "./handWatch.js";
 import { diskFullFailReason, requeueAfterDiskFull } from "../diskFull.js";
 import { countingSemaphore } from "../semaphore.js";
 import { resolveNextNode } from "./resolveNextNode";
 import { WorkflowGraph, WorkflowNode, WorkflowRunState, NodeOutcome } from "./types";
 import { evalCondition } from "./condition";
-import { holdForVerdict, leftVerdict, type VerdictAsk } from "./verdictAsk";
+import { holdForVerdict, type VerdictAsk } from "./verdictAsk";
 import { sessionEndWords } from "@codecast/shared/contracts/sessionEnd";
 import { factsFor, holdsItsFacts, pinDirectCommands, runGraph, StartFactsError } from "./startFacts";
 import { keepEnds } from "./keepEnds";
@@ -44,9 +46,7 @@ import * as path from "path";
 import { promptUser, waitForEnter } from "./localGate";
 import { noteSinceAnswer, reaskSince, withoutReask } from "./reaskSince";
 import { c } from "../colors.js";
-import { cliFetch } from "../cliHttp.js";
 import { couldNotStart, spawnPastShed, takeUnstarted, unstartedGraph, unstartedReason } from "./stationStart.js";
-import { serverErrorLine } from "../serverError.js";
 import { claudeProjectDirName } from "../projectPathResolver.js";
 import { RUN_CONVERSATION_ENV } from "../sessionIdentity.js";
 import { behindWords, frozenChangeContext, heldWords, readFrozenChange } from "./flowChangeFile.js";
@@ -351,27 +351,6 @@ export async function waitForStationPlace(node: WorkflowNode, cap: number, optio
     }
     await new Promise((res) => setTimeout(res, options.stationPollMs ?? 30_000));
   }
-}
-
-// One POST to a /cli route with the run's token; null on any failure so the runner degrades instead of throwing
-// mid-graph, and `failed` hears why in the server's own sentence. Through cliFetch, so a write that lost a race on every
-// server retry (nothing applied) is sent again with backoff, whatever the route: at fifty runs a station's spawn lost
-// to other stations' writes and failed its node on the first 500 (2026-10-23).
-async function cliCall(options: RunOptions, route: string, body: Record<string, any>, failed?: (why: string) => void): Promise<any | null> {
-  if (!options.convexSiteUrl || !options.apiToken) return null;
-  try {
-    const resp = await cliFetch(`${options.convexSiteUrl}${route}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_token: options.apiToken, ...body }),
-    });
-    const data = await resp.json().catch(() => null) as any;
-    if (resp.ok && !data?.error) return data;
-    failed?.(serverErrorLine(String(data?.error ?? data?.code ?? `HTTP ${resp.status}`)));
-  } catch (err) {
-    failed?.(err instanceof Error ? err.message : String(err));
-  }
-  return null;
 }
 
 // How long a settled hand with an empty session may still be waiting on its
@@ -773,23 +752,7 @@ async function waitOnStation(
     return "failure";
   };
   const since = options.resumed?.since ?? 0;
-  const answersByHandoff = routesOnHandoff(node, graph, options);
-  const enteredAt = Date.now();
-  const verdictSince = () => (Number(context[`${node.id}.hand_at`]) || enteredAt) - CLOCK_SKEW_MS;
-  // A hand's answer that stands on the run's task, where its own row cannot show it: its handoff, or its verdict. One
-  // that then died or was stopped has answered all the same. Null when it could not be read.
-  const answeredOnTask = async (id: string): Promise<boolean | null> => {
-    if (answersByHandoff && await handedOff(options)) return true;
-    return !!node.reviewer && await leftVerdict((route, body) => cliCall(options, route, body), options.taskId, verdictSince(), id);
-  };
-  // The same, or the outcome it pinned. `after` is the pin a presenter left last visit, which is no answer to this one.
-  const leftOutcome = async (id: string, after?: number | null): Promise<boolean | null> => {
-    const pin = await cliCall(options, "/cli/sessions/state/get", { session: id });
-    if (!pin) return null;
-    const fresh = after === undefined || (typeof pin.at === "number" && (after === null || pin.at > after));
-    if (fresh && (pin.status === "blocked" || (pin.status === "done" && !answersByHandoff))) return true;
-    return answeredOnTask(id);
-  };
+  const { answersByHandoff, verdictSince, answeredOnTask, leftOutcome } = handAnswers(node, graph, context, options);
   const readLeft = () => readHandRow(left!, options);
   let leftRow = left ? await knownHandRow(left, options) : undefined;
   if (leftRow === null) {
@@ -1309,23 +1272,6 @@ async function waitOnStation(
 // The most of a fanin's findings one brief carries: each failed branch's words are already an excerpt.
 const FANIN_STOP_CHARS = 12_000;
 
-/**
- * When a writer's brief reached its session (flows.md FL4): the newest send from the run's session to it since the
- * brief went out, once delivered. "pending" while it waits in the queue (typed in counts as waiting too: a busy
- * agent holds it until its turn ends); null when nothing can say (no run session, a backend without the route, no
- * such send listed, a send that failed or whose landing is unconfirmed).
- */
-async function briefDeliveredAt(options: RunOptions, subject: Subject & { sentAt: number }): Promise<number | "pending" | null> {
-  if (!options.runSession) return null;
-  const read = await cliCall(options, "/cli/messages/status", { to: subject.conversationId, from: options.runSession });
-  if (!Array.isArray(read?.sends)) return null;
-  const send = newestSendSince(read.sends, subject.sentAt); // the newest send is the brief
-  if (!send) return null;
-  if (send.status === "delivered" && typeof send.delivered_at === "number") return send.delivered_at;
-  return send.status === "pending" || send.status === "injected" ? "pending" : null;
-}
-
-const CLOCK_SKEW_MS = 2_000; // how far the server's clock may lag this machine's when a pin's time is read against one taken here
 
 // Agent statuses of a hand inside a turn: whatever its row's work_state says, it is at work (a subject has not
 // answered yet, and no hand is quiet).
@@ -1333,73 +1279,6 @@ const AGENT_AT_WORK = new Set(["working", "thinking", "compacting"]);
 // A hand whose background work still runs reads waiting between its turns: not at work for a subject's answer, but
 // no quiet hand either.
 const HAND_AT_WORK = new Set([...AGENT_AT_WORK, "waiting"]);
-
-// How long a hand asked for its missing handoff has to start answering before
-// a finished reading counts again: the message lands at its next turn.
-const HANDOFF_ASK_GRACE_MS = 3 * 60_000;
-
-/** Whether a station's every edge routes on the handoff, so that the task answers for it. */
-function routesOnHandoff(node: WorkflowNode, graph: WorkflowGraph, options: RunOptions): boolean {
-  const outgoing = graph.edges.filter((e) => e.from === node.id);
-  return !!options.taskId && outgoing.length > 0 && outgoing.every((e) => /\bhandoff\b/.test(e.condition ?? ""));
-}
-
-/** Whether the run's task stands handed off: in review, with how the hand ended. */
-async function handedOff(options: RunOptions): Promise<boolean> {
-  const task = await cliCall(options, "/cli/work/get", { short_id: options.taskId });
-  return String(task?.status || "") === "in_review" && !!task?.execution_status;
-}
-
-/** Stop a session of the run's own, on the record as the run's doing where the server keeps one (handStop.ts). */
-const killHand = (session: string, options: RunOptions, kept: boolean): Promise<any> => cliCall(options, "/cli/sessions/kill", { session, ...(kept ? { run_id: options.runId ?? "unregistered" } : {}) });
-
-/** The inbox row of one of the run's sessions, named by its id or short id: undefined when the read does not list it,
- *  null when the read failed, which says nothing about the session. */
-async function readHandRow(ref: string, options: RunOptions): Promise<any> {
-  const read = await cliCall(options, "/cli/inbox", { session_ids: [ref], show_all: true, include_killed: true, limit: 5 });
-  if (!read) return null;
-  return (read.sessions || []).find((r: any) => r.id === ref) ?? (read.sessions || []).find((r: any) => ref.length === 7 && String(r.id).startsWith(ref));
-}
-
-/** The same, read again while the server does not answer: null only when it did not for the whole grace. */
-async function knownHandRow(ref: string, options: RunOptions): Promise<any> {
-  const until = Date.now() + (options.reviveGraceMs ?? REVIVE_GRACE_MS);
-  for (;;) {
-    const row = await readHandRow(ref, options);
-    if (row !== null || Date.now() >= until) return row;
-    await new Promise((r) => setTimeout(r, options.pollIntervalMs ?? 10_000));
-  }
-}
-
-/** How long a presenter sent back its brief has to come back for it before a fresh hand presents instead. */
-const PRESENTER_GRACE_MS = 10 * 60_000;
-
-/** Whether a presenter sent back its brief comes back for it within the grace: it reads live, or it has pinned since
- *  `since`. A killed one never does. */
-async function presenterBack(conversationId: string, since: number | null, options: RunOptions): Promise<boolean> {
-  const until = Date.now() + (options.presenterGraceMs ?? PRESENTER_GRACE_MS);
-  const pollInterval = options.pollIntervalMs ?? 10_000;
-  for (;;) {
-    const row = await readHandRow(conversationId, options);
-    if (isStopped(row)) return false;
-    if (row?.is_live) return true;
-    const pinned = await cliCall(options, "/cli/sessions/state/get", { session: conversationId });
-    if (typeof pinned?.at === "number" && (since === null || pinned.at > since)) return true;
-    if (Date.now() >= until) return false;
-    await new Promise((r) => setTimeout(r, pollInterval));
-  }
-}
-
-/** A presenter that cannot come back has been stopped (notGone), and the cards it left waiting are taken back, so
- *  the fresh hand's card is the only one its gate can adopt. */
-async function retirePresenter(conversationId: string, shortId: string, options: RunOptions): Promise<void> {
-  console.log(`${c.yellow}  ${shortId} did not come back for its brief; a fresh hand presents${c.reset}`);
-  const row = await readHandRow(conversationId, options);
-  const listed = row?.session_id ? await cliCall(options, "/cli/decide", { action: "ls", session_id: row.session_id }) : null;
-  for (const d of listed?.decisions ?? []) {
-    if (d.status === "pending") await cliCall(options, "/cli/decide", { action: "cancel", decision_id: d.short_id ?? d.id });
-  }
-}
 
 /** Start a station's hand through /cli/spawn, the way `cast spawn --unattended` starts one. */
 async function spawnHand(
@@ -1471,9 +1350,6 @@ function stationPreview(node: WorkflowNode, context: Record<string, string>): st
   const pinned = node.output === "json" ? context[`${node.id}.json`] : undefined;
   return pinned ? resultPreview(pinned) : agentResultPreview(said);
 }
-
-/** What a run keeps of a station's hand, so that one resumed waits on it again and reads its work since it started. */
-const handKeys = (id: string): string[] => [`${id}.session_id`, `${id}.conversation_id`, `${id}.hand_at`];
 
 /** The fanin node a fanout's branches converge on, or null. */
 function findFanin(node: WorkflowNode, graph: WorkflowGraph): WorkflowNode | null {
