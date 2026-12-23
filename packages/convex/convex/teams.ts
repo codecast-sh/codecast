@@ -29,6 +29,7 @@ import { DEFAULT_TEAM_FEATURES, teamFeatureEnabled } from "@codecast/shared/cont
 import { readLocalViewRevision } from "./localFirstCommands";
 import { bumpWindow } from "./ipRateLimit";
 import { emailProven, workDomain } from "./lib/workDomain";
+import { publicPersonName } from "./lib/personLabel";
 import { emailFor, emailHidden, personNameFor, rosterViewer } from "./lib/personNaming";
 import { TEAM_RECORDINGS_PURGE_GRACE_MS } from "./lib/r2";
 import { checkSeat, scheduleSeatSync, type SeatLimit } from "./lib/teamSeats";
@@ -1033,7 +1034,7 @@ export const sendInviteEmail = mutation({
     const inviter = await ctx.db.get(authUserId);
     await ctx.scheduler.runAfter(0, internal.emails.send.sendTeamInvite, {
       to: email,
-      inviter_name: personNameFor(inviter, null), // the invitee is an outsider: the inviter's name, never his own address
+      inviter_name: publicPersonName(inviter) ?? "A teammate", // the invitee is an outsider: a chosen name or a GitHub login, never any part of an address
       inviter_email: emailHidden(inviter) ? undefined : emailFor(inviter, { userId: authUserId }) ?? undefined, // the outsider's own invite: read as the inviter themselves (who chose to invite), left out when they hide it
       team_name: team.name,
       invite_url: `https://codecast.sh/join/${team.invite_code}`,

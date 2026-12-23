@@ -2,7 +2,7 @@ import type { Id } from "./_generated/dataModel";
 import { cleanFrameLabel, formatUserMessage, neutralizeFrameTags, restoreFrameTags } from "@codecast/shared/contracts";
 import { formatJointMessage, parseJointMessage } from "@codecast/shared/contracts/jointMessage";
 import type { AccessLevel } from "./privacy";
-import { personNamer, personNameFor, publicPersonName, type Namer } from "./lib/personNaming";
+import { NEUTRAL_TEAMMATE, personNamer, type Namer } from "./lib/personNaming";
 
 /**
  * A direct send may carry a joint turn ("send together"): the sender's words
@@ -19,7 +19,7 @@ export async function jointTurnBody(ctx: { db: any }, conversationId: Id<"conver
   const fresh = await freshComposerDrafts(ctx, conversationId);
   const own = ownSignatures(sender);
   if (!parts.every((part) => partVouched(fresh, own, part))) return null;
-  return resignedBody(parts, body, own, personNameFor(sender, null));
+  return resignedBody(parts, body, own, publicPersonName(sender) ?? NEUTRAL_TEAMMATE);
 }
 
 /** What a composer signs a person's own part with. A tab that is already open signs a person with no name by the part
@@ -27,7 +27,7 @@ export async function jointTurnBody(ctx: { db: any }, conversationId: Id<"conver
 function ownSignatures(user: Named): Set<string> {
   const out = new Set<string>();
   if (!user) return out;
-  for (const s of [personNameFor(user, null), user.name?.trim(), user.github_username, user.email?.split("@")[0]]) if (s) out.add(s);
+  for (const s of [publicPersonName(user), user.name?.trim(), user.github_username, user.email?.split("@")[0]]) if (s) out.add(s);
   return out;
 }
 
@@ -70,7 +70,7 @@ export async function composerSendContent(ctx: { db: any }, conversationId: Id<"
   if (neutralizeFrameTags(content) === content) return content;
   const sender: any = await ctx.db.get(senderUserId);
   const own = ownSignatures(sender);
-  const label = sender ? personNameFor(sender, null) : undefined;
+  const label = sender ? publicPersonName(sender) ?? NEUTRAL_TEAMMATE : undefined;
   const fresh = await freshComposerDrafts(ctx, conversationId);
   let out = "";
   let at = 0;
@@ -85,7 +85,14 @@ export async function composerSendContent(ctx: { db: any }, conversationId: Id<"
 
 type Named = { name?: string | null; email?: string | null; github_username?: string | null } | null | undefined;
 
-export { publicPersonName };
+/** A person as somebody outside the team sees them, or null when they have
+ *  shown no name: a name they chose, then their GitHub username. Never any
+ *  part of the address. Same rule as personLabel.publicPersonLabel
+ *  (publicViews.noEmail.test.ts keeps the two equal). */
+export function publicPersonName(user: Named): string | null {
+  const name = user?.name?.trim();
+  return (name && !ADDRESS.test(name) ? name : null) || user?.github_username || null;
+}
 
 // A name written down as free text (a log entry's author, a transcript wrapper's
 // sender) was the writer's team name at the time, which falls back to the full

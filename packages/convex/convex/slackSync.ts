@@ -41,7 +41,8 @@ import {
   wakeMentionedParties,
 } from "./chat";
 import { externalAuthorValidator } from "./lib/externalAuthor";
-import { emailHidden, hiddenAmong, personNameFor, personNamer } from "./lib/personNaming";
+import { emailHidden, hiddenAmong, personNamer } from "./lib/personNaming";
+import { publicPersonName } from "./lib/personLabel";
 import { chatAttachmentValidator, type ChatAttachment } from "./lib/chatAttachment";
 import { mirrorFiles, recoverLinkedFiles, slackFileLinkLines } from "./lib/slackFiles";
 import { slackApi } from "./lib/slackApi";
@@ -2974,7 +2975,7 @@ export const pushContext = internalQuery({
       if (person) handleToSlack[written] = person.slack_user_id;
     }
     let via: string | null = null;
-    let name = author ? personNameFor(author, null) : "Someone"; // sent to Slack: no address, ever
+    let name = publicPersonName(author) ?? "Someone"; // sent to Slack: a chosen name or a GitHub login, never any part of an address
     if (message.origin === "agent" && message.origin_session_title) {
       via = name;
       name = message.origin_session_title;
