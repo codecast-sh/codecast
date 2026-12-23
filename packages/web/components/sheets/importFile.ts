@@ -113,8 +113,10 @@ export function unescapeWhole(raw: string, room: TextRoom): string {
 }
 /** The longest a sheet's name is kept in the preview, in characters (Excel's own is 31). */
 const NAME_MAX = 255;
-/** The longest formula Excel writes. A longer one is ours or damage: it is kept whole (a cut formula is another formula) and spends from the workbook's text, as does each copy of a shared one. */
+/** The longest formula Excel writes. A longer one is ours or damage: it is kept whole (a cut formula is another formula) and spends from the workbook's text. */
 const FORMULA_MAX = 8_192;
+/** The longest copy of a shared formula that is kept without spending: a large sheet of ordinary formulas has a million of them, and is no reason to refuse it. */
+const SHARED_COPY_FREE = 512;
 const formulaText = (raw: string, room: TextRoom) => (raw.length > FORMULA_MAX ? unescapeWhole(raw, room) : unescape(raw));
 const ATTR_RE = new Map<string, RegExp>();
 /** An attribute's value in a tag's text (which starts with a space). The expressions are kept: a sheet reads this once per cell. */
@@ -659,8 +661,8 @@ async function readWorkbook(bytes: Uint8Array, room: TextRoom): Promise<Imported
           // The first copy reads the formula, and every later one moves it: 49,000 copies of a long formula are not 49,000 readings of it.
           first.shift ??= shiftFormulaBy(`=${first.text}`);
           formula = first.shift(col - first.col, row - first.row).slice(1);
-          // A copy is text the file never wrote, so every one is spent from the workbook's text, whatever its length: 49,000 copies of a formula just under the longest Excel writes are not free.
-          spend(formula, room);
+          // A copy is text the file never wrote, so a long one spends from the workbook's text: 49,000 copies of a formula just under the longest Excel writes are not free.
+          if (formula.length > SHARED_COPY_FREE) spend(formula, room);
         }
       }
       const v = body.match(/<v>([\s\S]*?)<\/v>/)?.[1];

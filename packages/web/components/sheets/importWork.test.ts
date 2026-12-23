@@ -73,6 +73,13 @@ describe("copies of a formula shorter than Excel's longest", () => {
     expect((e as SheetFileError).code).toBe("too-large");
     expect((e as SheetFileError).message).toContain("text");
   });
+
+  test("of an ordinary length are free: 50,000 rows of ten 200-character formulas are a file people have", async () => {
+    // 504 characters at most (row 200), 200 times, against room for one.
+    const rows = Array.from({ length: 200 }, (_, i) => (i ? `<row r="${i + 1}"><c r="A${i + 1}"><f t="shared" si="0"/></c></row>` : `<row r="1"><c r="A1"><f t="shared" ref="A1:A200" si="0">${"B1+".repeat(100)}B1</f></c></row>`)).join("");
+    const [table] = await readXlsx(workbookOf([{ name: "S", xml: `<sheetData>${rows}</sheetData>` }]), 600);
+    expect(table.grid[199][0]).toBe(`=${"B200+".repeat(100)}B200`);
+  });
 });
 
 describe("a tag the file never closes", () => {
