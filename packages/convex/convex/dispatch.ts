@@ -584,7 +584,7 @@ export async function applyPatches(
         if (table === "conversations" && ((finalSafe as any).inbox_dismissed_at || (finalSafe as any).inbox_stashed_at)) {
           // A close is a forced close on every rail (the gesture, a stub's re-key flush,
           // an undo replay): its cascade stops the members the aside check scanned.
-          await applyHideTransition(ctx, doc, finalSafe as any, { forceKill: opts?.forceKill || close, close, cause: opts?.cause });
+          await applyHideTransition(ctx, doc, finalSafe as any, { forceKill: opts?.forceKill || close, close, cause: opts?.cause, by: { user_id: userId } });
         }
         // The un-kill mirror: a patch CLEARING either hide stamp on a row that
         // had it is the restore/undo gesture (web restoreSession, the /sessions

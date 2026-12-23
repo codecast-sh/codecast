@@ -44,6 +44,7 @@ import { stampDeployClaim } from "./lib/deployClaim";
 import { claimBroadcastCommand, heldByOtherDaemons } from "./lib/daemonCommandDeviceClaims";
 import { fetchUserSendDays, isProgramLaunched } from "./lib/userSend";
 import { bucketActivityDays, loadUserActivity } from "./lib/profileActivity";
+import { noteStopDone } from "./lib/stopRecord";
 import { canSeeMemberSpend, fetchUserUsageDays } from "./lib/usageDaily";
 import { bucketPunchcardRows } from "./lib/activityPunchcard";
 import { normalizeCcAccounts } from "./ccAccountsShared";
@@ -851,6 +852,7 @@ export const reportCommandResult = mutation({
     command_id: v.id("daemon_commands"),
     result: v.optional(v.string()),
     error: v.optional(v.string()),
+    device_id: v.optional(v.string()), // the machine answering
   },
   handler: async (ctx, args) => {
     const auth = await verifyApiToken(ctx, args.api_token, false);
@@ -876,6 +878,7 @@ export const reportCommandResult = mutation({
     });
     if (command.command === "start_session" && !args.error) await stampStartedWorktree(ctx, command.args, args.result);
     if (command.command === "resume_session" && !args.error) await settleLateResume(ctx, command);
+    await noteStopDone(ctx, command, args);
     // A `cast decide --run` the machine could not take fails its card and tells the session.
     if (command.command === "run_cast" && args.error) {
       const decision_id = (() => { try { return String(JSON.parse(command.args ?? "{}").decision_id ?? ""); } catch { return ""; } })();
