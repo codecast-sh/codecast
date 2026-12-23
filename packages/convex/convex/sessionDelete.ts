@@ -198,6 +198,11 @@ export const deleteTemporaryNow = mutation({
     const now = Date.now();
     // A session whose agent still runs is busy, whatever the press saw: a lost "busy" answer sent again says busy again.
     if (conv && conv.agent_type !== "codecast" && await agentIsRunning(ctx, conv, now, { recentWrites: false })) return { status: "busy" as const };
+    // THE COMPARE AND THE DELETE ARE ONE TRANSACTION. What the press saw (revision, count, transcript revision, tail signature) is read
+    // against the rows below and acted on by expireTemporary further down, inside this one mutation, so nothing can arrive between the
+    // two: a write that lands first is seen by the compare, one that lands after waits for this commit (and finds the row expired,
+    // which a newer message revives). Never move the compare into a query, into an earlier mutation or behind a scheduled function:
+    // the verdict would be about a moment that has passed (temporarySessions.sameMutation.test.ts reads this handler and holds it).
     // The person looked at the row as it was (its revision) and at the messages as they were (lib/temporaryPress): anything newer is
     // work or a change they have not seen, and Delete now would hide it. Ignored and told, not remembered: the same press sent again
     // meets the same row and gets the same answer.
