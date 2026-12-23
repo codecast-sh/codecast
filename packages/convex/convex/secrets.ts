@@ -1486,19 +1486,28 @@ export const recordRedactionSync = internalMutation({
   },
 });
 
+type RedactionValue = { name: string; value: string };
+type RedactionFeed = { version: string; values: RedactionValue[]; more?: RedactionValue[][] };
+// Convex refuses a returned array past 8,192 entries, and a long file counts
+// thousands (redactionValuesOf's pieces): on 2026-12-23 four copies of one list
+// took a person's feed to 13,523, and none of their daemons could fetch it.
+const REDACTION_PAGE = 8_000;
+
 /**
  * Every value the caller can read, current and kept (redactionRows), flattened for the daemon's
  * known-value redaction (memory only), with the version it matches. Not an
  * agent's read (no use is counted), but each value's first copy to this user
- * is recorded before it leaves (recordRedactionSync).
+ * is recorded before it leaves (recordRedactionSync). A page holds at most
+ * REDACTION_PAGE values: `values` is the first and `more` the rest, which
+ * the /cli/vault/redaction-values route joins into one list.
  */
 export const redactionValues = action({
   args: { api_token: v.string() },
-  handler: async (ctx, args): Promise<{ version: string; values: { name: string; value: string }[] } | { error: string }> => {
+  handler: async (ctx, args): Promise<RedactionFeed | { error: string }> => {
     const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
     if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
     const got = await ctx.runQuery(internal.secrets.redactionRows, { user_id: userId });
-    const values: { name: string; value: string }[] = [];
+    const values: RedactionValue[] = [];
     const encs = await loadCiphertexts(ctx, got.rows.flatMap((row) => row.values));
     // Judged again, and each first copy recorded, before any value leaves.
     const unsent = got.rows.filter((r) => r.unsent).map((r) => r.id);
@@ -1521,7 +1530,9 @@ export const redactionValues = action({
       if (!opened) continue;
       for (const value of found) values.push({ name: row.name, value });
     }
-    return { version: got.version, values };
+    const more: RedactionValue[][] = [];
+    for (let i = REDACTION_PAGE; i < values.length; i += REDACTION_PAGE) more.push(values.slice(i, i + REDACTION_PAGE));
+    return { version: got.version, values: values.slice(0, REDACTION_PAGE), ...(more.length ? { more } : {}) };
   },
 });
 
