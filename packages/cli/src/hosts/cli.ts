@@ -1400,7 +1400,7 @@ export function buildHostsCommand(parent: Command): Command {
         const host = dialRemoteHost(up);
         // Outside a repo (the daemon runs this for the app), the host's registered laptop checkout names the repo.
         const { readProjectRegistrations } = await import("../cloud/mirror/projectRefresh.js");
-        const root = cwdGitRoot() ?? readProjectRegistrations(host).filter((p) => !p.retired).sort((a, b) => a.targetRoot.length - b.targetRoot.length)[0]?.sourceRoot;
+        const root = cwdGitRoot() ?? readProjectRegistrations(host).filter((p) => !p.retired && fs.existsSync(p.sourceRoot)).sort((a, b) => a.targetRoot.length - b.targetRoot.length)[0]?.sourceRoot;
         const { resolveHostSpec } = await import("../cloud/hostSetup.js");
         const declared = resolveHostSpec({ repoRoot: root });
         // Simulators first, driven from here (Xcode comes from this laptop, sim/provision.ts): a

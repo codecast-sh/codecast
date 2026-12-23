@@ -95,6 +95,7 @@ export async function beginRoomRun(
     live_frame_key: liveFrameKey(callRecordingLiveFramePrefix(file)),
     started_by: userId,
     started_by_name: await teammateName(ctx, userId),
+    words_readable: true,
     requested_at: now,
     call_short_id: shortId,
     call_started_at: record.started_at,

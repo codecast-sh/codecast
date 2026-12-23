@@ -77,6 +77,7 @@ import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
 import { capPass, claimRecoveryPass, isPassPark, readRecoveryPass, recoveryTurns, type RecoveryDelivery } from "./lib/recoveryPass";
 import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS, isUsageExhausted, exhaustedLabel, peggedWindow, formatCountdown, standingLabel } from "@codecast/shared/contracts";
+import { usageMayBlockAnyModel } from "./lib/modelRoom";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
 import { hasUndeliveredContinue, insertSwitchCommands } from "./lib/switchCommands";
@@ -419,8 +420,7 @@ export const requestAccountSwitch = mutation({
     if (!userId) throw new Error("Authentication failed: invalid token or session");
     const replay = args.request_id !== undefined && await findSessionCommandByRequest(ctx, userId, args.request_id);
     if (replay) return { devices: 1, conversations: 0, unreachable: 0, command_ids: [replay._id], replayed: true };
-    const masks = await poolMasks(ctx, userId);
-    const wanted = { profile: masks.unName(args.profile, args.device_id), email: masks.unEmail(args.email) };
+    const masks = await poolMasks(ctx, userId), wanted = { profile: masks.unName(args.profile, args.device_id), email: masks.unEmail(args.email) };
 
     const now = Date.now();
     const reviveWanted = args.continue_blocked !== false;
@@ -609,6 +609,7 @@ async function spentTargetRefusal(
   const profiles = await poolUsageOverlay(ctx, userId, base.cc_accounts?.profiles ?? []);
   const hit = profiles.find((p) => p.email?.toLowerCase() === email);
   if (!hit) return null;
+  if (!usageMayBlockAnyModel(hit.usage, now)) return null;
   const models = await runningClaudeModels(ctx, userId, now);
   if (!isUsageExhausted(hit.usage, now, models)) return null;
   const resetsAt = peggedWindow(hit.usage, now)?.resets_at;
@@ -1406,8 +1407,7 @@ async function enqueueMintFlow(
   shown: string,
   opts: { force?: boolean; now: number },
 ): Promise<{ device_id: string; profile: string; email?: string; started_at: number; already_pending?: boolean; command_id?: Id<"daemon_commands"> }> {
-  const masks = await poolMasks(ctx, userId);
-  const profile = masks.unName(shown, target.device_id);
+  const masks = await poolMasks(ctx, userId), profile = masks.unName(shown, target.device_id);
   const row = target.cc_accounts?.profiles.find((p) => p.name === profile);
   if (!row) throw new Error(`No saved profile "${shown}" on that machine`);
   const existing = target.cc_mint_flow;

@@ -44,9 +44,11 @@ export function shapeCallRow(t: Doc<"transcripts">) {
     summary: t.summary ?? null,
     action_items: t.action_items ?? [],
     summary_status: t.summary_status ?? null,
-    // Absent on everything that got its words live, which is every huddle. A
-    // recording waiting on the server to read its audio says so with this.
+    // Absent on everything that got its words live. A recording waiting on
+    // the server to read its audio says so with this, and so does a huddle
+    // whose words are read from its video (recordedWords).
     transcribe_status: t.transcribe_status ?? null,
+    transcribe_error: t.transcribe_error ?? null,
     last_seq: t.last_seq,
     // For the calls page's recording scope chip: whose row this is, where it
     // is filed, and whether the creator shared it there. Routing facts plus
@@ -198,6 +200,8 @@ async function isSilentHuddle(ctx: any, t: Doc<"transcripts">): Promise<boolean>
   // A huddle that was filmed and never transcribed is still a call: its
   // video is the content. The same rule the Video glyph reads.
   if (callFilmed(t)) return false;
+  // Its words were lost, which the history says rather than dropping the call.
+  if (t.transcribe_status === "failed") return false;
   const line = await ctx.db
     .query("call_chat_messages")
     .withIndex("by_transcript", (q: any) => q.eq("transcript_id", t._id))

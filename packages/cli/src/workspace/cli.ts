@@ -28,6 +28,7 @@ import { MANIFEST_REL_PATH } from "./resolver.js";
 import { readVerifyCommand, runVerifyCommand } from "./verify.js";
 import { locateWorkspace, readState, recordWorkspaceSession } from "./contract.js";
 import { DISK_FULL_EXIT, DiskFullError } from "../diskFull.js";
+import { DestroyRefused, takeKeptNotices } from "./destroyGuard.js";
 import { publishWorktrees } from "../worktreeMirror.js";
 import { sessionIdFromEnv } from "../sessionIdentity.js";
 import { defaultRegistry } from "./backends/registry.js";
@@ -376,19 +377,32 @@ export function registerWorkspaceCommand(program: Command): void {
   // cast workspace destroy <name>
   // -----------------------------------------------------------------------
   ws.command("destroy <name>")
-    .description("Tear down a workspace: run teardown, remove worktree, drop state; with no record, remove the folder at its name")
+    .description("Tear down a workspace: run teardown, remove worktree, drop state; with no record, remove the folder at its name. Refused, naming each reason, while the tree holds uncommitted or untracked files, commits on no remote, a nested worktree, or a process working in it; checked again just before the delete about 5 minutes later, and kept if it changed")
     .option("--despite-runs", "Destroy it even while a live run on this machine works in it (the run fails its next read there)")
-    .action(async (name: string, opts: { despiteRuns?: boolean }) => {
+    .option("--force", "Destroy it even though it holds work; prints what is lost")
+    .action(async (name: string, opts: { despiteRuns?: boolean; force?: boolean }) => {
       // A workspace is recorded under the checkout it was acquired from, so one run from another worktree of the
       // repository (a change flow's, say) looks in each, as `cast ws path` does.
       const here = findRepoRoot();
       const repoRoot = readState(here, name) ? here : locateWorkspace([here, ...linkedCheckouts(here)], name)?.root ?? here;
-      const how = await destroyWorkspace(repoRoot, name, { despiteRuns: opts.despiteRuns }).catch((err: Error) => {
-        console.error(`destroy failed: ${err.message}`);
+      printKeptNotices(repoRoot);
+      const how = await destroyWorkspace(repoRoot, name, { despiteRuns: opts.despiteRuns, force: opts.force, say: (line) => console.log(line) }).catch((err: Error) => {
+        console.error(`destroy ${err instanceof DestroyRefused ? "" : "failed: "}${err.message}`);
         process.exit(1);
       });
       await publishWorktrees(repoRoot);
       console.log(how === "released" ? `destroyed: ${name}` : `destroyed: ${name} (no workspace record; its folder went to the trash)`);
+    });
+
+  // Run detached by a trash sweep (trash.ts sweepTrashDetached) on trees `destroy` marked: judged again, then deleted or kept.
+  ws.command("reap-trash <paths...>", { hidden: true })
+    .description("Check destroyed trees again and delete each that did not change since (run by the trash sweep)")
+    .action(async (paths: string[]) => {
+      const { reapDestroyed } = await import("./destroyGuard.js");
+      for (const p of paths) {
+        const r = await reapDestroyed(p).catch((err: Error) => ({ error: err.message }));
+        console.log(`${p}: ${"error" in r ? `failed (${r.error}); a later sweep tries again` : r.deleted ? "deleted" : "deferred" in r ? `left for a later sweep: ${r.deferred.join("; ")}` : `kept at ${r.keptAt}, told ${r.told}`}`);
+      }
     });
 
   registerPoolCommands(ws);
@@ -400,6 +414,7 @@ export function registerWorkspaceCommand(program: Command): void {
     .description("List all tracked workspaces")
     .action(() => {
       const repoRoot = findRepoRoot();
+      printKeptNotices(repoRoot);
       const list = listWorkspaces(repoRoot);
       if (list.length === 0) {
         console.log("(no workspaces)");
@@ -631,4 +646,10 @@ function printPickup(p: ResolvedPickup): void {
   console.log(`  taken:   ${s.takenAt ? formatRelativeTime(s.takenAt) : "not recorded by this snapshot"}`);
   if (c.updatedAt) console.log(`  session: last active ${formatRelativeTime(c.updatedAt)}`);
   for (const w of s.warnings) console.error(`  warning: ${w}`);
+}
+
+/** Trees a destroy kept, because they changed in the minutes before their delete, told to a person who asked from no session. */
+function printKeptNotices(repoRoot: string): void {
+  const notices = takeKeptNotices(repoRoot);
+  if (notices) console.error(notices);
 }

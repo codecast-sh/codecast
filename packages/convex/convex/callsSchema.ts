@@ -69,6 +69,10 @@ export const callTables = {
     // name the presser without reading their users row, which the daemon's
     // heartbeat and every message they send rewrite. Absent on older rows.
     started_by_name: v.optional(v.string()),
+    // The room's file may be read for the words of a call nobody transcribed
+    // (recordedWords). Set as Record is pressed. A file from before that pass
+    // existed has none, and is never read, however late its call ends.
+    words_readable: v.optional(v.boolean()),
     requested_at: v.number(),
     // Wall ms of the file's time 0, from LiveKit's file result: the anchor of
     // every offset (locateCallMoment). Absent until LiveKit has begun writing.

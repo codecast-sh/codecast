@@ -4,6 +4,7 @@ import {
   formatHuddleSummaryTag,
   huddleDigestLead,
   huddleSummaryFallback,
+  recordedWordsLine,
   isHuddleSummaryTag,
   parseHuddleDigestContent,
   parseHuddleSummaryTag,
@@ -43,6 +44,14 @@ describe("formatHuddleDigest", () => {
     expect(huddleSummaryFallback("skipped", false)).toBe("No transcript.");
     expect(huddleSummaryFallback("failed", false)).toBe("The summary could not be generated.");
     expect(huddleSummaryFallback("pending", false)).toBe("Summary pending.");
+  });
+
+  test("a call read from its recording says where its words stand", () => {
+    expect(recordedWordsLine({ transcribe_status: "pending", last_seq: 0 })).toBe("Transcribing the recording.");
+    expect(recordedWordsLine({ transcribe_status: "failed", last_seq: 0 })).toBe("The recording could not be transcribed.");
+    expect(recordedWordsLine({ transcribe_status: "failed", last_seq: 12 })).toBe("Part of the recording could not be transcribed.");
+    expect(recordedWordsLine({ transcribe_status: "done", last_seq: 12 })).toBeNull();
+    expect(recordedWordsLine({ last_seq: 0 })).toBeNull();
   });
 
   test("round-trips: the chat row's markdown parses back into a header", () => {
