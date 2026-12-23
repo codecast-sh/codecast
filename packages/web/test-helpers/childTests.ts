@@ -6,21 +6,25 @@ type ChildRun = { code: number | null; stdout: string; stderr: string };
 
 /** Each failed test in bun's output with the check that failed: "name: error; Expected: 2; Received: 1; at file:2:31". */
 export function failedChecks(output: string): string[] {
-  const failed: string[] = [];
+  const failed: { name: string; check: string }[] = [];
   let check: string[] = [];
   for (const raw of Bun.stripANSI(output).split("\n")) {
     const line = raw.trim();
     const place = /^at .*?([^/\s(]+:\d+:\d+)\)?$/.exec(line)?.[1];
-    if (line.startsWith("error: ")) check = [line.slice("error: ".length)];
+    // Only unindented: a logged object prints its own "error:" property.
+    if (raw.startsWith("error: ")) check = [line.slice("error: ".length)];
     else if (check.length && /^(Expected|Received)\b.*:/.test(line)) check.push(line);
     else if (check.length && place && !check.some((part) => part.startsWith("at "))) check.push(`at ${place}`);
     else if (line.startsWith("(fail) ")) {
       const name = line.slice("(fail) ".length).replace(/ \[[\d.]+m?s\]$/, "");
-      failed.push(check.length ? `${name}: ${check.join("; ")}` : name);
+      failed.push({ name, check: check.join("; ") });
       check = [];
     } else if (line.startsWith("(pass) ")) check = [];
+    // A timeout prints no error, only this line under the failed test, so what
+    // was credited to that test is something the page logged.
+    else if (failed.length && /^\^ this test timed out after /.test(line)) failed[failed.length - 1].check = line.slice(2);
   }
-  return failed;
+  return failed.map(({ name, check }) => (check ? `${name}: ${check}` : name));
 }
 
 /** Throws unless the child exited 0 with exactly `count` tests passed. */
