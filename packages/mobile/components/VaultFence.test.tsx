@@ -11,7 +11,7 @@ const AppState = {
     return { remove() {} };
   },
 };
-const row = { _id: 'fixture', short_id: 'sec-22', kind: 'login', status: 'ready', has_otp: true };
+const row = { _id: 'fixture', short_id: 'sec-22', kind: 'login', status: 'ready', has_otp: true as boolean | undefined };
 const copy = mock(async (_value: string) => {});
 const confirm = mock(async () => {
   change('background');
@@ -84,6 +84,24 @@ test('a failed passkey or access request shows the specific refusal', async () =
     expect(JSON.stringify(tree.toJSON())).toContain('Managers unavailable');
   } finally {
     row.status = 'ready';
+    act(() => tree.unmount());
+  }
+});
+
+test('older logins offer 2FA unless the metadata explicitly rules it out', async () => {
+  let tree!: import('react-test-renderer').ReactTestRenderer;
+  row.has_otp = undefined;
+  await act(async () => { tree = create(<VaultFence code="sec-22" />); });
+  try {
+    const controls = () => tree.root.findAllByProps({ accessibilityLabel: 'Reveal 2FA code' });
+    expect(controls()).toHaveLength(1);
+    await act(async () => { controls()[0].props.onPress(); });
+    expect(JSON.stringify(tree.toJSON())).toContain('Hide 2FA code');
+    row.has_otp = false;
+    act(() => tree.update(<VaultFence code="sec-22" />));
+    expect(JSON.stringify(tree.toJSON())).not.toContain('2FA code');
+  } finally {
+    row.has_otp = true;
     act(() => tree.unmount());
   }
 });

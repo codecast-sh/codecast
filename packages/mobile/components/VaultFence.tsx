@@ -71,7 +71,7 @@ function Fields({ row }: { row: SecretMeta }) {
     };
   }, []);
   const fields: Field[] = row.kind === 'login' ? ['Username', 'Password'] : [row.kind === 'file' ? 'Content' : 'Value'];
-  if (row.kind === 'login' && row.has_otp) fields.push('2FA code');
+  if (row.kind === 'login' && row.has_otp !== false) fields.push('2FA code');
 
   async function press(field: Field, copy: boolean) {
     setFeedback('');
