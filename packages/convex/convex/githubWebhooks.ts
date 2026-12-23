@@ -657,6 +657,10 @@ export const processPRClosedEvent = internalMutation({
     if (merged && pr.base_ref === payload.repository?.default_branch) {
       await recordLanded(ctx, [...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))], { sha: pr.merge_commit_sha ?? pr.head_sha ?? "", at: Date.now(), repository: pr.repository, branch: pr.base_ref! }, { branch: pr.head_ref, repository: pr.repository, pr_number: pr.number }, { ownOnly: true });
       await releaseHeld(ctx, pr.task_ids ?? []);
+    } else if (pr.task_ids?.length) {
+      // Closed off main: a task its title or branch names may be the one it was for, so only those its body cites are let go.
+      const named = extractTaskShortIds(`${pr.title} ${pr.head_ref ?? ""}`), tasks = await Promise.all(pr.task_ids.map((id) => ctx.db.get(id)));
+      await releaseHeld(ctx, tasks.flatMap((t) => (t?.short_id && !named.includes(t.short_id.toLowerCase()) ? [t._id] : [])));
     }
     // A Release Captain's revert that touched what judges changes: an engineer hears it merged (changeApprovals.ts).
     if (merged) await noticeCaptainRevertMerged(ctx, pr);
@@ -1704,6 +1708,8 @@ export const processPushEvent = internalMutation({
         project_ids: links.project_ids,
         meta: { additions: added + modified, deletions: removed, files_changed: added + removed + modified },
         dedupe_key: `commit:${sha}`,
+        // When the delivery came, as its landing is stamped above: a branch and main pushed together keep their order.
+        created_at: event.created_at,
       });
     }
 

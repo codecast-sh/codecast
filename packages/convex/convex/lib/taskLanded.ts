@@ -49,8 +49,8 @@ export async function closeApprovedLanded(ctx: any, taskId: Id<"tasks">, actorUs
 }
 
 /**
- * A pull request linked to these tasks merged into the default branch, so it holds none of them any longer. One it only
- * cites closes on its approve if nothing else of it is off main, as it would have with no pull request open.
+ * A pull request linked to these tasks closed, so it holds none of them any longer. One it only cites closes on its
+ * approve if nothing else of it is off main, as it would have with no pull request open.
  */
 export async function releaseHeld(ctx: any, taskIds: ReadonlyArray<Id<"tasks">>): Promise<void> {
   for (const id of new Set(taskIds)) {
