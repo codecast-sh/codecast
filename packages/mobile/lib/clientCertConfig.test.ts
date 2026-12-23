@@ -20,6 +20,7 @@ let refusal: 'required' | 'rejected' | null = null;
 const taken: unknown[][] = [];
 const booted: string[] = [];
 let checkError: unknown = null;
+let removeError: Error | null = null;
 let checkReply: { status: number; headers: Record<string, string>; body: string } = { status: 200, headers: { 'content-type': 'application/json' }, body: '{"status":"success","value":null}' };
 let hooks = { fetch: true, socket: true };
 const native = {
@@ -29,7 +30,7 @@ const native = {
   discardFile: async (...a: unknown[]) => { calls.push(['discardFile', ...a]); },
   keep: (...a: unknown[]) => { calls.push(['keep', ...a]); return INFO; },
   describe: (key: string) => (key === KEY ? INFO : key === OTHER_KEY ? { locked: true } : null),
-  remove: (...a: unknown[]) => calls.push(['remove', ...a]),
+  remove: (...a: unknown[]) => { if (removeError) throw removeError; calls.push(['remove', ...a]); },
   arm: (...a: unknown[]) => { calls.push(['arm', ...a]); return hooks; },
   cleanPicked: () => { booted.push('cleanPicked'); return 0; },
   check: async (options: unknown) => {
@@ -61,6 +62,7 @@ beforeEach(() => {
   calls.length = 0;
   taken.length = 0;
   checkError = null;
+  removeError = null;
   refusal = null;
   hooks = { fetch: true, socket: true };
 });
@@ -73,6 +75,7 @@ describe('the boot server', () => {
   test('is armed for its exact https origin and its own key before any request', () => {
     expect(config.BOOT_CLIENT_CERT.armed).toBe(true);
     expect(config.BOOT_CLIENT_CERT.info).toEqual(INFO);
+    expect(config.BOOT_CLIENT_CERT.held).toBe(true);
   });
 
   test('clears what an earlier launch left from the picker', () => {
@@ -112,6 +115,11 @@ describe('connecting', () => {
     config.forgetClientCert(OTHER);
     config.forgetClientCert('https://unlisted.example.net');
     expect(calls).toEqual([['remove', OTHER_KEY]]);
+  });
+
+  test('an identity the keychain keeps is not reported as gone', () => {
+    removeError = new Error('keychain');
+    expect(() => config.forgetClientCert(OTHER)).toThrow('keychain');
   });
 });
 
@@ -260,6 +268,14 @@ describe('a socket that fails before it opens', () => {
       Date.now = realNow;
       globalThis.fetch = wrapped;
     }
+  });
+
+  test('an alert about the certificate is read as a refusal of the one this phone holds', () => {
+    const seen: string[] = [];
+    const off = config.onClientCertRefused((kind) => seen.push(kind));
+    (new (make())(socketUrl) as unknown as Sock).fire('error', { message: 'OSStatus error -9829' });
+    off();
+    expect(seen).toEqual(['rejected']);
   });
 
   test('says nothing over fetch when the native layer already named it, or the socket had opened', async () => {

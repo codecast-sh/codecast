@@ -15,10 +15,13 @@ mock.module('expo-updates', () => ({ reloadAsync: async () => {} }));
 
 const calls: unknown[][] = [];
 let keepFails = false;
+let removeFails = false;
+let checkReply = { status: 200, headers: {} as Record<string, string>, body: '' };
 const native = {
   support: () => ({ fetch: true, socket: true }),
-  keep: (...a: unknown[]) => { calls.push(['keep', ...a]); if (keepFails) throw new Error('keychain'); return null; },
-  remove: (...a: unknown[]) => { calls.push(['remove', ...a]); },
+  keep: (...a: unknown[]) => { calls.push(['keep', ...a]); certTried = true; if (keepFails) throw new Error('keychain'); return null; },
+  remove: (...a: unknown[]) => { if (removeFails) throw new Error('keychain'); calls.push(['remove', ...a]); },
+  check: async () => checkReply,
   arm: () => ({ fetch: true, socket: true }),
   describe: () => null,
   takeRefusal: () => null,
@@ -27,11 +30,21 @@ mock.module('expo', () => ({ requireOptionalNativeModule: (name: string) => (nam
 mock.module('../modules/codecast-client-cert', () => ({ clientCertNative: native }));
 
 const values = new Map<string, string>();
+let unreadable = false;
+// Which writes fail as well once the certificate could not be written (the undo).
+let failsAfterCert: (key: string) => boolean = () => false;
+let certTried = false;
 mock.module('expo-secure-store', () => ({
   AFTER_FIRST_UNLOCK: 1,
   AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 2,
-  getItem: (key: string) => values.get(key) ?? null,
-  setItem: (key: string, value: string) => void values.set(key, value),
+  getItem: (key: string) => {
+    if (unreadable) throw new Error('locked');
+    return values.get(key) ?? null;
+  },
+  setItem: (key: string, value: string) => {
+    if (certTried && failsAfterCert(key)) throw new Error('keychain');
+    values.set(key, value);
+  },
   deleteItemAsync: async (key: string) => { values.delete(key); },
 }));
 const alerts: string[][] = [];
@@ -40,8 +53,9 @@ mock.module('@/lib/undoBar', () => ({ showNotice: () => {} }));
 
 let switchServer: typeof import('./serverSwitch').switchServer;
 let removeServer: typeof import('./serverSwitch').removeServer;
+let checkServer: typeof import('./serverSwitch').checkServer;
 beforeAll(async () => {
-  ({ switchServer, removeServer } = await import('./serverSwitch'));
+  ({ switchServer, removeServer, checkServer } = await import('./serverSwitch'));
 });
 
 beforeEach(() => {
@@ -49,6 +63,10 @@ beforeEach(() => {
   calls.length = 0;
   alerts.length = 0;
   keepFails = false;
+  removeFails = false;
+  unreadable = false;
+  certTried = false;
+  failsAfterCert = () => false;
 });
 
 const keyOf = (url: string) => {
@@ -126,4 +144,48 @@ test('an address the app refuses reports a failed switch, so a staged certificat
   expect(await switchServer('https://convex-codecast.sh', null, undefined, null, { kind: 'set', handle: 'h1' })).toBe(false);
   expect(calls).toEqual([]);
   expect(alerts.at(-1)?.[0]).toBe("Can't use that server");
+});
+
+test('a switch whose undo fails too does not claim that nothing changed', async () => {
+  values.set('codecast.server_url', 'https://one.example.com');
+  await switchServer('https://three.example.com', null);
+  keepFails = true;
+  failsAfterCert = (key) => key === 'codecast.servers';
+  expect(await switchServer('https://two.example.com', null, undefined, null, { kind: 'set', handle: 'h1' })).toBe(false);
+  expect(alerts.at(-1)?.[1]).toContain('only part of the change was undone');
+  // One value that cannot be put back does not keep the others from it.
+  expect(values.get('codecast.server_url')).toBe('https://three.example.com');
+});
+
+test('a keychain that cannot be read stops the switch before it writes or deletes anything', async () => {
+  values.set('codecast.server_url', 'https://one.example.com');
+  await switchServer('https://two.example.com', null, [{ name: 'X-Old', value: 'old' }]);
+  const before = new Map(values);
+  unreadable = true;
+  expect(await switchServer('https://two.example.com', null, [{ name: 'X-New', value: 'new' }], null, { kind: 'set', handle: 'h1' })).toBe(false);
+  unreadable = false;
+  expect(values).toEqual(before);
+  expect(calls).toEqual([]);
+  expect(alerts.at(-1)?.[1]).toContain('Nothing was changed');
+});
+
+test('a server whose certificate the keychain keeps stays listed, headers and all', async () => {
+  values.set('codecast.server_url', 'https://one.example.com');
+  await switchServer('https://two.example.com', null, [{ name: 'X-Gate', value: 'g' }]);
+  await switchServer('https://three.example.com', null);
+  const before = new Map(values);
+  removeFails = true;
+  await removeServer('https://two.example.com');
+  expect(values).toEqual(before);
+  expect(alerts.at(-1)?.[0]).toBe("Couldn't remove the server");
+});
+
+test('a check that a login page took to another origin says the access proxy refused it, certificate or not', async () => {
+  checkReply = { status: 302, headers: { location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login', 'content-type': 'text/html' }, body: '' };
+  for (const cert of [{ handle: null, keepStored: true }, { handle: 'h1', keepStored: false }]) {
+    expect(await checkServer('https://convex.example.net', [], cert)).toEqual({ ok: false, error: 'The access proxy at convex.example.net refused the app. Check the access headers.' });
+  }
+  // A redirect inside the server is not the proxy's.
+  checkReply = { ...checkReply, headers: { location: '/elsewhere' } };
+  expect((await checkServer('https://convex.example.net', [], { handle: null, keepStored: true }) as { error: string }).error).toBe("Couldn't reach a codecast server at convex.example.net");
 });

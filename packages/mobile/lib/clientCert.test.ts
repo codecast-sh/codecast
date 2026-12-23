@@ -223,8 +223,8 @@ describe('a refused socket', () => {
     }
   }
 
-  const wrap = (takeRefusal: () => 'required' | 'rejected' | null, reported: string[]) =>
-    certRefusalWebSocket(FakeSocket as unknown as typeof WebSocket, { serverUrl: SERVER, takeRefusal, onRefused: (k) => reported.push(k) });
+  const wrap = (takeRefusal: () => 'required' | 'rejected' | null, reported: string[], holdsCert = true) =>
+    certRefusalWebSocket(FakeSocket as unknown as typeof WebSocket, { serverUrl: SERVER, holdsCert, takeRefusal, onRefused: (k) => reported.push(k) });
 
   test('passes its arguments, access headers included, to the socket underneath', () => {
     const Ctor = wrap(() => null, []);
@@ -242,10 +242,16 @@ describe('a refused socket', () => {
     expect(reported).toEqual(['required', 'rejected']);
   });
 
+  test('a phone that holds no certificate is told one is needed, not that its own was refused', () => {
+    const reported: string[] = [];
+    (new (wrap(() => null, reported, false))('wss://convex.example.com/sync') as unknown as FakeSocket).fail('OSStatus error -9829');
+    expect(reported).toEqual(['required']);
+  });
+
   test('asks for the refusal of its own origin, from when the socket was made', () => {
     const asked: Array<[string, number]> = [];
     const before = Date.now();
-    const Ctor = certRefusalWebSocket(FakeSocket as unknown as typeof WebSocket, { serverUrl: SERVER, takeRefusal: (origin, since) => { asked.push([origin, since]); return null; }, onRefused: () => {} });
+    const Ctor = certRefusalWebSocket(FakeSocket as unknown as typeof WebSocket, { serverUrl: SERVER, holdsCert: true, takeRefusal: (origin, since) => { asked.push([origin, since]); return null; }, onRefused: () => {} });
     (new Ctor('wss://convex.example.com/sync') as unknown as FakeSocket).fail('closed');
     expect(asked).toHaveLength(1);
     expect(asked[0][0]).toBe(SERVER);
@@ -255,7 +261,7 @@ describe('a refused socket', () => {
   test('a socket that never opened and named nothing reports the handshake failure, once per failure', () => {
     const failed: string[] = [];
     const reported: string[] = [];
-    const Ctor = certRefusalWebSocket(FakeSocket as unknown as typeof WebSocket, { serverUrl: SERVER, takeRefusal: () => null, onRefused: (k) => reported.push(k), onHandshakeFailed: (u) => failed.push(u) });
+    const Ctor = certRefusalWebSocket(FakeSocket as unknown as typeof WebSocket, { serverUrl: SERVER, holdsCert: true, takeRefusal: () => null, onRefused: (k) => reported.push(k), onHandshakeFailed: (u) => failed.push(u) });
     (new Ctor('wss://convex.example.com/api/1/sync') as unknown as FakeSocket).fail('Connection refused');
     expect(failed).toEqual(['wss://convex.example.com/api/1/sync']);
     // One that was open is a dropped connection, not a handshake.

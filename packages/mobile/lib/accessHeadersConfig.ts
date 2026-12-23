@@ -71,6 +71,22 @@ export async function storeAccessHeaders(serverUrl: string | null, headers: read
   }
 }
 
+/** What the store holds for `serverUrl`'s headers, to put back when a switch
+ *  fails part way. Throws when it cannot be read: headers taken as absent would
+ *  be deleted by the restore. */
+export function snapshotAccessHeaders(serverUrl: string): string | null {
+  const key = headersKeyFor(serverUrl);
+  return key ? SecureStore.getItem(key) : null;
+}
+
+/** Puts back what `snapshotAccessHeaders` read. The server must still be listed. */
+export async function restoreAccessHeaders(serverUrl: string, stored: string | null): Promise<void> {
+  const key = headersKeyFor(serverUrl);
+  if (!key) return;
+  if (stored === null) await SecureStore.deleteItemAsync(key);
+  else SecureStore.setItem(key, stored, WRITE);
+}
+
 // A denial reported by any request; useServerHealth turns it into a notice.
 type DenialListener = () => void;
 const denialListeners = new Set<DenialListener>();

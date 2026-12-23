@@ -26,6 +26,6 @@ const config = await import('./clientCertConfig');
 describe('the build\'s own server at boot', () => {
   test('disarms the native side and presents nothing', () => {
     expect(calls).toEqual([['arm', '', null]]);
-    expect(config.BOOT_CLIENT_CERT).toEqual({ armed: false, info: null });
+    expect(config.BOOT_CLIENT_CERT).toEqual({ armed: false, info: null, held: false });
   });
 });

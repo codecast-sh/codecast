@@ -238,6 +238,9 @@ export function certRefusalWebSocket(
     serverUrl: string;
     takeRefusal: TakeRefusal;
     onRefused: (kind: CertRefusal) => void;
+    /** Whether this phone holds a certificate for the server. The socket's own
+     *  error is the same for a missing and a refused one, so this decides. */
+    holdsCert: boolean;
     /** A socket that never opened and named no reason: the server may be turning
      *  the phone away over HTTP (nginx's 400 page), which only a request can read. */
     onHandshakeFailed?: (url: string) => void;
@@ -254,7 +257,7 @@ export function certRefusalWebSocket(
         this.addEventListener('open', () => { opened = true; });
         this.addEventListener('error', (event) => {
           const message = (event as unknown as { message?: unknown }).message;
-          const kind = safely(() => opts.takeRefusal(serverOrigin, began)) ?? (isCertSocketError(message) ? 'rejected' : null);
+          const kind = safely(() => opts.takeRefusal(serverOrigin, began)) ?? (isCertSocketError(message) ? (opts.holdsCert ? 'rejected' : 'required') : null);
           if (kind) opts.onRefused(kind);
           else if (!opened) safely(() => opts.onHandshakeFailed?.(String(url)));
         });

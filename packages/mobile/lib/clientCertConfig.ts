@@ -103,12 +103,12 @@ export function storeClientCert(serverUrl: string | null, change: CertChange): v
   else native.remove(key);
 }
 
-/** Removing a server removes its identity, as it removes its access headers. */
+/** Removing a server removes its identity, as it removes its access headers.
+ *  Throws when the keychain keeps it, so the server stays listed and can be
+ *  removed again rather than leave a key behind that nothing names. */
 export function forgetClientCert(serverUrl: string): void {
-  try {
-    const key = certKeyFor(serverUrl);
-    if (key) certNative()?.remove(key);
-  } catch {}
+  const key = certKeyFor(serverUrl);
+  if (key) certNative()?.remove(key);
 }
 
 /** Opens the .p12 the picker copied to `uri` into memory (nothing is kept yet).
@@ -145,7 +145,7 @@ function reportRefused(kind: CertRefusal) {
 }
 
 /** The identity state of this JS run's boot server. Changing it reloads the app. */
-export const BOOT_CLIENT_CERT: { armed: boolean; info: CertInfo | null } = armBootServer();
+export const BOOT_CLIENT_CERT: { armed: boolean; info: CertInfo | null; held: boolean } = armBootServer();
 cleanPickedFiles();
 
 // A run that was killed at the passphrase prompt leaves the picker's copy of the
@@ -158,7 +158,8 @@ function cleanPickedFiles(): void {
 // Arms the boot server's origin before the first request, whether or not it
 // holds an identity: without one, a server that asks for a certificate is still
 // named as such. The app boots only on https servers, and the native side arms nothing else.
-function armBootServer(): { armed: boolean; info: CertInfo | null } {
+// `held` is true for an identity the keychain cannot read yet, too.
+function armBootServer(): { armed: boolean; info: CertInfo | null; held: boolean } {
   try {
     const origin = BOOT_SERVER.custom ? originOf(BOOT_SERVER.convexUrl) : null;
     const native = certNative();
@@ -166,14 +167,14 @@ function armBootServer(): { armed: boolean; info: CertInfo | null } {
     // says so, or the server before it keeps its identity.
     if (!origin || !native) {
       try { native?.arm('', null); } catch {}
-      return { armed: false, info: null };
+      return { armed: false, info: null, held: false };
     }
     const key = certKeyFor(BOOT_SERVER.convexUrl);
     const found = native.arm(origin, key);
     const described = key ? native.describe(key) : null;
-    return { armed: found.fetch && found.socket, info: described && !('locked' in described) ? described : null };
+    return { armed: found.fetch && found.socket, info: described && !('locked' in described) ? described : null, held: described !== null };
   } catch {
-    return { armed: false, info: null };
+    return { armed: false, info: null, held: false };
   }
 }
 
@@ -217,7 +218,7 @@ export function withBootCertRefusal<F extends (input: any, init?: any) => Promis
 /** The socket class that names a certificate refusal from the boot server. */
 export function withBootCertSocket(Native: typeof WebSocket): typeof WebSocket {
   if (!BOOT_CLIENT_CERT.armed) return Native;
-  return certRefusalWebSocket(Native, { serverUrl: BOOT_SERVER.convexUrl, takeRefusal, onRefused: reportRefused, onHandshakeFailed: askOverFetch });
+  return certRefusalWebSocket(Native, { serverUrl: BOOT_SERVER.convexUrl, takeRefusal, onRefused: reportRefused, holdsCert: BOOT_CLIENT_CERT.held, onHandshakeFailed: askOverFetch });
 }
 
 /** What a check of `serverUrl` in the form presents: the identity staged in the

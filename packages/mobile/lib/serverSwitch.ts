@@ -9,13 +9,13 @@ import { useEffect } from 'react';
 import { AppState, DevSettings } from 'react-native';
 import { ConvexHttpClient } from 'convex/browser';
 import { makeFunctionReference } from 'convex/server';
-import { BOOT_SERVER, DEFAULT_CONVEX_URL, cacheServerStamp, cacheWebOrigin, forgetServer, readServerList, readStoredServer, restoreServerStore, snapshotServerStore, storeServer } from '@/lib/serverConfig';
+import { BOOT_SERVER, DEFAULT_CONVEX_URL, type ServerStoreSnapshot, cacheServerStamp, cacheWebOrigin, forgetServer, readServerList, readStoredServer, restoreServerStore, snapshotServerStore, storeServer } from '@/lib/serverConfig';
 import { UNLISTED_CACHE_NS, nsOf, serverAddRefusal } from '@/lib/serverList';
 import { deleteCacheFiles } from '@/lib/cacheFiles';
 import { pushPrefetchNative } from '@/modules/codecast-push-prefetch';
 import { setPendingServerLink, usePendingServerLink } from '@/lib/pendingServerLink';
 import { SERVER_INFO_FUNCTION, accessProxyError, hostOf, probeServer, sameServer, type ServerProbe } from '@/lib/serverUrl';
-import { BOOT_ACCESS_HEADERS, fetchWithHeaders, onProxyDenied, storeAccessHeaders, storedAccessHeaders } from '@/lib/accessHeadersConfig';
+import { BOOT_ACCESS_HEADERS, fetchWithHeaders, onProxyDenied, restoreAccessHeaders, snapshotAccessHeaders, storeAccessHeaders, storedAccessHeaders } from '@/lib/accessHeadersConfig';
 import type { AccessHeader } from '@/lib/accessHeaders';
 import { type CheckCert, certLayerForCheck, forgetClientCert, onClientCertRefused, storeClientCert } from '@/lib/clientCertConfig';
 import { type CertChange, certRefusalMessage } from '@/lib/clientCert';
@@ -107,8 +107,15 @@ export async function switchServer(url: string | null, webOrigin: string | null,
   // entry (the keys of the headers and the certificate hang on it), then the
   // headers, then the certificate last, whose own write leaves what it held when
   // it fails. A failure puts back what was written before it and says which step.
-  const before = snapshotServerStore();
-  const headersBefore = target && headers ? storedAccessHeaders(target) : null;
+  let before: ServerStoreSnapshot;
+  let headersBefore: string | null = null;
+  try {
+    before = snapshotServerStore();
+    if (target && headers) headersBefore = snapshotAccessHeaders(target);
+  } catch {
+    appAlert(`Couldn't switch server`, 'The phone could not read its server list. Nothing was changed. Try again.');
+    return false;
+  }
   let step: 'address' | 'headers' | 'certificate' = 'address';
   try {
     await storeServer(target, webOrigin, stamp);
@@ -117,13 +124,15 @@ export async function switchServer(url: string | null, webOrigin: string | null,
     step = 'certificate';
     storeClientCert(target, cert);
   } catch {
-    if (headersBefore && target && step === 'certificate') await storeAccessHeaders(target, headersBefore).catch(() => {});
-    await restoreServerStore(before).catch(() => {});
-    appAlert(`Couldn't switch server`, step === 'certificate'
-      ? 'The phone could not save the certificate. Nothing was changed. Try again.'
-      : step === 'headers'
-        ? 'The phone could not save the access headers. Nothing was changed. Try again.'
-        : 'The phone could not save the address. Try again.');
+    // The headers first: their key is found through the list the next step puts back.
+    let restored = true;
+    const undo = (work: Promise<void>) => work.catch(() => { restored = false; });
+    if (target && headers && step === 'certificate') await undo(restoreAccessHeaders(target, headersBefore));
+    await undo(restoreServerStore(before));
+    const what = step === 'certificate' ? 'the certificate' : step === 'headers' ? 'the access headers' : 'the address';
+    appAlert(`Couldn't switch server`, restored
+      ? `The phone could not save ${what}. Nothing was changed. Try again.`
+      : `The phone could not save ${what}, and only part of the change was undone. Try again before you close the app.`);
     return false;
   }
   if (!sameServer(target ?? DEFAULT_CONVEX_URL, BOOT_SERVER.convexUrl)) dropPushPrefetch();
@@ -131,16 +140,16 @@ export async function switchServer(url: string | null, webOrigin: string | null,
   return true;
 }
 
-/** Takes a server that is not the active one off the list. Its access headers
- *  and certificate go first: they are stored under the list entry's key, which
- *  is gone after.
+/** Takes a server that is not the active one off the list. Its certificate
+ *  and access headers go first: they are stored under the list entry's key,
+ *  which is gone after.
  *  Then its cache and pending-input files go (best effort: disk left behind
  *  never keeps a server listed), found by the ns the entry held. */
 export async function removeServer(url: string): Promise<void> {
   const ns = nsOf(readServerList(), url, DEFAULT_CONVEX_URL);
   try {
-    await storeAccessHeaders(url, null);
     forgetClientCert(url);
+    await storeAccessHeaders(url, null);
     forgetServer(url);
   } catch {
     appAlert("Couldn't remove the server", 'The phone could not save the list. Try again.');

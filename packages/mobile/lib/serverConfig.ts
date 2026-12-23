@@ -173,24 +173,27 @@ export async function storeServer(url: string | null, webOrigin: string | null =
  *  back when a switch fails part way (lib/serverSwitch). */
 export type ServerStoreSnapshot = { list: string | null; server: string | null; webOrigin: string | null };
 
-function rawValue(key: string): string | null {
-  try { return SecureStore.getItem(key); } catch { return null; }
-}
-
+/** Throws when the keychain cannot be read: a value taken as absent would be
+ *  deleted by the restore. */
 export function snapshotServerStore(): ServerStoreSnapshot {
-  return { list: rawValue(LIST_KEY), server: rawValue(SERVER_KEY), webOrigin: rawValue(WEB_ORIGIN_KEY) };
+  return { list: SecureStore.getItem(LIST_KEY), server: SecureStore.getItem(SERVER_KEY), webOrigin: SecureStore.getItem(WEB_ORIGIN_KEY) };
 }
 
-/** Puts back what `snapshotServerStore` read, writing only what differs. Resolves when every write is done. */
+/** Puts back what `snapshotServerStore` read, writing only what differs.
+ *  Tries every one, and rejects when any could not be put back. */
 export async function restoreServerStore(snapshot: ServerStoreSnapshot): Promise<void> {
   const put = async (key: string, value: string | null) => {
-    if (rawValue(key) === value) return;
+    if (SecureStore.getItem(key) === value) return;
     if (value === null) await SecureStore.deleteItemAsync(key);
     else SecureStore.setItem(key, value, WRITE);
   };
-  await put(LIST_KEY, snapshot.list);
-  await put(SERVER_KEY, snapshot.server);
-  await put(WEB_ORIGIN_KEY, snapshot.webOrigin);
+  const done = await Promise.allSettled([
+    put(LIST_KEY, snapshot.list),
+    put(SERVER_KEY, snapshot.server),
+    put(WEB_ORIGIN_KEY, snapshot.webOrigin),
+  ]);
+  const failed = done.find((r) => r.status === 'rejected');
+  if (failed) throw failed.reason;
 }
 
 /** Forget a server that is not the active one: it leaves the list. Its

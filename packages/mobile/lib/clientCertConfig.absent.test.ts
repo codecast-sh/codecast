@@ -36,7 +36,7 @@ afterAll(() => {
 describe('a binary without the certificate module', () => {
   test('has no certificate row and arms nothing', () => {
     expect(config.clientCertSupported()).toBe(false);
-    expect(config.BOOT_CLIENT_CERT).toEqual({ armed: false, info: null });
+    expect(config.BOOT_CLIENT_CERT).toEqual({ armed: false, info: null, held: false });
     expect(config.storedClientCert(SERVER)).toBeNull();
     expect(config.certLayerForCheck(SERVER, { handle: null, keepStored: true })).toBeNull();
   });
