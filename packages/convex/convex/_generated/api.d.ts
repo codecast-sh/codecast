@@ -558,7 +558,6 @@ import type * as lib_paneRefusal from "../lib/paneRefusal.js";
 import type * as lib_parkedWake from "../lib/parkedWake.js";
 import type * as lib_peerLinkRows from "../lib/peerLinkRows.js";
 import type * as lib_pendingJob from "../lib/pendingJob.js";
-import type * as lib_pendingSessionSpread from "../lib/pendingSessionSpread.js";
 import type * as lib_permissionRemoval from "../lib/permissionRemoval.js";
 import type * as lib_permissionRuleRequest from "../lib/permissionRuleRequest.js";
 import type * as lib_permissionRules from "../lib/permissionRules.js";
@@ -1769,7 +1768,6 @@ declare const fullApi: ApiFromModules<{
   "lib/parkedWake": typeof lib_parkedWake;
   "lib/peerLinkRows": typeof lib_peerLinkRows;
   "lib/pendingJob": typeof lib_pendingJob;
-  "lib/pendingSessionSpread": typeof lib_pendingSessionSpread;
   "lib/permissionRemoval": typeof lib_permissionRemoval;
   "lib/permissionRuleRequest": typeof lib_permissionRuleRequest;
   "lib/permissionRules": typeof lib_permissionRules;

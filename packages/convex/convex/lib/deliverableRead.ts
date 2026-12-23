@@ -4,9 +4,7 @@ import type { Id } from "../_generated/dataModel";
 import { isConversationSafetyBlocked, type ConversationSafetyState } from "../conversationSafety";
 import { isFencedPendingMessage, legacyConversationAcceptsDaemonWork } from "../executionBindings";
 import { UNOWNED_TARGET_DEVICE } from "../pendingMessageWrites";
-import { utf8ByteLength } from "./expoPushMessage";
 import { profileStamps, sameProfileStamps } from "./pendingProfileStamps";
-import { DEVICE_READ_LIMIT, oldestRowOfOtherSessions } from "./pendingSessionSpread";
 import { headOfEachQueue, queueOrder } from "./sessionQueue";
 
 // The owner of a pending message is whoever owns the target conversation — that's the daemon
@@ -100,11 +98,45 @@ function canDeliverPendingMessage(
   return !conversation.owner_device_id || conversation.owner_device_id === deviceId;
 }
 
+const EXTRA_SESSION_LIMIT = 50;
+const DEVICE_READ_LIMIT = 200;
+
+// When the device read came back full, the oldest pending row of each of up to 50 sessions it did not reach, walking
+// the conversation index around the sessions it did, so one busy session does not hide the rest. The walk starts past
+// `after` (the last session the previous read reached) and wraps to the bottom: held sessions keep their rows pending,
+// so a walk that always started at the bottom gave the same 50 of them every slot on every read.
+async function oldestRowOfOtherSessions(ctx: any, ownerUserId: Id<"users">, deviceId: string, deviceRows: any[], after?: Id<"conversations">): Promise<any[]> {
+  const skip = Array.from(new Set<Id<"conversations">>(deviceRows.map((row: any) => row.conversation_id))).sort();
+  const extra: any[] = [];
+  const passes: [Id<"conversations"> | undefined, Id<"conversations"> | undefined][] = after === undefined ? [[undefined, undefined]] : [[after, undefined], [undefined, after]];
+  for (const [from, to] of passes) {
+    let lower = from;
+    // The wrapped pass ends at `after` itself, unless the device read already holds that session.
+    const last = to !== undefined && !skip.includes(to) ? { id: to, inclusive: true } : { id: to, inclusive: false };
+    for (const upper of [...skip.filter((id) => (from === undefined || id > from) && (to === undefined || id < to)).map((id) => ({ id, inclusive: false })), last]) {
+      while (extra.length < EXTRA_SESSION_LIMIT) {
+        const row = await ctx.db.query("pending_messages").withIndex("by_owner_status_device_conversation", (q: any) => {
+          let range = q.eq("owner_user_id", ownerUserId).eq("status", "pending").eq("target_device_id", deviceId);
+          if (lower !== undefined) range = range.gt("conversation_id", lower);
+          if (upper.id !== undefined) range = upper.inclusive ? range.lte("conversation_id", upper.id) : range.lt("conversation_id", upper.id);
+          return range;
+        }).first();
+        if (!row) break;
+        extra.push(row);
+        lower = row.conversation_id;
+      }
+      if (extra.length === EXTRA_SESSION_LIMIT) return extra;
+      lower = upper.id;
+    }
+  }
+  return extra;
+}
+
 // Convex fails a query that reads 16 MiB, and a failed read here leaves a device with no messages at all. The last row
 // read may pass this limit by its own size, at most the 1 MiB a document holds. Each document counts as its JSON in
 // UTF-8, which is no smaller than what Convex charges for it.
 const DELIVERABLE_READ_BYTES = 14.75 * 1024 * 1024;
-const readBytes = (doc: unknown): number => doc ? utf8ByteLength(JSON.stringify(doc)) : 0;
+const readBytes = (doc: unknown): number => doc ? new TextEncoder().encode(JSON.stringify(doc)).length : 0;
 
 // The set of pending messages THIS daemon should deliver: every still-pending row whose target
 // conversation this user owns and this device may serve.
