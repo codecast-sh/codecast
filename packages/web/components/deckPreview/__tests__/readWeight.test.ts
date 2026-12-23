@@ -8,6 +8,7 @@ import { parseDeckPreview } from "../parse";
 import type { Para, Shape } from "../model";
 import { Spend } from "../spend";
 import { PIECE, Units, cellWeight, drawnWeight, layerWeight, paraWeight, rowWeight, shapeWeight, slideWeight, textUnits } from "../weight";
+import { ticksOf } from "../../docPreview/layout";
 import { deckOf, layoutOf, masterOf, para, run, sp, table, tc, title, tr } from "./deckFixture";
 
 const read = async (shapes: string | string[], extra: Partial<Parameters<typeof deckOf>[0]> = {}) => parseDeckPreview(deckOf({ slides: Array.isArray(shapes) ? shapes : [shapes], ...extra }), "a.pptx");
@@ -23,7 +24,7 @@ describe("the weight of what is read", () => {
     const [s, t] = d.slides[0].shapes;
     const p = (s as Extract<Shape, { k: "sp" }>).text!.paras[0];
     expect(p.runs).toHaveLength(4);
-    expect(paraWeight(p)).toBe(3 + 4 + textUnits(252 + 1, 1));
+    expect(paraWeight(p)).toBe(3 + 4 + textUnits(250 + 1 + 100 + 1));
     expect(shapeWeight(s)).toBe(2 + paraWeight(p));
     const row = (t as Extract<Shape, { k: "tbl" }>).rows[0];
     expect(cellWeight(row.cells[0])).toBe(2 + 3 + 1 + 1);
@@ -91,6 +92,32 @@ describe("the text of one shape and of one table row is capped in units", () => 
   });
 });
 
+describe("a tab costs a line", () => {
+  const tabs = (n: number) => sp({ box: [0, 0, 10, 10], paras: para(run("a\t".repeat(n))) });
+  const paraOf = (d: Awaited<ReturnType<typeof read>>) => (d.slides[0].shapes[0] as Extract<Shape, { k: "sp" }>).text!.paras[0];
+
+  test("a paragraph of 'a' and a tab weighs a unit for each tab, and one of the same length in letters a hundredth", async () => {
+    const d = await read(tabs(1_000));
+    expect(paraWeight(paraOf(d))).toBe(3 + 1 + 1_010);
+    const plain = await read(sp({ box: [0, 0, 10, 10], paras: para(run("ab".repeat(1_000))) }));
+    expect(paraWeight(paraOf(plain))).toBe(3 + 1 + 20);
+  });
+
+  test("a shape of tabs keeps what its cap leaves, in lines, and the deck says it was cut", async () => {
+    const d = await read(tabs(DECK_MAX_SHAPE_UNITS * 3));
+    expect(textOf(d.slides[0].shapes[0])).toBeLessThanOrEqual(DECK_MAX_SHAPE_UNITS);
+    expect(textOf(d.slides[0].shapes[0])).toBeGreaterThan(DECK_MAX_SHAPE_UNITS - 10);
+    expect(paraOf(d).runs[0].t.split("\t").length - 1).toBeLessThan(DECK_MAX_SHAPE_UNITS);
+    expect(d.cut).toBe(true);
+  });
+
+  test("a tab that fits is kept, and a few of them cost the deck nothing", async () => {
+    const d = await read(tabs(50));
+    expect(paraOf(d).runs[0].t).toBe("a\t".repeat(50));
+    expect(d.cut).toBe(false);
+  });
+});
+
 describe("a line break inside the text of a run is white space", () => {
   test("a line feed or a carriage return in a:t is a space and never a line; a:br is the line break", async () => {
     const d = await read(sp({ box: [0, 0, 10, 10], paras: para(`<a:r><a:t>one\ntwo\r\nthree&#10;four&#13;five</a:t></a:r><a:br/>${run("six")}`) }));
@@ -135,22 +162,23 @@ describe("what is left of a cap", () => {
     const u = new Units(10);
     u.used = 6;
     // 3 for the paragraph, 1 run, no text: 6 + 4 = 10.
-    expect(u.fits(1, 0, 0)).toBe(true);
+    expect(u.fits(1, 0)).toBe(true);
     u.used = 7;
-    expect(u.fits(1, 0, 0)).toBe(false);
+    expect(u.fits(1, 0)).toBe(false);
     u.used = 0;
-    expect(u.fits(1, 0, 0)).toBe(true);
+    expect(u.fits(1, 0)).toBe(true);
   });
 
-  test("the room left for characters is what the cap leaves after the paragraph's frame, its runs and its line breaks, and -1 when not even the run fits", () => {
+  test("the room left for text is what the cap leaves after the paragraph's frame and its runs, in ticks, and -1 when not even the run fits", () => {
     const u = new Units(10);
-    // 10 - 3 - 1 run - 2 lines = 4 units of text: 400 characters.
-    expect(u.roomFor(1, 0, 2)).toBe(400);
-    expect(u.roomFor(1, 150, 2)).toBe(250);
+    // 10 - 3 - 1 run = 6 units of text: 600 ticks, which a line break spends 100 of.
+    expect(u.roomFor(1, 0)).toBe(600);
+    expect(u.roomFor(1, 150)).toBe(450);
+    expect(u.roomFor(1, ticksOf("\t\t"))).toBe(400);
     u.used = 8;
-    expect(u.roomFor(1, 0, 0)).toBe(-1);
+    expect(u.roomFor(1, 0)).toBe(-1);
     u.used = 6;
-    expect(u.roomFor(1, 0, 0)).toBe(0);
+    expect(u.roomFor(1, 0)).toBe(0);
   });
 
   test("a paragraph taken is spent at its weight", () => {
