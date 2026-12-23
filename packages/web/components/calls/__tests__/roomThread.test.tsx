@@ -44,6 +44,7 @@ mock.module("../../../hooks/useQueryNoThrow", () => ({
 }));
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { RoomThread } = await import("../RoomThread");
+const { RecapFullNotes } = await import("../RecapNotes");
 
 // Names and faces here are characters, which need Characters on (off by default).
 beforeEach(async () => { (await import("../../../test-helpers/characters")).setCharacters(true); });
@@ -798,6 +799,34 @@ test("an agent's chip carries its video avatar switch where the team has faces, 
   await off.unmount();
 });
 
+test("a clipboard that refuses never shows the copied check", async () => {
+  const origClipboard = (navigator as any).clipboard;
+  const origExec = (document as any).execCommand;
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => Promise.reject(new Error("refused")) } });
+  (document as any).execCommand = () => false;
+  const notes = {
+    brief: "b", overview: "o", decisions: [], open_questions: [], disagreements: [], facts: [],
+    topics: [{ title: "Infra pain", gist: "Deploys are blocked.", points: [], from: 0, to: 0 }],
+  };
+  const r = await render(<RecapFullNotes notes={notes} segments={[seg(0, "Ashot", "first line", 0)]} callId="cl-294" focus="topic-0" />);
+  try {
+    for (const label of ["Copy this section", "Copy a link to this section"]) {
+      const btn = r.container.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
+      await act(async () => {
+        btn.click();
+        await new Promise((res) => setTimeout(res, 10));
+      });
+      expect(btn.title).toBe(label);
+      expect(btn.querySelector(".lucide-check")).toBeNull();
+    }
+  } finally {
+    if (origClipboard === undefined) delete (navigator as any).clipboard;
+    else Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard });
+    (document as any).execCommand = origExec;
+    await r.unmount();
+  }
+});
+
 test("a topic link opens both recap and full notes, flashes the section, and copies text and link", async () => {
   useInboxStore.setState({ currentUser: { _id: "u-me" }, liveRooms: [] } as any);
   const copied: string[] = [];
@@ -856,6 +885,8 @@ test("a topic link opens both recap and full notes, flashes the section, and cop
     await act(async () => linkBtn!.click());
     expect(copied[0]).toBe("### Prompting agents (3:45–5:02)\n\nBe more persistent.\n\n- Bake it into prompts");
     expect(copied[1]).toContain("/calls/cl-294?part=topic-2");
+    expect(copyBtn!.title).toBe("Section copied");
+    expect(linkBtn!.title).toBe("Link copied");
   } finally {
     if (origClipboard === undefined) delete (navigator as any).clipboard;
     else Object.defineProperty(navigator, "clipboard", { configurable: true, value: origClipboard });

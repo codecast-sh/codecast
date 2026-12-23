@@ -1,10 +1,12 @@
 // The one way to copy a link into a call: a turn, a passage, the summary, an
 // action item or a full-notes topic section. Every one is a CallAnchor, so the
 // link it copies is the same one the page lands on (callAnchorHref / parseCallAnchor).
-import { useRef, useState } from "react";
 import { Check, Link2 } from "lucide-react";
 import type { CallAnchor } from "@codecast/shared/contracts";
-import { copyCallLink } from "../../lib/calls/callLinks";
+import { tActive } from "@codecast/shared/i18n";
+import { useCopy } from "../../hooks/useCopy";
+import { callLinkUrl } from "../../lib/calls/callLinks";
+import { copyText } from "../../lib/copyText";
 
 /** A hover-revealed link glyph. Its parent carries `group`; the click never
  *  reaches the row under it (a turn click selects, a head click folds). */
@@ -19,19 +21,16 @@ export function CallLinkButton({
   title: string;
   className?: string;
 }) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const copy = () => {
-    copyCallLink(callId, anchor);
-    setCopied(true);
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setCopied(false), 1500);
-  };
+  // tActive, not useT: a transcript draws one of these per turn, and the words
+  // are only read in the moment after a press.
+  const { state, copy: run } = useCopy((text) => copyText(text, tActive("Link copied")));
+  const copied = state === "copied";
+  const copy = () => void run(() => callLinkUrl(callId, anchor));
   return (
     <span
       role="button"
       tabIndex={0}
-      title={copied ? "Link copied" : title}
+      title={copied ? tActive("Link copied") : title}
       aria-label={title}
       onClick={(e) => {
         e.stopPropagation();

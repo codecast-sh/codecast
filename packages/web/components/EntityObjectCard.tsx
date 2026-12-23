@@ -55,6 +55,7 @@ import { TranscriptTurnList } from "./calls/TranscriptTurns";
 import { groupTurns } from "./calls/transcriptTurnModel";
 import { firstName, fmtCallLength } from "./calls/speakers";
 import { isCallLive } from "@codecast/shared/contracts";
+import { publicUrl } from "@codecast/shared/entities";
 import { CallMomentFrame } from "./calls/CallMomentFrame";
 import { ProviderIcon, SOURCE_PROVIDER_LABEL, SOURCE_STATE, sourceFacts } from "./ops/parts";
 import { ReplayMomentEmbed } from "./ops/ReplayMomentEmbed";
@@ -800,15 +801,19 @@ function ProposalEntityCard({ rawId, entity, served, count, href }: { rawId: str
 }
 
 /** One shared entity (task, plan, session, doc, trigger, project), rendered as a browsable card. */
-export function EntityObjectCard({ refId, count, unresolved }: {
+export function EntityObjectCard({ refId, count, to, unresolved }: {
   refId: string;
   count: number;
+  /** Where the card opens and what copying it takes, when the reference named
+   *  a place inside the object (a section of a call's recap). */
+  to?: string;
   /** What a pull request or commit reference renders as when codecast holds
    *  no row for it. Unset, it degrades to the text as written; a reference
    *  named by URL passes the certain pill, whose hover says where it lives. */
   unresolved?: React.ReactNode;
 }) {
-  const { rawId, type, entity, served, label, href, changeSeq } = useEntityResolution(refId);
+  const { rawId, type, entity, served, label, href: objectHref, changeSeq } = useEntityResolution(refId);
+  const href = to ?? objectHref;
   const openLinkedSession = useOpenLinkedSession();
 
   const openObject = useCallback(
@@ -874,7 +879,7 @@ export function EntityObjectCard({ refId, count, unresolved }: {
       onOpen={isSession ? openObject : undefined}
       openLabel={openLabel}
       footerId={(isRepoObject ? repoObjectRefOf(type, entity) : null) ?? (type === "call" ? rawId : entity?.short_id) ?? rawId}
-      copyRef={refId}
+      copyRef={to ? publicUrl(to) : refId}
       resolved={!!entity}
       served={served}
       // A session reads as its inbox card — flat, no header strip.

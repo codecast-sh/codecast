@@ -2,7 +2,7 @@
 // was decided, and the full notes folded below (convex lib/callNotes). A
 // topic's or decision's clock scrolls the transcript to the lines it cites.
 
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type Ref } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { callAnchorHref } from '@codecast/shared/contracts';
 import type { CallNotes } from '@codecast/shared/contracts/callNotes';
@@ -26,6 +26,7 @@ export function CallNotesBlock({
   onJump,
   callRef,
   focusTopic = null,
+  focusRef,
 }: {
   notes: CallNotes | null;
   status?: string | null;
@@ -33,6 +34,8 @@ export function CallNotesBlock({
   onJump: (seq: number) => void;
   callRef?: string;
   focusTopic?: number | null;
+  /** Set on the topic `focusTopic` names, for the screen to scroll to. */
+  focusRef?: Ref<View>;
 }) {
   const Theme = useTheme() as Record<string, any>;
   const [open, setOpen] = useState(focusTopic !== null);
@@ -43,23 +46,19 @@ export function CallNotesBlock({
   }
   const share = useMemo(() => talkShare(segments), [segments]);
   const clock = useMemo(() => seqClock(segments), [segments]);
+  const copy = (text: string, said: string) =>
+    void copyToClipboard(text).then(() => showNotice(said), () => showNotice("Couldn't copy"));
   const topicMenu = (t: CallNotes['topics'][number], i: number) =>
     showActionSheet(t.title, [
       {
         label: 'Copy section',
-        onPress: () => {
-          void copyToClipboard(formatTopicText(t, formatSpanClock(clock, t.from, t.to)));
-          showNotice('Section copied');
-        },
+        onPress: () => copy(formatTopicText(t, formatSpanClock(clock, t.from, t.to)), 'Section copied'),
       },
       ...(callRef
         ? [
             {
               label: 'Copy link',
-              onPress: () => {
-                void copyToClipboard(`${CODECAST_BASE_URL}${callAnchorHref(callRef, { kind: 'topic', index: i })}`);
-                showNotice('Link copied');
-              },
+              onPress: () => copy(`${CODECAST_BASE_URL}${callAnchorHref(callRef, { kind: 'topic', index: i })}`, 'Link copied'),
             },
           ]
         : []),
@@ -129,6 +128,7 @@ export function CallNotesBlock({
               {notes.topics.map((t, i) => (
                 <TouchableOpacity
                   key={i}
+                  ref={focusTopic === i ? focusRef : undefined}
                   activeOpacity={0.85}
                   onLongPress={() => topicMenu(t, i)}
                   style={[styles.topic, { borderLeftColor: tone(i) }, focusTopic === i && styles.topicFocused]}
@@ -213,7 +213,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   fullTitle: { fontSize: FontSize.md, fontWeight: '600', color: Theme.violet },
   full: { gap: Spacing.md },
   topic: { borderLeftWidth: 3, paddingLeft: Spacing.md, gap: Spacing.xs },
-  topicFocused: { backgroundColor: Theme.bgInset, borderRadius: BorderRadius.sm, paddingVertical: Spacing.xs, paddingRight: Spacing.sm },
+  topicFocused: { backgroundColor: Theme.bgHighlight, borderRadius: BorderRadius.sm, paddingVertical: Spacing.xs, paddingRight: Spacing.sm },
   topicTitle: { fontSize: FontSize.md, fontWeight: '600', color: Theme.text },
   split: { gap: Spacing.xs },
   side: { borderLeftWidth: 3, paddingLeft: Spacing.sm, paddingVertical: 2, gap: 2 },
