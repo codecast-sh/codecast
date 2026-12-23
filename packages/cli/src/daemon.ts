@@ -131,7 +131,7 @@ import { releaseSessionMadeWorktrees, releaseSessionWorktree, runTreesInUseVia }
 import { reparentNotice, type ReparentCommandFacts } from "./sessionMoveNotice.js";
 import { defaultRemote, knownValuesInPush, pushWipSnapshot, restoreWipSnapshot } from "./wipSnapshot.js";
 import { reapOrphanWipPushes, stopWipPushes, WipPushBackoff } from "./wipPush.js";
-import { createTurnSnapshot, type TurnSnapshot } from "./treeSnapshot.js";
+import { createTurnSnapshot, snapshotToPush, type TurnSnapshot } from "./treeSnapshot.js";
 import { hashPath } from "./hash.js";
 import { GIT_PLANE_REPORT_CAP, repoRootFor, sweepGitPlane, type RepoPlaneState } from "./gitPlane.js";
 import { buildWorktreeMirror, mainRootFor, workspaceStatesFor, worktreeFingerprint } from "./worktreeMirror.js";
@@ -22279,13 +22279,14 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
       // The chain tip (treeSnapshot.ts): the same persistent index the turn
       // snapshots use, so a pass costs a stat walk, not a rehash of every
       // file, and pushing the tip publishes every turn's tree behind it.
-      const snap = await createTurnSnapshot(t.cwd);
-      if (!snap) return;
-      noteSnapshotCost(t.cwd, snap);
-      if (!snap.unchanged) await recordTreeSnapshot(t.cwd, snap, t.sessions.map((s) => ({ conversationId: s.conversationId })), "sweep");
+      const taken = await createTurnSnapshot(t.cwd);
+      if (!taken) return;
+      noteSnapshotCost(t.cwd, taken);
+      const record = (s: TurnSnapshot) => recordTreeSnapshot(t.cwd, s, t.sessions.map((x) => ({ conversationId: x.conversationId })), "sweep");
+      if (!taken.unchanged) await record(taken);
       // Keyed by checkout: the tree belongs to the repo, not the session.
       const last = lastPushedWip.get(t.cwd);
-      if (last?.tree === snap.tree) {
+      if (last?.tree === taken.tree) {
         skipped++;
         return; // tree unchanged since the last push — no network
       }
@@ -22295,6 +22296,13 @@ async function sweepWipSnapshots(sessionIds: string[]): Promise<void> {
         // (the rotation above gives it priority).
         deferred++;
         return;
+      }
+      // An earlier snapshot holding a file that is ignored now must not go out behind this one.
+      const snap = await snapshotToPush(t.cwd, taken);
+      if (!snap) return;
+      if (snap.sha !== taken.sha) {
+        log(`[WIP] ${label}: new snapshot chain, an earlier one held a file git now ignores (or git could not tell)`);
+        await record(snap);
       }
       // A known secret value (a Vault value written to a file git does not
       // ignore) in anything this push uploads keeps the whole push here: the
