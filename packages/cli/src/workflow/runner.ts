@@ -12,7 +12,7 @@ import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/share
 import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { ParkedClock, taskWaiting } from "./parkedClock.js";
 import { asleepOnItsWait, DEAD_HAND_WAKE, DEAD_WAIT_WAKE, DeadWait, handFinished, handIsDown, newestSendSince, readsFinished, REVIVE_GRACE_MS, revivedInTime } from "./asleepHand.js";
-import { GoneProof, isStopped, stopAndProve, stoppedBySomebody } from "./handStop.js";
+import { GoneProof, isStopped, notShownGone, stopAndProve, stoppedBySomebody } from "./handStop.js";
 import { fileMachineStop } from "./machineOwner.js";
 import { HandWatch, UnjudgedHand, handTimeouts, steadyTail } from "./handWatch.js";
 import { diskFullFailReason, requeueAfterDiskFull } from "../diskFull.js";
@@ -782,29 +782,50 @@ async function waitOnStation(
   // finds it retired, and the station starts anew.
   // Nothing starts beside one that is not shown to be gone, nor in place of one somebody stopped during this attempt:
   // the wait below reads who, and ends the station with it (handStop.ts).
-  const left = !subject ? options.resumed?.hands[node.id] ?? null : null;
+  let left = !subject ? options.resumed?.hands[node.id] ?? null : null;
   if (options.resumed) delete options.resumed.hands[node.id];
   delete context[`${node.id}.stopped_by`];
+  delete context["hand_unproven"];
+  const endIfCancelled = async () => {
+    if (await stationWatch(options).ended?.()) throw new RunEndedOnServer(options.endedOnServer!);
+  };
+  // Stops a hand and waits for its machine's word that it is gone; without it the run ends here (`killed_hand`), so that
+  // no edge or retry starts another beside it.
+  const provenGone = async (id: string, name: string, why: string): Promise<boolean> => {
+    const proof = await stopAndProve(() => readHandRow(id, options), () => killHand(id, options), { graceMs: options.reviveGraceMs ?? REVIVE_GRACE_MS, pollIntervalMs: options.pollIntervalMs, onWait: endIfCancelled });
+    if (proof === "gone") return true;
+    console.log(`  ${c.red}✗ ${name} is not confirmed stopped${c.reset}`);
+    context["last_error"] = `${why}: ${notShownGone(name, proof)}`;
+    context["killed_hand"] = context["hand_unproven"] = name;
+    context["station_dead"] = node.id;
+    return false;
+  };
+  const endedBy = (who: string, name: string): NodeOutcome => {
+    context[`${node.id}.stopped_by`] = who;
+    context["station_stopped"] = context["station_dead"] = node.id;
+    context["last_error"] = `hand ${name} at ${node.id} was stopped by ${who} before it left an outcome`;
+    return "failure";
+  };
   const readLeft = () => readHandRow(left!, options);
-  let leftRow = left ? await readLeft() : null;
+  let leftRow = left ? await knownHandRow(left, options) : undefined;
+  if (leftRow === null) {
+    context["last_error"] = `${node.id} was not started again: its last session, ${left!.slice(0, 7)}, could not be read, so it is not confirmed stopped`;
+    context["killed_hand"] = context["hand_unproven"] = left!.slice(0, 7);
+    context["station_dead"] = node.id;
+    return "failure";
+  }
+  // The run's row names it by its short id.
+  if (leftRow) left = leftRow.id as string;
   const stoppedMeanwhile = () => !!leftRow?.stopped && !!stoppedBySomebody(leftRow) && leftRow.stopped.at >= (options.resumed?.since ?? 0);
   let reattach = !!leftRow && (!isStopped(leftRow) || stoppedMeanwhile());
   if (reattach && handIsDown(leftRow) && !handFinished(leftRow) && !(await revivedInTime(readLeft, options))) {
-    leftRow = await readLeft();
-    reattach = stoppedMeanwhile();
+    leftRow = (await knownHandRow(left!, options)) ?? leftRow;
+    reattach = stoppedMeanwhile() || (!isStopped(leftRow) && !handIsDown(leftRow));
   }
   if (left && leftRow && !reattach) {
     const name = context[`${node.id}.session_id`] || left.slice(0, 7);
     if (!isStopped(leftRow)) console.log(`${c.yellow}  ${name} died with the last runner and was not revived; starting ${node.id} again${c.reset}`);
-    const proof = await stopAndProve(readLeft, () => killHand(left, options), { graceMs: options.reviveGraceMs ?? REVIVE_GRACE_MS, pollIntervalMs: options.pollIntervalMs });
-    if (proof === "away") console.log(`${c.yellow}  ${name}'s machine is offline and stops it first thing when it is back${c.reset}`);
-    if (proof === "unproven") {
-      console.log(`  ${c.red}✗ ${name} is not confirmed stopped${c.reset}`);
-      context["last_error"] = `${node.id} was not started again: its last session, ${name}, is not confirmed stopped by its machine, and a second one would work beside it. Resume the run once that session has ended`;
-      context["killed_hand"] = name;
-      context["station_dead"] = node.id;
-      return "failure";
-    }
+    if (!(await provenGone(left, name, `${node.id} was not started again`))) return "failure";
   }
 
   // A station that presents a decision is the one session a person talks it
@@ -819,6 +840,14 @@ async function waitOnStation(
   const presenter = !reattach && presentsDecision(node, graph) ? context[`${node.id}.conversation_id`] : undefined;
   let answeredAfter: number | null | undefined;
   if (presenter) {
+    // One somebody stopped is not woken, nor replaced: the run's own stop at the end of its station is no such thing.
+    const name = context[`${node.id}.session_id`] || presenter.slice(0, 7);
+    const stoppedPresenter = async () => {
+      const row = await knownHandRow(presenter, options);
+      return row?.stopped ? stoppedBySomebody(row) : null;
+    };
+    const who = await stoppedPresenter();
+    if (who) return endedBy(who, name);
     const before = await cliCall(options, "/cli/sessions/state/get", { session: presenter });
     const sent = await cliCall(options, "/cli/messages/send", {
       to: presenter,
@@ -831,7 +860,12 @@ async function waitOnStation(
     // on every resume: ct-65353's presenter did, and its run waited out the 90-minute limit twice) is retired, and a
     // fresh hand presents.
     if (sent && await presenterBack(presenter, since, options)) answeredAfter = since;
-    else await retirePresenter(presenter, context[`${node.id}.session_id`] || presenter.slice(0, 7), options);
+    else {
+      const stopper = await stoppedPresenter();
+      if (stopper) return endedBy(stopper, name);
+      if (!(await provenGone(presenter, name, `${node.id} was not presented again`))) return "failure";
+      await retirePresenter(presenter, name, options);
+    }
   }
 
   let hand: { conversationId: string; shortId: string };
@@ -840,6 +874,8 @@ async function waitOnStation(
     console.log(`  ${c.green}sent to${c.reset} ${c.cyan}${hand.shortId}${c.reset}, the session the change came from`);
   } else if (reattach) {
     hand = { conversationId: left!, shortId: context[`${node.id}.session_id`] || left!.slice(0, 7) };
+    context[`${node.id}.session_id`] ||= hand.shortId;
+    context[`${node.id}.conversation_id`] ||= hand.conversationId;
     console.log(`  ${c.green}waiting again on${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
   } else if (answeredAfter !== undefined) {
     hand = { conversationId: presenter!, shortId: context[`${node.id}.session_id`] || presenter!.slice(0, 7) };
@@ -904,9 +940,6 @@ async function waitOnStation(
   // it was last read at, and whether the run's row says so now.
   // A dormant pin while its task waits holds the same way, its note what the task waits on (`onTaskWait`).
   let person: { at: unknown; count: number; shown: boolean; task?: boolean } | null = null;
-  const endIfCancelled = async () => {
-    if (await stationWatch(options).ended?.()) throw new RunEndedOnServer(options.endedOnServer!);
-  };
   // The node's clock leaves out time the hand spends parked on its task's wait or a usage limit (parkedClock.ts), and
   // the wait ends when the hand shows no work for a while, not when it has worked long (handWatch.ts).
   const clock = new ParkedClock(startMs);
@@ -933,20 +966,27 @@ async function waitOnStation(
       return null;
     }
     console.log(`  ${c.red}✗ ${shortId} was stopped${c.reset}${who ? ` by ${who}` : ""}`);
+    if (who) return endedBy(who, shortId);
     context["station_dead"] = node.id;
-    if (who) {
-      context[`${node.id}.stopped_by`] = who;
-      context["station_stopped"] = node.id;
-      context["last_error"] = `hand ${shortId} at ${node.id} was stopped by ${who} before it left an outcome`;
-    } else context["last_error"] = `hand ${shortId} at ${node.id} ${diedBecause || "was stopped by the run before it left an outcome"}; its process is confirmed gone`;
+    context["last_error"] = `hand ${shortId} at ${node.id} ${diedBecause || "was stopped by the run before it left an outcome"}; its process is confirmed gone`;
+    return "failure";
+  };
+  // The station fails with `why`. Its hand may still be running, so it is shown gone before an edge can start another;
+  // a session that is not the run's own is left alone.
+  const failWith = async (why: string): Promise<NodeOutcome> => {
+    if (!subject && !(await provenGone(conversationId, shortId, why))) return "failure";
+    context["last_error"] = why;
+    context["station_dead"] = node.id;
     return "failure";
   };
   // A pin or a verdict a stopped hand left is its answer all the same, and the settle below reads it.
-  const leftOutcome = async (row: any): Promise<boolean> => {
+  // Null when it could not be read.
+  const leftOutcome = async (): Promise<boolean | null> => {
     const pin = await cliCall(options, "/cli/sessions/state/get", { session: conversationId });
+    if (!pin) return null;
     const fresh = answeredAfter === undefined || (typeof pin?.at === "number" && (answeredAfter === null || pin.at > answeredAfter));
     if (fresh && (pin?.status === "blocked" || (pin?.status === "done" && !answersByHandoff))) return true;
-    return !!node.reviewer && await leftVerdict((route, body) => cliCall(options, route, body), options.taskId, verdictSince());
+    return !!node.reviewer && await leftVerdict((route, body) => cliCall(options, route, body), options.taskId, verdictSince(), conversationId);
   };
   // One hold for a hand waiting on its own dormant pin: never quiet, and its clock stopped while its task waits.
   const holdDormant = async (row: any) => {
@@ -985,7 +1025,9 @@ async function waitOnStation(
     if (!subject && isStopped(row)) {
       // The run's own end stops its hands: that is no failure of the station's.
       await endIfCancelled();
-      const ended = (await leftOutcome(row)) ? undefined : await stoppedHand(row);
+      const left = await leftOutcome();
+      if (left === null) continue;
+      const ended = left ? undefined : await stoppedHand(row);
       if (ended) return ended;
       if (ended === null) continue;
       row = { ...row, is_killed: true };
@@ -1049,9 +1091,11 @@ async function waitOnStation(
     // the silence keeps that answer.
     // The same row reads so when the hand's process ended before it pinned an outcome, so it is woken, and given up
     // only once the wake has landed and it still does not come back.
-    const dark = subject ? wasLive && !row.is_live && !row.is_killed && row.agent_status !== "hibernated" : (wasLive || row.agent_status === "stopped") && handIsDown(row);
-    const answered = subject ? readsFinished(row) : handFinished(row) && (answeredAfter === undefined || await leftOutcome(row));
-    if (dark && !answered) {
+    const dark = subject ? wasLive && !row.is_live && !row.is_killed && row.agent_status !== "hibernated" : (wasLive || row.agent_status === "stopped" || (row.message_count ?? 0) > 0) && handIsDown(row);
+    const answered = subject ? readsFinished(row) : handFinished(row) && (answeredAfter === undefined || await leftOutcome() === true);
+    // One down on an error nothing brings it back from (a login) fails with that error below, rather than wait for it.
+    const beyondWaking = !subject && !!row.blocked_on && !CONTINUE_BANNER_KINDS.includes(row.blocked_on);
+    if (dark && !answered && !beyondWaking) {
       if (lastState !== "dark") console.log(`${c.dim}  ${shortId}: its daemon has gone quiet, waiting for it to report again${c.reset}`);
       lastState = "dark";
       if (!subject && await deadWait.gone(row)) diedBecause = `died ${heldDormant ? "while it waited on its own dormant pin" : "before it pinned an outcome"} and did not come back when woken`;
@@ -1205,9 +1249,7 @@ async function waitOnStation(
       emptySince ||= Date.now();
       if (row.is_live && !row.is_killed && Date.now() - emptySince < EMPTY_HAND_GRACE_MS) continue;
       console.log(`  ${c.red}✗ ${shortId} never ran a turn${c.reset}`);
-      context["last_error"] = `hand ${shortId} at ${node.id} never ran a turn: its session holds no messages and no result`;
-      context["station_dead"] = node.id;
-      return "failure";
+      return failWith(`hand ${shortId} at ${node.id} never ran a turn: its session holds no messages and no result`);
     }
     // A hand that stopped on an API error it does not come back from by itself
     // (a logged-out machine answers every prompt "Not logged in") and pinned
@@ -1216,9 +1258,7 @@ async function waitOnStation(
     // (Union, 2026-10-14). The station fails with the error instead.
     if (!pinnedStatus && row.blocked_on && !CONTINUE_BANNER_KINDS.includes(row.blocked_on)) {
       console.log(`  ${c.red}✗ ${shortId} stopped on an ${row.blocked_on} error${c.reset}`);
-      context["last_error"] = `hand ${shortId} at ${node.id} stopped on an ${row.blocked_on} error before doing the work${row.session_error ? `: ${String(row.session_error).slice(0, 1500)}` : ""}`;
-      context["station_dead"] = node.id;
-      return "failure";
+      return failWith(`hand ${shortId} at ${node.id} stopped on an ${row.blocked_on} error before doing the work${row.session_error ? `: ${String(row.session_error).slice(0, 1500)}` : ""}`);
     }
     // A session the work was handed back to (the subject, a checkout's writer) that pinned blocked asks a person, for
     // the run or for anything else it holds (its own card, a CI outage). The run waits for that person, with no
@@ -1270,9 +1310,7 @@ async function waitOnStation(
       }
       if (askedForHandoffAt && !row.is_killed && Date.now() - askedForHandoffAt < (options.handoffAskGraceMs ?? HANDOFF_ASK_GRACE_MS)) continue;
       console.log(`  ${c.red}✗ ${shortId} ended without a handoff${c.reset}`);
-      context["last_error"] = `hand ${shortId} at ${node.id} ended its turn without a handoff${askedForHandoffAt ? ", also after being asked for one" : ""}`;
-      context["station_dead"] = node.id;
-      return "failure";
+      return failWith(`hand ${shortId} at ${node.id} ended its turn without a handoff${askedForHandoffAt ? ", also after being asked for one" : ""}`);
     }
     console.log(`  ${c.green}✓ settled${c.reset} ${c.dim}(${state})${c.reset}`);
     return "success";
@@ -1281,7 +1319,10 @@ async function waitOnStation(
   console.log(`  ${c.red}timeout${c.reset}: ${shortId} ${over} — killing it`);
   // The engine's stop line the web reads (lineWords.ts HAND_KILLED): the station's id ends at a space, and the
   // parenthesis says whether the hand went quiet or ran to its limit.
-  context["last_error"] = `hand ${shortId} killed after ${Math.round(clock.elapsed() / 60_000)}m at ${node.id} (it ${over})`;
+  const outlived = `hand ${shortId} killed after ${Math.round(clock.elapsed() / 60_000)}m at ${node.id} (it ${over})`;
+  // The run ends on it. A fan-out's goes on to its fan-in, which may start another, so there it is shown gone first.
+  if (fanoutOf(graph, node.id)) return failWith(outlived);
+  context["last_error"] = outlived;
   context["killed_hand"] = shortId;
   context["station_dead"] = node.id;
   return "failure";
@@ -1326,11 +1367,24 @@ async function handedOff(options: RunOptions): Promise<boolean> {
 }
 
 /** Stop a session of the run's own, on the record as the run's doing (handStop.ts). */
-const killHand = (session: string, options: RunOptions): Promise<any> => cliCall(options, "/cli/sessions/kill", { session, ...(options.runId ? { run_id: options.runId } : {}) });
+const killHand = (session: string, options: RunOptions): Promise<any> => cliCall(options, "/cli/sessions/kill", { session, run_id: options.runId ?? "unregistered" });
 
-/** The inbox row of one of the run's sessions, or undefined when the read does not list it. */
-async function readHandRow(conversationId: string, options: RunOptions): Promise<any> {
-  return ((await cliCall(options, "/cli/inbox", { session_ids: [conversationId], show_all: true, include_killed: true, limit: 5 }))?.sessions || []).find((r: any) => r.id === conversationId);
+/** The inbox row of one of the run's sessions, named by its id or short id: undefined when the read does not list it,
+ *  null when the read failed, which says nothing about the session. */
+async function readHandRow(ref: string, options: RunOptions): Promise<any> {
+  const read = await cliCall(options, "/cli/inbox", { session_ids: [ref], show_all: true, include_killed: true, limit: 5 });
+  if (!read) return null;
+  return (read.sessions || []).find((r: any) => r.id === ref) ?? (read.sessions || []).find((r: any) => ref.length === 7 && String(r.id).startsWith(ref));
+}
+
+/** The same, read again while the server does not answer: null only when it did not for the whole grace. */
+async function knownHandRow(ref: string, options: RunOptions): Promise<any> {
+  const until = Date.now() + (options.reviveGraceMs ?? REVIVE_GRACE_MS);
+  for (;;) {
+    const row = await readHandRow(ref, options);
+    if (row !== null || Date.now() >= until) return row;
+    await new Promise((r) => setTimeout(r, options.pollIntervalMs ?? 10_000));
+  }
 }
 
 /** How long a presenter sent back its brief has to come back for it before a fresh hand presents instead. */
@@ -1352,12 +1406,11 @@ async function presenterBack(conversationId: string, since: number | null, optio
   }
 }
 
-/** A presenter that cannot come back is stopped, so a late revive finds it retired, and the cards it left waiting are
- *  taken back, so the fresh hand's card is the only one its gate can adopt. */
+/** A presenter that cannot come back has been stopped (provenGone), and the cards it left waiting are taken back, so
+ *  the fresh hand's card is the only one its gate can adopt. */
 async function retirePresenter(conversationId: string, shortId: string, options: RunOptions): Promise<void> {
   console.log(`${c.yellow}  ${shortId} did not come back for its brief; a fresh hand presents${c.reset}`);
   const row = await readHandRow(conversationId, options);
-  await killHand(conversationId, options);
   const listed = row?.session_id ? await cliCall(options, "/cli/decide", { action: "ls", session_id: row.session_id }) : null;
   for (const d of listed?.decisions ?? []) {
     if (d.status === "pending") await cliCall(options, "/cli/decide", { action: "cancel", decision_id: d.short_id ?? d.id });
@@ -1479,6 +1532,7 @@ async function executeFanout(
   const kept = new Set(options.resumed?.node_id === node.id ? options.resumed.finished : []);
   if (options.resumed) options.resumed.finished = [];
   const finishedKey = `${node.id}.finished`;
+  delete state.context["station_stopped"];
   state.context[finishedKey] = [...kept].join(" ");
   const sem = countingSemaphore(4);
   const results = await Promise.all(branches.map(branch => sem.run(async () => {
@@ -1509,6 +1563,10 @@ async function executeFanout(
     for (const [k, v] of Object.entries(ctx)) {
       if (k.startsWith(`${branch.id}.`)) state.context[k] = v;
     }
+    // Two endings are the whole run's: a hand not shown to be gone, which ends it here, and one somebody stopped, which
+    // no edge or retry past the fan-in may answer with another (runNodeLoop).
+    if (ctx["hand_unproven"] && ctx["killed_hand"]) state.context["killed_hand"] = ctx["killed_hand"];
+    if (ctx["station_stopped"] === branch.id) state.context["station_stopped"] = fanin?.id ?? node.id;
     // The branch's own report ends its node, which stops its hand (workflow_runs.stopStationHands).
     // Its words are what its node shows, as a station's outside a fan-out; a branch that waited out its slot failed.
     if (options.runId) {
@@ -2923,8 +2981,8 @@ async function runNodeLoop(
     delete state.context["station_dead"];
     // One somebody stopped is not started again behind their back: only an edge that asks who stopped it
     // (`<station>.stopped_by`) routes it, and without one the run stops here with their name.
-    const stationStopped = stationDead && state.context["station_stopped"] === current.id;
-    delete state.context["station_stopped"];
+    const stationStopped = outcome === "failure" && state.context["station_stopped"] === current.id;
+    if (current.type !== "parallel_fanout" || stationStopped) delete state.context["station_stopped"];
     const landedExit = outcome === "success" ? landedExitOf(graph, current, state.context) : null;
     if (landedExit) console.log(`  ${c.green}✓${c.reset} the change is already on upstream at ${state.context["change_landed"].slice(0, 10)}: the run ends done`);
     // A station that waited out its machine slot goes where its no_slot= says, or stops the run (stationSlot.ts).

@@ -62,6 +62,9 @@ export const DEAD_WAIT_WAKE = "This session read as stopped while you were waiti
 /** The same, for one that was at work: its station waits for the outcome it has yet to pin. */
 export const DEAD_HAND_WAKE = "This session read as stopped before it finished, and its run is waiting for its outcome. If its process ended, any background command, monitor or subagent you had started ended with it and will never report back, and a command that was running may have done part of its work; if only the connection dropped, that work is still running. Check what is done and what still runs before you start anything again, so that nothing happens twice. Then go on with your brief, and end as it says.";
 
+// A hand on its way up is given its time, whatever its beat says.
+const COMING_UP = new Set(["starting", "resuming"]);
+
 type Send = { created_at: number; status: string; delivered_at?: number };
 /** The newest send made since `sentAt`. Server time against this machine's: a minute's grace either way. */
 export function newestSendSince(sends: Send[], sentAt: number): Send | undefined {
@@ -86,14 +89,15 @@ export class DeadWait {
   private since: number | null = null;
   private wake: { sentAt: number; sent: boolean; overAt: number | null } | null = null;
   private backAt: number | null = null;
-  private wakes = 0;
+  // Wakes that reached it since it was last back for good. One still queued says only that its daemon is silent.
+  private landed = 0;
   constructor(private readonly act: DeadWaitActions, private readonly graceMs = REVIVE_GRACE_MS) {}
 
   /** The hand reads live, or asleep on its wait. */
   back(): void {
     this.since = this.wake = null;
     this.backAt ??= performance.now();
-    if (performance.now() - this.backAt >= BACK_FOR_GOOD_MS) this.wakes = 0;
+    if (performance.now() - this.backAt >= BACK_FOR_GOOD_MS) this.landed = 0;
   }
 
   /** A poll that reads the hand down: true once it is given up and stopped. One parked on a limit or an error is
@@ -101,17 +105,16 @@ export class DeadWait {
   async gone(row: any): Promise<boolean> {
     this.backAt = null;
     if (!this.wake) {
-      if ((row?.agent_status ?? "stopped") !== "stopped" || row?.blocked_on) {
+      if (COMING_UP.has(row?.agent_status) || row?.blocked_on) {
         this.since = null;
         return false;
       }
       this.since ??= performance.now();
       if (performance.now() - this.since < DEAD_WAIT_CONFIRM_MS) return false;
-      if (this.wakes >= WAKES_IN_A_ROW) {
+      if (this.landed >= WAKES_IN_A_ROW) {
         await this.act.kill();
         return true;
       }
-      this.wakes++;
       this.wake = { sentAt: Date.now(), sent: false, overAt: null };
     }
     const wake = this.wake;
@@ -121,7 +124,10 @@ export class DeadWait {
     }
     if (wake.overAt === null) {
       const send = newestSendSince((await this.act.sends())?.sends ?? [], wake.sentAt);
-      if (send && SEND_OVER.has(send.status)) wake.overAt = performance.now();
+      if (send && SEND_OVER.has(send.status)) {
+        wake.overAt = performance.now();
+        if (send.status === "delivered") this.landed++;
+      }
       return false;
     }
     if (performance.now() - wake.overAt < this.graceMs) return false;
