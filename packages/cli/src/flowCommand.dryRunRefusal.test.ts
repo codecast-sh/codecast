@@ -10,6 +10,8 @@ import * as path from "node:path";
 import { registerFlowCommands, type FlowDeps } from "./flowCommand";
 import { pushChangeBranch, pushRefusalOf } from "./workflow/placedChange";
 import { deviceId } from "./remote/device";
+import { checkFlowStart } from "./flowStartChecks";
+import { parseWorkflowSource } from "./workflow/parser";
 import { lineRunsRoot } from "./workflow/runDirs";
 import { claimCheckoutRun } from "./workflow/checkoutRunHold";
 
@@ -342,5 +344,27 @@ describe("pushRefusalOf: a placed run's push, asked without pushing", () => {
     expect(state(r.root, r.origin)).toBe(before);
     expect(refusal).toContain("origin's feature has commits this copy lacks");
     expect(pushChangeBranch(r.root, { source: "branch", branch: "feature" })).toBe(refusal);
+  });
+});
+
+// ct-117714: a run placed on another machine is the server's to refuse, so the start asks it, dry or real alike
+// (flowCommand.ts asks checkFlowStart for both).
+describe("a run placed on another machine", () => {
+  const start = (r: { root: string }, answer: unknown, asked: Array<[string, any]> = []) => checkFlowStart({
+    top: r.root, branch: "feature", placedOn: { device_id: "box-id", name: "Linux B" },
+    graph: parseWorkflowSource(fs.readFileSync(path.join(r.root, ".codecast", "flows", "ship-now.cast"), "utf-8"), r.root),
+  }, { cliPost: async (route, body) => { asked.push([route, body]); return route === "/cli/workflow-runs/placement" ? answer : { runs: [] }; } });
+
+  test("refuses in the server's words, having asked it by the machine, the origin and the agents the flow starts", async () => {
+    const r = repo();
+    const asked: Array<[string, any]> = [];
+    await expect(start(r, { refusal: "Linux B reports no checkout of github.com/a/b" }, asked)).rejects.toThrow("The run cannot start on Linux B: Linux B reports no checkout of github.com/a/b");
+    const [, body] = asked.find(([route]) => route === "/cli/workflow-runs/placement")!;
+    expect(body).toMatchObject({ place_device: "box-id", place_origin: r.origin, workflow_name: "ship_now" });
+    expect(body.nodes.some((n: any) => n.type === "agent" || n.type === "prompt")).toBe(true);
+  });
+
+  test("goes on when the server would place it", async () => {
+    expect((await start(repo(), { project_path: "/src/b" })).unchecked.join()).toContain("Linux B's own checkout");
   });
 });

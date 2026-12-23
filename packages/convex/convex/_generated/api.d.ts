@@ -1055,6 +1055,7 @@ import type * as roleFailover from "../roleFailover.js";
 import type * as roleIcons from "../roleIcons.js";
 import type * as runDeploys from "../runDeploys.js";
 import type * as runHoldRepair from "../runHoldRepair.js";
+import type * as runPlacement from "../runPlacement.js";
 import type * as runRepository from "../runRepository.js";
 import type * as runStopTell from "../runStopTell.js";
 import type * as runsInParentBackfill from "../runsInParentBackfill.js";
@@ -2268,6 +2269,7 @@ declare const fullApi: ApiFromModules<{
   roleIcons: typeof roleIcons;
   runDeploys: typeof runDeploys;
   runHoldRepair: typeof runHoldRepair;
+  runPlacement: typeof runPlacement;
   runRepository: typeof runRepository;
   runStopTell: typeof runStopTell;
   runsInParentBackfill: typeof runsInParentBackfill;
