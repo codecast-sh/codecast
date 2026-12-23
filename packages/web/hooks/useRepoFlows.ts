@@ -70,7 +70,7 @@ function useWorkspaceRepoFlows(space: string | null, enabled: boolean): OwnFlow[
   useSyncCollection("repoFlows", FOR_WORKSPACE, space && enabled ? (team ? { team_id: team } : {}) : "skip", { syncOpts });
   const where = useMemo(() => (r: RepoFlowsRow) => !!space && r.space === space, [space]);
   const rows = useCollectionRows<RepoFlowsRow>("repoFlows", { where, sig: rowSig });
-  return useMemo(() => (enabled && rows.length ? workspaceRepoFlows(rows) : NONE), [rows, enabled]);
+  return useMemo(() => (enabled && rows.length ? workspaceRepoFlows(rows, !team) : NONE), [rows, enabled, team]);
 }
 
 /** A workspace's pool (the active one's unless `space` names one): its repositories' own flows in place of the library's

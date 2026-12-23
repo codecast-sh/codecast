@@ -90,6 +90,30 @@ describe("a workspace's flow library", () => {
     expect([...l.runsOf.values()].flat().map((r) => r._id).sort()).toEqual(["acme", "other", "um"]);
   });
 
+  test("the stock flow stays beside a repository's own while another repository still runs it", async () => {
+    const seg = SHIPPED_FLOWS.find((f) => f.slug === "change")!.nodes.find((n) => n.segment_flow)!.segment_flow!;
+    const cut = { ...own("change", "Cut"), decided_from: "change" };
+    seed([main("team:t1", UM, [own("change", "Drive")]), main("team:t1", "union-ai/site", []), main("team:t1", "union-ai/api", [cut])],
+      [run("um", { repository: UM }), run("site", { repository: "union-ai/site" }), run("api", { repository: "union-ai/api" }), run("other", { repository: "acme/none" })]);
+    const l = await library();
+    expect(lines(l).filter(([slug]) => String(slug).startsWith("change"))).toEqual([["change", "Drive", "repo", UM], ["change@codecast", "Ship", "shipped", null]]);
+    expect([...l.defaults].sort()).toEqual(["change", "change@codecast"]);
+    expect(l.runsOf.get("change")?.map((r) => r._id)).toEqual(["um"]);
+    expect(l.runsOf.get("change@codecast")?.map((r) => r._id).sort()).toEqual(["api", "site"]);
+    // A segment one repository replaced: the stock flow's steps are still the stock segment.
+    seed([main("team:t1", UM, [own(seg, "Our steps", { kind: "segment" })]), main("team:t1", "union-ai/site", [])]);
+    const s = await library();
+    expect(s.flows.find((f) => f.slug === "change")).toMatchObject({ where: "shipped" });
+    expect(s.flows.find((f) => f.slug === "change")!.uses).toContain(`${seg}@codecast`);
+    expect(s.flows.find((f) => f.slug === `${seg}@codecast`)?.where).toBe("shipped");
+  });
+
+  test("a stock flow the team retired does not come back beside a repository's own", async () => {
+    seed([main("team:t1", UM, [own("change", "Drive")]), main("team:t1", "union-ai/site", [])]);
+    useInboxStore.setState({ teams: [{ _id: "t1", retired_flows: ["change"] }] } as any);
+    expect(lines(await library()).filter(([slug]) => String(slug).startsWith("change")).map(([slug]) => slug)).toEqual(["change"]);
+  });
+
   test("a repository's flow is what it says it is, not what a published row of its name says", async () => {
     seed([main("team:t1", UM, [own("change", "Drive")])], [], [{ _id: "w1", workspace: "team:t1", user_id: "u1", slug: "change", name: "change", source: 'digraph change { graph [kind="line", extends="fix.cast"] }', nodes: [{ id: "x", label: "X", type: "agent" }], edges: [], updated_at: 5 }]);
     const e = (await library()).lib.lines.find((x) => x.flow.slug === "change");
@@ -123,8 +147,8 @@ describe("a workspace's flow library", () => {
   });
 
   test("a personal workspace keeps the personal Ship for its other repositories", async () => {
-    seed([main("user:u1", "me/app", [own("change", "Mine")])]);
+    seed([main("user:u1", "me/app", [own("change", "Mine")]), main("user:u1", "me/other", [])]);
     const l = await library("user:u1");
-    expect(l.flows.filter((f) => ["change", "personal"].includes(f.slug)).map((f) => [f.slug, f.where]).sort()).toEqual([["change", "repo"], ["personal", "shipped"]]);
+    expect(l.flows.filter((f) => f.slug.startsWith("change") || f.slug === "personal").map((f) => [f.slug, f.where]).sort()).toEqual([["change", "repo"], ["personal", "shipped"]]);
   });
 });

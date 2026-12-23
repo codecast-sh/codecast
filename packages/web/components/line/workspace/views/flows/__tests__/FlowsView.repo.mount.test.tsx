@@ -16,6 +16,7 @@ const realSyncCollection = { ...(await import("../../../../../../hooks/useSyncCo
 mock.module("../../../../../../hooks/useSyncCollection", () => ({ ...realSyncCollection, useSyncCollection: () => ({ ready: true }) }));
 const { useInboxStore } = await import("../../../../../../store/inboxStore");
 const { FlowsView } = await import("../FlowsView");
+const { FlowCard } = await import("../../../../widgets/FlowFence");
 
 const WORDS = "One driver session pushes the change, has CI, an independent review and the prompt panel judge it, sends the builder one brief, and lands it";
 const drive = {
@@ -81,4 +82,17 @@ test("a workspace with no repository flows reads the stock Ship", async () => {
     expect(row(el, "change")?.querySelector("[data-flow-default]")).not.toBeNull();
     expect(el.querySelector("[data-flow-repository]")).toBeNull();
   });
+});
+
+test("the flow's card in a conversation says the words on the stage, and over its graph", async () => {
+  seed([main("union-ai/union-mobile", [drive])]);
+  useInboxStore.setState({ clientState: { ...(useInboxStore.getState() as any).clientState, ui: { active_team_id: "t1" } } } as any);
+  const el = document.getElementById("root")!;
+  const root = createRoot(el);
+  await act(async () => root.render(<MemoryRouter><FlowCard slug="change" /></MemoryRouter>));
+  const says = () => el.textContent!.split(WORDS).length - 1;
+  expect(says()).toBe(1);
+  await act(async () => (el.querySelector('[data-flow-mode="graph"]') as HTMLElement).click());
+  expect(says()).toBe(1);
+  await act(async () => root.unmount());
 });

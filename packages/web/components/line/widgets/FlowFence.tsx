@@ -86,7 +86,7 @@ export const FlowCard = memo(function FlowCard({ slug, title, conversationId = n
   return (
     <div className="lw-widget lw-flow" data-flow-card={flow.slug}>
       <FlowHead flow={flow} title={title} library={library} outlined />
-      <FlowReader flow={flow} />
+      <FlowReader flow={flow} described={!!loneStage(flow)} />
     </div>
   );
 });
