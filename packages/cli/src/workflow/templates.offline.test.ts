@@ -97,7 +97,7 @@ describe("line.cast offline run through the session path", () => {
       } else if (route === "/cli/inbox") {
         const id = body.session_ids[0];
         effects[stationOf[id]]?.();
-        out = { sessions: [{ id, work_state: "done", is_live: false }] };
+        out = { sessions: [{ id, work_state: "done", is_live: true, agent_status: "idle" }] };
       } else if (route === "/cli/sessions/state/get") {
         // Each read is a fresh pin, so a presenter the run went back to reads as answering again.
         out = { ok: true, status: pinnedStatus[stationOf[body.session]] ?? "done", state: pinned[stationOf[body.session]] ?? null, at: calls.length };
