@@ -400,7 +400,7 @@ describe("Delete now compares the rows the window shows behind the newest page",
   test("after a replace, paging up from the window brings every missing row, one page at a time, and has_more_above ends false", async () => {
     await reset(); const now = Date.now(); conv().updated_at = now - 3 * HOUR; await markIfNeeded();
     await ins(flat(450, (i) => now - 5 * HOUR + i * 1000));
-    clear(); await mount(200); await more(); await wait("older rows", () => shown().length >= 400);
+    clear(); await mount(200); await more(); await wait("older rows", () => shown().length >= 399); // a page of 200 begins with the oldest row held
     wire(); const release = stallAll();
     await ins([{ uuid: "behind", content: "LATE BEHIND", at: now - 5 * HOUR + 100_500 }]); await pause(200);
     expect((await press()).why).toBe(LOADED);
@@ -432,4 +432,73 @@ describe("Delete now compares the rows the window shows behind the newest page",
     release();
     await close();
   }, 240000);
+
+  test("rows read for a window that holds only the newest few, all of them newer than the read's oldest row, join it at the first page", async () => {
+    await reset(); const now = Date.now(); conv().updated_at = now - 3 * HOUR; await markIfNeeded();
+    await ins(flat(700, (i) => now - 5 * HOUR + i * 1000));
+    clear(); await mount(200); await pause(500);
+    const release = stall();
+    await act(async () => { st().setMessages(ID, (st().messages[ID] ?? []).slice(-5), { hasMoreAbove: false, initialized: true }); }); // false: nothing else fills the window from above
+    const before = snapshots.count;
+    await act(async () => { requestTailRefetch(ID); });
+    await wait("joined", () => shown().length === 200);
+    await pause(300);
+    expect(snapshots.count - before).toBe(1);
+    expect(shown().length).toBe(200);
+    expect(await unseen()).toEqual([]);
+    release();
+    await close();
+  }, 120000);
+
+  test("a message the server wrote again under a new id, with the uuid of the row on screen: its new words are put on screen, and the second press deletes", async () => {
+    await reset(); const now = Date.now(); conv().updated_at = now - 3 * HOUR; await markIfNeeded();
+    await ins(flat(60, (i) => now - 5 * HOUR + i * 1000));
+    clear(); await mount(60); await pause(500);
+    wire(); const release = stallAll();
+    await user.mutation(api.messages.deleteMessagesByUuid, { conversation_id: ID, message_uuids: ["r30"] } as any);
+    await say("r30", "NEW WORDS", now - 5 * HOUR + 30_000);
+    await pause(200);
+    expect(shown()).toContain("r 30");
+    expect((await press()).why).toBe(LOADED);
+    expect(gone()).toBe(false);
+    expect(shown()).toContain("NEW WORDS");
+    expect(shown()).not.toContain("r 30");
+    expect((await press()).why).toBeNull();
+    expect(gone()).toBe(true);
+    release();
+    await close();
+  }, 120000);
+
+  test("a window that begins in the middle of rows with one timestamp: load older brings the rest of them, not only what is older than that time", async () => {
+    await reset(); const now = Date.now(); conv().updated_at = now - 3 * HOUR; await markIfNeeded();
+    await ins([...flat(20, (i) => now - 5 * HOUR + i * 1000, "old"), ...flat(10, () => now - 4 * HOUR, "same"), ...flat(195, (i) => now - 3 * HOUR + i * 1000)]);
+    clear(); await mount(200); await pause(500);
+    expect(shown().filter((c: string) => c.startsWith("same")).length).toBe(5);
+    await more(); await wait("everything", () => shown().length === 225);
+    expect(await serverOrder().then((all) => all.map((m: any) => m.content))).toEqual(shown());
+    expect(st().pagination[ID]?.hasMoreAbove).toBe(false);
+    await close();
+  }, 120000);
+
+  test("a window opened on a message link: the page does not join the older rows the store kept for the session, which the link's window never showed", async () => {
+    await reset(); const now = Date.now(); conv().updated_at = now - 3 * HOUR; await markIfNeeded();
+    await ins(flat(320, (i) => now - 5 * HOUR + i * 1000));
+    const all = await serverOrder();
+    TARGET = String(all[290]._id);
+    try {
+      useInboxStore.setState({ messages: { [ID]: all.slice(0, 50) }, pagination: { [ID]: { hasMoreAbove: false, initialized: true } }, conversations: {}, sessions: {} } as any);
+      const release = stall();
+      root = createRoot(document.getElementById("root")!);
+      await act(async () => { root!.render(h(Probe)); });
+      await wait("the link's window", () => onScreen().includes("r 290"));
+      await pause(300);
+      expect(onScreen()).not.toContain("r 130");
+      expect((await confirm()).why).toBe(LOADED);
+      expect(await unseen()).toEqual([]);
+      expect(shown().length).toBe(200);
+      expect(st().pagination[ID]?.hasMoreAbove).toBe(true);
+      release();
+    } finally { TARGET = undefined; }
+    await close();
+  }, 120000);
 });

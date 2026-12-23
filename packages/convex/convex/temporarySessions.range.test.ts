@@ -96,4 +96,32 @@ describe("readForPress with the oldest row a window shows", () => {
     expect(r.range).toMatchObject({ rows: [], complete: false });
     expect((await read(w, conv, at(stored[45]))).range.complete).toBe(true);
   });
+
+  test("a session that cannot be signed (more rows in its last minutes than a press signs) says the range was not read when it ended before the named row, and gives it when it did not", async () => {
+    // 900 rows inside the margin of the newest: the read ends at MAX_SIGNED_ROWS, behind the page.
+    const { w, conv, stored } = await session(rows(900, (i) => T + 900_000 + i * 100));
+    const short = await read(w, conv, at(stored[10]));
+    expect(short.tail_signature).toBeNull();
+    expect(short.range).toMatchObject({ rows: [], complete: false });
+    const whole = await read(w, conv, at(stored[500]));
+    expect(whole.tail_signature).toBeNull();
+    expect(whole.range.complete).toBe(true);
+    expect(ids(whole.range.rows)).toEqual(ids(stored.slice(500, 900 - PRESS_PAGE_ROWS)));
+  });
+
+  test("a row the server no longer holds ends the read at its time: the rows older than it are neither read nor given, however many there are", async () => {
+    const { w, conv, stored } = await session(rows(PRESS_PAGE_ROWS + MAX_RANGE_ROWS + 100, (i) => T + i * 1000));
+    const from = stored.length - PRESS_PAGE_ROWS - 20;
+    const r = await read(w, conv, { id: "local-2", timestamp: stored[from].timestamp });
+    expect(r.range.complete).toBe(true);
+    expect(ids(r.range.rows)).toEqual(ids(stored.slice(from, from + 20)));
+  });
+
+  test("rows older than a named row the server no longer holds are not given, though the signature reads them", async () => {
+    // 400 rows inside the margin: all are signed, so the read goes on past the named time.
+    const { w, conv, stored } = await session(rows(400, (i) => T + 990_000 + i * 10));
+    const r = await read(w, conv, { id: "local-3", timestamp: stored[150].timestamp });
+    expect(r.tail_signature).not.toBeNull();
+    expect(ids(r.range.rows)).toEqual(ids(stored.slice(150, 200)));
+  });
 });

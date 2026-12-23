@@ -118,6 +118,26 @@ describe("a link to a session that expired", () => {
     }
   });
 
+  // The watch reads the row coming back after the Keep took it out: another session changing before that is not an answer.
+  test("a change to another session before the Keep took the row out is not a refusal, and the watch ends with the view", async () => {
+    const { useKeepOnExpiredNote } = await import("../../hooks/useKeepOnExpiredNote");
+    let go!: () => void; const gate = new Promise<void>((r) => { go = r; });
+    let note: any;
+    function Note() { note = useKeepOnExpiredNote(ID, { row: expiredRow } as any); return null; }
+    useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any);
+    const realSubscribe = useInboxStore.subscribe;
+    let live = 0;
+    (useInboxStore as any).subscribe = (f: any) => { live++; const off = realSubscribe(f); let on = true; return () => { if (on) { on = false; live--; } off(); }; };
+    const m = await mount(<Note />);
+    try {
+      await act(async () => { note.keep(async () => { await gate; }); });
+      expect(live).toBe(1);
+      await act(async () => { useInboxStore.setState({ temporarySessions: { [ID]: expiredRow, other: { _id: "other", conversation_id: "other", phase: "active", created_at: 5 } } } as any); });
+      expect([note.keeping, note.refused]).toEqual([true, false]);
+    } finally { (useInboxStore as any).subscribe = realSubscribe; await m.unmount(); go(); }
+    expect(live).toBe(0);
+  });
+
   // The page is one mounted note, asked for another session after the first (the address changes under it): what A's Keep pressed is A's.
   test("the Keeping note belongs to the session it was pressed on, not to the next one the page is asked for", async () => {
     const C = "k17temporaryconversationid00000c";

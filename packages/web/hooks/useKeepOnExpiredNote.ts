@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState } from "react";
 import { useInboxStore } from "../store/inboxStore";
-import { isRefusedDispatchError } from "../store/mutativeMiddleware";
 import { useMountEffect } from "./useMountEffect";
 import type { TemporaryMark } from "./useTemporarySessions";
 
@@ -42,8 +41,8 @@ export function useKeepOnExpiredNote(id: string | null | undefined, mark: Tempor
     setPressed(held);
     setRefusedId(null);
     // A Keep that could not be sent, or lost its connection on the way, stays queued and the note holds. One the server refused for good
-    // is the caller's to tell, and the note comes back at once.
-    run().catch((e: unknown) => { if (isRefusedDispatchError(e)) { off(); clear(); } });
+    // puts the row back in the store, which the watch reads. What went wrong is the caller's to tell.
+    run().catch(() => {});
   }, [id]);
   const mine = pressed && pressed.id === id ? pressed : null;
   return { shown: mark ?? mine?.mark ?? null, keeping: !!mine, refused: refusedId === id && !mine, keep };

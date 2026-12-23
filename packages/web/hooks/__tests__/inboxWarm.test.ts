@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  fetchOlderMessages,
   MAX_COLD_WARM_PER_PASS,
   MAX_DEEPEN_PER_PASS,
   WARM_DEEP_RANKS,
@@ -288,5 +289,41 @@ describe("primeAroundWindow", () => {
     await primedAroundWindow(CONV, 300)!.catch(() => {});
     await Promise.resolve();
     expect(primedAroundWindow(CONV, 300)).toBeUndefined();
+  });
+});
+
+describe("fetchOlderMessages", () => {
+  const CONV = "k57oldertiedrowstestconversation1";
+  /** The server's own rule: the newest `limit` rows strictly before the time, oldest first. */
+  const serverOf = (rows: Array<{ _id: string; timestamp: number }>) => {
+    const asked: Array<[number, number]> = [];
+    return {
+      asked,
+      query: async (_fn: unknown, a: { before_timestamp: number; limit: number }) => {
+        asked.push([a.before_timestamp, a.limit]);
+        const older = rows.filter((r) => r.timestamp < a.before_timestamp);
+        const size = Math.min(a.limit, 200);
+        return { messages: older.slice(-size), has_more_above: older.length > size, oldest_timestamp: older.slice(-size)[0]?.timestamp ?? null };
+      },
+    };
+  };
+  const rows = (n: number, at: (i: number) => number, tag: string) => Array.from({ length: n }, (_, i) => ({ _id: `${tag}${i}`, timestamp: at(i) }));
+
+  it("asks for the rest of the oldest time held, in one read", async () => {
+    const server = serverOf([...rows(10, (i) => i, "old"), ...rows(6, () => 100, "same")]);
+    const res = await fetchOlderMessages(server as any, CONV, 100, 50);
+    expect(res.messages.map((m: any) => m._id)).toEqual([...rows(10, (i) => i, "old"), ...rows(6, () => 100, "same")].map((m) => m._id));
+    expect(server.asked).toEqual([[101, 51]]);
+  });
+  it("goes on below a time that fills the whole page, so load older never stands still", async () => {
+    const server = serverOf([...rows(10, (i) => i, "old"), ...rows(300, () => 100, "same")]);
+    const res = await fetchOlderMessages(server as any, CONV, 100, 200);
+    expect(res.messages.length).toBe(210);
+    expect(res.messages[0]._id).toBe("old0");
+    expect(res.has_more_above).toBe(false);
+    expect(res.oldest_timestamp).toBe(0);
+  });
+  it("passes on a null answer (the reader may not see the conversation)", async () => {
+    expect(await fetchOlderMessages({ query: async () => null } as any, CONV, 100, 50)).toBeNull();
   });
 });

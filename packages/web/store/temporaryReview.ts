@@ -55,11 +55,13 @@ export function registerReviewWindow(id: string, window: ReviewWindow): () => vo
 }
 
 /** The newest page, brought to the screen of the store's window: added to it when `add` says nothing lies between them (the read compared
- *  every row from the window's oldest to the page), and in its place when it does not. */
+ *  every row from the window's oldest to the page), and in its place when it does not. Also in its place when the page still is not all
+ *  on screen after it was added: a message the server wrote again under a new id carries the uuid of the row the window holds, and the
+ *  merge drops it as one sent twice, so every press after it would load the same page and open nothing. */
 export function putNewestPage(id: string, read: ReviewRead, add: boolean): void {
   const state = useInboxStore.getState();
   if (add) state.mergeMessages(id, read.page, "append");
-  else state.setMessages(id, read.page, { hasMoreAbove: read.has_more_above, initialized: true });
+  if (!add || unseenRows(useInboxStore.getState().messages[id] ?? [], read.page).length) state.setMessages(id, read.page, { hasMoreAbove: read.has_more_above, initialized: true });
 }
 
 /** What the window does with the read: nothing ("same": the dialog may open), the page is added ("add") or the page takes the window's
