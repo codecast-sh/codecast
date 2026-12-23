@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CHAIN_DEPTH_CAP, STALE_INDEX_LOCK_MS, chainHead, createTurnSnapshot, diffSnapshots, listChain, snapshotStateDir } from "./treeSnapshot.js";
+import { CHAIN_DEPTH_CAP, STALE_INDEX_LOCK_MS, chainHead, createTurnSnapshot, diffSnapshots, listChain, snapshotStateDir, snapshotToPush } from "./treeSnapshot.js";
 import { pollUntil } from "./test-helpers/pollUntil.js";
 import { restoreWipSnapshot, pushWipSnapshot, snapshotAdd, snapshotSlots } from "./wipSnapshot.js";
 
@@ -136,6 +136,63 @@ describe("createTurnSnapshot", () => {
     expect(names).not.toContain("[id]");
     expect(names).not.toContain("live-reads/a.out");
     expect(names).toContain("tracked.txt");
+  });
+
+  /** Every path in every commit the remote's hidden ref reaches. */
+  const sentPaths = (cwd: string, conv: string) =>
+    git(git(cwd, ["remote", "get-url", "origin"]), ["log", "-m", "--format=", "--name-only", `refs/codecast/wip/${conv}`]).split("\n");
+  const send = async (cwd: string, sha: string, conv: string) =>
+    expect((await pushWipSnapshot(cwd, { remote: "origin", conversationIds: [conv], sha })).ok).toBe(true);
+
+  test("an .env captured before it was ignored is not sent by a later push, though the chain tip no longer holds it", async () => {
+    const { cwd } = repo();
+    fs.mkdirSync(path.join(cwd, "app"));
+    fs.writeFileSync(path.join(cwd, "app", ".env.local"), "TOKEN=abc\n");
+    fs.writeFileSync(path.join(cwd, "work.txt"), "kept\n");
+    await createTurnSnapshot(cwd);
+    fs.appendFileSync(path.join(cwd, ".gitignore"), ".env.local\n");
+    const tip = (await createTurnSnapshot(cwd))!;
+    await send(cwd, tip.sha, "raw");
+    expect(sentPaths(cwd, "raw")).toContain("app/.env.local"); // what a push of the tip carries
+    // From a subdirectory too: the check covers the whole checkout.
+    const out = (await snapshotToPush(path.join(cwd, "app"), tip))!;
+    expect(out.depth).toBe(1);
+    expect(out.tree).toBe(tip.tree);
+    await send(cwd, out.sha, "checked");
+    expect(sentPaths(cwd, "checked")).not.toContain("app/.env.local");
+    expect(sentPaths(cwd, "checked")).toContain("work.txt");
+    // The new chain is the one later snapshots join.
+    fs.writeFileSync(path.join(cwd, "work.txt"), "more\n");
+    const next = (await createTurnSnapshot(cwd))!;
+    expect(next.prev).toBe(out.sha);
+    expect((await snapshotToPush(cwd, next))!.sha).toBe(next.sha);
+  });
+
+  test("an .env deleted, then ignored and written again, is not sent either", async () => {
+    const { cwd } = repo();
+    const env = path.join(cwd, ".env.local");
+    fs.writeFileSync(env, "TOKEN=abc\n");
+    await createTurnSnapshot(cwd);
+    fs.rmSync(env);
+    await createTurnSnapshot(cwd);
+    fs.appendFileSync(path.join(cwd, ".gitignore"), ".env.local\n");
+    fs.writeFileSync(env, "TOKEN=abc\n");
+    const out = (await snapshotToPush(cwd, (await createTurnSnapshot(cwd))!))!;
+    await send(cwd, out.sha, "conv");
+    expect(sentPaths(cwd, "conv")).not.toContain(".env.local");
+  });
+
+  test("a chain with nothing ignored is sent whole, an ignored file HEAD tracks included; one git cannot read restarts", async () => {
+    const { cwd } = repo();
+    fs.appendFileSync(path.join(cwd, ".git", "info", "exclude"), "/tracked.txt\n");
+    fs.writeFileSync(path.join(cwd, "tracked.txt"), "v2\n");
+    const one = (await createTurnSnapshot(cwd))!;
+    fs.writeFileSync(path.join(cwd, "a.txt"), "1\n");
+    const two = (await createTurnSnapshot(cwd))!;
+    expect((await snapshotToPush(cwd, two))!.sha).toBe(two.sha);
+    // The first snapshot's tree is gone: git can no longer say what it held.
+    fs.rmSync(path.join(cwd, ".git", "objects", one.tree.slice(0, 2), one.tree.slice(2)));
+    expect((await snapshotToPush(cwd, two))!.depth).toBe(1);
   });
 
   test("snapshots continue when a previously captured directory becomes a symlink", async () => {
