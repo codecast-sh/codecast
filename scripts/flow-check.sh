@@ -128,6 +128,8 @@ out_of_time() {
     [ "${#fresh[@]}" -gt 0 ] && cut=", the last, with tsc's heap raised, still running"
   fi
   local took="in $(((SECONDS - began) / 60)) min ($tries ask$([ "$tries" -eq 1 ] || echo s)$cut)"
+  # The machines in $tried are an earlier ask's: what ended the last one was the kill.
+  [ "$last_killed" -eq 1 ] && stop "could not check $took: something on this machine kept killing cast check ($(killed_times))"
   local rest="${tried#no machine could check }"
   [ -n "$tried" ] && stop "could not check ${rest%%: *} $took: $before${rest#*: }"
   stop "could not check $took: cast check gave no verdict"
@@ -136,14 +138,23 @@ out_of_time() {
 # How long it has waited for room: from the end of the first ask no machine had room for. The run record keeps it (the
 # station's line while it waits, and the last line of its output), so a wait reads as one and not as a slow check.
 waiting_since=""
-waited() { [ -n "$waiting_since" ] && echo "waited $(((SECONDS - waiting_since) / 60)) min for a machine with room to typecheck ($tries asks)"; }
+# A killed ask is no wait for room, so it is counted and told apart.
+killed=0
+last_killed=0
+killed_times() { echo "$killed time$([ "$killed" -eq 1 ] || echo s)"; }
+waited() {
+  [ "$killed" -gt 0 ] && echo "cast check was killed $(killed_times) and asked again"
+  [ -n "$waiting_since" ] && echo "waited $(((SECONDS - waiting_since) / 60)) min for a machine with room to typecheck ($tries asks)"
+}
 # The line on the run's page while it waits. Asked for by the flow (FLOW_CHECK_STATION), and never worth failing over:
 # an older cast has no such command. In the foreground, so none lands after the station has ended.
 say_waiting() {
   [ -n "${FLOW_CHECK_STATION:-}" ] || return 0
   local machines="${tried#no machine could check }"
+  local line="Waiting for a machine with room to typecheck: none after $(((SECONDS - began) / 60)) min and $tries ask$([ "$tries" -eq 1 ] || echo s); it asks for up to $((wait_s / 60)) min${tried:+. ${machines%%. *}}"
+  [ "$last_killed" -eq 1 ] && line="Something on this machine killed the typecheck ($(killed_times)); asking again, for up to $((wait_s / 60)) min"
   # shellcheck disable=SC2086
-  cast flow waiting $FLOW_CHECK_STATION "Waiting for a machine with room to typecheck: none after $(((SECONDS - began) / 60)) min and $tries ask$([ "$tries" -eq 1 ] || echo s); it asks for up to $((wait_s / 60)) min${tried:+. ${machines%%. *}}" >/dev/null 2>&1 || true
+  cast flow waiting $FLOW_CHECK_STATION "$line" >/dev/null 2>&1 || true
 }
 
 tries=1
@@ -153,13 +164,15 @@ code=$?
 while :; do
   [ "$code" -eq 142 ] && out_of_time
   fresh=()
+  last_killed=0
   if no_room_yet "$code"; then
+    [ "$code" -gt 128 ] && last_killed=1 && killed=$((killed + 1))
     grep -q '^cast: no fit: ' "$err" && out_of_time
     [ "$(left)" -le "$pause_s" ] && out_of_time
     why="no room yet"
-    [ "$code" -gt 128 ] && why="it was killed"
+    [ "$last_killed" -eq 1 ] && why="it was killed"
     echo "flow-check: cast check exited $code with no verdict ($why); asking again in ${pause_s}s, $(($(left) / 60)) min left to wait" >&2
-    [ -n "$waiting_since" ] || waiting_since=$SECONDS
+    [ "$last_killed" -eq 1 ] || [ -n "$waiting_since" ] || waiting_since=$SECONDS
     say_waiting
     sleep "$pause_s"
   elif [ "$code" -gt 2 ]; then
