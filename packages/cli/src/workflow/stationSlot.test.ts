@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { acquireFileSlot } from "../lockFile.js";
 import { machineMemoryProbe } from "../watcherMemory.js";
+import { diskProbe, type DiskSpace } from "../diskFull.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { parseWorkflowFile, parseWorkflowSource, validateWorkflow } from "./parser.js";
 import { runWorkflow } from "./runner.js";
@@ -17,17 +18,20 @@ isolateCodecastDirEachTest("cast-station-slot-");
 const node = (over: Partial<WorkflowNode> = {}): WorkflowNode => ({ id: "local_ci", label: "Local CI", shape: "parallelogram", type: "command", script: "true", machine_slot: "local_ci", timeout: 20, ...over });
 
 const realProbe = machineMemoryProbe.read;
+const realDisk = diskProbe.read;
 let logs: string[] = [];
 const realLog = console.log;
 beforeEach(() => {
   logs = [];
   console.log = (...a: unknown[]) => { logs.push(a.join(" ")); };
   machineMemoryProbe.read = () => null;
+  diskProbe.read = () => null;
   process.env.CAST_LOCAL_CI_MAX = "2";
 });
 afterEach(() => {
   console.log = realLog;
   machineMemoryProbe.read = realProbe;
+  diskProbe.read = realDisk;
   delete process.env.CAST_LOCAL_CI_MAX;
 });
 
@@ -46,7 +50,9 @@ describe("a station's machine slot", () => {
       import * as fs from "node:fs";
       import { machineMemoryProbe } from ${JSON.stringify(path.resolve(import.meta.dir, "../watcherMemory.ts"))};
       import { withStationSlot } from ${JSON.stringify(path.resolve(import.meta.dir, "stationSlot.ts"))};
+      import { diskProbe } from ${JSON.stringify(path.resolve(import.meta.dir, "../diskFull.ts"))};
       machineMemoryProbe.read = () => null;
+      diskProbe.read = () => null;
       const node = { id: "local_ci", label: "Local CI", shape: "parallelogram", type: "command", script: "true", machine_slot: "local_ci", timeout: 60 };
       const outcome = await withStationSlot(node, {}, async () => {
         fs.appendFileSync(${JSON.stringify(log)}, "start " + Date.now() + "\\n");
@@ -114,6 +120,57 @@ describe("a station's machine slot", () => {
     } finally {
       one();
     }
+  });
+
+  describe("a disk short of room (ct-116849)", () => {
+    const MB = 1024 ** 2;
+    const GB = 1024 ** 3;
+    // offload-2's 290 GB disk, which reached 41 MB free on Dec 22; its floor is 14.5 GB (5%, under the 15 GB cap).
+    const disk = (free: number): DiskSpace => ({ free, size: 290 * GB });
+
+    test("Local CI waits with no place, says why, and runs once the disk has room", async () => {
+      diskProbe.read = () => disk(41 * MB);
+      let ran = false;
+      const running = withStationSlot(node({ timeout: 60 }), {}, async () => { ran = true; return "success"; });
+      const waited = () => logs.some((l) => l.includes("waiting to run Local CI: the disk is short of room (disk 100% full, 41 MB free; new work waits for 14.5 GB free)"));
+      for (const until = Date.now() + 5_000; !waited() && Date.now() < until; ) await Bun.sleep(50);
+      expect(waited()).toBe(true);
+      expect(ran).toBe(false);
+      diskProbe.read = () => disk(100 * GB);
+      // The waiter reads the disk again with the memory, every 10s.
+      expect(await running).toBe("success");
+      expect(ran).toBe(true);
+    }, 30_000);
+
+    test("a wait the disk outlasts ends no_slot, naming what is free and what it waits for", async () => {
+      diskProbe.read = () => disk(41 * MB);
+      const context: Record<string, string> = {};
+      let ran = false;
+      expect(await withStationSlot(node({ timeout: 1 }), context, async () => { ran = true; return "success"; })).toBe(NO_SLOT);
+      expect(ran).toBe(false);
+      expect(context["local_ci.output"]).toBe("Local CI did not run: the disk stayed short of room (disk 100% full, 41 MB free; new work waits for 14.5 GB free) for 1s (no_slot).");
+    });
+
+    test("a disk just above the floor, or one whose free space cannot be read, runs at once", async () => {
+      diskProbe.read = () => disk(14.5 * GB + MB);
+      expect(await withStationSlot(node({ timeout: 1 }), {}, async () => "success")).toBe("success");
+      // A failed statfs says nothing about the disk: holding on it would stop Local CI with nothing that lifts the hold.
+      diskProbe.read = () => null;
+      expect(await withStationSlot(node({ timeout: 1 }), {}, async () => "success")).toBe("success");
+    });
+
+    test("a Local CI run already holding its place goes on when the disk fills under it", async () => {
+      expect(await withStationSlot(node({ timeout: 1 }), {}, async () => {
+        diskProbe.read = () => disk(41 * MB);
+        await Bun.sleep(200);
+        return "success";
+      })).toBe("success");
+    });
+
+    test("only Local CI waits on the disk; a worktree's checkout is refused at acquire instead", async () => {
+      diskProbe.read = () => disk(41 * MB);
+      expect(await withStationSlot(node({ machine_slot: "materialize", timeout: 1 }), {}, async () => "success")).toBe("success");
+    });
   });
 
   test("a run cancelled while the station waits for a place never starts it", async () => {

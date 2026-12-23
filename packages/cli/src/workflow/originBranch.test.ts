@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { branchHead } from "./originBranch";
+import { branchHead, fetchBranch, originHeld } from "./originBranch";
 
 const ENV = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: ENV }).trim();
@@ -124,5 +124,42 @@ describe("branchHead", () => {
   test("a branch nowhere is empty, not its own name", async () => {
     const { here } = world();
     expect((await branchHead(here, "nobody/branch")).head).toBe("");
+  });
+});
+
+// A run started here (branchHead) and one placed on another machine (fetchBranch) judge the same stale branch alike,
+// however many times the branch was pushed since.
+describe("a tip origin's branch once held", () => {
+  function pushedOften() {
+    const { other, here, tip } = world();
+    git(here, "fetch", "-q", "origin", "+refs/heads/ashot/feature:refs/remotes/origin/ashot/feature");
+    git(here, "branch", "ashot/feature", tip);
+    const tree = git(other, "rev-parse", "HEAD^{tree}");
+    const base = git(other, "rev-parse", "HEAD~1");
+    let last = tip;
+    for (let i = 0; i < 56; i++) {
+      last = git(here, "commit-tree", tree, "-p", base, "-m", `rebase ${i}`);
+      git(here, "update-ref", "refs/remotes/origin/ashot/feature", last);
+    }
+    git(here, "push", "-q", "--force", "origin", `${last}:refs/heads/ashot/feature`);
+    return { here, tip, last };
+  }
+
+  test("is superseded for a run started here after 56 more pushes", async () => {
+    const { here, last } = pushedOften();
+    expect(await branchHead(here, "ashot/feature")).toEqual({ head: last, remote_tip: last });
+  }, 60_000);
+
+  test("is superseded for a run placed here after 56 more pushes", async () => {
+    const { here, last } = pushedOften();
+    expect(await fetchBranch(here, "ashot/feature")).toBe(last);
+    expect(git(here, "rev-parse", "refs/heads/ashot/feature")).toBe(last);
+  }, 60_000);
+
+  test("a commit this checkout lacks is not held", async () => {
+    const { here, tip } = world();
+    await branchHead(here, "ashot/feature");
+    expect(await originHeld(here, "ashot/feature", tip, [])).toBe(true);
+    expect(await originHeld(here, "ashot/feature", "1".repeat(40), [tip])).toBe(false);
   });
 });

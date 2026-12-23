@@ -43,7 +43,7 @@ function lockFileAgeMs(lockFile: string): number {
 }
 
 /**
- * Who holds an existing lock file: its live holder's pid, "stale" when the
+ * Who holds an existing lock file: its live holder, "stale" when the
  * holder is dead or held it past `staleMs` (SIGKILL leaves no release),
  * "young" for an unreadable file too new to be abandoned, or "gone" when it was
  * released since the caller's create failed.
@@ -74,11 +74,31 @@ function lockHolder(lockFile: string, staleMs: number): Holder {
     if (ageMs < HOLDER_STAMP_GRACE_MS) return "young";
   }
   holder ??= {};
-  const stale = !holder.pid || !isPidAlive(holder.pid) || !holder.at || Date.now() - holder.at > staleMs;
-  return stale ? "stale" : holder.pid!;
+  if (!holder.pid || !isPidAlive(holder.pid) || !holder.at || Date.now() - holder.at > staleMs) return "stale";
+  return { pid: holder.pid, at: holder.at };
 }
 
-type Holder = number | "stale" | "young" | "gone";
+type Holder = { pid: number; at: number } | "stale" | "young" | "gone";
+
+/** Create `file` holding `stamp`, only if nothing is there. Null when created, else why not: EEXIST for a file already
+ *  there, any other code for a filesystem that refused (an unwritable directory, a full disk). */
+function createStamped(file: string, stamp: string): NodeJS.ErrnoException | null {
+  let fd: number;
+  try {
+    fd = fs.openSync(file, "wx", 0o600);
+  } catch (err) {
+    return err as NodeJS.ErrnoException;
+  }
+  try {
+    fs.writeSync(fd, stamp);
+    return null;
+  } catch (err) {
+    fs.rmSync(file, { force: true });
+    return err as NodeJS.ErrnoException;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 // A reclaim is a re-read and an unlink. A claim on it older than this was left
 // by a waiter killed between the two (or its pid has since been reused).
@@ -117,22 +137,15 @@ function removeIfOurs(file: string, stamp: string): void {
  * rename is atomic, so of several waiters that judged the same claim dead only
  * one moves it, and that one checks it moved the file it judged before
  * deleting it. A live claim moved by mistake (its owner replaced the dead one
- * between our judgement and our rename) is linked back.
+ * between our judgement and our rename) is linked back. Throws when the
+ * filesystem refuses the claim, which no other waiter will mend.
  */
 function takeBreakClaim(claim: string): string | null {
   const stamp = newStamp();
   const create = (): boolean => {
-    try {
-      const fd = fs.openSync(claim, "wx", 0o600);
-      try {
-        fs.writeSync(fd, stamp);
-      } finally {
-        fs.closeSync(fd);
-      }
-      return true;
-    } catch {
-      return false;
-    }
+    const refused = createStamped(claim, stamp);
+    if (refused && refused.code !== "EEXIST") throw refused;
+    return !refused;
   };
   if (create()) return stamp;
   const seen = fileIdentity(claim);
@@ -209,12 +222,66 @@ function breakStaleLock(lockFile: string, staleMs: number): boolean {
   }
 }
 
-function waitTimeoutMessage(holder: Holder, lockFile: string, waitMs: number, describe?: string): string {
-  const secs = Math.round(waitMs / 1000);
+/** Why a wait for a lock ended without it: another process has it ("held", or "young" while its stamp is unwritten), a
+ *  dead holder's file was not cleared in time ("stale"), it was free but others took it first each time ("gone"), or the
+ *  filesystem refuses the file ("refused"), the one that waiting longer cannot mend. */
+export class LockWaitError extends Error {
+  constructor(message: string, readonly state: "held" | "stale" | "young" | "gone" | "refused") {
+    super(message);
+  }
+}
+
+function waitError(holder: Holder | NodeJS.ErrnoException, lockFile: string, waitedMs: number, describe?: string): LockWaitError {
+  const secs = (ms: number) => `${Math.round(ms / 1000)}s`;
   const what = describe ? `another \`${describe}\`` : "another process";
-  if (typeof holder === "number") return `${what} (pid ${holder}) has held ${lockFile} for over ${secs}s — if it is stuck, remove ${lockFile}`;
-  if (holder === "young") return `${what} was still taking ${lockFile} (its holder stamp is not written yet) after ${secs}s — if it is stuck, remove ${lockFile}`;
-  return `${lockFile} was left by a holder that is gone and could not be reclaimed within ${secs}s (another process is reclaiming it, or its directory is not writable) — if it is stuck, remove ${lockFile} and ${lockFile}.break`;
+  const waited = `gave up after waiting ${secs(waitedMs)}`;
+  if (holder instanceof Error) return new LockWaitError(`${lockFile} cannot be created: ${holder.message}`, "refused");
+  if (holder === "young") return new LockWaitError(`${what} was still taking ${lockFile} (its holder stamp is not written yet); ${waited}. If it is stuck, remove ${lockFile}`, holder);
+  if (holder === "gone") return new LockWaitError(`${lockFile} is free now, but other processes took it first each time this one tried; ${waited}`, holder);
+  if (holder === "stale") return new LockWaitError(`${lockFile} was left by a holder that is gone, and could not be reclaimed because another process is reclaiming it; ${waited}. If it is stuck, remove ${lockFile} and ${lockFile}.break`, holder);
+  return new LockWaitError(`${what} (pid ${holder.pid}) has held ${lockFile} for ${secs(Date.now() - holder.at)}; ${waited}. If it is stuck, remove ${lockFile}`, "held");
+}
+
+/** How long the filesystem may keep refusing a lock file before the wait ends. Past a blip (Windows refuses a name whose
+ *  delete is still pending), and far short of a wait that no holder's release could end. */
+const REFUSED_GRACE_MS = 2_000;
+
+/**
+ * One waiter's tries at `lockFile`. Each returns "taken", "again" (try at
+ * once: the lock was just released or reclaimed), or the holder to sleep
+ * behind, and throws LockWaitError once the wait is over.
+ * `outwaitYoung` waits for a stamp mid-write past the deadline too: it is
+ * written, or old enough to reclaim, within HOLDER_STAMP_GRACE_MS, and a
+ * caller that waits for nobody (waitMs 0) still learns who holds the lock.
+ */
+function lockTries(lockFile: string, waitMs: number, staleMs: number, describe?: string, outwaitYoung = false): (stamp: string) => "taken" | "again" | Holder | Error {
+  const began = Date.now();
+  let sawGone = false;
+  let refusedSince: number | null = null;
+  return (stamp) => {
+    const failed = createStamped(lockFile, stamp);
+    if (!failed) return "taken";
+    let holder: Holder | NodeJS.ErrnoException = failed;
+    if (failed.code === "EEXIST") {
+      holder = lockHolder(lockFile, staleMs);
+      // Released since our create failed: take it at once, even at the deadline. Twice running, others are winning it.
+      const justFreed = holder === "gone" && !sawGone;
+      sawGone = holder === "gone";
+      if (justFreed) return "again";
+      if (holder === "stale") {
+        try {
+          if (breakStaleLock(lockFile, staleMs)) return "again";
+        } catch (err) {
+          holder = err as NodeJS.ErrnoException;
+        }
+      }
+    }
+    if (holder === "young" && outwaitYoung) return holder;
+    const now = Date.now();
+    refusedSince = holder instanceof Error ? refusedSince ?? now : null;
+    if (now - began >= waitMs || (refusedSince !== null && now - refusedSince >= REFUSED_GRACE_MS)) throw waitError(holder, lockFile, now - began, describe);
+    return holder;
+  };
 }
 
 /**
@@ -228,28 +295,14 @@ export function withFileLockSync<T>(lockFile: string, fn: () => T, opts: { waitM
   const waitMs = opts.waitMs ?? 10_000;
   const staleMs = opts.staleMs ?? 10_000;
   fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + waitMs;
+  const tryLock = lockTries(lockFile, waitMs, staleMs);
   const pause = new Int32Array(new SharedArrayBuffer(4));
-  let sawGone = false;
   let stamp: string;
   for (;;) {
-    try {
-      const fd = fs.openSync(lockFile, "wx", 0o600);
-      stamp = newStamp();
-      fs.writeSync(fd, stamp);
-      fs.closeSync(fd);
-      break;
-    } catch {
-      const holder = lockHolder(lockFile, staleMs);
-      // Released since our create failed: take it at once (a free path that keeps failing waits like any other).
-      if (holder === "gone" && !sawGone) {
-        sawGone = true;
-        continue;
-      }
-      if (holder === "stale" && breakStaleLock(lockFile, staleMs)) continue;
-      if (Date.now() >= deadline) throw new Error(waitTimeoutMessage(holder, lockFile, waitMs));
-      Atomics.wait(pause, 0, 0, 5);
-    }
+    stamp = newStamp();
+    const got = tryLock(stamp);
+    if (got === "taken") break;
+    if (got !== "again") Atomics.wait(pause, 0, 0, 5);
   }
   try {
     return fn();
@@ -284,72 +337,46 @@ export async function acquireFileLock(lockFile: string, opts: FileLockOptions = 
   const waitMs = opts.waitMs ?? 75_000;
   const staleMs = opts.staleMs ?? 90_000;
   fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + waitMs;
+  const tryLock = lockTries(lockFile, waitMs, staleMs, opts.describe, true);
   let announced = false;
-  let sawGone = false;
+  let stamp: string;
   for (;;) {
-    try {
-      const fd = fs.openSync(lockFile, "wx", 0o600);
-      const stamp = newStamp({ ...(opts.what ? { what: opts.what } : {}), ...(opts.ticket ? { ticket: opts.ticket } : {}) });
-      fs.writeSync(fd, stamp);
-      fs.closeSync(fd);
-      const release = () => removeIfOurs(lockFile, stamp);
-      process.once("exit", release);
-      const signals: NodeJS.Signals[] = opts.signals === false ? [] : ["SIGINT", "SIGTERM", "SIGHUP"];
-      const onSignal = (sig: NodeJS.Signals) => {
-        release();
-        cleanup();
-        process.kill(process.pid, sig);
-      };
-      const handlers = signals.map((sig) => {
-        const h = () => onSignal(sig);
-        process.once(sig, h);
-        return [sig, h] as const;
-      });
-      // bun-types narrows removeListener past Node's signal overloads; the
-      // EventEmitter surface is what both runtimes actually implement.
-      const emitter = process as NodeJS.EventEmitter;
-      const cleanup = () => {
-        emitter.removeListener("exit", release);
-        for (const [sig, h] of handlers) emitter.removeListener(sig, h);
-      };
-      return () => {
-        cleanup();
-        release();
-      };
-    } catch {
-      const holder = lockHolder(lockFile, staleMs);
-      // A holder mid-write: wait for its stamp instead of stealing (lockHolder).
-      if (holder === "young") {
-        await sleep(20);
-        continue;
-      }
-      // Released since our create failed: take it at once. A path that stays free while create keeps failing (an
-      // unwritable directory) waits between tries and gives up at the deadline.
-      if (holder === "gone") {
-        if (sawGone) {
-          if (Date.now() >= deadline) throw new Error(waitTimeoutMessage(holder, lockFile, waitMs, opts.describe));
-          await sleep(20);
-        }
-        sawGone = true;
-        continue;
-      }
-      if (holder === "stale") {
-        if (breakStaleLock(lockFile, staleMs)) continue;
-        // Another waiter is reclaiming it, or it is held after all: look again
-        // shortly, and give up at the deadline like any other wait.
-        if (Date.now() >= deadline) throw new Error(waitTimeoutMessage(holder, lockFile, waitMs, opts.describe));
-        await sleep(20);
-        continue;
-      }
-      if (Date.now() >= deadline) throw new Error(waitTimeoutMessage(holder, lockFile, waitMs, opts.describe));
-      if (!announced) {
-        announced = true;
-        opts.onWait?.(holder);
-      }
-      await sleep(300);
+    stamp = newStamp({ ...(opts.what ? { what: opts.what } : {}), ...(opts.ticket ? { ticket: opts.ticket } : {}) });
+    const got = tryLock(stamp);
+    if (got === "taken") break;
+    if (got === "again") continue;
+    const held = typeof got === "object" && !(got instanceof Error) ? got : null;
+    if (held && !announced) {
+      announced = true;
+      opts.onWait?.(held.pid);
     }
+    // Anything but a live holder changes within moments: a stamp mid-write, a reclaim, a race for a free lock.
+    await sleep(held ? 300 : 20);
   }
+  const release = () => removeIfOurs(lockFile, stamp);
+  process.once("exit", release);
+  const signals: NodeJS.Signals[] = opts.signals === false ? [] : ["SIGINT", "SIGTERM", "SIGHUP"];
+  const onSignal = (sig: NodeJS.Signals) => {
+    release();
+    cleanup();
+    process.kill(process.pid, sig);
+  };
+  const handlers = signals.map((sig) => {
+    const h = () => onSignal(sig);
+    process.once(sig, h);
+    return [sig, h] as const;
+  });
+  // bun-types narrows removeListener past Node's signal overloads; the
+  // EventEmitter surface is what both runtimes actually implement.
+  const emitter = process as NodeJS.EventEmitter;
+  const cleanup = () => {
+    emitter.removeListener("exit", release);
+    for (const [sig, h] of handlers) emitter.removeListener(sig, h);
+  };
+  return () => {
+    cleanup();
+    release();
+  };
 }
 
 /** `ticket`, on a holder: the waiting ticket its lock ended (FileLockOptions.ticket). */

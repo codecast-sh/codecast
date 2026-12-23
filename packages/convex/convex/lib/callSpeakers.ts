@@ -16,7 +16,7 @@ export const callSpeakerValidator = v.object({
   key: v.string(),
   user_id: v.optional(v.id("users")),
   name: v.optional(v.string()),
-  source: v.union(v.literal("voice"), v.literal("person")),
+  source: v.union(v.literal("voice"), v.literal("person"), v.literal("track")),
   score: v.optional(v.number()),
   by: v.optional(v.id("users")),
   at: v.optional(v.number()),

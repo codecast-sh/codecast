@@ -44,6 +44,7 @@ import { isDesktop } from "../desktop";
 import { readJoinPrefs, verifyClearMic } from "./joinPrefs";
 import { recorderMime } from "./walkieMessage";
 import { holdReloadsWhile, liveCallChanged } from "./liveCall";
+import { createTrackLevelLog, type TrackLevelLog } from "./trackLevels";
 
 const api = _api as any;
 
@@ -64,6 +65,9 @@ export type RecorderStatus = {
   /** The computer's own audio is being captured alongside the microphone
    *  (desktop loopback). False everywhere the shell cannot provide it. */
   systemAudio: boolean;
+  /** A Slack huddle this recording announced itself in was not told: the
+   *  notice failed to post. The person should tell the huddle, or stop. */
+  untold: boolean;
 };
 
 const IDLE: RecorderStatus = {
@@ -73,6 +77,7 @@ const IDLE: RecorderStatus = {
   error: null,
   tail: [],
   systemAudio: false,
+  untold: false,
 };
 
 const engine = createScribeEngine();
@@ -87,6 +92,7 @@ holdsMicrophoneWhile(() => (phase === "starting" || phase === "recording" || pha
 let recTranscriptId: string | null = null;
 let startedAt = 0;
 let error: string | null = null;
+let untold = false;
 const subscribers = new Set<() => void>();
 
 let stream: MediaStream | null = null;
@@ -102,6 +108,12 @@ let systemAudio = false;
 let mixCtx: AudioContext | null = null;
 let mixDest: MediaStreamAudioDestinationNode | null = null;
 let micSource: MediaStreamAudioSourceNode | null = null;
+// The two inputs kept apart: how loud the microphone and the computer's audio
+// each are, every 50 ms (trackLevels.ts). The file mixes them; this log is how
+// the server tells the recorder's own voice from the far end's.
+let levels: TrackLevelLog | null = null;
+/** How long the audio's attach waits on the input log once the audio is up. */
+const LEVELS_UPLOAD_WAIT_MS = 5_000;
 // Bumped on every microphone switch, so a slow device open that a newer pick
 // overtook lets go of what it opened instead of installing it.
 let micGen = 0;
@@ -118,6 +130,7 @@ function publish() {
     error: error ?? s.error,
     tail: s.tail,
     systemAudio,
+    untold,
   };
   if (
     next.phase === snapshot.phase &&
@@ -125,7 +138,8 @@ function publish() {
     next.startedAt === snapshot.startedAt &&
     next.error === snapshot.error &&
     next.tail === snapshot.tail &&
-    next.systemAudio === snapshot.systemAudio
+    next.systemAudio === snapshot.systemAudio &&
+    next.untold === snapshot.untold
   ) {
     return;
   }
@@ -142,6 +156,20 @@ holdReloadsWhile(() => snapshot.phase !== "idle");
 
 export function bindRecorder(client: ConvexHandle): void {
   convex = client;
+}
+
+/** The Convex client the recorder was bound to, for callers outside React
+ *  (the shell's offer handler) that ask the server around a start. */
+export function recorderConvex(): ConvexHandle | null {
+  return convex;
+}
+
+/** Say on the recording's own surfaces that its huddle was not told. Only for
+ *  the recording still running under that transcript. */
+export function markHuddleUntold(transcriptId: string): void {
+  if (recTranscriptId !== transcriptId || phase !== "recording") return;
+  untold = true;
+  publish();
 }
 
 export function subscribeRecorder(cb: () => void): () => void {
@@ -170,6 +198,7 @@ export function getRecorderLevel(): number {
 }
 
 function setPhase(next: RecorderPhase, err: string | null = null) {
+  if (next === "starting" || next === "idle") untold = false;
   phase = next;
   error = err;
   publish();
@@ -241,6 +270,10 @@ export async function startRecording(): Promise<string | null> {
   attachMic(track);
 
   startAudioFile(buildFileStream(stream));
+  if (mixCtx) {
+    levels = createTrackLevelLog(mixCtx, performance.now());
+    levels.setTrack("mic", track);
+  }
 
   // A recording holds its own lease: there is no room and no seat to keep it
   // alive, so this beat is what tells the server the tab is still here. Miss
@@ -282,6 +315,8 @@ export async function stopRecording(): Promise<void> {
   // last chunk — and stopping the microphone track before that would truncate
   // it. Neither of these two waits blocks the other's result.
   const blob = await finishAudioFile();
+  const levelsFile = levels?.finish() ?? null;
+  levels = null;
   // `graceful`: give the recognizer its couple of seconds to commit the
   // sentence somebody pressed stop right after.
   await engine.stop({ graceful: true });
@@ -296,12 +331,23 @@ export async function stopRecording(): Promise<void> {
   setPhase("idle");
 
   if (blob && transcriptId && convex) {
+    // The input log uploads beside the audio, so the pass the audio schedules
+    // can read it. Best effort and bounded: a slow or failed log upload never
+    // holds the audio back, and without it the recording is diarized as
+    // it always was.
+    const levelsUpload = levelsFile
+      ? uploadBlobToStorage(convex, new Blob([JSON.stringify(levelsFile)], { type: "application/json" }), "application/json").catch(() => null)
+      : null;
     const storageId = await uploadBlobToStorage(convex, blob, blob.type);
+    const levelsId = storageId && levelsUpload
+      ? await Promise.race([levelsUpload, new Promise<null>((r) => setTimeout(() => r(null), LEVELS_UPLOAD_WAIT_MS))])
+      : null;
     if (storageId) {
       await convex
         .mutation(api.transcripts.attachRecording, {
           transcript_id: transcriptId,
           storage_id: storageId,
+          ...(levelsId ? { track_levels_storage_id: levelsId } : {}),
         })
         .catch(() => {});
     }
@@ -375,6 +421,7 @@ export async function switchRecorderMic(deviceId: string): Promise<void> {
   engine.detach("mic");
   dropMeter();
   attachMic(track);
+  levels?.setTrack("mic", track);
   for (const cb of levelSubscribers) cb();
   if (mixCtx && mixDest) {
     try {
@@ -432,6 +479,7 @@ async function addSystemAudio(transcriptId: string): Promise<void> {
   // feed: the recognizer keys speakers per track, and this track is "whatever
   // the computer played".
   engine.attach("system", track, "system", "Meeting audio");
+  levels?.setTrack("system", track);
   // Into the audio file's mix, mid-recording — WebAudio allows a source to
   // join a running graph.
   if (mixCtx && mixDest) {
@@ -451,6 +499,7 @@ async function addSystemAudio(transcriptId: string): Promise<void> {
   track.onended = () => {
     if (recTranscriptId !== transcriptId) return;
     engine.detach("system");
+    levels?.dropTrack("system");
     systemAudio = false;
     publish();
   };

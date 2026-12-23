@@ -237,7 +237,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/issueSyncDelegation.ts:maybeDelegate", tracker(1)],
   ["lib/mentionResolve.ts:resolveChatMentions", match(1)],
   ["lib/mentionResolve.ts:resolveMentions", match(1)],
-  ["lib/mentionResolve.ts:slackPersonForHandle", match(5)],
+  ["lib/mentionResolve.ts:slackPersonForHandle", match(6)],
   ["lib/modelLimitPins.ts:modelPinTarget", account(1)],
   ["lib/modelLimitPins.ts:pinModelLimitParks", account(2)],
   ["lib/optOutGroups.ts:accountKeys", server(1, "the keys a telemetry group counted a person by, matched on the server when their data is deleted")],
@@ -251,8 +251,8 @@ export const ALLOWED = new Map<string, Allowed>([
   ["lib/pageReaders.ts:event_groups", row(1, "query arguments spread into a page request")],
   ["lib/personalShares.ts:ensurePersonalShares", account(1)],
   ["lib/personalShares.ts:ownTokenEmails", account(2)],
-  ["lib/poolLogins.ts:(top level)", account(12)], // the masking itself: a pooled copy's login and profile name in, the sharer's name out
-  ["lib/poolLogins.ts:poolMasks", account(10)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
+  ["lib/poolLogins.ts:(top level)", account(10)], // the masking itself: a pooled copy's login and profile name in, the sharer's name out
+  ["lib/poolLogins.ts:poolMasks", account(12)], // reads the pooled copies of a viewer's machines and asks loginFor which logins the viewer may not read
   ["lib/recoveryPass.ts:recoveryTurns", account(3)], // kept on the owner's own recovery_passes row, which no query returns
   ["lib/replayIndex.ts:replayIndexFields", tracked(1)],
   ["lib/replayReads.ts:browseCore", tracked(5)],
@@ -365,7 +365,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["sideAnswers.ts:answer", row(1, "an answer object with an unread count")],
   ["slackSync.ts:claimSlackPeopleByEmail", match(2)],
   ["slackSync.ts:linkSignedInPerson", server(1, "an internal mutation that matches the signed-in person's own address to their Slack person")],
-  ["slackSync.ts:listSlackPeople", split(server(1, "looks up the unlinked, live people's directory addresses to find the ones of an account that hides it"), other(4, "Slack's own directory address: withheld when the teammate it is linked to hides theirs, and when it is an address of an account that hides it (hidingAddresses, which does not see an alternate address or a mixed-case primary)"), named(1))],
+  ["slackSync.ts:listSlackPeople", split(server(1, "looks up the unlinked, live people's directory addresses to find the ones of an account that hides it"), other(3, "Slack's own directory address: withheld when the teammate it is linked to hides theirs, and when it is the primary or an alternate address of a teammate who hides it, in any case"), named(1))],
   ["slackSync.ts:mapSlackPerson", server(3, "matches the typed teammate against the roster on the server and answers with an id: a whole address may match, the part before the @ never matches a person who hides theirs")],
   ["slackSync.ts:profileFields", other(2, "the address on a Slack profile, stored as Slack sent it")],
   ["slackSync.ts:pushContext", server(1, "an internal query that builds the @handle of a teammate for a Slack push: none for a person who hides their address")],

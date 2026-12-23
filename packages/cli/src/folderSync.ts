@@ -32,6 +32,7 @@ import { firewallBlocksIncoming, grantBindAddress, verifyOwnerPeer } from "./pee
 import { newGrantSecret, openGrant, type GrantOutcome } from "./peer/grant.js";
 import { pullGrantInto } from "./peer/pull.js";
 import { sanitizeExtractedTree } from "./folderSanitize.js";
+import { deepestRealPath } from "./realPath.js";
 
 export { sanitizeExtractedTree };
 
@@ -63,7 +64,7 @@ export function isSecretFile(name: string): boolean {
 export async function refusedFolder(dir: string, home: string): Promise<string | null> {
   if (!home) return `${dir} is a home or root folder`;
   const named = placeRefusal(path.resolve(dir), path.resolve(home));
-  const real = placeRefusal(await realPathOf(dir), await realPathOf(home));
+  const real = placeRefusal(await deepestRealPath(dir), await deepestRealPath(home));
   const why = real ?? (named === "outside" ? null : named);
   if (why === "home") return `${dir} is a home or root folder`;
   if (why === "outside") return `${dir} is outside your home folder`;
@@ -77,23 +78,6 @@ function placeRefusal(abs: string, h: string): "home" | "outside" | "private" | 
   if (rel.startsWith("..") || path.isAbsolute(rel)) return "outside";
   const top = rel.split(path.sep)[0];
   return top.startsWith(".") || top === "Library" ? "private" : null;
-}
-
-/** Where `p` really leads: the deepest existing ancestor resolved through its
- *  symlinks, with the parts that do not exist yet appended. Never on the event
- *  loop, because resolving a mount can wait on the system for minutes: Bun's
- *  realpath of a Mac's autofs /home did, and froze its daemon until the
- *  watchdog killed it (2026-12-08). */
-async function realPathOf(p: string): Promise<string> {
-  const rest: string[] = [];
-  for (let cur = path.resolve(p); ; cur = path.dirname(cur)) {
-    try {
-      return path.join(await fs.promises.realpath(cur), ...rest);
-    } catch {
-      if (path.dirname(cur) === cur) return path.resolve(p);
-      rest.unshift(path.basename(cur));
-    }
-  }
 }
 
 /** The recorded path as it would sit on this machine: another user's home
@@ -110,7 +94,7 @@ export async function folderCantTravel(recorded: string, home: string): Promise<
 /** A folder outside home (a /tmp scratch worktree) exists on one machine only.
  *  A private one (~/.claude) is in every machine's home, so it is not. */
 export async function folderOutsideHome(dir: string, home: string): Promise<boolean> {
-  return !!home && placeRefusal(await realPathOf(dir), await realPathOf(home)) === "outside";
+  return !!home && placeRefusal(await deepestRealPath(dir), await deepestRealPath(home)) === "outside";
 }
 
 export type FolderPlan =

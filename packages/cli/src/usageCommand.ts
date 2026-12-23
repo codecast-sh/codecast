@@ -48,6 +48,8 @@ export interface UsageProfile {
   pool_share_id?: string;
   // Who shared it, as the server named them to this machine.
   pool_contributor?: string;
+  pool_hidden?: boolean;
+  pool_label?: string;
   // Why the server's pool meter could not be read for this copy.
   pool_unread?: string;
 }
@@ -130,7 +132,7 @@ export function loadLocalUsageProfiles(credential: string | null = readActiveCre
     access_refused_at: p.access_refused_at,
     setup_token: accountTokenInfo(p.name),
     reserved_for: p.reserved_for,
-    ...(p.pool_share_id ? { pool_share_id: p.pool_share_id, pool_contributor: p.pool_contributor } : {}),
+    ...(p.pool_share_id ? { pool_share_id: p.pool_share_id, pool_contributor: p.pool_contributor, pool_hidden: p.pool_hidden, pool_label: p.pool_label } : {}),
   }));
   const active = activeAccountSummary(credential);
   const activeKey = active?.uuid || active?.email;

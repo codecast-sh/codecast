@@ -517,8 +517,8 @@ export const createSessionFromCli = mutation({
 
     // `--account` takes the name this person was shown: a pooled copy of a login its sharer hides is listed under a label,
     // and the row (which the daemon reads) holds the stored name. A label that no longer names one account is refused.
-    const spawnMasks = args.cc_account && !args.cloud_device_id && !args.cloud_seed ? await poolMasks(ctx, userId) : null;
-    const ccAccount = spawnMasks && args.cc_account ? (spawnMasks.unName(args.cc_account, targetDeviceId) !== args.cc_account ? spawnMasks.unName(args.cc_account, targetDeviceId) : spawnMasks.unEmail(args.cc_account)) : args.cc_account;
+    const spawnMasks = args.cc_account ? await poolMasks(ctx, userId) : null;
+    const ccAccount = spawnMasks ? spawnMasks.unAccount(args.cc_account!, args.cloud_device_id ?? targetDeviceId) : args.cc_account;
     const { conversationId, shortId, queued, startQueuePlace: startPlace } = await spawnSessionCore(ctx, userId, {
       agentType: asDef.agentType ?? args.agent_type,
       projectPath: args.project_path,

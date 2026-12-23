@@ -27,6 +27,7 @@ import { detectProject } from "./detect.js";
 import { MANIFEST_REL_PATH } from "./resolver.js";
 import { readVerifyCommand, runVerifyCommand } from "./verify.js";
 import { locateWorkspace, readState, recordWorkspaceSession } from "./contract.js";
+import { DISK_FULL_EXIT, DiskFullError } from "../diskFull.js";
 import { publishWorktrees } from "../worktreeMirror.js";
 import { sessionIdFromEnv } from "../sessionIdentity.js";
 import { defaultRegistry } from "./backends/registry.js";
@@ -61,7 +62,7 @@ function findRepoRoot(): string {
 }
 
 /** The repository's other checkouts (git worktree list), main one first; none outside a repository. */
-function linkedCheckouts(repoRoot: string): string[] {
+export function linkedCheckouts(repoRoot: string): string[] {
   try {
     const self = fs.realpathSync(repoRoot);
     return execSync("git worktree list --porcelain", { cwd: repoRoot, encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"] })
@@ -103,7 +104,7 @@ export function registerWorkspaceCommand(program: Command): void {
   // cast workspace acquire <name>
   // -----------------------------------------------------------------------
   ws.command("acquire <name>")
-    .description("Create or attach to a workspace by name")
+    .description("Create or attach to a workspace by name. A new one is refused, exit 3, while the disk is short of room (under 5% of it or 15 GB free, whichever is less, as line runs hold)")
     .option("--branch <branch>", "Override branch name")
     .option("--start-point <ref>", "Create the branch at this commit-ish instead of the checkout's HEAD (requires --branch); a codecast WIP snapshot commit starts at its parent with the snapshot as uncommitted work")
     .option("--alt-branch <branch>", "Branch name to use instead when --branch already exists (requires --start-point)")
@@ -198,7 +199,7 @@ export function registerWorkspaceCommand(program: Command): void {
           }
         } catch (err) {
           console.error(`acquire failed: ${(err as Error).message}`);
-          process.exit(1);
+          process.exit(err instanceof DiskFullError ? DISK_FULL_EXIT : 1);
         }
       },
     );

@@ -128,14 +128,14 @@ export const pendingStart = {
   forget(file: string): void {
     try { fs.rmSync(file, { force: true }); } catch {}
   },
-  /** The task an earlier failed start made, while it is still open. */
-  async open(file: string, deps: Pick<FlowDeps, "cliPost">): Promise<string | undefined> {
+  /** The task an earlier failed start made, while it is still open; a record of a closed one is forgotten, unless `keep` (a dry run). */
+  async open(file: string, deps: Pick<FlowDeps, "cliPost">, keep = false): Promise<string | undefined> {
     let task: string | undefined;
     try { task = JSON.parse(fs.readFileSync(file, "utf8")).task; } catch { return undefined; }
     if (typeof task !== "string" || !task) return undefined;
     const row = await deps.cliPost("/cli/work/get", { short_id: task }).catch(() => null);
     if (row && row.status !== "done" && row.status !== "dropped") return task;
-    pendingStart.forget(file);
+    if (!keep) pendingStart.forget(file);
     return undefined;
   },
 };

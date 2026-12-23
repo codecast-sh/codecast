@@ -1,0 +1,11 @@
+digraph nested {
+  graph [kind="line", label="Nested", description="A gate inside the landing", takes="task,branch"]
+  start [shape=Mdiamond]
+  land [flow="gated", label="Land"]
+  fix [label="Fix", shape=box, prompt="You fix what the person sent back."]
+  live [shape=Msquare, label="Live"]
+  start -> land
+  land -> live [condition="outcome = success"]
+  land -> fix [condition="outcome = failure and land.exit = sent_back", label="sent back"]
+  fix -> land
+}

@@ -14,7 +14,8 @@ ROOT="$(git rev-parse --show-toplevel)"
 # on (2026-10-02, 2026-10-04). The job reruns this script with
 # CAST_LAUNCHD_LABEL set, which skips this step.
 if [ "$(uname)" = "Darwin" ] && [ -z "${CAST_LAUNCHD_LABEL:-}" ] && [ -z "${DEPLOY_NO_INTERACTIVE:-}" ]; then
-    exec bun "$ROOT/packages/cli/scripts/run-interactive.ts" -- "$PWD/deploy.sh" "$@"
+    # The job starts with a bare environment, so what Land's CI passed (below) goes along by name.
+    exec bun "$ROOT/packages/cli/scripts/run-interactive.ts" -- /usr/bin/env "CAST_LANDING_CI_SHA=${CAST_LANDING_CI_SHA:-}" "$PWD/deploy.sh" "$@"
 fi
 
 # One deploy at a time per checkout. A push ships the tree as it was bundled,
@@ -100,10 +101,18 @@ fi
 # share the machine's memory budget, and the CLI's own fresh tsc is skipped
 # (scripts/typecheck.ts says why: a Land's deploy beside five watchers ran a
 # host out of memory for 30 minutes on 2026-12-21).
-echo "typechecking convex (cast check convex)..." >&2
-if ! bun scripts/typecheck.ts; then
-    echo "REFUSING to deploy: the convex typecheck is red, or cast check had no room to run it (above)." >&2
-    exit 1
+# Land with the landing gate on names the commit its landing CI passed
+# (CAST_LANDING_CI_SHA, cli mergeStation.ts). That CI typechecked this very
+# tree, and a second pass here held every landing in line for up to 17 minutes
+# (ct-116801), so a clean tree at that commit is pushed without one.
+if [ -n "${CAST_LANDING_CI_SHA:-}" ] && [ "$CAST_LANDING_CI_SHA" = "$(git rev-parse HEAD)" ] && [ "$DIRTY" = "0" ]; then
+    echo "convex typecheck skipped: the landing CI passed ${CAST_LANDING_CI_SHA:0:10}, this tree" >&2
+else
+    echo "typechecking convex (cast check convex)..." >&2
+    if ! bun scripts/typecheck.ts; then
+        echo "REFUSING to deploy: the convex typecheck is red, or cast check had no room to run it (above)." >&2
+        exit 1
+    fi
 fi
 
 # The typecheck can wait a long time for its turn, and main moves meanwhile:

@@ -24,6 +24,7 @@ import { api, internal } from "./_generated/api";
 import { getAuthenticatedUserId } from "./pendingMessages";
 import { isTeamAdmin, isTeamMember } from "./privacy";
 import { canAccessChannel } from "./chatAccess";
+import { recordHuddleMessage } from "./lib/slackHuddles";
 import {
   ensureDmRoom,
   displayName,
@@ -40,7 +41,7 @@ import {
   wakeMentionedParties,
 } from "./chat";
 import { externalAuthorValidator } from "./lib/externalAuthor";
-import { emailHidden, hidingAddresses, personNameFor, personNamer } from "./lib/personNaming";
+import { emailHidden, hiddenAmong, personNameFor, personNamer } from "./lib/personNaming";
 import { chatAttachmentValidator, type ChatAttachment } from "./lib/chatAttachment";
 import { mirrorFiles, recoverLinkedFiles, slackFileLinkLines } from "./lib/slackFiles";
 import { slackApi } from "./lib/slackApi";
@@ -1021,6 +1022,9 @@ export const ingestEvent = internalMutation({
     // The mention event is a duplicate of the message event in a mirrored
     // channel; the mirrored line's @mention wakes the anchor through chat.
     if (type === "app_mention") return { status: "handled_by_mirror" as const };
+    // A huddle's message and its edits are kept as the huddle (who is in it,
+    // its thread) for the desktop recorder's notice; they are not lines.
+    if (type === "message" && (await recordHuddleMessage(ctx, link, event))) return { status: "huddle" as const };
     if (!linkReceivesInbound(link)) return { status: "skipped" as const };
 
     let kind = type;
@@ -1590,11 +1594,8 @@ export const listSlackPeople = query({
         .withIndex("by_workspace_user", (q: any) => q.eq("workspace_id", install.workspace_id))
         .collect());
     }
-    const people = [];
-    const namer = personNamer(ctx, userId);
-    const live = rows.filter((r) => !r.is_bot && !r.deleted);
-    const hiding = await hidingAddresses(ctx, live.filter((r) => !r.codecast_user_id).map((r) => r.email).filter((e: unknown): e is string => !!e));
-    for (const r of live) {
+    const people = [], hiding = await hiddenAmong(ctx, await teamRoster(ctx, args.team_id), userId, rows.filter((r) => !r.is_bot && !r.deleted && !r.codecast_user_id).map((r) => r.email).filter((x: unknown): x is string => !!x));
+    for (const r of rows.filter((x) => !x.is_bot && !x.deleted)) {
       const teammate = r.codecast_user_id ? await ctx.db.get(r.codecast_user_id) : null;
       people.push({
         slack_user_id: r.slack_user_id,
@@ -1602,10 +1603,9 @@ export const listSlackPeople = query({
         handle: r.handle ?? null,
         real_name: r.real_name ?? null,
         avatar_url: r.avatar_url ?? null,
-        // Slack's own directory address, withheld when the teammate it is linked to hides theirs, and when it is an address of a codecast account that hides it though the Slack person is not linked.
-        email: teammate ? (emailHidden(teammate) && String(teammate._id) !== String(userId) ? null : r.email ?? null) : r.email && !hiding.has(r.email) ? r.email : null,
+        email: (teammate && emailHidden(teammate) && String(teammate._id) !== String(userId)) || (r.email && hiding.has(r.email.trim().toLowerCase())) ? null : r.email ?? null,
         codecast_user_id: r.codecast_user_id ?? null,
-        codecast_user_name: teammate ? await namer.name(teammate) : null,
+        codecast_user_name: teammate ? await personNamer(ctx, userId).name(teammate) : null,
         mapped_by: r.mapped_by ?? null,
       });
     }
@@ -2970,7 +2970,7 @@ export const pushContext = internalQuery({
     // reads as a name in Slack instead of a broken token.
     for (const written of extractMentionHandles(message.content)) {
       if (handleToSlack[written]) continue;
-      const person = await slackPersonForHandle(ctx, link.workspace_id, written);
+      const person = await slackPersonForHandle(ctx, link.workspace_id, written, await teamRoster(ctx, (await ctx.db.get(link.installation_id))!.team_id as Id<"teams">));
       if (person) handleToSlack[written] = person.slack_user_id;
     }
     let via: string | null = null;

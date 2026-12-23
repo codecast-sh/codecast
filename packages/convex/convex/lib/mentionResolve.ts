@@ -18,7 +18,7 @@ import {
 } from "@codecast/shared/chat";
 import { entityMentionRegex } from "@codecast/shared/entities";
 import { emailLocalHandle } from "../chatText";
-import { emailHidden, hidingAddresses } from "./personNaming";
+import { emailHidden, hiddenAddressesOf, hidingAddresses } from "./personNaming";
 import { liveRoleByHandle } from "./orgAccess";
 import { workspaceAnchorFor } from "../anchors";
 import { callerFirst, findConversationByAnyRefWhere } from "../conversationSessionLookup";
@@ -119,6 +119,8 @@ export async function slackPersonForHandle(
   ctx: ReadCtx,
   workspaceId: string,
   handle: string,
+  /** The team's people: an address any of them who hides theirs holds (an alternate, any case) is theirs to hide too. */
+  roster: Doc<"users">[] = [],
 ): Promise<Doc<"slack_users"> | null> {
   const want = handle.replace(/^@/, "").toLowerCase();
   if (!want) return null;
@@ -142,9 +144,10 @@ export async function slackPersonForHandle(
   // for one who hides it (linked to an account that does, or an address an account that does owns), a guessed handle
   // would confirm it.
   const hidden = new Set<string>();
+  const rosterHides = hiddenAddressesOf(roster);
   for (const r of live.filter((x) => emailLocalHandle(x.email) === want)) {
     const owner = r.codecast_user_id ? await ctx.db.get(r.codecast_user_id) : null;
-    if (r.codecast_user_id ? emailHidden(owner) : r.email && (await hidingAddresses(ctx, [r.email])).has(r.email)) hidden.add(r.slack_user_id);
+    if (r.codecast_user_id ? emailHidden(owner) : r.email && (rosterHides.has(r.email.trim().toLowerCase()) || (await hidingAddresses(ctx, [r.email])).has(r.email))) hidden.add(r.slack_user_id);
   }
   return (
     one((r) =>
@@ -178,7 +181,7 @@ export async function resolveChatMentions(
   const slackPersonFor = async (handle: string) => {
     workspaceIds ??= (await installationsForTeam(ctx, teamId)).map((i) => i.workspace_id);
     for (const workspace of workspaceIds) {
-      const hit = await slackPersonForHandle(ctx, workspace, handle);
+      const hit = await slackPersonForHandle(ctx, workspace, handle, roster);
       if (hit) return hit;
     }
     return null;

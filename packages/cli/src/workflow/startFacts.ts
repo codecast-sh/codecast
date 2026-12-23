@@ -5,6 +5,7 @@
 // library change flow's start routes on it, and that start is decided before the run, so the run carries, and its
 // card draws, only the path it takes.
 import { execFileAsync, spawnSync } from "../proc.js";
+import { autonomyOn } from "@codecast/shared/contracts/roleAutonomy";
 import { parseCondition, evalCondition } from "./condition.js";
 import { parseWorkflowSource } from "./parser.js";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates.js";
@@ -277,6 +278,12 @@ export function startPaths(graph: WorkflowGraph): Array<{ label: string; ids: Se
 /** The reviewer of the path a graph runs: Review on the pull request path, else the direct path's. */
 export function reviewNodeOf(graph: WorkflowGraph): string | undefined {
   return ["review", "direct_review"].find((id) => graph.nodes.has(id));
+}
+
+/** Why a role's own session may not start a flow that has a review station (`reviewId`), or null: its switch is off. */
+export function roleStartRefusal(role: { name?: string; handle?: string; trust?: any; starts_on_its_own?: boolean } | null | undefined, reviewId: string | undefined): string | null {
+  return !reviewId || !role || (role.starts_on_its_own ?? autonomyOn(role.trust)) ? null
+    : `${role.name} (@${role.handle}) does not start work on its own, so it does not run the line; say in one line that this needs running and recommend it`;
 }
 
 /** `cast workflow run`'s graph: the repository's default branch decides the start before the push, so the run's card

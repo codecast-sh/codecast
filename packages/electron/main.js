@@ -85,6 +85,8 @@ const {
   meetingAppList,
   meetingAppName,
   detectMeetingApps,
+  detectMicApps,
+  holdMicApps,
   startedApps,
   decideOffer,
 } = require("./meetingDetector");
@@ -3737,9 +3739,9 @@ const { installerLaunch, signatureCheck, signatureAccepted, EXPECTED_PUBLISHER: 
 // so its stall/resume/abort behavior is testable outside a packaged app.
 const { fetchText, downloadResumable } = require("./updaterNet");
 
-function execFileP(cmd, args) {
+function execFileP(cmd, args, opts = {}) {
   return new Promise((resolve) => {
-    execFile(cmd, args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    execFile(cmd, args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
       resolve({ ok: !err, stdout: stdout || "", stderr: stderr || "" });
     });
   });
@@ -4108,8 +4110,9 @@ shellIpc.handle("set-shortcut", (_e, key, accelerator) => {
 // Meeting detection. The shell notices a meeting app starting and offers to
 // record it; the answer, and the recording itself, belong to the web layer.
 //
-// WHAT IT READS: the names of running programs, once every 20 seconds, and
-// nothing else. No window titles, no window contents, no calendar. The
+// WHAT IT READS: the names of running programs and which of them are using a
+// microphone (micwatch, macOS 14.2+), once every 20 seconds, and nothing
+// else. No window titles, no window contents, no audio, no calendar. The
 // setting's copy says exactly that, and meetingDetector.js is what makes the
 // sentence true.
 //
@@ -4142,6 +4145,28 @@ let meetingTimer = null;
 // open when the timer starts is the status quo, not a meeting beginning.
 let meetingRunning = null;
 let meetingPsInFlight = false;
+// When each mic-detected app (a Slack huddle) was last seen using the
+// microphone, so a moment's drop does not offer the same huddle twice.
+let meetingMicSeen = {};
+
+// The microphone-use helper (micwatch/build.sh), shipped in Resources.
+function micUsersPath() {
+  return app.isPackaged
+    ? path.join(process.resourcesPath, "micwatch", "CodecastMicUsers")
+    : path.join(__dirname, "micwatch", "build", "CodecastMicUsers");
+}
+
+/** The bundle ids using a microphone, or "" where the helper is missing or
+ *  the macOS is older than 14.2 (Slack huddles are then never offered). */
+const MIC_USERS_TIMEOUT_MS = 3000;
+async function micUsers() {
+  const bin = micUsersPath();
+  if (!fs.existsSync(bin)) return "";
+  // Bounded: a helper stuck in Core Audio must not hold the meeting tick's
+  // in-flight guard, which would stop every other app's offers too.
+  const res = await execFileP(bin, [], { timeout: MIC_USERS_TIMEOUT_MS });
+  return res.ok ? res.stdout : "";
+}
 
 async function meetingTick() {
   // One `ps` at a time, and one per tick. A loaded machine can take longer to
@@ -4150,14 +4175,18 @@ async function meetingTick() {
   if (meetingPsInFlight) return;
   meetingPsInFlight = true;
   let out = "";
+  let mic = "";
   try {
     const res = await execFileP("/bin/ps", ["-Ao", "comm="]);
     if (!res.ok) return;
     out = res.stdout;
+    mic = await micUsers();
   } finally {
     meetingPsInFlight = false;
   }
-  const observed = detectMeetingApps(out);
+  const held = holdMicApps(detectMicApps(mic), meetingMicSeen, Date.now());
+  meetingMicSeen = held.lastSeen;
+  const observed = [...new Set([...detectMeetingApps(out), ...held.ids])].sort();
   const started = startedApps(meetingRunning, observed);
   meetingRunning = observed;
   if (!started.length) return;
@@ -4195,9 +4224,11 @@ function syncMeetingWatch() {
     clearInterval(meetingTimer);
     meetingTimer = null;
     meetingRunning = null;
+    meetingMicSeen = {};
     return;
   }
   meetingRunning = null;
+  meetingMicSeen = {};
   meetingTimer = setInterval(() => { meetingTick(); }, MEETING_POLL_MS);
   meetingTick();
 }

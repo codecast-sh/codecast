@@ -1,0 +1,12 @@
+digraph gate {
+  graph [kind="segment", label="Gate", description="Ask a person whether it lands", takes="task,branch"]
+  start [shape=Mdiamond]
+  present [label="Present", shape=parallelogram, script="echo present"]
+  approved [shape=Msquare, label="Approved"]
+  revise [shape=Msquare, label="Revise", stop="revise"]
+  unpresented [shape=Msquare, label="Not presented", stop="nobody was asked"]
+  start -> present
+  present -> approved [condition="outcome = success"]
+  present -> revise [condition="outcome = failure and present.exit_code = 4", label="revise"]
+  present -> unpresented [condition="outcome = failure"]
+}

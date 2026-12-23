@@ -3,6 +3,7 @@ import {
   formatHuddleDigest,
   formatHuddleSummaryTag,
   huddleDigestLead,
+  huddleSummaryFallback,
   isHuddleSummaryTag,
   parseHuddleDigestContent,
   parseHuddleSummaryTag,
@@ -35,6 +36,13 @@ describe("formatHuddleDigest", () => {
     expect(formatHuddleDigest({ ...digest, summary: null, summaryStatus: "skipped" })).toContain(
       "Too short to summarize.",
     );
+  });
+
+  test("a skipped summary blames the length only when the call has lines", () => {
+    expect(huddleSummaryFallback("skipped")).toBe("Too short to summarize.");
+    expect(huddleSummaryFallback("skipped", false)).toBe("No transcript.");
+    expect(huddleSummaryFallback("failed", false)).toBe("The summary could not be generated.");
+    expect(huddleSummaryFallback("pending", false)).toBe("Summary pending.");
   });
 
   test("round-trips: the chat row's markdown parses back into a header", () => {

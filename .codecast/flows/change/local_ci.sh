@@ -1,11 +1,12 @@
 # Local CI on the direct path (.codecast/flows/change.cast): CI's own checks (scripts/ci/local.ts), run on this machine
 # on the change the round froze, beside Check and the review. Nothing lands red from here:
-#   exit 0  green; or no verdict (a step hung or timed out, the run has no worktree here), carried on, since CI on main
+#   exit 0  green; or no verdict (a step hung or timed out, the run has no worktree here, the disk is short of room), carried on, since CI on main
 #           judges the change once it lands; or back from a fix that changed nothing, when no test that failed is shown
 #           to be the change's (scripts/ci/local-main-check.ts asks main's CI, then runs each failing file on main)
 #   exit 1  red: the session the change came from fixes it, and Local CI runs again; back from a fix that changed
 #           nothing, red again when a failing test passes on main (ct-112846: the session's word no longer carries it),
-#           while main is where that round ran it; on a newer main, Local CI runs again in full
+#           while main is where that round ran it; on a newer main, or when that round was killed before its verdict,
+#           Local CI runs again in full
 # Land pushes the change rebased onto the newest main, so a change whose branch is behind runs in a scratch workspace
 # holding exactly that tree. Run as committed, a branch cut before main fixed a red whole-tree guard (a ratchet) failed
 # on main's old red, and its session spent its fix turns arguing the failure was not its own (ct-111729). Where the
@@ -25,8 +26,12 @@ change_head="$(git diff "$(git merge-base "origin/$default_branch" HEAD 2>/dev/n
 # The same change on a newer main is not the same round, though: main may have fixed a file it failed then. So the
 # round also records the main it ran on (local-ci.main), and a red from the check counts only on that main.
 main_head="$(git rev-parse "origin/$default_branch" 2>/dev/null)"
+# A round killed as it ran (out of memory, past the station's timeout) leaves its local-ci.head with no local-ci.json, or
+# half of one: no test judged the change, so Local CI runs again in full. That is told here and not in the check, which
+# is the change's own copy and may be older. A run that finished with no verdict wrote its file, and is still carried.
+judged() { LAST="$run_dir/local-ci.json" bun -e 'process.exit(Array.isArray(JSON.parse(require("node:fs").readFileSync(process.env.LAST, "utf8")).failing) ? 0 : 1)' 2>/dev/null; }
 if [ "$sent_back_from" = checks_fix ] && [ "$checks_fix.moved" = false ] && [ -n "${change_head}" ] \
-  && [ "$(cat "$run_dir/local-ci.head" 2>/dev/null)" = "${change_head}" ]; then
+  && [ "$(cat "$run_dir/local-ci.head" 2>/dev/null)" = "${change_head}" ] && judged; then
   [ -f scripts/ci/local-main-check.ts ] || carry "The fix changed nothing in the change, and its tree predates the check against main, so Local CI does not hold the change, and CI on main judges it once it lands."
   bun scripts/ci/local-main-check.ts --json "$run_dir/local-ci.json" --onto "origin/$default_branch" --scratch "localci-main-${wt##*/}" --task "$task_id"
   checked=$?
@@ -55,7 +60,12 @@ if ! git merge-base --is-ancestor "${onto}" HEAD 2>/dev/null; then
   head_sha="$(git rev-parse HEAD)"
   : > "${scratch_log}"
   drop_scratch
-  if cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports >> "${scratch_log}" 2>&1 \
+  cast ws acquire "${scratch}" --branch "codecast/${scratch}" --no-ports >> "${scratch_log}" 2>&1
+  acquired=$?
+  # Exit 3: the disk is short of room and refused the tree (diskFull.ts). Run as committed instead, the change would be
+  # tested on its older base, on a disk that cannot hold the run either, so Local CI gives no verdict and says why.
+  [ "${acquired}" -eq 3 ] && carry "Local CI did not run: $(grep -m1 -o 'no new worktree.*' "${scratch_log}"). CI on main judges the change once it lands."
+  if [ "${acquired}" -eq 0 ] \
     && scratch_dir="$(cast ws path "${scratch}" 2>/dev/null)" && [ -n "${scratch_dir}" ] && cd "${scratch_dir}"; then
     trap drop_scratch EXIT
     trap 'exit 143' TERM INT
