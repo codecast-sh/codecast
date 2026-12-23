@@ -9,7 +9,7 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { drainFleet } from "./subagentFleet";
 import { fleetSlotOf } from "./lib/fleetSlots";
 import { internal } from "./_generated/api";
-import { dialogReachesPeople } from "./lib/dialogPeople";
+import { dialogLine, dialogReachesPeople } from "./lib/dialogPeople";
 import { isSpawnedWorker, type WorkerRow } from "./lib/workerSettleTrigger";
 import { distinctShortRef } from "./conversationSessionLookup";
 
@@ -58,7 +58,7 @@ export function workerSettleFrame(told: Array<Told & { ref: string }>, now: numb
     title: (worker.title ?? "").slice(0, 80),
     why,
     since: now,
-    state: threadStateHeadline(worker.thread_state ?? "") || (typed ?? "").replace(/\s+/g, " ").slice(0, 200),
+    state: (why === "dialog" ? "" : threadStateHeadline(worker.thread_state ?? "")) || (typed ?? "").replace(/\s+/g, " ").slice(0, 200),
   }));
   const title = told.length === 1
     ? `Worker ${workers[0].short_id} ${WORKER_SETTLE_WORDS[told[0].why]}`
@@ -129,7 +129,7 @@ export async function performTellParent(
   if (told.length === 0) return { told: 0, reason: "already" };
   const named: Array<Told & { ref: string }> = [];
   for (const t of told) {
-    const typed = threadStateHeadline(t.worker.thread_state ?? "") ? undefined : await lastTypedLine(ctx, t.worker._id);
+    const typed = t.why === "dialog" ? await dialogLine(ctx, t.worker) : threadStateHeadline(t.worker.thread_state ?? "") ? undefined : await lastTypedLine(ctx, t.worker._id);
     // The parent acts on this ref with `cast read`, which opens the caller's
     // own newest match first, so a shared short id could open another session.
     named.push({ ...t, typed, ref: await distinctShortRef(ctx, t.worker) });
