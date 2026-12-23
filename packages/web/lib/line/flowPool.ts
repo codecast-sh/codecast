@@ -185,6 +185,14 @@ export function workspaceRepoFlows(rows: ReadonlyArray<Pick<RepoFlowsRow, "repos
 /** The name `cast flow run` takes for a flow of the pool, whichever repository's it is. */
 export const flowRunSlug = (f: Pick<AppFlow, "slug" | "runs_as">): string => f.runs_as ?? f.slug;
 
+/** The library's own flow of a run name (shipped or published), never a repository's: what a line runs, and what a name
+ *  says when no repository does. Null when only repositories have one. A plain slug of a workspace's pool is an address,
+ *  and can be a repository's flow. */
+export const libraryFlowNamed = <F extends Pick<AppFlow, "slug" | "runs_as" | "repository">>(pool: Iterable<F>, name: string | null | undefined): F | null => {
+  if (name) for (const f of pool) if (!f.repository && flowRunSlug(f) === name) return f;
+  return null;
+};
+
 /** A repository as a tag says it: its name without the owner. */
 export const repoShortName = (repository: string): string => repository.split("/").pop() || repository;
 

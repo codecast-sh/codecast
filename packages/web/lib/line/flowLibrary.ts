@@ -5,7 +5,7 @@
 // `extends="<file>.cast"` in its graph (a file-pushed variant) or the row's
 // `variant_of` (a flow saved from a session). Pure: no store, no React.
 import { flowGraphAttr, segmentTopOf } from "@codecast/shared/contracts/flowPool";
-import { baseSlugIn, besideOwn, flowRunSlug, pushedFlow, withSegmentNames, type AppFlow, type PushedFlowRow } from "./flowPool";
+import { baseSlugIn, besideOwn, flowRunSlug, libraryFlowNamed, pushedFlow, withSegmentNames, type AppFlow, type PushedFlowRow } from "./flowPool";
 
 /** A workflows row as the library reads it: the pool's fields, and what a variant's changes are read from. */
 export type LibraryRow = PushedFlowRow & {
@@ -131,7 +131,7 @@ export function flowLibrary(pool: ReadonlyArray<AppFlow>, rows: ReadonlyArray<Li
   // A repository's own flow of the live flow's name keeps its place, and the live one stands beside it while others run it.
   const spineFlow = spineRow ? besideOwn(pool, repositories, asFlow(spineRow)) : null;
   if (spineFlow) flows.set(spineFlow.slug, spineFlow);
-  const spineSlug = spineFlow?.slug ?? spineRow?.slug ?? spine?.slug ?? null;
+  const spineSlug = spineFlow?.slug ?? spineRow?.slug ?? libraryFlowNamed(pool, spine?.slug)?.slug ?? spine?.slug ?? null;
   // Rows that extend a flow in the library join it, and their own variants after them.
   const joined = new Set([...flows.values()].map((f) => f.workflowId).filter(Boolean));
   for (let grew = true; grew;) {
