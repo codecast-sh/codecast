@@ -75,6 +75,15 @@ export function DeckSlides({ data, scroll }: { data: DeckPreviewData; scroll: Re
   }, [onPage, slides.length]);
   const count = Math.min(onPage, slides.length);
 
+  // Another deck in the same card starts over.
+  const was = useRef(slides);
+  useWatchEffect(() => {
+    if (was.current === slides) return;
+    was.current = slides;
+    near.current.clear();
+    setDrawn(first());
+  }, [slides]);
+
   useWatchEffect(() => {
     const box = root.current;
     if (!watching || !box) return;
