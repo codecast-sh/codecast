@@ -16,8 +16,9 @@ import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { bindReadAloudConvex, readAloudBusy, readAloudState, stopReadAloud, stopReadAloudUnlessFor, subscribeReadAloud } from "../../lib/readAloud/player";
 import { useReadAloudOn } from "../../lib/readAloud/useReadAloud";
 import { CONVERSATION_ATTR } from "../../lib/readAloud/place";
+import { useWindowPill } from "../../lib/readAloud/useWindowPill";
 import { viewedConversationIds } from "../../lib/readAloud/viewing";
-import { ReadAloudPill, useWindowPill } from "./ReadAloudPill";
+import { ReadAloudPill } from "./ReadAloudPill";
 
 /** How often a read pressed outside the open conversations looks at whether its place is still shown. */
 const PLACE_CHECK_MS = 1000;

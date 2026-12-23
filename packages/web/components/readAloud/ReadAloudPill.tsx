@@ -7,7 +7,7 @@ import { useSyncExternalStore } from "react";
 import { READ_ALOUD_IDLE } from "@codecast/shared/contracts/readAloudPlayer";
 import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
-import { hasComposerSlot, mountComposerSlot, subscribeComposerSlots } from "../../lib/readAloud/composerSlots";
+import { mountComposerSlot } from "../../lib/readAloud/composerSlots";
 import { readAloudConversation, readAloudState, stopReadAloud, subscribeReadAloud } from "../../lib/readAloud/player";
 
 /** The pill itself. `loading`: nothing is sounding yet (the service is slow, or the next part is awaited). */
@@ -47,12 +47,4 @@ export function ReadAloudComposerSlot({ conversationId, className = "" }: { conv
       <ReadAloudPill />
     </div>
   );
-}
-
-/** Whether the window draws the pill itself: a read is on and its conversation has no message box that does. */
-export function useWindowPill(): boolean {
-  const reading = useSyncExternalStore(subscribeReadAloud, () => readAloudState().phase !== "idle", () => false);
-  const conversation = useSyncExternalStore(subscribeReadAloud, readAloudConversation, () => null);
-  const slotted = useSyncExternalStore(subscribeComposerSlots, () => hasComposerSlot(readAloudConversation()), () => false);
-  return reading && !(conversation && slotted);
 }
