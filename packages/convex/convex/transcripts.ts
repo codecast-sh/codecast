@@ -2071,7 +2071,7 @@ async function callRefCore(
     started_at: row.started_at,
     ended_at: row.ended_at,
     title: row.title,
-    participants: await storedParticipants(ctx, row.participants),
+    participants: row.participants,
     summary: row.summary,
     // The call's board: a board marks the objects this call made "new" on its frames.
     board: t.board_doc_id ? String(t.board_doc_id) : null,
