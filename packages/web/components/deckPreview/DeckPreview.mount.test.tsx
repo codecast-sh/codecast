@@ -11,7 +11,6 @@ import type { DeckPreviewData } from "./model";
 import { parseDeckPreview } from "./parse";
 import { SAMPLE_TITLES, richDeck } from "./__tests__/sampleDeck";
 import { deckOf, linkRel, para, run, sp, table, tc, title, tr } from "./__tests__/deckFixture";
-import { PIECE_UNITS, CELL_UNITS, piecesOf } from "./usePacedRows";
 
 let React: typeof import("react");
 let act: typeof import("react").act;
@@ -217,6 +216,10 @@ test("only the slides near the view are drawn; the others hold their space and k
   // A slide that comes near is drawn, and one that leaves is undrawn again.
   const enter = (i: number, on: boolean) => act(() => observers[0].cb([{ target: slots()[i], isIntersecting: on }]));
   enter(15, true);
+  // Not in the render that made it near: the pacer lets its first piece through in a turn of its own.
+  expect(slots()[15].querySelector(".dk-sh")).toBeNull();
+  expect(slots()[15].querySelector(".dk-outline")).not.toBeNull();
+  await settle();
   expect(slots()[15].querySelector(".dk-sh")).not.toBeNull();
   expect(slots()[15].querySelector(".dk-outline")).toBeNull();
   enter(0, false);

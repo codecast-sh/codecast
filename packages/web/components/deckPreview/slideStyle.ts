@@ -103,20 +103,27 @@ const textOfParas = (paras: Para[], into: string[]) => {
   }
 };
 
-/** The text of a slide in reading order, without its title: what a screen reader and find in page have of a slide that is not drawn. Cut at a fixed length. */
-export function outlineOf(slide: Slide): string {
+/** What of a slide is already on the page: how many of its own shapes are in, and how many rows of a table among them. */
+export type Drawn = { shapes: number; rows: (own: number) => number };
+
+/**
+ * The text of a slide in reading order, without its title: what a screen reader and find in page have of the part of a slide
+ * that is not on the page. A slide that is not drawn has all of it, one that is coming onto the page piece by piece has what
+ * is not in yet, so that every word is on the page once. Cut at a fixed length.
+ */
+export function outlineOf(slide: Slide, drawn: Drawn = { shapes: 0, rows: () => 0 }): string {
   const lines: string[] = [];
   let used = 0;
-  const visit = (shapes: Shape[]) => {
-    for (const s of shapes) {
-      if (used >= DECK_MAX_OUTLINE_CHARS) return;
-      const before = lines.length;
-      if (s.k === "sp" && s.text && !s.text.head) textOfParas(s.text.paras, lines);
-      else if (s.k === "tbl") for (const row of s.rows) for (const cell of row.cells) textOfParas(cell.paras, lines);
-      else if (s.k === "pic" && s.alt) lines.push(s.alt);
-      for (let i = before; i < lines.length; i++) used += lines[i].length;
-    }
-  };
-  visit(slide.shapes);
+  for (const [at, s] of slide.shapes.entries()) {
+    if (used >= DECK_MAX_OUTLINE_CHARS) break;
+    const before = lines.length;
+    const done = at < drawn.shapes;
+    if (s.k === "sp" && s.text && !s.text.head) {
+      if (!done) textOfParas(s.text.paras, lines);
+    } else if (s.k === "tbl") {
+      for (const row of s.rows.slice(done ? drawn.rows(at) : 0)) for (const cell of row.cells) textOfParas(cell.paras, lines);
+    } else if (s.k === "pic" && s.alt && !done) lines.push(s.alt);
+    for (let i = before; i < lines.length; i++) used += lines[i].length;
+  }
   return lines.join("\n").slice(0, DECK_MAX_OUTLINE_CHARS);
 }

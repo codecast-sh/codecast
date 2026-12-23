@@ -1,13 +1,15 @@
 // One slide drawn in full: its background, then the shapes of its master and layout, then its own, each placed
-// by its position and size in the slide's coordinates. A slide is a picture of paper: it keeps the deck's own
+// by its position and size in the slide's coordinates, a piece at a time as the pacer lets them through. A slide is a picture of paper: it keeps the deck's own
 // colors in both of the app's themes, because they were chosen together. Text is always a React text child,
 // a link is an `a` the reader already vetted, and a picture is an object URL made by the page.
-import { memo, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { useT } from "../../hooks/useI18n";
 import { ErrorBoundary } from "../ErrorBoundary";
 import type { Cell, Para, Placeholder, Row, Shape, Slide } from "./model";
-import { usePacedRows } from "./usePacedRows";
-import { boxStyle, cellStyle, cq, diagonalStyle, fillStyle, lineStyle, paraStyle, pt, runStyle, type Draw } from "./slideStyle";
+import { paced } from "../filePreview/pace";
+import { planOf, progressOf } from "./slidePieces";
+import { boxStyle, cellStyle, cq, diagonalStyle, fillStyle, lineStyle, outlineOf, paraStyle, pt, runStyle, type Draw } from "./slideStyle";
 
 
 const FACE = { sans: "", serif: "dk-serif", mono: "dk-mono" } as const;
@@ -89,18 +91,18 @@ const RowsPiece = memo(function RowsPiece({ rows, d }: { rows: Row[]; d: Draw })
   );
 });
 
-function Table({ s, d }: { s: Extract<Shape, { k: "tbl" }>; d: Draw }) {
+/** The rows of a table are drawn a piece at a time, after the shapes of the slide: `chunks` are all its pieces, `n` the ones in. */
+function Table({ s, d, chunks, n }: { s: Extract<Shape, { k: "tbl" }>; d: Draw; chunks: Row[][]; n: number }) {
   const total = s.cols.reduce((a, b) => a + b, 0);
-  const pieces = usePacedRows(s.rows);
   return (
     <table className="dk-tbl" style={{ width: cq(total, d.cx) }}>
       <colgroup>{s.cols.map((w, i) => <col key={i} style={{ width: cq(w, d.cx) }} />)}</colgroup>
-      <tbody>{pieces.map((rows, i) => <RowsPiece key={i} rows={rows} d={d} />)}</tbody>
+      <tbody>{chunks.slice(0, n).map((rows, i) => <RowsPiece key={i} rows={rows} d={d} />)}</tbody>
     </table>
   );
 }
 
-const ShapeView = memo(function ShapeView({ s, d }: { s: Shape; d: Draw }) {
+const ShapeView = memo(function ShapeView({ s, d, chunks, n }: { s: Shape; d: Draw; chunks?: Row[][]; n: number }) {
   if (s.k === "sp" && s.geom === "line") return <div className="dk-sh dk-line" style={diagonalStyle(s, s.ln, d.cx)} />;
   const style = boxStyle(s, d.cx);
   if (s.k === "sp") {
@@ -114,15 +116,53 @@ const ShapeView = memo(function ShapeView({ s, d }: { s: Shape; d: Draw }) {
     if (s.geom === "ellipse") style.borderRadius = "50%";
     return <div className="dk-sh dk-pic" style={style}><Picture s={s} d={d} /></div>;
   }
-  return <div className="dk-sh" style={style}>{s.k === "tbl" ? <Table s={s} d={d} /> : <Mark s={s} />}</div>;
+  return <div className="dk-sh" style={style}>{s.k === "tbl" ? <Table s={s} d={d} chunks={chunks ?? []} n={n} /> : <Mark s={s} />}</div>;
 });
 
-/** The shapes of a slide, its master's and layout's under its own. */
-export const SlideBody = memo(function SlideBody({ slide, layers, d }: { slide: Slide; layers: Shape[][]; d: Draw }) {
+/**
+ * The shapes of a slide, its master's and layout's under its own. A slide that is near the view keeps its outline until the
+ * pacer lets its first piece through, then the shapes come in pieces of whole shapes and the rows of its tables after them.
+ * The outline is what is not on the page yet, so every word is on it once, and it goes with the last piece. A slide that
+ * leaves takes its pieces off the page and out of the line.
+ */
+const SlideShapes = memo(function SlideShapes({ slide, layers, d, near }: { slide: Slide; layers: Shape[][]; d: Draw; near: boolean }) {
+  const plan = planOf(slide, layers);
+  const [drawn, setDrawn] = useState(0);
+  if (!near && drawn) setDrawn(0);
+  const shown = near ? Math.min(drawn, plan.pieces.length) : 0;
+  useWatchEffect(() => {
+    if (!near || shown >= plan.pieces.length) return;
+    // Registered from an effect: a render that is dropped leaves nothing in line, and a slide that leaves takes its piece out.
+    return paced(plan.pieces[shown].weight, () => setDrawn(shown + 1));
+  }, [near, shown, plan]);
+  const progress = useMemo(() => progressOf(plan, shown), [plan, shown]);
+  const done = shown >= plan.pieces.length;
+  const outline = useMemo(() => {
+    if (done) return "";
+    const own = Math.max(0, progress.shapes - plan.layers);
+    const rows = (at: number) => (plan.entries[plan.layers + at].chunks ?? []).slice(0, progress.chunks.get(plan.layers + at) ?? 0).reduce((n, c) => n + c.length, 0);
+    return outlineOf(slide, { shapes: own, rows });
+  }, [done, slide, plan, progress]);
+  // The title is a heading on the page once its shape is.
+  const titled = progress.shapes - plan.layers > 0 && slide.shapes.slice(0, progress.shapes - plan.layers).some((s) => s.k === "sp" && s.text?.head);
   return (
-    <ErrorBoundary name="DeckSlide" level="inline" silent fallback={() => <div className="dk-broken" />}>
-      {slide.layers.map((l) => layers[l].map((s, i) => <ShapeView key={`${l}.${i}`} s={s} d={d} />))}
-      {slide.shapes.map((s, i) => <ShapeView key={i} s={s} d={d} />)}
-    </ErrorBoundary>
+    <>
+      {plan.entries.slice(0, progress.shapes).map((e, i) => <ShapeView key={e.key} s={e.shape} d={d} chunks={e.chunks} n={progress.chunks.get(i) ?? 0} />)}
+      {!done && (
+        <div className="dk-outline">
+          {slide.title && !titled && <h3>{slide.title}</h3>}
+          {outline && <p>{outline}</p>}
+        </div>
+      )}
+    </>
   );
 });
+
+/** A slide the page cannot draw takes down only itself. */
+export function SlideDraw(props: { slide: Slide; layers: Shape[][]; d: Draw; near: boolean }) {
+  return (
+    <ErrorBoundary name="DeckSlide" level="inline" silent fallback={() => <div className="dk-broken" />}>
+      <SlideShapes {...props} />
+    </ErrorBoundary>
+  );
+}
