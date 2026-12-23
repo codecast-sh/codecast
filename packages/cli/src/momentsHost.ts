@@ -42,6 +42,13 @@ export function readHostRoots(): string[] {
   }
 }
 
+/** Whether `root` is a linked git worktree. One is removed once its work lands, and extractors published from it fail from then on. */
+export async function isLinkedWorktree(root: string): Promise<boolean> {
+  const { stdout } = await execFileAsync("git", ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"], { cwd: root, encoding: "utf8" } as any);
+  const [dir, common] = String(stdout).trim().split("\n");
+  return dir !== common;
+}
+
 /** Notes (or forgets, with no extractors) a checkout this machine extracts for. */
 export function noteHostRoot(root: string, extracts: boolean): void {
   const roots = new Set(readHostRoots());
