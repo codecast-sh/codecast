@@ -416,10 +416,10 @@ export function spellsAddress(person: PersonRow, text: string | null | undefined
   const bare = shown.replace(/^pool-/, "");
   const spellings = new Set([shown, bare, bare.replace(/-\d+$/, "")].flatMap(spelledAs));
   return [person?.email, ...(person?.alternate_emails ?? [])].some((a) => {
-    const address = a?.normalize("NFKC").toLowerCase().trim();
+    const address = a?.toLowerCase().trim();
     if (!address) return false;
     const local = address.split("@")[0];
-    return [address, local, local.split("+")[0], local.replace(/[^a-z0-9._-]/g, "")].flatMap(spelledAs).some((w) => spellings.has(w));
+    return [local, local.split("+")[0], local.replace(/[^a-z0-9._-]/g, "")].flatMap(spelledAs).some((w) => spellings.has(w));
   });
 }
 
