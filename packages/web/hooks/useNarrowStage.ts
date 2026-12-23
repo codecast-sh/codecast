@@ -6,10 +6,11 @@ import { useMountEffect } from "./useMountEffect";
  *  gate in lib/stage.openBeside. */
 export const NARROW_STAGE_MAX_WIDTH = 900;
 
+/** Whether the stage renders one pane only right now, for a reader outside React. */
+export const isNarrowStage = (): boolean => typeof window !== "undefined" && window.innerWidth < NARROW_STAGE_MAX_WIDTH;
+
 export function useNarrowStage(): boolean {
-  const [narrow, setNarrow] = useState(
-    () => typeof window !== "undefined" && window.innerWidth < NARROW_STAGE_MAX_WIDTH,
-  );
+  const [narrow, setNarrow] = useState(isNarrowStage);
   useMountEffect(() => {
     const mq = window.matchMedia?.(`(max-width: ${NARROW_STAGE_MAX_WIDTH - 1}px)`);
     if (!mq) return;

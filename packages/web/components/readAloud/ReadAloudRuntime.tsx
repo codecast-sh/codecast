@@ -1,7 +1,7 @@
 // Read aloud's window-level half: the Stop control while anything plays, and
 // what silences the voice: the switch going off, a huddle, and leaving the
-// place it was asked in: the conversations on screen (every pane of a split
-// tab), or, for a press in another surface (a task page's thread, a peek, a
+// place it was asked in: the conversations on screen (every pane a split tab
+// draws), or, for a press in another surface (a task page's thread, a peek, a
 // map card), that surface while it is attached and shown. Background tabs stay
 // mounted, so their buttons say nothing.
 // Dictation stops it where it starts (lib/dictation/host).
@@ -12,6 +12,7 @@ import { READ_ALOUD_IDLE } from "@codecast/shared/contracts/readAloudPlayer";
 import { tActive } from "@codecast/shared/i18n";
 import { useInboxStore } from "../../store/inboxStore";
 import { subscribeWalkie } from "../../lib/calls/walkie";
+import { useNarrowStage } from "../../hooks/useNarrowStage";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { bindReadAloudConvex, readAloudBusy, readAloudState, stopReadAloud, stopReadAloudUnlessFor, subscribeReadAloud } from "../../lib/readAloud/player";
 import { useReadAloudOn } from "../../lib/readAloud/useReadAloud";
@@ -29,7 +30,8 @@ export function ReadAloudRuntime() {
   const on = useReadAloudOn();
   const activeTabId = useInboxStore((s) => s.activeTabId);
   // A digest, not the list: the store hands a new array on every read.
-  const viewedKey = useInboxStore((s) => viewedConversationIds(s).join(","));
+  const narrow = useNarrowStage();
+  const viewedKey = useInboxStore((s) => viewedConversationIds(s, narrow).join(","));
   // A huddle (this window's or the voice host's), a recording, dictation, a voice message.
   useInboxStore((s) => s.call.phase); // this window's own call moves the store, not the walkie
   const busy = useSyncExternalStore(subscribeWalkie, readAloudBusy, () => null);
