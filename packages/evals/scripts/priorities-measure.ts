@@ -39,15 +39,14 @@ import { join, resolve } from 'node:path';
 
 import { STRONG_MODEL, modelCost, parseJsonBlock, postMessages, replyText } from '../../convex/convex/lib/anthropic';
 import { PRIORITY_PASS_MODEL, PRIORITY_PASS_SYSTEM, type PassLinkedTask, type PassPriority } from '../../convex/convex/lib/priorityPass';
-import { PRIORITY_CLASSIFIER_MODEL, asksAgain, classifierPriorities, type ClassifierChoice, type ClassifierTask } from '../../convex/convex/lib/priorityClassifier';
+import { PRIORITY_CLASSIFIER_MODEL, classifierPriorities, classifierRequest, parseClassifierReply, type ClassifierChoice, type ClassifierTask } from '../../convex/convex/lib/priorityClassifier';
 import type { EvalAsk, EvalSession } from '../../convex/convex/priorityClassifierEval';
 import type { EvalState } from '../../convex/convex/priorityPassEval';
 import { evalsApiKey, NO_KEY } from '../src/adapters/apiCall';
 import { REPO_ROOT } from '../src/paths';
-import { classifierAsker } from './priority-classifier-cases';
 
 /** What a priority is, in the person's words (ct-103720): the ideal snapshots are written to it and the shape judge reads produced lists against it. */
-export const PRIORITY_DEFINITION = `A priority is a result they are driving toward that would be worth presenting to their team when it lands: complete and usable, made of many changes, and needing their judgment along the way. Most take 2 to 10 days. When its work stops it is evaluated, and it is done once its done condition holds. A fix restores what the product was meant to do and runs without them, so fixes, polish, cleanup, bug reports, support for one user and one-off sessions are never priorities, not even gathered into a polish or maintenance bucket. A single feature or screen is usually too small, and a goal that never finishes is too big. There is one level only: no milestones and no goal above the priorities; parts of one result are one priority, not several.`;
+export const PRIORITY_DEFINITION = `A priority is a result they are driving toward that would be worth presenting to their team when it lands: complete and usable, made of many changes, and needing their judgment along the way. Most take 2 to 10 days. It is done when its critical tasks (urgent or high) are all done. A fix restores what the product was meant to do and runs without them, so fixes, polish, cleanup, bug reports, support for one user and one-off sessions are never priorities, not even gathered into a polish or maintenance bucket. A single feature or screen is usually too small, and a goal that never finishes is too big. There is one level only: no milestones and no goal above the priorities; parts of one result are one priority, not several.`;
 
 /** The judge: matching by meaning across differently worded lists is the hard part of the score, so it runs on the strong model. */
 export const JUDGE_MODEL = STRONG_MODEL;
@@ -597,7 +596,20 @@ async function runClassifierLocal(golden: Golden, goldenPath: string, arg: (name
     }), every_message: cadence !== 'first' };
   }
   if (cadence !== 'first' && !saved.every_message) throw new Error(`--cadence ${cadence} needs facts read with an ask a message: run without --facts first`);
-  const { ask, spent } = classifierAsker(key, model);
+  let usd = 0;
+  const ask = async (input: Parameters<typeof classifierRequest>[0]) => {
+    for (let attempt = 0; ; attempt++) {
+      const res = await postMessages(classifierRequest(input, model), { apiKey: key });
+      if (res?.ok) {
+        const body = await res.json();
+        usd += modelCost(model, body.usage);
+        const json = parseJsonBlock(replyText(body));
+        return { choice: parseClassifierReply(json, input), reason: String((json as { reason?: unknown })?.reason ?? '') };
+      }
+      if (attempt >= 3) return { choice: null, reason: `API ${res?.status ?? 'no key'}` };
+      await Bun.sleep(2_000 * (attempt + 1));
+    }
+  };
   const runs = await Promise.all(saved.workspaces.map(async (w) => {
     const priorities = classifierSeed(golden, saved.window_start, held);
     const tasks = new Map(w.facts.tasks.map((t) => [t.short_id, t]));
@@ -615,7 +627,7 @@ async function runClassifierLocal(golden: Golden, goldenPath: string, arg: (name
       const asks: (typeof placements)[number]['asks'] = [];
       if (!inherited) {
         for (const a of s.asks) {
-          if (!asksAgain(choice)) break;
+          if (asks.length && choice !== 'new') break;
           const reply = await ask({ person: w.facts.person, priorities: classifierPriorities(priorities, tasks), session: a.session });
           choice = reply.choice;
           asks.push({ trigger: a.trigger, ...reply });
@@ -640,7 +652,7 @@ async function runClassifierLocal(golden: Golden, goldenPath: string, arg: (name
     produced: producedOf(scoredRuns.map((r) => ({ name: r.name, priorities: r.priorities }))),
     scoredNames: scoredRuns.map((r) => r.name),
     workspaces: runs.map(({ priorities: _, ...r }) => r),
-    passUsd: spent(),
+    passUsd: usd,
     args: { golden: goldenPath, user: process.argv.includes('--user') ? arg('user') : '', workspace: saved.args.workspace, from: saved.args.from, to: saved.args.to, chunk: null, seed_golden: true, classifier: true, model, holdout, cadence },
   };
 }

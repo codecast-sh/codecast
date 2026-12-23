@@ -10,6 +10,8 @@
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
     "skipLibCheck": true,
+    // Testkit files in this program use bun:test and ImportMeta.dir.
+    "types": ["bun"],
     "allowSyntheticDefaultImports": true,
 
     /* These compiler options are required by Convex */

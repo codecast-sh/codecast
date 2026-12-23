@@ -10,7 +10,7 @@ import { sourceTakesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { sessionActivityWords } from "@codecast/shared/contracts/sessionActivityWords";
 import { makeFakeDb } from "@codecast/convex/convex/testDb";
 import { dormantRailActivities } from "@codecast/convex/convex/lib/sessionsTally";
-import { rowActivity } from "../railActivity";
+import { liveRunOf, rowActivity } from "../railActivity";
 
 const NOW = 1_800_000_000_000;
 const MIN = 60_000;
@@ -139,4 +139,17 @@ describe("cast sessions and the web rail split a row the same way", () => {
       expect(webSays(facts).flavor).toBe("scheduled");
     }
   });
+});
+
+
+test("repeated activity reads select a live run once per run-table snapshot", () => {
+  let reads = 0;
+  const old = { ...run("old", "wf_change", "change"), get status() { reads++; return "completed"; } };
+  const latest = run("latest", "wf_change", "change", { created_at: NOW, takes_change: true });
+  const state = { sessions: {}, workflowRuns: { old, latest }, clientState: { ui: {} } } as any;
+  expect(liveRunOf(state, ROW)?._id).toBe("latest");
+  reads = 0;
+  for (let i = 0; i < 20; i++) expect(liveRunOf(state, ROW)?._id).toBe("latest");
+  expect(reads).toBe(0);
+  expect(liveRunOf({ ...state, workflowRuns: { old, latest: { ...latest, status: "completed" } } }, ROW)).toBeNull();
 });
