@@ -171,7 +171,8 @@ at fourteen; a shallow clone cut at the commit it reads reports nothing.
 Every word in it comes from that commit: a path leading out of the repository is a
 file that is not there, and a flow made of one the team published is
 reported by name with no steps, so the page never says its repository runs the
-shipped flow of that name.
+shipped flow of that name. Ship through one says its approval is not known and
+confirms first.
 
 The graph says what kind of flow it is and what it is for, so the pool needs no
 second record of it:

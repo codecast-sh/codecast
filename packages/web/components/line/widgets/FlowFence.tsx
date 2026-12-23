@@ -16,6 +16,7 @@ import Link from "next/link";
 import { useWorkspaceFeature } from "../../../lib/teamFeatures";
 import { useWorkflowRun } from "../../../hooks/useSyncWorkflows";
 import { useNamedFlow, useRunFlow, type FlowLibraryState } from "../../../hooks/useFlowObject";
+import { useFlowPages } from "../../../hooks/useFlowLibrary";
 import { flowBaseName, type AppFlow, type FlowPages } from "../../../lib/line/flowPool";
 import { takesSessionChange } from "@codecast/shared/contracts/flowPool";
 import { journeyOf, runIsLive } from "../../../lib/ship/journey";
@@ -81,7 +82,8 @@ function LibraryAction({ library }: { library: FlowLibraryState }) {
 
 /** One flow, by name: the library's, or one this session defined; given the session, the one its checkout runs. */
 export const FlowCard = memo(function FlowCard({ slug, title, conversationId = null }: { slug: string; title?: string | null; conversationId?: string | null }) {
-  const { flow, library, pages } = useNamedFlow(slug, conversationId);
+  const { flow, library, pool } = useNamedFlow(slug, conversationId);
+  const pages = useFlowPages(flow, { from: pool });
   if (flow === undefined) return <div className="lw-widget lw-flow lw-flow-cold" aria-busy data-flow-card={slug} />;
   if (!flow) return <div className="lw-widget"><div className="lw-fence-fallback" data-flow-missing={slug}>No flow <b>{slug}</b> in the library.</div></div>;
   return (
@@ -96,7 +98,8 @@ export const FlowCard = memo(function FlowCard({ slug, title, conversationId = n
  *  reads as its journey to live (components/ship/Journey), with the graph a press away; any other run draws the graph. */
 export const FlowRunCard = memo(function FlowRunCard({ runId, title }: { runId: string; title?: string | null }) {
   const run = useWorkflowRun(runId);
-  const { flow, library, pages } = useRunFlow(run);
+  const { flow, library } = useRunFlow(run);
+  const pages = useFlowPages(flow, { run });
   if (run === undefined || (run && flow === undefined)) return <div className="lw-widget lw-flow lw-flow-cold" aria-busy data-flow-run={runId} />;
   if (!run || !flow) return <div className="lw-widget"><div className="lw-fence-fallback" data-flow-run-missing={runId}>A flow run you cannot open here.</div></div>;
   if (flow.kind === "line" && takesSessionChange(flow)) return <ShipRunCard run={run} flow={flow} title={title} library={library} pages={pages} />;

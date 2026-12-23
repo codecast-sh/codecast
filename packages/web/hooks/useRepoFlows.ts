@@ -7,10 +7,9 @@ import { makeFunctionReference } from "convex/server";
 import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
 import { useSyncCollection } from "./useSyncCollection";
 import { useCollectionRows } from "./useCollectionRows";
-import { usePoolFlowRows, useTeamRetiredFlows } from "./useSyncWorkflows";
+import { usePoolFlowRows } from "./useSyncWorkflows";
 import { useInboxStore } from "../store/inboxStore";
 import { useActiveWorkspaceKey } from "./useWorkspaceCollection";
-import { unretired, workspacePool } from "@codecast/shared/contracts/flowPool";
 import { appPool, ownFlowsOf, workspaceRepoFlows, type AppFlow, type OwnFlow, type RepoFlowsRow } from "../lib/line/flowPool";
 
 const FOR_CHECKOUT = makeFunctionReference<"query">("repoFlows:forCheckout");
@@ -81,25 +80,6 @@ export function useWorkspaceFlowPool(space?: string | null, enabled = true): { p
   const repoFlows = useWorkspaceRepoFlows(space ?? active, enabled);
   const rows = usePoolFlowRows(space, enabled);
   return { pool: useMemo(() => appPool(rows, repoFlows), [rows, repoFlows]), rows };
-}
-
-/** The flows a workspace's Flows page lists (the active one's unless `space` names one), in the workspace's terms, as
- *  `cast flow` reads it: a team's library never offers the personal Ship (workspacePool), nor a flow the team retired
- *  (cast flow retire). */
-export function useListedFlows(space?: string | null, enabled = true): { pool: AppFlow[]; rows: any[]; retired: string[] } {
-  const active = useActiveWorkspaceKey();
-  const of = space ?? active;
-  const { pool: every, rows } = useWorkspaceFlowPool(space, enabled);
-  const personal = !!of?.startsWith("user:");
-  const names = useTeamRetiredFlows(of);
-  const retired = useMemo(() => names.split(",").filter(Boolean), [names]);
-  // One repository's own `change` is that repository's: a personal workspace's others still ship through `personal`, so
-  // the terms are read without the repositories' flows.
-  const pool = useMemo(() => {
-    const kept = new Set(workspacePool(every.filter((f) => !f.repository), personal));
-    return unretired(every.filter((f) => !!f.repository || kept.has(f)), retired);
-  }, [every, personal, retired]);
-  return { pool, rows, retired };
 }
 
 /**

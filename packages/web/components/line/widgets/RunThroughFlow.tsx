@@ -14,6 +14,7 @@ import { useInboxStore } from "../../../store/inboxStore";
 import { useSessionFlowRuns, useTeamDefaultFlowSlug } from "../../../hooks/useSyncWorkflows";
 import { useRunFlow } from "../../../hooks/useFlowObject";
 import { useSessionCheckoutPool } from "../../../hooks/useRepoFlows";
+import { NoSteps } from "./NoSteps";
 import { flowBaseName, previewsPersonal, shipPicks, type AppFlow } from "../../../lib/line/flowPool";
 import { journeyOf, runIsLive, type Journey, type TargetState } from "../../../lib/ship/journey";
 import { changeJourney, changePr, handedTo } from "../../../lib/ship/changePage";
@@ -274,7 +275,7 @@ function PoolPicker({ conversationId, session, onRun }: { conversationId: string
         </div>
       ) : null}
       <div className="shp-preview" data-flow={flow.slug}>
-        <JourneyView journey={journey} now_ms={0} />
+        {flow.nodes.length ? <JourneyView journey={journey} now_ms={0} /> : <NoSteps />}
       </div>
       <footer className="shp-foot">
         {/* A lone flow has no list row, so its name and whether it asks the person sit here. */}
