@@ -4559,7 +4559,8 @@ accountsCmd
   )
   .action(async (typed: string) => {
     try {
-      const name = poolPick(listProfiles(), typed).name, profile = listProfiles().find((p) => p.name === name);
+      const name = poolPick(listProfiles(), typed).name;
+      const profile = listProfiles().find((p) => p.name === name);
       if (!profile) throw new CcAccountError(`No saved profile "${typed}" on this machine`);
       const dir = profileStoreDir(name);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

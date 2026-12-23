@@ -1587,15 +1587,15 @@ export const listSlackPeople = query({
     if (!(await isTeamMember(ctx, userId, args.team_id))) return null;
     const installs = await installationsForTeam(ctx, args.team_id);
     if (installs.length === 0) return { people: [], is_admin: false };
-    const rows = [];
-    for (const install of installs) {
-      rows.push(...await ctx.db
-        .query("slack_users")
-        .withIndex("by_workspace_user", (q: any) => q.eq("workspace_id", install.workspace_id))
-        .collect());
-    }
-    const people = [], hiding = await hiddenAmong(ctx, await teamRoster(ctx, args.team_id), userId, rows.filter((r) => !r.is_bot && !r.deleted && !r.codecast_user_id).map((r) => r.email).filter((x: unknown): x is string => !!x));
-    for (const r of rows.filter((x) => !x.is_bot && !x.deleted)) {
+    const everyone = await Promise.all(installs.map((install) => ctx.db
+      .query("slack_users")
+      .withIndex("by_workspace_user", (q: any) => q.eq("workspace_id", install.workspace_id))
+      .collect()));
+    const rows = everyone.flat().filter((r) => !r.is_bot && !r.deleted);
+    const unmatched = rows.filter((r) => !r.codecast_user_id).map((r) => r.email).filter((x: unknown): x is string => !!x);
+    const hiding = await hiddenAmong(ctx, await teamRoster(ctx, args.team_id), userId, unmatched);
+    const people = [];
+    for (const r of rows) {
       const teammate = r.codecast_user_id ? await ctx.db.get(r.codecast_user_id) : null;
       people.push({
         slack_user_id: r.slack_user_id,
