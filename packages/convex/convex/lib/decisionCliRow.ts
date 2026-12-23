@@ -18,6 +18,7 @@ export function cliRowShape(r: DecisionRow, conversation?: any) {
     options: r.options.map((o) => (o.page_slug ? { ...o, page_url: artifactUrl(o.page_slug) } : o)),
     form: r.form,
     blocking: r.blocking,
+    silent: r.silent,
     default_option: r.default_option,
     impact: r.impact,
     impact_reason: r.impact_reason,
