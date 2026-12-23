@@ -401,6 +401,7 @@ import type * as lib_decisionTeam from "../lib/decisionTeam.js";
 import type * as lib_decisionVerdict from "../lib/decisionVerdict.js";
 import type * as lib_deletedSessions from "../lib/deletedSessions.js";
 import type * as lib_deletionPlans from "../lib/deletionPlans.js";
+import type * as lib_deliverableRead from "../lib/deliverableRead.js";
 import type * as lib_deployAllowance from "../lib/deployAllowance.js";
 import type * as lib_deployClaim from "../lib/deployClaim.js";
 import type * as lib_deployExitReport from "../lib/deployExitReport.js";
@@ -1611,6 +1612,7 @@ declare const fullApi: ApiFromModules<{
   "lib/decisionVerdict": typeof lib_decisionVerdict;
   "lib/deletedSessions": typeof lib_deletedSessions;
   "lib/deletionPlans": typeof lib_deletionPlans;
+  "lib/deliverableRead": typeof lib_deliverableRead;
   "lib/deployAllowance": typeof lib_deployAllowance;
   "lib/deployClaim": typeof lib_deployClaim;
   "lib/deployExitReport": typeof lib_deployExitReport;
