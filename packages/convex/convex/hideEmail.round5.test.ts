@@ -30,7 +30,7 @@ async function world(state: State = "shared", o: { sharerEmail?: string; copyNam
       cc_accounts: { active_email: hasCopy ? sharerEmail : MAXE, active_since: now - 1000, profiles: hasCopy ? [own, copy] : [own] },
       cc_auto_switch_state: {
         last_action: `switch:${copyName}`, last_action_at: now,
-        last_decision: { kind: "propose", at: now, target_name: copyName, target_email: sharerEmail, from_email: sharerEmail, parked_count: 1 },
+        last_decision: { kind: "propose", at: now, target_name: copyName, target_email: sharerEmail, from_email: hasCopy ? sharerEmail : MAXE, parked_count: 1 },
       } } as any);
     if (hasCopy) await ctx.db.insert("account_pool_copies", { share_id: share, user_id: w.max, device_id: "max-box", sealed: { provider: "claude", epk: "e", iv: "i", ct: "c" }, token_stored_at: now, pubkey: "pk", sealed_at: 1 } as any);
     if (state === "unshared" || state === "removed") await ctx.db.delete(share);
@@ -54,7 +54,7 @@ describe("a pooled copy that left the machine", () => {
         account: m.account("pool-mia.cole"),
         action: m.text("switch:pool-mia.cole"),
         pin: m.pin({ profile: "pool-mia.cole", tried: [{ profile: "pool-mia.cole", at: 1 }, { profile: "pool-mia.cole-2", at: 2 }] }),
-        decision: m.decision({ target_email: MIA, target_name: "pool-mia.cole", from_email: MIA.toUpperCase() }),
+        decision: m.decision({ target_email: MIA, target_name: "pool-mia.cole", ...(state === "unshared" ? { from_email: MIA.toUpperCase() } : {}) }),
         free: m.text(`could not use ${MIA}: pool-mia.cole is spent`),
       }));
       expect(JSON.stringify(out)).not.toMatch(LEAK);
@@ -124,19 +124,16 @@ describe("a daemon's answer", () => {
       expect(JSON.stringify(byId)).not.toMatch(LEAK);
     });
   }
-  test("a restart's progress and a quiesce's status read as labels too", async () => {
+  test("a quiesce's status reads through the masks too, and a restart's progress is plain commands' answers", async () => {
     const w = await world("shared");
     const conv = await w.t.run((c: any) => c.db.insert("conversations", { user_id: w.max, team_id: w.team, session_id: "s-q", short_id: "qsess", started_at: 1, updated_at: 1, message_count: 1, is_private: false, team_visibility: "full", status: "active" } as any));
-    const id = await command(w, { command: "kill_session", args: JSON.stringify({ conversation_id: String(conv) }) });
-    const progress: any[] = await w.as(w.max).query(api.sessionCommands.forConversation, { conversation_id: String(conv) });
-    expect(progress.length).toBe(1);
-    expect(JSON.stringify(progress)).not.toMatch(LEAK);
-    const old: any[] = await w.as(w.max).query(api.conversations.getRestartProgress, { conversation_id: String(conv) });
-    expect(old.length).toBe(1);
-    expect(JSON.stringify(old)).not.toMatch(LEAK);
+    const id = await command(w);
     const status: any = await w.as(w.max).query(api.sessionMigrations.commandStatus, { command_id: id });
     expect(JSON.stringify(status)).not.toMatch(LEAK);
     expect(status.error).toContain("could not remove");
+    await command(w, { command: "kill_session", request_id: "req-k", args: JSON.stringify({ conversation_id: String(conv) }), error: "git@github.com: Permission denied" });
+    const progress: any[] = await w.as(w.max).query(api.sessionCommands.forConversation, { conversation_id: String(conv) });
+    expect(progress.map((p) => p.error)).toEqual(["git@github.com: Permission denied"]);
   });
   test("an answer with nothing pooled in it costs no read and comes back as it was", async () => {
     const w = await world("shared");
