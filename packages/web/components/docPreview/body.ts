@@ -1,0 +1,508 @@
+// The body of a document: blocks (paragraphs, tables, text boxes), the runs
+// inside paragraphs and what they hold. A block is pushed only once it is whole,
+// so a read that runs out of budget keeps every block it finished and nothing
+// half-built. Nesting is followed to a depth and stepped over past it.
+import { snapColor } from "../sheets/paletteHex";
+import { safeLink } from "../filePreview/safeLink";
+import { unescapeUpTo } from "../filePreview/unescape";
+import type { Ctx, NoteKind } from "./context";
+import { readDrawing } from "./drawing";
+import {
+  DOC_PREVIEW_MAX_FIELD_DEPTH,
+  DOC_PREVIEW_MAX_HREF,
+  DOC_PREVIEW_MAX_INDENT_PX,
+  DOC_PREVIEW_MAX_INSTR,
+  DOC_PREVIEW_MAX_ROWSPAN,
+  DOC_PREVIEW_MAX_RUN_CHARS,
+  DOC_PREVIEW_MAX_SPAN,
+  DOC_PREVIEW_MAX_TABLE_DEPTH,
+} from "./limits";
+import type { Block, Cell, Inline, Para, Row } from "./model";
+import { eachChild, intAttr, isOn, mergeP, mergeR, px, readPPr, readRPr, Walk, type PProps, type RProps } from "./props";
+import { headingOf } from "./styles";
+import { Cut, type Scanner } from "./xml";
+
+export type Depth = { table: number; box: number };
+
+/** The state of the paragraph being read. */
+export type St = {
+  ctx: Ctx;
+  sc: Scanner;
+  /** Where finished blocks go. */
+  out: Block[];
+  para: Para;
+  /** Text boxes met inside the paragraph: they are blocks, drawn after it. */
+  after: Block[];
+  baseR: RProps;
+  href?: string;
+  d: Depth;
+};
+type RunState = { eff: RProps };
+type WalkResult = (typeof Walk)[keyof typeof Walk] | void;
+
+const HEX6 = /^[0-9a-fA-F]{6}$/;
+
+// ── Blocks ──────────────────────────────────────────────────────────────────
+
+/** Reads the children of the element the scanner has just opened as blocks. */
+export function readBlocks(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
+  eachChild(sc, (name) => blockChild(ctx, sc, name, out, d));
+}
+
+/**
+ * Of an `mc:AlternateContent` exactly one branch is read: the first `mc:Choice`, and the `mc:Fallback`
+ * only when no choice came before it. Reading both would draw a text box twice.
+ */
+export function alternate(ctx: Ctx, sc: Scanner, read: () => void): void {
+  if (!ctx.enter()) return;
+  let chosen = false;
+  eachChild(sc, (name) => {
+    if (name !== "mc:Choice" && !(name === "mc:Fallback" && !chosen)) return;
+    chosen = true;
+    read();
+    return Walk.Done;
+  });
+  ctx.leave();
+}
+
+function blockChild(ctx: Ctx, sc: Scanner, name: string, out: Block[], d: Depth): WalkResult {
+  switch (name) {
+    case "w:p":
+      readParagraph(ctx, sc, out, d);
+      return Walk.Done;
+    case "w:tbl":
+      readTable(ctx, sc, out, d);
+      return Walk.Done;
+    // Containers with no meaning of their own, and tracked insertions, which show.
+    case "w:sdt":
+    case "w:sdtContent":
+    case "w:customXml":
+    case "w:ins":
+    case "w:moveTo":
+      return Walk.Into;
+    case "mc:AlternateContent":
+      alternate(ctx, sc, () => readBlocks(ctx, sc, out, d));
+      return Walk.Done;
+  }
+}
+
+// ── Tables ──────────────────────────────────────────────────────────────────
+
+function readTable(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
+  if (d.table >= DOC_PREVIEW_MAX_TABLE_DEPTH) {
+    ctx.spendBlock();
+    out.push({ k: "ph", what: "nested" });
+    sc.skip();
+    return;
+  }
+  const rows: Row[] = [];
+  /** The cell that starts a vertical merge, by the column it sits in, so the rows under it can lengthen it. */
+  const open: Array<Cell | undefined> = [];
+  const inner: Depth = { table: d.table + 1, box: d.box };
+  // The table is a block from its first row on: its place is taken now, so that a table which runs out of budget
+  // can still be kept as far as it got.
+  ctx.spendBlock();
+  try {
+    eachChild(sc, (name) => {
+      if (name === "w:tr") {
+        readRow(ctx, sc, rows, open, inner);
+        return Walk.Done;
+      }
+      if (name === "w:sdt" || name === "w:sdtContent") return Walk.Into;
+    });
+  } catch (e) {
+    // A table that ran out of budget keeps the rows it finished.
+    if (e instanceof Cut && rows.length) out.push({ k: "table", rows });
+    throw e;
+  }
+  if (rows.length) out.push({ k: "table", rows });
+}
+
+const MAX_TRACKED_COLS = 1_000;
+
+function readRow(ctx: Ctx, sc: Scanner, rows: Row[], open: Array<Cell | undefined>, d: Depth): void {
+  ctx.spendCell();
+  const row: Row = { cells: [] };
+  let col = 0;
+  eachChild(sc, (name) => {
+    if (name === "w:trPr") {
+      eachChild(sc, (n) => {
+        if (n === "w:tblHeader" && isOn(sc.attr("w:val"))) row.head = true;
+        else if (n === "w:gridBefore") {
+          const before = intAttr(sc.attr("w:val"), 0, DOC_PREVIEW_MAX_SPAN, 0) ?? 0;
+          if (before > 0) {
+            row.cells.push({ blocks: [], ...(before > 1 ? { span: before } : {}) });
+            col += before;
+          }
+        }
+      });
+      return Walk.Done;
+    }
+    if (name === "w:tc") {
+      col = readCell(ctx, sc, row, open, col, d);
+      return Walk.Done;
+    }
+    if (name === "w:sdt" || name === "w:sdtContent") return Walk.Into;
+  });
+  rows.push(row);
+}
+
+/** Reads one cell into `row` and returns the column after it. A cell that continues a merge from above is not a cell: it lengthens the one above. */
+function readCell(ctx: Ctx, sc: Scanner, row: Row, open: Array<Cell | undefined>, col: number, d: Depth): number {
+  let span = 1;
+  let merge: "restart" | "continue" | undefined;
+  let fill: Cell["fill"];
+  const blocks: Block[] = [];
+  eachChild(sc, (name) => {
+    if (name === "w:tcPr") {
+      eachChild(sc, (n) => {
+        if (n === "w:gridSpan") span = intAttr(sc.attr("w:val"), 1, DOC_PREVIEW_MAX_SPAN, 1) ?? 1;
+        else if (n === "w:vMerge") merge = sc.attr("w:val") === "restart" ? "restart" : "continue";
+        else if (n === "w:shd") {
+          const v = sc.attr("w:fill") ?? "";
+          if (HEX6.test(v)) fill = snapColor(v, "fill");
+        }
+      });
+      return Walk.Done;
+    }
+    return blockChild(ctx, sc, name, blocks, d);
+  });
+  ctx.spendCell();
+  const tracked = col + span <= MAX_TRACKED_COLS;
+  if (merge === "continue") {
+    const above = tracked ? open[col] : undefined;
+    if (above) above.rowSpan = Math.min(DOC_PREVIEW_MAX_ROWSPAN, (above.rowSpan ?? 1) + 1);
+    return col + span;
+  }
+  const cell: Cell = { blocks };
+  if (span > 1) cell.span = span;
+  if (fill) cell.fill = fill;
+  if (tracked) {
+    open[col] = merge === "restart" ? cell : undefined;
+    for (let i = 1; i < span; i++) open[col + i] = undefined;
+  }
+  row.cells.push(cell);
+  return col + span;
+}
+
+// ── Paragraphs ──────────────────────────────────────────────────────────────
+
+const newPara = (like?: Para): Para => ({ k: "p", ...(like?.align ? { align: like.align } : {}), ...(like?.rtl ? { rtl: true as const } : {}), ...(like?.ind ? { ind: like.ind } : {}), runs: [] });
+
+function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
+  const st: St = { ctx, sc, out, para: newPara(), after: [], baseR: {}, d };
+  const direct: PProps = {};
+  let begun = false;
+  /** Once the paragraph's own properties are read (they come first), its style, heading level, list number and layout are known. */
+  const begin = () => {
+    if (begun) return;
+    begun = true;
+    const style = ctx.styles.resolve(direct.style);
+    const eff = mergeP(style.p, direct);
+    st.baseR = style.r;
+    const outline = eff.outline;
+    const level = outline !== undefined ? (outline <= 8 ? Math.min(6, outline + 1) : undefined) : headingOf(direct.style, style.name);
+    if (level) st.para.h = level;
+    if (eff.pageBreakBefore && out.length > 0) {
+      ctx.spendBlock();
+      out.push({ k: "pb" });
+    }
+    // Counters move for every numbered paragraph, kept or not, as Word's do.
+    const list = eff.numId ? ctx.numbering.next(eff.numId, eff.ilvl ?? 0) : undefined;
+    // A numbered heading shows its number in its text, as Word does, and is not a list item.
+    if (list && level) {
+      if (list.label) st.para.runs.push({ k: "t", text: `${list.label} ` });
+    }
+    else if (list) st.para.list = list;
+    if (eff.align && eff.align !== "start") st.para.align = eff.align;
+    if (eff.bidi) st.para.rtl = true;
+    if (eff.ind && !list) {
+      const ind: NonNullable<Para["ind"]> = {};
+      const l = px(eff.ind.l);
+      const r = px(eff.ind.r);
+      const f = px(eff.ind.f, -DOC_PREVIEW_MAX_INDENT_PX);
+      if (l) ind.l = l;
+      if (r) ind.r = r;
+      if (f) ind.f = f;
+      if (l || r || f) st.para.ind = ind;
+    }
+  };
+  eachChild(sc, (name) => {
+    if (name === "w:pPr") {
+      readPPr(sc, direct);
+      return Walk.Done;
+    }
+    begin();
+    return contentChild(st, name);
+  });
+  begin();
+  finishPara(st);
+}
+
+/** Puts the paragraph in the blocks if it holds anything but space, then the text boxes it carried. */
+function finishPara(st: St): void {
+  const { para } = st;
+  if (para.runs.some((r) => r.k !== "t" || /\S/.test(r.text))) {
+    st.ctx.spendBlock();
+    st.out.push(para);
+  }
+  for (const box of st.after) st.out.push(box);
+  st.after = [];
+}
+
+/** A page break inside a paragraph ends it there: what comes after is a paragraph of its own. */
+function breakPage(st: St): void {
+  finishPara(st);
+  st.ctx.spendBlock();
+  st.out.push({ k: "pb" });
+  st.para = newPara(st.para);
+}
+
+/** Reads the children of an open element inside a paragraph (a hyperlink, a field result). */
+function readContent(st: St): void {
+  eachChild(st.sc, (name) => contentChild(st, name));
+}
+
+function contentChild(st: St, name: string): WalkResult {
+  const { ctx, sc } = st;
+  switch (name) {
+    case "w:r":
+      readRun(st);
+      return Walk.Done;
+    case "w:hyperlink": {
+      if (!ctx.enter()) return;
+      const saved = st.href;
+      st.href = ctx.linkOf(sc.attr("r:id")) ?? saved;
+      readContent(st);
+      st.href = saved;
+      ctx.leave();
+      return Walk.Done;
+    }
+    case "w:fldSimple": {
+      if (!ctx.enter()) return;
+      ctx.fields.push({ phase: "result", instr: "", href: linkOfInstruction(sc.attr("w:instr") ?? "") });
+      readContent(st);
+      ctx.fields.pop();
+      ctx.leave();
+      return Walk.Done;
+    }
+    case "m:oMath":
+    case "m:oMathPara":
+      if (!ctx.inInstruction) st.para.runs.push({ k: "ph", what: "equation" });
+      return;
+    case "mc:AlternateContent":
+      alternate(ctx, sc, () => readContent(st));
+      return Walk.Done;
+    // Containers with no meaning of their own, and tracked insertions, which show. A deletion is stepped over.
+    case "w:ins":
+    case "w:moveTo":
+    case "w:smartTag":
+    case "w:customXml":
+    case "w:sdt":
+    case "w:sdtContent":
+    case "w:bdo":
+    case "w:dir":
+      return Walk.Into;
+  }
+}
+
+// ── Runs ────────────────────────────────────────────────────────────────────
+
+function readRun(st: St): void {
+  st.ctx.spendRun();
+  readRunBody(st, { eff: st.baseR });
+}
+
+function readRunBody(st: St, rs: RunState): void {
+  eachChild(st.sc, (name) => runChild(st, rs, name));
+}
+
+const same = (a: Inline & { k: "t" }, b: Inline & { k: "t" }) =>
+  !a.rt && !b.rt && a.b === b.b && a.i === b.i && a.u === b.u && a.s === b.s && a.v === b.v && a.c === b.c && a.f === b.f && a.href === b.href;
+
+/** Adds text in the look `eff` gives it; a run in the look of the one before it joins it. */
+function addText(st: St, text: string, eff: RProps): void {
+  if (!text) return;
+  const item: Inline & { k: "t" } = { k: "t", text };
+  const bold = eff.rtl && eff.bCs !== undefined ? eff.bCs : eff.b;
+  const italic = eff.rtl && eff.iCs !== undefined ? eff.iCs : eff.i;
+  if (bold) item.b = true;
+  if (italic) item.i = true;
+  if (eff.u) item.u = true;
+  if (eff.s) item.s = true;
+  if (eff.v) item.v = eff.v;
+  if (eff.c) item.c = eff.c;
+  if (eff.f) item.f = eff.f;
+  const href = st.href ?? st.ctx.fieldHref;
+  if (href) item.href = href;
+  const last = st.para.runs[st.para.runs.length - 1];
+  if (last?.k === "t" && same(last, item)) last.text += text;
+  else st.para.runs.push(item);
+}
+
+/**
+ * The text a run holds, cut before it is unescaped (a run can spend 240 KB on 47 MB of `&lt;`) and within what
+ * the document may still keep. A cut run says so in the footer.
+ */
+function keep(ctx: Ctx, raw: string): string {
+  const room = Math.min(DOC_PREVIEW_MAX_RUN_CHARS, ctx.room());
+  const text = unescapeUpTo(raw, room + 1);
+  // `unescapeUpTo` reads ten raw characters for each it keeps; a text longer than that was cut before it was read.
+  if (text.length <= room && raw.length <= (room + 1) * 10) {
+    ctx.spendChars(text.length);
+    return text;
+  }
+  ctx.cut = true;
+  const last = text.charCodeAt(room - 1);
+  const kept = text.slice(0, last >= 0xd800 && last <= 0xdbff ? room - 1 : room);
+  ctx.spendChars(kept.length);
+  return kept;
+}
+
+/** The address a HYPERLINK field names, when it is one a person may be sent to. */
+function linkOfInstruction(instr: string): string | undefined {
+  const url = /^\s*HYPERLINK\s+"([^"]*)"/i.exec(instr.slice(0, DOC_PREVIEW_MAX_INSTR))?.[1];
+  return url === undefined || url.length > DOC_PREVIEW_MAX_HREF ? undefined : safeLink(url);
+}
+
+function runChild(st: St, rs: RunState, name: string): WalkResult {
+  const { ctx, sc } = st;
+  const show = () => !ctx.inInstruction && !rs.eff.hide;
+  switch (name) {
+    case "w:rPr": {
+      const direct: RProps = {};
+      readRPr(sc, direct);
+      rs.eff = mergeR(mergeR(st.baseR, ctx.styles.resolve(direct.style).r), direct);
+      return Walk.Done;
+    }
+    case "w:t": {
+      if (!show()) return;
+      const preserve = sc.attr("xml:space") === "preserve";
+      const raw = sc.text();
+      addText(st, keep(ctx, preserve ? raw : raw.trim()), rs.eff);
+      return;
+    }
+    case "w:tab":
+    case "w:ptab":
+      if (show()) addText(st, "\t", rs.eff);
+      return;
+    case "w:cr":
+      if (show()) addText(st, "\n", rs.eff);
+      return;
+    case "w:noBreakHyphen":
+      if (show()) addText(st, "\u2011", rs.eff);
+      return;
+    case "w:br": {
+      if (!show()) return;
+      const type = sc.attr("w:type");
+      if (type === "page") breakPage(st);
+      else addText(st, "\n", rs.eff);
+      return;
+    }
+    case "w:footnoteReference":
+    case "w:endnoteReference": {
+      if (!show()) return;
+      const kind: NoteKind = name === "w:footnoteReference" ? "footnote" : "endnote";
+      const id = sc.attr("w:id");
+      const n = id === undefined ? undefined : ctx.noteNumber(kind, id);
+      if (n !== undefined) st.para.runs.push({ k: "fn", n });
+      return;
+    }
+    case "w:fldChar": {
+      const type = sc.attr("w:fldCharType");
+      if (type === "begin") {
+        if (ctx.fields.length >= DOC_PREVIEW_MAX_FIELD_DEPTH) ctx.fieldOverflow++;
+        else ctx.fields.push({ phase: "instr", instr: "" });
+      } else if (type === "separate") {
+        const field = ctx.fields[ctx.fields.length - 1];
+        if (field && ctx.fieldOverflow === 0) {
+          field.phase = "result";
+          field.href = linkOfInstruction(field.instr);
+        }
+      } else if (type === "end") {
+        if (ctx.fieldOverflow > 0) ctx.fieldOverflow--;
+        else ctx.fields.pop();
+      }
+      return;
+    }
+    case "w:instrText": {
+      const field = ctx.fields[ctx.fields.length - 1];
+      if (!field || field.phase !== "instr" || ctx.fieldOverflow > 0 || field.instr.length >= DOC_PREVIEW_MAX_INSTR) return;
+      field.instr += unescapeUpTo(sc.text(), DOC_PREVIEW_MAX_INSTR - field.instr.length);
+      return;
+    }
+    case "w:drawing":
+    case "w:pict":
+      if (show()) readDrawing(st, readBlocks);
+      return Walk.Done;
+    case "w:object":
+      if (show()) st.para.runs.push({ k: "ph", what: "object" });
+      return;
+    case "m:oMath":
+    case "m:oMathPara":
+      if (show()) st.para.runs.push({ k: "ph", what: "equation" });
+      return;
+    case "mc:AlternateContent":
+      alternate(ctx, sc, () => readRunBody(st, rs));
+      return Walk.Done;
+    case "w:ruby": {
+      if (!ctx.enter()) return;
+      const into = { base: [] as Inline[], rt: [] as Inline[] };
+      const saved = st.para.runs;
+      eachChild(sc, (n) => {
+        if (n !== "w:rt" && n !== "w:rubyBase") return;
+        st.para.runs = n === "w:rt" ? into.rt : into.base;
+        readContent(st);
+        return Walk.Done;
+      });
+      st.para.runs = saved;
+      ctx.leave();
+      const join = (items: Inline[]) => items.map((i) => (i.k === "t" ? i.text : "")).join("");
+      const first = into.base.find((i): i is Inline & { k: "t" } => i.k === "t");
+      const text = join(into.base);
+      if (first && text) saved.push({ ...first, text, rt: join(into.rt) || undefined });
+      return Walk.Done;
+    }
+  }
+}
+
+// ── Notes ───────────────────────────────────────────────────────────────────
+
+/** The blocks of the notes a document mentions, by id, from a footnotes or endnotes part; the scanner is at its start. */
+export function readNotes(ctx: Ctx, sc: Scanner, tag: "w:footnote" | "w:endnote", wanted: Set<string>): Map<string, Block[]> {
+  const notes = new Map<string, Block[]>();
+  try {
+    while (sc.next()) {
+      if (sc.type !== 1 || sc.name !== tag) continue;
+      const id = sc.attr("w:id");
+      if (id === undefined || !wanted.has(id) || notes.has(id)) {
+        sc.skip();
+        continue;
+      }
+      const blocks: Block[] = [];
+      readBlocks(ctx, sc, blocks, { table: 0, box: 0 });
+      notes.set(id, blocks);
+    }
+  } catch (e) {
+    if (!(e instanceof Cut)) throw e;
+    ctx.cut = true;
+  }
+  return notes;
+}
+
+/** The blocks of the main document part; the scanner is at its start. A read that runs out of budget keeps the blocks it finished. */
+export function readBody(ctx: Ctx, sc: Scanner): Block[] {
+  const blocks: Block[] = [];
+  try {
+    while (sc.next()) {
+      if (sc.type === 1 && sc.name === "w:body") {
+        readBlocks(ctx, sc, blocks, { table: 0, box: 0 });
+        break;
+      }
+    }
+  } catch (e) {
+    if (!(e instanceof Cut)) throw e;
+    ctx.cut = true;
+  }
+  return blocks;
+}

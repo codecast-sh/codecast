@@ -1,0 +1,56 @@
+// What a document preview will carry. A file an agent sends, or one sitting in a
+// vault, is not trusted: every number here bounds a cost the file chooses. Past
+// a cap that only cuts the end, the reader stops at the last whole block and the
+// footer says so, with Download beside it; a cap on one thing (a nesting level,
+// an image) leaves that thing out and reads on. The size of the file, the parse
+// budget and the stall limit are shared by every preview: filePreview/limits.ts.
+
+/**
+ * A .docx is a zip. These bound what it may inflate to, whatever its directory claims: parts listed,
+ * bytes of one part, bytes of all parts read together (the XML parts and the images). An ordinary
+ * 10 MB document is mostly images, which are stored as they are, and inflates to little more.
+ */
+export const DOC_PREVIEW_ZIP = { entries: 2_000, entryBytes: 48 * 1024 * 1024, totalBytes: 96 * 1024 * 1024 } as const;
+/** Tags and attributes the reader looks at, counted over every part it reads: a few bytes can spell millions of empty elements. */
+export const DOC_PREVIEW_MAX_EVENTS = 6_000_000;
+/** The same, for one small part (styles, numbering, relationships), so a part of nothing cannot spend the document's. */
+export const DOC_PREVIEW_MAX_SIDE_EVENTS = 400_000;
+/** A tag longer than this is damage, not a tag. */
+export const DOC_PREVIEW_MAX_TAG_CHARS = 16_384;
+/** Blocks kept (paragraphs, tables, rules, boxes, at any depth) and characters of text across the document. */
+export const DOC_PREVIEW_MAX_BLOCKS = 50_000;
+export const DOC_PREVIEW_MAX_CHARS = 5_000_000;
+/** Runs read (empty ones too) and table cells kept. */
+export const DOC_PREVIEW_MAX_RUNS = 400_000;
+export const DOC_PREVIEW_MAX_CELLS = 30_000;
+/** Text one run keeps; the rest is cut before it is unescaped. */
+export const DOC_PREVIEW_MAX_RUN_CHARS = 200_000;
+/** Footnotes and endnotes kept. */
+export const DOC_PREVIEW_MAX_NOTES = 1_000;
+/** Nesting the reader follows: a table in a cell in a table, a text box in a text box, fields inside fields, a style based on a style. */
+export const DOC_PREVIEW_MAX_TABLE_DEPTH = 4;
+export const DOC_PREVIEW_MAX_BOX_DEPTH = 2;
+export const DOC_PREVIEW_MAX_FIELD_DEPTH = 8;
+export const DOC_PREVIEW_MAX_STYLE_DEPTH = 16;
+/** Styles, numbering definitions, numbering instances and relationships read from the small parts. */
+export const DOC_PREVIEW_MAX_STYLES = 5_000;
+export const DOC_PREVIEW_MAX_NUMBERINGS = 5_000;
+export const DOC_PREVIEW_MAX_RELS = 20_000;
+/** Cells one cell may span across, rows one may span down, and the deepest list level Word has (0 to 8). */
+export const DOC_PREVIEW_MAX_SPAN = 64;
+export const DOC_PREVIEW_MAX_ROWSPAN = 1_000;
+export const DOC_PREVIEW_MAX_LIST_LEVEL = 8;
+/** Pixels an indent may take (a larger one is a mistake, and would leave no room for the text). */
+export const DOC_PREVIEW_MAX_INDENT_PX = 400;
+/** Images kept, the bytes of each and of all of them, and the pixels of one (read from its header: a small file can decode to gigabytes). */
+export const DOC_PREVIEW_MAX_IMAGES = 100;
+export const DOC_PREVIEW_MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+export const DOC_PREVIEW_MAX_IMAGES_TOTAL_BYTES = 32 * 1024 * 1024;
+export const DOC_PREVIEW_MAX_IMAGE_PIXELS = 50_000_000;
+/** The size a document gives an image, in pixels, is clamped to this. */
+export const DOC_PREVIEW_MAX_IMAGE_DIM = 20_000;
+/** Longest address a link may have (what browsers and servers commonly take); a longer one is not a link. */
+export const DOC_PREVIEW_MAX_HREF = 2_083;
+/** Longest alt text kept, and the longest instruction of a field looked at for an address. */
+export const DOC_PREVIEW_MAX_ALT = 500;
+export const DOC_PREVIEW_MAX_INSTR = 2_400;
