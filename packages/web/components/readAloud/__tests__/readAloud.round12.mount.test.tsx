@@ -427,6 +427,27 @@ test("a conversation with no message box (a shared page, a peek) gets the window
   await runtime.unmount();
 }, 30_000);
 
+test("a message box that stays mounted while its session gets its real id draws the only pill", async () => {
+  const m = reply(1, LONG);
+  seed("on", [m]);
+  const runtime = await mount(<ReadAloudRuntime />);
+  const box = w.document.createElement("div");
+  w.document.body.appendChild(box);
+  const root = createRoot(box as unknown as HTMLElement);
+  await act(async () => root.render(<ReadAloudComposerSlot conversationId="stub-1" />));
+  await act(async () => root.render(<ReadAloudComposerSlot conversationId={CONV} />));
+  const view = await mount(<Block conversationId={CONV} message={m} />);
+  await pressed(view);
+  await until(() => spoken.length > 0, "speaking");
+  const pills = [...w.document.querySelectorAll("[data-cc-read-aloud]")];
+  expect(pills).toHaveLength(1);
+  expect(box.contains(pills[0] as never)).toBe(true);
+  await view.unmount();
+  await act(async () => root.unmount());
+  box.remove();
+  await runtime.unmount();
+}, 30_000);
+
 test("the message box draws the slot first in what it shows above the box", async () => {
   const src = await Bun.file(new URL("../../MessageInput.tsx", import.meta.url)).text();
   expect(src).toMatch(/before=\{<>\s*<ReadAloudComposerSlot conversationId=\{conversationId\}/);

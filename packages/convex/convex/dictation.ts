@@ -23,6 +23,7 @@ import { checkConversationAccess } from "./privacy";
 import { checkRateLimit, RateLimitError } from "./rateLimit";
 import { DICTATION_START_FAILED } from "@codecast/shared/contracts/dictation";
 import { readAloudChunks, type ReadAloudRefusal, type SpeakChunkResult } from "@codecast/shared/contracts/readAloud";
+import { spokenEnd } from "@codecast/shared/contracts/readAloudPlayer";
 
 /** What the mic says when OpenAI refuses or fails a mint. */
 export { DICTATION_START_FAILED };
@@ -198,6 +199,6 @@ export const speakMessage = action({
     }
     const audio = await resp.arrayBuffer();
     if (!audio.byteLength || audio.byteLength > READ_ALOUD_MAX_BYTES) return no("failed");
-    return { ok: true, chunk: args.chunk, chunks: grant.chunks.length, truncated: grant.truncated, mime: READ_ALOUD_MIME, audio };
+    return { ok: true, chunk: args.chunk, chunks: grant.chunks.length, truncated: grant.truncated, ...spokenEnd(grant.chunks), mime: READ_ALOUD_MIME, audio };
   },
 });

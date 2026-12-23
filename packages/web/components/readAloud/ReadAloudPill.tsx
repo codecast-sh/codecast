@@ -6,7 +6,7 @@ import { Loader2, Square, Volume2 } from "lucide-react";
 import { useSyncExternalStore } from "react";
 import { READ_ALOUD_IDLE } from "@codecast/shared/contracts/readAloudPlayer";
 import { useT } from "../../hooks/useI18n";
-import { useMountEffect } from "../../hooks/useMountEffect";
+import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { hasComposerSlot, mountComposerSlot, subscribeComposerSlots } from "../../lib/readAloud/composerSlots";
 import { readAloudConversation, readAloudState, stopReadAloud, subscribeReadAloud } from "../../lib/readAloud/player";
 
@@ -38,7 +38,8 @@ export function ReadAloudPill({ className = "" }: { className?: string }) {
  * in the box's flow. Its presence tells the window not to draw its own.
  */
 export function ReadAloudComposerSlot({ conversationId, className = "" }: { conversationId: string; className?: string }) {
-  useMountEffect(() => mountComposerSlot(conversationId));
+  // A new session's box stays mounted when its row gets its real id, so the slot follows the id.
+  useWatchEffect(() => mountComposerSlot(conversationId), [conversationId]);
   const here = useSyncExternalStore(subscribeReadAloud, () => readAloudState().phase !== "idle" && readAloudConversation() === conversationId, () => false);
   if (!here) return null;
   return (

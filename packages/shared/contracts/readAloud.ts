@@ -792,5 +792,5 @@ export type ReadAloudRefusal =
   | "failed";
 
 export type SpeakChunkResult =
-  | { ok: true; chunk: number; chunks: number; truncated: boolean; mime: string; audio: ArrayBuffer }
+  | { ok: true; chunk: number; chunks: number; truncated: boolean; chars?: number; noted?: boolean; mime: string; audio: ArrayBuffer }
   | { ok: false; reason: ReadAloudRefusal; error: string };

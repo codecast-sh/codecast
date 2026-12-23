@@ -3,7 +3,7 @@
 // message with nothing to say. While this message is the one playing, the row
 // is Stop. Built when the menu opens, from the store as it is then.
 import { speakableText } from '@codecast/shared/contracts/readAloud';
-import { readAloudDrift } from '@codecast/shared/contracts/readAloudPlayer';
+import { readAloudWatch } from '@codecast/shared/contracts/readAloudPlayer';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import type { SheetItem } from '../popups';
 import { appAlert } from '../popups';
@@ -23,11 +23,11 @@ export function readAloudSheetItem(args: { conversationId: string | undefined; m
     icon: 'volume-2',
     onPress: () => {
       // The message as the store holds it when the read ends: a reply still being written has grown, and the read says so.
-      const drift = () => {
+      const drift = readAloudWatch(content, () => {
         const rows = useInboxStore.getState().messages[conversationId] as ReadonlyArray<{ _id: string; content?: string }> | undefined;
         const row = rows?.find((m) => m._id === messageId);
-        return readAloudDrift(text, speakableText(row ? row.content : content));
-      };
+        return row ? (row.content ?? "") : undefined;
+      });
       const refusal = startReadAloud({ conversationId, messageId, text, drift });
       if (refusal) appAlert(refusal);
     },

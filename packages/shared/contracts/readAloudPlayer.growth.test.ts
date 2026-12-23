@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { READ_ALOUD_CUT_NOTE, speakableText, type SpeakChunkResult } from "./readAloud";
-import { createReadAloud, readAloudDrift, type ReadAloudHost, type ReadAloudPlayback } from "./readAloudPlayer";
+import { READ_ALOUD_CUT_NOTE, speakableText, speakChunks, type SpeakChunkResult } from "./readAloud";
+import { createReadAloud, readAloudDrift, readAloudWatch, spokenEnd, type ReadAloudHost, type ReadAloudPlayback } from "./readAloudPlayer";
 
 // A reply that is still being written, and one that is replaced, while it is read; and the pill's loading state.
 
@@ -110,6 +110,75 @@ describe("a read of a message that changes", () => {
     r.player.stop();
     await flush();
     expect(r.player.state).toMatchObject({ phase: "idle", error: null });
+  });
+});
+
+describe("a reply that grew while it was read", () => {
+  const long = (n: number) => Array.from({ length: n }, (_, i) => `Sentence number ${i} says something plain about the work.`).join(" ");
+  // The service: every part is cut from the words stored when it is asked for.
+  function service(first: string) {
+    const box = { now: first };
+    const said: string[] = [];
+    const ends: Array<() => void> = [];
+    const play = (words: string): ReadAloudPlayback => {
+      let end!: () => void;
+      const done = new Promise<void>((res) => (end = res));
+      ends.push(end);
+      said.push(words);
+      return { done, stop: end };
+    };
+    const player = createReadAloud({
+      fetchChunk: async (_m, n) => {
+        const { chunks, truncated } = speakChunks(speakableText(box.now));
+        return { ok: true, chunk: n, chunks: chunks.length, truncated, ...spokenEnd(chunks), mime: "audio/mpeg", audio: new TextEncoder().encode(chunks[n]!).buffer as ArrayBuffer };
+      },
+      playAudio: (a) => play(new TextDecoder().decode(a)),
+      speakSystem: (text) => play(text),
+    });
+    const finish = async () => {
+      for (let i = 0; i < ends.length; i++) {
+        ends[i]!();
+        await flush();
+      }
+    };
+    return { box, said, player, finish, start: () => player.start({ messageId: "m", text: speakableText(first), drift: readAloudWatch(first, () => box.now) }) };
+  }
+
+  test("and was then read to its end says nothing more", async () => {
+    const whole = long(80);
+    expect(speakChunks(whole).truncated).toBe(false);
+    const s = service(whole.slice(0, Math.floor(whole.length / 2)));
+    s.start();
+    s.box.now = whole;
+    await flush();
+    await s.finish();
+    expect(s.said.length).toBeGreaterThan(2);
+    expect(s.said.join(" ")).toBe(speakChunks(whole).chunks.join(" "));
+    expect(s.player.state).toMatchObject({ phase: "idle", error: null });
+  });
+
+  test("and went on growing past the last part says so once", async () => {
+    const s = service("Hello there.");
+    s.start();
+    await flush();
+    s.box.now = "Hello there. More.";
+    await s.finish();
+    expect(s.said).toEqual(["Hello there.", READ_ALOUD_CUT_NOTE]);
+  });
+
+  test("whose last part already said that the rest was not read does not say it again", async () => {
+    const s = service("Hello there.\n<thinking>a plan");
+    s.start();
+    await flush();
+    s.box.now = "Hello there.\n<thinking>a plan</thinking>\nAnd the answer, which is longer than the note was, so that its length alone does not settle it.";
+    await s.finish();
+    expect(s.said.join(" ").split(READ_ALOUD_CUT_NOTE).length - 1).toBe(1);
+    expect(s.said.join(" ")).not.toContain("plan");
+  });
+
+  test("a message the store does not hold is no drift", () => {
+    expect(readAloudWatch("Hello.", () => undefined)()).toBeNull();
+    expect(readAloudWatch("Hello.", () => "")()).toBe("replaced");
   });
 });
 
