@@ -266,6 +266,33 @@ describe("the account a session runs on", () => {
     expect(after[1].unset ?? []).not.toContain("cc_account");
     expect(((await w.as(w.ada).query((api as any).conversations.getConversation, { conversation_id: conv })) as any)?.cc_account).toBeUndefined();
   });
+  test("the project info a resume reads names the account to the session's person, and to a teammate only while that person hides nothing", async () => {
+    const w = await hideWorld(true);
+    const [open, hid] = [await session(w, w.max), await session(w, w.mia, { session_id: "s2", short_id: "s2" })];
+    const info = async (viewer: any, conv: any) => ((await w.as(viewer).query(api.conversations.getProjectInfo, { conversation_id: conv })) as any)?.cc_account;
+    expect([await info(w.max, open), await info(w.ada, open), await info(w.mia, hid)]).toEqual(["work", "work", "work"]);
+    expect(await info(w.ada, hid)).toBeUndefined();
+  });
+  test("the project info reads a pooled copy a teammate is pinned to as that teammate may read it", async () => {
+    const w = await world();
+    const conv = await session(w, w.max, { cc_account: "pool-mia.cole" });
+    expect(((await w.as(w.ada).query(api.conversations.getProjectInfo, { conversation_id: conv })) as any).cc_account).toBe(prof(w.share));
+    expect(((await w.as(w.max).query(api.conversations.getProjectInfo, { conversation_id: conv })) as any).cc_account).toBe("pool-mia.cole");
+  });
+  test("a page of the log reads no owner for rows that carry no account field", async () => {
+    const { readRangePage } = await import("./syncLog");
+    const w = await hideWorld(true);
+    const team = `team:${w.team}`;
+    const conv = await session(w, w.mia);
+    await w.t.run((c: any) => c.db.insert("sync_actions", { scope_key: team, position: 1, entity_type: "conversations", entity_id: String(conv), op: "upsert", ts: 1, patch: { message_count: 2 }, access_owner: String(w.mia), access_key: team } as any));
+    const gets = await w.t.run(async (c: any) => {
+      let n = 0;
+      const db = new Proxy(c.db, { get: (o: any, k: string) => k === "get" ? (...a: any[]) => { n++; return o.get(...a); } : typeof o[k] === "function" ? o[k].bind(o) : o[k] });
+      await readRangePage(db, team as any, 0, 10, { userId: String(w.ada), heldKeys: new Set([team]) }, { cargo: true });
+      return n;
+    });
+    expect(gets).toBe(0);
+  });
   test("the overlay adds the fields for a teammate or co-owner of a non-hider, and has nothing to add to the owner's own row", async () => {
     const { ownerPinOverlay } = await import("./lib/poolLogins");
     const w = await hideWorld(true);
@@ -306,6 +333,37 @@ describe("a person who hides nothing reads as on main", () => {
     };
     expect(await authors(false)).toEqual(["mia.cole"]);
     expect(await authors(true)).toEqual(["Teammate"]);
+  });
+  // Cat has a GitHub login and no name: on main a lookup read her address, and her login reads when she hides it.
+  const CAT = "cat@example.dev";
+  test("the access log and the task lists name a person who shows only an address by it, not by their GitHub login", async () => {
+    for (const hide of [false, true]) {
+      const w = await hideWorld(hide);
+      await w.t.run(async (c: any) => {
+        await c.db.insert("access_log", { team_id: w.team, actor_user_id: w.cat, action: "open", object_table: "conversations", object_id: "c1", client: "web", at: 5, repeat_key: "k" });
+        await c.db.insert("tasks", { short_id: "ct-1", user_id: w.cat, team_id: w.team, workspace: `team:${w.team}`, title: "Cart", status: "open", created_at: now, updated_at: now, assignee: String(w.cat) });
+      });
+      const log: any = await w.as(w.ada).query(api.accessLog.listForTeam, { team_id: w.team, paginationOpts: { numItems: 10, cursor: null } });
+      expect(log.page[0].actor).toBe(hide ? "catgh" : CAT);
+      const tasks: any = await w.as(w.ada).query(api.tasks.webList, { team_id: w.team, workspace: "team" } as any);
+      const [t] = tasks.items;
+      expect([t.creator?.name, t.assignee_info?.name]).toEqual(hide ? ["catgh", "catgh"] : [CAT, CAT]);
+    }
+  });
+  test("the org tree and a role's card name a person who shows only an address by it", async () => {
+    for (const hide of [false, true]) {
+      const w = await hideWorld(hide);
+      await w.t.run((c: any) => c.db.patch(w.team, { features: { org: true } }));
+      const project = await w.t.run((c: any) => c.db.insert("projects", { title: "Cart", team_id: w.team, workspace: `team:${w.team}`, user_id: w.ada, created_at: now, updated_at: now } as any));
+      const role = await w.t.run((c: any) => c.db.insert("org_roles", { name: "Release", handle: "release", host_user_id: w.ada, team_id: w.team, scope_type: "team", scope: { project_ids: [project], plan_ids: [] }, reports_to: { kind: "user", user_id: w.mia }, status: "active", created_at: now, updated_at: now }));
+      const tree: any = await w.as(w.ada).query(api.org.tree, { team_id: w.team });
+      expect(tree.people.find((p: any) => String(p.user_id ?? p.id) === String(w.mia))?.name).toBe(hide ? "Teammate" : MIA);
+      const card: any = await w.as(w.ada).query(api.org.roleCard, { role_id: String(role) });
+      expect(card.reports_to.name).toBe(hide ? "Teammate" : MIA);
+      await w.t.run((c: any) => c.db.insert("tasks", { short_id: "ct-2", user_id: w.mia, team_id: w.team, workspace: `team:${w.team}`, title: "Cart", status: "open", project_id: project, created_at: now, updated_at: now, assignee: String(w.mia) }));
+      const feed: any = await w.as(w.ada).query(api.org.scopeFeed, { role_id: String(role), kinds: ["task"] } as any);
+      expect(feed.rows.map((r: any) => r.actor?.name)).toEqual([hide ? "Teammate" : MIA]);
+    }
   });
   test("the name a person's own name or the part before the @ stands in for follows whether they hide", async () => {
     const { beforeOrNamed } = await import("./lib/personNaming");
