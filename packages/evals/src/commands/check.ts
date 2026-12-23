@@ -17,7 +17,7 @@ import { UsageError } from '@platform/evals/cli';
 
 import { loadSurface, surfaces } from '../registry';
 import { homePaths } from '../paths';
-import { checkMinutes, DAILY_USD, patchSurfaceState, perRepPeakUsd, perRepUsd, readState, repCostsByModel, spentToday, staleness, suggestedBudget, type EvalsState } from '../state';
+import { checkMinutes, DAILY_USD, nextRepCosts, patchSurfaceState, perRepPeakUsd, perRepUsd, readState, spentToday, staleness, suggestedBudget, type EvalsState } from '../state';
 import { evalSignals, reportSignals, type SurfaceVerdict } from '../signals';
 import type { SurfaceMeta } from '../surface';
 import { sendsThinkingOff } from '../models';
@@ -54,7 +54,7 @@ export { BISECT_CADENCE };
 // separated `worse` is a regression only when it holds across every surface
 // the check weighed (Holm), so a wide check is not a lottery of false alarms.
 
-/** The exit code of a check that stopped short: a budget stop, or a requested surface with no rep scored. */
+/** The exit code of a check that stopped short: a budget stop, an account out of credit, or a requested surface with no rep scored. */
 export const EXIT_INCOMPLETE = 3;
 
 /**
@@ -363,7 +363,7 @@ async function checkBatch(ids: string[], flags: CheckFlags, sources: EvalSources
       // that ran beside a few crashed ones show the surface works and the crashes were the machine's.
       crash: crashes && !outcome.runs.some((r) => r.status !== 'crash' && r.status !== 'unscored') ? { hash, count: s.crash?.hash === hash ? s.crash.count + 1 : 1 } : undefined,
       ...(flags.dry || crashes || cutShort || dirty ? {} : { lastRunHash: hash, lastRunAt: new Date().toISOString() }),
-      ...(!flags.dry && real.length ? { perRep: { ...s.perRep, ...repCostsByModel(real, plan.meta.model) } } : {}),
+      ...(!flags.dry && real.length ? { perRep: nextRepCosts(s.perRep, real, plan.meta.model, plan.freezes.length * repCount(plan.reps)) } : {}),
     }));
   }
 
@@ -382,8 +382,8 @@ async function checkBatch(ids: string[], flags: CheckFlags, sources: EvalSources
   console.log('');
   for (const line of reports.flat()) console.log(line);
   const neverReached = plans.filter((p) => !verdicts.some((v) => v.surface === p.meta.id)).map((p) => p.meta.id);
-  const stopWhy = spent.stoppedBy === 'stop-file' ? `${flags.stopFile} exists` : spent.stoppedBy === 'time' ? `the ${flags.maxMinutes} minute limit passed` : `the ${formatCost(stopAt ?? 0)} budget is spent`;
-  if (budgetHit) console.log(fmt.warning(`stopped: ${stopWhy} (endedBecause: budget)${neverReached.length ? `; never reached: ${neverReached.join(', ')}` : ''} (exit ${EXIT_INCOMPLETE})`));
+  const stopWhy = spent.stoppedBy === 'stop-file' ? `${flags.stopFile} exists` : spent.stoppedBy === 'time' ? `the ${flags.maxMinutes} minute limit passed` : spent.stoppedBy === 'credit' ? 'the API account is out of credit; add credit, then the same --batch runs the reps it lacks' : `the ${formatCost(stopAt ?? 0)} budget is spent`;
+  if (budgetHit) console.log(fmt.warning(`stopped: ${stopWhy}${spent.stoppedBy === 'credit' ? '' : ' (endedBecause: budget)'}${neverReached.length ? `; never reached: ${neverReached.join(', ')}` : ''} (exit ${EXIT_INCOMPLETE})`));
   if (unrun.length) console.log(fmt.warning(`incomplete: ${[...new Set(unrun)].join(', ')} scored no rep here (exit ${EXIT_INCOMPLETE})`));
   console.log(`\nNext: ./evals runs list --since 1h · ./evals freeze results <freeze> · ./evals runs diff <A> <B>`);
   // A signal cites the published report as its evidence, so --signal publishes whenever it will file one.
