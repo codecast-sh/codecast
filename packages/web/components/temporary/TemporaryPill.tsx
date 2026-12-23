@@ -25,9 +25,6 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
   // The session the review was opened for. The dialog asks about that session and deletes that one: a view that switches in place to
   // another conversation, or a parent that drops this component's key, never points it at a different session.
   const [reviewing, setReviewing] = useState<string | null>(null);
-  // The session whose Delete now is waiting for the server. The session stays on screen until it answers (as on the phone), so the
-  // pill says the delete is running and cannot be pressed again, and a refusal is read over the session it is about.
-  const [deleting, setDeleting] = useState<string | null>(null);
   const active = !!mark && mark.row.phase === "active";
   // An expired session that is still open is going to be deleted: its marker stays, with Keep.
   const expired = !!mark && mark.row.phase === "expired";
@@ -38,7 +35,10 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
   const fail = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); };
   // A refused Delete now is told with the session's name, since the person may have walked to another session by the time it answers.
   const failDelete = (e: unknown) => { if (!isParkedDispatchError(e)) toast.error(refusedTitle(title), { description: temporaryErrorText(e, t) }); };
-  const running = deleting === conversationId;
+  // A Delete now waiting for the server (mark.deleting, read from the store's one record of it: the phone's chip and the message box
+  // read the same). The session stays on screen until it answers, so the pill says the delete is running and cannot be pressed again,
+  // and a refusal is read over the session it is about.
+  const running = mark.deleting;
   const store = useInboxStore.getState;
   return (
     <>
@@ -62,13 +62,11 @@ export function TemporaryPill({ conversationId, title, messages, agentRunning }:
           onConfirm={() => {
             const id = reviewing;
             setReviewing(null);
-            setDeleting(id);
             // Accepted: the view moves on, if it is still on this session. Refused: it stays, the tail is read again (the binding asks
             // the open conversation for it) and the refusal names this session.
             settledDeleteNow(store(), id)
               .then((answer) => { if (!answer || answer.status === "expired") store().leaveDeletedSession(id); })
-              .catch(failDelete)
-              .finally(() => setDeleting((now) => (now === id ? null : now)));
+              .catch(failDelete);
           }}
         />
       )}

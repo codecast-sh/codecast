@@ -64,6 +64,17 @@ describe("a link to a session that expired", () => {
     await m.unmount();
   });
 
+  // The server never answered, so nothing is known about the row: a cached expired row does not turn into a claim about it.
+  test("a lookup that failed claims nothing about the session, the owner's expired row included", async () => {
+    useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any);
+    const m = await mount(<ConversationUnavailable id={ID} failed />);
+    expect(m.container.textContent).toContain("This conversation couldn't be loaded");
+    expect(m.container.textContent).not.toContain("expired");
+    expect(m.container.textContent).not.toContain("Rename photos");
+    expect(m.container.querySelector("[data-conversation-expired]")).toBeNull();
+    await m.unmount();
+  });
+
   test("a teammate has no such row and reads the old note", async () => {
     useInboxStore.setState({ currentUser: { _id: "teammate", email: "mate@example.com" }, temporarySessions: {} } as any);
     const m = await mount(<ConversationUnavailable id={ID} />);

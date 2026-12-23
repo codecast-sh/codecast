@@ -26,9 +26,12 @@ export function TemporaryChip({ conversationId, title, onDeleted }: { conversati
   const phase = mark?.row.phase;
   if (!conversationId || !mark || (phase !== 'active' && phase !== 'expired')) return null;
   const expired = phase === 'expired';
+  // A Delete now waits for the server: the chip says so and cannot be pressed again (a refusal gives it back).
+  const deleting = mark.deleting;
   const line = mark.line ?? t('Temporary');
   return (
     <Pressable
+      disabled={deleting}
       onPress={() => showActionSheet(line, [
         { label: t('Keep'), icon: 'check', onPress: () => { void keepSession(t, conversationId); } },
         // The session is already hidden and its rows go when the day ends: Delete now has nothing left to do.
@@ -37,11 +40,12 @@ export function TemporaryChip({ conversationId, title, onDeleted }: { conversati
       style={styles.chip}
       hitSlop={{ top: HIT_SLOP, bottom: HIT_SLOP, left: HIT_SLOP, right: HIT_SLOP }}
       accessibilityRole="button"
-      accessibilityLabel={line}
+      accessibilityLabel={deleting ? t('Deleting…') : line}
+      accessibilityState={{ disabled: deleting }}
       testID="temporary-chip"
     >
       <FontAwesome name="clock-o" size={11} color={expired ? Theme.red : Theme.yellow} />
-      <RNText style={[styles.text, expired && { color: Theme.red }]} maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} ellipsizeMode="clip">{mark.chip ?? line}</RNText>
+      <RNText style={[styles.text, expired && { color: Theme.red }]} maxFontSizeMultiplier={CHROME_FONT_CAP} numberOfLines={1} ellipsizeMode="clip">{deleting ? t('Deleting…') : mark.chip ?? line}</RNText>
     </Pressable>
   );
 }

@@ -4,6 +4,7 @@
 // The answer is settled where the dispatch succeeds (settleDeleteNowAnswer, called by makeDispatchBinding), never by the press that
 // started it: a write the outbox sends again later, in this window or the next one, has no press left to settle it. `settledDeleteNow`
 // only turns that same answer into the press's return value or its error.
+import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { permanentNotice } from "@codecast/shared/contracts/temporarySessions";
 import { tActive } from "@codecast/shared/i18n";
@@ -24,15 +25,28 @@ export function refusalWords(outcome: NonNullable<DeleteNowOutcome>): string {
 }
 
 // The sessions a press is waiting on right now (a count, since a second press can overlap the first). Its answer is told by that press.
+// Surfaces read it through useDeletingNow, so the web pill, the phone chip and the message box all say "deleting" from this one place.
 const awaited = new Map<string, number>();
+const listeners = new Set<() => void>();
+const changed = () => { for (const l of [...listeners]) l(); };
 
 function claim(id: string): () => void {
   awaited.set(id, (awaited.get(id) ?? 0) + 1);
+  changed();
   return () => {
     const left = (awaited.get(id) ?? 1) - 1;
     if (left > 0) awaited.set(id, left);
     else awaited.delete(id);
+    changed();
   };
+}
+
+const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+
+/** Whether a press of Delete now on this session is waiting for the server right now. The session stays on screen until it answers, so
+ *  its marker says "Deleting…" and its message box does not offer to bring it back. A refusal ends the wait and both come back. */
+export function useDeletingNow(id: string | null | undefined): boolean {
+  return useSyncExternalStore(subscribe, () => !!id && awaited.has(id), () => false);
 }
 
 // Named for the session it is about: the refusal of a press the person has since walked away from lands over another session.

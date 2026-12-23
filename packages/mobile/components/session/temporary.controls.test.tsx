@@ -8,7 +8,7 @@ import React from 'react';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setActiveLocale, tActive, translate } from '@codecast/shared/i18n';
-import { permanentNotice, tailSignature, temporaryChipLine, temporaryComposerWords, temporaryDeleteWords, temporaryStateLine } from '@codecast/shared/contracts/temporarySessions';
+import { ownerIsToldExpired, permanentNotice, tailSignature, temporaryChipLine, temporaryComposerWords, temporaryDeleteWords, temporaryStateLine } from '@codecast/shared/contracts/temporarySessions';
 
 const host = (name: string) => name;
 mock.module('react-native', () => ({
@@ -52,6 +52,7 @@ mock.module('@/components/marks', () => ({ SessionStatusMark: host('SessionStatu
 const NOW = 1_800_000_000_000;
 const ID = 'k17temporaryconversationid000000';
 const calls: string[] = [];
+const leftSessions: string[] = [];
 let state: any;
 mock.module('@codecast/web/store/inboxStore', () => {
   const listeners = new Set<() => void>();
@@ -64,23 +65,35 @@ mock.module('@codecast/web/store/inboxStore', () => {
 mock.module('@codecast/web/hooks/useTemporarySessions', () => ({
   useTemporaryMark: (id: string | null) => {
     const row = id ? useStore((s) => s.temporarySessions?.[id]) : undefined;
+    const deleting = useDeletingNow(id);
     if (!row) return null;
     // The lines are the shared functions the web hook calls, so a change of wording or rounding is read here too.
     const expiresAt = NOW + 12 * 60_000 + 30_000;
     const idle = state.temporarySettings?.idle_ms ?? 3_600_000;
-    return { row, expiresAt, line: temporaryStateLine(tActive, row, expiresAt, NOW, idle), chip: temporaryChipLine(tActive, row, expiresAt, NOW, idle) };
+    return { row, expiresAt, deleting, line: temporaryStateLine(tActive, row, expiresAt, NOW, idle), chip: temporaryChipLine(tActive, row, expiresAt, NOW, idle) };
   },
   useTemporaryDeleteWords: () => temporaryDeleteWords(tActive, useStore((s) => s.temporarySettings?.idle_ms)),
-  useTemporaryComposerWords: (id: string | null | undefined) => temporaryComposerWords(tActive, useStore((s) => (id ? s.temporarySessions?.[id]?.phase : undefined))),
+  useTemporaryComposerWords: (id: string | null | undefined) => {
+    const phase = useStore((s) => (id ? s.temporarySessions?.[id]?.phase : undefined));
+    return useDeletingNow(id) ? null : temporaryComposerWords(tActive, phase);
+  },
+  // The hook's own rule is the shared function (ownerIsToldExpired); only the store it reads from is stood in for here.
+  useExpiredOwnerMark: (id: string | null, failed?: boolean) => {
+    const row = id ? useStore((s) => s.temporarySessions?.[id]) : undefined;
+    if (!row || !ownerIsToldExpired(row.phase, failed)) return null;
+    return { row, expiresAt: NOW, deleting: false, line: temporaryStateLine(tActive, row, NOW, NOW), chip: temporaryChipLine(tActive, row, NOW, NOW) };
+  },
   useRecentlyExpired: () => Object.values(useStore((s) => s.temporarySessions) ?? {}).filter((r: any) => r.phase === 'expired'),
   useTemporaryIdleMs: () => useStore((s) => s.temporarySettings?.idle_ms ?? 3_600_000),
 }));
+let useDeletingNow: typeof import('@codecast/web/store/temporaryDelete').useDeletingNow;
 function useStore(pick: (s: any) => any) {
   return React.useSyncExternalStore((l) => { const ls = (globalThis as any).__tempListeners as Set<() => void>; ls.add(l); return () => ls.delete(l); }, () => pick(state));
 }
 
 let TestRenderer: typeof import('react-test-renderer');
 let TemporaryChip: typeof import('./TemporaryChip').TemporaryChip;
+let SessionUnavailable: typeof import('./SessionUnavailable').SessionUnavailable;
 let TemporaryNoticeBar: typeof import('./TemporaryNoticeBar').TemporaryNoticeBar;
 let NewSessionTemporaryRow: typeof import('./NewSessionTemporaryRow').NewSessionTemporaryRow;
 let useTemporaryRows: typeof import('./temporaryControls').useTemporaryRows;
@@ -94,7 +107,9 @@ beforeAll(async () => {
   const error = console.error;
   console.error = (...args: unknown[]) => { if (!String(args[0]).includes('react-test-renderer is deprecated')) error(...args); };
   TestRenderer = await import('react-test-renderer');
+  ({ useDeletingNow } = await import('@codecast/web/store/temporaryDelete'));
   ({ TemporaryChip } = await import('./TemporaryChip'));
+  ({ SessionUnavailable } = await import('./SessionUnavailable'));
   ({ TemporaryNoticeBar } = await import('./TemporaryNoticeBar'));
   ({ NewSessionTemporaryRow } = await import('./NewSessionTemporaryRow'));
   ({ useTemporaryRows, useTemporaryComposerWords } = await import('./temporaryControls'));
@@ -105,7 +120,7 @@ beforeAll(async () => {
 
 const ok = () => Promise.resolve();
 beforeEach(() => {
-  calls.length = 0; sheets.length = 0; alerts.length = 0; pushed.length = 0;
+  calls.length = 0; leftSessions.length = 0; sheets.length = 0; alerts.length = 0; pushed.length = 0;
   state = {
     currentUser: { _id: 'me' },
     temporarySessions: {},
@@ -114,6 +129,7 @@ beforeEach(() => {
     markTemporary: (id: string) => { calls.push(`mark ${id}`); return ok(); },
     deleteTemporaryNow: (id: string) => { calls.push(`delete ${id}`); return ok(); },
     dismissTemporaryNotice: (id: string) => { calls.push(`dismiss ${id}`); return ok(); },
+    leaveDeletedSession: (id: string) => { leftSessions.push(id); },
     setTemporaryIdle: (ms: number) => { calls.push(`idle ${ms}`); return ok(); },
   };
 });
@@ -137,7 +153,7 @@ describe('temporary chip', () => {
     state.temporarySessions = { [ID]: active };
     const chip = byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0];
     expect(textOf(chip)).toBe('12 min left');
-    expect(chip.props.accessibilityLabel).toBe('Expires in 12 minutes');
+    expect(chip.props.accessibilityLabel).toBe('Expires in 12 minutes, deleted a day later');
   });
 
   // An expired session that is still open looks like a kept one unless it says when it goes. The chip stays, red, with the
@@ -269,6 +285,77 @@ describe('temporary chip', () => {
     expect(left).toBe(1);
   });
 
+  // The server accepted: the session stops being the current one (so it leaves the inbox) and its screen goes, in that one place.
+  test('an accepted Delete now makes the session leave the inbox and then its screen, and a refusal does neither', async () => {
+    state.temporarySessions = { [ID]: active };
+    const order: string[] = [];
+    state.leaveDeletedSession = (id: string) => { leftSessions.push(id); order.push('leave'); };
+    const open = () => {
+      press(byId(render(<TemporaryChip conversationId={ID} title="t" onDeleted={() => { order.push('screen'); }} />).root, 'temporary-chip')[0]);
+      TestRenderer.act(() => { sheets[sheets.length - 1].items[1].onPress(); });
+      TestRenderer.act(() => { alerts[alerts.length - 1].buttons![1].onPress?.(); });
+    };
+    const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+    for (const answer of [{ status: 'expired', delete_at: NOW }, undefined]) {
+      state.deleteTemporaryNow = () => Promise.resolve(answer);
+      open(); await settle();
+    }
+    expect(leftSessions).toEqual([ID, ID]);
+    expect(order).toEqual(['leave', 'screen', 'leave', 'screen']);
+    for (const answer of [{ status: 'busy' }, { status: 'revived' }, { status: 'changed' }, { status: 'permanent', reason: 'plan' }]) {
+      state.deleteTemporaryNow = () => Promise.resolve(answer);
+      open(); await settle();
+    }
+    state.deleteTemporaryNow = () => Promise.reject(new Error('offline'));
+    open(); await settle();
+    expect(leftSessions).toEqual([ID, ID]);
+    expect(order).toHaveLength(4);
+  });
+
+  // While the press waits the chip says so and cannot be pressed again, and the message box does not offer to bring the session
+  // back: both read the store's one record of the wait. A refusal ends it and both come back.
+  test('says Deleting while Delete now waits, offers no way back, and a refusal puts both back', async () => {
+    state.temporarySessions = { [ID]: active };
+    let answer!: (v: unknown) => void;
+    state.deleteTemporaryNow = () => new Promise((r) => { answer = r; });
+    let words: string | null | undefined;
+    const Both = () => { words = useTemporaryComposerWords(ID); return <TemporaryChip conversationId={ID} title="t" />; };
+    const r = render(<Both />);
+    const chip = () => byId(r.root, 'temporary-chip')[0];
+    expect(textOf(chip())).toBe('12 min left');
+    press(chip());
+    TestRenderer.act(() => { sheets[0].items[1].onPress(); });
+    TestRenderer.act(() => { alerts[0].buttons![1].onPress?.(); });
+    // The paint of the press marks the row expired, whose box would offer to bring it back.
+    TestRenderer.act(() => { state.temporarySessions = { [ID]: { ...active, phase: 'expired', delete_at: NOW + 86_400_000 } }; (globalThis as any).__tempListeners.forEach((l: () => void) => l()); });
+    expect(textOf(chip())).toBe('Deleting…');
+    expect(chip().props.disabled).toBe(true);
+    expect(chip().props.accessibilityLabel).toBe('Deleting…');
+    expect(words).toBeNull();
+    // A refusal: the session is back on its clock, the chip and the box as they were.
+    await TestRenderer.act(async () => { answer({ status: 'busy' }); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    TestRenderer.act(() => { state.temporarySessions = { [ID]: active }; (globalThis as any).__tempListeners.forEach((l: () => void) => l()); });
+    expect(textOf(chip())).toBe('12 min left');
+    expect(chip().props.disabled).toBe(false);
+    TestRenderer.act(() => { state.temporarySessions = { [ID]: { ...active, phase: 'expired', delete_at: NOW + 86_400_000 } }; (globalThis as any).__tempListeners.forEach((l: () => void) => l()); });
+    expect(words).toBe('Sending brings it back, still temporary');
+  });
+
+  // The sheet of a countdown says what happens when it runs out and when the rows go, in the words the web tooltip reads.
+  test('the countdown sheet says it is deleted a day after it expires, in both languages', () => {
+    state.temporarySessions = { [ID]: active };
+    press(byId(render(<TemporaryChip conversationId={ID} title="t" />).root, 'temporary-chip')[0]);
+    expect(sheets[0].title).toBe('Expires in 12 minutes, deleted a day later');
+    LOCALE = 'zh-CN';
+    setActiveLocale('zh-CN');
+    try {
+      const zh = temporaryStateLine(tActive, active as never, NOW + 12 * 60_000 + 30_000, NOW);
+      expect(zh).toBe('12 分钟后过期，一天后删除');
+      // A sheet title is one line at the phone's width: the longest span ("29 minutes", "23 hours") adds a digit, not a line.
+      expect([...(zh ?? '')].length).toBeLessThanOrEqual(20);
+    } finally { LOCALE = 'en'; setActiveLocale('en'); }
+  });
+
   test('a refusal from the server reads out in an alert', async () => {
     state.temporarySessions = { [ID]: active };
     state.deleteTemporaryNow = () => Promise.reject(new Error('This session\'s agent is still running'));
@@ -279,6 +366,53 @@ describe('temporary chip', () => {
     expect(alerts[1].message).toContain('still running');
     // Titled for what was asked, not for a failure of the session.
     expect(alerts[1].title).toBe('Not deleted');
+  });
+});
+
+// A session the server will not hand over, opened on the phone (a notification, a link, a row): the owner of an expired temporary one
+// is told so, with Keep, as on the web. Anyone else reads the note that teaches nothing, and so does a lookup that never got an answer.
+describe('a session the phone cannot open', () => {
+  const OLD_NOTE = "It was deleted, or it belongs to someone who hasn't shared it with you.";
+  const expired = { ...active, phase: 'expired', title: 'Rename photos', delete_at: NOW + 23 * 3_600_000 + 5 * 60_000 };
+  const allText = (r: import('react-test-renderer').ReactTestRenderer) => textOf(r.root);
+
+  test('the owner reads that it expired, its title and when it is deleted, and Keep is one press', () => {
+    state.temporarySessions = { [ID]: expired };
+    const r = render(<SessionUnavailable id={ID} failed={false} email="me@example.com" />);
+    const text = allText(r);
+    expect(text).toContain('This session expired');
+    expect(text).toContain('Rename photos');
+    expect(text).toContain('Deleted in 23 hours');
+    expect(text).not.toContain('belongs to someone');
+    press(byId(r.root, 'session-expired-keep')[0]);
+    expect(calls).toEqual([`keep ${ID}`]);
+  });
+
+  test('someone with no such row (not the owner, or a row already gone) reads the old note and learns nothing', () => {
+    for (const rows of [{}, { [ID]: { ...expired, phase: 'kept' } }, { [ID]: { ...expired, phase: 'active' } }]) {
+      state.temporarySessions = rows;
+      const r = render(<SessionUnavailable id={ID} failed={false} email="mate@example.com" />);
+      expect(allText(r)).toContain("This conversation isn't available");
+      expect(allText(r)).toContain(OLD_NOTE);
+      expect(allText(r)).toContain('Signed in as mate@example.com');
+      expect(allText(r)).not.toContain('expired');
+      expect(byId(r.root, 'session-expired')).toHaveLength(0);
+    }
+  });
+
+  test('a lookup that never got an answer claims nothing, whatever the cache holds', () => {
+    state.temporarySessions = { [ID]: expired };
+    const r = render(<SessionUnavailable id={ID} failed email={null} />);
+    expect(allText(r)).toContain("This conversation couldn't be loaded");
+    expect(allText(r)).not.toContain('expired');
+    expect(allText(r)).not.toContain('Rename photos');
+    expect(byId(r.root, 'session-expired-keep')).toHaveLength(0);
+  });
+
+  test('the session screen draws it for a conversation it does not hold, and no longer words the note itself', () => {
+    const src = readFileSync(join(import.meta.dir, '../../app/session/[id].tsx'), 'utf8');
+    expect(src).toContain('<SessionUnavailable id={');
+    expect(src).not.toContain("This conversation isn't available");
   });
 });
 

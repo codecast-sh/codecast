@@ -1,11 +1,11 @@
 // What a person can do to a temporary session on the phone, kept free of React Native so the decisions test directly
 // (temporaryControls.test.ts). Keep is one press. Delete now asks first with a destructive button, since it hides the session at
-// once and its rows go a day later, and the screen of the session is left. A refusal from the server (the agent still runs) reads out
+// once and its rows go a day later, and the screen of the session is left (`onDeleted`, which the screen supplies: lib/leaveSessionScreen). A refusal from the server (the agent still runs) reads out
 // in an alert, as does a refused mark after a create (the phone mounts no toaster, so the store's default toast would show nothing).
 import { useI18n } from '@codecast/web/hooks/useI18n';
 import { holdDeleteWitness, releaseDeleteWitness, setTemporaryMarkFailureReporter } from '@codecast/web/store/temporarySlice';
 import { tActive } from '@codecast/shared/i18n';
-import { useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark } from '@codecast/web/hooks/useTemporarySessions';
+import { useExpiredOwnerMark, useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark } from '@codecast/web/hooks/useTemporarySessions';
 import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
@@ -16,7 +16,7 @@ import { appAlert } from '@/lib/popups';
 
 type SessionLike = { user_id?: unknown; parent_conversation_id?: unknown; is_subagent?: boolean; is_private?: boolean; team_visibility?: string | null; team_id?: unknown };
 type Translate = ReturnType<typeof useI18n>['t'];
-type Store = Pick<ReturnType<typeof useInboxStore.getState>, 'keepTemporary' | 'deleteTemporaryNow' | 'markTemporary' | 'dismissTemporaryNotice'>;
+type Store = Pick<ReturnType<typeof useInboxStore.getState>, 'keepTemporary' | 'deleteTemporaryNow' | 'markTemporary' | 'dismissTemporaryNotice' | 'leaveDeletedSession'>;
 
 setTemporaryMarkFailureReporter((e) => appAlert(tActive('Could not make this session temporary'), temporaryErrorText(e)));
 
@@ -56,7 +56,10 @@ export function confirmDeleteNow(t: Translate, id: string, title: string, store:
     t('"{title}" is hidden at once and its messages are deleted in a day. Keep works until then.', { title: title || t('Untitled session') }),
     [
       { text: t('Cancel'), style: 'cancel', onPress: () => releaseDeleteWitness(id) },
-      { text: t('Delete now'), style: 'destructive', onPress: () => { void settledDeleteNow(store, id).then((outcome) => { if (outcome?.status === 'expired') onDeleted?.(); }, failDelete(t)); } },
+      { text: t('Delete now'), style: 'destructive', onPress: () => { void settledDeleteNow(store, id).then((outcome) => {
+        // Accepted (the rule of the web pill): the deleted session stops being the current one, so it leaves the inbox, and its screen goes.
+        if (!outcome || outcome.status === 'expired') { store.leaveDeletedSession(id); onDeleted?.(); }
+      }, failDelete(t)); } },
     ],
   );
 }
@@ -80,4 +83,4 @@ export function useTemporaryRows(conversationId: string | null | undefined, sess
   return [{ key: 'temporary', label: deleteWords, icon: 'clock' as const, onPress: () => { void makeTemporary(t, id); } }];
 }
 
-export { useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark };
+export { useExpiredOwnerMark, useTemporaryComposerWords, useTemporaryDeleteWords, useTemporaryMark };

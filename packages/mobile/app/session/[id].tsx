@@ -87,6 +87,7 @@ import { SlashCommandPills } from '@/components/session/SlashCommandPills';
 import { AssignmentChip, AssignedToYouBanner } from '@/components/AssignmentChip';
 import { SessionPagesChip } from '@/components/session/SessionPagesChip';
 import { TemporaryChip } from '@/components/session/TemporaryChip';
+import { SessionUnavailable } from '@/components/session/SessionUnavailable';
 import { TemporaryNoticeBar } from '@/components/session/TemporaryNoticeBar';
 import { useTemporaryComposerWords, useTemporaryRows } from '@/components/session/temporaryControls';
 import { SessionPriorityChip } from '@/components/session/SessionPriorityChip';
@@ -164,6 +165,8 @@ import { BashModeBlock, FoldedPromptRow, SessionHandoffCard } from '@/components
 import { classifyUserRows, pairCommandExpansions } from '@codecast/web/lib/userRowKinds';
 import { ScrollProgressTrack, useScrollProgressBar } from '@/components/session/ScrollProgressTrack';
 import { goToTab } from '@/lib/tabNavigation';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import { leaveSessionScreen, SESSION_ROUTE_NAME } from '@/lib/leaveSessionScreen';
 import { parseJointMessage } from '@codecast/shared/contracts/jointMessage';
 import { goalFrameLine, goalMessageBody } from '@codecast/shared/contracts/sessionGoal';
 import { parseCommandInvocation, cleanCommandExpansion, parseCastCommand, parseApiErrorContent, parseContextBlocks, parseSkillBlocks, parseTeammateMessages, stripSystemTags as stripTagsShared } from '@codecast/web/components/conversation/classify';
@@ -3078,6 +3081,13 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   }, [hosted, allMessages, userRowKinds]);
 
   const router = useRouter();
+  // A Delete now the server accepted leaves this session's own screen and nothing else (lib/leaveSessionScreen). A role's page that
+  // draws the session in place has no screen of its own to leave.
+  const stackNav = useNavigation();
+  const screenRoute = useRoute();
+  const leaveDeletedScreen = (deletedId: string) => {
+    if (screenRoute.name === SESSION_ROUTE_NAME) leaveSessionScreen(stackNav as never, { key: screenRoute.key, name: screenRoute.name }, [...new Set([id, deletedId])], () => goToTab(router, '/(tabs)/inbox'));
+  };
   const insets = useSafeAreaInsets();
   const androidImeInset = useAndroidImeInset();
 
@@ -4226,19 +4236,9 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       <RNView style={styles.errorContainer}>
         {/* The one state with no title bar of its own: the nav header's back. */}
         <Stack.Screen options={SCREEN_WITH_HEADER} />
-        {/* The server answers the same "denied" for a deleted session and
-            another person's private one (a mention on a teammate's private
-            session lands here), so the note names both, and the account:
-            the same words as web's ConversationUnavailable. */}
-        <RNText style={styles.errorText}>
-          {missingLookup.failed ? "This conversation couldn't be loaded" : "This conversation isn't available"}
-        </RNText>
-        <RNText style={styles.errorDetail}>
-          {missingLookup.failed
-            ? "The server didn't answer. Try again in a moment."
-            : "It was deleted, or it belongs to someone who hasn't shared it with you."}
-        </RNText>
-        {currentUserEmail ? <RNText style={styles.errorDetail}>Signed in as {currentUserEmail}</RNText> : null}
+        {/* The server answers the same "denied" for a deleted session, another person's private one and an expired temporary one:
+            the note names the first two and the account, the owner of the third is told it expired, with Keep. */}
+        <SessionUnavailable id={typeof id === 'string' ? id : ''} failed={missingLookup.failed} email={currentUserEmail} />
       </RNView>
     );
   }
@@ -4587,7 +4587,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             <RNView style={styles.floatingSessionCard}>
             <RNView style={styles.metaRow}>
               {/* The temporary marker leads the row and is never cut: the chips after it shrink (scroll) instead. */}
-              <TemporaryChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} title={conversation.title || ''} onDeleted={() => (router.canGoBack() ? router.back() : goToTab(router, '/(tabs)/inbox'))} />
+              <TemporaryChip conversationId={isConvexId(conversation._id) ? String(conversation._id) : null} title={conversation.title || ''} onDeleted={() => leaveDeletedScreen(String(conversation._id))} />
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}

@@ -2,7 +2,7 @@ import { toast } from "sonner";
 import { useInboxStore } from "../store/inboxStore";
 import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { useT } from "../hooks/useI18n";
-import { useTemporaryMark } from "../hooks/useTemporarySessions";
+import { useExpiredOwnerMark } from "../hooks/useTemporarySessions";
 import { temporaryErrorText } from "../lib/temporaryErrors";
 
 /** What a signed-in viewer sees for a conversation the server will not hand
@@ -21,9 +21,9 @@ import { temporaryErrorText } from "../lib/temporaryErrors";
  *  teaches them nothing about whether the session exists. */
 export function ConversationUnavailable({ id, actionLabel, onAction, failed }: { id?: string | null; actionLabel?: string; onAction?: () => void; failed?: boolean }) {
   const email = useInboxStore((s) => s.currentUser?.email as string | undefined);
-  const mark = useTemporaryMark(id);
+  const mark = useExpiredOwnerMark(id, failed);
   const t = useT();
-  if (mark?.row.phase === "expired") {
+  if (mark) {
     const keep = () => useInboxStore.getState().keepTemporary(id as string).catch((e: unknown) => { if (!isParkedDispatchError(e)) toast.error(temporaryErrorText(e, t)); });
     return (
       <div className="h-full flex-1 flex items-center justify-center" data-conversation-expired>

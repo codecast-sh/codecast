@@ -216,9 +216,10 @@ export function graceLine(t: TranslateFn, deleteAt: number | undefined, now: num
   return t("Deleted in {span}", { span: spanLabel(t, deletedInMs(deleteAt, now)) });
 }
 
-/** The marker's state line for a session still counting down, or inside its day after expiry. Null for a row with no clock (a notice). */
+/** The marker's state line for a session still counting down, or inside its day after expiry. Null for a row with no clock (a notice).
+ *  A countdown also says what the expiry does: the session is hidden at that time and its rows are deleted a day later (GRACE_MS). */
 export function temporaryStateLine(t: TranslateFn, row: Pick<TemporaryRow, "phase" | "delete_at">, expiresAt: number, now: number, idleMs: number = DEFAULT_TEMPORARY_IDLE_MS): string | null {
-  if (row.phase === "active") return t("Expires in {span}", { span: spanLabel(t, expiresInMs(expiresAt, now, idleMs)) });
+  if (row.phase === "active") return t("Expires in {span}, deleted a day later", { span: spanLabel(t, expiresInMs(expiresAt, now, idleMs)) });
   if (row.phase === "expired") return graceLine(t, row.delete_at, now);
   return null;
 }
@@ -242,6 +243,13 @@ export function temporaryDeleteWords(t: TranslateFn, idleMs: number | null | und
  *  revives an expired session on a newer message, with a fresh idle clock), and it is still temporary. Null for any other state. */
 export function temporaryComposerWords(t: TranslateFn, phase: TemporaryPhase | undefined): string | null {
   return phase === "expired" ? t("Sending brings it back, still temporary") : null;
+}
+
+/** Whether the owner is told that a session the server will not hand over expired: its own temporary list holds an expired row, and the
+ *  lookup that came back empty did answer. A lookup that failed (the server never answered) knows nothing about the row, so nothing is
+ *  claimed. Someone who is not the owner has no row, so they are never told. One rule for the web page and the phone's screen. */
+export function ownerIsToldExpired(phase: TemporaryPhase | undefined, lookupFailed?: boolean): boolean {
+  return phase === "expired" && !lookupFailed;
 }
 
 /** Whether a session can be made temporary as far as its own row says: the team cannot read it. The server refuses a shared one

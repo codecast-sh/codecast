@@ -89,7 +89,7 @@ describe("temporary session contract", () => {
   });
 
   test("the state line counts down to expiry or to deletion, and a notice has none", () => {
-    expect(temporaryStateLine(t, { phase: "active" }, 10 * MIN, 0)).toBe("Expires in 10 minutes");
+    expect(temporaryStateLine(t, { phase: "active" }, 10 * MIN, 0)).toBe("Expires in 10 minutes, deleted a day later");
     expect(temporaryStateLine(t, { phase: "expired", delete_at: 3 * HOUR }, 0, 0)).toBe("Deleted in 3 hours");
     expect(temporaryStateLine(t, { phase: "permanent" }, 0, 0)).toBeNull();
   });
@@ -97,19 +97,19 @@ describe("temporary session contract", () => {
   test("an active countdown never passes the idle limit, even with the clock a minute behind (a message just arrived under the 1-hour default)", () => {
     const sent = 1_000_000;
     // The clock still reads 45s before the message: the expiry is a limit and 45s away, which is over the limit.
-    expect(temporaryStateLine(t, { phase: "active" }, sent + HOUR, sent - 45_000)).toBe("Expires in 1 hour");
-    expect(temporaryStateLine(t, { phase: "active" }, sent + HOUR, sent + 30_000)).toBe("Expires in 59 minutes");
+    expect(temporaryStateLine(t, { phase: "active" }, sent + HOUR, sent - 45_000)).toBe("Expires in 1 hour, deleted a day later");
+    expect(temporaryStateLine(t, { phase: "active" }, sent + HOUR, sent + 30_000)).toBe("Expires in 59 minutes, deleted a day later");
     // The clock ticks every half minute, so it can be 30s behind: that only ever reads short.
-    expect(temporaryStateLine(t, { phase: "active" }, sent + 10 * MIN, sent - 25_000)).toBe("Expires in 10 minutes");
-    expect(temporaryStateLine(t, { phase: "active" }, sent + 4 * HOUR, sent - 45_000, 4 * HOUR)).toBe("Expires in 4 hours");
-    expect(temporaryStateLine(t, { phase: "active" }, sent + 4 * HOUR, sent + 60_000, 4 * HOUR)).toBe("Expires in 3 hours");
+    expect(temporaryStateLine(t, { phase: "active" }, sent + 10 * MIN, sent - 25_000)).toBe("Expires in 10 minutes, deleted a day later");
+    expect(temporaryStateLine(t, { phase: "active" }, sent + 4 * HOUR, sent - 45_000, 4 * HOUR)).toBe("Expires in 4 hours, deleted a day later");
+    expect(temporaryStateLine(t, { phase: "active" }, sent + 4 * HOUR, sent + 60_000, 4 * HOUR)).toBe("Expires in 3 hours, deleted a day later");
   });
 
   test("the cap is what keeps a short limit from reading over itself: a 15-minute limit with the clock 45s behind says 15 minutes, not 16, and 30s on says 14", () => {
     const sent = 2_000_000;
-    expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent - 45_000, 15 * MIN)).toBe("Expires in 15 minutes");
-    expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent + 30_000, 15 * MIN)).toBe("Expires in 14 minutes");
-    expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent + 5 * MIN, 15 * MIN)).toBe("Expires in 10 minutes");
+    expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent - 45_000, 15 * MIN)).toBe("Expires in 15 minutes, deleted a day later");
+    expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent + 30_000, 15 * MIN)).toBe("Expires in 14 minutes, deleted a day later");
+    expect(temporaryStateLine(t, { phase: "active" }, sent + 15 * MIN, sent + 5 * MIN, 15 * MIN)).toBe("Expires in 10 minutes, deleted a day later");
   });
 
   test("a fresh deletion reads a day at most, and the last minutes of it round the way a countdown does", () => {

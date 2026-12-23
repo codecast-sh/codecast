@@ -25,7 +25,7 @@ export const temporaryZhCN: Record<string, string> = {
   "Keep it from Recently expired": "可在“最近已过期”中保留",
   "Agent": "智能体",
   "Must be stopped": "必须先停止",
-  "Expires in {span}": "{span}后过期",
+  "Expires in {span}, deleted a day later": "{span}后过期，一天后删除",
   "{span} left": "剩余 {span}",
   "Delete after {limit} idle": "闲置 {limit} 后删除",
   "Delete after sitting idle": "闲置一段时间后删除",

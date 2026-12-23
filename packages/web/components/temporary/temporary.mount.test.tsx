@@ -82,7 +82,7 @@ describe("the header marker", () => {
     useInboxStore.setState({ temporarySessions: { [ID]: { _id: ID, conversation_id: ID, phase: "active", created_at: Date.now() - 20 * 60_000 } }, sessions: { [ID]: { _id: ID, updated_at: Date.now() - 10 * 60_000 - 30_000 } } } as any);
     const m = await mount(<TemporaryPill conversationId={ID} title="One-off" messages={4} />);
     expect(m.q("[data-temporary-pill]")!.textContent).toBe("49 min left");
-    expect(m.q("[data-temporary-pill]")!.getAttribute("title")).toBe("Expires in 49 minutes");
+    expect(m.q("[data-temporary-pill]")!.getAttribute("title")).toBe("Expires in 49 minutes, deleted a day later");
     await m.unmount();
   });
 
@@ -350,15 +350,25 @@ describe("the header marker", () => {
 
     test("stays on the session while it waits, shows the delete running and cannot be pressed twice", async () => {
       view(ID);
-      const m = await mount(<TemporaryPill conversationId={ID} title="Rename photos" messages={4} />);
+      // What the message box and a second marker read while the press waits: the one record of it in the store, not the pill's own state.
+      let words: string | null | undefined; let marked: boolean | undefined;
+      const Probe = () => { words = useTemporaryComposerWords(ID); marked = useTemporaryMark(ID)?.deleting; return null; };
+      const m = await mount(<><TemporaryPill conversationId={ID} title="Rename photos" messages={4} /><Probe /></>);
+      expect(words).toBeNull();
+      expect(marked).toBe(false);
       await confirmDelete(m);
       expect(st().currentSessionId).toBe(ID);
       const pill = m.q("[data-temporary-pill]") as HTMLButtonElement;
       expect(pill.textContent).toBe("Deleting…");
       expect(pill.disabled).toBe(true);
+      // The paint has already marked the row expired, whose box offers to bring it back: not while it is being deleted.
+      expect(st().temporarySessions[ID].phase).toBe("expired");
+      expect(marked).toBe(true);
+      expect(words).toBeNull();
       await act(async () => pill.click());
       expect(calls.filter((c) => c.action === "deleteTemporaryNow")).toHaveLength(1);
       await answer({ status: "expired" });
+      expect(marked).toBe(false);
       expect(st().currentSessionId).not.toBe(ID);
       await m.unmount();
     });

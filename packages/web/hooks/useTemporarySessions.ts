@@ -8,6 +8,7 @@ import {
   temporaryChipLine,
   temporaryComposerWords,
   temporaryDeleteWords,
+  ownerIsToldExpired,
   temporaryExpiresAt,
   temporaryStateLine,
   type TemporaryRow,
@@ -16,6 +17,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { useCoarseNow } from "./useCoarseNow";
 import { useT } from "./useI18n";
 import { useSyncCollection } from "./useSyncCollection";
+import { useDeletingNow } from "../store/temporaryDelete";
 
 export function useSyncTemporarySessions(): void {
   useSyncCollection("temporarySessions", api.sessionDelete.listTemporary, {});
@@ -35,11 +37,13 @@ export function useTemporaryDeleteWords(): string {
   return temporaryDeleteWords(t, idleMs);
 }
 
-/** The composer's words for an open session that expired and is not yet deleted: what sending into it does. Null for any other session. */
+/** The composer's words for an open session that expired and is not yet deleted: what sending into it does. Null for any other session,
+ *  and while a Delete now on it waits for the server: the session is going, so the box does not offer to bring it back. */
 export function useTemporaryComposerWords(conversationId: string | undefined | null): string | null {
   const t = useT();
   const phase = useInboxStore((s) => (conversationId ? s.temporarySessions?.[conversationId]?.phase : undefined));
-  return temporaryComposerWords(t, phase);
+  const deleting = useDeletingNow(conversationId);
+  return deleting ? null : temporaryComposerWords(t, phase);
 }
 
 export type TemporaryMark = {
@@ -49,6 +53,8 @@ export type TemporaryMark = {
   /** The same time short enough to never be cut off ("12 min left", "Deleted in 3 hr"): the marker's own text. */
   chip: string | null;
   expiresAt: number;
+  /** A Delete now on this session waits for the server: its marker says "Deleting…" and cannot be pressed again. */
+  deleting: boolean;
 };
 
 /** One session's temporary state for its marker: null for an ordinary session. */
@@ -58,12 +64,23 @@ export function useTemporaryMark(conversationId: string | undefined | null): Tem
   const lastActive = useInboxStore((s) => (conversationId ? ((s.sessions[conversationId] ?? s.conversations[conversationId]) as any)?.updated_at : undefined)) as number | undefined;
   const idleMs = useTemporaryIdleMs();
   const now = useCoarseNow(30_000);
+  const deleting = useDeletingNow(conversationId);
   return useMemo(() => {
     // A kept session holds only the stamp of its Keep: it has no marker, no clock and no notice.
     if (!row || row.phase === "kept") return null;
     const expiresAt = temporaryExpiresAt(lastActive, row.created_at, idleMs);
-    return { row, expiresAt, line: temporaryStateLine(t, row, expiresAt, now, idleMs), chip: temporaryChipLine(t, row, expiresAt, now, idleMs) };
-  }, [row, lastActive, idleMs, now, t]);
+    return { row, expiresAt, deleting, line: temporaryStateLine(t, row, expiresAt, now, idleMs), chip: temporaryChipLine(t, row, expiresAt, now, idleMs) };
+  }, [row, lastActive, idleMs, now, t, deleting]);
+}
+
+/** What the owner is told about a session the server will not hand over: that it expired (its mark, with the title, when it is deleted
+ *  and Keep), once the server has answered that it is not there. An expired temporary session is denied to everyone, its owner included,
+ *  so only the owner's own temporary list holds the row, and a non-owner has none: they read the plain note, which tells them nothing
+ *  about whether the session exists. A lookup that failed (the server never answered) knows nothing about the row, and nothing is
+ *  claimed about it. One rule for the web page and the phone's screen. */
+export function useExpiredOwnerMark(conversationId: string | undefined | null, lookupFailed?: boolean): TemporaryMark | null {
+  const mark = useTemporaryMark(conversationId);
+  return ownerIsToldExpired(mark?.row.phase, lookupFailed) ? mark : null;
 }
 
 /** The sessions inside their day after expiry, the one that goes first on top: the "Recently expired" view. */
