@@ -100,7 +100,7 @@ import { shouldShowInInbox, isNoiseTitle, isOrphanOrSubagent, isAdoptedChild, is
 import { scheduleLiveActivityRefresh } from "./lib/liveActivityRefresh";
 import { nestParentIdOf, subagentLinkFields } from "./ccAccountsShared";
 import { isSessionOwner, ownerRowsForUser, ownPeerByItsSpawnersHuman, sessionOwnerRow, teamOwnerRowsForUser } from "./sessionOwners";
-import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession } from "./lib/viewerTriage";
+import { isTeamOwnedConversation, overlayViewerTriage, recordViewerTriage, refuseHidingTeamSession, stashedForViewer } from "./lib/viewerTriage";
 import { liveAccountLabel, maskedSessionError, ownerPinOverlay, readsSessionAccount, sessionAccountNames, sessionErrorFor } from "./lib/poolLogins";
 import { beforeOrNamed, emailHidden, findMemberByName, inboxNamer, namerFor, personNameFor, personNamer, type MemoGet } from "./lib/personNaming";
 import { inboxMemoGet, inboxOwnersOf, makeMemoGet, ownersModelOnMemo, stampWorkItems, userMembershipsMemo, withInboxOwners } from "./lib/inboxOwners";
@@ -7172,7 +7172,7 @@ export const feedForCLI = query({
     // active team, else personal.
     all_teams: v.optional(v.boolean()),
     // `cast sessions --team/-g`: only rows that are an inbox card of their
-    // own. A nested worker (a subagent, a flow station) reports to its parent
+    // own, and not stashed. A nested worker (a subagent, a flow station) reports to its parent
     // and a run's own log lives on the run page, so neither files under
     // NEEDS YOU or DONE beside the session that owns it.
     inbox_cards: v.optional(v.boolean()),
@@ -7405,6 +7405,11 @@ export const feedForCLI = query({
         return true;
       })
       .sort((a, b) => b.updated_at - a.updated_at);
+    // The inbox's own cards leave out what the caller stashed, as `cast sessions` does.
+    if (args.inbox_cards) {
+      const stashed = await Promise.all(filteredConversations.map((c) => stashedForViewer(ctx, authUserId, c)));
+      filteredConversations = filteredConversations.filter((_, i) => !stashed[i]);
+    }
 
     const now = Date.now();
     const classifier = cliSessionClassifier(ctx, now);
@@ -7456,6 +7461,8 @@ export const feedForCLI = query({
       is_live?: boolean;
       agent_status?: string;
       work_state?: WorkState;
+      is_unresponsive?: boolean;
+      awaiting_input?: boolean;
       // The agent owner a wait is with, under the owners model (cliSessionClassifier rowFields).
       with_owner?: string;
       is_killed?: boolean;
