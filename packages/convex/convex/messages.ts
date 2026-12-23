@@ -1,4 +1,4 @@
-import { scheduleAskCheck, waitStampsPatch } from "./lib/terminalDialog";
+import { scheduleAskCheck, waitStampsPatch, writeLateDialogClose } from "./lib/terminalDialog";
 import { isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
 import { earlySummaryPatch } from "./lib/conversationRead";
 import { PLAN_MENTION, TASK_MENTION, isExpiredTemporary, makePermanent, reviveForWrite } from "./lib/accessKeys";
@@ -1706,6 +1706,9 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
       transcript_revision: conversation.transcript_revision ?? 0,
     };
   }
+
+  const lateClose = await writeLateDialogClose(ctx, conversation, messages);
+  if (lateClose) return lateClose;
 
   const ids: Id<"messages">[] = [];
   let insertedCount = 0;
