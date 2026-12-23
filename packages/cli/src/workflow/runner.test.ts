@@ -806,6 +806,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   let origFetch: typeof fetch;
   let calls: Array<{ route: string; body: any }>;
   let pinned: { state: string; status: string; result?: string | null };
+  let decisionReads: Array<Array<{ blocking: boolean; status: string; silent?: boolean; resolved_at?: number }>>;
   let pinnedReads: Array<typeof pinned>;
   let workState: string;
   let inboxReads: Array<{ id: string; work_state: string; is_live: boolean }>;
@@ -820,6 +821,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     pinned = { state: "Grounded ct-9", status: "done" };
     workState = "needs_input";
     inboxReads = [];
+    decisionReads = [];
     pinnedReads = [];
     globalThis.fetch = (async (url: any, init: any) => {
       const route = String(url).replace(/^https?:\/\/[^/]+/, "");
@@ -830,6 +832,9 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
       if (route === "/cli/inbox") {
         const next = inboxReads.shift();
         return reply({ sessions: [next ?? { id: "conv_hand", work_state: workState, is_live: false }] });
+      }
+      if (route === "/cli/decide" && body.action === "ls" && body.session_id === "conv_hand") {
+        return reply({ decisions: decisionReads.shift() ?? [] });
       }
       if (route === "/cli/sessions/state/get") return reply(pinnedReads.shift() ?? pinned);
       if (route === "/cli/workflow-runs/poll-gate") return reply(gateReply);
@@ -943,6 +948,32 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     expect(await run()).toBe("completed");
     expect(calls.filter(c => c.route === "/cli/inbox").length).toBe(4);
   }, 30000);
+
+  test("advisory, silent and withdrawn cards leave the station free to finish", async () => {
+    pinned = { state: "", status: "" };
+    workState = "done";
+    decisionReads = [[
+      { status: "pending", blocking: false },
+      { status: "pending", blocking: true, silent: true },
+      { status: "withdrawn", blocking: true },
+    ]];
+    expect(await run()).toBe("completed");
+    expect(decisionReads).toHaveLength(0);
+    expect(calls.filter(c => c.route === "/cli/inbox")).toHaveLength(1);
+  }, 60000);
+
+  test("an unpinned station waits through its blocking card and the wake after the answer", async () => {
+    const parked = { id: "conv_hand", session_id: "sdk-hand", work_state: "done", is_live: false, agent_status: "hibernated" };
+    inboxReads = [parked, parked, parked, parked];
+    pinnedReads = Array(4).fill({ state: null, status: null });
+    decisionReads = ["checking", "pending", "answered", "answered"].map(status => [
+      { blocking: true, status, resolved_at: status === "answered" ? Date.now() : undefined },
+    ]);
+    expect(await run()).toBe("completed");
+    expect(inboxReads).toHaveLength(0);
+    expect(decisionReads).toHaveLength(0);
+    expect(calls.filter(c => c.route === "/cli/inbox")).toHaveLength(5);
+  }, 60000);
 
   test("a hand that pinned dormant is not taken as settled until it pins its answer", async () => {
     // ct-59998, 2026-10-16: the Implement hand committed its fix, started a
