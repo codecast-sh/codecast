@@ -283,3 +283,62 @@ test("rotation respects queue order after newer sends fill the recent human wind
   const rows = await t.run(ctx => collectDeliverableForOwner(ctx, user, "laptop"));
   expect(rows.filter(row => row.conversation_id === target).map(row => row._id)).toEqual([prompt]);
 });
+
+test("moved rows in every session keep the read inside the byte limit, and the sessions it reaches get theirs", async () => {
+  for (const [size, least] of [[4 * 1024, 50], [32 * 1024, 5]] as const) {
+    const t = convexTest(schema, modules);
+    const user = await owner(t);
+    const moved = await t.run(async (ctx) => {
+      const ids = [];
+      for (let i = 0; i < 260; i++) {
+        const session = await conversation(ctx, user, "laptop");
+        await queue(ctx, user, session, BRIEF, "laptop");
+        ids.push(session);
+      }
+      for (let i = 0; i < 100; i++) await queue(ctx, user, await conversation(ctx, user), BRIEF, UNOWNED_TARGET_DEVICE);
+      const rows = [];
+      for (const id of ids) {
+        const row = await queue(ctx, user, id, "x".repeat(size), "laptop");
+        await ctx.db.patch(row, { queue_at: 0 });
+        rows.push(String(row));
+      }
+      return rows;
+    });
+    const { heads, spent } = await t.run(async (ctx) => {
+      const m = measured(ctx.db);
+      return { heads: (await collectDeliverableForOwner(m, user, "laptop")).map(r => String(r._id)), spent: m.spent };
+    });
+    expect(spent.bytes).toBeLessThan(16 * MiB);
+    expect(spent.reads).toBeLessThan(4096);
+    expect(heads.filter(id => moved.includes(id)).length).toBeGreaterThanOrEqual(least);
+  }
+}, 240_000);
+
+test("a moved message goes first in an unowned session whose reports fill the unowned read", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const prompt = await t.run(async (ctx) => {
+    const session = await conversation(ctx, user);
+    for (let i = 0; i < 121; i++) await queue(ctx, user, session, "report", UNOWNED_TARGET_DEVICE);
+    const row = await queue(ctx, user, session, "question", UNOWNED_TARGET_DEVICE);
+    await ctx.db.patch(row, { human: true, queue_at: 0 });
+    return row;
+  });
+  expect(await t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, "laptop")).map(r => r._id))).toEqual([prompt]);
+});
+
+test("a moved message goes first when it was queued for a device the session has left", async () => {
+  const t = convexTest(schema, modules);
+  const user = await owner(t);
+  const prompt = await t.run(async (ctx) => {
+    const stuck = await conversation(ctx, user, "other-host");
+    for (let i = 0; i < 60; i++) await queue(ctx, user, stuck, "stuck", "other-host");
+    const session = await conversation(ctx, user, "laptop");
+    await queue(ctx, user, session, "report", "old-host");
+    const row = await queue(ctx, user, session, "question", "old-host");
+    await ctx.db.patch(row, { human: true, queue_at: 0 });
+    await queue(ctx, user, session, "newer", "laptop");
+    return row;
+  });
+  expect(await t.run(async (ctx) => (await collectDeliverableForOwner(ctx, user, "laptop")).map(r => r._id))).toEqual([prompt]);
+});
