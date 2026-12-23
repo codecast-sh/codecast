@@ -5,7 +5,7 @@
 // paragraph's label in document order, so the counters only ever move forward.
 import { unescapeUpTo } from "../filePreview/unescape";
 import { DOC_PREVIEW_MAX_LIST_LEVEL, DOC_PREVIEW_MAX_NUMBERINGS } from "./limits";
-import { eachChild, intAttr, Walk } from "./props";
+import { eachChild, intAttr, Walk } from "../filePreview/walk";
 import type { ListInfo } from "./model";
 import type { Scanner } from "../filePreview/xml";
 

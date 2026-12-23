@@ -22,7 +22,8 @@ import {
   DOC_PREVIEW_MAX_TABLE_DEPTH,
 } from "./limits";
 import type { Block, Cell, Inline, Para, Row } from "./model";
-import { eachChild, intAttr, isOn, mergeP, mergeR, px, readPPr, readRPr, Walk, type PProps, type RProps } from "./props";
+import { eachChild, intAttr, isOn, Walk } from "../filePreview/walk";
+import { mergeP, mergeR, px, readPPr, readRPr, type PProps, type RProps } from "./props";
 import { headingOf } from "./styles";
 import { symbolText } from "./symbols";
 import { Cut, Damaged, type Scanner } from "../filePreview/xml";

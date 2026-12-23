@@ -5,27 +5,8 @@
 import type { PaletteColor } from "@codecast/shared/artifacts/sheets";
 import { snapColor } from "../sheets/paletteHex";
 import { DOC_PREVIEW_MAX_INDENT_PX, DOC_PREVIEW_MAX_LIST_LEVEL } from "./limits";
+import { eachChild, intAttr, isOn, Walk } from "../filePreview/walk";
 import type { Scanner } from "../filePreview/xml";
-
-/** What `eachChild`'s callback says about the child it was shown. */
-export const Walk = { Skip: 0, Into: 1, Done: 2 } as const;
-type WalkResult = (typeof Walk)[keyof typeof Walk] | void;
-
-/**
- * Calls `fn` with the name of each child of the element the scanner has just opened. `fn` answers `Walk.Into`
- * to read through a child as though its children were the parent's (a container with no meaning of its own),
- * `Walk.Done` when it read the child itself, and anything else to have the child stepped over, whatever it holds.
- */
-export function eachChild(sc: Scanner, fn: (name: string) => WalkResult): void {
-  if (sc.empty) return;
-  const target = sc.depth - 1;
-  while (sc.depth > target) {
-    if (!sc.next()) return;
-    if (sc.type !== 1) continue;
-    const walk = fn(sc.name);
-    if (walk !== Walk.Into && walk !== Walk.Done) sc.skip();
-  }
-}
 
 export type RProps = {
   b?: boolean;
@@ -58,7 +39,6 @@ export type PProps = {
   pageBreakBefore?: boolean;
 };
 
-export const isOn = (v: string | undefined) => !(v === "0" || v === "false" || v === "off" || v === "none");
 const HEX6 = /^[0-9a-fA-F]{6}$/;
 
 /** Word's highlight names, as the palette's. */
@@ -81,13 +61,6 @@ const HIGHLIGHT: Record<string, PaletteColor | null> = {
   white: null,
   black: null,
 };
-
-/** An integer attribute, clamped; `fallback` when it is not a number. */
-export function intAttr(v: string | undefined, min: number, max: number, fallback?: number): number | undefined {
-  if (v === undefined || v === "" || v.length > 12) return fallback;
-  const n = Number(v);
-  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.trunc(n))) : fallback;
-}
 
 /** Reads the `w:rPr` the scanner has just opened into `into`. Changes it records (`w:rPrChange`) are the old look and are never read. */
 export function readRPr(sc: Scanner, into: RProps): void {
