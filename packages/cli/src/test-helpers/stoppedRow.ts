@@ -1,5 +1,5 @@
 // A fake server's inbox row for a session the run asked to stop, as the real one shows it once its machine has answered
-// (convex lib/stopRecord.ts): the runner starts nothing in that session's place before it reads this.
+// (convex lib/seatKill.ts): the runner starts nothing in that session's place before it reads this.
 type Call = { route: string; body: any };
 
 export function rowAfterKill<T extends { id: string }>(calls: readonly Call[], row: T): T {

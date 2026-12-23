@@ -1,4 +1,4 @@
-// How a station's session was stopped, as the server keeps it (convex lib/stopRecord.ts), and the proof that it is gone.
+// How a station's session was stopped, as the server keeps it (convex lib/seatKill.ts), and the proof that it is gone.
 // A person who stops a driver has decided: nothing starts another in its place. One the run stopped itself can be
 // replaced, but only once its machine has said its process is gone: a kill expires after five minutes unrun, and a
 // second driver started on the kill alone works the same tree beside the first (ct-117025).
