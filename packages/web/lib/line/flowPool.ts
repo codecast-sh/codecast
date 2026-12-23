@@ -200,6 +200,7 @@ function buildPool(pushed: ReadonlyArray<PushedFlowRow>, repo: ReadonlyArray<Own
   const joins = pushed.filter((r) => !names.has(r.slug) && !retiredFlowLine(r.slug) && r.nodes.length && publishableFlowSource(r.source));
   const pushedFlows = joins.filter((r, i) => joins.findIndex((x) => x.slug === r.slug) === i).map((r) => ({ flow: pushedFlow(r), saysTakes: !!flowRunAttr(r.source, "takes") }));
   const all: AppFlow[] = [...local, ...pushedFlows.map((p) => p.flow)];
+  for (const f of all) if (f.base) f.base = baseSlugIn(all, f, f.base);
   // A flow that extends one only the pool holds (a team's own flow) and says nothing of what it takes takes what that
   // base takes; a library base already gave it its takes (flowRunAttr).
   for (const p of pushedFlows) {
@@ -207,6 +208,13 @@ function buildPool(pushed: ReadonlyArray<PushedFlowRow>, repo: ReadonlyArray<Own
     if (base) p.flow.takes = base.takes;
   }
   return all;
+}
+
+/** The slug, in this pool, of the flow `flow` extends when it names it `base`: its own repository's of that name, else the
+ *  shipped one, which may stand beside another repository's (workspaceRepoFlows), else whatever holds the name. */
+export function baseSlugIn(pool: Iterable<Pick<AppFlow, "slug" | "runs_as" | "repository" | "where">>, flow: Pick<AppFlow, "repository">, base: string): string {
+  const named = [...pool].filter((f) => (f.runs_as ?? f.slug) === base);
+  return (named.find((f) => !!flow.repository && f.repository === flow.repository) ?? named.find((f) => f.where === "shipped"))?.slug ?? base;
 }
 
 /** A repository's flow that replaces a library flow of its slug, named with the repository's short name ("Change ·

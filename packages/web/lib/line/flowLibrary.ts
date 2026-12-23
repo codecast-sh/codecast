@@ -5,7 +5,7 @@
 // `extends="<file>.cast"` in its graph (a file-pushed variant) or the row's
 // `variant_of` (a flow saved from a session). Pure: no store, no React.
 import { flowGraphAttr, segmentTopOf } from "@codecast/shared/contracts/flowPool";
-import { pushedFlow, type AppFlow, type PushedFlowRow } from "./flowPool";
+import { baseSlugIn, pushedFlow, type AppFlow, type PushedFlowRow } from "./flowPool";
 
 /** A workflows row as the library reads it: the pool's fields, and what a variant's changes are read from. */
 export type LibraryRow = PushedFlowRow & {
@@ -143,8 +143,9 @@ export function flowLibrary(pool: ReadonlyArray<AppFlow>, rows: ReadonlyArray<Li
     const row = rowOf.get(slug);
     // A repository's own flow says what it extends itself: a published row of its name is another copy.
     const own = !!flow.repository;
-    const base = own ? flow.base ?? null : row ? flowBaseOf(row) : null;
-    const baseRow = base ? rowOf.get(base) : undefined;
+    const names = own ? flow.base ?? null : row ? flowBaseOf(row) : null;
+    const base = names ? baseSlugIn(flows.values(), flow, names) : null;
+    const baseRow = names ? rowOf.get(names) : undefined;
     const inTree = !!base && flows.has(base) && base !== slug;
     entries.set(slug, { flow, base: inTree ? base : null, spine: slug === spineSlug, change: !own && inTree && row && baseRow ? variantChange(baseRow, row) : null, variants: [], live_id: flow.workflowId ?? (own && !flow.runs_as && row && drawsSame(row, flow) ? row._id : null) });
   }
