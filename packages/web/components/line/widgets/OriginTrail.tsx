@@ -103,7 +103,10 @@ export const OriginTrail = memo(function OriginTrail({ decision, task: taskProp,
     if (d) steps.push({ key: "decision", label: d.status === "pending" ? "Asks you" : "Answered", ref: d.short_id, tone: d.status === "pending" ? "ask" : undefined });
   }
   const stages = steps.filter((st) => st.panel);
-  const [sel, setSel] = useState<string | null>(folded ? null : stages[0]?.key ?? null);
+  // Open, it shows the first stage (the raw thing) until the reader picks one: the findings load after the first
+  // render, so a stage fixed at mount would land on the problem instead of the conversation that started it.
+  const [picked, setSel] = useState<string | null | undefined>(folded ? null : undefined);
+  const sel = picked === undefined ? stages[0]?.key ?? null : picked;
   const current = stages.find((st) => st.key === sel) ?? null;
   const ci = current ? stages.indexOf(current) : -1;
   const flip = (by: number) => {

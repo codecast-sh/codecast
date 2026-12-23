@@ -250,3 +250,51 @@ export function runStanding(run: { status?: string }, ctx: FlowContext): { words
     state: where?.state ?? (status === "failed" ? "failed" : status === "completed" ? "done" : "next"),
   };
 }
+
+/** Where a station sits in its run, for a person: the step number it is among the stations reached so far, its name,
+ *  and what follows it: every branch while it is still open (a gate's answers read as alternatives, not a sequence),
+ *  the one station the run went on to once it has moved past, nothing when the run ended there. */
+export type FlowPlace = { step: number; reached: number; label: string; state: StationState; next: string[] };
+
+type Edge = { from: string; to: string; label?: string };
+
+/** The stations a node leads to, passing through structural nodes (a conditional, a fan-out): each branch once. */
+export function nextStations(graph: { nodes?: Array<{ id: string; label?: string; type?: string }>; edges?: Edge[] } | null | undefined, nodeId: string): Array<{ id: string; name: string }> {
+  if (!graph?.edges?.length) return [];
+  const nodes = new Map((graph.nodes ?? []).map((n) => [n.id, n]));
+  const out: Array<{ id: string; name: string }> = [];
+  const seen = new Set<string>([nodeId]);
+  const walk = (from: string, depth: number) => {
+    for (const e of graph.edges!) {
+      if (e.from !== from || seen.has(e.to)) continue;
+      seen.add(e.to);
+      const n = nodes.get(e.to);
+      if (n && STRUCTURAL.has(n.type ?? "") && n.type !== "exit" && depth < 6) { walk(e.to, depth + 1); continue; }
+      const name = n?.type === "exit" ? `ends: ${stationName(e.to, n?.label)}` : stationName(e.to, n?.label);
+      if (!out.some((o) => o.name === name)) out.push({ id: e.to, name });
+    }
+  };
+  walk(nodeId, 0);
+  return out;
+}
+
+/** The station the run went to after leaving `s`: the first of its own branches to start since, else the first station
+ *  of any kind to (a branch can lead through a node that is not a station). Read by time, since a run that looped back
+ *  went to a station the graph lists earlier. */
+function wentTo(ctx: FlowContext, s: FlowStation, branchIds: string[]): string | undefined {
+  const left = s.completed_at ?? s.started_at;
+  if (left == null) return undefined;
+  const since = ctx.stations.filter((x) => x.id !== s.id && x.started_at != null && x.started_at >= left).sort((a, b) => a.started_at! - b.started_at!);
+  return (since.find((x) => branchIds.includes(x.id)) ?? since[0])?.label;
+}
+
+/** The viewer's station (ctx.focus) as a numbered step of the run. `open`: the card still waits on its answer, so
+ *  every branch is still possible; an answered one names only where the run went. */
+export function flowPlace(ctx: FlowContext, graph: Parameters<typeof nextStations>[0], open: boolean): FlowPlace | null {
+  const s = ctx.stations[ctx.focus];
+  if (!s) return null;
+  const branches = nextStations(graph, s.id);
+  const went = s.current ? undefined : wentTo(ctx, s, branches.map((b) => b.id));
+  const next = s.current ? (open ? (branches.length ? branches.map((b) => b.name) : ctx.ahead.slice(0, 1).map((x) => x.label)) : []) : went ? [went] : [];
+  return { step: ctx.focus + 1, reached: ctx.stations.length, label: s.label, state: s.state, next };
+}
