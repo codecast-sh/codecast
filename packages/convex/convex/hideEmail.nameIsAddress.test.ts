@@ -56,7 +56,7 @@ describe("a person whose name is her address when she turns the setting on", () 
 
 describe("a nameless person's direct send", () => {
   for (const hide of [true, false]) {
-    test(`is signed ${hide ? "by the neutral word when they hide their address" : "as before, by the part before the @, when they hide nothing"}`, async () => {
+    test(`is signed by the neutral word when they ${hide ? "hide their address" : "hide nothing"}`, async () => {
       const w = await hideWorld(hide);
       const now = Date.now();
       const stored = await w.t.run(async (ctx: any) => {
@@ -68,7 +68,8 @@ describe("a nameless person's direct send", () => {
       });
       expect(stored.length).toBeGreaterThan(0);
       for (const c of stored) {
-        if (hide) { expect(c).not.toMatch(MARKER); expect(c).toContain("Teammate"); } else expect(c).toContain("mia.cole");
+        expect(c).not.toMatch(MARKER);
+        expect(c).toContain("a teammate");
       }
     });
   }

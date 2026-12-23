@@ -82,7 +82,7 @@ for (const hide of [false, true]) {
     });
 
     test("a label stored on a row never holds the address of a person who hides it, and reads as before for one who does not", () => {
-      expect(personName({ email: MIA, ...(hide ? { hide_email: true } : {}) })).toBe(hide ? "Teammate" : MIA);
+      expect(personName({ email: MIA, ...(hide ? { hide_email: true } : {}) })).toBe("a teammate");
       expect(personName({ name: "Mia", email: MIA })).toBe("Mia");
       expect(personName({ github_username: "miagh", email: MIA })).toBe("miagh");
     });
