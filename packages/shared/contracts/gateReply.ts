@@ -41,19 +41,18 @@ type AnsweredRun = {
 
 /**
  * The answer a run still has to act on, or null. The server keeps a gate's answer on the run after the run goes on, and
- * a Revise that was made is spent: the change is on its way to a new card. So an answer stands while the run is at its
- * gate, a Ship or a Drop after it too, and a Revise while the run is at the step it leads to or waits on the session
- * that is making it. `picked`: the picked option's own words.
+ * clears it when the gate asks again. Only a Revise that was made is spent before that: the change is on its way to a
+ * new card. It stands while the run is at the gate, at the step it leads to, or waiting on the session that is making
+ * it. Every other answer stands wherever the run is, a person's own words above all: they may be a no that the station
+ * replying to them has not answered yet. `picked`: the picked option's own words.
  */
 export function standingGateAnswer(run: AnsweredRun, picked?: string | null): string | null {
   const answer = run.gate_response?.trim();
   if (!answer) return null;
-  const at = run.current_node_id;
-  if (at && run.gate_node_id === at) return answer;
   const edge = matchGateChoice(answer, (run.gate_choices ?? []).filter((c) => c.key));
-  const verdict = verdictOfOption(edge?.label ?? picked ?? undefined);
-  if (verdict === "drop" || verdict === "ship") return answer;
-  return verdict === "revise" && !!at && (edge?.target === at || run.waiting_on_session?.node_id === at) ? answer : null;
+  if (verdictOfOption(edge?.label ?? picked ?? undefined) !== "revise") return answer;
+  const at = run.current_node_id;
+  return !!at && [run.gate_node_id, edge?.target, run.waiting_on_session?.node_id].includes(at) ? answer : null;
 }
 
 // An edge out of a gate is an option (the-line.md L4): "[A] Approve :: what happens if chosen". The key is the

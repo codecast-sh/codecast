@@ -121,6 +121,16 @@ describe("a run at a station its flow no longer has", () => {
     }
   });
 
+  // Own words, and an option that names no edge, send the run back to the station that presents the card.
+  test("words that chose no option still stand while the presenting station answers them: nothing starts, and the builder hears them", async () => {
+    for (const [gate_response, gate_answer, heard] of [["(in their own words) do not ship this, the note is wrong", null, "do not ship this, the note is wrong"], ["Hold off", "Hold off", "Hold off"]] as const) {
+      const r = await settle({ row: { current_node_id: "land__card__present", gate_response, gate_answer } });
+      expect(r.started).toEqual([]);
+      expect(r.told[0].text).toContain(heard);
+      expect(r.comments[0]).toContain(heard);
+    }
+  });
+
   test("a trial's open card, which has no decision of its own, is waited for too", async () => {
     const r = await settle({ row: { status: "paused", gate_decision_id: null, gate_card: "tc-4", gate_response: null }, answer: null });
     expect([r.ended, r.started]).toEqual([[], []]);
