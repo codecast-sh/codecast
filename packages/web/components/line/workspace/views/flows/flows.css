@@ -116,6 +116,7 @@ a.flo-count:hover { border-color: var(--lw-ink-3); }
 .fll-row .flv-row-name { display: inline-flex; align-items: baseline; gap: 8px; }
 .fll-tag { font-size: var(--lw-fs-2xs); font-weight: 600; padding: 0 6px; border-radius: 999px; border: 1px solid var(--lw-rule); color: var(--lw-ink-3); }
 .fll-tag[data-tag="spine"] { color: var(--sol-green); border-color: color-mix(in srgb, var(--sol-green) 45%, transparent); }
+.flv-row:not(.fll-row) .fll-tag { margin-left: 8px; }
 .fll-tag[data-tag="repo"] { font-weight: 500; font-family: var(--font-mono, monospace); max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fll-tag[data-tag="default"] { color: var(--sol-blue); border-color: color-mix(in srgb, var(--sol-blue) 45%, transparent); }
 .fll-changes { grid-column: 1; display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
