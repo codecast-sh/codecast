@@ -36,6 +36,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileAsync, execFileSync } from "../proc.js";
+import { procReading } from "../processCwds.js";
 import { destroyMarkOf, removeUnderSweepLock, TRASH_PREFIX, WORKTREES_DIR } from "./trash.js";
 
 /** Where each remote's `refs/backup/*` is fetched to: `<BACKUP_REFS><remote>/<rest>`. */
@@ -195,14 +196,17 @@ function procProcesses(roots: readonly string[]): TreeProcess[] | null {
   return found;
 }
 
-/** Elsewhere: lsof's process id, short command name and file names (-Fpcn), never the arguments. */
+/**
+ * Elsewhere: lsof's process id, short command name and file names (-Fpcn), never the arguments. -nP: it lists sockets
+ * too, and without it looks up a host name for each connection (5 to 9 s on a Mac where -nP takes 0.1 s).
+ */
 async function lsofProcesses(roots: readonly string[]): Promise<TreeProcess[] | null> {
   let out: string;
   try {
-    out = String((await execFileAsync("lsof", ["-w", "-Fpcn"], { encoding: "utf-8", timeout: 60_000, maxBuffer: 256 * 1024 * 1024 })).stdout);
+    out = String((await execFileAsync("lsof", ["-nP", "-w", "-Fpcn"], { encoding: "utf-8", timeout: 60_000, maxBuffer: 256 * 1024 * 1024 })).stdout);
   } catch (err: any) {
-    // lsof exits 1 when some processes cannot be read, with the rest on stdout.
-    if (err?.killed || err?.code === "ENOENT") return null;
+    // lsof exits 1 when some processes cannot be read, with the rest on stdout. Killed, it printed only a part.
+    if (err?.killed || err?.signal || err?.code === "ENOENT") return null;
     out = String(err?.stdout ?? "");
   }
   if (!out.trim()) return null;
@@ -218,7 +222,7 @@ async function lsofProcesses(roots: readonly string[]): Promise<TreeProcess[] | 
 }
 
 export const readTreeProcesses: ReadProcesses = async (roots) =>
-  process.platform === "linux" && fs.existsSync("/proc/self/fd") ? procProcesses(roots) : lsofProcesses(roots);
+  procReading.available() && fs.existsSync("/proc/self/fd") ? procProcesses(roots) : lsofProcesses(roots);
 
 // ---------------------------------------------------------------------------
 // the judgment

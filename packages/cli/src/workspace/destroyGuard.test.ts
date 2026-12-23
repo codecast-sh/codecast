@@ -1,13 +1,14 @@
 // `cast ws destroy` refuses a tree that holds work only it has, and checks again just before the delayed delete
 // (destroyGuard.ts, ct-116878). On pl1327-b 74 idle Union trees held commits on no origin branch, and destroy would have
 // deleted each five minutes after it was asked. Real git throughout, with a bare repository as the remote.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
-import { DestroyRefused, readDestroyMark, reapDestroyed, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
+import { procReading } from "../processCwds.js";
+import { DestroyRefused, readDestroyMark, readTreeProcesses, reapDestroyed, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
 import { sweepLockPath, sweepTrashDetached } from "./trash.js";
 
 let base: string;
@@ -176,6 +177,28 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     const child = spawn("sleep", ["60"], { cwd: tree, stdio: "ignore" });
     children.push(child);
     expect(await refusal("busy")).toContain(`1 process with a working directory or an open file in it: pid ${child.pid} (sleep)`);
+  }, 60_000);
+
+  // The reading Macs use, run on any machine: there it outlasted the tests' waits looking up each connection's host name.
+  test("lsof is asked for no host or port names, and one cut off part way is no answer", async () => {
+    const tree = await make("mac");
+    const bin = path.join(base, "bin");
+    const args = path.join(base, "lsof-args");
+    const lsof = (ending: string) => fs.writeFileSync(path.join(bin, "lsof"), `#!/bin/sh\necho "$*" > '${args}'\nprintf 'p777\\ncvim\\nfcwd\\nn${tree}\\n'\n${ending}\n`, { mode: 0o755 });
+    fs.mkdirSync(bin);
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}:${PATH}`;
+    const linux = spyOn(procReading, "available").mockReturnValue(false);
+    try {
+      lsof("exit 1");
+      expect(await readTreeProcesses([tree])).toEqual([{ pid: 777, command: "vim" }]);
+      expect(fs.readFileSync(args, "utf-8").split(/\s/)).toContain("-nP");
+      lsof("kill -9 $$");
+      expect(await readTreeProcesses([tree])).toBeNull();
+    } finally {
+      linux.mockRestore();
+      process.env.PATH = PATH;
+    }
   }, 60_000);
 
   // `cast check` leaves a watcher and its tsc in the tree for up to 45 minutes after the last ask: codecast's own, no work.
