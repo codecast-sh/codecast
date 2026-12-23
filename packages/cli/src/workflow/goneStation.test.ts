@@ -123,8 +123,11 @@ describe("a run at a station its flow no longer has", () => {
 
   // Own words, and an option that names no edge, send the run back to the station that presents the card.
   test("words that chose no option still stand while the presenting station answers them: nothing starts, and the builder hears them", async () => {
-    for (const [gate_response, gate_answer, heard] of [["(in their own words) do not ship this, the note is wrong", null, "do not ship this, the note is wrong"], ["Hold off", "Hold off", "Hold off"]] as const) {
-      const r = await settle({ row: { current_node_id: "land__card__present", gate_response, gate_answer } });
+    for (const [gate_response, gate_answer, heard] of [["(in their own words) do not ship this, the note is wrong", null, "do not ship this, the note is wrong"], ["Hold off", "Hold off", "Hold off"],
+      // sd-7416's options carry no key, so its Revise takes no edge either.
+      ["Revise", "Revise", "Revise"], ["(in their own words) the wording on step 2 is wrong", "Revise", "the wording on step 2 is wrong"]] as const) {
+      const keyless = gate_answer === "Revise" ? { gate_choices: ["Revise", "Ship", "No"].map((label) => ({ key: "", label })) } : {};
+      const r = await settle({ row: { current_node_id: "land__card__present", gate_response, gate_answer, ...keyless } });
       expect(r.started).toEqual([]);
       expect(r.told[0].text).toContain(heard);
       expect(r.comments[0]).toContain(heard);

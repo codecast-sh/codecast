@@ -44,13 +44,14 @@ type AnsweredRun = {
  * clears it when the gate asks again. Only a Revise that was made is spent before that: the change is on its way to a
  * new card. It stands while the run is at the gate, at the step it leads to, or waiting on the session that is making
  * it. Every other answer stands wherever the run is, a person's own words above all: they may be a no that the station
- * replying to them has not answered yet. `picked`: the picked option's own words.
+ * replying to them has not answered yet. An option that names no edge, even one that reads "Revise", is such words: the
+ * run took them back to that station, and nobody has revised anything.
  */
-export function standingGateAnswer(run: AnsweredRun, picked?: string | null): string | null {
+export function standingGateAnswer(run: AnsweredRun): string | null {
   const answer = run.gate_response?.trim();
   if (!answer) return null;
   const edge = matchGateChoice(answer, (run.gate_choices ?? []).filter((c) => c.key));
-  if (verdictOfOption(edge?.label ?? picked ?? undefined) !== "revise") return answer;
+  if (verdictOfOption(edge?.label) !== "revise") return answer;
   const at = run.current_node_id;
   return !!at && [run.gate_node_id, edge?.target, run.waiting_on_session?.node_id].includes(at) ? answer : null;
 }
