@@ -119,7 +119,8 @@ describe("what one slide may keep", () => {
 
 describe("what a master multiplies", () => {
   test("a master shape is drawn once for every slide that shows it, and the draws are counted: the deck stops at a whole slide", async () => {
-    const master = masterOf(Array.from({ length: DECK_MAX_LAYER_SHAPES }, (_, i) => rect(i)).join(""));
+    // Each shape of the master has a little text, so a slide shows about 1,600 units of it (the master's text is capped at 1,000).
+    const master = masterOf(Array.from({ length: DECK_MAX_LAYER_SHAPES }, (_, i) => sp({ box: [i, i, 10, 10], id: 1000 + i, paras: para(run("x")) })).join(""));
     const d = await read(Array.from({ length: DECK_MAX_SLIDES }, () => title("x")), { master });
     const drawn = d.slides.reduce((n, s) => n + slideWeight(s, d.layers), 0);
     expect(d.slides.length).toBeLessThan(DECK_MAX_SLIDES);
@@ -128,7 +129,8 @@ describe("what a master multiplies", () => {
     // Every slide that is kept shows its master whole.
     expect(d.slides.every((s) => s.layers.length === 1)).toBe(true);
     expect(d.layers).toHaveLength(1);
-    expect(d.layers[0].length).toBeGreaterThan(DECK_MAX_LAYER_SHAPES - 5);
+    // The master's text is cut at its cap, and a shape left with nothing to draw is not kept.
+    expect(d.layers[0].length).toBeGreaterThan(150);
   });
 
   test("a master with more shapes than a layer may hold keeps the first of them", async () => {
