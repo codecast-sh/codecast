@@ -126,7 +126,8 @@ import {
   noTeamMessage,
   type Workspace,
 } from "./resolveWorkspace.js";
-import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js"; import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
+import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
+import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
@@ -4527,7 +4528,8 @@ accountsCmd
   .description("Delete a saved account profile from this machine (the account itself is untouched; re-adding it takes one /login)")
   .action(async (typed: string) => {
     try {
-      const pick = poolPick(listProfiles(), typed), meta = await deleteProfile(pick.name);
+      const pick = poolPick(listProfiles(), typed);
+      const meta = await deleteProfile(pick.name);
       console.log(`${c.green}✓${c.reset} removed ${c.cyan}${pick.shown}${c.reset}${poolShown({ ...meta, name: pick.name }).email ? ` (${poolShown({ ...meta, name: pick.name }).email})` : ""}`);
       console.log(`${c.dim}  log into that account again anytime to re-enroll it${c.reset}`);
     } catch (err) {
@@ -4613,7 +4615,9 @@ accountsCmd
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .option("--force", "with --continue: switch even onto an account with no room")
-  .action(async (typed: string, options: any) => { const pick = poolPick(listProfiles(), typed), name = pick.name;
+  .action(async (typed: string, options: any) => {
+    const pick = poolPick(listProfiles(), typed);
+    const name = pick.name;
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
@@ -7272,7 +7276,7 @@ program
   )
   .option("-w, --watch", "Stream changes live instead of a one-shot snapshot (state transitions, or messages with -M); silent until something changes, and never exits on its own")
   .option("--until [states]", "Wait until every named session (or every one under --label) is in one of these states, then exit 0 (default settled: anything but working). With -w the change stream runs and exits at that point, with no timeout")
-  .option("--timeout <duration>", "With --until (no -w): give up after this long and exit 2 (default 9m)")
+  .option("--timeout <duration>", "With --until (no -w): give up after this long and exit 2: 45 (seconds), 5m, 1h (default 9m)")
   .option("--state <state>", "Filter: needs-input | done | working | dormant | hibernated | idle | pinned | live | all (with -w: new/gone events fire as sessions enter/leave the filter)", stateOption)
   .option("-t, --team [name|id|personal]", "Show a team's sessions (default: the active team; personal = just yours)")
   .option("-g, --global", "All teams (implies --team)")
@@ -7539,12 +7543,12 @@ program
         console.error("Error: --until waits on named sessions: pass their ids, or --label <name>");
         process.exit(1);
       }
-      const { parseUntilStates, settleRows } = await import("./sessionsUntil.js");
+      const { parseUntilStates, settleRows, waitTimeout } = await import("./sessionsUntil.js");
       let wanted: Set<string>;
-      let timeoutMs = 9 * 60_000;
+      let timeout: { ms: number; words: string };
       try {
         wanted = parseUntilStates(options.until);
-        if (options.timeout) timeoutMs = parseSharedDuration(options.timeout);
+        timeout = waitTimeout(options.timeout);
       } catch (e) {
         console.error(`Error: ${(e as Error).message}`);
         process.exit(1);
@@ -7576,9 +7580,9 @@ program
       setTimeout(async () => {
         const last = await fetchSnapshot().catch(() => null);
         const pending = (last?.sessions ?? []).filter((r: any) => watched.has(r.id) && !settled.has(r.id));
-        console.error(`Still waiting after ${options.timeout ?? "9m"}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
+        console.error(`Still waiting after ${timeout.words}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
         process.exit(2);
-      }, timeoutMs);
+      }, timeout.ms);
       for (;;) {
         await new Promise((r) => setTimeout(r, 10_000));
         const next = await fetchSnapshot().catch(() => null);
@@ -22939,7 +22943,7 @@ workflow
   .option("--team <name|id>", "Team workspace (default: the active workspace; ignored with --task or --plan)")
   .option("--sessions", "With --json: each station's session too (its report and handoff); large")
   .option("--wait [status|station]", "With --task or --plan: block until its latest run moves (status or station changes), or reaches this status or station; prints the row, exits 0, or 1 if the run finished elsewhere")
-  .option("--timeout <duration>", "With --wait: give up after this long and exit 2 (default 9m)")
+  .option("--timeout <duration>", "With --wait: give up after this long and exit 2: 45 (seconds), 5m, 1h (default 9m)")
   .option("--json", "Machine-readable output: an array of run rows (_id, status, fail_reason, runner_device, task_short_id, current_node_id, gate_decision_short_id, node_statuses [{node_id, status, outcome, session_id, started_at, completed_at}], created_at, updated_at)")
   .action(async (options: any) => {
     const body: Record<string, any> = { limit: options.limit };
@@ -22961,20 +22965,21 @@ workflow
         console.error(`Error: ${options.task ?? options.plan} has no run${options.status ? ` with status ${options.status}` : ""}`);
         process.exit(1);
       }
-      let timeoutMs = 9 * 60_000;
-      try { if (options.timeout) timeoutMs = parseSharedDuration(options.timeout); } catch (e) { console.error(`Error: ${(e as Error).message}`); process.exit(1); }
+      const { waitTimeout } = await import("./sessionsUntil.js");
+      let timeout: { ms: number; words: string };
+      try { timeout = waitTimeout(options.timeout); } catch (e) { console.error(`Error: ${(e as Error).message}`); process.exit(1); }
       const { runWaitVerdict, runWaitPollMs } = await import("./workflow/runsWait.js");
       const { formatRunsTable } = await import("./taskShow.js");
       const start = runs[0];
-      const deadline = Date.now() + timeoutMs;
+      const deadline = Date.now() + timeout.ms;
       for (let row = start; ; ) {
         const verdict = runWaitVerdict(start, row, options.wait);
         if (verdict.done || Date.now() >= deadline) {
           if (options.json) printJson([row]); else console.log(formatRunsTable([row], Date.now(), { long: options.long }));
-          if (!verdict.done) console.error(`Still waiting after ${options.timeout ?? "9m"}`);
+          if (!verdict.done) console.error(`Still waiting after ${timeout.words}`);
           process.exit(verdict.done ? (verdict.met ? 0 : 1) : 2);
         }
-        await new Promise((r) => setTimeout(r, Math.min(runWaitPollMs(Date.now() - (deadline - timeoutMs)), Math.max(0, deadline - Date.now()))));
+        await new Promise((r) => setTimeout(r, Math.min(runWaitPollMs(Date.now() - (deadline - timeout.ms)), Math.max(0, deadline - Date.now()))));
         // Without the --status filter: the run must stay visible once it leaves that status.
         const { status: _status, ...pollBody } = body;
         const next = await fetchRuns({ getCliEndpoint, detectCurrentSessionId }, { ...pollBody, limit: 5 }).catch(() => null);

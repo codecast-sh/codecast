@@ -17,6 +17,7 @@ import { isLoopFresh, LOOP_OVERDUE_GRACE_MS } from "./loopState";
 import { openTasksVouchForWaiting } from "./openTasks";
 import { isHostedAgentType } from "./agentClients";
 import { isClosedRow, isFireAndForgetHidden, type FireAndForgetRow } from "./closedSession";
+import { machineWaitEnds, rowMachineWaitHeld, type MachineWaitRow } from "./machineWait";
 import {
   agentAnswersRow,
   childProducingAt,
@@ -74,6 +75,8 @@ export function rowLiveDeadlines(row: LiveFactsRow): Array<number | null> {
     u + DORMANT_CLAIM_TTL_MS,
     // A server-seen wake stamp outliving its trust (placeProjectableRow).
     u + PARKED_WAKE_TTL_MS,
+    // A pin outliving its hold over a machine that does not serve it (rowMachineWaitHeld).
+    machineWaitEnds(row),
   ];
 }
 
@@ -194,7 +197,7 @@ export function rowVerifiedWake(
 // (convex/workQueue.ts). Only the wake inputs read it.
 export type QueueRow = { start_queue_key?: number | null };
 
-export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued">;
+export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" | "prioritySleep" | "pinPredatesTurn" | "pinSpeaks" | "dormantClaimExpired" | "startQueued" | "machineWaitHeld">;
 
 // The wake and pin inputs of classifyWorkState, from the row. Every caller
 // (placeProjectableRow, cast sessions, the needs-input push) takes them from
@@ -205,7 +208,7 @@ export type WakeInputs = Pick<WorkStateInput, "verifiedWake" | "parkedWakeLive" 
 // with no verified wake, quiet past DORMANT_CLAIM_TTL_MS.
 export function rowWakeInputs(
   row: Parameters<typeof rowVerifiedWake>[0] & Pick<ProjectableInboxRow, "last_turn_at" | "thread_state_at" | "thread_state_status">
-    & Partial<Pick<ProjectableInboxRow, "last_turn_allows_park" | "last_message_preview" | "last_user_message" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">> & QueueRow,
+    & Partial<Pick<ProjectableInboxRow, "last_turn_allows_park" | "last_message_preview" | "last_user_message" | "last_turn_origin" | "settle_verdict" | "settle_verdict_at">> & QueueRow & MachineWaitRow,
   status: { trusted: string | null | undefined; raw: string | null | undefined },
   epoch: number,
   childProducing = false,
@@ -230,6 +233,7 @@ export function rowWakeInputs(
     dormantClaimExpired: claim && !verifiedWake && epoch - row.updated_at >= DORMANT_CLAIM_TTL_MS,
     // Waiting in the work queue: no process yet, and the queue's drain starts it.
     startQueued: row.start_queue_key != null,
+    machineWaitHeld: rowMachineWaitHeld(row, pinPredatesTurn, epoch),
   };
 }
 

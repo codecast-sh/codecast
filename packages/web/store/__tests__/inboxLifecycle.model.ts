@@ -200,8 +200,9 @@ function workSection(f: Facts, liveT: number, epochT: number, asking: boolean): 
   // Queued work a live daemon can deliver is work in flight.
   if (!unresponsive && st !== "stopped" && f.queued) return "working";
   // A process that exits after declaring done is the ordinary end of a run
-  // (isExitAfterDone); any other dead or unserved session needs a person.
-  if (st === "stopped") return f.pin === "done" && !f.queued && !unresponsive ? "done" : "needs_input";
+  // (isExitAfterDone), unless a person's message landed after the declaration;
+  // any other dead or unserved session needs a person.
+  if (st === "stopped") return f.pin === "done" && !f.lastRoleIsUser && !f.queued && !unresponsive ? "done" : "needs_input";
   if (unresponsive) return "needs_input";
 
   // isSessionIdle: a settled status past the anti-flicker grace measured from

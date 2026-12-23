@@ -18,7 +18,7 @@ Headless launches, explicit `CODECAST_CHROMIUM` overrides, other Chrome channels
 
 ## Verification
 
-The release workflow runs native installer tests and the compiled CLI browser test before publishing:
+GitHub's release build runs the native installer tests before it publishes. `check-cli-mac-launch.yml` runs the end-to-end test once a day against the released Apple silicon CLI, because GitHub's release build runs on an Intel Mac, too slow at vetting the copied Chrome, and the signing Mac skips both. To run them by hand on an Apple silicon Mac:
 
 ```bash
 cd packages/cli
