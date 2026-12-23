@@ -49,7 +49,7 @@ import { childErrorDetail, execSync, execFileSync, exec, execFileAsync as _execF
 import { isProcessRunning, readPidFile, releasePidFileIfOwned, tryAcquirePidFileLock } from "./pidFileLock.js";
 export { releasePidFileIfOwned, tryAcquirePidFileLock };
 import { countingSemaphore } from "./semaphore.js";
-import { setSlowSyncSink, timeSyncFs } from "./slowSync.js";
+import { setSlowSyncSink, timeSyncFs, stepTimes } from "./slowSync.js";
 import { raiseThreadToInteractiveQos } from "./threadQos.js";
 import { poolFile } from "./sim/pool.js";
 import { AccountLifecycleGate } from "./accountLifecycleGate.js";
@@ -449,6 +449,8 @@ import { AwakeIdleClock, captureProcessSnapshot, collectSessionResources, decode
 import { collectMachineResources, sampleMemory, processesStartedOutside, readHostPressure, readOnBattery, reportMachine } from "./systemResources.js";
 import { setBackgroundSessions, setGovernorBackground, holdForDelivery, isDeliveryHeld } from "./backgroundPriority.js";
 import { BOOT_LOAD_RATIO_CAUTIOUS, bootPacingAfter, planBootPacing, type BootPacingPlan, type BootPacingTier } from "./bootPacing.js";
+import { darwinExecStrings } from "./darwinProcess.js";
+import { createPsSnapshots, mayBeAgent, psOne, PS_AUX, PS_PARENTS, PS_PARENTS_ARGS } from "./psSnapshot.js";
 import { followsCredentialStore, orcaPaneKeyOf, terminalProgramOf, terminalProgramOnTty, tmuxEnvNamesSession, tmuxSessionEnvUpdates, withoutSessionIds } from "./processEnv.js";
 import { latestJsonlPermissionModeFromFile, resumeEffortFlagFromFile, resumeModelFlagFromFile } from "./resumeCommand.js";
 import { CLAUDE_ONBOARDING_HOLD_REASON, isClaudeOnboardingScreen, noteOnboardingRelaunch, ONBOARDING_PANE_ERROR, backgroundAgentPanelOnPane, CLAUDE_COMPOSER_SCROLLED_ABOVE, CLAUDE_COMPOSER_SCROLLED_BELOW, composerScrolledPastCaret, composerTextStart, extractTmuxLiveRegion, GLYPHLESS_PROMPT_CLIENTS, GROK_TRUST_PANE_CAPTURE_LINES, classifyGlyphlessClientPaneState, classifyLivePaneFor, classifyTmuxLiveState, claudeTurnRunningOnPane, glyphlessPromptPattern, CLAUDE_KEEP_BYPASS_OPTION, isClaudeAutoDefaultOffer, isClaudeBypassWarning, isClaudeIdleResumeDialog, isClaudeRewindDialog, isIdleResumeOptionRow, isAgentLoginScreen, isCodexTrustDialog, isCodexUpdateDialog, codexHoldsMessageForStartup, isCursorTrustDialog, isGrokTrustDialog, isResumeCwdPicker, livenessFromTmuxState, paneReconcileObservation, usesPaneStatusReconcile, type TmuxLiveState, agentAtLoginScreen } from "./tmuxPaneState.js";
@@ -11966,7 +11968,7 @@ async function resolveTeamLeadConversation(
     // One process snapshot → children map → BFS from the candidate panes' root
     // pids. Any descendant with a ~/.claude/sessions/<pid>.json entry is a live
     // agent whose registry names its current session id.
-    const psOut = (await psSnapshotLines(["-axo", "pid=,ppid="])).join("\n");
+    const psOut = (await psSnapshotLines(PS_PARENTS)).join("\n");
     const children = new Map<number, number[]>();
     for (const line of psOut.trim().split("\n")) {
       const [pidStr, ppidStr] = line.trim().split(/\s+/);
@@ -12093,8 +12095,9 @@ async function pidsWithFileOpen(filePath: string): Promise<number[]> {
 // Identify ancestors that write no pid registry (every client except claude) by
 // the transcript each one holds open — one lsof covers the whole chain, and the
 // first agent-owned path a process has open names its session.
-async function ancestorTranscriptSessionIds(pids: number[]): Promise<Map<number, string>> {
+async function ancestorTranscriptSessionIds(ancestors: number[]): Promise<Map<number, string>> {
   const byPid = new Map<number, string>();
+  const pids = ancestors.filter(mayBeAgent);
   if (pids.length === 0) return byPid;
   try {
     const { stdout } = await execAsync(`lsof -p ${pids.join(",")} -F pn 2>/dev/null`);
@@ -12163,6 +12166,8 @@ type SpawnerCandidate = { conversationId: string } | { sessionId: string } | { i
 // run (`nohup codex exec … &`): its parent process is init, so the ancestor
 // walk below ends at once, and codex has no session hook to declare a parent.
 async function inheritedConversationOfPid(pid: number): Promise<string | null> {
+  const exec = darwinExecStrings(pid);
+  if (exec) return inheritedConversationOfHeadless([...exec.args, ...exec.env].join(" "));
   try {
     const { stdout } = await _execFileAsync("ps", ["eww", "-o", "command=", "-p", String(pid)], { timeout: 5_000, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, env: SAFE_ENV });
     return inheritedConversationOfHeadless(String(stdout).trim());
@@ -12178,13 +12183,15 @@ async function walkSpawnerCandidates(
   agentType: AgentClientId,
   spawnRegistry: TmuxSpawnRegistry,
 ): Promise<SpawnerCandidate[]> {
-  let pids = await pidsWithFileOpen(filePath);
+  // Claude never holds its transcript open, so the lsof over every open file on
+  // the machine is only for the clients that do.
+  let pids = agentType === "claude" ? [] : await pidsWithFileOpen(filePath);
   if (pids.length === 0) {
     const proc = await findSessionProcess(sessionId, agentType).catch(() => null);
     pids = proc ? [proc.pid] : pidsRegisteredForSession(sessionId);
   }
   if (pids.length === 0) return [];
-  const psOut = (await psSnapshotLines(["-axo", "pid=,ppid="])).join("\n");
+  const psOut = (await psSnapshotLines(PS_PARENTS)).join("\n");
   const pidToPpid = parsePidPpidMap(psOut);
   const tmuxPanes = spawnRegistry.hasEntries()
     ? (await tmuxExec(["list-panes", "-a", "-F", "#{session_name} #{pane_pid} #{session_created}"]).catch(() => ({ stdout: "" }))).stdout
@@ -12625,6 +12632,9 @@ export async function processSessionFile(...args: Parameters<typeof processSessi
   return runTranscriptPass(args[1], path.resolve(args[0]), () => processSessionFilePass(...args));
 }
 
+// A new session is on screen only once its conversation exists. Past this, say which step held it.
+const SLOW_CREATE_MS = 5_000;
+
 async function processSessionFilePass(
   filePath: string,
   sessionId: string,
@@ -12643,6 +12653,7 @@ async function processSessionFilePass(
 ): Promise<void> {
   const isSubagent = filePath.split(path.sep).includes("subagents");
   const passStartedAt = Date.now();
+  const createSteps = stepTimes();
   const stats = await ingestStat(filePath, getPosition(filePath), "claude", sessionId);
   if (!stats) return;
   const lastPosition = stats.lastPosition;
@@ -12792,7 +12803,9 @@ async function processSessionFilePass(
         recordedCwd: metadata.cwd,
         home: process.env.HOME,
       });
+      createSteps.mark("read");
       const gitInfo = await transcriptGitInfo(actualProjectPath, sessionId);
+      createSteps.mark("git");
 
       const firstUserMessage = messages.find(msg => msg.role === "user");
       const title = firstUserMessage ? ingestMessageTitle(firstUserMessage) : undefined;
@@ -12840,6 +12853,7 @@ async function processSessionFilePass(
       if (!conversationId && !subagentTranscript && !parentConversationId) {
         matchedStartedConversation = (await matchStartedStub("claude", sessionId, actualProjectPath))?.conversationId ?? null;
       }
+      createSteps.mark("match");
 
       // Re-check after async gap: discoverAndLinkSession may have linked during findSessionProcess/findTmuxPaneForTty
       if (!conversationId && conversationCache[sessionId]) {
@@ -12931,8 +12945,11 @@ async function processSessionFilePass(
           agentName: teamInfo?.agentName,
         };
         const finishCreate = captureTranscriptMapping(sessionId,conversationCache);
+        createSteps.mark("spawner");
         conversationId = await syncService.createConversation(createParams);
         conversationId = finishCreate(conversationId);
+        createSteps.mark("server");
+        if (Date.now() - passStartedAt > SLOW_CREATE_MS) log(`[SLOW-CREATE] session ${sessionId.slice(0, 8)} took ${createSteps.summary()}`);
         if (createParams.agentTaskId) forgetTriggerRun(sessionId);
         if (isSubagent) subagentFinish.noteCreated(filePath);
         conversationCache[sessionId] = conversationId;
@@ -15187,45 +15204,10 @@ function tryRegisterSessionProcess(sessionId: string, agentType: AgentClientId):
   } catch {}
 }
 
-// One `ps aux` for the whole daemon, refreshed at most every few seconds.
-// findSessionProcessImpl used to grep the process table per session; a fleet
-// sweep on a cache-cold daemon fired dozens of concurrent `ps aux | grep`
-// pipelines, each 8s and ~20% CPU on a loaded box (load avg 389 on
-// 2026-08-21) — a feedback loop where the probe itself was the load. Snapshot
-// once, share across callers, filter in JS. `codecast` lines are dropped as the
-// old `grep -v codecast` did (the daemon's own processes).
-const PS_SNAPSHOT_TTL_MS = 3_000;
-// One shared snapshot per `ps` argument list ("aux", "-axo pid=,ppid="), with
-// in-flight dedup. execFile, not exec: through `/bin/sh -c` a timeout kills the
-// shell and orphans `ps` to launchd still burning CPU (9 such orphans seen
-// 2026-08-21); execFile's timeout kills ps itself. The duration is logged when
-// slow so saturation is visible — on a 2000-process box one ps took 20s+.
-const psSnapshots = new Map<string, { ts: number; lines: string[] }>();
-const psSnapshotInflight = new Map<string, Promise<string[]>>();
-async function psSnapshotLines(args: string[]): Promise<string[]> {
-  const key = args.join(" ");
-  const cached = psSnapshots.get(key);
-  if (cached && Date.now() - cached.ts < PS_SNAPSHOT_TTL_MS) return cached.lines;
-  const inflight = psSnapshotInflight.get(key);
-  if (inflight) return inflight;
-  const startedAt = Date.now();
-  const run = (async () => {
-    try {
-      const { stdout } = await _execFileAsync("ps", args, { timeout: 30_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024, env: SAFE_ENV });
-      const lines = String(stdout).split("\n").filter((l) => l.trim() && !l.includes("codecast"));
-      psSnapshots.set(key, { ts: Date.now(), lines });
-      const took = Date.now() - startedAt;
-      if (took > 2_000) log(`[PS-SNAPSHOT] ps ${key} took ${took}ms (${lines.length} lines)`);
-      return lines;
-    } finally {
-      psSnapshotInflight.delete(key);
-    }
-  })();
-  psSnapshotInflight.set(key, run);
-  return run;
-}
+const psSnapshotLines = createPsSnapshots({ env: SAFE_ENV, log: (line) => log(line) }); // one table for the whole daemon
+const psOneFallback = (cmd: string) => execAsync(cmd, { timeout: 3000, killSignal: "SIGKILL" });
 async function psAuxLines(): Promise<string[]> {
-  return psSnapshotLines(["aux"]);
+  return psSnapshotLines(PS_AUX);
 }
 
 // tmux verbs the daemon runs to completion through tmuxExec. A client running one
@@ -15272,7 +15254,7 @@ export function orphanedTmuxClientPids(psLines: string[], orphanParentPid = 1): 
 }
 
 async function reapOrphanedTmuxClients(): Promise<void> {
-  const orphans = orphanedTmuxClientPids(await psSnapshotLines(["-axo", "pid=,ppid=,args="]));
+  const orphans = orphanedTmuxClientPids(await psSnapshotLines(PS_PARENTS_ARGS));
   const killed: string[] = [];
   for (const { pid, args } of orphans) {
     try {
@@ -15485,7 +15467,8 @@ async function hookClaimsForPid(pid: number, opts?: { fresh: true; registryDir?:
 
 /** The impure inputs of describeProcessIdentity, swappable by its test. */
 export type ProcessIdentityDeps = {
-  exec: (cmd: string) => Promise<{ stdout: string }>;
+  /** `ps -o etime=,command=` for a pid. */
+  read: (pid: number) => Promise<{ stdout: string }>;
   claims: (pid: number) => Promise<ProcessSessionClaim[]>;
   now: () => number;
 };
@@ -15494,7 +15477,7 @@ export type ProcessIdentityDeps = {
 export async function describeProcessIdentity(
   pid: number,
   deps: ProcessIdentityDeps = {
-    exec: (cmd) => execAsync(cmd, { timeout: 3000, killSignal: "SIGKILL" }),
+    read: (p) => psOne("etime=,command=", p, psOneFallback),
     claims: (p) => hookClaimsForPid(p),
     now: Date.now,
   },
@@ -15506,7 +15489,7 @@ export async function describeProcessIdentity(
   // shift it.
   let processStartSec: number | null = null;
   try {
-    const { stdout } = await deps.exec(`ps -o etime=,command= -p ${pid} 2>/dev/null`);
+    const { stdout } = await deps.read(pid);
     const sampledAtMs = deps.now();
     const line = stdout.trim();
     const sp = line.indexOf(" ");
@@ -15535,7 +15518,7 @@ async function processDeclaredSession(pid: number): Promise<string | null> {
 /** The controlling tty of a pid as "/dev/ttysNNN", or "" when it has none. */
 async function ttyOfPid(pid: number): Promise<string> {
   try {
-    const { stdout } = await execAsync(`ps -o tty= -p ${pid} 2>/dev/null`, { timeout: 3000, killSignal: "SIGKILL" });
+    const { stdout } = await psOne("tty=", pid, psOneFallback);
     const tty = stdout.trim();
     return !tty || tty === "?" || tty === "??" ? "" : normalizeTty(tty);
   } catch {
@@ -15611,7 +15594,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
           // The daemon's own guess for a subagent, which could only have named
           // its parent's pid (isSubagentTranscriptPath). Not this session's process.
           try { fs.unlinkSync(registryFile); } catch {}
-        } else if ((await execAsync(`ps -o comm= -p ${pid} 2>/dev/null`)).stdout.trim()) {
+        } else if ((await psOne("comm=", pid, psOneFallback)).stdout.trim()) {
           // Alive and a claude-like process.
           const foreign = agentType !== "codex" && await foreignProcessVerdict(sessionId, pid, "registry", typeof reg.ts === "number" ? reg.ts : undefined);
           if (agentType === "codex") {
@@ -15680,7 +15663,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
         let newest: { pid: number; tty: string; startedAt: number } | null = null;
         for (const c of geminiCandidates) {
           try {
-            const { stdout: startOut } = await execAsync(`ps -o lstart= -p ${c.pid}`);
+            const { stdout: startOut } = await psOne("lstart=", c.pid, psOneFallback);
             const startedAt = new Date(startOut.trim()).getTime();
             if (!isNaN(startedAt) && (!newest || startedAt > newest.startedAt)) {
               newest = { pid: c.pid, tty: c.tty, startedAt };
@@ -15847,7 +15830,7 @@ async function findSessionProcessImpl(sessionId: string, agentType: AgentClientI
 
               for (const c of unclaimed) {
                 try {
-                  const { stdout: etimeOut } = await execAsync(`ps -o lstart= -p ${c.pid}`);
+                  const { stdout: etimeOut } = await psOne("lstart=", c.pid, psOneFallback);
                   const processStart = new Date(etimeOut.trim()).getTime();
                   const delta = Math.abs(processStart - jsonlBirthMs);
                   if (delta < bestDelta) {
@@ -17320,7 +17303,7 @@ async function paneRouteVerdict(target: string, pid: number): Promise<LivenessVe
     let cur = pid;
     for (let hop = 0; hop < 12 && cur > 1; hop++) {
       if (panePids.has(cur)) return "live";
-      const { stdout: out } = await execAsync(`ps -o ppid= -p ${cur} 2>/dev/null`, { timeout: 3000, killSignal: "SIGKILL" });
+      const { stdout: out } = await psOne("ppid=", cur, psOneFallback);
       const parent = parseInt(out.trim(), 10);
       if (!Number.isInteger(parent) || parent === cur) return "unverifiable";
       cur = parent;
@@ -28976,7 +28959,7 @@ async function agentInTree(rootPid: number, maxDepth = 4): Promise<number | "abs
 // budget runs out, and that says nothing about what runs there.
 async function agentProcessVerdict(pid: number): Promise<boolean | null> {
   try {
-    const { stdout } = await execAsync(`ps -o comm= -p ${pid} 2>/dev/null`, { timeout: 3000, killSignal: "SIGKILL" });
+    const { stdout } = await psOne("comm=", pid, psOneFallback);
     return isRecognizedAgentComm(stdout.trim());
   } catch {
     return isProcessRunning(pid) ? null : false;
