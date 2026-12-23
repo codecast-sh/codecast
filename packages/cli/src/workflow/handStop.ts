@@ -25,29 +25,35 @@ const KILL_AGAIN_MS = 5 * 60_000;
 /** "gone", or why that cannot be said, and who had stopped it by then when somebody besides the run did. */
 export type StopProof = { proof: "gone" | "away" | "unproven"; by: string | null };
 
+/** Whether the server that sent this row keeps who stopped a session: one older than the record sends no such field, and
+ *  refuses a kill that names its run. */
+export const keepsStops = (row: any): boolean => !!row && "stopped" in row;
+
 /**
  * Stops a run's session and waits until its machine says it is gone, asking again as each kill expires. A failed read
- * and a row the read does not list show nothing. A server that keeps no record can never say: its stop is taken at its
- * word. "away" is a machine offline at every read, which says nothing about what still runs there, so it counts as gone
- * only when somebody stopped the session themselves: that is how a person says a machine is never coming back. One that
- * does come back runs the stop first thing (daemonCommandUtils.ts reissueMissedKills). `onWait` runs at every read and
- * may throw to end the wait.
+ * and a row the read does not list show nothing. "away" is a machine offline at every read, which says nothing about
+ * what still runs there, so it counts as gone only when somebody stopped the session themselves: that is how a person
+ * says a machine is never coming back. One that does come back runs the stop first thing (daemonCommandUtils.ts
+ * reissueMissedKills). A server that keeps no record can never say more than that it took the kill and the session is
+ * not live, so that has to do. `kill` hears whether the server keeps the record; `onWait` runs at every read and may
+ * throw to end the wait.
  */
-export async function stopAndProve(readRow: () => Promise<any>, kill: () => Promise<unknown>, opts: { graceMs: number; pollIntervalMs?: number; onWait?: () => Promise<void> }): Promise<StopProof> {
+export async function stopAndProve(readRow: () => Promise<any>, kill: (kept: boolean) => Promise<unknown>, opts: { graceMs: number; pollIntervalMs?: number; onWait?: () => Promise<void> }): Promise<StopProof> {
   let askedAt: number | null = null;
   const until = Date.now() + opts.graceMs;
   let away: boolean | null = null;
   let by: string | null = null;
   do {
-    // One that did not go through is asked again at the next read.
-    if ((askedAt === null || performance.now() - askedAt >= KILL_AGAIN_MS) && await kill()) askedAt = performance.now();
     const row = await readRow();
-    if (row) {
-      const stop = stopOf(row);
-      by = stop && stoppedBySomebody(row);
-      if (stop ? stop.gone_at && !row.is_live : row.is_killed) return { proof: "gone", by };
+    const stop = stopOf(row);
+    if (row) by = stop && stoppedBySomebody(row);
+    // Only a read made after the kill was taken can show what came of it.
+    if (row && askedAt !== null) {
+      if (stop ? stop.gone_at && !row.is_live : row.is_killed || (!keepsStops(row) && !row.is_live)) return { proof: "gone", by };
       away = away !== false && !!stop?.machine_away;
     }
+    // One that did not go through is asked again at the next read.
+    if (row !== null && (askedAt === null || performance.now() - askedAt >= KILL_AGAIN_MS) && await kill(keepsStops(row))) askedAt = performance.now();
     await opts.onWait?.();
     await new Promise((r) => setTimeout(r, opts.pollIntervalMs ?? 10_000));
   } while (Date.now() < until);
