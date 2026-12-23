@@ -35,6 +35,7 @@ import { callsOffReason, recRoutingTeam } from "./callRooms";
 import { beginCallRecord, claimRollingSummary, endTranscript, writeSegments } from "./transcripts";
 import { verifyApiToken } from "./apiTokens";
 import { insertRoomRow, relayLineToFeeds } from "./callChat";
+import { callNames } from "./lib/callSpeakers";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { isTeamMember } from "./privacy";
 import { callRecordingKey, callRecordingsBucketFromEnv, r2CopyFromUrl } from "./lib/r2";
@@ -752,18 +753,19 @@ export const applyChatLine = internalMutation({
     if (recent.some((r: any) => r.agent_conversation_id && meetingChatText(r.text, bot.platform) === text)) {
       return { written: false };
     }
-    const speaker = await speakerOf(ctx, bot, args.bot_id, args.participant);
-    const teammate = !speaker.speaker_id.startsWith("recall:");
+    const heard = await speakerOf(ctx, bot, args.bot_id, args.participant);
+    const label = (await callNames(ctx, t, [heard])).written(heard);
+    const teammate = !heard.speaker_id.startsWith("recall:");
     await insertRoomRow(ctx, {
       room_key: t.room_key,
       team_id: t.team_id,
-      user_id: teammate ? (speaker.speaker_id as Id<"users">) : bot.user_id,
+      user_id: teammate ? (heard.speaker_id as Id<"users">) : bot.user_id,
       text,
       transcript_id: t._id,
-      ...(teammate ? {} : { author_name: speaker.speaker_name }),
+      ...(teammate ? {} : { author_name: label }),
     });
     await ctx.db.patch(t._id, { last_beat: now });
-    await relayLineToFeeds(ctx, t._id, speaker.speaker_name, text);
+    await relayLineToFeeds(ctx, t._id, label, text);
     return { written: true };
   },
 });

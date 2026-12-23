@@ -9,7 +9,7 @@ import { canAccessConversation, canAccessDoc, canAccessTask } from "./lib/access
 import { agentIdentity } from "./callChat";
 import { mayPublishCall } from "./lib/callRecordingRuns";
 import { callGuestsOnRecord } from "./lib/callGuestAdmission";
-import { segmentNames, speakerRoster, speakersForClient, storedParticipants } from "./lib/callSpeakers";
+import { callNames } from "./lib/callSpeakers";
 import type { Route } from "./transcripts";
 import { notFound } from "./lib/auth";
 import { isOwnerOnlyRoom } from "./callRoomOwnership";
@@ -27,8 +27,8 @@ export function routeView(t: Doc<"transcripts">, r: Route) {
   };
 }
 
-/** `participants`: the call's roster as it is read (storedParticipants). */
-export function shapeCallRow(t: Doc<"transcripts">, participants: Doc<"transcripts">["participants"]) {
+/** `participants`: the call's roster as it is read (callNames). */
+export function shapeCallRow(t: Doc<"transcripts">, participants: { id: string; name: string }[]) {
   return {
     _id: t._id,
     short_id: t.short_id ?? null,
@@ -185,7 +185,7 @@ async function walkCalls(ctx: any, userId: Id<"users">, limit: number, personal:
     if (out.length >= limit) break;
     if (seen.has(String(t._id))) continue;
     seen.add(String(t._id));
-    out.push(shapeCallRow(t, await storedParticipants(ctx, t.participants)));
+    out.push(shapeCallRow(t, (await callNames(ctx, t, [])).people()));
   }
   return { calls: out, complete };
 }
@@ -223,9 +223,9 @@ export async function getCallCore(
     .query("transcript_segments")
     .withIndex("by_transcript_seq", (q: any) => q.eq("transcript_id", t._id))
     .collect();
-  const segName = await segmentNames(ctx, segs);
+  const names = await callNames(ctx, t, segs);
   return {
-    ...shapeCallRow(t, await storedParticipants(ctx, t.participants)),
+    ...shapeCallRow(t, names.people()),
     // The full notes under the summary (lib/callNotes). The detail only: the
     // list rows stay thin.
     notes: t.notes ?? null,
@@ -254,15 +254,15 @@ export async function getCallCore(
     // segments below carry their written speaker_name; a client names a line
     // through resolveLineSpeaker(segment, speakers, roster), so an assignment
     // made on this device paints every line before the server answers.
-    speakers: speakersForClient(t),
+    speakers: names.voices(),
     // The names of every teammate those speakers name, so a client names
     // them whatever workspace it is in (callSpeakerRoster lays these over
     // its own team members).
-    speaker_names: await speakerRoster(ctx, t.speakers),
+    speaker_names: names.roster,
     segments: segs.map((s: Doc<"transcript_segments">) => ({
       seq: s.seq,
       speaker_id: s.speaker_id,
-      speaker_name: segName(s),
+      speaker_name: names.written(s),
       text: s.text,
       t0: s.t0,
       t1: s.t1,

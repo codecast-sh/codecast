@@ -1,0 +1,230 @@
+// #602 round 8. A call's names leave the server by one door (lib/callSpeakers). Every query that prints one is run with the
+// person's address shown, hidden, and turned hidden after the call was made, over the ways a name can hold an address.
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { api, internal } from "./_generated/api";
+import { hashToken } from "./apiTokens";
+import { hideWorld, MIA } from "./hideEmail.testkit";
+import { readSaid } from "./orgSaid";
+
+setDefaultTimeout(60_000);
+const ALT = "mia.alt@example.dev";
+const OLA = "ola.alt@example.dev";
+const NOW = Date.now();
+const SHARE = "share-callnames";
+
+// What a client, a bot or an older recorder may have written as a name, and what it reads as once its person hides.
+const NAMES: Array<[string, string, boolean]> = [
+  ["bracket", `<${MIA}>`, true],
+  ["capital letters and a full stop", `${MIA.toUpperCase()}.`, true],
+  ["other text around it", `Mia from sales ${MIA}`, true],
+  ["several addresses", `bob@example.dev, ${MIA}`, true],
+  ["an alternate address", `Mia (${ALT})`, true],
+  ["a name", "Mia", false],
+  ["an address of someone who hides nothing", "other.person@example.dev", false],
+  ["an address that ends in hers", `x${MIA}`, true],
+];
+
+async function seed(hide: boolean, over: { speakers?: boolean } = {}) {
+  const w: any = await hideWorld(hide);
+  await w.t.run(async (c: any) => {
+    await c.db.patch(w.mia, { alternate_emails: [ALT] });
+    await c.db.patch(w.team, { features: { calls: true, org: true, transcripts: true, line: true } });
+  });
+  const token = "tok-callnames";
+  await w.t.run(async (c: any) => c.db.insert("api_tokens", { user_id: w.max, token_hash: await hashToken(token), name: "cli", created_at: 1, last_used_at: 1 } as any));
+  const speakers = over.speakers ? [{ key: "spk:0", user_id: w.mia, name: ALT, source: "person" }] : undefined;
+  const id = await w.t.run(async (c: any) => {
+    const t = await c.db.insert("transcripts", {
+      room_key: "rec:abcdefgh-7001", team_id: w.team, started_by: w.mia, status: "ended", started_at: NOW, ended_at: NOW + 9_000, routes: [], last_seq: NAMES.length + 2, rec_shared: true,
+      short_id: "cl-77", share_token: SHARE, summary_status: "done", summary: "done",
+      participants: [{ id: String(w.mia), name: `Mia (${MIA})` }, ...NAMES.map(([, name], i) => ({ id: `dev-${i}`, name }))],
+      ...(speakers ? { speakers } : {}),
+    } as any);
+    let seq = 0;
+    for (const [i, [, name]] of NAMES.entries()) await c.db.insert("transcript_segments", { transcript_id: t, seq: ++seq, speaker_id: `dev-${i}`, speaker_name: name, text: `needle ${i}`, t0: seq, t1: seq + 1 });
+    await c.db.insert("transcript_segments", { transcript_id: t, seq: ++seq, speaker_id: "mic", speaker_name: MIA, text: "needle mic", t0: seq, t1: seq + 1 });
+    if (speakers) await c.db.insert("transcript_segments", { transcript_id: t, seq: ++seq, speaker_id: "spk:0", speaker_name: "Speaker 1", text: "needle voice", t0: seq, t1: seq + 1 });
+    return t;
+  });
+  return { w, id, token, last: NAMES.length + 1 + (speakers ? 1 : 0) };
+}
+
+/** Every name each reader of a call is given, by the way it reads. */
+async function reads(s: Awaited<ReturnType<typeof seed>>) {
+  const { w, id, token } = s;
+  const viewer = w.as(w.max);
+  const web: any = await viewer.query(api.transcripts.webGetCall, { transcript_id: id });
+  const summary: any = await w.t.query(internal.transcripts.getForSummary, { transcript_id: id });
+  const shared: any = await w.t.query(api.publicShare.getSharedCall, { share_token: SHARE });
+  const excerpt: any = await viewer.query(api.transcripts.webGetCallRef, { ref: "cl-77", from_seq: 1, to_seq: s.last });
+  const cli: any = await w.t.query(api.transcripts.cliGetCall, { api_token: token, transcript_id: "cl-77" });
+  const found: any[] = await viewer.query(api.transcripts.webSearchCalls, { q: "needle" });
+  const said: any = await w.t.run((c: any) => readSaid(c, w.max, w.team, NOW + 60_000, [], []));
+  const names = (rows: any[], key = "speaker_name") => rows.map((r) => r[key]);
+  return {
+    web: { lines: names(web.segments), roster: names(web.participants, "name"), voices: names(web.speakers, "name"), speaker_names: Object.values(web.speaker_names) },
+    summary: { lines: names(summary.lines, "speaker"), roster: names(summary.participants, "name") },
+    shared: { lines: names(shared.segments), roster: names(shared.participants, "name") },
+    excerpt: { lines: names(excerpt.turns.segments), roster: names(excerpt.participants, "name") },
+    cli: { lines: names(cli.segments), roster: names(cli.participants, "name") },
+    found: found.flatMap((f) => names(f.lines)),
+    said: { roster: said.calls.flatMap((c: any) => c.participants) },
+  };
+}
+
+const WORDS = (hide: boolean) => [
+  ...NAMES.map(([, name, hiddenOnes]) => (hide && hiddenOnes ? "Teammate" : name)),
+  hide ? "Teammate" : MIA,
+];
+
+describe("the names on a call, through every query that prints one", () => {
+  for (const hide of [false, true]) {
+    test(`every reader is given ${hide ? "the neutral word for an address she hides" : "the name as it was written, hiding nothing"}`, async () => {
+      const r = await reads(await seed(hide));
+      const lines = WORDS(hide);
+      expect(r.web.lines).toEqual(lines);
+      expect(r.summary.lines).toEqual(lines);
+      expect(r.shared.lines).toEqual(lines);
+      expect(r.excerpt.lines).toEqual(lines);
+      expect(r.cli.lines).toEqual(lines);
+      expect(r.found).toEqual(lines.slice(0, 3));
+      const roster = [hide ? "Teammate" : `Mia (${MIA})`, ...NAMES.map(([, name, h]) => (hide && h ? "Teammate" : name))];
+      for (const read of [r.web.roster, r.summary.roster, r.shared.roster, r.excerpt.roster, r.cli.roster, r.said.roster]) expect(read).toEqual(roster);
+    });
+  }
+
+  test("a voice assigned to her reads as the neutral word, in the lines, the voices, the roster and the summary", async () => {
+    for (const hide of [false, true]) {
+      const r = await reads(await seed(hide, { speakers: true }));
+      const voice = hide ? "Teammate" : ALT;
+      expect(r.web.lines.at(-1)).toBe("Speaker 1");
+      expect(r.web.voices).toEqual([voice]);
+      expect(r.summary.lines.at(-1)).toBe(voice);
+      expect(r.shared.lines.at(-1)).toBe(voice);
+      expect(r.cli.lines.at(-1)).toBe(voice);
+    }
+  });
+
+  test("hiding turned on after the call was made reads the same as a call made while hiding", async () => {
+    const before = await seed(false);
+    await before.w.t.run((c: any) => c.db.patch(before.w.mia, { hide_email: true }));
+    expect(await reads(before)).toEqual(await reads(await seed(true)));
+  });
+
+  test("no query gives out her address, or the part before it, in any of its answers", async () => {
+    const r = await reads(await seed(true, { speakers: true }));
+    expect(JSON.stringify(r)).not.toMatch(/mia\.cole|mia\.alt/i);
+  });
+});
+
+describe("a voice assigned to a person who is nowhere else on the call", () => {
+  // Ola hides, is on another team, and is assigned a voice only by the entry's id and an alternate address. Only the
+  // voices' half of the list of who hides finds her.
+  const run = async (hide: boolean) => {
+    const w: any = await hideWorld(false);
+    const ola = await w.t.run((c: any) => c.db.insert("users", { email: "ola@example.dev", alternate_emails: [OLA], ...(hide ? { hide_email: true } : {}) } as any));
+    await w.t.run((c: any) => c.db.patch(w.team, { features: { calls: true, org: true, transcripts: true, line: true } }));
+    const id = await w.t.run(async (c: any) => {
+      const t = await c.db.insert("transcripts", {
+        room_key: "rec:abcdefgh-7002", team_id: w.team, started_by: w.max, status: "ended", started_at: NOW, ended_at: NOW + 5_000, routes: [], last_seq: 1, rec_shared: true,
+        short_id: "cl-78", participants: [], speakers: [{ key: "spk:0", user_id: ola, name: OLA, source: "person" }],
+      } as any);
+      await c.db.insert("transcript_segments", { transcript_id: t, seq: 1, speaker_id: "spk:0", speaker_name: "Speaker 1", text: "hello", t0: 0, t1: 1 });
+      return t;
+    });
+    const web: any = await w.as(w.max).query(api.transcripts.webGetCall, { transcript_id: id });
+    const summary: any = await w.t.query(internal.transcripts.getForSummary, { transcript_id: id });
+    return [summary.lines[0].speaker, web.speakers[0].name];
+  };
+  test("reads as the neutral word while she hides, and as written otherwise", async () => {
+    expect(await run(true)).toEqual(["Teammate", "Teammate"]);
+    expect(await run(false)).toEqual([OLA, OLA]);
+  });
+});
+
+describe("the names a call stores", () => {
+  const write = async (hide: boolean, who: "mia" | "max", name: string, speaker_id?: string) => {
+    const w: any = await hideWorld(hide);
+    await w.t.run((c: any) => c.db.patch(w.team, { features: { calls: true, org: true, transcripts: true, line: true } }));
+    await w.t.run((c: any) => c.db.patch(w.mia, { alternate_emails: [ALT] }));
+    const id = await w.t.run((c: any) => c.db.insert("transcripts", { room_key: "rec:abcdefgh-7003", team_id: w.team, started_by: w[who], status: "live", started_at: NOW, routes: [], last_seq: 0, participants: [] } as any));
+    await w.as(w[who]).mutation(api.transcripts.appendSegments, { transcript_id: id, segments: [{ speaker_id: speaker_id ?? String(w[who]), speaker_name: name, text: "hello", t0: 0, t1: 5 }] });
+    return (await w.t.run(async (c: any) => (await c.db.query("transcript_segments").collect()).map((s: any) => s.speaker_name))) as string[];
+  };
+  test("a person who hides nothing is stored under the name they sent, as it was before the setting", async () => {
+    expect(await write(false, "max", "x")).toEqual(["x"]);
+    expect(await write(false, "mia", MIA)).toEqual([MIA]);
+  });
+  test("a person who hides is stored under their own name, whatever they sent", async () => {
+    expect(await write(true, "mia", "x")).toEqual(["Teammate"]);
+    expect(await write(true, "mia", MIA)).toEqual(["Teammate"]);
+  });
+  test("an address she hides is not stored under a device's key either, while another name is stored as sent", async () => {
+    expect(await write(true, "max", `Mia <${MIA}>`, "mic")).toEqual(["Teammate"]);
+    expect(await write(true, "max", ALT, "mic")).toEqual(["Teammate"]);
+    expect(await write(true, "max", "Pat", "mic")).toEqual(["Pat"]);
+    expect(await write(false, "max", MIA, "mic")).toEqual([MIA]);
+  });
+});
+
+describe("a call of another team, and a priority's source", () => {
+  test("a call whose team she is not on is found by the address a name holds", async () => {
+    for (const hide of [false, true]) {
+      const w: any = await hideWorld(hide);
+      await w.t.run((c: any) => c.db.patch(w.other, { features: { calls: true, org: true, transcripts: true, line: true } }));
+      const id = await w.t.run(async (c: any) => {
+        const t = await c.db.insert("transcripts", { room_key: "rec:abcdefgh-7004", team_id: w.other, started_by: w.out, status: "ended", started_at: NOW, routes: [], last_seq: 1, rec_shared: true, participants: [{ id: "guest-1", name: `Mia ${MIA}` }] } as any);
+        await c.db.insert("transcript_segments", { transcript_id: t, seq: 1, speaker_id: "mic", speaker_name: MIA, text: "hello", t0: 0, t1: 1 });
+        return t;
+      });
+      const web: any = await w.as(w.out).query(api.transcripts.webGetCall, { transcript_id: id });
+      expect([web.segments[0].speaker_name, web.participants[0].name]).toEqual(hide ? ["Teammate", "Teammate"] : [MIA, `Mia ${MIA}`]);
+    }
+  });
+
+  test("who said a call's words, in a priority's sources, reads the neutral word while she hides", async () => {
+    for (const hide of [false, true]) {
+      const w: any = await hideWorld(hide);
+      await w.t.run(async (c: any) => {
+        await c.db.patch(w.team, { features: { calls: true, org: true, transcripts: true, line: true } });
+        const t = await c.db.insert("transcripts", { room_key: "rec:abcdefgh-7005", team_id: w.team, started_by: w.mia, status: "ended", started_at: NOW, routes: [], last_seq: 1, rec_shared: true, short_id: "cl-79", participants: [] } as any);
+        await c.db.insert("transcript_segments", { transcript_id: t, seq: 1, speaker_id: "mic", speaker_name: MIA, text: "hello", t0: 0, t1: 1 });
+        const project = await c.db.insert("projects", { user_id: w.ada, team_id: w.team, workspace: `team:${w.team}`, title: "Callers", status: "active", created_at: 1, updated_at: 1 } as any);
+        const citations = [{ kind: "call", ref: "cl-79:1", quote: "hello", when: "2026-12-01" }];
+        await c.db.insert("project_expectations", { project_id: project, user_id: w.ada, team_id: w.team, workspace: `team:${w.team}`, version: 1, prefix: "CA", next_n: 2, items: [{ id: "CA-1", part: "Calls", text: "Say hello.", status: "active", citations, added_in: 1 }], summary: "s", how: "person", created_at: 1 } as any);
+      });
+      const project = await w.t.run(async (c: any) => (await c.db.query("projects").first())._id);
+      const tab: any = await w.as(w.max).query(api.expectations.forProject, { project_id: project });
+      expect(tab.sources["call:cl-79:1"].who).toBe(hide ? "Teammate" : MIA);
+    }
+  });
+
+  test("who said a line, in what a priority's listener reads of a call, reads the neutral word while she hides", async () => {
+    for (const hide of [false, true]) {
+      const w: any = await hideWorld(hide);
+      const id = await w.t.run(async (c: any) => {
+        await c.db.patch(w.team, { features: { calls: true, org: true, transcripts: true, line: true, priorities: true } });
+        await c.db.patch(w.max, { experiments: ["priority_sessions"] });
+        const t = await c.db.insert("transcripts", { room_key: "rec:abcdefgh-7006", team_id: w.team, started_by: w.max, status: "ended", started_at: NOW, routes: [], last_seq: 1, rec_shared: true, short_id: "cl-80", participants: [] } as any);
+        await c.db.insert("transcript_segments", { transcript_id: t, seq: 1, speaker_id: "mic", speaker_name: MIA, text: "hello", t0: 0, t1: 1 });
+        return t;
+      });
+      const gate: any = await w.t.query(internal.priorityListener.listenInputs, { user_id: w.max, transcript_id: id });
+      expect(gate.on).toBe(true);
+      expect(gate.input.lines.map((l: any) => l.speaker)).toEqual([hide ? "Teammate" : MIA]);
+    }
+  });
+
+  test("the live line's call names its people without her address while she hides", async () => {
+    for (const hide of [false, true]) {
+      const w: any = await hideWorld(hide);
+      await w.t.run(async (c: any) => {
+        await c.db.patch(w.team, { features: { calls: true, org: true, transcripts: true, line: true, priorities: true } });
+        await c.db.patch(w.max, { experiments: ["priority_sessions"] });
+        await c.db.insert("transcripts", { room_key: "rec:abcdefgh-7007", team_id: w.team, started_by: w.max, status: "ended", started_at: Date.now() - 60_000, ended_at: Date.now() - 30_000, routes: [], last_seq: 1, rec_shared: true, short_id: "cl-81", summary_status: "done", summary: "s", participants: [{ id: String(w.max), name: "Max" }, { id: "dev-1", name: `Mia ${MIA}` }] } as any);
+      });
+      const line: any = await w.as(w.max).query(api.priorities.callLine, {});
+      expect(line.call.participants.map((p: any) => p.name)).toEqual(["Max", hide ? "Teammate" : `Mia ${MIA}`]);
+    }
+  });
+});

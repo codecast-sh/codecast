@@ -395,6 +395,8 @@ export async function loginFor(namer: Namer, login: string, sharer: PersonRow): 
 }
 
 const INVISIBLE = /[\u00AD\u200B-\u200F\u2028-\u202E\u2060-\u2064\uFEFF]/g;
+/** A text as it is read for an address: width and case folded, zero-width characters gone. */
+export const foldedText = (text: string): string => text.normalize("NFKC").replace(INVISIBLE, "").toLowerCase();
 /** A text as it is compared: width and case folded, zero-width characters and the punctuation or spaces at its edges gone. */
 const plainText = (text: string): string => text.normalize("NFKC").replace(INVISIBLE, "").toLowerCase().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
 /** The ways one text can be written: as it is, and without accents. */
