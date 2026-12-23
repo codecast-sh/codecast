@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { WEB, rel, walk } from "../../test-helpers/importGraph";
 
-// The file previews (spreadsheet, document) never join the main bundle (issue
+// The file previews (spreadsheet, document, presentation) never join the main bundle (issue
 // 516). Each one's reader, page and worker load behind `import()` from its Lazy
 // door when a preview opens. The app's entry and boot may reach only a kind's
 // `kind.ts` (which says which files open), its Lazy door, and the Download button,
@@ -51,6 +51,27 @@ const KINDS = [
     ],
     reads: ["components/docPreview/body.ts", "components/docPreview/DocBlocks.tsx"],
   },
+  {
+    name: "presentation",
+    door: "components/deckPreview/LazyDeckPreview.tsx",
+    worker: "components/deckPreview/deckPreview.worker.ts",
+    preview: "components/deckPreview/DeckPreview.tsx",
+    heavy: [
+      "components/deckPreview/DeckPreview.tsx",
+      "components/deckPreview/DeckSlides.tsx",
+      "components/deckPreview/SlideView.tsx",
+      "components/deckPreview/slideStyle.ts",
+      "components/deckPreview/parse.ts",
+      "components/deckPreview/shapes.ts",
+      "components/deckPreview/useDeckPreview.ts",
+      "components/deckPreview/deckPreview.worker.ts",
+      "components/filePreview/xml.ts",
+      "components/filePreview/parts.ts",
+      "components/filePreview/images.ts",
+      "components/filePreview/walk.ts",
+    ],
+    reads: ["components/deckPreview/shapes.ts", "components/deckPreview/SlideView.tsx"],
+  },
 ];
 
 const CALLERS = ["components/tools/SentFileBlock.tsx", "components/vault/VaultFileView.tsx"];
@@ -86,11 +107,18 @@ for (const kind of KINDS) {
   });
 }
 
-describe("the document worker draws nothing", () => {
-  test("it reaches no React component, and the page reaches no reader", () => {
-    const worker = [...walk(join(WEB, "components/docPreview/docPreview.worker.ts")).keys()].map(rel);
-    expect(worker.filter((p) => p.endsWith(".tsx"))).toEqual([]);
-    const page = [...walk(join(WEB, "components/docPreview/DocPreview.tsx")).keys()].map(rel);
-    expect(page.filter((p) => ["components/docPreview/parse.ts", "components/docPreview/body.ts", "components/filePreview/xml.ts", "components/docPreview/docPreview.worker.ts"].includes(p))).toEqual([]);
-  }, 120_000);
-});
+const SPLIT = [
+  { name: "document", dir: "components/docPreview", worker: "docPreview.worker.ts", page: "DocPreview.tsx", readers: ["parse.ts", "body.ts"] },
+  { name: "presentation", dir: "components/deckPreview", worker: "deckPreview.worker.ts", page: "DeckPreview.tsx", readers: ["parse.ts", "shapes.ts"] },
+];
+
+for (const { name, dir, worker: workerFile, page: pageFile, readers } of SPLIT) {
+  describe(`the ${name} worker draws nothing`, () => {
+    test("it reaches no React component, and the page reaches no reader", () => {
+      const worker = [...walk(join(WEB, dir, workerFile)).keys()].map(rel);
+      expect(worker.filter((p) => p.endsWith(".tsx"))).toEqual([]);
+      const page = [...walk(join(WEB, dir, pageFile)).keys()].map(rel);
+      expect(page.filter((p) => [...readers.map((r) => `${dir}/${r}`), "components/filePreview/xml.ts", `${dir}/${workerFile}`].includes(p))).toEqual([]);
+    }, 120_000);
+  });
+}

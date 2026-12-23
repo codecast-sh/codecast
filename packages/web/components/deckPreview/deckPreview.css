@@ -1,0 +1,35 @@
+/* The read-only presentation preview: slides in the deck's own colors, on the app's own surface around them. */
+.deck-preview { color: var(--sol-text); font-size: 14px; }
+.deck-preview-scroll { overflow: auto; background: var(--sol-bg); overscroll-behavior: contain; outline: none; }
+.deck-preview-scroll:focus-visible { box-shadow: inset 0 0 0 1px var(--sol-blue); }
+.dk-slides { display: flex; flex-direction: column; gap: 18px; box-sizing: border-box; max-width: 56rem; margin: 0 auto; padding: 14px clamp(10px, 3vw, 24px) 20px; }
+.dk-slide { min-width: 0; }
+.dk-bar { display: flex; align-items: baseline; gap: 8px; padding: 0 2px 4px; font-size: 12px; color: var(--sol-text-dim); }
+.dk-num { font-variant-numeric: tabular-nums; font-weight: 600; }
+.dk-hidden { border: 1px solid var(--sol-border); border-radius: 4px; padding: 0 5px; font-size: 11px; }
+/* The slide is a size container: every length inside it is a share of its width, so it scales with no script. */
+.dk-frame { position: relative; container-type: inline-size; overflow: hidden; border: 1px solid var(--sol-border); border-radius: 3px; box-shadow: 0 1px 3px rgb(0 0 0 / 0.18); color: #000; font-family: Calibri, "Segoe UI", Arial, "Helvetica Neue", sans-serif; text-align: left; background-repeat: no-repeat; }
+.dk-sh { position: absolute; box-sizing: border-box; }
+.dk-line { border-radius: 0; }
+.dk-text { box-sizing: border-box; display: flex; flex-direction: column; width: 100%; height: 100%; margin: 0; font: inherit; font-weight: inherit; overflow-wrap: break-word; }
+.dk-text.dk-nowrap { white-space: nowrap; overflow-wrap: normal; }
+.dk-p { margin: 0; white-space: pre-wrap; }
+.dk-block { display: block; }
+.dk-bullet .dk-run { flex: 1; min-width: 0; white-space: pre-wrap; }
+.dk-mark { flex: none; white-space: pre; }
+.dk-serif { font-family: Cambria, "Times New Roman", Georgia, serif; }
+.dk-mono { font-family: Consolas, "Courier New", Menlo, monospace; }
+.dk-frame a { color: #0563c1; text-decoration: underline; }
+.dk-pic { overflow: hidden; }
+.dk-img { position: absolute; max-width: none; user-select: none; }
+.dk-tbl { border-collapse: collapse; table-layout: fixed; font-size: inherit; }
+.dk-tbl th, .dk-tbl td { border: 0.08cqw solid transparent; padding: 0.4cqw 0.8cqw; text-align: left; vertical-align: top; font-weight: inherit; overflow-wrap: anywhere; }
+.dk-ph, .dk-eq { display: flex; align-items: center; justify-content: center; border: 1px dashed rgb(0 0 0 / 0.35); background: rgb(0 0 0 / 0.04); color: rgb(0 0 0 / 0.6); font-size: max(10px, 1.6cqw); width: 100%; height: 100%; box-sizing: border-box; }
+.dk-eq { display: inline-flex; width: auto; height: auto; padding: 0 0.6cqw; font-size: 0.8em; }
+.dk-broken { width: 100%; height: 100%; }
+/* What a slide that is not drawn says, for screen readers and find in page: out of sight, in the slide's own place. */
+.dk-outline { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: pre-line; border: 0; }
+.dk-outline h3, .dk-outline p { margin: 0; font-size: 1em; }
+.dk-notes { margin-top: 6px; border: 1px solid var(--dp-line, var(--sol-border)); border-radius: 6px; font-size: 13px; color: var(--sol-text-secondary); }
+.dk-notes summary { cursor: pointer; padding: 4px 10px; color: var(--sol-text-dim); }
+.dk-notes-body { padding: 4px 10px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
