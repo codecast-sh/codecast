@@ -23,10 +23,13 @@ export const DOC_PREVIEW_MAX_CHARS = 5_000_000;
 /**
  * Inline items kept across the document (a piece of text, an image, a note mark, a placeholder: every one goes in through
  * `Ctx.inline`), table cells and rows kept (through `Ctx.cell` and `Ctx.spendCell`), and the items one paragraph may hold.
+ * The item numbers are what a page can draw, measured in Chromium: one paragraph of 5,000 items is a 50 ms task and of 20,000
+ * a 120 ms one (a paragraph is drawn whole), and a document of 100,000 items draws in the pieces the page draws everything in,
+ * in about 5 s and under 1 GB, where 400,000 took 21 s and 2.4 GB. A real document holds a tenth of either.
  */
-export const DOC_PREVIEW_MAX_RUNS = 400_000;
+export const DOC_PREVIEW_MAX_RUNS = 100_000;
 export const DOC_PREVIEW_MAX_CELLS = 30_000;
-export const DOC_PREVIEW_MAX_PARA_ITEMS = 20_000;
+export const DOC_PREVIEW_MAX_PARA_ITEMS = 5_000;
 /** Columns a row may span in all, however many cells and spans it says: a row of 29,000 cells of 64 columns is a table the page could not lay out. */
 export const DOC_PREVIEW_MAX_COLS = 1_000;
 /** Text one run keeps; the rest is cut before it is unescaped. */

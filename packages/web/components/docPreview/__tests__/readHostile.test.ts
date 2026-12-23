@@ -10,6 +10,7 @@ import {
   DOC_PREVIEW_MAX_IMAGES,
   DOC_PREVIEW_MAX_NOTES,
   DOC_PREVIEW_MAX_RUN_CHARS,
+  DOC_PREVIEW_MAX_PARA_ITEMS,
   DOC_PREVIEW_MAX_RUNS,
   DOC_PREVIEW_MAX_TAG_CHARS,
   DOC_PREVIEW_ZIP,
@@ -68,9 +69,11 @@ describe("the zip", () => {
 
 describe("the budgets of a read", () => {
   test("more items than a document may keep stop the read at a whole paragraph and say so", async () => {
-    // Two looks that alternate never join, so each run is an item; a paragraph of 15,000 of them is within what a paragraph may hold.
-    const items = "<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r>".repeat(7_500);
-    const count = Math.ceil(DOC_PREVIEW_MAX_RUNS / 15_000) + 3;
+    // Two looks that alternate never join, so each run is an item; paragraphs a little under what one paragraph may hold, so that
+    // it is the document's budget that ends the read and not a paragraph's.
+    const perPara = DOC_PREVIEW_MAX_PARA_ITEMS - 100;
+    const items = "<w:r><w:rPr><w:b/></w:rPr><w:t>a</w:t></w:r><w:r><w:t>b</w:t></w:r>".repeat(perPara / 2);
+    const count = Math.ceil(DOC_PREVIEW_MAX_RUNS / perPara) + 3;
     const data = await read(Array.from({ length: count }, (_, i) => p(r(`para ${i}`) + items)).join(""));
     expect(data.cut).toBe(true);
     expect(paras(data).length).toBeLessThan(count);
