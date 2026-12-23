@@ -313,7 +313,7 @@ export const jiraAdapter: IssueProviderAdapter = {
         if (info.task_id) {
           // What Jira accepted is ours, in the spelling we wrote and in the one it gives back (a description may not come back as it went in).
           const back = "description" in fields ? seenOf((await api.getIssue(conn, id, ["description"]).catch(() => undefined))?.fields ?? {})?.description : undefined;
-          const own = { ...("summary" in fields ? { title: [seen.title] } : {}), ...("description" in fields ? { description: [seen.description, ...(back ? [back] : [])] } : {}), ...(update ? { labels: update.labels.flatMap((l: any) => (l.add ? [textHash(l.add)] : [])) } : {}) };
+          const own = { ...("summary" in fields ? { title: [seen.title] } : {}), ...("description" in fields ? { description: [seen.description, ...(back ? [back] : [])] } : {}), ...(update ? { labels: (update.labels as Array<{ add?: string }>).flatMap((l) => (l.add ? [textHash(l.add)] : [])) } : {}) };
           if (Object.keys(own).length > 0) await ctx.runMutation(internal.issuePush.noteWrote, { task_id: info.task_id, own });
         }
         if ("summary" in fields) landed.push("title");
