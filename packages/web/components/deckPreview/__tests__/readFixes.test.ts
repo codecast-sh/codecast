@@ -67,6 +67,18 @@ describe("a slide's own color map", () => {
   });
 });
 
+describe("levels of a list", () => {
+  test("a level past the last the file may have is read as the last, and a level the file spells out is read as it is", async () => {
+    const lvl = (n: number) => para(run(`L${n}`), `<a:pPr lvl="${n}"/>`);
+    const d = await read(sp({ ph: 'idx="1"', paras: lvl(0) + lvl(2) + lvl(8) + lvl(99) }));
+    const [first, third, last, far] = paras(d.slides[0].shapes[0]);
+    expect(third.sz).toBe(20);
+    expect(third.marL).not.toBe(first.marL);
+    expect(far.sz).toBe(last.sz);
+    expect(far.marL).toBe(last.marL);
+  });
+});
+
 describe("a hidden group", () => {
   test("a group that is hidden is not drawn and nothing in it is, and a visible group is", async () => {
     const inner = sp({ box: [10, 10, 100, 100], geom: "rect", fill: red, paras: para(run("inside")) });
