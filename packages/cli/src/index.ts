@@ -128,7 +128,8 @@ import {
   noTeamMessage,
   type Workspace,
 } from "./resolveWorkspace.js";
-import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js"; import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
+import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
+import { poolMask, poolPick, poolShown } from "./poolDisplay.js";
 import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
@@ -4537,7 +4538,8 @@ accountsCmd
   .description("Delete a saved account profile from this machine (the account itself is untouched; re-adding it takes one /login)")
   .action(async (typed: string) => {
     try {
-      const pick = poolPick(listProfiles(), typed), meta = await deleteProfile(pick.name);
+      const pick = poolPick(listProfiles(), typed);
+      const meta = await deleteProfile(pick.name);
       console.log(`${c.green}✓${c.reset} removed ${c.cyan}${pick.shown}${c.reset}${poolShown({ ...meta, name: pick.name }).email ? ` (${poolShown({ ...meta, name: pick.name }).email})` : ""}`);
       console.log(`${c.dim}  log into that account again anytime to re-enroll it${c.reset}`);
     } catch (err) {
@@ -4623,7 +4625,9 @@ accountsCmd
   .option("--yes", "skip the confirmation when many sessions would be revived")
   .option("--include-subagents", "also revive blocked subagent workers (by default they are dismissed from the blocked set instead — their parent has usually moved on)")
   .option("--force", "with --continue: switch even onto an account with no room")
-  .action(async (typed: string, options: any) => { const pick = poolPick(listProfiles(), typed), name = pick.name;
+  .action(async (typed: string, options: any) => {
+    const pick = poolPick(listProfiles(), typed);
+    const name = pick.name;
     if (options.continue) {
       // Daemon-orchestrated: swap + kill blocked sessions + enqueue continues,
       // in that order (killing first keeps the delivery rail from injecting
