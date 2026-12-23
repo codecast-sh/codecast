@@ -25,6 +25,88 @@ const WEB_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = join(WEB_ROOT, "dist");
 const OUT = join(DIST, "prerender");
 
+function esc(s) {
+  return s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * JSON-LD for the crawler snapshots: SoftwareApplication on the homepage,
+ * Article on blog posts and guides. Kept to fields we can fill truthfully from
+ * the SEO manifest — no invented ratings or review counts.
+ */
+function jsonLd(entry, siteUrl) {
+  const url = entry.path === "/" ? siteUrl : `${siteUrl}${entry.path}`;
+  let data;
+  if (entry.path === "/") {
+    data = {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      name: "Codecast",
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "macOS, Linux, Windows, iOS, Web",
+      description: entry.description,
+      url: siteUrl,
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+      publisher: { "@type": "Organization", name: "codecast", url: siteUrl },
+    };
+  } else if (entry.path.startsWith("/blog/") || entry.path.startsWith("/documentation/") || entry.path.startsWith("/compare/")) {
+    data = {
+      "@context": "https://schema.org",
+      "@type": entry.path.startsWith("/documentation/") ? "TechArticle" : "Article",
+      headline: entry.title,
+      description: entry.description,
+      url,
+      ...(entry.published ? { datePublished: entry.published } : {}),
+      publisher: { "@type": "Organization", name: "codecast", url: siteUrl },
+    };
+  } else {
+    return null;
+  }
+  return `<script type="application/ld+json">${JSON.stringify(data)}</script>`;
+}
+
+function buildHead(entry, siteUrl, card) {
+  const url = entry.path === "/" ? siteUrl : `${siteUrl}${entry.path}`;
+  const ld = jsonLd(entry, siteUrl);
+  const image = card ? `${siteUrl}${card.path}` : `${siteUrl}/logo-final.png`;
+  return [
+    `<title>${esc(entry.title)}</title>`,
+    `<meta name="description" content="${esc(entry.description)}" />`,
+    `<link rel="canonical" href="${esc(url)}" />`,
+    `<meta property="og:title" content="${esc(entry.title)}" />`,
+    `<meta property="og:description" content="${esc(entry.description)}" />`,
+    `<meta property="og:site_name" content="codecast" />`,
+    `<meta property="og:type" content="${entry.path.startsWith("/blog/") ? "article" : "website"}" />`,
+    `<meta property="og:url" content="${esc(url)}" />`,
+    ...(entry.published ? [`<meta property="article:published_time" content="${esc(entry.published)}" />`] : []),
+    `<meta property="og:image" content="${esc(image)}" />`,
+    ...(card
+      ? [
+          `<meta property="og:image:width" content="${card.width}" />`,
+          `<meta property="og:image:height" content="${card.height}" />`,
+          `<meta property="og:image:alt" content="${esc(card.alt)}" />`,
+        ]
+      : []),
+    `<meta name="twitter:card" content="${card ? "summary_large_image" : "summary"}" />`,
+    `<meta name="twitter:title" content="${esc(entry.title)}" />`,
+    `<meta name="twitter:description" content="${esc(entry.description)}" />`,
+    `<meta name="twitter:image" content="${esc(image)}" />`,
+    ...(ld ? [ld] : []),
+  ].join("\n    ");
+}
+
+/** Strip the shell's own title/description/og/twitter tags so the injected set is the only one,
+ *  and the default color theme (plugins/colorThemeBoot.ts): a marketing page is light Classic,
+ *  so a first visit must not paint the app's theme before MarketingLayout's lock. */
+function stripShellMeta(shell) {
+  return shell
+    .replace(/<script>window\.__ccDefaultColorTheme=[^<]*<\/script>\s*/, "")
+    .replace(/<title>[\s\S]*?<\/title>\s*/, "")
+    .replace(/<meta name="description"[^>]*\/>\s*/g, "")
+    .replace(/<meta property="og:[^"]*"[^>]*\/>\s*/g, "")
+    .replace(/<meta name="twitter:[^"]*"[^>]*\/>\s*/g, "");
+}
+
 // The SSR entry's Convex client, closed once the prerender ends either way:
 // its socket and reconnect timer would otherwise keep the build running.
 let closeClient;
@@ -41,7 +123,7 @@ async function main() {
 
   const entryMod = await import(pathToFileURL(join(WEB_ROOT, "dist-ssr", "prerender-entry.mjs")).href);
   closeClient = entryMod.closePrerenderClient;
-  const { render, SEO_ROUTES, SITE_URL, buildHead, stripShellMeta, escapeHtml: esc, buildBlogFeed, BLOG_FEED_PATH, cardHeading, cardImagePath, CODECAST_MONO_MARK } = entryMod;
+  const { render, SEO_ROUTES, SITE_URL, buildBlogFeed, BLOG_FEED_PATH, cardHeading, cardImagePath, CODECAST_MONO_MARK } = entryMod;
 
   const shellRaw = readFileSync(join(DIST, "index.html"), "utf-8");
   const ROOT_DIV = '<div id="root"></div>';

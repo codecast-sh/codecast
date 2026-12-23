@@ -11,6 +11,8 @@
     "types": ["bun"]
   },
   "include": [
+    // Custom typeRoots resolve Bun from the CLI; include web asset types directly.
+    "../../../node_modules/vite/client.d.ts",
     "./**/*.ts",
     "../inboxSimHarness.ts",
     "../inboxConvergenceSim.test.ts",

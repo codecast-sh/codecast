@@ -94,13 +94,14 @@ export function usePlanDetail(ref: string | undefined): any | null | undefined {
 const PREFETCHED_PLAN_DETAILS = 40;
 const planDetailRead = new Map<string, number>();
 const isOpenPlan = (p: any) => p?._id && p.status !== "done" && p.status !== "abandoned";
+const prefetchPlanSig = (p: any) => `${p.status}|${p.updated_at ?? 0}`;
 
 /** Feeder, sync host: the joins of the workspace's most recently updated
  *  open plans, read once per plan update, so a plan opened from the inbox,
  *  a hover card or the palette shows its charter and comments at once. */
 export function useSyncPlanDetailsAhead(): void {
   const convex = useConvex();
-  const plans = useWorkspaceCollection<any>("plans", (p) => `${p.status}|${p.updated_at ?? 0}`);
+  const plans = useWorkspaceCollection<any>("plans", prefetchPlanSig);
   const wanted = useMemo(
     () => plans.filter(isOpenPlan).sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0)).slice(0, PREFETCHED_PLAN_DETAILS),
     [plans],

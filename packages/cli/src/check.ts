@@ -1,6 +1,6 @@
 /**
- * `cast check`: the typecheck, answered by one long lived watcher per tree
- * and tsconfig instead of a fresh `tsc` per session.
+ * The legacy `checker = "tsc"` backend for `cast check`, plus shared state
+ * and admission helpers. The default Bun backend lives in checkBun.ts.
  *
  * A typecheck is a function of the tree. Building the program graph is the
  * expensive part (a thousand files, one to two gigabytes, minutes on a loaded
@@ -217,6 +217,8 @@ export interface WatchState {
   peakRssBytes?: number;
   /** A one-shot `bun check` run (checkBun.ts), not a watcher: the ask that started it knows it by runId. */
   checker?: "bun";
+  /** Binary identity at the start of a bun run; a changed compiler must not share it. */
+  bunIdentity?: string;
   runId?: string;
   /** The tree the run checks (treeSignature), so an ask on the same tree shares it. */
   tree?: string;

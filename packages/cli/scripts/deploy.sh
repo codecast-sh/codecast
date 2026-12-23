@@ -43,7 +43,7 @@ if [[ "$SKIP_CHECKS" == "true" ]]; then
   echo "WARNING: skipping pre-deploy typecheck + test gate (--skip-checks)"
 else
   echo "Running pre-deploy checks (typecheck + tests)..."
-  echo "  tsc --noEmit"
+  echo "  cast check cli"
   if ! bun run typecheck; then
     echo "ABORT: typecheck failed — fix the type errors or pass --skip-checks to override." >&2
     exit 1
