@@ -19,6 +19,7 @@ export function cliRowShape(r: DecisionRow, conversation?: any) {
     form: r.form,
     blocking: r.blocking,
     silent: r.silent,
+    trial: r.trial,
     default_option: r.default_option,
     impact: r.impact,
     impact_reason: r.impact_reason,

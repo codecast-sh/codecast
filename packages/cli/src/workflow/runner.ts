@@ -424,8 +424,8 @@ const EMPTY_HAND_GRACE_MS = 120_000;
 
 // Answer delivery and the daemon bringing a session back can take 90 seconds. Give that wake the
 // same grace as a first sync. A new terminal pin settles immediately, even within the grace.
-function waitsForDecision(card: { blocking?: boolean; silent?: boolean; status: string; resolved_at?: number }): boolean {
-  if (!card.blocking || card.silent) return false;
+function waitsForDecision(card: { blocking?: boolean; silent?: boolean; trial?: boolean; status: string; resolved_at?: number }): boolean {
+  if (!card.blocking || card.silent || card.trial) return false;
   return card.status === "checking" || card.status === "pending"
     || (card.status === "answered" && Date.now() - (card.resolved_at ?? 0) < EMPTY_HAND_GRACE_MS);
 }
@@ -909,11 +909,23 @@ async function waitOnStation(
     sends: async () => options.runSession ? await cliCall(options, "/cli/messages/status", { to: conversationId, from: options.runSession }) : null,
     kill: () => cliCall(options, "/cli/sessions/kill", { session: conversationId }),
   }, options.reviveGraceMs);
-  // One hold for a hand waiting on its own dormant pin: never quiet, and its clock stopped while its task waits.
+  // A presenter passes its card to the next gate. Waiting here would prevent the gate adopting it.
+  const holdForDecision = async () => {
+    if (subject || presentsDecision(node, graph)) return false;
+    const listed = await cliCall(options, "/cli/decide", { action: "ls", session_id: conversationId });
+    if (!listed) return true; // Retry a failed read without stopping the time limit.
+    if (!listed.decisions?.some(waitsForDecision)) return false;
+    clock.park();
+    watch.active();
+    askedOnce = false;
+    await endIfCancelled();
+    return true;
+  };
   const holdDormant = async (row: any) => {
     heldAsleep = asleepOnItsWait(row, "dormant");
     if (!heldDormant) console.log(`${c.dim}  ${shortId}: pinned dormant, waiting for its wake${c.reset}`);
     heldDormant = true;
+    if (await holdForDecision()) return;
     watch.active();
     askedOnce = false;
     const waiting = await taskWaiting((route, body) => cliCall(options, route, body), options.taskId);
@@ -1138,20 +1150,10 @@ async function waitOnStation(
       askedOnce = false;
       continue;
     }
-    // A station can end its turn on a blocking decision without pinning dormant. Hibernation then reads
-    // as done even though the answer will wake this same session. A presenter hands its card to the next
-    // gate instead, so waiting here would prevent the gate from ever adopting it.
-    if (!subject && !row.is_killed && !row.blocked_on && !row.awaiting_input && !presentsDecision(node, graph)
-      && (!pinned?.status || pinned.status === "working" || pinned.status === "dormant")) {
-      const listed = await cliCall(options, "/cli/decide", { action: "ls", session_id: conversationId });
-      if (!listed) continue;
-      if (listed.decisions?.some(waitsForDecision)) {
-        watch.active();
-        askedOnce = false;
-        await endIfCancelled();
-        continue;
-      }
-    }
+    // A hand can hibernate on a blocking decision without pinning dormant.
+    if (!subject && !row.is_killed && !row.blocked_on && !row.awaiting_input
+      && (!pinned?.status || pinned.status === "working" || pinned.status === "dormant")
+      && await holdForDecision()) continue;
     // A reviewer that left no verdict is asked once to finish before it settles (verdictAsk.ts).
     if (node.reviewer && !subject && await holdForVerdict((route, body) => cliCall(options, route, body), verdictAsk, {
       row, pinned, taskId: options.taskId, since: (Number(context[`${node.id}.hand_at`]) || startMs) - CLOCK_SKEW_MS, to: conversationId, from: options.runSession, shortId, runId: options.runId, graceMs: options.verdictAskGraceMs,

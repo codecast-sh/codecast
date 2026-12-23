@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach, setSystemTime } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach, setSystemTime, spyOn } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -806,7 +806,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
   let origFetch: typeof fetch;
   let calls: Array<{ route: string; body: any }>;
   let pinned: { state: string; status: string; result?: string | null };
-  let decisionReads: Array<Array<{ blocking: boolean; status: string; silent?: boolean; resolved_at?: number }>>;
+  let decisionReads: Array<Array<{ blocking: boolean; status: string; silent?: boolean; trial?: boolean; resolved_at?: number }>>;
   let pinnedReads: Array<typeof pinned>;
   let workState: string;
   let inboxReads: Array<{ id: string; work_state: string; is_live: boolean }>;
@@ -859,7 +859,7 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     decide -> ship [label="[S] Ship"]
     ship -> exit
   }`);
-  const run = () => runWorkflow(graph(), { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions);
+  const run = (flow = graph()) => runWorkflow(flow, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 } as RunOptions);
 
   test("a spawn that lost a write race on every server retry is sent again, and the station runs", async () => {
     const inner = globalThis.fetch;
@@ -955,12 +955,32 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     decisionReads = [[
       { status: "pending", blocking: false },
       { status: "pending", blocking: true, silent: true },
+      { status: "pending", blocking: true, trial: true },
       { status: "withdrawn", blocking: true },
     ]];
     expect(await run()).toBe("completed");
     expect(decisionReads).toHaveLength(0);
     expect(calls.filter(c => c.route === "/cli/inbox")).toHaveLength(1);
   }, 60000);
+
+  for (const status of ["dormant", null]) {
+    test(`a blocking card outlives the station limit with ${status ?? "no"} pin`, async () => {
+      const flow = graph();
+      flow.nodes.get("ground")!.timeout = 3;
+      const row = { id: "conv_hand", work_state: "done", is_live: false, agent_status: "hibernated" };
+      inboxReads = [row, row];
+      pinnedReads = Array(2).fill({ state: null, status });
+      decisionReads = Array(2).fill([{ status: "pending", blocking: true }]);
+      // Six seconds pass between the first two polls while the person has the card.
+      const timer = spyOn(performance, "now").mockImplementation(() => inboxReads.length ? 0 : 6000);
+      try {
+        expect(await run(flow)).toBe("completed");
+        expect(decisionReads).toHaveLength(0);
+      } finally {
+        timer.mockRestore();
+      }
+    }, 60000);
+  }
 
   test("an unpinned station waits through its blocking card and the wake after the answer", async () => {
     const parked = { id: "conv_hand", session_id: "sdk-hand", work_state: "done", is_live: false, agent_status: "hibernated" };
