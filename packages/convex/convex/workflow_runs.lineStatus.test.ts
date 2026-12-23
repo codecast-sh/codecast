@@ -584,17 +584,46 @@ describe("an approve on a change that has not landed (ct-117630)", () => {
     }
   });
 
-  test("an earlier landing does not answer for a later run's change, with no push on record", async () => {
-    const landed = { sha: "a".repeat(40), at: T0 - 5000, url: "u", repository: "o/r", branch: "main" };
-    const judged = await setup({ status: "in_review", source: "agent", landed }, { workflow_name: "review" });
-    await flow(judged, REVIEW);
-    await approve(judged.t);
-    await judged.finish("completed");
-    expect((await judged.read()).task.status).toBe("in_review");
-    const failed = await setup({ status: "in_review", source: "agent", landed }, { workflow_name: "change", status: "failed" });
-    await flow(failed, CHANGE);
-    await approve(failed.t);
-    expect((await failed.read()).task.status).toBe("in_review");
+  const EARLIER = { sha: "a".repeat(40), at: T0 - 5000, url: "u", repository: "o/r", branch: "main" };
+
+  test("an earlier landing does not answer for a later run's change, whether or not its push is on record", async () => {
+    for (const old of [false, true]) {
+      const judged = await setup({ status: "in_review", source: "agent", landed: EARLIER }, { workflow_name: "review" });
+      await flow(judged, REVIEW);
+      if (old) await push(judged, T0 - 6000);
+      await approve(judged.t);
+      await judged.finish("completed");
+      expect([old, (await judged.read()).task.status]).toEqual([old, "in_review"]);
+      const failed = await setup({ status: "in_review", source: "agent", landed: EARLIER }, { workflow_name: "change", status: "failed" });
+      await flow(failed, CHANGE);
+      if (old) await push(failed, T0 - 6000);
+      await approve(failed.t);
+      expect([old, (await failed.read()).task.status]).toEqual([old, "in_review"]);
+    }
+  });
+
+  test("a deploy run after the landing leaves it landed", async () => {
+    const s = await setup({ status: "in_review", source: "agent", landed: EARLIER }, { workflow_name: "deploy", status: "completed" });
+    await flow(s, `digraph deploy { graph [kind="segment", takes="branch"] wait [script="cast flow await-deploy --run $run_id"] }`);
+    await approve(s.t);
+    expect((await s.read()).task.status).toBe("done");
+  });
+
+  test("an approve an earlier landing used closes nothing in the next round", async () => {
+    const used = { status: "in_review", source: "agent", landed: EARLIER, review_verdict: { verdict: "approve", at: T0 - 6000 } };
+    const research = await setup(used, { workflow_name: "research" });
+    await flow(research, `digraph research { graph [takes="task"] start [shape=Mdiamond] }`);
+    await research.finish("completed");
+    expect((await research.read()).task.status).toBe("in_review");
+    const next = await setup(used, { workflow_name: "change", status: "failed" });
+    await next.t.run(async (ctx) => { await recordLanded(ctx, [next.ids.taskId], { sha: "b".repeat(40), at: T0 + 20, repository: "o/r", branch: "main" }); });
+    expect((await next.read()).task.status).toBe("in_review");
+    // The next round's own run lands: the push it makes has replaced the earlier landing by the time the run ends.
+    const run = await setup(used, { workflow_name: "ship", merge: { sha: "b".repeat(40), branch: "x", into: "main", at: T0 + 20 } });
+    await push(run, T0 - 5000, "main");
+    await run.t.run(async (ctx) => { await recordLanded(ctx, [run.ids.taskId], { sha: "b".repeat(40), at: T0 + 21, repository: "o/r", branch: "main" }); });
+    await run.finish("completed");
+    expect((await run.read()).task.status).toBe("in_review");
   });
 
   test("a landing flow that handed its merge to a role has not landed it", async () => {
