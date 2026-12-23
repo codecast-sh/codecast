@@ -46,7 +46,7 @@ This creates a Railway project with four services:
 
 ### 1b. Replace the reverse proxy
 
-The default Caddy proxy only routes `/.well-known/*` and `/api/auth/*`. Codecast also needs `/api/github-app/*`, `/api/webhooks/*`, `/api/public/*` and `/cli/*` routed to HTTP actions.
+The default Caddy proxy only routes `/.well-known/*` and `/api/auth/*`. Codecast also needs `/api/github-app/*`, `/api/webhooks/*`, `/api/public/*`, `/cli/*`, `/calls/scribe` and `/calls/face` routed to HTTP actions.
 
 Build and push the custom proxy from the repo:
 
@@ -65,6 +65,7 @@ Then update the Railway Caddy service to use your image. The custom Caddyfile ro
 | `/api/github-app/*` | HTTP actions (3210, under `/http`) | GitHub App install/callback |
 | `/api/webhooks/*` | HTTP actions (3210, under `/http`) | GitHub, Linear, Slack and Sentry webhooks; OAuth connector callbacks |
 | `/api/public/*` | HTTP actions (3210, under `/http`) | Public repository pages read without an account |
+| `/calls/scribe` and `/calls/face` | HTTP actions (3210, under `/http`) | Huddle transcription and voice agent requests |
 | `/cli/*` | HTTP actions (3210, under `/http`) | Every CLI and daemon endpoint (auth exchange, sync, search, tasks) |
 | `/api/storage/*` | Backend (3210) | Stored files, served with a long-lived public `Cache-Control` |
 | Everything else | Backend (3210) | Queries, mutations, subscriptions, the deploy API |
