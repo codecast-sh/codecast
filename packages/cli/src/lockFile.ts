@@ -311,6 +311,44 @@ export function withFileLockSync<T>(lockFile: string, fn: () => T, opts: { waitM
   }
 }
 
+/** A lock taken by tryFileLockSync. */
+export interface HeldFileLock {
+  release(): void;
+  /** Make `pid`, a child that does the guarded work, the holder: the lock is free once it exits, with no release. */
+  handTo(pid: number): void;
+}
+
+/**
+ * Take `lockFile` now or not at all: null when another process has it or is taking it. For work that someone else is
+ * already doing, or that a later pass will do. Same reclaim rules as acquireFileLock. Throws when the filesystem
+ * refuses the file. A holder that dies without releasing loses the lock as a dead pid.
+ */
+export function tryFileLockSync(lockFile: string, opts: { staleMs: number }): HeldFileLock | null {
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
+  const tryLock = lockTries(lockFile, 0, opts.staleMs);
+  const stamp = newStamp();
+  try {
+    while (tryLock(stamp) !== "taken") { /* just released or reclaimed: free to take */ }
+  } catch (err) {
+    if (err instanceof LockWaitError && err.state !== "refused") return null;
+    throw err;
+  }
+  return {
+    release: () => removeIfOurs(lockFile, stamp),
+    handTo: (pid) => {
+      const next = `${lockFile}.${process.pid}.next`;
+      try {
+        if (fs.readFileSync(lockFile, "utf-8") !== stamp) return;
+        // Renamed over, so no one reads a half-written holder.
+        fs.writeFileSync(next, newStamp({ pid }), { mode: 0o600 });
+        fs.renameSync(next, lockFile);
+      } catch {
+        fs.rmSync(next, { force: true });
+      }
+    },
+  };
+}
+
 export interface FileLockOptions {
   /** How long to queue behind another holder before giving up. */
   waitMs?: number;

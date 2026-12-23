@@ -337,7 +337,7 @@ describe("the check again just before the delayed delete", () => {
     await destroyWorkspace(repoRoot, "busy");
     const [t] = trash();
     const lock = sweepLockPath(worktrees())!;
-    fs.writeFileSync(lock, String(process.pid)); // a delete still running
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() })); // a delete still running
     expect(await reapDestroyed(t, { tell, processes: async () => [] })).toEqual({ deleted: false, deferred: ["another delete is running on this disk"] });
     expect(fs.existsSync(t)).toBe(true);
     fs.rmSync(lock);

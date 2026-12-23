@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { spawn } from "child_process";
-import { acquireFileLock, type LockWaitError, withFileLockSync } from "./lockFile.js";
+import { acquireFileLock, type LockWaitError, tryFileLockSync, withFileLockSync } from "./lockFile.js";
 
 // The lock's whole job is exclusivity, and the way it used to lose it was
 // subtle: create/write/close is three syscalls, so the winner of the O_EXCL
@@ -322,6 +322,69 @@ describe("what a wait that failed says", () => {
       } finally {
         fs.chmodSync(dir, 0o755);
       }
+    }
+  }, 60_000);
+});
+
+describe("tryFileLockSync", () => {
+  const holder = () => JSON.parse(fs.readFileSync(lock, "utf-8")).pid;
+
+  it("takes a free or abandoned lock, and gives up at once on a held one", () => {
+    const first = tryFileLockSync(lock, { staleMs: 60_000 })!;
+    expect(holder()).toBe(process.pid);
+    expect(tryFileLockSync(lock, { staleMs: 60_000 })).toBeNull();
+    first.release();
+    expect(fs.existsSync(lock)).toBe(false);
+    fs.writeFileSync(lock, JSON.stringify({ pid: DEAD_PID, at: Date.now() }));
+    expect(tryFileLockSync(lock, { staleMs: 60_000 })).not.toBeNull();
+  });
+
+  it("hands the lock to a child, whose exit frees it", async () => {
+    const child = spawn("sleep", ["30"], { stdio: "ignore" });
+    const taken = tryFileLockSync(lock, { staleMs: 60_000 })!;
+    taken.handTo(child.pid!);
+    taken.release(); // no longer ours: changes nothing
+    expect(holder()).toBe(child.pid);
+    expect(tryFileLockSync(lock, { staleMs: 60_000 })).toBeNull();
+    const exited = new Promise((r) => child.on("exit", r));
+    child.kill();
+    await exited;
+    expect(tryFileLockSync(lock, { staleMs: 60_000 })).not.toBeNull();
+    expect(fs.readdirSync(dir)).toEqual(["x.lock"]);
+  });
+
+  it("gives an abandoned lock to exactly one of several processes", async () => {
+    const rounds = 20;
+    for (let r = 0; r < rounds; r++) fs.writeFileSync(path.join(dir, `r${r}.lock`), JSON.stringify({ pid: DEAD_PID, at: Date.now() }));
+    const script = path.join(dir, "racer.ts");
+    fs.writeFileSync(script, `
+      import * as fs from "fs";
+      import { tryFileLockSync } from ${JSON.stringify(path.resolve(import.meta.dir, "lockFile.ts"))};
+      const dir = ${JSON.stringify(dir)};
+      fs.writeFileSync(dir + "/ready-" + process.pid, "");
+      while (!fs.existsSync(dir + "/go")) await Bun.sleep(1);
+      const start = Number(fs.readFileSync(dir + "/go", "utf-8"));
+      const won = [];
+      for (let r = 0; r < ${rounds}; r++) {
+        while (Date.now() < start + r * 20) {}
+        if (tryFileLockSync(dir + "/r" + r + ".lock", { staleMs: 60_000 })) won.push(r);
+      }
+      console.log(JSON.stringify(won));
+      while (!fs.existsSync(dir + "/done")) await Bun.sleep(5); // a winner that exited would leave its lock free again
+    `);
+    const racers = Array.from({ length: 6 }, () => Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "inherit" }));
+    try {
+      while (fs.readdirSync(dir).filter((n) => n.startsWith("ready-")).length < racers.length) await Bun.sleep(10);
+      fs.writeFileSync(path.join(dir, "go.tmp"), String(Date.now() + 100));
+      fs.renameSync(path.join(dir, "go.tmp"), path.join(dir, "go"));
+      const won = (await Promise.all(racers.map(async (p) => {
+        const { value } = await p.stdout.getReader().read();
+        return JSON.parse(new TextDecoder().decode(value)) as number[];
+      }))).flat().sort((a, b) => a - b);
+      expect(won).toEqual(Array.from({ length: rounds }, (_, r) => r));
+    } finally {
+      fs.writeFileSync(path.join(dir, "done"), "");
+      await Promise.all(racers.map((p) => p.exited));
     }
   }, 60_000);
 });
