@@ -16,7 +16,7 @@ import {
   KINDS, KIND_LABEL, buildRows, processesUnavailable, fmtAgo, fmtBytes, freshness, machineTotals, memoryUsed, memoryUsedPct, sortRows, DEFAULT_SORT_DIR,
   type Freshness, type GroupBy, type Sort, type SortBy, type TableRow, type Usage,
 } from "./resourceModel";
-import type { ResourceMachine, ResourceMonitorProps, ResourceSessionState } from "./types";
+import type { OffloadPlan, ResourceMachine, ResourceMonitorProps, ResourceSessionState } from "./types";
 import { PageHeader } from "../ui/page-header";
 import { useIsModernStyle } from "../../hooks/useVisualStyle";
 import { Button } from "../ui/button";
@@ -138,7 +138,7 @@ function MachineList({ machines, now, onPick, rooms }: { machines: ResourceMachi
   );
 }
 
-export function ResourceMonitor({ machines, sessions, ready, now, plans = [], runs = [], actions, actionsDisabledReason, sampleNotice, openOffload, renderMigration, queue, openQueue }: ResourceMonitorProps) {
+export function ResourceMonitor({ machines, sessions, ready, now, plans = [], plansPending = false, runs = [], actions, actionsDisabledReason, sampleNotice, openOffload, renderMigration, queue, openQueue }: ResourceMonitorProps) {
   const reporting = machines.filter((m) => m.snapshot || m.online);
   const defaultMachine = (openQueue ? "all" : undefined)
     ?? (openOffload && machines.some((m) => m.deviceId === openOffload) ? openOffload : undefined)
@@ -156,16 +156,17 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
   const [query, setQuery] = React.useState("");
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   // `launched` is the Move press the panel follows once the review is done.
-  const [reviewing, setReviewing] = React.useState<{ deviceId: string; preselect?: string[]; manual?: boolean; percent?: number; launched?: string } | null>(null);
+  const [reviewing, setReviewing] = React.useState<{ deviceId: string; preselect?: string[]; manual?: boolean; initialPlan?: OffloadPlan; percent?: number; launched?: string } | null>(null);
   // A session transfer can still run when the process sampler stalls.
   const reviewFor = (id: string) => {
     const source = machines.find((m) => m.deviceId === id);
     if (!source || source.role !== "local") return null;
     const measured = plans.find((p) => p.deviceId === id);
+    if (!measured && plansPending && freshness(source, now) === "live" && source.snapshot?.processes.length) return null;
     if (renderMigration && (!measured || !measured.candidates.length || !source.snapshot?.sample.processCount || source.snapshot.processes.length === 0)) {
       return { deviceId: id, manual: true };
     }
-    return measured ? { deviceId: id } : null;
+    return measured ? { deviceId: id, initialPlan: measured } : null;
   };
   const opened = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
@@ -175,7 +176,7 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
     opened.current = openOffload;
     setMachineId(openOffload);
     setReviewing(next);
-  }, [openOffload, plans, machines, renderMigration]);
+  }, [openOffload, plans, plansPending, machines, renderMigration, now]);
 
   const scope = machineId === "all" ? machines : machines.filter((m) => m.deviceId === machineId);
   const machine = machineId === "all" ? undefined : scope[0];
@@ -198,6 +199,7 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
   }, { cpu: 0, rss: 0, count: 0 });
 
   const plan = plans.find((p) => p.deviceId === (reviewing?.deviceId ?? machine?.deviceId)) ?? (!reviewing && machineId === "all" ? plans.find((p) => p.incident) : undefined);
+  const reviewPlan = plan ?? reviewing?.initialPlan;
   const incident = plan ? plan.incident : (machine && fr === "live" ? sustainedResourcePressure(machine.history, now) : null);
   const destinations = new Map(machines.map((m) => [m.deviceId, m.name]));
   for (const p of plans) for (const d of p.destinations) destinations.set(d.deviceId, d.name);
@@ -358,7 +360,7 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
                       type="button"
                       disabled={!plan}
                       title={!plan ? "Pick a laptop that is reporting live" : undefined}
-                      onClick={() => plan && setReviewing({ deviceId: plan.deviceId, preselect: selectedIds })}
+                      onClick={() => plan && setReviewing({ deviceId: plan.deviceId, initialPlan: plan, preselect: selectedIds })}
                       className="rounded px-1.5 py-0.5 text-sol-cyan hover:bg-sol-bg-highlight disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       Review move…
@@ -417,7 +419,7 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
               actionsDisabledReason={actionsDisabledReason}
               onClose={() => setReviewing(null)}
             />
-          ) : reviewing.manual || !plan ? (
+          ) : reviewing.manual || !reviewPlan ? (
             <>
               <header className="flex items-center justify-between gap-2 px-4 py-3">
                 <h2 className="truncate text-sm font-semibold">Offload from {destinations.get(reviewing.deviceId)}</h2>
@@ -427,15 +429,15 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], ru
             </>
           ) : (
           <OffloadReview
-            key={`${plan.deviceId}:${reviewing.preselect?.join(",") ?? ""}`}
-            plan={plan}
+            key={`${reviewPlan.deviceId}:${reviewing.preselect?.join(",") ?? ""}`}
+            plan={reviewPlan}
             sessions={sessions}
-            sourceName={destinations.get(plan.deviceId) ?? "this machine"}
+            sourceName={destinations.get(reviewPlan.deviceId) ?? "this machine"}
             now={now}
             initialSelected={reviewing.preselect}
             initialPercent={reviewing.percent}
             actions={actions}
-            actionsDisabledReason={actionsDisabledReason}
+            actionsDisabledReason={plan ? actionsDisabledReason : "Waiting for a fresh machine sample"}
             onClose={() => setReviewing(null)}
             onStarted={(launched) => { setReviewing((r) => r && { ...r, launched }); setSelected(new Set()); }}
           />

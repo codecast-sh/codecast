@@ -210,6 +210,7 @@ export type ResourceMonitorProps = {
   ready: boolean;
   now: number;
   plans?: OffloadPlan[];
+  plansPending?: boolean;
   runs?: OffloadRun[];
   actions?: ResourceActions;
   /** Says why actions are off, e.g. "Preview data: nothing here acts on a machine". */

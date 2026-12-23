@@ -13,7 +13,7 @@ export function sampledMigrationCandidates(
     s.status !== "completed" && !s.inbox_killed_at && !isClosedSession(s) &&
     !s.is_subagent && !s.parent_conversation_id && !s.workflow_run_id && !s.migration_batch_id
   ).map(s => ({
-    _id: s._id, short_id: s.short_id ?? null, title: s.title ?? null,
+    _id: s._id, short_id: null, title: s.title ?? null,
     owner_device_id: sourceId, agent_type: s.agent_type, project_path: s.project_path ?? null,
     worktree_name: s.worktree_name ?? null, worktree_branch: s.worktree_branch ?? null,
     updated_at: s.updated_at, has_pending_messages: s.has_pending,
