@@ -11,6 +11,7 @@
 
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { execFileAsync, spawn } from "../proc.js";
 
@@ -35,6 +36,74 @@ export function destroyMarkOf(tree: string, inGitDir: boolean): string {
 }
 
 const isMarked = (tree: string) => fs.existsSync(destroyMarkOf(tree, true)) || fs.existsSync(destroyMarkOf(tree, false));
+
+/**
+ * One background delete per user and filesystem at a time. Every workspace operation used to start its own rm, and a
+ * claim older than SWEEP_RETRY_MS was taken again while its first rm still ran: on intern-box-m4pro (Dec 16) 60 rm
+ * processes sat in uninterruptible wait on 82 claims, some for 7 hours, while the disk ran far under its IOPS limit.
+ * The lock file holds the pid of the rm doing the deleting; a sweep that finds it alive claims and starts nothing, and
+ * the trash waits for the next sweep. The recheck of destroyed trees (destroyGuard.ts reapDestroyed) deletes under the
+ * same lock, one tree at a time (removeUnderSweepLock). A holder older than SWEEP_LOCK_MAX_MS counts as stuck, so a hung rm costs one
+ * extra delete every twelve hours instead of stopping all deletes.
+ */
+export const SWEEP_LOCK_MAX_MS = 12 * 60 * 60_000;
+
+/** The sweep lock for the filesystem holding `dir` (null when `dir` is gone). Tests point it elsewhere with
+ *  CODECAST_TRASH_SWEEP_LOCK_DIR, so a fake spawner's return value never reads as a live holder outside the test. */
+export function sweepLockPath(dir: string, lockDir = process.env.CODECAST_TRASH_SWEEP_LOCK_DIR || os.tmpdir()): string | null {
+  let dev: number;
+  try {
+    dev = fs.statSync(dir).dev;
+  } catch {
+    return null;
+  }
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  return path.join(lockDir, `codecast-trash-sweep-${uid}-${dev}.pid`);
+}
+
+function holderAlive(lock: string, now = Date.now()): boolean {
+  try {
+    if (now - fs.statSync(lock).mtimeMs > SWEEP_LOCK_MAX_MS) return false;
+    const pid = Number(fs.readFileSync(lock, "utf8").trim());
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+/** Take the sweep lock for this process, or false when a live delete holds it. A lock that cannot be written at all
+ *  (an unwritable temp dir) never stops a delete. */
+function takeSweepLock(lock: string | null): boolean {
+  if (!lock) return true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      fs.writeFileSync(lock, String(process.pid), { flag: "wx" });
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") return true;
+      if (holderAlive(lock)) return false;
+      try {
+        fs.unlinkSync(lock);
+      } catch {
+        /* another sweep cleared it first */
+      }
+    }
+  }
+  return false;
+}
+
+/** Hand the lock to the pid now deleting (the detached rm), or drop it when nothing runs on. */
+function passSweepLock(lock: string | null, pid: number | undefined): void {
+  if (!lock) return;
+  try {
+    if (pid) fs.writeFileSync(lock, String(pid));
+    else if (fs.readFileSync(lock, "utf8").trim() === String(process.pid)) fs.unlinkSync(lock);
+  } catch {
+    /* gone meanwhile */
+  }
+}
 
 /** Where a checkout keeps its worktrees, relative to its root. */
 export const WORKTREES_DIR = ".codecast/worktrees";
@@ -130,12 +199,12 @@ function trashIn(dir: string, now = Date.now()): { due: string[]; young: string[
   return found;
 }
 
-/** Start `file` detached; call `onMissing` when the binary is not there. */
-type SpawnDetached = (file: string, args: string[], onMissing: () => void) => void;
+/** Start `file` detached and return its pid; call `onMissing` when the binary is not there. */
+type SpawnDetached = (file: string, args: string[], onMissing: () => void) => number | undefined | void;
 
 const isMissing = (err: unknown) => (err as NodeJS.ErrnoException)?.code === "ENOENT";
 
-function spawnDetached(file: string, args: string[], onMissing: () => void): void {
+function spawnDetached(file: string, args: string[], onMissing: () => void): number | undefined {
   const child = spawn(file, args, { detached: true, stdio: "ignore" });
   // A missing binary fails after spawn returns, as an error event.
   child.on("error", (err) => {
@@ -143,26 +212,31 @@ function spawnDetached(file: string, args: string[], onMissing: () => void): voi
     /* any other failure: a later sweep deletes it (a claim once SWEEP_RETRY_MS has passed) */
   });
   child.unref();
+  return child.pid;
 }
 
 /** Delete `paths` whole in a detached rm at background IO priority (lowPriorityRemove). Without the priority tool
  *  (Windows, a Linux with no util-linux) they go in this process instead: never let trash pile up. */
-function removeDetached(paths: readonly string[], run: SpawnDetached, platform: NodeJS.Platform): void {
-  if (!paths.length) return;
+function removeDetached(paths: readonly string[], run: SpawnDetached, platform: NodeJS.Platform): number | undefined {
+  if (!paths.length) return undefined;
   const removePlain = () => {
     for (const p of paths) void fs.promises.rm(p, { recursive: true, force: true }).catch(() => {});
   };
   const [cmd, args] = lowPriorityRemove(paths, platform);
   try {
-    run(cmd, args, removePlain);
+    return run(cmd, args, removePlain) || undefined;
   } catch (err) {
     if (isMissing(err)) removePlain();
+    return undefined;
   }
 }
 
-/** Delete a trashed tree off this process's loop, detached and at background IO priority; the workspace trash sweep catches what this misses. */
+/** Delete a trashed tree off this process's loop, detached and at background IO priority; the workspace trash sweep
+ *  catches what this misses, including a tree left in place because another delete holds the sweep lock. */
 export function deleteInBackground(dir: string, run: SpawnDetached = spawnDetached, platform = process.platform): void {
-  removeDetached([dir], run, platform);
+  const lock = sweepLockPath(path.dirname(dir));
+  if (!takeSweepLock(lock)) return;
+  passSweepLock(lock, removeDetached([dir], run, platform));
 }
 
 /**
@@ -174,13 +248,16 @@ export function deleteInBackground(dir: string, run: SpawnDetached = spawnDetach
 export function sweepTrashDetached(dirs: string | readonly string[], run: SpawnDetached = spawnDetached, recheck: (claimed: string[]) => void = recheckDetached): string[] {
   const claimed: string[] = [];
   const checking: string[] = [];
+  // The roots are one checkout's worktrees, so the first that exists names their filesystem.
+  const lock = [dirs].flat().map((dir) => sweepLockPath(dir)).find(Boolean) ?? null;
+  if (!takeSweepLock(lock)) return claimed;
   for (const full of [dirs].flat().flatMap((dir) => trashIn(dir).due)) {
     // A tree `cast ws destroy` trashed is judged again before it goes, in a process of its own (`cast ws reap-trash`).
     const marked = isMarked(full);
     const claim = claimTrash(full, marked ? CHECKING_PREFIX : SWEEPING_PREFIX);
     if (claim) (marked ? checking : claimed).push(claim);
   }
-  removeDetached(claimed, run, process.platform);
+  passSweepLock(lock, removeDetached(claimed, run, process.platform));
   if (checking.length) recheck(checking);
   return [...claimed, ...checking];
 }
@@ -241,11 +318,29 @@ export async function removeAtLowPriority(dirs: readonly string[], run: Run = ru
   }
 }
 
+/** Delete one trashed tree under the sweep lock and wait for it; false, with the tree untouched, while another delete holds it. */
+export async function removeUnderSweepLock(tree: string): Promise<boolean> {
+  const lock = sweepLockPath(path.dirname(tree));
+  if (!takeSweepLock(lock)) return false;
+  try {
+    await removeAtLowPriority([tree]);
+  } finally {
+    passSweepLock(lock, undefined);
+  }
+  return true;
+}
+
 /** Delete trash siblings in `dir` older than the grace period, at background IO priority, and wait for it. */
 export async function sweepTrashAtLowPriority(dir: string, run: Run = runFile, platform = process.platform): Promise<{ swept: string[]; young: string[] }> {
   const { due, young } = trashIn(dir);
   const plain = due.filter((full) => !isMarked(full));
-  await removeAtLowPriority(plain, run, platform);
+  const lock = due.length ? sweepLockPath(dir) : null;
+  if (!takeSweepLock(lock)) return { swept: [], young: [...due, ...young] };
+  try {
+    await removeAtLowPriority(plain, run, platform);
+  } finally {
+    passSweepLock(lock, undefined); // reapDestroyed below takes it for each tree it deletes
+  }
   const swept = plain.filter((full) => !fs.existsSync(full));
   // A tree `cast ws destroy` trashed is judged again first: one that changed since goes back, and its asker is told.
   for (const full of due.filter(isMarked)) {
