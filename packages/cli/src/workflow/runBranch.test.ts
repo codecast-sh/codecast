@@ -99,7 +99,7 @@ describe("another run's worktree holding the branch (ct-98893)", () => {
   test("an ended run's clean worktree is released, the branch left as it was, and the branch checks out again", async () => {
     await runTreeOn(OTHER);
     const tip = git(repo, "rev-parse", BRANCH);
-    const notice = await quiet(() => claimRunBranch(repo, "change-ct-3", BRANCH, { task: "ct-3", rewrites: false, live: live(), now: later() }));
+    const notice = await quiet(() => claimRunBranch(repo, "change-ct-3", BRANCH, { task: "ct-3", rewrites: false, live: live(), now: later(), processes: async () => [] }));
     expect(notice).toBe(`Released worktree ${OTHER}, which an ended run left holding ${BRANCH}`);
     expect(fs.existsSync(treeOf(OTHER))).toBe(false);
     expect(git(repo, "rev-parse", BRANCH)).toBe(tip);
