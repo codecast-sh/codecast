@@ -236,3 +236,30 @@ test("many tables on one slide come one after the other and not all at once", as
   const adds = log.seen.map((n, i) => n - (log.seen[i - 1] ?? 0)).filter((n) => n > 0);
   expect(Math.max(...adds)).toBeLessThanOrEqual(Math.ceil(PIECE / 15) + 1);
 });
+
+test("when the view comes to rest the slides drawn are chosen again for where it is, and another deck in the card starts over", async () => {
+  const build = (tag: string) => parseDeckPreview(deckOf({ slides: Array.from({ length: 40 }, (_, s) => Array.from({ length: 40 }, (_, i) => lines(i, `${tag}${s}m`)).join("")) }), "rest.pptx");
+  data = await build("a");
+  const observers = fakeObserver();
+  mount(card());
+  const scroll = document.querySelector(".deck-preview-scroll")!;
+  let offset = 0;
+  (scroll as any).getBoundingClientRect = () => ({ top: offset, bottom: offset + 300, left: 0, right: 100, width: 100, height: 300 });
+  sections().forEach((el, i) => ((el as any).getBoundingClientRect = () => ({ top: i * 120, bottom: i * 120 + 100, left: 0, right: 100, width: 100, height: 100 })));
+  const drawnSlides = () => sections().flatMap((s, i) => (s.querySelector(".dk-sh") ? [i] : []));
+  act(() => observers[0].cb(sections().map((target) => ({ target, isIntersecting: true }))));
+  await settle();
+  expect(drawnSlides()).toEqual([0, 1, 2, 3, 4]);
+  // The view moves with no slide crossing the edge of the near set: nothing is told, and when it stops the choice is made again.
+  offset = 3000;
+  act(() => void scroll.dispatchEvent(new window.Event("scroll")));
+  await act(async () => void (await new Promise((r) => setTimeout(r, 250))));
+  await settle();
+  expect(drawnSlides()).toEqual([24, 25, 26, 27, 28]);
+  // Another deck in the same card: what was near is forgotten, and the first slides are drawn until the page says more.
+  data = await build("b");
+  act(() => root!.render(card()));
+  await settle();
+  expect(drawnSlides()).toEqual([0, 1, 2]);
+  expect(sectionOf(0).textContent).toContain("b0m0x");
+});
