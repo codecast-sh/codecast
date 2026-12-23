@@ -19,6 +19,6 @@ export const userPrivacyFields = {
   // @ to no one but the person and the admins of a team on that team's own page.
   // Queries that still read the address off the row do not honor it yet; they are
   // listed in emailLeaks.guard.test.ts and move onto the helper in the surfaces PR.
-  // Absent is off, so existing rows need no migration.
+  // Absent is off, so existing rows need no migration. False is off too, for a person who hid it once.
   hide_email: v.optional(v.boolean()),
 };
