@@ -782,8 +782,10 @@ use it.
   workflow run or outside event is reported and not changed, and pages, docs,
   tasks, plans, triggers, recorded decisions, chat, notifications and the
   transcript files on each machine are not searched. A daemon that sends a
-  marked message again does not bring the text back (`lib/keepMarks.ts`), but
-  a copy it writes anew, such as a git diff, can hold it again. A fork holds
+  marked message again does not bring the text back (`lib/keepMarks.ts`): the
+  mark is laid over the same words, words added after them are stored, and a
+  text that is neither keeps what was marked. A value in the added words, or in
+  a copy written anew such as a git diff, is for a later scan. A fork holds
   its own copies of the messages and is named as its own session. The matcher
   knows a file whole or in fixed pieces, so a quoted part of one is redacted by neither the daemon nor the
   default scan; `--item <file> --passages` finds those.

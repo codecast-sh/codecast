@@ -17,8 +17,8 @@
 // Beside the messages it marks the rows that copy their text, and it reports
 // without changing a session's decision cards, comments, commits, workflow runs
 // and outside events (lib/storedText.ts names every table). A marked message
-// stays marked when a daemon sends it again (lib/keepMarks.ts); a row reported
-// or marked beside it can be written anew. It does not look at published
+// stays marked when a daemon sends it again (lib/keepMarks.ts); words added to it
+// since, and a copy written anew, are for a later scan. It does not look at published
 // pages, docs, tasks, plans, triggers (their prompts and run summaries), the
 // team's recorded decisions, chat, notifications, pictures, the raw arguments
 // of a message still on its way, a value cut short in a preview, or the

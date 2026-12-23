@@ -109,8 +109,11 @@ export const secretValueTables = {
     line: v.optional(v.number()), // as `cast read` numbers it; absent on a copy of the text
     count: v.number(),
     at: v.number(),
+    // On a message: what the mark replaced, by keyed digest, to know it when it is sent again (lib/keepMarks.ts).
+    was: v.optional(v.object({ key: v.string(), digest: v.string(), length: v.number(), spans: v.array(v.object({ start: v.number(), end: v.number(), name: v.string() })) })),
   })
     .index("by_user_at", ["user_id", "at"])
+    .index("by_conversation_was", ["conversation_id", "was.digest"])
     .index("by_row", ["row_id"])
     .index("by_conversation", ["conversation_id"]),
 };

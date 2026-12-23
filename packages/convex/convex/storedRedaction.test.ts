@@ -252,6 +252,55 @@ test("a marked message stays marked when a daemon sends it again, and still take
   });
 });
 
+test("a marked text still being written keeps its marks and takes the words added to it", async () => {
+  const w = await world();
+  const send = (row: any) => w.t.mutation(api.messages.addMessages, { api_token: ANA_TOKEN, conversation_id: w.conv, messages: [{ role: "assistant", message_uuid: "g-1", timestamp: Date.now(), ...row }] });
+  const turn = (value: string, more = "", done = "") => ({ content: `The holder is ${value}. Next I${more}`, tool_results: [{ tool_use_id: "r", content: `${value} running${done}` }] });
+  const scrub = async () => markSession(w.post, await scanSession(w.post, w.find, "jx7ana1"));
+  const stored = async () => {
+    const m = (await w.all("messages")).find((r: any) => r.message_uuid === "g-1");
+    return { content: m.content, tool_results: m.tool_results };
+  };
+  const M = "[redacted:known:letter]";
+  await send(turn(LETTER));
+  await scrub();
+  expect(await stored()).toEqual(turn(M));
+  await send(turn(LETTER, " will rotate it", " done"));
+  expect(await stored()).toEqual(turn(M, " will rotate it", " done"));
+  // A daemon that holds its Vault list by now masks the value itself.
+  await send(turn(M, " will rotate it, then", " done, exit 0"));
+  expect(await stored()).toEqual(turn(M, " will rotate it, then", " done, exit 0"));
+  // A value in the added words is a later scan's, and its mark holds beside the first.
+  await send(turn(LETTER, ` use ${LETTER}`));
+  await scrub();
+  await send(turn(LETTER, ` use ${LETTER} now`));
+  expect(await stored()).toEqual(turn(M, ` use ${M} now`));
+  // Words that are neither what was marked nor more of it are not let in.
+  await send(turn(`x ${LETTER}`));
+  expect((await stored()).content).toBe(turn(M, ` use ${M} now`).content);
+  await w.t.run(async (ctx: any) => {
+    for (const job of await ctx.db.system.query("_scheduled_functions").collect()) if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+  });
+});
+
+test("a marked user message sent again under another id is dropped as the repeat it is", async () => {
+  const w = await world();
+  const now = Date.now();
+  const send = (message_uuid: string, timestamp = now) => w.t.mutation(api.messages.addMessages, { api_token: ANA_TOKEN, conversation_id: w.conv, messages: [{ role: "user", message_uuid, timestamp, content: `use ${LETTER}` }] });
+  await send("u-1");
+  await markSession(w.post, await scanSession(w.post, w.find, "jx7ana1"));
+  await send("u-2");
+  const said = async () => (await w.all("messages")).filter((m: any) => m.message_uuid?.startsWith("u-")).map((m: any) => m.content);
+  expect(await said()).toEqual(["use [redacted:known:letter]"]);
+  // Too late to be a repeat, so it is stored, marked.
+  await send("u-3", now + 600_000);
+  expect(await said()).toEqual(["use [redacted:known:letter]", "use [redacted:known:letter]"]);
+  expect((await w.post("/cli/vault/stored/history", {})).rows.some((r: any) => "was" in r)).toBe(false);
+  await w.t.run(async (ctx: any) => {
+    for (const job of await ctx.db.system.query("_scheduled_functions").collect()) if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+  });
+});
+
 test("a workflow run is reported once, whichever way it is tied to the session", async () => {
   const w = await world();
   const run = (row: any) => w.t.run((ctx: any) => ctx.db.insert("workflow_runs", { user_id: w.ana, status: "completed", node_statuses: [], created_at: 1, updated_at: 1, ...row }));

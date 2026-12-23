@@ -1,34 +1,84 @@
 // A daemon sends a transcript again after a file rotation, a lost cursor or a
-// reconciliation, from a file that still holds what `vault scrub` marked
-// (storedRedaction.ts). Each marked text of a stored message is put over the
-// incoming one before the writer reads it, so neither the message nor anything
-// derived from it (previews, loop state, file changes) gets the text back.
+// reconciliation, and a text still being written again and again as it grows,
+// all from a file that holds what `vault scrub` marked (storedRedaction.ts).
+// Each mark keeps the length and digest of the text it replaced and where its
+// markers went, so it is laid over the same words when they come back, before
+// the writer reads them: neither the message nor anything derived from it
+// (previews, loop state, file changes) gets them again, and words added after
+// them are stored.
 import type { Id } from "../_generated/dataModel";
-import { textsOf, withTexts, type TextPath } from "./storedText";
+import { redactSecrets } from "../redact";
+import { sha256Hex } from "./hash";
+import { markSpans, textsOf, withTexts, type Span, type TextPath } from "./storedText";
 
-const pathOf = (joined: string): TextPath => joined.split(".").map((p) => (/^\d+$/.test(p) ? Number(p) : p));
-const idOf = (part: any) => part?.tool_use_id ?? part?.id;
+/** What a mark replaced. `key` names the text within its row. */
+export type Replaced = { key: string; digest: string; length: number; spans: Span[] };
+
+// Keyed, like the Vault's value digests: a message can be nothing but a short value, which a bare hash would let a reader of the table guess.
+const digestOf = (text: string) => sha256Hex(`codecast-stored-redaction-v1:${process.env.CONNECTION_SECRETS_KEY ?? ""}:${text}`);
+
+/** A call or a result is the same one by its id, wherever it stands in the list by then. */
+function keyOf(row: any, path: TextPath): Promise<string> {
+  const [field, index, ...rest] = path;
+  const part = field === "tool_calls" || field === "tool_results" ? row[field][index] : undefined;
+  return digestOf(JSON.stringify([field, part?.tool_use_id ?? part?.id ?? index, ...rest]));
+}
+
+export async function replacedBy(row: any, path: TextPath, text: string, spans: Span[]): Promise<Replaced> {
+  return { key: await keyOf(row, path), digest: await digestOf(text), length: text.length, spans };
+}
+
+/** `text` with the mark laid over its beginning, or null when that is not what the mark replaced. */
+async function lay(text: string, was: Replaced): Promise<string | null> {
+  if (text.length < was.length) return null;
+  const head = text.slice(0, was.length);
+  const marked = (await digestOf(head)) === was.digest ? markSpans(head, was.spans) : null;
+  return marked === null ? null : marked + text.slice(was.length);
+}
 
 export async function keepMarks<M extends { message_uuid?: string }>(ctx: any, conversationId: Id<"conversations">, messages: M[]): Promise<M[]> {
-  const marked = await ctx.db.query("stored_redactions").withIndex("by_conversation", (q: any) => q.eq("conversation_id", conversationId)).first();
-  if (!marked) return messages;
+  const inSession = (index: string, and = (q: any) => q) =>
+    ctx.db.query("stored_redactions").withIndex(index, (q: any) => and(q.eq("conversation_id", conversationId)));
+  if (!(await inSession("by_conversation").first())) return messages;
+
   return await Promise.all(messages.map(async (msg) => {
-    if (!msg.message_uuid) return msg;
-    const stored = await ctx.db.query("messages").withIndex("by_conversation_uuid", (q: any) => q.eq("conversation_id", conversationId).eq("message_uuid", msg.message_uuid)).first();
-    if (!stored) return msg;
-    const marks = await ctx.db.query("stored_redactions").withIndex("by_row", (q: any) => q.eq("row_id", stored._id)).collect();
-    if (!marks.length) return msg;
-    const kept = new Map(textsOf("messages", stored).map((t) => [t.path.join("."), t.text]));
-    const incoming = new Set(textsOf("messages", msg).map((t) => t.path.join(".")));
+    const stored = msg.message_uuid
+      ? await ctx.db.query("messages").withIndex("by_conversation_uuid", (q: any) => q.eq("conversation_id", conversationId).eq("message_uuid", msg.message_uuid)).first()
+      : null;
+    const marks: Replaced[] = stored
+      ? (await ctx.db.query("stored_redactions").withIndex("by_row", (q: any) => q.eq("row_id", stored._id)).collect()).flatMap((m: any) => m.was ?? [])
+      : [];
+    if (stored && !marks.length) return msg;
+    const kept = new Map<string, string>();
+    if (stored) for (const t of textsOf("messages", stored)) kept.set(await keyOf(stored, t.path), t.text);
+
     const changes: { path: TextPath; text: string }[] = [];
-    for (const joined of new Set<string>(marks.map((m: any) => m.path))) {
-      const text = kept.get(joined);
-      const path = pathOf(joined);
-      const [field, index] = path as [string, number];
-      // A call or result is the same one by its id, wherever it now stands in the list.
-      const id = path.length > 1 ? idOf(stored[field]?.[index]) : undefined;
-      if (id !== undefined) path[1] = ((msg as any)[field] ?? []).findIndex((part: any) => idOf(part) === id);
-      if (text !== undefined && incoming.has(path.join("."))) changes.push({ path, text });
+    for (const { path, text: raw } of textsOf("messages", msg)) {
+      let text = path[0] === "files" ? raw : redactSecrets(raw); // as the writer stores it, so as the mark read it
+      if (!stored) {
+        // The same words under a new id: the whole text, through every mark it had.
+        for (let i = 0; i < 20; i++) {
+          const digest = await digestOf(text);
+          const mark = await inSession("by_conversation_was", (q) => q.eq("was.digest", digest)).first();
+          if (!mark) break;
+          text = (await lay(text, mark.was)) ?? text;
+        }
+      } else {
+        const key = await keyOf(msg, path);
+        const own = marks.filter((m) => m.key === key);
+        if (!own.length) continue;
+        let known = false;
+        for (const was of own) {
+          const laid = await lay(text, was);
+          if (laid === null) continue;
+          known = true;
+          text = laid;
+        }
+        // Words no mark knows: more of the marked text is taken, anything else could hold what was taken out.
+        const before = kept.get(key);
+        if (!known && before !== undefined && !text.startsWith(before)) text = before;
+      }
+      if (text !== raw) changes.push({ path, text });
     }
     return { ...msg, ...withTexts(msg, changes) };
   }));

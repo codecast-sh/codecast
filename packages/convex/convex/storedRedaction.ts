@@ -12,8 +12,10 @@ import { getAuthenticatedUserId } from "./pendingMessages";
 import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { streamMessageRows } from "./conversations";
 import { isNonEmptyMessage } from "./lib/conversationBasics";
+import { sha256Hex } from "./lib/hash";
+import { replacedBy } from "./lib/keepMarks";
 import { READ_STEP_BYTES, scanCursorValidator } from "./lib/conversationRead";
-import { COPY_TABLES, STORED_TABLES, inUse, linksOf, markSpans, reportOnly, sessionField, textHash, textsOf, withTexts, type StoredTable, type TextPath } from "./lib/storedText";
+import { COPY_TABLES, STORED_TABLES, inUse, linksOf, markSpans, reportOnly, sessionField, textsOf, withTexts, type StoredTable, type TextPath } from "./lib/storedText";
 import { mirroredContent } from "./searchMirror";
 import { navPromptPatch } from "./userMessagesFilter";
 
@@ -115,18 +117,19 @@ export const mark = mutation({
       for (const e of edits) {
         const key = JSON.stringify(e.path);
         const text = texts.get(key);
-        const marked = text !== undefined && (await textHash(text)) === e.hash ? markSpans(text, e.spans) : null;
+        const marked = text !== undefined && (await sha256Hex(text)) === e.hash ? markSpans(text, e.spans) : null;
         if (marked === null || marked === text) {
           stale++;
           continue;
         }
         texts.delete(key); // one edit a text: a second would have been read before the first
         changes.push({ path: e.path, text: marked });
+        const was = table === "messages" ? await replacedBy(row, e.path, text!, e.spans) : undefined;
         const counts = new Map<string, number>();
         for (const s of e.spans) counts.set(s.name, (counts.get(s.name) ?? 0) + 1);
         for (const [item, count] of counts) {
           await ctx.db.insert("stored_redactions", {
-            user_id: userId, conversation_id: conversation._id, item, table, row_id: edits[0].id, path: e.path.join("."), line: e.line, count, at: now,
+            user_id: userId, conversation_id: conversation._id, item, table, row_id: edits[0].id, path: e.path.join("."), line: e.line, count, at: now, was,
           });
         }
       }
@@ -156,6 +159,6 @@ export const history = query({
     const userId = await getAuthenticatedUserId(ctx, args.api_token);
     if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
     const rows = await ctx.db.query("stored_redactions").withIndex("by_user_at", (q) => q.eq("user_id", userId)).order("desc").take(Math.min(args.limit ?? 1_000, 5_000));
-    return { rows };
+    return { rows: rows.map(({ was: _was, ...r }) => r) };
   },
 });
