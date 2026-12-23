@@ -69,6 +69,7 @@ import { chatAuthorLookupsNow } from "../hooks/useChatSync";
 import { memberAvatarUrl, memberDisplayName } from "../lib/liveEntities";
 import { useOrgRoles } from "../hooks/useOrgRoles";
 import { useRolesAndPeopleOptions } from "../hooks/useRolesAndPeopleOptions";
+import { useOutgoingRings } from "../hooks/useCallRoom";
 import { isPerson } from "@codecast/shared/team/memberKind";
 import { lazyNamed } from "../lib/lazyNamed";
 
@@ -2016,6 +2017,9 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
   // list every assignee picker shares, less the caller's exclusions. A role
   // is offered only when it has a standing agent, and its row's id is that
   // agent's session.
+  // Who is in the pick's call is read live: a person who answers while the
+  // list is open leaves it.
+  const seatedSig = useInboxStore((s) => pick?.roomKey ? (s.callOccupancy[pick.roomKey] ?? []).map((m: any) => String(m.user_id)).join(",") : "");
   const whoRows = useMemo(() => {
     const allow = (k: PalettePickKind) => picking && pickAllows(k);
     if (!open || (!allow("person") && !allow("role"))) return [];
@@ -2024,10 +2028,12 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
       people: allow("person") ? pickPeople : null,
       roles: allow("role") ? pickRoles : null,
       standing: new Map(orgRoles.map((r) => [String(r._id), r.standing?.conversation_id])),
-      skip: new Set([viewerId, ...(pick?.exclude ?? [])]),
+      skip: new Set([viewerId, ...(pick?.exclude ?? []), ...seatedSig.split(",")]),
       query: rankQuery,
     });
-  }, [open, rankQuery, picking, pick, pickAllows, pickPeople, pickRoles, orgRoles]);
+  }, [open, rankQuery, picking, pick, pickAllows, pickPeople, pickRoles, orgRoles, seatedSig]);
+
+  const { ringing } = useOutgoingRings(pick?.roomKey ?? null);
 
   // Where each teammate is, from the roster SNAPSHOT (getState): the roster
   // re-pushes on every teammate heartbeat and the palette must not re-render
@@ -3232,7 +3238,9 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
           const rows = whoRows.filter((r) => r.kind === kind);
           return rows.length > 0 && (
             <CommandPrimitive.Group key={kind} heading={kind === "person" ? t("People") : t("Roles")} className={groupClass}>
-              {rows.map((r) => (
+              {rows.map((r) => {
+                const hint = ringing.some((p) => p.user_id === r.id) ? t("Ringing") : r.o.hint;
+                return (
                 <CommandPrimitive.Item
                   key={`pickwho-${r.kind}-${r.id}`}
                   value={`__pick__ ${r.o.label}|||${r.kind}:${r.id}`}
@@ -3241,9 +3249,10 @@ function CommandPaletteImpl({ standalone = false }: { standalone?: boolean }) {
                 >
                   <span className="flex w-4 flex-shrink-0 justify-center">{r.o.face}</span>
                   <span className="truncate flex-1">{r.o.label}</span>
-                  {r.o.hint && <span className="text-meta text-sol-text-dim flex-shrink-0">{r.o.hint}</span>}
+                  {hint && <span className="text-meta text-sol-text-dim flex-shrink-0">{hint}</span>}
                 </CommandPrimitive.Item>
-              ))}
+                );
+              })}
             </CommandPrimitive.Group>
           );
         })}
