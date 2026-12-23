@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir";
+import { unresolvedInbox } from "../test-helpers/stoppedRow";
 import { parseWorkflowSource } from "./parser";
 import { checkpointPath, readCheckpoint } from "./runResume";
 import { lineRunDir, runSlug, runWorkflow } from "./runner";
@@ -53,7 +54,7 @@ for (const presenter of [false, true]) {
             if (route === "/cli/inbox") {
               const old = b.session_ids[0] !== "jx7next1";
               if (old && session === "unreadable") return new Response("refused", { status: 403 });
-              if (old && session === "missing") return reply({ sessions: [] });
+              if (old && session === "missing") return reply(unresolvedInbox());
               const stopped = old && !sent && (killed || session === "stopped");
               const working = old && !sent && session === "open" && ++reads === 1;
               return reply({ sessions: [{
@@ -82,10 +83,11 @@ for (const presenter of [false, true]) {
             });
             const output = readCheckpoint(dir, "probe")?.context["build.output"]?.split("\n").at(-1);
             const actual = [result, spawned, sent, output].join("/");
-            const reuse = !completed && (session === "open" || session === "reopened");
-            const rebrief = presenter && !reuse && session !== "missing";
-            const expected = session === "unreadable" ? "failed/0/0/" :
-              ["completed", reuse || rebrief ? 0 : 1, rebrief ? 1 : 0, reuse && session === "reopened" ? "old answer" : "new answer"].join("/");
+            // Pin main's behavior until ct-117766 changes how a resume uses the prior session.
+            const known = checkpoint === "with id" && session !== "missing" && session !== "unreadable";
+            const reuse = known && !completed && (session === "open" || session === "reopened");
+            const rebrief = known && presenter && !reuse;
+            const expected = ["completed", reuse || rebrief ? 0 : 1, rebrief ? 1 : 0, reuse && session === "reopened" ? "old answer" : "new answer"].join("/");
             expect(actual).toBe(expected);
           } finally {
             globalThis.fetch = original;

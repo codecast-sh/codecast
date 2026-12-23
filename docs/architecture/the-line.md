@@ -293,15 +293,15 @@ to `in_review` blocked with a decision to the person (L4, failure gates).
 
 A hand's row can read `done` with its process dead, so a hand that is down has
 answered only if it pinned its outcome, handed off or recorded its verdict
-(`runner.ts leftOutcome`). Any other is woken once in its own conversation.
+(`handRow.ts leftOutcome`). Any other is woken once in its own conversation.
 One that has not come back 20 minutes after the wake landed, or that died again
 soon after each of three wakes, is stopped, and its
 station fails on the same edge as above once its machine reports the process
 gone, so what that edge starts never works beside it. A hand asleep, still
 starting, or on a machine that has not taken the wake is waited for. Every other
 way a hand's station fails (an error it does not come back from, no handoff, no
-turn run, a time limit inside a fan-out), a presenter that does not come back
-and a resumed run that starts a station again hold to the same proof. Without it
+turn run, a time limit inside a fan-out) requires the same proof before the live
+run follows its failure edge. A separate resume keeps its existing rules. Without proof
 in 20 minutes the run ends there and says so, taking no edge. An offline machine
 is no proof: for one that will never be back, a person stops the session with
 `cast kill` and resumes the run.

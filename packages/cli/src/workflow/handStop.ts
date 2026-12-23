@@ -55,7 +55,7 @@ export async function stopAndProve(readRow: () => Promise<any>, kill: (kept: boo
       away = away !== false && !!stop?.machine_away;
     }
     // One that did not go through is asked again at the next read.
-    if (row !== null && (askedAt === null || performance.now() - askedAt >= KILL_AGAIN_MS) && await kill(keepsStops(row))) askedAt = performance.now();
+    if (row && (askedAt === null || performance.now() - askedAt >= KILL_AGAIN_MS) && await kill(keepsStops(row))) askedAt = performance.now();
     await opts.onWait?.();
     await new Promise((r) => setTimeout(r, opts.pollIntervalMs ?? 10_000));
   } while (Date.now() < until);

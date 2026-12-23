@@ -1,9 +1,8 @@
 // What a run reads and asks of its stations' sessions through the server: their rows, the answers they left, the stops
 // it makes, and a presenter's return.
 import { c } from "../colors.js";
-import { newestSendSince, REVIVE_GRACE_MS } from "./asleepHand.js";
+import { newestSendSince } from "./asleepHand.js";
 import { cliCall } from "./cliCall.js";
-import { isStopped } from "./handStop.js";
 import type { RunOptions } from "./runner.js";
 import type { Subject } from "./subjectStation.js";
 import type { WorkflowGraph, WorkflowNode } from "./types.js";
@@ -42,27 +41,13 @@ export async function handedOff(options: RunOptions): Promise<boolean> {
 /** Stop a session of the run's own, on the record as the run's doing where the server keeps one (handStop.ts). */
 export const killHand = (session: string, options: RunOptions, kept: boolean): Promise<any> => cliCall(options, "/cli/sessions/kill", { session, ...(kept ? { run_id: options.runId ?? "unregistered" } : {}) });
 
-/** The inbox row of one of the run's sessions, named by its id or short id: undefined when the read does not list it,
- *  null when the read failed, which says nothing about the session. */
-export async function readHandRow(ref: string, options: RunOptions): Promise<any> {
-  const read = await cliCall(options, "/cli/inbox", { session_ids: [ref], show_all: true, include_killed: true, limit: 5 });
-  if (!Array.isArray(read?.sessions)) return null;
-  if (!read.sessions.length) return undefined;
-  return read.sessions.find((r: any) => r.id === ref) ?? read.sessions.find((r: any) => ref.length === 7 && String(r.id).startsWith(ref)) ?? null;
-}
-
-/** The same, read again while the server does not answer: null only when it did not for the whole grace. */
-export async function knownHandRow(ref: string, options: RunOptions): Promise<any> {
-  const until = Date.now() + (options.reviveGraceMs ?? REVIVE_GRACE_MS);
-  for (;;) {
-    const row = await readHandRow(ref, options);
-    if (row !== null || Date.now() >= until) return row;
-    await new Promise((r) => setTimeout(r, options.pollIntervalMs ?? 10_000));
-  }
+/** The inbox row of one of the run's sessions, or undefined when the read does not list it. */
+export async function readHandRow(conversationId: string, options: RunOptions, includeKilled = false): Promise<any> {
+  return ((await cliCall(options, "/cli/inbox", { session_ids: [conversationId], show_all: true, ...(includeKilled ? { include_killed: true } : {}), limit: 5 }))?.sessions || []).find((r: any) => r.id === conversationId);
 }
 
 /** How long a presenter sent back its brief has to come back for it before a fresh hand presents instead. */
-export const PRESENTER_GRACE_MS = 10 * 60_000;
+const PRESENTER_GRACE_MS = 10 * 60_000;
 
 /** Whether a presenter sent back its brief comes back for it within the grace: it reads live, or it has pinned since
  *  `since`. A killed one never does. */
@@ -71,7 +56,7 @@ export async function presenterBack(conversationId: string, since: number | null
   const pollInterval = options.pollIntervalMs ?? 10_000;
   for (;;) {
     const row = await readHandRow(conversationId, options);
-    if (isStopped(row)) return false;
+    if (row?.is_killed) return false;
     if (row?.is_live) return true;
     const pinned = await cliCall(options, "/cli/sessions/state/get", { session: conversationId });
     if (typeof pinned?.at === "number" && (since === null || pinned.at > since)) return true;
@@ -80,11 +65,12 @@ export async function presenterBack(conversationId: string, since: number | null
   }
 }
 
-/** A presenter that cannot come back has been stopped (notGone), and the cards it left waiting are taken back, so
- *  the fresh hand's card is the only one its gate can adopt. */
+/** A presenter that cannot come back is stopped, so a late revive finds it retired, and the cards it left waiting are
+ *  taken back, so the fresh hand's card is the only one its gate can adopt. */
 export async function retirePresenter(conversationId: string, shortId: string, options: RunOptions): Promise<void> {
   console.log(`${c.yellow}  ${shortId} did not come back for its brief; a fresh hand presents${c.reset}`);
   const row = await readHandRow(conversationId, options);
+  await cliCall(options, "/cli/sessions/kill", { session: conversationId });
   const listed = row?.session_id ? await cliCall(options, "/cli/decide", { action: "ls", session_id: row.session_id }) : null;
   for (const d of listed?.decisions ?? []) {
     if (d.status === "pending") await cliCall(options, "/cli/decide", { action: "cancel", decision_id: d.short_id ?? d.id });
@@ -116,6 +102,3 @@ export function handAnswers(node: WorkflowNode, graph: WorkflowGraph, context: R
 // How long a hand asked for its missing handoff has to start answering before
 // a finished reading counts again: the message lands at its next turn.
 export const HANDOFF_ASK_GRACE_MS = 3 * 60_000;
-
-/** What a run keeps of a station's hand, so that one resumed waits on it again and reads its work since it started. */
-export const handKeys = (id: string): string[] => [`${id}.session_id`, `${id}.conversation_id`, `${id}.hand_at`];

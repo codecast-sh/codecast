@@ -2,25 +2,10 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { DeadWait } from "./asleepHand.js";
 import { stopAndProve } from "./handStop.js";
-import { parseWorkflowSource } from "./parser.js";
-import { resumePoint } from "./runResume.js";
-
 let restore = () => {};
 afterEach(() => { restore(); restore = () => {}; });
 
-const graph = parseWorkflowSource(`digraph d {
-  start [shape=Mdiamond]
-  drive [backend=session, agent=claude, prompt="x"]
-  done [shape=Msquare]
-  start -> drive -> done
-}`);
 const brief = { graceMs: 40, pollIntervalMs: 5 };
-
-test("with no checkpoint on this machine, the session the run's row names is waited on", () => {
-  const at = (status: string) => resumePoint(graph, { status: "running", current_node_id: "drive", node_statuses: [{ node_id: "drive", status, session_id: "jx7hand" }] }, null)!.hands;
-  expect(at("running")).toEqual({ drive: "jx7hand" });
-  expect(at("completed")).toEqual({});
-});
 
 test("a session read live, a refused kill and an old answer are no proof it is gone", async () => {
   const ok = async () => ({ ok: true });

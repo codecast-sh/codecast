@@ -7,3 +7,12 @@ export function rowAfterKill<T extends { id: string }>(calls: readonly Call[], r
   if (!kill) return { stopped: null, ...row };
   return { ...row, is_live: false, stopped: { at: Date.now(), cause: "cli:kill", by: null, run_id: kill.body.run_id ?? null, gone_at: Date.now(), machine_away: false } };
 }
+
+// When none of the named ids resolve, inboxForCLI returns the caller's ordinary inbox.
+export function unresolvedInbox() {
+  return { sessions: Array.from({ length: 5 }, (_, i) => ({
+    id: "jx7other" + i, message_count: 8, work_state: i ? "working" : "done", is_live: !!i,
+    agent_status: i ? "working" : "stopped", is_killed: !i,
+    stopped: i ? null : { at: 1, by: "Other", gone_at: 2, cause: "cli:kill" },
+  })) };
+}

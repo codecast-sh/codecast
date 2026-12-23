@@ -387,7 +387,7 @@ export interface ResumeRow {
   current_node_id?: string | null;
   /** The machine driving the run: only it records a refused resume as the run's failure (runFailure.ts resumeRefused). */
   runner_device?: string | null;
-  node_statuses?: Array<{ node_id: string; status: string; outcome?: string | null; session_id?: string | null; started_at?: number | null; completed_at?: number | null }>;
+  node_statuses?: Array<{ node_id: string; status: string; outcome?: string | null; session_id?: string | null; completed_at?: number | null }>;
   gate_node_id?: string | null;
   gate_response?: string | null;
   /** The chosen option's own words, when a decision answered the gate (workflow_runs answeredOptionLabel). */
@@ -531,9 +531,6 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
   }
 
   if (newAttempt) clearVisits(visit_counts, context);
-  // What ended the last attempt's hand is that attempt's: kept, a finished fan-out would end the run on it again.
-  delete context["killed_hand"];
-  delete context["hand_unproven"];
 
   // The round a checkpoint taken inside the fanout stands in; one taken elsewhere holds nothing of a round to go on with.
   // A new attempt starts a round of its own: the change may have been fixed since, and a verdict or a hand of the
@@ -542,33 +539,7 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
   const branchesOf = (id: string) => graph.edges.filter((e) => e.from === id).map((e) => e.to);
   const round = node.type === "parallel_fanout" && atCheckpoint?.started && !newAttempt ? atCheckpoint.context : null;
   for (const n of graph.nodes.values()) if (n.type === "parallel_fanout" && !(round && n.id === nodeId)) for (const key of ["finished", "started_at"]) delete context[`${n.id}.${key}`];
-  // Save every outstanding session before the runner writes its first checkpoint, even when it starts
-  // further back. The current visit can use its answer. A fresh visit needs only proof it is gone.
-  const finished = (round?.[`${nodeId}.finished`] ?? "").split(" ").filter(Boolean);
-  const stations = new Set(node.type === "parallel_fanout" ? (newAttempt ? [] : branchesOf(nodeId)) : [nodeId]);
-  const hands: Record<string, string> = {};
-  const reportedHands = new Map(row.node_statuses?.map(n => [n.node_id, n]));
-  for (const { id, backend } of graph.nodes.values()) {
-    if (backend !== "session" && backend !== "subject") continue;
-    const report = reportedHands.get(id);
-    const saved = context[`${id}.conversation_id`];
-    const hand = saved || context[`previous_hand.${id}`] || report?.session_id || context[`${id}.session_id`];
-    if (!hand || finished.includes(id)) continue;
-    // A completed station has no outstanding brief, even if a message reopened its session.
-    const branch = fanoutOf(graph, id);
-    const wasCompleted = report ? report.status === "completed" : checkpoint?.completed.includes(id);
-    const freshVisit = newAttempt && (wasCompleted || !!branch);
-    if (!freshVisit && !saved && report?.status === "completed" && !context[`previous_hand.${id}`]) continue;
-    if (!freshVisit && stations.has(id) && !context[`previous_hand.${id}`]) {
-      hands[id] = hand;
-      context[`${id}.session_id`] ||= hand.slice(0, 7);
-      if (!saved && report?.started_at) context[`${id}.hand_at`] = String(report.started_at);
-    } else if (freshVisit || report?.status === "failed" || report?.status === "running" || checkpoint?.node_id === (branch ?? id)) {
-      context[`previous_hand.${id}`] = hand;
-      // A later gate may still need the prior presenter's id even when the run never revisits that station.
-      if (branch) for (const key of ["session_id", "conversation_id", "hand_at"]) delete context[`${id}.${key}`];
-    }
-  }
+  if (newAttempt && node.type === "parallel_fanout") for (const id of branchesOf(nodeId)) for (const key of ["session_id", "conversation_id"]) delete context[`${id}.${key}`];
 
   const asked = !routedOn && row.gate_node_id === nodeId;
   // A gate asked again on a graph that has grown stations before it since the
@@ -579,7 +550,14 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
   const gate = node.type === "human"
     ? { node_id: nodeId, response: asked && row.gate_response ? withOptionWords(row.gate_response, row.gate_answer) : null, open: asked && row.status === "paused" && (!!row.gate_decision_id || !!row.gate_card) }
     : null;
+  const finished = (round?.[`${nodeId}.finished`] ?? "").split(" ").filter(Boolean);
   const round_started = Number(round?.[`${nodeId}.started_at`]) || undefined;
+  const stations = node.type === "parallel_fanout" ? (newAttempt ? [] : branchesOf(nodeId)).filter((id) => !finished.includes(id)) : [nodeId];
+  const hands: Record<string, string> = {};
+  for (const id of stations) {
+    const hand = atCheckpoint?.context[`${id}.conversation_id`];
+    if (hand && graph.nodes.get(id)?.backend === "session") hands[id] = hand;
+  }
   return { node_id: nodeId, visit_counts, completed, node_outcomes, context, gate, hands, finished, ...(round_started ? { round_started } : {}), from: atCheckpoint ? "checkpoint" : "row" };
 }
 

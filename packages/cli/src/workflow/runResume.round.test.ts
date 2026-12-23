@@ -137,7 +137,7 @@ describe("a round restarted during its checks reads the verdicts of its own roun
     const cp = { run_id: runId, node_id: "checks", started: true, visit_counts: {}, completed: ["start"], node_outcomes: {}, context, at: 2000 };
     const at = (node: string, over: Partial<ResumeRow> = {}) => resumePoint(checks(), { status: "running", current_node_id: node, ...over }, cp)!.context;
     expect(at("checks")).toMatchObject(context);
-    expect(at("checks", { visits_reset_at: 3000 })).toEqual({ kept: "yes", "previous_hand.ci": "conv_1" });
+    expect(at("checks", { visits_reset_at: 3000 })).toEqual({ kept: "yes" });
     expect(Object.keys(at("brief")).filter((k) => k.startsWith("checks."))).toEqual([]);
   });
 

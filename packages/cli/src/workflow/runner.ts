@@ -11,11 +11,11 @@ import { PERSONAL_FLOW_SLUG } from "@codecast/shared/contracts/flowPool";
 import { worktreeMovedRestart, worktreeMovedRestartWords } from "@codecast/shared/contracts/runRestart";
 import { runSenderName } from "@codecast/shared/contracts/runSender";
 import { ParkedClock, taskWaiting } from "./parkedClock.js";
-import { asleepOnItsWait, DEAD_HAND_WAKE, DEAD_WAIT_WAKE, DeadWait, handFinished, handIsDown, readsFinished, REVIVE_GRACE_MS, revivedInTime } from "./asleepHand.js";
+import { asleepOnItsWait, DEAD_HAND_WAKE, DEAD_WAIT_WAKE, DeadWait, handFinished, handIsDown, liveHandFinished, REVIVE_GRACE_MS, revivedInTime } from "./asleepHand.js";
 import { isStopped, keepsStops, notShownGone, stopAndProve, stoppedBySomebody } from "./handStop.js";
 import { fileMachineStop } from "./machineOwner.js";
 import { cliCall } from "./cliCall.js";
-import { briefDeliveredAt, CLOCK_SKEW_MS, handAnswers, handedOff, handKeys, HANDOFF_ASK_GRACE_MS, killHand, knownHandRow, presenterBack, readHandRow, retirePresenter } from "./handRow.js";
+import { briefDeliveredAt, CLOCK_SKEW_MS, handAnswers, handedOff, HANDOFF_ASK_GRACE_MS, killHand, presenterBack, readHandRow, retirePresenter } from "./handRow.js";
 import { HandWatch, UnjudgedHand, handTimeouts, steadyTail } from "./handWatch.js";
 import { diskFullFailReason, requeueAfterDiskFull } from "../diskFull.js";
 import { countingSemaphore } from "../semaphore.js";
@@ -411,7 +411,7 @@ async function executeSubjectNode(node: WorkflowNode, graph: WorkflowGraph, cont
   if (!subject) {
     await recordBriefTree(cwd, context);
     const sentAt = Date.now();
-    const outcome = await executeSessionNode(node, graph, context, tree!, options, checkpoint);
+    const outcome = await executeSessionNode(node, graph, context, tree!, options);
     return outcome === "success" ? refreezeAfterFix(node, graph, context, cwd, options, sentAt, "the change") : outcome;
   }
   const row = await subjectRow((route, body) => cliCall(options, route, body), subject);
@@ -722,11 +722,65 @@ async function waitOnStation(
   // same worktree beside it. One not back within the grace is not coming
   // (recovery off, its revive budget spent): it is stopped, so a late revive
   // finds it retired, and the station starts anew.
-  // Nothing starts beside one that is not shown to be gone, nor in place of one somebody stopped during this attempt:
-  // the wait below reads who, and ends the station with it (handStop.ts).
-  const previous = !subject && context[`previous_hand.${node.id}`];
-  let left = previous || (!subject ? options.resumed?.hands[node.id] ?? null : null);
+  const left = !subject ? options.resumed?.hands[node.id] ?? null : null;
   if (options.resumed) delete options.resumed.hands[node.id];
+  const leftRow = left ? await readHandRow(left, options) : null;
+  let reattach = !!leftRow && !leftRow.is_killed;
+  if (reattach && !leftRow.is_live && !handFinished(leftRow) && !asleepOnItsWait(leftRow) && !(await revivedInTime(() => readHandRow(left!, options), options))) {
+    console.log(`${c.yellow}  ${context[`${node.id}.session_id`] || left!.slice(0, 7)} died with the last runner and was not revived; starting ${node.id} again${c.reset}`);
+    await cliCall(options, "/cli/sessions/kill", { session: left });
+    reattach = false;
+  }
+
+  // A station that presents a decision is the one session a person talks it
+  // over with (presenter.md), and its gate adopts the decision that session
+  // posted. Sent back to it (a card the run refused), a fresh hand would find
+  // its predecessor's decision, which it can neither correct nor withdraw and
+  // the gate never adopts: Present on ct-61115 re-pinned the same report, the
+  // card refused it again, and the run failed on max_visits with sd-1072 in the
+  // queue linked to nothing. So the run goes back to the hand that presented,
+  // with its brief as it stands now (a send restarts a stopped hand), and that
+  // hand has answered once it pins again.
+  const presenter = !reattach && presentsDecision(node, graph) ? context[`${node.id}.conversation_id`] : undefined;
+  let answeredAfter: number | null | undefined;
+  if (presenter) {
+    const before = await cliCall(options, "/cli/sessions/state/get", { session: presenter });
+    const sent = await cliCall(options, "/cli/messages/send", {
+      to: presenter,
+      ...(options.runSession ? { from: options.runSession } : {}),
+      body: presenterReturnBody(context, buildNodePrompt(node, graph, context)),
+      wake: true,
+    });
+    const since = typeof before?.at === "number" ? before.at : null;
+    // The send restarts a stopped presenter only if it can come back. One that cannot (killed, or an agent that crashes
+    // on every resume: ct-65353's presenter did, and its run waited out the 90-minute limit twice) is retired, and a
+    // fresh hand presents.
+    if (sent && await presenterBack(presenter, since, options)) answeredAfter = since;
+    else await retirePresenter(presenter, context[`${node.id}.session_id`] || presenter.slice(0, 7), options);
+  }
+
+  let hand: { conversationId: string; shortId: string };
+  if (subject) {
+    hand = { conversationId: subject.conversationId, shortId: subject.shortId };
+    console.log(`  ${c.green}sent to${c.reset} ${c.cyan}${hand.shortId}${c.reset}, the session the change came from`);
+  } else if (reattach) {
+    hand = { conversationId: left!, shortId: context[`${node.id}.session_id`] || left!.slice(0, 7) };
+    console.log(`  ${c.green}waiting again on${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
+  } else if (answeredAfter !== undefined) {
+    hand = { conversationId: presenter!, shortId: context[`${node.id}.session_id`] || presenter!.slice(0, 7) };
+    onSpawned?.();
+    console.log(`  ${c.green}back to${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
+  } else {
+    const spawned = await spawnHand(node, graph, context, cwd, options, agent, model, worktreeName);
+    if (!spawned) return "failure";
+    hand = spawned;
+    context[`${node.id}.session_id`] = hand.shortId;
+    context[`${node.id}.conversation_id`] = hand.conversationId;
+    // When this hand started, kept with it so a runner that takes over the wait reads its work since then (verdictAsk.ts).
+    context[`${node.id}.hand_at`] = String(Date.now());
+    onSpawned?.();
+    console.log(`  ${c.green}spawned${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
+  }
   delete context[`${node.id}.stopped_by`];
   delete context["hand_unproven"];
   const endIfCancelled = async () => {
@@ -739,12 +793,10 @@ async function waitOnStation(
     context["last_error"] = `hand ${name} at ${node.id} was stopped by ${who} before it left an outcome`;
     return "failure";
   };
-  // Stops a hand and waits for its machine's word that it is gone (null). Without it the run ends here (`killed_hand`),
-  // so that no edge or retry starts another beside it. One somebody stops meanwhile ends as theirs; `known` is who had
-  // already stopped it when the run was resumed over that.
-  const notGone = async (id: string, name: string, why: string, known: string | null = null): Promise<NodeOutcome | null> => {
-    const { proof, by } = await stopAndProve(() => readHandRow(id, options), (kept) => killHand(id, options, kept), { graceMs: options.reviveGraceMs ?? REVIVE_GRACE_MS, pollIntervalMs: options.pollIntervalMs, onWait: endIfCancelled });
-    if (by && !known) return endedBy(by, name);
+  // A live failure edge may start a replacement only after the old process is gone.
+  const notGone = async (id: string, name: string, why: string): Promise<NodeOutcome | null> => {
+    const { proof, by } = await stopAndProve(() => readHandRow(id, options, true), (kept) => killHand(id, options, kept), { graceMs: options.reviveGraceMs ?? REVIVE_GRACE_MS, pollIntervalMs: options.pollIntervalMs, onWait: endIfCancelled });
+    if (by) return endedBy(by, name);
     if (proof === "gone") return null;
     console.log(`  ${c.red}✗ ${name} is not confirmed stopped${c.reset}`);
     context["last_error"] = `${why}: ${notShownGone(name, proof)}`;
@@ -752,94 +804,7 @@ async function waitOnStation(
     context["station_dead"] = node.id;
     return "failure";
   };
-  const since = options.resumed?.since ?? 0;
   const { answersByHandoff, verdictSince, answeredOnTask, leftOutcome } = handAnswers(node, graph, context, options);
-  const readLeft = () => readHandRow(left!, options);
-  let leftRow = left ? await knownHandRow(left, options) : undefined;
-  if (leftRow === null) {
-    context["last_error"] = `${node.id} was not started again: its last session, ${left!.slice(0, 7)}, could not be read, so it is not confirmed stopped. Resume once the session can be read again`;
-    context["killed_hand"] = context["hand_unproven"] = left!.slice(0, 7);
-    context["station_dead"] = node.id;
-    return "failure";
-  }
-  // The run's row names it by its short id.
-  if (leftRow) left = leftRow.id as string;
-  const stoppedMeanwhile = () => !!leftRow?.stopped && !!stoppedBySomebody(leftRow) && leftRow.stopped.at >= since;
-  let reattach = !previous && !!leftRow && (!isStopped(leftRow) || stoppedMeanwhile());
-  if (reattach && handIsDown(leftRow) && !handFinished(leftRow) && !(await answeredOnTask(left!)) && !(await revivedInTime(readLeft, options))) {
-    leftRow = (await knownHandRow(left!, options)) ?? leftRow;
-    reattach = stoppedMeanwhile() || (!isStopped(leftRow) && (!handIsDown(leftRow) || !!(await answeredOnTask(left!))));
-  }
-  const presenting = !reattach && presentsDecision(node, graph);
-  if (left && leftRow && !reattach && !(presenting && previous && !isStopped(leftRow))) {
-    const name = context[`${node.id}.session_id`] || left.slice(0, 7);
-    if (!previous && !isStopped(leftRow)) console.log(`${c.yellow}  ${name} died with the last runner and was not revived; starting ${node.id} again${c.reset}`);
-    const held = await notGone(left, name, `${node.id} was not started again`, leftRow?.stopped ? stoppedBySomebody(leftRow) : null);
-    if (held) return held;
-  }
-
-  // A station that presents a decision is the one session a person talks it
-  // over with (presenter.md), and its gate adopts the decision that session
-  // posted. Sent back to it (a card the run refused), a fresh hand would find
-  // its predecessor's decision, which it can neither correct nor withdraw and
-  // the gate never adopts: Present on ct-61115 re-pinned the same report, the
-  // card refused it again, and the run failed on max_visits with sd-1072 in the
-  // queue linked to nothing. So the run goes back to the hand that presented,
-  // with its brief as it stands now (a send restarts a stopped hand), and that
-  // hand has answered once it pins again.
-  const presenter = presenting ? (left ? leftRow?.id : context[`${node.id}.conversation_id`]) : undefined;
-  let answeredAfter: number | null | undefined;
-  if (presenter) {
-    // Closing a presenter after its answer leaves the answer intact. Only replace it once it is gone.
-    const name = context[`${node.id}.session_id`] || presenter.slice(0, 7);
-    const before = leftRow ?? await knownHandRow(presenter, options);
-    const stopper = before?.stopped ? stoppedBySomebody(before) : null;
-    if (stopper && before.stopped.at >= since && context[`${node.id}.outcome`] !== "success" && !(await leftOutcome(presenter))) return endedBy(stopper, name);
-    if (!stopper) {
-      const pin = await cliCall(options, "/cli/sessions/state/get", { session: presenter });
-      const pinnedAt = typeof pin?.at === "number" ? pin.at : null;
-      const sent = await cliCall(options, "/cli/messages/send", {
-        to: presenter,
-        ...(options.runSession ? { from: options.runSession } : {}),
-        body: presenterReturnBody(context, buildNodePrompt(node, graph, context)),
-        wake: true,
-      });
-      if (sent && await presenterBack(presenter, pinnedAt, options)) answeredAfter = pinnedAt;
-    }
-    // The send restarts a stopped presenter only if it can come back. One that cannot (killed, or an agent that crashes
-    // on every resume: ct-65353's presenter did, and its run waited out the 90-minute limit twice) is retired, and a
-    // fresh hand presents.
-    if (answeredAfter === undefined) {
-      const held = await notGone(presenter, name, `${node.id} was not presented again`, stopper);
-      if (held) return held;
-      await retirePresenter(presenter, name, options);
-    }
-  }
-
-  let hand: { conversationId: string; shortId: string };
-  if (subject) {
-    hand = { conversationId: subject.conversationId, shortId: subject.shortId };
-    console.log(`  ${c.green}sent to${c.reset} ${c.cyan}${hand.shortId}${c.reset}, the session the change came from`);
-  } else if (reattach) {
-    hand = { conversationId: left!, shortId: context[`${node.id}.session_id`] || left!.slice(0, 7) };
-    console.log(`  ${c.green}waiting again on${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
-  } else if (answeredAfter !== undefined) {
-    hand = { conversationId: presenter!, shortId: context[`${node.id}.session_id`] || presenter!.slice(0, 7) };
-    console.log(`  ${c.green}back to${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
-  } else {
-    const spawned = await spawnHand(node, graph, context, cwd, options, agent, model, worktreeName);
-    if (!spawned) return "failure";
-    hand = spawned;
-    // When this hand started, kept with it so a runner that takes over the wait reads its work since then (verdictAsk.ts).
-    context[`${node.id}.hand_at`] = String(Date.now());
-    console.log(`  ${c.green}spawned${c.reset} ${c.cyan}${hand.shortId}${c.reset}`);
-  }
-  if (!subject) {
-    context[`${node.id}.session_id`] = hand.shortId;
-    context[`${node.id}.conversation_id`] = hand.conversationId;
-    delete context[`previous_hand.${node.id}`];
-    onSpawned?.();
-  }
   const { conversationId, shortId } = hand;
 
   // The subject is no hand of the run's: it is reported as what the run waits on (executeSubjectNode), never as the station's session.
@@ -1022,7 +987,7 @@ async function waitOnStation(
     // The same row reads so when the hand's process ended before it pinned an outcome, so it is woken, and given up
     // only once the wake has landed and it still does not come back.
     const dark = subject ? wasLive && !row.is_live && !row.is_killed && row.agent_status !== "hibernated" : (wasLive || row.agent_status === "stopped" || (row.message_count ?? 0) > 0) && handIsDown(row);
-    const answered = subject ? readsFinished(row) : (handFinished(row) && (answeredAfter === undefined || await leftOutcome(conversationId, answeredAfter) === true)) || (dark && await answeredOnTask(conversationId) === true);
+    const answered = subject ? handFinished(row) : (liveHandFinished(row) && (answeredAfter === undefined || await leftOutcome(conversationId, answeredAfter) === true)) || (dark && await answeredOnTask(conversationId) === true);
     // One down on an error nothing brings it back from (a login) fails with that error below, rather than wait for it.
     const beyondWaking = !subject && !!row.blocked_on && !CONTINUE_BANNER_KINDS.includes(row.blocked_on);
     if (dark && !answered && !beyondWaking) {
@@ -1410,7 +1375,7 @@ async function executeFanout(
     // A branch's keys from an earlier round go first: only what it sets this round flows back below, so a key it
     // leaves unset would otherwise keep the last round's value (a review's old json routed a looping flow, jx7389x).
     // A hand the resume waits on again keeps its name: it is this round's, not the last one's.
-    const waitedOn = options.resumed?.hands[branch.id] ? handKeys(branch.id) : [];
+    const waitedOn = options.resumed?.hands[branch.id] ? [`${branch.id}.session_id`, `${branch.id}.conversation_id`] : [];
     for (const k of Object.keys(state.context)) if (k.startsWith(`${branch.id}.`) && !waitedOn.includes(k)) delete state.context[k];
     const ctx = { ...state.context };
     let outcome: NodeOutcome;
@@ -1419,8 +1384,7 @@ async function executeFanout(
     else if (branch.type === "call") outcome = await executeCallNode(branch, graph, ctx, cwd, options);
     // A hand is checkpointed when it starts, so a resumed fanout waits on it rather than starting a second (runResume.ts).
     else if ((branch.type === "agent" || branch.type === "prompt") && branch.backend === "session") outcome = await executeSessionNode(branch, graph, ctx, cwd, options, () => {
-      delete state.context[`previous_hand.${branch.id}`];
-      for (const key of handKeys(branch.id)) if (ctx[key]) state.context[key] = ctx[key];
+      for (const key of [`${branch.id}.session_id`, `${branch.id}.conversation_id`]) if (ctx[key]) state.context[key] = ctx[key];
       checkpoint();
     });
     else if ((branch.type === "agent" || branch.type === "prompt") && branch.backend && branch.backend !== "builtin") outcome = await executeCliAgent(branch, graph, ctx, cwd, options);
@@ -1717,7 +1681,7 @@ export interface RunOptions {
   /** The resume is the daemon's own, after its runner died: a station it must not run again fails (automaticResumeRefusal). */
   automaticResume?: boolean;
   /** Set by runWorkflow on a resume: the gate and the hand the node it resumes at left open, and why it fails instead of running, each taken once. */
-  resumed?: Pick<ResumePoint, "node_id" | "gate" | "hands" | "finished" | "round_started"> & { refused?: string; /** When this attempt of the run began: a stop before it is the last one's. */ since?: number };
+  resumed?: Pick<ResumePoint, "node_id" | "gate" | "hands" | "finished" | "round_started"> & { refused?: string };
   /**
    * How this run continues in a fresh runner (the daemon's runner passes one
    * that hands off and exits; runResume.ts handOffRun). Given, a gate answered
@@ -2453,7 +2417,7 @@ async function driveRun(
     // A run waiting days at its card can lose its checkout; its branch puts it back, if what it runs first uses it.
     const first = [graph.nodes.get(resumeAt.node_id), ...refreshedOnResume(graph, state.completed)];
     if (!options.dryRun && first.some((n) => n && usesRunTree(n, graph))) await restoreRunTree(cwd, state.context);
-    options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished, round_started: resumeAt.round_started, since: options.resume!.visits_reset_at ?? undefined, refused: (options.automaticResume && automaticResumeRefusal(options.flowSlug, resumeAt.node_id)) || undefined };
+    options.resumed = { node_id: resumeAt.node_id, gate: resumeAt.gate, hands: resumeAt.hands, finished: resumeAt.finished, round_started: resumeAt.round_started, refused: (options.automaticResume && automaticResumeRefusal(options.flowSlug, resumeAt.node_id)) || undefined };
     console.log(`${c.dim}Resuming at ${graph.nodes.get(resumeAt.node_id)?.label ?? resumeAt.node_id} (state from the ${resumeAt.from})${c.reset}`);
     // The line's own text is read as it is now (line-versions.md LV4).
     for (const node of refreshedOnResume(graph, state.completed)) await executeCommand(node, state.context, cwd, {}, stationEnv(options));
@@ -2902,6 +2866,8 @@ async function runNodeLoop(
     }
 
     if (!next) {
+      // No next station will save the stop reason and the name of the person who stopped the hand.
+      if (stationStopped) checkpoint();
       if (outcome === "failure" && !stationStopped) {
         // Fabro: node failed with no matching outgoing edge → check retry_target (a fanin's, else its fanout's)
         const fanout = faninFailed ? state.context[`${current.id}.fanout`] : undefined;

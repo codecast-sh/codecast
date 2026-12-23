@@ -4,6 +4,7 @@
 // out its 90-minute limit, twice. A presenter sent back its brief now has a
 // grace to come back; one that cannot is retired, the card it left waiting is
 // taken back, and a fresh hand presents.
+import { unresolvedInbox } from "../test-helpers/stoppedRow.js";
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
@@ -35,7 +36,6 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
   let spawned: number;
   let gates: number;
   // What the first presenter does once the run comes back to it.
-  let closedAfterAnswer = false;
   let onReturn: (hand: Hand) => void;
   // What the gate's poll answers, one reply per poll (the last repeats).
   let polls: unknown[];
@@ -49,7 +49,6 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
     hands = {};
     spawned = 0;
     gates = 0;
-    closedAfterAnswer = false;
     onReturn = () => {};
     polls = [{ status: "running", gate_response: "S" }];
     globalThis.fetch = (async (url: any, init: any) => {
@@ -67,8 +66,8 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
       if (route === "/cli/inbox") {
         const id = body.session_ids?.[0];
         const h = hands[id];
-        const stopped = closedAfterAnswer && gates && id === "conv_hand1" ? { by: "Ada", at: Date.now(), gone_at: Date.now() } : null;
-        return reply({ sessions: h ? [{ id, ...(stopped ? { stopped } : {}), session_id: `uuid-${id}`, work_state: "done", is_live: h.live, is_killed: h.killed, message_count: 12, thread_state_status: "done" }] : [] });
+        if (!h) return reply(unresolvedInbox());
+        return reply({ sessions: [{ id, session_id: `uuid-${id}`, work_state: "done", is_live: h.live, is_killed: h.killed, message_count: 12, thread_state_status: "done" }] });
       }
       if (route === "/cli/sessions/state/get") {
         const h = hands[body.session];
@@ -100,14 +99,6 @@ describe("workflow/runner (a presenter sent back its brief)", () => {
 
   const run = () => runWorkflow(graph, { cwd: tmpDir, runId: "run-1", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1, presenterGraceMs: 50 } as RunOptions);
   const routed = (route: string, match: (body: any) => boolean = () => true) => calls.filter((c) => c.route === route && match(c.body));
-
-  test("closing a presenter after it posted its card lets a fresh presenter take over once it is gone", async () => {
-    closedAfterAnswer = true;
-    expect(await run()).toBe("completed");
-    expect(spawned).toBe(2);
-    expect(routed("/cli/messages/send")).toHaveLength(0);
-    expect(routed("/cli/sessions/kill")).toHaveLength(0);
-  });
 
   test("a killed presenter is retired at once: its waiting card is taken back and a fresh hand presents", async () => {
     onReturn = (h) => { h.killed = true; };

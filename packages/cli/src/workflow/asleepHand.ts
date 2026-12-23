@@ -4,7 +4,7 @@ import { isStopped } from "./handStop.js";
 
 /** A session whose row says it finished: it reads done, or it pinned done and files dormant only because something it
  *  holds (a routine run, a blocked task) keeps it parked (classifyWorkState's doneRest). */
-export function readsFinished(row: any): boolean {
+export function handFinished(row: any): boolean {
   return row?.work_state === "done" || (row?.work_state === "dormant" && row?.thread_state_status === "done");
 }
 
@@ -16,8 +16,8 @@ export function handIsDown(row: any): boolean {
 
 /** A hand that finished. One that is down has only if it pinned its outcome: a driver killed mid-turn read done because
  *  its lead had been told it ended, and its run took that for its answer (ct-117025). */
-export function handFinished(row: any): boolean {
-  if (!handIsDown(row)) return readsFinished(row);
+export function liveHandFinished(row: any): boolean {
+  if (!handIsDown(row)) return handFinished(row);
   return row?.work_state !== "working" && ["done", "blocked"].includes(row?.thread_state_status);
 }
 
@@ -29,7 +29,7 @@ export function handFinished(row: any): boolean {
  *  A person's reply clears that pin at once, and the daemon takes up to a minute and a half to bring the hand back, so
  *  the runner holds a hand it found asleep until it reads awake. `pin` is the pin's status when just read, else the row's own. */
 export function asleepOnItsWait(row: any, pin: unknown = row?.thread_state_status): boolean {
-  return isHibernated(row) && !isStopped(row) && pin === "dormant";
+  return isHibernated(row) && !row?.is_killed && pin === "dormant";
 }
 
 // The watchdog revives a hand that died mid-work on its first pass after a
@@ -43,8 +43,8 @@ export async function revivedInTime(readRow: () => Promise<any>, opts: { reviveG
   while (Date.now() < until) {
     await new Promise(r => setTimeout(r, pollInterval));
     const row = await readRow();
-    if (isStopped(row)) return false;
-    if ((row && !handIsDown(row)) || handFinished(row) || asleepOnItsWait(row)) return true;
+    if (row?.is_killed) return false;
+    if (row?.is_live || handFinished(row) || asleepOnItsWait(row)) return true;
   }
   return false;
 }
