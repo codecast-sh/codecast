@@ -584,6 +584,19 @@ describe("an approve on a change that has not landed (ct-117630)", () => {
     }
   });
 
+  test("an earlier landing does not answer for a later run's change, with no push on record", async () => {
+    const landed = { sha: "a".repeat(40), at: T0 - 5000, url: "u", repository: "o/r", branch: "main" };
+    const judged = await setup({ status: "in_review", source: "agent", landed }, { workflow_name: "review" });
+    await flow(judged, REVIEW);
+    await approve(judged.t);
+    await judged.finish("completed");
+    expect((await judged.read()).task.status).toBe("in_review");
+    const failed = await setup({ status: "in_review", source: "agent", landed }, { workflow_name: "change", status: "failed" });
+    await flow(failed, CHANGE);
+    await approve(failed.t);
+    expect((await failed.read()).task.status).toBe("in_review");
+  });
+
   test("a landing flow that handed its merge to a role has not landed it", async () => {
     const s = await setup({ status: "in_review", source: "agent" }, { workflow_name: "change", status: "completed", current_node_id: "handed" });
     await flow(s, CHANGE);
