@@ -1,7 +1,8 @@
 // The one way to copy a link into a call: a turn, a passage, the summary, an
-// action item. Every one is a CallAnchor, so the link it copies is the same
-// one the page lands on (callAnchorHref / parseCallAnchor).
-import { Link2 } from "lucide-react";
+// action item or a full-notes topic section. Every one is a CallAnchor, so the
+// link it copies is the same one the page lands on (callAnchorHref / parseCallAnchor).
+import { useRef, useState } from "react";
+import { Check, Link2 } from "lucide-react";
 import type { CallAnchor } from "@codecast/shared/contracts";
 import { copyCallLink } from "../../lib/calls/callLinks";
 
@@ -18,25 +19,35 @@ export function CallLinkButton({
   title: string;
   className?: string;
 }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copy = () => {
+    copyCallLink(callId, anchor);
+    setCopied(true);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setCopied(false), 1500);
+  };
   return (
     <span
       role="button"
       tabIndex={0}
-      title={title}
+      title={copied ? "Link copied" : title}
       aria-label={title}
       onClick={(e) => {
         e.stopPropagation();
-        copyCallLink(callId, anchor);
+        copy();
       }}
       onKeyDown={(e) => {
         if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault();
         e.stopPropagation();
-        copyCallLink(callId, anchor);
+        copy();
       }}
-      className={`inline-flex shrink-0 cursor-pointer items-center rounded p-0.5 text-sol-text-dim opacity-0 transition-opacity hover:text-sol-cyan focus:opacity-100 group-hover:opacity-100 ${className}`}
+      className={`inline-flex shrink-0 cursor-pointer items-center rounded p-0.5 transition-opacity focus:opacity-100 group-hover:opacity-100 ${
+        copied ? "text-sol-green opacity-100" : "text-sol-text-dim opacity-0 hover:text-sol-cyan"
+      } ${className}`}
     >
-      <Link2 className="h-3 w-3" />
+      {copied ? <Check className="h-3 w-3" /> : <Link2 className="h-3 w-3" />}
     </span>
   );
 }
