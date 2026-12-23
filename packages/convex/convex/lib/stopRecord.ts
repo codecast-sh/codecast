@@ -3,7 +3,7 @@
 // be, and only once its machine has said the process is gone (ct-117025). inbox_killed_at alone says none of that, and
 // a crash or a reboot stamps nothing at all.
 import type { Infer } from "convex/values";
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "../deviceRouting";
 import type { stopRecordValidator, stoppedByValidator } from "../stopRecordSchema";
 
@@ -45,9 +45,10 @@ export async function noteStopDone(ctx: { db: any }, command: Doc<"daemon_comman
   if (command.command !== "kill_session" || report.error || !TORE_DOWN.test(report.result ?? "")) return;
   let ref: unknown;
   try { ref = JSON.parse(command.args ?? "{}").conversation_id; } catch { return; }
-  const id = typeof ref === "string" ? ctx.db.normalizeId("conversations", ref) : null;
+  const id: Id<"conversations"> | null = typeof ref === "string" ? ctx.db.normalizeId("conversations", ref) : null;
   const conv = id ? await ctx.db.get(id) : null;
-  const stop = conv && currentStop(conv);
+  if (!conv) return;
+  const stop = currentStop(conv);
   if (!stop || stop.gone_at || command.created_at < stop.at - SAME_ACT_MS) return;
   // With no machine on record, only one that stopped something itself can say so: every other finds no process either.
   if (stop.device_id ? !(await reportedBy(ctx, command, stop.device_id, report.device_id)) : !report.result!.startsWith("killed_")) return;
