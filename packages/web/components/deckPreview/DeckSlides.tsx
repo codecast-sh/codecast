@@ -1,14 +1,18 @@
-// The slides of a deck, one under the other. Only the slides near the view are drawn in full: every other slide
-// holds its exact space (the deck's aspect ratio is known) and says what it holds in text that a screen reader
-// and find in page can read, so a stall is not possible however long the deck is and memory stays flat. A slide
-// leaves the page again when it is far from the view. Every slide is a labelled region, and its title a heading.
-import { memo, useMemo, useReducer, useRef, useState } from "react";
+// The slides of a deck, one under the other. Only the slides near the view are drawn in full, and those only up to a
+// budget of what they weigh: when the near slides weigh more, the ones nearest the middle of the view are drawn, those in the
+// view first, and the rest keep their outline. Every other slide holds its exact space (the deck's aspect ratio is known) and
+// says what it holds in text that a screen reader and find in page can read. What is drawn comes onto the page in pieces
+// through the pacer (SlideView.tsx), so how heavy a slide is, and how many are near, never makes one long task, and the page
+// stays small however long the deck is. Every slide is a labelled region, and its title a heading.
+import { memo, useMemo, useRef, useState } from "react";
 import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { paced } from "../filePreview/pace";
 import type { DeckPreviewData, Slide } from "./model";
-import { SlideBody } from "./SlideView";
-import { fillStyle, outlineOf, type Draw } from "./slideStyle";
+import { SlideDraw } from "./SlideView";
+import { NEAR_UNITS, chooseDrawn } from "./slidePieces";
+import { fillStyle, type Draw } from "./slideStyle";
+import { slideWeight } from "./weight";
 
 /** Slides drawn before the page has said which are near. */
 const FIRST_DRAWN = 3;
@@ -17,13 +21,14 @@ const FIRST_SLIDES = 100;
 const SLIDE_PIECE = 200;
 /** What a piece of slides costs the pacer (its frame holds 2,000 units). */
 const PIECE_UNITS = 1_000;
+/** How long the view must be still before the slides drawn are chosen again for where it ended. */
+const STILL_MS = 120;
 
 const SlideCard = memo(function SlideCard({ slide, index, total, data, urls, near }: { slide: Slide; index: number; total: number; data: DeckPreviewData; urls: string[]; near: boolean }) {
   const t = useT();
   const number = index + 1;
   const label = `${t("Slide {n} of {total}", { n: String(number), total: String(total) })}${slide.title ? `: ${slide.title}` : ""}`;
-  const d: Draw = { cx: data.cx, urls, number };
-  const outline = useMemo(() => (near ? "" : outlineOf(slide)), [near, slide]);
+  const d = useMemo<Draw>(() => ({ cx: data.cx, urls, number }), [data.cx, urls, number]);
   return (
     <section className="dk-slide" aria-label={label} data-dk-slot={index}>
       <div className="dk-bar">
@@ -31,14 +36,7 @@ const SlideCard = memo(function SlideCard({ slide, index, total, data, urls, nea
         {slide.hidden && <span className="dk-hidden">{t("Hidden")}</span>}
       </div>
       <div className="dk-frame" style={{ aspectRatio: `${data.cx} / ${data.cy}`, ...fillStyle(slide.bg ?? { k: "solid", c: "#ffffff" }, urls) }}>
-        {near ? (
-          <SlideBody slide={slide} layers={data.layers} d={d} />
-        ) : (
-          <div className="dk-outline">
-            {slide.title && <h3>{slide.title}</h3>}
-            {outline && <p>{outline}</p>}
-          </div>
-        )}
+        <SlideDraw slide={slide} layers={data.layers} d={d} near={near} />
       </div>
       {slide.notes && (
         <details className="dk-notes">
@@ -50,7 +48,7 @@ const SlideCard = memo(function SlideCard({ slide, index, total, data, urls, nea
   );
 });
 
-type NearAction = { on: number[]; off: number[] };
+const sameSet = (a: Set<number>, b: Set<number>) => a.size === b.size && [...a].every((i) => b.has(i));
 
 export function DeckSlides({ data, scroll }: { data: DeckPreviewData; scroll: React.RefObject<HTMLDivElement | null> }) {
   const { slides, images } = data;
@@ -63,13 +61,11 @@ export function DeckSlides({ data, scroll }: { data: DeckPreviewData; scroll: Re
   }, [images]);
 
   const watching = typeof IntersectionObserver !== "undefined";
-  const [near, apply] = useReducer((set: Set<number>, a: NearAction) => {
-    if (a.on.every((i) => set.has(i)) && a.off.every((i) => !set.has(i))) return set;
-    const next = new Set(set);
-    a.on.forEach((i) => next.add(i));
-    a.off.forEach((i) => next.delete(i));
-    return next;
-  }, undefined, () => new Set(Array.from({ length: Math.min(FIRST_DRAWN, slides.length) }, (_, i) => i)));
+  const first = () => new Set(Array.from({ length: Math.min(FIRST_DRAWN, slides.length) }, (_, i) => i));
+  /** The slides drawn: of those near the view, the nearest within the budget. */
+  const [drawn, setDrawn] = useState(first);
+  /** The slides near the view (within a screen and a half of it), by their place in the deck, with the elements that hold them. */
+  const near = useRef(new Map<number, Element>());
   const root = useRef<HTMLDivElement>(null);
   // A long deck is put on the page a piece at a time, every slide in the end and in order; each undrawn slide is only its shell.
   const [onPage, setOnPage] = useState(FIRST_SLIDES);
@@ -82,27 +78,60 @@ export function DeckSlides({ data, scroll }: { data: DeckPreviewData; scroll: Re
   useWatchEffect(() => {
     const box = root.current;
     if (!watching || !box) return;
+    const weightOf = (i: number) => slideWeight(slides[i], data.layers);
+    /** Chooses again which of the near slides are drawn. Where they are is read only when they weigh more than the budget. */
+    const choose = () => {
+      const items = [...near.current.keys()].map((i) => ({ i, weight: weightOf(i) }));
+      let ranked = items.sort((a, b) => a.i - b.i);
+      if (items.reduce((n, x) => n + x.weight, 0) > NEAR_UNITS) {
+        const bounds = scroll.current?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+        const mid = (bounds.top + bounds.bottom) / 2;
+        const place = new Map(items.map((x) => {
+          const r = near.current.get(x.i)!.getBoundingClientRect();
+          return [x.i, { gap: Math.max(0, bounds.top - r.bottom, r.top - bounds.bottom), far: Math.abs((r.top + r.bottom) / 2 - mid) }] as const;
+        }));
+        ranked = items.sort((a, b) => place.get(a.i)!.gap - place.get(b.i)!.gap || place.get(a.i)!.far - place.get(b.i)!.far || a.i - b.i);
+      }
+      const next = chooseDrawn(ranked, NEAR_UNITS);
+      setDrawn((prev) => (sameSet(prev, next) ? prev : next));
+    };
     // A slide is near when it is within one screen and a half of the view, so it is drawn before it is reached.
     const observer = new IntersectionObserver(
       (entries) => {
-        const on: number[] = [];
-        const off: number[] = [];
         for (const e of entries) {
           const i = Number((e.target as HTMLElement).dataset.dkSlot);
-          if (Number.isInteger(i)) (e.isIntersecting ? on : off).push(i);
+          if (!Number.isInteger(i)) continue;
+          if (e.isIntersecting) near.current.set(i, e.target);
+          else near.current.delete(i);
         }
-        apply({ on, off });
+        choose();
       },
       { root: scroll.current, rootMargin: "150% 0px" },
     );
     box.querySelectorAll("[data-dk-slot]").forEach((el) => observer.observe(el));
-    return () => observer.disconnect();
+    // When the view comes to rest the nearest are chosen again: those in it first.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const rest = () => {
+      clearTimeout(timer);
+      timer = setTimeout(choose, STILL_MS);
+    };
+    const area = scroll.current;
+    area?.addEventListener("scroll", rest, { passive: true });
+    return () => {
+      observer.disconnect();
+      clearTimeout(timer);
+      area?.removeEventListener("scroll", rest);
+    };
   }, [watching, slides, scroll, count]);
+
+  // Without a way to tell which slides are near, the first of them are drawn, within the same budget.
+  const fallback = useMemo(() => (watching ? undefined : chooseDrawn(slides.slice(0, count).map((s, i) => ({ i, weight: slideWeight(s, data.layers) })), NEAR_UNITS)), [watching, slides, count, data.layers]);
+  const isNear = (i: number) => (fallback ? fallback.has(i) : drawn.has(i));
 
   return (
     <div className="dk-slides" ref={root}>
       {slides.slice(0, count).map((slide, i) => (
-        <SlideCard key={i} slide={slide} index={i} total={slides.length} data={data} urls={urls} near={!watching || near.has(i)} />
+        <SlideCard key={i} slide={slide} index={i} total={slides.length} data={data} urls={urls} near={isNear(i)} />
       ))}
     </div>
   );
