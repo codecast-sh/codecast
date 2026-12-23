@@ -478,7 +478,7 @@ export async function stopStationHands(ctx: Ctx, run: any, nodeIds?: string[]): 
     if (!node.session_id || (nodeIds && !nodeIds.includes(node.node_id))) continue;
     const conv: any = await stationSession(ctx, node.session_id, run);
     if (!conv || conv.inbox_killed_at || !isRunHand(conv, run)) continue;
-    await killConversation(ctx, run.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "station_ended", keepWorkspace: true });
+    await killConversation(ctx, run.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "station_ended", keepWorkspace: true, by: { run_id: String(run._id) } });
     stopped++;
   }
   return stopped;

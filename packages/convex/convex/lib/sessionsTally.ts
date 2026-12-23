@@ -143,6 +143,7 @@ export function tallyInboxRows(
     last_person_turn_at?: number | null;
     // A resume its machine has not run yet (a move in flight), on rows named by id only (inboxForCLI).
     resume_queued?: { machine: string; queued_at: string; picked_up: boolean };
+    stopped?: Awaited<ReturnType<typeof stopView>>;
     work_state: WorkState;
     // The projection placement (shared placeInboxRow) and the fold flag, next
     // to the verdict the CLI has always tallied.

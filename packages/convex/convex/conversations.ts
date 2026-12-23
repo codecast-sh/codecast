@@ -187,6 +187,7 @@ import { parseServesHint } from "@codecast/shared/contracts/priorities";
 import { priorityOfNest } from "./lib/prioritySessionRow";
 import { killRetires } from "./lib/prioritySessionRow";
 import { queuedResumeFor } from "./lib/queuedResume";
+import { recordStop, stopView, type StoppedBy } from "./lib/stopRecord";
 import { stashedAtWithRide } from "./lib/stashRide";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds } from "./lib/livePoolBudget";
@@ -11419,6 +11420,7 @@ export const inboxForCLI = query({
       const conv = await ctx.db.get(r.id as Id<"conversations">);
       r.last_person_turn_at = conv?.last_person_turn_at ?? null;
       if (conv) r.resume_queued = await queuedResumeFor(ctx, conv, now);
+      r.stopped = conv ? await stopView(ctx, conv, now) : null;
     }
     // Rows under the cluster cut: listed (and tallied above) under -a, omitted
     // otherwise — either way the figure is the same fold count.
@@ -12088,6 +12090,8 @@ export const cliSetSessionVisibility = mutation({
     api_token: v.optional(v.string()),
     // The calling session (`cast stash` / `cast kill` from a session): a priority session's stash or kill is guarded.
     from_session: v.optional(v.string()),
+    // A workflow run ending its own station's session: the stop is the run's, not the person's it runs as.
+    run_id: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     noteWriteCause(ctx, `cli:${args.action}`);
@@ -12173,8 +12177,10 @@ export const cliSetSessionVisibility = mutation({
     // `cast kill` is an EXPLICIT kill gesture, so it forces teardown even on an
     // already-dismissed session (whose worker a daemon bug may have revived) —
     // a re-asserted quiet dismiss still doesn't.
+    const caller = args.from_session ? await findConversationByAnyRefWhere(ctx, args.from_session, (c) => c.user_id?.toString() === userId.toString()) : null;
+    const by = args.run_id ? { run_id: args.run_id } : { user_id: userId, ...(caller ? { session: caller.short_id ?? String(caller._id).slice(0, 7) } : {}) };
     const { action: outcome, canceledSchedules, canceledMessages, cascaded, teardownEnqueued } =
-      await applyHideTransition(ctx, conv, patch, { forceKill: args.action === "kill", cause: `cli:${args.action}` });
+      await applyHideTransition(ctx, conv, patch, { forceKill: args.action === "kill", cause: `cli:${args.action}`, by });
     return {
       ok: true as const,
       short_id: shortId,
@@ -12255,7 +12261,7 @@ export const cliRetireSession = mutation({
     if (reason) return { retired: false as const, short_id: shortId, reason };
     const patch = { inbox_dismissed_at: Date.now() };
     await ctx.db.patch(conv._id, patch);
-    await applyHideTransition(ctx, conv, patch, { forceKill: true, cause: "cli:retire" });
+    await applyHideTransition(ctx, conv, patch, { forceKill: true, cause: "cli:retire", by: { user_id: userId } });
     return { retired: true as const, short_id: shortId };
   },
 });
@@ -14197,7 +14203,7 @@ export async function enqueueKillAndResume(
 
 /** The kill itself, for every caller that has already authenticated: the
  *  daemon teardown, the completed stamp, and the sweeps that keep it dead. */
-export async function killConversation(ctx: any, userId: Id<"users">, args: { conversation_id: Id<"conversations">; mark_completed?: boolean; session_id?: string }, opts?: { retiring?: boolean; cause?: string; keepWorkspace?: boolean }) {
+export async function killConversation(ctx: any, userId: Id<"users">, args: { conversation_id: Id<"conversations">; mark_completed?: boolean; session_id?: string }, opts?: { retiring?: boolean; cause?: string; keepWorkspace?: boolean; by?: StoppedBy }) {
   noteWriteCause(ctx, opts?.cause ?? "killSession");
   const conv = await ctx.db.get(args.conversation_id);
   // The runner, or the session's second-party owner — same rule as
@@ -14230,7 +14236,8 @@ export async function killConversation(ctx: any, userId: Id<"users">, args: { co
     // First-kill time, preserved across re-kills (same rule as
     // applyHideTransition): a repeat kill re-runs teardown, it doesn't
     // rewrite when the session was retired.
-    const patch: Record<string, any> = conv.inbox_killed_at ? {} : { inbox_killed_at: Date.now() };
+    const at = conv.inbox_killed_at ?? Date.now();
+    const patch: Record<string, any> = { ...(conv.inbox_killed_at ? {} : { inbox_killed_at: at }), stop_record: recordStop(conv, { at, cause: opts?.cause ?? "killSession", by: opts?.by, already: !!conv.inbox_killed_at }) };
     // A persistent anchor session never auto-completes — a dismiss/kill gesture
     // on its pinned card puts it to sleep, it isn't retired. Only an explicit
     // decommissionAnchor (which clears `persistent` first) may complete it.
@@ -14269,7 +14276,7 @@ export async function killConversation(ctx: any, userId: Id<"users">, args: { co
     // unconditional enqueue above: this mutation IS an explicit kill gesture,
     // so an already-hidden child whose worker came back gets torn down again
     // rather than skipped — the group comes down as one unit.
-    await cascadeHideToNestedChildren(ctx, conv, { inbox_dismissed_at: Date.now() }, { forceKill: true, cause: opts?.cause ?? "killSession" });
+    await cascadeHideToNestedChildren(ctx, conv, { inbox_dismissed_at: Date.now() }, { forceKill: true, cause: opts?.cause ?? "killSession", by: opts?.by });
     // A killed session waiting in the work queue never starts.
     await leaveStartQueue(ctx, conv);
     if (!conv.persistent) await subagentEnded(ctx, conv, "killed");
@@ -14287,7 +14294,7 @@ export const killSession = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) throw new Error("Not authenticated");
 
-    return killConversation(ctx, userId, args);
+    return killConversation(ctx, userId, args, { by: { user_id: userId } });
   },
 });
 
@@ -14298,7 +14305,7 @@ export const killSession = mutation({
 export const killDismissedStation = internalMutation({
   args: { user_id: v.id("users"), conversation_id: v.id("conversations") },
   handler: async (ctx, args) => {
-    await killConversation(ctx, args.user_id, { conversation_id: args.conversation_id, mark_completed: true }, { cause: "station_dismissed", keepWorkspace: true });
+    await killConversation(ctx, args.user_id, { conversation_id: args.conversation_id, mark_completed: true }, { cause: "station_dismissed", keepWorkspace: true, by: { user_id: args.user_id } });
   },
 });
 
