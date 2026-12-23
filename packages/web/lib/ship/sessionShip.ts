@@ -103,7 +103,13 @@ export function runShip(run: Run, viewer: string | null = null, decision: GateDe
   if (live && gateOpen(run)) return canAnswer(decision, viewer) ? { words: "Your call", tone: "you", run: run._id } : { words: gateWaitWords(holderOf(decision)), tone: "wait", run: run._id };
   if (live && top === "deploy") {
     // "Deploying" only while a deploy carries it; held on main CI or waiting for a person otherwise, as the Deploy line says.
-    const line = (run.node_statuses ?? []).filter((n) => segmentTopOf(n.node_id) === "deploy" && n.result_preview).sort((a, b) => (b.started_at ?? 0) - (a.started_at ?? 0))[0]?.result_preview;
+    let line: string | undefined;
+    let latestAt = -Infinity;
+    for (const node of run.node_statuses ?? []) {
+      if (segmentTopOf(node.node_id) !== "deploy" || !node.result_preview) continue;
+      const at = node.started_at ?? 0;
+      if (at > latestAt) { latestAt = at; line = node.result_preview; }
+    }
     return { ...holdWords(deployHold(line)), run: run._id, sha, team: runTeam(run) };
   }
   if (live) return { words: run.current_node_label ?? "Shipping", tone: "working", run: run._id };
@@ -126,7 +132,7 @@ export function runShip(run: Run, viewer: string | null = null, decision: GateDe
 export const LANDED_REACH_MAX = 25;
 
 /** Each session's newest change run, by the session that started it. */
-function newestChangeRuns(runs: ReadonlyArray<Run>): Map<string, Run> {
+export function newestChangeRuns(runs: ReadonlyArray<Run>): Map<string, Run> {
   const newest = new Map<string, Run>();
   for (const r of runs) {
     const id = r.spawner_conversation_id ? String(r.spawner_conversation_id) : null;
@@ -141,14 +147,12 @@ export function landedShas(runs: ReadonlyArray<Run>): string[] {
   return [...new Set(landed.map((r) => landedSha(r)!))].slice(0, LANDED_REACH_MAX).sort();
 }
 
-/**
- * Every session's ship state from the newest change run it started and the deploys that carried its commits. A run
- * still in flight wins; past that, a deploy that carried the session says where its work went out (live in its newest
- * live deploy, or failed in a failed one newer than any live).
- */
-export function sessionShips(runs: ReadonlyArray<Run>, deploys: ReadonlyArray<TeamDeployRow>, reach: Readonly<Record<string, Pick<DeployReach, "state" | "targets">>> = {}, viewer: string | null = null, decisions: Readonly<Record<string, GateDecision>> = {}): Map<string, SessionShip> {
-  const out = new Map<string, SessionShip>();
-  const newestRun = newestChangeRuns(runs);
+// workspaceRows supplies immutable deploy snapshots. Questions and reach
+// updates can reuse their session index without rescanning deploy history.
+const deployIndexes = new WeakMap<ReadonlyArray<TeamDeployRow>, { live: Map<string, TeamDeployRow>; failed: Map<string, TeamDeployRow> }>();
+function sessionDeployIndex(deploys: ReadonlyArray<TeamDeployRow>) {
+  const cached = deployIndexes.get(deploys);
+  if (cached) return cached;
   // Each session's newest live deploy and its newest failed one, from the records.
   const live = new Map<string, TeamDeployRow>();
   const failed = new Map<string, TeamDeployRow>();
@@ -161,6 +165,20 @@ export function sessionShips(runs: ReadonlyArray<Run>, deploys: ReadonlyArray<Te
       if (!prev || at > (prev.live_at ?? prev.created_at)) map.set(s.conversation_id, d);
     }
   }
+  const index = { live, failed };
+  deployIndexes.set(deploys, index);
+  return index;
+}
+
+/**
+ * Every session's ship state from the newest change run it started and the deploys that carried its commits. A run
+ * still in flight wins; past that, a deploy that carried the session says where its work went out (live in its newest
+ * live deploy, or failed in a failed one newer than any live).
+ */
+export function sessionShips(runs: ReadonlyArray<Run>, deploys: ReadonlyArray<TeamDeployRow>, reach: Readonly<Record<string, Pick<DeployReach, "state" | "targets">>> = {}, viewer: string | null = null, decisions: Readonly<Record<string, GateDecision>> = {}): Map<string, SessionShip> {
+  const out = new Map<string, SessionShip>();
+  const newestRun = newestChangeRuns(runs);
+  const { live, failed } = sessionDeployIndex(deploys);
   // A landed commit is read only through its own reach ("Merged" until it answers): a deploy that carried some commit of
   // the session says nothing about this one. A run that landed without naming its commit can be overtaken only by a
   // deploy of the session's commits made after the run ended.

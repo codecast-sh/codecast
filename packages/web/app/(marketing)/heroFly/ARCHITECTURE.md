@@ -308,7 +308,7 @@ All of these are local `useState` with `data-hero-live`, and none depend on real
 
 **Key files**
 
-- Existing hero: `/Users/ashot/src/codecast/packages/web/app/(marketing)/HeroFlythrough.tsx`, `/Users/ashot/src/codecast/packages/web/app/(marketing)/heroFly/{surfaces.tsx,timeline.ts,world.ts}`, `/Users/ashot/src/codecast/packages/web/app/(marketing)/heroFlythrough.spec.md`, `/Users/ashot/src/codecast/packages/web/app/(marketing)/productMocks.tsx`
-- Store: `/Users/ashot/src/codecast/packages/web/store/inboxStore.ts`
-- Seams: `/Users/ashot/src/codecast/packages/web/lib/entityDisplay.ts`, `/Users/ashot/src/codecast/packages/web/hooks/usePersonifyAll.ts`, `/Users/ashot/src/codecast/packages/web/components/ThemeProvider.tsx`, `/Users/ashot/src/codecast/packages/web/components/force-light-mode.tsx`, `/Users/ashot/src/codecast/packages/web/src/layouts/MarketingLayout.tsx`
-- Prerender and tokens: `/Users/ashot/src/codecast/packages/web/src/prerender-entry.tsx`, `/Users/ashot/src/codecast/packages/web/app/globals.css`
+- Existing hero: `/home/ubuntu/src/codecast/packages/web/app/(marketing)/HeroFlythrough.tsx`, `/home/ubuntu/src/codecast/packages/web/app/(marketing)/heroFly/{surfaces.tsx,timeline.ts,world.ts}`, `/home/ubuntu/src/codecast/packages/web/app/(marketing)/heroFlythrough.spec.md`, `/home/ubuntu/src/codecast/packages/web/app/(marketing)/productMocks.tsx`
+- Store: `/home/ubuntu/src/codecast/packages/web/store/inboxStore.ts`
+- Seams: `/home/ubuntu/src/codecast/packages/web/lib/entityDisplay.ts`, `/home/ubuntu/src/codecast/packages/web/hooks/usePersonifyAll.ts`, `/home/ubuntu/src/codecast/packages/web/components/ThemeProvider.tsx`, `/home/ubuntu/src/codecast/packages/web/components/force-light-mode.tsx`, `/home/ubuntu/src/codecast/packages/web/src/layouts/MarketingLayout.tsx`
+- Prerender and tokens: `/home/ubuntu/src/codecast/packages/web/src/prerender-entry.tsx`, `/home/ubuntu/src/codecast/packages/web/app/globals.css`

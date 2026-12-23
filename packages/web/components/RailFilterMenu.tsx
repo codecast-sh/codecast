@@ -69,6 +69,13 @@ type ChipCtxPayload =
 
 type Mods = { alt: boolean; shift: boolean }; // the keys behind the click or Enter that picked an item
 
+// Radix mounts this child only while the content is present, including its
+// closing animation. Keep row construction here: each count scans the rail,
+// and building JSX in the parent paid that cost even with the menu closed.
+function FilterMenuBody({ children }: { children: () => React.ReactNode }) {
+  return children();
+}
+
 export function RailFilterMenu({
   bucketCounts,
   projectCounts,
@@ -479,6 +486,7 @@ export function RailFilterMenu({
             }
           }}
         >
+          <FilterMenuBody>{() => <>
           {view === "main" ? (
             <>
               {filtered && (
@@ -698,6 +706,7 @@ export function RailFilterMenu({
             </span>
             <span className="flex items-center gap-1"><KeyCap size="xs">{isMac ? "⌥" : "Alt"}</KeyCap>exclude</span>
           </div>
+          </>}</FilterMenuBody>
         </DropdownMenuContent>
       </DropdownMenu>
 

@@ -7,7 +7,7 @@
 // classifies them exactly as ci.yml classifies a pull request, so the same
 // jobs gate on. Each gated job runs its ci.yml steps, except:
 // - typecheck: `cast check --changed-since <base>` (by name with --full),
-//   never a bare tsc. It also checks mobile, which CI does not.
+//   never a bare compiler. CI checks the same eight programs.
 // - a package test step (REACHED_STEPS) runs, by default, the suite's test
 //   files that are changed; that import a changed file (test-reach.ts's import
 //   graph; only directly, for a hub file); that read a changed file by name;
@@ -57,7 +57,7 @@ import { aloneVerdict, settledJobs, sortFlaky, suiteOf } from "./local-flaky";
 import { ADVISORY_JOBS, classifyChangedPaths, computerScope, injectionScope } from "./changed-path-scope";
 import { importClosure, jobTestFiles } from "./test-reach";
 import { shard as byTime } from "./test-shards";
-import { baseContext, condition, expandMatrix, ExprError, interpolate, runnerOs, type ExprContext, type Matrix } from "../../packages/shared/contracts/ciWorkflow";
+import { baseContext, condition, expandMatrix, ExprError, runnerOs, type Matrix } from "../../packages/shared/contracts/ciWorkflow";
 
 const ROOT = join(import.meta.dir, "..", "..");
 export const WORKFLOW = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8")) as any;
@@ -105,7 +105,7 @@ export function reachesDropped(job: string, step: string, changed: string[]): bo
   if (!files) drawn.set(key, (files = new Set(entries.flatMap((entry) => [...repoClosure(entry).keys()]))));
   return changed.some((p) => files.has(p));
 }
-/** CI's typecheck steps, which cast check stands in for in both modes: they run a bare tsc per program. */
+/** CI's typecheck steps, which cast check stands in for in both modes: they run native Bun per program. */
 export const CAST_CHECK_REPLACES = ["Typecheck"];
 /** The programs CI's typecheck matrix checks, which --full asks cast check for by name. */
 export const TYPECHECK_PROJECTS: string[] = matrixOf("typecheck").flatMap((entry) => String(entry.programs).split(/\s+/));
@@ -300,17 +300,12 @@ export function matrixOf(job: string, workflow = WORKFLOW): Matrix[] {
 
 /**
  * One ci.yml step for one matrix entry under GitHub's default bash, with `${{ runner.temp }}` and RUNNER_TEMP at a
- * directory of the entry's own (each runner has its own), `${{ matrix.* }}` at the entry's values, and an expression
- * that reads only repository variables evaluated as GitHub's own CI evaluates it here: with none set (matrixOf).
+ * directory of the entry's own (each runner has its own), and `${{ matrix.* }}` at the entry's values.
  */
 function ciStep(job: string, step: any, temp: string, matrix: Matrix = {}): Step {
   const expand = (text: string) => {
     let out = text.replaceAll("${{ runner.temp }}", temp);
     for (const [key, value] of Object.entries(matrix)) out = out.replaceAll(`\${{ matrix.${key} }}`, String(value));
-    out = out.replace(/\$\{\{[^}]*\}\}/g, (expr) => {
-      const contexts = [...expr.replace(/'[^']*'/g, "").matchAll(/\b([A-Za-z_]\w*)\./g)].map((m) => m[1]);
-      return contexts.length && contexts.every((c) => c === "vars") ? interpolate(expr, { vars: {} } as ExprContext) : expr;
-    });
     const left = /\$\{\{[^}]*\}\}/.exec(out);
     if (left) throw new Error(`ci.yml ${job} › ${step.name}: no local value for ${left[0]}`);
     return out;
@@ -488,8 +483,8 @@ export function unjudged(job: string, what: string, why: string, output: string)
 const TSC_ERROR = /^(\S+?\.[cm]?[jt]sx?)\((\d+),\d+\): error (TS\d+): (.*)$/;
 
 /**
- * `cast check --json`'s answer per project: a type error is the change's (mobile's labeled local only, since
- * CI does not typecheck mobile), a project it could not check is the station's.
+ * `cast check --json`'s answer per project: a type error is the change's;
+ * a project it could not check is the station's.
  */
 export function typecheckFailures(results: Array<{ project: string; errors?: number; diagnostics?: string; error?: string }>): { failing: CiFailure[]; unjudged: CiFailure[] } {
   const failing: CiFailure[] = [];
@@ -501,13 +496,12 @@ export function typecheckFailures(results: Array<{ project: string; errors?: num
     }
     if (!r.errors) continue;
     const dir = CHECK_PROJECTS[r.project] ? dirname(CHECK_PROJECTS[r.project]) : ".";
-    const label = r.project === "mobile" ? "local only (CI doesn't typecheck mobile): " : "";
     const lines = (r.diagnostics ?? "").split("\n").map((line) => TSC_ERROR.exec(line.trim())).filter((m) => m !== null);
     for (const [text, file, line, code, message] of lines) {
       const path = relative(ROOT, join(ROOT, dir, file));
-      failing.push({ job: "typecheck", test: `${label}${path}: ${code} ${message}`, assertion: `${code}: ${message}`, file: path, line: Number(line), excerpt: text });
+      failing.push({ job: "typecheck", test: `${path}: ${code} ${message}`, assertion: `${code}: ${message}`, file: path, line: Number(line), excerpt: text });
     }
-    if (lines.length === 0) failing.push({ job: "typecheck", test: `${label}${r.project}: ${r.errors} errors`, assertion: null, file: null, line: null, excerpt: r.diagnostics ?? "" });
+    if (lines.length === 0) failing.push({ job: "typecheck", test: `${r.project}: ${r.errors} errors`, assertion: null, file: null, line: null, excerpt: r.diagnostics ?? "" });
   }
   return { failing, unjudged: station };
 }
