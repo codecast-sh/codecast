@@ -306,7 +306,7 @@ export const ALLOWED = new Map<string, Allowed>([
   ["orgLineMerge.ts:performSetLineMerge", row(1, "an org role row")],
   ["orgLineMerge.ts:setLineMerge", row(1, "an org role row")],
   ["org.ts:actorCache", named(1)],
-  ["org.ts:orgPersonRow", handle(1)],
+  ["org.ts:orgPersonRow", handle(2)],
   ["orgPeople.ts:computePersonDetail", split(named(2), handle(1))],
   ["orgPeople.ts:roleReportsOf", split(named(1), handle(1))],
   ["orgProposals.ts:enrichAuthor", named(1)],

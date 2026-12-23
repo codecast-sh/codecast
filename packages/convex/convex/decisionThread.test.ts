@@ -225,7 +225,7 @@ describe("a name on a thread", () => {
     expect(await nameless(false)).toEqual(["samvit"]);
     expect(await nameless(true)).toEqual(["Teammate"]);
   });
-  test("the text an agent is sent holds no address of a nameless person, whether they hide it or not", async () => {
+  test("the text an agent is sent names a nameless person who shows their address as main did, and one who hides it by the neutral word", async () => {
     for (const hide of [false, true]) {
       const { ctx, tables } = seed();
       const mate = tables.users.find((u) => u._id === MATE)!;
@@ -234,8 +234,8 @@ describe("a name on a thread", () => {
       await commentCore(ctx, MATE, { decision: "sd-9", text: "Does this touch checkout?", client_id: "s1" });
       await askCore(ctx, MATE, { decision: "sd-9", client_id: "ask1" });
       const body = String(parseDecisionDiscussion(tables.pending_messages.find((m) => m.client_id === "ask1").content)?.body);
-      expect(body).toContain("Teammate: Does this touch checkout?");
-      expect(body).not.toContain("samvit");
+      expect(body).toContain(`${hide ? "Teammate" : "samvit"}: Does this touch checkout?`);
+      expect(body).not.toContain("samvit@");
     }
   });
 });

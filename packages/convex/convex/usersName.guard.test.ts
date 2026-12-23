@@ -5,8 +5,11 @@ import { join } from "node:path";
 // While a person hides their address their stored name never spells one (lib/personNaming `spellsAddress`, `settleName`).
 // The rule sits at the writers, so this reads the source of every convex module and lists them: every insert into `users`,
 // every patch of a user that sets `name`, and every patch of a user's address or handle. A new one fails here until it is listed with
-// the way it keeps the rule. The scan finds a patch by its target (a name that says it is a person) and what it writes, so
-// a writer through an id or a helper it does not recognise is the thing a reviewer reads for; the runtime tests in
+// the way it keeps the rule. It cannot see which table a patch's id belongs to. A write of `name` is found by its target
+// (a name that says it is a person), so one through a target called `row` or `doc`, through a helper that takes the id, or
+// through a document built elsewhere is the thing a reviewer reads for. A write of an address or a handle is found by the
+// fields only `users` has (`alternate_emails`, `github_username`, `hide_email`, `username`), whatever its target is called,
+// and by a target that says it is a person for `email`, which other tables hold too. The runtime tests in
 // hideEmail.nameWriters.test.ts run each writer listed here.
 
 function sources(dir: string, out: string[] = []): string[] {
@@ -95,9 +98,10 @@ describe("every writer of a person's name keeps it from spelling their address w
 
   test("an address or a handle is written to a user only where the name is settled after", () => {
     const found: string[] = [];
-    for (const f of files) for (const c of calls(f.src)) if (PERSON.test(c.first) && /\b(alternate_emails|email|username|github_username)\b/.test(c.rest) && !/providerAccountId/.test(c.rest)) found.push(`${f.rel}: ${c.first}`);
+    for (const f of files) for (const c of calls(f.src)) if ((/\b(alternate_emails|username|github_username|hide_email)\b/.test(c.rest) || (PERSON.test(c.first) && /\bemail\b/.test(c.rest))) && !/providerAccountId/.test(c.rest)) found.push(`${f.rel}: ${c.first}`);
     expect(count(found)).toEqual({
       "accountEmail.ts: user._id": 1, // moving the account (settles)
+      "githubWebhooks.ts: existing._id": 1, // a commit row, named by the commit author's GitHub username (no users row)
       "users.ts: me": 1, // the handle claim (refuses a handle that spells an address, then settles)
       "users.ts: userId": 3, // adding another address (settles), removing one and unlinking GitHub (neither can make a name spell one)
     });

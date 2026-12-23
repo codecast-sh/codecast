@@ -171,7 +171,7 @@ async function lineWidgetsNote(ctx: Ctx, row: DecisionRow): Promise<string | nul
 async function personName(ctx: Ctx, cache: Map<string, string>, id: string, viewer: Id<"users"> | null): Promise<string> {
   if (!cache.has(id)) {
     const u = ctx.db.normalizeId("users", id) ? await ctx.db.get(id) : null;
-    cache.set(id, viewer ? (emailHidden(u) ? await namerFor(ctx, viewer).name(u) : u?.name || u?.email?.split("@")[0] || "Someone") : personNameFor(u, null));
+    cache.set(id, !emailHidden(u) ? u?.name || u?.email?.split("@")[0] || "Someone" : viewer ? await namerFor(ctx, viewer).name(u) : personNameFor(u, null));
   }
   return cache.get(id)!;
 }
