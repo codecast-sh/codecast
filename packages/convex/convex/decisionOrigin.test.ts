@@ -509,6 +509,35 @@ test("a nudge typed in a worker, a station or before the task never stands in fo
   });
 });
 
+test("a role that filed the task itself: the person's request after it is the source, past an older message a wake set aside", async () => {
+  const PICK = "Pick up ct-1 and show me two options.";
+  const { t, ana } = await seed();
+  await t.run(async (ctx: any) => {
+    const { decisionOrigin } = await import("./lib/decisionOrigin");
+    const trigger = await ctx.db.insert("agent_tasks", { user_id: ana, title: "Role", prompt: "Check your area", status: "scheduled", schedule_type: "recurring", created_at: 1, retry_count: 0, max_retries: 1, run_count: 0 } as any);
+    for (const [n, picks, wokenAfter] of [[0, true, false], [1, false, false], [2, true, true]] as const) {
+      const role = await ctx.db.insert("conversations", conv(ana, `sess-r${n}`, "Role", 1, { agent_task_id: trigger }) as any), t0 = await startOf(ctx, role);
+      await says(ctx, ana, role, "These cards belong with Cam.", t0 - 2_000);
+      await program(ctx, role, '<session-message from="jx1">The index is slow.</session-message>', t0 - 1_000);
+      const task = await ctx.db.insert("tasks", { user_id: ana, title: "Slow index", short_id: "ct-1", status: "open", source: "agent", created_from_conversation: role, description: "The role's write-up.", created_at: 1, updated_at: 1, workspace: `user:${String(ana)}` } as any), at = await startOf(ctx, task);
+      if (picks) {
+        await says(ctx, ana, role, PICK, at + 1_000);
+        await program(ctx, role, "continue", at + 1_500);
+      }
+      if (wokenAfter) await program(ctx, role, '<session-message from="jx1">Something else.</session-message>', at + 2_000);
+      const o: any = await decisionOrigin(ctx, { task_id: task, conversation_id: role, created_at: at + 5_000 }, ana);
+      if (picks && !wokenAfter) {
+        expect(o.raw).toMatchObject({ kind: "message", text: PICK, by_name: "Ana" });
+        expect(o.set_aside).toBeUndefined();
+        expect(gapOf(o)).toBeNull();
+      } else {
+        expect(o.raw).toMatchObject({ kind: "task", text: "The role's write-up." });
+        expect(o.set_aside).toBe(true);
+      }
+    }
+  });
+});
+
 test("cards that followed different words of one lead each keep their own, read in any order", async () => {
   const { t, ana } = await seed();
   await t.run(async (ctx: any) => {

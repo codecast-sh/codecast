@@ -302,11 +302,21 @@ async function searchUp(ctx: Ctx, from: Id<"conversations">, before: number, row
     hops.unshift(await sessionHop(ctx, walk!, i, readable, until, memo));
     if (!readable) return { raw: null, hops, whole: false, exhausted: false, setAside };
     let own = await personWords(ctx, conv, walk!.launched[i], before, until, i > 0, memo);
-    // An agent's standing session (a lead, a trigger's) works through many people's asks and its own wakes: the last
-    // thing someone typed there set this going only when it opened the turn the work came out of.
-    if (own && own !== "capped" && walk!.launched[i] && (conv._id !== row.conversation_id || conv.agent_task_id) && (await turnedSince(ctx, conv, own, until, memo))) {
-      setAside ||= asks(own);
-      own = null;
+    // An agent's standing session (a lead, a trigger's) works through many people's asks and its own wakes: what
+    // someone typed there set this going only when it opened the turn the work came out of. When their words from
+    // before the task did not, the last ones by the card may have.
+    if (walk!.launched[i] && (conv._id !== row.conversation_id || conv.agent_task_id)) {
+      const passed = async (w: Found) => !!w && w !== "capped" && (await turnedSince(ctx, conv, w, until, memo));
+      let aside = false;
+      if (await passed(own)) {
+        aside = asks(own);
+        own = until > before ? await personWords(ctx, conv, true, until, until, i > 0, memo) : null;
+        if (await passed(own)) {
+          aside ||= asks(own);
+          own = null;
+        }
+      }
+      setAside ||= aside;
     }
     if (own === "capped") return { raw: null, hops, whole: false, exhausted: true, setAside };
     if (own) {
