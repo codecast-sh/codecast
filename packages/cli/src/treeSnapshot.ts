@@ -224,8 +224,17 @@ async function dropUnwanted(top: string, head: string, env: NodeJS.ProcessEnv, o
     // Prefix paths to preserve leading whitespace through the git helper's
     // trim. --no-index lets Git apply current rules to previously staged files.
     const input = files.map(name => "./" + name).join("\0");
-    const ignored = await git(top, ["check-ignore", "--no-index", "-z", "--stdin"], env, input);
-    for (const name of ignored.split("\0")) if (name) drop.push(name.slice(2));
+    const ignored = await gitTry(top, ["check-ignore", "--no-index", "-z", "--stdin"], env, input);
+    if (ignored !== null) {
+      for (const name of ignored.split("\0")) if (name) drop.push(name.slice(2));
+    } else {
+      // The previous snapshot can still name children of a directory that is
+      // now a symlink. check-ignore refuses those paths; listing the private
+      // index still applies ignore rules without traversing the new symlink.
+      const listed = await gitTry(top, ["ls-files", "-z", "--cached", "--ignored", "--exclude-standard"], env);
+      const additions = new Set(files);
+      for (const name of (listed ?? "").split("\0")) if (additions.has(name)) drop.push(name);
+    }
   }
   // Not `git rm --cached`: before it drops a gitlink it runs `git status
   // --porcelain -uall` inside that checkout, untracked walk and all, which is
