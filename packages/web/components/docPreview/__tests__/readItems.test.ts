@@ -14,9 +14,11 @@ import {
   DOC_PREVIEW_MAX_PARA_CHARS,
   DOC_PREVIEW_MAX_PARA_ITEMS,
   DOC_PREVIEW_MAX_PARA_LINES,
+  DOC_PREVIEW_MAX_PARA_TICKS,
   DOC_PREVIEW_MAX_RUNS,
 } from "../limits";
 import type { Block, DocPreviewData, Inline } from "../model";
+import { ticksOf } from "../layout";
 import { parseDocPreview } from "../parse";
 import { docxOf, imageRel, linkRel, p, picture, pngOf, pp, r, tbl, tc, tr, type DocxParts } from "./docxFixture";
 
@@ -153,6 +155,37 @@ describe("every way characters get into a paragraph", () => {
     const t = textTally(data.blocks);
     expect(t.longest).toBe(DOC_PREVIEW_MAX_PARA_LINES);
     expect(data.cut).toBe(true);
+  });
+
+  const ticksIn = (data: DocPreviewData) => {
+    let most = 0;
+    for (const b of data.blocks) {
+      if (b.k !== "p") continue;
+      let n = 0;
+      for (const i of b.runs) if (i.k === "t") n += ticksOf(i.text);
+      most = Math.max(most, n);
+    }
+    return most;
+  };
+
+  test("tabs cost a line each: a paragraph of them stops at the ticks it may hold", async () => {
+    const data = await read(p(r("x") + run("<w:tab/>".repeat(DOC_PREVIEW_MAX_PARA_TICKS / 100 + 500))));
+    expect(ticksIn(data)).toBeLessThanOrEqual(DOC_PREVIEW_MAX_PARA_TICKS);
+    expect(ticksIn(data)).toBeGreaterThan(DOC_PREVIEW_MAX_PARA_TICKS / 2);
+    expect(data.cut).toBe(true);
+  });
+
+  test("text the browser lays out slowly (another script's letters) stops at the same ticks, long before the characters do", async () => {
+    const data = await read(p(r("\u0436".repeat(DOC_PREVIEW_MAX_PARA_CHARS / 2))));
+    expect(ticksIn(data)).toBeLessThanOrEqual(DOC_PREVIEW_MAX_PARA_TICKS);
+    expect(textTally(data.blocks).widest).toBeLessThan(DOC_PREVIEW_MAX_PARA_CHARS / 2);
+    expect(data.cut).toBe(true);
+  });
+
+  test("a few thousand tabs and a long page of non-Latin text stay whole", async () => {
+    const data = await read(p(r("x") + run("<w:tab/>".repeat(2_000))) + p(r("\u043f\u0440\u0438\u0432\u0435\u0442 ".repeat(1_500))));
+    expect(textTally(data.blocks).chars).toBe(1 + 2_000 + 7 * 1_500);
+    expect(data.cut).toBe(false);
   });
 
   test("a page break starts a paragraph of its own: what came before is not counted against it", async () => {

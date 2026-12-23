@@ -46,17 +46,55 @@ export function groupBlocks(blocks: Block[]): Group[] {
 export const CHARS_PER_UNIT = 100;
 export const LINES_PER_UNIT = 1;
 
-/** What the text of a paragraph costs to draw: its characters, and its line breaks as lines. */
-function textWeight(p: Para): number {
-  let chars = 0;
-  let lines = 0;
-  for (const run of p.runs) {
-    if (run.k !== "t") continue;
-    chars += run.text.length;
-    // A plain loop: a run of millions of line breaks is counted in a few milliseconds, where one `indexOf` call for each took a quarter of a second.
-    for (let i = 0; i < run.text.length; i++) if (run.text.charCodeAt(i) === 10) lines++;
+/**
+ * What a character costs the page to lay out, in ticks (a hundredth of a unit). Measured in Chromium, one run of 188,000 of
+ * the same character took no time at all for what the page draws as it is (Latin, Latin-1, CJK, kana, hangul, emoji, the
+ * spaces), and a tab 130 ms, a next line 1.4 s: the page lays those out one by one, as a line each. The letters of another
+ * script (Cyrillic, Greek, Hebrew), a combining mark, a joiner, a bidi control, a private-use or unassigned code point, an
+ * arrow, a bullet cost between 0.3 and 6 s, and Thai and Arabic more. So a plain character is one tick, a control (the tab,
+ * the line break, the next line) and the CJK punctuation a line, and any other character most of one.
+ */
+export const TICKS_PER_UNIT = CHARS_PER_UNIT;
+const LINE_TICKS = TICKS_PER_UNIT / LINES_PER_UNIT;
+const OTHER_TICKS = 80;
+
+/** The ticks of one UTF-16 code unit; the low half of a pair is a plain one, the high half says what the pair is. */
+function tickOf(c: number): number {
+  if (c < 0x100) return c >= 0x20 && c < 0x7f ? 1 : c >= 0xa0 ? 1 : LINE_TICKS;
+  if (c < 0x2000) return OTHER_TICKS;
+  if (c <= 0x200a || c === 0x20ac || (c >= 0x2500 && c <= 0x257f)) return 1;
+  if (c >= 0x3001 && c <= 0x303f) return LINE_TICKS;
+  if (c === 0x3000 || (c >= 0x3040 && c <= 0x30ff) || (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff)) return 1;
+  if ((c >= 0xac00 && c <= 0xd7a3) || (c >= 0xff00 && c <= 0xffef)) return 1;
+  // An emoji is a pair that starts D83C to D83E; any other pair is a rare plane.
+  if (c >= 0xd800 && c <= 0xdbff) return c >= 0xd83c && c <= 0xd83e ? 1 : OTHER_TICKS;
+  if (c >= 0xdc00 && c <= 0xdfff) return 1;
+  return OTHER_TICKS;
+}
+
+/** What `text` costs to lay out, in ticks. A plain loop: a run of millions of line breaks is counted in a few milliseconds, where one `indexOf` call for each took a quarter of a second. */
+export function ticksOf(text: string): number {
+  let ticks = 0;
+  for (let i = 0; i < text.length; i++) ticks += tickOf(text.charCodeAt(i));
+  return ticks;
+}
+
+/** How much of the first `end` characters of `text` fits in `ticks` ticks, never ending between the halves of a pair. */
+export function fitTicks(text: string, end: number, ticks: number): number {
+  let i = 0;
+  for (; i < end; i++) {
+    ticks -= tickOf(text.charCodeAt(i));
+    if (ticks < 0) break;
   }
-  return Math.ceil(chars / CHARS_PER_UNIT) + Math.ceil(lines / LINES_PER_UNIT);
+  const last = text.charCodeAt(i - 1);
+  return i < text.length && last >= 0xd800 && last <= 0xdbff ? i - 1 : i;
+}
+
+/** What the text of a paragraph costs to draw, in units: the ticks of its text. */
+function textWeight(p: Para): number {
+  let ticks = 0;
+  for (const run of p.runs) if (run.k === "t") ticks += ticksOf(run.text);
+  return Math.ceil(ticks / TICKS_PER_UNIT);
 }
 
 /**
