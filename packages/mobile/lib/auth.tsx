@@ -20,10 +20,10 @@ import { bootMark } from './bootProfile';
 import { STORE_SHOTS } from './storeShots/flag';
 import { setCatchUpToken } from './foregroundResume';
 import { unlockVerdict } from './biometricLock';
+import { BIOMETRIC_ENABLED_KEY } from './biometricSetting';
 import { BOOT_SERVER, otherServerSignedIn } from './serverConfig';
 import { scopedKey } from './serverList';
 
-const BIOMETRIC_ENABLED_KEY = 'biometric_enabled';
 // The last principal this device verified with the server — the owner of the
 // SQLite cache. Local-first boot trust anchors on it (see lib/authTrust).
 // One per server (lib/serverList scopedKey): another server's principal must

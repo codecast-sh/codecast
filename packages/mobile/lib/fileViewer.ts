@@ -58,7 +58,7 @@ export function viewerExtension(name: string, mediaType?: string | null): string
 }
 
 // Controls, bidi overrides and isolates, zero-width marks, the byte order mark.
-const INVISIBLE = /[\u0000-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁯﻿]/g;
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g;
 const MAX_STEM = 80;
 const MAX_NAME_BYTES = 120;
 
@@ -106,6 +106,7 @@ export function failureText(reason: ViewerFailure): string {
     case 'denied': return 'Access refused';
     case 'proxy': return 'Got a sign-in page, not the file';
     case 'mismatch': return 'Not the file that was sent';
+    case 'insecure': return 'Not a secure address';
     case 'empty': return 'The file is empty';
     case 'damaged': return 'The file looks damaged';
     case 'unsupported': return 'Cannot preview this file';
@@ -115,7 +116,28 @@ export function failureText(reason: ViewerFailure): string {
 
 /** Whether tapping the card again can help; if not, the tap goes to the browser. */
 export function retryable(reason: ViewerFailure): boolean {
-  return reason === 'timeout' || reason === 'offline' || reason === 'error' || reason === 'http' || reason === 'insecure';
+  return reason === 'timeout' || reason === 'offline' || reason === 'error' || reason === 'http';
+}
+
+export type TapRoute = 'gallery' | 'browser' | 'viewer';
+
+/** Where a tap on a file card goes. A binary without the viewer module sends everything to the
+ *  browser, as before. With it, a picture opens in the app's gallery, a card whose last try failed
+ *  for a reason a retry cannot fix goes to the browser, and the rest go to the viewer. */
+export function tapRoute(file: SentFile, state: CardState, viewerPresent: boolean): TapRoute {
+  if (!viewerPresent) return 'browser';
+  const ext = viewerExtension(file.name, file.mediaType);
+  if (ext && IMAGE_EXTENSIONS.has(ext)) return 'gallery';
+  if (state.kind === 'failed' && !retryable(state.reason)) return 'browser';
+  return 'viewer';
+}
+
+/** The screen reader action that stands in for the "Open in browser" link, which sits inside the card's own touchable. */
+export const OPEN_IN_BROWSER_ACTION = 'open-in-browser';
+
+/** The custom actions a card offers a screen reader: "Open in browser" once a try has failed. */
+export function cardActions(failed: boolean, hasUrl: boolean): { name: string; label: string }[] | undefined {
+  return failed && hasUrl ? [{ name: OPEN_IN_BROWSER_ACTION, label: 'Open in browser' }] : undefined;
 }
 
 export type SentFile = { name: string; mediaType?: string | null; size?: number | null; url: string };

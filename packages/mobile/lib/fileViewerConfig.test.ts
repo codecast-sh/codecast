@@ -1,0 +1,96 @@
+import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import type { ViewerOpenOptions, ViewerOpenResult } from '../modules/codecast-file-viewer';
+
+// The real wiring of lib/fileViewerConfig: the shared viewer, the server's access
+// headers from lib/serverSources, and the browser fallback. Only the native module
+// and the browser are stand-ins.
+const opened: ViewerOpenOptions[] = [];
+const links: string[] = [];
+const fakeNative = {
+  support: () => true,
+  open: async (options: ViewerOpenOptions): Promise<ViewerOpenResult> => {
+    opened.push(options);
+    return { status: 'closed' };
+  },
+  cancel: () => {},
+  sweep: () => 0,
+};
+let nativePresent = true;
+
+mock.module('./optionalNative', () => ({ optionalNative: () => (nativePresent ? fakeNative : null) }));
+mock.module('./links', () => ({ openLink: (url: string) => { links.push(url); } }));
+
+const { setServerSourceHeaders } = await import('./serverSources');
+const config = await import('./fileViewerConfig');
+
+const SERVER = 'https://codecast.example.test';
+const HEADERS = [{ name: 'x-test-access', value: 'one' }];
+
+const sent = (url: string) => ({ name: 'report.pdf', mediaType: 'application/pdf', size: 674, url });
+
+async function open(url: string) {
+  return config.sharedFileViewer().open('card', sent(url), () => {});
+}
+
+beforeEach(() => {
+  opened.length = 0;
+  links.length = 0;
+  nativePresent = true;
+  setServerSourceHeaders(SERVER, HEADERS);
+});
+
+describe('the headers a file request carries', () => {
+  test('a file on the server\'s exact origin gets the access headers', async () => {
+    expect(await open(`${SERVER}/api/files/abc`)).toBe('closed');
+    expect(opened).toHaveLength(1);
+    expect(opened[0].headers).toEqual({ 'x-test-access': 'one' });
+  });
+
+  test('the default port is the same origin', async () => {
+    setServerSourceHeaders('https://codecast.example.test:443', HEADERS);
+    await open(`${SERVER}/api/files/abc`);
+    expect(opened[0].headers).toEqual({ 'x-test-access': 'one' });
+  });
+
+  test('another host gets none', async () => {
+    await open('https://files.example.test/api/files/abc');
+    expect(opened).toHaveLength(1);
+    expect(opened[0].headers).toEqual({});
+  });
+
+  test('a lookalike host gets none', async () => {
+    await open('https://codecast.example.test.evil.test/api/files/abc');
+    await open('https://evil-codecast.example.test/api/files/abc');
+    expect(opened.map((o) => o.headers)).toEqual([{}, {}]);
+  });
+
+  test('another port gets none', async () => {
+    await open('https://codecast.example.test:8443/api/files/abc');
+    expect(opened[0].headers).toEqual({});
+  });
+
+  test('a file on the server itself over http never reaches the viewer, and goes to the browser', async () => {
+    expect(await open('http://codecast.example.test/api/files/abc')).toBe('fallback');
+    expect(opened).toHaveLength(0);
+    expect(links).toEqual(['http://codecast.example.test/api/files/abc']);
+  });
+
+  test('a server with no access headers sends none', async () => {
+    setServerSourceHeaders(SERVER, []);
+    await open(`${SERVER}/api/files/abc`);
+    expect(opened[0].headers).toEqual({});
+  });
+});
+
+describe('a build without the native module', () => {
+  test('every file opens in the browser as before', async () => {
+    nativePresent = false;
+    // the module is looked up once per process, so a fresh copy of the config sees the missing module
+    const fresh = await import('./fileViewerConfig?without-module');
+    fresh.sharedFileViewer();
+    expect(fresh.fileViewerAvailable()).toBe(false);
+    expect(await fresh.sharedFileViewer().open('card', sent(`${SERVER}/api/files/abc`), () => {})).toBe('fallback');
+    expect(opened).toHaveLength(0);
+    expect(links).toEqual([`${SERVER}/api/files/abc`]);
+  });
+});

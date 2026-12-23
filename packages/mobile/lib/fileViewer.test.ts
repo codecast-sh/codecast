@@ -4,8 +4,11 @@ import {
   NO_ANSWER_MS,
   createFileViewer,
   failureText,
+  OPEN_IN_BROWSER_ACTION,
+  cardActions,
   retryable,
   safeFileName,
+  tapRoute,
   viewerExtension,
   viewerTitle,
   type CardState,
@@ -111,9 +114,9 @@ describe('safeFileName: a name that stays inside its folder', () => {
   });
 
   test('right-to-left overrides, zero-width and control characters are removed', () => {
-    const name = safeFileName('invoice‮fdp.exe\u0000​⁦x', 'pdf');
+    const name = safeFileName('invoice\u202efdp.exe\u0000\u200b\u2066x', 'pdf');
     expect(name).toBe('invoicefdp.exex.pdf');
-    expect(/[\u0000-\u001f​-‏‪-‮⁦-⁩]/.test(name)).toBe(false);
+    expect(/[\u0000-\u001f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(name)).toBe(false);
   });
 
   test('characters Files and Quick Look trip over become underscores', () => {
@@ -126,7 +129,7 @@ describe('safeFileName: a name that stays inside its folder', () => {
   });
 
   test('never contains a separator or a leading dot, for any of these', () => {
-    for (const name of ['../../x', 'a/b', 'a\\b', '/', '\\', '.', '..', '', '‮', 'x/../y', '. .', '~/.ssh/id', 'a\u0000b']) {
+    for (const name of ['../../x', 'a/b', 'a\\b', '/', '\\', '.', '..', '', '\u202e', 'x/../y', '. .', '~/.ssh/id', 'a\u0000b']) {
       const out = safeFileName(name, 'txt');
       expect(out).not.toMatch(/[\\/\u0000]/);
       expect(out.startsWith('.')).toBe(false);
@@ -138,7 +141,7 @@ describe('safeFileName: a name that stays inside its folder', () => {
 
 describe('viewerTitle', () => {
   test('shows the sent name without anything invisible, bounded', () => {
-    expect(viewerTitle('dir/report‮.pdf')).toBe('report.pdf');
+    expect(viewerTitle('dir/report\u202e.pdf')).toBe('report.pdf');
     expect(viewerTitle('')).toBe('File');
     expect(Array.from(viewerTitle('x'.repeat(500))).length).toBe(120);
   });
@@ -157,11 +160,14 @@ describe('failure text', () => {
     expect(failureText('too_large')).toContain('large');
     expect(failureText('empty')).toContain('empty');
     expect(failureText('damaged')).toContain('damaged');
+    expect(failureText('insecure')).toBe('Not a secure address');
+    expect(failureText('insecure')).not.toBe(failureText('error'));
   });
 
   test('only a failure another try can fix is retried', () => {
-    for (const r of ['timeout', 'offline', 'error', 'http', 'insecure'] as const) expect(retryable(r)).toBe(true);
-    for (const r of ['too_large', 'not_found', 'denied', 'proxy', 'mismatch', 'unsupported', 'empty', 'damaged'] as const) expect(retryable(r)).toBe(false);
+    for (const r of ['timeout', 'offline', 'error', 'http'] as const) expect(retryable(r)).toBe(true);
+    // an address that is not https stays that way on the next try, so the tap goes to the browser
+    for (const r of ['too_large', 'not_found', 'denied', 'proxy', 'mismatch', 'unsupported', 'empty', 'damaged', 'insecure'] as const) expect(retryable(r)).toBe(false);
   });
 });
 
@@ -340,6 +346,20 @@ describe('createFileViewer', () => {
     expect(h.native.cancelled).toHaveLength(1);
   });
 
+  test('cancel(key) only asks the module to stop: the open ends when the module says so', async () => {
+    // A card that unmounts while its viewer is open calls cancel(key). The viewer is the person's to close.
+    const h = harness();
+    const first = h.viewer.open('a', file(), (s) => h.states.push(s));
+    h.viewer.cancel('a');
+    expect(h.native.cancelled).toEqual([h.native.calls[0].id]);
+    expect(h.viewer.busy()).toBe(true);
+    expect(h.states).toEqual([{ kind: 'loading' }]);
+    h.native.finish({ status: 'closed' });
+    expect(await first).toBe('closed');
+    expect(h.states).toEqual([{ kind: 'loading' }, { kind: 'idle' }]);
+    expect(h.viewer.busy()).toBe(false);
+  });
+
   test.each([
     ['too_large'], ['timeout'], ['offline'], ['not_found'], ['denied'], ['proxy'], ['mismatch'], ['unsupported'], ['empty'], ['damaged'], ['http'], ['insecure'], ['error'],
   ] as const)('a %s failure shows on the card and frees the viewer', async (reason) => {
@@ -372,5 +392,59 @@ describe('createFileViewer', () => {
     await h.viewer.open('a', file(), () => {});
     expect(new Set(h.native.calls.map((c) => c.id)).size).toBe(2);
     await flush();
+  });
+});
+
+describe('tapRoute: where a tap on a card goes', () => {
+  const idle: CardState = { kind: 'idle' };
+  const pic = { name: 'shot.png', mediaType: 'image/png', url: 'https://files.example.test/s/1' };
+  const doc = { name: 'report.pdf', mediaType: 'application/pdf', url: 'https://files.example.test/s/2' };
+
+  test('a picture opens in the gallery when this build has the viewer', () => {
+    expect(tapRoute(pic, idle, true)).toBe('gallery');
+    expect(tapRoute({ ...pic, name: 'photo.HEIC', mediaType: null }, idle, true)).toBe('gallery');
+  });
+
+  test('a build without the viewer sends everything to the browser, pictures included', () => {
+    expect(tapRoute(pic, idle, false)).toBe('browser');
+    expect(tapRoute(doc, idle, false)).toBe('browser');
+    expect(tapRoute({ name: 'a.zip', url: 'https://files.example.test/s/3' }, idle, false)).toBe('browser');
+  });
+
+  test('a document goes to the viewer, and so does a kind it will pass on to the browser itself', () => {
+    expect(tapRoute(doc, idle, true)).toBe('viewer');
+    expect(tapRoute(doc, { kind: 'loading' }, true)).toBe('viewer');
+    expect(tapRoute({ name: 'a.zip', url: 'https://files.example.test/s/3' }, idle, true)).toBe('viewer');
+  });
+
+  test('a failure another try cannot fix sends the next tap to the browser, one it can fix tries again', () => {
+    for (const reason of ['too_large', 'not_found', 'denied', 'proxy', 'mismatch', 'unsupported', 'empty', 'damaged', 'insecure'] as const) {
+      expect(tapRoute(doc, { kind: 'failed', reason }, true)).toBe('browser');
+    }
+    for (const reason of ['timeout', 'offline', 'error', 'http'] as const) {
+      expect(tapRoute(doc, { kind: 'failed', reason }, true)).toBe('viewer');
+    }
+  });
+});
+
+describe('cardActions: the screen reader gets "Open in browser"', () => {
+  test('offered once a try has failed and there is a link', () => {
+    expect(cardActions(true, true)).toEqual([{ name: OPEN_IN_BROWSER_ACTION, label: 'Open in browser' }]);
+  });
+
+  test('not offered otherwise', () => {
+    expect(cardActions(false, true)).toBeUndefined();
+    expect(cardActions(true, false)).toBeUndefined();
+    expect(cardActions(false, false)).toBeUndefined();
+  });
+});
+
+describe('source files hold ASCII only', () => {
+  // The invisible and right-to-left characters this module strips are written as \u escapes,
+  // so no editor, diff or review tool can hide one in the source.
+  test.each(['./fileViewer.ts', './fileViewer.test.ts', './fileViewerConfig.ts', './fileViewerConfig.test.ts'])('%s', async (path) => {
+    const text = await Bun.file(new URL(path, import.meta.url)).text();
+    const bad = Array.from(text).filter((ch) => ch.charCodeAt(0) > 127 || (ch.charCodeAt(0) < 32 && ch !== '\n' && ch !== '\t'));
+    expect(bad.map((ch) => ch.charCodeAt(0).toString(16))).toEqual([]);
   });
 });
