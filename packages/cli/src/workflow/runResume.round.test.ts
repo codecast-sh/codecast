@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { parseWorkflowSource } from "./parser.js";
 import { lineRunDir, runWorkflow, type RunOptions } from "./runner.js";
-import { readCheckpoint, resumePoint } from "./runResume.js";
+import { readCheckpoint, resumePoint, type ResumeRow } from "./runResume.js";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir.js";
 import { pollUntil } from "../test-helpers/pollUntil.js";
 
@@ -93,7 +93,7 @@ describe("a round restarted during its checks reads the verdicts of its own roun
     hangHand = null;
     await new Promise((r) => setTimeout(r, 20));
   };
-  const resume = () => runWorkflow(checks(), options({ resume: { status: "running", current_node_id: "checks", node_statuses: [{ node_id: "start", status: "completed", outcome: "success", completed_at: 1 }] } }));
+  const resume = (over: Partial<ResumeRow> = {}) => runWorkflow(checks(), options({ resume: { ...over, status: "running", current_node_id: "checks", node_statuses: [{ node_id: "start", status: "completed", outcome: "success", completed_at: 1 }] } }));
 
   test("a review that approved before the restart merges, and is not run again", async () => {
     task = verdictOf(1, "approve");
@@ -102,6 +102,25 @@ describe("a round restarted during its checks reads the verdicts of its own roun
     expect(reviews()).toBe(1);
     expect(route()).toEqual(["merged"]);
   }, 30000);
+
+  // `cast workflow resume <task> --at checks` picks a stopped run up on its own branch once what failed is fixed: the
+  // approval was of the code before that fix, and Land never compares the two.
+  test("a run a person resumes as a new attempt reviews again: the stopped attempt's approval does not merge it", async () => {
+    task = verdictOf(1, "approve");
+    await dieInRound(1);
+    expect(await resume({ visits_reset_at: Date.now() })).toBe("completed");
+    expect(reviews()).toBe(2);
+    expect(route()).toEqual(["no verdict"]);
+  }, 30000);
+
+  test("a new attempt waits on none of the stopped attempt's hands at its checks", () => {
+    const cp = { run_id: runId, node_id: "checks", started: true, visit_counts: {}, completed: ["start"], node_outcomes: {}, context: { "checks.started_at": "1000", "checks.finished": "review", "ci.conversation_id": "conv_1" }, at: 2000 };
+    const at = { status: "running", current_node_id: "checks" };
+    expect(resumePoint(checks(), at, cp)).toMatchObject({ hands: { ci: "conv_1" }, finished: ["review"], round_started: 1000 });
+    const again = resumePoint(checks(), { ...at, visits_reset_at: 3000 }, cp)!;
+    expect(again).toMatchObject({ hands: {}, finished: [] });
+    expect(again.round_started).toBeUndefined();
+  });
 
   test("the round after the restarted one starts its own clock: the restarted round's verdict is not read twice", async () => {
     task = verdictOf(1, "changes");
