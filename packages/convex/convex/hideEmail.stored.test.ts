@@ -35,8 +35,8 @@ describe("a stored or sent text holds no address", () => {
       auth: { async getUserIdentity() { return { subject: `${NEW}|session` }; } },
       scheduler: { async runAfter(_d: number, _f: unknown, args: any) { scheduled.push(args); } },
     } as any;
+    await db.patch(NEW, { hide_email: true });
     await (joinTeam as any)._handler(ctx, { invite_code: "CODE" });
-    await db.patch(NEW, { hide_email: true }); // hides after acting
     const joined = scheduled.find((a) => a.event_type === "member_joined");
     expect(joined.title).toBe("Teammate joined Team");
     expect(holds(scheduled)).toBe(false);
@@ -66,8 +66,8 @@ describe("a stored or sent text holds no address", () => {
       scheduler: { async runAfter(_ms: number, _fn: any, args: any) { scheduled.push(args); } },
     }) as any;
     await (setDiscoverable as any)._handler(ctxFor(ADMIN), { team_id: TEAM, enabled: true });
+    await db.patch(REQ, { hide_email: true });
     await (requestToJoin as any)._handler(ctxFor(REQ), { team_id: TEAM });
-    await db.patch(REQ, { hide_email: true }); // hides after acting
     const notice = scheduled.find((a) => a.event_type === "team_join_request");
     expect(notice.message).toBe("Teammate asked to join Acme.");
     expect(holds(scheduled)).toBe(false);
@@ -84,13 +84,13 @@ describe("a stored or sent text holds no address", () => {
     expect(holds(push.author)).toBe(false);
   });
 
-  test("the ownership notice names the actor and the owners without an address, shown at the time and hidden after", async () => {
+  test("the ownership notice names the actor and the owners without an address of a person who hides it", async () => {
     const w = await hideWorld(false);
     const text = await w.t.run(async (ctx) => {
       const conversation = await ctx.db.insert("conversations", { user_id: w.max, team_id: w.team, title: "Fix", session_id: "s1", updated_at: 1, message_count: 1, status: "active" } as any);
       const change = { added: [w.mia], removed: [], owners: [{ user_id: String(w.mia), name: null, email: MIA }, { user_id: String(w.cat), name: null, email: "cat@example.dev" }] };
-      await notifySessionOwnershipChanged(ctx, conversation, change as any, w.mia);
       await ctx.db.patch(w.mia, { hide_email: true });
+      await notifySessionOwnershipChanged(ctx, conversation, change as any, w.mia);
       return (await ctx.db.query("notifications").collect()).map((n: any) => n.message);
     });
     expect(text.length).toBeGreaterThan(0);

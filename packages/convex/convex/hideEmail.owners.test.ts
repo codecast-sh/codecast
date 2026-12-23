@@ -42,12 +42,12 @@ for (const hide of [false, true]) {
       expect(JSON.stringify(rows).includes(MIA)).toBe(!hide);
     });
 
-    test("the name helpers give a teammate's address only to a viewer on her team, and a label with no viewer never does", async () => {
+    test("the name helpers give a teammate's address only to a viewer on her team, and a label with no viewer never does for a person who hides it", async () => {
       const w = await hideWorld(hide);
       await w.t.run(async (ctx) => {
         const mia = (await ctx.db.get(w.mia)) as any;
         expect(displayName(mia, await teamViewer(ctx, w.max, w.team))).toBe(calledByTeammate(hide));
-        expect(displayName(mia)).toBe("Teammate");
+        expect(displayName(mia)).toBe(hide ? "Teammate" : MIA); // text stored for nobody in particular: as before for a person who hides nothing
         expect(displayName(mia, await teamViewer(ctx, w.out, w.team))).toBe("Teammate");
         expect(displayName(mia, { userId: w.out })).toBe("Teammate");
       });
@@ -81,8 +81,8 @@ for (const hide of [false, true]) {
       expect(byId(w.mia).name).toBe(calledByTeammate(hide));
     });
 
-    test("a label stored on a row never holds an address, shown or hidden", () => {
-      expect(personName({ email: MIA, ...(hide ? { hide_email: true } : {}) })).toBe("Teammate");
+    test("a label stored on a row never holds the address of a person who hides it, and reads as before for one who does not", () => {
+      expect(personName({ email: MIA, ...(hide ? { hide_email: true } : {}) })).toBe(hide ? "Teammate" : MIA);
       expect(personName({ name: "Mia", email: MIA })).toBe("Mia");
       expect(personName({ github_username: "miagh", email: MIA })).toBe("miagh");
     });

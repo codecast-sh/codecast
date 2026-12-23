@@ -1,4 +1,4 @@
-import { personNameFor, plainNameOf } from "./lib/personNaming";
+import { personNameFor } from "./lib/personNaming";
 import { mutation, query, internalMutation } from "./functions";
 import { v } from "convex/values";
 import { githubTokenFor } from "@codecast/shared/contracts/githubScopes";
@@ -166,7 +166,7 @@ export async function refreshCommentSignal(
   let authorId = "agent";
   if (newest.author_kind !== "agent") {
     const user = await ctx.db.get(newest.user_id);
-    author = plainNameOf(user, "Someone") ?? "Someone";
+    author = user?.name || user?.github_username || "Someone";
     authorId = String(newest.user_id);
   }
   const text = (newest.content ?? "").replace(/\s+/g, " ").trim();

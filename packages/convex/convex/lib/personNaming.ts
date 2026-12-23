@@ -94,44 +94,26 @@ export function emailFor(person: PersonRow, viewer: EmailViewer): string | null 
 // viewer who may not read the address, the way publicStoredAuthor treats it.
 const ADDRESS = /[^\s@]+@[^\s@]+/;
 
-/** Whether a display name reads as the person's own address to anyone but them. A name a person chose is never deleted
- *  or refused, so this is decided when it is read and turning the setting off gives every name back. Only a name that is
- *  an address (it holds an @, the whole address included) or, for a person who hides theirs, one that spells
- *  the part before the @ of an address of theirs when that part is no ordinary name (it holds a digit, dot, underscore,
- *  plus or dash). A plain `Mia` for `mia@example.dev` stays: a name equal to a simple local part is a name. */
-export function nameIsOwnAddress(person: PersonRow, name: string | null | undefined): boolean {
-  const n = name?.trim().toLowerCase();
-  if (!n) return false;
-  if (n.includes("@")) return true;
-  return person?.hide_email === true && /[0-9._+-]/.test(n) && [person.email, ...(person.alternate_emails ?? [])].some((a) => a?.trim().toLowerCase().split("@")[0] === n);
-}
-
 /** How a person is named to this viewer: their display name, then their GitHub
  *  username, then their email when `emailFor` gives it to this viewer, else
  *  "Teammate". Never builds the part before the @, and never returns an address
  *  to a viewer who is not on a team with the person. A display name that is an
  *  address counts as a name only for a viewer `emailFor` gives the address to,
- *  and for the person themselves, whose own name is theirs to read whatever the row holds. */
+ *  and for the person themselves, whose own name is theirs to read whatever the row holds.
+ *  With no viewer (text stored for nobody in particular) a person who hides nothing is named as they were before the
+ *  setting existed, address included: only a person who hides theirs reads as "Teammate". */
 export function personNameFor(person: PersonRow, viewer: EmailViewer): string {
   const address = emailFor(person, viewer);
+  const open = viewer == null && !emailHidden(person);
   const name = person?.name?.trim();
-  const shown = name && (address || isSelf(person, viewer) || !nameIsOwnAddress(person, name)) ? name : undefined;
-  return shown || person?.github_username || address || NEUTRAL_TEAMMATE;
+  const shown = name && (address || open || isSelf(person, viewer) || !ADDRESS.test(name)) ? name : undefined;
+  return shown || person?.github_username || address || (open ? person?.email?.trim() : undefined) || NEUTRAL_TEAMMATE;
 }
 
-/** The name somebody outside the team sees for a person, or null when they have shown none: a name that is an address
- *  (sign-in fills some with one) is none, and so is one that spells the address of a person who hides it. The one
- *  copy: sendAttribution re-exports it. */
+/** The name somebody outside the team sees for a person, or null when they have shown none: a name they chose, then
+ *  their GitHub username. The one copy: sendAttribution re-exports it. */
 export function publicPersonName(u: PersonRow): string | null {
-  const name = u?.name?.trim();
-  return (name && !nameIsOwnAddress(u, name) ? name : null) || u?.github_username || null;
-}
-
-/** A person's name for text that is stored in a row or sent to others: their name unless it is an address (sign-in fills
- *  some with one), else their GitHub login, else `fallback`. Never an address and never the part before the @. */
-export function plainNameOf(person: PersonRow | null | undefined, fallback?: string): string | undefined {
-  const name = person?.name?.trim();
-  return (name && !nameIsOwnAddress(person, name) ? name : undefined) || person?.github_username || fallback;
+  return u?.name?.trim() || u?.github_username || null;
 }
 
 async function membershipOf(ctx: { db: any }, userId: { toString(): string }, teamId: unknown) {
@@ -290,7 +272,7 @@ export function personNamer(ctx: { db: any }, userId: unknown): Namer {
     async name(person) {
       // A name that is an address is no name: the viewer decides it like the address itself (personNameFor).
       const name = person?.name?.trim();
-      if (name && !nameIsOwnAddress(person, name)) return name;
+      if (name && !ADDRESS.test(name)) return name;
       if (!name && person?.github_username) return person.github_username;
       return personNameFor(person, name || person?.email?.trim() ? await viewer(person) : null);
     },
@@ -401,15 +383,42 @@ export async function hiddenAmong(ctx: { db: any }, roster: Iterable<PersonRow &
  *  reads as the person's name, and so does the profile name a machine derives from their own address (the part before
  *  the @, with `pool-` or a number added). A login that is no address is left as it is. */
 export async function loginFor(namer: Namer, login: string, sharer: PersonRow): Promise<string> {
-  const mine = [sharer?.email, ...(sharer?.alternate_emails ?? [])].map((a: string | null | undefined) => a?.trim().toLowerCase()).filter(Boolean) as string[];
-  if (!mine.length) return login;
-  const shown = login.trim().toLowerCase();
-  // A profile name is the part before the @ with `pool-` in front and a number after, and the part itself can end in one.
-  const bare = shown.replace(/^pool-/, "");
-  const names = new Set([bare, bare.replace(/-\d+$/, "")]);
-  const theirs = shown.includes("@") || mine.some((a) => a === shown || names.has(a.split("@")[0].replace(/[^a-z0-9._-]/g, "")));
-  if (!theirs) return login;
+  if (![sharer?.email, ...(sharer?.alternate_emails ?? [])].some(Boolean) || !spellsAddress(sharer, login)) return login;
   return (await namer.address(sharer)) ? login : namer.name(sharer);
+}
+
+/** The one comparison of a text with a person's addresses: the text holds an @, or it is (case and the spaces around it
+ *  aside, and with a `pool-` in front or a number after, as a machine derives a profile name) an address of theirs or the
+ *  part before its @. `loginFor` reads a shared login with it and `settleName` writes a name with it. */
+export function spellsAddress(person: PersonRow, text: string | null | undefined): boolean {
+  const shown = text?.trim().toLowerCase();
+  if (!shown) return false;
+  if (shown.includes("@")) return true;
+  const bare = shown.replace(/^pool-/, "");
+  const spellings = new Set([shown, bare, bare.replace(/-\d+$/, "")]);
+  return [person?.email, ...(person?.alternate_emails ?? [])].some((a) => {
+    const address = a?.trim().toLowerCase();
+    return !!address && (spellings.has(address) || spellings.has(address.split("@")[0].replace(/[^a-z0-9._-]/g, "")));
+  });
+}
+
+/** The one rule for the stored name of a person who hides their address: it never spells one of theirs. Every writer of
+ *  `users.name`, `email`, `alternate_emails`, `github_username` or `username` calls this after its write (usersName.guard
+ *  lists them), and turning the setting on does too. A name that does is replaced by their GitHub username when that is
+ *  clear of it, else their handle, else "Teammate". The person can write another name right after, and turning the
+ *  setting off restores nothing. Returns the name now stored. */
+export async function settleName(ctx: { db: any }, userId: unknown): Promise<string | null> {
+  const user = await ctx.db.get(userId);
+  if (!user) return null;
+  if (user.hide_email !== true || !spellsAddress(user, user.name)) return user.name ?? null;
+  const name = [user.github_username, user.username].find((n) => n?.trim() && !spellsAddress(user, n)) ?? NEUTRAL_TEAMMATE;
+  await ctx.db.patch(userId, { name });
+  return name;
+}
+
+/** Whether a person who hides their address may write this as a name or a handle: not one that spells an address of theirs. */
+export function refusesName(person: PersonRow, text: string | null | undefined): boolean {
+  return person?.hide_email === true && spellsAddress(person, text);
 }
 
 /** An address typed without signing in, kept only while no account that hides it owns it. */
