@@ -1687,6 +1687,9 @@ export type SessionDecisionItem = {
   /** A line decision's problem: the worst finding's severity, 1 to 10, when a judge scored one. */
   problem_severity?: number | null;
   asked_user_ids?: string[];
+  /** Shown to its people without its readers' pass, and what they found (convex cardRescue.ts). */
+  unpassed?: import("@codecast/shared/contracts/decisionChecking").Unpassed;
+  checks?: Array<{ angle: string; verdict: string; findings: string }>;
   hops?: DecisionHop[];
   answered_by?: DecisionParty;
   grant_id?: string;

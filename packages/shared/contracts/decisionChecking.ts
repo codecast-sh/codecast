@@ -14,6 +14,17 @@ export const CHECKING_NEXT = "Two readers check it first. It opens for an answer
 /** The line its own person reads instead: they may answer now. */
 export const CHECKING_YOURS = "Its readers have not both passed it yet. It asks you, so your answer counts now.";
 
+/** A card shown to its people without its readers' pass (convex cardRescue.ts), because nobody was left to fix it or to
+ *  read it: `unread`, no reader finished; `refused`, a reader asked for changes nobody made. */
+export type Unpassed = { why: "unread" | "refused"; at: number };
+
+export const UNPASSED_LABEL = "Not passed by its readers";
+
+export const unpassedNote = (u: Pick<Unpassed, "why">): string =>
+  u.why === "refused"
+    ? "They found problems and no agent fixed them. Read what they found before you answer."
+    : "They could not finish reading it, so its claims are unchecked.";
+
 export const isCheckingDecision = (d: { status?: string } | null | undefined): boolean => d?.status === "checking";
 
 /** Whether a card takes an answer from this person now: any open card from anyone the answer paths admit while it waits

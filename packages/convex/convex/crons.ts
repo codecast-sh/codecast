@@ -59,6 +59,8 @@ crons.interval("group findings grouping refused", { minutes: 10 }, internal.find
 crons.interval("close quiet problems under a live flow bar", { hours: 6 }, internal.liveFlowQuiet.sweepAll, {});
 // A card every queue hides while its run still waits on it, or one still pending on a done or dropped task, tells the
 // session that can act on it, once per card and reason (hiddenCards.ts).
+// A card its readers left unread or unpassed: fresh readers, then an owner, then its person (cardRescue.ts).
+crons.interval("move cards stuck with their readers", { minutes: 10 }, (internal as any).cardRescue.sweep, {});
 crons.interval("tell sessions their card is hidden or its task closed", { minutes: 15 }, (internal as any).hiddenCards.tellHiddenCards, {});
 
 crons.interval("summarize long assistant conversations", { minutes: 10 }, internal.assistant.longHistory.compress, {});

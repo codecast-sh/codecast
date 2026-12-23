@@ -479,7 +479,7 @@ export async function stopStationHands(ctx: Ctx, run: any, nodeIds?: string[]): 
     if (!node.session_id || (nodeIds && !nodeIds.includes(node.node_id))) continue;
     const conv: any = await stationSession(ctx, node.session_id, run);
     if (!conv || conv.inbox_killed_at || !isRunHand(conv, run)) continue;
-    await killConversation(ctx, run.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "station_ended", keepWorkspace: true });
+    await killConversation(ctx, run.user_id, { conversation_id: conv._id, mark_completed: true }, { cause: "station_ended", keepWorkspace: true, keepReaders: true });
     stopped++;
   }
   return stopped;
@@ -494,7 +494,7 @@ export async function stopStationHands(ctx: Ctx, run: any, nodeIds?: string[]): 
 // expectation) is answered on its own and stays.
 async function withdrawOpenGate(ctx: Ctx, run: any, now: number): Promise<void> {
   const decision = run.gate_decision_id ? await ctx.db.get(run.gate_decision_id) : null;
-  if (decision && decision.status === "pending") await withdrawCore(ctx, decision, now);
+  if (decision && (decision.status === "pending" || decision.status === "checking")) await withdrawCore(ctx, decision, now);
   if (!run.primary_conversation_id) return;
   const wf: any = await runWorkflowOf(ctx, run);
   const askers = new Set<string>(((wf?.nodes ?? []) as Array<{ type?: string; asker?: string }>).filter((n) => n.type === "human" && n.asker).map((n) => n.asker!));
@@ -504,7 +504,7 @@ async function withdrawOpenGate(ctx: Ctx, run: any, now: number): Promise<void> 
     if (!node.session_id || !askers.has(node.node_id)) continue;
     const conv: any = await stationSession(ctx, node.session_id, run);
     if (!conv || !isRunHand(conv, run)) continue;
-    const open = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", "pending")).collect();
+    const open = (await Promise.all((["pending", "checking"] as const).map((status) => ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", conv._id).eq("status", status)).collect()))).flat();
     for (const d of open) if (!d.workflow_run_id && !isPriorityCard(d)) await withdrawCore(ctx, d as any, now, undefined, why);
   }
 }
