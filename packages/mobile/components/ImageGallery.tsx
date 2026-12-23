@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
-import { ActivityIndicator, FlatList, Image, Modal, StyleSheet, TouchableOpacity, View as RNView, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, FlatList, Image, StyleSheet, TouchableOpacity, View as RNView, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import Animated, { interpolate, runOnJS, useAnimatedStyle, useSharedValue, withDecay, withSpring, withTiming, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -8,7 +9,6 @@ import { GestureHandlerRootView, NativePressable, gestureHandler } from '@/lib/g
 import { GalleryPins, type GalleryPicture } from '@/components/comments/GalleryPins';
 import { CommentEditorPanel, dismissCommentEditor, useCommentEditor } from '@/components/comments/CommentEditor';
 import { serverImageSource } from '@/lib/serverSources';
-import { useReadAloudCover } from '@/lib/readAloud/cover';
 
 // Full-screen image gallery: a horizontal pager of zoomable pages, a header
 // (rotate, counter, close) and a filmstrip. All gestures run as worklets on
@@ -260,8 +260,6 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
    *  in this conversation. `pictureOf` names an item's stored file. */
   comments?: { conversationId: string; pictureOf: (item: T) => GalleryPicture };
 }) {
-  // The viewer covers the Stop pill: a voice it hides ends.
-  useReadAloudCover(visible);
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
   const [index, setIndex] = useState(initialIndex);
@@ -323,7 +321,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
   const current = items[index];
 
   return (
-    <Modal visible transparent animationType="fade" statusBarTranslucent onRequestClose={() => (editing ? dismissCommentEditor() : onClose())} supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}>
+    <CoverModal visible transparent animationType="fade" statusBarTranslucent onRequestClose={() => (editing ? dismissCommentEditor() : onClose())} supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}>
       <GestureHandlerRootView style={styles.root}>
         <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, backdropStyle]} />
         <RNView style={styles.center}>
@@ -423,7 +421,7 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
         </Animated.View>
         {editing ? <CommentEditorPanel key={editing.id} target={editing} /> : null}
       </GestureHandlerRootView>
-    </Modal>
+    </CoverModal>
   );
 }
 

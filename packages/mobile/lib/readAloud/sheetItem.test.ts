@@ -58,6 +58,8 @@ test('while this message plays the row is Stop', () => {
   state = { messageId: 'm', phase: 'playing' };
   const item = readAloudSheetItem(args)!;
   expect(item.label).toBe('Stop reading');
+  // The popup that holds it leaves the voice going (the Stop is in reach there).
+  expect(item.stopsReading).toBe(true);
   item.onPress();
   expect(stops).toBe(1);
   state = { messageId: 'other', phase: 'playing' };

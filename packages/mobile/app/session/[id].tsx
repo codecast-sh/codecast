@@ -7,7 +7,8 @@ import { usePinnedAgentIds } from '@codecast/web/hooks/usePinnedAgents';
 import { AccountRecoveryBanner } from '@/components/AccountRecoveryBanner';
 import { TagRequests } from '@/components/session/TagRequests';
 import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/ConversationSlideOut';
-import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, Share, View as RNView, Image, Pressable, Modal, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, Share, View as RNView, Image, Pressable, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from 'expo-router';
 import { useQuery, useMutation, useConvex } from 'convex/react';
@@ -211,7 +212,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CollapsibleBody, FadeGradient as LinearGradient, blendOver } from '@/components/CollapsibleBody';
 import { SkillCard, TaskListBlock, TodoWriteBlock } from '@/components/session/TodoBlocks';
 import { serverImageSource } from '@/lib/serverSources';
-import { useReadAloudCover } from '@/lib/readAloud/cover';
 
 type ToolCall = {
   id: string;
@@ -764,7 +764,6 @@ function PlanBlock({ content, timestamp, collapsed: collapsedProp }: { content: 
   const Theme = useTheme();
   const [expanded, setExpanded] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
-  useReadAloudCover(fullscreen);
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [contentExpanded, setContentExpanded] = useState(false);
 
@@ -828,7 +827,7 @@ function PlanBlock({ content, timestamp, collapsed: collapsedProp }: { content: 
         </RNView>
       )}
     </RNView>
-    <Modal visible={fullscreen} animationType="slide" onRequestClose={() => setFullscreen(false)}>
+    <CoverModal visible={fullscreen} animationType="slide" onRequestClose={() => setFullscreen(false)}>
       <RNView style={styles.planFullscreen}>
         <RNView style={styles.planFullscreenHeader}>
           <FontAwesome name="clipboard" size={14} color={Theme.cyan} style={{ marginRight: 8 }} />
@@ -841,7 +840,7 @@ function PlanBlock({ content, timestamp, collapsed: collapsedProp }: { content: 
           <MarkdownContent text={content} baseStyle={styles.planFullscreenText} isUser={false} />
         </ScrollView>
       </RNView>
-    </Modal>
+    </CoverModal>
     </>
   );
 }
@@ -1390,7 +1389,6 @@ function ToolCallItem({ toolCall, result, expanded, onToggle, images, globalImag
   const [mdOverflowing, setMdOverflowing] = useState(false);
   const [mdExpanded, setMdExpanded] = useState(false);
   const [mdFullscreen, setMdFullscreen] = useState(false);
-  useReadAloudCover(mdFullscreen);
   const [toolContentOverflowing, setToolContentOverflowing] = useState(false);
   const [toolContentFullExpanded, setToolContentFullExpanded] = useState(false);
 
@@ -1543,7 +1541,7 @@ function ToolCallItem({ toolCall, result, expanded, onToggle, images, globalImag
       )}
       {mdFullscreen && (
         <OutsideMessage>
-        <Modal visible={mdFullscreen} animationType="slide" onRequestClose={() => setMdFullscreen(false)}>
+        <CoverModal visible={mdFullscreen} animationType="slide" onRequestClose={() => setMdFullscreen(false)}>
           <RNView style={styles.planFullscreen}>
             <RNView style={styles.planFullscreenHeader}>
               <FontAwesome name="file-text-o" size={14} color={Theme.cyan} style={{ marginRight: 8 }} />
@@ -1556,7 +1554,7 @@ function ToolCallItem({ toolCall, result, expanded, onToggle, images, globalImag
               <MarkdownContent text={String(parsedInput.content || resultDisplay || '')} baseStyle={styles.planFullscreenText} isUser={false} />
             </ScrollView>
           </RNView>
-        </Modal>
+        </CoverModal>
         </OutsideMessage>
       )}
     </Pressable>
@@ -2352,11 +2350,10 @@ function MessageFullscreen({ message, userName, agentType, conversationId, onClo
 }) {
   const Theme = useTheme();
   const speakerRow = useSessionIdentityRow(conversationId);
-  useReadAloudCover(!!message);
   if (!message) return null;
   const isUser = message.role === 'user';
   return (
-    <Modal visible animationType="slide" onRequestClose={onClose}>
+    <CoverModal visible animationType="slide" onRequestClose={onClose}>
       <RNView style={styles.messageFullscreen}>
         <RNView style={styles.messageFullscreenHeader}>
           {isUser
@@ -2371,7 +2368,7 @@ function MessageFullscreen({ message, userName, agentType, conversationId, onClo
           <MarkdownContent text={stripSystemTags(message.content || '')} baseStyle={[styles.bubbleText, READ_TEXT, isUser ? styles.userText : styles.assistantText]} isUser={isUser} />
         </ScrollView>
       </RNView>
-    </Modal>
+    </CoverModal>
   );
 }
 
@@ -2974,7 +2971,6 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   // fork fields) the moment the sheet opens; the server tree merges in any
   // branch this phone has never seen.
   const [treeModalVisible, setTreeModalVisible] = useState(false);
-  useReadAloudCover(treeModalVisible);
   const forkFamily = useForkTree(conversation as any, treeModalVisible);
   const hasForkFamily = !!conversation?.forked_from || (conversation?.fork_count ?? 0) > 0 || (conversation?.fork_children?.length ?? 0) > 0;
 
@@ -5114,7 +5110,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
         onClose={() => setRenameVisible(false)}
       />
       <RepoIconSheet session={conversation as { git_remote_url?: unknown }} visible={repoIconVisible} onClose={() => setRepoIconVisible(false)} />
-      <Modal visible={treeModalVisible} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setTreeModalVisible(false)}>
+      <CoverModal visible={treeModalVisible} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setTreeModalVisible(false)}>
         <RNView style={styles.treeModal}>
           <RNView style={styles.treeModalHeader}>
             <RNText style={styles.treeModalTitle}>Fork Tree</RNText>
@@ -5132,7 +5128,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
             )}
           </ScrollView>
         </RNView>
-      </Modal>
+      </CoverModal>
       <MessageFullscreen
         message={fullscreenMessage?.message ?? null}
         userName={fullscreenMessage?.userName}

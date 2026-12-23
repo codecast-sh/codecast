@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { ScrollView, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import Feather from '@expo/vector-icons/Feather';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -129,7 +130,7 @@ export function DiffCard({ header, rows, fullRows, numbers = true, folded = fals
         </TouchableOpacity>
       )}
       {open && (
-        <Modal visible animationType="slide" onRequestClose={() => { setOpen(false); setWhole(false); }}>
+        <CoverModal visible animationType="slide" onRequestClose={() => { setOpen(false); setWhole(false); }}>
           <RNView style={[styles.sheet, { paddingTop: insets.top }]}>
             <RNView style={styles.sheetHeader}>
               <RNView style={{ flex: 1, minWidth: 0 }}>{header}</RNView>
@@ -148,7 +149,7 @@ export function DiffCard({ header, rows, fullRows, numbers = true, folded = fals
               <DiffLines rows={whole && fullRows ? fullRows : rows} numbers={numbers} onGapPress={fullRows ? () => setWhole(true) : undefined} />
             </ScrollView>
           </RNView>
-        </Modal>
+        </CoverModal>
       )}
     </RNView>
   );

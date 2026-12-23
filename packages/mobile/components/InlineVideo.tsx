@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Modal, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Text as RNText } from '@/components/Themed';
@@ -91,7 +92,7 @@ export function VideoPlayerModal({ src, visible, onClose, caption, startMs, line
     return false;
   };
   return (
-    <Modal
+    <CoverModal
       visible={visible}
       animationType="fade"
       onRequestClose={onClose}
@@ -119,7 +120,7 @@ export function VideoPlayerModal({ src, visible, onClose, caption, startMs, line
           </TouchableOpacity>
         </RNView>
       </RNView>
-    </Modal>
+    </CoverModal>
   );
 }
 

@@ -73,22 +73,14 @@ test('going back from a second conversation leaves the first one bound, though b
   under();
 });
 
-// The covers are the drawer, the full-screen views, the message navigator and
-// the image viewer. The short sheets stay out: the reply's own menu holds
-// "Stop reading", so closing the voice under it would be absurd.
+// Every Modal goes through components/CoverModal (lib/readAloud/modalGuard.test.ts
+// holds that), and the drawer, which is no Modal, calls the hook itself.
 const read = (rel: string) => readFileSync(join(import.meta.dir, '..', '..', rel), 'utf8');
-test('the drawer, the navigator, the image viewer and the full-screen views are covers', () => {
-  for (const rel of ['components/inbox/ConversationSlideOut.tsx', 'components/session/MessageNavigatorSheet.tsx', 'components/ImageGallery.tsx']) {
-    expect(read(rel)).toContain('useReadAloudCover(');
-  }
-  const screen = read('app/session/[id].tsx');
-  expect((screen.match(/useReadAloudCover\(/g) ?? []).length).toBe(4);
+test('the drawer is a cover', () => {
+  expect(read('components/inbox/ConversationSlideOut.tsx')).toContain('useReadAloudCover(open)');
 });
 
-test('the short sheets over the screen are not covers', () => {
-  for (const rel of ['components/session/SessionActionsSheet.tsx', 'components/session/AskSessionSheet.tsx', 'components/session/RenameSessionSheet.tsx', 'components/session/RepoIconSheet.tsx', 'components/ActionSheet.tsx']) {
-    let text = '';
-    try { text = read(rel); } catch { continue; }
-    expect(text).not.toContain('useReadAloudCover');
-  }
+test('the reply menu row that stops the voice is flagged, so the popup that holds it leaves the voice going', () => {
+  expect(read('lib/readAloud/sheetItem.ts')).toContain('stopsReading: true');
+  expect(read('components/PopupHost.tsx')).toContain('useReadAloudCover(!popupKeepsVoice(popup))');
 });

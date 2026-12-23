@@ -1,10 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Modal,
   StyleSheet,
   TouchableOpacity,
   View as RNView,
 } from 'react-native';
+import { CoverModal } from '@/components/CoverModal';
 import { Text as RNText } from '@/components/Themed';
 import * as Haptics from 'expo-haptics';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -138,7 +138,7 @@ export function CastCanvas({ code }: { code: string }) {
         <FontAwesome name="expand" size={12} color={Theme.textDim} />
       </TouchableOpacity>
 
-      <Modal
+      <CoverModal
         visible={fullscreen}
         animationType="slide"
         onRequestClose={() => setFullscreen(false)}
@@ -184,7 +184,7 @@ export function CastCanvas({ code }: { code: string }) {
             )
           )}
         </RNView>
-      </Modal>
+      </CoverModal>
     </>
   );
 }
