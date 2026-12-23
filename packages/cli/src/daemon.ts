@@ -370,7 +370,7 @@ import { TaskScheduler } from "./taskScheduler.js";
 import { awaitsRunTranscript, createRunConversation, forgetTriggerRun, runningTriggerRuns, triggerRunTaskId } from "./triggerPane.js";
 import { hasTmux, isTmuxSessionMissingError, joinText, listCodecastPanesAsync, runTmux, runTmuxSync, tmuxRunAsync } from "./tmux.js";
 import { classifyTmuxLiveness } from "./tmuxLiveness.js";
-import { hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketName, socketOfTmuxEnv, withTmuxSession } from "./tmuxRoute.js";
+import { blockingTmuxFailure, hasSessionServer, listEveryServer, sessionServerSockets, sessionSocketName, socketOfTmuxEnv, withTmuxSession } from "./tmuxRoute.js";
 import { ghosttyPane } from "./ghostty.js";
 import type { PaneTransport } from "./paneTransport.js";
 import { HERD_SESSION, findHerdrPaneForTty, herdrRequest, herdrSocketPath, herdrSocketPaths, openHerdrTab } from "./herdr.js";
@@ -605,13 +605,19 @@ export function typedLaunchLine(command: string): string {
 // paneContentAfterLaunchEcho finds a script-launched command by this name in its echo.
 const LAUNCH_SCRIPTS_DIRNAME = "launch-scripts";
 
-async function tmuxExec(args: string[], opts?: { timeout?: number; killSignal?: string; env?: Record<string, string | undefined> }): Promise<{ stdout: string; stderr: string }> {
+async function tmuxExec(args: string[], opts?: { emptyIfGone?: boolean; timeout?: number; killSignal?: string; env?: Record<string, string | undefined> }): Promise<{ stdout: string; stderr: string }> {
+  const env = { ...TMUX_ENV, ...opts?.env };
   const exec = (argv: string[]) => _execFileAsync("tmux", argv, {
     timeout: opts?.timeout ?? EXEC_TIMEOUT_MS,
     killSignal: (opts?.killSignal ?? "SIGKILL") as any,
-    env: { ...TMUX_ENV, ...opts?.env },
+    env,
+  }).catch(async (error) => {
+    // Only a named inventory read can treat a vanished server as an empty result.
+    if (!opts?.emptyIfGone) throw error;
+    if (await blockingTmuxFailure([{ error, argv }], env)) throw error;
+    return joinExecResults([]);
   });
-  return runTmux(args, { ...TMUX_ENV, ...opts?.env }, exec, joinExecResults);
+  return runTmux(args, env, exec, joinExecResults);
 }
 const joinExecResults = (results: unknown[]): { stdout: string; stderr: string } => ({ stdout: joinText(results), stderr: "" });
 
@@ -23611,7 +23617,7 @@ async function attemptHibernation(cand: HibernationCandidate, io: HibernationPas
       revalidate: async () => {
         if (!hibernationLocalUnchanged(cand, io, reservation)) return false;
         if (await hibernationRefusalReason(cand, io)) return false;
-        const attached = await io.tmuxSessions();
+        const attached = await io.tmuxSessions(cand.tmux);
         if (attached.get(cand.tmux) !== 0) return false;
         const current = await io.inspectTarget(cand.sessionId, cand.tmux, cand.conversationId!);
         return JSON.stringify(current) === JSON.stringify(target) && hibernationLocalUnchanged(cand, io, reservation);
@@ -23733,7 +23739,7 @@ export type HibernationPassIo = HibernationGateIo & {
   terminal(args: string[]): Promise<{ stdout: string }>;
   policy(): HibernationPolicy;
   /** tmux session name to the number of clients attached to it. */
-  tmuxSessions(): Promise<Map<string, number>>;
+  tmuxSessions(target?: string): Promise<Map<string, number>>;
   awakeIdleMs(sessionId: string): number;
   /** Since a subagent of this session last wrote. Infinity when it has none. */
   subagentActiveAgoMs(sessionId: string): number;
@@ -23759,9 +23765,12 @@ const productionHibernationIo: HibernationPassIo = {
   // human is watching alive. Sharing them would mean changing the reaper's
   // format and its parser, which is safety critical code, to save one async
   // tmux call every five minutes that only runs when the knobs are on.
-  tmuxSessions: async () => {
+  tmuxSessions: async (target) => {
     const attached = new Map<string, number>();
-    const { stdout } = await tmuxExec(["list-sessions", "-F", "#{session_name}|#{session_attached}"], { timeout: 5000 });
+    // A named read routes to one server even when every pane has its own socket.
+    const format = "#{session_name}|#{session_attached}";
+    const args = target ? ["display-message", "-p", "-t", target, format] : ["list-sessions", "-F", format];
+    const { stdout } = await tmuxExec(args, { timeout: 5000, emptyIfGone: !!target });
     for (const line of stdout.split("\n")) {
       const [name, count] = line.trim().split("|");
       if (name) attached.set(name, count && /^\d+$/.test(count) ? Number(count) : NaN);
@@ -23889,10 +23898,12 @@ export function detachParkLedgerForTests(): void {
  * about what a session is doing. Returns null when tmux itself is unreachable:
  * no facts, so nothing may be killed.
  */
-async function collectHibernationCandidates(io: HibernationPassIo): Promise<HibernationCandidate[] | null> {
+async function collectHibernationCandidates(io: HibernationPassIo, onlySession?: string): Promise<HibernationCandidate[] | null> {
   let attachedByTmux: Map<string, number>;
   try {
-    attachedByTmux = await io.tmuxSessions();
+    const target = onlySession === undefined ? undefined : resumeSessionCache.get(onlySession);
+    if (onlySession !== undefined && !target) return [];
+    attachedByTmux = await io.tmuxSessions(target);
   } catch {
     return null;
   }
@@ -23907,6 +23918,8 @@ async function collectHibernationCandidates(io: HibernationPassIo): Promise<Hibe
   const convCache = io.conversationIds();
   const candidates: HibernationCandidate[] = [];
   for (const [sessionId, tmux] of resumeSessionCache) {
+    // Named restarts still count every occupant above for shared-pane safety.
+    if (onlySession !== undefined && sessionId !== onlySession) continue;
     if (!managedHeartbeatSessions.has(sessionId)) continue;
     const attached = attachedByTmux.get(tmux);
     if (attached === undefined) continue; // no live pane: nothing to park
@@ -23951,7 +23964,7 @@ export async function hibernateSessionNow(
   const io: HibernationPassIo = { ...productionHibernationIo, ...overrides };
   // A session an SDK host runs (`cast _claude-sdk-host`) has no pane: its park stops the host.
   const sdkConv = claudeSdkBackend?.conversationForSession(sessionId);
-  const candidates = !sdkConv ? await collectHibernationCandidates(io)
+  const candidates = !sdkConv ? await collectHibernationCandidates(io, sessionId)
     : hibernatedSessions.has(sessionId) ? [] : [sdkHibernationCandidate(sessionId, sdkConv, io, io.now())];
   if (candidates === null) return { error: "tmux is not answering, so nothing was parked" };
   const cand = candidates.find((c) => c.sessionId === sessionId);

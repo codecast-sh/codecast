@@ -11,7 +11,7 @@
 // the human it sent something, so a card explaining "42 MB, too large to
 // attach" beats a tool block that silently shows nothing.
 
-import { memo, useCallback, useState } from "react";
+import { memo, Suspense, useState } from "react";
 import { fileKind, formatFileSize, fileTypeLabel, isPreviewableKind, type FileKind, type SentFileData } from "@codecast/shared/files";
 import { useStorageImageUrl } from "../../hooks/useStorageImageUrl";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
@@ -19,6 +19,9 @@ import { useImageGallery } from "../ImageGallery";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { CodeBlock } from "../CodeBlock";
 import { useRecordConversationDownload } from "../../lib/accessLogOpen";
+import { isSheetPreviewable } from "../sheetPreview/kind";
+import { LazySheetPreview } from "../sheetPreview/LazySheetPreview";
+import { SaveFileButton } from "../sheetPreview/SaveFileButton";
 
 export type { SentFileData };
 
@@ -45,45 +48,11 @@ const ERROR_TEXT: Record<string, string> = {
 /** Largest text preview we will fetch and render inline. */
 const MAX_TEXT_PREVIEW_BYTES = 400_000;
 
+/** The card's Download: a save from a conversation goes on its access log. */
 function DownloadButton({ url, name }: { url: string; name: string }) {
-  const [saving, setSaving] = useState(false);
   const conversationId = useImageGallery()?.conversationId;
   const recordDownload = useRecordConversationDownload();
-  // Storage lives on another origin, where the `download` attribute is ignored
-  // and the file would save under its storage id. Fetching the bytes and
-  // saving a blob URL is what keeps the human's copy named `report.pdf`.
-  const save = useCallback(async () => {
-    setSaving(true);
-    recordDownload(conversationId, name);
-    try {
-      const response = await fetch(url);
-      const blob = await response.blob();
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = name;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(href), 10_000);
-    } catch {
-      // Falls back to the plain link, which at least opens the file.
-      window.open(url, "_blank", "noopener");
-    } finally {
-      setSaving(false);
-    }
-  }, [url, name, conversationId, recordDownload]);
-
-  return (
-    <button
-      onClick={save}
-      disabled={saving}
-      className="px-2 py-1 rounded text-meta font-medium text-sol-text-muted hover:text-sol-text hover:bg-sol-bg-alt border border-sol-border transition-colors disabled:opacity-50"
-      title={`Save ${name}`}
-    >
-      {saving ? "Saving…" : "Download"}
-    </button>
-  );
+  return <SaveFileButton url={url} name={name} onSave={() => recordDownload(conversationId, name)} />;
 }
 
 /** Text and markdown read in the thread; everything else the browser handles. */
@@ -132,7 +101,9 @@ const FileCard = memo(function FileCard({ file, soloFile }: { file: SentFileData
 
   const label = fileTypeLabel(file.name, file.media_type);
   const size = file.size ? formatFileSize(file.size) : "";
-  const previewable = isPreviewableKind(kind) && !!url;
+  // A workbook or delimited file reads as a grid, built on this device by a chunk that loads on open.
+  const asSheet = isSheetPreviewable(file.name, file.media_type, file.size);
+  const previewable = (isPreviewableKind(kind) || asSheet) && !!url;
   const isMarkdown = file.media_type === "text/markdown";
 
   const meta = [label, size].filter(Boolean).join(" · ");
@@ -194,7 +165,14 @@ const FileCard = memo(function FileCard({ file, soloFile }: { file: SentFileData
       {open && url && kind === "audio" && (
         <audio src={url} controls className="w-full border-t border-sol-border px-3 py-2" />
       )}
-      {open && url && kind === "text" && (
+      {open && url && asSheet && (
+        <div className="border-t border-sol-border bg-sol-bg-alt">
+          <Suspense fallback={null}>
+            <LazySheetPreview url={url} name={file.name} size={file.size} height={448} />
+          </Suspense>
+        </div>
+      )}
+      {open && url && kind === "text" && !asSheet && (
         <div className="border-t border-sol-border bg-sol-bg-alt">
           <TextPreview url={url} name={file.name} kind={isMarkdown ? "markdown" : "code"} />
         </div>

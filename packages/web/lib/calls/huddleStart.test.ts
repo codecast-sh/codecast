@@ -23,7 +23,7 @@ mock.module("./actions", () => ({
   releaseRing: async (inv: { _id: unknown }) => void calls.push(`release ${inv._id}`),
 }));
 let UI: Record<string, unknown> = {};
-const storeHook = Object.assign(() => undefined, { getState: () => ({ callOccupancy: OCCUPANCY, clientState: { ui: UI } }) });
+const storeHook = Object.assign(() => undefined, { getState: () => ({ callOccupancy: OCCUPANCY, liveRooms: [], callFeed: { answered: true, caughtUp: true }, clientState: { ui: UI } }) });
 mock.module("../../store/inboxStore", () => ({ ...realStore, useInboxStore: storeHook }));
 
 const gate = await import("./huddleStart");
@@ -46,6 +46,20 @@ describe("requestHuddleStart", () => {
     OCCUPANCY = { "channel:c1": [{ user_id: "x" }] };
     gate.requestHuddleStart({ roomKey: "channel:c1" });
     expect(calls).toEqual(["join channel:c1"]);
+  });
+
+  // ct-116786: the dialog opened before the window heard of the running
+  // huddle, and its Start buzzed the whole channel about a call it joined.
+  test("a room that went live while the dialog was open is joined, not started", () => {
+    const unregister = gate.registerHuddleStartHost();
+    try {
+      gate.requestHuddleStart({ roomKey: "channel:c1", ringChannel: true });
+      OCCUPANCY = { "channel:c1": [{ user_id: "x" }] };
+      gate.runHuddleStart(gate.pendingHuddleStart()!);
+      expect(calls).toEqual(["join channel:c1"]);
+    } finally {
+      unregister();
+    }
   });
 
   test("with a host the request waits, and confirming starts it", () => {

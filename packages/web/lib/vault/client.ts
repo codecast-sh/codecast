@@ -317,6 +317,20 @@ export function vaultAssetUrl(endpoint: VaultEndpoint, vaultId: string, path: st
   return `${base}&cap=${encodeURIComponent(held.value)}`;
 }
 
+/**
+ * The address of a vault file as of now, for a press that saves it: the capability a page opened with expires,
+ * so a button that keeps that address saves the refusal under the file's name once it has. Waits for a
+ * capability to be minted when none is held, and gives up (null) when the daemon does not hand one out.
+ */
+export async function freshVaultAssetUrl(endpoint: VaultEndpoint, vaultId: string, path: string): Promise<string | null> {
+  for (let tries = 0; tries < 3; tries++) {
+    const url = vaultAssetUrl(endpoint, vaultId, path);
+    if (url) return url;
+    await ensureVaultCapability(endpoint, vaultId).catch(() => {});
+  }
+  return vaultAssetUrl(endpoint, vaultId, path);
+}
+
 export class VaultWriteConflict extends Error {
   constructor(public current: VaultFileContent) {
     super("vault file changed on disk");
