@@ -7,7 +7,9 @@ import { safeLink } from "../filePreview/safeLink";
 import { unescapeUpTo } from "../filePreview/unescape";
 import type { Ctx, NoteKind } from "./context";
 import { readDrawing } from "./drawing";
+import { put } from "./inline";
 import {
+  DOC_PREVIEW_MAX_COLS,
   DOC_PREVIEW_MAX_FIELD_DEPTH,
   DOC_PREVIEW_MAX_HREF,
   DOC_PREVIEW_MAX_INDENT_PX,
@@ -20,7 +22,8 @@ import {
 import type { Block, Cell, Inline, Para, Row } from "./model";
 import { eachChild, intAttr, isOn, mergeP, mergeR, px, readPPr, readRPr, Walk, type PProps, type RProps } from "./props";
 import { headingOf } from "./styles";
-import { Cut, type Scanner } from "./xml";
+import { symbolText } from "./symbols";
+import { Cut, Damaged, type Scanner } from "./xml";
 
 export type Depth = { table: number; box: number };
 
@@ -36,6 +39,8 @@ export type St = {
   baseR: RProps;
   href?: string;
   d: Depth;
+  /** Something a person sees is in the paragraph (text that is not blank, an image, a mark): a page break before it takes nothing from the paragraph. */
+  visible: boolean;
 };
 type RunState = { eff: RProps };
 type WalkResult = (typeof Walk)[keyof typeof Walk] | void;
@@ -49,15 +54,19 @@ export function readBlocks(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void 
   eachChild(sc, (name) => blockChild(ctx, sc, name, out, d));
 }
 
+/** What a `Requires` names that this reader cannot draw: a 3D model has a picture in the fallback, which is the one to show. */
+const cannotDraw = (requires: string | undefined) => requires !== undefined && requires.split(" ").includes("am3d");
+
 /**
- * Of an `mc:AlternateContent` exactly one branch is read: the first `mc:Choice`, and the `mc:Fallback`
- * only when no choice came before it. Reading both would draw a text box twice.
+ * Of an `mc:AlternateContent` exactly one branch is read: the first `mc:Choice` that asks for nothing the reader cannot draw,
+ * else the `mc:Fallback`. Reading two would draw a text box twice, or a choice and its fallback both.
  */
 export function alternate(ctx: Ctx, sc: Scanner, read: () => void): void {
   if (!ctx.enter()) return;
   let chosen = false;
   eachChild(sc, (name) => {
-    if (name !== "mc:Choice" && !(name === "mc:Fallback" && !chosen)) return;
+    if (chosen) return;
+    if (!(name === "mc:Choice" ? !cannotDraw(sc.attr("Requires")) : name === "mc:Fallback")) return;
     chosen = true;
     read();
     return Walk.Done;
@@ -118,33 +127,48 @@ function readTable(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
   if (rows.length) out.push({ k: "table", rows });
 }
 
-const MAX_TRACKED_COLS = 1_000;
+/** The columns a cell at `col` may span: past the row's cap it is cut short, and the document says so. */
+function fit(ctx: Ctx, col: number, span: number): number {
+  const room = DOC_PREVIEW_MAX_COLS - col;
+  if (span <= room) return span;
+  ctx.cut = true;
+  return room;
+}
 
 function readRow(ctx: Ctx, sc: Scanner, rows: Row[], open: Array<Cell | undefined>, d: Depth): void {
   ctx.spendCell();
   const row: Row = { cells: [] };
   let col = 0;
+  let deleted = false;
   eachChild(sc, (name) => {
     if (name === "w:trPr") {
       eachChild(sc, (n) => {
         if (n === "w:tblHeader" && isOn(sc.attr("w:val"))) row.head = true;
+        else if (n === "w:del") deleted = true;
         else if (n === "w:gridBefore") {
           const before = intAttr(sc.attr("w:val"), 0, DOC_PREVIEW_MAX_SPAN, 0) ?? 0;
-          if (before > 0) {
-            row.cells.push({ blocks: [], ...(before > 1 ? { span: before } : {}) });
-            col += before;
+          const span = before > 0 ? fit(ctx, col, before) : 0;
+          if (span > 0) {
+            ctx.cell(row, { blocks: [], ...(span > 1 ? { span } : {}) });
+            col += span;
           }
         }
       });
       return Walk.Done;
     }
     if (name === "w:tc") {
+      // A row past its columns is cut where it is: the cells that would come after it are not read.
+      if (col >= DOC_PREVIEW_MAX_COLS) {
+        ctx.cut = true;
+        return;
+      }
       col = readCell(ctx, sc, row, open, col, d);
       return Walk.Done;
     }
     if (name === "w:sdt" || name === "w:sdtContent") return Walk.Into;
   });
-  rows.push(row);
+  // A row a tracked change deleted is not a row.
+  if (!deleted) rows.push(row);
 }
 
 /** Reads one cell into `row` and returns the column after it. A cell that continues a merge from above is not a cell: it lengthens the one above. */
@@ -167,21 +191,19 @@ function readCell(ctx: Ctx, sc: Scanner, row: Row, open: Array<Cell | undefined>
     }
     return blockChild(ctx, sc, name, blocks, d);
   });
-  ctx.spendCell();
-  const tracked = col + span <= MAX_TRACKED_COLS;
+  span = fit(ctx, col, span);
   if (merge === "continue") {
-    const above = tracked ? open[col] : undefined;
+    ctx.spendCell();
+    const above = open[col];
     if (above) above.rowSpan = Math.min(DOC_PREVIEW_MAX_ROWSPAN, (above.rowSpan ?? 1) + 1);
     return col + span;
   }
   const cell: Cell = { blocks };
   if (span > 1) cell.span = span;
   if (fill) cell.fill = fill;
-  if (tracked) {
-    open[col] = merge === "restart" ? cell : undefined;
-    for (let i = 1; i < span; i++) open[col + i] = undefined;
-  }
-  row.cells.push(cell);
+  open[col] = merge === "restart" ? cell : undefined;
+  for (let i = 1; i < span; i++) open[col + i] = undefined;
+  ctx.cell(row, cell);
   return col + span;
 }
 
@@ -190,14 +212,14 @@ function readCell(ctx: Ctx, sc: Scanner, row: Row, open: Array<Cell | undefined>
 const newPara = (like?: Para): Para => ({ k: "p", ...(like?.align ? { align: like.align } : {}), ...(like?.rtl ? { rtl: true as const } : {}), ...(like?.ind ? { ind: like.ind } : {}), runs: [] });
 
 function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
-  const st: St = { ctx, sc, out, para: newPara(), after: [], baseR: {}, d };
+  const st: St = { ctx, sc, out, para: newPara(), after: [], baseR: {}, d, visible: false };
   const direct: PProps = {};
   let begun = false;
   /** Once the paragraph's own properties are read (they come first), its style, heading level, list number and layout are known. */
   const begin = () => {
     if (begun) return;
     begun = true;
-    const style = ctx.styles.resolve(direct.style);
+    const style = ctx.styles.paragraph(direct.style);
     const eff = mergeP(style.p, direct);
     st.baseR = style.r;
     const outline = eff.outline;
@@ -211,7 +233,7 @@ function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
     const list = eff.numId ? ctx.numbering.next(eff.numId, eff.ilvl ?? 0) : undefined;
     // A numbered heading shows its number in its text, as Word does, and is not a list item.
     if (list && level) {
-      if (list.label) st.para.runs.push({ k: "t", text: `${list.label} ` });
+      if (list.label) ctx.inline(st.para.runs, { k: "t", text: `${list.label} ` });
     }
     else if (list) st.para.list = list;
     if (eff.align && eff.align !== "start") st.para.align = eff.align;
@@ -220,7 +242,9 @@ function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
       const ind: NonNullable<Para["ind"]> = {};
       const l = px(eff.ind.l);
       const r = px(eff.ind.r);
-      const f = px(eff.ind.f, -DOC_PREVIEW_MAX_INDENT_PX);
+      let f = px(eff.ind.f, -DOC_PREVIEW_MAX_INDENT_PX);
+      // A first line hangs no further than the left indent: past it, it would start off the page.
+      if (f !== undefined && f < 0) f = Math.max(f, -(l ?? 0));
       if (l) ind.l = l;
       if (r) ind.r = r;
       if (f) ind.f = f;
@@ -237,6 +261,16 @@ function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
   });
   begin();
   finishPara(st);
+  closeInstructions(ctx);
+}
+
+/**
+ * A field's instruction ends with its paragraph: one that has not reached its `separate` by then never will in a file Word
+ * wrote, and left open it would hide the rest of the document. A field in its result goes on across paragraphs.
+ */
+function closeInstructions(ctx: Ctx): void {
+  while (ctx.fields.length && ctx.fields[ctx.fields.length - 1].phase === "instr") ctx.fields.pop();
+  ctx.fieldOverflow = 0;
 }
 
 /** Puts the paragraph in the blocks if it holds anything but space, then the text boxes it carried. */
@@ -252,6 +286,12 @@ function finishPara(st: St): void {
 
 /** A page break inside a paragraph ends it there: what comes after is a paragraph of its own. */
 function breakPage(st: St): void {
+  // Nothing is in the paragraph yet: the break comes before it, and it keeps its heading or its number.
+  if (!st.visible) {
+    st.ctx.spendBlock();
+    st.out.push({ k: "pb" });
+    return;
+  }
   finishPara(st);
   st.ctx.spendBlock();
   st.out.push({ k: "pb" });
@@ -288,10 +328,15 @@ function contentChild(st: St, name: string): WalkResult {
     }
     case "m:oMath":
     case "m:oMathPara":
-      if (!ctx.inInstruction) st.para.runs.push({ k: "ph", what: "equation" });
+      if (!ctx.inInstruction) put(st, { k: "ph", what: "equation" });
       return;
     case "mc:AlternateContent":
       alternate(ctx, sc, () => readContent(st));
+      return Walk.Done;
+    // A deletion shows nothing, but the field marks in it still count: a field that starts outside and ends in a deletion must end.
+    case "w:del":
+    case "w:moveFrom":
+      fieldMarksIn(st);
       return Walk.Done;
     // Containers with no meaning of their own, and tracked insertions, which show. A deletion is stepped over.
     case "w:ins":
@@ -308,8 +353,18 @@ function contentChild(st: St, name: string): WalkResult {
 
 // ── Runs ────────────────────────────────────────────────────────────────────
 
+/** Steps over an element that is not shown, keeping the fields it opens and closes. */
+function fieldMarksIn(st: St): void {
+  const { sc, ctx } = st;
+  if (sc.empty) return;
+  const target = sc.depth - 1;
+  while (sc.depth > target) {
+    if (!sc.next()) return;
+    if (sc.type === 1 && sc.name === "w:fldChar") fieldChar(ctx, sc.attr("w:fldCharType"));
+  }
+}
+
 function readRun(st: St): void {
-  st.ctx.spendRun();
   readRunBody(st, { eff: st.baseR });
 }
 
@@ -335,9 +390,20 @@ function addText(st: St, text: string, eff: RProps): void {
   if (eff.f) item.f = eff.f;
   const href = st.href ?? st.ctx.fieldHref;
   if (href) item.href = href;
+  if (/\S/.test(text)) st.visible = true;
   const last = st.para.runs[st.para.runs.length - 1];
   if (last?.k === "t" && same(last, item)) last.text += text;
-  else st.para.runs.push(item);
+  else st.ctx.inline(st.para.runs, item);
+}
+
+/** What XML counts as white space; the Unicode spaces (no-break, ideographic) are text. */
+const isSpace = (c: number) => c === 32 || c === 9 || c === 10 || c === 13;
+function trimXml(s: string): string {
+  let a = 0;
+  let b = s.length;
+  while (a < b && isSpace(s.charCodeAt(a))) a++;
+  while (b > a && isSpace(s.charCodeAt(b - 1))) b--;
+  return s.slice(a, b);
 }
 
 /**
@@ -357,6 +423,23 @@ function keep(ctx: Ctx, raw: string): string {
   const kept = text.slice(0, last >= 0xd800 && last <= 0xdbff ? room - 1 : room);
   ctx.spendChars(kept.length);
   return kept;
+}
+
+/** A field's begin, separate and end marks: the instruction is never shown, the result is. */
+function fieldChar(ctx: Ctx, type: string | undefined): void {
+  if (type === "begin") {
+    if (ctx.fields.length >= DOC_PREVIEW_MAX_FIELD_DEPTH) ctx.fieldOverflow++;
+    else ctx.fields.push({ phase: "instr", instr: "" });
+  } else if (type === "separate") {
+    const field = ctx.fields[ctx.fields.length - 1];
+    if (field && ctx.fieldOverflow === 0) {
+      field.phase = "result";
+      field.href = linkOfInstruction(field.instr);
+    }
+  } else if (type === "end") {
+    if (ctx.fieldOverflow > 0) ctx.fieldOverflow--;
+    else ctx.fields.pop();
+  }
 }
 
 /** The address a HYPERLINK field names, when it is one a person may be sent to. */
@@ -379,7 +462,7 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       if (!show()) return;
       const preserve = sc.attr("xml:space") === "preserve";
       const raw = sc.text();
-      addText(st, keep(ctx, preserve ? raw : raw.trim()), rs.eff);
+      addText(st, keep(ctx, preserve ? raw : trimXml(raw)), rs.eff);
       return;
     }
     case "w:tab":
@@ -404,27 +487,16 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       if (!show()) return;
       const kind: NoteKind = name === "w:footnoteReference" ? "footnote" : "endnote";
       const id = sc.attr("w:id");
-      const n = id === undefined ? undefined : ctx.noteNumber(kind, id);
-      if (n !== undefined) st.para.runs.push({ k: "fn", n });
+      const note = id === undefined ? undefined : ctx.noteNumber(kind, id);
+      if (note) put(st, { k: "fn", n: note.n, ...(note.first ? { first: true as const } : {}) });
       return;
     }
-    case "w:fldChar": {
-      const type = sc.attr("w:fldCharType");
-      if (type === "begin") {
-        if (ctx.fields.length >= DOC_PREVIEW_MAX_FIELD_DEPTH) ctx.fieldOverflow++;
-        else ctx.fields.push({ phase: "instr", instr: "" });
-      } else if (type === "separate") {
-        const field = ctx.fields[ctx.fields.length - 1];
-        if (field && ctx.fieldOverflow === 0) {
-          field.phase = "result";
-          field.href = linkOfInstruction(field.instr);
-        }
-      } else if (type === "end") {
-        if (ctx.fieldOverflow > 0) ctx.fieldOverflow--;
-        else ctx.fields.pop();
-      }
+    case "w:fldChar":
+      fieldChar(ctx, sc.attr("w:fldCharType"));
       return;
-    }
+    case "w:sym":
+      if (show()) addText(st, symbolText(sc.attr("w:font"), sc.attr("w:char")), rs.eff);
+      return;
     case "w:instrText": {
       const field = ctx.fields[ctx.fields.length - 1];
       if (!field || field.phase !== "instr" || ctx.fieldOverflow > 0 || field.instr.length >= DOC_PREVIEW_MAX_INSTR) return;
@@ -436,11 +508,11 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       if (show()) readDrawing(st, readBlocks);
       return Walk.Done;
     case "w:object":
-      if (show()) st.para.runs.push({ k: "ph", what: "object" });
+      if (show()) put(st, { k: "ph", what: "object" });
       return;
     case "m:oMath":
     case "m:oMathPara":
-      if (show()) st.para.runs.push({ k: "ph", what: "equation" });
+      if (show()) put(st, { k: "ph", what: "equation" });
       return;
     case "mc:AlternateContent":
       alternate(ctx, sc, () => readRunBody(st, rs));
@@ -460,7 +532,7 @@ function runChild(st: St, rs: RunState, name: string): WalkResult {
       const join = (items: Inline[]) => items.map((i) => (i.k === "t" ? i.text : "")).join("");
       const first = into.base.find((i): i is Inline & { k: "t" } => i.k === "t");
       const text = join(into.base);
-      if (first && text) saved.push({ ...first, text, rt: join(into.rt) || undefined });
+      if (first && text) put(st, { ...first, text, rt: join(into.rt) || undefined });
       return Walk.Done;
     }
   }
@@ -494,12 +566,16 @@ export function readNotes(ctx: Ctx, sc: Scanner, tag: "w:footnote" | "w:endnote"
 export function readBody(ctx: Ctx, sc: Scanner): Block[] {
   const blocks: Block[] = [];
   try {
+    let found = false;
     while (sc.next()) {
       if (sc.type === 1 && sc.name === "w:body") {
+        found = true;
         readBlocks(ctx, sc, blocks, { table: 0, box: 0 });
         break;
       }
     }
+    // A main part with no body is not a document that happens to be empty.
+    if (!found) throw new Damaged();
   } catch (e) {
     if (!(e instanceof Cut)) throw e;
     ctx.cut = true;

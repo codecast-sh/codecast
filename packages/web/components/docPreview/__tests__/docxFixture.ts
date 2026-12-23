@@ -67,6 +67,15 @@ export const jpegOf = (w: number, h: number) => Uint8Array.from([0xff, 0xd8, 0xf
 export const gifOf = (w: number, h: number) => Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, w & 255, w >> 8, h & 255, h >> 8, 0, 0, 0]);
 export const webpOf = (w: number, h: number) => Uint8Array.from([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x58, 10, 0, 0, 0, 0, 0, 0, 0, (w - 1) & 255, ((w - 1) >> 8) & 255, ((w - 1) >> 16) & 255, (h - 1) & 255, ((h - 1) >> 8) & 255, ((h - 1) >> 16) & 255]);
 
+/** A GIF whose logical screen says one size and whose first frame another (a decoder allocates for the frame). */
+export const gifFramed = (screenW: number, screenH: number, frameW: number, frameH: number) =>
+  Uint8Array.from([...gifOf(screenW, screenH), 0x2c, 0, 0, 0, 0, frameW & 255, frameW >> 8, frameH & 255, frameH >> 8, 0, 2, 0]);
+/** An animated WebP whose canvas says one size and whose frame (an `ANMF` chunk) another. */
+export const webpFramed = (canvasW: number, canvasH: number, frameW: number, frameH: number) => {
+  const le24 = (n: number) => [n & 255, (n >> 8) & 255, (n >> 16) & 255];
+  return Uint8Array.from([...webpOf(canvasW, canvasH), 0x41, 0x4e, 0x4d, 0x46, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...le24(frameW - 1), ...le24(frameH - 1), 0, 0, 0, 0]);
+};
+
 /** The XML of an inline picture that points at a relationship. */
 export const picture = (rid: string, alt = "", cx = 952500, cy = 476250) =>
   `<w:r><w:drawing><wp:inline><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="1" name="Picture" descr="${alt}"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="${rid}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;

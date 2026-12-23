@@ -3,6 +3,7 @@
 // read in one flat pass, so nothing in it can nest the reader deeper.
 import { unescapeUpTo } from "../filePreview/unescape";
 import type { Depth, St } from "./body";
+import { put } from "./inline";
 import { DOC_PREVIEW_MAX_ALT, DOC_PREVIEW_MAX_BOX_DEPTH, DOC_PREVIEW_MAX_IMAGE_DIM } from "./limits";
 import type { Block, Inline } from "./model";
 import type { Ctx } from "./context";
@@ -19,13 +20,12 @@ function emu(v: string | undefined): number | undefined {
 
 function addImage(st: St, embed: string | undefined, link: string | undefined, alt: string, w?: number, h?: number): void {
   const { ctx } = st;
-  ctx.spendRun();
   const { part, linked } = ctx.imagePart(embed);
-  if (linked || (!embed && link)) st.para.runs.push({ k: "ph", what: "linked", ...(alt ? { alt } : {}) });
-  else if (!part) st.para.runs.push({ k: "ph", what: "image", ...(alt ? { alt } : {}) });
+  if (linked || (!embed && link)) put(st, { k: "ph", what: "linked", ...(alt ? { alt } : {}) });
+  else if (!part) put(st, { k: "ph", what: "image", ...(alt ? { alt } : {}) });
   else {
     const img: Inline & { k: "img" } = { k: "img", at: -1, alt, ...(w ? { w } : {}), ...(h ? { h } : {}) };
-    st.para.runs.push(img);
+    put(st, img);
     const uses = ctx.imageUses.get(part);
     if (uses) uses.push(img);
     else ctx.imageUses.set(part, [img]);
@@ -63,14 +63,14 @@ export function readDrawing(st: St, readBlocks: (ctx: Ctx, sc: Scanner, out: Blo
         break;
       case "c:chart":
       case "cx:chart":
-        st.para.runs.push({ k: "ph", what: "chart" });
+        put(st, { k: "ph", what: "chart" });
         break;
       case "dgm:relIds":
-        st.para.runs.push({ k: "ph", what: "diagram" });
+        put(st, { k: "ph", what: "diagram" });
         break;
       case "m:oMath":
       case "m:oMathPara":
-        st.para.runs.push({ k: "ph", what: "equation" });
+        put(st, { k: "ph", what: "equation" });
         sc.skip();
         break;
       // The other branch of a choice the paragraph already took: never read.
@@ -79,7 +79,7 @@ export function readDrawing(st: St, readBlocks: (ctx: Ctx, sc: Scanner, out: Blo
         break;
       case "w:txbxContent": {
         if (st.d.box >= DOC_PREVIEW_MAX_BOX_DEPTH) {
-          st.para.runs.push({ k: "ph", what: "nested" });
+          put(st, { k: "ph", what: "nested" });
           sc.skip();
           break;
         }
