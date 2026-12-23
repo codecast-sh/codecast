@@ -69,7 +69,8 @@ export function useTemporaryMark(conversationId: string | undefined | null): Tem
   const lastActive = useInboxStore((s) => (conversationId ? ((s.sessions[conversationId] ?? s.conversations[conversationId]) as any)?.updated_at : undefined)) as number | undefined;
   const idleMs = useTemporaryIdleMs();
   const now = useCoarseNow(30_000);
-  const deleting = useDeletingNow(conversationId);
+  // The paint of the press is what an unanswered one leaves unsure: a Keep or a Make temporary since has painted its own state.
+  const deleting = useDeletingNow(conversationId) && row?.phase === "expired";
   return useMemo(() => {
     // A kept session holds only the stamp of its Keep: it has no marker, no clock and no notice.
     if (!row || row.phase === "kept") return null;

@@ -140,6 +140,23 @@ describe("a Delete now with no answer", () => {
       silent();
     });
 
+    // The message leaves the row painted expired, so a refusal still has a paint to take back: the session is not left hidden.
+    for (const status of ["busy", "stale"]) it(`a message sent, a late '${status}' takes the paint back and says nothing`, async () => {
+      await afterGiveUp(() => { st().addOptimisticMessage(ID, "hello again"); });
+      answers[0].ok({ status, rev: 1 }); await tick();
+      silent();
+      expect(view()).toMatchObject({ phase: "active", hid: null });
+    });
+
+    it("a message sent, a send that failed takes the paint back and says nothing", async () => {
+      const said: string[] = [];
+      setDeleteNowFailureReporter((_title, w) => said.push(w));
+      await afterGiveUp(() => { st().addOptimisticMessage(ID, "hello again"); });
+      answers[0].fail(new Error("Network connection lost")); await tick(); jest.runOnlyPendingTimers(); await tick();
+      expect(said).toEqual([]);
+      expect(view()).toMatchObject({ phase: "active", hid: null });
+    });
+
     it("a Make temporary, a late refusal of the delete says nothing either", async () => {
       await afterGiveUp(() => { void st().markTemporary(ID); });
       answers[0].ok({ status: "busy" }); await tick();

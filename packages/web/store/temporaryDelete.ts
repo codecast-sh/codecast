@@ -79,9 +79,11 @@ const awaited = new Map<string, number>();
 // Every press of Delete now this window made that the server has not answered, by its key, with the session it is for. An answer
 // settles its own press only: a refusal of the first leaves alone the paint of a second one in flight. An answer nobody waits for (the
 // press gave up, or a page reload sent it again) is told on its own.
-// A press the person has since overtaken (a Keep, a message sent, a Make temporary) is `over`: its answer settles its locks and says nothing.
+// A press the person has since overtaken (a Keep, a message sent, a Make temporary) is `over`: its answer settles its locks and takes back
+// what paint is left (after a message the row is still painted expired), and says nothing.
 const pressed = new Map<string, { id: string; over?: true }>();
 const inFlight = (id: string) => [...pressed.values()].some((p) => p.id === id && !p.over);
+const unanswered = (id: string) => [...pressed.values()].some((p) => p.id === id);
 /** The press key of an action's result ({press}), the one thing the answer and the press have in common. */
 export const pressKeyOf = (result: unknown): string | null => {
   const p = (result as { press?: { window?: unknown; seq?: unknown } } | null | undefined)?.press;
@@ -103,7 +105,7 @@ export function endPress(result: unknown, id: string): { told: boolean; others: 
   const key = pressKeyOf(result);
   const mine = key ? pressed.get(key) : undefined;
   if (key) { pressed.delete(key); changed(); }
-  return { told: awaited.has(id) || !!mine?.over, others: !!mine?.over || inFlight(id) };
+  return { told: awaited.has(id) || !!mine?.over, others: inFlight(id) };
 }
 
 const listeners = new Set<() => void>();
@@ -139,19 +141,19 @@ export function releaseGoingAway(): void {
 /** The message box's read of the same record: a Delete now waits for the server, or has just been accepted and the view is still leaving.
  *  Either way the session is going, so the box does not say sending brings it back. */
 export function useGoingAway(id: string | null | undefined): boolean {
-  return useSyncExternalStore(subscribe, () => !!id && (awaited.has(id) || inFlight(id) || going.has(id)), () => false);
+  return useSyncExternalStore(subscribe, () => !!id && (awaited.has(id) || unanswered(id) || going.has(id)), () => false);
 }
 
 /** Whether a press of Delete now on this session has no answer yet, waited for or not (one that gave up is still unanswered). The session
  *  stays on screen until it answers, so its marker says "Deleting…" with no countdown, and its message box does not offer to bring it
  *  back. The answer ends it, and the normal state takes over. */
 export function useDeletingNow(id: string | null | undefined): boolean {
-  return useSyncExternalStore(subscribe, () => !!id && (awaited.has(id) || inFlight(id)), () => false);
+  return useSyncExternalStore(subscribe, () => !!id && (awaited.has(id) || unanswered(id)), () => false);
 }
 
 /** The sessions with a press of Delete now unanswered, as one string (a stable snapshot): Recently expired leaves them out. */
 export function useDeletingIds(): string {
-  return useSyncExternalStore(subscribe, () => [...new Set([...awaited.keys(), ...[...pressed.values()].filter((p) => !p.over).map((p) => p.id)])].sort().join(","), () => "");
+  return useSyncExternalStore(subscribe, () => [...new Set([...awaited.keys(), ...[...pressed.values()].map((p) => p.id)])].sort().join(","), () => "");
 }
 
 // Named for the session it is about: the refusal of a press the person has since walked away from lands over another session.
@@ -204,11 +206,11 @@ export function settleDeleteNowAnswer(store: Settling, id: string, outcome: Dele
   if (lockIds?.size) store.settleAckedLocks([...lockIds]);
   const mine = key ? pressed.get(key) : undefined;
   if (key) { pressed.delete(key); changed(); }
-  if (!outcome || mine?.over) return;
+  if (!outcome) return;
   if (!inFlight(id)) store.settleDeleteNow(id, outcome);
   // A replay the server recognised by id is silent: the person read its answer, or the state it left, when the first send was made.
   // A press that waits tells its own answer.
-  if (outcome.replay || awaited.has(id)) return;
+  if (mine?.over || outcome.replay || awaited.has(id)) return;
   if (outcome.status !== "expired") { reportRefusal(outcome, id, store.sessions?.[id]?.title ?? undefined); return; }
   store.leaveDeletedSession?.(id);
   if (store.keepTemporary) reportDeleted(store.sessions?.[id]?.title ?? undefined, () => store.keepTemporary!(id));
