@@ -50,6 +50,8 @@ export type RewindFilesReply = {
   op: RewindFilesOp;
   /** Refused: the reason a person reads, with the paths it is about. */
   refused?: string;
+  /** Automatic capture is off and the saved history cannot cover this request. */
+  snapshots_off?: boolean;
   paths?: string[];
   /** The refusal's paths stand in the way and must be moved; no overwrite gets past them. */
   blocked?: boolean;

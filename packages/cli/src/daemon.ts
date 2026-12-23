@@ -10236,8 +10236,10 @@ async function executeRemoteCommand(
           },
           lastTurnEnd: lastStop,
           snapshotsOff: !rewindEnabled(readConfig()),
-          recordLastTurn: lastStop ? () => takeTurnSnapshot(root, new Map([[parsed.conversation_id, lastStop]])) : undefined,
-          advanceChain: async () => { await createTurnSnapshot(root); },
+          recordLastTurn: lastStop ? async () => {
+            if (rewindEnabled(readConfig())) await takeTurnSnapshot(root, new Map([[parsed.conversation_id, lastStop]]));
+          } : undefined,
+          advanceChain: async () => { if (rewindEnabled(readConfig())) await createTurnSnapshot(root); },
           log,
         }));
         break;
