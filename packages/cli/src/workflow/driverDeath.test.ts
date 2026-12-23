@@ -455,4 +455,57 @@ describe("workflow/runner (a driver that dies)", () => {
     expect(await run()).toBe("completed");
     expect([wakes().length, kills().length]).toEqual([0, 0]);
   }, 30000);
+
+  // Its row shows only the pin: a verdict and a handoff are on the task.
+  const withTask = (task: Record<string, unknown>) => {
+    const f = globalThis.fetch;
+    globalThis.fetch = (async (u: any, i: any) => {
+      if (!String(u).endsWith("/cli/work/get")) return f(u, i);
+      calls.push({ route: "/cli/work/get", body: JSON.parse(i.body) });
+      return new Response(JSON.stringify({ short_id: "ct-9", ...task }));
+    }) as typeof fetch;
+  };
+  const reviewed = { status: "in_progress", review_verdict: { at: Date.now() + 1000, verdict: "approve", by_conversation_id: "conv_hand" } };
+  const reviewer = () => parseWorkflowSource(`digraph r {
+    start [shape=Mdiamond]
+    drive [backend=session, agent=claude, reviewer=true, prompt="review"]
+    merged [shape=Msquare]
+    start -> drive -> merged
+  }`);
+
+  test("a hand that handed off and then died has answered: a resumed run starts no second one and keeps the handoff", async () => {
+    withTask({ status: "in_review", execution_status: "done" });
+    minutesAt = () => 2;
+    rowAt = () => dead;
+    const g = parseWorkflowSource(`digraph b {
+      start [shape=Mdiamond]
+      drive [backend=session, agent=claude, prompt="build"]
+      merged [shape=Msquare]
+      start -> drive
+      drive -> merged [condition="handoff = done"]
+    }`);
+    await run(g);
+    expect([spawns(), kills().length, calls.some((c) => c.route === "/cli/work/update" && c.body.status === "in_progress")]).toEqual([0, 0, false]);
+    expect(calls.some((c) => c.body.node_id === "drive" && c.body.node_status === "completed")).toBe(true);
+  }, 30000);
+
+  test("a reviewer that recorded its verdict and then died has answered, on a resume and in the live wait", async () => {
+    withTask(reviewed);
+    minutesAt = (n) => n > 3 ? 2 : 0;
+    const resume = { status: "running", current_node_id: "drive", node_statuses: [{ node_id: "drive", status: "running", session_id: "conv_hand", started_at: reviewed.review_verdict.at - MIN }] };
+    for (const row of [() => dead, (n: number) => n < 3 ? working : dead]) {
+      reads = 0;
+      calls = [];
+      rowAt = row;
+      expect(await run(reviewer(), { resumed: undefined, resume })).toBe("completed");
+      expect([spawns(), kills().length, wakes().length]).toEqual([0, 0, 0]);
+    }
+  }, 30000);
+
+  test("a session its machine already reported gone needs no second word, though that machine is offline since", async () => {
+    minutesAt = () => 2;
+    rowAt = () => ({ ...dead, stopped: kills().length ? stop({ at: 1, run_id: "run-1", machine_away: true }) : stop({ at: 1, run_id: "run-1", gone_at: 2 }) });
+    expect(await run()).toBe("completed");
+    expect([spawns(), kills().length]).toEqual([1, 0]);
+  }, 30000);
 });

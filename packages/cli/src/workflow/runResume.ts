@@ -387,7 +387,7 @@ export interface ResumeRow {
   current_node_id?: string | null;
   /** The machine driving the run: only it records a refused resume as the run's failure (runFailure.ts resumeRefused). */
   runner_device?: string | null;
-  node_statuses?: Array<{ node_id: string; status: string; outcome?: string | null; session_id?: string | null; completed_at?: number | null }>;
+  node_statuses?: Array<{ node_id: string; status: string; outcome?: string | null; session_id?: string | null; started_at?: number | null; completed_at?: number | null }>;
   gate_node_id?: string | null;
   gate_response?: string | null;
   /** The chosen option's own words, when a decision answered the gate (workflow_runs answeredOptionLabel). */
@@ -559,9 +559,12 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
   const hands: Record<string, string> = {};
   for (const id of stations) {
     // With no checkpoint here (the run moved to another machine) the row still names the session it was waiting on.
-    const hand = atCheckpoint ? atCheckpoint.context[`${id}.conversation_id`]
-      : (row.node_statuses ?? []).filter((n) => n.node_id === id && n.status !== "completed").at(-1)?.session_id;
-    if (hand && graph.nodes.get(id)?.backend === "session") hands[id] = hand;
+    const left = atCheckpoint ? null : (row.node_statuses ?? []).filter((n) => n.node_id === id && n.status !== "completed").at(-1);
+    const hand = atCheckpoint ? atCheckpoint.context[`${id}.conversation_id`] : left?.session_id;
+    if (!hand || graph.nodes.get(id)?.backend !== "session") continue;
+    hands[id] = hand;
+    // And when it began, so that a verdict it recorded before it died is read as its own.
+    if (left?.started_at) context[`${id}.hand_at`] = String(left.started_at);
   }
   return { node_id: nodeId, visit_counts, completed, node_outcomes, context, gate, hands, finished, ...(round_started ? { round_started } : {}), from: atCheckpoint ? "checkpoint" : "row" };
 }

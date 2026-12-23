@@ -47,9 +47,11 @@ export async function stopAndProve(readRow: () => Promise<any>, kill: (kept: boo
     const row = await readRow();
     const stop = stopOf(row);
     if (row) by = stop && stoppedBySomebody(row);
-    // Only a read made after the kill was taken can show what came of it.
+    // Its machine's word stands, from an earlier stop too: asked again, one gone offline since could not repeat it.
+    if (stop?.gone_at && !row.is_live) return { proof: "gone", by };
+    // Anything else shows what came of the kill only in a read made after it was taken.
     if (row && askedAt !== null) {
-      if (stop ? stop.gone_at && !row.is_live : row.is_killed || (!keepsStops(row) && !row.is_live)) return { proof: "gone", by };
+      if (!stop && (row.is_killed || (!keepsStops(row) && !row.is_live))) return { proof: "gone", by };
       away = away !== false && !!stop?.machine_away;
     }
     // One that did not go through is asked again at the next read.

@@ -773,6 +773,23 @@ async function waitOnStation(
     return "failure";
   };
   const since = options.resumed?.since ?? 0;
+  const answersByHandoff = routesOnHandoff(node, graph, options);
+  const enteredAt = Date.now();
+  const verdictSince = () => (Number(context[`${node.id}.hand_at`]) || enteredAt) - CLOCK_SKEW_MS;
+  // A hand's answer that stands on the run's task, where its own row cannot show it: its handoff, or its verdict. One
+  // that then died or was stopped has answered all the same. Null when it could not be read.
+  const answeredOnTask = async (id: string): Promise<boolean | null> => {
+    if (answersByHandoff && await handedOff(options)) return true;
+    return !!node.reviewer && await leftVerdict((route, body) => cliCall(options, route, body), options.taskId, verdictSince(), id);
+  };
+  // The same, or the outcome it pinned. `after` is the pin a presenter left last visit, which is no answer to this one.
+  const leftOutcome = async (id: string, after?: number | null): Promise<boolean | null> => {
+    const pin = await cliCall(options, "/cli/sessions/state/get", { session: id });
+    if (!pin) return null;
+    const fresh = after === undefined || (typeof pin.at === "number" && (after === null || pin.at > after));
+    if (fresh && (pin.status === "blocked" || (pin.status === "done" && !answersByHandoff))) return true;
+    return answeredOnTask(id);
+  };
   const readLeft = () => readHandRow(left!, options);
   let leftRow = left ? await knownHandRow(left, options) : undefined;
   if (leftRow === null) {
@@ -785,9 +802,9 @@ async function waitOnStation(
   if (leftRow) left = leftRow.id as string;
   const stoppedMeanwhile = () => !!leftRow?.stopped && !!stoppedBySomebody(leftRow) && leftRow.stopped.at >= since;
   let reattach = !!leftRow && (!isStopped(leftRow) || stoppedMeanwhile());
-  if (reattach && handIsDown(leftRow) && !handFinished(leftRow) && !(await revivedInTime(readLeft, options))) {
+  if (reattach && handIsDown(leftRow) && !handFinished(leftRow) && !(await answeredOnTask(left!)) && !(await revivedInTime(readLeft, options))) {
     leftRow = (await knownHandRow(left!, options)) ?? leftRow;
-    reattach = stoppedMeanwhile() || (!isStopped(leftRow) && !handIsDown(leftRow));
+    reattach = stoppedMeanwhile() || (!isStopped(leftRow) && (!handIsDown(leftRow) || !!(await answeredOnTask(left!))));
   }
   if (left && leftRow && !reattach) {
     const name = context[`${node.id}.session_id`] || left.slice(0, 7);
@@ -884,8 +901,6 @@ async function waitOnStation(
   // hands read idle in the middle of a tool call routed on an empty handoff
   // (ct-60376, ct-57854, ct-61269, ct-58286). Such a hand is asked once to
   // finish with its handoff; one that settles again without it fails the station.
-  const outgoing = graph.edges.filter((e) => e.from === node.id);
-  const answersByHandoff = !!options.taskId && outgoing.length > 0 && outgoing.every((e) => /\bhandoff\b/.test(e.condition ?? ""));
   // The work is open again at this station: a task still in review from the
   // last round's handoff goes back to in progress, so only this hand's
   // handoff can put it in review (a check that sent the round back leaves
@@ -914,7 +929,6 @@ async function waitOnStation(
   const unjudged = new UnjudgedHand(options.unjudgedQuietMs);
   let lastCount = -1;
   let heldAsleep = false;
-  const verdictSince = () => (Number(context[`${node.id}.hand_at`]) || startMs) - CLOCK_SKEW_MS;
   const deadWait = new DeadWait({
     wake: (id) => cliCall(options, "/cli/messages/send", { to: conversationId, ...(options.runSession ? { from: options.runSession } : {}), body: heldDormant ? DEAD_WAIT_WAKE : DEAD_HAND_WAKE, wake: true, client_id: `run:${options.runId}:${node.id}:${id}` }),
     sends: async () => options.runSession ? await cliCall(options, "/cli/messages/status", { to: conversationId, from: options.runSession }) : null,
@@ -931,7 +945,6 @@ async function waitOnStation(
     await endIfCancelled();
     return true;
   };
-  // A hand of the run's own that somebody or something stopped before it left an outcome. Null while a stop of the
   // The station fails with `why`. Its hand may still be running, so it is shown gone before an edge can start another;
   // a session that is not the run's own is left alone.
   const failWith = async (why: string): Promise<NodeOutcome> => {
@@ -940,15 +953,6 @@ async function waitOnStation(
     context["last_error"] = why;
     context["station_dead"] = node.id;
     return "failure";
-  };
-  // A pin or a verdict a stopped hand left is its answer all the same, and the settle below reads it.
-  // Null when it could not be read.
-  const leftOutcome = async (): Promise<boolean | null> => {
-    const pin = await cliCall(options, "/cli/sessions/state/get", { session: conversationId });
-    if (!pin) return null;
-    const fresh = answeredAfter === undefined || (typeof pin?.at === "number" && (answeredAfter === null || pin.at > answeredAfter));
-    if (fresh && (pin?.status === "blocked" || (pin?.status === "done" && !answersByHandoff))) return true;
-    return !!node.reviewer && await leftVerdict((route, body) => cliCall(options, route, body), options.taskId, verdictSince(), conversationId);
   };
   // One hold for a hand waiting on its own dormant pin: never quiet, and its clock stopped while its task waits.
   const holdDormant = async (row: any) => {
@@ -988,7 +992,7 @@ async function waitOnStation(
     if (!subject && isStopped(row)) {
       // The run's own end stops its hands: that is no failure of the station's.
       await endIfCancelled();
-      const left = await leftOutcome();
+      const left = await leftOutcome(conversationId, answeredAfter);
       if (left === null) continue;
       const who = stoppedBySomebody(row);
       if (!left) return who ? endedBy(who, shortId) : failWith(`hand ${shortId} at ${node.id} was stopped by the run before it left an outcome`);
@@ -1054,7 +1058,7 @@ async function waitOnStation(
     // The same row reads so when the hand's process ended before it pinned an outcome, so it is woken, and given up
     // only once the wake has landed and it still does not come back.
     const dark = subject ? wasLive && !row.is_live && !row.is_killed && row.agent_status !== "hibernated" : (wasLive || row.agent_status === "stopped" || (row.message_count ?? 0) > 0) && handIsDown(row);
-    const answered = subject ? readsFinished(row) : handFinished(row) && (answeredAfter === undefined || await leftOutcome() === true);
+    const answered = subject ? readsFinished(row) : (handFinished(row) && (answeredAfter === undefined || await leftOutcome(conversationId, answeredAfter) === true)) || (dark && await answeredOnTask(conversationId) === true);
     // One down on an error nothing brings it back from (a login) fails with that error below, rather than wait for it.
     const beyondWaking = !subject && !!row.blocked_on && !CONTINUE_BANNER_KINDS.includes(row.blocked_on);
     if (dark && !answered && !beyondWaking) {
@@ -1139,7 +1143,7 @@ async function waitOnStation(
       continue;
     }
     const settled = state === "done" || state === "needs_input" || (!!subject && state === "dormant") || row.is_killed || (wasLive && !row.is_live)
-      || restPin?.status === "done";
+      || restPin?.status === "done" || (dark && answered);
     if (!settled) {
       // A queued wake can make the inbox show dormant even without a dormant pin.
       // The station still waits here, but an approval must stop its clock too.
@@ -1334,6 +1338,12 @@ const HAND_AT_WORK = new Set([...AGENT_AT_WORK, "waiting"]);
 // a finished reading counts again: the message lands at its next turn.
 const HANDOFF_ASK_GRACE_MS = 3 * 60_000;
 
+/** Whether a station's every edge routes on the handoff, so that the task answers for it. */
+function routesOnHandoff(node: WorkflowNode, graph: WorkflowGraph, options: RunOptions): boolean {
+  const outgoing = graph.edges.filter((e) => e.from === node.id);
+  return !!options.taskId && outgoing.length > 0 && outgoing.every((e) => /\bhandoff\b/.test(e.condition ?? ""));
+}
+
 /** Whether the run's task stands handed off: in review, with how the hand ended. */
 async function handedOff(options: RunOptions): Promise<boolean> {
   const task = await cliCall(options, "/cli/work/get", { short_id: options.taskId });
@@ -1462,6 +1472,9 @@ function stationPreview(node: WorkflowNode, context: Record<string, string>): st
   return pinned ? resultPreview(pinned) : agentResultPreview(said);
 }
 
+/** What a run keeps of a station's hand, so that one resumed waits on it again and reads its work since it started. */
+const handKeys = (id: string): string[] => [`${id}.session_id`, `${id}.conversation_id`, `${id}.hand_at`];
+
 /** The fanin node a fanout's branches converge on, or null. */
 function findFanin(node: WorkflowNode, graph: WorkflowGraph): WorkflowNode | null {
   const branches = graph.edges.filter(e => e.from === node.id).map(e => graph.nodes.get(e.to)).filter((n): n is WorkflowNode => !!n);
@@ -1520,7 +1533,7 @@ async function executeFanout(
     // A branch's keys from an earlier round go first: only what it sets this round flows back below, so a key it
     // leaves unset would otherwise keep the last round's value (a review's old json routed a looping flow, jx7389x).
     // A hand the resume waits on again keeps its name: it is this round's, not the last one's.
-    const waitedOn = options.resumed?.hands[branch.id] ? [`${branch.id}.session_id`, `${branch.id}.conversation_id`] : [];
+    const waitedOn = options.resumed?.hands[branch.id] ? handKeys(branch.id) : [];
     for (const k of Object.keys(state.context)) if (k.startsWith(`${branch.id}.`) && !waitedOn.includes(k)) delete state.context[k];
     const ctx = { ...state.context };
     let outcome: NodeOutcome;
@@ -1529,7 +1542,7 @@ async function executeFanout(
     else if (branch.type === "call") outcome = await executeCallNode(branch, graph, ctx, cwd, options);
     // A hand is checkpointed when it starts, so a resumed fanout waits on it rather than starting a second (runResume.ts).
     else if ((branch.type === "agent" || branch.type === "prompt") && branch.backend === "session") outcome = await executeSessionNode(branch, graph, ctx, cwd, options, () => {
-      for (const key of [`${branch.id}.session_id`, `${branch.id}.conversation_id`]) if (ctx[key]) state.context[key] = ctx[key];
+      for (const key of handKeys(branch.id)) if (ctx[key]) state.context[key] = ctx[key];
       checkpoint();
     });
     else if ((branch.type === "agent" || branch.type === "prompt") && branch.backend && branch.backend !== "builtin") outcome = await executeCliAgent(branch, graph, ctx, cwd, options);
