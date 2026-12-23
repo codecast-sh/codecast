@@ -158,10 +158,11 @@ describe("a run at a station its flow no longer has", () => {
   });
 
   test("no task: ended, and both still hear it", async () => {
-    const r = await settle({ run: { taskId: undefined } });
+    const r = await settle({ run: { taskId: undefined }, row: { workspace: "team:team1" } });
     expect(r.started).toEqual([]);
     expect(r.told).toHaveLength(1);
-    expect(r.posts.some((p) => p.route === "/cli/work/create")).toBe(true);
+    // In the run's team: the folder alone names none on most machines, where @release is nobody (ct-117630).
+    expect(r.posts.find((p) => p.route === "/cli/work/create")?.body).toMatchObject({ assignee: "@release", workspace: "team", team_id: "team1" });
     expect(r.posts.some((p) => p.route === "/cli/work/dep")).toBe(false);
   });
 
@@ -175,6 +176,15 @@ describe("a run at a station its flow no longer has", () => {
   test("the task's runs cannot be read: nothing is ended, so the next sweep can try again", async () => {
     const r = await settle({ runs: null });
     expect([r.ended, r.started]).toEqual([[], []]);
+  });
+
+  test("a private run routed to a team has its stop filed in its owner's own workspace, not where the team reads it", async () => {
+    const r = await settle({ run: { taskId: undefined }, row: { workspace: "user:u1", team_id: "team1" } });
+    for (const route of ["/cli/work/list", "/cli/work/create"]) {
+      const body = r.posts.find((p) => p.route === route)?.body;
+      expect(body).toMatchObject({ workspace: "personal" });
+      expect(body).not.toHaveProperty("team_id");
+    }
   });
 
   test("a run nobody asked for stays nobody's, in its own team", async () => {
