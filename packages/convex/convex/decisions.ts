@@ -34,7 +34,7 @@ export const create = mutation({
     let reversed: Doc<"decisions"> | null = null;
     if (args.supersedes) {
       const named = await findReadableDecision(ctx, result.userId, args.supersedes);
-      if ("error" in named) return named;
+      if ("error" in named) return { error: named.error };
       reversed = named.found;
     }
 
@@ -245,7 +245,7 @@ export const list = mutation({
 
     if (args.id) {
       const named = await findReadableDecision(ctx, result.userId, args.id);
-      if ("error" in named) return named;
+      if ("error" in named) return { error: named.error };
       return { decisions: [formatDecision(named.found)], count: 1 };
     }
 
