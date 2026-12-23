@@ -1727,8 +1727,12 @@ export function guideTopics(): SnippetDescriptor[] {
  * moment a Pinterest setup run needed a new account's email and password, 0 of
  * 10 Opus 5.5 replies without it asked through a card and 7 of 10 with it did;
  * replies offering to generate the password themselves went from 3 to 10.
+ * 39k: the inline Vault card guidance raised correct replies to a reader
+ * asking for a saved login from 0 of 8 to 7 of 8 in the guidance replay.
+ * Both versions passed 8 of 8 when the agent needed the login itself and
+ * 8 of 8 when the key was missing (overall p = 0.0113).
  */
-export const GUIDANCE_MAX_CHARS = 38_600;
+export const GUIDANCE_MAX_CHARS = 39_000;
 /** Each section body's budget, so detail stays in the reference `cast guide` serves. */
 export const GUIDANCE_SECTION_MAX_CHARS = 4_000;
 
