@@ -6,18 +6,19 @@
 // The observer here never answers, so only the commit's own first answer can
 // clamp the body.
 import { test, expect, afterAll } from "bun:test";
+import { replaceGlobals } from "../../test-helpers/globals";
 import { closeDomWindow } from "../../test-helpers/domGlobals";
 
 const { JSDOM } = await import("jsdom");
 const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh", pretendToBeVisual: true });
-for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"]) {
-  const v = (dom.window as any)[key];
-  if (v !== undefined) Object.defineProperty(globalThis, key, { value: v, configurable: true, writable: true });
-}
-(globalThis as any).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
-(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+let resize: ResizeObserverCallback;
+const restore = replaceGlobals({
+  ...Object.fromEntries(["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"].map(key => [key, (dom.window as any)[key]])),
+  ResizeObserver: class { constructor(callback: ResizeObserverCallback) { resize = callback; } observe() {} unobserve() {} disconnect() {} },
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
 Object.defineProperty(dom.window.Element.prototype, "scrollHeight", { configurable: true, get() { return Math.ceil(((this as Element).textContent?.length ?? 0) / 90) * 20; } });
-afterAll(() => closeDomWindow(dom));
+afterAll(() => { closeDomWindow(dom); restore(); });
 
 const React = await import("react");
 const { act } = React;
@@ -39,4 +40,27 @@ test("a short body stays open", async () => {
   const clip = document.querySelector("[data-collapsible-body]")!.parentElement as HTMLElement;
   expect(clip.style.maxHeight).toBe("");
   await act(async () => root.unmount());
+});
+
+test("resize answers and re-enabled measurements preserve the current flag", async () => {
+  const { useLayoutFlag } = await import("../useOverflows");
+  let overflow = false;
+  function Probe({ enabled }: { enabled: boolean }) {
+    const ref = React.useRef<HTMLDivElement>(null);
+    const flag = useLayoutFlag(ref, () => overflow, [], enabled);
+    return React.createElement("div", { ref, "data-flag": flag });
+  }
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await act(async () => root.render(React.createElement(Probe, { enabled: true })));
+    const target = document.querySelector("[data-flag]")!;
+    overflow = true;
+    await act(async () => resize([{ target } as ResizeObserverEntry], {} as ResizeObserver));
+    expect(target.getAttribute("data-flag")).toBe("true");
+    await act(async () => root.render(React.createElement(Probe, { enabled: false })));
+    overflow = false;
+    expect(target.getAttribute("data-flag")).toBe("true");
+    await act(async () => root.render(React.createElement(Probe, { enabled: true })));
+    expect(target.getAttribute("data-flag")).toBe("false");
+  } finally { await act(async () => root.unmount()); }
 });

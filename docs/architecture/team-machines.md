@@ -85,13 +85,6 @@ Leaving the team does the same on every machine the team owns
 own Linux user is the one exception: it runs the box, so it goes only when
 the machine is removed.
 
-Every join and removal waits for the admin daemon. When it is down, the
-machine card says "Admin daemon down" with what waits, and once its device has
-not beaten for an hour (`TEAM_HOST_ADMIN_DOWN_MS`) the admin gets one
-`daemon_down` notification per outage (`teamHosts.noticeDownAdminDaemons`, on
-the "check team machine admin daemons" cron, `daemonLogs.checkTeamHostAdminDaemons`). The per-user heartbeat check never
-sees it, because the admin's laptops keep their user heartbeat fresh.
-
 Runbook for machines that missed a removal before this: removals made before
 2026-11-11 left the member's row, keys and daemon in place. For each machine,
 compare `cast hosts team ls` with the team roster, and for every member no

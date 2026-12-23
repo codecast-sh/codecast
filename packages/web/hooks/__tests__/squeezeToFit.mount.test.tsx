@@ -28,6 +28,7 @@ const restoreGlobals = replaceGlobals({
 
 // jsdom lays nothing out: the row's content width is a function of its level
 // and of whether the rename box is in it.
+let widthReads = 0;
 const ROW_WIDTH = 500;
 const contentWidth = (level: number, renaming: boolean) =>
   renaming ? 900 - level * 70 : ({ 4: 480, 5: 560 } as Record<number, number>)[level] ?? 800 - level * 70;
@@ -35,6 +36,7 @@ Object.defineProperty(dom.window.HTMLElement.prototype, "clientWidth", { configu
 Object.defineProperty(dom.window.HTMLElement.prototype, "scrollWidth", {
   configurable: true,
   get(this: HTMLElement) {
+    widthReads++;
     const level = this.getAttribute("data-squeeze")?.split(" ").length ?? 0;
     return contentWidth(level, !!this.querySelector("input"));
   },
@@ -69,4 +71,42 @@ test("the header comes back below the widening level once a rename ends", async 
   expect(row.getAttribute("data-squeeze")).toBe("1 2 3 4");
   expect(resized).not.toBeNull();
   await act(async () => root.unmount());
+});
+
+
+test("already loaded fonts do not repeat the initial layout pass", async () => {
+  const prior = Object.getOwnPropertyDescriptor(document, "fonts");
+  Object.defineProperty(document, "fonts", { configurable: true, value: { status: "loaded", ready: Promise.resolve() } });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  widthReads = 0;
+  try {
+    await act(async () => root.render(<Row renaming={false} />));
+    await flush();
+    expect(widthReads).toBe(5);
+  } finally {
+    await act(async () => root.unmount()); host.remove();
+    if (prior) Object.defineProperty(document, "fonts", prior); else Reflect.deleteProperty(document, "fonts");
+  }
+});
+
+test("font completion after unmount never measures the detached row", async () => {
+  const prior = Object.getOwnPropertyDescriptor(document, "fonts");
+  let finish!: () => void;
+  const ready = new Promise<void>(resolve => { finish = resolve; });
+  Object.defineProperty(document, "fonts", { configurable: true, value: { status: "loading", ready } });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<Row renaming={false} />));
+    await act(async () => root.unmount());
+    widthReads = 0;
+    finish(); await flush();
+    expect(widthReads).toBe(0);
+  } finally {
+    host.remove();
+    if (prior) Object.defineProperty(document, "fonts", prior); else Reflect.deleteProperty(document, "fonts");
+  }
 });
