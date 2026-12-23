@@ -2369,6 +2369,22 @@ export async function runWorkflow(graph: WorkflowGraph, options: RunOptions = {}
   }
 }
 
+/** The run's own machine settles a run whose station today's flow no longer has (goneStation.ts). */
+async function replaceGoneRun(options: RunOptions, row: ResumeRow, graph: WorkflowGraph, cwd: string, initialContext: Record<string, string>): Promise<void> {
+  const runId = options.runId!;
+  const context = { ...readCheckpoint(initialContext["run_dir"], runId)?.context, ...initialContext };
+  const session = row.no_subject ? undefined : subjectOf(context)?.conversationId ?? options.spawnerSession;
+  const { settleGoneStation } = await import("./goneStation.js");
+  await settleGoneStation({ runId, row, graph, flow: options.flowSlug ?? graph.name, taskId: options.taskId, branch: context["branch"], session, projectPath: cwd, runUrl: runPageUrl(runId) }, {
+    call: (route, body) => cliCall(options, route, body),
+    end: async (fail_reason) => (await reportProgress(options, { current_node_id: row.current_node_id || "start", run_status: "failed", fail_reason })) && !options.endedOnServer,
+    answer: async () => { const said = await pollGate(options); return said === PRESENT_AGAIN ? "" : said; },
+    comment: (type, text) => runComment(options, type, text),
+    tell: async (to, text) => void (await sendToSubject(options, context, { conversationId: to, shortId: to.slice(0, 7) }, text, `${runId}.gone`, false)),
+    start: async (args) => (await import("../flowAcquire.js")).acquireWithin(args, cwd, { waitMs: 30 * 60_000, env: { ...process.env, ...(session ? { CODECAST_SESSION_ID: session } : {}) } }),
+  });
+}
+
 // How often a run looks at its subject to park it: a long station (Deploy waits up to a week) keeps looking.
 const SUBJECT_PARK_MS = 60_000;
 
@@ -2388,10 +2404,8 @@ async function driveRun(
     ? resumePoint(graph, options.resume, readCheckpoint(initialContext["run_dir"], options.runId))
     : null;
   if (options.resume && !resumeAt) {
-    const why = `the run stands at ${options.resume.current_node_id ?? "no node"}, which this graph does not have`;
-    console.error(`${c.red}✗ cannot resume: ${why}${c.reset}`);
-    const refused = resumeRefused(options.resume, deviceId(), why);
-    if (options.runId && !options.dryRun && refused) await reportProgress(options, refused);
+    console.error(`${c.red}✗ cannot resume: the run stands at ${options.resume.current_node_id ?? "no node"}, which this graph does not have${c.reset}`);
+    if (options.runId && !options.dryRun && options.resume.runner_device === deviceId()) await replaceGoneRun(options, options.resume, graph, cwd, initialContext);
     return "invalid";
   }
 
