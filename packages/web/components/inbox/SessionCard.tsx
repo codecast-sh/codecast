@@ -10,7 +10,7 @@ import { imageBytes } from "../../lib/imageByteCache";
 import { compressImage } from "../../lib/compressImage";
 import { threadStateView } from "../../lib/threadState";
 import { sessionIdleAt, sessionLiveAt } from "../../lib/liveness";
-import { keepsPinAt, undeliveredLine } from "../../lib/machineWait";
+import { keepsPinAt, machineLine } from "../../lib/machineWait";
 import { sessionPanePath, startPaneDrag } from "../../lib/stage";
 import { identityPrefsOf, identityRowOf, identitySig, roleLookingAfter } from "../../lib/sessionIdentity";
 import { useLiveIdentityRow } from "../../hooks/useLiveIdentityRow";
@@ -250,7 +250,7 @@ export const SessionCard = memo(function SessionCard({
       `${formatIdleDuration(session.updated_at)}|${sessionIdleAt(session, t) ? 1 : 0}|` +
       `${showsBlockedBadge(session.pending_api_error, false, reviveRequestedAtRef.current, t) ? 1 : 0}|` +
       `${threadStateView(session, session.message_count, t)?.cardLine ?? ""}|` +
-      `${undeliveredLine(session, t) ?? ""}|${keepsPinAt(session, t) ? 1 : 0}|` +
+      `${machineLine(session, t) ?? ""}|${keepsPinAt(session, t) ? 1 : 0}|` +
       `${restartPending(restartRowRef.current, t) ? 1 : 0}` +
       // Modern reads the row's placement where no section decides its word,
       // and so does the pin's status chip on a card drawn outside a section.
