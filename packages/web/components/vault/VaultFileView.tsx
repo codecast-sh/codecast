@@ -16,6 +16,7 @@ import { bufferKey, useCodeStore } from "../../store/codeStore";
 import { VaultFileHeader } from "./VaultFileHeader";
 import { CodeFileBar } from "../code/CodeFileBar";
 import { useVaultEntryState } from "./useVaultEntry";
+import { isPptxName } from "../deckPreview/kind";
 import { isDocxName } from "../docPreview/kind";
 import { isWorkbookName } from "../sheetPreview/kind";
 import { VaultFilePreview } from "./VaultFilePreview";
@@ -107,9 +108,9 @@ export const VaultFileView = memo(function VaultFileView({ path, line }: { path:
   // The URL of a workbook or document needs the vault capability, which is minted on first ask; look again until held.
   const [, askAgain] = useState(0);
   const [previewEpoch, setPreviewEpoch] = useState(0);
-  // A workbook on this machine reads as a grid and a Word document as a page, built here from the daemon's
-  // bytes. A vault on another machine mirrors text only, so its workbooks and documents keep "No preview".
-  const previewKind = kind === "binary" && !isRemote ? (isWorkbookName(path) ? "sheet" : isDocxName(path) ? "doc" : null) : null;
+  // A workbook on this machine reads as a grid, a Word document as a page and a presentation as slides, built here from
+  // the daemon's bytes. A vault on another machine mirrors text only, so its workbooks, documents and decks keep "No preview".
+  const previewKind = kind === "binary" && !isRemote ? (isWorkbookName(path) ? "sheet" : isDocxName(path) ? "doc" : isPptxName(path) ? "deck" : null) : null;
   const isPreview = previewKind !== null;
   const previewSrc = isPreview && endpoint && vaultId ? vaultAssetUrl(endpoint, vaultId, path) : null;
   // The address changes under an open grid: its capability is renewed or expires, the daemon restarts or goes

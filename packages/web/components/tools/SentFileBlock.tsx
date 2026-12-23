@@ -19,6 +19,8 @@ import { useImageGallery } from "../ImageGallery";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { CodeBlock } from "../CodeBlock";
 import { useRecordConversationDownload } from "../../lib/accessLogOpen";
+import { isDeckPreviewable } from "../deckPreview/kind";
+import { LazyDeckPreview } from "../deckPreview/LazyDeckPreview";
 import { isDocPreviewable } from "../docPreview/kind";
 import { LazyDocPreview } from "../docPreview/LazyDocPreview";
 import { isSheetPreviewable } from "../sheetPreview/kind";
@@ -108,7 +110,9 @@ const FileCard = memo(function FileCard({ file, soloFile }: { file: SentFileData
   // A Word document reads as a page, built on this device the same way.
   // A file sent as plain text or markdown shows its text, as it always did, whatever its name ends in.
   const asDoc = kind !== "text" && isDocPreviewable(file.name, file.media_type);
-  const previewable = (isPreviewableKind(kind) || asSheet || asDoc) && !!url;
+  // A PowerPoint presentation reads as slides, the same way.
+  const asDeck = kind !== "text" && isDeckPreviewable(file.name, file.media_type);
+  const previewable = (isPreviewableKind(kind) || asSheet || asDoc || asDeck) && !!url;
   const isMarkdown = file.media_type === "text/markdown";
 
   const meta = [label, size].filter(Boolean).join(" · ");
@@ -181,6 +185,13 @@ const FileCard = memo(function FileCard({ file, soloFile }: { file: SentFileData
         <div className="border-t border-sol-border bg-sol-bg-alt">
           <Suspense fallback={null}>
             <LazyDocPreview url={url} name={file.name} size={file.size} height={448} />
+          </Suspense>
+        </div>
+      )}
+      {open && url && asDeck && (
+        <div className="border-t border-sol-border bg-sol-bg-alt">
+          <Suspense fallback={null}>
+            <LazyDeckPreview url={url} name={file.name} size={file.size} height={448} />
           </Suspense>
         </div>
       )}
