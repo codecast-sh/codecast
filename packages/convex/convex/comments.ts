@@ -1261,10 +1261,11 @@ async function executeAskAgentInThread(
           client_id: `comment-agent:${commentId}`,
         });
       } catch (error) {
-        // The refusal can name the session's own account or profile, which the thread's readers do not read (readsSessionAccount).
+        // The refusals name a profile only in quotes, so only a name that is the whole quoted text goes. It is the session's own, which the thread's readers do not read (readsSessionAccount).
         let said = error instanceof Error ? error.message : String(error);
         const own = validated.conversation;
-        for (const name of [own.cc_account, own.codex_account, own.claude_profile, own.codex_profile, own.opencode_profile]) if (name) said = said.split(name).join("this session's profile");
+        const named = [own.cc_account, own.codex_account, own.claude_profile, own.codex_profile, own.opencode_profile].filter((n): n is string => !!n);
+        for (const name of named) said = said.split(`"${name}"`).join(`"this session's profile"`);
         await writer.patch(commentId, { agent_status: "error", content: `Could not reach the agent: ${said}` });
       }
       return { commentId, forkConversationId: forkId };
