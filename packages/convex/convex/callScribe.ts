@@ -1,6 +1,7 @@
 // The server reserves an ordinary huddle on join. A worker claims the
 // reservation and listens to microphones only. A failed start or a lost
-// worker reopens the same record for the existing clients.
+// worker reopens the same record for the existing clients, and the words the
+// worker had already captured are still taken for a minute.
 import { flushDue } from "@codecast/shared/contracts/scribePacing";
 import { isUnexpectedTranscript, unionTranscribeLanguages } from "@codecast/shared/contracts";
 import { v } from "convex/values";
@@ -20,13 +21,16 @@ import { transcribeAudio } from "./lib/recordingTranscription";
 
 const LEASE = 12_000;
 const FINISH_MS = 25_000;
+// How long a released job takes captured words. The worker keeps retrying for
+// as long (DRAIN in infra/call-scribe/scribe.mjs).
+const DRAIN = 60_000;
 type Call = Id<"transcripts">;
 type Job = Doc<"call_scribes">;
-const jobFor = (ctx: QueryCtx, id: Call) => ctx.db.query("call_scribes")
-  .withIndex("by_transcript", q => q.eq("transcript_id", id)).unique();
+const jobsFor = (ctx: QueryCtx, id: Call) => ctx.db.query("call_scribes")
+  .withIndex("by_transcript", q => q.eq("transcript_id", id)).collect();
 
 export async function serverOwns(ctx: QueryCtx, id: Call) {
-  return !!(await jobFor(ctx, id));
+  return (await jobsFor(ctx, id)).some(job => job.released === undefined);
 }
 
 async function seats(ctx: QueryCtx, room: string) {
@@ -50,15 +54,27 @@ export async function reserveScribe(ctx: MutationCtx, room: string, teamId: Id<"
   await ctx.scheduler.runAfter(LEASE, internal.callScribe.expire, { job });
 }
 
-async function release(ctx: MutationCtx, job: Job) {
-  await ctx.db.delete(job._id);
-  const t = await ctx.db.get(job.transcript_id);
+async function reopen(ctx: MutationCtx, id: Call) {
+  const t = await ctx.db.get(id);
   if (t?.status === "live") await ctx.db.patch(t._id, { scribe_open: true });
 }
 
+// Ends the job and refuses everything it captured.
+async function release(ctx: MutationCtx, job: Job) {
+  await ctx.db.delete(job._id);
+  if (job.released === undefined) await reopen(ctx, job.transcript_id);
+}
+
+// Clients may take over now. Words captured before this are still accepted.
+async function handOver(ctx: MutationCtx, job: Job) {
+  if (!job.worker) return release(ctx, job);
+  const now = Date.now();
+  await ctx.db.patch(job._id, { released: now, expires: now + DRAIN });
+  await reopen(ctx, job.transcript_id);
+}
+
 export async function releaseScribe(ctx: MutationCtx, id: Call) {
-  const job = await jobFor(ctx, id);
-  if (job) await release(ctx, job);
+  for (const job of await jobsFor(ctx, id)) await release(ctx, job);
 }
 
 export const expire = internalMutation({
@@ -66,14 +82,17 @@ export const expire = internalMutation({
   handler: async (ctx, args) => {
     const job = await ctx.db.get(args.job);
     if (!job) return;
-    const remaining = job.expires - Date.now();
-    if (remaining <= 0) return release(ctx, job);
+    let remaining = job.expires - Date.now();
+    if (remaining <= 0) {
+      if (job.released !== undefined || !job.worker) return release(ctx, job);
+      await handOver(ctx, job);
+      remaining = DRAIN;
+    }
     await ctx.scheduler.runAfter(remaining, internal.callScribe.expire, args);
   },
 });
 
 async function authorized(ctx: QueryCtx, job: Job) {
-  if (job.expires <= Date.now()) return null;
   const t = await ctx.db.get(job.transcript_id);
   if (!t || t.status !== "live" || await isRoomTranscribeOff(ctx, t.room_key)) return null;
   if (await vendorRefusalFromDb(ctx, { workspace: `team:${t.team_id}` }, "openai")) return null;
@@ -87,10 +106,14 @@ export const sync = internalMutation({
   handler: async (ctx, args) => {
     const jobs = [];
     for (const job of await ctx.db.query("call_scribes").collect()) {
-      if (job.worker && job.worker !== args.worker) continue;
+      if (job.released !== undefined || (job.worker && job.worker !== args.worker)) continue;
       const t = await authorized(ctx, job);
-      if (!t || args.failed.includes(job._id)) {
+      if (!t) {
         await release(ctx, job);
+        continue;
+      }
+      if (job.expires <= Date.now() || args.failed.includes(job._id)) {
+        await handOver(ctx, job);
         continue;
       }
       const members = await seats(ctx, t.room_key);
@@ -115,10 +138,13 @@ export const sync = internalMutation({
       if (!job.worker) await ctx.db.patch(job._id, { worker: args.worker });
       const now = Date.now();
       let expires = job.expires;
-      if (connected && expires - now < LEASE / 2) {
+      // Every poll renews. The worker stops when the time it last heard of
+      // runs out, and counts from before it asked, so a lease left to run
+      // down ends a call whose polls all succeed once they turn slow.
+      if (connected) {
         expires = now + LEASE;
         await ctx.db.patch(job._id, { expires });
-        await ctx.db.patch(t._id, { scribe_beat_at: Date.now() });
+        if (now - (t.scribe_beat_at ?? 0) > LEASE / 2) await ctx.db.patch(t._id, { scribe_beat_at: now });
       }
       const quietForMs = args.quiet?.find(q => q.job === job._id)?.ms ?? null;
       // Session routes apply their own busy checks in deliverRoutes.
@@ -141,10 +167,13 @@ export const sync = internalMutation({
 const turn = { job: v.id("call_scribes"), worker: v.string(), speaker: v.string(), seq: v.number() };
 async function accept(ctx: QueryCtx, args: { job: Job["_id"]; worker: string; speaker: string; seq: number }) {
   const job = await ctx.db.get(args.job);
-  if (!job || job.worker !== args.worker || args.seq <= (job.last_turn ?? 0)) return null;
+  if (!job || job.worker !== args.worker || job.expires <= Date.now()) return null;
+  if (args.seq <= (job.turns?.[args.speaker] ?? job.last_turn ?? 0)) return null;
   const t = await authorized(ctx, job);
   if (!t) return null;
-  const member = job.roster.find(m => m.id === args.speaker && (!m.left || Date.now() - m.left < FINISH_MS));
+  // sync keeps no roster for a released job, so who had left is read as of then.
+  const now = job.released ?? Date.now();
+  const member = job.roster.find(m => m.id === args.speaker && (!m.left || now - m.left < FINISH_MS));
   return member ? { t, member, job } : null;
 }
 
@@ -163,13 +192,16 @@ export const save = internalMutation({
   handler: async (ctx, args) => {
     const allowed = await accept(ctx, args);
     if (!allowed) return false;
-    const { t, member } = allowed;
+    const { t, member, job } = allowed;
+    // A client may have been listening since the release: later words are its.
+    const until = job.released === undefined ? Infinity : job.released - t.started_at;
+    const lines = args.lines.filter(l => args.start + l.t0 < until);
     await ctx.db.patch(args.job, {
-      last_turn: args.seq,
-      pending_since: allowed.job.pending_since ?? (args.lines.length ? Date.now() : undefined),
+      turns: { ...job.turns, [args.speaker]: args.seq },
+      pending_since: job.pending_since ?? (lines.length ? Date.now() : undefined),
     });
-    if (!args.lines.length) return true;
-    await writeSegments(ctx, t, args.lines.map(l => ({
+    if (!lines.length) return true;
+    await writeSegments(ctx, t, lines.map(l => ({
       speaker_id: args.speaker, speaker_name: member.name, text: l.text,
       t0: args.start + l.t0, t1: args.start + l.t1,
     })));
