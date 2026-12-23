@@ -19,7 +19,7 @@ const sourceOf = async (ctx: Ctx, run: Run): Promise<string | undefined> => ((aw
 /**
  * Where the task's code stands: "unlanded" while the newest pushed for it is newer than its newest landing, "landed"
  * once it is not, null when it has none. With no push on record (no GitHub app there, or a branch that does not name
- * the task), a run that was given the task's branch says it has code.
+ * the task), a run given the task's branch since that landing says it has code.
  */
 export async function changeStands(ctx: Ctx, task: Doc<"tasks">): Promise<"landed" | "unlanded" | null> {
   const runs: Run[] = await ctx.db.query("workflow_runs").withIndex("by_task", (q: any) => q.eq("task_id", task._id)).order("desc").take(RUNS_READ);
@@ -28,14 +28,14 @@ export async function changeStands(ctx: Ctx, task: Doc<"tasks">): Promise<"lande
   // A push to the default branch is a landing (lib/taskLanded), not a change waiting for one.
   const pushed = events.find((e) => CHANGE_EVENTS.has(e.kind) && (!e.branch || e.branch !== task.landed?.branch));
   if (pushed) return pushed.created_at > landed ? "unlanded" : "landed";
-  if (landed) return "landed";
   for (const run of runs) {
+    if (run.created_at <= landed) break;
     const source = await sourceOf(ctx, run);
     if (!/\bbranch\b/.test(flowRunAttr(source, "takes") ?? "")) continue;
     // The newest run given the branch: one that lands changes and completed did land it, unless it handed the merge on.
     return run.status === "completed" && sourceTakesSessionChange(source) && !handedUnmerged(run) ? "landed" : "unlanded";
   }
-  return null;
+  return landed ? "landed" : null;
 }
 
 export const unlandedChange = async (ctx: Ctx, task: Doc<"tasks">): Promise<boolean> => (await changeStands(ctx, task)) === "unlanded";

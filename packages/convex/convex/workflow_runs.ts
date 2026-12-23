@@ -117,8 +117,8 @@ export function runEndStatus(
   verdict?: { verdict: string; at: number } | null,
 ): "done" | "open" | "in_review" | null {
   if (runStatus !== "completed" || isTerminalTaskStatus(taskStatus)) return null;
-  // Handed to the role behind it, nothing merged yet: the task waits where it is until the role's merge goes live
-  // (deployCarries.recordOutsideMerge completes the run then, and settles the task again).
+  // Handed to the role behind it, nothing merged yet: the task waits where it is until the role's merge lands, which
+  // closes it if approved (lib/taskLanded); else until that goes live (deployCarries.recordOutsideMerge).
   if (handedUnmerged({ status: runStatus, ...run })) return taskStatus === "in_progress" ? "in_review" : null;
   const end = lineRunOutcome(run)?.kind;
   if (end === "shipped" && !mergeLeft(run ?? {})) return "done";
