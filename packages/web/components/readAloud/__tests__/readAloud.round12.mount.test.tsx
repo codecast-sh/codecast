@@ -6,7 +6,7 @@ mock.module("sonner", () => {
   const noop = () => 1;
   return { toast: Object.assign(noop, { error: (m: string) => toasts.push(m), info: noop, success: noop, warning: noop, dismiss: () => {}, loading: noop, custom: noop, promise: (p: any) => p }), Toaster: () => null };
 });
-import { act } from "react";
+import { act, Fragment } from "react";
 import { createRoot } from "react-dom/client";
 import { ConvexProvider } from "convex/react";
 import { useInboxStore } from "../../../store/inboxStore";
@@ -486,6 +486,75 @@ test("a message box that stays mounted while its session gets its real id draws 
   await act(async () => root.unmount());
   box.remove();
   await runtime.unmount();
+}, 30_000);
+
+for (const remounts of [false, true]) {
+  test(`a fork read before the server answers is read on under its real id (its transcript ${remounts ? "is drawn anew" : "stays"}), and still stops when it is left`, async () => {
+    const STUB = "6f1c2d3e-0000-4000-8000-000000000001";
+    const m = reply(1, "One sentence here. ".repeat(90));
+    seed("on", [], {
+      sessions: { [STUB]: { _id: STUB, session_id: STUB, updated_at: 1 } },
+      messages: { [STUB]: [m] },
+      tabs: [{ id: "t1", title: "Chat", path: `/inbox?s=${STUB}`, createdAt: 1 }],
+    });
+    st().setCurrentSession(STUB, "gesture");
+    const { client } = slowConvex(3, []);
+    // One tree, as in the app: the transcript changes in the commit that brings the new id, before the runtime's own effect.
+    const Page = () => {
+      const id = useInboxStore((s) => s.currentSessionId)!;
+      const message = useInboxStore((s) => s.messages[id]?.[0]) as Msg | undefined;
+      return (
+        <>
+          <ReadAloudRuntime />
+          <Fragment key={remounts ? id : "same"}>
+            <Transcript shows={id} message={message ?? null} />
+            <ReadAloudComposerSlot conversationId={id} />
+          </Fragment>
+        </>
+      );
+    };
+    const view = await mount(<Page />, client);
+    await pressed(view);
+    await until(() => clips.length === 1, "the first part plays");
+    await act(async () => st().resolveForkSessionId(STUB, CONV));
+    expect(st().sessions[CONV]?.session_id).toBe(STUB);
+    expect(st().tabs[0]!.path).toContain(CONV);
+    await settle(1200);
+    expect(readAloudState().phase).toBe("playing");
+    expect(clips[0]!.paused).toBe(false);
+    // One pill, in the box of the conversation under the id it has now.
+    const pills = [...w.document.querySelectorAll("[data-cc-read-aloud]")];
+    expect(pills).toHaveLength(1);
+    expect(view.container.contains(pills[0] as never)).toBe(true);
+    // The next part plays, and a reply replaced after that is noticed under the real id.
+    await act(async () => clips[0]!.ended());
+    await until(() => clips.length === 2, "the second part plays");
+    await act(async () => useInboxStore.setState({ messages: { [CONV]: [{ ...m, content: "Other words." }] } } as any));
+    await act(async () => clips[1]!.ended());
+    await until(() => readAloudState().phase !== "playing" || spoken.length > 0, "the read ends");
+    expect(clips).toHaveLength(2);
+    await act(async () => stopReadAloud());
+    // And a read still ends when the person goes to another session.
+    await act(async () => useInboxStore.setState({ messages: { [CONV]: [m] } } as any));
+    await pressed(view);
+    await until(() => clips.length === 3, "read again");
+    await act(async () => {
+      useInboxStore.setState({ tabs: [{ id: "t1", title: "Chat", path: `/inbox?s=${OTHER}`, createdAt: 1 }] } as any);
+      st().setCurrentSession(OTHER, "gesture");
+    });
+    await until(() => readAloudState().phase === "idle", "the voice stops with the session");
+    await view.unmount();
+  }, 30_000);
+}
+
+test("Stop is a filled square in the toolbar", async () => {
+  const m = reply(1, LONG);
+  seed("on", [m]);
+  const view = await mount(<Block conversationId={CONV} message={m} />);
+  await pressed(view);
+  await until(() => btn(view.container)?.getAttribute("aria-label") === "Stop reading", "the button is Stop");
+  expect(btn(view.container)!.querySelector("svg")!.getAttribute("fill")).toBe("currentColor");
+  await view.unmount();
 }, 30_000);
 
 test("two message boxes for one conversation draw one pill, in the pane the read was pressed in", async () => {

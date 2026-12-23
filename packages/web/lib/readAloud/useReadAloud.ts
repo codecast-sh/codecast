@@ -36,12 +36,14 @@ export function toggleReadAloud(args: { conversationId: string; messageId: strin
   const text = speakableText(args.content);
   if (!text) return void toast.error(tActive("Nothing to read in this message"));
   const { conversationId, messageId, content } = args;
+  // A fork is read under its temporary id until the server answers, and the store moves everything of it to the real one then.
+  const idNow = () => useInboxStore.getState().getConvexId(conversationId) ?? conversationId;
   // The message as the store holds it now: a reply still being written grows, and a read says when it ended before the end.
   const drift = readAloudWatch(content, () => {
-    const row = (useInboxStore.getState().messages[conversationId] as ReadonlyArray<{ _id: string; content?: string }> | undefined)?.find((m) => m._id === messageId);
+    const row = (useInboxStore.getState().messages[idNow()] as ReadonlyArray<{ _id: string; content?: string }> | undefined)?.find((m) => m._id === messageId);
     return row ? (row.content ?? "") : undefined;
   });
-  const busy = startReadAloud({ conversationId, messageId, text, drift, owner: pressedIn(args.from, messageId) });
+  const busy = startReadAloud({ conversationId, idNow, messageId, text, drift, owner: pressedIn(args.from, messageId) });
   if (busy) toast.error(tActive(busy));
 }
 

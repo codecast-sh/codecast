@@ -49,11 +49,11 @@ export function ReadAloudRuntime() {
 
   // The voice goes with the conversation it was reading for.
   useWatchEffect(() => {
-    const shown = viewedKey ? viewedKey.split(",") : [];
     if (state.phase === "idle") return;
     // A place that is hidden or closed changes no store field of ours: look again now and then.
     const look = () => {
-      stopReadAloudUnlessFor(shown);
+      // As the store has it at that moment: a transcript can say its new id before this effect runs again with it.
+      stopReadAloudUnlessFor(viewedConversationIds(useInboxStore.getState(), narrow));
       recheckPillSlot();
     };
     look();
@@ -64,7 +64,7 @@ export function ReadAloudRuntime() {
       clearInterval(h);
       seen();
     };
-  }, [viewedKey, activeTabId, state.messageId, state.phase]);
+  }, [viewedKey, narrow, activeTabId, state.messageId, state.phase]);
 
   useWatchEffect(() => {
     if (state.error) toast.error(tActive(state.error));
