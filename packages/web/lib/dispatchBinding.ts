@@ -15,6 +15,7 @@ import { isAckSettledLockKey } from "../store/ackSettledLocks";
 import { PRIORITY_ACTIONS } from "../store/prioritiesSlice";
 import { deleteNowNotSent, endPress, settleDeleteNowAnswer, pressKeyOf, tellDeleteNowFailure } from "../store/temporaryDelete";
 import { reviewConnected } from "../store/temporaryReview";
+import { temporaryErrorText } from "./temporaryErrors";
 import { forgetPaint, learnRev, reportMarkIgnored, requestTailRefetch } from "../store/temporarySlice";
 import { offerRollbackToHost, offerRowsToHost } from "../store/syncReplication";
 import { recordSessionCommandDispatchError, SESSION_COMMAND_ACTIONS } from "./sessionCommands";
@@ -136,7 +137,7 @@ export function makeDispatchBinding(
         if (action !== "deleteTemporaryNow") throw err;
         // Every failure of Delete now is final: it is not queued for later (the person was told, here or by the toast below).
         const id = args?.[0];
-        const told = deleteNowNotSent(action, err, isRefusedDispatchError(err), reviewConnected(id));
+        const failure = deleteNowNotSent(action, err, isRefusedDispatchError(err), reviewConnected(id));
         const end = endPress(result, id);
         // Taken back once this handler returns (the engine puts the phase back then), unless a second press of the session is in flight.
         if (typeof id === "string" && !end.others) {
@@ -145,9 +146,10 @@ export function makeDispatchBinding(
             offerRowsToHost(action, "temporarySessions", [id]);
           }, 0);
         }
-        // A press nobody waits for (it gave up, or a reload sent it again) tells its own failure, in one line.
-        if (!end.waited) tellDeleteNowFailure(String((told as Error)?.message ?? told));
-        throw told;
+        // A press nobody waits for (it gave up, or a reload sent it again) tells its own failure, with the session's name. One the
+        // person overtook (a Keep) says nothing.
+        if (!end.told) tellDeleteNowFailure(useInboxStore.getState().sessions?.[id]?.title ?? undefined, temporaryErrorText(failure));
+        throw failure;
       },
     );
   };

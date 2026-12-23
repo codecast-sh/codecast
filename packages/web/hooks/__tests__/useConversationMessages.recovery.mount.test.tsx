@@ -223,7 +223,7 @@ describe("the review window and the recovery of a failed read", () => {
   test("B2: a single failed first read recovers", async () => {
     await reset(); const now = Date.now(); await ins([{ uuid: "a", content: "a", at: now - 5000 }]);
     useInboxStore.setState({ messages: {}, pagination: {}, conversations: {}, sessions: {} } as any);
-    snapFail[ID] = [Promise.resolve(), Promise.resolve(), Promise.resolve()];
+    snapFail[ID] = [Promise.resolve()];
     root = createRoot(document.getElementById("root")!);
     await act(async () => { root!.render(h(Probe)); }); await pause(5000);
     const got = shown(); await close(); expect(got).toEqual(["a"]);
@@ -259,6 +259,51 @@ describe("the review window and the recovery of a failed read", () => {
     await act(async () => { setTwo(false); }); await pause(200);
     expect(reviewConnected(ID)).toBe(true);
     await close();
+  }, 30000);
+  test("a window over a page of messages whose rows were dropped fills again", async () => {
+    await reset(); const t = T0(); conv().updated_at = t;
+    await ins(Array.from({ length: 260 }, (_, i) => ({ uuid: `m${i}`, content: `row ${i}`, at: t + i * 1000 })));
+    useInboxStore.setState({ messages: {}, pagination: {}, conversations: {}, sessions: {} } as any);
+    root = createRoot(document.getElementById("root")!);
+    await act(async () => { root!.render(h(Probe)); });
+    await wait("the newest page", () => shown().length > 0);
+    // Long enough for the recovery poll to settle the count (the window holds a page, the rest is older).
+    await pause(3500);
+    const held = shown().length;
+    expect(held).toBeLessThan(260);
+    await act(async () => { st().dropConversationContent(ID); });
+    await wait("the window to fill again", () => shown().length > 0, 8000);
+    const got = shown(); await close();
+    expect(got.at(-1)).toBe("row 259");
+  }, 60000);
+  test("a read that keeps failing is asked again after a growing wait, not every second", async () => {
+    await reset(); const now = Date.now(); await ins([{ uuid: "a", content: "a", at: now - 5000 }]);
+    useInboxStore.setState({ messages: {}, pagination: {}, conversations: {}, sessions: {} } as any);
+    snapFail[ID] = Array.from({ length: 20 }, () => Promise.resolve());
+    snapshots.count = 0;
+    root = createRoot(document.getElementById("root")!);
+    await act(async () => { root!.render(h(Probe)); }); await pause(6000);
+    const asked = snapshots.count; snapFail[ID] = []; await close();
+    // The first read, then 2 s later, then 4 s after that: three in six seconds, not six.
+    expect(asked).toBeLessThanOrEqual(3);
+    expect(asked).toBeGreaterThanOrEqual(2);
+  }, 30000);
+  test("another session's unanswered read does not hold this one's isLoadingNewer", async () => {
+    await reset(); const now = Date.now();
+    for (let i = 0; i < 3; i++) await user.mutation(api.messages.addMessages, { conversation_id: ID2, messages: [{ message_uuid: "y" + i, role: "assistant", content: "c" + i, timestamp: now - 1000 * (10 - i) }] } as any);
+    await ins([{ uuid: "a", content: "a", at: now - 5000 }]);
+    useInboxStore.setState({ messages: {}, pagination: {}, conversations: {}, sessions: {} } as any);
+    let release!: () => void;
+    snapFail[ID] = [new Promise<void>((r) => { release = r; })];
+    root = createRoot(document.getElementById("root")!);
+    await act(async () => { root!.render(h(Probe)); }); await pause(300);
+    expect((globalThis as any).__conv.isLoadingNewer).toBe(true);
+    await act(async () => { setCur(ID2); });
+    await wait("the second session's rows", () => (st().messages[ID2] ?? []).length === 3);
+    await pause(300);
+    const loading = (globalThis as any).__conv.isLoadingNewer;
+    release(); await pause(300); await close();
+    expect(loading).toBe(false);
   }, 30000);
   test("D: the window's rows are dropped while it is open (summary then full again)", async () => {
     await reset(); const t = T0(); conv().updated_at = t;

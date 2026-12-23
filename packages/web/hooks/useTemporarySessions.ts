@@ -17,7 +17,7 @@ import { useInboxStore } from "../store/inboxStore";
 import { useCoarseNow } from "./useCoarseNow";
 import { useT } from "./useI18n";
 import { useSyncCollection } from "./useSyncCollection";
-import { useDeletingNow, useGoingAway } from "../store/temporaryDelete";
+import { useDeletingIds, useDeletingNow, useGoingAway } from "../store/temporaryDelete";
 
 export function useSyncTemporarySessions(): void {
   useSyncCollection("temporarySessions", api.sessionDelete.listTemporary, {});
@@ -58,7 +58,7 @@ export type TemporaryMark = {
   /** The same time short enough to never be cut off ("12 min left", "Deleted in 3 hr"): the marker's own text. */
   chip: string | null;
   expiresAt: number;
-  /** A Delete now on this session waits for the server: its marker says "Deleting…" and cannot be pressed again. */
+  /** A Delete now on this session has no answer yet (waited for or not): its marker says "Deleting…" and cannot be pressed again. */
   deleting: boolean;
 };
 
@@ -74,7 +74,8 @@ export function useTemporaryMark(conversationId: string | undefined | null): Tem
     // A kept session holds only the stamp of its Keep: it has no marker, no clock and no notice.
     if (!row || row.phase === "kept") return null;
     const expiresAt = temporaryExpiresAt(lastActive, row.created_at, idleMs);
-    return { row, expiresAt, deleting, line: temporaryStateLine(t, row, expiresAt, now, idleMs), chip: temporaryChipLine(t, row, expiresAt, now, idleMs) };
+    // A delete with no answer yet states no outcome: no countdown, no "Deleted in".
+    return { row, expiresAt, deleting, line: deleting ? null : temporaryStateLine(t, row, expiresAt, now, idleMs), chip: deleting ? null : temporaryChipLine(t, row, expiresAt, now, idleMs) };
   }, [row, lastActive, idleMs, now, t, deleting]);
 }
 
@@ -91,8 +92,10 @@ export function useExpiredOwnerMark(conversationId: string | undefined | null, l
 /** The sessions inside their day after expiry, the one that goes first on top: the "Recently expired" view. */
 export function useRecentlyExpired(): TemporaryRow[] {
   const rows = useInboxStore((s) => s.temporarySessions);
+  // A session whose Delete now has no answer yet is not in the list: nothing says it was deleted.
+  const deleting = useDeletingIds();
   return useMemo(
-    () => Object.values(rows ?? {}).filter((r) => r.phase === "expired").sort((a, b) => (a.delete_at ?? 0) - (b.delete_at ?? 0)),
-    [rows],
+    () => Object.values(rows ?? {}).filter((r) => r.phase === "expired" && !deleting.split(",").includes(r._id)).sort((a, b) => (a.delete_at ?? 0) - (b.delete_at ?? 0)),
+    [rows, deleting],
   );
 }

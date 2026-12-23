@@ -402,6 +402,7 @@ import { createProjectRepoLinksSlice, type ProjectRepoLinksSliceActions } from "
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
 import { createTemporarySlice, isTemporaryStub, resumePostCreateTemporary, startedTemporary, type TemporarySettingsState, type TemporarySliceActions } from "./temporarySlice";
+import { supersedePresses } from "./temporaryDelete";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
 import { createPrioritiesSlice, type PrioritiesSliceActions } from "./prioritiesSlice";
@@ -8133,6 +8134,7 @@ export function appendOptimisticMessage(draft: Draft, convId: string, content: s
   // broadcast (or a racing server echo) can't double-insert.
   const id = clientId ?? `optimistic_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   if (clientId && draft.pendingMessages[convId]?.some((m) => m._clientId === clientId)) return id;
+  if (!isInterruptControlMessage(content)) supersedePresses(convId); // a message sent into a deleting session overtakes its Delete now
   const msg: Message = {
     _id: id,
     role: "user",

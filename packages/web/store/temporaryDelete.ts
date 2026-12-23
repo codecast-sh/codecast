@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { CommandReceiptRejectedError } from "@platform/engine";
 import { permanentNotice } from "@codecast/shared/contracts/temporarySessions";
 import { tActive } from "@codecast/shared/i18n";
+import { isParkedDispatchError } from "./mutativeMiddleware";
 
 /** What the server answered to Delete now (convex sessionDelete.deleteTemporaryNow, handed back whole by the dispatch side effect): it
  *  never throws for these, so its transaction keeps what it did (the stop of a hosted runner, the make-permanent). */
@@ -59,12 +60,13 @@ export function deleteNowNotSent(action: string, error: unknown, refused: boolea
   return new CommandReceiptRejectedError({ code: "DELETE_NOW_NOT_SENT", message: connected ? couldNotWords() : offlineWords() });
 }
 
-let reportFailure: (words: string) => void = (words) => { toast.error(words); };
-/** Where the failure of a Delete now nobody waits for is told (store/temporaryDelete endPress): a toast, and on the phone an alert. */
-export function setDeleteNowFailureReporter(report: ((words: string) => void) | null): void {
-  reportFailure = report ?? ((words) => { toast.error(words); });
+const toastFailure = (title: string | undefined, words: string) => { toast.error(refusedTitle(title), { description: words }); };
+let reportFailure = toastFailure;
+/** Where the failure of a Delete now nobody waits for is told, with the session's name: a toast, and on the phone an alert. */
+export function setDeleteNowFailureReporter(report: ((title: string | undefined, words: string) => void) | null): void {
+  reportFailure = report ?? toastFailure;
 }
-export const tellDeleteNowFailure = (words: string): void => reportFailure(words);
+export const tellDeleteNowFailure = (title: string | undefined, words: string): void => reportFailure(title, words);
 
 /** The press stopped waiting: the server has not answered, and the session is deleted only if the request got through. */
 export class NoAnswerError extends Error {
@@ -77,23 +79,31 @@ const awaited = new Map<string, number>();
 // Every press of Delete now this window made that the server has not answered, by its key, with the session it is for. An answer
 // settles its own press only: a refusal of the first leaves alone the paint of a second one in flight. An answer nobody waits for (the
 // press gave up, or a page reload sent it again) is told on its own.
-const pressed = new Map<string, string>();
-const inFlight = (id: string) => [...pressed.values()].includes(id);
+// A press the person has since overtaken (a Keep, a message sent, a Make temporary) is `over`: its answer settles its locks and says nothing.
+const pressed = new Map<string, { id: string; over?: true }>();
+const inFlight = (id: string) => [...pressed.values()].some((p) => p.id === id && !p.over);
 /** The press key of an action's result ({press}), the one thing the answer and the press have in common. */
 export const pressKeyOf = (result: unknown): string | null => {
   const p = (result as { press?: { window?: unknown; seq?: unknown } } | null | undefined)?.press;
   return p && typeof p.window === "string" && typeof p.seq === "number" ? `${p.window}:${p.seq}` : null;
 };
 /** A test that sends Delete now through a dispatch of its own (not the binding, which answers every press) starts with none in flight. */
-export function forgetPresses(): void { pressed.clear(); }
+export function forgetPresses(): void { pressed.clear(); changed(); }
 /** A press was made (temporarySlice deleteTemporaryNow). */
-export function notePress(id: string, key: string): void { pressed.set(key, id); }
+export function notePress(id: string, key: string): void { pressed.set(key, { id }); changed(); }
+/** The person did something newer to the session (Keep, Make temporary, a message): the unanswered presses of it are no longer theirs to tell. */
+export function supersedePresses(id: string): void {
+  let any = false;
+  for (const p of pressed.values()) if (p.id === id && !p.over) { p.over = true; any = true; }
+  if (any) changed();
+}
 /** A press ended for good without an answer (the send failed, or the server's error was final): whether a person still waits for it,
- *  and whether another press of the session is in flight (whose paint it is, so this one does not take it back). */
-export function endPress(result: unknown, id: string): { waited: boolean; others: boolean } {
+ *  whether it was overtaken, and whether another press of the session is in flight (whose paint it is, so this one does not take it back). */
+export function endPress(result: unknown, id: string): { told: boolean; others: boolean } {
   const key = pressKeyOf(result);
-  if (key) pressed.delete(key);
-  return { waited: awaited.has(id), others: inFlight(id) };
+  const mine = key ? pressed.get(key) : undefined;
+  if (key) { pressed.delete(key); changed(); }
+  return { told: awaited.has(id) || !!mine?.over, others: !!mine?.over || inFlight(id) };
 }
 
 const listeners = new Set<() => void>();
@@ -129,13 +139,19 @@ export function releaseGoingAway(): void {
 /** The message box's read of the same record: a Delete now waits for the server, or has just been accepted and the view is still leaving.
  *  Either way the session is going, so the box does not say sending brings it back. */
 export function useGoingAway(id: string | null | undefined): boolean {
-  return useSyncExternalStore(subscribe, () => !!id && (awaited.has(id) || going.has(id)), () => false);
+  return useSyncExternalStore(subscribe, () => !!id && (awaited.has(id) || inFlight(id) || going.has(id)), () => false);
 }
 
-/** Whether a press of Delete now on this session is waiting for the server right now. The session stays on screen until it answers, so
- *  its marker says "Deleting…" and its message box does not offer to bring it back. A refusal ends the wait and both come back. */
+/** Whether a press of Delete now on this session has no answer yet, waited for or not (one that gave up is still unanswered). The session
+ *  stays on screen until it answers, so its marker says "Deleting…" with no countdown, and its message box does not offer to bring it
+ *  back. The answer ends it, and the normal state takes over. */
 export function useDeletingNow(id: string | null | undefined): boolean {
-  return useSyncExternalStore(subscribe, () => !!id && awaited.has(id), () => false);
+  return useSyncExternalStore(subscribe, () => !!id && (awaited.has(id) || inFlight(id)), () => false);
+}
+
+/** The sessions with a press of Delete now unanswered, as one string (a stable snapshot): Recently expired leaves them out. */
+export function useDeletingIds(): string {
+  return useSyncExternalStore(subscribe, () => [...new Set([...awaited.keys(), ...[...pressed.values()].filter((p) => !p.over).map((p) => p.id)])].sort().join(","), () => "");
 }
 
 // Named for the session it is about: the refusal of a press the person has since walked away from lands over another session.
@@ -186,8 +202,9 @@ export function setDeletedReporter(report: ((title: string | undefined, undo: ()
  *  once: a refusal with the session's name, a delete with Undo, and the view leaves a session that went when the person is on it. */
 export function settleDeleteNowAnswer(store: Settling, id: string, outcome: DeleteNowOutcome, lockIds?: ReadonlySet<string>, key?: string | null): void {
   if (lockIds?.size) store.settleAckedLocks([...lockIds]);
-  if (key) pressed.delete(key);
-  if (!outcome) return;
+  const mine = key ? pressed.get(key) : undefined;
+  if (key) { pressed.delete(key); changed(); }
+  if (!outcome || mine?.over) return;
   if (!inFlight(id)) store.settleDeleteNow(id, outcome);
   // A replay the server recognised by id is silent: the person read its answer, or the state it left, when the first send was made.
   // A press that waits tells its own answer.
@@ -219,18 +236,30 @@ export async function settledDeleteNow(
   const release = claim(id);
   let slow: ReturnType<typeof setTimeout> | undefined;
   let giveUp: ReturnType<typeof setTimeout> | undefined;
+  let key: string | undefined;
   try {
+    const before = new Set(pressed.keys());
     const asked = store.deleteTemporaryNow(id);
+    // The press the action just made: the one key that was not there.
+    key = [...pressed.keys()].find((k) => !before.has(k));
+    const mine = key ? pressed.get(key) : undefined;
     slow = setTimeout(() => { if (!connected()) toast(waitingWords()); }, DELETE_NOW_SLOW_MS);
     const ended = new Promise<never>((_, reject) => {
       giveUp = setTimeout(() => reject(new NoAnswerError()), DELETE_NOW_GIVE_UP_MS);
     });
     const outcome = await Promise.race([asked, ended]);
+    // Overtaken while it waited (a Keep, a message): the answer is settled but not told, and the caller has nothing to do for it.
+    if (mine?.over && (!outcome || outcome.status === "expired")) return { status: "changed" };
     // Told to the press that waits, so its caller's catch says so: busy, a new message or a change since the person looked, and a
     // session the person kept elsewhere (nothing on screen would say so: the feed takes its row away). A replay is silent.
     if (!outcome?.replay && (outcome?.status === "busy" || outcome?.status === "revived" || outcome?.status === "changed" || outcome?.status === "stale" || (outcome?.status === "permanent" && outcome.reason === "kept"))) throw new Error(refusalWords(outcome));
     if (!outcome || outcome.status === "expired") holdGoing(id);
     return outcome;
+  } catch (e) {
+    // A write that never reached the binding (nothing wired, refused at the door) has no answer coming: its press ends here. A parked one
+    // is held by the outbox and answers later, and one that gave up is still out there.
+    if (key && !(e instanceof NoAnswerError) && !isParkedDispatchError(e) && pressed.delete(key)) changed();
+    throw e;
   } finally {
     clearTimeout(slow);
     clearTimeout(giveUp);

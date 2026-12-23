@@ -9,7 +9,7 @@ import { asyncAction, isParkedDispatchError, sync } from "./mutativeMiddleware";
 import { offerFields } from "./hostOffer";
 import { isConvexId } from "../lib/entityLinks";
 import { temporaryErrorText } from "../lib/temporaryErrors";
-import { notePress, serverTimeNow, type DeleteNowOutcome, type ReadStamp } from "./temporaryDelete";
+import { notePress, serverTimeNow, supersedePresses, type DeleteNowOutcome, type ReadStamp } from "./temporaryDelete";
 import { DEFAULT_TEMPORARY_IDLE_MS, heldRev, type KeepAnswer, type TemporaryRow } from "@codecast/shared/contracts/temporarySessions";
 
 const GRACE_MS = 24 * 60 * 60_000;
@@ -272,6 +272,7 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
   return {
     markTemporary: asyncAction(function (this: Draft, id: string) {
       // The revision this window saw: the feed's row (a kept session's too), or what the last answer carried.
+      supersedePresses(id);
       const held = this.temporarySessions[id];
       const press = newPress({ rev: heldRev(held, learnedRev.get(id)) });
       // The painted row is the person's own mark, until the feed brings the server's row.
@@ -284,6 +285,7 @@ export function createTemporarySlice(deps: { leaveSelection: (draft: any, id: st
     keepTemporary: asyncAction(function (this: Draft, id: string) {
       // The revision this window saw, read before the row goes: a Keep that names it is the window's last change to the row, which its
       // next press follows. A Keep that names another, or none, still applies but is no one's last change.
+      supersedePresses(id);
       const press = newPress({ rev: heldRev(this.temporarySessions[id], learnedRev.get(id)) });
       delete this.temporarySessions[id];
       setHidden(this, id, null);

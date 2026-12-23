@@ -12,7 +12,7 @@ import { temporaryErrorText } from '@codecast/web/lib/temporaryErrors';
 import { isConvexId } from '@codecast/web/lib/entityLinks';
 import { useInboxStore } from '@codecast/web/store/inboxStore';
 import { isParkedDispatchError } from '@codecast/web/store/mutativeMiddleware';
-import { NoAnswerError, refusalWords, setDeletedReporter, setDeleteNowFailureReporter, setDeleteNowRefusalReporter, settledDeleteNow } from '@codecast/web/store/temporaryDelete';
+import { NoAnswerError, refusalWords, refusedTitle, setDeletedReporter, setDeleteNowFailureReporter, setDeleteNowRefusalReporter, settledDeleteNow } from '@codecast/web/store/temporaryDelete';
 import { isPrivateForTemporary } from '@codecast/shared/contracts/temporarySessions';
 import { appAlert } from '@/lib/popups';
 
@@ -23,13 +23,13 @@ type Store = Pick<ReturnType<typeof useInboxStore.getState>, 'keepTemporary' | '
 setTemporaryMarkFailureReporter((e) => appAlert(tActive('Could not make this session temporary'), temporaryErrorText(e)));
 
 // A Delete now the outbox sent again after its press was gone: the answer's refusal is told here, in the press's own words.
-setDeleteNowRefusalReporter((outcome) => appAlert(
-  tActive('Not deleted'),
+setDeleteNowRefusalReporter((outcome, _id, title) => appAlert(
+  refusedTitle(title),
   refusalWords(outcome),
 ));
 
 // A Delete now nobody waits for that failed, or was deleted (with Undo), is told here too: the phone mounts no toaster.
-setDeleteNowFailureReporter((words) => appAlert(tActive('Not deleted'), words));
+setDeleteNowFailureReporter((title, words) => appAlert(refusedTitle(title), words));
 setDeletedReporter((title, undo) => appAlert(
   tActive('Deleted: {title}', { title: title || tActive('This session') }),
   tActive('It stays in Recently expired for a day. Undo keeps it.'),

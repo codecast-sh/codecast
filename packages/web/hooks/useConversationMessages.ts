@@ -223,9 +223,9 @@ export function useConversationMessages(
   const tailAnchorRef = useRef<number | null>(null);
   tailAnchorRef.current = tailState.id === conversationId ? tailState.anchor : null;
 
-  const [snapshotLoading, setSnapshotLoading] = useState(false);
-  // The conversations whose newest-page read runs, and those whose read failed (the recovery poll sends it again, once per failure).
-  const snapshotInFlightRef = useRef(new Set<string>()), snapshotFailedRef = useRef(new Set<string>());
+  const [, rerenderLoading] = useState(0);
+  // The conversations whose newest-page read runs, and those whose read failed (the poll sends it again after 2, 4, 8 ... 30 s).
+  const snapshotInFlightRef = useRef(new Set<string>()), snapshotFailedRef = useRef(new Map<string, { n: number; at: number }>());
 
   // One-shot page-1 fetch: cold opens, and the recovery path for deletes /
   // backfill edits (transcript_revision jumps). Replaces the window and
@@ -233,7 +233,7 @@ export function useConversationMessages(
   const fetchSnapshot = useCallback(async () => {
     if (snapshotInFlightRef.current.has(conversationId)) return;
     snapshotInFlightRef.current.add(conversationId);
-    setSnapshotLoading(true);
+    rerenderLoading((n) => n + 1);
     try {
       const res: any = await convex.query(api.conversations.listMessages, {
         conversation_id: convId,
@@ -248,16 +248,15 @@ export function useConversationMessages(
         hasMoreAbove: res ? !res.isDone : false,
         initialized: true,
       });
-      setTailState({
-        id: conversationId,
-        anchor: page.length ? page[page.length - 1].timestamp - 1 : 0,
-      });
+      setTailState({ id: conversationId, anchor: page.length ? page[page.length - 1].timestamp - 1 : 0 });
+      snapshotFailedRef.current.delete(conversationId);
     } catch (err) {
-      snapshotFailedRef.current.add(conversationId);
+      const n = (snapshotFailedRef.current.get(conversationId)?.n ?? 0) + 1;
+      snapshotFailedRef.current.set(conversationId, { n, at: Date.now() + Math.min(1000 * 2 ** n, 30_000) });
       console.warn("[useConversationMessages] snapshot fetch failed", { conversationId, err });
     } finally {
       snapshotInFlightRef.current.delete(conversationId);
-      setSnapshotLoading(snapshotInFlightRef.current.size > 0);
+      rerenderLoading((n) => n + 1);
     }
   }, [convex, convId, conversationId]);
 
@@ -481,13 +480,13 @@ export function useConversationMessages(
       const prev = lastSeenRef.current?.id === conversationId ? lastSeenRef.current : null;
       lastSeenRef.current = { id: conversationId, count: serverCount, held: local.length };
       if (local.length >= serverCount) return;
+      // An empty window reads the newest page (a failed read after its backoff, or rows dropped): forward from time 0 would paint the OLDEST.
+      if (local.length === 0) { const f = snapshotFailedRef.current.get(conversationId); if ((f && Date.now() >= f.at) || (prev?.held ?? 0) > 0) void fetchSnapshot(); return; }
       // A read forward that found nothing past the newest local row settles
       // this count: the rows it is short of are older than the window held
       // here (a long thread opened on its tail), not missing from the end.
       // Until the server's count moves, reading forward again finds the same.
       if (settledRef.current?.id === conversationId && settledRef.current.count === serverCount) return;
-      // An empty window is read as the newest page (after a failed read, or once its rows were dropped): forward from time 0 would paint the OLDEST.
-      if (local.length === 0) { if (snapshotFailedRef.current.delete(conversationId) || (prev?.held ?? 0) > 0) void fetchSnapshot(); return; }
 
       recoveryInFlightRef.current = true;
       try {
@@ -813,7 +812,7 @@ export function useConversationMessages(
   // content, so the jump-completion effect must treat this as "not ready yet"
   // and hold the scroll — otherwise it scrolls against stale content and then
   // jumps again when the real page lands. A warm switch never sets this.
-  const isLoadingNewer = targetMode ? targetIsLoadingNewer : snapshotLoading;
+  const isLoadingNewer = targetMode ? targetIsLoadingNewer : snapshotInFlightRef.current.has(conversationId);
 
   const loadOlder = useCallback(() => {
     if (targetMode) {

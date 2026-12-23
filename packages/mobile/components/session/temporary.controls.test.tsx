@@ -494,9 +494,10 @@ describe('a Delete now sent again with no press waiting', () => {
   test('a busy answer reads out why, and a permanent one names what kept the session', async () => {
     const { settleDeleteNowAnswer } = await import('@codecast/web/store/temporaryDelete');
     const settled: unknown[] = [];
-    const bus = { settleDeleteNow: (id: string, o: unknown) => { settled.push([id, o]); }, settleAckedLocks: () => {} };
+    const bus = { sessions: { [ID]: { title: 'Rename photos' } }, settleDeleteNow: (id: string, o: unknown) => { settled.push([id, o]); }, settleAckedLocks: () => {} };
     settleDeleteNowAnswer(bus, ID, { status: 'busy' });
-    expect(alerts.at(-1)!.title).toBe('Not deleted');
+    // The refusal names the session it is about: the person may be on another one by now.
+    expect(alerts.at(-1)!.title).toBe('Not deleted: Rename photos');
     expect(alerts.at(-1)!.message).toContain('still running');
     settleDeleteNowAnswer(bus, ID, { status: 'permanent', reason: 'plan' });
     expect(alerts.at(-1)!.message).toBe(permanentNotice(tActive, 'plan'));
@@ -511,6 +512,13 @@ describe('a Delete now sent again with no press waiting', () => {
     settleDeleteNowAnswer(bus, ID, { status: 'expired' });
     expect(alerts).toHaveLength(told);
     expect(settled).toHaveLength(6);
+  });
+
+  test('a late failure of a delete nobody waits for names the session and says it in words', async () => {
+    const { tellDeleteNowFailure } = await import('@codecast/web/store/temporaryDelete');
+    tellDeleteNowFailure('Rename photos', 'The server could not delete this session. Try again');
+    expect(alerts.at(-1)!.title).toBe('Not deleted: Rename photos');
+    expect(alerts.at(-1)!.message).toBe('The server could not delete this session. Try again');
   });
 
   test('a delete nobody waits for reads out as Deleted with Undo, and the view leaves the session', async () => {

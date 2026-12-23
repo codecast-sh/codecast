@@ -18,7 +18,7 @@ const { useInboxStore } = await import("../inboxStore");
 const { declareViewNav } = await import("../viewNav");
 const { applyDispatchFailure } = await import("../../lib/dispatchBinding");
 const { makeAppDispatch } = await import("../../lib/hostedKick");
-const { DELETE_NOW_GIVE_UP_MS, NoAnswerError, setDeleteNowFailureReporter, settledDeleteNow } = await import("../temporaryDelete");
+const { DELETE_NOW_GIVE_UP_MS, NoAnswerError, forgetPresses, setDeleteNowFailureReporter, settleDeleteNowAnswer, settledDeleteNow } = await import("../temporaryDelete");
 const { registerReviewWindow } = await import("../temporaryReview");
 
 const ID = "k17temporaryconversationid000000";
@@ -40,7 +40,7 @@ const NO_ANSWER = "No answer yet. The session is deleted only if the request got
 describe("a Delete now with no answer", () => {
   let answers: Array<{ ok: (v: unknown) => void; fail: (e: unknown) => void }> = [];
   beforeEach(() => {
-    baseline(); errors.length = 0; plain.length = 0; deleted.length = 0; answers = [];
+    baseline(); forgetPresses(); errors.length = 0; plain.length = 0; deleted.length = 0; answers = [];
     jest.useFakeTimers();
     st()._setDispatch(makeAppDispatch(async () => new Promise((ok, fail) => { answers.push({ ok, fail }); }), async () => {}), { owner });
     st()._setDispatchError(applyDispatchFailure);
@@ -93,13 +93,68 @@ describe("a Delete now with no answer", () => {
   });
 
   it("a send that fails after the press stopped waiting is told once, by the binding", async () => {
-    const said: string[] = [];
-    setDeleteNowFailureReporter((w) => said.push(w));
+    const said: Array<[string | undefined, string]> = [];
+    setDeleteNowFailureReporter((title, w) => said.push([title, w]));
     await (await press()).done();
     answers[0].fail(new Error("Network connection lost")); await tick(); jest.runOnlyPendingTimers(); await tick();
-    expect(said).toEqual(["The server could not delete this session. Try again"]);
+    expect(said).toEqual([["One-off", "The server could not delete this session. Try again"]]);
     push([row()], null);
     expect(view().phase).toBe("active");
+  });
+
+  it("a final server error that comes late is told in words, with the session's name, never as the raw Convex line", async () => {
+    const said: Array<[string | undefined, string]> = [];
+    setDeleteNowFailureReporter((title, w) => said.push([title, w]));
+    await (await press()).done();
+    answers[0].fail(new Error("[CONVEX M(dispatch:dispatch)] [Request ID: abc] Server Error Uncaught Error: Not a temporary session of yours")); await tick(); jest.runOnlyPendingTimers(); await tick();
+    expect(said).toHaveLength(1);
+    expect(said[0][0]).toBe("One-off");
+    expect(said[0][1]).not.toContain("CONVEX");
+    expect(said[0][1]).not.toContain("Request ID");
+  });
+
+  // What the person did to the session after the press is newer than the press: its late answer settles its locks and says nothing.
+  describe("a Keep or a message sent after the press gave up", () => {
+    const afterGiveUp = async (act: () => unknown) => { await (await press()).done(); const kept = act(); await tick(); return kept; };
+    const lateExpired = async () => { answers[0].ok({ status: "expired", rev: 2, delete_at: 9 }); await tick(); };
+    const keepAnswers = async () => { answers[1].ok({ phase: "kept", rev: 3 }); await tick(); };
+    const silent = () => { expect(deleted).toEqual([]); expect(errors).toEqual([]); expect(view().current).toBe(ID); };
+
+    it("a Keep, the delete's answer first", async () => {
+      await afterGiveUp(() => { void st().keepTemporary(ID); });
+      await lateExpired(); await keepAnswers();
+      silent();
+      expect(view().phase).not.toBe("expired");
+    });
+
+    it("a Keep, its own answer first", async () => {
+      await afterGiveUp(() => { void st().keepTemporary(ID); });
+      await keepAnswers(); await lateExpired();
+      silent();
+      expect(view().phase).not.toBe("expired");
+    });
+
+    it("a message sent, the delete's answer", async () => {
+      await afterGiveUp(() => { st().addOptimisticMessage(ID, "hello again"); });
+      await lateExpired();
+      silent();
+    });
+
+    it("a Make temporary, a late refusal of the delete says nothing either", async () => {
+      await afterGiveUp(() => { void st().markTemporary(ID); });
+      answers[0].ok({ status: "busy" }); await tick();
+      silent();
+    });
+  });
+
+  it("a press that never reached the binding ends where the action rejected, so a later refusal still takes the paint back", async () => {
+    st()._clearDispatch(owner);
+    const e: any = await settledDeleteNow(st(), ID).catch((x: any) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect(e).not.toBeInstanceOf(NoAnswerError);
+    const settled: unknown[] = [];
+    settleDeleteNowAnswer({ settleDeleteNow: (_id: string, o: unknown) => { settled.push(o); }, settleAckedLocks: () => {} } as any, ID, { status: "busy" });
+    expect(settled).toEqual([{ status: "busy" }]);
   });
 });
 

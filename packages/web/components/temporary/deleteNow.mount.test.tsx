@@ -24,6 +24,7 @@ const { declareViewNav } = await import("../../store/viewNav");
 const { registerReviewWindow } = await import("../../store/temporaryReview");
 const { makeAppDispatch } = await import("../../lib/hostedKick");
 const { TemporaryPill } = await import("./TemporaryPill");
+const { useRecentlyExpired, useTemporaryComposerWords, useTemporaryMark } = await import("../../hooks/useTemporarySessions");
 const { createRoot } = await import("react-dom/client");
 
 afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
@@ -93,7 +94,10 @@ describe("Delete now from the pill", () => {
 
   test("an answer that never comes ends the wait with one line that says so, and the answer that comes later is told with Undo", async () => {
     off.push(showing(() => true));
-    const m = await mount(<TemporaryPill conversationId={ID} title="Rename photos" messages={4} />);
+    // What the other surfaces read while the press has no answer: the message box, the list of what expired, the marker's own line.
+    let words: string | null | undefined; let listed: string[] = []; let line: string | null | undefined;
+    const Probe = () => { words = useTemporaryComposerWords(ID); listed = useRecentlyExpired().map((r) => r._id); line = useTemporaryMark(ID)?.line; return null; };
+    const m = await mount(<><TemporaryPill conversationId={ID} title="Rename photos" messages={4} /><Probe /></>);
     await openDialog(m);
     jest.useFakeTimers();
     try {
@@ -104,13 +108,42 @@ describe("Delete now from the pill", () => {
       await flush();
     } finally { jest.useRealTimers(); }
     expect(toasts).toEqual([{ text: "No answer yet. The session is deleted only if the request got through", description: undefined }]);
-    // Nothing was refused, so nothing is taken back: the session is where it was, and the pill no longer says it is deleting.
+    // Nothing was refused, so nothing is taken back: the session is where it was.
     expect(st().currentSessionId).toBe(ID);
     expect(st().temporarySessions[ID].phase).toBe("expired");
-    expect((m.q("[data-temporary-pill]") as HTMLButtonElement).textContent).not.toBe("Deleting…");
+    // The one state: the same neutral "Deleting…" as while it waited. No countdown, no "Deleted in", nothing in Recently expired, no
+    // "sending brings it back".
+    const pill = m.q("[data-temporary-pill]") as HTMLButtonElement;
+    expect(pill.textContent).toBe("Deleting…");
+    expect(pill.disabled).toBe(true);
+    expect(pill.getAttribute("title")).toBeNull();
+    expect(line).toBeNull();
+    expect(words).toBeNull();
+    expect(listed).toEqual([]);
     await act(async () => { answers.shift()!({ status: "expired", rev: 2 }); await new Promise((r) => setTimeout(r, 20)); });
     expect(said).toEqual([{ text: "Deleted: Rename photos", action: "Undo" }]);
     expect(st().currentSessionId).not.toBe(ID);
+    await m.unmount();
+  });
+
+  test("a refusal that comes after the wait ended gives the pill its clock back, with the session's name on the line", async () => {
+    off.push(showing(() => true));
+    const m = await mount(<TemporaryPill conversationId={ID} title="Rename photos" messages={4} />);
+    await openDialog(m);
+    jest.useFakeTimers();
+    try {
+      await act(async () => body("[data-switch-confirm]")!.click());
+      await flush();
+      await act(async () => { jest.advanceTimersByTime(35_001); });
+      await flush();
+    } finally { jest.useRealTimers(); }
+    toasts.length = 0;
+    await act(async () => { answers.shift()!({ status: "busy" }); await new Promise((r) => setTimeout(r, 20)); });
+    expect(toasts).toEqual([{ text: "Not deleted: Rename photos", description: "This session's agent is still running, so it cannot be deleted yet" }]);
+    const pill = m.q("[data-temporary-pill]") as HTMLButtonElement;
+    expect(pill.textContent).not.toBe("Deleting…");
+    expect(pill.disabled).toBe(false);
+    expect(st().temporarySessions[ID].phase).toBe("active");
     await m.unmount();
   });
 });
