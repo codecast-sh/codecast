@@ -27,8 +27,13 @@ export type Press = { window: string; seq: number; rev?: number | null; messages
  *  reconnects, hours later) is refused by the server's own clock, and a wrong clock on the machine changes nothing. */
 export const PRESS_MAX_AGE_MS = 30_000;
 
-/** Whether a Delete now's press is too old to act on, or says nothing of its age (a build that never named it). */
-export const pressTooOld = (press: Press | undefined, now: number): boolean => !!press && !(typeof press.at === "number" && now - press.at <= PRESS_MAX_AGE_MS);
+/** How far ahead of this clock a press may say it was made: the machines behind the deployment differ by a little. The window's own
+ *  arithmetic only ever falls behind the truth, so a press further ahead comes from a machine whose clock jumped between the dialog and
+ *  the press, and it would look young for as long as the jump was. */
+export const PRESS_MAX_AHEAD_MS = 10_000;
+
+/** Whether a Delete now's press is too old to act on, or its age cannot be told (a build that never named it, a clock that jumped). */
+export const pressTooOld = (press: Press | undefined, now: number): boolean => !!press && !(typeof press.at === "number" && now - press.at <= PRESS_MAX_AGE_MS && press.at - now <= PRESS_MAX_AHEAD_MS);
 
 /** How many windows a row remembers a seq for. */
 export const PRESS_WINDOWS = 16;

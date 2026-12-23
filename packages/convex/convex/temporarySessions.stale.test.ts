@@ -48,10 +48,17 @@ describe("a Delete now that arrives late deletes nothing", () => {
     expect(await phase(w.t, conv)).toBe("active");
   });
 
-  test("a press from the future (a window whose arithmetic ran ahead) is not refused for it", async () => {
+  test("a press from the future (two server machines a little apart) is not refused for it", async () => {
     const w = await setup();
     const conv = await temporary(w, 10 * 60_000, { message_count: 0 });
     expect(await send(w, conv, await pressNow(w, conv, { at: Date.now() + 5_000 }))).toMatchObject({ status: "expired" });
+  });
+
+  test("a press far in the future (the machine's clock jumped between the dialog and the press) is refused: its age cannot be told", async () => {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000, { message_count: 0 });
+    expect(await send(w, conv, await pressNow(w, conv, { at: Date.now() + 3_600_000 }))).toMatchObject({ status: "stale" });
+    expect(await phase(w.t, conv)).toBe("active");
   });
 
   test("a press this row already applied, sent again late, is the replay it always was and not a refusal", async () => {

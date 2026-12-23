@@ -42,7 +42,7 @@ const monotonic = () => (typeof performance !== "undefined" ? performance.now() 
 /** The window's reading at the moment the server's answer to the read arrived. */
 export const stampOf = (serverNow: number): ReadStamp => ({ serverNow, wall: Date.now(), mono: monotonic() });
 
-/** The server's clock now, as far as this window can tell: never earlier than the truth, so a press looks no younger than it is. */
+/** The server's clock now, as far as this window can tell: never later than the truth unless this clock jumped (which the server refuses), so a press looks no younger than it is. */
 export const serverTimeNow = (stamp: ReadStamp): number => stamp.serverNow + Math.max(0, Date.now() - stamp.wall, monotonic() - stamp.mono);
 
 /** How long the person's press waits for the server: the server's limit and a margin, after which it cannot apply any more. */
