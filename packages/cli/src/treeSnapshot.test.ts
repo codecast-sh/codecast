@@ -204,6 +204,47 @@ describe("createTurnSnapshot", () => {
     expect(git(remote, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).split("\n")).not.toContain(blob);
   });
 
+  test("an .env in an unpushed commit that was squashed away is not sent as the parent of an unchanged first snapshot", async () => {
+    const { cwd } = repo();
+    fs.writeFileSync(path.join(cwd, ".env.local"), "TOKEN=abc\n");
+    git(cwd, ["add", ".env.local"]);
+    git(cwd, ["commit", "-qm", "oops"]);
+    fs.rmSync(path.join(cwd, ".env.local"));
+    fs.appendFileSync(path.join(cwd, ".gitignore"), ".env.local\n");
+    git(cwd, ["commit", "-qam", "take it out"]);
+    const held = (await createTurnSnapshot(cwd))!;
+    git(cwd, ["reset", "-q", "--soft", "HEAD~2"]);
+    git(cwd, ["commit", "-qm", "squashed"]);
+    const tip = (await createTurnSnapshot(cwd))!;
+    expect([tip.sha, tip.depth, tip.unchanged]).toEqual([held.sha, 1, true]);
+    const out = (await snapshotToPush(cwd, tip))!;
+    await send(cwd, out.sha, "conv");
+    expect(sentPaths(cwd, "conv")).not.toContain(".env.local");
+    // The new first snapshot sits on today's HEAD, so it is not replaced again.
+    expect((await snapshotToPush(cwd, (await createTurnSnapshot(cwd))!))!.sha).toBe(out.sha);
+  });
+
+  test("an .env in a root commit since amended is not sent, whatever log.showRoot says", async () => {
+    const cwd = tmpdir("root");
+    const remote = tmpdir("rootremote") + "/origin.git";
+    execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+    git(cwd, ["init", "-q", "-b", "main"]);
+    for (const [k, v] of [["user.email", "t@t.t"], ["user.name", "t"], ["log.showRoot", "false"]]) git(cwd, ["config", k, v]);
+    git(cwd, ["remote", "add", "origin", remote]);
+    fs.writeFileSync(path.join(cwd, "a.txt"), "1\n");
+    fs.writeFileSync(path.join(cwd, ".env.local"), "TOKEN=abc\n");
+    git(cwd, ["add", "-A"]);
+    git(cwd, ["commit", "-qm", "root"]);
+    await createTurnSnapshot(cwd);
+    git(cwd, ["rm", "-q", "--cached", ".env.local"]);
+    fs.writeFileSync(path.join(cwd, ".gitignore"), ".env.local\n");
+    git(cwd, ["add", ".gitignore"]);
+    git(cwd, ["commit", "-q", "--amend", "-m", "root"]);
+    const out = (await snapshotToPush(cwd, (await createTurnSnapshot(cwd))!))!;
+    await send(cwd, out.sha, "conv");
+    expect(git(remote, ["log", "--root", "-m", "--format=", "--name-only", "refs/codecast/wip/conv"]).split("\n")).not.toContain(".env.local");
+  });
+
   test("a chain with nothing ignored is sent whole, an ignored file HEAD tracks included; one git cannot read restarts", async () => {
     const { cwd } = repo();
     fs.appendFileSync(path.join(cwd, ".git", "info", "exclude"), "/tracked.txt\n");

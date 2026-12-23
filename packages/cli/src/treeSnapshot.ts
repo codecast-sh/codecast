@@ -349,11 +349,13 @@ export async function createTurnSnapshot(
  * HEAD still tracks never does: ignored or not, it is content.
  */
 export async function snapshotToPush(cwd: string, snap: TurnSnapshot): Promise<TurnSnapshot | null> {
-  // A chain's first snapshot has no other behind it, and its own tree is clean.
-  if (snap.depth <= 1) return snap;
+  // A chain's first snapshot, just taken, has no other behind it and its own
+  // tree is clean. An unchanged one may sit on an older HEAD: a commit since
+  // squashed away to take a token out would go out as its parent.
+  if (snap.depth <= 1 && !snap.unchanged) return snap;
   const top = await gitTry(cwd, ["rev-parse", "--show-toplevel"]);
   const captured = top && await gitTry(top, [
-    "-c", "log.showSignature=false", "-c", "log.follow=false",
+    "-c", "log.showSignature=false", "-c", "log.follow=false", "-c", "log.showRoot=true",
     "log", "-z", "--format=", "--name-only", "--no-renames", "--no-relative", "--diff-filter=AMT", "--diff-merges=first-parent", "--ignore-submodules=none",
     snap.sha, "--not", snap.base, "--",
   ]);
