@@ -65,6 +65,7 @@ import { auditExplicitLoads, auditLanding, browserJarRead, NAVIGATING_VERBS, ref
 import { focusBrowserTabBlocking } from "./focusHttp.js";
 import { emitFailureBlock, engineSource } from "./capture.js";
 import { registerAuditCommand } from "./auditCommand.js";
+import { findQuery, inlineEvalScript, joinTarget } from "./flowStep.js";
 import { autoShotsEnabled, cdpAutoShotSource, clearAutoShots, isMutatingStep, maybeAutoShot, setAutoShots, type AutoShotSource } from "./autoShot.js";
 import { opensATab, tabFooterLines, TAB_AFFECTING_VERBS, TAB_CLEANUP_NOTE } from "./tabFooter.js";
 import { tokenize } from "./batch.js";
@@ -1559,14 +1560,14 @@ async function runFlow(
         if (!r.ok) throw new Error(r.hint ? `${r.message} (${r.hint})` : r.message);
         for (const line of r.lines) console.log(line);
       } else if (verb === "eval") {
-        const script = readEvalScript(rest, null);
+        const script = inlineEvalScript(raw) ?? readEvalScript(rest, null);
         const out = await evalInPage(script, c);
         console.log(rest.includes("--json") ? out.output : out.display ?? out.output);
         if (!out.ok) throw new Error(out.hint ?? "eval failed");
       } else if (verb === "find") {
         // The query is the step's own words — flow-level flags are not part
         // of what the agent asked to find.
-        const query = rest.join(" ");
+        const query = findQuery(rest);
         const { hits, near, total } = findRefs(query, c);
         if (!hits.length) {
           const hint = near.length ? `; closest: ${near.slice(0, 3).join(", ")}` : "";
@@ -1574,7 +1575,7 @@ async function runFlow(
         }
         for (const h of hits.slice(0, 5)) console.log(`    ${h}`);
       } else {
-        ok = (await runVerb(verb, args, c, { quiet: true })) === 0;
+        ok = (await runVerb(verb, joinTarget(verb, args), c, { quiet: true })) === 0;
       }
     } catch (err) {
       ok = false;
