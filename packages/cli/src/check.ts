@@ -691,6 +691,8 @@ export interface CheckResult {
   /** Answered by a `bun check` run, which took runMs. */
   checker?: "bun";
   runMs?: number;
+  /** How long this ask waited for its watcher to start; 0 when one ran already. */
+  queuedMs?: number;
 }
 
 export type WatcherStarter = (root: string, project: CheckProject) => void;
@@ -735,7 +737,7 @@ export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeou
 export async function checkProject(
   target: CheckProject,
   root: string,
-  opts: { start?: WatcherStarter; budgetMs?: number; fresh?: boolean; note?: (line: string) => void; maxWatchers?: number; kill?: (pid: number) => void; protect?: ReadonlySet<string>; unseenGraceMs?: number; queueWaitMs?: number; conversation?: string } = {},
+  opts: { start?: WatcherStarter; budgetMs?: number; fresh?: boolean; note?: (line: string) => void; maxWatchers?: number; kill?: (pid: number) => void; protect?: ReadonlySet<string>; unseenGraceMs?: number; queueWaitMs?: number; conversation?: string; /** Called once its watcher runs. */ onUp?: () => void } = {},
 ): Promise<CheckResult> {
   const project = target.name;
   const dir = watchDir(root, project);
@@ -782,8 +784,15 @@ export async function checkProject(
   // A death is told by what the log gains from here: an earlier watcher's last words are not this one's.
   const logSize = (): number => { try { return fs.statSync(logPath(dir)).size; } catch { return 0; } };
   let logFrom = logSize();
-  const startOne = () => startWhenSlotFrees(target, root, { ...opts, start: opts.start ?? startDetachedWatcher, note, kill, deadline });
+  let queuedMs = 0;
+  const startOne = async () => {
+    const since = Date.now();
+    const mine = await startWhenSlotFrees(target, root, { ...opts, start: opts.start ?? startDetachedWatcher, note, kill, deadline });
+    queuedMs += Date.now() - since;
+    return mine;
+  };
   if (!state || !isPidAlive(state.pid)) started = await startOne();
+  opts.onUp?.();
   // A stale answer gets one restart from the files alone before it is reported; --fresh already was one.
   let restarted = !!opts.fresh;
   // Mark the ask, which keeps the watcher alive.
@@ -868,7 +877,7 @@ export async function checkProject(
       const globalTsc = (s.errors ?? 0) > 0 && !tscInTree(root, target.tsconfig);
       if (globalTsc) note(`${project} was checked by the tsc on PATH: this tree installs none above ${s.tsconfig}, and a different compiler reports different errors`);
       const { phantom, examples } = (s.errors ?? 0) > 0 ? phantomErrors(diagnostics, path.dirname(path.join(root, target.tsconfig)), moduleResolver(root, target.tsconfig)) : { phantom: 0, examples: [] };
-      return { project, errors: s.errors ?? 0, diagnostics, passAgeMs: Date.now() - s.finishedAt, started, firstPass: !s.firstFinishedAt || s.finishedAt === s.firstFinishedAt, phantom, phantomExamples: examples, globalTsc };
+      return { project, errors: s.errors ?? 0, diagnostics, passAgeMs: Date.now() - s.finishedAt, started, firstPass: !s.firstFinishedAt || s.finishedAt === s.firstFinishedAt, phantom, phantomExamples: examples, globalTsc, queuedMs };
     }
     if (Date.now() > deadline) {
       // Read again: the heartbeat above may have just moved askedAt.
@@ -1008,7 +1017,7 @@ export async function stopWatchersAndWait(tree: string, waitMs = 5_000): Promise
  */
 export const eventsPath = (): string => path.join(checkHome(), "events.log");
 
-export function logWatcherEvent(event: "ask" | "start" | "evict" | "stop" | "idle-exit", w: { project: string; root: string }, detail = ""): void {
+export function logWatcherEvent(event: "ask" | "start" | "answer" | "evict" | "stop" | "idle-exit", w: { project: string; root: string }, detail = ""): void {
   try {
     fs.mkdirSync(checkHome(), { recursive: true });
     fs.appendFileSync(eventsPath(), `${new Date().toISOString()} ${event} ${w.project} ${w.root}${detail ? ` ${detail}` : ""}\n`);
