@@ -109,7 +109,7 @@ export function pushedFlow(row: PushedFlowRow): AppFlow {
 /** A repository's own flow as a pool takes it: the report's, with the repository it came from. */
 export type OwnFlow = RepoFlow & { repository?: string; runs_as?: string };
 /** One repository's report: a checkout's, or its default branch's in a workspace (`space`; convex repoFlows.ts). */
-export type RepoFlowsRow = { _id: string; root: string; repository: string; flows: RepoFlow[]; updated_at: number; space?: string };
+export type RepoFlowsRow = { _id: string; root: string; repository: string; flows: RepoFlow[]; updated_at: number; space?: string; /** A checkout's report, standing in for a default branch no machine has reported yet. */ stand_in?: boolean };
 
 // Every pill and picker asks for the same rows' flows; the pool is memoized on their identity (appPool).
 const ownMemo = new WeakMap<RepoFlow, { key: string; flow: OwnFlow }[]>();

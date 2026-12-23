@@ -58,9 +58,7 @@ import { isPriorityCard } from "./lib/priorityCardAccess";
 import { workspaceOfArgs } from "./lib/workspaceArg";
 import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
 import { followUpFailure, prUnseen, type WithScheduler } from "./flowStops";
-import { recordedRepoForFolder } from "./lib/checkoutRepository";
-import { normalizeRepository } from "./lib/gitRefs";
-import { repositoryKeyOfRemote } from "@codecast/shared/contracts";
+import { runRepository } from "./runRepository";
 
 export { withAgentSessions };
 
@@ -577,11 +575,9 @@ export const create = mutation({
       task_id: args.task_id,
       plan_id: args.plan_id,
       ...scope,
-      status: "pending",
-      node_statuses: [],
+      status: "pending", node_statuses: [],
       goal_override: args.goal_override,
-      project_path: args.project_path,
-      ...(await runRepository(ctx, userId, args.project_path)),
+      project_path: args.project_path, ...(await runRepository(ctx, userId, args.project_path)),
       // The version the row stands at: a later push from elsewhere never moves the run (lib/runGraph.ts).
       ...(await pinFor(ctx, args.workflow_id, undefined)),
       created_at: now,
@@ -792,8 +788,7 @@ export async function createRunCore(
     status: "pending",
     node_statuses: [],
     goal_override: opts.goal_override,
-    project_path: opts.project_path,
-    ...(await runRepository(ctx, userId, opts.project_path)),
+    project_path: opts.project_path, ...(await runRepository(ctx, userId, opts.project_path)),
     ...(opts.fresh_branch && opts.task ? { fresh_branch: true } : {}),
     ...(await runFlowVersions(ctx, opts.workflow_id)),
     ...(await pinFor(ctx, opts.workflow_id, opts.graph_version_id)),
@@ -2322,39 +2317,6 @@ export const listRunsFromCli = query({
     if (!auth) return { error: "Unauthorized" };
     const { api_token: _t, ...rest } = args;
     return { runs: await withRunnerNames(ctx, await listRunsCore(ctx, auth.userId, rest)) };
-  },
-});
-
-/** The repository a run started in this folder works in, from the sessions recorded there or above it. */
-async function runRepository(ctx: Ctx, userId: Id<"users">, folder: string | undefined): Promise<{ repository?: string }> {
-  const recorded = await recordedRepoForFolder(ctx, userId, folder ?? null);
-  const repository = repositoryKeyOfRemote(recorded?.git_remote_url);
-  return repository ? { repository: normalizeRepository(repository) } : {};
-}
-
-/**
- * Runs from before `repository`, the newest first: each stamped from its folder, as a new run is. A run that has one,
- * or whose folder names none, is left. Dry unless `dry` is false; `auto` schedules the next page, back to `since`.
- */
-export const backfillRepository = internalMutation({
-  args: { dry: v.optional(v.boolean()), auto: v.optional(v.boolean()), cursor: v.optional(v.union(v.string(), v.null())), since: v.optional(v.number()), page: v.optional(v.number()) },
-  handler: async (ctx, args) => {
-    const since = args.since ?? Date.now() - 30 * 86_400_000;
-    const page = await ctx.db.query("workflow_runs").withIndex("by_creation_time", (q) => q.gt("_creationTime", since)).order("desc").paginate({ cursor: args.cursor ?? null, numItems: args.page ?? 50 });
-    const byFolder = new Map<string, { repository?: string }>();
-    let stamped = 0;
-    let unknown = 0;
-    for (const r of page.page) {
-      if (r.repository || !r.project_path) continue;
-      const at = `${r.user_id}|${r.project_path}`;
-      if (!byFolder.has(at)) byFolder.set(at, await runRepository(ctx, r.user_id, r.project_path));
-      const found = byFolder.get(at)!;
-      if (!found.repository) { unknown++; continue; }
-      stamped++;
-      if (args.dry === false) await ctx.db.patch(r._id, found);
-    }
-    if (args.auto && !page.isDone) await ctx.scheduler.runAfter(0, (internal as any).workflow_runs.backfillRepository, { ...args, since, cursor: page.continueCursor });
-    return { dry: args.dry !== false, scanned: page.page.length, stamped, unknown, cursor: page.isDone ? null : page.continueCursor };
   },
 });
 

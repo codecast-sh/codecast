@@ -28,6 +28,7 @@ import { lineWorkspaceHref } from "../../../lib/line/lineWorkspaceUrl";
 import { useInboxStore } from "../../../store/inboxStore";
 import { FlowExplorer } from "./FlowStationPanel";
 import { FlowReader } from "./FlowOutline";
+import { loneStage } from "../../../lib/line/flowOutline";
 import { FlowEditCard } from "./FlowEditCard";
 import { FlowPipelineCard } from "./FlowPipelineCard";
 import { ShipAgainButton } from "./RunThroughFlow";
@@ -46,7 +47,8 @@ export default function FlowFence({ code, fallback }: { code: string; fallback?:
 
 const KIND_WORD = { line: "Flow", segment: "Segment" } as const;
 
-function FlowHead({ flow, title, library, children }: { flow: AppFlow; title?: string | null; library: FlowLibraryState; children?: React.ReactNode }) {
+/** `outlined`: the flow's outline is drawn under it, whose one stage already says the description of a one-stage flow. */
+function FlowHead({ flow, title, library, outlined = false, children }: { flow: AppFlow; outlined?: boolean; title?: string | null; library: FlowLibraryState; children?: React.ReactNode }) {
   const inLibrary = flow.where === "shipped" || flow.where === "team";
   return (
     <div className="lw-flow-head">
@@ -55,7 +57,7 @@ function FlowHead({ flow, title, library, children }: { flow: AppFlow; title?: s
         ? <Link className="lw-flow-name" href={lineWorkspaceHref(null, { view: "flows", item: flow.slug })} data-flow-open={flow.slug}>{title ?? flow.label}</Link>
         : <span className="lw-flow-name">{title ?? flow.label}</span>}
       {flow.base ? <Link className="lw-flow-base" href={lineWorkspaceHref(null, { view: "flows", item: flow.base })} data-flow-base={flow.base}>on {flow.base}</Link> : null}
-      <span className="lw-flow-path">{flow.base ? null : flow.description}</span>
+      <span className="lw-flow-path">{flow.base || (outlined && loneStage(flow)) ? null : flow.description}</span>
       {children}
       <LibraryAction library={library} />
     </div>
@@ -83,7 +85,7 @@ export const FlowCard = memo(function FlowCard({ slug, title, conversationId = n
   if (!flow) return <div className="lw-widget"><div className="lw-fence-fallback" data-flow-missing={slug}>No flow <b>{slug}</b> in the library.</div></div>;
   return (
     <div className="lw-widget lw-flow" data-flow-card={flow.slug}>
-      <FlowHead flow={flow} title={title} library={library} />
+      <FlowHead flow={flow} title={title} library={library} outlined />
       <FlowReader flow={flow} />
     </div>
   );
