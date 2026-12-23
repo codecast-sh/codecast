@@ -2218,7 +2218,7 @@ Before any page is open, the size is kept and applied by the next \`open\`.`,
       await closeSessionTab(session);
       console.log(isPaneSession(session) ? `${OK} let go of the desktop pane; it stays open for the human` : `${OK} closed this session's tab`);
       if (isPaneSession(session)) return;
-      const swept = describeReap(await reapEngineOrphans({ force: true, keep: o.all ? null : session, idleMs: o.all ? 0 : undefined }));
+      const swept = describeReap(await reapEngineOrphans({ force: !!o.all, keep: o.all ? null : session, idleMs: o.all ? 0 : undefined }));
       if (swept) console.log(fmt.muted(`  ${swept}`));
       if (isRealSession(session)) return;
       if (o.all) {

@@ -7,11 +7,11 @@
  * CODECAST_DIR; daemon files under a per-test state dir.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { closeSessionTab, closeTargetLater, detachSessionDaemon, ownerState, reapEngineOrphans, sessionEndpoint, sessionPinnedTabs, withEndedSession, type LiveOwners } from "./engineReap.js";
+import { closeSessionTab, closeTargetLater, detachSessionDaemon, ownerState, reapEngineOrphans, scanLiveOwners, sessionEndpoint, sessionPinnedTabs, withEndedSession, type LiveOwners } from "./engineReap.js";
 import type { LivenessVerdict } from "@codecast/shared/contracts";
 import { readBridgeState, writeBridgeState } from "./bridge/host.js";
 import { FakeExtension, testBridgeHost } from "./bridge/host.testutil.js";
@@ -257,6 +257,41 @@ describe("sessionEndpoint", () => {
     // The managed browser's port from instance.json, or null when none runs
     // under this CODECAST_DIR; either way not the bridge.
     expect(ep === null || typeof ep === "number").toBe(true);
+  });
+});
+
+describe("scanLiveOwners reads transcripts", () => {
+  test("one listing of the projects answers for every agent, and the newest copy of a transcript counts", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cast-owners-"));
+    const projectsDir = path.join(root, "projects");
+    const write = (project: string, id: string, ageMs: number) => {
+      const file = path.join(projectsDir, project, `${id}.jsonl`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "");
+      const at = new Date(Date.now() - ageMs);
+      fs.utimesSync(file, at, at);
+    };
+    const hours = 60 * 60 * 1000;
+    write("a", "busy", 0);
+    write("b", "quiet", 5 * hours);
+    write("a", "moved", 5 * hours);
+    write("b", "moved", 0);
+    fs.writeFileSync(path.join(projectsDir, "stray-file"), "");
+    const listed = spyOn(fs, "readdirSync");
+    const looked = spyOn(fs, "statSync");
+    try {
+      const live = scanLiveOwners({ registryDir: path.join(root, "registry"), projectsDir });
+      const ids = ["busy", "quiet", "moved", "absent", "busy"];
+      expect(ids.map((id) => live.session(id))).toEqual(["live", "unverifiable", "live", "unverifiable", "live"]);
+      const under = (calls: unknown[][]) => calls.filter(([p]) => String(p).startsWith(projectsDir)).length;
+      // The projects folder and its three entries, once; then only files that exist.
+      expect(under(listed.mock.calls)).toBe(4);
+      expect(under(looked.mock.calls)).toBe(5);
+    } finally {
+      listed.mockRestore();
+      looked.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
