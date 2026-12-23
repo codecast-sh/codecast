@@ -11,8 +11,8 @@
 import { useMemo } from "react";
 import { useRunWorkflow, useWorkflowBySlug } from "./useSyncWorkflows";
 import { useSessionFlows, type SessionFlow } from "./useLiveFlow";
-import { useSessionCheckoutPool } from "./useRepoFlows";
-import { baseSlugIn, flowBySlug, flowOfRun, flowRunSlug, namedForRepo, pushedFlow, type AppFlow } from "../lib/line/flowPool";
+import { useSessionCheckoutPool, useListedFlows } from "./useRepoFlows";
+import { baseSlugIn, flowBySlug, flowOfRun, flowPagesIn, flowRunSlug, namedForRepo, pushedFlow, type AppFlow, type FlowPages } from "../lib/line/flowPool";
 
 /** Where a flow stands with the library: savable (its session-flow row), saved under a slug, or the library's own. */
 export type FlowLibraryState =
@@ -22,6 +22,10 @@ export type FlowLibraryState =
   | null;
 
 type RunRow = { _id: string; workflow_id?: string | null; graph_version_id?: string | null; flow_versions?: ReadonlyArray<{ version_id: string }> | null; graph_hash?: string | null; workspace?: string | null; workflow_slug?: string | null; workflow_name?: string | null; workflow_label?: string | null; repository?: string | null };
+
+/** A flow as a card draws it: `flow` is undefined while nothing is known yet, null when there is none to read. */
+type FlowObject = { flow: AppFlow | null | undefined; library: FlowLibraryState; pages: FlowPages };
+const NO_PAGES: FlowPages = { page: null, base: null };
 
 function usePool(enabled = true): AppFlow[] {
   return useSessionCheckoutPool(null, enabled).pool;
@@ -42,7 +46,7 @@ function libraryState(flow: AppFlow | null, row: SessionFlow | null): FlowLibrar
  * The flow one run ran, drawn from the graph it ran, and its standing with the library.
  * `flow` is undefined while nothing is known yet, null when the viewer cannot read any copy.
  */
-export function useRunFlow(run: RunRow | null | undefined): { flow: AppFlow | null | undefined; library: FlowLibraryState } {
+export function useRunFlow(run: RunRow | null | undefined): FlowObject {
   const pool = usePool();
   const row = useRunWorkflow(run);
   const session = useSessionFlowOf(run?.workspace, run?.graph_hash);
@@ -63,20 +67,29 @@ export function useRunFlow(run: RunRow | null | undefined): { flow: AppFlow | nu
     if (session) return pushedFlow({ ...session, slug: session.name, source: null, variant_of: session.base });
     return row === undefined ? undefined : null;
   }, [run, pool, row, session]);
-  return { flow, library: libraryState(flow ?? null, session) };
+  const pages = useMemo(() => {
+    if (!flow) return NO_PAGES;
+    const repository = flow.repository ?? (run && flowOfRun(pool, run)?.repository) ?? undefined;
+    // A graph the pool lacks (an older one, or a published one) keeps the page of the name it was given above.
+    return { page: flow.where === "team" ? flow.slug : flowPagesIn(pool, flow).page, base: flowPagesIn(pool, { ...flow, repository }).base };
+  }, [flow, pool, run]);
+  return { flow, library: libraryState(flow ?? null, session), pages };
 }
 
 /** A flow by name: the library's, else the viewer's own graph of that name (one this session defined, pushed as its draft).
  *  A null slug reads and feeds nothing (a reference that is not a flow). With `conversationId` the name resolves as
  *  `cast flow run` resolves it in that session's checkout: the checkout's own flows first (a repository's `change`
  *  replaces the library's), in the session's workspace's pool; without it, the active workspace's pool. */
-export function useNamedFlow(slug: string | null, conversationId?: string | null): { flow: AppFlow | null | undefined; library: FlowLibraryState } {
+export function useNamedFlow(slug: string | null, conversationId?: string | null): FlowObject {
   const { pool: checkoutPool, repository } = useSessionCheckoutPool(conversationId ?? null, !!slug);
   const pool = useMemo(() => namedForRepo(checkoutPool, repository), [checkoutPool, repository]);
   const inPool = flowBySlug(pool, slug);
   const own = useWorkflowBySlug(inPool || !slug ? null : slug);
   const flow = useMemo(() => inPool ?? (own ? pushedFlow(own) : own === null ? null : undefined), [inPool, own]);
-  return { flow, library: libraryState(flow ?? null, null) };
+  // Its page is one of the active workspace's, which a session's checkout names its flows apart from.
+  const listed = useListedFlows(null, !!slug).pool;
+  const pages = useMemo(() => (flow ? flowPagesIn(listed, flow, pool) : NO_PAGES), [flow, listed, pool]);
+  return { flow, library: libraryState(flow ?? null, null), pages };
 }
 
 const sameGraph = (row: { nodes: ReadonlyArray<{ id: string }> }, flow: AppFlow) =>

@@ -279,6 +279,7 @@ function plans() {
     byWorkspace("live_flows", "by_workspace"),
     byWorkspace("flow_map_rollups", "by_workspace"),
     byWorkspace("session_flows", "by_workspace_hash"),
+    byWorkspace("repository_flows", "by_workspace_repository"),
     byWorkspace("priorities", "by_workspace_status", { children: [under("priority_notes", "by_priority_created", "priority_id"), under("priority_progress", "by_priority_created", "priority_id")] }),
     byWorkspace("priority_corrections", "by_workspace"),
     byWorkspace("priority_rechecks", "by_workspace"),

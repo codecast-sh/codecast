@@ -1,10 +1,9 @@
 import { useMemo } from "react";
-import { useTeamDefaultFlowSlug, useTeamRetiredFlows } from "./useSyncWorkflows";
-import { useWorkspaceFlowPool } from "./useRepoFlows";
+import { useTeamDefaultFlowSlug } from "./useSyncWorkflows";
+import { useListedFlows } from "./useRepoFlows";
 import { useWorkspaceRuns } from "./useSyncRuns";
 import { useLiveFlow } from "./useLiveFlow";
 import { defaultSlugsOf, flowOfRun } from "../lib/line/flowPool";
-import { unretired, workspacePool } from "@codecast/shared/contracts/flowPool";
 import { flowLibrary, libraryFlows, type LibraryRow } from "../lib/line/flowLibrary";
 
 /** A run as the Flows views read it. */
@@ -12,22 +11,12 @@ export type FlowRun = { _id: string; status: string; run_kind?: string; current_
 
 /** The library a workspace reads, its live flow, and its runs by flow. */
 export function useFlowLibrary(space: string | null | undefined) {
-  const { pool: every, rows: published } = useWorkspaceFlowPool(space);
+  const { pool, rows: published, retired } = useListedFlows(space);
   const rows = published as LibraryRow[];
   const personal = !!space?.startsWith("user:");
   const live = useLiveFlow(space);
-  const retired = useTeamRetiredFlows(space);
-  // In the workspace's terms, as `cast flow` reads it: a team's library never offers the personal Ship (workspacePool),
-  // nor a flow the team retired (cast flow retire).
-  const retiredSlugs = useMemo(() => retired.split(",").filter(Boolean), [retired]);
-  // One repository's own `change` is that repository's: a personal workspace's others still ship through `personal`, so
-  // the terms are read without the repositories' flows.
-  const pool = useMemo(() => {
-    const kept = new Set(workspacePool(every.filter((f) => !f.repository), personal));
-    return unretired(every.filter((f) => !!f.repository || kept.has(f)), retiredSlugs);
-  }, [every, personal, retiredSlugs]);
   const spine = live ? live.flow : null;
-  const lib = useMemo(() => flowLibrary(pool, rows, spine, retiredSlugs), [pool, rows, spine, retiredSlugs]);
+  const lib = useMemo(() => flowLibrary(pool, rows, spine, retired), [pool, rows, spine, retired]);
   const flows = useMemo(() => libraryFlows(lib), [lib]);
   // What a session's change goes through when it names no flow (RunThroughFlow), by slug.
   const set = useTeamDefaultFlowSlug(space?.startsWith("team:") ? space.slice(5) : null);
