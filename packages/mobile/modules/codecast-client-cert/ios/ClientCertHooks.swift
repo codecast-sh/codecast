@@ -17,9 +17,11 @@
 // and then adds the identity to the same settings. A socket to any other origin
 // keeps its own policy.
 //
-// Both are installed only when a launch arms an origin, so a launch that has no
-// self-hosted server leaves React Native untouched. Each declines, and reports
-// that it did, when the class or method it needs is not what it expects.
+// Both are installed only when a launch arms an origin (install, called by arm),
+// so a launch that has no self-hosted server leaves React Native untouched, and
+// so does the form: looking (available) installs nothing, and a check runs in its
+// own session (ClientCertCheck). Each declines, and reports that it did, when the
+// class or method it needs is not what it expects.
 
 import Foundation
 import ObjectiveC
@@ -30,6 +32,29 @@ enum ClientCertHooks {
     private static var socketInstalled = false
     private static let installLock = NSLock()
     private static var policyKey: UInt8 = 0
+
+    /// Whether each hook could be installed here, looking only: no class is changed.
+    static func available() -> (fetch: Bool, socket: Bool) {
+        let fetch: Bool = {
+            guard let handler = NSClassFromString("RCTHTTPRequestHandler") else { return false }
+            guard class_getInstanceMethod(handler, NSSelectorFromString("URLSession:task:didCompleteWithError:")) != nil else { return false }
+            return class_getInstanceMethod(handler, NSSelectorFromString("URLSession:task:didReceiveChallenge:completionHandler:")) == nil
+                || ClientCertHooks.installed().fetch
+        }()
+        let socket: Bool = {
+            guard let socket = NSClassFromString("SRWebSocket"), let base = NSClassFromString("SRSecurityPolicy") else { return false }
+            return class_getInstanceMethod(socket, NSSelectorFromString("open")) != nil
+                && class_getInstanceVariable(socket, "_securityPolicy") != nil
+                && class_getInstanceMethod(base, NSSelectorFromString("updateSecurityOptionsInStream:")) != nil
+        }()
+        return (fetch, socket)
+    }
+
+    /// What is installed now (for a diagnostic, never a decision).
+    static func installed() -> (fetch: Bool, socket: Bool) {
+        installLock.lock(); defer { installLock.unlock() }
+        return (fetchInstalled, socketInstalled)
+    }
 
     static func install() -> (fetch: Bool, socket: Bool) {
         installLock.lock(); defer { installLock.unlock() }

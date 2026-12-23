@@ -1,6 +1,7 @@
 // The app's side of client certificates for a self-hosted server (the rules and
 // the screen are in lib/clientCert and components/auth; the TLS hooks are
-// ClientCertHooks, the keychain is ClientCertStore).
+// ClientCertHooks, a check's own session is ClientCertCheck, the keychain is
+// ClientCertStore).
 //
 // A .p12 is first staged: opened in memory, described and refused or accepted,
 // with nothing written. It is kept (written to the keychain under a server's key)
@@ -13,15 +14,24 @@ import Foundation
 
 public class CodecastClientCertModule: Module {
     private static let lock = NSLock()
-    private static var staged: [String: OpenedIdentity] = [:]
-    private static let maxStaged = 4
+    private static var staged: [String: (identity: OpenedIdentity, used: Date)] = [:]
+    /// Staged identities held at once. The one used last stays: an open form's
+    /// handle is touched by every check and Connect, and a form holds one.
+    private static let maxStaged = 8
 
     public func definition() -> ModuleDefinition {
         Name("CodecastClientCert")
 
-        /// Whether the hooks for fetch and the socket are in this binary.
+        /// Whether the hooks for fetch and the socket could be installed in this
+        /// binary. It only looks: the hooks go in when a launch arms an origin.
         Function("support") { () -> [String: Bool] in
-            let found = ClientCertHooks.install()
+            let found = ClientCertHooks.available()
+            return ["fetch": found.fetch, "socket": found.socket]
+        }
+
+        /// What is installed now (a diagnostic).
+        Function("hooksInstalled") { () -> [String: Bool] in
+            let found = ClientCertHooks.installed()
             return ["fetch": found.fetch, "socket": found.socket]
         }
 
@@ -34,8 +44,10 @@ public class CodecastClientCertModule: Module {
                 let opened = try ClientCertStore.open(file: file, passphrase: passphrase)
                 let handle = UUID().uuidString
                 Self.lock.lock()
-                if Self.staged.count >= Self.maxStaged { Self.staged.removeAll() }
-                Self.staged[handle] = opened
+                if Self.staged.count >= Self.maxStaged, let oldest = Self.staged.min(by: { $0.value.used < $1.value.used })?.key {
+                    Self.staged[oldest] = nil
+                }
+                Self.staged[handle] = (opened, Date())
                 Self.lock.unlock()
                 return ["handle": handle, "info": opened.info.dictionary]
             } catch let error as ClientCertError {
@@ -49,22 +61,22 @@ public class CodecastClientCertModule: Module {
             Self.staged[handle] = nil
         }
 
-        /// Deletes the picked file (a copy the picker made in the app's cache).
+        /// Deletes a file the picker made: only a copy in the picker's own folders.
         AsyncFunction("discardFile") { (uri: String) in
             guard let url = URL(string: uri), url.isFileURL else { return }
-            let path = url.standardizedFileURL.path
-            let roots = [NSTemporaryDirectory(), NSSearchPathForDirectoriesInDomains(.cachesDirectory, .userDomainMask, true).first]
-                .compactMap { $0 }.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
-            guard roots.contains(where: { path.hasPrefix($0 + "/") }) else { return }
-            try? FileManager.default.removeItem(at: url)
+            ClientCertPicked.discard(url)
         }
 
-        /// Writes a staged identity to the keychain under `key`, replacing what was there.
+        /// Deletes the .p12 and .pfx files an earlier run's picker left behind.
+        Function("cleanPicked") { () -> Int in
+            ClientCertPicked.clean()
+        }
+
+        /// Writes a staged identity to the keychain under `key`, replacing what
+        /// was there in place. The handle stays valid: a Connect that failed later
+        /// can be pressed again, and the form discards it when it goes.
         Function("keep") { (handle: String, key: String) throws -> [String: Any] in
-            Self.lock.lock()
-            let opened = Self.staged.removeValue(forKey: handle)
-            Self.lock.unlock()
-            guard let opened else { throw Self.exception(ClientCertError.unreadable) }
+            guard let opened = Self.stagedIdentity(handle) else { throw Self.exception(ClientCertError.unreadable) }
             do {
                 try ClientCertStore.keep(opened, as: key)
             } catch let error as ClientCertError {
@@ -73,9 +85,14 @@ public class CodecastClientCertModule: Module {
             return opened.info.dictionary
         }
 
-        /// What `key` holds (subject, issuer, dates), or nil.
+        /// What `key` holds (subject, issuer, dates), `{locked: true}` when the
+        /// keychain cannot be read now, or nil when it holds nothing.
         Function("describe") { (key: String) -> [String: Any]? in
-            ClientCertStore.info(of: key)?.dictionary
+            switch ClientCertStore.info(of: key) {
+            case .info(let info): return info.dictionary
+            case .unavailable: return ["locked": true]
+            case .none: return nil
+            }
         }
 
         Function("remove") { (key: String) in
@@ -92,26 +109,55 @@ public class CodecastClientCertModule: Module {
             return ["fetch": found.fetch, "socket": found.socket]
         }
 
-        /// Arms `origin` for the form's check with a staged identity, or with
-        /// the one `key` holds, or with none.
-        Function("armCheck") { (origin: String, handle: String?, key: String?) in
-            guard let normalized = ClientCertOrigin.normalized(origin) else { return }
-            _ = ClientCertHooks.install()
-            Self.lock.lock()
-            let staged = handle.flatMap { Self.staged[$0] }
-            Self.lock.unlock()
-            ClientCertState.shared.armCheck(origin: normalized, identity: staged ?? key.flatMap { ClientCertStore.load($0) })
+        /// One request that proves a certificate, in a session of its own. The
+        /// identity is the staged `handle`, else the one `key` holds, else none.
+        AsyncFunction("check") { (options: [String: Any], promise: Promise) in
+            guard let text = options["url"] as? String, let url = URL(string: text), let origin = ClientCertOrigin.of(url), url.scheme?.lowercased() == "https" else {
+                return promise.reject(ClientCertError.network.code, "not an https address")
+            }
+            var identity: OpenedIdentity?
+            if let handle = options["handle"] as? String {
+                identity = Self.stagedIdentity(handle)
+                if identity == nil { return promise.reject(ClientCertError.unreadable.code, "staged identity is gone") }
+            } else if let key = options["key"] as? String {
+                switch ClientCertStore.load(key) {
+                case .loaded(let opened): identity = opened
+                case .none: identity = nil
+                case .unavailable: return promise.reject(ClientCertError.locked.code, "keychain not readable yet")
+                }
+            }
+            let timeout = ((options["timeoutMs"] as? Double) ?? 10_000) / 1000
+            let request = ClientCertCheckRequest(
+                url: url,
+                origin: origin,
+                method: (options["method"] as? String) ?? "GET",
+                headers: (options["headers"] as? [String: String]) ?? [:],
+                body: (options["body"] as? String)?.data(using: .utf8),
+                timeout: timeout
+            )
+            ClientCertCheck.run(request, identity: identity) { result in
+                switch result {
+                case .success(let response):
+                    promise.resolve(["status": response.status, "headers": response.headers, "body": response.body])
+                case .failure(let error):
+                    promise.reject(error.code, "check failed")
+                }
+            }
         }
 
-        Function("disarmCheck") { (origin: String) in
-            guard let normalized = ClientCertOrigin.normalized(origin) else { return }
-            ClientCertState.shared.disarmCheck(origin: normalized)
+        /// Why a request to `origin` that began at `since` (milliseconds) failed,
+        /// when it was the certificate: once.
+        Function("takeRefusal") { (origin: String, since: Double) -> String? in
+            guard let normalized = ClientCertOrigin.normalized(origin) else { return nil }
+            return ClientCertState.shared.takeRefusal(origin: normalized, since: since)
         }
+    }
 
-        /// Why the last request to an armed origin failed, if it was the certificate.
-        Function("takeRefusal") { () -> String? in
-            ClientCertState.shared.takeRefusal()
-        }
+    private static func stagedIdentity(_ handle: String) -> OpenedIdentity? {
+        lock.lock(); defer { lock.unlock() }
+        guard let held = staged[handle] else { return nil }
+        staged[handle] = (held.identity, Date())
+        return held.identity
     }
 
     private static func exception(_ error: ClientCertError) -> Exception {

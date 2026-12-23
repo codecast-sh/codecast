@@ -36,25 +36,37 @@ enum ClientCertRefusal: String {
 final class ClientCertState {
     static let shared = ClientCertState()
 
+    /// A "connection lost" counts as a refusal only this soon after the same
+    /// request's certificate request: a server that turns a client away under
+    /// TLS 1.3 closes right after the handshake, while an app that was
+    /// suspended, a server restart or a dead network comes much later.
+    static let lostWindow: TimeInterval = 5
+    /// A refusal that nothing asked for within this long is forgotten.
+    static let refusalLife: TimeInterval = 30
+
     private let lock = NSLock()
+    /// Bumped by every arm and disarm, so a keychain read that started before
+    /// one is never remembered after it.
+    private var generation = 0
     private var bootOrigin: String?
     private var bootKey: String?
     private var bootIdentity: OpenedIdentity?
     private var bootLoaded = false
-    private var checks: [String: (identity: OpenedIdentity?, refs: Int)] = [:]
-    private var refusal: (kind: ClientCertRefusal, at: Date)?
-    /// Requests whose server asked for a certificate, and whether one was sent.
-    private var asked: [Int: Bool] = [:]
+    private var refusals: [String: (kind: ClientCertRefusal, at: Date)] = [:]
+    /// Requests whose server asked for a certificate: whether one was sent, and when.
+    private var asked: [Int: (presented: Bool, at: Date)] = [:]
 
     /// Arms the server this launch is on: its origin, and the keychain key of
     /// its identity (nil: none, but a refusal is still watched for). The
     /// identity is opened on the first request that needs it, not here.
     func arm(origin: String, key: String?) {
         lock.lock(); defer { lock.unlock() }
+        generation += 1
         bootOrigin = origin
         bootKey = key
         bootIdentity = nil
         bootLoaded = false
+        refusals.removeAll()
     }
 
     /// Watches no server of this launch: a reload of the JS keeps this process
@@ -62,102 +74,132 @@ final class ClientCertState {
     /// clear what the one before it armed.
     func disarm() {
         lock.lock(); defer { lock.unlock() }
+        generation += 1
         bootOrigin = nil
         bootKey = nil
         bootIdentity = nil
         bootLoaded = false
+        refusals.removeAll()
     }
 
-    /// Arms an origin for a check (the sign-in form's, or a list refresh's), with
-    /// the identity that check presents (or none). It replaces the boot server's
-    /// identity for that origin only, until the check disarms it. Checks of
-    /// different servers overlap; checks of one server share its entry.
-    func armCheck(origin: String, identity: OpenedIdentity?) {
+    func isArmed(_ origin: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        checks[origin] = (identity, (checks[origin]?.refs ?? 0) + 1)
+        return bootOrigin == origin
     }
 
-    func disarmCheck(origin: String) {
-        lock.lock(); defer { lock.unlock() }
-        guard let held = checks[origin] else { return }
-        if held.refs <= 1 { checks[origin] = nil } else { checks[origin] = (held.identity, held.refs - 1) }
-    }
-
-    /// Whether `origin` is watched at all, and the identity to present to it.
+    /// Whether `origin` is watched, and the identity to present to it. The
+    /// keychain is read and the file opened outside the lock. What is learned is
+    /// remembered only when the answer is final: an identity, or no item at
+    /// all. A keychain that cannot be read yet (a launch before the first
+    /// unlock) is asked again by the next request.
     func lookup(origin: String) -> (armed: Bool, identity: OpenedIdentity?) {
-        lock.lock(); defer { lock.unlock() }
-        if let check = checks[origin] { return (true, check.identity) }
-        guard bootOrigin == origin else { return (false, nil) }
-        if !bootLoaded {
-            bootLoaded = true
-            bootIdentity = bootKey.flatMap { ClientCertStore.load($0) }
+        lock.lock()
+        guard bootOrigin == origin else { lock.unlock(); return (false, nil) }
+        if bootLoaded {
+            let identity = bootIdentity
+            lock.unlock()
+            return (true, identity)
         }
-        return (true, bootIdentity)
+        let key = bootKey
+        let started = generation
+        lock.unlock()
+        guard let key else { settle(started, nil); return (true, nil) }
+        switch ClientCertStore.load(key) {
+        case .loaded(let identity):
+            settle(started, identity)
+            return (true, identity)
+        case .none:
+            settle(started, nil)
+            return (true, nil)
+        case .unavailable:
+            return (true, nil)
+        }
+    }
+
+    private func settle(_ started: Int, _ identity: OpenedIdentity?) {
+        lock.lock(); defer { lock.unlock() }
+        guard generation == started else { return }
+        bootIdentity = identity
+        bootLoaded = true
     }
 
     // MARK: - why a connection failed
 
-    /// Reads the reason a request to an armed origin failed, from the error
-    /// iOS reported: the server asked for a certificate and none was sent, or it
-    /// turned the one sent away. Anything else (offline, a timeout, an untrusted
-    /// server) is not ours to name.
+    /// The server of task `task` asked for a certificate, and one was (or was not) sent.
     func noteChallenge(task: Int, presented: Bool) {
         lock.lock(); defer { lock.unlock() }
-        if asked.count > 64 { asked.removeAll() }
-        asked[task] = presented
+        let now = Date()
+        if asked.count > 64 { asked = asked.filter { now.timeIntervalSince($0.value.at) < 60 } }
+        asked[task] = (presented, now)
     }
 
-    /// A request to `url` is over. When it failed, and its server had asked for a
-    /// certificate on the way, that is the reason: a server that asks and then
-    /// drops the connection (TLS 1.3 reports a refusal only after the handshake,
-    /// as "connection lost") or fails the handshake has turned the client away.
+    /// A request to `url` is over. When it failed the way a refused certificate
+    /// does, that is recorded for its origin, to be read once by the request
+    /// that failed (takeRefusal).
     func taskFinished(url: URL?, task: Int, error: Error?) {
         lock.lock()
-        let presented = asked.removeValue(forKey: task)
+        let ask = asked.removeValue(forKey: task)
         lock.unlock()
-        guard let error, let origin = ClientCertOrigin.of(url) else { return }
-        let found = lookup(origin: origin)
-        guard found.armed else { return }
-        let ns = error as NSError
-        guard ns.domain == NSURLErrorDomain else { return }
-        let kind: ClientCertRefusal?
-        switch ns.code {
-        case NSURLErrorClientCertificateRequired: kind = .required
-        case NSURLErrorClientCertificateRejected: kind = .rejected
-        case NSURLErrorSecureConnectionFailed, NSURLErrorNetworkConnectionLost:
-            if ns.code == NSURLErrorSecureConnectionFailed, ClientCertState.isCertificateAlert(ns) {
-                kind = found.identity == nil ? .required : .rejected
-            } else if let presented {
-                kind = presented ? .rejected : .required
-            } else {
-                kind = nil
-            }
-        default: kind = nil
-        }
-        guard let kind else { return }
+        guard let error, let origin = ClientCertOrigin.of(url), isArmed(origin) else { return }
+        guard let kind = ClientCertState.refusalKind(error as NSError, ask: ask, now: Date()) else { return }
         lock.lock(); defer { lock.unlock() }
-        refusal = (kind, Date())
+        refusals[origin] = (kind, Date())
+    }
+
+    /// What a failed request's error says about the certificate, and only that.
+    /// `ask` is what this request's own handshake did: the server asked for a
+    /// certificate and one was or was not sent (nil: it never asked).
+    ///  - the URL errors that name it (-1206 required, -1205 rejected);
+    ///  - a peer alert about the certificate (-9825 to -9829, -9831, -9832) or
+    ///    the unanswered request for one (-9842);
+    ///  - -9824 (handshake failed) and a bare -1200 only when the server asked
+    ///    for a certificate in that handshake (a version fallback after the
+    ///    request looks like this);
+    ///  - -1005 (connection lost) only within `lostWindow` of that request's
+    ///    certificate request.
+    /// Offline, a timeout, a suspended app, a restart and an untrusted server
+    /// name nothing.
+    static func refusalKind(_ error: NSError, ask: (presented: Bool, at: Date)?, now: Date) -> ClientCertRefusal? {
+        guard error.domain == NSURLErrorDomain else { return nil }
+        switch error.code {
+        case NSURLErrorClientCertificateRequired:
+            return .required
+        case NSURLErrorClientCertificateRejected:
+            return .rejected
+        case NSURLErrorSecureConnectionFailed:
+            if let alert = certificateAlert(error) {
+                if alert != -9824 { return (ask?.presented ?? false) ? .rejected : .required }
+            }
+            guard let ask else { return nil }
+            return ask.presented ? .rejected : .required
+        case NSURLErrorNetworkConnectionLost:
+            guard let ask, now.timeIntervalSince(ask.at) <= lostWindow else { return nil }
+            return ask.presented ? .rejected : .required
+        default:
+            return nil
+        }
     }
 
     /// A TLS alert about the client's certificate: the stream error of a failed
-    /// secure connection says which. The peer's alerts (-9824 handshake failed,
-    /// -9825 to -9829 bad, unsupported, revoked, expired or unknown certificate,
-    /// -9831 unknown CA, -9832 access denied) and the request that went
-    /// unanswered (-9842). The server's own certificate failing locally is not
-    /// one of them.
-    static func isCertificateAlert(_ error: NSError) -> Bool {
+    /// secure connection says which (-9824 handshake failed, -9825 to -9829 bad,
+    /// unsupported, revoked, expired or unknown certificate, -9831 unknown CA,
+    /// -9832 access denied, -9842 the request for one went unanswered). The
+    /// server's own certificate failing locally is not one of them.
+    static func certificateAlert(_ error: NSError) -> Int? {
         let code = (error.userInfo["_kCFStreamErrorCodeKey"] as? NSNumber)?.intValue
             ?? (error.userInfo[NSUnderlyingErrorKey] as? NSError)?.code
-        guard let code else { return false }
-        return (-9832 ... -9824).contains(code) && code != -9830 || code == -9842
+        guard let code else { return nil }
+        return ((-9832 ... -9824).contains(code) && code != -9830) || code == -9842 ? code : nil
     }
 
-    /// The last refusal, once: reading it clears it. One that is older than the
-    /// request being asked about could be is not the answer.
-    func takeRefusal() -> String? {
+    /// The refusal recorded for `origin` since `since` (milliseconds since 1970:
+    /// when the request asking began), once: reading it clears it. One from
+    /// before the request began, or older than `refusalLife`, is not its answer.
+    func takeRefusal(origin: String, since: Double) -> String? {
         lock.lock(); defer { lock.unlock() }
-        defer { refusal = nil }
-        guard let refusal, Date().timeIntervalSince(refusal.at) < 30 else { return nil }
+        let now = Date()
+        refusals = refusals.filter { now.timeIntervalSince($0.value.at) < ClientCertState.refusalLife }
+        guard let refusal = refusals.removeValue(forKey: origin), refusal.at.timeIntervalSince1970 * 1000 >= since else { return nil }
         return refusal.kind.rawValue
     }
 }

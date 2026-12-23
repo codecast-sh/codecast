@@ -35,6 +35,11 @@ struct ClientCertError: Error {
     static let unsupported = ClientCertError(code: "ERR_UNSUPPORTED_P12")
     static let unreadable = ClientCertError(code: "ERR_UNREADABLE")
     static let keychain = ClientCertError(code: "ERR_KEYCHAIN")
+    static let locked = ClientCertError(code: "ERR_KEYCHAIN_LOCKED")
+    /// A check the server refused for want of a certificate, or for the one sent.
+    static let certRequired = ClientCertError(code: "ERR_CERT_REQUIRED")
+    static let certRejected = ClientCertError(code: "ERR_CERT_REJECTED")
+    static let network = ClientCertError(code: "ERR_NETWORK")
 }
 
 /// An opened identity, with what it takes to keep it.
@@ -132,37 +137,78 @@ enum ClientCertStore {
         ]
     }
 
-    /// Replaces what `key` holds with `opened`.
+    /// Replaces what `key` holds with `opened`, in place: an item that is there is
+    /// updated, and one that is not is added, so a write that fails leaves what
+    /// was there.
     static func keep(_ opened: OpenedIdentity, as key: String) throws {
         let stored = StoredIdentity(v: 1, p12: opened.file, passphrase: opened.passphrase, info: opened.info)
         guard let data = try? JSONEncoder().encode(stored) else { throw ClientCertError.keychain }
-        SecItemDelete(query(key) as CFDictionary)
-        var add = query(key)
-        add[kSecValueData as String] = data
         // Readable on a locked phone after its first unlock (as the server's
         // address is), and never restored from a backup onto another device.
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updated = SecItemUpdate(query(key) as CFDictionary, attributes as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw ClientCertError.keychain }
+        var add = query(key)
+        add.merge(attributes) { _, new in new }
         guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw ClientCertError.keychain }
     }
 
-    private static func stored(_ key: String) -> StoredIdentity? {
+    /// What the keychain answered for `key`: the item, no item, or "cannot be
+    /// read now" (locked since a reboot, say), which is not the same as none.
+    private enum Read {
+        case found(StoredIdentity)
+        case none
+        case unavailable
+    }
+
+    private static func read(_ key: String) -> Read {
         var q = query(key)
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
-        return try? JSONDecoder().decode(StoredIdentity.self, from: data)
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecItemNotFound { return .none }
+        guard status == errSecSuccess else { return .unavailable }
+        // An item this build cannot decode will never open: no identity.
+        guard let data = out as? Data, let item = try? JSONDecoder().decode(StoredIdentity.self, from: data) else { return .none }
+        return .found(item)
+    }
+
+    enum InfoResult {
+        case info(CertInfo)
+        case none
+        case unavailable
     }
 
     /// What `key` holds, without opening the file.
-    static func info(of key: String) -> CertInfo? {
-        stored(key)?.info
+    static func info(of key: String) -> InfoResult {
+        switch read(key) {
+        case .found(let item): return .info(item.info)
+        case .none: return .none
+        case .unavailable: return .unavailable
+        }
     }
 
-    /// The identity `key` holds, opened, or nil when it holds none or the keychain cannot be read yet.
-    static func load(_ key: String) -> OpenedIdentity? {
-        guard let item = stored(key) else { return nil }
-        return try? open(file: item.p12, passphrase: item.passphrase)
+    enum LoadResult {
+        case loaded(OpenedIdentity)
+        case none
+        case unavailable
+    }
+
+    /// The identity `key` holds, opened. `.none` is final (no item, or one that
+    /// does not open); `.unavailable` says the keychain cannot be read yet.
+    static func load(_ key: String) -> LoadResult {
+        switch read(key) {
+        case .found(let item):
+            guard let opened = try? open(file: item.p12, passphrase: item.passphrase) else { return .none }
+            return .loaded(opened)
+        case .none: return .none
+        case .unavailable: return .unavailable
+        }
     }
 
     static func remove(_ key: String) {
