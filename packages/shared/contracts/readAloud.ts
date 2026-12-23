@@ -88,13 +88,23 @@ function fenceAfterWords(line: string): { words: string; len: number } | null {
   while (w > 0 && /\s/.test(line[w - 1]!)) w--;
   return w > 0 ? { words: line.slice(0, w), len } : null;
 }
+/** A line of words that ends in a run of three backticks and sentence marks ("starts with ```."): the run opens no span, as when it was taken for a fence that never closed. */
+function sentenceRun(line: string): boolean {
+  const last = line.lastIndexOf("`");
+  if (last < 0) return false;
+  let r = last;
+  while (r > 0 && line[r - 1] === "`") r--;
+  return last + 1 - r >= 3 && /^[.,;:!?)\]]+\s*$/.test(line.slice(last + 1)) && /\S/.test(line.slice(0, r));
+}
 /** What a list marker, a task box or a bullet leaves of the words before a fence. */
 const LEAD_MARK = /^(?:(?:[•◦▪‣·]|[A-Za-z][.)]|[-*+]|\d{1,3}[.)])(?:\s+|$))*(?:\[[ xX]\](?:\s+|$))?/;
 const QUOTE_PREFIX = /^(?:\s{0,3}>\s?)+/;
-/** The same under a list item, where a quote may be indented as far as the item's text: four spaces are not code there. A `>` right before a digit (">90%") is text. */
-const QUOTE_IN_LIST = /^(?:\s*>(?!\d)\s?)+/;
+/** After a list marker a `>` is a quote only before a space, another `>`, the end of the line, or a letter or markup sign that starts words: ">90%", ">= 80%", ">$100" and ">~5ms" are text. */
+const QUOTE_SIGN = ">(?=$|[\\s>]|[\\p{L}*_`\\[(\"'#!|]|[-+](?:[\\s-]|$)|~~~|\\d{1,3}[.)]\\s)";
+/** The same under a list item, where a quote may be indented as far as the item's text: four spaces are not code there. */
+const QUOTE_IN_LIST = new RegExp(`^(?:\\s*${QUOTE_SIGN}\\s?)+`, "u");
 /** A quote on a list item's own line ("- > ```sh"): the marker stays, and the line is still an item. */
-const QUOTE_AFTER_MARK = /^(\s*(?:[-*+]|\d{1,3}[.)])\s+)((?:>(?!\d)\s?)+)/;
+const QUOTE_AFTER_MARK = new RegExp(`^(\\s*(?:[-*+]|\\d{1,3}[.)])\\s+)((?:${QUOTE_SIGN}\\s?)+)`, "u");
 const LIST_START = /^\s*(?:[-*+]|\d{1,3}[.)])\s/;
 /** Four spaces or a tab: an indented code block, when nothing above it continues a paragraph or a list item. */
 const INDENTED = /^(?: {4}|\t)/;
@@ -265,7 +275,21 @@ function looksProse(line: string): boolean {
  * opener, and the searches together look at a bounded number of lines: past
  * that a fence is taken as having no closer.
  */
-function findCloser(search: CloserSearch, lines: readonly string[], depth: readonly number[], from: number, ch: string, len: number, column: number, at: number): number {
+function findCloser(search: CloserSearch, lines: readonly string[], depth: readonly number[], from: number, ch: string, len: number, column: number, at: number, item = -1): number {
+  if (item >= 0) {
+    // An opener on a list item's line: its closer is in the item, which ends at the next marker at its indent or less, or at an unindented line after a blank.
+    let blank = false;
+    for (let j = from; j < lines.length; j++) {
+      if (--search.budget < 0) return -1;
+      const line = lines[j]!.replace(/\t/g, "    ");
+      const was = blank;
+      blank = !line.trim();
+      if (depth[j] !== at || blank) continue;
+      if (leading(line) <= column + 3 && closesFence(line.trimStart(), ch, len)) return j;
+      if (leading(line) <= item && (was || LIST_START.test(line))) return -1;
+    }
+    return -1;
+  }
   const key = `${ch}${len}:${column}:${at}`;
   const missingFrom = search.missing.get(key);
   if (missingFrom !== undefined && from >= missingFrom) return -1;
@@ -369,7 +393,7 @@ export function speakableText(content: string | null | undefined): string {
   if (text.includes(CLOSER_MARK)) {
     breakAt[n] = n;
     for (let j = n - 1; j >= 0; j--) {
-      const start = FENCE_START.test(lines[j]!) || fenceAfterWords(lines[j]!) !== null;
+      const start = FENCE_START.test(lines[j]!) || fenceAfterWords(lines[j]!) !== null || sentenceRun(lines[j]!);
       breakAt[j] = start || !lines[j]!.trim() ? j : breakAt[j + 1]!;
     }
     for (let j = 0; j < n; j++) {
@@ -542,7 +566,7 @@ export function speakableText(content: string | null | undefined): string {
       const listed = open[1]!.trim() !== "";
       const ch = open[3]![0]!;
       const column = open[1]!.replace(/\t/g, "    ").length;
-      const closer = findCloser(search, lines, depth, i + 1, ch, open[3]!.length, column, depth[i]!);
+      const closer = findCloser(search, lines, depth, i + 1, ch, open[3]!.length, column, depth[i]!, listed ? leading(open[1]!.replace(/\t/g, "    ")) : -1);
       fence = { ch, len: open[3]!.length, depth: depth[i]!, listIndent: listed ? column : 0, column, closer };
       above = "other";
       continue;
@@ -552,7 +576,7 @@ export function speakableText(content: string | null | undefined): string {
     // Under a list item the closer may stand as far in as the item's text ("10. Run: ```sh" and "    ```" under it).
     const afterItem = after ? LIST_START.exec(line) : null;
     const column = after ? Math.max(leading(line.replace(/\t/g, "    ")), afterItem ? afterItem[0].replace(/\t/g, "    ").length : 0) : 0;
-    const closer = after && !after.words.includes("```") ? findCloser(search, lines, depth, i + 1, "`", after.len, column, depth[i]!) : -1;
+    const closer = after && !after.words.includes("```") ? findCloser(search, lines, depth, i + 1, "`", after.len, column, depth[i]!, afterItem ? leading(line.replace(/\t/g, "    ")) : -1) : -1;
     const before = after ? (box || skipping ? "" : wordsBeforeFence(after.words)) : "";
     // With no closer ahead it is a fence that was never closed only when it reads like one: the words end in a colon, or nothing but a list mark or a task box stands before it. Else it is text with backticks in it.
     if (after && !after.words.includes("```") && (closer >= 0 || /:$/.test(after.words) || !wordsBeforeFence(after.words))) {
@@ -600,7 +624,7 @@ export function speakableText(content: string | null | undefined): string {
       const body = item[3]!.replace(TASK_MARK, "");
       const text = item[2] ? `${item[2]}. ${body}` : body;
       // An item with a span still open at its end goes on in the lines under it: it is read with them, or the span would pair the other way round.
-      if (((body.match(/`+/g)?.length ?? 0) - (fenceAfterWords(body) ? 1 : 0)) % 2 === 1) {
+      if (((body.match(/`+/g)?.length ?? 0) - (fenceAfterWords(body) || sentenceRun(body) ? 1 : 0)) % 2 === 1) {
         flush();
         para.push(text);
         paraChars += line.length;
@@ -609,7 +633,7 @@ export function speakableText(content: string | null | undefined): string {
       above = "item";
       continue;
     }
-    if (!leading(line)) listColumn = -1;
+    if (!Math.max(leading(line), indentOf[i]!)) listColumn = -1;
     para.push(line.trim());
     paraChars += line.length;
     paraTicks += line.match(/`+/g)?.length ?? 0;
