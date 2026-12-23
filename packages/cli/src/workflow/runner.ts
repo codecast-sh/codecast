@@ -1098,7 +1098,13 @@ async function waitOnStation(
     }
     const settled = state === "done" || state === "needs_input" || (!!subject && state === "dormant") || row.is_killed || (wasLive && !row.is_live)
       || restPin?.status === "done";
-    if (!settled) continue;
+    if (!settled) {
+      // A queued wake can make the inbox show dormant even without a dormant pin.
+      // The station still waits here, but an approval must stop its clock too.
+      if (state === "dormant" && !row.awaiting_input && !row.blocked_on
+        && (!restPin?.status || restPin.status === "working")) await holdForDecision();
+      continue;
+    }
     const pinned = restPin ?? await cliCall(options, "/cli/sessions/state/get", { session: conversationId });
     // A presenter brought back still shows the pin it left last visit until it pins again.
     if (answeredAfter !== undefined && !row.is_killed && !(typeof pinned?.at === "number" && (answeredAfter === null || pinned.at > answeredAfter))) {

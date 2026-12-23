@@ -963,11 +963,11 @@ describe("workflow/runner (stations nest under the run, gates complete)", () => 
     expect(calls.filter(c => c.route === "/cli/inbox")).toHaveLength(1);
   }, 60000);
 
-  for (const status of ["dormant", null]) {
-    test(`a blocking card outlives the station limit with ${status ?? "no"} pin`, async () => {
+  for (const [work_state, status] of [["done", "dormant"], ["done", null], ["dormant", null], ["dormant", "dormant"]] as const) {
+    test(`a blocking card outlives the station limit on a ${work_state} row with ${status ?? "no"} pin`, async () => {
       const flow = graph();
       flow.nodes.get("ground")!.timeout = 3;
-      const row = { id: "conv_hand", work_state: "done", is_live: false, agent_status: "hibernated" };
+      const row = { id: "conv_hand", work_state, is_live: false, agent_status: "hibernated" };
       inboxReads = [row, row];
       pinnedReads = Array(2).fill({ state: null, status });
       decisionReads = Array(2).fill([{ status: "pending", blocking: true }]);
