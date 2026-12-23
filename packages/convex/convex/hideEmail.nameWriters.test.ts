@@ -58,6 +58,7 @@ describe("the rule", () => {
       ["张伟@example.dev", "张伟", false],
       ["გია@example.dev", "გია", false],
       ["გია@example.dev", "გია-გია", false],
+      ["o'brien@example.dev", "O'brien", true],
       ["mia-cole@example.dev", "mia-cole", true],
       ["mia-cole@example.dev", "Mia-cole", true],
       ["mia.cole@example.dev", "Mia.Cole", true],
