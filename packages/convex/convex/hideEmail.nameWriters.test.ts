@@ -38,6 +38,28 @@ describe("the rule", () => {
     for (const n of ["O Brien", "Mía Perez", "Mia  Perez"]) expect(spellsAddress(o, n)).toBe(false);
   });
 
+  test("a capitalised word of letters is a name, also when it is the part before the @, and the derived forms are not", () => {
+    const p = { email: "mia@example.dev" };
+    for (const n of ["Mia", "MIA", "Mia 🌸", " Mia! ", "Mía"]) expect(spellsAddress(p, n)).toBe(false);
+    for (const n of ["mia", "mía", "pool-mia", "pool-Mia", "mia_", "Mia-1", "mia@x"]) expect(spellsAddress(p, n)).toBe(true);
+    expect(spellsAddress({ email: "m@example.dev" }, "M")).toBe(false);
+    expect(spellsAddress({ email: "m@example.dev" }, "m")).toBe(true);
+    const cole = { email: "mia.cole@example.dev" };
+    for (const n of ["MIA.COLE", "mia.cole", "Mia.Cole", "mia1.cole"]) expect(spellsAddress(cole, n)).toBe(n !== "mia1.cole");
+    expect(spellsAddress({ email: "mia1@example.dev" }, "Mia1")).toBe(true);
+  });
+
+  test("an address with a letter that is not ASCII refuses no shorter word, and a machine's profile name is still read", async () => {
+    const p = { email: "josé@example.dev", alternate_emails: ["张.li@example.dev"] };
+    for (const n of ["Jos", "jos", "Li", "li", "张"]) expect(spellsAddress(p, n)).toBe(false);
+    for (const n of ["José", "jose", "josé", "张.li", "张.Li"]) expect(spellsAddress(p, n)).toBe(n === "jose" || n === "josé" || n.startsWith("张"));
+    const namer: any = { address: async () => null, name: async () => "Mia" };
+    // The machine's profile name, made of the ASCII letters of the part before the @, is still the person's own.
+    expect(await loginFor(namer, "pool-jos", p)).toBe("Mia");
+    expect(await loginFor(namer, "jos", p)).toBe("Mia");
+    expect(await loginFor(namer, "Mia", { email: "mia@example.dev" })).toBe("Mia");
+  });
+
   test("a shared login is read with the same comparison", async () => {
     const namer: any = { address: async () => null, name: async () => "Mia" };
     const sharer = { email: ME, alternate_emails: [ALT] };
