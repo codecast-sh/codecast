@@ -417,7 +417,7 @@ test('the first clip arriving while the app is in the background is not played',
   expect(player.readAloudState().phase).toBe('idle');
 });
 
-test('a clip that plays goes on when the app goes to the background (the phone is locked), and so does the next part that arrives there', async () => {
+test('a clip that plays is left alone in the background (the phone is locked), and the next part that arrives there waits for the app', async () => {
   const service = slowService();
   player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
   await flush();
@@ -426,12 +426,41 @@ test('a clip that plays goes on when the app goes to the background (the phone i
   expect(started()).toBe(1);
   setApp('background');
   expect(player.readAloudState()).toMatchObject({ phase: 'playing', voice: 'vendor' });
+  setApp('active');
   finishListener!({ didJustFinish: true });
   await flush();
+  // Left in the gap between two parts: the second must not start over the Home screen.
+  setApp('background');
   service.answer(1, 2);
   await flush();
+  expect(started()).toBe(1);
+  expect(player.readAloudState().phase).not.toBe('idle');
+  setApp('inactive');
+  await flush();
+  expect(started()).toBe(1);
+  setApp('active');
+  await flush();
   expect(started()).toBe(2);
-  expect(player.readAloudState().phase).toBe('playing');
+  finishListener!({ didJustFinish: true });
+  await flush();
+  expect(player.readAloudState().phase).toBe('idle');
+});
+
+test('a part that waits in the background is gone once the read is stopped', async () => {
+  const service = slowService();
+  player.startReadAloud({ conversationId: 'c', messageId: 'm', text: 'Hi.' });
+  await flush();
+  service.answer(0, 2);
+  await flush();
+  finishListener!({ didJustFinish: true });
+  await flush();
+  setApp('background');
+  service.answer(1, 2);
+  await flush();
+  player.stopReadAloud();
+  setApp('active');
+  await flush();
+  expect(started()).toBe(1);
 });
 
 test('a read pressed again after the app came back starts as usual', async () => {

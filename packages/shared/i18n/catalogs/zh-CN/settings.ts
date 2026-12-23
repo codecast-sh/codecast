@@ -44,6 +44,7 @@ export const settingsZhCN: Record<string, string> = {
   "No voice available here": "此设备没有可用的语音",
   "Read aloud stopped": "朗读已中断",
   "Read aloud failed": "朗读失败",
+  "Read aloud took too long": "朗读加载时间过长",
   "This reply changed before it was read.": "这条回复在朗读前已更改。",
   "Accounts": "登录账号",
   "Sign-in identities linked to this account": "已关联到此账号的登录方式",
