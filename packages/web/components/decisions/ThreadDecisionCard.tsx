@@ -6,7 +6,6 @@ import { type DecisionStepper } from "../../hooks/useDecisionQueue";
 import { type QueueItem } from "../../lib/decisionQueue";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { SessionDecisionCard, type Size } from "../SessionDecisionCard";
-import { DecisionHomeSessionContext } from "../../lib/decisionHomeSession";
 
 /**
  * A thread's card: the ask picked from it while that ask is still open, else
@@ -47,9 +46,7 @@ export function ThreadDecisionCard({ conversationId, asks, fallback, stepper, ta
   const shown = steppable.find((a) => a.key === picked?.key) ?? steppable.find((a) => a.key === fallback?.key) ?? asks[0] ?? fallback ?? null;
   if (!shown) return null;
   return (
-    <DecisionHomeSessionContext.Provider value={conversationId}>
     <SessionDecisionCard key={shown.key} item={shown} stepper={stepper} asks={steppable.some((a) => a.key === shown.key) ? steppable : undefined} onPick={pick}
       startSize={picked?.key === shown.key ? picked.size : undefined} allRows={allRows} onAllRows={showAllRows} targetNonce={targetNonce} scrollToMessage={scrollToMessage} />
-    </DecisionHomeSessionContext.Provider>
   );
 }

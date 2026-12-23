@@ -37,6 +37,7 @@ import { extractSessionImages, mergeSessionImages, type SessionImageEntry } from
 import { isRemoteImageSrc } from "../lib/trustedImageOrigins";
 import { getShareTokenScope, shareTokenArg } from "../lib/shareTokenScope";
 import { ReferenceScopeContext } from "../lib/entityDisplay";
+import { DecisionHomeSessionContext } from "../lib/decisionHomeSession";
 import { useRecordConversationOpen } from "../lib/accessLogOpen";
 import { BrowserPaneOfferChip } from "./browser/BrowserPaneOfferChip";
 import { SessionCanvasToggle } from "./conversation/SessionCanvasToggle";
@@ -4514,6 +4515,7 @@ const ConversationViewInner = (
     <RevealAncestryCtx.Provider value={revealAncestry}>
     <ChatWakeContext.Provider value={chatWakeMap}>
     <DecisionReviewsContext.Provider value={decisionReviews}>
+    <DecisionHomeSessionContext.Provider value={conversation?._id ?? null}>
     <HostedAskingContext.Provider value={hostedAsking === true}>
     <HostedCardShownContext.Provider value={hostedOwnCard}>
     <ImageGalleryProvider conversationId={conversation?._id} onJumpToMessage={scrollToMessageById} quotable={showMessageInput && effectiveIsOwner}>
@@ -5924,6 +5926,7 @@ const ConversationViewInner = (
     </ImageGalleryProvider>
     </HostedCardShownContext.Provider>
     </HostedAskingContext.Provider>
+    </DecisionHomeSessionContext.Provider>
     </DecisionReviewsContext.Provider>
     </ChatWakeContext.Provider>
     </RevealAncestryCtx.Provider>
