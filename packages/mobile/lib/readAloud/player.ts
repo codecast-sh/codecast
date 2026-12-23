@@ -104,20 +104,20 @@ function startClip(bytes: ArrayBuffer): ReadAloudPlayback {
 const slot: { player: ReadAloud | null; convex: ConvexAction | null; conversationId: string | null; binds: number; played: boolean; watching: boolean } = { player: null, convex: null, conversationId: null, binds: 0, played: false, watching: false };
 
 /**
- * A clip, once the app is in front. The first clip of a read never starts while it is not: `inactive` is the control
- * centre, a call banner or the app switcher (the clip waits and starts when the app is active again), and `background`
- * stops the read (see watchAppState). A clip that already plays is the OS's: locking the phone pauses it and unlocking
- * resumes it (expo-audio pauses its players as the app enters the background unless the mode says otherwise, and this
- * one does not), and a later part that arrives in the background plays as it did.
+ * A clip, once the app is in front: no clip ever starts while it is not, because nothing in front could stop it. In the
+ * control centre, a call banner or the app switcher (`inactive`), and for a later part of a read also in the background,
+ * the clip waits and starts when the app is active again. A read that has not sounded yet ends in the background (see
+ * watchAppState). A clip that already plays is the OS's: expo-audio pauses its players as the app goes to the background
+ * (the phone locked too) and resumes them on return, unless the mode says otherwise, and this one does not.
  */
 function playClip(bytes: ArrayBuffer): ReadAloudPlayback {
   const app = AppState.currentState;
-  if (slot.played || (app !== 'inactive' && app !== 'background')) {
+  if (app !== 'inactive' && app !== 'background') {
     const clip = startClip(bytes);
     slot.played = true;
     return clip;
   }
-  if (app === 'background') {
+  if (app === 'background' && !slot.played) {
     stopReadAloud();
     return { done: Promise.resolve(), stop: () => {} };
   }

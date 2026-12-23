@@ -60,6 +60,19 @@ test('a screen that took the binding over is not unbound by the one it replaced'
   second();
 });
 
+test('going back from a second conversation leaves the first one bound, though both hand over the same function', async () => {
+  const stops: string[] = [];
+  const stop = () => void stops.push('stop');
+  const under = cover.bindReadAloudCover(stop);
+  const top = cover.bindReadAloudCover(stop);
+  top();
+  let r!: import('react-test-renderer').ReactTestRenderer;
+  await TestRenderer.act(async () => { r = TestRenderer.create(<Cover on />); });
+  expect(stops).toEqual(['stop']);
+  r.unmount();
+  under();
+});
+
 // The covers are the drawer, the full-screen views, the message navigator and
 // the image viewer. The short sheets stay out: the reply's own menu holds
 // "Stop reading", so closing the voice under it would be absurd.
