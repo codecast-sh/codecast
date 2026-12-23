@@ -36,6 +36,7 @@ import { playableFiles, videoAt } from '@codecast/web/lib/calls/callVideo';
 import { api as _api } from '@codecast/convex/convex/_generated/api';
 import {
   assignmentForVoice,
+  callPathRef,
   callSpeakerRoster,
   hasVoiceSpeakers,
   isRecRoomKey,
@@ -108,7 +109,7 @@ export default function RecordingDetailScreen() {
   const Theme = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ id: string; t?: string; turns?: string }>();
+  const params = useLocalSearchParams<{ id: string; t?: string; turns?: string; part?: string }>();
   const ref = params.id;
   // A short id (`cl-42`, what a pill carries) is resolved to the call's full
   // id, which the store keeps its detail under.
@@ -458,7 +459,14 @@ export default function RecordingDetailScreen() {
               ) : null}
 
               {call.summary && segments.length ? (
-                <CallNotesBlock notes={call.notes ?? null} status={call.notes_status} segments={segments} onJump={jumpTo} />
+                <CallNotesBlock
+                  notes={call.notes ?? null}
+                  status={call.notes_status}
+                  segments={segments}
+                  onJump={jumpTo}
+                  callRef={callPathRef(call)}
+                  focusTopic={anchor?.kind === 'topic' ? anchor.index : null}
+                />
               ) : null}
 
               {segments.length ? (

@@ -38,4 +38,26 @@ describe("call anchors in the thread", () => {
     expect(opened).toContain('data-call-anchor="action-1"');
     expect(opened).toContain("Copy a link to this action item");
   });
+
+  test("full notes stay folded until a topic link lands on them, then expose copy and link controls", () => {
+    const notes = {
+      brief: "Split work.",
+      overview: "Ann and Bob divided the work.",
+      topics: [
+        { title: "Infra pain", gist: "Deploys are stuck.", points: ["Limits hit"], from: 3, to: 4 },
+        { title: "Prompting agents", gist: "Push harder.", points: ["Stay persistent"], from: 5, to: 5 },
+      ],
+      decisions: [],
+      open_questions: [],
+      disagreements: [],
+      facts: [],
+    };
+    const props = { summary: "We split it.", items: [], live: false, callId: "cl-42", notes, segments: segs };
+    expect(renderToStaticMarkup(<RecapCard {...props} focus="summary" />)).not.toContain('data-call-anchor="topic-1"');
+    const opened = renderToStaticMarkup(<RecapCard {...props} focus="topic-1" />);
+    expect(opened).toContain('data-call-anchor="topic-0"');
+    expect(opened).toContain('data-call-anchor="topic-1"');
+    expect(opened).toContain("Copy this section");
+    expect(opened).toContain("Copy a link to this section");
+  });
 });

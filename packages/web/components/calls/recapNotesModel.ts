@@ -2,6 +2,8 @@
 // the call each line number falls. Plain .ts so the component module exports
 // only components.
 
+import { formatCallTime } from "@codecast/shared/entities";
+import type { CallNotes } from "@codecast/shared/contracts/callNotes";
 import type { TranscriptSegment } from "./transcriptTurnModel";
 
 export type TalkShare = { id: string; name: string; words: number; share: number };
@@ -48,4 +50,27 @@ export function seqClock(segments: ReadonlyArray<Pick<TranscriptSegment, "seq" |
       return s ? Math.max(s.t1 ?? s.t0, s.t0) : 0;
     },
   };
+}
+
+export type SeqClock = ReturnType<typeof seqClock>;
+
+/** Format a line span on the call's clock (`1:00–3:43`, or `1:00` for one line). */
+export function formatSpanClock(clock: SeqClock, from?: number, to?: number): string | null {
+  if (from === undefined) return null;
+  const end = to ?? from;
+  return end !== from ? `${formatCallTime(clock.start(from))}–${formatCallTime(clock.end(end))}` : formatCallTime(clock.start(from));
+}
+
+/** Format one topic section of the call's full notes for copying to the clipboard. */
+export function formatTopicText(
+  topic: Pick<CallNotes["topics"][number], "title" | "gist" | "points">,
+  timeRange?: string | null,
+): string {
+  const head = timeRange ? `### ${topic.title} (${timeRange})` : `### ${topic.title}`;
+  const blocks: string[] = [head];
+  const gist = topic.gist.trim();
+  if (gist) blocks.push(gist);
+  const points = topic.points.map((p) => p.trim()).filter(Boolean);
+  if (points.length > 0) blocks.push(points.map((p) => `- ${p}`).join("\n"));
+  return blocks.join("\n\n");
 }

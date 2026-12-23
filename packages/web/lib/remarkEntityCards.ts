@@ -1,3 +1,4 @@
+import { callPartDeepHref } from "@codecast/shared/contracts";
 import { parseCallRef, parseReplayRef, replayRefStart } from "@codecast/shared/entities";
 import { parseEntityUrl, CONTEXTUAL_PR_REF_PREFIX, entityTypeFromId, type EntityType } from "./entityLinks";
 
@@ -75,6 +76,9 @@ function normalizeEntityLinks(node: any) {
     if (child.type === "link") {
       const ref = parseEntityUrl(child.url);
       if (!ref) continue;
+      // A call URL pointing to a recap part (?part=summary|action-N|topic-N)
+      // keeps its URL so EntityAwareLink renders the call pill with `to` intact.
+      if (ref.type === "call" && callPartDeepHref(child.url, ref.id)) continue;
       const payload = ref.type === "doc" ? `doc:${ref.id}` : ref.id;
       child.url = `entity://${payload}`;
       child.children = [{ type: "text", value: payload }];

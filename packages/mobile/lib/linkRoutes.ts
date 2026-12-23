@@ -6,6 +6,7 @@
  * `lib/links.ts` is the half that actually opens things.
  */
 
+import { callPartDeepHref } from '@codecast/shared/contracts';
 import { entityRoute, flowSlugOf, isOrgObjectKind, orgObjectOfRef, parseProposalChangeRef, parseEntityUrl, parseMessageRefUrl, parseRepoObjectId, parseSharedEntityUrl, parseSharePath, sharePath, isAppHost, type EntityType } from '@codecast/shared/entities';
 import { laneRedirectTarget, pageAliasTarget } from '@codecast/web/lib/laneRedirect';
 import { settingsPathFor } from '@codecast/web/lib/settingsSections';
@@ -185,6 +186,10 @@ export function mobileRouteForUrl(url: string): string | null {
     // A link to one message of a session (`#msg-<id>`) opens the session there.
     const msg = ref.type === 'session' ? parseMessageRefUrl(url) : null;
     const route = mobileEntityRoute(ref.type, ref.id);
+    if (route && ref.type === 'call') {
+      const partHref = callPartDeepHref(url, ref.id);
+      if (partHref?.includes('?')) return `${route}${partHref.slice(partHref.indexOf('?'))}`;
+    }
     return route && msg?.kind === 'message' ? `${route}?message=${msg.id}` : route;
   }
   // A page link carrying its share token (`/conversation/<id>?share=<token>`,

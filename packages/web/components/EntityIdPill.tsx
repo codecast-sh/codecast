@@ -4,6 +4,7 @@ import { UnlistedBranch } from "./changes/UnlistedBranch";
 import { ChangeChip } from "./changes/ChangeChip";
 import { changeRowOf } from "../lib/changes/rows";
 import { useChangeReach, type RepoChange } from "../hooks/useRepoChanges";
+import { callPartDeepHref } from "@codecast/shared/contracts";
 import { repoObjectDeepHref } from "../lib/repoView";
 import { ShortId } from "./ShortId";
 import Link from "next/link";
@@ -840,7 +841,8 @@ export function EntityAwareLink({ href, children, ...allProps }: any) {
     // text, or the `owner/repo#N` reference, and the page it opens offers the
     // GitHub link when the row is missing.
     const repoObject = entityRef.type === "pr" || entityRef.type === "commit";
-    const to = repoObject ? repoObjectDeepHref(href) ?? undefined : entityRef.to;
+    const callPart = entityRef.type === "call" ? callPartDeepHref(href, entityRef.id) : null;
+    const to = repoObject ? repoObjectDeepHref(href) ?? undefined : callPart ?? entityRef.to;
     return (
       <EntityIdPill
         type={entityRef.type}
