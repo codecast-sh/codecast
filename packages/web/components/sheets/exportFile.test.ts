@@ -3,6 +3,8 @@ import { foldOps, toElement, type ArtifactElement, type ArtifactOp } from "@code
 import { colKey, LiveSheet } from "./sheetCore";
 import { sheetCsv, sheetXlsx } from "./exportFile";
 import { readXlsx } from "./importFile";
+import { sheetPdf } from "./pdfExport";
+import { workbookOf } from "../sheetPreview/__tests__/xlsxFixture";
 
 function sheet() {
   const ops: ArtifactOp[] = [
@@ -45,6 +47,26 @@ describe("export", () => {
     expect(text).toContain('<fgColor rgb="FFF4CCCC"/>');
     expect(text).toContain('<color rgb="FF268BD2"/>');
     expect(text).toContain('<numFmt numFmtId="164" formatCode="&quot;€&quot;#,##0.00"/>');
+  });
+
+  test("a date that arrived as Excel's built-in short date goes out as that id, never as a locale's text", async () => {
+    // A file names format 14 by number, and Excel prints it in the reader's region: the sheet types it as its own date.
+    const styles = `<styleSheet><cellXfs count="1"><xf numFmtId="14"/></cellXfs></styleSheet>`;
+    const [table] = await readXlsx(workbookOf([{ name: "S", xml: `<sheetData><row r="1"><c r="A1" s="0"><v>45297</v></c></row></sheetData>` }], { styles }));
+    const ops: ArtifactOp[] = [
+      { k: "tab:S", put: { kind: "tab", name: "S", order: 0 } },
+      { k: "c:S!A1", put: { kind: "cell", input: table.grid[0][0] } },
+    ];
+    const live = new LiveSheet();
+    live.update([...foldOps(new Map(), ops)].map(([k, st]) => toElement(k, st)) as ArtifactElement[]);
+    expect(sheetCsv(live.model, live.wb, "S")).toBe("2024-01-06\r\n");
+    expect(new TextDecoder("latin1").decode(sheetPdf(live.model, live.wb, "S"))).toContain("(2024-01-06) Tj");
+    const book = new TextDecoder().decode(sheetXlsx(live.model, live.wb));
+    expect(book).toContain('<xf numFmtId="14"');
+    expect(book).not.toContain("<numFmt ");
+    expect(book).not.toContain("1/6/2024");
+    const [back] = await readXlsx(sheetXlsx(live.model, live.wb));
+    expect(back.grid[0][0]).toBe("2024-01-06");
   });
 
   test("a cell longer than Excel's own limit comes back whole", async () => {

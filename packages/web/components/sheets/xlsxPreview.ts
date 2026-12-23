@@ -5,7 +5,7 @@
 // can name (a column range, a frozen pane, a sheet count) is clamped before it
 // is used, the workbook as a whole has a budget of cells and characters, and
 // only links to http(s) and mailto addresses are kept.
-import { formatValue, formatWithCode, parseRectA1, type CellStyle, type ImpliedFormat } from "@codecast/shared/artifacts/sheets";
+import { formatSystemShortDate, formatValue, formatWithCode, parseRectA1, readerLocale, type CellStyle, type ImpliedFormat } from "@codecast/shared/artifacts/sheets";
 import { attr, cellsOf, LIMIT, openWorkbook, readFrozen, readWidths, textOf, unescape, unescapeUpTo, type CellKind, type Styles, type ZipLimits } from "./importFile";
 
 /** What a preview keeps. Past a cap the rest is counted, not kept. */
@@ -64,7 +64,7 @@ const IMPLIED_BY_KIND: Record<CellKind, ImpliedFormat> = {
 };
 
 /** One cell's display text from what the file stored: its cached value, formatted by its cell style. */
-export function previewText(type: string | undefined, v: string | undefined, body: string, shared: string[], kinds: Styles, style: number, date1904: boolean): string {
+export function previewText(type: string | undefined, v: string | undefined, body: string, shared: string[], kinds: Styles, style: number, date1904: boolean, locale: string): string {
   if (type === "s") return shared[Number(v)] ?? "";
   if (type === "inlineStr") return textOf(body);
   if (type === "b") return v === "1" ? "TRUE" : "FALSE";
@@ -81,6 +81,7 @@ export function previewText(type: string | undefined, v: string | undefined, bod
     else if (n >= 1 && n < 60) serial = n + 1;
   }
   // A date reads as the file shows it, whose column was sized for that. One Excel has no day for falls through to the plain form.
+  if (kinds.systemDates?.has(style) && serial >= 0 && serial < DAYS_END) return formatSystemShortDate(serial, locale);
   const dateCode = kinds.dateCodes?.get(style);
   if (dateCode && serial >= 0 && serial < DAYS_END) return formatWithCode(serial, dateCode);
   const sym = kinds.symbols?.get(style);
@@ -188,7 +189,7 @@ export function lookTable(known: Map<number, CellStyle> | undefined) {
 
 type Budget = { cells: number; chars: number; slots: number; links: number };
 
-function readSheet(name: string, xml: string, relsXml: string | undefined, wb: { shared: string[]; kinds: Styles; date1904: boolean }, limits: PreviewLimits, used: Budget): PreviewTable {
+function readSheet(name: string, xml: string, relsXml: string | undefined, wb: { shared: string[]; kinds: Styles; date1904: boolean }, limits: PreviewLimits, used: Budget, locale: string): PreviewTable {
   const grid: string[][] = [];
   const lookRows: Array<Uint16Array | null> = [];
   const table = lookTable(wb.kinds.looks);
@@ -210,7 +211,7 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
       }
       continue;
     }
-    const text = previewText(type, v, body, wb.shared, wb.kinds, style, wb.date1904).slice(0, limits.cellChars);
+    const text = previewText(type, v, body, wb.shared, wb.kinds, style, wb.date1904, locale).slice(0, limits.cellChars);
     if (text !== "") {
       rows = Math.max(rows, row);
       cols = Math.max(cols, col);
@@ -256,9 +257,10 @@ function readSheet(name: string, xml: string, relsXml: string | undefined, wb: {
  * Reads a workbook for preview. A part several sheets point at is read once;
  * sheets past the sheet cap, or after the budget is spent, are counted in
  * `omittedSheets`, not read. Hidden sheets are left out, as Excel leaves them
- * out of the tabs.
+ * out of the tabs. `locale` is the reader's, for what a file leaves to their system (the built-in short date);
+ * it is read from the browser when none is given.
  */
-export async function readXlsxPreview(bytes: Uint8Array, limits: PreviewLimits): Promise<PreviewWorkbook> {
+export async function readXlsxPreview(bytes: Uint8Array, limits: PreviewLimits, locale: string = readerLocale()): Promise<PreviewWorkbook> {
   const wb = await openWorkbook(bytes, limits.zip, (name) => /^xl\/(workbook\.xml|styles\.xml|sharedStrings\.xml|_rels\/workbook\.xml\.rels|worksheets\/.+)$/.test(name));
   const used: Budget = { cells: 0, chars: 0, slots: 0, links: 0 };
   const read = new Map<string, PreviewTable>();
@@ -279,7 +281,7 @@ export async function readXlsxPreview(bytes: Uint8Array, limits: PreviewLimits):
     }
     const xml = wb.text(sheet.part);
     if (!xml) continue;
-    const table = readSheet(name, xml, wb.text(sheet.part.replace(/([^/]+)$/, "_rels/$1.rels")), wb, limits, used);
+    const table = readSheet(name, xml, wb.text(sheet.part.replace(/([^/]+)$/, "_rels/$1.rels")), wb, limits, used, locale);
     read.set(sheet.part, table);
     tables.push(table);
   }
