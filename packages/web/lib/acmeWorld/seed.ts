@@ -47,7 +47,7 @@ export function seedAcmeWorld({ now = Date.now(), ui = {}, extra = {} }: { now?:
   const s = useInboxStore.getState();
   const user = CURRENT_USER(now);
   write("currentUser", () => s.syncTable("currentUser", user));
-  write("teams", () => s.syncTable("teams", TEAMS));
+  write("teams", () => s.syncTable("teams", [] /* TMP-SHOTS TEAMS */));
   write("teamMembers", () => s.syncTable("teamMembers", stampRoster(TEAM_MEMBERS(now), TEAM_ID)));
   write("clientState", () =>
     s.syncTable("clientState", {
