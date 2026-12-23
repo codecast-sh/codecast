@@ -134,13 +134,16 @@ export function fetchOnce(repoRoot: string): () => Promise<string | null> {
   return () => (run ??= fetchRemotes(repoRoot));
 }
 
-/** HEAD of every worktree git lists outside `roots`: commits checked out there are held there. */
+/**
+ * HEAD of every worktree git lists outside `roots`: commits checked out there are held there. One on a branch with no
+ * commit lists an all-zero HEAD, which names nothing; passed on, it failed the check of every other tree.
+ */
 function otherHeads(list: string, roots: readonly string[]): string[] {
   const heads: string[] = [];
   let at = "";
   for (const line of list.split("\n")) {
     if (line.startsWith("worktree ")) at = line.slice("worktree ".length);
-    else if (line.startsWith("HEAD ") && !roots.some((r) => at === r || at.startsWith(`${r}/`))) heads.push(line.slice("HEAD ".length));
+    else if (line.startsWith("HEAD ") && !/^HEAD 0+$/.test(line) && !roots.some((r) => at === r || at.startsWith(`${r}/`))) heads.push(line.slice("HEAD ".length));
   }
   return heads;
 }
