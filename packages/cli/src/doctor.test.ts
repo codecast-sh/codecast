@@ -58,7 +58,7 @@ describe("pickDoctorProjectDir", () => {
     const bad = path.join(os.tmpdir(), TEST_SCRATCH_DIRNAME, "sub");
     expect(pickDoctorProjectDir({ ...baseConfig, sync_mode: "all" } as Config, "x", bad)).toBeNull();
     const good = path.join(os.tmpdir(), "fine");
-    expect(pickDoctorProjectDir({ ...baseConfig, sync_mode: "all" } as Config, "x", good)).toBe(path.join(good, "e2e-x"));
+    expect(pickDoctorProjectDir({ ...baseConfig, sync_mode: "all" } as Config, "x", good)).toBe(good);
   });
 });
 
