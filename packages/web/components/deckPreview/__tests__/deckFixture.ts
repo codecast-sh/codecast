@@ -45,8 +45,10 @@ export type DeckParts = {
   parts?: Record<string, string | Uint8Array | FixturePart>;
   /** What to put into the presentation part after the size (default text style). */
   presentationExtra?: string;
-  /** Slide `i` uses its own layout rather than the shared one (by path). */
+  /** The XML of a layout of its own that slide `i` uses, rather than the shared one. */
   layoutOf?: Record<number, string>;
+  /** The XML of a master of its own, which the layout of its own that slide `i` uses is under. */
+  masterOf?: Record<number, string>;
 };
 
 export const slideOf = (shapes: string, attrs = "", bg = "") =>
@@ -70,7 +72,17 @@ export function deckOf(d: DeckParts): Uint8Array {
   for (let i = 0; i < n; i++) {
     const notes = d.notes?.[i];
     parts[`ppt/slides/slide${i + 1}.xml`] = slideOf(d.slides[i], d.slideAttrs?.[i] ?? "", d.bgs?.[i] ?? "");
-    parts[`ppt/slides/_rels/slide${i + 1}.xml.rels`] = `<Relationships><Relationship Id="rIdL" Type="${REL}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>${notes !== undefined ? `<Relationship Id="rIdN" Type="${REL}/notesSlide" Target="../notesSlides/notesSlide${i + 1}.xml"/>` : ""}${d.slideRels?.[i] ?? ""}</Relationships>`;
+    const own = d.layoutOf?.[i];
+    if (own !== undefined) {
+      parts[`ppt/slideLayouts/slideLayout${i + 2}.xml`] = own;
+      const master = d.masterOf?.[i];
+      if (master !== undefined) {
+        parts[`ppt/slideMasters/slideMaster${i + 2}.xml`] = master;
+        parts[`ppt/slideMasters/_rels/slideMaster${i + 2}.xml.rels`] = parts["ppt/slideMasters/_rels/slideMaster1.xml.rels"];
+      }
+      parts[`ppt/slideLayouts/_rels/slideLayout${i + 2}.xml.rels`] = `<Relationships><Relationship Id="rId1" Type="${REL}/slideMaster" Target="../slideMasters/slideMaster${master !== undefined ? i + 2 : 1}.xml"/></Relationships>`;
+    }
+    parts[`ppt/slides/_rels/slide${i + 1}.xml.rels`] = `<Relationships><Relationship Id="rIdL" Type="${REL}/slideLayout" Target="../slideLayouts/slideLayout${own !== undefined ? i + 2 : 1}.xml"/>${notes !== undefined ? `<Relationship Id="rIdN" Type="${REL}/notesSlide" Target="../notesSlides/notesSlide${i + 1}.xml"/>` : ""}${d.slideRels?.[i] ?? ""}</Relationships>`;
     if (notes !== undefined) parts[`ppt/notesSlides/notesSlide${i + 1}.xml`] = `<p:notes ${NS}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image"/><p:cNvSpPr/><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>${notes.split("\n").map((l) => `<a:p><a:r><a:t>${l}</a:t></a:r></a:p>`).join("")}</p:txBody></p:sp></p:spTree></p:cSld></p:notes>`;
   }
   return zipOf({ ...parts, ...d.parts });
