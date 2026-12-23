@@ -1,4 +1,5 @@
-import { endedEscalationPatch, isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
+import { waitStampsPatch } from "./lib/terminalDialog";
+import { isCompactionSummaryMessage, isHostedAgentType, nextToolBlocker, type ToolBlocker } from "@codecast/shared/contracts";
 import { PLAN_MENTION, TASK_MENTION, isExpiredTemporary, makePermanent, reviveForWrite } from "./lib/accessKeys";
 import { isTeamOwnedConversation } from "./lib/viewerTriage";
 import { recordTeamAnswer } from "./lib/teamSessionAnswer";
@@ -1273,7 +1274,7 @@ export const addMessage = mutation({
       updated_at: Math.max(conversation.updated_at, msgTimestamp),
       last_message_role: args.role,
       // An escalated wait ends with the next message (owners model).
-      ...endedEscalationPatch(conversation, newMessageCount - supersededBanners),
+      ...(await waitStampsPatch(ctx, conversation, newMessageCount - supersededBanners, [args])),
     };
     stampFirstPrompt(conversation, [{ role: args.role, content: safeContent, tool_results: args.tool_results }], convPatch);
     await answerTeamSessionFromTranscript(ctx, conversation, opener);
@@ -2023,7 +2024,7 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
       updated_at: Math.max(conversation.updated_at, maxMsgTs || Date.now()),
       last_message_role: lastMsg.role,
       // An escalated wait ends with the next message (owners model).
-      ...endedEscalationPatch(conversation, newMessageCount - supersededBanners),
+      ...(await waitStampsPatch(ctx, conversation, newMessageCount - supersededBanners, args.messages)),
     };
     stampFirstPrompt(conversation, args.messages, convPatch);
     await answerTeamSessionFromTranscript(ctx, conversation, lastTurnOpener);

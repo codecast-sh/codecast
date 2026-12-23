@@ -14,7 +14,7 @@ import { FormattedSummary } from "../FormattedSummary";
 import { sessionCardSummary } from "../../lib/sessionSummary";
 import { isHandoffFrom } from "../../lib/sessionHandoff";
 import { threadStateView, THREAD_STATE_PIN_CLASS, THREAD_STATE_STATUS_META } from "../../lib/threadState";
-import { keepsPinAt, undeliveredLine } from "../../lib/machineWait";
+import { keepsPinAt, machineLine } from "../../lib/machineWait";
 import { getProjectName, isFork, isAgentActive, showsBlockedBadge } from "../../store/inboxStore";
 import { msgCountColor } from "../../lib/conversationProcessor";
 import { ViewerFaces } from "../presence/ViewerFaces";
@@ -193,7 +193,7 @@ export function SessionCardView({
   const stateView = threadStateView(session, session.message_count, now, sectionStatus ?? placedStatus);
   // A message the machine has not taken is what this row needs the person for,
   // so it takes the line. One whose pin stands over the wait has no fault to mark.
-  const undelivered = isPendingWorking ? null : undeliveredLine(session, now);
+  const undelivered = isPendingWorking ? null : machineLine(session, now);
   const unresponsive = !!session.is_unresponsive && !keepsPinAt(session, now);
   // "Working" = the agent is actively running right now. The green pulse keys
   // off this ACTUAL state rather than the section the card lives in, so pinned
