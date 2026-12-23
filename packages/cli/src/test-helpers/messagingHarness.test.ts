@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { codexPaneConfig, killProgramsUnder } from "./messagingHarness.js";
+import { codexPaneConfig } from "./messagingHarness.js";
+import { killProgramsUnder } from "./killProgramsUnder.js";
 import { pollUntil } from "./pollUntil.js";
 
 const isAlive = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
@@ -17,8 +18,12 @@ test("a codex pane's config trusts each folder once", () => {
   expect(trusted(["/tmp/a", "/private/tmp/a"])).toEqual(['[projects."/tmp/a"]', '[projects."/private/tmp/a"]']);
 });
 
-test("ending a pane ends the programs that run from its home, and what they started", async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "pane-home-"));
+// Codex starts its app-server from the home's real path, which is not the name
+// the harness gave it when the temp folder is a symlink (every Mac).
+test.each(["its own real path", "a symlink"])("ending a pane ends the programs that run from its home, and what they started: home is %s", async (kind) => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pane-home-")));
+  const link = `${home}-link`;
+  fs.symlinkSync(home, link);
   const server = path.join(home, "server");
   fs.writeFileSync(server, "");
   const child = spawn("/bin/bash", ["-c", "sleep 300 & echo $!; wait"], { argv0: server, stdio: ["ignore", "pipe", "ignore"] });
@@ -27,13 +32,14 @@ test("ending a pane ends the programs that run from its home, and what they star
   const exited = new Promise((resolve) => child.once("exit", (_code, signal) => resolve(signal)));
   try {
     const started = Number(await new Promise((resolve) => child.stdout.once("data", (d) => resolve(String(d)))));
-    killProgramsUnder(home);
+    killProgramsUnder(kind === "a symlink" ? link : home);
     expect(await exited).toBe("SIGKILL");
     await pollUntil(() => !isAlive(started), "the server's child to end");
     expect(bystander.exitCode ?? bystander.signalCode).toBeNull();
   } finally {
     bystander.kill("SIGKILL");
     child.kill("SIGKILL");
+    fs.rmSync(link, { force: true });
     fs.rmSync(home, { recursive: true, force: true });
   }
 });

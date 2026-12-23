@@ -21,6 +21,7 @@ import * as http from "node:http";
 import type * as net from "node:net";
 import { hasBinary } from "./binaryProbe.js";
 import { pollUntil } from "./pollUntil.js";
+import { killProgramsUnder } from "./killProgramsUnder.js";
 import { loadScaledMs } from "./machineLoad.js";
 import { machineClaudeFeatureCache } from "./claudeFeatureCache.js";
 import { shellQuote, spawnTmuxPane as spawnPane, type SpawnTmuxPaneOptions } from "./tmuxPane.js";
@@ -29,7 +30,6 @@ import { Database } from "bun:sqlite";
 import { AGENT_CLIENTS, type AgentClientId } from "@codecast/shared/contracts";
 import { writeShimScript, cleanupShimScript, type ShimOptions } from "./fakeClaudeShim.js";
 import { tmuxRun } from "../tmux.js";
-import { descendantRows, snapshotProcessTable } from "../processTable.js";
 import { injectViaTmux } from "../daemon.js";
 import { classifyLivePaneFor, type TmuxLiveState } from "../tmuxPaneState.js";
 import { parseTranscriptFor } from "../parser.js";
@@ -784,15 +784,6 @@ export interface ClientPane {
 }
 
 export const MATRIX_TMUX_PREFIX = "cc-matrix-test";
-
-/** Codex installs an app-server into its home, runs it past the pane's end, and
- *  has it download updates. End it and what it started, or each pane leaves one. */
-export function killProgramsUnder(dir: string): void {
-  const table = snapshotProcessTable();
-  for (const root of table.filter((row) => row.command.startsWith(`${dir}/`))) {
-    for (const { pid } of [root, ...descendantRows(table, root.pid)]) try { process.kill(pid, "SIGKILL"); } catch {}
-  }
-}
 
 /** A real client in a pane of its own. `machineFeatures` (claude only) starts
  *  it with this machine's cached remote flags, so a paste is wrapped the way
