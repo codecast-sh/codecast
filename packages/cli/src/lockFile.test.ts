@@ -353,6 +353,18 @@ describe("tryFileLockSync", () => {
     expect(fs.readdirSync(dir)).toEqual(["x.lock"]);
   });
 
+  it("frees the lock when the hand-over cannot be written", () => {
+    const taken = tryFileLockSync(lock, { staleMs: 60_000 })!;
+    const spy = spyOn(fs, "writeFileSync").mockImplementation(() => { throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" }); });
+    try {
+      taken.handTo(4242);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(tryFileLockSync(lock, { staleMs: 60_000 })).not.toBeNull();
+  });
+
   it("gives an abandoned lock to exactly one of several processes", async () => {
     const rounds = 20;
     for (let r = 0; r < rounds; r++) fs.writeFileSync(path.join(dir, `r${r}.lock`), JSON.stringify({ pid: DEAD_PID, at: Date.now() }));
