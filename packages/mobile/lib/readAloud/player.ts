@@ -241,6 +241,12 @@ export function stopReadAloudFor(conversationId: string): void {
   if (slot.conversationId === conversationId) slot.player?.stop();
 }
 
+/** A fork's temporary id became the real one: the screen under the old id goes and the one under the new id
+ *  takes its place, so the voice that was reading for the old id now belongs to the new. */
+export function handReadAloudOver(from: string, to: string): void {
+  if (slot.conversationId === from) slot.conversationId = to;
+}
+
 /** For tests: forget the player. */
 export function _resetReadAloudForTests(): void {
   slot.player?.stop();

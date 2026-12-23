@@ -24,7 +24,8 @@ export function readAloudSheetItem(args: { conversationId: string | undefined; m
     onPress: () => {
       // The message as the store holds it when the read ends: a reply still being written has grown, and the read says so.
       const drift = readAloudWatch(content, () => {
-        const rows = useInboxStore.getState().messages[conversationId] as ReadonlyArray<{ _id: string; content?: string }> | undefined;
+        // The id the store holds the thread under now: a fork's temporary id has become the real one by the time the read ends.
+        const rows = useInboxStore.getState().messages[useInboxStore.getState().resolveLiveSessionId(conversationId)] as ReadonlyArray<{ _id: string; content?: string }> | undefined;
         const row = rows?.find((m) => m._id === messageId);
         return row ? (row.content ?? "") : undefined;
       });

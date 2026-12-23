@@ -4,7 +4,7 @@
 // keeps this one mounted, so losing focus counts as leaving), a huddle, a room
 // recording, the switch going off. Dictation stops it where it starts
 // (lib/dictationHost).
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { ActivityIndicator, StyleSheet, TouchableOpacity, View as RNView } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { useConvex } from 'convex/react';
@@ -18,7 +18,7 @@ import { subscribeCall } from '@/lib/calls/callManager';
 import { subscribeRecorder } from '@/lib/recorder';
 import { bindReadAloudCover } from '@/lib/readAloud/cover';
 import { PILL_BUTTON, PILL_MARGIN, PILL_PADDING, setPillShowing } from '@/lib/readAloud/composerRoom';
-import { bindReadAloudConvex, readAloudBusy, readAloudState, stopReadAloud, stopReadAloudFor, subscribeReadAloud } from '@/lib/readAloud/player';
+import { bindReadAloudConvex, handReadAloudOver, readAloudBusy, readAloudState, stopReadAloud, stopReadAloudFor, subscribeReadAloud } from '@/lib/readAloud/player';
 
 /** A huddle or a room recording started or ended: the busy check is asked again. */
 const subscribeMic = (cb: () => void) => {
@@ -49,7 +49,16 @@ export function ReadAloudRuntime({ conversationId }: { conversationId: string })
   useEffect(() => {
     if (!focused) stopReadAloudFor(conversationId);
   }, [focused, conversationId]);
-  useEffect(() => () => stopReadAloudFor(conversationId), [conversationId]);
+  // The screen is keyed by its id, so a fork's temporary id becoming the real one unmounts it and mounts the next
+  // under the real id. That is the same conversation: the read goes on, now for the real id. Any other way out
+  // (a pick of another session, leaving) stops it. A screen leaving is no longer focused by the time it unmounts.
+  const stillHere = useRef(focused);
+  stillHere.current = focused;
+  useEffect(() => () => {
+    const real = useInboxStore.getState().resolveLiveSessionId(conversationId);
+    if (stillHere.current && real !== conversationId) handReadAloudOver(conversationId, real);
+    else stopReadAloudFor(conversationId);
+  }, [conversationId]);
 
   useEffect(() => {
     if (!on || busy) stopReadAloud();
