@@ -489,7 +489,7 @@ export async function cascadeHideToNestedChildren(
   ctx: { db: any },
   lead: any,
   patch: { inbox_dismissed_at?: number; inbox_stashed_at?: number },
-  // `spare`: children this kill leaves running (killConversation keepReaders).
+  // `spare`: children this kill leaves running (killConversation).
   opts?: { forceKill?: boolean; close?: boolean; cause?: string; spare?: ReadonlySet<string> },
 ): Promise<number> {
   const field = patch.inbox_dismissed_at ? ("inbox_dismissed_at" as const) : ("inbox_stashed_at" as const);
