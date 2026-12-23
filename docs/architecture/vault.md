@@ -778,11 +778,14 @@ use it.
   caller's own sessions: a dry run first, then the marker over each value in
   the message and in the session's rows that copy its text
   (`storedRedaction.ts`), with a `stored_redactions` row for each.
-  `lib/storedText.ts` names every table: a decision card, comment, commit or
-  outside event is reported and not changed, and pages, docs, tasks, chat,
-  notifications and the transcript files on each machine are not searched. A
-  fork holds its own copies of the messages and is named as its own session. The matcher knows a file whole or in fixed
-  pieces, so a quoted part of one is redacted by neither the daemon nor the
+  `lib/storedText.ts` names every table: a decision card, comment, commit,
+  workflow run or outside event is reported and not changed, and pages, docs,
+  tasks, plans, triggers, recorded decisions, chat, notifications and the
+  transcript files on each machine are not searched. A daemon that sends a
+  marked message again does not bring the text back (`lib/keepMarks.ts`), but
+  a copy it writes anew, such as a git diff, can hold it again. A fork holds
+  its own copies of the messages and is named as its own session. The matcher
+  knows a file whole or in fixed pieces, so a quoted part of one is redacted by neither the daemon nor the
   default scan; `--item <file> --passages` finds those.
 - People who never had use hold no known-value redaction for a restricted
   secret: a value pasted from an old `.env` syncs with only credential-shape

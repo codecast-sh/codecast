@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import schema from "./schema";
 import { conversationRowPlan } from "./lib/deletionPlans";
-import { NO_STORED_TEXT, STORED_TABLES, STORED_TEXT, TEXT_FIELDS_LEFT, sessionField } from "./lib/storedText";
+import { NO_STORED_TEXT, STORED_TABLES, STORED_TEXT, TEXT_FIELDS_LEFT, linksOf } from "./lib/storedText";
 import { ANA_TOKEN, BEN_TOKEN, STRIPE, api, seed, useVaultTestEnv } from "./secrets.testkit";
 import { finderFor, markSession, mergeSpans, passageFinder, scanSession, summarize, type Post } from "../scripts/vault-scrub";
 
@@ -145,10 +145,10 @@ test("every table a session owns is searched, or left out with a reason", () => 
   expect(owned.filter((t) => !(t in STORED_TEXT) && !(t in NO_STORED_TEXT))).toEqual([]);
   expect(Object.keys(NO_STORED_TEXT).filter((t) => t in STORED_TEXT || !owned.includes(t))).toEqual([]);
   for (const t of STORED_TABLES) {
-    const { index, fields } = STORED_TEXT[t];
+    const { fields } = STORED_TEXT[t];
     const known = Object.keys(tables[t].validator.fields);
     if (fields !== true) expect(Object.keys(fields).filter((f) => !known.includes(f))).toEqual([]);
-    if (t !== "conversations") expect(tables[t].indexes.find((i: any) => i.indexDescriptor === index)?.fields[0]).toBe(sessionField(t));
+    if (t !== "conversations") for (const { index, field } of linksOf(t)) expect(tables[t].indexes.find((i: any) => i.indexDescriptor === index)?.fields[0]).toBe(field);
   }
 });
 
@@ -213,6 +213,53 @@ test("text the server copied from a transcript as it came in is marked, and the 
   await w.t.run(async (ctx: any) => {
     for (const job of await ctx.db.system.query("_scheduled_functions").collect()) if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
   });
+});
+
+test("a marked message stays marked when a daemon sends it again, and still takes what is new in it", async () => {
+  const w = await world();
+  const quote = "we write about the account held at the bank in question, as agreed";
+  const find = passageFinder("letter", [`Dear counsel, ${quote}. Yours.`]);
+  const now = Date.now();
+  const result = (id: string, content: string) => ({ tool_use_id: id, content });
+  const turn = {
+    role: "assistant", message_uuid: "a-1", timestamp: now, content: `It says: ${quote}!`, thinking: `so ${quote}`,
+    tool_calls: [{ id: "c1", name: "Write", input: JSON.stringify({ file_path: "/tmp/l.md", content: `x ${quote}` }) }],
+    tool_results: [result("c1", `wrote ${quote}`)],
+  };
+  const ask = { role: "user", message_uuid: "u-1", timestamp: now - 1, content: `Send ${quote}` };
+  const send = (messages: any[]) => w.t.mutation(api.messages.addMessages, { api_token: ANA_TOKEN, conversation_id: w.conv, messages });
+  await send([ask, turn]);
+  await markSession(w.post, await scanSession(w.post, find, "jx7ana1"));
+  const stored = async () => (await w.all("messages")).find((m: any) => m.message_uuid === "a-1");
+  const marked = await stored();
+  expect(marked.content).toBe("It says: [redacted:known:letter]!");
+
+  await send([ask, turn]);
+  expect(await stored()).toEqual(marked);
+  // The one-message path the daemon falls back to.
+  await w.t.mutation(api.messages.addMessage, { api_token: ANA_TOKEN, conversation_id: w.conv, ...turn });
+  expect(await stored()).toEqual(marked);
+  // A result that arrived since is stored, though it now stands before the marked one.
+  await send([{ ...turn, model: "m2", tool_results: [result("c0", "new"), ...turn.tool_results] }]);
+  expect(await stored()).toMatchObject({ content: marked.content, model: "m2", tool_results: [result("c0", "new"), result("c1", "wrote [redacted:known:letter]")] });
+
+  const holding: string[] = [];
+  for (const table of Object.keys((schema as any).tables)) for (const row of await w.all(table)) if (JSON.stringify(row).includes(quote)) holding.push(table);
+  expect(holding.filter((t) => t !== "sync_actions")).toEqual([]);
+  expect((await scanSession(w.post, find, "jx7ana1")).found).toEqual([]);
+  await w.t.run(async (ctx: any) => {
+    for (const job of await ctx.db.system.query("_scheduled_functions").collect()) if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+  });
+});
+
+test("a workflow run is reported once, whichever way it is tied to the session", async () => {
+  const w = await world();
+  const run = (row: any) => w.t.run((ctx: any) => ctx.db.insert("workflow_runs", { user_id: w.ana, status: "completed", node_statuses: [], created_at: 1, updated_at: 1, ...row }));
+  await run({ spawner_conversation_id: w.conv, primary_conversation_id: w.conv, node_statuses: [{ node_id: "n", status: "completed", result_preview: `got ${STRIPE}` }] });
+  await run({ primary_conversation_id: w.conv, gate_prompt: `use ${STRIPE}?` });
+  await run({ subject_conversation_id: w.conv, fail_reason: `no ${STRIPE}` });
+  const report = await scanSession(w.post, w.find, "jx7ana1");
+  expect(report.elsewhere.map((f) => [f.table, f.path[0]]).sort()).toEqual([["workflow_runs", "fail_reason"], ["workflow_runs", "gate_prompt"], ["workflow_runs", "node_statuses"]]);
 });
 
 test("a value in the copies the session keeps is marked, and one in a decision card is reported and left", async () => {

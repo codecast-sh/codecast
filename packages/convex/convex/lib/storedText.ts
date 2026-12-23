@@ -4,12 +4,13 @@
 // change what a row is, only what it says.
 
 export type TextPath = (string | number)[];
-type Spec = { index: string; field?: string; report?: true; fields: Record<string, readonly string[] | true> | true };
+type Link = { index: string; field?: string };
+type Spec = Link & { also?: readonly Link[]; report?: true; fields: Record<string, readonly string[] | true> | true };
 
 /**
  * Each table's text fields: `true` for every string inside, or the only keys
  * whose strings count. Rows are found by conversation_id unless `field` names
- * another. `report`: the row is somebody's own object (a decision card, a
+ * another, and through each link in `also`. `report`: the row is somebody's own object (a decision card, a
  * comment, a commit), so a value in it is reported and left for its owner.
  */
 export const STORED_TEXT = {
@@ -63,6 +64,11 @@ export const STORED_TEXT = {
   authority_events: { index: "by_conversation_created", report: true, fields: true },
   ship_runs: { index: "by_conversation", report: true, fields: true },
   assistant_turns: { index: "by_conversation_status", report: true, fields: true },
+  // Each agent's result and last tool line, the gate's question, why a run failed.
+  workflow_runs: {
+    index: "by_spawner", field: "spawner_conversation_id", report: true, fields: true,
+    also: [{ index: "by_primary_status", field: "primary_conversation_id" }, { index: "by_subject_status", field: "subject_conversation_id" }],
+  },
   // A hosted turn replays its calls with these exact arguments; no client reads them.
   message_tool_inputs: { index: "by_conversation_message", report: true, fields: true },
 } as const satisfies Record<string, Spec>;
@@ -74,6 +80,9 @@ export const STORED_TABLES = Object.keys(STORED_TEXT) as StoredTable[];
 export const COPY_TABLES = STORED_TABLES.filter((t): t is Exclude<StoredTable, "messages"> => t !== "messages");
 /** A table a value is reported in and never marked. */
 export const reportOnly = (table: StoredTable) => !!specOf(table).report;
+/** Every way a row of `table` is tied to a session: an index and the field it starts with. */
+export const linksOf = (table: StoredTable): Required<Link>[] =>
+  [specOf(table), ...(specOf(table).also ?? [])].map(({ index, field }) => ({ index, field: field ?? "conversation_id" }));
 /** The field that names the session on a row of `table`. */
 export const sessionField = (table: StoredTable) => (table === "conversations" ? "_id" : (specOf(table).field ?? "conversation_id"));
 

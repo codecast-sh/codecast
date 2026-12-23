@@ -13,7 +13,7 @@ import { findConversationByAnyRef } from "./conversationSessionLookup";
 import { streamMessageRows } from "./conversations";
 import { isNonEmptyMessage } from "./lib/conversationBasics";
 import { READ_STEP_BYTES, scanCursorValidator } from "./lib/conversationRead";
-import { COPY_TABLES, STORED_TABLES, STORED_TEXT, inUse, markSpans, reportOnly, sessionField, textHash, textsOf, withTexts, type StoredTable, type TextPath } from "./lib/storedText";
+import { COPY_TABLES, STORED_TABLES, inUse, linksOf, markSpans, reportOnly, sessionField, textHash, textsOf, withTexts, type StoredTable, type TextPath } from "./lib/storedText";
 import { mirroredContent } from "./searchMirror";
 import { navPromptPatch } from "./userMessagesFilter";
 
@@ -50,17 +50,19 @@ export const messagePage = query({
   },
 });
 
-/** One page of the rows of `table` that hold the session's text (lib/storedText.ts). */
+/** One page of the rows of `table` that hold the session's text (lib/storedText.ts), found through its `link`th tie to the session. */
 export const copyPage = query({
-  args: { api_token: v.string(), session: v.string(), table: v.union(...COPY_TABLES.map((t) => v.literal(t))), cursor: v.optional(v.string()) },
+  args: { api_token: v.string(), session: v.string(), table: v.union(...COPY_TABLES.map((t) => v.literal(t))), link: v.optional(v.number()), cursor: v.optional(v.string()) },
   handler: async (ctx, args) => {
     const own = await ownSession(ctx, args.api_token, args.session);
     if ("error" in own) return { error: own.error };
     const table = args.table;
+    const link = linksOf(table)[args.link ?? 0];
+    if (!link) return { error: `${table} has no link ${args.link}` };
     const page = table === "conversations"
       ? { page: [own.conversation], isDone: true, continueCursor: "" }
       : await (ctx.db.query(table) as any)
-          .withIndex(STORED_TEXT[table].index, (q: any) => q.eq(sessionField(table), own.conversation._id))
+          .withIndex(link.index, (q: any) => q.eq(link.field, own.conversation._id))
           .paginate({ cursor: args.cursor ?? null, numItems: 200, maximumBytesRead: READ_STEP_BYTES });
     const rows = page.page
       .filter((row: any) => !inUse(table, row))

@@ -111,5 +111,6 @@ export const secretValueTables = {
     at: v.number(),
   })
     .index("by_user_at", ["user_id", "at"])
+    .index("by_row", ["row_id"])
     .index("by_conversation", ["conversation_id"]),
 };

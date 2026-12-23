@@ -15,16 +15,19 @@
 // the daemon's own matcher, which knows a file only whole or in the fixed
 // pieces of redactionValuesOf, so a quote of part of one takes --passages.
 // Beside the messages it marks the rows that copy their text, and it reports
-// without changing a session's decision cards, comments, commits and outside
-// events (lib/storedText.ts names every table). It does not look at published
-// pages, docs, tasks, plans, chat, notifications, pictures, the raw arguments
+// without changing a session's decision cards, comments, commits, workflow runs
+// and outside events (lib/storedText.ts names every table). A marked message
+// stays marked when a daemon sends it again (lib/keepMarks.ts); a row reported
+// or marked beside it can be written anew. It does not look at published
+// pages, docs, tasks, plans, triggers (their prompts and run summaries), the
+// team's recorded decisions, chat, notifications, pictures, the raw arguments
 // of a message still on its way, a value cut short in a preview, or the
 // transcript files on each machine. A fork holds its own copies of the messages:
 // name it as a session of its own.
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { buildMatcher, redactWithMatcher, type KnownValue, type KnownValueMatcher } from "../../cli/src/knownValueRedaction";
-import { COPY_TABLES, reportOnly, type Span, type StoredTable, type TextPath } from "../convex/lib/storedText";
+import { COPY_TABLES, linksOf, reportOnly, type Span, type StoredTable, type TextPath } from "../convex/lib/storedText";
 
 export type Post = (route: string, body: Record<string, unknown>) => Promise<any>;
 type Found = { table: StoredTable; id: string; line?: number; path: TextPath; hash: string; spans: Span[]; /** The row's whole text, for sizing a batch. */ size: number };
@@ -147,12 +150,16 @@ export async function scanSession(post: Post, find: Finder, session: string, sin
     take("messages", page.rows);
   } while (page.cursor);
   for (const table of COPY_TABLES) {
-    let cursor: string | undefined;
-    do {
-      const copies = await ask(post, "/cli/vault/stored/copyPage", { session: page.conversation_id, table, cursor });
-      take(table, copies.rows);
-      cursor = copies.cursor;
-    } while (cursor);
+    const seen = new Set<string>();
+    for (const link of linksOf(table).keys()) {
+      let cursor: string | undefined;
+      do {
+        const copies = await ask(post, "/cli/vault/stored/copyPage", { session: page.conversation_id, table, link, cursor });
+        take(table, copies.rows.filter((r: { id: string }) => !seen.has(r.id)));
+        for (const r of copies.rows) seen.add(r.id);
+        cursor = copies.cursor;
+      } while (cursor);
+    }
   }
   return { session: page.short_id ?? session, conversation_id: page.conversation_id, found, elsewhere };
 }
