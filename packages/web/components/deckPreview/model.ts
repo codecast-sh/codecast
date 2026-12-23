@@ -63,6 +63,8 @@ export type TextBody = {
   /** Insets: left, top, right, bottom, in EMU. */
   ins: [number, number, number, number];
   nowrap?: true;
+  /** Text that runs top to bottom: turned a quarter (90) or the other way (270). */
+  vert?: 90 | 270;
   /** The title of the slide: the page draws it as a heading. */
   head?: true;
 };

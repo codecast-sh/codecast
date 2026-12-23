@@ -23,6 +23,9 @@ import { newStyle, readListStyle, type Style } from "./textStyle";
 import type { Theme } from "./theme";
 import { Units } from "./weight";
 
+/** A background made again for another palette: a slide that overrides the color map shows the background it inherits through its own. */
+export type Again = (pal: Palette) => Fill | undefined;
+
 /** What reading one part (a slide, a layout, a master) needs to know. */
 export type ReadEnv = {
   spend: Spend;
@@ -143,7 +146,12 @@ export class ShapeReader {
       return;
     }
     let tf: Tf | undefined;
+    let hidden = false;
     eachChild(sc, (name) => {
+      if (name === "p:nvGrpSpPr") {
+        hidden = readNv(sc).hidden;
+        return Walk.Done;
+      }
       if (name === "p:grpSpPr") {
         eachChild(sc, (n) => {
           if (n !== "a:xfrm") return;
@@ -153,7 +161,8 @@ export class ShapeReader {
         });
         return Walk.Done;
       }
-      if (!TREE.has(name)) return;
+      // A group that is hidden is not drawn, and nothing in it is.
+      if (!TREE.has(name) || hidden) return;
       // The transform of the group is known by the time its children come: `p:grpSpPr` precedes them.
       this.readOne(sc, name, out, tf ? [...tfs, tf] : tfs);
       return Walk.Done;
@@ -231,7 +240,9 @@ export class ShapeReader {
           });
           return Walk.Done;
         }
+        // The color the shape's style gives its text comes right after the presentation's default, and everything stronger comes after it.
         const chain: Style[] = [env.defStyle];
+        if (style.font) chain.push(Array.from({ length: 9 }, () => ({ c: style.font })));
         let body: BodyProps = {};
         if (nv.ph) {
           const kind = nv.ph.type === "title" || nv.ph.type === "ctrTitle" ? "title" : nv.ph.type === "dt" || nv.ph.type === "ftr" || nv.ph.type === "sldNum" ? "other" : "body";
@@ -243,7 +254,7 @@ export class ShapeReader {
           }
           isTitle = nv.ph.type === "title" || nv.ph.type === "ctrTitle";
         }
-        const tenv: TextEnv = { spend, pal, theme, rels: env.rels, chain, body, fontClr: style.font, layer: !!env.collect, units: env.units ?? new Units(DECK_MAX_SHAPE_UNITS) };
+        const tenv: TextEnv = { spend, pal, theme, rels: env.rels, chain, body, layer: !!env.collect, units: env.units ?? new Units(DECK_MAX_SHAPE_UNITS) };
         const title = { plain: "" };
         text = readText(sc, tenv, isTitle, title);
         if (isTitle && title.plain && !env.title.plain) env.title.plain = title.plain.trim();
@@ -301,14 +312,17 @@ export class ShapeReader {
   }
 
   /** The fill of a slide's, layout's or master's background (`p:bg`): a fill of its own, or a style by number. */
-  background(sc: Scanner): Fill | undefined {
+  background(sc: Scanner): { fill?: Fill; again?: Again } {
     const { env } = this;
     let result: Fill | undefined;
+    let again: Again | undefined;
     eachChild(sc, (name) => {
       if (name === "p:bgPr") {
         eachChild(sc, (n) => {
           if (!isFillName(n)) return;
-          result = this.fill(readFill(sc), undefined);
+          const f = readFill(sc);
+          result = this.fill(f, undefined);
+          if (f && f.k !== "pic") again = (pal) => resolveFill(f, pal, undefined, () => undefined);
           return Walk.Done;
         });
         return Walk.Done;
@@ -322,10 +336,11 @@ export class ShapeReader {
         });
         const style = idx >= 1001 ? env.theme.bgFills[idx - 1001] : idx > 0 ? env.theme.fills[idx - 1] : undefined;
         result = this.fill(style, c ? rgbOf(c, env.pal)?.rgb : undefined);
+        if (style && style.k !== "pic") again = (pal) => resolveFill(style, pal, c ? rgbOf(c, pal)?.rgb : undefined, () => undefined);
         return Walk.Done;
       }
     });
-    return result;
+    return { fill: result, again };
   }
 
   // ── Pictures ──────────────────────────────────────────────────────────────

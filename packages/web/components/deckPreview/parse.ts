@@ -10,7 +10,7 @@ import { eachChild, intAttr, openRoot, Walk } from "../filePreview/walk";
 import { Cut, Damaged, Scanner } from "../filePreview/xml";
 import { SheetFileError, openZip } from "../sheets/xlsxZip";
 import { ImageUses } from "./imageUses";
-import { guarded, readCSld, readLayout, readMaster, targetOf, type CSld, type Layout, type LayerCtx, type Master } from "./layers";
+import { guarded, readClrMap, readCSld, readLayout, readMaster, targetOf, type CSld, type Layout, type LayerCtx, type Master } from "./layers";
 import {
   DECK_MAX_EVENTS,
   DECK_MAX_LAYOUTS,
@@ -140,7 +140,15 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     masters.set(path, m);
     return m;
   };
+  /** A layout is read once, with its relationships, however many slides use it. */
+  const read = new Map<string, { layout: Layout; master: Master } | null>();
   const layoutOf = async (path: string): Promise<{ layout: Layout; master: Master } | null> => {
+    if (read.has(path)) return read.get(path)!;
+    const result = await readLayoutOf(path);
+    read.set(path, result);
+    return result;
+  };
+  const readLayoutOf = async (path: string): Promise<{ layout: Layout; master: Master } | null> => {
     const rels = await relsOf(path);
     const masterPath = targetOf(rels, "slideMaster", path.slice(0, path.lastIndexOf("/")));
     const master = masterPath ? await masterOf(masterPath) : null;
@@ -195,7 +203,8 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
   async function readSlide(xml: string, path: string, rels: Map<string, Rel>, found: { layout: Layout; master: Master } | null, c: LayerCtx): Promise<Slide | null> {
     const master = found?.master;
     const theme = master?.theme ?? emptyTheme();
-    const map = found ? found.layout.map : { bg1: "lt1", tx1: "dk1", bg2: "lt2", tx2: "dk2" };
+    // The slide may override the layout's color map (`p:clrMapOvr`).
+    const map = readClrMap(xml, found ? found.layout.map : { bg1: "lt1", tx1: "dk1", bg2: "lt2", tx2: "dk2" });
     const slideTitle = { plain: "" };
     const env: ReadEnv = {
       spend: c.spend,
@@ -238,7 +247,10 @@ export async function parseDeckPreview(bytes: Uint8Array, name: string): Promise
     const slide: Slide = { title: slideTitle.plain, layers: [], shapes: cs.shapes };
     if (hidden) slide.hidden = true;
     // Background: the slide's own, else its layout's, else its master's.
-    const bg = cs.bg ?? found?.layout.bg ?? master?.bg;
+    // An inherited background is made again through the slide's own color map when it overrides the layout's.
+    const remapped = !!found && map !== found.layout.map;
+    const inherited = remapped ? (found!.layout.bg ? found!.layout.bgAgain : master?.bgAgain)?.(env.pal) : undefined;
+    const bg = cs.bg ?? inherited ?? found?.layout.bg ?? master?.bg;
     if (bg) slide.bg = bg;
     // What the slide shows of its master and layout: each counted by what its shapes weigh.
     if (found && showMaster) {
