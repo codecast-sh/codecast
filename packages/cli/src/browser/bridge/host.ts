@@ -50,6 +50,7 @@
  * in it, and every tab still needs its own attach.
  */
 
+import { spawnScoped } from "../../memoryScope.js";
 import { entryArgv } from "../../bunIsolation.js";
 import { launchdJobPlistXml, startLaunchdJob } from "../../launchdJob.js";
 import * as fs from "node:fs";
@@ -58,7 +59,7 @@ import * as crypto from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { WebSocket } from "ws";
 import { serveBridge, type BridgeSocket } from "./transport.js";
-import { spawn, spawnSync } from "../../proc.js";
+import { spawnSync } from "../../proc.js";
 import { isPidAlive } from "../../workspace/chrome.js";
 import { browserHome } from "../profile.js";
 import { isRemoteDevice } from "../../remote/device.js";
@@ -71,7 +72,7 @@ import { eventMessage, RawJson, readEventFrame, readReplyFrame, replyId, replyMe
 import { FrameSessions, type FrameOut, type FrameRoute } from "./frameSessions.js";
 import { COOKIE_READS, filterCookieReply, methodRefusal, needsScope, scopeRefusal, webHost } from "./guardrails.js";
 import { checkUrl, isInternalUrl, loadMachinePolicy, loadSitePolicy, type SitePolicy } from "../policy.js";
-import { humanInput } from "../humanInput.js";
+import { AS_SENT, humanInput, humanInputEnabled } from "../humanInput.js";
 import { hashHostToken, matchHostClient, newHostClient, scopedSession, visibleSessions, type HostClients } from "./hostClients.js";
 import { extensionProfiles, profileRef } from "./chromeProfiles.js";
 import { LEGACY_LINK_KEY, Links, TabIds, type ExtLink } from "./links.js";
@@ -485,7 +486,7 @@ const respawnDetached: BridgeHostStarter = (state) => {
   if (startLaunchdJob({ label: `sh.codecast.bridge-host.${state.port}`, argv: [command!, ...args], plistPath: path.join(browserHome(), "bridge-host.plist"), logPath: bridgeHostLogPath() })) return;
   const log = fs.openSync(bridgeHostLogPath(), "a", 0o600);
   try {
-    const child = spawn(command!, args, { detached: true, stdio: ["ignore", log, log] });
+    const child = spawnScoped("shared", command!, args, { detached: true, stdio: ["ignore", log, log] });
     child.unref();
   } finally {
     fs.closeSync(log);
@@ -1579,6 +1580,8 @@ export async function startBridgeHost(opts: {
         if (client.host && !client.session) throw new Error("a cloud host opens tabs only for a session: connect with ?session=");
         const off = params?.url ? offPolicy(client.session ? [client.session] : [], String(params.url)) : null;
         if (off) throw new Error(`the cast bridge refuses to open ${params.url}: ${off}`);
+        // A page opened in a new tab is a load on its site like any other.
+        if (params?.url && humanInputEnabled()) await humanInput.beforeNavigate(String(params.url));
         const group = parseGroup(params?.castGroup) ?? client.group;
         const link = linkForCreate(client);
         // A tab is created in the background unless the client says
@@ -1653,7 +1656,9 @@ export async function startBridgeHost(opts: {
         if (method === "Page.navigate") {
           const off = offPolicy(sessionsOf(tabId), String(params?.url ?? ""));
           if (off) throw new Error(`the cast bridge refuses to navigate to ${params?.url}: ${off}`);
+          if (!frame && humanInputEnabled()) await humanInput.beforeNavigate(String(params?.url ?? ""));
         }
+        if (method === "Page.reload" && !frame && humanInputEnabled()) await humanInput.beforeNavigate(tabUrls.get(tabId) ?? "");
         let hosts: string[] | undefined;
         const scope = async () => (hosts ??= await clientHosts(client));
         if (needsScope(method, params)) {
@@ -1664,7 +1669,16 @@ export async function startBridgeHost(opts: {
         // and timing (humanInput.ts); it adjusts params.x/y in place, so it
         // runs before params are forwarded. Its own calls decode the reply.
         // A frame's coordinates are its own, not the tab's: its input goes as sent.
-        if (!frame) await humanInput.beforeInput(tabId, method, params, (m, p) => extCall("cdp", { tabId, method: m, params: p }).then((x) => x.result));
+        const send = (m: string, p: Record<string, unknown>) => extCall("cdp", { tabId, method: m, params: p }).then((x) => x.result);
+        // Input marked AS_SENT (a person's own from the live view, a secret) skips all of it.
+        const asSent = method.startsWith("Input.") && params?.[AS_SENT] === true;
+        if (asSent) {
+          const { [AS_SENT]: _, ...rest } = params;
+          params = rest;
+        } else if (!frame) {
+          if (method === "Input.insertText" && humanInputEnabled()) return (await humanInput.insertText(tabId, params ?? {}, send)) ?? {};
+          await humanInput.beforeInput(tabId, method, params, send);
+        }
         const r = await extCall("cdp", { tabId, ...(frame ? { sessionId: frame.chrome } : {}), method, params: params ?? {} }, undefined, true);
         if (COOKIE_READS.has(method)) {
           const result = r.raw instanceof RawJson ? JSON.parse(r.raw.bytes.toString("utf-8")) : (r.result ?? {});

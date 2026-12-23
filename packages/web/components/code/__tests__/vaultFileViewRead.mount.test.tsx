@@ -15,6 +15,7 @@ const { VaultFileView } = await import("../../vault/VaultFileView");
 const { bufferKey } = await import("../../../store/codeStore");
 // The lazy editor chunk, loaded up front so it never resolves outside act().
 await import("../CodeFileView");
+await import("../../sheetPreview/SheetPreview");
 
 const path = "src/a.ts";
 const roots: { unmount(): void }[] = [];
@@ -342,6 +343,113 @@ test("a cached boot that waits past a beat offers Retry, which reconnects", asyn
     useVaultStore.setState({ reconnect: realReconnect });
   }
 }, 10000);
+
+const book = "Budget/q3.xlsx";
+const bookFiles = { [book]: { path: book, mtime: 1, size: 2048 } } as any;
+const retryButton = (host: HTMLElement) => [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Retry"))!;
+
+test("a workbook with no daemon at all says it could not be read, and Retry reconnects", async () => {
+  setVault({ endpoint: null, isRemote: false, connection: "no-daemon", files: bookFiles });
+  let reconnects = 0;
+  const realReconnect = useVaultStore.getState().reconnect;
+  useVaultStore.setState({ reconnect: async () => void reconnects++ });
+  try {
+    const host = await render(book);
+    expect(host.textContent).toContain("Couldn't read");
+    expect(host.textContent).toContain("No daemon");
+    await act(async () => retryButton(host).click());
+    expect(reconnects).toBe(1);
+  } finally {
+    useVaultStore.setState({ reconnect: realReconnect });
+  }
+});
+
+test("a workbook that waits past a beat on a cached boot offers Retry, which reconnects", async () => {
+  setVault({ endpoint: null, isRemote: false, connection: "cached", files: bookFiles });
+  let reconnects = 0;
+  const realReconnect = useVaultStore.getState().reconnect;
+  useVaultStore.setState({ reconnect: async () => void reconnects++ });
+  try {
+    const host = await render(book);
+    expect(host.textContent).toContain("Loading");
+    expect(host.textContent).not.toContain("Couldn't read");
+    await act(() => new Promise((r) => setTimeout(r, 4100)));
+    expect(host.textContent).toContain("Daemon reconnecting");
+    await act(async () => retryButton(host).click());
+    expect(reconnects).toBe(1);
+    expect(host.textContent).not.toContain("Daemon reconnecting");
+  } finally {
+    useVaultStore.setState({ reconnect: realReconnect });
+  }
+}, 20000);
+
+test("a workbook whose address the daemon will not give says so, and opens once it does", async () => {
+  const realFetch = globalThis.fetch;
+  let gives = false;
+  const read: string[] = [];
+  globalThis.fetch = (async (url: string) => {
+    if (String(url).includes("/vault/cap")) {
+      return gives ? new Response(JSON.stringify({ value: "v1.a.b", expires_at: Date.now() + 3_600_000 })) : new Response("no", { status: 500 });
+    }
+    read.push(String(url));
+    return new Promise<Response>(() => {});
+  }) as any;
+  try {
+    setVault({ activeVaultId: "vault-no-cap", endpoint: { port: 1, token: "t" } as any, isRemote: false, connection: "connected", files: bookFiles });
+    const host = await render(book);
+    await act(() => new Promise((r) => setTimeout(r, 4100)));
+    expect(host.textContent).toContain("Couldn't read");
+    expect(read).toEqual([]);
+    gives = true;
+    for (let i = 0; i < 100 && !read.length; i++) await act(() => new Promise((r) => setTimeout(r, 100)));
+    expect(read[0]).toContain("cap=v1.a.b");
+    expect(host.textContent).not.toContain("Couldn't read");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}, 20000);
+
+test("an open workbook stays, and is not read again, while the daemon goes away and comes back", async () => {
+  const { workbookOf } = await import("../../sheetPreview/__tests__/xlsxFixture");
+  const bytes = workbookOf([{ name: "Q3", xml: '<sheetData><row r="1"><c r="A1" t="str"><v>Rent</v></c></row></sheetData>' }]);
+  const realFetch = globalThis.fetch;
+  const realWorker = (globalThis as any).Worker;
+  (globalThis as any).Worker = undefined;
+  let reads = 0;
+  globalThis.fetch = (async (url: string) => {
+    if (String(url).includes("/vault/cap")) return new Response(JSON.stringify({ value: "v1.a.b", expires_at: Date.now() + 3_600_000 }));
+    reads++;
+    return new Response(bytes as any);
+  }) as any;
+  const set = (state: Partial<ReturnType<typeof useVaultStore.getState>>) => act(async () => { useVaultStore.setState(state); await settle(); });
+  try {
+    setVault({ activeVaultId: "vault-open", endpoint: { port: 1, token: "t1" } as any, isRemote: false, connection: "connected", files: bookFiles });
+    const host = await render(book);
+    for (let i = 0; i < 200 && !host.querySelector("table"); i++) await act(() => new Promise((r) => setTimeout(r, 50)));
+    const grid = host.querySelector("table");
+    expect(grid?.textContent).toContain("Rent");
+
+    // Lost, for longer than a waiting read is given; not found at all; and back with a new token.
+    await set({ endpoint: null, connection: "cached" });
+    await act(() => new Promise((r) => setTimeout(r, 4100)));
+    expect(host.querySelector("table")).toBe(grid);
+    await set({ connection: "no-daemon" });
+    expect(host.querySelector("table")).toBe(grid);
+    await set({ endpoint: { port: 1, token: "t2" } as any, connection: "connected" });
+    await act(() => new Promise((r) => setTimeout(r, 600)));
+    expect(host.querySelector("table")).toBe(grid);
+    expect(host.textContent).not.toContain("Couldn't read");
+    expect(reads).toBe(1);
+
+    // The file itself changing is what reads it again.
+    await set({ files: { [book]: { path: book, mtime: 2, size: 2048 } } as any });
+    for (let i = 0; i < 100 && reads < 2; i++) await act(() => new Promise((r) => setTimeout(r, 50)));
+    expect(reads).toBe(2);
+  } finally {
+    globalThis.fetch = realFetch;
+    (globalThis as any).Worker = realWorker;
+  }
+}, 30000);
 
 test("a text file past the editor's limit says its size and the limit", async () => {
   setVault({ endpoint: null, isRemote: false, connection: "connected", files: { "big.log": { path: "big.log", mtime: 1, size: 40 * 1024 * 1024 } } as any });

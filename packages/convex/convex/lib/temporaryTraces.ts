@@ -17,8 +17,8 @@ const fromElsewhere = async (ctx: Ctx, index: string, field: string, id: unknown
 
 const ARMED = new Set(["scheduled", "running", "paused"]);
 const QUEUED = ["pending", "injected", "held"];
-// Every status of a decision card but the observer's own suggestion: that one is derived from the session, written with no
-// inbox row (lib/askObserver), and goes with it (lib/temporaryPurge).
+// Every status of a decision card but "suggested", a retired status only old rows hold: those were derived from the session
+// with no inbox row, so they are no trace and go with it (lib/temporaryPurge).
 const CARD_STATUSES = ["pending", "answered", "dismissed", "withdrawn", "checking"];
 
 /** Every session id the conversation has held, current first. */
@@ -63,6 +63,8 @@ async function seatTrace(ctx: Ctx, conv: Doc<"conversations">): Promise<Permanen
 
 export async function traceOf(ctx: Ctx, conv: Doc<"conversations">, earlierSessionIds: ReadonlyArray<string> = []): Promise<PermanentReason | null> {
   const id = conv._id;
+  // A row that stored the session's id where no index reaches said so on the session itself (nameOutside).
+  if (conv.named_outside) return conv.named_outside as PermanentReason;
   if (await teammateTrace(ctx, conv)) return "teammate";
   const seat = await seatTrace(ctx, conv);
   if (seat) return seat;

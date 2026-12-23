@@ -119,7 +119,12 @@ function harness() {
       await hooks.kill(conv, session);
       return { result: "killed_tmux" };
     },
-    saveProfile: (name: string) => ({ name }), deleteProfile: () => ({}), verifyActiveIdentity: async () => null,
+    readActiveCredentialAsync: async () => "active-login",
+    snapshotActiveCredential: async (name: string, credential: string) => {
+      expect(credential).toBe("active-login");
+      return { name };
+    },
+    deleteProfile: () => ({}), verifyActiveIdentity: async () => null,
     sendHeartbeat: async () => {},
     pushCredentialToRemoteHosts: async () => {}, maintainCcUsageSnapshots: async () => {},
     maintainCodexUsageSnapshot: async () => {},

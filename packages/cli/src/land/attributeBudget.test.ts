@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { attributeEdits } from "./attribute";
+import { attributeEdits, CACHE_VERSION } from "./attribute";
 import { updateSyncRecord } from "../syncLedger";
 import { isolateCodecastDirEachTest } from "../test-helpers/codecastDir";
 isolateCodecastDirEachTest("cast-attr-budget-");
@@ -126,9 +126,20 @@ describe("the attribution cache", () => {
     fs.writeFileSync(path.join(root, "a.ts"), "x");
     // What version 3 (every path a writing command named) read this transcript as: a.ts written, though the
     // command only ran it. 1.1.252's daemons kept exactly such credits.
-    const cache = path.join(defaultConfigDir(), "cache", "land-attribution.json");
-    fs.mkdirSync(path.dirname(cache), { recursive: true });
-    fs.writeFileSync(cache, JSON.stringify({ version: 3, roots: { [root]: { [file]: { offset: fs.statSync(file).size, size: fs.statSync(file).size, cwd: root, writes: { "a.ts": now - 1000 } } } } }));
-    expect(attributeEdits(root, ["a.ts"], { since: 0, now }).owners.get("a.ts")).toBeUndefined();
+    const entry = { offset: fs.statSync(file).size, size: fs.statSync(file).size, cwd: root, writes: { "a.ts": now - 1000 } };
+    const owner = () => attributeEdits(root, ["a.ts"], { since: 0, now }).owners.get("a.ts")?.conversationId;
+    // In the one document that held every checkout until Dec 2026, which is split on first use.
+    const old = path.join(defaultConfigDir(), "cache", "land-attribution.json");
+    fs.mkdirSync(path.dirname(old), { recursive: true });
+    fs.writeFileSync(old, JSON.stringify({ version: 3, roots: { [root]: { [file]: entry } } }));
+    expect(owner()).toBeUndefined();
+    // And in the checkout's own file: the same credit is believed under this version, and only under it.
+    const dir = path.join(defaultConfigDir(), "cache", "land-attribution");
+    const own = path.join(dir, fs.readdirSync(dir)[0]);
+    const keep = (version: number) => fs.writeFileSync(own, `${JSON.stringify({ version, root })}\n${JSON.stringify([file, entry])}\n`);
+    keep(CACHE_VERSION);
+    expect(owner()).toBe("conv_ran");
+    keep(CACHE_VERSION - 1);
+    expect(owner()).toBeUndefined();
   });
 });

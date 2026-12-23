@@ -14,7 +14,8 @@ ROOT="$(git rev-parse --show-toplevel)"
 # on (2026-10-02, 2026-10-04). The job reruns this script with
 # CAST_LAUNCHD_LABEL set, which skips this step.
 if [ "$(uname)" = "Darwin" ] && [ -z "${CAST_LAUNCHD_LABEL:-}" ] && [ -z "${DEPLOY_NO_INTERACTIVE:-}" ]; then
-    exec bun "$ROOT/packages/cli/scripts/run-interactive.ts" -- "$PWD/deploy.sh" "$@"
+    # The job starts with a bare environment, so what Land's CI passed (below) goes along by name.
+    exec bun "$ROOT/packages/cli/scripts/run-interactive.ts" -- /usr/bin/env "CAST_LANDING_CI_SHA=${CAST_LANDING_CI_SHA:-}" "$PWD/deploy.sh" "$@"
 fi
 
 # One deploy at a time per checkout. A push ships the tree as it was bundled,
@@ -45,17 +46,20 @@ trap release_lock EXIT
 # Freshness is judged against codecast-sh/codecast's main, not a fork's
 # origin (see scripts/convex-base-remote.sh).
 BASE_REMOTE="$("$ROOT/scripts/convex-base-remote.sh")"
-if ! git fetch "$BASE_REMOTE" --quiet; then
-    echo "REFUSING to deploy: 'git fetch $BASE_REMOTE' failed, so freshness against $BASE_REMOTE/main cannot be verified." >&2
-    exit 1
-fi
-if ! git merge-base --is-ancestor "$BASE_REMOTE/main" HEAD; then
-    echo "REFUSING to deploy: this tree is BEHIND $BASE_REMOTE/main." >&2
-    echo "Commits it is missing:" >&2
-    git log --oneline "HEAD..$BASE_REMOTE/main" >&2
-    echo "Pull or rebase onto $BASE_REMOTE/main, then retry." >&2
-    exit 1
-fi
+require_fresh() {
+    if ! git fetch "$BASE_REMOTE" --quiet; then
+        echo "REFUSING to deploy: 'git fetch $BASE_REMOTE' failed, so freshness against $BASE_REMOTE/main cannot be verified." >&2
+        exit 1
+    fi
+    if ! git merge-base --is-ancestor "$BASE_REMOTE/main" HEAD; then
+        echo "REFUSING to deploy: this tree is BEHIND $BASE_REMOTE/main." >&2
+        echo "Commits it is missing:" >&2
+        git log --oneline "HEAD..$BASE_REMOTE/main" >&2
+        echo "Pull or rebase onto $BASE_REMOTE/main, then retry." >&2
+        exit 1
+    fi
+}
+require_fresh
 
 # Reaching self-hosted prod: the env files that would hijack the CLI are held
 # aside for the deploy and always restored, and the admin key comes from the
@@ -97,11 +101,23 @@ fi
 # share the machine's memory budget, and the CLI's own fresh tsc is skipped
 # (scripts/typecheck.ts says why: a Land's deploy beside five watchers ran a
 # host out of memory for 30 minutes on 2026-12-21).
-echo "typechecking convex (cast check convex)..." >&2
-if ! bun scripts/typecheck.ts; then
-    echo "REFUSING to deploy: the convex typecheck is red, or cast check had no room to run it (above)." >&2
-    exit 1
+# Land with the landing gate on names the commit its landing CI passed
+# (CAST_LANDING_CI_SHA, cli mergeStation.ts). That CI typechecked this very
+# tree, and a second pass here held every landing in line for up to 17 minutes
+# (ct-116801), so a clean tree at that commit is pushed without one.
+if [ -n "${CAST_LANDING_CI_SHA:-}" ] && [ "$CAST_LANDING_CI_SHA" = "$(git rev-parse HEAD)" ] && [ "$DIRTY" = "0" ]; then
+    echo "convex typecheck skipped: the landing CI passed ${CAST_LANDING_CI_SHA:0:10}, this tree" >&2
+else
+    echo "typechecking convex (cast check convex)..." >&2
+    if ! bun scripts/typecheck.ts; then
+        echo "REFUSING to deploy: the convex typecheck is red, or cast check had no room to run it (above)." >&2
+        exit 1
+    fi
 fi
+
+# The typecheck can wait a long time for its turn, and main moves meanwhile:
+# the tree that was fresh above may now delete what landed since.
+require_fresh
 
 ${CONVEX_WITH_KEY[@]+"${CONVEX_WITH_KEY[@]}"} env -u CONVEX_DEPLOYMENT npx convex deploy -y --typecheck disable "$@"
 restore_convex_env

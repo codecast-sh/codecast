@@ -6,17 +6,22 @@
  * in the slot's waiting/ directory for `cast slot ls`. Memory is the machine's
  * own pressure (watcherMemory.ts underPressure: the kernel's level, or swap
  * filling while little is available), never a count of processes: one checked
- * codecast worktree alone holds about 15 GB of typecheck watchers.
+ * codecast worktree alone holds about 15 GB of typecheck watchers. Local CI
+ * also waits, with no place at all, while the disk it runs on is short of room
+ * (diskFull.ts diskRoomShort, the hold line runs keep): its scratch tree and
+ * installs are what fill it. A holder already running is never stopped.
  *
  * Callers: a flow station's machine_slot= (workflow/stationSlot.ts) and
  * `cast slot run` (slotCommand.ts).
  */
 
+import { ciPlaces } from "./memoryScope.js";
 import * as os from "node:os";
 import { acquireFileSlot, listFileSlots, type SlotEntry } from "./lockFile.js";
 import { codecastPath } from "./codecastDir.js";
 import { MACHINE_SLOTS, machineCap, type MachineCapKey } from "./machineCaps.js";
 import { machineMemoryProbe, underPressure } from "./watcherMemory.js";
+import { diskRoomShort } from "./diskFull.js";
 
 export const machineSlotDir = (name: string): string => codecastPath("slots", name);
 
@@ -25,7 +30,7 @@ export function machineSlotProblem(name: string): string | null {
   return (MACHINE_SLOTS as string[]).includes(name) ? null : `${name} names no machine slot; the slots: ${MACHINE_SLOTS.join(", ")}`;
 }
 
-/** How often a waiter reads the machine's memory again (each read is a vm_stat and a sysctl). */
+/** How often a waiter reads the machine's memory and disk again (a vm_stat and a sysctl, and a statfs for Local CI). */
 const PRESSURE_RECHECK_MS = 10_000;
 
 export type SlotTaken = { release: () => void } | { release: null; why: string };
@@ -46,14 +51,19 @@ export async function takeMachineSlot(name: string, opts: { waitMs?: number; wha
   const places = cap + (opts.setAside ? 1 : 0);
   const taken = (verb: string) => `all ${cap} ${name} slots on this machine${opts.setAside ? " and the one kept for deploys" : ""} ${verb} taken`;
   let pressure = false;
+  let diskShort: string | null = null;
+  let sharedRoom = Infinity;
   let checkedAt = -Infinity;
   const room = () => {
     if (Date.now() - checkedAt >= PRESSURE_RECHECK_MS) {
       checkedAt = Date.now();
       const memory = machineMemoryProbe.read();
       pressure = !!memory && underPressure(memory, os.totalmem());
+      if (name === "local_ci") diskShort = diskRoomShort(process.cwd());
     }
-    return pressure ? 1 : places;
+    if (diskShort) return 0;
+    if (name === "local_ci") sharedRoom = ciPlaces();
+    return Math.min(sharedRoom, pressure ? 1 : places);
   };
   try {
     const release = await acquireFileSlot(machineSlotDir(name), places, {
@@ -64,12 +74,12 @@ export async function takeMachineSlot(name: string, opts: { waitMs?: number; wha
       signals: opts.signals,
       describe: `${name} slots`,
       what: opts.what,
-      onWait: () => opts.onWait?.(pressure ? "the machine is short of memory" : taken("are")),
+      onWait: () => opts.onWait?.(diskShort ? `the disk is short of room (${diskShort})` : sharedRoom === 0 ? "the shared memory limit has too little room for Local CI" : pressure ? "the machine is short of memory" : taken("are")),
     });
     return { release };
   } catch (err) {
     const message = (err as Error).message;
-    return { release: null, why: opts.stop?.() ? "the run ended while it waited" : pressure ? "the machine stayed short of memory" : /are taken/.test(message) ? taken("stayed") : message };
+    return { release: null, why: opts.stop?.() ? "the run ended while it waited" : diskShort ? `the disk stayed short of room (${diskShort})` : sharedRoom === 0 ? "the shared memory limit had too little room for Local CI" : pressure ? "the machine stayed short of memory" : /are taken/.test(message) ? taken("stayed") : message };
   }
 }
 

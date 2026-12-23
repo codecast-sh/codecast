@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { diskFullFailReason, diskFullHold, isDiskFullError, requeueAfterDiskFull } from "./diskFull";
+import { diskFullFailReason, diskFullHold, diskRoomShort, isDiskFullError, requeueAfterDiskFull } from "./diskFull";
 
 const GB = 1024 ** 3;
 // A Acme line host's 290 GB disk with `free` GB left.
@@ -45,6 +45,20 @@ describe("disk full", () => {
     expect(diskFullHold(dir, host(40))).toBeNull();
     expect(fs.existsSync(path.join(process.env.CODECAST_DIR!, "disk-full.json"))).toBe(false);
     expect(diskFullHold(dir, host(20))).toBeNull();
+  });
+
+  test("new work waits below the floor, or on a latch until the resume share, and says what it waits for", () => {
+    // offload-2 on Dec 22: 41 MB free of 290 GB.
+    expect(diskRoomShort(dir, { free: 41 * 1024 ** 2, size: 290 * GB })).toBe("disk 100% full, 41 MB free; new work waits for 14.5 GB free");
+    // The floor is 5% of 290 GB, 14.5 GB: just above it there is room.
+    expect(diskRoomShort(dir, { free: 14.5 * GB + 1, size: 290 * GB })).toBeNull();
+    expect(diskRoomShort(dir, { free: 14.5 * GB - 1, size: 290 * GB })).toContain("new work waits for 14.5 GB free");
+    // A failed statfs says nothing about the disk, so nothing holds on it alone.
+    expect(diskRoomShort(dir, null)).toBeNull();
+    fs.writeFileSync(path.join(process.env.CODECAST_DIR!, "disk-full.json"), JSON.stringify({ at: 1, dir, error: START_ERROR }));
+    // A run that met the disk filling holds new work until the resume share (29 GB of 290) is free.
+    expect(diskRoomShort(dir, host(20))).toBe(`disk 93% full, 20.0 GB free (a run failed on it: ${START_ERROR}); new work waits for 29.0 GB free`);
+    expect(diskRoomShort(dir, null)).toContain("a run failed on it");
   });
 
   test("a failure that is not the disk is left alone", () => {

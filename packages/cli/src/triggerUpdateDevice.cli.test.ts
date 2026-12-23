@@ -97,3 +97,9 @@ test('trigger update refuses an unquoted prompt instead of saving its first word
   expect(r.err).toContain('too many arguments');
   expect(r.updates).toHaveLength(0);
 });
+
+test('trigger update can enable, remove or preserve a watch', async () => {
+  expect((await triggerUpdate(['--watch'])).updates[0].watch).toBe(true);
+  expect((await triggerUpdate(['--no-watch'])).updates[0].watch).toBe(false);
+  expect((await triggerUpdate(['--title', 'Renamed'])).updates[0].watch).toBeUndefined();
+});

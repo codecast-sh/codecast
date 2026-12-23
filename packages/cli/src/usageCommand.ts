@@ -313,11 +313,15 @@ export interface UsageSlot {
  *
  * The rows are not one pool. A consumer of the old Claude-only semantics (the
  * accounts auto-switch and `cast accounts use` can choose from) filters on
- * `provider === "claude"`, or on `switch_target`. */
+ * `provider === "claude"` and no `source`, or on `switch_target`: a row with a
+ * `source` was read from a usage source the person registered, and is never one
+ * of the saved logins, even when the source maps to the Claude agent. */
 export interface AccountUsageRow {
   provider: string;
   /** Set on a Claude provider profile's row: the account is the profile, not a saved login. */
   via?: "claude-profile";
+  /** Set on a row read through a registered usage source (`cast usage source`): the name it was registered under. */
+  source?: string;
   name: string;
   email?: string;
   active: boolean;
@@ -449,7 +453,10 @@ export function buildAccountUsage(profiles: UsageProfile[], now: number): Accoun
   });
 }
 
-const PROVIDER_TITLES: Record<string, string> = { claude: "Claude", codex: "Codex" };
+// A usage source mapped to Claude lists its accounts apart from the saved logins: they are not switch targets and the login group's count and hints leave them out.
+const CLAUDE_SOURCE_GROUP = "claude (usage sources)";
+const PROVIDER_TITLES: Record<string, string> = { claude: "Claude", codex: "Codex", [CLAUDE_SOURCE_GROUP]: "Claude (usage sources)" };
+const groupOf = (r: AccountUsageRow): string => (r.source && r.provider === "claude" ? CLAUDE_SOURCE_GROUP : r.provider);
 
 /** One account's line: name, each window's percent and reset, then its status; an unknown reading says why instead of showing a bar. */
 function accountLine(r: AccountUsageRow, width: number, now: number, c: Record<string, string>): string {
@@ -464,7 +471,8 @@ function accountLine(r: AccountUsageRow, width: number, now: number, c: Record<s
     }).join(`${c.dim} · ${c.reset}`);
   const tone = r.status === "active" ? c.cyan : r.status === "headroom" ? c.green : r.status === "exhausted" || r.status === "login expired" || r.status === "access refused" ? c.red : c.dim;
   const age = r.fetched_at ? ` ${c.dim}${formatAgo(now - r.fetched_at)}${c.reset}` : "";
-  return `${r.active ? "●" : "○"} ${pad(r.name, width)} ${windows}  ${tone}${r.status}${c.reset}${age}`;
+  const via = r.source ? ` ${c.dim}via ${r.source}${c.reset}` : "";
+  return `${r.active ? "●" : "○"} ${pad(r.name, width)} ${windows}  ${tone}${r.status}${c.reset}${age}${via}`;
 }
 
 /** The listing, grouped by provider with Claude first. Only the Claude group
@@ -480,8 +488,8 @@ export function renderAccountUsage(
 ): string {
   if (!rows.length) return `${c.dim}No saved profiles. Save the current login with:${c.reset} cast accounts save <name>`;
   const groups = new Map<string, AccountUsageRow[]>();
-  for (const r of [...rows.filter((x) => x.provider === "claude"), ...rows.filter((x) => x.provider !== "claude")]) {
-    groups.set(r.provider, [...(groups.get(r.provider) ?? []), r]);
+  for (const r of [...rows.filter((x) => groupOf(x) === "claude"), ...rows.filter((x) => groupOf(x) !== "claude")]) {
+    groups.set(groupOf(r), [...(groups.get(groupOf(r)) ?? []), r]);
   }
   // A list with no Claude group still names its provider: bare rows read as Claude accounts.
   const headings = opts.headings ?? (groups.size > 1 || !groups.has("claude"));
@@ -516,7 +524,7 @@ export function renderAccountUsage(
 export async function buildAllProviderUsage(
   profiles: UsageProfile[],
   now: number,
-  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[] } = {},
+  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[]; external?: boolean } = {},
 ): Promise<AccountUsageRow[]> {
   return [...buildAccountUsage(profiles, now), ...(await buildOtherProviderUsage(now, opts))];
 }
@@ -524,17 +532,20 @@ export async function buildAllProviderUsage(
 /** The non-Claude rows alone: what `cast usage` appends under the active Claude account. */
 export async function buildOtherProviderUsage(
   now: number,
-  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[] } = {},
+  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[]; external?: boolean } = {},
 ): Promise<AccountUsageRow[]> {
   const { buildCodexUsageRows, loadLocalCodexUsageProfiles } = await import("./codexUsageRows.js");
+  const local = !opts.gateway;
   const gateway = opts.gateway ?? (await (await import("./gatewayUsageRows.js")).loadLocalGatewayUsageRows(now));
-  return [...buildCodexUsageRows(opts.codex ?? loadLocalCodexUsageProfiles(), now), ...gateway];
+  // The registered usage sources join the rows read from this machine, not rows a caller passed in.
+  const withSources = local && opts.external !== false ? await (await import("./externalUsageRows.js")).loadExternalUsageRows(gateway, now) : gateway;
+  return [...buildCodexUsageRows(opts.codex ?? loadLocalCodexUsageProfiles(), now), ...withSources];
 }
 
 /** The report with the other providers' accounts under `providers`, when this machine has any. */
 export async function withOtherProviders(
   report: UsageReport,
-  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[] } = {},
+  opts: { codex?: import("./codexUsageRows.js").CodexUsageProfile[]; gateway?: AccountUsageRow[]; external?: boolean } = {},
 ): Promise<UsageReport> {
   const providers = await buildOtherProviderUsage(report.now, opts);
   return providers.length ? { ...report, providers } : report;
@@ -567,4 +578,57 @@ export function usageKeyCommand(deps?: import("./usageKeyCli.js").KeyCliDeps): C
   key.command("ls").description("Each provider profile, its provider and whether a usage key is set (never the key)").option("--json", "machine-readable").allowExcessArguments(false)
     .action((o: { json?: boolean }) => run((m, d) => m.runKeyLs(d, o.json === true))());
   return key;
+}
+
+/**
+ * `cast usage source add|rm|ls`: the HTTP usage sources the daemon reads
+ * (usageSources.ts), each mapped to an agent client or a provider profile.
+ * Mounted on `cast usage` from index.ts. The action code is loaded when a
+ * source command runs.
+ */
+export function usageSourceCommand(deps?: import("./usageSourceCli.js").SourceCliDeps): Command {
+  const run = (fn: (m: typeof import("./usageSourceCli.js"), d: import("./usageSourceCli.js").SourceCliDeps) => Promise<void>) => async () => {
+    const m = await import("./usageSourceCli.js");
+    try {
+      await fn(m, deps ?? m.defaultSourceCliDeps);
+    } catch (err) {
+      if (!(err instanceof m.UsageSourceError)) throw err;
+      console.error(err.message);
+      process.exitCode = 1;
+    }
+  };
+  const source = new Command("source").description("HTTP usage sources the daemon reads for an agent or a provider profile: add, rm, ls");
+  source.command("add <name> <url>")
+    .description("Register a usage source: https, or http://localhost for an adapter on this machine. The key is read from a hidden prompt, stdin or a file, never from an argument")
+    .option("--agent <client>", "the agent client its accounts belong to (codex, opencode, ...)")
+    .option("--profile <profile>", "the Claude provider profile it reads")
+    .option("--key", "read the key it needs from a hidden prompt or piped stdin")
+    .option("--key-file <path>", "read the key from the first line of a file")
+    .allowExcessArguments(false)
+    .action((name: string, url: string, o: import("./usageSourceCli.js").SourceAddOptions) => run((m, d) => m.runSourceAdd(name, url, o, d))());
+  source.command("rm <name>").description("Remove a usage source").allowExcessArguments(false)
+    .action((name: string) => run((m, d) => m.runSourceRm(name, d))());
+  source.command("ls").description("Each usage source, what it maps to and whether a key is set (never the key)").option("--json", "machine-readable").allowExcessArguments(false)
+    .action((o: { json?: boolean }) => run((m, d) => m.runSourceLs(d, o.json === true))());
+  return source;
+}
+
+/** Commander prints an unknown option as typed, `--key=<value>` included. A value is never echoed, so a key typed that way stays out of the terminal and its scrollback. */
+const hideOptionValues = (c: Command): Command => {
+  c.configureOutput({ outputError: (str, write) => write(str.replace(/(--[\w-]+=)[^\s'"]*/g, "$1<hidden>")) });
+  c.commands.forEach(hideOptionValues);
+  return c;
+};
+
+/**
+ * `cast usage`'s subcommands (`key`, `source`), mounted on the `usage` command.
+ * Positional options are on, so `--json` after `source ls` or `key ls` reaches
+ * that subcommand and not the `usage` command's own `--json`, which takes it
+ * first otherwise and runs the report.
+ */
+export function mountUsageSubcommands(
+  usage: Command,
+  deps: { key?: import("./usageKeyCli.js").KeyCliDeps; source?: import("./usageSourceCli.js").SourceCliDeps } = {},
+): Command {
+  return hideOptionValues(usage.enablePositionalOptions().addCommand(usageKeyCommand(deps.key)).addCommand(usageSourceCommand(deps.source)));
 }

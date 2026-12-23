@@ -165,7 +165,7 @@ async function fetchPrune(cwd: string, repoKey: string): Promise<void> {
  * True when merging `HEAD` into `baseOid` produces the base tree unchanged —
  * the branch's content is already there, squash merge included.
  */
-async function contentAlreadyInBase(
+export async function contentAlreadyInBase(
   worktreePath: string,
   baseOid: string,
   caps: GitCapabilityStore,
@@ -249,6 +249,8 @@ export async function releaseSessionWorktree(
   log: (m: string) => void = () => {},
   isShared?: (worktreePath: string) => Promise<boolean>,
   runTreesInUse?: RunTreesInUse,
+  /** Why the tree is in use, asked once nothing else keeps it, just before it goes; null lets it go. */
+  usedNow?: () => Promise<string | null>,
 ): Promise<GcVerdict> {
   if (!cwd) return { action: "skipped", reason: "no cwd" };
   const wt = locateWorktree(cwd);
@@ -279,7 +281,7 @@ export async function releaseSessionWorktree(
       log(`[WORKTREE-GC] kept ${wt.name}: ${kept} (${off})`);
       return { action: "kept", name: wt.name, path: worktreePath, reason: kept };
     }
-    return removeWorktree(wt.repoRoot, wt.name, worktreePath, log, { keepBranch: true });
+    return removeWorktree(wt.repoRoot, wt.name, worktreePath, log, { keepBranch: true, usedNow });
   }
   // A session's own tree is where a run it shipped started from, and that run's Go live waits there for hours after
   // Land (runDirs.ts treesOfRun). When the server cannot say which runs are live, the runners alive here can.
@@ -295,7 +297,7 @@ export async function releaseSessionWorktree(
     log(`[WORKTREE-GC] kept ${wt.name}: ${reason}`);
     return { action: "kept", name: wt.name, path: worktreePath, reason };
   }
-  return removeWorktree(wt.repoRoot, wt.name, worktreePath, log, { keepBranch: false });
+  return removeWorktree(wt.repoRoot, wt.name, worktreePath, log, { keepBranch: false, usedNow });
 }
 
 /**
@@ -387,7 +389,12 @@ function pidAlive(pid: number): boolean {
 }
 
 /** Remove a session's worktree (releaseTree), then its branch unless asked to keep it. */
-async function removeWorktree(repoRoot: string, name: string, worktreePath: string, log: (m: string) => void, opts: { keepBranch: boolean }): Promise<GcVerdict> {
+async function removeWorktree(repoRoot: string, name: string, worktreePath: string, log: (m: string) => void, opts: { keepBranch: boolean; usedNow?: () => Promise<string | null> }): Promise<GcVerdict> {
+  const using = opts.usedNow ? await opts.usedNow().catch((err) => `could not tell who uses it now: ${String(err).slice(0, 80)}`) : null;
+  if (using) {
+    log(`[WORKTREE-GC] kept ${name}: ${using}`);
+    return { action: "kept", name, path: worktreePath, reason: using };
+  }
   try {
     const tracked = !!(await import("./workspace/index.js")).readState(repoRoot, name);
     await releaseTree(repoRoot, worktreePath);

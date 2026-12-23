@@ -10,6 +10,7 @@
 
 import {
   doneClaimRefuted,
+  hasThreadState,
   threadStateFreshness,
   threadStateHeadline,
   threadStateCardLine,
@@ -175,9 +176,13 @@ export function threadStateView(
    *  the section it is drawn in). Omitted: the declared status stands. */
   placed?: ThreadStateStatus | null,
 ): ThreadStateView | null {
-  // Whether it draws at all is threadStateShown's call alone: the session
-  // header reads the same rule to know the priority line under it shows.
-  if (!threadStateShown(fields, liveMessageCount)) return null;
+  // Whether it draws at all is threadStateShown's call: the session header
+  // reads the same rule to know the priority line under it shows. The one
+  // exception is a block nobody answered (a person's message takes the pin
+  // down) on a row filed under Needs You: its ask is why the row is there,
+  // however many machine turns ran since.
+  const standingAsk = placed === "blocked" && fields?.thread_state_status === "blocked" && hasThreadState(fields);
+  if (!standingAsk && !threadStateShown(fields, liveMessageCount)) return null;
   const text = fields!.thread_state!.trim();
 
   const { freshness, messagesSince, ageMs } = threadStateFreshness(fields!, liveMessageCount, now);
@@ -200,8 +205,8 @@ export function threadStateView(
     rows,
     cardLine: overruledDoneLine(fields!) ?? threadStateCardLine(text, rows),
     status: declaredStatusShown(parseThreadStateStatus(fields?.thread_state_status), placed),
-    // threadStateShown ruled a stale state out above.
-    freshness: freshness as Exclude<ThreadStateFreshness, "stale">,
+    // Only a standing ask gets here stale: drawn, and dimmed for its age.
+    freshness: freshness === "stale" ? "aging" : freshness,
     age,
     messagesSince,
     provenance: parts.join(" · "),

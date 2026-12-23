@@ -193,7 +193,7 @@ const HUB_MIN_STAGES = 3;
  * back (Build → Push → Merge → Build). Its passing path is the path up to that step, then its stages in the order it
  * names them, each with the steps it runs before handing back. Null for a flow with no such step.
  */
-function hubOf(passing: FlowStation[], edges: ReadonlyArray<FlowEdgeIn>, byId: Map<string, FlowNodeIn>, stationById: Map<string, FlowStation>, joinOf: Map<string, string>, personal: boolean) {
+export function hubOf(passing: FlowStation[], edges: ReadonlyArray<FlowEdgeIn>, byId: Map<string, FlowNodeIn>, stationById: Map<string, FlowStation>, joinOf: Map<string, string>, personal: boolean) {
   const isEnd = (id: string) => byId.get(id)?.type === "exit" || endsThere(id, edges, byId);
   const outsOf = (id: string) => edges.filter((e) => segmentTopOf(e.from) === (joinOf.get(id) ?? id)).map((e) => ({ e, to: segmentTopOf(e.to) }));
   /** Whether work from `from` comes back to `hub` within a few steps, by any way but an end. */
@@ -269,7 +269,8 @@ function innerSteps(nodes: ReadonlyArray<FlowNodeIn>, edges: ReadonlyArray<FlowE
     inner.push({ ...n, id: strip(n.id), type: n.segment_exit && n.segment === seg ? "exit" : n.type, ...(n.segment_exit === "stop" ? { segment_exit: "stop" } : {}) });
   }
   const innerEdges = edges.filter((e) => (e.from === seg || e.from.startsWith(p)) && e.to.startsWith(p)).map((e) => ({ ...e, from: strip(e.from), to: strip(e.to) }));
-  return diagramOf(inner, innerEdges, p).steps.map((s) => ({ ...s, id: prefix + s.id }));
+  // Every id in it, its own segments' steps and routes too, carries the whole way down from the flow.
+  return diagramOf(inner, innerEdges, prefix + p).steps;
 }
 
 function dedupe(routes: SideRoute[]): SideRoute[] {

@@ -1612,6 +1612,7 @@ export function mapPull(pull: any) {
     updated_at: pull.updated_at ? new Date(pull.updated_at).getTime() : null,
     closed_at: pull.closed_at ? new Date(pull.closed_at).getTime() : null,
     author_login: pull.user?.login as string | undefined,
+    author_github_id: pull.user?.id != null ? String(pull.user.id) : undefined,
     author_avatar_url: pull.user?.avatar_url as string | undefined,
     head_ref: pull.head?.ref as string | undefined,
     base_ref: pull.base?.ref as string | undefined,

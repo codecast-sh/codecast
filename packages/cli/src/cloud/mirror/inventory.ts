@@ -20,9 +20,11 @@ import type { Config } from "../../config/types.js";
 import {
   credentialContentReason, homeRelative, kindForPath, parseGitConfigList, parseJsonLoose, portableText, projectClaudeMcp, renderGitconfig, type GitConfigPair, type MirrorKind,
 } from "./transform.js";
+import { isFolderGone } from "./heldProjects.js";
 import type { TouchLedger } from "./ledger.js";
 
 import {
+  GONE_PROJECT_REASON,
   AGENT_CONTEXT_ROOTS, CONTEXT_SIZE_CAP, INSTRUCTION_FILE_RE, LOCAL_BIN_ROOT, LOCAL_BIN_SCRIPT_CAP, SHELL_ENV_FILES, SKILL_STATE_FILES, commandCompatibilityWarnings, configPatterns,
   activeContextReferences, isPortableScript, contextReferences, isAccessError, isAccountDataPath, isContextEntry, isActiveConfig, isDefaultExcluded, isDeniedPath, isNativeBinary, isReferencedDirectory, matchesContextPattern, portableHooks,
 } from "./discovery.js";
@@ -57,6 +59,8 @@ export interface CollectOptions {
   /** Extra process env for the git call (tests pin GIT_CONFIG_GLOBAL). */
   gitEnv?: NodeJS.ProcessEnv;
   maxBytes?: number;
+  /** Registered project folders gone from this machine: a reference into one is skipped, since the host keeps its copy. */
+  goneRoots?: readonly string[];
   /** Records every path the walk touches, so a later tick can ask "did any of it change" with stats alone. */
   ledger?: TouchLedger;
 }
@@ -120,6 +124,7 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
   const referenceQueue: MirrorEntry[] = [];
   const collectedDirs = new Set<string>();
   const skippedPaths = new Map<string, SkippedEntry>();
+  const goneRoots = new Set(opts.goneRoots);
 
   const skip = (rel: string, reason: string) => {
     const previous = skippedPaths.get(rel);
@@ -252,6 +257,12 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
       try { projection = projectClaudeMcp(parseJsonLoose(bytes.toString("utf8"))); }
       catch { throw new Error(`cannot parse Claude MCP source: ${source}`); }
       projection.projects = Object.fromEntries(Object.entries(projection.projects ?? {}).filter(([root]) => homeRelative(root, home) !== null));
+      // A server scoped to a project folder that is gone has nothing to run for, whether or not this host has the folder registered.
+      for (const [root, settings] of Object.entries(projection.projects)) {
+        if (!Object.keys((settings as { mcpServers?: object }).mcpServers ?? {}).length) continue;
+        ledger?.note(root);
+        if (await isFolderGone(root).catch(() => false)) goneRoots.add(root);
+      }
       const entry: MirrorEntry = { path: ".claude.json", kind: "claude-mcp", mode: "0600", bytes: Buffer.from(JSON.stringify(projection)), root: ".claude.json" };
       entries.set(entry.path, entry);
       referenceQueue.push(entry);
@@ -293,6 +304,7 @@ export async function collectMirrorSources(opts: Omit<CollectOptions, "hostHome"
     for (const ref of new Set([...contextReferences(text, path.join(home, entry.path), home), ...required])) {
       const rel = homeRelative(ref, home);
       if (!rel || entries.has(rel) || collectedDirs.has(rel) || skippedPaths.has(rel) && !required.has(ref)) continue;
+      if ([...goneRoots].some((root) => homeRelative(ref, root) !== null)) { skip(rel, GONE_PROJECT_REASON); continue; }
       try {
         const resolved = await resolveEntry(rel, !required.has(ref));
         if (!resolved) {

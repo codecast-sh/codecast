@@ -63,14 +63,14 @@ const CURRENT_USER_METADATA_FIELDS = [
   "voice_id_enabled",
   // Dictation switch (dictation.ts): the mic reads it off currentUser.
   "dictation_enabled",
-  // The ask observer opt-in, read by Settings > Agents. Absent is off.
-  "ask_observer_enabled",
   // Clear-on-pr switches (Settings > Profile): absent is off, and a dropped field would read as off.
   "clear_sessions_on_pr",
   // Telemetry opt-out (Settings > Profile): absent is off, and a dropped field would read as off.
   "telemetry_opt_out",
   "timezone",
   "hide_activity",
+  // Settings > Profile reads the switch off currentUser; a dropped field reads as off, which would show a hidden email as shown.
+  "hide_email",
   "username",
   "public_profile_enabled",
   "share_session_metadata",

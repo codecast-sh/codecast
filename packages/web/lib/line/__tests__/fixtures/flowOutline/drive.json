@@ -1,0 +1,74 @@
+{
+ "slug": "drive",
+ "label": "Drive",
+ "description": "One session pushes, has the change judged and lands it",
+ "nodes": [
+  {
+   "id": "start",
+   "label": "start",
+   "shape": "Mdiamond",
+   "type": "start"
+  },
+  {
+   "id": "drive",
+   "label": "Drive the landing",
+   "shape": "box",
+   "type": "agent",
+   "backend": "session",
+   "agent": "claude",
+   "timeout": 172800,
+   "prompt": "You drive $task_id to main. You own the landing until main holds it.\n\n## How a round goes\n\nPush the change, then have it judged three ways at once.\n\n## Waiting\n\nLong waits run in the background.\n\n`land` is the only way main moves."
+  },
+  {
+   "id": "presenter",
+   "label": "Posts the card a person answers",
+   "shape": "box",
+   "type": "agent",
+   "subagent_of": "drive",
+   "prompt": "Ask Ship, Revise or Drop."
+  },
+  {
+   "id": "merged",
+   "label": "Merged",
+   "shape": "Msquare",
+   "type": "exit"
+  },
+  {
+   "id": "dropped",
+   "label": "Not merged: dropped",
+   "shape": "Msquare",
+   "type": "exit",
+   "stop": "dropped"
+  },
+  {
+   "id": "stopped",
+   "label": "Not merged",
+   "shape": "Msquare",
+   "type": "exit",
+   "stop": "stopped",
+   "machine": true
+  }
+ ],
+ "edges": [
+  {
+   "from": "start",
+   "to": "drive"
+  },
+  {
+   "from": "drive",
+   "to": "merged",
+   "label": "merged",
+   "condition": "drive.json.outcome = merged"
+  },
+  {
+   "from": "drive",
+   "to": "dropped",
+   "label": "dropped",
+   "condition": "drive.json.outcome = dropped"
+  },
+  {
+   "from": "drive",
+   "to": "stopped"
+  }
+ ]
+}

@@ -3,12 +3,15 @@
 // Revise or Drop revoking it, and the re-post each of those owes. Plain functions over ctx.db so the modules that
 // write those moments (sessionDecisions, workflow_runs, orgLineMerge, githubWebhooks) call them inside their own
 // mutation, without importing the poster's module.
+import { isAuthorOnRow } from "./pullRequestAuthorFields";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { normalizeRepository, repositoryOwner } from "@codecast/shared/contracts";
+import { PRESENTER_SUBAGENT, subagentName } from "@codecast/shared/contracts/flowPool";
 import { optionIsShip, shipOption } from "./taskVerdicts";
 import { emitNotification } from "../notificationRouter";
 import { mayBeJudged } from "./judgedDiff";
+import { runWorkflowOf } from "./runGraph";
 
 export type ApprovalGate = {
   installation_id: number;
@@ -261,12 +264,15 @@ export async function settleCardApproval(
   await scheduleRunApprovalPost(ctx, run);
 }
 
-/** The codecast user who opened the pull request on GitHub, when codecast knows them (a bot account included). */
-export async function prAuthor(ctx: { db: any }, repository: string, prNumber: number): Promise<Id<"users"> | null> {
+/**
+ * Whether this codecast user opened the pull request on GitHub (a bot account included): the rule that an author never
+ * approves their own change asks it of the person answering, never of one account resolved from the author, since
+ * several accounts can carry one id or login (lib/pullRequestAuthorFields isAuthorOnRow).
+ */
+export async function isPrAuthor(ctx: { db: any }, repository: string, prNumber: number, userId: Id<"users"> | undefined): Promise<boolean> {
+  if (!userId) return false;
   const pr: any = await ctx.db.query("pull_requests").withIndex("by_repository_number", (q: any) => q.eq("repository", normalizeRepository(repository)).eq("number", prNumber)).first();
-  if (!pr?.author_github_username) return null;
-  const u: any = await ctx.db.query("users").withIndex("by_github_username", (q: any) => q.eq("github_username", pr.author_github_username)).first();
-  return u?._id ?? null;
+  return isAuthorOnRow(pr, await ctx.db.get(userId));
 }
 
 /**
@@ -279,7 +285,7 @@ async function mayClearHold(ctx: { db: any }, card: { asked?: Id<"users">[]; hel
   if (!card.held || card.pr_number === undefined) return false;
   // The people the card asked when codecast posted it: a pass or an escalation adds no one. A run's own card has none.
   if (!(card.asked ?? []).some((id) => String(id) === String(by.user_id))) return false;
-  return String(await prAuthor(ctx, card.repository, card.pr_number)) !== String(by.user_id);
+  return !(await isPrAuthor(ctx, card.repository, card.pr_number, by.user_id));
 }
 
 /**
@@ -310,11 +316,43 @@ export async function approvalCardRefusal(
   if (!asked.includes(String(by.user_id))) return `Only ${who} answers this approval card: it asks them, not you.`;
   const approving = verdict?.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1]);
   const barred = !row.approval.run_id || row.approval.reason === "held";
-  if (approving && barred && row.approval.pr_number !== undefined && String(await prAuthor(ctx, row.approval.repository, row.approval.pr_number)) === String(by.user_id)) {
+  if (approving && barred && row.approval.pr_number !== undefined && await isPrAuthor(ctx, row.approval.repository, row.approval.pr_number, by.user_id)) {
     const others = names.length > 1 ? `; ${who} can, besides you` : "";
     return `You opened this pull request, so your approval of it does not count${others}.`;
   }
   return null;
+}
+
+/**
+ * Whether a run's Ship card is read by a landing check that takes only a Ship the person gave themself: a script
+ * station recorded the commit it lands (`run.landing`, `cast flow record-landing`), or a session of its flow has a
+ * presenter, the helper that writes the person's card (any other helper says nothing about the landing). The presenter
+ * is all there is to read on a flow that asks before it pushes anything, and on one a single session drives, which
+ * reports no landing commit.
+ */
+async function landsOnOwnShip(ctx: { db: any }, run: Doc<"workflow_runs">): Promise<boolean> {
+  return !!run.landing || !!(await runWorkflowOf(ctx, run))?.nodes.some((n) => n.subagent_of && subagentName(n.id) === PRESENTER_SUBAGENT);
+}
+
+/**
+ * Why a Ship a session relays for its person (`cast decide answer --for-human`, `via`) would not land the change its
+ * card is about, refused so the card stays open for the person instead of being asked again; null for any other answer.
+ * The run is the one the card gates, else its task's unmerged run, since that landing check reads every card on the
+ * task: a driver's, which no gate takes up, or one another session posted. A relayed Revise or Drop lands nothing and
+ * stands.
+ */
+export async function relayedShipRefusal(
+  ctx: { db: any },
+  row: { short_id?: string; workflow_run_id?: Id<"workflow_runs">; task_id?: Id<"tasks">; options: Array<{ label: string; route?: string }> },
+  by: { via?: Id<"conversations"> },
+  verdict: { status: string; answer_index?: number },
+): Promise<string | null> {
+  if (!by.via || verdict.status !== "answered" || !shipOption(row.options[verdict.answer_index ?? -1])) return null;
+  const task: Doc<"tasks"> | null = !row.workflow_run_id && row.task_id ? await ctx.db.get(row.task_id) : null;
+  const runId = row.workflow_run_id ?? task?.workflow_run_id;
+  const run: Doc<"workflow_runs"> | null = runId ? await ctx.db.get(runId) : null;
+  if (!run || (task && run.status === "completed") || !(await landsOnOwnShip(ctx, run))) return null;
+  return `Your human answers this one on the card: its Ship lands a change, and the landing counts only a Ship they give themself, so one you pass on would only have them asked again. Nothing was recorded and the card is still open. Point them to ${row.short_id ?? "the card"} and leave it to them.`;
 }
 
 /**
@@ -408,7 +446,7 @@ async function settleApprovalCard(
   if (verdict.status === "answered" && shipOption(row.options[verdict.answer_index ?? -1])) {
     const asked = (a.asked ?? row.asked_user_ids ?? []).some((id) => String(id) === String(by.user_id));
     const authorBarred = !a.run_id || a.reason === "held";
-    if (by.via || !asked || (authorBarred && a.pr_number !== undefined && String(await prAuthor(ctx, a.repository, a.pr_number)) === String(by.user_id))) return;
+    if (by.via || !asked || (authorBarred && a.pr_number !== undefined && await isPrAuthor(ctx, a.repository, a.pr_number, by.user_id))) return;
     if (await mayClearHold(ctx, { asked: a.asked, held: a.held, repository: a.repository, pr_number: a.pr_number }, by)) await clearHold(ctx, a.repository, a.pr_number!);
     await ctx.db.insert("change_approvals", {
       repository: a.repository, ...(a.pr_number !== undefined ? { pr_number: a.pr_number } : {}), ...(a.sha ? { head_sha: a.sha } : {}), judged_key: a.judged_key, files: a.files, user_id: by.user_id, source: "card",

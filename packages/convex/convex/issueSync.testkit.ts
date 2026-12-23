@@ -62,6 +62,7 @@ export const TASK = {
   assignee: "user_ada",
   labels: ["bug"],
   team_id: "team_cc",
+  workspace: "team:team_cc",
   project_id: "proj_1",
   user_id: "user_owner",
   conversation_ids: [],

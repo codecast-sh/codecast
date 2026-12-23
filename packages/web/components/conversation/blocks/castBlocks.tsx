@@ -6,7 +6,7 @@ import { useState, useMemo, useContext } from "react";
 import { useChatMessageRow, useEnsureChatMessage } from "../../../hooks/useChatSync";
 import { BrowserTabPill } from "../../browser/BrowserTabPill";
 import { parseThreadStateStatus } from "@codecast/shared/contracts";
-import { CHECKING_LABEL, CHECKING_NEXT } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
 import { truncateStr } from "@codecast/shared/render";
 import { entityRoute } from "../../../lib/entityLinks";
 import { parseTriggerCadence } from "../../triggerCadence";
@@ -419,7 +419,10 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
     : undefined;
   const muted = statusKey === "dismissed" || statusKey === "withdrawn";
   const verbLabel = decide.verb === "edit" ? "decision edited" : decide.verb === "cancel" ? "decision withdrawn" : "decision";
-  const answerable = !isEdit && !withdrawnHere && row?.status === "pending";
+  // Its people answer a card still with its readers (takesAnswerFrom): for them it is a live card with a line saying so.
+  const askedIds = detail?.asked_users.length ? detail.asked_users.map((u) => u._id) : row?.asked_user_ids;
+  const answerable = !isEdit && !withdrawnHere && !!row && takesAnswerFrom({ ...row, asked_user_ids: askedIds }, meId);
+  const checkingForMe = answerable && row?.status === "checking";
 
   return (
     <div data-cc-decide className="my-1" data-cc-row="decision" data-cc-row-tone={isError ? "error" : undefined}>
@@ -443,6 +446,7 @@ function CastDecideBlock({ decide, rawCmd, output, isError, conversationId }: { 
         {isError && <span data-cc-row-meta className="text-sol-red/80 text-meta">(error)</span>}
       </div>
 
+      {checkingForMe && <div className="mt-1 text-[12px] text-sol-text-dim" data-decision-checking><b className="font-semibold text-sol-text">{CHECKING_LABEL}.</b> {CHECKING_YOURS}</div>}
       {answerable && row && <div data-cc-row-card className="mt-1.5"><DecisionCompactCard decision={row} askedOf={askedOf} /></div>}
 
       {!isError && !answerable && (question || context || options.length > 0 || reportSlug || decide.report) && (

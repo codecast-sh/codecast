@@ -15,7 +15,7 @@ import { probeDaemonPid, readDaemonPid } from "./daemonPid.js";
 import type { GroupDeps } from "./commandGroups.js";
 import { activateGroup, groupTokenInArgv, registerGroupStubs } from "./commandGroupActivation.js";
 import { repoRootFor } from "./gitPlane.js";
-import { scrubAgentEnv } from "./agentEnv.js";
+import { osUserName, scrubAgentEnv } from "./agentEnv.js";
 import { CODECAST_HOOK_SCRIPTS, CODECAST_SKILL_NAMES, ORCH_AGENT_FILES, ORCH_MARKER, ORCH_SKILL_REL } from "./codecastOwned.js";
 import { isOlderBackendRefusal } from "./castApi.js";
 import type { LoopFreezeState } from "./loopFreezeState.js";
@@ -127,7 +127,7 @@ import {
   type Workspace,
 } from "./resolveWorkspace.js";
 import { listProfiles, saveProfile, verifyActiveIdentity, switchFleetTo, launchProfileName, deleteProfile, getAccountsHeartbeatPayload, CcAccountError, accountLaunchInfo, accountTokenInfo, writeAccountToken, removeAccountToken, ensureProfileStore, profileStoreDir, adoptProfileStoreCredential, auditProfileIdentities, repairProfileIdentities, credentialHealth, readActiveCredential, type ProfileAudit } from "./ccAccounts.js";
-import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, usageKeyCommand, withOtherProviders } from "./usageCommand.js";
+import { buildAllProviderUsage, buildUsageReport, loadUsageProfiles, renderAccountUsage, renderUsageReport, mountUsageSubcommands, withOtherProviders } from "./usageCommand.js";
 import { recoveryModeOf, titleLine, type RecoveryMode } from "@codecast/shared/contracts";
 import { TRIGGER_PRECHECK_MODES, triggerPrecheckMode, type TriggerPrecheckMode } from "@codecast/shared/contracts";
 import { agentDisplayName, CHEAP_MODEL, normalizeSubagentCaps, ordinal } from "@codecast/shared/contracts";
@@ -164,7 +164,7 @@ import { expandCommandStdinDashes, readStdinBody, rejectBareDash, stdinText } fr
 import { registerDocDraftingCommands } from "./docDraftingCommand.js";
 import { briefKey, docKey, docReadBase, latestDocReadBase, noteDocRevisions, planKey } from "./docReads.js";
 import { commandTree, didYouMean, listDescription, nearMatches, unknownCommandNextStep } from "./commandSuggestion.js";
-import { choiceOption, countOption, exitNotFound, idKindOf, nonNegativeCountOption, notFoundLine, stateOption, unknownActionError, wrongKindIdError, withSessionIdHint, SESSION_ID_HINT, DATE_FORMS } from "./argChecks.js";
+import { choiceOption, countOption, countOrDateOption, exitNotFound, idKindOf, nonNegativeCountOption, notFoundLine, searchWindow, stateOption, unknownActionError, wrongKindIdError, withSessionIdHint, SESSION_ID_HINT, DATE_FORMS } from "./argChecks.js";
 import { requireDestructiveConfirm } from "./destructiveCommands.js";
 import { setPosition } from "./positionTracker.js";
 import { isEncryptedToken, TokenDecryptError } from "./tokenEncryption.js";
@@ -2475,6 +2475,8 @@ async function refreshEnabledSnippets(config: Record<string, any>): Promise<void
   if (config.orch_enabled) await installOrchestration(true);
   if (config.skills_enabled) await installSkillsSnippet(true);
   await syncHooks(config);
+  // Last: it trusts codecast's Codex hooks as they now stand on disk.
+  await import("./codexHookTrust.js").then((m) => m.syncCodexHookTrust(os.homedir())).catch((err) => console.error(`codex hook trust: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 function uninstallOrchestration(): void {
@@ -2988,6 +2990,7 @@ function groupDeps(): GroupDeps {
       },
       requireFlows: (ws) => requireWorkspaceFeature(ws, "line"),
       flowDeviceConfig: () => readConfig()?.flow,
+      ownRole,
     },
   };
 }
@@ -4524,7 +4527,7 @@ accountsCmd
   .description("Delete a saved account profile from this machine (the account itself is untouched; re-adding it takes one /login)")
   .action(async (name: string) => {
     try {
-      const meta = deleteProfile(name);
+      const meta = await deleteProfile(name);
       console.log(`${c.green}✓${c.reset} removed ${c.cyan}${name}${c.reset}${meta.email ? ` (${meta.email})` : ""}`);
       console.log(`${c.dim}  log into that account again anytime to re-enroll it${c.reset}`);
     } catch (err) {
@@ -4720,12 +4723,12 @@ async function runUsageCommand(options: { json?: boolean; all?: boolean }): Prom
   console.log(renderUsageReport(report, c));
 }
 
-program
+mountUsageSubcommands(program
   .command("usage")
   .description("Show the active Claude account's usage-limit windows (5h session, 7d) and what a limit hit means for sessions here, plus other providers' accounts (Codex); --all for every saved account")
   .option("--all", "One row per account, any provider: its session/weekly/monthly windows with percent and reset, or why they are unknown")
   .option("--json", "machine-readable report (with --all, one object per account)")
-  .action(runUsageCommand).addCommand(usageKeyCommand());
+  .action(runUsageCommand));
 
 accountsCmd
   .command("verify")
@@ -4747,6 +4750,7 @@ accountsCmd
       process.exit(1);
       return;
     }
+    if (rows.some(r => r.repair === "removal-failed")) process.exitCode = 1;
     if (options.json) {
       console.log(JSON.stringify(rows, null, 2));
       return;
@@ -4764,7 +4768,9 @@ accountsCmd
         r.verdict === "unverifiable" ? `${c.dim}${r.reason ?? "could not verify"}${c.reset}` :
         `${c.yellow}holds ${r.actual_email ?? r.actual_uuid ?? "another account"}${c.reset}` +
           (r.verdict === "duplicate" ? `${c.dim} (already saved under its own name)${c.reset}` : "");
-      const repaired = r.repair ? ` ${c.dim}→ ${r.repair === "moved" ? `moved to ${r.moved_to}` : r.repair}${c.reset}` : "";
+      const repaired = r.repair === "removal-failed"
+        ? ` ${c.red}${r.moved_to ? `Saved to ${r.moved_to}. ` : ""}Could not remove the old login. Retry cast accounts verify --fix.${c.reset}`
+        : r.repair ? ` ${c.dim}→ ${r.repair === "moved" ? `moved to ${r.moved_to}` : r.repair}${c.reset}` : "";
       console.log(`${mark} ${c.cyan}${r.name.padEnd(16)}${c.reset} ${detail}${repaired}`);
     }
     const bad = rows.filter((r) => r.verdict === "mislabeled" || r.verdict === "duplicate");
@@ -7020,8 +7026,8 @@ program
   .option("-e, --end <date>", "End date/time")
   .option("-n, --limit <n>", "Results per page", countOption, 10)
   .option("-p, --page <n>", "Page number", countOption, 1)
-  .option("-A, --after <n>", "Show N messages after each match", nonNegativeCountOption, 0)
-  .option("-B, --before <n>", "Show N messages before each match", nonNegativeCountOption, 0)
+  .option("-A, --after <n>", "Show N messages after each match; a date (7d) searches from then, like after:", countOrDateOption, 0)
+  .option("-B, --before <n>", "Show N messages before each match; a date searches up to then, like before:", countOrDateOption, 0)
   .option("-C, --context <n>", "Show N messages before and after each match", nonNegativeCountOption)
   .option("-l, --sessions", "One line per session: its id, how many messages matched, title, age, project")
   .option("--json", "Machine-readable output: {total_matches, partial?: {words, missing_everywhere}, excluded_self?: {id, sessions}, conversations: [{id, title, message_count, updated_at, project_path, commits?, prs?, failed_tools?, missing_terms?, matches: [{role, content, message_id}]}]}")
@@ -7032,6 +7038,7 @@ program
       process.exit(1);
     }
 
+    Object.assign(options, searchWindow(options));
     const contextBefore: number = options.context ?? options.before;
     const contextAfter: number = options.context ?? options.after;
     const limit: number = options.limit;
@@ -7265,7 +7272,7 @@ program
   )
   .option("-w, --watch", "Stream changes live instead of a one-shot snapshot (state transitions, or messages with -M); silent until something changes, and never exits on its own")
   .option("--until [states]", "Wait until every named session (or every one under --label) is in one of these states, then exit 0 (default settled: anything but working). With -w the change stream runs and exits at that point, with no timeout")
-  .option("--timeout <duration>", "With --until (no -w): give up after this long and exit 2 (default 9m)")
+  .option("--timeout <duration>", "With --until (no -w): give up after this long and exit 2: 45 (seconds), 5m, 1h (default 9m)")
   .option("--state <state>", "Filter: needs-input | done | working | dormant | hibernated | idle | pinned | live | all (with -w: new/gone events fire as sessions enter/leave the filter)", stateOption)
   .option("-t, --team [name|id|personal]", "Show a team's sessions (default: the active team; personal = just yours)")
   .option("-g, --global", "All teams (implies --team)")
@@ -7532,12 +7539,12 @@ program
         console.error("Error: --until waits on named sessions: pass their ids, or --label <name>");
         process.exit(1);
       }
-      const { parseUntilStates, settleRows } = await import("./sessionsUntil.js");
+      const { parseUntilStates, settleRows, waitTimeout } = await import("./sessionsUntil.js");
       let wanted: Set<string>;
-      let timeoutMs = 9 * 60_000;
+      let timeout: { ms: number; words: string };
       try {
         wanted = parseUntilStates(options.until);
-        if (options.timeout) timeoutMs = parseSharedDuration(options.timeout);
+        timeout = waitTimeout(options.timeout);
       } catch (e) {
         console.error(`Error: ${(e as Error).message}`);
         process.exit(1);
@@ -7569,9 +7576,9 @@ program
       setTimeout(async () => {
         const last = await fetchSnapshot().catch(() => null);
         const pending = (last?.sessions ?? []).filter((r: any) => watched.has(r.id) && !settled.has(r.id));
-        console.error(`Still waiting after ${options.timeout ?? "9m"}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
+        console.error(`Still waiting after ${timeout.words}: ${pending.map((r: any) => `${r.short_id} (${r.start_queued ? "queued" : String(r.work_state).replace("_", " ")})`).join(", ") || [...watched].filter((x) => !settled.has(x)).map((x) => x.slice(0, 7)).join(", ")}`);
         process.exit(2);
-      }, timeoutMs);
+      }, timeout.ms);
       for (;;) {
         await new Promise((r) => setTimeout(r, 10_000));
         const next = await fetchSnapshot().catch(() => null);
@@ -8456,8 +8463,8 @@ async function convertAndLaunch(
   console.log(`  ${data.messages.length} messages exported`);
 
   if (targetAgent === "codex") {
-    const { jsonl, sessionId } = generateCodexJsonl(data);
-    writeCodexSession(jsonl, sessionId, "cc-import");
+    const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+    writeCodexSession(jsonl, sessionId);
     console.log(`  Written Codex session: ${sessionId}`);
     const resolvedArgs = extraArgs ?? getAgentArgs(config, "codex");
     launchCodex(sessionId, resolvedArgs, showArgsHint, projectPath);
@@ -9566,7 +9573,7 @@ function ensureWslAutostart(): boolean {
   if (!distro) return false;
   const { executablePath, args } = getExecutableInfo();
   if (args[0] !== "--") return false; // from-source dev install: skip Windows autostart
-  const run = buildWslAutostartTaskRun(distro, os.userInfo().username, executablePath);
+  const run = buildWslAutostartTaskRun(distro, osUserName(), executablePath);
   if (!run) return false;
   try {
     const res = spawnSync("schtasks.exe", [
@@ -10992,13 +10999,11 @@ program
         : example ? ` ${c.dim}(a frame: cast call snap ${example})${c.reset}` : "";
       console.log(`${c.dim}video:${c.reset} ${snapLib.describeSpansByLine(video, allSegs)}${hint}`);
     }
-    if (call.summary) {
-      console.log(`\n${call.summary}`);
-    } else if (!live) {
-      const why = call.summary_status === "skipped" ? "too short to summarize" :
-        call.summary_status === "failed" ? "summary generation failed" : "summary pending";
-      console.log(`\n${c.dim}(${why})${c.reset}`);
-    }
+    const { huddleSummaryFallback, isRecRoomKey, recordedWordsLine } = await import("@codecast/shared/contracts");
+    const words = isRecRoomKey(call.room_key) ? null : recordedWordsLine(call);
+    if (words) console.log(`\n${c.dim}${words}${call.transcribe_error ? ` (${call.transcribe_error})` : ""}${c.reset}`);
+    if (call.summary) console.log(`\n${call.summary}`);
+    else if (!live && !words) console.log(`\n${c.dim}${huddleSummaryFallback(call.summary_status, allSegs.length > 0)}${c.reset}`);
     if ((call.action_items || []).length > 0) console.log(`\n${c.bold}Action items${c.reset}\n${call.action_items.map((a: string, i: number) => `  ${i + 1}. ${a}`).join("\n")}`);
     if (call.notes) console.log(`\n${c.bold}Full notes${c.reset}\n${(await import("@codecast/shared/contracts/callNotes")).formatCallNotes(call.notes, handle)}`);
     else if (call.notes_status === "pending") console.log(`\n${c.dim}(full notes pending)${c.reset}`);
@@ -12505,8 +12510,8 @@ program
         }
 
         if (targetAgent === "codex") {
-          const { jsonl, sessionId } = generateCodexJsonl(data);
-          writeCodexSession(jsonl, sessionId, "cc-import");
+          const { jsonl, sessionId } = generateCodexJsonl(data, { modelProvider: await (await import("./codexDefaultModel.js")).codexProviderIn() });
+          writeCodexSession(jsonl, sessionId);
           const resolvedArgs = options.claudeArgs ?? getAgentArgs(config, "codex") ?? "";
           const cmd = `codex resume ${sessionId}${resolvedArgs ? " " + resolvedArgs : ""}`;
           console.log(`\nResume command:\n  ${cmd}`);
@@ -16143,6 +16148,7 @@ withMessageEventOptions(trigger.command("add"))
   .option("--as <definition>", "Spawned runs launch as this agent definition (cast agent ls): model, effort, tools and prompt")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id). Default: the agent's saved default. Ignored by runs that inject into a session.")
   .option("--max-runtime <duration>", "Max runtime (default: 10m)")
+  .option("--watch", "Run a recurring precheck even under heavy load and alert the owner after more than three intervals overdue. Requires --every and --precheck.")
   .option("--precheck <command>", "Shell gate: run this in the project directory before each scheduled or recurring run. Exit 0 runs the trigger; anything else (or 60s without answering) records a skipped run and spends no session. Event triggers and manual runs ignore it.")
   .option("--precheck-mode <mode>", "How --precheck is read. exit (default): exit 0 runs. changes: runs when its output differs from the last firing's, and its new output goes into the run; the first firing records it and skips, so it needs --every. state: it gets the previous state as JSON in $CAST_PRECHECK_STATE (null at first) and prints {\"wake\": true|false, \"state\": ..., \"message\": \"...\"}; the state is kept for the next firing, the message goes into the run it wakes.")
   .option("--for <session>", "Bind the trigger to a session (short id, conversation id, or Claude session uuid): runs inject into it instead of spawning fresh agents. Defaults to the calling session when run from inside one.")
@@ -16178,6 +16184,10 @@ Examples:
     const maxRuntimeMs = options.maxRuntime ? parseDurationFlag("--max-runtime", options.maxRuntime) : undefined;
     if (options.mode !== undefined && !["apply", "propose"].includes(options.mode)) {
       console.error(`--mode must be apply or propose, not "${options.mode}" (--safe is the same as --mode propose)`);
+      process.exit(1);
+    }
+    if (options.watch && (!options.every || !options.precheck?.trim())) {
+      console.error("--watch requires --every and a nonempty --precheck.");
       process.exit(1);
     }
     if (options.precheckMode !== undefined && !options.precheck) {
@@ -16378,6 +16388,7 @@ Examples:
           event_filter,
           mode: options.safe ? "propose" : options.mode,
           max_runtime_ms: maxRuntimeMs,
+          watch: options.watch,
           precheck: options.precheck,
           // "exit" is the default, stored as absent.
           precheck_mode: precheckMode === "exit" ? undefined : precheckMode,
@@ -16545,6 +16556,7 @@ trigger
         : `a fresh ${triggerRunsIn(t)} session per run${t.mode === "propose" ? ", read-only" : ""}`;
     console.log(`  ${fmt.muted("runs")}      ${runs}`);
     if (t.project_path) console.log(`  ${fmt.muted("project")}   ${t.project_path.replace(process.env.HOME || "~", "~")}`);
+    if (t.watch) console.log(`  ${fmt.muted("watch")}     ${t.watch_alert_id ? "overdue" : "on"}`);
     if (t.precheck) console.log(`  ${fmt.muted("precheck")}  ${t.precheck}${t.precheck_mode && t.precheck_mode !== "exit" ? ` (${t.precheck_mode})` : ""}`);
     if (t.last_run_at) {
       const conv = t.last_run_conversation_id ? `, cast read ${String(t.last_run_conversation_id).slice(0, 7)}` : "";
@@ -16689,6 +16701,8 @@ withMessageEventOptions(trigger.command("update"))
   .option("--agent <type>", "Agent type: claude or codex")
   .option("--model <model>", "Model for spawned runs (claude: fable, opus, sonnet, haiku; codex: a model id); 'default' clears the pin")
   .option("--max-runtime <duration>", "Max runtime (e.g., 10m)")
+  .option("--watch", "Keep a recurring precheck running under heavy load and alert the owner when more than three intervals overdue.")
+  .option("--no-watch", "Remove watch priority and overdue alerts.")
   .option("--precheck <command>", "Shell gate run before each scheduled or recurring run; exit 0 runs the trigger. Pass \"\" to remove the gate.")
   .option("--precheck-mode <mode>", "How the precheck is read: exit, changes or state (see cast trigger add --help). Changing the gate or its mode starts its state over.")
   .option("--for <session>", "Rebind: runs inject into this session (short id, conversation id, or Claude session uuid) instead of spawning fresh agents.")
@@ -16767,6 +16781,7 @@ withMessageEventOptions(trigger.command("update"))
     if (options.agent !== undefined) body.agent_type = options.agent;
     if (options.model !== undefined) body.model = options.model;
     if (options.maxRuntime !== undefined) body.max_runtime_ms = parseDurationFlag("--max-runtime", options.maxRuntime);
+    if (options.watch !== undefined) body.watch = options.watch;
     if (options.precheck !== undefined) body.precheck = options.precheck;
     if (options.precheckMode !== undefined) body.precheck_mode = parsePrecheckMode(options.precheckMode);
     // Routing. --spawn clears the binding (null, not absent — absent means
@@ -16792,7 +16807,7 @@ withMessageEventOptions(trigger.command("update"))
     }
 
     if (Object.keys(body).length === 1) {
-      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--model/--max-runtime/--precheck/--precheck-mode/--for/--spawn/--parent/--thread/--wake.");
+      console.error("Nothing to update. Pass at least one of --prompt/--title/--in/--at/--every/--on/--safe/--mode/--project/--agent/--model/--max-runtime/--precheck/--precheck-mode/--watch/--no-watch/--for/--spawn/--parent/--thread/--wake.");
       process.exit(1);
     }
 
@@ -22621,10 +22636,8 @@ workflow
     if (reviewId) {
       const self = await ownRole().catch(() => null);
       if (self) {
-        if (!(self.starts_on_its_own ?? autonomyOn(self.trust))) {
-          console.error(`${self.name} (@${self.handle}) does not start work on its own, so it does not run the line; say in one line that this needs running and recommend it`);
-          process.exit(1);
-        }
+        const refused = (await import("./workflow/startFacts.js")).roleStartRefusal(self, reviewId);
+        if (refused) { console.error(refused); process.exit(1); }
         if (!reviewBackend && self.review_backend) reviewBackend = self.review_backend;
       }
     }
@@ -22802,6 +22815,16 @@ workflow
     // a person has answered.
     const { isMidRun, handOffRun, runAttempt } = await import("./workflow/runResume.js");
     const resume = isMidRun(run);
+    const { resumeBlocked, resumeRefused } = await import("./workflow/runFailure.js");
+    const blocked = resume ? resumeBlocked(run, projectPath) : null;
+    if (blocked) {
+      console.error(`Cannot resume ${runId} here: ${blocked.why}.`);
+      // Recorded, or the daemon's resume sweep launches a runner that refuses here every few minutes (runFailure.ts resumeRefused).
+      const refused = resumeRefused(run, deviceId(), blocked.why);
+      if (refused) await cliPost("/cli/workflow-runs/progress", { run_id: runId, ...refused }).catch(() => {});
+      if (refused && blocked.note && run.task_short_id) await cliPost("/cli/work/comment", { short_id: run.task_short_id, comment_type: "note", text: blocked.note, conversation_id: run.primary_conversation_id }).catch(() => {});
+      process.exit(1);
+    }
     const { daemonRunGraph, publishDaemonGraph } = await import("./workflow/daemonGraph.js");
     const { graph, file: graphFile } = daemonRunGraph(run, wf, projectPath, deviceId(), resume);
     if (graphFile) {
@@ -22810,14 +22833,6 @@ workflow
     }
     if (!graph) {
       console.error(`Workflow has no nodes — cannot execute. "${run.workflow_name ?? wf.name}" is neither a pushed workflow nor a shipped template.`);
-      process.exit(1);
-    }
-    if (resume && !fs.existsSync(projectPath)) {
-      console.error(`Cannot resume ${runId} here: its checkout ${projectPath} is not on this machine.`);
-      // Recorded, or the daemon's resume sweep launches a runner that refuses here every few minutes (runFailure.ts resumeRefused).
-      const { resumeRefused } = await import("./workflow/runFailure.js");
-      const refused = resumeRefused(run, deviceId(), `its checkout ${projectPath} is gone`);
-      if (refused) await cliPost("/cli/workflow-runs/progress", { run_id: runId, ...refused }).catch(() => {});
       process.exit(1);
     }
     if (!resume && run.status !== "pending") {
@@ -22924,7 +22939,7 @@ workflow
   .option("--team <name|id>", "Team workspace (default: the active workspace; ignored with --task or --plan)")
   .option("--sessions", "With --json: each station's session too (its report and handoff); large")
   .option("--wait [status|station]", "With --task or --plan: block until its latest run moves (status or station changes), or reaches this status or station; prints the row, exits 0, or 1 if the run finished elsewhere")
-  .option("--timeout <duration>", "With --wait: give up after this long and exit 2 (default 9m)")
+  .option("--timeout <duration>", "With --wait: give up after this long and exit 2: 45 (seconds), 5m, 1h (default 9m)")
   .option("--json", "Machine-readable output: an array of run rows (_id, status, fail_reason, runner_device, task_short_id, current_node_id, gate_decision_short_id, node_statuses [{node_id, status, outcome, session_id, started_at, completed_at}], created_at, updated_at)")
   .action(async (options: any) => {
     const body: Record<string, any> = { limit: options.limit };
@@ -22946,20 +22961,21 @@ workflow
         console.error(`Error: ${options.task ?? options.plan} has no run${options.status ? ` with status ${options.status}` : ""}`);
         process.exit(1);
       }
-      let timeoutMs = 9 * 60_000;
-      try { if (options.timeout) timeoutMs = parseSharedDuration(options.timeout); } catch (e) { console.error(`Error: ${(e as Error).message}`); process.exit(1); }
+      const { waitTimeout } = await import("./sessionsUntil.js");
+      let timeout: { ms: number; words: string };
+      try { timeout = waitTimeout(options.timeout); } catch (e) { console.error(`Error: ${(e as Error).message}`); process.exit(1); }
       const { runWaitVerdict, runWaitPollMs } = await import("./workflow/runsWait.js");
       const { formatRunsTable } = await import("./taskShow.js");
       const start = runs[0];
-      const deadline = Date.now() + timeoutMs;
+      const deadline = Date.now() + timeout.ms;
       for (let row = start; ; ) {
         const verdict = runWaitVerdict(start, row, options.wait);
         if (verdict.done || Date.now() >= deadline) {
           if (options.json) printJson([row]); else console.log(formatRunsTable([row], Date.now(), { long: options.long }));
-          if (!verdict.done) console.error(`Still waiting after ${options.timeout ?? "9m"}`);
+          if (!verdict.done) console.error(`Still waiting after ${timeout.words}`);
           process.exit(verdict.done ? (verdict.met ? 0 : 1) : 2);
         }
-        await new Promise((r) => setTimeout(r, Math.min(runWaitPollMs(Date.now() - (deadline - timeoutMs)), Math.max(0, deadline - Date.now()))));
+        await new Promise((r) => setTimeout(r, Math.min(runWaitPollMs(Date.now() - (deadline - timeout.ms)), Math.max(0, deadline - Date.now()))));
         // Without the --status filter: the run must stay visible once it leaves that status.
         const { status: _status, ...pollBody } = body;
         const next = await fetchRuns({ getCliEndpoint, detectCurrentSessionId }, { ...pollBody, limit: 5 }).catch(() => null);

@@ -1,6 +1,7 @@
 import { mutation, query, internalMutation, type MutationCtx } from "./functions";
 import { advanceReapWatermark, reapFrom, REAP_WATERMARK_KEY } from "./lib/reapWatermark";
 import { reapableRows } from "./lib/temporaryHold";
+import { retireSpentPark, withoutWaitingParks } from "./lib/parkedRetirement";
 import { setConversationSessionId } from "./lib/accessKeys";
 import { noteWriteCause } from "./lifecycleEvents";
 import { releaseQueuedRows } from "./pendingMessageWrites";
@@ -542,6 +543,7 @@ export const heartbeatBatch = mutation({
       if (session.conversation_id && !(await canExecuteConversation(ctx, authUserId, session.conversation_id))) continue;
       const patch = buildHeartbeatPatch(session, entry.agent_status, entry.client_ts, now);
       if (!patch) continue;
+      if (!patch.agent_status && (await retireSpentPark(ctx, session, now))) { unknown.push(entry.session_id); continue; }
       await ctx.db.patch(session._id, patch);
       // Same self-healed-transition hook as the single heartbeat above.
       if (patch.agent_status && patch.agent_status_updated_at && session.conversation_id) {
@@ -1271,11 +1273,11 @@ export const reapStaleManagedSessions = internalMutation({
       .take(REAP_PAGE_SIZE);
     const readMs = Date.now() - readStart;
 
-    // A parked pane and a hosted conversation's status row are not dead rows:
-    // the first is waiting to resume, and the second writes no heartbeat while
+    // A park still waiting on something and a hosted conversation's status row are not
+    // dead rows: the first beats again when its machine is back (lib/parkedRetirement), and the second writes no heartbeat while
     // it waits on an approval (see the hosted field in the schema).
     // A mid-turn row of a temporary session stays: it is the only evidence its machine went quiet mid-turn (lib/temporaryHold).
-    const reapable = await reapableRows(ctx, dead.filter(s => s.agent_status !== "hibernated" && isDaemonManagedRow(s)));
+    const reapable = await reapableRows(ctx, await withoutWaitingParks(ctx, dead.filter(isDaemonManagedRow)));
     for (const s of reapable) await ctx.db.delete(s._id);
 
     const more = dead.length === REAP_PAGE_SIZE;

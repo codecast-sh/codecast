@@ -62,7 +62,7 @@ describe("item 1: a decision card is a trace", () => {
     expect(await rowOf(w.t, conv)).toMatchObject({ phase: "permanent", permanent_reason: "decision" });
   });
 
-  test("the observer's own suggestions are no trace: they have no inbox row, and the delete takes them with the session", async () => {
+  test("old suggested rows are no trace: they have no inbox row, and the delete takes them with the session", async () => {
     const w = await setup();
     const conv = await temporary(w, 3 * HOUR);
     const id = await card(w, conv, "suggested");
@@ -81,10 +81,10 @@ describe("item 1: every insert site of a card calls makePermanent", () => {
     const p = join(dir, f);
     return statSync(p).isDirectory() ? (f === "_generated" || f === "node_modules" ? [] : files(p)) : /\.ts$/.test(f) && !/\.test\.ts$|\.testkit\.ts$/.test(f) ? [p] : [];
   });
-  test("a file that inserts a session_decisions row also calls makePermanent, except the observer's suggestions", () => {
+  test("a file that inserts a session_decisions row also calls makePermanent", () => {
     const sites = files(root).filter((f) => /insert\(\s*"session_decisions"/.test(readFileSync(f, "utf8")));
-    expect(sites.length).toBeGreaterThanOrEqual(5);
-    const missing = sites.filter((f) => !/lib\/askObserver\.ts$/.test(f) && !/makePermanent\(/.test(readFileSync(f, "utf8"))).map((f) => f.slice(root.length + 1));
+    expect(sites.length).toBeGreaterThanOrEqual(4);
+    const missing = sites.filter((f) => !/makePermanent\(/.test(readFileSync(f, "utf8"))).map((f) => f.slice(root.length + 1));
     expect(missing).toEqual([]);
   });
 });

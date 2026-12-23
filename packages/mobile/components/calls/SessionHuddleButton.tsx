@@ -4,6 +4,7 @@ import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 import { useInboxStore } from "@codecast/web/store/inboxStore";
 import { CHANNEL_HUDDLE_WARNING_SIZE, buzzRecipients, parseRoomKey, sessionRoomKey, type ChannelBuzz } from "@codecast/shared/contracts";
+import { roomPresence, roomRoster } from "@codecast/web/lib/calls/roomPresence";
 import { teamMembersOf } from "@codecast/web/lib/activeTeam";
 import { channelBuzzLineFor } from "@codecast/web/lib/calls/channelBuzzNames";
 import { Text } from "@/components/Themed";
@@ -31,7 +32,12 @@ export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelBuz
   // members), so the affordance paints its final state on the first frame.
   const enabled = useInboxStore((s) =>
     callsOnForRoom(s.callConfig, teamId, ((s.teams ?? []) as any[]).filter(Boolean).map((t) => String(t._id))));
-  const inRoom = useInboxStore((s) => s.liveRooms.find((r: any) => r.room_key === roomKey)?.members.length ?? 0);
+  const inRoom = useInboxStore((s) => roomRoster(s, roomKey).length);
+  // Not heard yet, or the connection is down: a start here could be a second
+  // call beside a running one, so the button waits.
+  const unknown = useInboxStore((s) => roomPresence(s, roomKey) === "unknown");
+  // Said in words on the button; a first load that is still on its way is not.
+  const reconnecting = useInboxStore((s) => unknown && s.callFeed?.caughtUp === false);
   const isChannel = parseRoomKey(roomKey)?.kind === "channel";
   const viewerId = useInboxStore((s) => (s.currentUser?._id ? String(s.currentUser._id) : null));
   // A channel's buzz by name, as web's start dialog says it: a public
@@ -64,6 +70,8 @@ export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelBuz
   };
   const label = inRoom > 0
     ? `Join huddle, ${inRoom} in it`
+    : unknown
+      ? reconnecting ? "Reconnecting. A huddle may be live here" : "Checking for a live huddle"
     : isChannel && channelBuzz?.wholeTeam
       ? "Start a huddle and buzz the whole team"
       : isChannel || ring?.length
@@ -72,9 +80,10 @@ export function useHuddleAction({ roomKey, teamId, ring, anchorTitle, channelBuz
   return {
     enabled,
     inRoom,
+    reconnecting,
     label,
     press,
-    pressDisabled: isChannel && inRoom === 0 && channelBuzz === undefined,
+    pressDisabled: unknown || (isChannel && inRoom === 0 && channelBuzz === undefined),
   };
 }
 
@@ -93,13 +102,14 @@ export function HuddleButton(target: HuddleTarget) {
     <TouchableOpacity
       disabled={huddle.pressDisabled}
       onPress={huddle.press}
-      style={[styles.btn, huddle.inRoom > 0 && styles.btnLive]}
+      style={[styles.btn, huddle.inRoom > 0 && styles.btnLive, huddle.pressDisabled && styles.btnWaiting]}
       hitSlop={{ top: 12, bottom: 12, left: 4, right: 4 }}
       activeOpacity={0.6}
       accessibilityLabel={huddle.label}
     >
       <Ionicons name="headset-outline" size={17} color={huddle.inRoom > 0 ? Theme.green : Theme.textMuted} />
       {huddle.inRoom > 0 && <Text style={styles.count}>{huddle.inRoom}</Text>}
+      {huddle.reconnecting && <Text style={styles.waiting}>Reconnecting</Text>}
     </TouchableOpacity>
   );
 }
@@ -112,5 +122,7 @@ export function useSessionHuddle(conversationId: string, teamId?: string | null)
 const styles = themedStyles((Theme) => StyleSheet.create({
   btn: { flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 6, paddingVertical: 4 },
   btnLive: { backgroundColor: Theme.green + "1f", borderRadius: 10 },
+  btnWaiting: { opacity: 0.4 },
+  waiting: { fontSize: 11, color: Theme.textMuted },
   count: { fontSize: 11, color: Theme.green },
 }));

@@ -6,13 +6,14 @@ import { sanitizeConvexObjectKeys } from "./lib/convexFieldNames";
 import { noteWriteCause } from "./lifecycleEvents";
 import { isClaudeSubagentSessionId } from "@codecast/shared/contracts/claudeSubagentSession";
 import { normalizeRemoteAddress, withNormalizedRemotes } from "@codecast/shared/contracts/remoteUrl";
+import { recordedRepoForFolder } from "./lib/checkoutRepository";
 import { processRowFields, rebindRunsInParentPatch, runsInParentAtCreate } from "./lib/runsInParentStamp";
 import { inboxFlatFieldsOf, wakeFieldsOf } from "./wakeCost";
 import { cliSessionClassifier, recencyRankOf, type RecencyRank } from "./cliSessionClassifier";
 import { mutation, query, internalMutation, internalQuery, type QueryCtx, type MutationCtx } from "./functions";
 import { v } from "convex/values";
 import { clipText } from "./lib/wellFormed";
-import { enqueueStartSession, resolveOwnerDevice } from "./lib/startQueue";
+import { commandModelArgs, enqueueStartSession, launchModelKeyOf, modelIsFromDefault, resolveOwnerDevice } from "./lib/startQueue";
 import { fleetRowFields, subagentEnded } from "./subagentFleet";
 import { leaveStartQueue, startQueuedForResume } from "./lib/startQueue";
 import { CLOUD_UNPARK_PATCH, parkOnCloudHost, resolveCloudDevice, supersedeCloudSpawns, unparkForMove } from "./cloudPlacement";
@@ -2226,36 +2227,6 @@ export const findUserLocalCheckouts = query({
 
 // Lightweight metadata fetch used by the daemon to resolve project paths
 // without pulling the full conversation + messages. Auth-checked.
-/** The repository a folder holds, as the person's own earlier sessions
- *  recorded it: a session in the folder itself, else one whose checkout root
- *  is the folder or a folder above it. Null when none of them saw a remote. */
-export async function recordedRepoForFolder(
-  ctx: QueryCtx,
-  userId: Id<"users">,
-  folder: string | null,
-): Promise<{ git_root: string; git_remote_url: string } | null> {
-  if (!folder || !folder.startsWith("/")) return null;
-  const inFolder = await ctx.db
-    .query("conversations")
-    .withIndex("by_user_project_path", (q) => q.eq("user_id", userId).eq("project_path", folder))
-    .order("desc")
-    .take(8);
-  const direct = inFolder.find((c) => c.git_remote_url && c.git_root);
-  if (direct) return { git_root: direct.git_root!, git_remote_url: normalizeRemoteAddress(direct.git_remote_url!) };
-  let dir = folder.replace(/\/+$/, "");
-  for (let depth = 0; dir && dir !== "/" && depth < 8; depth++) {
-    const rows = await ctx.db
-      .query("conversations")
-      .withIndex("by_user_git_root", (q) => q.eq("user_id", userId).eq("git_root", dir))
-      .order("desc")
-      .take(4);
-    const hit = rows.find((c) => c.git_remote_url);
-    if (hit) return { git_root: dir, git_remote_url: normalizeRemoteAddress(hit.git_remote_url!) };
-    dir = dir.slice(0, dir.lastIndexOf("/"));
-  }
-  return null;
-}
-
 export const getProjectInfo = query({
   args: {
     conversation_id: v.id("conversations"),
@@ -5453,6 +5424,7 @@ export const exportConversationMessagesPage = query({
         git_root: conv.git_root || null,
         git_remote_url: normalizeRemoteAddress(conv.git_remote_url || null),
         model: conv.model || null,
+        ...(modelIsFromDefault(conv, conv.model) ? { model_default: true } : {}),
         message_count: conv.message_count || 0,
         started_at: new Date(conv.started_at).toISOString(),
         updated_at: new Date(conv.updated_at).toISOString(),
@@ -6045,6 +6017,7 @@ export const forkConversation = mutation({
       project_hash: original.project_hash,
       project_path: original.project_path,
       model: original.model,
+      model_from_default: original.model_from_default,
       ...claudeProfileCarry(original, authUserId, original.agent_type),
       ...codexProfileCarry(original, authUserId, original.agent_type),
       started_at: now,
@@ -6385,6 +6358,7 @@ export const forkFromMessage = mutation({
       project_hash: original.project_hash,
       project_path: forkProjectPath,
       model: isAgentSwitch ? undefined : original.model,
+      model_from_default: isAgentSwitch ? undefined : original.model_from_default,
       ...claudeProfileCarry(original, userId, daemonAgentType),
       ...codexProfileCarry(original, userId, daemonAgentType),
       started_at: now,
@@ -8737,6 +8711,7 @@ async function enrichInboxSessionRow(
     status: conv.status,
     updatedAt: conv.updated_at,
     daemonAlive,
+    activity: conv.activity,
     agentType: conv.agent_type,
     now,
   });
@@ -9034,6 +9009,8 @@ async function enrichInboxSessionRow(
     armed_trigger_kind: conv.armed_trigger_kind ?? null,
     // Denormalized run/blocker wake (see schema), read off the row the same way.
     parked_wake_kind: conv.parked_wake_kind ?? null,
+    pending_since: conv.pending_since ?? null, // how long its queue has waited, and a person's message in it (lib/queueWait.ts)
+    person_waiting_since: conv.person_waiting_since ?? null,
     // What the dormant pin waits on (see schema), for the row's under-line.
     waiting_on: conv.waiting_on ?? null,
     // When the latest turn opened (see schema): a pin older than it parks nothing.
@@ -9204,6 +9181,8 @@ async function buildSubagentChildRow(child: any, maps: InboxSessionMaps, now: nu
     // the web from this row, so a missing one splits the two.
     armed_trigger_kind: child.armed_trigger_kind ?? null,
     parked_wake_kind: child.parked_wake_kind ?? null,
+    pending_since: child.pending_since ?? null,
+    person_waiting_since: child.person_waiting_since ?? null,
     waiting_on: child.waiting_on ?? null,
     last_turn_at: child.last_turn_at ?? null,
     pin_predates_user_message: pinPredatesUserMessage(child),
@@ -10734,7 +10713,7 @@ export const PLACEMENT_LIVENESS_FIELDS = [
 // places from the doc and the web from the row, so a field one projection
 // leaves out files the same session two ways.
 export const PLACEMENT_ROW_FIELDS = [
-  "thread_state_status", "thread_state_at", "last_turn_at", "pin_predates_user_message", "parked_wake_kind", "armed_trigger_kind",
+  "thread_state_status", "thread_state_at", "last_turn_at", "pin_predates_user_message", "parked_wake_kind", "armed_trigger_kind", "pending_since", "person_waiting_since",
   "loop_state", "settle_verdict", "owner_told", "last_turn_origin", "pending_api_error", "session_error", "agent_type",
   "inbox_killed_at", "inbox_snoozed_until", "inbox_dismissed_at", "inbox_stashed_at", "inbox_pinned_at", "inbox_rest", "inbox_rest_at", "inbox_closed_at", "inbox_stash_hidden",
 ] as const;
@@ -10881,6 +10860,7 @@ function deriveLivenessAt(
     auq_open: reads.auqOpen,
     open_tasks: openTasks?.tasks ?? null,
     open_tasks_at: openTasks?.at ?? null,
+    activity: conv.activity ?? null,
   };
   const live = deriveLiveAt(facts, now);
   return {
@@ -13000,6 +12980,7 @@ export const reconfigureSession = mutation({
       patch.model = undefined;
       patch.effort = undefined;
     }
+    if (args.model !== undefined) patch.model_from_default = undefined; // a pick by hand
     const reconfAgent = args.agent_type || conv.agent_type || "claude_code";
     const launchCfg = AGENT_MODEL_CONFIG[modelAgentKey(reconfAgent)];
     // A profile pick (or leaving one) carries its own model: the provider's id, checked against the machine below.
@@ -13134,20 +13115,6 @@ export const reconfigureSession = mutation({
   },
 });
 
-/** The launch option key a conversation's stamped model names ("claude-opus"
- *  → "opus"), or undefined when the stamp is no launchable option and the
- *  launch should fall back to the user's default. */
-export function launchModelKeyOf(agentType: string | null | undefined, model: string | null | undefined): string | undefined {
-  if (!model) return undefined;
-  const agent = agentType || "claude_code";
-  const agentKey = modelAgentKey(agent);
-  const joined = splitJoinedModelEffort(agent, model);
-  const raw = joined ? joined.model : model;
-  const key = agentKey === "claude" && raw.startsWith("claude-") ? raw.slice("claude-".length) : raw;
-  const opt = findModelOption(agent, key);
-  return opt?.cliAlias ? opt.key : undefined;
-}
-
 const switchAgentType = v.union(
   v.literal("claude_code"),
   v.literal("codex"),
@@ -13223,6 +13190,7 @@ export const switchSessionAgent = mutation({
     const launchCfg = AGENT_MODEL_CONFIG[modelAgentKey(nextAgent)];
     const launchModelOpt = args.model ? findModelOption(nextAgent, args.model) : undefined;
     if (args.model !== undefined) {
+      patch.model_from_default = undefined; // a pick by hand
       if (args.model !== "default" && !launchModelOpt) throw new Error(`Unknown model: ${args.model}`);
       patch.model = args.model === "default" || !launchModelOpt?.cliAlias
         ? undefined
@@ -14117,7 +14085,7 @@ export async function resolveRestartTarget(
 export async function enqueueKillAndResume(
   ctx: MutationCtx,
   userId: Id<"users">,
-  conv: { _id: Id<"conversations">; session_id?: string; project_path?: string; git_root?: string; agent_type?: string; fork_status?: string; fork_daemon_args?: string; register_only?: boolean },
+  conv: { _id: Id<"conversations">; session_id?: string; project_path?: string; git_root?: string; agent_type?: string; fork_status?: string; fork_daemon_args?: string; register_only?: boolean; model?: string; model_from_default?: string },
   // requestId: the client's id for this restart (store restartSession).
   // It lands on the resume row, the one whose outcome IS the restart's, so the
   // row the click painted settles from it. A replayed request queues nothing.
@@ -14142,6 +14110,7 @@ export async function enqueueKillAndResume(
     start: { agentType, ...(opts.model !== undefined ? { model: opts.model } : {}), ...(opts.effort !== undefined ? { effort: opts.effort } : {}), ...opts.start },
   });
   if (queued) return { deduplicated: false };
+  const modelArgs = commandModelArgs(conv, opts.model);
   const resumeArgs = {
     session_id: conv.session_id,
     conversation_id: conv._id,
@@ -14149,7 +14118,7 @@ export async function enqueueKillAndResume(
     agent_type: agentType,
     ...(opts.forceReconstitute ? { force_reconstitute: true } : {}),
     ...(opts.switchAgent ? { switch_agent: true, force_reconstitute: true } : {}),
-    ...(opts.model !== undefined ? { model: opts.model } : {}),
+    ...modelArgs,
     ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
   };
   if (opts.switchAgent && conv.fork_status === "copying") {
@@ -14185,7 +14154,7 @@ export async function enqueueKillAndResume(
         await ctx.db.patch(queued._id, {
           args: JSON.stringify({
             ...JSON.parse(queued.args || "{}"),
-            ...(opts.model !== undefined ? { model: opts.model } : {}),
+            ...modelArgs,
             ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
           }),
         });

@@ -154,3 +154,16 @@ describe("access log", () => {
     ]);
   });
 });
+
+test("legacy cleanup logs who ran what and the count, without public storage addresses", async () => {
+  const { t } = await setup();
+  const uuid = crypto.randomUUID();
+  const args = { actor: "staff", fn: "images:removeLegacy" };
+  await t.mutation(internal.accessLog.recordStaffRun, { ...args, args_json: JSON.stringify({ slug: "private", uuids: [uuid], dryRun: false }) });
+  await t.mutation(internal.accessLog.recordStaffRun, { ...args, args_json: "broken " + uuid });
+  const written = await rows(t);
+  expect(written).toHaveLength(2);
+  expect(JSON.stringify(written)).not.toContain(uuid);
+  expect(written[0].detail).toContain('"count":1');
+  expect(written[0].detail).toContain('"dryRun":false');
+});

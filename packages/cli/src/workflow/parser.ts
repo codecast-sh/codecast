@@ -4,12 +4,11 @@ import * as path from "path";
 import { createHash } from "crypto";
 import { conditionError } from "./condition";
 import { BUILTIN_WORKFLOW_TEMPLATES } from "./templates";
-import { SEGMENT_SEP, retiredFlowLine, segmentTopOf } from "@codecast/shared/contracts/flowPool";
+import { PRESENTER_SUBAGENT, SEGMENT_SEP, retiredFlowLine, segmentTopOf, subagentName } from "@codecast/shared/contracts/flowPool";
 import { Parser, tokenize, inlineRef, isStopExit, mentionsFailure, shapeOf, type Attr, type RawGraph, type ReadFile } from "./rawGraph";
 import { VARIANT_KEYS, applyOverrides, variantEdits, withGuides } from "./variantEdits";
 import { teamFlowFile } from "./teamFlowIndex";
 import { machineSlotProblem } from "../machineSlot.js";
-import { PRESENTER_SUBAGENT, subagentName } from "./subagents";
 
 export type { ReadFile };
 const readDisk: ReadFile = (abs) => (fs.existsSync(abs) && fs.statSync(abs).isFile() ? fs.readFileSync(abs, "utf-8") : null);
@@ -416,7 +415,9 @@ function expandFlows(raw: RawGraph, dir: string | undefined, read: ReadFile, res
       nodes.set(`${p}${sid}`, copy);
     }
     // The node itself is the segment's entry: a step that passes straight on, named for the segment.
-    nodes.set(id, { shape: "diamond", label: segLabel, segment: id, segment_label: segLabel, ...marks, segment_entry: true, ...(slot ? { slot } : {}) });
+    // Its own graph's description says what the segment does, for a reader that draws the flow without parsing it.
+    const segDescription: Record<string, Attr> = seg.attrs.description ? { segment_description: withParams(String(seg.attrs.description)) } : {};
+    nodes.set(id, { shape: "diamond", label: segLabel, segment: id, segment_label: segLabel, ...marks, ...segDescription, segment_entry: true, ...(slot ? { slot } : {}) });
     // A free_visit names the station its edge spends no visit of, by the name the run gives it.
     for (const e of seg.edges) edges.push({ ...e, from: rename(e.from), to: rename(e.to), ...(e.condition ? { condition: rewriteCondition(e.condition) } : {}), ...(e.free_visit && inner.includes(e.free_visit) ? { free_visit: rename(e.free_visit) } : {}) });
   }

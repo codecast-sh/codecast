@@ -14,7 +14,7 @@ const before = { profiles: [{ email: "claude3@x.com" }, { email: "claude6@x.com"
 test("a new account on a machine books a pass", async () => {
   const r = recorder();
   await scheduleRecoveryOnNewAccount(r.ctx, user, { previous: before, ccAccounts: { profiles: [...before.profiles, { email: "Claude@x.com" }] } });
-  expect(r.calls).toEqual([{ user_id: user }]);
+  expect(r.calls).toEqual([{ user_id: user, due_at: expect.any(Number) }]);
 });
 
 test("the same accounts, a lost one, a first beat or an unchanged beat book nothing", async () => {

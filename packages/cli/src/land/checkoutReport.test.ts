@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { CHECKOUT_PATHS_MAX, levelAskClientId, LEVEL_STUCK_FILE_MS, type CheckoutLevel, type CheckoutTold } from "@codecast/shared/contracts/checkouts";
-import { conflictGroups, dirtyPaths, groupUncommitted, LEVEL_OWNER_MS, LEVEL_SEND_BACKOFF_MAX_MS, levelSendBackoffMs, loadCheckoutState, newestSessionOnMachine, nextLevel, recheckHeld, reportCheckouts, standingParentFor, tellWriters } from "./checkoutReport.js";
+import { conflictGroups, dirtyPaths, groupUncommitted, LEVEL_OWNER_MS, LEVEL_SEND_BACKOFF_MAX_MS, levelSendBackoffMs, loadCheckoutState, newestSessionOnMachine, nextLevel, recheckHeld, reportCheckouts, standingParentFor, startClearer, tellWriters } from "./checkoutReport.js";
 import type { SessionEdits } from "./attribute.js";
 import type { LevelResult } from "./level.js";
 import { updateSyncRecord } from "../syncLedger.js";
@@ -331,7 +331,7 @@ describe("reporting a machine's checkouts", () => {
     expect(spawns).toHaveLength(1);
     const spawn = spawns[0];
     // A worker under the writer's session on this machine, in the checkout; nobody is asked.
-    expect(spawn.parent_session).toBe("owner-writer");
+    expect(spawn.parent_session).toBe("conv_owner_writer");
     // Born stashed: a writer that finished ages out of the inbox, and a worker whose parent is gone stands alone there.
     expect(spawn.stashed).toBe(true);
     expect(spawn.device).toBe("dev-9");
@@ -470,6 +470,30 @@ describe("reporting a machine's checkouts", () => {
     expect(lines.some((l) => l.includes("started an agent to clear it (jx4), a worker of a-finished-writer"))).toBe(true);
   });
 
+  test("a refused writer gives way to the next one, named by its conversation; any other failure stops, since that start may have gone through", async () => {
+    const root = repo();
+    const report = { repository: "acme/app", device_id: "dev-14", path: root, upstream: "origin/main", uncommitted: { sessions: [] } } as any;
+    const level = { state: "stuck", since: 0, files: ["a.ts", "b.ts"], reason: "", told: [] } as any;
+    const owners = new Map([["a.ts", session("never-synced", { conversationId: null, lastActivity: 2 })], ["b.ts", session("older", { lastActivity: 1 })]]);
+    const start = async (why: string, refuse: string[]) => {
+      const tried: string[] = [];
+      const post = async (_: string, b: any) => {
+        tried.push(b.parent_session);
+        if (refuse.includes(b.parent_session)) throw new Error(why);
+        return { short_id: "jx5" };
+      };
+      const got = await startClearer(post, report, level, { owners }, { dir: configDir, newestSession: () => "conv_newest", standingParent: async () => null }).catch((e) => (e as Error).message);
+      return { tried, got };
+    };
+    const refusal = `Uncaught Error: Parent session "x" not found among your sessions`;
+    expect(await start(refusal, ["never-synced"])).toEqual({ tried: ["never-synced", "conv_older"], got: { agent: "jx5", parent: "conv_older" } });
+    expect(await start(refusal, ["never-synced", "conv_older", "conv_newest"])).toEqual({ tried: ["never-synced", "conv_older", "conv_newest"], got: refusal });
+    expect(await start("fetch failed", ["never-synced"])).toEqual({ tried: ["never-synced"], got: "fetch failed" });
+    // A standing session that also worked in the checkout is still named by its role.
+    const both = await startClearer(async () => ({ short_id: "jx6" }), report, level, { owners }, { dir: configDir, newestSession: () => "conv_standing", standingParent: async () => ({ session: "conv_standing", role: "@people" }) });
+    expect(both).toEqual({ agent: "jx6", parent: "@people" });
+  });
+
   test("the standing session is the whole-workspace role's, in the checkout's workspace, and only one this machine's person hosts", async () => {
     const root = repo();
     const reads: Array<[string, any]> = [];
@@ -513,11 +537,11 @@ describe("reporting a machine's checkouts", () => {
     seed(root, "a-subagent", t + 6, path.join(name, "parent-of-sub", "subagents"));
     expect(newestSessionOnMachine(root)).toBe(null);
     seed(root, "in-the-checkout", t + 1);
-    expect(newestSessionOnMachine(root)).toBe("in-the-checkout");
+    expect(newestSessionOnMachine(root)).toBe("conv_in-the-checkout");
     seed(path.join(root, ".codecast", "worktrees", "fix"), "in-a-worktree", t + 2);
-    expect(newestSessionOnMachine(root)).toBe("in-a-worktree");
+    expect(newestSessionOnMachine(root)).toBe("conv_in-a-worktree");
     seed(path.join(root, "outreach"), "in-a-subfolder", t + 3);
-    expect(newestSessionOnMachine(root)).toBe("in-a-subfolder");
+    expect(newestSessionOnMachine(root)).toBe("conv_in-a-subfolder");
   });
 
   test("past the grace, each writer gets one machine-wake brief about its own files with their merge files, the rest one finding; a failed send is asked again with the same client id", async () => {
@@ -619,8 +643,9 @@ describe("reporting a machine's checkouts", () => {
     const outcome = refused(root, ["a.ts"], undefined, head);
     const start = Date.now();
     await reportCheckouts([outcome], { ...deps, now: start - LEVEL_STUCK_FILE_MS - 2 * MIN });
-    // One pass a minute for 40 minutes: sends go at 0, 1, 3, 7, 15 and 31, waiting 1, 2, 4, 8 and 16 minutes between.
-    for (at = 0; at <= 40; at++) await reportCheckouts([outcome], { ...deps, now: start + at * MIN });
+    // Sends go at minutes 0, 1, 3, 7, 15 and 31, waiting 1, 2, 4, 8 and 16 between. A pass runs at each, at the
+    // minute before it is due and after the last: every pass runs git, and one a minute outlasts a slow Mac's limit.
+    for (at of [0, 1, 2, 3, 6, 7, 14, 15, 30, 31, 40]) await reportCheckouts([outcome], { ...deps, now: start + at * MIN });
     expect(sends).toEqual([0, 1, 3, 7, 15, 31]);
     expect(logs.filter((l) => l.includes("could not reach conv_cap")).map((l) => l.match(/trying again in (\d+)m/)![1])).toEqual(["1", "2", "4", "8", "16"]);
     const episode = (loadCheckoutState(stateFile).roots[root] as any).stuck;

@@ -46,6 +46,7 @@ import { claimFrontier } from "./lib/claimFrontier";
 import { withChatMessageIds } from "./chatMessageIds";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
 import { recordProfileReports } from "./lib/heartbeatProfiles";
+import { recordHeartbeat } from "./lib/recordHeartbeat";
 import {
   serve as repoPublicServe,
   preflight as repoPublicPreflight,
@@ -350,20 +351,16 @@ http.route({ path: STRIPE_WEBHOOK_PATH, method: "POST", handler: lazyHttp(async 
 http.route({ path: RECALL_STATUS_PATH, method: "POST", handler: recallStatusWebhook });
 http.route({ path: RECALL_REALTIME_PATH, method: "POST", handler: recallRealtimeWebhook });
 
-// Linear webhooks (issue sync, docs/architecture/issue-sync.md S6). Same shape
-// as the GitHub App route above: verify the raw body, refuse anything we cannot
-// verify, hand the payload to a mutation that dedupes and schedules, answer 200
-// fast. Linear retries a non-2xx and disables an endpoint that keeps failing, so
-// nothing slow or fallible belongs in this handler.
-// An agent's voice in a call (infra/call-face-worker) reaches its session here.
-http.route({
-  path: "/calls/face",
-  method: "POST",
-  // Read at call time: callFace sits in a cycle with transcripts, so its
-  // binding is not ready while this module loads.
-  handler: httpAction(async (ctx, request) => (await import("./callFace")).handleFaceRequest(ctx, request)),
-});
+// Resolve both call handlers lazily because transcripts imports them indirectly.
+http.route({ path: "/calls/scribe", method: "POST",
+  handler: httpAction(async (ctx, request) => (await import("./callScribe")).handleScribe(ctx, request)) });
+http.route({ path: "/calls/face", method: "POST",
+  handler: httpAction(async (ctx, request) => (await import("./callFace")).handleFaceRequest(ctx, request)) });
 
+// Linear webhooks (docs/architecture/issue-sync.md S6). Verify the raw body,
+// then deduplicate and schedule in a mutation before replying. Keep slow
+// work out of this handler. Linear retries non-2xx responses and disables
+// endpoints that repeatedly fail.
 http.route({
   path: "/api/webhooks/linear",
   method: "POST",
@@ -2400,7 +2397,7 @@ http.route({
         });
       }
 
-      const result = await ctx.runMutation(api.users.daemonHeartbeat, {
+      const result = await recordHeartbeat(ctx, {
         api_token,
         version,
         platform,
@@ -4112,9 +4109,9 @@ cliRoute("/cli/terminal/input", async (ctx, body) => ctx.runMutation(api.termina
 // watchRelay.ts), same lease-in-the-reply shape as the terminal's.
 cliRoute("/cli/browser/frame", async (ctx, body) => ctx.runMutation(api.browserStream.cliPushBrowserFrame, body), { forwardDeviceId: true });
 
-// Image sharing (cast image): upload a screenshot/image to storage, then
-// resolve its stable public /api/storage/<uuid> URL for inline embedding in
-// message markdown and cast-canvas blocks. Same generic mutations as above.
+http.route({ path: "/cli/images/upload", method: "POST", handler: lazyHttp(async () => (await import("./images")).upload) });
+cliRoute("/cli/images/remove", (ctx, body) => ctx.runMutation(internal.images.remove, body));
+cliRoute("/cli/images/owned", (ctx, body) => ctx.runQuery(internal.images.owned, body));
 cliRoute("/cli/images/upload-url", async (ctx, body) => ctx.runMutation(api.images.generateUploadUrl, body));
 cliRoute("/cli/images/url", async (ctx, body) => ({ url: await ctx.runQuery(api.images.getImageUrl, body) }));
 

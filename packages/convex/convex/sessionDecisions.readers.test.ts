@@ -1,7 +1,7 @@
 // The independent read of a card (lib/cardReaders READER_ANGLES): a card asked with readers waits in `checking`,
 // reaches nobody until both of its current version's readers pass it, and is read again whenever its words change.
 import { describe, expect, test } from "bun:test";
-import { askCore, edit, listForSessionCore } from "./sessionDecisions";
+import { answerCore, askCore, edit, guardClientResolution, listForSessionCore } from "./sessionDecisions";
 import { pagelessCardRefusal, readCheckApplies } from "./lib/cardReaders";
 import { readVerdictCore, registerReadersCore } from "./decisionReaders";
 import { pendingQueueDecisions } from "./lib/decisionInbox";
@@ -254,8 +254,7 @@ describe("gates that name no presenter", () => {
   });
 });
 
-describe("a run's gate on a card with its readers", () => {
-  test("the gate adopts the checking card and the run stays paused until it passes; then the card is with its people", async () => {
+async function checkingGateCard() {
     const { ctx, tables } = await gateKit.seed();
     tables.conversations.push(
       { _id: "conversations_card", session_id: "sess-card", short_id: "conver1", parent_conversation_id: "conversations_primary", user_id: gateKit.HOST, team_id: gateKit.TEAM, message_count: 4 },
@@ -273,10 +272,76 @@ describe("a run's gate on a card with its readers", () => {
     const card = () => tables.session_decisions.find((d: any) => d._id === asked.id);
     expect(card().status).toBe("checking");
     await registerReadersCore(ctx, { userId: gateKit.HOST }, { decision_id: asked.id, session_id: "sess-card", version: 1, readers: [{ angle: "cold", session: "sess-gc" }, { angle: "record", session: "sess-gr" }] });
+    return { ctx, tables, asked, run, card };
+}
+
+describe("a run's gate on a card with its readers", () => {
+  test("the gate adopts the checking card and the run stays paused until it passes; then the card is with its people", async () => {
+    const { ctx, tables, asked, run, card } = await checkingGateCard();
     await readVerdictCore(ctx, { userId: gateKit.HOST }, { decision_id: asked.id, session_id: "sess-gc", verdict: "pass", findings: "" });
     await readVerdictCore(ctx, { userId: gateKit.HOST }, { decision_id: asked.id, session_id: "sess-gr", verdict: "pass", findings: "" });
     expect(card().status).toBe("pending");
     expect(run.status).toBe("paused");
     expect(tables.decision_inbox.some((i: any) => i.decision_id === asked.id)).toBe(true);
+  });
+
+  // sd-7182: the record reader stood down on every version, so the card never left its readers and its person could
+  // not answer it from anywhere. Readers advise; the people a card asks answer it whatever the readers said.
+  test("a reader's stand-down never locks the card's person out: their answer is theirs and the run takes it", async () => {
+    const { ctx, asked, run, card } = await checkingGateCard();
+    await readVerdictCore(ctx, { userId: gateKit.HOST }, { decision_id: asked.id, session_id: "sess-gc", verdict: "pass", findings: "" });
+    await readVerdictCore(ctx, { userId: gateKit.HOST }, { decision_id: asked.id, session_id: "sess-gr", verdict: "stand_down", findings: "Already decided." });
+    expect(card().status).toBe("checking");
+    // A teammate the card does not ask still waits for the readers.
+    const mate = await answerCore(ctx, { userId: gateKit.MATE }, { decision_id: asked.id, answer_index: 0 });
+    expect(mate.error).toBeDefined();
+    // A session on its own judgment never answers as a person.
+    const own = await answerCore(ctx, { userId: gateKit.HOST }, { decision_id: asked.id, session_id: "sess-spawner", answer_index: 0 });
+    expect(own.error).toContain("cannot answer as a person");
+    expect(card().status).toBe("checking");
+    const done = await answerCore(ctx, { userId: gateKit.HOST }, { decision_id: asked.id, answer_index: 0 });
+    expect(done.error).toBeUndefined();
+    expect(done.already_resolved).toBe(false);
+    expect(card()).toMatchObject({ status: "answered", answer_index: 0, resolved_by: gateKit.HOST, answered_by: { kind: "user", id: String(gateKit.HOST) } });
+    expect(card().answered_by.via).toBeUndefined();
+    expect(run.status).toBe("running");
+    expect(run.gate_response).toBeDefined();
+  });
+
+  test("the person's own word through --for-human answers it too, recorded through that session", async () => {
+    const { ctx, asked, card } = await checkingGateCard();
+    const done = await answerCore(ctx, { userId: gateKit.HOST }, { decision_id: asked.id, session_id: "sess-spawner", for_human: true, answer_index: 0 });
+    expect(done.error).toBeUndefined();
+    expect(card()).toMatchObject({ status: "answered", answered_by: { kind: "user", id: String(gateKit.HOST), via: "conversations_spawner" } });
+  });
+
+  test("the web rail keeps a checking card's answer for its people and drops anyone else's", () => {
+    const row = { status: "checking", asked_user_ids: ["users_p"], user_id: "users_asker" };
+    const patch = { status: "answered", answer_index: 0, resolved_at: 1 };
+    expect(guardClientResolution(row, patch, "users_p")).toEqual(patch);
+    expect(guardClientResolution(row, patch, "users_other")).toEqual({});
+    expect(guardClientResolution(row, patch)).toEqual({});
+  });
+
+  // sd-7182: "Land it" and "Send it back" named no edge, so the first alignment kept only Drop and the run's mirror lost
+  // Ship. A presenter routing the options realigns them against every edge the gate offers in the run's pinned graph.
+  test("routing a card's options realigns them against the gate's edges in the pinned graph, not the mirror left before", async () => {
+    const edges = [
+      { from: "decide", to: "ship", label: "[S] Ship :: Merges it" },
+      { from: "decide", to: "revise", label: "[R] Revise :: Your note goes back" },
+      { from: "decide", to: "dropped", label: "[D] Drop :: Closes it" },
+    ];
+    const { ctx, tables } = await gateKit.seed({ workflow_versions: [{ _id: "workflow_versions_v1", workflow_id: "workflows_line", snapshot: { edges, nodes: [] } }] });
+    tables.workflow_runs[0].graph_version_id = "workflow_versions_v1";
+    tables.conversations.push({ _id: "conversations_card", session_id: "sess-card", short_id: "conver1", parent_conversation_id: "conversations_primary", user_id: gateKit.HOST, team_id: gateKit.TEAM, message_count: 4 });
+    const words = [{ label: "Land it" }, { label: "Send it back" }, { label: "Drop it" }];
+    const asked = await askCore(ctx, { userId: gateKit.HOST }, { session_id: "sess-card", question: "Land it?", options: words, blocking: true });
+    const choices = edges.map((e) => ({ key: e.label.slice(1, 2), label: e.label.split(" :: ")[0], target: e.to }));
+    await pauseAtGateCore(ctx, { userId: gateKit.HOST }, { run_id: gateKit.RUN as any, node_id: "decide", prompt: "Land it?", choices, asker: "card_write", asker_session_id: "conver1" });
+    const run = tables.workflow_runs[0];
+    expect(run.gate_choices.map((c: any) => c.key)).toEqual(["", "", "D"]);
+    const routed = await (edit as any)._handler(ctx, { api_token: gateKit.TOKEN, session_id: "sess-card", decision_id: asked.id, options: [{ label: "Land it", route: "ship" }, { label: "Send it back", route: "revise" }, { label: "Drop it", route: "drop" }] });
+    expect(routed.error).toBeUndefined();
+    expect(run.gate_choices.map((c: any) => [c.key, c.target])).toEqual([["S", "ship"], ["R", "revise"], ["D", "dropped"]]);
   });
 });

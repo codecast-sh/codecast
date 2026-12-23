@@ -364,15 +364,22 @@ a branch, task or pull request run the worktree must be on the change's branch,
 and origin's tip is the change's, with the run's own unpushed work replayed onto
 it locally: what the branch here holds over the newest commit under it that
 origin is known to have held, and that origin's tip does not hold now. Origin
-held its tip at the last freeze (`remote_tip`), what the run's own stations
-pushed (`pr.json`'s heads and rebases, `rebase.json`'s chain), what this
+held its tip at the last freeze (`remote_tip`; on a run placed on another
+machine, the tip it fetched to start from), what the run's own stations
+pushed (`pr.json`'s heads and rebases, `rebase.json`'s chain up to the last
+head origin had), what this
 checkout fetched since that freeze (the remote-tracking branch's reflog after
 `change.json`'s `frozen_at`; none without one), and its tip now.
 Nothing origin held is replayed, so a commit a force-push or a rewind took off
 origin stays off, and a commit origin already has is not applied twice. A
 branch here that sits on none of those while origin moved (rebased onto newer
 work) refuses; with none recorded at all, all the branch here adds over its
-common commit with origin is the run's own. A
+common commit with origin is the run's own. In a worktree the run's station
+rebased (`rebase.json`), a tip origin moved to since replaces the rebased copy,
+and the same rule holds: what the worktree holds over the newest commit origin
+ever held, from the rebase up, goes straight on origin's tip. When origin never
+held the rebase, the run's unpushed work under the last freeze goes on first,
+then what was made on top of the rebase (ct-116871). A
 change frozen from a checkout carries the edits on top of each later freeze
 (`frozen_tip`, its files in `carried`, apart from `paths`). The worktree is
 read once more before the reset; a write made while the refreeze ran is carried
@@ -580,8 +587,27 @@ round (`landingRound` in `workflow/landSplit.ts`):
   repository, or a Land that reads no repository, is refused (exit 2) rather
   than sent round again.
 
+Before it asks CI, a Land with the gate on runs the repository's quick tests
+(`.codecast/quick-tests.toml`, read from the default branch;
+`workflow/quickTests.ts`): the fixed limits a change can pass on an older main
+and fail on this one. They run in Land's own tree, with nothing installed and a
+time limit each. The change's own rebased tip goes first: a failure is exit 7
+with the test's output as the brief, and no CI run. Then each landing taken
+from the line is tested on the stack so far, so two that fail only together are
+caught; one that fails stays out of the batch, keeps its place, and gets its
+verdict at the front. Only a failed `expect` that the default branch does not
+have blames anyone. A test that cannot run is logged and skipped for the rest
+of that batch, and CI judges as before. A repository with no such file runs
+none.
+
+What that CI passed is named to the before-merge steps as
+`CAST_LANDING_CI_SHA`, so `packages/convex/deploy.sh` pushes a clean tree at
+that commit without typechecking it a second time under the lease.
+
 A landing CI that fails runs once more; red twice lands
-nothing and exits 7 with the brief. A run that ends without a verdict (infra,
+nothing and exits 7 with the brief. A batch's shorter stacks run beside that
+second run, so a split takes no round of its own; when the second run passes,
+the whole batch lands and they are dropped. A run that ends without a verdict (infra,
 refused, not_triggered) is asked again, three runs at most, and so is each
 shorter stack CI runs on to split a batch red twice on its top. A pool that
 gives no verdict in those asks or within 25 minutes says nothing about the
@@ -829,7 +855,11 @@ run it still stops resumes at the station its exit names in `resume=` (the
 change flow's pipeline stops name PR: a resume is a new attempt, and Merge
 clears only on that attempt's CI and review), else at the station that failed
 (never a segment's exit step): queued where a line's sweep carries out the queue, else at once on its
-machine. Dropped as another problem's duplicate, its runs wait on that one. A
+machine. A run that cannot go on stays failed, with a note on its task saying
+why: its pull request was closed, its machine was removed from the account, or
+(for one resumed at once) its machine is offline. Its machine fails it again
+when it finds the checkout gone, or finds closed a pull request codecast has no
+row of. Dropped as another problem's duplicate, its runs wait on that one. A
 stop about the change itself (a rejection, findings, a conflict) is never an
 incident, however alike its words read across changes, and neither is
 congestion (main keeps moving, a merge turn not won): nothing is broken, and

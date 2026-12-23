@@ -21,6 +21,7 @@ import { parseWorkspaceKey, workspaceGrantsAccess } from "./lib/accessKeys";
 import { findDeployTeam, repositoryArg, resolveTeamForRepository, teamFor, teamKey } from "./lib/repoTeam";
 import { RED_MAIN_LABEL } from "@codecast/shared/contracts/mainRed";
 import { sameLeasePlace } from "@codecast/shared/contracts/leasePlace";
+import { LIVE_RUN_STATUSES } from "@codecast/shared/contracts/shipRun";
 
 /** How long a lease holds without a renewal: a holder renews every minute, so a dead one frees it within this. */
 export const LEASE_MS = 10 * 60_000;
@@ -43,9 +44,10 @@ const WAITER_DROP_MS = WAITER_STALE_MS + WAITER_REFRESH_MS;
  *  stop extending it, so it lapses within LEASE_MS even if the holder never stops its step and releases. */
 export const STALL_MS = 10 * 60_000;
 
-/** How long an absent waiter keeps its place, from its last stored refresh. A Merge that runs out its wait and runs
- *  again with its kept token, or one whose asks are refused by write conflicts for a few minutes, comes back to the
- *  place it had (2026-12-15: 67 waiters on Union's line, and every re-ask rejoined at the back after 80 s). */
+/** How long any absent waiter keeps its place, from its last stored refresh; one whose flow run is still live keeps it
+ *  for up to PARK_MS (keptLine). A Merge that runs out its wait and runs again with its kept token, or one whose asks
+ *  are refused by write conflicts for a few minutes, comes back to the place it had (2026-12-15: 67 waiters on Union's
+ *  line, and every re-ask rejoined at the back after 80 s). */
 export const WAITER_KEEP_MS = 15 * 60_000;
 
 /** How long a parked place keeps, from the park. A holder whose turn found something to fix before it can land (a
@@ -54,8 +56,25 @@ export const WAITER_KEEP_MS = 15 * 60_000;
  *  the back after every fix while main landed about five changes an hour (ct-112284, three times on 2026-12-16). */
 export const PARK_MS = 4 * 60 * 60_000;
 
-/** The waiters a row still keeps (present, absent or parked), in the order they asked. */
-const keptLine = (row: any, now: number): Waiter[] => (row?.waiters ?? []).filter((w: Waiter) => now - w.seen_at <= WAITER_KEEP_MS || (w.parked_until ?? 0) > now);
+/**
+ * The waiters a row still keeps (present, absent or parked), in the order they asked. One away past WAITER_KEEP_MS stays
+ * for up to PARK_MS while its run is live and still stands in that place: a landing whose driver was killed and
+ * restarted asks again where it was (ct-116047 fell from 25th to 48th on 2026-12-21). Only such a waiter's run is
+ * read, so a line whose waiters all asked lately reads nothing but its row.
+ */
+async function keptLine(ctx: any, row: any, now: number): Promise<Waiter[]> {
+  const waiters: Waiter[] = row?.waiters ?? [];
+  const kept = await Promise.all(waiters.map(async (w) =>
+    now - w.seen_at <= WAITER_KEEP_MS || (w.parked_until ?? 0) > now || (now - w.seen_at < PARK_MS && (await runStandsAt(ctx, w)))));
+  return waiters.filter((_, i) => kept[i]);
+}
+/** Whether a waiter's run is live and its own word on its place (setRunPlace) is this one. A run that joined again with
+ *  another token, or got its turn, has left this place, and one that ended has left them all. */
+async function runStandsAt(ctx: any, w: Waiter): Promise<boolean> {
+  const id = w.run_id ? ctx.db.normalizeId("workflow_runs", w.run_id) : null;
+  const run = id ? await ctx.db.get(id) : null;
+  return !!run && LIVE_RUN_STATUSES.has(run.status) && run.lease_place?.since === w.since;
+}
 /** A parked waiter is away until it asks again, however recent its park. */
 const isPresent = (w: Waiter, now: number) => w.parked_until === undefined && now - w.seen_at <= WAITER_DROP_MS;
 /** How many present waiters stand before index `at`. */
@@ -109,9 +128,9 @@ export async function leaseCore(
   // One lease per repository, whoever takes it: every workspace connected to it deploys the same production.
   const row = await ctx.db.query("repo_leases").withIndex("by_repository", (q: any) => q.eq("repository", repository)).first();
   const mine = !!row && !!row.token && row.token === args.token;
-  const line = keptLine(row, now);
+  const line = await keptLine(ctx, row, now);
   const note = args.note ? args.note.slice(0, NOTE_MAX) : undefined;
-  // Waiters that left the kept line (away past WAITER_KEEP_MS) are dropped whenever a write stores it, and their runs
+  // Waiters that left the kept line (keptLine) are dropped whenever a write stores it, and their runs
   // stop saying they wait: all but a run still in the line or asking again now, whose own place this call writes.
   const dropStale = async () => {
     for (const w of (row?.waiters ?? []) as Waiter[]) {
@@ -280,7 +299,7 @@ export async function runPlaceCore(ctx: any, userId: Id<"users">, runId: string,
     const live = !!row.token && row.expires_at > now;
     if (live && row.holder_run_id === runId) return { repository: row.repository, holds: true, since: row.acquired_at };
     // A run between visits (its Merge ran out its wait and runs again) still has its kept place.
-    const line = keptLine(row, now);
+    const line = await keptLine(ctx, row, now);
     const at = line.findIndex((w) => w.run_id === runId);
     if (at < 0) continue;
     const counted = line.filter((w, i) => i === at || isPresent(w, now)).length;
@@ -368,7 +387,7 @@ export async function leaseHistoryCore(ctx: any, userId: Id<"users">, args: { re
   const limit = Math.max(1, Math.min(GRANT_HISTORY_MAX, Math.floor(args.limit ?? 30)));
   const rows = await ctx.db.query("repo_lease_grants").withIndex("by_repository_granted", (q: any) => q.eq("repository", repository)).order("desc").take(limit);
   const lease = await ctx.db.query("repo_leases").withIndex("by_repository", (q: any) => q.eq("repository", repository)).first();
-  const kept = keptLine(lease, now);
+  const kept = await keptLine(ctx, lease, now);
   const said = (w: Waiter) => ({ holder: w.holder, since: w.since, ...(w.note ? { note: w.note } : {}) });
   return {
     repository,
@@ -432,7 +451,7 @@ export const placeRun = internalMutation({
 export async function placeRunCore(ctx: any, args: { repository: string; run_id: string; since: number; reason?: string; dry?: boolean }, now = Date.now()) {
   const repository = repositoryArg(args.repository);
   const row = await ctx.db.query("repo_leases").withIndex("by_repository", (q: any) => q.eq("repository", repository)).first();
-  const line = keptLine(row, now);
+  const line = await keptLine(ctx, row, now);
   const from = line.findIndex((w) => w.run_id === args.run_id);
   if (from < 0) throw new Error(`Run ${args.run_id} has no place in ${repository}'s lease line.`);
   const entry = line[from];
