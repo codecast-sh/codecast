@@ -271,6 +271,90 @@ describe("judge, on what GitHub said about two real runs", () => {
     expect(await w.events("ci_flake")).toHaveLength(0);
   });
 
+  /** The macOS lane of run 49322561193 as GitHub recorded it: cancelled after waiting for a runner, runner_id 0, no steps. */
+  const runnerless = () => recorded.RUNNERLESS_JOBS_A1.jobs.find((j) => j.name === recorded.RUNNERLESS_JOB)!;
+
+  test("a job GitHub never gave a runner ran nothing: a run red only for it is green for the jobs that ran, never rerun, and names nobody", async () => {
+    const w = await connected();
+    await w.base();
+    await w.commitAt(recorded.RUNNERLESS_SHA, 1002, "A teammate's run of a flow the team keeps in its library runs the team's flow", "ana", w.anaConv);
+    const gh = github({ jobs: () => recorded.RUNNERLESS_JOBS_A1, logs: {} });
+    try {
+      const run = await w.finish(recorded.RUNNERLESS_RUN, recorded.RUNNERLESS_SHA, 1, "failure");
+      expect(run).toMatchObject({ state: "green", failed: [], failing: [] });
+      // 21 jobs: lint and test-platform were skipped, and the macOS lane never ran.
+      expect(run!.jobs).toHaveLength(18);
+      expect(run!.jobs.map((j) => j.name)).not.toContain(recorded.RUNNERLESS_JOB);
+      expect(gh.calls.filter((c) => c.includes("/logs") || c.startsWith("POST"))).toEqual([]);
+    } finally {
+      gh.restore();
+    }
+    expect(await w.events("main_red")).toHaveLength(0);
+  });
+
+  test("a failure beside a job that never got a runner is the run's own: the runnerless job neither failed nor ran", async () => {
+    const w = await connected();
+    // The flake run's macOS lane, which passed that day, as it ends when GitHub has no runner for it.
+    const jobs = { ...recorded.FLAKE_JOBS_A1, jobs: recorded.FLAKE_JOBS_A1.jobs.map((j) => (j.name === recorded.RUNNERLESS_JOB ? runnerless() : j)) };
+    const file = `${WORKFLOW}\n  computer-macos:\n    name: ${recorded.RUNNERLESS_JOB}\n    needs: [code_paths]`;
+    const gh = github({ jobs: () => jobs, logs: recorded.FLAKE_LOGS_A1, file });
+    try {
+      const first = await w.finish(recorded.FLAKE_RUN, recorded.FLAKE_SHA, 1, "failure");
+      expect(first).toMatchObject({ state: "rerunning", failed: ["test-web"] });
+      expect(first!.jobs.map((j) => j.name)).not.toContain(recorded.RUNNERLESS_JOB);
+      expect(gh.calls.filter((c) => c.includes("/logs"))).toEqual([`GET /repos/${REPO}/actions/jobs/136247463040/logs`]);
+    } finally {
+      gh.restore();
+    }
+  });
+
+  test("an aggregate that failed only behind a job that never got a runner is no failure either: the run is green", async () => {
+    const w = await connected();
+    const jobs = { ...recorded.RUNNERLESS_JOBS_A1, jobs: recorded.RUNNERLESS_JOBS_A1.jobs.map((j) => (j.name === "verify" ? { ...j, conclusion: "failure" } : j)) };
+    const file = [
+      "name: CI",
+      "on: { push: { branches: [main] }, pull_request: { branches: [main] } }",
+      "jobs:",
+      "  computer-macos:",
+      `    name: ${recorded.RUNNERLESS_JOB}`,
+      "  verify:",
+      "    name: verify",
+      "    needs: [computer-macos]",
+    ].join("\n");
+    const gh = github({ jobs: () => jobs, logs: {}, file });
+    try {
+      expect(await w.finish(recorded.RUNNERLESS_RUN, recorded.RUNNERLESS_SHA, 1, "failure")).toMatchObject({ state: "green", failed: [] });
+      expect(gh.calls.filter((c) => c.includes("/logs") || c.startsWith("POST"))).toEqual([]);
+    } finally {
+      gh.restore();
+    }
+  });
+
+  test("a rerun that got no runner for the job its first attempt failed proves nothing: unproven, never a flake, and nobody is told", async () => {
+    const w = await connected();
+    await w.base();
+    await w.commitAt(recorded.FLAKE_SHA, 1002, "Slow the calls page", "ana", w.anaConv);
+    let attempt = 1;
+    // The rerun as it ends when GitHub has no runner for test-web: cancelled with none assigned, and verify red behind it.
+    const noRunner = (jobs: any) => ({
+      ...jobs,
+      jobs: jobs.jobs.map((j: any) => (j.name === "test-web" ? { ...j, conclusion: "cancelled", runner_id: 0, steps: [] } : j.name === "verify" ? { ...j, conclusion: "failure" } : j)),
+    });
+    const gh = github({ jobs: () => (attempt === 1 ? recorded.FLAKE_JOBS_A1 : noRunner(recorded.FLAKE_JOBS_A2)), logs: recorded.FLAKE_LOGS_A1 });
+    try {
+      expect(await w.finish(recorded.FLAKE_RUN, recorded.FLAKE_SHA, 1, "failure")).toMatchObject({ state: "rerunning", failed: ["test-web"] });
+      attempt = 2;
+      const rerun = await w.finish(recorded.FLAKE_RUN, recorded.FLAKE_SHA, 2, "failure");
+      expect(rerun).toMatchObject({ state: "unproven", failed: ["test-web"], rerun_refused: "GitHub gave the rerun of test-web no runner" });
+      expect(rerun!.failing.length).toBeGreaterThan(0);
+      expect(rerun!.failing.every((f) => f.job === "test-web")).toBe(true);
+    } finally {
+      gh.restore();
+    }
+    expect(await w.events("ci_flake")).toHaveLength(0);
+    expect(await w.events("main_red")).toHaveLength(0);
+  });
+
   test("a rerun GitHub cancelled is lost: it holds nothing and names nobody", async () => {
     const w = await connected();
     const gh = github({ jobs: () => recorded.FLAKE_JOBS_A1, logs: recorded.FLAKE_LOGS_A1, run: { id: recorded.FLAKE_RUN, status: "completed", conclusion: "cancelled", run_attempt: 2 } });
