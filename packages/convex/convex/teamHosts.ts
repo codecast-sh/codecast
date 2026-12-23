@@ -11,7 +11,7 @@ import { poolMasks, type PoolMasks } from "./lib/poolLogins";
 import { v } from "convex/values";
 import { mintSetupToken, splitPresentedToken } from "@platform/auth/convex";
 import { cpuBusy, type MachineResourceSnapshot } from "@codecast/shared/contracts";
-import { TEAM_HOST_ADMIN_DOWN_MS, TEAM_HOST_JOIN_STALE_MS, isLinuxUserName, pickLinuxUser, teamMachineGitIdentity } from "@codecast/shared/contracts/teamHosts";
+import { TEAM_HOST_ADMIN_DOWN_MS, TEAM_HOST_JOIN_STALE_MS, TEAM_MACHINE_FALLBACK_EMAIL, isLinuxUserName, pickLinuxUser, teamMachineGitIdentity } from "@codecast/shared/contracts/teamHosts";
 import { mutation, query } from "./functions";
 import { requireUserOrToken } from "./lib/auth";
 import { verifyApiToken } from "./apiTokens";
@@ -258,7 +258,9 @@ export const memberGitIdentity = query({
   handler: async (ctx, args) => {
     const user = await ctx.db.get(await requireUserOrToken(ctx, args.api_token));
     // Their own daemon only: the address a git identity written before they hid it carries, so it is replaced (never sent to the admin's daemon).
-    return { ...accountGitIdentity(user), replace_email: user?.hide_email ? user.email ?? undefined : undefined };
+    // Once they show it again, the address hiding wrote (their GitHub noreply form) is the one replaced, so commits go out under theirs.
+    const hidingWrote = teamMachineGitIdentity({ github: user?.github_username, github_id: user?.github_id, hide_email: true }).email;
+    return { ...accountGitIdentity(user), replace_email: user?.hide_email ? user.email ?? undefined : hidingWrote === TEAM_MACHINE_FALLBACK_EMAIL ? undefined : hidingWrote };
   },
 });
 

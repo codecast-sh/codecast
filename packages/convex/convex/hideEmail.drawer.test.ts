@@ -166,4 +166,11 @@ describe("the git identity on a team machine", () => {
     expect(open.email).toBe(MIA);
     expect(open.replace_email).toBeUndefined();
   });
+
+  test("once she shows it again, the address hiding wrote is the one her daemon replaces, so commits go out under hers", async () => {
+    const w = await hideWorld(false);
+    await w.t.run(async (ctx) => { await ctx.db.patch(w.mia, { github_username: "miagh", github_id: "98765" } as any); });
+    const open: any = await w.as(w.mia).query((api as any).teamHosts.memberGitIdentity, {});
+    expect(open).toEqual({ name: "miagh", email: MIA, replace_email: "98765+miagh@users.noreply.github.com" });
+  });
 });
