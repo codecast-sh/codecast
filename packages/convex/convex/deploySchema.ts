@@ -106,6 +106,11 @@ export const deployTables = {
     head_at: v.optional(v.number()),
     // What a json reader last read, so a poll records a deploy only when it changes.
     last_read: v.optional(v.object({ sha: v.optional(v.string()), version: v.optional(v.string()), at: v.number(), error: v.optional(v.string()) })),
+    // Why the automatic deploy last sent nothing though commits wait, and since when; absent when nothing holds them.
+    auto_held: v.optional(v.object({ why: v.string(), at: v.number() })),
+    // Its live commit lacks a main commit that passed CI longer ago than its deadline (deployBehind.ts): the oldest
+    // such commit, when it passed, and when its owner was told. Cleared once it catches up.
+    behind: v.optional(v.object({ sha: v.string(), passed_at: v.number(), told_at: v.number() })),
     // A target the checkout no longer declares keeps its row (its deploys still name it) and stops showing.
     retired_at: v.optional(v.number()),
     published_at: v.number(),

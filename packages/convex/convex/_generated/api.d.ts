@@ -178,6 +178,7 @@ import type * as decisionTeamList from "../decisionTeamList.js";
 import type * as decisionThread from "../decisionThread.js";
 import type * as decisionThreadBackfill from "../decisionThreadBackfill.js";
 import type * as decisions from "../decisions.js";
+import type * as deployBehind from "../deployBehind.js";
 import type * as deployCarries from "../deployCarries.js";
 import type * as deployDispatch from "../deployDispatch.js";
 import type * as deployPause from "../deployPause.js";
@@ -1389,6 +1390,7 @@ declare const fullApi: ApiFromModules<{
   decisionThread: typeof decisionThread;
   decisionThreadBackfill: typeof decisionThreadBackfill;
   decisions: typeof decisions;
+  deployBehind: typeof deployBehind;
   deployCarries: typeof deployCarries;
   deployDispatch: typeof deployDispatch;
   deployPause: typeof deployPause;
