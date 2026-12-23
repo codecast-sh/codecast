@@ -18,6 +18,15 @@ export function dialogMessage(conv: any, lastMsg: any): string {
   return `${machine ? `Dialog on ${machine}` : "Dialog open"}: ${notifPreview(dialogIn(lastMsg)?.question ?? null) ?? "waiting for an answer"}`;
 }
 
+/** The same words, from the card the session shows. */
+export async function dialogLine(ctx: any, conv: any): Promise<string> {
+  return dialogMessage(conv, await ctx.db
+    .query("messages")
+    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
+    .order("desc")
+    .first());
+}
+
 /** Sends the open dialog to its people, once. True when it reached one: they
  *  were rung, their alert for the same dialog still stands, or the row now
  *  files under Needs You in their inbox. */
@@ -33,12 +42,7 @@ export async function dialogReachesPeople(ctx: any, conv: any, told?: ReadonlySe
     listed = !!audience && (audience.people.length > 0 || !!audience.person);
     if (listed && (model.agent || model.orphaned) && !model.reachedPeople) await escalateWait(ctx, conv);
   }
-  const lastMsg = await ctx.db
-    .query("messages")
-    .withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id))
-    .order("desc")
-    .first();
-  const rung = await deliverSessionNotificationToParties(ctx, conv, "session_idle", sessionLabel(conv), dialogMessage(conv, lastMsg), told, { dialog: true });
+  const rung = await deliverSessionNotificationToParties(ctx, conv, "session_idle", sessionLabel(conv), await dialogLine(ctx, conv), told, { dialog: true });
   const reached = listed || rung;
   const stamp = { dialog_route: reached ? "people" as const : "agent" as const, ...(reached ? { needs_input_notified_key: `${conv.message_count ?? 0}:awaiting_input` } : {}) };
   await ctx.db.patch(conv._id, stamp);
