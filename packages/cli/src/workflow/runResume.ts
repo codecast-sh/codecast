@@ -537,7 +537,9 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
   const stations = node.type === "parallel_fanout" ? graph.edges.filter((e) => e.from === nodeId).map((e) => e.to).filter((id) => !finished.includes(id)) : [nodeId];
   const hands: Record<string, string> = {};
   for (const id of stations) {
-    const hand = atCheckpoint?.context[`${id}.conversation_id`];
+    // With no checkpoint here (the run moved to another machine) the row still names the session it was waiting on.
+    const hand = atCheckpoint ? atCheckpoint.context[`${id}.conversation_id`]
+      : (row.node_statuses ?? []).filter((n) => n.node_id === id && n.status !== "completed").at(-1)?.session_id;
     if (hand && graph.nodes.get(id)?.backend === "session") hands[id] = hand;
   }
   return { node_id: nodeId, visit_counts, completed, node_outcomes, context, gate, hands, finished, from: atCheckpoint ? "checkpoint" : "row" };
