@@ -77,7 +77,7 @@ export function VoicePage() {
       </SettingsGroup>
       {/* Where this binary cannot play a clip the switch would do nothing here (it stays for someone who already turned it on). */}
       {readAloudAvailable() || readAloud ? (
-        <SettingsGroup>
+        <SettingsGroup footnote="Press and hold a reply, then choose Read aloud.">
           <ToggleRow label="Read aloud" value={readAloud} onValueChange={setReadAloud} />
         </SettingsGroup>
       ) : null}

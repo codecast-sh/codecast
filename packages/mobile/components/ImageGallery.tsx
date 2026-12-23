@@ -8,6 +8,7 @@ import { GestureHandlerRootView, NativePressable, gestureHandler } from '@/lib/g
 import { GalleryPins, type GalleryPicture } from '@/components/comments/GalleryPins';
 import { CommentEditorPanel, dismissCommentEditor, useCommentEditor } from '@/components/comments/CommentEditor';
 import { serverImageSource } from '@/lib/serverSources';
+import { useReadAloudCover } from '@/lib/readAloud/cover';
 
 // Full-screen image gallery: a horizontal pager of zoomable pages, a header
 // (rotate, counter, close) and a filmstrip. All gestures run as worklets on
@@ -259,6 +260,8 @@ export function ImageGallery<T>({ items, useSrc, initialIndex, visible, onClose,
    *  in this conversation. `pictureOf` names an item's stored file. */
   comments?: { conversationId: string; pictureOf: (item: T) => GalleryPicture };
 }) {
+  // The viewer covers the Stop pill: a voice it hides ends.
+  useReadAloudCover(visible);
   const insets = useSafeAreaInsets();
   const window = useWindowDimensions();
   const [index, setIndex] = useState(initialIndex);

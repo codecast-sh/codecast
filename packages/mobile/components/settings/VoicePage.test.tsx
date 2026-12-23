@@ -115,6 +115,12 @@ test('Read aloud is a switch: off by default, one write each way', async () => {
   expect([readWrites, toggle().props.value]).toEqual([[true, false], false]);
 });
 
+test('the Read aloud switch says where the action is: on a reply, held down', async () => {
+  const m = await mount();
+  const toggle = m.r.root.findAll((n) => n.type === ('ToggleRow' as any) && n.props.label === 'Read aloud')[0]!;
+  expect(toggle.parent!.props.footnote).toBe('Press and hold a reply, then choose Read aloud.');
+});
+
 test('on a binary that cannot play a clip the Read aloud switch is not offered, unless they are already on', async () => {
   canPlay = false;
   const m = await mount();
