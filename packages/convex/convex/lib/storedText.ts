@@ -13,14 +13,14 @@ type Spec = { index: string; field?: string; report?: true; fields: Record<strin
  * comment, a commit), so a value in it is reported and left for its owner.
  */
 export const STORED_TEXT = {
-  messages: { index: "by_conversation_timestamp", fields: { content: true, thinking: true, tool_calls: ["input"], tool_results: ["content"] } },
+  messages: { index: "by_conversation_timestamp", fields: { content: true, thinking: true, tool_calls: ["input"], tool_results: ["content"], files: ["name", "caption"] } },
   user_sends: { index: "by_conversation_timestamp", fields: { text: true, decision: ["question"] } },
   file_changes: { index: "by_conversation_id", fields: { old_content: true, new_content: true, commit_message: true } },
   file_change_bodies: { index: "by_conversation_change_key", fields: { old_content: true, new_content: true } },
   conversation_git_diffs: { index: "by_conversation_id", fields: { git_diff: true, git_diff_staged: true, git_status: true } },
   conversation_context: { index: "by_conversation_id", fields: { stable_context: true } },
   pending_messages: { index: "by_conversation_id", fields: { content: true, typed_text: true, delivery_hold_screen: true } },
-  pending_permissions: { index: "by_conversation_status", fields: { arguments_preview: true, deny_message: true, intent: true, removals: ["target", "note"] } },
+  pending_permissions: { index: "by_conversation_status", fields: { arguments_preview: true, deny_message: true, intent: true, removals: ["target", "note"], suggestions: true, rule_request: true } },
   conversation_summaries: { index: "by_conversation_id", fields: { story: true, summary: true } },
   session_insights: {
     index: "by_conversation_id",
@@ -31,7 +31,7 @@ export const STORED_TEXT = {
   },
   session_recaps: { index: "by_conversation_user_start", fields: { bullets: ["text"] } },
   session_goals: { index: "by_conversation", fields: { objective: true, reason: true, next_step: true } },
-  side_answers: { index: "by_conversation_user", fields: { question: true, answer: true, error_message: true } },
+  side_answers: { index: "by_conversation_user", fields: { question: true, answer: true, error_message: true, citations: true } },
   thread_state_events: { index: "by_conversation_at", fields: { text: true } },
   composer_suggestions: { index: "by_conversation_id", fields: { suggestions: true } },
   suggestion_outcomes: { index: "by_conversation_id", fields: { suggestion: true, shown: true } },
@@ -39,13 +39,17 @@ export const STORED_TEXT = {
   priority_notes: { index: "by_source_conversation", field: "source_conversation_id", fields: { text: true, source_line: true } },
   managed_sessions: { index: "by_conversation_id", fields: { open_tasks: ["description", "command"] } },
   conversation_events: { index: "by_conversation_ts", fields: { changes: true, cause: true } },
+  session_migrations: { index: "by_conversation", fields: { title: true, error: true } },
+  // What a person published to the public directory: its preview is the first prompt.
+  public_conversations: { index: "by_conversation", fields: { title: true, description: true, tags: true, preview_text: true } },
   reply_streams: { index: "by_conversation", fields: { text: true } },
   conversations: {
     index: "by_id",
     fields: {
       title: true, subtitle: true, short_title: true, first_prompt: true, earlier_titles: true, seat_previous: ["title"], idle_summary: true,
       thread_state: true, thread_state_result: true, last_message_preview: true, activity: ["text"], stable_context: true, git_status: true,
-      session_error: true, subagent_description: true,
+      session_error: true, subagent_description: true, agent_name: true, last_comment_excerpt: true, draft_message: true,
+      loop_state: ["prompt", "reason"], waiting_on: ["label"], browser_pane_offer: ["url", "title"], merge_back: ["reason"], pr_status: ["title"],
     },
   },
   session_decisions: { index: "by_conversation_status", report: true, fields: true },
@@ -86,7 +90,6 @@ export const NO_STORED_TEXT: Record<string, string> = {
   session_owners: "people, and the one-line note on a handover they wrote",
   session_team_owners: "teams, and the note on a handover",
   session_viewer_triage: "flags and times",
-  session_migrations: "a move between machines: stages, paths and errors",
   collab_grants: "people and what they may do",
   share_redemptions: "people and times",
   conversation_read_grants: "people and times",
@@ -112,6 +115,86 @@ export const NO_STORED_TEXT: Record<string, string> = {
   chat_session_rooms: "ids",
   change_approvals: "a repository, commit ids and file paths",
   artifacts: "a published page is its owner's own object, replaced by publishing it again",
+};
+
+/**
+ * The fields of a searched table that can hold a string and are not searched,
+ * by why: a new one fails storedRedaction.test.ts until it is in one place or
+ * the other. `field.key` is a key inside a field searched in part.
+ */
+export const TEXT_FIELDS_LEFT: Partial<Record<StoredTable, Record<string, string[]>>> = {
+  messages: {
+    "ids, a model and a type": ["message_uuid", "source_device_id", "subtype", "client_id", "model", "tool_calls.id", "tool_calls.name", "tool_results.tool_use_id"],
+    "end-to-end encrypted, unreadable here": ["encrypted_content"],
+    "pictures": ["images"],
+    "a delivered file's type, upload state and id": ["files.media_type", "files.display", "files.error", "files.tool_use_id"],
+  },
+  file_changes: {
+    "ids, a path and a branch": ["change_key", "tool_call_id", "file_path", "commit_hash", "commit_branch"],
+  },
+  file_change_bodies: {
+    "an id": ["change_key"],
+  },
+  pending_messages: {
+    "ids": ["target_device_id", "client_id", "delivery_id", "resend_of_delivery_id"],
+    "a delivery state's code": ["delivery_disposition_reason"],
+  },
+  pending_permissions: {
+    "ids and names of tools": ["session_id", "tool_name", "subagent_type"],
+  },
+  conversation_summaries: {
+    "a model": ["model"],
+  },
+  session_insights: {
+    "commit ids and file paths": ["metadata"],
+    "a time and a type": ["timeline.t", "timeline.type"],
+  },
+  session_recaps: {
+    "a code and an id": ["error_code", "bullets.message_id"],
+  },
+  session_goals: {
+    "an id": ["client_key"],
+  },
+  side_answers: {
+    "an id and a code": ["client_id", "error_code"],
+  },
+  thread_state_events: {
+    "an id": ["serves"],
+  },
+  composer_suggestions: {
+    "an id": ["anchor_message_uuid"],
+  },
+  suggestion_outcomes: {
+    "an id": ["anchor_message_uuid"],
+  },
+  priority_unfiled: {
+    "an id": ["workspace"],
+  },
+  managed_sessions: {
+    "ids": ["session_id", "tmux_session", "open_tasks.id", "open_tasks.tool_use_id"],
+  },
+  conversation_events: {
+    "ids and a kind": ["conversation_id", "kind"],
+    "code locations": ["stack"],
+  },
+  reply_streams: {
+    "an id": ["message_id"],
+  },
+  session_migrations: {
+    "ids": ["batch_id", "session_id", "short_id", "from_device_id", "to_device_id", "executor_device_id"],
+    "a stage, paths and a check's outcome": ["stage", "source_path", "destination_path", "verification", "bring_paths"],
+  },
+  public_conversations: {
+    "a type": ["agent_type"],
+  },
+  conversations: {
+    "ids, keys and tokens": ["session_id", "slug", "project_hash", "share_token", "parent_message_uuid", "comment_fork_message_id", "last_comment_author_id", "short_id", "priority_step_key", "needs_input_notified_key", "watch_notified_key", "hand_wake_notified_key", "cloud_placement_token", "subagent_slot_device", "ship_target_key", "owner_device_id", "delivery_target", "restored_from_conversation_id", "waiting_on.ref", "pr_status.repository"],
+    "models, accounts and settings": ["model", "effort", "cc_account", "claude_profile", "claude_profile_model", "codex_profile", "codex_profile_model", "opencode_profile", "opencode_profile_model", "cc_account_model_pin", "codex_account", "model_from_default", "cli_flags", "fork_daemon_args", "available_skills", "usage_totals"],
+    "folders, branches and file paths": ["project_path", "project_via_link", "git_commit_hash", "git_branch", "git_remote_url", "git_root", "recent_files", "worktree_name", "worktree_branch", "worktree_path", "cloud_checkout_path", "cloud_seed", "local_mirror", "peer_transfer", "folder_nudge", "folder_move", "rewind_staged", "merge_back.files"],
+    "states and codes": ["thread_state_status", "named_outside", "settle_verdict", "tool_blocker", "pending_api_error_kind", "hosted_stop", "cloud_context_too_large", "cloud_placement_progress", "migration", "escalated_by_role", "activity.tool", "pr_status.state"],
+    "how it is drawn": ["image_preview_url", "icon", "icon_color", "character_avatar", "character_name", "drawn_icon", "last_comment_author", "agent_team_name"],
+    "how a waiting session will start: a mark would change what starts, and it is cleared once it does": ["subagent_queued_start", "start_queue"],
+  },
 };
 
 /** A row that still has work to do with its text as written: a message on its way to an agent, a permission question the daemon matches by its arguments. */

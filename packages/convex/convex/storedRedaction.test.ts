@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import schema from "./schema";
 import { conversationRowPlan } from "./lib/deletionPlans";
-import { NO_STORED_TEXT, STORED_TABLES, STORED_TEXT, sessionField } from "./lib/storedText";
+import { NO_STORED_TEXT, STORED_TABLES, STORED_TEXT, TEXT_FIELDS_LEFT, sessionField } from "./lib/storedText";
 import { ANA_TOKEN, BEN_TOKEN, STRIPE, api, seed, useVaultTestEnv } from "./secrets.testkit";
 import { finderFor, markSession, mergeSpans, passageFinder, scanSession, summarize, type Post } from "../scripts/vault-scrub";
 
@@ -150,6 +150,69 @@ test("every table a session owns is searched, or left out with a reason", () => 
     if (fields !== true) expect(Object.keys(fields).filter((f) => !known.includes(f))).toEqual([]);
     if (t !== "conversations") expect(tables[t].indexes.find((i: any) => i.indexDescriptor === index)?.fields[0]).toBe(sessionField(t));
   }
+});
+
+test("every field of a searched table that can hold text is searched, or left out with a reason", () => {
+  const holdsText = (v: any): boolean => {
+    if (!v) return false;
+    if (["string", "any", "record"].includes(v.kind)) return true;
+    if (v.kind === "array") return holdsText(v.element);
+    if (v.kind === "object") return Object.values(v.fields).some(holdsText);
+    return v.kind === "union" && v.members.some(holdsText);
+  };
+  // The keys inside a field whose own strings count, as storedText's walk names them.
+  const keysOf = (v: any, key: string, out: Set<string>): Set<string> => {
+    if (["string", "any", "record"].includes(v.kind)) out.add(key);
+    if (v.kind === "array") keysOf(v.element, key, out);
+    if (v.kind === "object") for (const [k, f] of Object.entries<any>(v.fields)) keysOf(f, k, out);
+    if (v.kind === "union") for (const m of v.members) keysOf(m, key, out);
+    return out;
+  };
+  for (const table of STORED_TABLES) {
+    const fields = STORED_TEXT[table].fields as Record<string, readonly string[] | true> | true;
+    if (fields === true) continue;
+    const schemaFields = (schema as any).tables[table].validator.fields;
+    const unsearched = Object.keys(schemaFields).filter((f) => holdsText(schemaFields[f])).flatMap((f) => {
+      const keys = fields[f];
+      if (keys === true) return [];
+      return keys ? [...keysOf(schemaFields[f], f, new Set())].filter((k) => !keys.includes(k)).map((k) => `${f}.${k}`) : [f];
+    });
+    const left = Object.values(TEXT_FIELDS_LEFT[table] ?? {}).flat();
+    expect({ table, fields: unsearched.sort() }).toEqual({ table, fields: left.sort() });
+  }
+});
+
+test("text the server copied from a transcript as it came in is marked, and the sync log's copy with it", async () => {
+  const w = await world();
+  const input = JSON.stringify({ delaySeconds: 600, prompt: `look at ${STRIPE}`, reason: `wait for ${STRIPE}` });
+  const now = Date.now();
+  await w.t.mutation(api.messages.addMessages, {
+    api_token: ANA_TOKEN, conversation_id: w.conv,
+    messages: [
+      { role: "user", content: `use ${STRIPE}`, message_uuid: "u-1", timestamp: now },
+      { role: "assistant", content: "ok", message_uuid: "u-2", timestamp: now + 1, tool_calls: [{ id: "t", name: "ScheduleWakeup", input }] },
+    ],
+  });
+  await w.t.run((ctx: any) => ctx.db.insert("public_conversations", { conversation_id: w.conv, user_id: w.ana, title: "t", preview_text: `use ${STRIPE}`, agent_type: "claude_code", message_count: 1, created_at: 1, view_count: 0 }));
+  // The sync log is written by a scheduled job a moment after the change.
+  const synced = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await w.t.finishInProgressScheduledFunctions();
+    return JSON.stringify(await w.all("sync_actions"));
+  };
+  expect((await w.row(w.conv)).loop_state.prompt).toContain(STRIPE);
+  expect(await synced()).toContain(STRIPE);
+  await markSession(w.post, await scanSession(w.post, w.find, "jx7ana1"));
+  expect((await w.row(w.conv)).loop_state).toMatchObject({ prompt: `look at ${MARK}`, reason: `wait for ${MARK}` });
+  expect(await synced()).toContain(MARK);
+  // Nothing stored holds the value but the message still on its way and the tool call's own id, both left on purpose (world()).
+  const holding: string[] = [];
+  for (const table of Object.keys((schema as any).tables)) for (const row of await w.all(table)) if (JSON.stringify(row).includes(STRIPE)) holding.push(table);
+  expect(holding.sort()).toEqual(["messages", "pending_messages"]);
+  // The jobs a new turn schedules (a title, a status check up to half a minute on) are not this test's to wait for.
+  await w.t.run(async (ctx: any) => {
+    for (const job of await ctx.db.system.query("_scheduled_functions").collect()) if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+  });
 });
 
 test("a value in the copies the session keeps is marked, and one in a decision card is reported and left", async () => {

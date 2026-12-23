@@ -19,7 +19,8 @@
 // events (lib/storedText.ts names every table). It does not look at published
 // pages, docs, tasks, plans, chat, notifications, pictures, the raw arguments
 // of a message still on its way, a value cut short in a preview, or the
-// transcript files on each machine.
+// transcript files on each machine. A fork holds its own copies of the messages:
+// name it as a session of its own.
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { buildMatcher, redactWithMatcher, type KnownValue, type KnownValueMatcher } from "../../cli/src/knownValueRedaction";

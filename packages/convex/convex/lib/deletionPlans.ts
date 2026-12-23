@@ -400,7 +400,7 @@ export const LEFT_OUT: Record<string, string> = {
   chat_reads: "per-person read marker",
   decision_grants: "per-person grant",
   // No index leads on the key, so reaching them means a table scan (open follow-up: add an index).
-  public_conversations: "no conversation index; holds a preview of a directory-published session (open follow-up: index it, or gate publishToDirectory for regulated teams)",
+  public_conversations: "holds a preview of a directory-published session (open follow-up: delete it by its by_conversation index, or gate publishToDirectory for regulated teams)",
   project_updates: "no conversation index",
   project_update_comments: "no conversation index",
   wallet_ledger: "no conversation index (hosted assistant spend)",

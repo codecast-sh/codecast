@@ -780,7 +780,8 @@ use it.
   (`storedRedaction.ts`), with a `stored_redactions` row for each.
   `lib/storedText.ts` names every table: a decision card, comment, commit or
   outside event is reported and not changed, and pages, docs, tasks, chat,
-  notifications and the transcript files on each machine are not searched. The matcher knows a file whole or in fixed
+  notifications and the transcript files on each machine are not searched. A
+  fork holds its own copies of the messages and is named as its own session. The matcher knows a file whole or in fixed
   pieces, so a quoted part of one is redacted by neither the daemon nor the
   default scan; `--item <file> --passages` finds those.
 - People who never had use hold no known-value redaction for a restricted

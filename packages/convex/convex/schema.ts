@@ -2172,7 +2172,7 @@ export default defineSchema({
     message_count: v.number(),
     created_at: v.number(),
     view_count: v.number(),
-  }),
+  }).index("by_conversation", ["conversation_id"]),
 
   messages: defineTable({
     conversation_id: v.id("conversations"),
