@@ -120,3 +120,10 @@ test('a switch that wrote everything says so', async () => {
   expect(await switchServer('https://two.example.com', null, undefined, null, { kind: 'set', handle: 'h1' })).toBe(true);
   expect(alerts).toEqual([]);
 });
+
+test('an address the app refuses reports a failed switch, so a staged certificate is kept', async () => {
+  values.set('codecast.server_url', 'https://one.example.com');
+  expect(await switchServer('https://convex-codecast.sh', null, undefined, null, { kind: 'set', handle: 'h1' })).toBe(false);
+  expect(calls).toEqual([]);
+  expect(alerts.at(-1)?.[0]).toBe("Can't use that server");
+});
