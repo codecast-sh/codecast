@@ -28,6 +28,7 @@ import { intentVerifyRoute, originatorRoute } from "./lib/intentHttp";
 import { ipRateLimited } from "./lib/httpRateLimit";
 import { cliAuthRequest } from "./cliAuthHttp";
 import { registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
+import { joinRedactionFeed } from "./lib/redactionPages";
 import { registerPriorityRoutes } from "./lib/priorityRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
 import { registerAgentTaskRoutes } from "./lib/agentTaskRoutes";
@@ -3767,11 +3768,7 @@ cliRoute("/cli/vault/rm", async (ctx, body) => ctx.runMutation((api as any).secr
 for (const [path, fn] of [["ask-first", "setAskFirst"], ["touch-id", "setTouchId"]]) cliRoute(`/cli/vault/${path}`, async (ctx, body) => ctx.runMutation((api as any).secrets[fn], body));
 cliRoute("/cli/vault/versions", async (ctx, body) => ctx.runQuery((api as any).secrets.versions, body));
 cliRoute("/cli/vault/restore", async (ctx, body) => ctx.runAction((api as any).secrets.restore, body));
-// The action answers in pages under Convex's array limit; the daemon reads one list.
-cliRoute("/cli/vault/redaction-values", async (ctx, body) => {
-  const { more, ...feed } = await ctx.runAction((api as any).secrets.redactionValues, body);
-  return more ? { ...feed, values: feed.values.concat(...more) } : feed;
-});
+cliRoute("/cli/vault/redaction-values", async (ctx, body) => joinRedactionFeed(await ctx.runAction((api as any).secrets.redactionValues, body)));
 cliRoute("/cli/vault/redaction-version", async (ctx, body) => ctx.runQuery((api as any).secrets.redactionVersion, body));
 cliRoute("/cli/mods/publish-state", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliPublish, body));
 cliRoute("/cli/mods/claim-calls", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliClaimCalls, body));
