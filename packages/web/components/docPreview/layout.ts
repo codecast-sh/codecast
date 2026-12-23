@@ -59,17 +59,53 @@ function textWeight(p: Para): number {
   return Math.ceil(chars / CHARS_PER_UNIT) + Math.ceil(lines / LINES_PER_UNIT);
 }
 
-/** What drawing a block costs, in units a piece of the drawing is capped by. */
-export function weightOf(block: Block): number {
-  switch (block.k) {
-    case "p": return 3 + block.runs.length + textWeight(block);
-    case "table": return 2 + block.rows.reduce((n, row) => n + rowWeight(row), 0);
-    case "box": return 2 + block.blocks.reduce((n, b) => n + weightOf(b), 0);
-    default: return 2;
-  }
+/**
+ * What a thing weighs is worked out once: the model is never changed after it is read, and a thing is asked about when the
+ * pieces are cut, again when each is drawn, and by every table or list that holds it.
+ */
+const known = new WeakMap<object, number>();
+function once<T extends object>(thing: T, work: (thing: T) => number): number {
+  let w = known.get(thing);
+  if (w === undefined) known.set(thing, (w = work(thing)));
+  return w;
 }
 
-const listWeight = (list: ListGroup): number => list.items.reduce((n, item) => n + itemWeight(item), 1);
+/** Units of drawing one piece may hold (see `weightOf`): about a page or two of ordinary text. */
+export const PIECE = 400;
+
+/** Where what a unit holds starts: all at once ("whole"), its first piece at once ("first"), or from nothing ("zero"). See DocBlocks. */
+export type Start = "first" | "whole" | "zero";
+
+/** Where each of `weights` starts when they are drawn together in one commit, after `base` units already are. */
+export function startsFor(base: number, weights: readonly number[]): Start[] {
+  let used = base;
+  return weights.map((w) => {
+    if (used + w <= PIECE) {
+      used += w;
+      return "whole";
+    }
+    // A heavy part takes the commit if at least half of it is still free, and any later part waits for the pacer.
+    if (used * 2 <= PIECE) {
+      used = PIECE;
+      return "first";
+    }
+    return "zero";
+  });
+}
+
+/** What drawing a block costs, in units a piece of the drawing is capped by. */
+export function weightOf(block: Block): number {
+  return once(block, (b) => {
+    switch (b.k) {
+      case "p": return 3 + b.runs.length + textWeight(b);
+      case "table": return 2 + b.rows.reduce((n, row) => n + rowWeight(row), 0);
+      case "box": return 2 + b.blocks.reduce((n, x) => n + weightOf(x), 0);
+      default: return 2;
+    }
+  });
+}
+
+export const listWeight = (list: ListGroup): number => once(list, (l) => l.items.reduce((n, item) => n + itemWeight(item), 1));
 export const groupWeight = (g: Group): number => (g.k === "list" ? listWeight(g.list) : weightOf(g.block));
 
 /** Where each piece of a drawing ends (an index into `items`), so no piece holds more than `budget` units unless a single item does. */
@@ -94,8 +130,11 @@ export function piecesOf<T>(items: readonly T[], ends: readonly number[]): T[][]
 }
 
 /** What drawing a row, or a list item with its sublists, costs. */
-export const rowWeight = (row: Extract<Block, { k: "table" }>["rows"][number]): number => 1 + row.cells.reduce((m, cell) => m + 2 + cell.blocks.reduce((k, b) => k + weightOf(b), 0), 0);
-export const itemWeight = (item: ListItem): number => weightOf(item.para) + item.sub.reduce((m, s) => m + listWeight(s), 0);
+export const rowWeight = (row: Extract<Block, { k: "table" }>["rows"][number]): number =>
+  once(row, (r) => 1 + r.cells.reduce((m, cell) => m + cellWeight(cell), 0));
+/** What drawing a cell costs. */
+export const cellWeight = (cell: Extract<Block, { k: "table" }>["rows"][number]["cells"][number]): number => once(cell, (c) => 2 + c.blocks.reduce((k, b) => k + weightOf(b), 0));
+export const itemWeight = (item: ListItem): number => once(item, (i) => weightOf(i.para) + i.sub.reduce((m, s) => m + listWeight(s), 0));
 
 /** Alignment and indents as a paragraph's style. An indent is a share of the width at most, so a narrow card is never left with a letter to a line, and a hanging first line never starts off the page. */
 export function paraStyle(p: Para): CSSProperties | undefined {

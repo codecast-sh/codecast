@@ -13,13 +13,10 @@ import { useT } from "../../hooks/useI18n";
 import { useWatchEffect } from "../../hooks/useWatchEffect";
 import { solVar, tint } from "../sheets/cellPaint";
 import { FILL_PCT, useReadsOnFill, type ReadsOn } from "../sheetPreview/readableInk";
-import { groupBlocks, groupWeight, itemWeight, paraStyle, piecesOf, rowWeight, splitEnds, weightOf, type Group, type ListGroup, type ListItem } from "./layout";
+import { PIECE, cellWeight, groupBlocks, groupWeight, itemWeight, listWeight, paraStyle, piecesOf, rowWeight, splitEnds, startsFor, weightOf, type Start, type Group, type ListGroup, type ListItem } from "./layout";
 import type { Block, DocImage, Inline, Para, Placeholder } from "./model";
 import { createOverflowWatch, type OverflowWatch } from "./overflowWatch";
-import { paced } from "./pace";
-
-/** Units of drawing one piece may hold (see layout.weightOf): about a page or two of ordinary text. */
-const PIECE = 400;
+import { createSettle, paced, type Settle } from "./pace";
 
 /** What every part of a page shares: the images and the object URL of each, the ink rule, the table watcher, and the prefix of the ids a note mark and its note link by. */
 type Look = { images: DocImage[]; urls: string[]; readsOn: ReadsOn; overflow: OverflowWatch; base: string };
@@ -28,25 +25,55 @@ const LookContext = createContext<Look | null>(null);
 const TableLevel = createContext(0);
 
 /**
- * The pieces a long run of rows, items or blocks is drawn in: the first at once, the rest one at a time, each after the frame
- * before it has been laid out (see pace.ts). `weights` is what each piece costs to draw.
+ * Where what a thing holds starts, and so what one commit may draw. A thing that is drawn as a unit (a table or list, a row,
+ * an item with sublists, a text box, a note) is told where its parts start from what they weigh, so that a commit draws about
+ * one piece wherever it sits, nested or not:
+ * "whole": the part weighs no more than what is left of the piece, so all of it is drawn at once, with no progress at all
+ *   inside it (and so is everything inside it);
+ * "first": the part is a heavy one that takes the commit: its first piece is drawn at once and the rest come in through the pacer;
+ * "zero": the part does not fit what the commit has already been given, and starts with nothing, coming in through the pacer.
+ * The document's own first piece is drawn at once ("first").
  */
-function useProgress(weights: number[]): number {
-  const [pieces, setPieces] = useState(1);
+const StartContext = createContext<Start>("first");
+/** What is still being drawn inside the document, for what must come after all of it. */
+const SettleContext = createContext<Settle | null>(null);
+
+/** Draws `children` as a part that starts at `start`; inside a part that is drawn whole there is nothing to decide. */
+function As({ start, children }: { start: Start; children: ReactNode }) {
+  const inside = useContext(StartContext);
+  if (inside === "whole") return <>{children}</>;
+  return <StartContext.Provider value={start}>{children}</StartContext.Provider>;
+}
+
+/** A thing drawn as a unit of the weight `weight` with one thing in it. */
+function Unit({ weight, children }: { weight: number; children: ReactNode }) {
+  return <As start={startsFor(0, [weight])[0]}>{children}</As>;
+}
+
+/**
+ * The pieces a long run of rows, items or blocks is drawn in: the first at once unless it starts from nothing, the rest one
+ * at a time, each as the pacer lets it through after the frame before it (see pace.ts). `weights` is what each piece costs.
+ */
+function useProgress(weights: number[], start: Start): number {
+  const settle = useContext(SettleContext);
+  const [pieces, setPieces] = useState(start === "zero" ? 0 : 1);
+  const more = pieces < weights.length;
+  // While there is more to come the document is not settled: its notes wait for it.
+  useWatchEffect(() => (more ? settle?.begin() : undefined), [more, settle]);
   useWatchEffect(() => {
-    if (pieces >= weights.length) return;
+    if (!more) return;
     return paced(weights[pieces], () => setPieces((n) => n + 1));
-  }, [pieces, weights]);
+  }, [pieces, weights, more]);
   return Math.min(pieces, weights.length);
 }
 
 /** `items` cut into pieces of about `PIECE` units, and those drawn so far, with whether they are all drawn. */
-function usePieces<T>(items: readonly T[], weight: (item: T) => number): { shown: T[][]; done: boolean } {
+function usePieces<T>(items: readonly T[], weight: (item: T) => number, start: Start): { shown: T[][]; done: boolean } {
   const plan = useMemo(() => {
     const pieces = piecesOf(items, splitEnds(items, weight, PIECE));
     return { pieces, weights: pieces.map((piece) => piece.reduce((n, item) => n + weight(item), 0)) };
   }, [items, weight]);
-  const shown = useProgress(plan.weights);
+  const shown = useProgress(plan.weights, start);
   return { shown: plan.pieces.slice(0, shown), done: shown >= plan.pieces.length };
 }
 
@@ -153,62 +180,86 @@ function Paragraph({ p }: { p: Para }) {
   );
 }
 
+function ItemView({ item }: { item: ListItem }) {
+  const inside = useContext(StartContext);
+  // The sublists share what the paragraph leaves of a piece.
+  const starts = inside === "whole" || !item.sub.length ? [] : startsFor(weightOf(item.para), item.sub.map(listWeight));
+  return (
+    <li className="dp-item">
+      {/* A bullet is decoration; a number is read. */}
+      <span className="dp-marker" aria-hidden={item.para.list?.ordered ? undefined : true}>{item.para.list?.label}</span>
+      <div className="dp-item-body">
+        <p className="dp-p" dir={item.para.rtl ? "rtl" : "auto"} style={paraStyle(item.para)}>
+          <Runs runs={item.para.runs} />
+        </p>
+        {item.sub.map((s, j) => <As key={j} start={starts[j] ?? "whole"}><ListView list={s} /></As>)}
+      </div>
+    </li>
+  );
+}
+
 const ItemsPiece = memo(function ItemsPiece({ items }: { items: ListItem[] }) {
   return (
     <>
-      {items.map((item, i) => (
-        <li key={i} className="dp-item">
-          {/* A bullet is decoration; a number is read. */}
-          <span className="dp-marker" aria-hidden={item.para.list?.ordered ? undefined : true}>{item.para.list?.label}</span>
-          <div className="dp-item-body">
-            <p className="dp-p" dir={item.para.rtl ? "rtl" : "auto"} style={paraStyle(item.para)}>
-              <Runs runs={item.para.runs} />
-            </p>
-            {item.sub.map((s, j) => <ListView key={j} list={s} />)}
-          </div>
-        </li>
-      ))}
+      {items.map((item, i) => <ItemView key={i} item={item} />)}
     </>
   );
 });
 
+/** The items of a list that starts from nothing or from its first piece: the rest come in through the pacer. */
+function PacedItems({ items, start }: { items: ListItem[]; start: Start }) {
+  const { shown } = usePieces(items, itemWeight, start);
+  return <>{shown.map((piece, i) => <ItemsPiece key={i} items={piece} />)}</>;
+}
+
 function ListView({ list }: { list: ListGroup }) {
   const Tag = list.ordered ? "ol" : "ul";
-  const { shown } = usePieces(list.items, itemWeight);
+  const start = useContext(StartContext);
   return (
     // `list-style: none` takes the list role away in some screen readers, so it is given back.
     <Tag className="dp-list" role="list">
-      {shown.map((items, i) => <ItemsPiece key={i} items={items} />)}
+      {start === "whole" ? <ItemsPiece items={list.items} /> : <PacedItems items={list.items} start={start} />}
     </Tag>
   );
 }
 
 type Row = Extract<Block, { k: "table" }>["rows"][number];
 
+function RowView({ row }: { row: Row }) {
+  const inside = useContext(StartContext);
+  // The cells share a piece: the first ones are drawn whole, one that is heavy takes the commit, and the rest wait for the pacer.
+  const starts = inside === "whole" ? [] : startsFor(0, row.cells.map(cellWeight));
+  const Cell = row.head ? "th" : "td";
+  return (
+    <tr>
+      {row.cells.map((cell, c) => (
+        <Cell
+          key={c}
+          {...(row.head ? { scope: "col" as const } : {})}
+          colSpan={cell.span}
+          rowSpan={cell.rowSpan}
+          style={cell.fill ? { backgroundColor: tint(cell.fill, FILL_PCT) } : undefined}
+        >
+          <As start={starts[c] ?? "whole"}><Blocks blocks={cell.blocks} /></As>
+        </Cell>
+      ))}
+    </tr>
+  );
+}
+
 const RowsPiece = memo(function RowsPiece({ rows }: { rows: Row[] }) {
   return (
     <>
-      {rows.map((row, r) => (
-        <tr key={r}>
-          {row.cells.map((cell, c) => {
-            const Cell = row.head ? "th" : "td";
-            return (
-              <Cell
-                key={c}
-                {...(row.head ? { scope: "col" as const } : {})}
-                colSpan={cell.span}
-                rowSpan={cell.rowSpan}
-                style={cell.fill ? { backgroundColor: tint(cell.fill, FILL_PCT) } : undefined}
-              >
-                <Blocks blocks={cell.blocks} />
-              </Cell>
-            );
-          })}
-        </tr>
-      ))}
+      {rows.map((row, r) => <RowView key={r} row={row} />)}
     </>
   );
 });
+
+/** The rows of a table that starts from nothing or from its first piece: the rest come in through the pacer. */
+function PacedRows({ rows, start }: { rows: Row[]; start: Start }) {
+  const { shown } = usePieces(rows, rowWeight, start);
+  return <>{shown.map((piece, i) => <RowsPiece key={i} rows={piece} />)}</>;
+}
 
 function Table({ rows }: { rows: Row[] }) {
   const t = useT();
@@ -221,13 +272,13 @@ function Table({ rows }: { rows: Row[] }) {
     if (level > 0 || !frame.current) return;
     return overflow.watch(frame.current, setScrolls);
   }, [level, overflow]);
-  const { shown } = usePieces(rows, rowWeight);
+  const start = useContext(StartContext);
   return (
     <div ref={frame} className="dp-table" {...(scrolls ? { role: "region", tabIndex: 0, "aria-label": t("Table") } : {})}>
       <table>
         <tbody>
           <TableLevel.Provider value={level + 1}>
-            {shown.map((piece, i) => <RowsPiece key={i} rows={piece} />)}
+            {start === "whole" ? <RowsPiece rows={rows} /> : <PacedRows rows={rows} start={start} />}
           </TableLevel.Provider>
         </tbody>
       </table>
@@ -247,17 +298,29 @@ function BlockView({ block }: { block: Block }) {
 }
 
 const GroupView = memo(function GroupView({ group }: { group: Group }) {
-  return group.k === "list" ? <ListView list={group.list} /> : <BlockView block={group.block} />;
+  // A paragraph holds nothing that is drawn in pieces; a table, a list or a text box is a unit of its own weight.
+  if (group.k === "block" && group.block.k !== "table" && group.block.k !== "box") return <BlockView block={group.block} />;
+  return (
+    <Unit weight={groupWeight(group)}>
+      {group.k === "list" ? <ListView list={group.list} /> : <BlockView block={group.block} />}
+    </Unit>
+  );
 });
 
+function PacedBlocks({ blocks, start }: { blocks: Block[]; start: Start }) {
+  const groups = useMemo(() => groupBlocks(blocks), [blocks]);
+  const { shown } = usePieces(groups, groupWeight, start);
+  return <>{shown.map((piece, i) => <Piece key={i} groups={piece} />)}</>;
+}
+
 /**
- * Blocks drawn a piece at a time (a cell, a text box, a note, and the document itself): a cell that holds a whole document's
- * blocks is no longer one task. What is drawn whole is one paragraph, which the reader caps.
+ * The blocks of a cell, a text box or a note: all at once inside a thing that weighs no more than a piece, and in pieces,
+ * from nothing, inside one that weighs more. What is drawn whole is one paragraph, which the reader caps.
  */
 function Blocks({ blocks }: { blocks: Block[] }) {
-  const groups = useMemo(() => groupBlocks(blocks), [blocks]);
-  const { shown } = usePieces(groups, groupWeight);
-  return <>{shown.map((piece, i) => <Piece key={i} groups={piece} />)}</>;
+  const start = useContext(StartContext);
+  const groups = useMemo(() => (start === "whole" ? groupBlocks(blocks) : []), [blocks, start]);
+  return start === "whole" ? <Piece groups={groups} /> : <PacedBlocks blocks={blocks} start={start} />;
 }
 
 /** One note: a finished note is drawn once, however many arrive after it. */
@@ -269,7 +332,7 @@ const NoteItem = memo(function NoteItem({ note }: { note: { n: number; blocks: B
       <span className="dp-marker">
         <a href={`#${base}-ref-${note.n}`} onClick={jump(`${base}-ref-${note.n}`)} aria-label={t("Back to note {n} in the text", { n: String(note.n) })}>{note.n}</a>
       </span>
-      <div className="dp-item-body"><Blocks blocks={note.blocks} /></div>
+      <div className="dp-item-body"><Unit weight={noteWeight(note)}><Blocks blocks={note.blocks} /></Unit></div>
     </li>
   );
 });
@@ -279,7 +342,7 @@ const noteWeight = (note: { n: number; blocks: Block[] }) => 1 + note.blocks.red
 /** The notes at the end of a document, numbered as the text marks them, drawn a piece of notes at a time; each number takes the reader back to the first mark. */
 function Notes({ notes }: { notes: Array<{ n: number; blocks: Block[] }> }) {
   const t = useT();
-  const { shown } = usePieces(notes, noteWeight);
+  const { shown } = usePieces(notes, noteWeight, useContext(StartContext));
   const visible = shown.flat();
   return (
     <section className="dp-notes" aria-label={t("Notes")}>
@@ -309,12 +372,25 @@ export function DocBody({ blocks, notes, images }: { blocks: Block[]; notes: Arr
   }, [images]);
   useWatchEffect(() => () => overflow.disconnect(), [overflow]);
   const look = useMemo(() => ({ images, urls, readsOn, overflow, base }), [images, urls, readsOn, overflow, base]);
+  const settle = useMemo(createSettle, []);
   const groups = useMemo(() => groupBlocks(blocks), [blocks]);
-  const { shown, done } = usePieces(groups, groupWeight);
+  const { shown, done } = usePieces(groups, groupWeight, "first");
+  // With nothing heavy in it, a document that is drawn is settled at once. With something, everything inside must have come in.
+  const quiet = useMemo(() => groups.every((g) => groupWeight(g) <= PIECE), [groups]);
+  const [settled, setSettled] = useState(false);
+  useWatchEffect(() => {
+    if (!done || quiet) return;
+    const check = () => settle.pending() === 0 && setSettled(true);
+    // After this commit's effects: the lists inside its last piece begin as the list that held them ends.
+    queueMicrotask(check);
+    return settle.subscribe(check);
+  }, [done, quiet, settle]);
   return (
     <LookContext.Provider value={look}>
-      {shown.map((piece, i) => <Piece key={i} groups={piece} />)}
-      {done && notes.length > 0 && <Notes notes={notes} />}
+      <SettleContext.Provider value={settle}>
+        {shown.map((piece, i) => <Piece key={i} groups={piece} />)}
+        {done && (quiet || settled) && notes.length > 0 && <Notes notes={notes} />}
+      </SettleContext.Provider>
     </LookContext.Provider>
   );
 }

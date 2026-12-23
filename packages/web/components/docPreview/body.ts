@@ -255,7 +255,7 @@ function readParagraph(ctx: Ctx, sc: Scanner, out: Block[], d: Depth): void {
     // A numbered heading shows its number in its text, as Word does, and is not a list item.
     // A label is a few characters at most (a level's text is cut at 64 and takes at most nine numbers), spent from the document's.
     if (list && level) {
-      if (list.label) addText(st, `${list.label} `, {});
+      if (list.label) addText(st, `${list.label} `, {}, false);
     } else if (list) {
       ctx.spend(list.label.length);
       st.para.list = list;
@@ -440,8 +440,8 @@ function take(st: St, text: string): string {
   return text;
 }
 
-/** Adds text in the look `eff` gives it; a run in the look of the one before it joins it. */
-function addText(st: St, raw: string, eff: RProps): void {
+/** Adds text in the look `eff` gives it; a run in the look of the one before it joins it. Text that `shows` nothing a person reads (a heading's number) leaves the paragraph as empty as it found it. */
+function addText(st: St, raw: string, eff: RProps, shows = true): void {
   const text = raw && take(st, raw);
   if (!text) return;
   const item: Inline & { k: "t" } = { k: "t", text };
@@ -456,7 +456,7 @@ function addText(st: St, raw: string, eff: RProps): void {
   if (eff.f) item.f = eff.f;
   const href = st.href ?? st.ctx.fieldHref;
   if (href) item.href = href;
-  if (/\S/.test(text)) st.visible = true;
+  if (shows && /\S/.test(text)) st.visible = true;
   const last = st.para.runs[st.para.runs.length - 1];
   if (last?.k === "t" && same(last, item)) last.text += text;
   else {
