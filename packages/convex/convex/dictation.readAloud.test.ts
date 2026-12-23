@@ -246,6 +246,8 @@ describe("speakMessage", () => {
     const res = await as(ids.ann).action(api.dictation.speakMessage, { message_id: ids.machine, chunk: 0 });
     const expected = readAloudChunks(MACHINE_REPLY);
     expect(res).toMatchObject({ ok: true, chunks: expected.chunks.length, truncated: expected.truncated });
+    // Where the read ends, for the player to know whether a message that grew was read whole.
+    expect(res).toMatchObject({ chars: expected.chunks.join("").length, noted: false });
     expect(posted[0]!.body.input).toBe(expected.chunks[0]);
     expect(posted[0]!.body.input).toBe("Checking now. All done.");
     expect(JSON.stringify(posted)).not.toContain("prod.env");

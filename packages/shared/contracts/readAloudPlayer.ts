@@ -17,7 +17,7 @@
 //   for every conversation, and a team the vendor may not receive from is
 //   remembered for that team's conversations only.
 
-import { READ_ALOUD_CUT_NOTE, speakChunks, type ReadAloudRefusal, type SpeakChunkResult } from "./readAloud";
+import { READ_ALOUD_CUT_NOTE, speakableText, speakChunks, type ReadAloudRefusal, type SpeakChunkResult } from "./readAloud";
 
 export type ReadAloudPhase = "idle" | "loading" | "playing";
 
@@ -66,9 +66,11 @@ export type ReadAloudRequest = {
    * null: "grew" (it still starts as it did: a reply that is being written) or
    * "replaced". Asked between chunks and when the last one ends. A replaced
    * message is not read on (its next chunk would come from other words), and a
-   * read that ended before the end of a message that grew says so.
+   * read that ended before the end of a message that grew says so. `chars` is
+   * how much the voice was given in all: a message that grew while its first
+   * chunks played, and was then read to its end, has nothing left to read.
    */
-  drift?(): ReadAloudDrift | null;
+  drift?(chars?: number): ReadAloudDrift | null;
 };
 
 export type ReadAloudDrift = "grew" | "replaced";
@@ -78,6 +80,24 @@ export function readAloudDrift(before: string, after: string): ReadAloudDrift | 
   if (after === before) return null;
   const stem = (before.endsWith(READ_ALOUD_CUT_NOTE) ? before.slice(0, -READ_ALOUD_CUT_NOTE.length) : before).trimEnd();
   return stem && after.startsWith(stem) ? "grew" : "replaced";
+}
+
+/** Where a read of these chunks ends: how many characters they hold together, and whether the last one already says that the rest was not read. */
+export type SpokenEnd = { chars: number; noted: boolean };
+export function spokenEnd(chunks: readonly string[]): SpokenEnd {
+  return { chars: chunks.reduce((n, c) => n + c.length, 0), noted: chunks[chunks.length - 1]?.endsWith(READ_ALOUD_CUT_NOTE) ?? false };
+}
+
+/** The `drift` of a read of `content`, a message whose stored words are `now()` (undefined when it is not held). */
+export function readAloudWatch(content: string | null | undefined, now: () => string | null | undefined): (chars?: number) => ReadAloudDrift | null {
+  const before = speakableText(content);
+  return (chars) => {
+    const stored = now();
+    if (stored === undefined || stored === content) return null;
+    const after = speakableText(stored);
+    const drift = readAloudDrift(before, after);
+    return drift === "grew" && chars !== undefined && spokenEnd(speakChunks(after).chunks).chars <= chars ? null : drift;
+  };
 }
 
 /** The reasons a person may be told. Others fall back to the device's voice or fail. */
@@ -148,7 +168,7 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
   };
 
   /** The vendor voice, chunk by chunk. Returns the refusal when nothing played yet. */
-  const vendor = async (id: number, req: ReadAloudRequest): Promise<{ ok: true; cut?: boolean } | { ok: false; refusal: ReadAloudRefusal; error: string; played: boolean; busy?: boolean }> => {
+  const vendor = async (id: number, req: ReadAloudRequest): Promise<{ ok: true; cut?: boolean; chars?: number; noted?: boolean } | { ok: false; refusal: ReadAloudRefusal; error: string; played: boolean; busy?: boolean }> => {
     const { fetchChunk, playAudio } = host;
     const messageId = req.messageId;
     if (!fetchChunk || !playAudio) return { ok: false, refusal: "unconfigured", error: NO_VOICE, played: false };
@@ -184,7 +204,7 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
         return { ok: false, refusal: "failed", error: e instanceof Error ? e.message : PLAY_FAILED, played };
       }
       if (!finished) return { ok: true };
-      if (!more) return { ok: true };
+      if (!more) return { ok: true, chars: got.chars, noted: got.noted };
     }
   };
 
@@ -226,6 +246,7 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
         if (id !== run) return;
         // The words were read to their end (a replaced message, or one that went on growing, is not whole).
         let finished = v?.ok === true;
+        const end = v?.ok ? v : spokenEnd(speakChunks(req.text).chunks);
         const cut = v?.ok === true && !!v.cut;
         const refusal: ReadAloudRefusal | null = skipped ?? (v && !v.ok ? v.refusal : null);
         const played = !!v && !v.ok && v.played;
@@ -253,7 +274,8 @@ export function createReadAloud(host: ReadAloudHost): ReadAloud {
         } else if (!spoke && !error) {
           error = NO_VOICE;
         }
-        if (id === run && !error && finished && (cut || req.drift?.())) error = await sayRest(id);
+        // Not when the last words said it already.
+        if (id === run && !error && finished && !end.noted && (cut || req.drift?.(v?.ok ? end.chars : undefined))) error = await sayRest(id);
       } catch (e) {
         if (id !== run) return;
         error = e instanceof Error ? e.message : PLAY_FAILED;

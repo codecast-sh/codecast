@@ -24,7 +24,7 @@ import { useRunnerSilence } from "../hooks/useRunnerSilence";
 import { HOSTED_FILE_REFUSAL, HOSTED_IMAGE_REFUSAL } from "@codecast/shared/contracts/assistant";
 import { useLimitRecovery } from "../hooks/useLimitRecovery";
 import { useCoarseNow, useNowWhen } from "../hooks/useCoarseNow";
-import { formatCountdown, HIBERNATED_COPY, personalSettingOn } from "@codecast/shared/contracts";
+import { formatCallTime, formatCountdown, HIBERNATED_COPY, personalSettingOn } from "@codecast/shared/contracts";
 import { parseLimitResetAt } from "../lib/limitReset";
 import { pendingImageUploads, persistDraftImages, restoreDraftImages, settleDraftImageUpload, staleDraftPreviewIds } from "../lib/draftImages";
 import { cancelPendingSend } from "../lib/cancelPendingSend";
@@ -60,7 +60,6 @@ import { isParkedDispatchError } from "../store/mutativeMiddleware";
 import { soundSend } from "../lib/sounds";
 import type { MentionItem } from "./editor/MentionList";
 import { Maximize2, Minimize2, Split, Archive, ArrowRightLeft, MonitorPlay, Paperclip } from "lucide-react";
-import { formatCallTime } from "@codecast/shared/contracts";
 import { isRecordingFile, useScreenRecordingAttach } from "../hooks/useScreenRecordingAttach";
 import { useFileAttach } from "../hooks/useFileAttach";
 import { ComposerAttachButton } from "./chat/ComposerAttachButton";
@@ -2407,7 +2406,8 @@ export const MessageInput = memo(function MessageInput({ conversationId, status,
       onSubmit={handleFormSubmit}
       foot={composerFoot && !composeMode ? <ComposerFoot start={composerFoot} end={<>{rowActions}{sendButton}</>} /> : undefined}
       before={<>
-          <ReadAloudComposerSlot conversationId={conversationId} className={`mx-auto mb-1.5 ${inline ? "" : "px-4"} ${colWidth}`} />{stopDialog}
+          <ReadAloudComposerSlot conversationId={conversationId} className={`mx-auto mb-1.5 ${inline ? "" : "px-4"} ${colWidth}`} />
+          {stopDialog}
           {serverDeleted && !isRestarting && canResume && (
             <div className={`mx-auto mb-2 ${inline ? "" : "px-4"} ${colWidth} ${lightboxImageIndex !== null ? "hidden" : ""}`}>
               <div className="flex items-center justify-between gap-3 rounded-lg border border-sol-orange/40 bg-sol-orange/10 px-3 py-2">
