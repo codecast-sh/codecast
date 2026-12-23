@@ -2,7 +2,6 @@
 // a GitHub login, and never an address or any part of one, whoever the person is and whether or not they hide theirs.
 import { describe, expect, test } from "bun:test";
 import { publicPersonName } from "./sendAttribution";
-import { publicPersonName as labelCopy } from "./lib/personLabel";
 
 const EMAIL = "mia.cole@acme.dev";
 const kinds: Array<[string, Record<string, unknown>, string | null]> = [
@@ -11,6 +10,8 @@ const kinds: Array<[string, Record<string, unknown>, string | null]> = [
   ["only an address", { email: EMAIL }, null],
   ["an address as their name", { name: EMAIL, email: EMAIL }, null],
   ["an address as their name and a login", { name: EMAIL, github_username: "miacole", email: EMAIL }, "miacole"],
+  ["an address with a full-width @ as their name", { name: "mia.cole\uFF20acme.dev", email: "other@acme.dev" }, null],
+  ["their own address spaced out as their name", { name: "Mia.Cole @ acme.dev", email: EMAIL }, null],
   ["a name with an @ that is no address", { name: "Mia @ Acme", email: EMAIL }, "Mia @ Acme"],
 ];
 
@@ -20,11 +21,7 @@ describe("publicPersonName", () => {
       test(`${label}, ${hidden ? "hidden" : "not hidden"}`, () => {
         const u = { ...person, hide_email: hidden };
         expect(publicPersonName(u)).toBe(expected);
-        expect(labelCopy(u)).toBe(expected);
       });
     }
   }
-  test("the two copies agree", () => {
-    for (const [, person] of kinds) expect(labelCopy(person)).toBe(publicPersonName(person));
-  });
 });

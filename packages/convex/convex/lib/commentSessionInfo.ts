@@ -85,7 +85,7 @@ export async function taskCommentsWithSessionInfo(
   const withInfo = await attachCommentSessionInfo(ctx, comments, userId, cache);
   // A person who has shown no name is stored under the neutral word (never a part of their address): their teammate reads
   // them from their account, the way every other surface names a person for this reader.
-  return Promise.all(withInfo.map(async (c, i) => c.author === UNNAMED_AUTHOR && c.author_user_id && !comments[i].conversation_id
+  return Promise.all(withInfo.map(async (c) => c.author === UNNAMED_AUTHOR && c.author_user_id
     ? { ...c, author: await namerFor(ctx, userId).name(await ctx.db.get(c.author_user_id)) }
     : c));
 }

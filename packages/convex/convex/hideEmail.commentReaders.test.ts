@@ -19,12 +19,12 @@ const world = (author: Record<string, unknown>, readerTeam = "t1") => makeFakeDb
 const authors = async (db: any) => (await taskCommentsWithSessionInfo({ db }, "task1" as any, "u_r" as any)).map((c: any) => c.author);
 
 describe("a task comment's author, read by a teammate", () => {
-  test("is named from the account when stored under the neutral word", async () => {
-    expect(await authors(world({}))).toEqual([EMAIL, "Mia Cole", UNNAMED_AUTHOR, UNNAMED_AUTHOR]);
-    expect(await authors(world({ github_username: "miacole" }))).toEqual(["miacole", "Mia Cole", UNNAMED_AUTHOR, UNNAMED_AUTHOR]);
+  test("is named from the account when stored under the neutral word, also when it was posted from a session", async () => {
+    expect(await authors(world({}))).toEqual([EMAIL, "Mia Cole", UNNAMED_AUTHOR, EMAIL]);
+    expect(await authors(world({ github_username: "miacole" }))).toEqual(["miacole", "Mia Cole", UNNAMED_AUTHOR, "miacole"]);
   });
   test("is the neutral word for a person who hides their address, and for somebody outside the team", async () => {
-    expect(await authors(world({ hide_email: true }))).toEqual(["Teammate", "Mia Cole", UNNAMED_AUTHOR, UNNAMED_AUTHOR]);
-    expect(await authors(world({}, "t2"))).toEqual(["Teammate", "Mia Cole", UNNAMED_AUTHOR, UNNAMED_AUTHOR]);
+    expect(await authors(world({ hide_email: true }))).toEqual(["Teammate", "Mia Cole", UNNAMED_AUTHOR, "Teammate"]);
+    expect(await authors(world({}, "t2"))).toEqual(["Teammate", "Mia Cole", UNNAMED_AUTHOR, "Teammate"]);
   });
 });

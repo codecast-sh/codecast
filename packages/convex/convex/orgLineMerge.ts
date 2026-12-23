@@ -180,7 +180,7 @@ export async function personAuthorized(ctx: any, run: any): Promise<PersonAuthor
   if (!stamp || stamp.attempt !== runAttempt(run)) throw new Error(`No role started this run, its graph did not clear it to land, and no person answered Ship on a card, ${NOTHING_AUTHORIZES}`);
   const starter: any = await ctx.db.get(run.user_id);
   if (!starter || starter.is_bot) throw new Error(`No role started this run, an agent account started it, and no person answered Ship on a card, ${NOTHING_AUTHORIZES}`);
-  const name = publicPersonName(starter) ?? String(starter._id);
+  const name = publicPersonName(starter) ?? "a person";
   return { user_id: String(run.user_id), why: `cleared by the run's own graph at ${stamp.node_id} (${stamp.why}), started by ${name}` };
 }
 

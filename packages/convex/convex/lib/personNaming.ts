@@ -113,6 +113,13 @@ export function personNameFor(person: PersonRow, viewer: EmailViewer): string {
   return shown || person?.github_username || address || (open ? person?.email?.trim() : undefined) || NEUTRAL_TEAMMATE;
 }
 
+/** Whether a text holds an address: it has the shape of one (a full-width @ folded), or it is one of this person's own spaced out. */
+const holdsAddress = (person: PersonRow, text: string): boolean => {
+  const folded = foldedText(text);
+  const closed = folded.replace(/\s+/g, "");
+  return ADDRESS.test(folded) || [person?.email, ...(person?.alternate_emails ?? [])].some((a) => !!a?.trim() && closed.includes(a.trim().toLowerCase()));
+};
+
 /** The name somebody outside the team sees for a person, or null when they have shown none: a name they chose, then
  *  their GitHub username. The one copy: sendAttribution re-exports it. */
 export function publicPersonName(u: PersonRow): string | null {
@@ -123,7 +130,7 @@ export function publicPersonName(u: PersonRow): string | null {
  *  is an address), then their GitHub username. The one copy: personLabel and sendAttribution re-export it. */
 export function publicPersonName(u: PersonRow): string | null {
   const name = u?.name?.trim();
-  return (name && !ADDRESS.test(name) ? name : null) || u?.github_username || null;
+  return (name && !holdsAddress(u, name) ? name : null) || u?.github_username || null;
 }
 
 /** What a page showed before the setting existed (`before`) for a person who hides nothing: their name, or a part of their
@@ -440,11 +447,7 @@ export function spellsAddress(person: PersonRow, text: string | null | undefined
   if (!text) return false;
   // An @ makes an address only when it has the shape of one (`mia.cole@acme.dev`, `＠` folded), or when the text is an address of
   // theirs spaced out (`mia.cole @ acme.dev`). `Mia @ Acme` and `@mia` are names.
-  const folded = foldedText(text);
-  if (folded.includes("@")) {
-    const closed = folded.replace(/\s+/g, "");
-    return ADDRESS.test(folded) || [person?.email, ...(person?.alternate_emails ?? [])].some((a) => !!a?.trim() && closed.includes(a.trim().toLowerCase()));
-  }
+  if (foldedText(text).includes("@")) return holdsAddress(person, text);
   if (!opts.machine && isPlainName(text)) return false;
   const shown = plainText(text);
   if (!shown) return false;
