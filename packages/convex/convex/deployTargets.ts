@@ -157,7 +157,7 @@ export const publish = mutation({
         // A send runs on the target's machine as its publisher, and only the machine's owner can send it commands: a target
         // left on another person's machine keeps that person as its publisher.
         const publisher = placed.kept && row.publisher_user_id ? row.publisher_user_id : userId;
-        await ctx.db.patch(row._id, { ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: publisher, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}) });
+        await ctx.db.patch(row._id, { ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: publisher, retired_at: undefined, published_at: now, updated_at: now, ...(readerChanged ? { last_read: undefined } : {}), ...(t.policy === "auto" && t.runs === "here" ? {} : { auto_held: undefined }) });
         out.push({ name, changed });
       } else {
         await ctx.db.insert("deploy_targets", { workspace, team_id: teamId, repository, name, ...fields, head_sha: args.head_sha, head_at: args.head_at, publisher_user_id: userId, published_at: now, updated_at: now });
@@ -501,7 +501,7 @@ export const recordLiveRead = internalMutation({
       return null;
     }
     const changed = t.last_read?.sha !== args.sha || (args.version && t.last_read?.version !== args.version);
-    await ctx.db.patch(t._id, { last_read: { sha: args.sha, ...(args.version ? { version: args.version } : {}), at: now } });
+    await ctx.db.patch(t._id, { last_read: { sha: args.sha, ...(args.version ? { version: args.version } : {}), at: now, sha_at: now } });
     if (!changed) return null;
     return await recordDeployMarker(ctx, {
       workspace: t.workspace,

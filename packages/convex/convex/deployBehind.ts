@@ -93,7 +93,7 @@ export async function noteBehind(ctx: any, t: Doc<"deploy_targets">, j: Judged, 
     // A verdict that changed under it is not catching up: the target moved, or nothing waits for it any more.
     if (j.waiting && j.running === t.behind.running) return null;
     await ctx.db.patch(t._id, { behind: undefined });
-    await event("deploy_caught_up", `${t.name} caught up with main: it runs ${j.running.slice(0, 7)}`, j.running, t.behind.told_at);
+    await event("deploy_caught_up", `${t.name} ${j.waiting ? "is back within its deadline behind main" : "caught up with main"}: it runs ${j.running.slice(0, 7)}`, j.running, t.behind.told_at);
     return "cleared";
   }
   if (!j.late || j.quiet) return null;
