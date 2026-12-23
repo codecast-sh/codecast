@@ -531,6 +531,9 @@ export function resumePoint(graph: WorkflowGraph, row: ResumeRow, checkpoint: Ru
   }
 
   if (newAttempt) clearVisits(visit_counts, context);
+  // What ended the last attempt's hand is that attempt's: kept, a finished fan-out would end the run on it again.
+  delete context["killed_hand"];
+  delete context["hand_unproven"];
 
   // The round a checkpoint taken inside the fanout stands in; one taken elsewhere holds nothing of a round to go on with.
   // A new attempt starts a round of its own: the change may have been fixed since, and a verdict or a hand of the
