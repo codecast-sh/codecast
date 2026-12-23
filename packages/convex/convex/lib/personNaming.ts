@@ -18,7 +18,8 @@
 // server and reads the row directly; this is for what a query RETURNS or STORES.
 // A label written onto a row (a notification title, a comment's author) is named
 // for no viewer (`personNameFor(user, null)`): it is read later by people nobody
-// has proved yet, so it never holds an address.
+// has proved yet, so it never holds the address of a person who hides theirs. A
+// person who hides nothing is named in it as they were before the setting existed.
 
 type PersonRow = {
   _id?: unknown;
