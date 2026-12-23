@@ -1,11 +1,10 @@
 /**
- * `cast check` through `bun check` instead of a tsc watcher, for a tree whose
- * `.codecast/check.toml` sets `checker = "bun"` at its top level. A tree
- * without that key keeps the watcher (check.ts); nothing here runs for it.
+ * `cast check` uses `bun check` by default. An explicit top-level
+ * `checker = "tsc"` in `.codecast/check.toml` selects the watcher (check.ts).
  *
- * `bun check` (bun 1.4.4 and later) runs TypeScript's native compiler on
- * several threads and checks a program in seconds, so there is nothing to keep
- * warm: each ask runs one check and the process exits. What the watcher's
+ * `bun check` (bun 1.5.0 and later) runs TypeScript's native compiler on
+ * several threads. Each ask runs one incremental check and the process exits;
+ * Bun saves its cache beside the project for the next run. What the watcher's
  * machinery gives still applies. A run is a short-lived `cast check-watch
  * --bun` process that writes the same state file a watcher does, marked
  * `checker: "bun"` and never finished, so the machine counts it as a cold
@@ -38,8 +37,8 @@ import {
 
 /** The bun binary `cast check` runs; `bun` on PATH when unset. */
 export const CHECK_BUN_ENV = "CAST_CHECK_BUN";
-/** The first bun with `bun check`. */
-export const BUN_CHECK_MIN_VERSION = "1.4.4";
+/** Minimum supported Bun: 1.5 fixes native checker memory use and supports incremental caching. */
+export const BUN_CHECK_MIN_VERSION = "1.5.0";
 /** Threads each run uses: a check is one of several on a shared machine, never the only thing on it. */
 export const BUN_CHECK_THREADS = 4;
 
@@ -53,6 +52,17 @@ export function bunBinary(env: NodeJS.ProcessEnv = process.env, cwd = process.cw
   const set = env[CHECK_BUN_ENV]?.trim();
   if (set?.includes("/")) return path.resolve(cwd, set);
   return Bun.which(set || "bun", { PATH: env.PATH ?? "" }) ?? (set || null);
+}
+
+/** Resolve aliases and notice an upgraded binary, even when its path stays the same. */
+export function bunIdentity(bin: string): string | undefined {
+  try {
+    const real = fs.realpathSync(bin);
+    const stat = fs.statSync(real);
+    return `${real}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  } catch {
+    return undefined;
+  }
 }
 
 const versionParts = (v: string): number[] | null => {
@@ -95,8 +105,8 @@ function bunVersion(bin: string): string | null {
 export const bunPeakKey = (project: string): string => `${project}.bun-check`;
 
 /** The command a run executes. */
-export function bunCheckArgs(root: string, tsconfig: string): string[] {
-  return ["check", "-p", path.join(root, tsconfig), "--no-pretty", "--all", "--no-script", "--threads", String(BUN_CHECK_THREADS)];
+export function bunCheckArgs(root: string, tsconfig: string, fresh = false): string[] {
+  return ["check", "-p", path.join(root, tsconfig), "--no-pretty", "--all", "--no-script", "--incremental", ...(fresh ? ["--force"] : []), "--threads", String(BUN_CHECK_THREADS)];
 }
 
 /** bun's environment for a run: CLAUDECODE or AGENT set switches its output to tagged blocks the parser does not read. */
@@ -220,7 +230,7 @@ function writeBunResult(dir: string, result: BunRunResult, now = Date.now()): vo
 // ---------------------------------------------------------------------------
 
 /** The foreground body of one bun run: check once, leave the result, exit. */
-export async function runBunCheck(root: string, project: string, tsconfig: string, bin: string, runId: string, signature?: (root: string) => string | null): Promise<void> {
+export async function runBunCheck(root: string, project: string, tsconfig: string, bin: string, runId: string, signature?: (root: string) => string | null, fresh = false): Promise<void> {
   const dir = watchDir(root, project);
   fs.mkdirSync(dir, { recursive: true });
   const repo = repoOf(root);
@@ -229,7 +239,7 @@ export async function runBunCheck(root: string, project: string, tsconfig: strin
   // The state goes first, before anything slow: the ask that started this run waits a bounded time to see it.
   const state: WatchState = {
     pid: process.pid, project, tsconfig, root, repo, startedAt, inProgress: true, askedAt: startedAt, passStartedAt: startedAt,
-    checker: "bun", runId,
+    checker: "bun", runId, bunIdentity: bunIdentity(bin),
   };
   writeWatchState(dir, state);
   // Then the tree this run checks, before bun reads it, so a later ask on the same tree can share the run.
@@ -243,7 +253,7 @@ export async function runBunCheck(root: string, project: string, tsconfig: strin
     unloadOwnLaunchdJob();
   };
   const oomBefore = oomKillCount();
-  const child = spawn(bin, bunCheckArgs(root, tsconfig), { cwd: path.dirname(path.join(root, tsconfig)), stdio: ["ignore", "pipe", "pipe"], env: bunCheckEnv() });
+  const child = spawn(bin, bunCheckArgs(root, tsconfig, fresh), { cwd: path.dirname(path.join(root, tsconfig)), stdio: ["ignore", "pipe", "pipe"], env: bunCheckEnv() });
   let peak = 0;
   const sample = () => { peak = Math.max(peak, peakOfPids([child.pid ?? 0])); };
   const sampler = setInterval(sample, 250);
@@ -306,9 +316,20 @@ export function askCheck(target: CheckProject, root: string, opts: AskOpts): Pro
   return readChecker(root) === "bun" ? checkWithBun(target, root, opts) : checkProject(target, root, opts);
 }
 
-/** The body of `cast check-watch`: a watcher, or with --bun one bun run. */
-export function runCheckProcess(root: string, project: string, tsconfig: string, o: { bun?: string; run?: string }): Promise<void> {
-  return o.bun ? runBunCheck(root, project, tsconfig, o.bun, o.run ?? String(process.pid)) : runWatcher(root, project, tsconfig);
+/** Run an admitted Bun child or an explicitly configured tsc watcher; retire obsolete watcher jobs. */
+export async function runCheckProcess(root: string, project: string, tsconfig: string, o: { bun?: string; run?: string; fresh?: boolean }): Promise<void> {
+  if (!o.bun) {
+    if (readChecker(root) === "tsc") return runWatcher(root, project, tsconfig);
+    // A restarted legacy job has no Bun admission slot. The next public ask
+    // starts an admitted run; never enqueue from inside this launchd label.
+    removeOwnState(watchDir(root, project), process.pid);
+    unloadOwnLaunchdJob();
+    return;
+  }
+  const bin = o.bun;
+  const unavailable = bunCheckUnavailable(bin);
+  if (unavailable) throw unavailable;
+  return runBunCheck(root, project, tsconfig, bin!, o.run ?? String(process.pid), undefined, o.fresh);
 }
 
 /**
@@ -324,13 +345,14 @@ export async function checkWithBun(
   const unavailable = opts.bin === undefined ? bunCheckUnavailable(bin) : bin ? null : bunCheckUnavailable(null);
   if (unavailable) throw unavailable;
   const project = target.name;
+  const compiler = bunIdentity(bin!);
   const dir = watchDir(root, project);
   const budget = opts.budgetMs ?? 20 * 60_000;
   const deadline = Date.now() + budget;
   const note = opts.note ?? (() => {});
   const kill = opts.kill ?? ((pid: number) => process.kill(pid, "SIGTERM"));
   const signature = opts.signature ?? treeSignature;
-  const start = opts.start ?? ((r: string, t: CheckProject, b: string, id: string) => startCheckProcess(r, t, ["--bun", b, "--run", id]));
+  const start = opts.start ?? ((r: string, t: CheckProject, b: string, id: string) => startCheckProcess(r, t, ["--bun", b, "--run", id, ...(opts.fresh ? ["--fresh"] : [])]));
   const elapsed = () => new CheckFailure(`the ${project} typecheck (bun check) is still running after ${Math.round(budget / 60_000)} min; the machine is loaded (${logPath(dir)})`, "wait-elapsed");
   let fresh = !!opts.fresh;
   for (;;) {
@@ -347,7 +369,7 @@ export async function checkWithBun(
         if (s.checker !== "bun") {
           note(`${project} now checks with bun check; stopping its tsc watcher`);
           await stopWatcher(dir, s.pid, kill);
-        } else if (!fresh && s.runId && s.tsconfig === target.tsconfig && s.tree && s.tree === signature(root)) {
+        } else if (!fresh && compiler && s.bunIdentity === compiler && s.runId && s.tsconfig === target.tsconfig && s.tree && s.tree === signature(root)) {
           runId = s.runId;
         } else {
           busy = s;
@@ -359,7 +381,7 @@ export async function checkWithBun(
     let started = false;
     if (!runId && busy) {
       // A run over an older tree, or one --fresh will not share: let it finish, then start one.
-      note(`waiting for the ${project} bun check already running on an earlier tree to finish`);
+      note(`waiting for the ${project} bun check already running on another tree or compiler to finish`);
       while (isPidAlive(busy.pid) && readWatchState(dir)?.runId === busy.runId) {
         if (Date.now() > deadline) throw elapsed();
         await sleep(200);

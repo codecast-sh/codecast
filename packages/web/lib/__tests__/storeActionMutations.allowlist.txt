@@ -7,6 +7,7 @@
 #   cd packages/web && RATCHET_WRITE=prune bun test lib/__tests__/storeActionMutations.guard.test.ts
 app/artifacts/auth/page.tsx 1
 app/calls/page.tsx 1
+app/conversation/[id]/ConversationPageClient.tsx 1
 app/join/[code]/page.tsx 1
 app/pr/[owner]/[repo]/[number]/page.tsx 1
 app/sessions/page.tsx 1

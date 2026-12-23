@@ -720,7 +720,6 @@ cast vault get <name> [--field username]         # one raw value (a login's pass
 cast vault otp <name>                            # a login's current 2FA code
 cast browser fill <field> --vault <name>[/username|/otp]   # sign in to a page with a login, never seeing it
 cast vault request <name> --env VAR --why "…"    # ask a person; --kind login|file|signin
-cast vault request <name> --renew --why "401 …" # one you hold stopped working: a person replaces its value in place
 cast vault save-signin <site>                    # the agent browser's sign-in, for every agent
 cast vault show <name>                           # details and recent use by session; never the value
 cast vault access <name>                         # who can use it and who manages it; only a person changes it, on the Vault page
@@ -1038,7 +1037,7 @@ export const LIMITS_SNIPPET_END = "<!-- /codecast-limits -->";
 export const LIMITS_SNIPPET = `
 ## Usage limits
 
-A usage limit stops one account, not the task: \`cast usage --all\` shows the Claude pool's headroom. With recovery on, codecast continues parked sessions itself (auto-switch to the roomiest account, or resume at reset); with it off, the default, they wait. So never wind down or stop near a limit, even when Claude Code asks you to checkpoint: you park and come back. A subagent or workflow agent that returns a limit error stopped on the account, not its task: run that work again. Sessions you lead never wait for a reset while a Claude account has headroom: \`cast accounts use <target> --continue --yes --include-subagents\`, from any machine, moves every parked session onto it, workers included, and running ones are unaffected. Wait only when \`cast usage --all\` shows every Claude account spent. A one-line \`cast state\` is welcome, stopping is not.
+A usage limit stops one account, not the task: \`cast usage --all\` shows the pool's headroom. With recovery on, codecast continues parked sessions itself (auto-switch to the roomiest account, or resume at reset); with it off, the default, they wait. So never wind down or stop near a limit, even when Claude Code asks you to checkpoint: you park and come back. A subagent or workflow agent that returns a limit error stopped on the account, not its task: run that work again. Sessions you lead never wait for a reset while any account has headroom: \`cast accounts use <target> --continue --yes --include-subagents\`, from any machine, moves every parked session onto it, workers included, and running ones are unaffected. Wait only when \`cast usage --all\` shows every account spent. A one-line \`cast state\` is welcome, stopping is not.
 ${LIMITS_SNIPPET_END}
 `;
 
@@ -1413,14 +1412,13 @@ export const SNIPPET_CATALOG: SnippetDescriptor[] = [
     aliases: ["typecheck", "tsc", "types"],
     name: "Typecheck",
     category: "hands",
-    desc: "Typecheck through one shared tsc watcher per project (cast check)",
+    desc: "Typecheck with Bun’s native compiler (cast check)",
     detail:
-      "Agents typecheck with `cast check`, which shares one `tsc --watch` per tree and project " +
-      "instead of each agent running its own `tsc --noEmit`. The watcher keeps the program in " +
-      "memory and re-checks only what changed, so a check answers in seconds however many " +
-      "sessions ask, and a machine full of agents stops building the same program over and " +
-      "over. A repo names its programs in a tracked .codecast/check.toml; without one, the " +
-      "tsconfig nearest the agent's directory is checked. Worktrees come from `cast ws acquire`.",
+      "Agents typecheck with `cast check`, which uses Bun 1.5.0 or newer with its native compiler and incremental cache by default. " +
+      "Concurrent asks share a run on an unchanged tree. Missing or old Bun fails clearly " +
+      "without falling back to JavaScript. An explicit checker = \"tsc\" in .codecast/check.toml " +
+      "keeps the shared JavaScript watcher for compatibility. A repo lists its programs " +
+      "in that file; without one, the nearest tsconfig is checked.",
     writesTo: "CLAUDE.md — a ## Typechecking section with the command",
     shipped: "2026-09-17",
     enabledKey: "check_enabled",
