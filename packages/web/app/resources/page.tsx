@@ -8,9 +8,9 @@ import { useResourceActions } from "../../hooks/useResourceActions";
 import { useWorkQueueOn, useWorkQueueView } from "../../hooks/useWorkQueue";
 
 function ResourcesView() {
-  const data = useResourceMonitor();
-  const { actions, plans } = useResourceActions(data.sessions, data.plans, data.batches, data.now, data.rehearsals);
   const offload = useSearchParams().get("offload") ?? undefined;
+  const data = useResourceMonitor(offload);
+  const { actions, plans } = useResourceActions(data.sessions, data.plans, data.batches, data.now, data.rehearsals);
   const queueOn = useWorkQueueOn();
   const queue = useWorkQueueView(queueOn);
   return (

@@ -170,7 +170,7 @@ export function ResourceMonitor({ machines, sessions, ready, now, plans = [], pl
   };
   const opened = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
-    if (!openOffload || opened.current === openOffload) return;
+    if (!openOffload || plansPending || opened.current === openOffload) return;
     const next = reviewFor(openOffload);
     if (!next) return;
     opened.current = openOffload;

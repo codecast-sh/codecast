@@ -6,6 +6,7 @@ import { sampledMigrationCandidates } from "../lib/sampledMigration";
 import { useMemo } from "react";
 import { api as _api } from "@codecast/convex/convex/_generated/api";
 import { type MachineResourceSnapshot, type ResourcePoint } from "@codecast/shared/contracts";
+import { useQueryNoThrow } from "./useQueryNoThrow";
 import { useSyncCollection } from "./useSyncCollection";
 import { useIsSyncHost } from "./useSyncRole";
 import { type InboxSession, useInboxStore } from "../store/inboxStore";
@@ -138,9 +139,17 @@ const titleSig = (s: InboxSession) => [
 const isPinnedRow = (r: any) => !!r.inbox_pinned_at;
 const rowIdSig = (r: any) => r._id;
 
-export function useResourceMonitor() {
+export function useResourceMonitor(offload?: string) {
   const now = useCoarseNow(15_000);
-  const rows = useMachineResourceRows();
+  const cached = useMachineResourceRows();
+  // A notification can arrive before the device feeder has replaced yesterday's sample.
+  const report = useQueryNoThrow(api.machineResources.getMine, offload ? { device_id: offload } : "skip", { breakAfterMs: 15000 });
+  const current = report.data as MachineResourceRow | null | undefined;
+  const rows = useMemo(() => {
+    if (!offload || current === undefined) return cached;
+    const others = cached.filter(row => row.device_id !== offload);
+    return current ? [...others, current] : others;
+  }, [cached, current, offload]);
   // The roster straight off the store, not DeviceBadge's useDevices: the phone's offload screen runs this hook too.
   useSyncDevices();
   const devices = useInboxStore((s) => s.machineRoster) as Device[];
@@ -214,7 +223,8 @@ export function useResourceMonitor() {
     }
     return loads;
   };
-  const plansPending = !managedError && !candidatesError && (!managedReady || !candidates);
+  const reportPending = !!offload && current === undefined && !report.error;
+  const plansPending = reportPending || (!managedError && !candidatesError && (!managedReady || !candidates));
   return { machines, sessions, plansPending, plans, runs, sampledCandidates, loadByConversation, batches: batches ?? [], rehearsals: rehearsals ?? [], now, ready: loaded || rows.length > 0 };
 }
 

@@ -293,7 +293,7 @@ export function OffloadReview({ plan: livePlan, sessions, sourceName, now, initi
     dialValue, setDial, leaving, poolShare, source, receiving, hostsUsed, sumOf, midTurn,
     allChecked, setAll, check, setBring, pinDestination, shownHost, busy, stayGroups, stayCount, stopping, stoppingOutside,
     wait, setWait, moveBlocked, start, setBackground, picked,
-  } = useOffloadReview({ plan: livePlan, sessions, initialSelected, initialPercent, actions, actionsDisabledReason });
+  } = useOffloadReview({ plan: livePlan, countFallback: true, sessions, initialSelected, initialPercent, actions, actionsDisabledReason });
   const off = actionsDisabledReason;
 
   return (
