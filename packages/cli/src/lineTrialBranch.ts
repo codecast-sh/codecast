@@ -10,6 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "./proc.js";
+import { procCwds } from "./processCwds.js";
 import { stopWatchersIn } from "./check.js";
 import { lineRunDir, runSlug } from "./workflow/runner.js";
 import type { WorkflowGraph } from "./workflow/types.js";
@@ -32,21 +33,21 @@ export function worktreeOf(repo: string, branch: string): string | null {
 }
 
 /** The processes working inside `tree`: every one whose current directory is in it. */
-export function processesIn(tree: string, lsofOut?: string): Array<{ pid: number; command: string }> {
-  let out = lsofOut;
-  if (out === undefined) {
-    const r = spawnSync("lsof", ["-a", "-d", "cwd", "-F", "pcn"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, env: process.env });
-    out = r.stdout ?? "";
-    // No lsof, or one that read nothing (it always lists this process): an unread tree is never taken as empty.
-    if (r.error || !out.trim()) throw new Error(`Could not read which processes sit in ${tree} (lsof ${r.error ? r.error.message : "printed nothing"})`);
-  }
+export function processesIn(tree: string): Array<{ pid: number; command: string }> {
+  const inside = (pid: number, cwd: string) => pid !== process.pid && (cwd === tree || cwd.startsWith(`${tree}/`));
+  const read = procCwds();
+  if (read) return read.filter((p) => inside(p.pid, p.cwd)).map(({ pid, command }) => ({ pid, command }));
+  const r = spawnSync("lsof", ["-a", "-d", "cwd", "-F", "pcn"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024, env: process.env });
+  const out = r.stdout ?? "";
+  // No lsof, or one that read nothing (it always lists this process): an unread tree is never taken as empty.
+  if (r.error || !out.trim()) throw new Error(`Could not read which processes sit in ${tree} (lsof ${r.error ? r.error.message : "printed nothing"})`);
   const found: Array<{ pid: number; command: string }> = [];
   let pid = 0;
   let command = "";
   for (const line of out.split("\n")) {
     if (line.startsWith("p")) { pid = Number(line.slice(1)); command = ""; }
     else if (line.startsWith("c")) command = line.slice(1);
-    else if (line.startsWith("n") && pid !== process.pid && (line.slice(1) === tree || line.slice(1).startsWith(`${tree}/`))) found.push({ pid, command });
+    else if (line.startsWith("n") && inside(pid, line.slice(1))) found.push({ pid, command });
   }
   return found;
 }
