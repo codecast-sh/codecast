@@ -174,7 +174,6 @@
 }
 .rn-topic-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
 }
@@ -182,7 +181,9 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  align-self: center;
+  /* On the title's first line, beside the clock, when the title wraps. */
+  align-self: flex-start;
+  margin-top: 2px;
 }
 .rn-topic-btn {
   display: inline-flex;
@@ -224,6 +225,8 @@
   color: var(--rn-tone);
 }
 .rn-topic-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--rt-body);
   font-weight: 600;
   color: var(--sol-text);
