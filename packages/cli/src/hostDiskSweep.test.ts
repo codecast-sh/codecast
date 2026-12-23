@@ -1,4 +1,4 @@
-import { beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -10,6 +10,11 @@ import { moveToTrash, SWEEPING_PREFIX, TRASH_GRACE_MS, TRASH_PREFIX } from "./wo
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf-8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
 
 // The slow-rm test leaves its delete running past its own end; a lock dir per test keeps it from holding the next one's.
+const presetLockDir = process.env.CODECAST_TRASH_SWEEP_LOCK_DIR;
+afterAll(() => {
+  if (presetLockDir === undefined) delete process.env.CODECAST_TRASH_SWEEP_LOCK_DIR;
+  else process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = presetLockDir;
+});
 beforeEach(() => {
   process.env.CODECAST_TRASH_SWEEP_LOCK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "host-sweep-lock-"));
 });

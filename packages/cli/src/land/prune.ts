@@ -98,7 +98,7 @@ export async function pruneTree(tree: TreeReport, repoRoot: string): Promise<Pru
   if (ws && ws.repoRoot.replace(/\/+$/, "") === repoRoot.replace(/\/+$/, "") && workspaces.readState(ws.repoRoot, ws.name)) {
     await workspaces.releaseWorkspace(ws.repoRoot, ws.name);
   } else {
-    deleteInBackground(await trashWhile(tree.path, () => git(repoRoot, ["worktree", "prune"])));
+    deleteInBackground(await trashWhile(tree.path, () => git(repoRoot, ["worktree", "prune"])), repoRoot);
   }
   if (tree.branch) await git(repoRoot, ["branch", "-D", tree.branch]).catch(() => "");
   return { path: tree.path, archived, branchRef };
