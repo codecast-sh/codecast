@@ -410,7 +410,7 @@ export async function checkRefusedElsewhere(
   // it ends itself at STUCK_PASS_MS, and another ask may be sharing it.
   for (const x of refused) {
     if (x.failure.detail.gaveUp) await deps.retire(x.project, x.failure.detail.gaveUp);
-    outcomes[outcomes.indexOf(x)] = { project: x.project, errors: result.exit };
+    outcomes[outcomes.indexOf(x)] = { project: x.project, errors: result.exit, machine: result.machine };
   }
   return null;
 }

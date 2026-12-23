@@ -395,7 +395,7 @@ describe("a program this machine could not hold with every watcher stopped goes 
     expect(await sent.orEnd(async () => "sim's answer")).toBe("sim's answer");
     expect(await sent.done).toBeNull();
     expect(runs).toEqual([{ host: "i-roomy", projects: ["cli"] }]);
-    expect(outcomes).toEqual([{ project: "cli", errors: 0 }]);
+    expect(outcomes).toEqual([{ project: "cli", errors: 0, machine: "i-roomy" }]);
     expect(await sent.orEnd(async () => "evals")).toBe("evals");
   });
 
