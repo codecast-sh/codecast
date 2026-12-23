@@ -529,6 +529,18 @@ a gate's answer. A server older than `quiet` refuses the send, and the runner
 sends it again plain under the same `client_id`, so a first send that did land
 is kept once.
 
+A run can wait longer than its flow lasts. When the repo's flow, as `cast flow
+run` would start it now, no longer has the station a waiting run stands at, the
+run is never taken up on the older graph it holds
+(`packages/cli/src/workflow/goneStation.ts`). Its own machine waits for the
+answer if its card is still open, then ends the run and does what was answered.
+A Ship, or no gate at all, starts one fresh run of today's flow on the same task
+and branch, and the task gets one comment naming the card; the approval stays on
+the card, and the fresh run's landing decides whether it covers the change. Any
+other answer starts nothing and goes to the session the change came from. A run
+with no task or branch fails, and that session and the flow's `machine_owner`
+are told.
+
 A run that completes retires its subject once the change is live. The change
 is on the default branch (`landedCommit`, fetched and decided with git), and
 every deploy target its files touch runs a deploy that holds it, read once
