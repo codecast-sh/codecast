@@ -65,7 +65,7 @@ import { auditExplicitLoads, auditLanding, browserJarRead, NAVIGATING_VERBS, ref
 import { focusBrowserTabBlocking } from "./focusHttp.js";
 import { emitFailureBlock, engineSource } from "./capture.js";
 import { registerAuditCommand } from "./auditCommand.js";
-import { findQuery, inlineEvalScript, joinTarget } from "./flowStep.js";
+import { findQuery, joinTarget, parseEvalStep, TARGETED, TARGET_PLUS_VALUE } from "./flowStep.js";
 import { autoShotsEnabled, cdpAutoShotSource, clearAutoShots, isMutatingStep, maybeAutoShot, setAutoShots, type AutoShotSource } from "./autoShot.js";
 import { opensATab, tabFooterLines, TAB_AFFECTING_VERBS, TAB_CLEANUP_NOTE } from "./tabFooter.js";
 import { tokenize } from "./batch.js";
@@ -484,11 +484,6 @@ function recallFindQuery(session: string): string | null {
     return null;
   }
 }
-
-/** Verbs whose first positional argument is the element to act on. */
-const TARGETED = new Set(["click", "dblclick", "hover", "focus", "check", "uncheck", "select", "upload", "scrollintoview", "type", "fill", "drag", "download", "inspect", "highlight"]);
-/** Verbs that take an element AND a value, so one positional means "the value". */
-const TARGET_PLUS_VALUE = new Set(["type", "fill", "select", "upload", "download"]);
 
 /** Key names the built-in driver accepted, in the engine's spelling. */
 export function engineKey(k: string): string {
@@ -1504,6 +1499,11 @@ export function readEvalScript(args: string[], stdinBody: string | null): string
   return positional.join(" ");
 }
 
+/** A script given longer than the verb's budget gets a budget that outlasts it. */
+function coverEvalTimeout(timeoutMs: number): void {
+  if (verbDeadlineS > 0 && timeoutMs / 1000 + 30 > verbDeadlineS) armVerbDeadline("eval", Math.ceil(timeoutMs / 1000) + 30);
+}
+
 /** The index of the last page-changing step in a flow, or -1 when none is.
  *  Pure, so it is testable without a browser. */
 export function lastMutatingIndex(steps: string[]): number {
@@ -1560,9 +1560,11 @@ async function runFlow(
         if (!r.ok) throw new Error(r.hint ? `${r.message} (${r.hint})` : r.message);
         for (const line of r.lines) console.log(line);
       } else if (verb === "eval") {
-        const script = inlineEvalScript(raw) ?? readEvalScript(rest, null);
-        const out = await evalInPage(script, c);
-        console.log(rest.includes("--json") ? out.output : out.display ?? out.output);
+        const step = parseEvalStep(raw);
+        const script = step.script ?? readEvalScript(rest, null);
+        if (step.timeoutMs) coverEvalTimeout(step.timeoutMs);
+        const out = await evalInPage(script, c, step.timeoutMs);
+        console.log(step.json || (step.script === null && rest.includes("--json")) ? out.output : out.display ?? out.output);
         if (!out.ok) throw new Error(out.hint ?? "eval failed");
       } else if (verb === "find") {
         // The query is the step's own words — flow-level flags are not part
@@ -1972,7 +1974,7 @@ throws prints the page's exception and exits 1.`;
       const ti = scriptArgs.findIndex((a) => a === "--timeout");
       const timeout = ti >= 0 ? parseInt(scriptArgs[ti + 1] ?? "", 10) || 15_000 : 15_000;
       // A script given longer than the budget keeps its own limit.
-      if (verbDeadlineS > 0 && timeout / 1000 + 30 > verbDeadlineS) armVerbDeadline("eval", Math.ceil(timeout / 1000) + 30);
+      coverEvalTimeout(timeout);
       const rest = ti >= 0 ? scriptArgs.filter((_, i) => i !== ti && i !== ti + 1) : scriptArgs;
       let script: string;
       try {

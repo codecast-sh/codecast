@@ -4,31 +4,50 @@
  * selector and a search phrase each need something it takes away.
  */
 
-/** `--json` around a script, and the auto shot opt-outs, which mean nothing to one. */
-const EVAL_FLAG = "--(?:json|no-shot|no-capture)";
+/** The options `eval` takes beside its script, on either side of it. */
+const EVAL_FLAG = "--(?:json|no-shot|no-capture|timeout\\s+\\d+)";
 
-/** The JavaScript of an `eval` step as written, quotes intact, or null when the
- *  step names its script by flag (--file, -b, --stdin). A script the agent put
- *  wholly in one pair of quotes loses that pair, as every other step does. */
-export function inlineEvalScript(raw: string): string | null {
-  const source = raw
-    .trim()
-    .replace(/^eval(?=\s|$)/, "")
-    .replace(new RegExp(`^(?:\\s+${EVAL_FLAG}(?=\\s|$))+`), "")
-    .replace(new RegExp(`(?:\\s+${EVAL_FLAG})+$`), "")
-    .trim();
-  if (!source || /^(?:--file|-f|--base64|-b|--stdin)(?=\s|$)/.test(source)) return null;
-  const wrapped = /^(["'])((?:\\.|(?!\1)[^\\])*)\1$/s.exec(source);
-  return wrapped ? wrapped[2]!.replaceAll(`\\${wrapped[1]}`, wrapped[1]!) : source;
+export interface EvalStep {
+  /** The JavaScript as written, quotes intact, or null when the step names its
+   *  script by flag (--file, -b, --stdin) or has none. */
+  script: string | null;
+  json: boolean;
+  timeoutMs?: number;
 }
 
-/** Verbs whose only positional argument is the element they act on. */
-const ONE_TARGET = new Set(["click", "dblclick", "hover", "focus"]);
+/** An `eval` step read from its raw text, since a script is full of quotes. One
+ *  the agent put wholly in one pair of quotes loses that pair, as every other
+ *  step does. */
+export function parseEvalStep(raw: string): EvalStep {
+  let source = ` ${raw.trim().replace(/^eval(?=\s|$)/, "").trim()}`;
+  let flags = "";
+  const take = (at: RegExp) => {
+    source = source.replace(at, (found) => {
+      flags += ` ${found}`;
+      return "";
+    });
+  };
+  take(new RegExp(`^(?:\\s+${EVAL_FLAG}(?=\\s|$))+`));
+  take(new RegExp(`(?:\\s+${EVAL_FLAG})+$`));
+  source = source.trim();
+  const timeout = /--timeout\s+(\d+)/.exec(flags)?.[1];
+  const options = { json: flags.includes("--json"), ...(timeout ? { timeoutMs: Number(timeout) } : {}) };
+  if (!source || /^(?:--file|-f|--base64|-b|--stdin)(?=\s|$)/.test(source)) return { script: null, ...options };
+  const wrapped = /^(["'])((?:\\.|(?!\1)[^\\])*)\1$/s.exec(source);
+  return { script: wrapped ? wrapped[2]!.replaceAll(`\\${wrapped[1]}`, wrapped[1]!) : source, ...options };
+}
 
-/** A selector's combinators are spaces (`.menu a`, `[x], [y] >> nth=0`), so a
- *  one-target verb takes every word up to its first flag as that one target. */
+/** Verbs whose first positional argument is the element to act on. */
+export const TARGETED = new Set(["click", "dblclick", "hover", "focus", "check", "uncheck", "select", "upload", "scrollintoview", "type", "fill", "drag", "download", "inspect", "highlight"]);
+/** Verbs that take an element AND a value, so one positional means "the value". */
+export const TARGET_PLUS_VALUE = new Set(["type", "fill", "select", "upload", "download"]);
+
+/** A selector's combinators are spaces (`.menu a`, `[x], [y]`), so a verb that
+ *  takes one element and nothing else reads every word up to its first flag as
+ *  that element. `drag` takes two, and a value has no mark where it starts. */
 export function joinTarget(verb: string, args: string[]): string[] {
-  if (!ONE_TARGET.has(verb) || /^[#@]e\d+$/i.test(args[0] ?? "")) return args;
+  const oneElement = TARGETED.has(verb) && !TARGET_PLUS_VALUE.has(verb) && verb !== "drag";
+  if (!oneElement || /^[#@]e\d+$/i.test(args[0] ?? "")) return args;
   const flagAt = args.findIndex((a) => a.startsWith("--"));
   const end = flagAt < 0 ? args.length : flagAt;
   return end > 1 ? [args.slice(0, end).join(" "), ...args.slice(end)] : args;
