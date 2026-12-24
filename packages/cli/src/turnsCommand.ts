@@ -8,7 +8,7 @@
 
 import { fmt } from "./colors.js";
 import { formatRelativeTime } from "./formatter.js";
-import { defaultRemote } from "./wipSnapshot.js";
+import { defaultRemote, SNAPSHOT_HINT } from "./wipSnapshot.js";
 import { diffBetween, ensureSnapshotLocal, labelTurns, snapshotMoment, type LabeledTurn, type TurnMessage, type TurnSnapshotRow } from "./turns.js";
 
 export async function fetchTurnSnapshots(conversationId: string): Promise<TurnSnapshotRow[]> {
@@ -41,7 +41,7 @@ export async function printTurnSnapshots(opts: {
   const rows = (await fetchTurnSnapshots(opts.conversationId)).filter((r) => r.source !== "prompt");
   if (!rows.length) {
     console.log("No turn snapshots for this session yet.");
-    console.log(fmt.muted("The daemon records one at the end of every turn (cast 1.1.144 and later) and the sweep adds one every few minutes; a session that ran before that has none."));
+    console.log(fmt.muted(SNAPSHOT_HINT));
     return;
   }
   const turns = labelTurns(rows, opts.messages);
@@ -66,7 +66,7 @@ export async function printTurnSnapshots(opts: {
   const fromHere = here && (await ensureSnapshotLocal(opts.cwd, from, opts.conversationId, remote));
   if (!here || !fromHere) {
     console.error(`The snapshot objects are not in this checkout${remote ? ` and could not be fetched from ${remote}` : " and there is no remote to fetch them from"}.`);
-    console.error(fmt.muted("Run this inside a checkout of the session's repository; the daemon that took the snapshot pushes them to refs/codecast/wip/<session> every few minutes."));
+    console.error(fmt.muted("Try the original checkout. Remote copies depend on automatic snapshots and push access."));
     process.exit(1);
   }
   console.log(`${fmt.muted(`turn ${pick.index}`)}  ${r.sha.slice(0, 10)}  ${pick.ask ?? ""}`);

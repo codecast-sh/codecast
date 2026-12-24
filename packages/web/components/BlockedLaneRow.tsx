@@ -2,14 +2,14 @@
 
 // One lane of the blocked banner (lib/blockedLanes): the machines a group of
 // parked sessions runs on, and the one thing that can happen to them there.
-// A lane that can continue carries the continue button and its own account
+// A lane that can continue carries its own account
 // picker, since accounts belong to machines. A lane that must wait says when it
 // resumes and, when one of your accounts with room is kept off its machines,
 // offers to open it there through the shared review.
 import type { ReactNode } from "react";
 import { formatCountdown, worstUsagePercent } from "@codecast/shared/contracts";
 import { WHERE_ACCOUNTS_RUN_ID } from "../lib/accountMachineAnchors";
-import { Button } from "./ui/button";
+import { useT } from "../hooks/useI18n";
 import { ContinueAccountPicker } from "./ContinueAccountPicker";
 import { ConsequentialSwitch } from "./consequential/ConsequentialSwitch";
 import { openAccountLedger } from "./consequential/ledgers";
@@ -25,37 +25,29 @@ export type RecoveryDevice = { device_id: string; auto_switch: boolean; auto_con
 export function BlockedLaneRow({
   lane,
   now,
-  chosen,
   target,
   recommendedKey,
   localDeviceId,
   busy,
-  continueLabel,
-  continueTitle,
   onPick,
-  onContinue,
   recoveryDevice,
   countLabel,
   children,
 }: {
   lane: BlockedLane;
   now: number;
-  /** How many of the lane's sessions are ticked. */
-  chosen: number;
   target?: LaneAccount;
   recommendedKey?: string;
   localDeviceId?: string | null;
   busy: boolean;
-  continueLabel: string;
-  continueTitle: string;
   onPick: (key: string) => void;
-  onContinue: () => void;
   recoveryDevice?: RecoveryDevice;
   /** What the lane holds, e.g. "3 sessions · 49 workers". */
   countLabel: string;
   /** The lane's sessions, drawn under it when the banner is expanded. */
   children?: ReactNode;
 }) {
+  const t = useT();
   const n = lane.sessionIds.length;
   const isThisMachine = lane.devices.length === 1 && lane.devices[0].device_id === localDeviceId;
   return (
@@ -65,39 +57,33 @@ export function BlockedLaneRow({
         <span className="ml-auto shrink-0 tabular-nums text-sol-text-dim">{countLabel}</span>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-      {(lane.state === "continue" || lane.state === "switch") && (
-        <>
-          <Button variant="amber" size="xs" onClick={onContinue} disabled={busy || chosen === 0} title={continueTitle}>
-            {busy ? (target ? "Switching…" : "Continuing…") : continueLabel}
-          </Button>
-          {lane.accounts.length > 0 && (
-            <>
-              <span className="-mx-0.5 text-meta text-sol-text-dim">on</span>
-              <ContinueAccountPicker
-                machines={lane.devices.map((d) => ({
-                  deviceId: d.device_id,
-                  label: d.label,
-                  isLocal: d.device_id === localDeviceId,
-                  email: lane.fleetEmails.length === 1 ? lane.fleetEmails[0] : d.active_email,
-                  usage: lane.fleetUsage,
-                  sessions: n,
-                }))}
-                accounts={lane.accounts}
-                unavailable={lane.unavailable}
-                value={target?.key ?? ""}
-                recommendedKey={recommendedKey}
-                onChange={onPick}
-                disabled={busy}
-                now={now}
-              />
-            </>
-          )}
-        </>
-      )}
-      {lane.state === "wait" && <WaitLane lane={lane} now={now} recoveryDevice={recoveryDevice} />}
-      {lane.state === "offline" && (
-        <span className="text-meta text-sol-text-muted">Offline: continue them once it is back</span>
-      )}
+        {(lane.state === "continue" || lane.state === "switch") && (
+          lane.accounts.length === 0 ? (
+            <span className="text-meta text-sol-text-muted">{lane.fleetEmails[0] ?? t("Current account")}</span>
+          ) : (
+            <ContinueAccountPicker
+              machines={lane.devices.map((d) => ({
+                deviceId: d.device_id,
+                label: d.label,
+                isLocal: d.device_id === localDeviceId,
+                email: lane.fleetEmails.length === 1 ? lane.fleetEmails[0] : d.active_email,
+                usage: lane.fleetUsage,
+                sessions: n,
+              }))}
+              accounts={lane.accounts}
+              unavailable={lane.unavailable}
+              value={target?.key ?? ""}
+              recommendedKey={recommendedKey}
+              onChange={onPick}
+              disabled={busy}
+              now={now}
+            />
+          )
+        )}
+        {lane.state === "wait" && <WaitLane lane={lane} now={now} recoveryDevice={recoveryDevice} />}
+        {lane.state === "offline" && (
+          <span className="text-meta text-sol-text-muted">{t("Offline: continue them once it is back")}</span>
+        )}
       </div>
       {children}
     </div>

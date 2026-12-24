@@ -166,12 +166,14 @@ describe("flowOutline", () => {
     expect(route("Wait for main", "Merge").back).toBe(true);
   });
 
-  test("a segment of one session reads as that session, said by the segment's description, with its subagent and its ends", () => {
+  test("a segment of one session reads as that session, said by the flow's own description, with its subagent and its ends", () => {
     const o = outlineOf(change);
     expect(o.stages.map((s) => s.label)).toEqual(["Drive the landing"]);
     const [drive] = o.stages;
     expect(drive.who).toBe("agent");
-    expect(drive.does).toBe("One session pushes, has the change judged and lands it");
+    // With one stage, what the flow does is what the stage does; a flow that says nothing leaves it to the segment.
+    expect(drive.does).toBe("One driver session lands the change");
+    expect(outlineOf({ ...change, description: null }).stages[0].does).toBe("One session pushes, has the change judged and lands it");
     expect(drive.helpers).toEqual(["Posts the card a person answers"]);
     expect(drive.procedure.map((p) => p.title)).toEqual(["How a round goes", "Waiting"]);
     expect(drive.limits).toEqual(["48h timeout"]);

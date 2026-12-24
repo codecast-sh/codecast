@@ -44,6 +44,7 @@ import type { Config } from "./config/types.js";
 import { getMachineKey, hardwareId } from "./machineKey.js";
 import { deviceId } from "./remote/device.js";
 import { probeAllClients, hasBin } from "./doctorClients.js";
+import { STUB_SOURCE, resolveStubRuntime } from "./doctorStub.js";
 import { defaultCursorPath } from "./cursorWatcher.js";
 import { staleTmuxServerKillPlan, killProcessTree, liveTmuxServerPid, snapshotProcessTable } from "./processTable.js";
 import { describeHangMarker, latestHang, noRestartReason, type HangMarker } from "./daemonMarkers.js";
@@ -119,89 +120,29 @@ export interface DoctorReport {
 }
 
 const HEARTBEAT_FRESH_MS = 2 * 60 * 1000; // event-loop monitor ticks every 30s
-const MAPPING_TIMEOUT_MS = 45_000;
+const MAPPING_SLOW_MS = 45_000;
+// Wait well past slow before calling sync broken. A run that left at 45s on an
+// overloaded Mac reported a dead write path, then the daemon created the
+// conversation 13s later, after cleanup, and it stayed in the inbox.
+const MAPPING_TIMEOUT_MS = 3 * 60_000;
 const BOOTSTRAP_TIMEOUT_MS = 30_000;
 const ROUNDTRIP_TIMEOUT_MS = 90_000;
 const POLL_MS = 750;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-// ── the stand-in agent ────────────────────────────────────────────────────────
-// Constant source, parameterized entirely via argv, written into the scratch
-// dir at run time. CommonJS + zero dependencies so any node/bun on PATH runs it.
-//
-// Pane contract with the daemon (see classifyTmuxLiveState / verifyTmuxSubmitAfterPaste):
-//   - a visible ❯ marks the pane "idle" so injection proceeds
-//   - a ● line after a reply marks the submit "processing" so the paste verifier
-//     concludes cleanly instead of re-pasting
-//   - readline in terminal mode gives the pre-paste clear sequence (Escape,
-//     C-a, C-k) the same semantics it has against a real agent's input box
-export const STUB_SOURCE = `// codecast doctor stub agent - minimal stand-in for a coding agent.
-// argv: sessionId jsonlPath registryPath
-const fs = require("fs");
-const path = require("path");
-const { execSync } = require("child_process");
-const { randomUUID } = require("crypto");
-
-const [sessionId, jsonlPath, registryPath] = process.argv.slice(2);
-if (!sessionId || !jsonlPath || !registryPath) {
-  console.error("usage: stub.cjs <sessionId> <jsonlPath> <registryPath>");
-  process.exit(2);
+/** The verdict on the first leg: a transcript written, its conversation created or not. */
+export function conversationCheck(conversationId: string | undefined, elapsedMs: number): DoctorCheck {
+  if (!conversationId) {
+    return { name: "conversation", status: "fail", detail: `transcript written but no conversation after ${Math.round(elapsedMs / 1000)}s — JSONL watcher or Convex write path is down (CLI → server sync broken)` };
+  }
+  const created = `created ${fmt.id(conversationId.slice(0, 12))}… (watcher → Convex)`;
+  return elapsedMs > MAPPING_SLOW_MS
+    ? { name: "conversation", status: "warn", detail: `${created}, but slowly: sync works and is behind — see [SLOW-CREATE] in daemon.log for the step that held it`, elapsedMs }
+    : { name: "conversation", status: "pass", detail: created, elapsedMs };
 }
-
-const cwd = process.cwd();
-const line = (o) => JSON.stringify(o) + "\\n";
-const now = () => new Date().toISOString();
-const entry = (extra) => ({ uuid: randomUUID(), sessionId, cwd, timestamp: now(), ...extra });
-const appendUser = (text) =>
-  fs.appendFileSync(jsonlPath, line(entry({ type: "user", message: { role: "user", content: text } })));
-const appendAssistant = (text) =>
-  fs.appendFileSync(jsonlPath, line(entry({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } })));
-
-// Register like the SessionStart hook does, so the daemon's findSessionProcess
-// resolves this process (and its tmux pane) for message delivery.
-let tty = "";
-try { tty = execSync("ps -o tty= -p " + process.pid).toString().trim(); } catch {}
-fs.mkdirSync(path.dirname(registryPath), { recursive: true });
-fs.writeFileSync(registryPath, JSON.stringify({ pid: process.pid, tty, ts: Math.floor(Date.now() / 1000), term: "tmux" }));
-
-// Bootstrap the conversation: one user + one assistant turn.
-fs.mkdirSync(path.dirname(jsonlPath), { recursive: true });
-const bootToken = process.env.DOCTOR_BOOT_TOKEN || "boot";
-appendUser("codecast doctor self-test: say " + bootToken + " back");
-appendAssistant(bootToken);
-
-process.stdout.write("codecast doctor stub agent (session " + sessionId.slice(0, 8) + ")\\n\\u276F ");
-
-const rl = require("readline").createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-rl.on("line", (raw) => {
-  // Strip escape sequences (bracketed-paste markers) and control bytes the
-  // paste can carry; what remains is the message as the daemon sent it.
-  const text = String(raw)
-    .replace(/\\x1b\\[[0-9;]*[A-Za-z~]/g, "")
-    .replace(/[\\x00-\\x08\\x0b-\\x1f]/g, "")
-    .trim();
-  if (!text) { process.stdout.write("\\u276F "); return; }
-  appendUser(text);
-  const m = text.match(/pong-[a-z0-9]+/i);
-  const reply = m ? m[0] : "echo: " + text;
-  appendAssistant(reply);
-  process.stdout.write("\\u25CF " + reply + "\\n\\u276F ");
-});
-process.on("SIGTERM", () => process.exit(0));
-process.on("SIGHUP", () => process.exit(0));
-`;
 
 // ── small helpers ─────────────────────────────────────────────────────────────
-
-/** node preferred (matches how the npm-installed CLI runs); bun as fallback. */
-export function resolveStubRuntime(): string | null {
-  if (hasBin("node")) return "node";
-  if (hasBin("bun")) return "bun";
-  const base = path.basename(process.execPath).toLowerCase();
-  if (base.includes("node") || base.includes("bun")) return process.execPath;
-  return null;
-}
 
 /**
  * Where the self-test transcript's project dir lives. Must pass the SAME
@@ -322,6 +263,20 @@ function formatAgo(ts: number | undefined): string {
   if (sec < 60) return `${sec}s ago`;
   if (sec < 3600) return `${Math.round(sec / 60)}m ago`;
   return `${Math.round(sec / 3600)}h ago`;
+}
+
+// A ledger scan can take minutes on a busy disk. Let the live probe run
+// while it finishes. Only a completed scan can report a clear backlog.
+export async function doctorBacklog(scan: DoctorDeps["getStuckSyncs"], budgetMs = 3000) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      scan(),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), budgetMs); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ── the doctor ────────────────────────────────────────────────────────────────
@@ -450,18 +405,19 @@ export async function runDoctor(deps: DoctorDeps, opts: DoctorOptions): Promise<
   passive.push({
     name: "sync backlog",
     run: async () => {
-      const stuck = await deps.getStuckSyncs();
+      const stuck = await doctorBacklog(deps.getStuckSyncs);
       let retryDepth = 0;
       try {
         const retry = JSON.parse(fs.readFileSync(path.join(deps.configDir, "retry-queue.json"), "utf-8"));
         retryDepth = Array.isArray(retry) ? retry.length : 0;
       } catch {}
+      if (!stuck) return { ok: false, warn: true, detail: `scan still running after 3s, ${retryDepth} retry item(s). See \`cast status\` for the full scan.` };
       const backlogBad = stuck.length > 0;
       return {
         ok: !backlogBad,
         warn: true,
         detail: backlogBad
-          ? `${stuck.length} stuck session(s), ${retryDepth} retry item(s) — see \`cast health\``
+          ? `${stuck.length} stuck session(s), ${retryDepth} retry item(s) — see \`cast status\``
           : retryDepth > 0
             ? `${retryDepth} retry item(s) draining`
             : "clear",
@@ -779,7 +735,7 @@ async function runE2E(
   const tmuxName = `codecast-doctor-${runId}`;
   const runtime = resolveStubRuntime()!;
 
-  const scratchDir = pickDoctorProjectDir(deps.config, runId, opts.projectDir);
+  const scratchDir = pickDoctorProjectDir(deps.config, runId, opts.projectDir ? path.join(opts.projectDir, `e2e-${runId}`) : undefined);
   if (!scratchDir) {
     record({
       name: "end-to-end",
@@ -792,8 +748,10 @@ async function runE2E(
   say("");
   say(fmt.muted("  End-to-end sync round-trip"));
 
-  fs.mkdirSync(scratchDir, { recursive: true });
-  const realScratch = fs.realpathSync(scratchDir);
+  // Cleanup removes this tree and server conversations with this path prefix.
+  // Claim a fresh directory even if a previous run used the same short id.
+  fs.mkdirSync(path.dirname(scratchDir), { recursive: true });
+  const realScratch = fs.realpathSync(fs.mkdtempSync(scratchDir + "-"));
   const jsonlPath = path.join(os.homedir(), ".claude", "projects", claudeProjectDirName(realScratch), `${sessionId}.jsonl`);
   const registryPath = path.join(deps.configDir, "session-registry", `${sessionId}.json`);
   const stubPath = path.join(realScratch, "stub.cjs");
@@ -815,7 +773,8 @@ async function runE2E(
 
     // Leg 1: watcher picks up the new transcript and creates the conversation.
     let legStart = Date.now();
-    while (!conversationId && Date.now() - legStart < MAPPING_TIMEOUT_MS) {
+    // The long wait is for the daemon. A stub that has written nothing by the short one never will.
+    while (!conversationId && Date.now() - legStart < (fs.existsSync(jsonlPath) ? MAPPING_TIMEOUT_MS : MAPPING_SLOW_MS)) {
       await sleep(POLL_MS);
       conversationId = readConversationMapping(deps.configDir, sessionId) ?? undefined;
     }
@@ -823,16 +782,12 @@ async function runE2E(
       if (!fs.existsSync(jsonlPath)) {
         record({ name: "conversation", status: "fail", detail: `stub never wrote its transcript (${jsonlPath}) — check the pane: tmux attach -t ${tmuxName}` });
       } else {
-        record({
-          name: "conversation",
-          status: "fail",
-          detail: `transcript written but no conversation after ${MAPPING_TIMEOUT_MS / 1000}s — JSONL watcher or Convex write path is down (CLI → server sync broken)`,
-        });
+        record(conversationCheck(undefined, Date.now() - legStart));
         printEvidence(deps, sessionId, conversationId, startedAt, say, evidence);
       }
       return;
     }
-    record({ name: "conversation", status: "pass", detail: `created ${fmt.id(conversationId.slice(0, 12))}… (watcher → Convex)`, elapsedMs: Date.now() - legStart });
+    record(conversationCheck(conversationId, Date.now() - legStart));
 
     // Leg 2: bootstrap content is readable back from the server.
     legStart = Date.now();

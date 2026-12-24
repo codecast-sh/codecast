@@ -32,6 +32,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "../proc.js";
+import { isPidAlive } from "../pidAlive.js";
 import { readFrozenChange, readPlacedChange, writeFrozenChange, type FrozenChange } from "./flowChangeFile.js";
 import { readRebaseChain } from "./rebaseRecord.js";
 import { lineRunsRoot, runTreeNames, runTreesOf, runsWorkingIn } from "./runDirs.js";
@@ -175,7 +176,7 @@ export type TreeProcess = { pid: number; command: string; startedAt: number };
  */
 async function refuseTreeProcesses(repo: string, name: string, tree: string, branch: string, read: Reader): Promise<void> {
   const procs = await read(tree);
-  if (!procs) throw new Error(`${branch} is checked out by worktree ${name}, and which processes work in it cannot be read: release the worktree with cast ws destroy ${name}, then run this again`);
+  if (!procs) throw new Error(`${branch} is checked out by worktree ${name}, and which processes work in it could not be read (the machine may be busy): run this again, or release it with cast ws destroy ${name}`);
   if (!procs.length) return;
   const ended = runEndedAt(repo, name);
   const when = (p: TreeProcess) => (!ended || !p.startedAt ? "" : p.startedAt <= ended ? ", started before the run ended" : ", started after the run ended");
@@ -192,23 +193,25 @@ function runEndedAt(repo: string, name: string): number {
   try { return Math.max(0, ...fs.readdirSync(dir).map((f) => fs.statSync(path.join(dir, f)).mtimeMs)); } catch { return 0; }
 }
 
-/** Every process whose working directory is `tree` or under it, read with lsof (land/scan.ts) and ps; null when they cannot be read. */
+/** Every process whose working directory is `tree` or under it, read by land/scan.ts and ps; null when they cannot be read. */
 export async function treeProcesses(tree: string): Promise<TreeProcess[] | null> {
   const env = { ...process.env, LC_ALL: "C" };
   const { readProcessCwdEntries } = await import("../land/scan.js");
   const entries = await readProcessCwdEntries();
   if (!entries) return null;
-  const pids = entries.filter((e) => e.pid && e.pid !== process.pid && (e.cwd === tree || e.cwd.startsWith(`${tree}/`))).map((e) => e.pid);
+  const pids = [...new Set(entries.filter((e) => e.pid && e.pid !== process.pid && (e.cwd === tree || e.cwd.startsWith(`${tree}/`))).map((e) => e.pid))];
   if (!pids.length) return [];
   const ps = (fields: string, ids: number[]) => spawnSync("ps", ["-o", fields, "-p", ids.join(",")], { encoding: "utf-8", timeout: 10_000, env }).stdout ?? "";
   // Elapsed time, [[dd-]hh:]mm:ss, since a start time is printed in a zone and form that differ by platform.
   const now = Date.now();
   const elapsed = (t: string) => { const [d, rest] = t.includes("-") ? t.split("-") : ["0", t]; return rest.split(":").map(Number).reduce((a, n) => a * 60 + n, 0) + Number(d) * 86_400; };
-  const rows = ps("pid=,etime=,command=", [...new Set(pids)]).split("\n").flatMap((l) => {
+  const rows = ps("pid=,etime=,command=", pids).split("\n").flatMap((l) => {
     const m = /^\s*(\d+)\s+([\d:-]+)\s+(.*)$/.exec(l);
     return m ? [{ pid: Number(m[1]), startedAt: now - elapsed(m[2]) * 1000, command: m[3].trim() }] : [];
   });
-  return rows.map((r) => ({ pid: r.pid, command: r.command, startedAt: r.startedAt }));
+  // One ps left out has ended, or ps was too slow to answer: while it lives it still works in the tree.
+  const unread = pids.filter((pid) => !rows.some((r) => r.pid === pid) && isPidAlive(pid));
+  return [...rows, ...unread.map((pid) => ({ pid, command: "its command could not be read", startedAt: 0 }))];
 }
 
 /**

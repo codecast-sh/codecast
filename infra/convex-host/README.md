@@ -1,5 +1,9 @@
 # The production Convex host
 
+**Nobody restarts or changes this server without telling the Infra lead
+(`cast send jx7fe2r`) and the Head of Infrastructure (`cast send jx7b8x6b`)
+first.** Everyone on codecast is on it.
+
 What is actually running, as of 2026-11-12. The files beside this one are the
 source of truth for configuration; this file records the facts about the machine
 that no file in the repo can tell you.
@@ -113,6 +117,45 @@ source packages, 9 GB of deleted files and ~67 GB of dead processes' tmp dirs.
 - A `.tmp*` directory under `data/tmp` created before the running backend's
   `docker inspect -f '{{.State.StartedAt}}' convex-backend-1` belongs to a dead
   process. The live one grows ~6 GB a day until the next restart.
+
+## Old revisions in Postgres
+
+Convex writes a new row for every change to a document and deletes the replaced
+one after `DOCUMENT_RETENTION_DELAY` (5 days). The job that deletes them has its
+own speed limits, and when it scans fewer rows than Convex writes, the cursor
+falls behind without an error and Postgres grows. On 2026-12-23 upstream's
+defaults (256 deletes a second, one pass of 10,000 rows a minute) scanned 140
+rows a second against 304 written, the job was 5.9 days behind, and Postgres
+had grown about 34 GB a day. These two lines are planned for `/srv/convex/.env`
+with the restart in ct-117591. Do not add them before that night: `switch.sh
+check` refuses when `.env` has changed since the backend started.
+
+```
+DOCUMENT_RETENTION_RATE_LIMIT=1024
+DOCUMENT_RETENTION_BATCH_INTERVAL_SECONDS=5
+```
+
+To check it, read `http://127.0.0.1:3210/metrics` on the host, where every name
+below starts with `convex_local_backend_`:
+
+- **How old the oldest kept revisions are:**
+  `document_retention_cursor_age_seconds`, the rise in `_sum` divided by the rise
+  in `_count` between two readings. It is recorded about every 5 minutes, so take
+  them at least 10 minutes apart. Caught up is about 432,000 (5 days).
+- **Whether it is catching up:** while the age is above that,
+  `document_retention_scanned_document_total` (add up its series) must rise
+  faster over a minute than `index_retention_scanned_document_total`. The index
+  job stays an hour behind the writes, so its rate is the write rate. Once caught
+  up, the job scans what was written 5 days earlier, so a slower rate on a busy
+  day is normal.
+
+After the restart the age starts near 11 days and should fall for about 3 days
+(an estimate). Leave the settings alone while it falls. Raise
+`DOCUMENT_RETENTION_RATE_LIMIT` only if the age stops falling while still well
+above 5 days: a change means recreating the backend container, about 2.5 minutes
+of downtime.
+
+Deleted rows leave space that Postgres reuses. The files do not shrink.
 
 ## What the backend can reach from inside
 

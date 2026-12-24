@@ -27,7 +27,7 @@ def m(ms):
 def when(ms): return datetime.datetime.fromtimestamp(ms / 1000).strftime("%b %-d %H:%M")
 def label(stage): return f"Before {stage[len('gap → '):]}: earlier rounds + waiting" if stage.startswith("gap → ") else stage
 
-KIND = {"work": "working", "wait": "waiting", "gap": "earlier rounds + waiting", "fix": "fixing (session)", "person": "waiting on a person", "book": "bookkeeping"}
+KIND = {"work": "working", "wait": "waiting", "gap": "earlier rounds + waiting", "fix": "fixing (session)", "person": "waiting on a person", "mixed": "work, fixes and waiting, not split", "book": "bookkeeping"}
 
 # ── runs.csv ─────────────────────────────────────────────────────────────────
 names = sorted({k for x in o["runs"] for k in (x.get("stages") or {})})
@@ -58,11 +58,11 @@ def headline(a, name, live_def):
     return f"""<div class=card><h3>{name}</h3><p class=sub>{live_def}</p>
 <div class=kpis><div><b>{m(a['p50_ms'])}</b><span>p50 per run</span></div><div><b>{m(a['p90_ms'])}</b><span>p90 per run</span></div>
 <div><b>{m(a['per_change']['p50_ms'])}</b><span>p50 per change</span></div><div><b>{m(a['per_change']['p90_ms'])}</b><span>p90 per change</span></div></div>
-<p class=sub>{a['runs']} runs started · {a['live']} reached Live ({100 * a['live'] / max(1, a['runs']):.0f}%) · no fix round: p50 {m(a['single_pass']['p50_ms'])}, p90 {m(a['single_pass']['p90_ms'])} ({a['single_pass']['n']} runs) · with one: p50 {m(a['multi_pass']['p50_ms'])}, p90 {m(a['multi_pass']['p90_ms'])} ({a['multi_pass']['n']}) · per change = first press → first Live</p></div>"""
+<p class=sub>{a['runs']} runs started · {a['live']} reached Live ({100 * a['live'] / max(1, a['runs']):.0f}%) · no fix round: p50 {m(a['single_pass']['p50_ms'])}, p90 {m(a['single_pass']['p90_ms'])} ({a['single_pass']['n']} runs) · with one: p50 {m(a['multi_pass']['p50_ms'])}, p90 {m(a['multi_pass']['p90_ms'])} ({a['multi_pass']['n']}){f" · {a['unknown_rounds']} more whose rounds are not recorded" if a['unknown_rounds'] else ""} · per change = first press → first Live</p></div>"""
 
 def top_delays(a):
     t = total(a)
-    items = [s for s in a["stages"] if s["kind"] not in ("book", "work")][:3]
+    items = [s for s in a["stages"] if s["kind"] not in ("book", "work", "mixed")][:3]
     return "<ol class=top>" + "".join(
         f"<li><b>{E(label(s['stage']))}</b> <span class='pill {s['kind']}'>{KIND[s['kind']]}</span> {100 * s['sum_ms'] / t:.0f}% of all Ship → Live time · "
         f"{s['runs']} runs, p50 {m(s['p50_hit'])}, p90 {m(s['p90_hit'])} when hit<br><span class=ids>longest: {' '.join(E(i) for i in s['top_runs'][:3])}</span></li>"
@@ -71,7 +71,7 @@ def top_delays(a):
 def kind_split(a):
     t = total(a); k = {}
     for s in a["stages"]: k[s["kind"]] = k.get(s["kind"], 0) + s["sum_ms"]
-    order = ["wait", "person", "gap", "work", "fix", "book"]
+    order = ["wait", "person", "gap", "mixed", "work", "fix", "book"]
     segs = "".join(f"<i class='{x}' style='width:{100 * k.get(x, 0) / t:.2f}%'></i>" for x in order if k.get(x))
     legend = " · ".join(f"<span class='pill {x}'>{KIND[x]}</span> {100 * k[x] / t:.0f}%" for x in order if k.get(x, 0) / t >= 0.005)
     return f"<div class=stack>{segs}</div><p class=legend>{legend}</p>"
@@ -149,7 +149,7 @@ ud = u["deploy"]
 page = f"""<!DOCTYPE html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Ship click → Live, Codecast and Union</title>
 <style>
-:root{{--bg:#fbfaf7;--fg:#1d1d1b;--mut:#6b6a66;--line:#e4e1da;--card:#fff;--work:#3b7dd8;--wait:#d9822b;--gap:#a7a39a;--fix:#7a5cc7;--person:#c94f4f;--book:#cfcac0;--live:#2f8f5b;--cc:#3b7dd8;--un:#d9822b}}
+:root{{--bg:#fbfaf7;--fg:#1d1d1b;--mut:#6b6a66;--line:#e4e1da;--card:#fff;--work:#3b7dd8;--wait:#d9822b;--gap:#a7a39a;--fix:#7a5cc7;--person:#c94f4f;--mixed:#4f9a94;--book:#cfcac0;--live:#2f8f5b;--cc:#3b7dd8;--un:#d9822b}}
 @media (prefers-color-scheme:dark){{:root{{--bg:#161614;--fg:#ecebe6;--mut:#9b9a94;--line:#2f2e2a;--card:#1e1e1b;--gap:#77746c;--book:#4a4842}}}}
 body{{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 ui-sans-serif,-apple-system,system-ui,sans-serif}}
 main{{max-width:1180px;margin:0 auto;padding:28px 20px 60px}}
@@ -163,7 +163,7 @@ td.n{{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}} ta
 .bar{{display:inline-block;width:80px;height:8px;background:var(--line);border-radius:4px;margin-right:6px;vertical-align:middle;overflow:hidden}} .bar i{{display:block;height:100%;background:var(--fg);opacity:.55}}
 .stack{{display:flex;height:16px;border-radius:5px;overflow:hidden;margin:8px 0}} .stack i{{display:block;height:100%}}
 .pill{{display:inline-block;padding:0 7px;border-radius:9px;font-size:11px;color:#fff;white-space:nowrap}}
-.work{{background:var(--work)}} .wait{{background:var(--wait)}} .gap{{background:var(--gap)}} .fix{{background:var(--fix)}} .person{{background:var(--person)}} .book{{background:var(--book);color:var(--fg)}}
+.work{{background:var(--work)}} .wait{{background:var(--wait)}} .gap{{background:var(--gap)}} .fix{{background:var(--fix)}} .person{{background:var(--person)}} .mixed{{background:var(--mixed)}} .book{{background:var(--book);color:var(--fg)}}
 ol.top li{{margin-bottom:10px}} .flex{{display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start}}
 svg.trend{{width:100%;height:auto;background:var(--card);border:1px solid var(--line);border-radius:10px}} svg .grid{{stroke:var(--line)}} svg .ax{{fill:var(--mut);font-size:11px}}
 polyline.cc{{stroke:var(--cc);stroke-width:2}} polyline.un{{stroke:var(--un);stroke-width:2}} circle.cc{{fill:var(--cc)}} circle.un{{fill:var(--un)}}
@@ -174,9 +174,9 @@ polyline.cc{{stroke:var(--cc);stroke-width:2}} polyline.un{{stroke:var(--un);str
 {stale}
 <div class=grid>
 {headline(c, "Codecast", "Live = every deploy target the change touched is live")}
-{headline(u, "Union", f"Live = landed on main. Then a production deploy: sent p50 {m(ud['dispatch_p50'])}, p90 {m(ud['dispatch_p90'])} after landing; live p50 {m(ud['deployed_p50'])}, p90 {m(ud['deployed_p90'])}. {ud['n']} landings matched to a deploy, {ud['undeployed']} not deployed yet")}
+{headline(u, "Union", f"Live = landed on main. Then a production deploy: sent p50 {m(ud['dispatch_p50'])}, p90 {m(ud['dispatch_p90'])} after landing; live p50 {m(ud['deployed_p50'])}, p90 {m(ud['deployed_p90'])}. {ud['n']} landings matched to a deploy, {ud['undeployed']} not deployed yet, {ud['no_commit']} with no commit recorded, so their deploy is unknown")}
 </div>
-{src("prod <code>workflow_runs</code> (change flow), run created_at → the Live station's completed_at (Codecast: Deploy's Live; Union: Land's Merged). Union deploy: prod <code>deploys</code> (union-mobile production), the first one live after the landing whose commits name the landed commit or whose sha landed after it (main only fast-forwards); sent = sent_at, else created_at", "runs.csv total_min, end", "data.json codecast|union: p50_ms, p90_ms, per_change, union.deploy")}
+{src("prod <code>workflow_runs</code> (change flow), run created_at → the Live station's completed_at (Codecast: Deploy's Live; Union: Land's or Drive's Merged). Union deploy: prod <code>deploys</code> (union-mobile production), the first one live after the landing whose commits name the landed commit or whose sha landed after it (main only fast-forwards); sent = sent_at, else created_at", "runs.csv total_min, end", "data.json codecast|union: p50_ms, p90_ms, per_change, union.deploy")}
 
 <h2>Daily trend, last {o['trend_days']} days</h2>
 {trend_svg()}
@@ -184,9 +184,9 @@ polyline.cc{{stroke:var(--cc);stroke-width:2}} polyline.un{{stroke:var(--un);str
 {src("prod <code>workflow_runs</code>, live runs grouped by the day they reached Live", "data.json codecast.daily, union.daily")}
 
 <h2>Biggest delays</h2>
-<p class=sub>The three largest non-working buckets of Ship → Live time in the window.</p>
+<p class=sub>The three largest non-working buckets of Ship → Live time in the window. Union's “Drive to main” station is left out: one session reviews, waits for CI, fixes and lands inside it, and only its lease waits are recorded apart.</p>
 <div class=grid><div class=card><h3>Codecast</h3>{top_delays(c)}{kind_split(c)}</div><div class=card><h3>Union</h3>{top_delays(u)}{kind_split(u)}</div></div>
-{src("<code>workflow_runs.node_statuses</code> (each station's last visit), with lease waits from <code>repo_lease_grants</code> and CI queue/run from <code>ci_leases</code> carved out of the station they sit in", "runs.csv min:* columns", "data.json codecast.stages, union.stages")}
+{src("<code>workflow_runs.node_statuses</code> (each station's last visit), with lease waits from <code>repo_lease_grants</code> and CI queue/run from <code>ci_leases</code> carved out of the station they sit in (a Drive run records no commits, so its CI time stays inside “Drive to main”)", "runs.csv min:* columns", "data.json codecast.stages, union.stages")}
 
 <h2>Stages, Codecast</h2>{stage_table(c)}
 {src("as Biggest delays; p50/p90 over live runs, “when hit” over runs that spent ≥30s there", "runs.csv min:*", "data.json codecast.stages")}
@@ -212,8 +212,8 @@ polyline.cc{{stroke:var(--cc);stroke-width:2}} polyline.un{{stroke:var(--un);str
 <div class=flex>
 <div><h3>Codecast: trips back to Check</h3>{dist(c['trips_live'], 'Trips')}</div>
 <div><h3>Codecast: Local CI runs</h3>{dist(c['local_ci_rounds'], 'Runs of Local CI')}</div>
-<div><h3>Union: rounds back to Land</h3>{dist(u['trips_live'], 'Extra rounds')}</div>
-<div><h3>Union: CI again, main moved</h3>{dist(u['retests_all'], 'Retests')}</div>
+<div><h3>Union: rounds back to Land (Drive runs not recorded)</h3>{dist(u['trips_live'], 'Extra rounds')}</div>
+<div><h3>Union: CI again, main moved (Drive runs not recorded)</h3>{dist(u['retests_all'], 'Retests')}</div>
 </div>
 <div class=flex><div><h3>Codecast</h3>{ends(c)}</div><div><h3>Union</h3>{ends(u)}</div></div>
 {src("<code>workflow_runs</code> visit counts (rounds) and status, current station and fail reason (where runs ended)", "runs.csv trips_back, end", "data.json codecast|union: trips_live, local_ci_rounds, retests_all, ends")}
@@ -222,7 +222,7 @@ polyline.cc{{stroke:var(--cc);stroke-width:2}} polyline.un{{stroke:var(--un);str
 <ul class=sub>
 <li>Start is the run's creation (the Ship press). Each station's time is its <i>last</i> visit: a run keeps one start and end per station. Earlier rounds show as "Before X: earlier rounds + waiting", together with waiting between stations. Runs with no fix round ({c['single_pass']['n']} + {u['single_pass']['n']}) break down exactly.</li>
 <li>Lease waits come from the lease ledger (from {lease_from}). CI queue and run time come from the CI pool's leases, matched by commit. Codecast deploy times come from the deploys the Deploy segment named. Union deploys come from the same deploys table (production target).</li>
-<li>Not split: Codecast Local CI slot wait vs run (kept on each runner Mac), and a fix session's queue vs work. Trip counts are lower bounds for runs resumed with visits reset ({c['visits_reset_runs']} + {u['visits_reset_runs']}).</li>
+<li>Not split: Codecast Local CI slot wait vs run (kept on each runner Mac), and a fix session's queue vs work. Union's Drive runs keep one start and end for review, CI, fixes and landing together, so their rounds are not recorded. Trip counts are lower bounds for runs resumed with visits reset ({c['visits_reset_runs']} + {u['visits_reset_runs']}).</li>
 <li>Source: <code>scripts/ship-to-live/</code> in codecast-sh/codecast (fetch.sh → measure.py → page.py, refresh.sh runs all three and republishes).</li>
 </ul>
 </main></body></html>"""

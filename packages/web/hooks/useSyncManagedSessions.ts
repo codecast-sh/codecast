@@ -22,12 +22,12 @@ const sig = (m: any) =>
 const byHeartbeatDesc = (a: any, b: any) => (b.last_heartbeat ?? 0) - (a.last_heartbeat ?? 0);
 
 /** Reader: live managed sessions, most recently seen first. */
-export function useManagedSessions(): { sessions: any[]; ready: boolean } {
-  const { ready } = useSyncManagedSessions();
+export function useManagedSessions(): { sessions: any[]; ready: boolean; error?: Error } {
+  const { ready, error } = useSyncManagedSessions();
   const now = useCoarseNow(60_000);
   const where = useMemo(() => (m: any) => m.agent_status === "hibernated" || (m.last_heartbeat ?? 0) > now - HEARTBEAT_WINDOW_MS, [now]);
   const sessions = useCollectionRows<any>("managedSessions", { where, sig, sort: byHeartbeatDesc });
-  return { sessions, ready };
+  return { sessions, ready, error };
 }
 
 /** Feeder + reader: aggregate CPU/memory over the last 2h. */

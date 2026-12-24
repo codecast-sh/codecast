@@ -19,7 +19,7 @@
  *    the action it was documenting.
  *
  * Defaults are per audience (autoShotsEnabled): on for a human at a terminal,
- * off for agent sessions, whose context pays for every frame. Overrides:
+ * on for explicit cloud browser targets, off for other agent sessions. Overrides:
  * `--no-shot` on any acting command for one call, or persistently via the
  * shared config file (`cast browser shots on|off` → browser.auto_shots).
  */
@@ -28,6 +28,8 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { screenshot } from "./actions.js";
+import { UNMASKABLE, withFieldsMasked } from "./fieldValues.js";
+import { browserDestination } from "./bridge/real.js";
 import { ownerKey } from "./owner.js";
 import { browserHome } from "./profile.js";
 import type { PageSession } from "./instance.js";
@@ -39,6 +41,8 @@ import { defaultConfigDir } from "../config/configDir.js";
 
 export const AUTO_SHOT_MAX_WIDTH = 800;
 const AUTO_SHOT_JPEG_QUALITY = 60;
+/** The action is done; a capture that stalls may not hold its command much longer. */
+const AUTO_SHOT_TIMEOUT_MS = 8_000;
 
 // ---------------------------------------------------------- verb classification
 
@@ -62,20 +66,16 @@ export function isMutatingStep(verb: string, args: string[] = []): boolean {
 
 // ------------------------------------------------------------------- settings
 
-/**
- * Explicit config wins. When unset, the default depends on the audience: ON
- * for a human at a terminal, OFF for agent sessions — an agent's every
- * page-changing command would otherwise spend a JPEG of its context that is
- * rarely looked at (decision 2026-08-16). `cast browser shots on` opts a
- * machine back in; failure capture and an explicit `shot` are unaffected.
- */
+/** Show a cloud browser selected with --on inside the conversation.
+ * Ordinary agent sessions stay quiet. An explicit machine setting wins. */
 export function autoShotsEnabled(
   configDir = defaultConfigDir(),
   agentSession: boolean = ownerKey() !== null,
+  destination = browserDestination(),
 ): boolean {
   const configured = readSharedConfig(configDir).browser?.auto_shots;
   if (typeof configured === "boolean") return configured;
-  return !agentSession;
+  return !agentSession || destination !== undefined;
 }
 
 export function setAutoShots(on: boolean, configDir = defaultConfigDir()): void {
@@ -156,14 +156,18 @@ export interface AutoShotSource {
   tabKey: string;
 }
 
-/** The built-in CDP driver's source. */
+/** A tab with a CDP session of cast's own: the built-in driver's, or one opened for the shot. */
 export function cdpAutoShotSource(page: PageSession): AutoShotSource {
   return {
     tabKey: page.targetId,
-    capture: () => screenshot(page, {
-      format: "jpeg",
-      quality: AUTO_SHOT_JPEG_QUALITY,
-      maxWidth: AUTO_SHOT_MAX_WIDTH,
+    capture: () => withFieldsMasked(page, (masked) => {
+      if (!masked) throw new Error(UNMASKABLE);
+      return screenshot(page, {
+        format: "jpeg",
+        quality: AUTO_SHOT_JPEG_QUALITY,
+        maxWidth: AUTO_SHOT_MAX_WIDTH,
+        timeoutMs: AUTO_SHOT_TIMEOUT_MS,
+      });
     }),
   };
 }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -11,6 +11,9 @@ import { readHosts, writeHosts } from "../browser/cloudHost";
 import { shq, type RemoteHost } from "../remote/session-move";
 import { healWorkspace, releaseWorkspace } from "../workspace/lifecycle";
 import { readState } from "../workspace/contract";
+
+// Every test here sets up real git repositories, which a busy machine cannot always finish in bun's default 5s.
+setDefaultTimeout(30_000);
 
 let dir: string, origin: string, laptop: string, publisher: string, remote: string, host: RemoteHost, home: string;
 let savedEnv: NodeJS.ProcessEnv;

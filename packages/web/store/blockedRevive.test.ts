@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import { settingsDataKey } from "../lib/settingsData";
 import {
   freshReviveRequestIds,
+  reviveStampsOf,
   showsBlockedBadge,
   BLOCKED_REVIVE_TTL_MS,
 } from "./inboxStore";
@@ -118,5 +120,69 @@ describe("showsBlockedBadge", () => {
 
   it("brings it back once the stamp expires", () => {
     expect(showsBlockedBadge(true, false, NOW - (BLOCKED_REVIVE_TTL_MS + 1_000), NOW)).toBe(true);
+  });
+});
+
+describe("reviveStampsOf", () => {
+  const row = (extra: object = {}) => ({ pending_api_error: true, pending_api_error_kind: "limit", ...extra });
+  const state = (devices: object[], extra: object = {}) => ({
+    currentUser: { _id: "me" },
+    settingsData: { [settingsDataKey("accountProfiles", "me")!]: { value: { devices } } },
+    blockedReviveRequestedAt: { stamped: NOW - 5_000, old: NOW - BLOCKED_REVIVE_TTL_MS - 1 } as Record<string, number>,
+    sessions: { queued: row(), review: row({ pending_api_error_kind: "safety" }), recovered: row({ pending_api_error: false }), old: row() },
+    ...extra,
+  });
+
+  it("a blocked session an online machine still queues stays in flight past the stamp", () => {
+    const stamps = reviveStampsOf(state([{ waiting_seen_at: NOW, waiting_for_restart: ["queued", "old"] }]));
+    expect([...freshReviveRequestIds(stamps, NOW)].sort()).toEqual(["old", "queued", "stamped"]);
+    expect(showsBlockedBadge(true, false, stamps.old, NOW)).toBe(false);
+  });
+
+  it("each beat renews the queue, and a machine that dies lets it age out with no push from the server", () => {
+    const later = NOW + 60 * 60_000;
+    const beating = reviveStampsOf(state([{ waiting_seen_at: later, waiting_for_restart: ["queued"] }]));
+    expect(showsBlockedBadge(true, false, beating.queued, later)).toBe(false);
+    // The same rows, read after two minutes of silence.
+    expect(showsBlockedBadge(true, false, beating.queued, later + BLOCKED_REVIVE_TTL_MS)).toBe(true);
+    expect(freshReviveRequestIds(beating, later + BLOCKED_REVIVE_TTL_MS).size).toBe(0);
+  });
+
+  it("a click newer than the machine's last beat keeps its own stamp", () => {
+    const stamps = reviveStampsOf(state([{ waiting_seen_at: NOW - 60_000, waiting_for_restart: ["stamped"] }], { sessions: { stamped: row() } }));
+    expect(stamps.stamped).toBe(NOW - 5_000);
+  });
+
+  it("an offline machine's queue, a safety stop and a recovered session are not in flight", () => {
+    const stamps = reviveStampsOf(state([
+      { waiting_seen_at: NOW - BLOCKED_REVIVE_TTL_MS, waiting_for_restart: ["old"] },
+      { waiting_seen_at: NOW, waiting_for_restart: ["review", "recovered"] },
+    ]));
+    expect([...freshReviveRequestIds(stamps, NOW)]).toEqual(["stamped"]);
+  });
+
+  it("hands back the same object until an input changes, and the store's own with no queue", () => {
+    const s = state([{ waiting_seen_at: NOW, waiting_for_restart: ["queued"] }]);
+    // A usage reading replaces the account rows and leaves the queue alone.
+    const reread = { ...s, settingsData: structuredClone(s.settingsData) };
+    expect(reviveStampsOf(reread)).toBe(reviveStampsOf(s));
+    const none = state([{ online: true }]);
+    expect(reviveStampsOf(none)).toBe(none.blockedReviveRequestedAt);
+  });
+
+  it("reads the queue once per publish however many cards ask, and again when a row changes", () => {
+    let reads = 0;
+    const s = state([{ waiting_seen_at: NOW, waiting_for_restart: ["queued", "old"] }]);
+    const counted = (sessions: Record<string, any>) => new Proxy(sessions, { get: (t, k) => { reads++; return t[k as string]; } });
+    const publish = { ...s, sessions: counted(s.sessions) };
+    const first = reviveStampsOf(publish);
+    const once = reads;
+    for (let card = 0; card < 50; card++) expect(reviveStampsOf(publish)).toBe(first);
+    expect(reads).toBe(once);
+    // A heartbeat mints a new collection and changes no answer; a recovery does.
+    expect(reviveStampsOf({ ...publish, sessions: { ...s.sessions } })).toBe(first);
+    const recovered = reviveStampsOf({ ...publish, sessions: { ...s.sessions, queued: row({ pending_api_error: false }) } });
+    expect(recovered.queued).toBeUndefined();
+    expect(recovered.old).toBe(NOW);
   });
 });

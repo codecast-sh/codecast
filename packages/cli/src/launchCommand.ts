@@ -15,13 +15,15 @@ import {
   GROK_EFFORT_LEVELS,
   MUSE_EFFORT_LEVELS,
   ANTIGRAVITY_EFFORT_LEVELS,
-  agyModelTakesEffort,
+  agyEffortForModel,
+  splitJoinedModelEffort,
   PI_EFFORT_LEVELS,
   cloudAgentModel,
   findModelOption,
   type AgentClientId, localAgentClient
 } from "@codecast/shared/contracts";
 import { getAgentArgs, type Config } from "./config/types.js";
+import { readAntigravitySettingsModel } from "./antigravityLocal.js";
 import { stableClaudeBinary } from "./stableClaudeBinary.js";
 import { shellArg } from "./shellQuote.js";
 import type { ApprovalPolicy, SandboxMode, ThreadStartParams } from "./codexAppServer.js";
@@ -177,10 +179,12 @@ export function getPermissionFlags(agentType: AgentClientId, config?: Config | n
     // A managed agy pane is driven from the web, and nothing watches its pane
     // for permission prompts, so it launches with every tool request
     // auto-approved (--dangerously-skip-permissions; agy --help). A --mode or
-    // the flag itself pinned in agent_args.antigravity wins, and a "default"
-    // mode opts back into agy's own prompts (the codex/muse/cursor rule).
+    // the flag itself pinned in agent_args.antigravity wins; "auto" runs agy's
+    // sandboxed auto mode (--mode auto), and "default" omits the flag so agy's
+    // own settings.json agentMode applies.
     const existing = getAgentArgs(config, "antigravity") || "";
     if (/(?:^|\s)(?:--dangerously-skip-permissions|--mode)\b/.test(existing)) return null;
+    if (modes?.antigravity === "auto") return "--mode auto";
     if (modes?.antigravity === "default") return null;
     return "--dangerously-skip-permissions";
   } else if (agentType === "gemini") {
@@ -190,11 +194,11 @@ export function getPermissionFlags(agentType: AgentClientId, config?: Config | n
   return null;
 }
 
-/** Extra `--flag value` pairs from config.agent_default_params. */
+/** Extra `--flag value` (or valueless `--flag`) pairs from config.agent_default_params. */
 export function getDefaultParamFlags(agentType: AgentClientId, config?: Config | null): string | null {
   const params = config?.agent_default_params?.[agentType];
   if (!params || Object.keys(params).length === 0) return null;
-  return Object.entries(params).map(([k, v]) => `--${k} ${v}`).join(" ");
+  return Object.entries(params).map(([k, v]) => (v ? `--${k} ${v}` : `--${k}`)).join(" ");
 }
 
 /**
@@ -268,6 +272,8 @@ export interface LaunchArgsInput {
   requestedEffort?: string;
   /** The pre-assigned claude session id (claude only), if any. */
   assignedClaudeSessionId?: string | null;
+  /** Saved `model` label from ~/.gemini/antigravity-cli/settings.json when launching antigravity without --model (resolved automatically when omitted). */
+  antigravitySettingsModel?: string | null;
   /** config.agent_permission_modes?.codex is set — suppresses the bypass notice. */
   hasCodexPermissionMode?: boolean;
 }
@@ -346,12 +352,29 @@ export function buildLaunchArgs(input: LaunchArgsInput): LaunchArgsResult {
   return { binaryArgs: args, notifyCodexBypass };
 }
 
+/** Last `--model <val>` or `--model=<val>` in an argv list (stopping at `--`). */
+function lastModelFlagValue(args: readonly string[]): string | undefined {
+  let found: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--") break;
+    if (arg === "--model") {
+      const next = args[i + 1];
+      if (next && next !== "--") { found = next.replace(/^(['"])(.*)\1$/, "$2"); i++; }
+    } else if (arg.startsWith("--model=")) {
+      const val = arg.slice("--model=".length).replace(/^(['"])(.*)\1$/, "$2");
+      if (val) found = val;
+    }
+  }
+  return found;
+}
+
 /** Per-session model/effort, appended AFTER config/default flags so the
  *  per-session choice wins (both CLIs take the last occurrence). Shared by
  *  TUI launch and print mode. */
 export function appendModelEffortFlags(
   args: string[],
-  input: { agentType: AgentClientId; modelAlias?: string; requestedEffort?: string },
+  input: { agentType: AgentClientId; modelAlias?: string; requestedEffort?: string; antigravitySettingsModel?: string | null; priorArgs?: readonly string[] },
 ): void {
   const { agentType } = input;
   // A cloud choice runs on the provider's machines (cloudAgents/), never as a local flag.
@@ -399,13 +422,28 @@ export function appendModelEffortFlags(
     }
   } else if (agentType === "antigravity") {
     // agy takes the base model id and the effort apart (`--model gemini-4-neon
-    // --effort low` ran as gemini-4-neon-low, agy 1.5.14).
-    // The Claude and GPT-OSS rows refuse --effort, which fails the launch,
-    // so the effort rides only a Gemini model (agyModelTakesEffort).
-    if (modelAlias) args.push("--model", modelAlias);
-    if (input.requestedEffort && (ANTIGRAVITY_EFFORT_LEVELS as readonly string[]).includes(input.requestedEffort) && agyModelTakesEffort(modelAlias)) {
-      args.push("--effort", input.requestedEffort);
+    // --effort low` ran as gemini-4-neon-low, verified on agy 1.6.3) and rejects
+    // combining a joined model id (`gemini-4-neon-high`) with `--effort`.
+    // Orchestrator and legacy rows refuse --effort, and Carbon/Claude 5.5 cap
+    // at `high` (hard-erroring on `xhigh`), so agyEffortForModel omits or clamps
+    // unsupported levels. When no --model is passed, agy validates against
+    // settings.json's saved model.
+    const joinedAlias = modelAlias ? splitJoinedModelEffort("antigravity", modelAlias) : null;
+    const pinnedModel = !modelAlias
+      ? (lastModelFlagValue(args) ?? (input.priorArgs ? lastModelFlagValue(input.priorArgs) : undefined))
+      : undefined;
+    const joinedPinned = pinnedModel ? splitJoinedModelEffort("antigravity", pinnedModel) : null;
+    const effectiveBase = joinedAlias?.model ?? modelAlias ?? joinedPinned?.model ?? pinnedModel;
+    const settingsModel = !effectiveBase
+      ? (input.antigravitySettingsModel !== undefined ? (input.antigravitySettingsModel ?? undefined) : readAntigravitySettingsModel())
+      : undefined;
+    const effort = agyEffortForModel(effectiveBase, input.requestedEffort, settingsModel);
+    if (modelAlias) {
+      args.push("--model", effort && joinedAlias ? joinedAlias.model : modelAlias);
+    } else if (effort && joinedPinned) {
+      args.push("--model", joinedPinned.model);
     }
+    if (effort) args.push("--effort", effort);
   }
 }
 
@@ -438,6 +476,7 @@ export interface PrintArgsInput {
   defaultFlags: string | null;
   modelAlias?: string;
   requestedEffort?: string;
+  antigravitySettingsModel?: string | null;
   outputFormat?: PrintOutputFormat;
   resumeId?: string;
   continueLast?: boolean;

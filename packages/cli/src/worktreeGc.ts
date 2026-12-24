@@ -375,7 +375,7 @@ export async function releaseTree(repoRoot: string, worktreePath: string): Promi
     await ws.releaseWorkspace(wt.repoRoot, wt.name);
     return;
   }
-  deleteInBackground(await trashWhile(worktreePath, () => git(repoRoot, ["worktree", "prune"])));
+  deleteInBackground(await trashWhile(worktreePath, () => git(repoRoot, ["worktree", "prune"])), repoRoot);
 }
 
 /** A worktree lock holds while the pid it names is alive; a lock that names none was a person's, and holds. */

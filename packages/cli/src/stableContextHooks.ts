@@ -14,22 +14,23 @@ import {
   type StableLaunchPrefs,
   type StableMode,
 } from "@codecast/shared/contracts";
-import { STABLE_FEED_HOOK_FILE } from "./codecastOwned.js";
+import { STABLE_FEED_HOOK_FILE, STABLE_FEED_REST_HOOK_FILE } from "./codecastOwned.js";
 import { defaultConfigDir, HOOK_STATE_DIR } from "./config/configDir.js";
-import { STABLE_CONTEXT_SERVED_VERB } from "./fastPath.js";
+import { STABLE_CONTEXT_PART_ENV, STABLE_CONTEXT_SERVED_VERB } from "./fastPath.js";
 
 /** Keys longer than this get no block (the script checks the same bound). */
 export const DIR_BLOCK_KEY_MAX = 200;
 
 /** Clients whose session-start hook mechanism we install into. Each consumes
  * the same feed block; only the stdout envelope differs:
- *  - claude:   raw text (SessionStart hook stdout becomes context)
- *  - codex:    {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":…}}
- *  - cursor:   {"additional_context":…} (sessionStart hook, JSON stdout required)
- *  - opencode: raw text (our plugin pushes stdout into the system prompt) */
-export type StableHookClient = "claude" | "codex" | "cursor" | "opencode";
+ *  - claude:      raw text (SessionStart hook stdout becomes context)
+ *  - codex:       {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":…}}
+ *  - cursor:      {"additional_context":…} (sessionStart hook, JSON stdout required)
+ *  - opencode:    raw text (our plugin pushes stdout into the system prompt)
+ *  - antigravity: {"injectSteps":[{"systemMessage":{"systemMessage":…}}]} (SessionStart hook) */
+export type StableHookClient = "claude" | "codex" | "cursor" | "opencode" | "antigravity";
 
-export const STABLE_HOOK_CLIENTS: readonly StableHookClient[] = ["claude", "codex", "cursor", "opencode"];
+export const STABLE_HOOK_CLIENTS: readonly StableHookClient[] = ["claude", "codex", "cursor", "opencode", "antigravity"];
 
 export function parseStableHookClient(value: string | undefined): StableHookClient {
   return (STABLE_HOOK_CLIENTS as readonly string[]).includes(value ?? "")
@@ -45,6 +46,8 @@ export function wrapForClient(client: StableHookClient, text: string): string {
       return `${JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: text } })}\n`;
     case "cursor":
       return `${JSON.stringify({ additional_context: text })}\n`;
+    case "antigravity":
+      return `${JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: text } }] })}\n`;
     default:
       return `${text}\n`;
   }
@@ -59,14 +62,23 @@ export function wrapForClient(client: StableHookClient, text: string): string {
 // or force it off). Installed by `cast stable` / the install flow, and
 // refreshed by the daemon on boot so script updates ship with the CLI.
 
-/** One script template for every client: cheap disabled-case gate (no node
- * boot on machines without stable mode), then exec the real command. The
- * `--client` flag only selects the stdout envelope. Claude's script omits the
- * flag so hook files installed by older CLI versions keep matching it. */
-function stableFeedHookScript(client: StableHookClient): string {
-  const clientArg = client === "claude" ? "" : ` --client ${client}`;
+//
+// Claude gets the context through two hooks, because it cuts any one hook's
+// output past CLAUDE_HOOK_OUTPUT_MAX characters to a 2KB preview:
+// stable-feed.sh prints the org block and stable-feed-rest.sh everything else.
+// They run at once, so each decides alone, from the same files, whether the
+// context is split: both scripts are this version and both are registered.
+// When it is not (an older CLI or daemon put its own stable-feed.sh back, or
+// something rewrote settings.json), stable-feed.sh prints everything and
+// stable-feed-rest.sh nothing, so a session gets its context exactly once.
+
+/** The half of the context one of Claude's two hooks prints. */
+export type StableHookPart = "org" | "rest";
+
+/** What every script starts with. */
+function hookScriptHead(what: string): string {
   return `#!/bin/bash
-# CodeCast Stable Mode - injects recent session history on session start (${client})
+# CodeCast Stable Mode - ${what}
 set -uo pipefail
 
 ${HOOK_STATE_DIR}
@@ -75,13 +87,60 @@ CONFIG_FILE="$CC_DIR/config.json"
 # Ensure codecast is on PATH (hooks run non-interactively)
 export PATH="$HOME/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-${client === "claude" ? `# A session the daemon launched finds its block already rendered (prepareLaunchStableContext):
+`;
+}
+
+/** Without a mode from the daemon or the config there is nothing to print: say so with no node boot. */
+const STABLE_OFF_GATE = `if [ -z "\${${STABLE_ENV_MODE}:-}" ]; then
+  [ -f "$CONFIG_FILE" ] || exit 0
+  grep -q '"stable_mode"' "$CONFIG_FILE" 2>/dev/null || exit 0
+fi
+
+command -v codecast >/dev/null 2>&1 || exit 0
+`;
+
+/** The script for a client that takes the context as one text: the gate, then
+ * the real command. `--client` only selects the stdout envelope. */
+function stableFeedHookScript(client: Exclude<StableHookClient, "claude">): string {
+  return `${hookScriptHead(`injects recent session history on session start (${client})`)}${STABLE_OFF_GATE}exec codecast stable-context --client ${client}
+`;
+}
+
+/** Sets PART in stable-feed.sh: "org" when stable-feed-rest.sh prints the rest, else "". */
+const FEED_PART = `PART=""
+case "$SETTINGS" in
+  *${STABLE_FEED_REST_HOOK_FILE}*) [ -x "$HOOKS_DIR/${STABLE_FEED_REST_HOOK_FILE}" ] && PART=org ;;
+esac
+# An older CLI ignores this and prints everything; ${STABLE_FEED_REST_HOOK_FILE} then gets nothing from it.
+[ -n "$PART" ] && export ${STABLE_CONTEXT_PART_ENV}="$PART"
+print_built() { codecast stable-context; }
+`;
+
+/** Sets PART in stable-feed-rest.sh, or leaves when stable-feed.sh prints everything. */
+const REST_PART = `case "$SETTINGS" in *${STABLE_FEED_REST_HOOK_FILE}*) ;; *) exit 0 ;; esac
+FEED=""
+{ IFS= read -r -d '' FEED < "$HOOKS_DIR/${STABLE_FEED_HOOK_FILE}"; } 2>/dev/null || true
+case "$FEED" in *${STABLE_FEED_REST_HOOK_FILE}*) ;; *) exit 0 ;; esac
+PART=rest
+# An older CLI refuses the option and prints nothing: ${STABLE_FEED_HOOK_FILE} got everything from it.
+print_built() { codecast stable-context --part rest 2>/dev/null || true; }
+`;
+
+function claudeStableHookScript(part: StableHookPart): string {
+  return `${hookScriptHead(part === "org"
+    ? `the organization, on session start; ${STABLE_FEED_REST_HOOK_FILE} prints the rest (claude)`
+    : `priorities, project and recent sessions, on session start; ${STABLE_FEED_HOOK_FILE} prints the organization (claude)`)}# Which part is this script's to print (stableContextHooks.ts).
+HOOKS_DIR="\${BASH_SOURCE[0]%/*}"
+SETTINGS=""
+{ IFS= read -r -d '' SETTINGS < "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"; } 2>/dev/null || true
+${part === "org" ? FEED_PART : REST_PART}
+# A session the daemon launched finds its part already rendered (prepareLaunchStableContext):
 # printed with shell builtins, once (emptied as it is read).
 case "\${${STABLE_ENV_CONVERSATION_ID}:-}" in
   ""|*[!a-z0-9]*) ;;
   *)
-    RENDERED="$CC_DIR/stable-cache/rendered-\${${STABLE_ENV_CONVERSATION_ID}}.txt"
-    if [ -s "$RENDERED" ]; then
+    RENDERED="$CC_DIR/stable-cache/rendered-$PART-\${${STABLE_ENV_CONVERSATION_ID}}.txt"
+    if [ -n "$PART" ] && [ -s "$RENDERED" ]; then
       BODY=""
       IFS= read -r -d '' BODY < "$RENDERED" || true
       : > "$RENDERED"
@@ -93,9 +152,10 @@ esac
 
 # A terminal start (no launch overrides from the daemon) prints its folder's
 # block, rendered by the last refresh, with shell builtins only: a process here
-# costs the agent tens of milliseconds on a loaded machine. A detached
-# \`codecast ${STABLE_CONTEXT_SERVED_VERB}\` records it and refreshes it. A resume, a
-# payload this can't read, or a folder with no block takes the full path.
+# costs the agent tens of milliseconds on a loaded machine. ${part === "org" ? `${STABLE_FEED_REST_HOOK_FILE}
+# records the start and refreshes the block.` : `A detached
+# \`codecast ${STABLE_CONTEXT_SERVED_VERB}\` records it and refreshes it.`} A resume, a payload this can't
+# read, or a folder with no block takes the full path.
 if [ -z "\${${STABLE_ENV_CONVERSATION_ID}:-}\${${STABLE_ENV_EXCLUDE}:-}\${${STABLE_ENV_MODE}:-}\${${STABLE_ENV_GLOBAL}:-}" ]; then
   INPUT=""; CFG=""; BODY=""
   IFS= read -r -d '' INPUT || true
@@ -114,59 +174,62 @@ if [ -z "\${${STABLE_ENV_CONVERSATION_ID}:-}\${${STABLE_ENV_EXCLUDE}:-}\${${STAB
   case "$INPUT" in *cursor_version*) MODE="" ;; esac
   [ -n "$MODE" ] || exit 0
   KEY="$MODE-$GLOBAL-\${CWD//[^A-Za-z0-9._-]/_}"
-  BLOCK="$CC_DIR/stable-cache/rendered-dir-$KEY.txt"
-  if [ -n "$CWD" ] && [ \${#KEY} -le ${DIR_BLOCK_KEY_MAX} ] && { [ "$SOURCE" = startup ] || [ -z "$SOURCE" ]; } && [ -f "$BLOCK" ]; then
+  BLOCK="$CC_DIR/stable-cache/rendered-dir-$PART-$KEY.txt"
+  if [ -n "$PART" ] && [ -n "$CWD" ] && [ \${#KEY} -le ${DIR_BLOCK_KEY_MAX} ] && { [ "$SOURCE" = startup ] || [ -z "$SOURCE" ]; } && [ -f "$BLOCK" ]; then
     IFS= read -r -d '' BODY < "$BLOCK" || true
     if [ "\${BODY%%$'\n'*}" = "$MODE|$GLOBAL|$CWD" ]; then
       printf '%s' "\${BODY#*$'\n'}"
-      if command -v codecast >/dev/null 2>&1; then
+${part === "org" ? "" : `      if command -v codecast >/dev/null 2>&1; then
         nohup codecast ${STABLE_CONTEXT_SERVED_VERB} "$KEY" "\${SID:-none}" >/dev/null 2>&1 </dev/null &
       fi
-      exit 0
+`}      exit 0
     fi
   fi
   command -v codecast >/dev/null 2>&1 || exit 0
-  printf '%s' "$INPUT" | codecast stable-context
+  printf '%s' "$INPUT" | print_built
   exit 0
 fi
 
-` : ""}if [ -z "\${CODECAST_STABLE_MODE:-}" ]; then
-  [ -f "$CONFIG_FILE" ] || exit 0
-  grep -q '"stable_mode"' "$CONFIG_FILE" 2>/dev/null || exit 0
-fi
-
-command -v codecast >/dev/null 2>&1 || exit 0
-exec codecast stable-context${clientArg}
+${STABLE_OFF_GATE}print_built
 `;
 }
 
-export const STABLE_FEED_HOOK = stableFeedHookScript("claude");
+export const STABLE_FEED_HOOK = claudeStableHookScript("org");
+export const STABLE_FEED_REST_HOOK = claudeStableHookScript("rest");
 export const STABLE_FEED_HOOK_CODEX = stableFeedHookScript("codex");
 export const STABLE_FEED_HOOK_CODEX_FILE = "stable-feed-codex.sh";
 
+/** Both hooks land together, on a machine that has only the first too. The new
+ * stable-feed.sh is written last: until then the one in place prints everything
+ * and stable-feed-rest.sh, seeing that, prints nothing. */
 export function installStableHook(): void {
   const home = process.env.HOME || "";
   const hookFile = path.join(home, ".claude", "hooks", STABLE_FEED_HOOK_FILE);
+  const restFile = path.join(home, ".claude", "hooks", STABLE_FEED_REST_HOOK_FILE);
   const settingsFile = path.join(home, ".claude", "settings.json");
+  const entry = (command: string) => ({ type: "command", command, timeout: 30 });
 
   try {
-    writeHarnessFile(hookFile, STABLE_FEED_HOOK, "stable-context", { mode: 0o755, executable: true });
+    writeHarnessFile(restFile, STABLE_FEED_REST_HOOK, "stable-context", { mode: 0o755, executable: true });
     editHarnessJson(settingsFile, "stable-context", (settings) => {
       if (!settings.hooks) settings.hooks = {};
       if (!settings.hooks.SessionStart) settings.hooks.SessionStart = [];
       const hookArray = settings.hooks.SessionStart as any[];
-      const alreadyPresent = hookArray.some((matcher: any) =>
-        (matcher.hooks || []).some((h: any) => h.command?.includes(STABLE_FEED_HOOK_FILE))
-      );
-      if (alreadyPresent) return;
-      const hookEntry = { type: "command", command: hookFile, timeout: 30 };
-      if (hookArray.length > 0 && hookArray[0].matcher === "") {
-        hookArray[0].hooks = hookArray[0].hooks || [];
-        hookArray[0].hooks.push(hookEntry);
-      } else {
-        hookArray.unshift({ matcher: "", hooks: [hookEntry] });
+      const groupWith = (file: string) => hookArray.find((matcher: any) => (matcher.hooks || []).some((h: any) => h.command?.includes(file)));
+      if (!groupWith(STABLE_FEED_HOOK_FILE)) {
+        if (hookArray.length > 0 && hookArray[0].matcher === "") {
+          hookArray[0].hooks = hookArray[0].hooks || [];
+          hookArray[0].hooks.push(entry(hookFile));
+        } else {
+          hookArray.unshift({ matcher: "", hooks: [entry(hookFile)] });
+        }
+      }
+      if (!groupWith(STABLE_FEED_REST_HOOK_FILE)) {
+        const hooks = groupWith(STABLE_FEED_HOOK_FILE).hooks as any[];
+        hooks.splice(hooks.findIndex((h: any) => h.command?.includes(STABLE_FEED_HOOK_FILE)) + 1, 0, entry(restFile));
       }
     });
+    writeHarnessFile(hookFile, STABLE_FEED_HOOK, "stable-context", { mode: 0o755, executable: true });
   } catch {
     // Ignore errors - hook is optional enhancement
   }
@@ -356,11 +419,40 @@ export function removeStableHookOpencode(): void {
   try { removeHarnessFile(path.join(opencodeGlobalDir(), "plugins", "codecast-stable.js"), "stable-context"); } catch {}
 }
 
+/** Antigravity CLI: register a SessionStart hook in ~/.gemini/config/hooks.json
+ *  under the named hook `"codecast-stable"`. No-op when ~/.gemini/antigravity-cli
+ *  is absent. */
+export function installStableHookAntigravity(): void {
+  const home = process.env.HOME || "";
+  if (!fs.existsSync(path.join(home, ".gemini", "antigravity-cli"))) return;
+  try {
+    const hookFile = writeStableHookScript("antigravity");
+    editHarnessJson(path.join(home, ".gemini", "config", "hooks.json"), "stable-context", (config) => {
+      config["codecast-stable"] = {
+        SessionStart: [{ type: "command", command: hookFile, timeout: 30 }],
+      };
+    });
+  } catch {
+    // Optional enhancement.
+  }
+}
+
+export function removeStableHookAntigravity(): void {
+  const home = process.env.HOME || "";
+  try { removeHarnessFile(path.join(codecastHooksDir(), "stable-feed-antigravity.sh"), "stable-context"); } catch {}
+  try {
+    editHarnessJson(path.join(home, ".gemini", "config", "hooks.json"), "stable-context", (config) => {
+      delete config["codecast-stable"];
+    }, { createIfMissing: false });
+  } catch {}
+}
+
 const HOOK_INSTALLERS: Record<StableHookClient, () => void> = {
   claude: installStableHook,
   codex: installStableHookCodex,
   cursor: installStableHookCursor,
   opencode: installStableHookOpencode,
+  antigravity: installStableHookAntigravity,
 };
 
 /** Install the hook for every client present on this machine. Claude installs
@@ -376,6 +468,7 @@ export function removeAllStableHooks(): void {
   removeStableHookCodex();
   removeStableHookCursor();
   removeStableHookOpencode();
+  removeStableHookAntigravity();
 }
 
 /**
@@ -401,20 +494,22 @@ export function ensureStableHookForLaunch(
 
 export function removeStableHook(): void {
   const home = process.env.HOME || "";
-  const hookFile = path.join(home, ".claude", "hooks", STABLE_FEED_HOOK_FILE);
+  const hookFiles = [STABLE_FEED_HOOK_FILE, STABLE_FEED_REST_HOOK_FILE].map((f) => path.join(home, ".claude", "hooks", f));
   const settingsFile = path.join(home, ".claude", "settings.json");
 
-  // The script contains no user data and is owned solely by Codecast. Removing
-  // it as well as its settings entry makes `stable off` an actual uninstall.
-  try { removeHarnessFile(hookFile, "stable-context"); } catch {}
+  // The scripts contain no user data and are owned solely by Codecast. Removing
+  // them as well as their settings entries makes `stable off` an actual uninstall.
+  for (const hookFile of hookFiles) {
+    try { removeHarnessFile(hookFile, "stable-context"); } catch {}
+  }
 
   editHarnessJson(settingsFile, "stable-context", (settings) => {
     if (!settings.hooks?.SessionStart) return;
     for (const matcher of settings.hooks.SessionStart) {
       if (matcher.hooks) {
-        // installStableHook writes this exact absolute path. Match it exactly so
+        // installStableHook writes these exact absolute paths. Match them exactly so
         // an unrelated SessionStart integration with a similar filename survives.
-        matcher.hooks = matcher.hooks.filter((h: any) => h.command !== hookFile);
+        matcher.hooks = matcher.hooks.filter((h: any) => !hookFiles.includes(h.command));
       }
     }
     settings.hooks.SessionStart = settings.hooks.SessionStart.filter(

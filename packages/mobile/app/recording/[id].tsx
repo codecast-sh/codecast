@@ -10,7 +10,8 @@
 // `cl-42@2:30` frame reference and a pasted call link all land on this
 // screen, by short id or full id. A moment (`?t=150`) or lines (`?turns=5-9`)
 // open scrolled to that line and marked, found by the rule the web page
-// lights its line by (segmentAt). A huddle's video plays on the web only for
+// lights its line by (segmentAt). A part of the recap (`?part=topic-2`) opens
+// scrolled to that part. A huddle's video plays on the web only for
 // now, and the screen says so with the way there.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -36,6 +37,7 @@ import { playableFiles, videoAt } from '@codecast/web/lib/calls/callVideo';
 import { api as _api } from '@codecast/convex/convex/_generated/api';
 import {
   assignmentForVoice,
+  callPathRef,
   callSpeakerRoster,
   hasVoiceSpeakers,
   isRecRoomKey,
@@ -108,7 +110,7 @@ export default function RecordingDetailScreen() {
   const Theme = useTheme();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ id: string; t?: string; turns?: string }>();
+  const params = useLocalSearchParams<{ id: string; t?: string; turns?: string; part?: string }>();
   const ref = params.id;
   // A short id (`cl-42`, what a pill carries) is resolved to the call's full
   // id, which the store keeps its detail under.
@@ -272,9 +274,24 @@ export default function RecordingDetailScreen() {
   const jumpTo = (seq: number) => {
     const i = segments.findIndex((s: any) => s.seq >= seq);
     if (i < 0) return;
+    holdPart.current = false;
     setJumpSeq(segments[i].seq);
     setMarked(true);
     list.current?.scrollToIndex({ index: i, viewPosition: 0.3, animated: true });
+  };
+  // The part of the recap the link named. It sits in the list's header, whose
+  // height keeps changing as what is above it arrives, so the screen stays on
+  // it through every change of height until the reader touches the list.
+  const head = useRef<RNView>(null);
+  const part = useRef<RNView>(null);
+  const holdPart = useRef(true);
+  const landOnPart = () => {
+    if (!holdPart.current || !part.current || !head.current) return;
+    part.current.measureLayout(head.current, (_x, y) => {
+      if (!holdPart.current) return;
+      const end = Math.max(0, contentHeight.current - listHeight.current);
+      list.current?.scrollToOffset({ offset: Math.min(Math.max(0, y - Spacing.lg), end), animated: false });
+    });
   };
   const landed = useRef(false);
   useEffect(() => {
@@ -362,6 +379,7 @@ export default function RecordingDetailScreen() {
           keyExtractor={(s: any) => String(s.seq)}
           // Only the reader's own scrolling decides: the follow's scrolls land
           // short of a line not measured yet, and must not stop the follow.
+          onTouchStart={() => (holdPart.current = false)}
           onScrollBeginDrag={() => onFollow({ kind: 'begin' })}
           onScrollEndDrag={(e) => onFollow({ kind: 'release', metrics: metricsOf(e), velocityY: e.nativeEvent.velocity?.y ?? 0 })}
           onMomentumScrollBegin={() => onFollow({ kind: 'momentumBegin' })}
@@ -370,13 +388,14 @@ export default function RecordingDetailScreen() {
           onContentSizeChange={(_w, h) => {
             contentHeight.current = h;
             if (shouldSnap(follow, followState.current)) toNewest();
+            landOnPart();
           }}
           // A row measured above the reader (or the header growing) must not
           // move the line they are reading: hold the first visible row.
           maintainVisibleContentPosition={HOLD_FIRST_ROW}
           contentContainerStyle={styles.listContent}
           ListHeaderComponent={
-            <>
+            <RNView ref={head} collapsable={false}>
             <RNView style={[styles.head, styles.headTop]}>
               <RNText style={styles.when}>
                 {/* Seconds are noise on a line about a meeting. */}
@@ -439,7 +458,7 @@ export default function RecordingDetailScreen() {
               ) : null}
 
               {call.summary ? (
-                <RNView style={styles.block}>
+                <RNView ref={anchor?.kind === 'summary' ? part : undefined} collapsable={false} style={styles.block}>
                   <RNText style={styles.blockLabel}>SUMMARY</RNText>
                   <RNText style={styles.summary}>{call.summary}</RNText>
                 </RNView>
@@ -449,7 +468,12 @@ export default function RecordingDetailScreen() {
                 <RNView style={styles.block}>
                   <RNText style={styles.blockLabel}>ACTION ITEMS</RNText>
                   {call.action_items.map((a: string, i: number) => (
-                    <RNView key={i} style={styles.actionRow}>
+                    <RNView
+                      key={i}
+                      ref={anchor?.kind === 'action' && anchor.index === i ? part : undefined}
+                      collapsable={false}
+                      style={[styles.actionRow, anchor?.kind === 'action' && anchor.index === i && styles.actionHere]}
+                    >
                       <RNText style={styles.actionBullet}>·</RNText>
                       <RNText style={styles.action}>{a}</RNText>
                     </RNView>
@@ -458,14 +482,22 @@ export default function RecordingDetailScreen() {
               ) : null}
 
               {call.summary && segments.length ? (
-                <CallNotesBlock notes={call.notes ?? null} status={call.notes_status} segments={segments} onJump={jumpTo} />
+                <CallNotesBlock
+                  notes={call.notes ?? null}
+                  status={call.notes_status}
+                  segments={segments}
+                  onJump={jumpTo}
+                  callRef={callPathRef(call)}
+                  focusTopic={anchor?.kind === 'topic' ? anchor.index : null}
+                  focusRef={part}
+                />
               ) : null}
 
               {segments.length ? (
                 <RNText style={[styles.blockLabel, styles.transcriptLabel]}>TRANSCRIPT</RNText>
               ) : null}
             </RNView>
-            </>
+            </RNView>
           }
           renderItem={({ item, index }: { item: any; index: number }) => {
             const here = (position >= item.t0 && position < item.t1) || (marked && !playing && item.seq === (jumpSeq ?? focusSeq));
@@ -638,6 +670,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   transcriptLabel: { paddingTop: Spacing.sm },
   summary: { fontSize: FontSize.md, color: Theme.text, lineHeight: 22 },
   actionRow: { flexDirection: 'row', gap: Spacing.sm },
+  actionHere: { backgroundColor: Theme.bgHighlight, borderRadius: BorderRadius.sm },
   actionBullet: { fontSize: FontSize.md, color: Theme.accentAmber },
   action: { flex: 1, fontSize: FontSize.md, color: Theme.text, lineHeight: 22 },
 

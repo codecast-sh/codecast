@@ -33,8 +33,9 @@ export const create = mutation({
 
     let reversed: Doc<"decisions"> | null = null;
     if (args.supersedes) {
-      reversed = await findReadableDecision(ctx, result.userId, args.supersedes);
-      if (!reversed) return { error: `No decision ${args.supersedes} you can read` };
+      const named = await findReadableDecision(ctx, result.userId, args.supersedes);
+      if ("error" in named) return { error: named.error };
+      reversed = named.found;
     }
 
     let sourceConv = null;
@@ -166,14 +167,35 @@ async function allReadableDecisions(ctx: { db: any }, userId: Id<"users">): Prom
   return (perKey.flat() as Doc<"decisions">[]).sort((a, b) => b.created_at - a.created_at);
 }
 
-/** A decision by full id or the 7-character prefix the list prints, only when the viewer can read it. */
-async function findReadableDecision(ctx: { db: any }, userId: Id<"users">, ref: string): Promise<Doc<"decisions"> | null> {
+/** How many rows one id prefix may bring back. The list prints 7 characters, which a handful of rows share at most. */
+const ID_PREFIX_ROWS = 100;
+
+/**
+ * A decision the viewer can read, by full id or by the prefix the list prints
+ * (7 characters). The prefix is a range on the system `by_id` index, so a
+ * decision of any age is found. Rows the viewer cannot read are dropped before
+ * counting, so a prefix never reveals another team's decision.
+ */
+async function findReadableDecision(ctx: { db: any }, userId: Id<"users">, ref: string): Promise<{ found: Doc<"decisions"> } | { error: string }> {
   const held = await heldKeysFor(ctx, userId);
-  const readable = (d: Doc<"decisions"> | null) => (d && d.workspace && held.has(d.workspace) ? d : null);
+  const readable = (d: Doc<"decisions"> | null): d is Doc<"decisions"> => !!d?.workspace && held.has(d.workspace);
+  const none = { error: `No decision ${ref} you can read` };
   const exact = ctx.db.normalizeId("decisions", ref);
-  if (exact) return readable(await ctx.db.get(exact));
-  const hits = (await allReadableDecisions(ctx, userId)).filter((d) => String(d._id).startsWith(ref));
-  return hits.length === 1 ? hits[0] : null;
+  if (exact) {
+    const row = await ctx.db.get(exact);
+    return readable(row) ? { found: row } : none;
+  }
+  if (!/^[a-z0-9]{5,}$/.test(ref)) return { error: `Not a decision id: ${ref}. The list prints each one as [decision <id>]` };
+  const rows: Doc<"decisions">[] = await ctx.db
+    .query("decisions")
+    .withIndex("by_id", (q: any) => q.gte("_id", ref).lt("_id", `${ref}~`))
+    .take(ID_PREFIX_ROWS);
+  // A full page may have cut off the row asked for, so it is never read as an answer.
+  if (rows.length === ID_PREFIX_ROWS) return { error: `${ref} is too short to name one decision; pass more of the id` };
+  const hits = rows.filter(readable);
+  if (hits.length === 0) return none;
+  if (hits.length > 1) return { error: `${ref} matches ${hits.length} decisions; pass more of the id: ${hits.map((d) => `${d._id} (${d.title})`).join(", ")}` };
+  return { found: hits[0] };
 }
 
 function formatDecision(d: Doc<"decisions">, touch?: DecisionTouch) {
@@ -207,6 +229,8 @@ export const list = mutation({
       files: v.array(v.string()),
       conversation_ids: v.array(v.string()),
     })),
+    // One decision, by full id or the 7-character prefix the list prints.
+    id: v.optional(v.string()),
     project_path: v.optional(v.string()),
     tags: v.optional(v.array(v.string())),
     search: v.optional(v.string()),
@@ -217,6 +241,12 @@ export const list = mutation({
     const result = await verifyApiToken(ctx, args.api_token);
     if (!result) {
       return { error: "Unauthorized" };
+    }
+
+    if (args.id) {
+      const named = await findReadableDecision(ctx, result.userId, args.id);
+      if ("error" in named) return { error: named.error };
+      return { decisions: [formatDecision(named.found)], count: 1 };
     }
 
     const limit = args.limit ?? 20;

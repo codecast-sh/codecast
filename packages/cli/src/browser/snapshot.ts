@@ -39,6 +39,8 @@
 
 import type { PageSession } from "./instance.js";
 import { childFrames, frameRef } from "./oopif.js";
+import { readFieldValues } from "./fieldValues.js";
+import { hideFieldValues, mergeFieldValues, sweepFieldValues } from "./redaction.js";
 
 /** A cross-origin frame's heading: its host, or the URL when it has none. */
 function frameLabel(url: string): string {
@@ -130,6 +132,8 @@ export interface SnapshotOptions {
   /** CSS selector: only that element's subtree, main frame only. The same
    *  `-s <sel>` the engine's snapshot takes, so one command works on both. */
   selector?: string;
+  /** Hide every field value, not only passwords, codes and card details. */
+  redactValues?: boolean;
 }
 
 /** The backend node id of the element `selector` names, or a thrown error an
@@ -366,6 +370,11 @@ export async function snapshotPage(page: PageSession, opts: SnapshotOptions = {}
     }
   }
 
+  // `find` and `open` ask for the url alone (maxChars 1) and print no tree.
+  const prints = maxChars > 1;
+  // Read on both sides of the tree, so a value in a frame that left meanwhile is still known.
+  const before = prints ? await readFieldValues(page) : null;
+
   for (const source of sources) {
     if (truncated) break;
     let nodes: AXNode[];
@@ -499,8 +508,15 @@ export async function snapshotPage(page: PageSession, opts: SnapshotOptions = {}
     }
   }
 
+  let text = out.join("\n");
+  if (before) {
+    const fields = mergeFieldValues(before, await readFieldValues(page));
+    text = hideFieldValues(text, fields, { all: opts.redactValues });
+    for (const r of refs) r.name = sweepFieldValues(r.name, fields);
+  }
+
   return {
-    text: out.join("\n"),
+    text,
     refs,
     url: meta[0],
     title: meta[1],

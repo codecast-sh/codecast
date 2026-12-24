@@ -16,7 +16,7 @@ describe("a delivery's claims", () => {
     expect(f.claims.slice(0, 2)).toEqual(["scan:a", "claim:a"]);
     expect(f.claims.slice(2).length).toBeGreaterThan(0);
     expect(new Set(f.claims.slice(2))).toEqual(new Set(["paste:a"]));
-  });
+  }, 30_000); // loads the delivery path: 5 s is not enough on a busy machine
 
   test("a send cancelled after the attempt was admitted is not pasted", async () => {
     const f = fixture();

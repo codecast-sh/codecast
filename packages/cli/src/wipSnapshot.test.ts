@@ -22,9 +22,9 @@ import {
 import { knownValueNames, setKnownValuesForTest } from "./knownValueRedaction.js";
 import { createTurnSnapshot } from "./treeSnapshot.js";
 
-// Real git per test, several commands each: 3 to 4s on a loaded machine, so
-// the 5s default times out under load.
-setDefaultTimeout(30_000);
+// Real git per test, several commands each: building one repo took over 30s at
+// a load of 500, so the 5s default times out under load.
+setDefaultTimeout(180_000);
 
 // Real git repos, not mocks: this module is git plumbing, and the properties that
 // matter (a temp index leaves the real one alone, .gitignore excludes secrets,

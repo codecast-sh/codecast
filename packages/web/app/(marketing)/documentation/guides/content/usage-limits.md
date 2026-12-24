@@ -42,7 +42,7 @@ An account that is out of room, or whose sign-in has expired, is never picked. W
 
 - **In the conversation**, a **Usage limit** card names the window that closed, the account, and when it resets, then says what happens next ("Resumes on its own when the window resets", or a proposed switch). Its buttons approve a switch for this session, **Continue** once the window is open again, or open **Accounts**. While a session restarts, the card shows each step; afterwards it reads *Usage limit · resolved*.
 - **Above the message box**, a line counts down: *Usage limit · resets in 2h 12m*.
-- **In the inbox**, a parked session carries a **limit** badge, and when several are parked a banner sums them up ("3 sessions blocked on usage limits") with **Switch & continue** or **Continue**.
+- **In the inbox**, a parked session carries a **limit** badge, and when several are parked a banner sums them up ("3 sessions blocked on usage limits") grouped by the computers they run on. Each group that can go on lets you choose the account to continue on, and one **Continue** button restarts every session you have ticked.
 - **In the header**, the account chip shows the account in use, with a warning dot once a window passes 80%. Hover it for each account's **Session** and **Week** bars and the same choice of what happens on a limit; **Manage accounts** opens the settings page.
 
 ## Ask your agent

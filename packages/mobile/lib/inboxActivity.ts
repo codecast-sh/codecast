@@ -10,6 +10,7 @@ import type { SessionActivity, ShippingActivity, ShipStage } from '@codecast/sha
 import type { ItemLine } from '@codecast/web/lib/priorityList';
 import { dormantWakeLabel } from '@codecast/web/components/inbox/dormantWake';
 import { fmtDuration, taskStateLabel } from '@codecast/web/components/triggerCadence';
+import { waitedFor } from '@codecast/web/lib/threadState';
 import type { TriggerRow } from '@codecast/web/components/triggerTasks';
 
 export type RowActivity = SessionActivity<TriggerRow>;
@@ -77,7 +78,7 @@ export function activityLineParts(activity: RowActivity, now: number): ActivityL
     return parts({
       label: 'What wakes this session',
       waiting: { kind, ref, label: label ?? (kind === 'pr' ? `#${ref.split('#').pop()}` : ref), tail: kind === 'task' ? 'landing' : kind === 'pr' ? 'to merge' : null },
-      right: activity.since != null ? `since ${fmtDuration(Math.max(0, now - activity.since))}` : null,
+      right: activity.since != null ? waitedFor(activity.since, now) : null,
     });
   }
   if (activity.flavor === 'stalled') {
