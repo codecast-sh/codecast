@@ -9,11 +9,17 @@ import { chatAttachmentValidator } from "./lib/chatAttachment";
  * transcripts row (schema.ts).
  */
 export const callTables = {
-  // A short-lived reservation. Its id fences late results after a stop or takeover.
+  // A short-lived reservation. Its id fences late results after a stop. Once
+  // released, clients transcribe and the row only takes the words its worker
+  // captured before that; it goes when transcription is switched off.
   call_scribes: defineTable({
     transcript_id: v.id("transcripts"),
     expires: v.number(),
     worker: v.optional(v.string()),
+    released: v.optional(v.number()),
+    // The last turn settled per speaker, whose turns arrive in order.
+    turns: v.optional(v.record(v.string(), v.number())),
+    // Written by jobs claimed before `turns`; still read as their floor.
     last_turn: v.optional(v.number()),
     pending_since: v.optional(v.number()),
     flushed_at: v.optional(v.number()),

@@ -42,9 +42,9 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
-import { chainVerdict, decidingRow, type VerdictRow } from "./ci/release-ci-verdict";
+import { readChainVerdict, decidingRow, type VerdictRow } from "./ci/release-ci-verdict";
 import { type Chain, untilRed } from "./ci/release-ci-watch";
-import { slowestSteps, type StepTime, stepDurations } from "./cli-release-steps";
+import { hostStepTimes, slowestSteps, type StepTime, stepDurations } from "./cli-release-steps";
 import { allocateVersion, publishedThis, seenVersions, takeReleaseLock } from "./cli-release-version";
 import { SEND_CI_RED, SEND_NOTHING_SENT } from "../packages/shared/contracts/lineDeploy";
 import { endStation, endStationsOnExit } from "../packages/cli/src/workflow/stationProcs";
@@ -140,8 +140,7 @@ const HOST_RUN_SCRIPT = [
   // The trap deletes the run's directory, so a red run prints its job logs' ends first, or its failure is lost.
   'code=0; cast "${args[@]}" --repo "$work/repo" --config "$config" --unsandboxed --out "$work/out" || code=$?',
   'if (( code != 0 )); then for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { echo "── ${log##*/} (last 80 lines)"; tail -n 80 "$log"; }; done; fi',
-  // Each step's start time, so the time a half takes can be split by step from the driver's log alone.
-  'for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { grep -h "##\\[group\\]Run " "$log" | cut -c1-120 || true; }; done',
+  `for log in "$work"/out/jobs/*.log; do [[ -f "$log" ]] && { awk '${hostStepTimes}' "$log" || true; }; done`,
   'exit "$code"',
 ].join("\n");
 
@@ -234,11 +233,13 @@ async function verdictOn(sha: string): Promise<VerdictRow | null> {
 /** Where CI leaves a release of `source` now: its own verdict, else a later main commit's that holds it (chainVerdict). */
 async function ciNow(source: string): Promise<Chain> {
   const own = await verdictOn(source);
-  const now = chainVerdict(source, own, []);
-  if (now.state !== "waiting" || git(["fetch", "-q", "origin", "main"]).code !== 0) return now;
-  const later = git(["rev-list", "--first-parent", `--max-count=${LATER_COMMITS}`, `${source}..origin/main`]).out.split("\n").filter(Boolean)
-    .filter((sha) => git(["merge-base", "--is-ancestor", source, sha]).code === 0);
-  return chainVerdict(source, own, await Promise.all(later.map(verdictOn)));
+  return readChainVerdict(source, own, async () => {
+    if (git(["fetch", "-q", "origin", "main"]).code !== 0) return [];
+    const later = git(["rev-list", "--first-parent", `--max-count=${LATER_COMMITS}`, `${source}..origin/main`]);
+    if (later.code !== 0) return [];
+    const descendants = later.out.split("\n").filter((sha) => sha && git(["merge-base", "--is-ancestor", source, sha]).code === 0);
+    return Promise.all(descendants.map(verdictOn));
+  });
 }
 const redOn = (source: string, v: VerdictRow | null) => `CI ended ${v?.conclusion} on ${v?.sha?.slice(0, 10)}${v?.sha === source ? "" : `, which holds ${source.slice(0, 10)}`}`;
 

@@ -393,6 +393,12 @@ export interface ResumeRow {
   /** The chosen option's own words, when a decision answered the gate (workflow_runs answeredOptionLabel). */
   gate_answer?: string | null;
   gate_decision_id?: string | null;
+  gate_choices?: Array<{ key: string; label: string; target?: string }> | null;
+  waiting_on_session?: { node_id: string } | null;
+  /** Who may read the run (`team:<id>`, `user:<id>`); `team_id` only routes it. */
+  workspace?: string | null;
+  team_id?: string | null;
+  no_subject?: boolean | null;
   /** A trial run's card waiting at its gate (lineTrial.ts): asked of nobody, so no decision id, but asked all the same. */
   gate_card?: string | null;
   /** When a failed run was resumed at a station as a new attempt (`cast workflow resume`): visits count again from then. */

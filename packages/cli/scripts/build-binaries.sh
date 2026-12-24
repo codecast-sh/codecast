@@ -90,6 +90,14 @@ for target in "${all_targets[@]}"; do
   fi
 done
 
+# Both Mac binaries embed the same universal helpers and daemon build ID.
+# Prepare those once, then compile sequentially in the shared output directory.
+extra=()
+if [[ "${targets[*]}" == "darwin-arm64 darwin-x64" ]]; then
+  targets=(darwin-arm64)
+  extra=("--also-darwin-x64=$OUTPUT_DIR/codecast-darwin-x64")
+fi
+
 for target in "${targets[@]}"; do
   if [[ " ${all_targets[*]} " != *" $target "* ]]; then
     echo "ABORT: unknown build target $target (CODECAST_BUILD_TARGETS)" >&2
@@ -107,7 +115,7 @@ for target in "${targets[@]}"; do
   # of whatever directory it runs in into process.env, and every gh, git and
   # agent cast spawns inherits it. A repo's stale GITHUB_TOKEN made gh answer
   # 401 inside a flow's merge step (ct-102613).
-  bun scripts/build-with-native.ts src/main.ts --compile --no-compile-autoload-dotenv --target="bun-$target" --minify --sourcemap --outfile="$outfile"
+  bun scripts/build-with-native.ts src/main.ts --compile --no-compile-autoload-dotenv --target="bun-$target" --minify --sourcemap --outfile="$outfile" "${extra[@]}"
 
   echo "  -> $outfile"
 done

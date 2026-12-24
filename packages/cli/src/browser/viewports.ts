@@ -15,7 +15,8 @@
  */
 
 import * as path from "node:path";
-import { evaluate, screenshot, type ShotOptions } from "./actions.js";
+import { evaluate, type ShotOptions } from "./actions.js";
+import { shootMasked } from "./fieldValues.js";
 import { clearViewport, DEVICES, setViewport, type DeviceProfile } from "./devices.js";
 import { settle, type PageSession } from "./instance.js";
 import { SHOT_TEMP_KIND, writeShotFile } from "./shotFile.js";
@@ -96,7 +97,7 @@ export function pageViewportCapture(page: PageSession): ViewportCapture {
     clearViewport: () => clearViewport(page),
     settle: () => settle(page, { timeoutMs: 5000 }).then(() => undefined),
     evaluate: (js) => evaluate(page, js),
-    screenshot: (opts) => screenshot(page, opts),
+    screenshot: (opts) => shootMasked(page, opts),
   };
 }
 

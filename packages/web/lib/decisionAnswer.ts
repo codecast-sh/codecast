@@ -112,3 +112,15 @@ export function leadingBox(decision: { kind?: SessionDecisionItem["kind"]; optio
 export function heldForWords(wordsTyped: boolean, option: { label?: string; route?: string } | undefined): string | undefined {
   return wordsTyped && !takesReviseNote(option) ? tActive("Send or clear your words") : undefined;
 }
+
+/** Whether an answer is the person talking to the asking session in their own words
+ *  (not a structured option pick, a Revise gate note, a dismissal, a workflow gate,
+ *  a silent card or a priority card). */
+export function isOwnWordsTalk(
+  decision: { workflow_run_id?: unknown; silent?: boolean | null; priority_card?: unknown } | null | undefined,
+  input: DecisionAnswerInput,
+): boolean {
+  if (!decision || decision.workflow_run_id || decision.silent || decision.priority_card) return false;
+  if ("dismiss" in input) return false;
+  return input.index === undefined && input.json === undefined && !!input.text?.trim();
+}

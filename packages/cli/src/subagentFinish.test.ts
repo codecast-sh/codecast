@@ -127,6 +127,21 @@ describe("parent liveness", () => {
     // ps could not say: never read as dead.
     expect(claudeSessionProcessAlive(d, "parent", probe(new Set([32471]), {}))).toBe(true);
   });
+  // Linux registers the start in clock ticks (/proc/<pid>/stat), which `ps lstart` never equals. Real probe, this test's own process.
+  test.skipIf(process.platform !== "linux")("a start registered in clock ticks is matched against /proc", () => {
+    const d = dir();
+    const ticks = fs.readFileSync(`/proc/${process.pid}/stat`, "utf-8").split(") ").pop()!.split(" ")[19];
+    const register = (procStart: string) => fs.writeFileSync(path.join(d, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: "parent", procStart }));
+    register(ticks);
+    expect(claudeSessionProcessAlive(d, "parent")).toBe(true);
+    register(String(Number(ticks) - 1)); // the pid was reused
+    expect(claudeSessionProcessAlive(d, "parent")).toBe(false);
+  });
+  test("a start in clock ticks that cannot be read is never read as dead", () => {
+    const d = dir();
+    fs.writeFileSync(path.join(d, "32471.json"), JSON.stringify({ pid: 32471, sessionId: "parent", procStart: "118415987" }));
+    expect(claudeSessionProcessAlive(d, "parent", probe(new Set([32471]), {}))).toBe(true);
+  });
   test("the parent of a transcript is looked up in its own config dir", () => {
     const config = dir();
     fs.mkdirSync(path.join(config, "sessions"));

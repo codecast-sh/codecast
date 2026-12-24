@@ -22,11 +22,11 @@ function setSnippet({ device_id, ...change }: { device_id: string } & DeviceSnip
   return useInboxStore.getState().setDeviceSnippet(device_id, change);
 }
 
-export function useDeviceSettingsPanel() {
+export function useDeviceSettingsPanel(initialDeviceId: string | null = null) {
   const { devices, mostRecentOnlineLocal } = useDevices();
   const localDeviceId = useLocalDeviceId(true);
   const [pending, setPending] = useState<Set<string>>(new Set());
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialDeviceId);
 
   const sorted = useMemo(
     () =>

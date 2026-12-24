@@ -87,6 +87,7 @@ const body = (file: string, name: string) => {
 
 // Writes of a `readers` key, and the table each lands on. Only the first is a doc's.
 const READERS_WRITERS: Record<string, string> = {
+  "cardRescue.ts:startReaders": "session_decisions: the card's readers (conversations)",
   "callStage.ts:grantRoomBoard": "docs: the only writer, on a private huddle's board",
   "decisionReaders.ts:registerReadersCore": "session_decisions: the card's readers (conversations)",
   "sessionDecisions.ts:askCore": "session_decisions: the card's readers (conversations)",

@@ -11,7 +11,7 @@ import { toast } from "sonner";
 import { AlertTriangle, ShieldCheck, Undo2 } from "lucide-react";
 import { autonomyOn } from "@codecast/shared/contracts/roleAutonomy";
 import { answerOpenToChange } from "@codecast/shared/contracts";
-import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom } from "@codecast/shared/contracts/decisionChecking";
+import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
 import { CARD_GATE_NODE_ID } from "@codecast/shared/contracts/changeCard";
 import { useInboxStore, useTrackedStore, type SessionDecisionItem, type DecisionDetailItem, type DecisionAnswerInput } from "../../store/inboxStore";
 import { answersForOthers, mayAnswerFromDocument } from "../../store/decisionAnswering";
@@ -23,11 +23,14 @@ import { approvalScope, closedDecisionWords, type ReportRun } from "../../lib/li
 import { lineRefHref } from "../../lib/line/lineWorkspaceUrl";
 import { causeDoubt } from "../../lib/line/lineTrace";
 import { chosenOptions, ladderRecommendation } from "../../lib/decisionLinks";
+import { isOwnWordsTalk } from "../../lib/decisionAnswer";
+import { useOpenSessionAfterTalk } from "../../hooks/useOpenSessionAfterTalk";
 import { EntityIdPill } from "../EntityIdPill";
 import { Button } from "../ui/button";
 import { AskAgain } from "../line/AskAgain";
 import { DecisionAnswerControls, DecisionRecordedAnswer } from "./DecisionAnswerControls";
 import { PersonChip } from "./DecisionParties";
+import { MarkdownRenderer } from "../tools/MarkdownRenderer";
 import { SupersededNote } from "../SupersededNote";
 import { ReaskButton } from "../line/widgets/ReaskRun";
 import { answererNameOf, cardAnswerIndexes, cardOutcome, settledAgo } from "./ChangeCardView";
@@ -108,10 +111,12 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
   const verdictBar = (answerInOptions || changeable) && !!cardAnswerIndexes(decision);
   const chosen = new Set<number>(chosenOptions(decision));
 
+  const openAfterTalk = useOpenSessionAfterTalk();
   const onAnswer = useCallback((input: DecisionAnswerInput) => {
     adoptDecision(decision._id);
     answerDecision(decision._id, input);
-  }, [adoptDecision, answerDecision, decision._id]);
+    if (isOwnWordsTalk(decision, input)) openAfterTalk(decision.conversation_id);
+  }, [adoptDecision, answerDecision, decision, openAfterTalk]);
   const onDismiss = useCallback(() => onAnswer({ dismiss: true }), [onAnswer]);
   // The store action flips the row on the draft (the page re-renders as
   // pending at once); the reopenDecision side effect does the server write.
@@ -185,6 +190,16 @@ export function useDecisionAnswering(decision: SessionDecisionItem, detail: Deci
       <SupersededNote superseded={detail.superseded} runId={decision.workflow_run_id} />
       {reaskable && <ReaskButton at={decision.reask_at ?? detail.reask_at ?? 0} subject={decision.short_id ?? decision.question} onReask={() => reaskDecision(decision._id)} onRefused={() => useInboxStore.getState().reaskRefused(decision._id)} className="inline-flex items-center gap-1.5 rounded-md border border-sol-border px-2.5 py-1 text-[12px] text-sol-text hover:border-sol-text-dim disabled:opacity-60" />}
     </span>
+  ) : pending && decision.unpassed ? (
+    <div data-decision-unpassed>
+      <b className="font-semibold text-sol-text">{UNPASSED_LABEL}.</b> {unpassedNote(decision.unpassed)}
+      {(decision.checks ?? []).filter((c) => c.findings && c.verdict !== "pass").map((c) => (
+        <details key={c.angle} className="mt-2">
+          <summary className="cursor-pointer text-sol-text-muted hover:text-sol-text">{c.angle === "record" ? "What the fact check found" : "What the first read found"}</summary>
+          <div className="mt-1"><MarkdownRenderer content={c.findings} /></div>
+        </details>
+      ))}
+    </div>
   ) : closedWords && !act ? (
     <b className="font-semibold text-sol-text" data-banner-state>{closedWords.headline.split(":")[0]}{decision.resolved_at ? ` · ${settledAgo(decision.resolved_at, now)}` : ""}</b>
   ) : closedWords ? (

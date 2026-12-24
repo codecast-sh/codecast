@@ -32,7 +32,7 @@
 // Registered from index.ts via registerDecideCommand(program, deps), with the publish command's deps
 // contract, so it reuses cliFetch auth and the artifact publish payload builder rather than its own plumbing.
 import { RUN_OPTIONS, commandLine, parseRunCommand } from "@codecast/shared/contracts/commandRun";
-import { invalidImpact } from "@codecast/shared/contracts/decisionImpact";
+import { invalidImpact } from "@codecast/shared/contracts/decisionImpact"; import { UNPASSED_LABEL, unpassedNote } from "@codecast/shared/contracts/decisionChecking";
 import { invalidCategory } from "@codecast/shared/contracts/decisionCategory";
 import * as fs from "fs";
 import * as http from "http";
@@ -43,7 +43,8 @@ import { buildPublishPayload } from "./publish.js";
 import { commentOnDecision } from "./decideComment.js";
 import { stdinText } from "./sendBody.js";
 import { DECISION_KIT_GUIDE, DECISION_KIT_LINE, previewDecisionPage, usesDecisionKit } from "./decisionKit.js";
-import { READER_VERDICTS, repoAddendum, startReaders, withAddendum } from "./decideCheck.js";
+import { READER_VERDICTS, repoAddendum, startReaders } from "./decideCheck.js";
+import { withAddendum } from "@codecast/shared/contracts/cardReaderBrief";
 // What a decision put to a person is, on any line: the brief a presenting station reads first.
 import presenterBrief from "./workflow/presenter.md" with { type: "text" };
 import { cliFetch, cliFetchRead } from "./cliHttp.js";
@@ -279,7 +280,7 @@ export interface DecisionRow {
   /** The card's page, and where its independent read stands (sessionDecisions.readState). */
   report_slug?: string;
   report_url?: string;
-  read?: { version: number; passed: number; of: number; started: number; verdicts: Array<{ angle: string; verdict: string }> };
+  read?: { version: number; passed: number; of: number; started: number; verdicts: Array<{ angle: string; verdict: string }>; unpassed?: "unread" | "refused" };
   answer_index?: number;
   answer_text?: string;
   answer_label?: string;
@@ -380,7 +381,7 @@ export function describeRead(row: Pick<DecisionRow, "read">): string {
   const r = row.read;
   if (!r) return "not read";
   const verdicts = r.verdicts.length ? `; ${r.verdicts.map((v) => `${v.angle} ${v.verdict}`).join(", ")}` : r.started ? "; reading" : "; no readers started";
-  return `read: ${r.passed} of ${r.of} passed (version ${r.version}${verdicts})`;
+  return `read: ${r.passed} of ${r.of} passed (version ${r.version}${verdicts})${r.unpassed ? `. ${UNPASSED_LABEL}: ${unpassedNote({ why: r.unpassed })}` : ""}`;
 }
 
 export function formatDecisionList(rows: DecisionRow[], now: number = Date.now(), empty = "No decisions posted from this session."): string {

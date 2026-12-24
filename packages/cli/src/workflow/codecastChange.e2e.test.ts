@@ -126,7 +126,7 @@ function server(w: ReturnType<typeof world>, on: { reviewed?: () => void; briefe
     }
     if (route === "/cli/inbox") {
       const id = body.session_ids?.[0];
-      return reply({ sessions: [{ id, work_state: "done", is_live: id === CONV, is_killed: false, message_count: id === CONV ? messages : 4 }] });
+      return reply({ sessions: [{ id, work_state: "done", is_live: id === CONV, is_killed: false, message_count: id === CONV ? messages : 4, ...(id === CONV ? {} : { thread_state_status: "done" }) }] });
     }
     if (route === "/cli/sessions/state/get") return reply(body.session === CONV ? null : { state: "Reviewed", status: "done", at: Date.now() });
     if (route === "/cli/messages/send") {
@@ -151,12 +151,12 @@ function server(w: ReturnType<typeof world>, on: { reviewed?: () => void; briefe
   };
 }
 
-async function run(w: ReturnType<typeof world>) {
+async function run(w: ReturnType<typeof world>, g = graph()) {
   const tip = git(w.root, "rev-parse", "feat");
   writeFrozenChange(w.runDir, { source: "branch", session: CONV.slice(0, 7), conversation: CONV, base: git(w.root, "rev-parse", "main"), tip, branch: "feat", worktree: "change-ct-9", paths: ["a.txt"], shared: [], held: [] });
   console.log = process.env.SHOW_RUN ? origLog : () => {};
   try {
-    return await runWorkflow(graph(), { cwd: w.root, taskId: "ct-9", runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 });
+    return await runWorkflow(g, { cwd: w.root, taskId: "ct-9", runId: "run-9", runSession: "conv_run", apiToken: "tok", convexSiteUrl: "https://convex.test", pollIntervalMs: 1 });
   } finally {
     console.log = origLog;
   }
@@ -186,6 +186,16 @@ describe("codecast's change flow: Check, Local CI and the review side by side", 
     // Two rounds: each ran the check, Local CI and a fresh reviewer.
     expect([s.ends("direct_typecheck"), s.ends("local_ci"), s.spawned.length]).toEqual([2, 2, 2]);
     expect(git(w.origin, "show", "main:a.txt")).toBe("good");
+  }, 120_000);
+
+  test("a Local CI its timeout killed is no finding: the change lands on the check and the review, with no brief", async () => {
+    const w = world({ check: "true", verdicts: ["approve"] });
+    const s = server(w);
+    const g = graph();
+    Object.assign(g.nodes.get("local_ci")!, { script: "sleep 60", timeout: 1 });
+    expect(await run(w, g)).toBe("completed");
+    expect(s.briefs()).toEqual([]);
+    expect(s.ends("local_ci")).toBe(1);
   }, 120_000);
 
   test("a red Local CI goes back to the session even when the reviewer approves", async () => {

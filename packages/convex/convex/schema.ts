@@ -56,6 +56,7 @@ import { deliveryTargetValidator } from "./lib/registerOnly";
 import { assistantTables } from "./assistantSchema";
 import { castMachineTables } from "./castMachinesSchema";
 import { daemonCommandClaimTables } from "./daemonCommandClaimsSchema";
+import { stopRecordValidator } from "./stopRecordSchema";
 import { dataSyncTables } from "./dataSyncSchema";
 import { oauthConnectorTables } from "./oauthConnectorsSchema";
 import { issueSyncTables, taskExternalValidator, taskCommentExternalValidator } from "./issueSyncSchema";
@@ -479,6 +480,7 @@ export default defineSchema({
       codex: v.optional(v.union(v.literal("default"), v.literal("full_auto"), v.literal("bypass"))),
       gemini: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
       muse: v.optional(v.union(v.literal("default"), v.literal("bypass"))),
+      antigravity: v.optional(v.union(v.literal("default"), v.literal("auto"), v.literal("bypass"))),
     })),
     // Settings → Agents "Claude sessions run in": the backend new Claude
     // sessions start on. Unset = DEFAULT_CLAUDE_BACKEND (shared/contracts).
@@ -490,6 +492,7 @@ export default defineSchema({
       gemini: v.optional(v.record(v.string(), v.string())),
       cursor: v.optional(v.record(v.string(), v.string())),
       muse: v.optional(v.record(v.string(), v.string())),
+      antigravity: v.optional(v.record(v.string(), v.string())),
     })),
     available_agents: v.optional(v.array(v.object({
       name: v.string(),
@@ -1242,6 +1245,7 @@ export default defineSchema({
     // opens or the agent pins (shared isDimmed derives it; a stale stamp is inert).
     inbox_dimmed_at: v.optional(v.number()),
     inbox_killed_at: v.optional(v.number()),
+    stop_record: v.optional(stopRecordValidator), // who ended the session, and when its machine said the process was gone (lib/seatKill.ts)
     // Set when a temporary session expired (lib/temporarySessions): access checks, isRunLog and the inbox projection hide the row until Keep clears it. A list that reads this table directly must test isExpiredTemporary itself.
     temporary_expired_at: v.optional(v.number()),
     named_outside: v.optional(v.string()), // what a doc, plan or task row wrote this session's id into: "doc", "plan" or "task" (nameOutside, lib/accessKeys)
@@ -3645,6 +3649,8 @@ export default defineSchema({
     shepherd_pending_reasons: v.optional(v.array(v.string())),
     // ct- ids parsed from title, body and head_ref.
     task_ids: v.optional(v.array(v.id("tasks"))),
+    // Merged into a branch other than the repository's default, so its change is not on main (lib/unlandedChange).
+    merged_off_main: v.optional(v.boolean()),
     // Tasks with a wait still waiting on this PR (task-graph.md TG2), so a
     // state or checks move settles only them. Added by lib/waitWrite.writeWaits,
     // pruned by taskWaits.settlePr.
@@ -4097,6 +4103,16 @@ export default defineSchema({
     .index("by_conversation_created", ["conversation_id", "created_at"])
     .index("by_task_created", ["task_id", "created_at"])
     .index("by_dedupe_key", ["dedupe_key"]),
+
+  // The tasks an external event names after its first (external_events.task_id), so each finds its own pushes and pull
+  // requests (lib/unlandedChange). Written with the event (externalEvents.ts).
+  external_event_tasks: defineTable({
+    task_id: v.id("tasks"),
+    event_id: v.id("external_events"),
+    created_at: v.number(),
+  })
+    .index("by_task_created", ["task_id", "created_at"])
+    .index("by_event", ["event_id"]),
 
   // A deploy as an object (docs/architecture/deploys.md): one version going
   // live on one target, with what it carried and who started it. The line's
@@ -4925,6 +4941,7 @@ export default defineSchema({
       v.literal("deploy_dropped_work"),
       // A deploy that went out by itself (policy auto) failed, addressed to the person it ran as (deploys.onDeployStatus).
       v.literal("auto_deploy_failed"),
+      v.literal("deploy_behind"), // a target stays behind main past its deadline (deployBehind.ts)
       // Production is still paused and the recipient lifts it (deployPause.remindPauses), in working hours.
       v.literal("production_paused"),
       // The last blocker of a task assigned to the recipient cleared and no
@@ -6924,6 +6941,9 @@ export default defineSchema({
       by_conversation_id: v.optional(v.id("conversations")),
       at: v.number(),
       note: v.optional(v.string()),
+      // An approve that did not close the task: its change was not on the default branch, or a run was still going.
+      // The task closes when that change lands (lib/taskLanded). Gone once the task leaves review.
+      waits: v.optional(v.boolean()),
     })),
     estimated_minutes: v.optional(v.number()),
     actual_minutes: v.optional(v.number()),
@@ -6949,8 +6969,9 @@ export default defineSchema({
     closed_at: v.optional(v.number()),
     // The newest commit that names this task and landed on its repository's
     // default branch (a push webhook, lib/taskLanded): a fix merged by hand or
-    // committed straight to main, which no run of the line recorded.
-    landed: v.optional(v.object({ sha: v.string(), at: v.number(), url: v.string(), repository: v.string(), branch: v.string() })),
+    // committed straight to main, which no run of the line recorded. `own_at` is when the task's own change last landed
+    // (0 or absent: none is known to have), which a later commit that mentions the task leaves alone.
+    landed: v.optional(v.object({ sha: v.string(), at: v.number(), url: v.string(), repository: v.string(), branch: v.string(), own_at: v.optional(v.number()) })),
     // Provider twin: a Linear issue or a GitHub issue backing this task.
     // Server authored only. docs/architecture/issue-sync.md S1.1.
     // Public sharing: "anyone with the link" (publicShare.ts).
@@ -8405,6 +8426,25 @@ export default defineSchema({
     // A session in a checkout that never reported reads its repository's newest report.
     .index("by_user_repository_updated", ["user_id", "repository", "updated_at"]),
 
+  // The own flows a repository's default branch holds (repoFlows.ts reportDefaultBranch), one row per workspace key
+  // that may read them and repository: the team's when the reporter's folder rule shares the checkout, else the
+  // person's own. `root` is the checkout that read it: the person's folder rules are asked about it again on every
+  // read, so a repository they stop sharing leaves the team at once. `committed_at` is the commit's time and
+  // `position` how many commits lead to it: the newest stands. `flows` is shaped as checkout_flows', checked by the mutation's validator.
+  repository_flows: defineTable({
+    user_id: v.id("users"),
+    workspace: v.string(),
+    root: v.string(),
+    repository: v.string(),
+    hash: v.string(),
+    flows: v.array(v.any()),
+    committed_at: v.number(),
+    position: v.number(),
+    updated_at: v.number(),
+  })
+    .index("by_user", ["user_id", "repository"])
+    .index("by_workspace_repository", ["workspace", "repository"]),
+
   workflows: defineTable({
     user_id: v.id("users"),
     team_id: v.optional(v.id("teams")),
@@ -8668,6 +8708,12 @@ export default defineSchema({
     })),
     goal_override: v.optional(v.string()),
     project_path: v.optional(v.string()),
+    // The repository the run works in (`owner/name`), from what the person's sessions recorded in its folder: whose
+    // own flow of a shared name it ran (web flowOfRun). Unset when no session there saw a remote.
+    repository: v.optional(v.string()),
+    // The branch the run was given to judge or land, from its runner: a merge of it is the task's own change, whatever
+    // the branch is called (lib/unlandedChange). A line run makes its own later, named for its task.
+    branch: v.optional(v.string()),
     primary_session_id: v.optional(v.string()),
     primary_conversation_id: v.optional(v.id("conversations")),
     // The session that ran `cast workflow run`: session nodes spawn under it
@@ -8797,6 +8843,7 @@ export default defineSchema({
     .index("by_share_token", ["share_token"])
     // A daemon's sweep for its own live runs whose runner is gone.
     .index("by_runner_device_status", ["runner_device", "status"])
+    .index("by_branch", ["branch"])
     .index("by_user_id", ["user_id"])
     // One person's live runs (sessionMigrations.movabilityFacts), without reading everyone's.
     .index("by_user_status", ["user_id", "status"])

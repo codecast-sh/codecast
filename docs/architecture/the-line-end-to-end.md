@@ -197,7 +197,8 @@ highest priority first, while all of these hold:
   its repository root, with `runner_device` set. The repository is matched
   by `normalizeGitOrigin` of the origin in the runner's git plane. When no
   machine of the runner reports the role's folder (the machine that held it
-  is gone, or has no live session there), the repository is the one the
+  is gone, or the folder is in no checkout with a live session and under no
+  project folder's main checkout), the repository is the one the
   role's standing session recorded, else the one the runner's sessions in
   that folder, or in a checkout holding it, recorded; if the recorded root does not contain the folder,
   the run works at the checkout's root (`findLinePool`).

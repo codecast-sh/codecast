@@ -21,6 +21,8 @@ import type { PageSession } from "./instance.js";
 import { settle } from "./instance.js";
 import { isMutatingStep } from "./autoShot.js";
 import { runSteps, type StepResult } from "../stepBatch.js";
+import { answerText, readFieldValues } from "./fieldValues.js";
+import { sweepFieldValues } from "./redaction.js";
 import { snapshotPage, matchRefs, nearMatches, type Snapshot } from "./snapshot.js";
 import {
   click, evaluate, focus, hover, pressKey,
@@ -88,7 +90,7 @@ export async function runStep(ctx: BatchContext, args: string[], raw?: string): 
       const at = rest.findIndex((a) => a === "-s" || a === "--selector");
       const selector = at >= 0 ? rest[at + 1] : undefined;
       if (at >= 0 && !selector) throw new Error("snapshot -s needs a CSS selector");
-      const snap = await snapshotPage(page, { interactiveOnly: flag("interactive") || rest.includes("-i"), selector });
+      const snap = await snapshotPage(page, { interactiveOnly: flag("interactive") || rest.includes("-i"), selector, redactValues: flag("redact-values") });
       ctx.lastSnapshot = snap;
       return snap.text || "(nothing in the accessibility tree)";
     }
@@ -126,7 +128,7 @@ export async function runStep(ctx: BatchContext, args: string[], raw?: string): 
       if (ref === undefined) throw new Error("type needs a ref, or a `find` before it");
       const text = positional[0] ?? "";
       await type(page, ref, text, { clear: flag("clear"), submit: flag("submit"), perKey: flag("per-key") });
-      return `typed ${JSON.stringify(text.slice(0, 60))}${flag("submit") ? " and submitted" : ""}`;
+      return `typed ${text.length} character${text.length === 1 ? "" : "s"}${flag("submit") ? " and submitted" : ""}`;
     }
 
     case "press": {
@@ -159,7 +161,7 @@ export async function runStep(ctx: BatchContext, args: string[], raw?: string): 
     case "select": {
       const ref = refOf(positional[0]);
       await selectOption(page, ref, positional[1] ?? "");
-      return `selected ${JSON.stringify(positional[1] ?? "")}`;
+      return `selected the option in #e${ref}`;
     }
 
     case "viewport": {
@@ -188,13 +190,12 @@ export async function runStep(ctx: BatchContext, args: string[], raw?: string): 
       // of quotes, and tokenizing strips them — `eval alert('hi')` would arrive
       // as `alert(hi)` and fail to parse. Everything after the verb is code.
       const source = raw ? raw.replace(/^\s*eval\s+/, "") : positional.join(" ");
-      const v = await evaluate(page, source);
-      return typeof v === "string" ? v : JSON.stringify(v);
+      return answerText(page, await evaluate(page, source));
     }
 
     case "text": {
       const t = (await evaluate(page, `document.body ? document.body.innerText : ""`)) as string;
-      return t.slice(0, 20000);
+      return sweepFieldValues(t, await readFieldValues(page)).slice(0, 20000);
     }
 
     case "wait": {

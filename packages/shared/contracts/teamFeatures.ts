@@ -10,7 +10,7 @@
 // the snippet fan-out can never disagree about which features exist or which
 // snippet belongs to which. PURE isomorphic data — no Node or DOM APIs.
 
-export type TeamFeatureKey = "chat" | "calls" | "org" | "changes" | "agent_faces" | "agent_realtime" | "agent_mute" | "ship" | "line" | "member_spend" | "team_sessions" | "reply_streaming" | "priorities" | "session_owners" | "close_advice" | "priority_classifier" | "voice_speakers" | "composer_suggestions" | "retire_on_live" | "run_incidents" | "work_queue";
+export type TeamFeatureKey = "chat" | "calls" | "org" | "changes" | "agent_faces" | "agent_realtime" | "agent_mute" | "ship" | "line" | "member_spend" | "team_sessions" | "reply_streaming" | "priorities" | "session_owners" | "close_advice" | "priority_classifier" | "voice_speakers" | "composer_suggestions" | "retire_on_live" | "run_incidents" | "work_queue" | "session_recap";
 
 export interface TeamFeatureDescriptor {
   key: TeamFeatureKey;
@@ -220,6 +220,15 @@ export const TEAM_FEATURES: TeamFeatureDescriptor[] = [
     name: "Work queue",
     desc: "A new session starts only when one of your machines has memory to spare; otherwise it waits its turn, ordered by its priority. In development.",
     short: "New sessions wait for a machine with room",
+    inDevelopment: true,
+    snippets: [],
+    personal: true,
+  },
+  {
+    key: "session_recap",
+    name: "Since you looked",
+    desc: "A collapsible recap tile under the stopped-here line summarizing what the agent did and what changed since your last visit. In development.",
+    short: "Recap of what happened since you last looked",
     inDevelopment: true,
     snippets: [],
     personal: true,

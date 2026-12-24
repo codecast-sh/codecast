@@ -19,6 +19,12 @@ import { TASK_CONTEXT_HOOK, TASK_CONTEXT_HOOK_FILE, installTaskContextHookCodex,
 import { USER_PROMPT_HOOK, USER_PROMPT_HOOK_FILE } from "./userPromptHook.js";
 import { CODECAST_STATUSLINE_HOOK, STATUSLINE_HOOK_FILE } from "./statuslineHook.js";
 import { SESSION_TRAILER_HOOK, SESSION_TRAILER_HOOK_FILE } from "./sessionTrailerHook.js";
+import {
+  installAntigravitySessionTrailerHook,
+  installAntigravityStatusHook,
+  removeAntigravitySessionTrailerHook,
+  removeAntigravityStatusHook,
+} from "./antigravityHooks.js";
 import { PERMISSION_HOOK_TIMEOUT_S } from "./permissionHookWait.js";
 import { claudeConfigDirs } from "./claudeConfigDirs.js";
 
@@ -36,6 +42,13 @@ const SCRIPTS: Record<string, string> = {
 // the Claude hook they mirror, and only where Codex hooks are already on.
 const CODEX_TWINS: Record<string, { install: () => void; remove: () => void }> = {
   [TASK_CONTEXT_HOOK_FILE]: { install: installTaskContextHookCodex, remove: removeTaskContextHookCodex },
+};
+
+// Hooks Antigravity CLI runs too, from ~/.gemini/config/hooks.json: installed
+// and removed with the Claude hook they mirror, and only where agy is installed.
+const ANTIGRAVITY_TWINS: Record<string, { install: () => void; remove: () => void }> = {
+  "codecast-status.sh": { install: installAntigravityStatusHook, remove: removeAntigravityStatusHook },
+  [SESSION_TRAILER_HOOK_FILE]: { install: installAntigravitySessionTrailerHook, remove: removeAntigravitySessionTrailerHook },
 };
 
 // Retired: its Bash edit capture moved into the daemon. The entries come out
@@ -149,6 +162,7 @@ export function installHarnessHooks(config: HookConfig = {}, opts: { featuresOnl
       }
     }
     CODEX_TWINS[hook.file]?.install();
+    ANTIGRAVITY_TWINS[hook.file]?.install();
   }
   if (opts.featuresOnly) return;
   // The prompt hook runs the other jobs itself; an older install registered
@@ -185,4 +199,5 @@ function removeHook(hook: HarnessHook, dir: string, settingsList: string[]): voi
   }
   removeHarnessFile(file, "hooks");
   CODEX_TWINS[hook.file]?.remove();
+  ANTIGRAVITY_TWINS[hook.file]?.remove();
 }

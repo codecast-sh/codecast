@@ -142,7 +142,7 @@ describe("checking a ref before acting on it", () => {
   const third = { role: "button", name: "Delete", nth: 3, of: 4, url: "https://a.test/list", doc: "d1", at: 1000 };
   const save = { role: "button", name: "Save", url: "https://a.test/list", doc: "d1", at: 1000 };
   const probe = (p: Partial<SettleProbe> = {}): SettleProbe => ({
-    url: "https://a.test/list", sinceLoad: 2000, sinceMutation: 5, doc: "d1", goneAt: -1, hidden: [], ...p,
+    url: "https://a.test/list", sinceLoad: 2000, sinceMutation: 5, doc: "d1", goneAt: -1, ...p,
   });
 
   test("passes on the same document while no element of that name left it", () => {

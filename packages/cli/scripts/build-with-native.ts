@@ -8,7 +8,37 @@ import { findEntry, keepEntry } from "./machine-build-cache.js";
 
 const HELPER_BINARY = "codecast-computer";
 
-const args = process.argv.slice(2);
+const finalizeTargets = ["linux-x64", "windows-x64"];
+
+/** Share payload preparation within a release job. Only Darwin embeds the Mac helpers. */
+export function compileInvocations(argv: string[]): string[][] {
+  const extra = argv.filter(arg => arg.startsWith("--also-"));
+  if (!extra.length) return [argv];
+  const first = argv.filter(arg => !arg.startsWith("--also-"));
+  const targets = first.filter(arg => arg.startsWith("--target="));
+  const outputs = first.filter(arg => arg.startsWith("--outfile="));
+  const output = outputs[0]?.slice("--outfile=".length);
+  const allowed = targets[0] === "--target=bun-darwin-arm64" ? ["darwin-x64"]
+    : targets[0] === "--target=bun-linux-arm64" ? [...finalizeTargets] : [];
+  if (!first.includes("--compile") || targets.length !== 1 || outputs.length !== 1 || !output) {
+    throw new Error("Additional binaries require a single compile target and output");
+  }
+  const paths = new Set([path.resolve(output)]);
+  const invocations = [first];
+  for (const arg of extra) {
+    const target = allowed.find(t => arg.startsWith(`--also-${t}=`));
+    const file = arg.slice(arg.indexOf("=") + 1);
+    if (!target || !file || paths.has(path.resolve(file))) throw new Error("Invalid or duplicate release output " + arg);
+    allowed.splice(allowed.indexOf(target), 1);
+    paths.add(path.resolve(file));
+    invocations.push(first.map(flag => flag === targets[0] ? "--target=bun-" + target
+      : flag === outputs[0] ? "--outfile=" + file : flag));
+  }
+  return invocations;
+}
+
+const invocations = import.meta.main ? compileInvocations(process.argv.slice(2)) : [[]];
+const args = invocations[0]!;
 const target = args.find((arg) => arg.startsWith("--target="))?.split("=")[1];
 
 /**
@@ -322,7 +352,7 @@ export function reuseOrCompileHelper(cacheDir: string, key: string, compile: () 
  * against the original .ts files with no external map at all, for an eager
  * frame and a lazily imported one alike (checked on bun 1.4.4).
  */
-function dropChunkSourcemaps() {
+function dropChunkSourcemaps(args: string[]) {
   const outfile = args.find((arg) => arg.startsWith("--outfile="))?.split("=")[1];
   if (!outfile) return;
   const dir = path.dirname(path.resolve(outfile));
@@ -360,8 +390,15 @@ if (import.meta.main) {
       fs.writeFileSync(COMPUTER_HELPER_PAYLOAD, "");
     }
     console.error(`browser extension: ${await packBrowserExtension()} bytes embedded`);
-    run(process.execPath, ["build", ...args, ...compileIsolationArgs(args), ...workerBuildArgs(path.join(import.meta.dir, "../src")), ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS, "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine()]);
-    if (SPLIT_COMPILED_BUILDS) dropChunkSourcemaps();
+    const shared = [
+      ...compileIsolationArgs(args), ...workerBuildArgs(path.join(import.meta.dir, "../src")),
+      ...(SPLIT_COMPILED_BUILDS ? ["--splitting"] : []), ...EXTERNAL_WS,
+      "--define", `CODECAST_MAC_ICON_HELPER=${JSON.stringify(helper)}`, ...daemonBuildIdDefine(), ...imsgPinDefine(),
+    ];
+    for (const invocation of invocations) {
+      run(process.execPath, ["build", ...invocation, ...shared]);
+      if (SPLIT_COMPILED_BUILDS) dropChunkSourcemaps(invocation);
+    }
   } finally {
     // Leave the tracked placeholder empty again: the payload belongs in the
     // built binary, never in the working tree.

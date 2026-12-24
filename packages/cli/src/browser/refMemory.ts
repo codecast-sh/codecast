@@ -32,6 +32,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { engineHome } from "./engine.js";
+import { hideUrlFields } from "./redaction.js";
 import type { PageStamp, SettleProbe } from "./snapshotSettle.js";
 
 export interface RememberedRef {
@@ -148,7 +149,7 @@ export type RecoveryPlan = { ref: string } | { refused: string };
 export function recoverRefPlan(entry: RecalledRef | null, fresh: SnapshotRefEntry[], currentUrl: string | null): RecoveryPlan {
   if (!entry) return { refused: `the ref is not in the last snapshot; ${SNAPSHOT_AGAIN}` };
   if (!entry.url || !currentUrl || !samePage(entry.url, currentUrl)) {
-    return { refused: `the page changed since the snapshot (${entry.url ?? "unknown"} → ${currentUrl ?? "unknown"}); ${SNAPSHOT_AGAIN}` };
+    return { refused: `the page changed since the snapshot (${hideUrlFields(`${entry.url ?? "unknown"} → ${currentUrl ?? "unknown"}`)}); ${SNAPSHOT_AGAIN}` };
   }
   const label = `${entry.role} ${JSON.stringify(entry.name)}`;
   const namesakes = fresh.filter((f) => f.role === entry.role && f.name === entry.name);
@@ -205,7 +206,7 @@ export function preflightRefPlan(entry: RecalledRef | null, probe: SettleProbe |
     return { refused: `the page navigated or reloaded since the snapshot; ${SNAPSHOT_AGAIN}` };
   }
   if (entry.url && !samePage(probe.url, entry.url)) {
-    return { refused: `the page changed since the snapshot (${entry.url} → ${probe.url}); ${SNAPSHOT_AGAIN}` };
+    return { refused: `the page changed since the snapshot (${hideUrlFields(`${entry.url} → ${probe.url}`)}); ${SNAPSHOT_AGAIN}` };
   }
   if ((entry.of ?? 1) > 1 && (probe.goneAt === null || probe.goneAt > entry.at)) {
     const label = entry.name ? `${entry.role} ${JSON.stringify(entry.name)}` : `unnamed ${entry.role}`;
