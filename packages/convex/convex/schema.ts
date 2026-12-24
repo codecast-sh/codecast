@@ -3668,7 +3668,7 @@ export default defineSchema({
     shepherd_pending_reasons: v.optional(v.array(v.string())),
     // The one live retry chain's mark: its deadline, which is also its identity. A wake that finds the run going joins only while it is in the future; a retry that carries a different number stops (lib/prWakeRetry).
     shepherd_wake_chain_until: v.optional(v.number()),
-    // What wakes the shepherd: absent or "work" is what needs work, "everything" adds checks going green, an approval without text, bots and edits (lib/prWakeNoise).
+    // What wakes the shepherd: absent or "work" is what needs work, "everything" adds checks going green, an approval without text, bots and edits (lib/prWakePlan).
     shepherd_wakes: v.optional(v.union(v.literal("work"), v.literal("everything"))),
     // The trigger that carried this pull request's last wake: one message for several pull requests runs on the lead's (lib/prWakeBatch).
     shepherd_wake_task_id: v.optional(v.id("agent_tasks")),

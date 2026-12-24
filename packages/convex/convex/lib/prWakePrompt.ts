@@ -124,7 +124,7 @@ const WAKE_SEVERITY = [
 // somehow arrive the later one is the truth.
 export const TERMINAL_REASONS = new Set(["merged", "closed"]);
 export const QUIET_REASONS = new Set(["bound", "opened", "behind", "ready", "synchronize", "review_requested"]);
-// What only the "everything" choice adds (shepherd_wakes). Nothing here needs work: it is news, and it is limited per hour (lib/prWakeNoise).
+// What only the "everything" choice adds (shepherd_wakes). Nothing here needs work: it is news, and it is limited per hour (lib/prWakePlan).
 export const NOISE_REASONS = new Set(["checks_green", "approved", "bot_activity", "words_edited"]);
 
 export const isNoiseReason = (reason: string): boolean => NOISE_REASONS.has(reason);
