@@ -9,7 +9,9 @@ import type { ViewerOpenOptions, ViewerOpenResult } from '../modules/codecast-fi
 const opened: ViewerOpenOptions[] = [];
 const links: string[] = [];
 const cancelled: string[] = [];
-const fakeNative = {
+let signedOutCalls = 0;
+let signedOutThrows = false;
+const fakeNative: Record<string, unknown> = {
   support: () => true,
   open: async (options: ViewerOpenOptions): Promise<ViewerOpenResult> => {
     opened.push(options);
@@ -17,6 +19,7 @@ const fakeNative = {
   },
   cancel: (id: string) => { cancelled.push(id); },
   sweep: () => 0,
+  signedOut: () => { signedOutCalls++; if (signedOutThrows) throw new Error('native'); },
 };
 let nativePresent = true;
 
@@ -39,7 +42,10 @@ beforeEach(() => {
   opened.length = 0;
   links.length = 0;
   cancelled.length = 0;
+  signedOutCalls = 0;
+  signedOutThrows = false;
   nativePresent = true;
+  fakeNative.signedOut = () => { signedOutCalls++; if (signedOutThrows) throw new Error('native'); };
   setServerSourceHeaders(SERVER, HEADERS);
 });
 
@@ -137,5 +143,31 @@ describe('lib/auth: turning the app lock on', () => {
 
   test('adds nothing static to the boot path', () => {
     expect(auth).not.toMatch(/^import .*fileViewerConfig/m);
+  });
+});
+
+describe('the session ending closes the viewer', () => {
+  test('the native signedOut is called', () => {
+    config.closeFileViewerForSignOut();
+    expect(signedOutCalls).toBe(1);
+  });
+
+  test('a binary whose module has no signedOut does nothing and does not throw', () => {
+    delete fakeNative.signedOut;
+    expect(() => config.closeFileViewerForSignOut()).not.toThrow();
+    expect(signedOutCalls).toBe(0);
+  });
+
+  test('a binary without the module does nothing and does not throw', async () => {
+    nativePresent = false;
+    const fresh = await import('./fileViewerConfig?without-module-signout');
+    expect(() => fresh.closeFileViewerForSignOut()).not.toThrow();
+    expect(signedOutCalls).toBe(0);
+  });
+
+  test('a native call that throws does not reach the caller', () => {
+    signedOutThrows = true;
+    expect(() => config.closeFileViewerForSignOut()).not.toThrow();
+    expect(signedOutCalls).toBe(1);
   });
 });

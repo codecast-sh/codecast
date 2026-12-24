@@ -102,6 +102,9 @@ export async function switchServer(url: string | null, webOrigin: string | null,
     return;
   }
   if (!sameServer(target ?? DEFAULT_CONVEX_URL, BOOT_SERVER.convexUrl)) dropPushPrefetch();
+  // A document of the server being left must not stay over the one being switched to.
+  // Loaded here so the boot path gains nothing static.
+  try { require('./fileViewerConfig').closeFileViewerForSignOut(); } catch {}
   reloadApp();
 }
 

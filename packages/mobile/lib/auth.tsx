@@ -17,6 +17,7 @@ import { openPrincipalDispatchOutbox } from './dispatchOutbox';
 import * as SplashScreen from 'expo-splash-screen';
 import { authRenderDecision, localBootTrust, shouldClearMemoryFor, shouldReleaseSplash } from './authTrust';
 import { bootMark } from './bootProfile';
+import { useFileViewerSignOut } from './fileViewerSignOut';
 import { STORE_SHOTS } from './storeShots/flag';
 import { setCatchUpToken } from './foregroundResume';
 import { unlockVerdict } from './biometricLock';
@@ -404,6 +405,8 @@ function RealAuthProvider({ children }: { children: ReactNode }) {
     isLoading,
     isAuthenticated,
   });
+  // A document of the session that ended must not stay over the login screen (lib/fileViewerSignOut).
+  useFileViewerSignOut({ trustedSubject, isLoading, isAuthenticated });
   // Hold the native splash until the store has the disk cache. Hiding on
   // fonts left a kill-and-reopen window where the inbox painted skeletons
   // on an empty store. The effect runs after that paint, still under the

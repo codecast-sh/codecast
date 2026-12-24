@@ -50,3 +50,16 @@ export function sweepFileViewerLeftovers(): void {
 export function cancelFileViewerOpen(): void {
   shared?.cancelAll();
 }
+
+/**
+ * The session this document belongs to is over (signed out by the button or by the server, another
+ * account, a switch to another server): ends an open that is downloading or waiting and brings an
+ * open viewer down, with the share, print and Save to Files sheets over it, lock or no lock. A build
+ * whose module has no such function does nothing (an over-the-air update reaches those builds).
+ */
+export function closeFileViewerForSignOut(): void {
+  try {
+    const module = fileViewerNative();
+    if (typeof module?.signedOut === 'function') module.signedOut();
+  } catch {}
+}
