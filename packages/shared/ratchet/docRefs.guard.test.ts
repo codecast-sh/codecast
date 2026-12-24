@@ -171,11 +171,7 @@ describe("doc references", () => {
 
   test("the cast check programs CLAUDE.md names are the projects in .codecast/check.toml", () => {
     const toml = readFileSync(join(REPO_ROOT, ".codecast/check.toml"), "utf8");
-    const projects = toml
-      .split("\n")
-      .map((line) => line.replace(/#.*/, "").trim())
-      .filter((line) => /^[\w-]+\s*=/.test(line))
-      .map((line) => line.split("=")[0].trim());
+    const projects = Object.keys((Bun.TOML.parse(toml) as { projects: Record<string, string> }).projects);
 
     const claude = readFileSync(join(REPO_ROOT, "CLAUDE.md"), "utf8");
     const section = claude.match(/^## Typechecking\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? "";

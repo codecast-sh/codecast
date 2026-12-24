@@ -28,6 +28,7 @@ import { submitReviewWithNotes } from "./reviews";
 import { withoutOthersPending } from "./codeComments";
 import { foldShepherdState, normalizeRepository, prUrl, PASSING_CONCLUSIONS, type CheckEntry } from "./lib/gitRefs";
 import { withPrParts } from "./lib/prParts";
+import { tokenForPR } from "./lib/prAppAccess";
 import { parsePrRef, codecastPrUrl } from "@codecast/shared/contracts";
 import { pullRequestsLinkedToConversation } from "./lib/prSessions";
 import { canAccessConversation, canAccessTask } from "./lib/access";
@@ -788,9 +789,7 @@ async function operationToken(
   actor: any,
 ): Promise<{ token: string; as: string } | null> {
   if (actor.github_token) return { token: actor.github_token, as: actor.github_username ?? "you" };
-  const installation: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, {
-    pr_id: actor.pr.id,
-  });
+  const installation: string | null = await tokenForPR(ctx, actor.pr.id);
   return installation ? { token: installation, as: "the codecast app" } : null;
 }
 

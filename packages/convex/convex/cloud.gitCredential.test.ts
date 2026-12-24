@@ -9,9 +9,11 @@
 // credential, because a wrong yes here pushes to somebody else's repository.
 
 import { describe, expect, test } from "bun:test";
+import { generateKeyPairSync } from "node:crypto";
+import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { hostGitCredential, hostGitInstallation } from "./cloud";
-import { getInstallationToken, HOST_TOKEN_PERMISSIONS, mintRepositoryName } from "./githubApp";
+import { getInstallationToken, HOST_TOKEN_PERMISSIONS, mintRepositoryName } from "./lib/githubAppToken";
 import { hashToken } from "./apiTokens";
 
 const USER = "users_1" as any;
@@ -155,12 +157,34 @@ describe("hostGitInstallation — who may ask for a push credential", () => {
   });
 });
 
+const EXPIRES = Date.now() + 3_600_000;
+
+/** Run with an App key set, so a token request gets as far as GitHub. */
+async function withAppKey(run: () => Promise<void>) {
+  const { GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY } = process.env;
+  process.env.GITHUB_APP_ID = "1";
+  process.env.GITHUB_APP_PRIVATE_KEY = btoa(generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }) as string);
+  const realFetch = globalThis.fetch;
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const [name, value] of Object.entries({ GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY })) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
 describe("hostGitCredential — the credential the helper prints", () => {
   const act = (resolved: any, minted: any, args: Record<string, any> = {}) => {
     const calls: any[] = [];
     const ctx = {
-      runQuery: async (_ref: any, a: any) => { calls.push(["query", a]); return resolved; },
-      runAction: async (_ref: any, a: any) => { calls.push(["action", a]); return minted; },
+      runQuery: async (ref: any, a: any) => {
+        const mint = getFunctionName(ref) === "githubApp:getCachedToken";
+        calls.push([mint ? "mint" : "query", a]);
+        return mint ? minted : resolved;
+      },
       runMutation: async (_ref: any, a: any) => { calls.push(["mutation", a]); return true; },
     };
     return {
@@ -172,31 +196,31 @@ describe("hostGitCredential — the credential the helper prints", () => {
   test("a resolved installation becomes an x-access-token credential", async () => {
     const { result, calls } = act(
       answered({ personal: true }),
-      { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } },
+      { token: "ghs_secret", expires_at: EXPIRES, permissions: { contents: "write" } },
     );
     expect(await result).toEqual({
       username: "x-access-token",
       password: "ghs_secret",
-      expires_at: 1234,
+      expires_at: EXPIRES,
       installation_id: 4242,
     });
-    // One mint, through githubApp.getInstallationToken and its shared cache,
+    // One mint, through getInstallationToken and its shared cache,
     // asking for the one repository git named rather than the installation's
     // whole selection.
-    expect(calls.filter((c) => c[0] === "action")).toHaveLength(1);
-    expect(calls.find((c) => c[0] === "action")![1]).toEqual({ installation_id: 4242, repository: "ashot/codecast" });
+    expect(calls.filter((c) => c[0] === "mint")).toHaveLength(1);
+    expect(calls.find((c) => c[0] === "mint")![1]).toEqual({ installation_id: 4242, repository: "ashot/codecast" });
   });
 
   test("a refusal from the query is passed through and mints nothing", async () => {
     const { result, calls } = act({ reason: "the codecast GitHub App is not installed on ashot/codecast for you" }, null);
     expect(await result).toEqual({ reason: "the codecast GitHub App is not installed on ashot/codecast for you" });
-    expect(calls.filter((c) => c[0] === "action")).toHaveLength(0);
+    expect(calls.filter((c) => c[0] === "mint")).toHaveLength(0);
   });
 
   test("an App that cannot write the repository's contents is refused, token or not", async () => {
     const { result } = act(
       answered({ personal: true }),
-      { token: "ghs_secret", expires_at: 1234, permissions: { contents: "read" } },
+      { token: "ghs_secret", expires_at: EXPIRES, permissions: { contents: "read" } },
     );
     const answer = await result;
     expect(answer.reason).toContain("cannot write to ashot/codecast");
@@ -207,7 +231,7 @@ describe("hostGitCredential — the credential the helper prints", () => {
   test("unknown permissions are a refusal, because this answer claims push access", async () => {
     // The host reports app.write from this answer, so a yes it cannot back
     // turns every push into a 403. The device key is the path meanwhile.
-    const { result } = act(answered({ personal: true }), { token: "ghs_secret", expires_at: 1234 });
+    const { result } = act(answered({ personal: true }), { token: "ghs_secret", expires_at: EXPIRES });
     const answer = await result;
     expect(answer.reason).toContain("contents permission is unknown");
     expect(answer.password).toBeUndefined();
@@ -218,42 +242,42 @@ describe("hostGitCredential — the credential the helper prints", () => {
     const seen: string[] = [];
     try {
       // No linked GitHub account: the question cannot be asked, so nothing is minted.
-      const unlinked = act(answered({ personal: false }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
+      const unlinked = act(answered({ personal: false }), { token: "ghs_secret", expires_at: EXPIRES, permissions: { contents: "write" } });
       const unlinkedReason = (await unlinked.result).reason;
       expect(unlinkedReason).toContain("could not confirm that you may push");
       expect(unlinkedReason).toContain("Connect GitHub in Settings > Accounts and retry");
       // Linked with the profile only: GitHub is connected, so it is repo access that is missing.
-      const profileOnly = act(answered({ personal: false, viewer_github_gap: "connect" }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
+      const profileOnly = act(answered({ personal: false, viewer_github_gap: "connect" }), { token: "ghs_secret", expires_at: EXPIRES, permissions: { contents: "write" } });
       const profileReason = (await profileOnly.result).reason;
       expect(profileReason).toContain("Allow repo access in Settings > Accounts and retry");
       expect(profileReason).not.toContain("Connect GitHub");
-      expect(unlinked.calls.filter((c) => c[0] === "action")).toHaveLength(0);
+      expect(unlinked.calls.filter((c) => c[0] === "mint")).toHaveLength(0);
 
       // A linked account whose token GitHub no longer accepts (401) is told to sign in again, since it is already linked.
       globalThis.fetch = (async () => ({ ok: false, status: 401, json: async () => ({}) }) as any) as any;
-      const revoked = act(answered({ personal: false, viewer_github_token: "gho_dead", viewer_github_login: "armen" }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
+      const revoked = act(answered({ personal: false, viewer_github_token: "gho_dead", viewer_github_login: "armen" }), { token: "ghs_secret", expires_at: EXPIRES, permissions: { contents: "write" } });
       const stale: any = await revoked.result;
       expect(stale.reason).toContain("no longer accepts the sign-in codecast holds for you (armen)");
       expect(stale.reason).toContain("Allow repo access in Settings > Accounts, then retry");
       expect(stale.reason).not.toMatch(/Reconfigure|Disconnect/);
       // The dead token is forgotten, so the control shows "Allow repo access" straight away.
       expect(revoked.calls.filter((c) => c[0] === "mutation")).toEqual([["mutation", { user_id: USER, token: "gho_dead" }]]);
-      expect(revoked.calls.filter((c) => c[0] === "action")).toHaveLength(0);
+      expect(revoked.calls.filter((c) => c[0] === "mint")).toHaveLength(0);
 
       globalThis.fetch = (async (url: any) => {
         seen.push(String(url));
         return { ok: true, status: 200, json: async () => ({ permissions: { push: false } }) } as any;
       }) as any;
-      const reader = act(answered({ personal: false, viewer_github_token: "gho_x", viewer_github_login: "reader" }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
+      const reader = act(answered({ personal: false, viewer_github_token: "gho_x", viewer_github_login: "reader" }), { token: "ghs_secret", expires_at: EXPIRES, permissions: { contents: "write" } });
       const refused: any = await reader.result;
       expect(refused.reason).toContain("(reader) cannot push to ashot/codecast");
       expect(refused.password).toBeUndefined();
-      expect(reader.calls.filter((c) => c[0] === "action")).toHaveLength(0);
+      expect(reader.calls.filter((c) => c[0] === "mint")).toHaveLength(0);
       expect(seen).toEqual(["https://api.github.com/repos/ashot/codecast"]);
 
       globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({ permissions: { push: true } }) }) as any) as any;
-      const pusher = act(answered({ personal: false, viewer_github_token: "gho_x", viewer_github_login: "pusher" }), { token: "ghs_secret", expires_at: 1234, permissions: { contents: "write" } });
-      expect(await pusher.result).toEqual({ username: "x-access-token", password: "ghs_secret", expires_at: 1234, installation_id: 4242 });
+      const pusher = act(answered({ personal: false, viewer_github_token: "gho_x", viewer_github_login: "pusher" }), { token: "ghs_secret", expires_at: EXPIRES, permissions: { contents: "write" } });
+      expect(await pusher.result).toEqual({ username: "x-access-token", password: "ghs_secret", expires_at: EXPIRES, installation_id: 4242 });
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -262,15 +286,14 @@ describe("hostGitCredential — the credential the helper prints", () => {
   test("a mint GitHub refuses comes back as a reason, not a thrown action", async () => {
     // A scoped mint asks for `contents: write`; GitHub answers 422 when the
     // installation does not hold it.
-    const ctx = {
-      runQuery: async () => answered({ personal: true }),
-      runAction: async () => { throw new Error("Failed to get installation token: 422 permissions not granted"); },
-    };
-    const answer: any = await (hostGitCredential as any)._handler(ctx, {
-      api_token: TOKEN, device_id: "box", repository: "ashot/codecast",
+    const ctx = { runQuery: async (ref: any) => (getFunctionName(ref) === "githubApp:getCachedToken" ? null : answered({ personal: true })) };
+    let answer: any;
+    await withAppKey(async () => {
+      globalThis.fetch = (async () => new Response("permissions not granted", { status: 422 })) as any;
+      answer = await (hostGitCredential as any)._handler(ctx, { api_token: TOKEN, device_id: "box", repository: "ashot/codecast" });
     });
     expect(answer.reason).toContain("could not mint a push token for ashot/codecast");
-    expect(answer.reason).toContain("422");
+    expect(answer.reason).toContain("Failed to get installation token: 422 permissions not granted");
     expect(answer.password).toBeUndefined();
   });
 });
@@ -284,7 +307,6 @@ describe("getInstallationToken — the one mint path, and its cache", () => {
       reads,
       ctx: {
         runQuery: async (_ref: any, a: any) => { calls.push("cache-read"); reads.push(a); return cached; },
-        runAction: async () => { calls.push("mint-jwt"); return "jwt"; },
         runMutation: async (_ref: any, a: any) => { calls.push("cache-write"); Object.assign(minted ?? {}, a); },
       },
     };
@@ -292,16 +314,16 @@ describe("getInstallationToken — the one mint path, and its cache", () => {
 
   test("the installation-wide token and a repository's are separate cache rows", async () => {
     const wide = ctx({ token: "ghs_wide", expires_at: Date.now() + 30 * 60 * 1000, permissions: { contents: "write" } });
-    await (getInstallationToken as any)._handler(wide.ctx, { installation_id: 4242 });
+    await getInstallationToken(wide.ctx, { installation_id: 4242 });
     expect(wide.reads[0]).toEqual({ installation_id: 4242 });
     const scoped = ctx({ token: "ghs_scoped", expires_at: Date.now() + 30 * 60 * 1000, permissions: { contents: "write" } });
-    await (getInstallationToken as any)._handler(scoped.ctx, { installation_id: 4242, repository: "Ashot/Codecast.git" });
+    await getInstallationToken(scoped.ctx, { installation_id: 4242, repository: "Ashot/Codecast.git" });
     expect(scoped.reads[0]).toEqual({ installation_id: 4242, repository: "ashot/codecast" });
   });
 
   test("a repository that is not owner/name never reaches GitHub", async () => {
     const { ctx: c, calls } = ctx(null);
-    await expect((getInstallationToken as any)._handler(c, { installation_id: 4242, repository: "codecast" }))
+    await expect(getInstallationToken(c, { installation_id: 4242, repository: "codecast" }))
       .rejects.toThrow("Not an owner/name repository");
     expect(calls).toEqual([]);
   });
@@ -319,7 +341,7 @@ describe("getInstallationToken — the one mint path, and its cache", () => {
       expires_at: Date.now() + 30 * 60 * 1000,
       permissions: { contents: "write" },
     });
-    expect(await (getInstallationToken as any)._handler(c, { installation_id: 4242 })).toEqual({
+    expect(await getInstallationToken(c, { installation_id: 4242 })).toEqual({
       token: "ghs_cached",
       expires_at: expect.any(Number),
       permissions: { contents: "write" },
@@ -328,9 +350,8 @@ describe("getInstallationToken — the one mint path, and its cache", () => {
   });
 
   test("a scoped mint asks for workflows and pull requests too, and falls back to contents alone on a 422", async () => {
-    const realFetch = globalThis.fetch;
     const asked: any[] = [];
-    try {
+    await withAppKey(async () => {
       globalThis.fetch = (async (_url: any, init: any) => {
         const body = JSON.parse(init.body);
         asked.push(body.permissions);
@@ -338,19 +359,16 @@ describe("getInstallationToken — the one mint path, and its cache", () => {
         return { ok: true, status: 201, json: async () => ({ token: "ghs_push", expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: { contents: "write", metadata: "read" } }) } as any;
       }) as any;
       const { ctx: c } = ctx(null);
-      const minted = await (getInstallationToken as any)._handler(c, { installation_id: 4242, repository: "codecast-sh/codecast" });
+      const minted = await getInstallationToken(c, { installation_id: 4242, repository: "codecast-sh/codecast" });
       expect(asked).toEqual([HOST_TOKEN_PERMISSIONS, { contents: "write" }]);
       expect(minted.token).toBe("ghs_push");
-      expect(minted.permissions.contents).toBe("write");
-    } finally {
-      globalThis.fetch = realFetch;
-    }
+      expect(minted.permissions!.contents).toBe("write");
+    });
   });
 
   test("a token about to expire is not reused", async () => {
-    const { ctx: c, calls } = ctx({ token: "ghs_cached", expires_at: Date.now() + 60 * 1000 });
-    await expect((getInstallationToken as any)._handler(c, { installation_id: 4242 })).rejects.toThrow();
-    // It got past the cache and tried to mint (no GITHUB_APP_ID here).
-    expect(calls).toContain("mint-jwt");
+    const { ctx: c } = ctx({ token: "ghs_cached", expires_at: Date.now() + 60 * 1000 });
+    // It got past the cache and tried to sign a JWT (no GITHUB_APP_ID here).
+    await expect(getInstallationToken(c, { installation_id: 4242 })).rejects.toThrow("GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY must be set");
   });
 });
