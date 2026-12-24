@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Command } from "commander";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { readLaptopLinks, revokedVerdict } from "../browser/bridge/laptopLink.js";
+import { registerBrowserCommand } from "../browser/cli.js";
+import { engineSession, setBrowserDestination } from "../browser/engine.js";
+import { selectHostBrowser } from "../browser/bridge/real.js";
 import { runBrowserSync } from "../browser/sync.js";
 import {
-  fileApprovalHintTracker, filePeerSessionStickyStore,
+  fileApprovalHintTracker, filePeerSessionStickyStore, isPageOpeningVerb,
   resolveCloudBrowserRoute, stripOnFlag, writePeerLinkFile, writeStreamAll,
 } from "./browserClient.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
@@ -83,12 +87,12 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
       }
     }
 
-    // Explicit `--on host` intentionally switches and binds the session to host Chrome
+    // Explicit `--on host open` intentionally switches and binds the session to host Chrome with destination "host"
     const switched = await resolveCloudBrowserRoute(
       { verb: "open", on: "host", sessionKey },
       { ...baseDeps(), stickySession: sticky },
     );
-    expect(switched).toEqual({ action: "continue", choice: null });
+    expect(switched).toEqual({ action: "continue", choice: null, destination: "host" });
     expect(sticky.read(sessionKey)?.mode).toBe("host");
   });
 
@@ -162,8 +166,9 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
     await resolveCloudBrowserRoute({ verb: "stop", on: undefined, sessionKey }, { ...baseDeps(), stickySession: sticky, rawArgv: () => ["stop"] });
     expect(sticky.read(sessionKey)).toBeNull();
 
-    // 4. `--on host open` remembers host sticky so a following bare `click` stays on host Chrome
-    await resolveCloudBrowserRoute({ verb: "open", on: "host", sessionKey }, { ...baseDeps(), stickySession: sticky });
+    // 4. `--on host open` remembers host sticky + destination "host" so a following bare `click` hits the same tab slot
+    const onHostOpen = await resolveCloudBrowserRoute({ verb: "open", on: "host", sessionKey }, { ...baseDeps(), stickySession: sticky });
+    expect(onHostOpen).toEqual({ action: "continue", choice: null, destination: "host" });
     expect(sticky.read(sessionKey)?.mode).toBe("host");
     const afterOnHost = await resolveCloudBrowserRoute(
       { verb: "click", on: undefined, sessionKey },
@@ -177,7 +182,7 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
         },
       },
     );
-    expect(afterOnHost).toEqual({ action: "continue", choice: null });
+    expect(afterOnHost).toEqual({ action: "continue", choice: null, destination: "host" });
     expect(execCalls).toBe(0);
   });
 
@@ -205,12 +210,187 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
     await resolveCloudBrowserRoute({ verb: "open", on: "host", sessionKey }, deps);
     const firstAt = sticky.read(sessionKey)?.at ?? 0;
 
-    // 2. Another session opens a live laptop link; 1.5h later this session runs bare `click #e5` -> MUST stay on host & refresh timestamp
+    // 2. Another session opens a live laptop link; 1.5h later this session runs bare `click #e5` -> MUST stay on host & refresh timestamp & keep destination "host"
     clock += 90 * 60 * 1000;
     const clickRes = await resolveCloudBrowserRoute({ verb: "click", on: undefined, sessionKey }, { ...deps, rawArgv: () => ["click", "#e5"] });
-    expect(clickRes).toEqual({ action: "continue", choice: null });
+    expect(clickRes).toEqual({ action: "continue", choice: null, destination: "host" });
     expect(seenOnArgs).toEqual(["host", "host"]);
     expect((sticky.read(sessionKey)?.at ?? 0) >= firstAt).toBe(true);
+  });
+
+  test("non-page `--on host` commands (sync, status) never pin a session or hijack an existing laptop link session", async () => {
+    const sticky = filePeerSessionStickyStore(path.join(os.tmpdir(), `cast-sticky-nonpage-${process.pid}-${Date.now()}`));
+    const sessionKey = "sess-nonpage-host";
+    const liveLinkVerdict = {
+      mode: "laptop" as const,
+      laptop: "MacBook-Pro",
+      bridge: { port: 48394, token: "t", extensionSeenAt: Date.now(), proven: true as const },
+      status: { extensionConnected: true, profiles: [] },
+    };
+    const seenOn: Array<string | undefined> = [];
+    const deps = {
+      ...baseDeps(),
+      stickySession: sticky,
+      selectHostBrowser: async (_note?: (l: string) => void, on?: string) => {
+        seenOn.push(on);
+        return on === "host" ? null : liveLinkVerdict;
+      },
+    };
+
+    // 1. Bare `open` on laptop link remembers `{ mode: "link" }`
+    const openRes = await resolveCloudBrowserRoute({ verb: "open", on: undefined, sessionKey }, deps);
+    expect(openRes).toEqual({ action: "continue", choice: liveLinkVerdict, destination: undefined });
+    expect(sticky.read(sessionKey)?.mode).toBe("link");
+
+    // 2. `--on host sync upwork.com` and `--on host status` run on host once, NEVER overwrite sticky
+    const syncRes = await resolveCloudBrowserRoute({ verb: "sync", on: "host", sessionKey }, { ...deps, rawArgv: () => ["sync", "upwork.com"] });
+    expect(syncRes).toEqual({ action: "continue", choice: null, destination: "host" });
+    const statusRes = await resolveCloudBrowserRoute({ verb: "status", on: "host", sessionKey }, { ...deps, rawArgv: () => ["status"] });
+    expect(statusRes).toEqual({ action: "continue", choice: null, destination: "host" });
+    expect(sticky.read(sessionKey)?.mode).toBe("link");
+
+    // 3. Next bare `click #e5` stays on the laptop's Chrome!
+    const clickRes = await resolveCloudBrowserRoute({ verb: "click", on: undefined, sessionKey }, { ...deps, rawArgv: () => ["click", "#e5"] });
+    expect(clickRes).toEqual({ action: "continue", choice: liveLinkVerdict, destination: undefined });
+    expect(seenOn).toEqual([undefined, "host", "host", undefined]);
+  });
+
+  test("brief link drop never pins a laptop-link session to host or jumps to relay; returning link resumes on laptop", async () => {
+    const sticky = filePeerSessionStickyStore(path.join(os.tmpdir(), `cast-sticky-drop-${process.pid}-${Date.now()}`));
+    const sessionKey = "sess-link-drop";
+    const liveLinkVerdict = {
+      mode: "laptop" as const,
+      laptop: "MacBook-Pro",
+      bridge: { port: 48394, token: "t", extensionSeenAt: Date.now(), proven: true as const },
+      status: { extensionConnected: true, profiles: [] },
+    };
+    const droppedVerdict = { mode: "host" as const, laptop: "MacBook-Pro", reason: "MacBook-Pro's link is closed" };
+    let linkUp = true;
+    let relayCalls = 0;
+    const deps = {
+      ...baseDeps(),
+      stickySession: sticky,
+      selectHostBrowser: async (_note?: (l: string) => void, on?: string) => {
+        if (on === "host") return null;
+        return linkUp ? liveLinkVerdict : droppedVerdict;
+      },
+      tryPeerLink: async () => ({ mode: "relay" as const }),
+      tryPeerExec: async () => {
+        relayCalls++;
+        return { mode: "executed" as const, code: 0, stdout: "relayed", stderr: "", laptop: "MacBook-Pro", device: "mac-1" };
+      },
+    };
+
+    // 1. Open on live SSH/direct laptop link
+    const openRes = await resolveCloudBrowserRoute({ verb: "open", on: undefined, sessionKey }, deps);
+    expect(openRes.action).toBe("continue");
+    expect(sticky.read(sessionKey)?.mode).toBe("link");
+
+    // 2. Link briefly drops for one bare `click`: must NOT pin host and must NOT jump to relay
+    linkUp = false;
+    const droppedClick = await resolveCloudBrowserRoute({ verb: "click", on: undefined, sessionKey }, { ...deps, rawArgv: () => ["click", "#e5"] });
+    expect(droppedClick).toEqual({ action: "continue", choice: droppedVerdict, destination: undefined });
+    expect(relayCalls).toBe(0);
+    expect(sticky.read(sessionKey)?.mode).toBe("link");
+
+    // 3. Link comes back: next bare `click` resumes on the laptop's Chrome!
+    linkUp = true;
+    const resumedClick = await resolveCloudBrowserRoute({ verb: "click", on: undefined, sessionKey }, { ...deps, rawArgv: () => ["click", "#e5"] });
+    expect(resumedClick).toEqual({ action: "continue", choice: liveLinkVerdict, destination: undefined });
+    expect(relayCalls).toBe(0);
+  });
+
+  test("explicit `--on laptop open` replaces a prior `--on host open` pin and keeps the laptop tab destination", async () => {
+    const sticky = filePeerSessionStickyStore(path.join(os.tmpdir(), `cast-sticky-switch-${process.pid}-${Date.now()}`));
+    const sessionKey = "sess-host-to-laptop";
+    const liveLinkVerdict = {
+      mode: "laptop" as const,
+      laptop: "MacBook-Pro",
+      bridge: { port: 48394, token: "t", extensionSeenAt: Date.now(), proven: true as const },
+      status: { extensionConnected: true, profiles: [] },
+    };
+    const deps = {
+      ...baseDeps(),
+      stickySession: sticky,
+      selectHostBrowser: async (_note?: (l: string) => void, on?: string) => (on === "host" ? null : liveLinkVerdict),
+    };
+
+    // 1. `--on host open` pins host with destination "host"
+    const hostOpen = await resolveCloudBrowserRoute({ verb: "open", on: "host", sessionKey }, deps);
+    expect(hostOpen).toEqual({ action: "continue", choice: null, destination: "host" });
+    expect(sticky.read(sessionKey)).toMatchObject({ mode: "host", destination: "host" });
+
+    // 2. `--on laptop open` replaces sticky with `{ mode: "link", destination: "link-48394" }`
+    const laptopOpen = await resolveCloudBrowserRoute({ verb: "open", on: "laptop", sessionKey }, deps);
+    expect(laptopOpen).toEqual({ action: "continue", choice: liveLinkVerdict, destination: "link-48394" });
+    expect(sticky.read(sessionKey)).toMatchObject({ mode: "link", laptop: "MacBook-Pro", destination: "link-48394" });
+
+    // 3. Following bare `click` stays on laptop Chrome with the same `link-48394` destination
+    const bareClick = await resolveCloudBrowserRoute({ verb: "click", on: undefined, sessionKey }, { ...deps, rawArgv: () => ["click", "#e5"] });
+    expect(bareClick).toEqual({ action: "continue", choice: liveLinkVerdict, destination: "link-48394" });
+  });
+
+  test("real `cli.ts` preAction carries remembered `--on host open` destination into `engineSession()` on bare follow-up", async () => {
+    const prevCloud = process.env.CODECAST_CLOUD;
+    const prevLegacy = process.env.CAST_BROWSER_LEGACY;
+    const prevSess = process.env.CLAUDE_CODE_SESSION_ID;
+    const prevNoRelay = process.env.CAST_BROWSER_NO_PEER_RELAY;
+    const prevHostExt = process.env.CAST_BROWSER_HOST_EXTENSION;
+    process.env.CODECAST_CLOUD = "1";
+    process.env.CAST_BROWSER_LEGACY = "1";
+    process.env.CAST_BROWSER_HOST_EXTENSION = "0";
+    process.env.CLAUDE_CODE_SESSION_ID = "11111111-2222-3333-4444-555555555555";
+    delete process.env.CAST_BROWSER_NO_PEER_RELAY;
+    try {
+      const seenSessions: string[] = [];
+      const runViaRealCli = async (argv: string[]) => {
+        const program = new Command().exitOverride();
+        registerBrowserCommand(program, {
+          detectCurrentSessionId: () => process.env.CLAUDE_CODE_SESSION_ID ?? null,
+        } as any);
+        const br = program.commands.find((c) => c.name() === "browser")!;
+        // Replace `open` and `click` actions with lightweight probes that record
+        // `engineSession()` AFTER the real `cli.ts` preAction hook has run.
+        for (const name of ["open", "click"]) {
+          const cmds = br.commands as Command[];
+          const existing = cmds.find((c) => c.name() === name);
+          if (existing) cmds.splice(cmds.indexOf(existing), 1);
+          br.command(name).allowUnknownOption().allowExcessArguments().action(() => {
+            seenSessions.push(engineSession());
+          });
+        }
+        await program.parseAsync(["node", "cast", "browser", ...argv]);
+      };
+
+      await runViaRealCli(["--on", "host", "open", "https://example.com"]);
+      await runViaRealCli(["click", "#e5"]);
+
+      expect(seenSessions.length).toBe(2);
+      expect(seenSessions[0]).toContain("__h_");
+      expect(seenSessions[1]).toBe(seenSessions[0]);
+    } finally {
+      setBrowserDestination(undefined);
+      delete process.env.CODECAST_CLOUD;
+      await selectHostBrowser(() => {});
+      if (prevCloud !== undefined) process.env.CODECAST_CLOUD = prevCloud;
+      if (prevLegacy === undefined) delete process.env.CAST_BROWSER_LEGACY;
+      else process.env.CAST_BROWSER_LEGACY = prevLegacy;
+      if (prevHostExt === undefined) delete process.env.CAST_BROWSER_HOST_EXTENSION;
+      else process.env.CAST_BROWSER_HOST_EXTENSION = prevHostExt;
+      if (prevSess === undefined) delete process.env.CLAUDE_CODE_SESSION_ID;
+      else process.env.CLAUDE_CODE_SESSION_ID = prevSess;
+      if (prevNoRelay === undefined) delete process.env.CAST_BROWSER_NO_PEER_RELAY;
+      else process.env.CAST_BROWSER_NO_PEER_RELAY = prevNoRelay;
+    }
+  });
+
+  test("isPageOpeningVerb matches `open` and `do` containing an `open` step, and rejects non-page verbs", () => {
+    expect(isPageOpeningVerb("open")).toBe(true);
+    expect(isPageOpeningVerb("do", ["do", "open https://upwork.com", "snapshot -i"])).toBe(true);
+    expect(isPageOpeningVerb("do", ["--json", "do", "click #e1", "wait --text ok"])).toBe(false);
+    expect(isPageOpeningVerb("sync")).toBe(false);
+    expect(isPageOpeningVerb("status")).toBe(false);
+    expect(isPageOpeningVerb("click")).toBe(false);
   });
 
   test("a relayed session stays on relay even if a direct link appears, and still permits diagnostic verbs like `extension`", async () => {
@@ -387,7 +567,7 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
         tryPeerExec: async () => { execCalled = true; return { mode: "not_queued", reason: "none" }; },
       },
     );
-    expect(res).toEqual({ action: "continue", choice: null });
+    expect(res).toEqual({ action: "continue", choice: null, destination: "host" });
     expect(linkCalled).toBe(false);
     expect(execCalled).toBe(false);
   });

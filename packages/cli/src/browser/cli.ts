@@ -262,7 +262,7 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
   const br = program
     .command("browser")
     .alias("br")
-    .option("--on <target>", "On a cloud box, repeat --on host for its Chrome or --on laptop for linked Chrome on each command. Use --on host sync <site> to copy that login. Page changes appear inline unless screenshots are off or you pass --no-shot.")
+    .option("--on <target>", "On a cloud box, choose host or laptop/device Chrome. Opening a page (`--on host open` or `--on laptop open`) remembers that browser and tab slot for this session; non-page commands like `--on host sync <site>` or `--on host status` apply only to that command. Page changes appear inline unless screenshots are off or you pass --no-shot.")
     .description(commandGroup("browser").description);
   // On a cloud host: the laptop's Chrome when its link is healthy, else the
   // host's own (bridge/laptopLink.ts). First, so every later hook and verb
@@ -284,8 +284,8 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     while (verb.parent && verb.parent !== _br) verb = verb.parent;
 
     const { runCloudBrowserPreAction } = await import("../peer/browserClient.js");
-    const choice = await runCloudBrowserPreAction({ verb: verb.name(), on, sessionKey: me() ?? undefined, selectHostBrowser, die });
-    setBrowserDestination(on === undefined ? undefined : choice?.mode === "laptop" ? `link-${choice.bridge.port}` : "host");
+    const { choice, destination } = await runCloudBrowserPreAction({ verb: verb.name(), on, sessionKey: me() ?? undefined, selectHostBrowser, die });
+    setBrowserDestination(destination);
     if (choice?.mode === "laptop" && action.parent === _br && action.name() === "sync") return die("Laptop Chrome uses its own logins. Use cast browser --on host sync <site> to copy one to this box.");
     await prepareHostChrome(verb.name());
     // `--browser <id>`: the Chrome profile this session's new tabs open in (bridge/host.ts).

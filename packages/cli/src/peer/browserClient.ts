@@ -24,10 +24,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { browserHome } from "../browser/profile.js";
-import { hostHasNoHumanChrome } from "../browser/bridge/real.js";
-import { isCloudBrowserHost } from "../browser/hostScreen.js";
-import { fmt } from "../colors.js";
-import { ownUserId, PEER_LINKS_DIR, type LaptopLink, type LinkVerdict } from "../browser/bridge/laptopLink.js";
+import { ownUserId, PEER_LINKS_DIR, type LaptopLink } from "../browser/bridge/laptopLink.js";
 import { hashHostToken } from "../browser/bridge/hostClients.js";
 import { localTailnetAsync, selfTailnet } from "../cloud/tailnet.js";
 import { verifyOwnerPeer } from "./identity.js";
@@ -37,7 +34,7 @@ import { defaultConfigDir, readSharedConfig } from "../config/sharedConfig.js";
 import { convexClient } from "../remote/cli.js";
 import { defaultShotPath } from "../browser/shotFile.js";
 import { secureTempFile, TEMP_FILE_MODE } from "../tempFiles.js";
-import { PEER_BROWSER_SAFE_VERBS, validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser";
+import { validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser";
 import { askToRun, RUN_ON_LAPTOP } from "@codecast/shared/contracts/commandRun";
 import type { RelayedShotImage } from "./browserExec.js";
 
@@ -47,8 +44,6 @@ const PEER_EXEC_WAIT_MS = 130_000;
 const DIRECT_NEG_CACHE_MS = 60 * 1000;
 const NO_DESKTOP_NEG_CACHE_MS = 30 * 1000;
 const APPROVAL_NEG_CACHE_MS = 60 * 1000;
-const APPROVAL_HINT_DEDUP_MS = 10 * 60 * 1000;
-const PEER_SESSION_STICKY_TTL_MS = 2 * 60 * 60 * 1000;
 
 function directNegCachePath(): string {
   return path.join(browserHome(), "peer-direct-unavailable.json");
@@ -62,8 +57,9 @@ function approvalNegCachePath(): string {
   return path.join(browserHome(), "peer-approval-needed.json");
 }
 
-function approvalHintedPath(): string {
-  return path.join(browserHome(), "peer-approval-hinted.json");
+/** Record that direct Tailscale reachability failed for `selector` so retries skip straight to relay for 60s. */
+export function markDirectPeerUnavailable(selector?: string): void {
+  recordNegCache(directNegCachePath(), selector);
 }
 
 function isNegCached(file: string, ttlMs: number, selector?: string): boolean {
@@ -91,86 +87,6 @@ function recordNegCache(file: string, selector?: string, extra: Record<string, u
     fs.mkdirSync(browserHome(), { recursive: true, mode: 0o700 });
     fs.writeFileSync(file, JSON.stringify({ at: Date.now(), selector: selector ?? "", ...extra }), { mode: 0o600 });
   } catch { /* advisory */ }
-}
-
-export type PeerSessionSticky =
-  | { mode: "relay"; laptop: string; device?: string; at: number }
-  | { mode: "host"; at: number };
-
-export interface PeerSessionStickyStore {
-  read(sessionKey: string): PeerSessionSticky | null;
-  write(sessionKey: string, info: PeerSessionSticky): void;
-  clear(sessionKey: string): void;
-}
-
-function stickyFileFor(sessionKey: string, home = browserHome()): string {
-  const hash = crypto.createHash("sha256").update(sessionKey).digest("hex").slice(0, 16);
-  return path.join(home, "peer-sessions", `${hash}.json`);
-}
-
-export function filePeerSessionStickyStore(home = browserHome(), now = Date.now): PeerSessionStickyStore {
-  return {
-    read(sessionKey: string): PeerSessionSticky | null {
-      try {
-        const raw = JSON.parse(fs.readFileSync(stickyFileFor(sessionKey, home), "utf-8")) as {
-          mode?: string;
-          laptop?: string;
-          device?: string;
-          at?: number;
-        };
-        if (typeof raw.at !== "number" || now() - raw.at > PEER_SESSION_STICKY_TTL_MS) return null;
-        if (raw.mode === "host") return { mode: "host", at: raw.at };
-        if (typeof raw.laptop === "string") {
-          return { mode: "relay", laptop: raw.laptop, ...(typeof raw.device === "string" ? { device: raw.device } : {}), at: raw.at };
-        }
-        return null;
-      } catch {
-        return null;
-      }
-    },
-    write(sessionKey: string, info: PeerSessionSticky): void {
-      try {
-        const file = stickyFileFor(sessionKey, home);
-        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(file, JSON.stringify(info), { mode: 0o600 });
-      } catch { /* advisory */ }
-    },
-    clear(sessionKey: string): void {
-      try { fs.rmSync(stickyFileFor(sessionKey, home), { force: true }); } catch { /* ignore */ }
-    },
-  };
-}
-
-export interface ApprovalHintTracker {
-  claim(sessionKey: string, desktopDeviceId: string): boolean;
-}
-
-export function fileApprovalHintTracker(file = approvalHintedPath(), now = Date.now): ApprovalHintTracker {
-  return {
-    claim(sessionKey: string, desktopDeviceId: string): boolean {
-      const key = `${sessionKey || "default"}:${desktopDeviceId}`;
-      let entries: Record<string, number> = {};
-      try {
-        const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
-        if (parsed && typeof parsed === "object") entries = parsed as Record<string, number>;
-      } catch { /* fresh */ }
-      const ts = now();
-      if (typeof entries[key] === "number" && ts - entries[key]! < APPROVAL_HINT_DEDUP_MS) {
-        return false;
-      }
-      // Prune expired entries while recording this session's first notice.
-      const next: Record<string, number> = {};
-      for (const [k, v] of Object.entries(entries)) {
-        if (typeof v === "number" && ts - v < APPROVAL_HINT_DEDUP_MS) next[k] = v;
-      }
-      next[key] = ts;
-      try {
-        fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-        fs.writeFileSync(file, JSON.stringify(next), { mode: 0o600 });
-      } catch { /* advisory */ }
-      return true;
-    },
-  };
 }
 
 /** True when this process has a logged-in Codecast config and peer relay is enabled. */
@@ -502,291 +418,15 @@ export function rawBrowserArgv(processArgv: readonly string[] = process.argv): s
   return idx >= 0 ? stripOnFlag(processArgv.slice(idx + 1)) : [];
 }
 
-export type CloudBrowserRouteOutcome =
-  | { action: "continue"; choice: LinkVerdict | null; notice?: string }
-  | { action: "relayed"; code: number; stdout: string; stderr: string; laptop: string }
-  | { action: "error"; message: string };
-
-export interface CloudBrowserRouteDeps {
-  /** True on a cloud/shared host whose own Chrome is NOT a human-paired Chrome (`hostHasNoHumanChrome()`). */
-  hostHasNoHumanChrome?: () => boolean;
-  /** @deprecated Back-compat alias used when `hostHasNoHumanChrome` is omitted. */
-  isCloudHost?: () => boolean;
-  selectHostBrowser: (note?: (l: string) => void, on?: string) => Promise<LinkVerdict | null>;
-  peerEnabled: () => boolean;
-  tryPeerLink: typeof tryPeerBrowserLink;
-  tryPeerExec: typeof tryPeerBrowserExec;
-  rawArgv: () => string[];
-  selfDeviceId?: () => string;
-  stickySession?: PeerSessionStickyStore;
-  approvalHintTracker?: ApprovalHintTracker;
-  recordDirectUnavailable?: (selector?: string) => void;
-}
-
-const HOST_STICKY_SKIP_VERBS = new Set(["stop", "close", "status", "tabs"]);
-/**
- * Verbs that act on a page or browser profile (cookies, files, tabs, logins)
- * and are NOT in `PEER_BROWSER_SAFE_VERBS`. A session already bound to a peer
- * relay must error on these instead of silently running them against the host's
- * own Chrome — while diagnostic/management commands (`extension`, `hosts`,
- * `audit`, `target`, `chrome`, `profiles`, `shots`, `pane`, `skills`, etc.)
- * still run locally without interruption.
- */
-const PAGE_OR_PROFILE_UNSAFE_VERBS = new Set([
-  "upload", "download", "cookies", "storage", "drag", "trace", "record", "raw",
-  "grant", "login", "sync", "start", "subscribe",
-]);
-
-/**
- * Decide how a `cast browser` verb executes on a cloud or shared Linux host:
- *   1. Respect per-session sticky choice (`host` or `relay`) BEFORE selecting a
- *      live laptop link, and refresh it on every active verb so a session never
- *      silently switches browsers midway (even if another session opens a link
- *      or the session stays active past 2 hours).
- *   2. Existing SSH laptop link or cached Tailscale peer link (`selectHostBrowser`).
- *   3. Direct Tailscale peer link (`tryPeerLink`), falling through to relay if
- *      the newly opened direct link fails its local probe.
- *   4. Relayed peer exec (`tryPeerExec`) for validated page verbs.
- *   5. Host's own Chrome — ONLY when no remote command was queued, the session
- *      is NOT already bound to a peer relay browser, AND `--on` was not
- *      explicitly targeting a laptop.
- *
- * Gated on `hostHasNoHumanChrome()` so a Linux host where a person paired their
- * own Chrome keeps that Chrome as the default unless `--on <laptop>` is given.
- */
-export async function resolveCloudBrowserRoute(
-  opts: {
-    verb: string;
-    on: string | undefined;
-    conversationId?: string;
-    sessionKey?: string;
-    noPeerRelay?: boolean;
-  },
-  deps: CloudBrowserRouteDeps,
-): Promise<CloudBrowserRouteOutcome> {
-  const sticky = deps.stickySession ?? filePeerSessionStickyStore();
-  const hintTracker = deps.approvalHintTracker ?? fileApprovalHintTracker();
-  const stickyKey = opts.sessionKey || opts.conversationId || undefined;
-  const noHumanChrome = (deps.hostHasNoHumanChrome ?? deps.isCloudHost ?? hostHasNoHumanChrome)();
-  const isClosingVerb = opts.verb === "stop" || opts.verb === "close";
-  const peerAllowed = noHumanChrome || (opts.on !== undefined && opts.on !== "host" && (deps.isCloudHost?.() ?? isCloudBrowserHost()));
-
-  const rememberHostIfNeeded = () => {
-    if (!stickyKey) return;
-    if (isClosingVerb) {
-      sticky.clear(stickyKey);
-    } else if (!HOST_STICKY_SKIP_VERBS.has(opts.verb) && PEER_BROWSER_SAFE_VERBS.has(opts.verb)) {
-      sticky.write(stickyKey, { mode: "host", at: Date.now() });
-    }
-  };
-
-  // Read sticky session choice BEFORE probing/selecting any laptop link so a
-  // session that began on host Chrome (or on peer relay) never jumps to a
-  // newly-opened direct link created by another session on the same box.
-  const priorSticky = stickyKey && !opts.noPeerRelay ? sticky.read(stickyKey) : null;
-
-  if (opts.on === "host") {
-    try {
-      const choice = await deps.selectHostBrowser(undefined, "host");
-      if (stickyKey) {
-        if (isClosingVerb) sticky.clear(stickyKey);
-        else sticky.write(stickyKey, { mode: "host", at: Date.now() });
-      }
-      return { action: "continue", choice };
-    } catch (err) {
-      return { action: "error", message: (err as Error).message };
-    }
-  }
-
-  // Session is pinned to host Chrome: force `selectHostBrowser(..., "host")`
-  // even if a laptop link exists now, and refresh the timestamp on every verb.
-  if (peerAllowed && opts.on === undefined && priorSticky?.mode === "host") {
-    if (stickyKey) {
-      if (isClosingVerb) sticky.clear(stickyKey);
-      else sticky.write(stickyKey, { mode: "host", at: Date.now() });
-    }
-    try {
-      const choice = await deps.selectHostBrowser(undefined, "host");
-      return { action: "continue", choice };
-    } catch (err) {
-      return { action: "error", message: (err as Error).message };
-    }
-  }
-
-  // Session is pinned to peer relay: keep it on relay (never silently migrate
-  // to a direct link mid-session, since relay and direct link use different
-  // session namespaces), while allowing non-page diagnostic commands locally.
-  if (peerAllowed && opts.on === undefined && priorSticky?.mode === "relay") {
-    const canRelayVerb = PEER_BROWSER_SAFE_VERBS.has(opts.verb);
-    if (!canRelayVerb) {
-      if (PAGE_OR_PROFILE_UNSAFE_VERBS.has(opts.verb)) {
-        return {
-          action: "error",
-          message: `this session is driving ${priorSticky.laptop}'s Chrome via peer relay, and '${opts.verb}' cannot run over peer relay — run it on ${priorSticky.laptop} directly, or pass --on host to switch to this host's own Chrome`,
-        };
-      }
-      // Diagnostic/management verbs (`extension`, `hosts`, `audit`, `target`, …) touch no page.
-      return { action: "continue", choice: null };
-    }
-    if (!deps.peerEnabled()) {
-      return {
-        action: "error",
-        message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is unavailable now — pass --on host to switch to this host's own Chrome`,
-      };
-    }
-    const argv = deps.rawArgv();
-    const valid = validatePeerBrowserArgv(argv);
-    if (!valid.ok) {
-      return {
-        action: "error",
-        message: `this session is driving ${priorSticky.laptop}'s Chrome via peer relay, and ${valid.reason} — pass --on host to switch to this host's own Chrome`,
-      };
-    }
-    const execAttempt = await deps.tryPeerExec({
-      argv,
-      selector: priorSticky.device || priorSticky.laptop,
-      conversationId: opts.conversationId,
-      sessionKey: opts.sessionKey,
-    });
-    if (execAttempt.mode === "executed") {
-      if (stickyKey) {
-        if (isClosingVerb && execAttempt.code === 0) sticky.clear(stickyKey);
-        else sticky.write(stickyKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
-      }
-      return { action: "relayed", code: execAttempt.code, stdout: execAttempt.stdout, stderr: execAttempt.stderr, laptop: execAttempt.laptop };
-    }
-    if (execAttempt.mode === "queued_failed") return { action: "error", message: execAttempt.reason };
-    if (execAttempt.needsApproval) {
-      const hint = sharedHostPeerApprovalHint(execAttempt.needsApproval.label, deps.selfDeviceId?.());
-      return {
-        action: "error",
-        message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is no longer opted in (${hint}) — pass --on host to switch to this host's own Chrome`,
-      };
-    }
-    return {
-      action: "error",
-      message: `this session was driving ${priorSticky.laptop}'s Chrome via peer relay, which is now unavailable (${execAttempt.reason}) — reconnect ${priorSticky.laptop}, or pass --on host to switch to this host's own Chrome`,
-    };
-  }
-
-  let choice: LinkVerdict | null = null;
-  let selectErr: Error | null = null;
-  try {
-    choice = await deps.selectHostBrowser(undefined, opts.on);
-  } catch (err) {
-    selectErr = err as Error;
-  }
-
-  if (peerAllowed && opts.on !== "host" && choice?.mode !== "laptop" && !opts.noPeerRelay) {
-    const canRelayVerb = PEER_BROWSER_SAFE_VERBS.has(opts.verb);
-    if (!canRelayVerb) {
-      // Non-relayable verb on a fresh session: fall through normally.
-    } else if (!deps.peerEnabled()) {
-      rememberHostIfNeeded();
-    } else {
-      const linkAttempt = await deps.tryPeerLink({ selector: opts.on, conversationId: opts.conversationId });
-      let shouldTryRelay = linkAttempt.mode === "relay";
-      if (linkAttempt.mode === "direct") {
-        try {
-          choice = await deps.selectHostBrowser(undefined, opts.on);
-          selectErr = null;
-        } catch (err) {
-          selectErr = err as Error;
-        }
-        if (choice?.mode !== "laptop") {
-          (deps.recordDirectUnavailable ?? ((sel) => recordNegCache(directNegCachePath(), sel)))(opts.on);
-          shouldTryRelay = true;
-        }
-      }
-      if (choice?.mode !== "laptop") {
-        if (linkAttempt.mode === "none" && linkAttempt.needsApproval) {
-          const hint = sharedHostPeerApprovalHint(linkAttempt.needsApproval.label, deps.selfDeviceId?.());
-          if (opts.on !== undefined) return { action: "error", message: hint };
-          rememberHostIfNeeded();
-          const showNotice = hintTracker.claim(stickyKey ?? "default", linkAttempt.needsApproval.device_id);
-          return showNotice
-            ? { action: "continue", choice, notice: `browser: ${hint}; using this host's own Chrome` }
-            : { action: "continue", choice };
-        }
-        if (shouldTryRelay) {
-          const argv = deps.rawArgv();
-          const valid = validatePeerBrowserArgv(argv);
-          if (!valid.ok) {
-            if (opts.on !== undefined) return { action: "error", message: valid.reason };
-            rememberHostIfNeeded();
-            return { action: "continue", choice, notice: `browser: ${valid.reason}; using this host's own Chrome` };
-          }
-          const execAttempt = await deps.tryPeerExec({
-            argv,
-            selector: opts.on,
-            conversationId: opts.conversationId,
-            sessionKey: opts.sessionKey,
-          });
-          if (execAttempt.mode === "executed") {
-            if (stickyKey) {
-              if (isClosingVerb && execAttempt.code === 0) sticky.clear(stickyKey);
-              else sticky.write(stickyKey, { mode: "relay", laptop: execAttempt.laptop, device: execAttempt.device, at: Date.now() });
-            }
-            return { action: "relayed", code: execAttempt.code, stdout: execAttempt.stdout, stderr: execAttempt.stderr, laptop: execAttempt.laptop };
-          }
-          if (execAttempt.mode === "queued_failed") return { action: "error", message: execAttempt.reason };
-          if (execAttempt.needsApproval) {
-            const hint = sharedHostPeerApprovalHint(execAttempt.needsApproval.label, deps.selfDeviceId?.());
-            if (opts.on !== undefined) return { action: "error", message: hint };
-            rememberHostIfNeeded();
-            const showNotice = hintTracker.claim(stickyKey ?? "default", execAttempt.needsApproval.device_id);
-            return showNotice
-              ? { action: "continue", choice, notice: `browser: ${hint}; using this host's own Chrome` }
-              : { action: "continue", choice };
-          }
-          if (opts.on !== undefined) return { action: "error", message: execAttempt.reason };
-          rememberHostIfNeeded();
-        } else if (opts.on !== undefined) {
-          return { action: "error", message: linkAttempt.mode === "none" ? linkAttempt.reason : selectErr?.message ?? "no linked laptop available" };
-        } else {
-          rememberHostIfNeeded();
-        }
-      }
-    }
-  }
-
-  if (selectErr) return { action: "error", message: selectErr.message };
-  return { action: "continue", choice };
-}
-
-/** Pre-action driver called from `packages/cli/src/browser/cli.ts`. */
-export async function runCloudBrowserPreAction(opts: {
-  verb: string;
-  on: string | undefined;
-  sessionKey: string | undefined;
-  selectHostBrowser: (note?: (l: string) => void, on?: string) => Promise<LinkVerdict | null>;
-  die: (msg: string) => never;
-}): Promise<LinkVerdict | null> {
-  const route = await resolveCloudBrowserRoute(
-    {
-      verb: opts.verb,
-      on: opts.on,
-      conversationId: process.env.CODECAST_CONVERSATION_ID || undefined,
-      sessionKey: opts.sessionKey,
-      noPeerRelay: process.env.CAST_BROWSER_NO_PEER_RELAY === "1",
-    },
-    {
-      hostHasNoHumanChrome,
-      isCloudHost: isCloudBrowserHost,
-      selectHostBrowser: opts.selectHostBrowser,
-      peerEnabled: peerBrowserEnabled,
-      tryPeerLink: tryPeerBrowserLink,
-      tryPeerExec: tryPeerBrowserExec,
-      rawArgv: rawBrowserArgv,
-    },
-  );
-  if (route.action === "error") return opts.die(route.message);
-  if (route.action === "relayed") {
-    await writeStreamAll(process.stderr, `${fmt.muted(`browser: using ${route.laptop}'s Chrome (via peer relay)`)}\n`);
-    if (route.stdout) await writeStreamAll(process.stdout, route.stdout);
-    if (route.stderr) await writeStreamAll(process.stderr, route.stderr);
-    process.exit(route.code);
-  }
-  if (route.notice) console.error(fmt.muted(route.notice));
-  return route.choice;
-}
+export {
+  fileApprovalHintTracker,
+  filePeerSessionStickyStore,
+  isPageOpeningVerb,
+  resolveCloudBrowserRoute,
+  runCloudBrowserPreAction,
+  type ApprovalHintTracker,
+  type CloudBrowserRouteDeps,
+  type CloudBrowserRouteOutcome,
+  type PeerSessionSticky,
+  type PeerSessionStickyStore,
+} from "./browserRoute.js";
