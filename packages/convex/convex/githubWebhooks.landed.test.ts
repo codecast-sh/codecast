@@ -316,7 +316,7 @@ describe("a task's landed commit", () => {
         await s.mergePr("main", `m${day}`, { head_ref: `codecast/part-${day}-ct-57458`, github_pr_id: 20 + day, number: 20 + day }, true, NOW + day * DAY);
       }
       const merged = NOW + DAY + 60_000;
-      expect(await s.landed()).toMatchObject({ sha: "m1", url: `https://github.com/${REPO}/commit/m1`, at: NOW + 3 * DAY + order.indexOf(1) * 60_000, own_at: merged, landed_at: merged });
+      expect(await s.landed()).toMatchObject({ sha: "m1", url: `https://github.com/${REPO}/commit/m1`, at: NOW + 3 * DAY + order.indexOf(1) * 60_000, own_at: merged, landed_at: NOW + DAY });
       // A landing heard as it happens replaces it, and has one time.
       await s.push("main", "m2", NOW + 4 * DAY, "Say it again\n\nTask: ct-57458");
       expect(await s.landed()).toEqual({ sha: "m2", at: NOW + 4 * DAY, url: `https://github.com/${REPO}/commit/m2`, repository: REPO, branch: "main", own_at: NOW + 4 * DAY });
