@@ -27,7 +27,7 @@ import { useDecisionDraft } from '@codecast/web/hooks/useDecisionDraft';
 import { useSyncDecisionDetail, useDecisionDetail } from '@codecast/web/hooks/useSyncDecisionDetail';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { heldForWords, isOwnWordsTalk, leadingBox, reviseAnswer, takesReviseNote, type AnswerDraft } from '@codecast/web/lib/decisionAnswer';
-import { putSessionInInbox } from '@codecast/web/lib/putSessionInInbox';
+import { useOpenSessionAfterTalk } from '@/hooks/useOpenSessionAfterTalk';
 import { decisionAnswerLabel } from '@codecast/shared/contracts';
 import { CHECKING_LABEL, CHECKING_NEXT, CHECKING_YOURS, isCheckingDecision, takesAnswerFrom, UNPASSED_LABEL, unpassedNote } from '@codecast/shared/contracts/decisionChecking';
 import { appAlert } from '@/lib/popups';
@@ -99,10 +99,9 @@ export function DecisionCard({ decisionRef, docked = false }: { decisionRef: str
   const item = row && forMe ? decisionQueueItems({ [row._id]: row }, session ? { [row.conversation_id]: session } : {}, () => true)[0] : undefined;
   const decisionId = row?._id ?? decisionRef;
   const [draft, patchDraft] = useDecisionDraft<AnswerDraft>(decisionId);
+  const openAfterTalk = useOpenSessionAfterTalk('push');
   const answer = useDecisionAnswer(row, decisionId, (input) => {
-    if (!row || !isOwnWordsTalk(row, input)) return;
-    putSessionInInbox(row.conversation_id);
-    if (!docked) router.push(`/session/${row.conversation_id}` as never);
+    if (row && isOwnWordsTalk(row, input)) openAfterTalk(row.conversation_id);
   });
   const look = appAnswerLook(Theme);
   const fade = docked ? Theme.bgAlt : Theme.card;
