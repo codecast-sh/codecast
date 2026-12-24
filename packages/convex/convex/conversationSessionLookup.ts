@@ -292,9 +292,20 @@ export const writingSessionOfRef = async (
   if (!chosen || !hasMatchingUser(chosen, authUserId)) return { conversation: chosen };
   const twins = (await otherShortIdMatches(ctx, ref, chosen)).filter((c) => hasMatchingUser(c, authUserId));
   if (!twins.length) return { conversation: chosen };
-  const named = await Promise.all([chosen, ...twins].map(async (c) => {
-    const distinct = await distinctShortRef(ctx, c);
-    return `${distinct === ref.trim() ? String(c._id) : distinct}${c.title ? ` (${c.title})` : ""}`;
-  }));
+  const named = await nameTwins(ctx, ref, [chosen, ...twins]);
   return { conversation: null, error: `${ref.trim()} names ${named.length} of your sessions: ${named.join(", ")}. Pass the one you mean by its longer ref, or leave --session off inside that session.` };
 };
+
+// Sessions that share the short id `ref`, each by a ref that reaches it and a label (its title), for a refusal to
+// list. A caller that lists sessions it may not read passes a `label` that keeps their titles back.
+export const nameTwins = (
+  ctx: LookupCtx,
+  ref: string,
+  twins: LookupRecord[],
+  label: (conversation: LookupRecord) => string | undefined | Promise<string | undefined> = (c) => c.title
+): Promise<string[]> =>
+  Promise.all(twins.map(async (c) => {
+    const distinct = await distinctShortRef(ctx, c);
+    const said = await label(c);
+    return `${distinct === ref.trim() ? String(c._id) : distinct}${said ? ` (${said})` : ""}`;
+  }));
