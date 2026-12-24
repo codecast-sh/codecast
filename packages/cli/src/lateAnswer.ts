@@ -13,14 +13,19 @@
 // that waits now opened, pressed as before otherwise.
 
 import * as fs from "fs";
+import * as path from "path";
 import { ANSWER_TOO_LATE_SUBTYPE, formatLateAnswerNotice } from "@codecast/shared/contracts/lateAnswer";
+import { defaultConfigDir } from "./config/configDir.js";
+import { isAskUserQuestionMenu, type InteractivePrompt } from "./interactivePrompt.js";
 import type { PollMessage } from "./pollMessage.js";
 import { answerSentAt } from "./pendingPromptHold.js";
+import { isSafeStatusSessionId } from "./statusSpool.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
 
 /**
- * The server stamps when an answer was sent and this machine stamps when a call
- * opened: two clocks. An answer sent less than this before the call opened is too
+ * An answer's send time comes from the phone or browser it was written on, or from the
+ * server when it got there (answerSentAt), and this machine stamps when a call opened:
+ * two clocks. An answer sent less than this before the call opened is too
  * close to tell from one sent just after it, and is pressed as before. Machine clocks
  * on NTP agree within a second or two, a few minutes off is a broken clock. A late
  * answer from a phone that lost its connection is minutes or hours behind, so half a
@@ -97,16 +102,26 @@ export function lateSdkAnswer(poll: PollMessage, pending: readonly SdkPending[],
 // ---- the tmux path: the transcript shows which call has no result ----
 
 type Call = { id: string; name: string; at: number | null; message: string | null };
+type Scan = {
+  seen: Set<string>;
+  unresolved: Call[];
+  /** The newest assistant message. The agent says nothing more while a call waits, so an open call of an older one was left behind. */
+  newest: string | null;
+};
+/** The menu the pane shows, as the scrape reads it. */
+type Screen = Pick<InteractivePrompt, "question" | "options" | "isConfirmation" | "unnumbered" | "askUserQuestion"> | null;
 
 /** The tool calls of a Claude transcript's tail, and which of them still have no result. */
-export function scanTranscript(text: string): { seen: Set<string>; unresolved: Call[] } {
+export function scanTranscript(text: string): Scan {
   const calls: Call[] = [];
   const resolved = new Set<string>();
+  let newest: string | null = null;
   for (const line of text.split("\n")) {
-    if (!line.includes("tool_use")) continue;
+    if (!line.includes("tool_use") && !line.includes('"assistant"')) continue;
     let row: any;
     try { row = JSON.parse(line); } catch { continue; }
     if (row?.isSidechain) continue;
+    if (row?.type === "assistant") newest = row.message?.id ?? null;
     const content = row?.message?.content;
     if (!Array.isArray(content)) continue;
     const at = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : NaN;
@@ -115,7 +130,7 @@ export function scanTranscript(text: string): { seen: Set<string>; unresolved: C
       else if (row.type === "user" && block?.type === "tool_result" && typeof block.tool_use_id === "string") resolved.add(block.tool_use_id);
     }
   }
-  return { seen: new Set([...calls.map((c) => c.id), ...resolved]), unresolved: calls.filter((c) => !resolved.has(c.id)) };
+  return { seen: new Set([...calls.map((c) => c.id), ...resolved]), unresolved: calls.filter((c) => !resolved.has(c.id)), newest };
 }
 
 /**
@@ -124,20 +139,51 @@ export function scanTranscript(text: string): { seen: Set<string>; unresolved: C
  * message. A question can run beside calls that take their time (a subagent, a fetch), so when
  * the screen shows the agent's question menu (`onQuestion`) the first open question is meant.
  */
-export function waitingCall(unresolved: readonly Call[], onQuestion = false): Call | null {
-  const newest = unresolved[unresolved.length - 1];
-  if (!newest) return null;
-  const batch = newest.message === null ? [newest] : unresolved.filter((c) => c.message === newest.message);
+export function waitingCall(scan: Pick<Scan, "unresolved" | "newest">, onQuestion = false): Call | null {
+  const last = scan.unresolved[scan.unresolved.length - 1];
+  if (!last || (last.message !== null && scan.newest !== null && last.message !== scan.newest)) return null;
+  const batch = last.message === null ? [last] : scan.unresolved.filter((c) => c.message === last.message);
   return (onQuestion && batch.find((c) => c.name === "AskUserQuestion")) || batch[0];
 }
 
-export function judgeTmux(poll: PollMessage, scan: { seen: Set<string>; unresolved: Call[] }, sentAt: number | undefined, onQuestion = false): LateAnswerError | null {
-  const waiting = waitingCall(scan.unresolved, onQuestion);
+const onQuestion = (screen: Screen): boolean => !!screen && isAskUserQuestionMenu(screen);
+
+/**
+ * Whether the pane shows a menu that cannot be `call`'s. The transcript trails the screen: a question
+ * answered at the terminal can still look open in it while the next call's permission is already drawn.
+ * A question has a menu only it draws. A plan is told by what it is not (a question, a terminal dialog, a
+ * permission's "Do you want to ..."), so a plan menu with new wording stays answerable.
+ */
+export function screenIsAnothers(call: Pick<Call, "name">, screen: Screen): boolean {
+  if (!screen) return false;
+  if (call.name === "AskUserQuestion") return !onQuestion(screen);
+  if (call.name !== "ExitPlanMode") return false;
+  return onQuestion(screen) || !!screen.isConfirmation || !!screen.unnumbered || /\bdo you want to\b/i.test(screen.question);
+}
+
+/** `askedAt`: when the hook last saw the agent ask a question (askSidecarAt), for a question the transcript does not hold yet. */
+export function judgeTmux(poll: PollMessage, scan: Scan, sentAt: number | undefined, screen: Screen = null, askedAt: number | null = null): LateAnswerError | null {
+  const waiting = waitingCall(scan, onQuestion(screen));
   const id = poll.tool_use_id;
-  if (!id) return tooOld(sentAt, waiting?.at) ? new LateAnswerError("sent-before-open", poll) : null;
+  if (!id) return tooOld(sentAt, openedAt(waiting, screen, askedAt)) ? new LateAnswerError("sent-before-open", poll) : null;
   if (!scan.seen.has(id)) return new LateAnswerError("not-in-transcript", poll);
   if (!waiting || !scan.unresolved.some((c) => c.id === id)) return new LateAnswerError("no-longer-waiting", poll);
-  return waiting.id === id ? null : new LateAnswerError("another-waits", poll);
+  return waiting.id === id && !screenIsAnothers(waiting, screen) ? null : new LateAnswerError("another-waits", poll);
+}
+
+/** When the call behind the open menu opened, null while nothing says. */
+function openedAt(waiting: Call | null, screen: Screen, askedAt: number | null): number | null {
+  return (onQuestion(screen) && waiting?.name !== "AskUserQuestion" ? askedAt : null) ?? waiting?.at ?? null;
+}
+
+/**
+ * Claude Code writes a question into the transcript only once it is answered, so while one is open the
+ * file does not show it. The status hook drops each question into ask-input/<session>.json as it is
+ * asked, and that file's time is when the question opened.
+ */
+function askSidecarAt(sessionId: string): number | null {
+  if (!isSafeStatusSessionId(sessionId)) return null;
+  try { return fs.statSync(path.join(defaultConfigDir(), "ask-input", `${sessionId}.json`)).mtimeMs; } catch { return null; }
 }
 
 function readTail(file: string): string | null {
@@ -167,16 +213,17 @@ export type TmuxAnswerDeps = {
 
 /**
  * Called right before the first key of a poll answer goes into a Claude pane (words with no menu open press
- * none, and go in as a message as before). `onQuestion`: the pane shows the agent's question menu. Throws
+ * none, and go in as a message as before). `screen`: the menu the pane shows. Throws
  * LateAnswerError when the answer is not for what waits. A call the card is already
  * showing can still be missing from the file for a moment (the transcript is written
  * behind the screen), so a missing id is looked for again for TRANSCRIPT_LAG_MS before it
- * counts. When the pane names no session or the file cannot be read there is nothing to
+ * counts. An answer without an id waits the same way when a menu is open, nothing says yet
+ * when it opened, and the answer is old enough to be late at all. When the pane names no session or the file cannot be read there is nothing to
  * judge by, and the answer goes as it did before this check (the log says so): a screen
  * we cannot compare with must not make every card in that session unanswerable.
  * Only Claude panes are judged: other agents write transcripts in other shapes.
  */
-export async function refuseLateTmuxAnswer(target: string, poll: PollMessage, agentType: string | undefined, messageId: string | undefined, onQuestion: boolean, deps: TmuxAnswerDeps): Promise<void> {
+export async function refuseLateTmuxAnswer(target: string, poll: PollMessage, agentType: string | undefined, messageId: string | undefined, screen: Screen, deps: TmuxAnswerDeps): Promise<void> {
   if (agentType !== undefined && agentType !== "claude") return;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const sessionId = (await deps.tmuxExec(["display-message", "-p", "-t", target, "#{@codecast_session_id}"]).catch(() => ({ stdout: "" }))).stdout.trim();
@@ -187,12 +234,16 @@ export async function refuseLateTmuxAnswer(target: string, poll: PollMessage, ag
     return;
   }
   let scan = scanTranscript(text);
-  for (let waited = 0; poll.tool_use_id && !scan.seen.has(poll.tool_use_id) && waited < TRANSCRIPT_LAG_MS; waited += TRANSCRIPT_RETRY_MS) {
+  const sentAt = answerSentAt(messageId);
+  const askedAt = askSidecarAt(sessionId);
+  const oldEnough = !!screen && sentAt !== undefined && sentAt < Date.now() - ANSWER_CLOCK_SKEW_MS;
+  const unseen = () => (poll.tool_use_id ? !scan.seen.has(poll.tool_use_id) : oldEnough && !openedAt(waitingCall(scan, onQuestion(screen)), screen, askedAt));
+  for (let waited = 0; unseen() && waited < TRANSCRIPT_LAG_MS; waited += TRANSCRIPT_RETRY_MS) {
     await sleep(TRANSCRIPT_RETRY_MS);
     text = readTail(file!.path) ?? text;
     scan = scanTranscript(text);
   }
-  const late = judgeTmux(poll, scan, answerSentAt(messageId), onQuestion);
+  const late = judgeTmux(poll, scan, sentAt, screen, askedAt);
   if (late) {
     deps.log(`[late-answer] refused a poll answer for ${target}: ${SENTENCE[late.reason]}`);
     throw late;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { typedMenuReply, typedPollAnswer } from "./typedPollAnswer";
+import { newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer";
 
 // The /model menu as the daemon scraped it (Claude Code, 2026-09-27). Its
 // highlight opens on the current model (row 2), not on row 1.
@@ -72,6 +72,24 @@ describe("typedMenuReply", () => {
     expect(reply(interstitial, "please continue")).toBeNull();
     expect(reply({ ...question, isConfirmation: true }, "please continue")).toBeNull();
     expect(reply({ ...question, unnumbered: true }, "please continue")).toBeNull();
+  });
+});
+
+describe("the question a sync pass found open", () => {
+  const ask = (id: string) => ({ toolCalls: [{ id, name: "AskUserQuestion", input: {} }] });
+  const done = (toolUseId: string) => ({ toolResults: [{ toolUseId }] });
+
+  test("is the last one with no result in the pass", () => {
+    expect(newlyAsked([ask("q1"), done("q1"), ask("q2")], undefined)?.id).toBe("q2");
+    expect(newlyAsked([ask("q1"), ask("q2")], undefined)?.id).toBe("q2");
+    expect(newlyAsked([ask("q1"), done("q1")], undefined)).toBeNull();
+    expect(newlyAsked([{}], undefined)).toBeNull();
+  });
+
+  test("takes the place of an earlier question, never of itself or of a menu read off the screen", () => {
+    expect(newlyAsked([ask("q2")], { toolUseId: "q1" })?.id).toBe("q2");
+    expect(newlyAsked([ask("q2")], { toolUseId: "q2" })).toBeNull();
+    expect(newlyAsked([ask("q2")], {})).toBeNull();
   });
 });
 
