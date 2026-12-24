@@ -29,7 +29,7 @@ function runSwiftUnit(name: string, sources: string[], args: string[] = []) {
 }
 
 describe.skipIf(!hasSwift)('file viewer Swift units', () => {
-  test('machine: every order of the events keeps the five properties, a refused present is retried', () => {
+  test('machine: every order of the events keeps the properties, a refused present is retried, the JS restart and the sign-out end an open', () => {
     runSwiftUnit('machine', ['FileViewerMachine.swift'], ['8']);
   }, 120_000);
   test('sniff: what is refused before Quick Look, the allowlist for doc, xls, ppt and rtf', () => {

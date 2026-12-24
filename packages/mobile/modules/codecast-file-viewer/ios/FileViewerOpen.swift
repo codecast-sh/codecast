@@ -128,6 +128,18 @@ final class FileViewerOpen {
         open.send(event)
     }
 
+    /// The JS side started again: an open of the old one is cut off. Sent once from the module's creation.
+    static func abandon() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        current?.send(.abandoned)
+    }
+
+    /// The session ended: whatever is open, waiting or downloading goes, with the lock on or off.
+    static func signedOut() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        current?.send(.signedOut)
+    }
+
     private static func failed(_ reason: String) -> [String: Any] { ["status": "failed", "reason": reason] }
 
     // MARK: the loop

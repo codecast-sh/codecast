@@ -12,6 +12,13 @@
 // put away since, and nothing of this open may be on screen: the open ends as
 // cancelled, or the viewer that is up is taken down. Closing is a state of its own:
 // it asks again at every event until the viewer is really gone.
+//
+// Two more things end an open from outside. The JS side restarting (an update applied, a
+// server switched) does not move the background count, so it has its own event: abandoned.
+// An open of the old JS that is still downloading or waiting ends, and with the lock on a
+// viewer that is up comes down, because the app starts again locked. And the session
+// ending (signedOut) takes down whatever is open, lock or no lock: nothing of one account's
+// may stay over the next screen.
 
 import Foundation
 
@@ -39,6 +46,10 @@ enum ViewerEvent: Equatable {
     /// The viewer is gone, however it went.
     case dismissed
     case cancel
+    /// The JS side started again while this open was under way (it answers to nobody now).
+    case abandoned
+    /// The session ended (sign-out, session ended by the server, server removed or switched).
+    case signedOut
 }
 
 enum ViewerEffect: Equatable {
@@ -89,6 +100,9 @@ struct FileViewerMachine {
 
     mutating func handle(_ event: ViewerEvent, _ env: ViewerEnv) -> [ViewerEffect] {
         let gone = moved(env)
+        if event == .abandoned || event == .signedOut {
+            return leave(everything: event == .signedOut)
+        }
         switch phase {
         case .done:
             return []
@@ -142,6 +156,23 @@ struct FileViewerMachine {
         case .closing:
             if event == .dismissed { return end(.finishClosed) }
             // Whatever happens next, ask again: a dismiss that UIKit dropped never reports.
+            return [.dismiss]
+        }
+    }
+
+    /// The open is cut off from outside. What has not been shown ends. A viewer that is up (or on its
+    /// way up) comes down when the lock is on or when `everything` is asked (the session ended).
+    private mutating func leave(everything: Bool) -> [ViewerEffect] {
+        switch phase {
+        case .done:
+            return []
+        case .downloading:
+            return [.cancelDownload] + end(Self.cancelled)
+        case .waitingActive, .waitingTransition:
+            return end(Self.cancelled)
+        case .presenting, .shown:
+            return privacy || everything ? close() : []
+        case .closing:
             return [.dismiss]
         }
     }

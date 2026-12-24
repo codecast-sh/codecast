@@ -55,6 +55,12 @@ export type FileViewerNative = {
   cancel(id: string): void;
   /** Deletes what an earlier run left behind; how many folders went. */
   sweep(): number;
+  /**
+   * The session is over (sign-out, another account, a switch of server): ends an open that is downloading
+   * or waiting and takes an open viewer down with whatever is over it, whether the app lock is on or not.
+   * Missing on a binary built before it existed: call it only after checking `typeof` is 'function'.
+   */
+  signedOut?(): void;
 };
 
 export const fileViewerNative: FileViewerNative | null = requireOptionalNativeModule<FileViewerNative>('CodecastFileViewer');

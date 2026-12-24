@@ -7,6 +7,9 @@
 //   I4 a viewer that is up while the count moved is being closed
 //   I5 whatever UIKit does (even always busy, always refusing) the open is answered in the end
 //   I6 an open that is still waiting to show anything is not left waiting once the count moved
+//   I7 after the JS side restarted (abandoned): nothing downloading or waiting is left, and with the lock
+//      on nothing is presented or left up. After the session ended (signedOut): the same, lock or not,
+//      and nothing is ever presented again
 // Plus scripted cases for what the properties do not state (a refused present is retried).
 // Run by swift.test.ts. Exits nonzero and prints FAIL lines on a violation.
 import Foundation
@@ -25,6 +28,8 @@ struct World: Hashable {
     var waitOut = false
     var dismissReq = false
     var finishes = 0
+    var abandoned = false
+    var signedOut = false
     var answer = ""
     var bad: String? = nil
     var env: ViewerEnv { ViewerEnv(counter: counter, active: active) }
@@ -42,6 +47,7 @@ func apply(_ fx: [ViewerEffect], _ w: inout World, _ q: inout [ViewerEvent]) {
         case .present:
             if w.m.privacy && (w.counter != w.m.epoch || !w.active) { w.bad = "I1 present while moved or inactive with the lock on" }
             if w.viewer != .none { w.bad = "present with a viewer already up" }
+            if w.signedOut || (w.abandoned && w.m.privacy) { w.bad = "I7 present after the session ended or the JS restarted (lock on)" }
             w.presentOut = true
         case .waitTransition: w.waitOut = true
         case .dismiss:
@@ -93,6 +99,8 @@ let acts: [Act] = [
     Act(name: "bytesDamaged", enabled: { !$0.presentOut && $0.downloadRunning }, run: { $0.downloadRunning = false; send(.downloadArrived(problem: "damaged"), &$0) }),
     Act(name: "bytesFail", enabled: { !$0.presentOut && $0.downloadRunning }, run: { $0.downloadRunning = false; send(.downloadFailed("offline"), &$0) }),
     Act(name: "cancel", enabled: { !$0.presentOut }, run: { send(.cancel, &$0) }),
+    Act(name: "abandoned", enabled: { !$0.presentOut }, run: { $0.abandoned = true; send(.abandoned, &$0) }),
+    Act(name: "signedOut", enabled: { !$0.presentOut }, run: { $0.signedOut = true; send(.signedOut, &$0) }),
 ]
 
 // The settle tail: what a fair world does when nothing else happens.
@@ -124,6 +132,17 @@ func check(_ w: World) -> String? {
     let moved = w.m.privacy && w.counter != w.m.epoch
     if moved && w.viewer != .none && w.m.phase != .closing && w.m.phase != .done { return "I4 viewer up while moved and not closing (\(w.m.phase))" }
     if moved && (w.m.phase == .downloading || w.m.phase == .waitingActive || { if case .waitingTransition = w.m.phase { return true }; return false }()) { return "I6 still waiting for something to show while moved (\(w.m.phase))" }
+    if w.abandoned || w.signedOut {
+        let waiting = w.m.phase == .downloading || w.m.phase == .waitingActive
+        if waiting { return "I7 still downloading or waiting after the JS restarted or the session ended (\(w.m.phase))" }
+        if w.signedOut || w.m.privacy {
+            switch w.m.phase {
+            case .presenting, .shown: return "I7 viewer presented or up after the session ended or the JS restarted (lock on) (\(w.m.phase))"
+            case .waitingTransition: return "I7 waiting to present after the session ended or the JS restarted (lock on)"
+            default: break
+            }
+        }
+    }
     if w.m.phase == .done && w.finishes != 1 { return "I2 done without exactly one answer (\(w.finishes))" }
     if w.finishes > 0 && w.m.phase != .done { return "I2 answered but not done" }
     for answer in ["presentBusy", "presentRefused"] {
@@ -154,6 +173,65 @@ func scenario() -> String? {
         guard n.handle(.transitionEnded, env) == [.present] else { return "retry \(round) missing" }
     }
     guard n.handle(.presentRefused, env) == [FileViewerMachine.error] else { return "no error after the last wait" }
+    return leaving()
+}
+
+// The JS side restarted (abandoned) and the session ended (signedOut), phase by phase.
+func leaving() -> String? {
+    let env = ViewerEnv(counter: 0, active: true)
+    let idle = ViewerEnv(counter: 0, active: false)
+    // downloading: both stop the download and end as cancelled
+    for ev in [ViewerEvent.abandoned, .signedOut] {
+        for privacy in [true, false] {
+            var m = FileViewerMachine(privacy: privacy, epoch: 0)
+            _ = m.begin(env)
+            guard m.handle(ev, env) == [.cancelDownload, FileViewerMachine.cancelled] else { return "\(ev): a download is not stopped (privacy \(privacy))" }
+            guard m.handle(.downloadArrived(problem: nil), env) == [] else { return "\(ev): a late arrival is not ignored" }
+        }
+    }
+    // waiting for the app to be active (lock on): ends
+    for ev in [ViewerEvent.abandoned, .signedOut] {
+        var m = FileViewerMachine(privacy: true, epoch: 0)
+        _ = m.begin(env); _ = m.handle(.downloadArrived(problem: nil), idle)
+        guard m.phase == .waitingActive else { return "setup: not waiting for active" }
+        guard m.handle(ev, idle) == [FileViewerMachine.cancelled] else { return "\(ev): an open waiting for the app is not ended" }
+        guard m.handle(.active, env) == [] else { return "\(ev): it presents after the end" }
+    }
+    // waiting for a transition: ends
+    for ev in [ViewerEvent.abandoned, .signedOut] {
+        var m = FileViewerMachine(privacy: false, epoch: 0)
+        _ = m.begin(env); _ = m.handle(.downloadArrived(problem: nil), env); _ = m.handle(.presentBusy, env)
+        guard m.handle(ev, env) == [FileViewerMachine.cancelled] else { return "\(ev): an open waiting for a transition is not ended" }
+        guard m.handle(.transitionEnded, env) == [] else { return "\(ev): it presents after the end" }
+    }
+    // a viewer that is up: the lock decides for abandoned, nothing decides for signedOut
+    for privacy in [true, false] {
+        for ev in [ViewerEvent.abandoned, .signedOut] {
+            var m = FileViewerMachine(privacy: privacy, epoch: 0)
+            _ = m.begin(env); _ = m.handle(.downloadArrived(problem: nil), env); _ = m.handle(.presentCompleted(onScreen: true), env)
+            guard m.phase == .shown else { return "setup: not shown" }
+            let fx = m.handle(ev, env)
+            let comesDown = privacy || ev == .signedOut
+            guard fx == (comesDown ? [.dismiss] : []) else { return "\(ev): viewer up with lock \(privacy) gives \(fx)" }
+            guard m.phase == (comesDown ? .closing : .shown) else { return "\(ev): wrong phase \(m.phase)" }
+            if comesDown { guard m.handle(.dismissed, env) == [.finishClosed] else { return "\(ev): no answer once the viewer is gone" } }
+        }
+    }
+    // being presented: the same
+    for privacy in [true, false] {
+        var m = FileViewerMachine(privacy: privacy, epoch: 0)
+        _ = m.begin(env); _ = m.handle(.downloadArrived(problem: nil), env)
+        guard m.phase == .presenting(waits: 0) else { return "setup: not presenting" }
+        let signed = m.handle(.signedOut, env)
+        guard signed == [.dismiss], m.phase == .closing else { return "signedOut while presenting does not close (privacy \(privacy))" }
+    }
+    // an open that is closing is asked again, and one that is done stays done
+    var c = FileViewerMachine(privacy: true, epoch: 0)
+    _ = c.begin(env); _ = c.handle(.downloadArrived(problem: nil), env); _ = c.handle(.presentCompleted(onScreen: true), env)
+    _ = c.handle(.signedOut, env)
+    guard c.handle(.abandoned, env) == [.dismiss] else { return "a closing viewer is not asked again" }
+    _ = c.handle(.dismissed, env)
+    guard c.handle(.signedOut, env) == [] , c.handle(.abandoned, env) == [] else { return "events after the answer do something" }
     return nil
 }
 if let bad = scenario() { print("FAIL scenario: \(bad)"); exit(1) }

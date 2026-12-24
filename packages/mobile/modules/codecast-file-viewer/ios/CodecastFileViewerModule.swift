@@ -18,8 +18,14 @@ public class CodecastFileViewerModule: Module {
     public func definition() -> ModuleDefinition {
         Name("CodecastFileViewer")
 
-        // The presence is always on from the moment the module exists.
-        OnCreate { FileViewerPresence.shared.install() }
+        // The presence is always on from the moment the module exists. The module is created again when
+        // the JS side restarts (an update applied, a server switched), and then the app starts over locked
+        // without a trip to the background: what an open of the old JS left (a download, a wait, a viewer)
+        // is cut off. Queued on the main queue, so it runs before any open of the new JS.
+        OnCreate {
+            FileViewerPresence.shared.install()
+            DispatchQueue.main.async { FileViewerOpen.abandon() }
+        }
 
         /// Whether this binary can show a file in Quick Look.
         Function("support") { () -> Bool in true }
@@ -63,6 +69,12 @@ public class CodecastFileViewerModule: Module {
         /// Queued behind `open` on the main queue, so a cancel never overtakes its own open.
         Function("cancel") { (id: String) in
             DispatchQueue.main.async { FileViewerOpen.cancel(id: id) }
+        }
+
+        /// The session ended: an open document comes down, one that is downloading or waiting ends, and the
+        /// sheets over the viewer (share, print, Save to Files) go with it. Lock or no lock.
+        Function("signedOut") {
+            DispatchQueue.main.async { FileViewerOpen.signedOut() }
         }
 
         /// Deletes what an earlier run left behind; how many folders went.
