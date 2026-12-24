@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-  PLAN_CHOICE, holdsAnswers, isPlanNote, planAnswerPayload, planCanRequestChanges, planNotesKey, planOfInput,
-  planOutcome, planPlace, planTitle, planWaiting,
+  PLAN_CHOICE, holdsAnswers, isPlanNote, planAnswerOf, planAnswerPayload, planAnswerRow, planCanRequestChanges, planHasText,
+  planNotesFate, planNotesKey, planOfInput, planOutcome, planSendState, planTitle, planWaiting,
 } from "../planReview";
 import { formatPlanFeedback } from "../quoteFormat";
 
@@ -96,5 +96,64 @@ describe("planOutcome", () => {
     expect(planOutcome({ content: "User has approved your plan.\nmore" })).toBe("User has approved your plan.");
     expect(planOutcome({ content: "", is_error: true })).toBe("rejected");
     expect(PLAN_CHOICE.changes).toBe("Requested changes");
+  });
+});
+
+describe("a plan with nothing to read", () => {
+  test("is an empty, blank or cut-off input, and takes no start", () => {
+    expect(planHasText(planOfInput("{"))).toBe(false);
+    expect(planHasText(planOfInput("{}"))).toBe(false);
+    expect(planHasText(planOfInput('{"plan":" \n "}'))).toBe(false);
+    expect(planHasText(planOfInput('{"plan":"# Do it"}'))).toBe(true);
+  });
+});
+
+describe("planAnswerOf", () => {
+  test("names the answer a card's own payload makes, and nothing else", () => {
+    for (const a of ["clear", "keep", "changes"] as const) expect(planAnswerOf(planAnswerPayload(a, "n"))).toBe(a);
+    expect(planAnswerOf(undefined)).toBeNull();
+    expect(planAnswerOf("Start (clear context)")).toBeNull();
+    expect(planAnswerOf('{"__cc_poll":true,"keys":["2"],"display":"Start (clear context)"}')).toBeNull();
+    expect(planAnswerOf('{"__cc_poll":true,"keys":["1"],"display":"Other"}')).toBeNull();
+    expect(planAnswerOf("{not json __cc_poll")).toBeNull();
+  });
+});
+
+describe("planAnswerRow", () => {
+  const plan = { _id: "m1", role: "assistant", timestamp: 100_000, tool_calls: [{ id: "call" }] };
+  const sent = (answer: "clear" | "keep" | "changes", timestamp: number, over = {}) => ({ _id: `c${timestamp}`, role: "user", content: planAnswerPayload(answer), timestamp, ...over });
+  test("is the newest queued answer written after the plan", () => {
+    const rows = [sent("changes", 150_000), sent("keep", 200_000)];
+    expect(planAnswerRow([plan], rows, "call")).toBe(rows[1]);
+  });
+  test("ignores one written before the plan (an earlier round), other messages, and a plan these rows do not hold", () => {
+    expect(planAnswerRow([plan], [sent("changes", 90_000)], "call")).toBeUndefined();
+    expect(planAnswerRow([plan], [{ _id: "x", role: "user", content: "hello", timestamp: 200_000 }], "call")).toBeUndefined();
+    expect(planAnswerRow([plan], [sent("keep", 200_000)], "other")).toBeUndefined();
+    expect(planAnswerRow(undefined, [sent("keep", 200_000)], "call")).toBeUndefined();
+    expect(planAnswerRow([plan], undefined, "call")).toBeUndefined();
+  });
+});
+
+describe("planSendState and planNotesFate", () => {
+  test("a queued answer is on its way, refused, or delivered; memory alone says delivered", () => {
+    expect(planSendState(undefined, false)).toBe("none");
+    expect(planSendState({}, false)).toBe("flight");
+    expect(planSendState({ _isFailed: true }, true)).toBe("failed");
+    expect(planSendState({ _isSettled: true }, false)).toBe("delivered");
+    expect(planSendState(undefined, true)).toBe("delivered");
+  });
+
+  test("a note is dropped only by a Request changes that went out, and moves when its plan can take no more", () => {
+    const fate = (stale: boolean, sent: "clear" | "keep" | "changes" | null, state: "none" | "flight" | "failed" | "delivered") => planNotesFate({ exit: true, stale, sent, state });
+    expect(fate(false, null, "none")).toBe("keep");
+    expect(fate(true, null, "none")).toBe("move");
+    expect(fate(false, "changes", "flight")).toBe("keep");
+    expect(fate(true, "changes", "flight")).toBe("keep");
+    expect(fate(false, "changes", "failed")).toBe("keep");
+    expect(fate(true, "changes", "failed")).toBe("move");
+    expect(fate(true, "changes", "delivered")).toBe("drop");
+    expect(fate(false, "clear", "delivered")).toBe("move");
+    expect(planNotesFate({ exit: false, stale: true, sent: null, state: "none" })).toBe("keep");
   });
 });

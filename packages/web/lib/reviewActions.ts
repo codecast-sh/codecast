@@ -105,12 +105,18 @@ export function takeReviewBatch(conversationId: string, messageId?: string, pict
   return takeBatch(conversationId, messageId, pictures, false).text;
 }
 
+/** takeReviewBatch for one message's comments, leaving them in the batch: the text a send
+ *  carries while the comments stay until the send is known to have arrived. */
+export function peekReviewBatch(conversationId: string, messageId: string): string {
+  return takeBatch(conversationId, messageId, undefined, false, true).text;
+}
+
 // The take a send makes when it carries the quote record (lib/quoteDraftWire):
 // the same text, plus the ids of the recorded quotes it took, for the send to
 // hand the server (store sendMessage's quoteIds) so it stamps them sent. Their
 // records stay; with the record off, `quoteIds` is empty and this is
 // takeReviewBatch.
-function takeBatch(conversationId: string, messageId: string | undefined, pictures: SendPictures | undefined, sending: boolean): { text: string; quoteIds: string[] } {
+function takeBatch(conversationId: string, messageId: string | undefined, pictures: SendPictures | undefined, sending: boolean, keep = false): { text: string; quoteIds: string[] } {
   const s = useInboxStore.getState();
   const answers = messageId ? "" : takeProposalAnswers(conversationId, { sentIn: conversationId });
   const taken = sortPendingComments(s
@@ -128,7 +134,7 @@ function takeBatch(conversationId: string, messageId: string | undefined, pictur
   }));
   const quotes = formatPendingComments(taken, numbers, pictures?.unmarked ? undefined : pinNumbers(s.getReviewComments(conversationId)));
   const text = [answers, quotes].filter(Boolean).join("\n\n");
-  if (!text) return { text: "", quoteIds: [] };
+  if (!text || keep) return { text, quoteIds: [] };
   const quoteIds = sending && quoteDraftsOn(s) ? taken.filter((c) => isRecordedQuote(conversationId, c)).map((c) => c.id) : [];
   const sent = new Set(quoteIds);
   if (messageId) {

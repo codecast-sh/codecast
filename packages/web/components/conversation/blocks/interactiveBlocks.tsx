@@ -7,7 +7,7 @@ import { hasDecodedSrc, markSrcDecoded } from "../../../hooks/useStorageImageUrl
 import { useCoarseNow } from "../../../hooks/useCoarseNow";
 import { ShortcutTooltip } from "../../KeyboardShortcutsHelp";
 import { LivePulseDot } from "../../SessionActivityLine";
-import { isEnterPlanTool, isExitPlanTool, planAnswerPayload, planCanRequestChanges, planNotesKey, planOfInput, planWaiting } from "../../../lib/planReview";
+import { isEnterPlanTool, isExitPlanTool, planAnswerPayload, planCanRequestChanges, planHasText, planNotesKey, planOfInput, planWaiting } from "../../../lib/planReview";
 import { takeReviewBatch } from "../../../lib/reviewActions";
 import { MessageReview } from "../../MessageReview";
 import { fmtDuration } from "../../triggerCadence";
@@ -212,6 +212,7 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
       {isWaitingForApproval && !sent && (
         <>
           <div className="flex items-center gap-1.5 mt-2 ml-0.5 flex-wrap">
+            {planHasText(plan) && (<>
             <button
               onClick={() => start(false)}
               className="text-meta px-2.5 py-1 rounded border border-sol-border/40 bg-sol-bg-alt text-sol-text hover:border-sol-green/40 hover:bg-sol-green/10 hover:text-sol-green transition-colors cursor-pointer"
@@ -224,6 +225,7 @@ export function PlanModeBlock({ tool, result, conversationId, messageId, onSendM
             >
               Start (keep context)
             </button>
+            </>)}
             <button
               onClick={requestChanges}
               disabled={!planCanRequestChanges(canReview, pendingCount)}

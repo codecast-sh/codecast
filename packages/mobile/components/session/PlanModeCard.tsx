@@ -3,15 +3,17 @@
 // to one line that opens to the text again. Entering plan mode stays a quiet row.
 // The rules (which key answers what, the payload, when the card is live) are the
 // web's (web/lib/planReview); the answer rides the outbox as the ask card's does.
+// Notes on the plan stay in the batch until the answer is known to have gone: a
+// refused one offers Try again, and a plan that moved on hands them to the tray.
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, View as RNView } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 import * as Haptics from 'expo-haptics';
-import { useInboxStore } from '@codecast/web/store/inboxStore';
-import { takeReviewBatch } from '@codecast/web/lib/reviewActions';
+import { retryPendingSend, useInboxStore } from '@codecast/web/store/inboxStore';
+import { peekReviewBatch } from '@codecast/web/lib/reviewActions';
 import {
-  PLAN_CHOICE, isEnterPlanTool, isExitPlanTool, planAnswerPayload, planCanRequestChanges,
-  planNotesKey, planOfInput, planOutcome, planPlace, planTitle, planWaiting, type PlanAnswer,
+  PLAN_CHOICE, isEnterPlanTool, isExitPlanTool, planAnswerOf, planAnswerPayload, planAnswerRow, planCanRequestChanges,
+  planHasText, planNotesFate, planNotesKey, planOfInput, planOutcome, planPlace, planSendState, planTitle, planWaiting, type PlanAnswer,
 } from '@codecast/web/lib/planReview';
 import { Text as RNText } from '@/components/Themed';
 import { themedStyles, useTheme } from '@/constants/Theme';
@@ -27,7 +29,9 @@ type ToolResult = { content: string; is_error?: boolean };
 
 // What was answered from each card, by session and tool-call id (a fork copies its
 // parent's ids): the card stays folded across re-renders and remounts before the
-// transcript echoes the answer.
+// transcript echoes the answer. The saved queue says the same after a relaunch
+// (planAnswerRow), so this is only the bridge between the queue dropping the
+// answer and the transcript showing it.
 const _planSent = new Map<string, PlanAnswer>();
 
 const READ_TEXT = { fontSize: 15, lineHeight: 23 };
@@ -43,25 +47,45 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
 }) {
   const Theme = useTheme();
   const sentKey = `${conversationId}:${tool.id}`;
-  const [sent, setSent] = useState<PlanAnswer | undefined>(() => _planSent.get(sentKey));
+  const [remembered, setRemembered] = useState<PlanAnswer | undefined>(() => _planSent.get(sentKey));
   const [open, setOpen] = useState(false);
   const exit = isExitPlanTool(tool.name);
   const plan = planOfInput(tool.input);
   const key = planNotesKey(messageId);
   // An older plan with no result was passed by (stopped, or answered in the terminal).
   const place = useInboxStore((s) => (exit && !result && conversationId ? planPlace(s.messages[conversationId], tool.id) : 'unknown'));
+  // The answer sent from this card that the queue still holds (saved with it, so it
+  // survives a relaunch): on its way, refused, or settled with the server.
+  const row = useInboxStore((s) => (exit && conversationId ? planAnswerRow(s.messages[conversationId], s.pendingMessages[conversationId], tool.id) : undefined));
+  const sent = remembered ?? (row ? planAnswerOf(row.content) ?? undefined : undefined);
+  const state = planSendState(row, !!remembered);
   const waiting = planWaiting({ exit, resulted: !!result, canAnswer: canAnswer && !!conversationId, sent: !!sent, current: place === 'current' });
   const quotable = waiting && !!plan && !!noteBatchId;
   const notes = useInboxStore((s) => (noteBatchId ? (s.reviewComments[noteBatchId] ?? []).filter((c) => c.messageId === key).length : 0));
   const stale = exit && (!!result || place === 'passed');
+  // Refused, and the person can still send it from here.
+  const canRetry = state === 'failed' && !result && place === 'current' && canAnswer && !!conversationId;
 
-  // A plan answered elsewhere, or passed by, takes nothing more: its notes would
-  // otherwise sit in the batch unseen.
+  // A note is the person's words and is never dropped unsent. A plan answered
+  // elsewhere, passed by, or started without them hands them to the message's
+  // ordinary comments (the tray carries them with the next message); a Request
+  // changes that went out has carried them. While its answer is on its way, or
+  // refused and still to be sent again, they stay where they are. A refused answer
+  // to a plan that moved on is dropped: its keys would answer what is asked now.
   useEffect(() => {
-    if (!stale || !noteBatchId || !notes) return;
+    if (!exit || !noteBatchId || !conversationId) return;
     const s = useInboxStore.getState();
-    (s.reviewComments[noteBatchId] ?? []).filter((c) => c.messageId === key).forEach((c) => s.removeReviewComment(noteBatchId, c.id));
-  }, [stale, noteBatchId, notes, key]);
+    if (notes) {
+      const fate = planNotesFate({ exit, stale, sent: sent ?? null, state });
+      if (fate === 'move') s.moveReviewComments(noteBatchId, key, messageId);
+      else if (fate === 'drop') (s.reviewComments[noteBatchId] ?? []).filter((c) => c.messageId === key).forEach((c) => s.removeReviewComment(noteBatchId, c.id));
+    }
+    if (stale && state === 'failed' && row) {
+      s.removeOptimisticMessage(conversationId, row._clientId ?? row._id);
+      _planSent.delete(sentKey);
+      setRemembered(undefined);
+    }
+  }, [exit, stale, state, sent, notes, noteBatchId, conversationId, key, messageId, row, sentKey]);
 
   // A long press on a block offers a note on it, under this plan's own key.
   const press = useMemo<MessageLongPress | null>(() => (quotable ? (_copies, unit) => {
@@ -82,7 +106,7 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
   }
 
   const title = planTitle(plan);
-  const body = plan ? (
+  const body = planHasText(plan) ? (
     <MessageLongPressContext.Provider value={press}>
       <CommentAnchorContext.Provider value={anchor}>
         <CollapsibleBody fadeColor={waiting ? Theme.bgAlt : Theme.bg} height={260} large toggleColor={Theme.violet}>
@@ -94,9 +118,11 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
 
   const answer = (a: PlanAnswer) => {
     if (!conversationId || _planSent.has(sentKey)) return;
-    const batch = a === 'changes' && noteBatchId ? takeReviewBatch(noteBatchId, key) : '';
+    // The notes ride the answer and stay in the batch until it is known to have gone: a
+    // refused send can be tried again, and a plan that moved on hands them to the tray.
+    const batch = a === 'changes' && noteBatchId ? peekReviewBatch(noteBatchId, key) : '';
     _planSent.set(sentKey, a);
-    setSent(a);
+    setRemembered(a);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const content = planAnswerPayload(a, batch);
     const store = useInboxStore.getState();
@@ -104,8 +130,18 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
     store.sendMessageWhenReady(conversationId, content, undefined, clientId);
   };
 
+  const tryAgain = () => {
+    if (!row || !conversationId) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    // The store's one retry rule: the same bytes under the same client id. A send
+    // that cannot be made leaves the row refused, and this button stays.
+    retryPendingSend(conversationId, row._clientId ?? row._id, row.content ?? '').catch(() => {});
+  };
+
   if (waiting) {
     const canChange = planCanRequestChanges(quotable, notes);
+    // A plan with no text to read is not approved, only sent back.
+    const readable = planHasText(plan);
     return (
       <RNView style={styles.card}>
         <RNView style={styles.head}>
@@ -114,12 +150,16 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
         </RNView>
         {body ?? <RNText style={styles.noText}>No plan text</RNText>}
         <RNView style={styles.actions}>
-          <Pressable onPress={() => answer('clear')} style={[styles.btn, styles.primary]} accessibilityRole="button">
-            <RNText style={[styles.btnText, styles.primaryText]}>Start, clear context</RNText>
-          </Pressable>
-          <Pressable onPress={() => answer('keep')} style={styles.btn} accessibilityRole="button">
-            <RNText style={styles.btnText}>Start, keep context</RNText>
-          </Pressable>
+          {readable ? (
+            <>
+              <Pressable onPress={() => answer('clear')} style={[styles.btn, styles.primary]} accessibilityRole="button">
+                <RNText style={[styles.btnText, styles.primaryText]}>Start, clear context</RNText>
+              </Pressable>
+              <Pressable onPress={() => answer('keep')} style={styles.btn} accessibilityRole="button">
+                <RNText style={styles.btnText}>Start, keep context</RNText>
+              </Pressable>
+            </>
+          ) : null}
           <Pressable
             onPress={() => answer('changes')}
             disabled={!canChange}
@@ -136,7 +176,7 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
     );
   }
 
-  const outcome = sent && !result ? PLAN_CHOICE[sent] : planOutcome(result);
+  const outcome = sent && !result ? (state === 'failed' ? `Not sent · ${PLAN_CHOICE[sent]}` : PLAN_CHOICE[sent]) : planOutcome(result);
   const line = (
     <>
       <FontAwesome name="map-o" size={11} color={Theme.violet} />
@@ -159,6 +199,11 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
         </Pressable>
       ) : <RNView style={styles.foldRow}>{line}</RNView>}
       {open ? <RNView style={styles.foldBody}>{body}</RNView> : null}
+      {canRetry ? (
+        <Pressable onPress={tryAgain} style={[styles.btn, styles.retry]} accessibilityRole="button" accessibilityLabel={`Try again, ${PLAN_CHOICE[sent!]}`}>
+          <RNText style={styles.btnText}>Try again</RNText>
+        </Pressable>
+      ) : null}
     </RNView>
   );
 }
@@ -190,6 +235,7 @@ const styles = themedStyles((Theme) => StyleSheet.create({
   },
   primary: { backgroundColor: Theme.violet, borderColor: Theme.violet },
   off: { opacity: 0.4 },
+  retry: { marginTop: 4, alignSelf: 'flex-start' },
   btnText: { fontSize: 15, fontWeight: '500', color: Theme.violet },
   primaryText: { color: '#fff' },
   fold: { marginVertical: 2 },

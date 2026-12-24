@@ -6820,6 +6820,8 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   commitReviewComment: (conversationId: string, id: string, body: string) => void;
   /** `sent`: the item rides a message that stamps its record, so the record stays. */
   removeReviewComment: (conversationId: string, id: string, sent?: boolean) => void;
+  /** Re-file the comments of one message key under another, in one write: each keeps its id, so an editor open on one carries on. */
+  moveReviewComments: (conversationId: string, from: string, to: string) => void;
   applyReviewVerdict: (conversationId: string, item: PendingComment) => void;
   clearReviewVerdict: (conversationId: string, id: string) => void;
   /** `sent`: ids riding a message that stamps their records, which stay. */
@@ -10839,6 +10841,13 @@ const inboxStoreConfig = (set: any, get: any) => ({
       this.reviewActiveBlock = 0;
       this.reviewEditingId = null;
     }
+  }),
+  moveReviewComments: sync(function (this: Draft, conversationId: string, from: string, to: string) {
+    const moved = (this.reviewComments[conversationId] ?? []).filter((c) => c.messageId === from);
+    if (!moved.length || from === to) return;
+    const ids = moved.map((c) => c.id);
+    moved.forEach((c) => { c.messageId = to; });
+    afterCommit(() => mirrorQuoteBatch(get(), conversationId, ids));
   }),
   clearReviewComments: sync(function (this: Draft, conversationId: string, sent?: string[]) {
     const list = this.reviewComments[conversationId];

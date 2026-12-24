@@ -4,15 +4,21 @@
 // notes, once, and they leave the batch while an ordinary message's comment stays;
 // an older plan, an answered one, one the viewer cannot answer, and one the
 // transcript answered offer no buttons; answered, it folds to a line that opens.
+// A note is never lost: a refused Request changes keeps its notes and offers Try
+// again, a plan passed or answered elsewhere hands its notes to the message's
+// ordinary comments (an open note editor keeps its words), and a relaunch reads
+// "answered" from the saved queue.
 import { afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test';
 import React from 'react';
 
 const host = (name: string) => name;
 mock.module('react-native', () => ({
-  View: host('View'), Text: host('Text'), Pressable: host('Pressable'),
-  StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1 },
+  View: host('View'), Text: host('Text'), Pressable: host('Pressable'), Modal: host('Modal'), ScrollView: host('ScrollView'),
+  KeyboardAvoidingView: host('KeyboardAvoidingView'), Platform: { OS: 'ios' },
+  StyleSheet: { create: <T,>(s: T) => s, hairlineWidth: 1, absoluteFill: {} },
 }));
-mock.module('@/components/Themed', () => ({ Text: host('Text') }));
+mock.module('@/components/Themed', () => ({ Text: host('Text'), TextInput: host('TextInput') }));
+mock.module('@expo/vector-icons/Feather', () => ({ default: host('Icon') }));
 const palette = new Proxy({}, { get: (_t, k) => `color:${String(k)}` });
 mock.module('@/constants/Theme', () => ({ themedStyles: (build: (t: unknown) => unknown) => build(palette), useTheme: () => palette }));
 mock.module('expo-haptics', () => ({ impactAsync: () => {}, ImpactFeedbackStyle: { Light: 'l', Medium: 'm' } }));
@@ -34,6 +40,8 @@ mock.module('@/components/comments/CommentBubble', () => {
 mock.module('@/components/comments/messageComments', () => ({
   unitCommentItem: (conversationId: string, messageId: string) => ({ label: `comment on ${conversationId}/${messageId}`, onPress: () => {} }),
 }));
+// A convex-shaped id, so a retry takes the store's server path (its `retryPendingMessage`, stubbed per test).
+const SERVER_CONV = 'k'.padEnd(32, '7');
 
 const PLAN = '## Retry webhooks\n\n1. Queue\n2. Worker';
 const CONV = 'k57conversation';
@@ -41,6 +49,7 @@ const callOf = (id: string, plan = PLAN) => ({ id, name: 'ExitPlanMode', input: 
 
 let TestRenderer: typeof import('react-test-renderer');
 let PlanModeCard: typeof import('./PlanModeCard').PlanModeCard;
+let CommentEditorPanel: typeof import('@/components/comments/CommentEditor').CommentEditorPanel;
 let useInboxStore: typeof import('@codecast/web/store/inboxStore').useInboxStore;
 const sends: string[] = [];
 
@@ -51,6 +60,7 @@ beforeAll(async () => {
   TestRenderer = await import('react-test-renderer');
   ({ useInboxStore } = await import('@codecast/web/store/inboxStore'));
   ({ PlanModeCard } = await import('./PlanModeCard'));
+  ({ CommentEditorPanel } = await import('@/components/comments/CommentEditor'));
 });
 
 let n = 0;
@@ -58,28 +68,35 @@ beforeEach(() => {
   sends.length = 0;
   sheets.length = 0;
   blockPress = null;
+  // The real store keeps the queue (pendingMessages), as the app does: only the network is stubbed.
   useInboxStore.setState({
     messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [callOf('call-new')] }] },
+    sessions: { [CONV]: { _id: CONV, message_count: 3 }, [SERVER_CONV]: { _id: SERVER_CONV, message_count: 3 } },
     reviewComments: {},
-    addOptimisticMessage: (_c: string, content: string) => { sends.push(content); return `client-${++n}`; },
-    sendMessageWhenReady: () => {},
+    pendingMessages: {},
+    sendMessageWhenReady: (_c: string, content: string) => { sends.push(content); n++; },
   } as never);
 });
 // A card left mounted keeps reacting to the store (a passed plan clears its notes).
 const mounted: import('react-test-renderer').ReactTestRenderer[] = [];
-afterEach(() => { mounted.splice(0).forEach((r) => TestRenderer.act(() => r.unmount())); useInboxStore.setState({ reviewComments: {} } as never); });
+afterEach(() => { mounted.splice(0).forEach((r) => TestRenderer.act(() => r.unmount())); useInboxStore.setState({ reviewComments: {}, pendingMessages: {} } as never); });
 
 type Props = Partial<React.ComponentProps<typeof import('./PlanModeCard').PlanModeCard>>;
 let id = 0;
-function render(props: Props = {}) {
+function render(props: Props = {}, Card: typeof PlanModeCard = PlanModeCard) {
   const tool = props.tool ?? callOf('call-new');
   let r!: import('react-test-renderer').ReactTestRenderer;
   TestRenderer.act(() => {
-    r = TestRenderer.create(<PlanModeCard tool={tool} conversationId={CONV} messageId="m1" noteBatchId={CONV} canAnswer {...props} />);
+    r = TestRenderer.create(<Card tool={tool} conversationId={CONV} messageId="m1" noteBatchId={CONV} canAnswer {...props} />);
   });
   mounted.push(r);
   return r;
 }
+// What a relaunch leaves: the same saved store, and a card with no memory of its own.
+let launches = 0;
+const relaunched = async () => (await import(`./PlanModeCard?relaunch=${++launches}`)).PlanModeCard as typeof PlanModeCard;
+const queue = (conv = CONV) => useInboxStore.getState().pendingMessages[conv] ?? [];
+const batch = (conv = CONV) => (useInboxStore.getState().reviewComments[conv] ?? []).map((c) => `${c.id}@${c.messageId}`);
 const textOf = (n: import('react-test-renderer').ReactTestInstance): string => n.children.map((c) => (typeof c === 'string' ? c : textOf(c))).join('');
 const buttons = (r: import('react-test-renderer').ReactTestRenderer) => r.root.findAll((n) => n.type === 'Pressable');
 const press = (b: import('react-test-renderer').ReactTestInstance) => TestRenderer.act(() => { b.props.onPress(); });
@@ -87,7 +104,8 @@ const labels = (r: import('react-test-renderer').ReactTestRenderer) => buttons(r
 const note = (idn: string, body: string, messageId = 'm1#plan') => ({ id: idn, messageId, blockIndex: 0, quote: `quote ${idn}`, body, createdAt: 1 });
 // A distinct tool-call id per test: the sent memory is per call, as it is per card on screen.
 const fresh = () => ({ ...callOf(`call-${++id}`) });
-const withNewest = (tool: { id: string }) => useInboxStore.setState({ messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }] } } as never);
+const setStore = (patch: unknown) => TestRenderer.act(() => { useInboxStore.setState(patch as never); });
+const withNewest = (tool: { id: string }) => setStore({ messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }] } } as never);
 
 describe('PlanModeCard', () => {
   test('a waiting plan shows its text, with its title said once, and three answers; Request changes starts disabled', () => {
@@ -140,7 +158,10 @@ describe('PlanModeCard', () => {
     expect(sent.text).toContain('add tests');
     expect(sent.text).not.toContain('about the prose');
     expect(sent.text).not.toContain('another plan');
-    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(['b1', 'q1']);
+    // The notes stay in the batch while the answer is on its way, and go once the server holds it.
+    expect(batch()).toEqual(['p1@m1#plan', 'p2@m1#plan', 'b1@m1', 'q1@m9#plan']);
+    TestRenderer.act(() => useInboxStore.getState().settleOptimisticMessage(CONV, queue()[0]._clientId!));
+    expect(batch()).toEqual(['b1@m1', 'q1@m9#plan']);
     expect(sends).toHaveLength(1);
   });
 
@@ -161,14 +182,15 @@ describe('PlanModeCard', () => {
     expect(blockPress).toBeNull();
   });
 
-  test('a plan the session moved past takes its notes out of the batch', () => {
+  test('a plan the session moved past hands its notes to the message\'s ordinary comments', () => {
     const tool = fresh();
     useInboxStore.setState({
       messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }, { _id: 'm2', role: 'assistant', content: '', timestamp: 2, tool_calls: [{ id: 'later', name: 'ExitPlanMode', input: '{}' }] }] },
       reviewComments: { [CONV]: [note('p1', 'late'), note('b1', 'keep me', 'm1')] },
     } as never);
     render({ tool });
-    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(['b1']);
+    expect(batch()).toEqual(['p1@m1', 'b1@m1']);
+    expect(useInboxStore.getState().reviewComments[CONV]?.[0].body).toBe('late');
   });
 
   test('a question the agent asked after the plan closes the plan\'s answers', () => {
@@ -187,15 +209,20 @@ describe('PlanModeCard', () => {
   test('an answer in one session leaves the same plan in its fork open', () => {
     const tool = fresh(); withNewest(tool);
     press(buttons(render({ tool }))[1]);
-    useInboxStore.setState({ messages: { fork: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }] } } as never);
+    setStore({ messages: { fork: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }] } } as never);
     expect(labels(render({ tool, conversationId: 'fork', noteBatchId: 'fork' }))[0]).toBe('Start, clear context');
   });
 
-  test('a plan with no text says so beside its answers', () => {
-    const tool = { ...fresh(), input: '{' }; withNewest(tool);
-    const r = render({ tool });
-    expect(textOf(r.root)).toContain('No plan text');
-    expect(labels(r)).toHaveLength(3);
+  test('a plan with no text to read says so and offers only Request changes', () => {
+    for (const input of ['{', JSON.stringify({ plan: '  ' }), '{}']) {
+      const tool = { ...fresh(), input }; withNewest(tool);
+      setStore({ pendingMessages: {} });
+      const r = render({ tool });
+      expect(textOf(r.root)).toContain('No plan text');
+      expect(labels(r)).toEqual(['Request changes']);
+      press(buttons(r)[0]);
+      expect(JSON.parse(sends.at(-1)!).keys).toEqual(['4']);
+    }
   });
 
   test('a plan the transcript answered folds to its outcome, and opens to the text', () => {
@@ -217,16 +244,164 @@ describe('PlanModeCard', () => {
     expect(blockPress).toBeNull();
   });
 
-  test('a plan answered elsewhere takes its notes out of the batch', () => {
+  test('a plan answered elsewhere hands its notes to the message\'s ordinary comments', () => {
     const tool = fresh(); withNewest(tool);
     useInboxStore.setState({ reviewComments: { [CONV]: [note('p1', 'late'), note('b1', 'keep me', 'm1')] } } as never);
     render({ tool, result: { content: 'ok' } });
-    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(['b1']);
+    expect(batch()).toEqual(['p1@m1', 'b1@m1']);
+  });
+
+  test('a plan with a question waiting in its own message offers no answers', () => {
+    const tool = fresh();
+    useInboxStore.setState({ messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: 'ask', name: 'AskUserQuestion', input: '{}' }, { id: tool.id, name: 'ExitPlanMode', input: '{}' }] }] } } as never);
+    expect(labels(render({ tool })).some((l) => l.startsWith('Start'))).toBe(false);
   });
 
   test('entering plan mode is a quiet row with no buttons', () => {
     const r = render({ tool: { id: 'enter-1', name: 'EnterPlanMode', input: '{}' } });
     expect(textOf(r.root)).toBe('Entered plan mode');
     expect(buttons(r)).toHaveLength(0);
+  });
+});
+
+// A note is the person's words and is never lost.
+describe('a plan\'s notes', () => {
+  const onServer = (tool: ReturnType<typeof fresh>, retry: () => Promise<string | undefined>) => {
+    useInboxStore.setState({
+      messages: { [SERVER_CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: tool.input }] }] },
+      reviewComments: { [SERVER_CONV]: [note('p1', 'too vague'), note('p2', 'add tests')] },
+      retryPendingMessage: retry,
+    } as never);
+    return { tool, props: { tool, conversationId: SERVER_CONV, noteBatchId: SERVER_CONV } };
+  };
+  const failed = (conv: string) => TestRenderer.act(() => useInboxStore.getState().markOptimisticAsFailed(conv, queue(conv)[0]._clientId!));
+
+  test('a refused Request changes keeps its notes and offers Try again, which sends the same bytes again', async () => {
+    const retried: Array<{ conv: string; clientId?: string }> = [];
+    const { tool, props } = onServer(fresh(), async () => 'pending');
+    useInboxStore.setState({ retryPendingMessage: async (conv: string, ref: { clientId?: string }) => { retried.push({ conv, clientId: ref.clientId }); return 'pending'; } } as never);
+    const r = render(props);
+    press(buttons(r)[2]);
+    const sentBytes = queue(SERVER_CONV)[0].content;
+    failed(SERVER_CONV);
+    // Not folded away with the notes gone: the answer shows as not sent, the notes are still in the batch, and the way to send again is on the card.
+    expect(textOf(r.root)).toContain('Not sent · Requested changes');
+    expect(batch(SERVER_CONV)).toEqual(['p1@m1#plan', 'p2@m1#plan']);
+    expect(labels(r)).toContain('Try again');
+    await TestRenderer.act(async () => { press(buttons(r).find((b) => textOf(b) === 'Try again')!); });
+    expect(retried).toEqual([{ conv: SERVER_CONV, clientId: queue(SERVER_CONV)[0]._clientId }]);
+    expect(queue(SERVER_CONV)[0].content).toBe(sentBytes);
+    expect(queue(SERVER_CONV)[0]._isFailed).toBeUndefined();
+    expect(labels(r)).not.toContain('Try again');
+    expect(textOf(r.root)).not.toContain('Not sent');
+    expect(sends).toHaveLength(1);
+  });
+
+  test('a retry that cannot be made leaves the answer refused and the button there', async () => {
+    const { props } = onServer(fresh(), async () => undefined);
+    const r = render(props);
+    press(buttons(r)[2]);
+    failed(SERVER_CONV);
+    await TestRenderer.act(async () => { press(buttons(r).find((b) => textOf(b) === 'Try again')!); });
+    expect(queue(SERVER_CONV)[0]._isFailed).toBe(true);
+    expect(labels(r)).toContain('Try again');
+    expect(batch(SERVER_CONV)).toEqual(['p1@m1#plan', 'p2@m1#plan']);
+  });
+
+  test('a refused answer to a plan answered elsewhere is dropped, and its notes join the ordinary comments', () => {
+    const { tool, props } = onServer(fresh(), async () => 'pending');
+    const r = render(props);
+    press(buttons(r)[2]);
+    failed(SERVER_CONV);
+    TestRenderer.act(() => r.update(<PlanModeCard {...props} messageId="m1" canAnswer result={{ content: 'User rejected' }} />));
+    expect(queue(SERVER_CONV)).toEqual([]);
+    expect(batch(SERVER_CONV)).toEqual(['p1@m1', 'p2@m1']);
+    expect(labels(r)).not.toContain('Try again');
+  });
+
+  test('a plan the agent passed while the answer was refused does the same', () => {
+    const { tool, props } = onServer(fresh(), async () => 'pending');
+    const r = render(props);
+    press(buttons(r)[2]);
+    failed(SERVER_CONV);
+    TestRenderer.act(() => useInboxStore.setState({ messages: { [SERVER_CONV]: [
+      { _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: tool.input }] },
+      { _id: 'm2', role: 'assistant', content: '', timestamp: 2, tool_calls: [{ id: 'later', name: 'Bash', input: '{}' }] },
+    ] } } as never));
+    expect(queue(SERVER_CONV)).toEqual([]);
+    expect(batch(SERVER_CONV)).toEqual(['p1@m1', 'p2@m1']);
+  });
+
+  test('unsent notes of a plan passed by, or answered elsewhere, move to the message\'s key with their words', () => {
+    for (const how of ['passed', 'answered'] as const) {
+      const tool = fresh(); withNewest(tool);
+      useInboxStore.setState({ reviewComments: { [CONV]: [note('p1', 'too vague'), note('p2', 'add tests')] } } as never);
+      const r = render({ tool });
+      expect(batch()).toEqual(['p1@m1#plan', 'p2@m1#plan']);
+      if (how === 'passed') {
+        TestRenderer.act(() => useInboxStore.setState({ messages: { [CONV]: [
+          { _id: 'm1', role: 'assistant', content: '', timestamp: 1, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] },
+          { _id: 'm2', role: 'assistant', content: '', timestamp: 2, tool_calls: [{ id: 'later', name: 'Bash', input: '{}' }] },
+        ] } } as never));
+      } else {
+        TestRenderer.act(() => r.update(<PlanModeCard tool={tool} conversationId={CONV} messageId="m1" noteBatchId={CONV} canAnswer result={{ content: 'ok' }} />));
+      }
+      expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => [c.id, c.messageId, c.body])).toEqual([['p1', 'm1', 'too vague'], ['p2', 'm1', 'add tests']]);
+    }
+  });
+
+  test('a note editor open when the plan is passed keeps the words typed in it', () => {
+    const tool = fresh(); withNewest(tool);
+    useInboxStore.setState({ reviewComments: { [CONV]: [note('p1', 'too vague')] } } as never);
+    const r = render({ tool });
+    let editor!: import('react-test-renderer').ReactTestRenderer;
+    TestRenderer.act(() => { editor = TestRenderer.create(<CommentEditorPanel target={{ conversationId: CONV, id: 'p1', isNew: false }} />); });
+    mounted.push(editor);
+    const input = () => editor.root.findByProps({ accessibilityLabel: 'Your comment' });
+    TestRenderer.act(() => { input().props.onChangeText('too vague, and it skips the rollback'); });
+    TestRenderer.act(() => r.update(<PlanModeCard tool={tool} conversationId={CONV} messageId="m1" noteBatchId={CONV} canAnswer result={{ content: 'ok' }} />));
+    // The note moved under the editor, which still holds it and its words.
+    expect(batch()).toEqual(['p1@m1']);
+    expect(input().props.value).toBe('too vague, and it skips the rollback');
+    const save = editor.root.findAll((n) => n.type === 'Pressable').find((b) => textOf(b) === 'Save')!;
+    TestRenderer.act(() => { save.props.onPress(); });
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => [c.id, c.messageId, c.body])).toEqual([['p1', 'm1', 'too vague, and it skips the rollback']]);
+  });
+
+  test('after a relaunch an answered plan offers no buttons, from the queue and not from memory', async () => {
+    const tool = fresh(); withNewest(tool);
+    useInboxStore.setState({ reviewComments: { [CONV]: [note('p1', 'too vague')] } } as never);
+    const first = render({ tool });
+    press(buttons(first)[2]);
+    mounted.splice(0).forEach((x) => TestRenderer.act(() => x.unmount()));
+    const Fresh = await relaunched();
+    const again = render({ tool }, Fresh);
+    expect(labels(again).some((l) => l.startsWith('Start') || l === 'Request changes')).toBe(false);
+    expect(textOf(again.root)).toContain('Requested changes');
+    expect(sends).toHaveLength(1);
+    expect(queue()).toHaveLength(1);
+    // Its notes wait for the answer to be known delivered.
+    expect(batch()).toEqual(['p1@m1#plan']);
+  });
+
+  test('after a relaunch a refused answer still offers Try again', async () => {
+    const { tool, props } = onServer(fresh(), async () => 'pending');
+    press(buttons(render(props))[2]);
+    failed(SERVER_CONV);
+    mounted.splice(0).forEach((x) => TestRenderer.act(() => x.unmount()));
+    const Fresh = await relaunched();
+    const again = render(props, Fresh);
+    expect(labels(again)).toContain('Try again');
+    expect(labels(again).some((l) => l.startsWith('Start'))).toBe(false);
+    expect(batch(SERVER_CONV)).toEqual(['p1@m1#plan', 'p2@m1#plan']);
+  });
+
+  test('a queued answer of an earlier plan does not close the next plan', () => {
+    const tool = fresh();
+    useInboxStore.setState({
+      messages: { [CONV]: [{ _id: 'm1', role: 'assistant', content: '', timestamp: Date.now() + 60_000, tool_calls: [{ id: tool.id, name: 'ExitPlanMode', input: '{}' }] }] },
+      pendingMessages: { [CONV]: [{ _id: 'old', _clientId: 'old', role: 'user', content: '{"__cc_poll":true,"keys":["4"],"text":"x","display":"Requested changes"}', timestamp: Date.now(), _isSettled: true }] },
+    } as never);
+    expect(labels(render({ tool })).slice(0, 2)).toEqual(['Start, clear context', 'Start, keep context']);
   });
 });
