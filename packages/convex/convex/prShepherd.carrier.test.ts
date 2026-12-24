@@ -169,7 +169,7 @@ describe("a review nobody told the session about", () => {
   test("is not dropped because a later one was handed over directly, when the message that held it is taken back", async () => {
     const w = await handedOver();
     w.db._tables.reviews.push(
-      { _id: "r1", pull_request_id: "pr_1", github_review_id: 21, state: "commented", body: "first", submitted_at: T0 - 5000 },
+      { _id: "r1", pull_request_id: "pr_1", github_review_id: 21, state: "commented", body: "rename-the-flag-please", submitted_at: T0 - 5000 },
       { _id: "r2", pull_request_id: "pr_1", github_review_id: 22, state: "commented", body: "second", submitted_at: T0 + 60_000, session_delivered_at: T0 + 61_000 },
     );
     Object.assign(w.pr(1), { shepherd_last_wake_reason: "review_submitted" });
@@ -177,7 +177,7 @@ describe("a review nobody told the session about", () => {
     w.comment(2, "c2");
     await wakeShepherd(w.ctx, "pr_2" as any, "review_comment_created", "samvit on a.ts:1");
     await settleWakes(w.ctx, w.scheduled, 6);
-    expect(promptOf(w, "task_2")).toContain("first");
+    expect(promptOf(w, "task_2")).toContain("rename-the-flag-please");
     expect(w.pr(1).shepherd_last_wake_reason).toBe("review_submitted");
   });
 
