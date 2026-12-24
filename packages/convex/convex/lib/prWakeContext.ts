@@ -2,13 +2,13 @@
 // an answer, the reviews, and the tasks it may name. Read from the rows when the
 // message is built, never from what the webhook said.
 
-import type { Doc } from "../_generated/dataModel";
 import { isTaskLinkable } from "./gitRefs";
 import { codecastWriterName, outstandingThreads } from "./prOutstanding";
+import { isWatched, type WakeRow } from "./shepherdRows";
+import { watchedWakeContext } from "./watchedPrContext";
 
-type PR = Doc<"pull_requests">;
-
-export async function gatherWakeContext(ctx: { db: any }, pr: PR) {
+export async function gatherWakeContext(ctx: { db: any }, pr: WakeRow) {
+  if (isWatched(pr as any)) return await watchedWakeContext(ctx, pr as any);
   // A note still pending in someone's review has not been said; the agent
   // hears it when the review goes out, not before.
   const all = await ctx.db

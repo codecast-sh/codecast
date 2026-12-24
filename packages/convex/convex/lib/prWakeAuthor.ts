@@ -14,6 +14,7 @@ import type { Doc } from "../_generated/dataModel";
 import { resolveActorUserIdForTeam } from "../pull_requests";
 import { canAccessPullRequest } from "./access";
 import { SHEPHERD_MAX_RUNTIME_MS } from "./prWakeRetry";
+import type { WakeRow } from "./shepherdRows";
 
 type Ctx = { db: any };
 
@@ -45,7 +46,7 @@ export function personWithRoleMayWake(author: WakeAuthor, association: string | 
  * that matches an account to a member; the login is tried as written and then
  * lowercased.
  */
-async function isTeamMember(ctx: Ctx, pr: Doc<"pull_requests">, author: NonNullable<WakeAuthor>): Promise<boolean> {
+async function isTeamMember(ctx: Ctx, pr: WakeRow & { team_id: NonNullable<WakeRow["team_id"]> }, author: NonNullable<WakeAuthor>): Promise<boolean> {
   const login = author.login!;
   for (const candidate of new Set([login, login.toLowerCase()])) {
     if (await resolveActorUserIdForTeam(ctx, pr.team_id, candidate, author.id)) return true;
@@ -76,7 +77,7 @@ export function isOwnerAuthor(author: WakeAuthor, owner: { login?: string; githu
  */
 export async function mayWakeShepherd(
   ctx: Ctx,
-  pr: Doc<"pull_requests">,
+  pr: WakeRow,
   author: WakeAuthor,
   association: string | null | undefined,
   at?: number,
@@ -88,7 +89,8 @@ export async function mayWakeShepherd(
   const identity = owner ? { login: owner.github_username, githubId: owner.github_id } : null;
   if (isOwnerAuthor(author, identity)) return false;
   if (!identity?.login && !identity?.githubId && at != null && (await duringRun(ctx, pr, at))) return false;
-  return hasRole(association) || (await isTeamMember(ctx, pr, author!));
+  // A pull request read by its owner's own machine has no team: there only GitHub's own word, the association, makes a role.
+  return hasRole(association) || (pr.team_id != null && (await isTeamMember(ctx, pr as WakeRow & { team_id: NonNullable<WakeRow["team_id"]> }, author!)));
 }
 
 /**
@@ -120,7 +122,7 @@ export async function codecastCommentMayWake(ctx: Ctx, pr: Doc<"pull_requests">,
  * trigger is not running, the window ends at the run's own time limit. The run is
  * the trigger that carried the pull request's last wake (`shepherd_wake_task_id`).
  */
-async function duringRun(ctx: Ctx, pr: Doc<"pull_requests">, at: number): Promise<boolean> {
+async function duringRun(ctx: Ctx, pr: WakeRow, at: number): Promise<boolean> {
   const start = pr.shepherd_last_wake_at;
   // The run is the trigger that carried the last wake: the lead's, when one message covered several pull requests.
   const taskId = pr.shepherd_wake_task_id ?? pr.shepherd_task_id;

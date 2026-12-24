@@ -15,9 +15,10 @@ import { gatherWakeContext } from "./prWakeContext";
 import { liveNoiseStamps, needsWork, planWake, NOISE_PER_HOUR } from "./prWakePlan";
 import { BATCH_FIRST_WAIT_MS, MAX_WAKE_RETRIES, chainLive, newChainMark, pickupWait, wakeRetryDelay } from "./prWakeRetry";
 import { reasonsAfterTakeBack, takeBackDue, triggerBusy, unreadWake, wakeTaskId } from "./prWakeUnread";
-import { getPullRequest } from "./prParts";
+import { isWatched, readWakeRow, shepherdRowsOf, type WakeRow, type WakeRowId } from "./shepherdRows";
+import { stampWatchedListed } from "./watchedPrContext";
 
-type PR = Doc<"pull_requests">;
+type PR = WakeRow;
 type Ctx = { db: any; scheduler?: any };
 export type WakeDeps = {
   ensureTask: (ctx: Ctx, pr: PR) => Promise<Id<"agent_tasks"> | null>;
@@ -38,7 +39,7 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
 export async function wakeSession(
   ctx: Ctx,
   deps: WakeDeps,
-  prId: Id<"pull_requests">,
+  prId: WakeRowId,
   reason: string,
   detail: string | undefined,
   attempt: number,
@@ -115,10 +116,7 @@ const heardDirectly = (reason: string, pr: PR, stamps: Array<{ submitted_at: num
 
 /** The chain of `pr` fired: look at the whole session, then wait, hold or send. */
 async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason: string, detail: string | undefined, attempt: number, chain: number, now: number): Promise<Result> {
-  const prs: PR[] = await ctx.db
-    .query("pull_requests")
-    .withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", pr.shepherd_conversation_id))
-    .collect();
+  const prs: PR[] = await shepherdRowsOf(ctx, pr.shepherd_conversation_id!);
   prs.sort((a, b) => a.number - b.number || String(a._id).localeCompare(String(b._id)));
 
   const reasons = new Map<string, string[]>();
@@ -220,7 +218,7 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
   for (const p of chosen) {
     if (parts.length > 0 && rows >= BATCH_READ_BUDGET) break;
     // Re-read immediately before building: a prompt that describes a head commit the branch has moved past sends the shepherd after the wrong commit.
-    const fresh = ((await getPullRequest(ctx, p._id, ["merge", "checks"])) as PR | null) ?? p;
+    const fresh = (await readWakeRow(ctx, p._id, ["merge", "checks"])) ?? p;
     const context = await gatherWakeContext(ctx, fresh);
     rows += context.rows;
     // A review the session was handed directly has nothing left to say, even when its wake was already in the chain.
@@ -271,9 +269,9 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
   const noise = ordered.every((x) => !needsWork(x.reasons));
   for (const x of ordered) {
     // Stamp the page comments this message listed for the first time: only a word spoken after this moment can have answered them (lib/prOutstanding).
-    for (const c of x.context.comments.slice(-MAX_COMMENTS)) {
-      if (c.id && !c.file_path && !c.listed) await ctx.db.patch(c.id as Id<"review_comments">, { shepherd_listed_at: now });
-    }
+    const firstListed = x.context.comments.slice(-MAX_COMMENTS).filter((c) => c.id && !c.file_path && !c.listed);
+    if (isWatched(x.pr as any)) await stampWatchedListed(ctx, x.pr as any, firstListed.map((c) => c.id!), now);
+    else for (const c of firstListed) await ctx.db.patch(c.id as Id<"review_comments">, { shepherd_listed_at: now });
     await ctx.db.patch(x.pr._id, {
       shepherd_last_wake_at: now,
       shepherd_last_wake_reason: x.headline,

@@ -80,11 +80,17 @@ async function followShepherdTrigger(ctx: TaskCtx, task: Doc<"agent_tasks">, sta
   if (!home || task.event_filter?.event_type !== "pr_shepherd") return;
   const [wasSpent, isSpent] = [triggerSpent(task.status), triggerSpent(status)];
   const killed = !!patch.canceled_on_kill_at && !task.canceled_on_kill_at;
-  const owner = async (): Promise<Doc<"pull_requests"> | undefined> =>
-    (await ctx.db.query("pull_requests").withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home)).collect())
-      .find((row: Doc<"pull_requests">) => row.shepherd_task_id === task._id);
+  // Of either table: a pull request the App serves, or one its owner's machine watches (lib/shepherdRows).
+  const owner = async (): Promise<{ _id: any; state: string } | undefined> => {
+    for (const table of ["pull_requests", "watched_pull_requests"] as const) {
+      const rows = await ctx.db.query(table).withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home)).collect();
+      const found = rows.find((row: any) => row.shepherd_task_id === task._id);
+      if (found) return found;
+    }
+    return undefined;
+  };
   const held = { _id: task._id, originating_conversation_id: home, status: task.status, run_at: task.run_at, last_run_at: task.last_run_at, firing_claimed_at: task.firing_claimed_at };
-  const handBack = (mode: "spent" | "rearm" | "pause" | "resume", except?: Id<"pull_requests">) =>
+  const handBack = (mode: "spent" | "rearm" | "pause" | "resume", except?: Id<"pull_requests"> | Id<"watched_pull_requests">) =>
     ctx.scheduler?.runAfter(0, internal.prShepherd.handBack, { task: held, mode, ...(except ? { except } : {}) });
 
   if (!wasSpent && isSpent && !killed) await handBack("spent", (await owner())?._id);

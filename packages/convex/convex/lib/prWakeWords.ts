@@ -7,7 +7,7 @@
 // through codecast.
 
 import { internal } from "../_generated/api";
-import type { Doc } from "../_generated/dataModel";
+import type { WakeRow } from "./shepherdRows";
 import { wakeShepherd } from "../prShepherd";
 import { appBotLogin } from "./prPageComments";
 import { mayWakeShepherd, type WakeAuthor } from "./prWakeAuthor";
@@ -29,7 +29,7 @@ export type Words = {
   review?: number;
 };
 
-export async function wakeForNoise(ctx: any, pr: Doc<"pull_requests">, words: Words): Promise<void> {
+export async function wakeForNoise(ctx: any, pr: WakeRow, words: Words): Promise<void> {
   if (pr.shepherd_wakes !== "everything" || !pr.shepherd_enabled) return;
   let reason: string | undefined;
   if (isBotAuthor(words.author)) {

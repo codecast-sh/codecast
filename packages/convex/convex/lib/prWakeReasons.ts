@@ -1,9 +1,9 @@
 // Which wake reasons exist, and which of them are still true. A leaf: the trigger writes
 // (lib/agentTaskRows) import it, so it takes nothing from the prompt builder.
 
-import type { Doc } from "../_generated/dataModel";
+import type { WakeRow } from "./shepherdRows";
 
-type PR = Doc<"pull_requests">;
+type PR = WakeRow;
 
 // The pull request is over. Nothing else is worth leading with, and if both
 // somehow arrive the later one is the truth.

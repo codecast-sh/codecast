@@ -11,9 +11,10 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { triggerSpent } from "./agentTaskRows";
 import { isCurrentWakeReason } from "./prWakeReasons";
+import { shepherdRowsOf, type WakeRow, type WakeRowId } from "./shepherdRows";
 import { BATCH_FIRST_WAIT_MS, PICKUP_GRACE_MS, chainLive, newChainMark } from "./prWakeRetry";
 
-type PR = Doc<"pull_requests">;
+type PR = WakeRow;
 type Task = Pick<Doc<"agent_tasks">, "status" | "run_at" | "last_run_at" | "firing_claimed_at">;
 /** What a give-back reads of the trigger: its row as it was before the write that ended or paused it. */
 export type HeldTrigger = Pick<Doc<"agent_tasks">, "_id" | "originating_conversation_id" | "status" | "run_at" | "last_run_at" | "firing_claimed_at">;
@@ -74,13 +75,10 @@ async function startChain(ctx: Ctx, p: Pick<PR, "_id" | "shepherd_wake_chain_unt
  * turned its pull request on again already (the give-back runs after that write commits). One that is off only because
  * its session is killed keeps its stamps, so the undo can still tell what it was not told. Returns how many.
  */
-export async function giveBackWakes(ctx: Ctx, task: HeldTrigger, opts: { except?: Id<"pull_requests"> } = {}): Promise<number> {
+export async function giveBackWakes(ctx: Ctx, task: HeldTrigger, opts: { except?: WakeRowId } = {}): Promise<number> {
   const home = task.originating_conversation_id;
   if (!home) return 0;
-  const prs: PR[] = await ctx.db
-    .query("pull_requests")
-    .withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home))
-    .collect();
+  const prs: PR[] = await shepherdRowsOf(ctx, home);
   const now = Date.now();
   let given = 0;
   for (const p of prs) {
@@ -115,7 +113,7 @@ export async function releaseFollower(ctx: Ctx, pr: PR): Promise<void> {
 export async function ownerOf(ctx: Ctx, task: Pick<HeldTrigger, "_id" | "originating_conversation_id">): Promise<PR | undefined> {
   const home = task.originating_conversation_id;
   if (!home) return undefined;
-  const prs: PR[] = await ctx.db.query("pull_requests").withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home)).collect();
+  const prs: PR[] = await shepherdRowsOf(ctx, home);
   return prs.find((p) => p.shepherd_task_id === task._id);
 }
 

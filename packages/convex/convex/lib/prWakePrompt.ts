@@ -2,7 +2,7 @@
 // request, what is outstanding, and what to do about it. Pure text building;
 // prShepherd.ts decides when to wake.
 
-import type { Doc } from "../_generated/dataModel";
+import type { WakeRow } from "./shepherdRows";
 import { foldShepherdState, prUrl, shortSha } from "./gitRefs";
 import { NOISE_REASONS, QUIET_REASONS, TERMINAL_REASONS, isCurrentWakeReason, isNoiseReason } from "./prWakeReasons";
 import {
@@ -13,7 +13,7 @@ import {
   inlineForeignText,
 } from "@codecast/shared/contracts";
 
-type PR = Doc<"pull_requests">;
+type PR = WakeRow;
 
 export const MAX_COMMENTS = 25;
 const PAGE_COMMENT_CHARS = 2000;
