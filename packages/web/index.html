@@ -84,6 +84,15 @@
       if (window.__CODECAST_ELECTRON__ && window.__CODECAST_ELECTRON__.isTransparentWindow) {
         document.documentElement.classList.add('transparent-window');
       }
+      // The call window is hidden: when its entry script does not load there is
+      // nobody to press Reload, and every huddle needs this page. Failures
+      // after the entry has run are lib/bootRecovery's.
+      if (window.__CODECAST_ELECTRON__ && window.__CODECAST_ELECTRON__.isCallPanelWindow) {
+        window.addEventListener('error', function (e) {
+          var el = e.target;
+          if (el && el.tagName === 'SCRIPT' && el.type === 'module') setTimeout(function () { location.reload(); }, 15000);
+        }, true);
+      }
     </script>
     <style>
       html.transparent-window, html.transparent-window body { background: transparent !important; }

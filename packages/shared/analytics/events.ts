@@ -131,6 +131,9 @@ export const CODECAST_EVENTS = defineCatalog({
     window: { type: "string", max: 32 },
     visible: { type: "boolean" },
   },
+  // The desktop's call window took a press (Start, Join, a talk key) and never
+  // answered it. `command` is the press by name, never what it was sent with.
+  call_window_silent: { command: { type: "string", max: 32 }, shell: { type: "string", max: 32 } },
   synclog_crawl_healed: { namespace: { type: "string", values: ["tasks", "docs"] }, count: COUNT },
 
   // Inbox digest compare: does the client's own projection agree with the

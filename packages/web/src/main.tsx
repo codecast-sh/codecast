@@ -9,6 +9,7 @@ import { startRouteModule } from "./earlyRoutes";
 import { holdTextareaTextNodes } from "../lib/holdTextareaTextNode";
 import { copyChipsAsRefs } from "../lib/copyRefs";
 import { DOCS_SHOTS } from "../lib/docsShots/flag";
+import { recoverFailedBoot } from "../lib/bootRecovery";
 
 /**
  * The app entry is deliberately almost empty. Everything real lives in
@@ -45,5 +46,5 @@ bootAfterHandoffGate(() => {
   if (DOCS_SHOTS) void import("../lib/docsShots/install").then(() => import("./boot"));
   // A signed-out dev origin signs in as the local `cast` user first (lib/devSignIn).
   else if (import.meta.env.DEV) void import("../lib/devSignIn").then((m) => m.signInDevOrigin()).finally(() => import("./boot"));
-  else void import("./boot");
+  else import("./boot").catch(recoverFailedBoot);
 });

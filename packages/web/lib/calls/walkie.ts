@@ -51,6 +51,10 @@ import {
   voiceHostElsewhere,
   type VoiceMirror,
 } from "../desktop";
+import { bindOwnCall, hostHeard, mirrorStamp, onWaitingSeat, readCommand, voiceHostAway, waitingSeat } from "../voiceHostPulse";
+import { reconcileMirroredBubble } from "./mirroredBubble";
+import type { WalkieIncoming, WalkieLiveRoom, WalkieRoomMode, WalkieSending, WalkieStatus } from "./walkieStatus";
+export type { WalkieIncoming, WalkieLiveRoom, WalkieRoomMode, WalkieSending, WalkieStatus };
 import { openAsrPipe, type AsrPipe } from "./asrPipe";
 import {
   acquireMic,
@@ -114,98 +118,6 @@ const KEEPALIVE_MS = 45_000;
 /** How long the room stays open after a burst, in case someone talks back. */
 const LINGER_MS = 30_000;
 
-export type WalkieSending = {
-  channelId: string;
-  roomKey: string;
-  /** The row id the bubble is painted under until the server row supersedes it. */
-  clientId: string;
-  /** Null until chat.startVoiceBurst answers; the bubble exists either way. */
-  messageId: string | null;
-  startedAt: number;
-  /** The recorder and the recognizer are running on a live microphone: every
-   *  word from here on is being KEPT, whatever the room is doing. What a
-   *  push-to-talk key should light on — true within a tenth of a second of the
-   *  press, because nothing but getUserMedia precedes it. */
-  live: boolean;
-  /** The track reached the room, so a teammate at their desk hears this as it
-   *  is spoken. Later than `live` by 1.0s warm and 12.7s cold — a gap that
-   *  costs immediacy and never words, because everything said in it is still
-   *  recorded, transcribed, and landed in the message. */
-  heardLive: boolean;
-  /** When `heardLive` became true; null until then. */
-  openAt: number | null;
-  transcript: string;
-};
-
-export type WalkieIncoming = {
-  channelId: string;
-  messageId: string;
-  roomKey: string;
-  fromUserId: string;
-  fromName: string;
-  /** When the sender's key went down, by the server's clock. Carried because
-   *  it is the only thing that can bound a hot listen: the row stops changing
-   *  the moment it starts, so age is the one fact that keeps moving. */
-  createdAt: number;
-};
-
-/**
- * WHAT THE ROOM IS. Three answers, and they are the whole state machine:
- *
- *   burst   — this client's key is down, or the seat is still held open after
- *             it came up in case an answer arrives.
- *   listen  — a teammate's burst is playing here, or the seat is still held
- *             open after it ended.
- *   call    — somebody stepped in on purpose. Mine (joinWalkieLive) or theirs
- *             (a walkie_joined_at stamp landing on the roster).
- *
- * `call` is STICKY for as long as the room lasts: a burst spoken into a room
- * that is already a call stays a call. That is what makes hold-to-reply inside
- * a huddle a non-event rather than a thing to defend against — the walkie is a
- * guest there, implied by the mode rather than recorded in a field of its own.
- */
-export type WalkieRoomMode = "burst" | "listen" | "call";
-
-export type WalkieLiveRoom = {
-  key: string;
-  mode: WalkieRoomMode;
-  /** When this client's involvement with this room began, steady across a
-   *  change of mode. It is what tells a fresh join stamp from one a browser
-   *  that died left behind. */
-  since: number;
-};
-
-export type WalkieStatus = {
-  /** What this client is transmitting right now. */
-  sending: WalkieSending | null;
-  /** The teammate this client is currently listening to, live. */
-  incoming: WalkieIncoming | null;
-  /**
-   * THE ROOM THE WALKIE IS IN, and the only thing that decides which surface is
-   * on screen. Non-null from the instant of a press — before getUserMedia
-   * answers, let alone the room — until the seat is genuinely handed back, so a
-   * tick in which this client is seated and nothing owns the room is now
-   * unrepresentable rather than defended (ct-46031).
-   */
-  liveRoom: WalkieLiveRoom | null;
-  /** Why push-to-talk cannot be used; null when it can. `recorded`: the room
-   *  is being recorded and this client is not sitting in it, so a burst
-   *  would put a voice in the video that never saw the notice. */
-  unavailable: null | "another-call" | "not-ready" | "recorded";
-  /** True when holding the key would answer someone — the reply affordance. */
-  canReply: boolean;
-  /**
-   * Whether live words are coming back from the recognizer, for the most recent
-   * burst. A DOWN RECOGNIZER IS NOT A FAILED BURST: the audio still records,
-   * the message still lands, and the server transcribes it afterwards — so a
-   * surface can say "recording, no live words" instead of showing an empty
-   * transcript that reads as silence. It describes the last burst rather than
-   * the moment, and the next press resets it.
-   */
-  asr: "live" | "unavailable";
-  error: string | null;
-};
-
 let status: WalkieStatus = {
   sending: null,
   incoming: null,
@@ -223,6 +135,8 @@ const subscribers = new Set<() => void>();
 bindWalkieHearing(() => !!status.incoming);
 // And the microphone's: a key still down holds the device, however long.
 bindMicInUse(() => !!burst);
+// And the call window's: a burst running here ends here (lib/voiceHostPulse).
+bindOwnCall(() => !!burst);
 // And the media plane's: a deliberate join into a room this engine holds is
 // the upgrade, whatever pressed it — an answered ring, "ring them" off the
 // key, the strip's Join live. The room is a call from here and the seat's
@@ -279,6 +193,7 @@ export function publishVoiceMirror(): void {
   if (!isVoiceHost()) return;
   const call = useInboxStore.getState().call as any;
   mirrorVoice({
+    at: mirrorStamp(),
     walkie: status,
     call: { ...ownCallFacts(call), left: call?.left ?? null },
   });
@@ -297,48 +212,21 @@ function ownCallFacts(call: any) {
   };
 }
 
-/** The burst this window painted a bubble for, by the client id it handed the
- *  host — so the bubble can be taken back if the host throws the burst away. */
-let mirroredBurstId: string | null = null;
-
 /** Every other window: take the host's word for it. The status is replaced
  *  whole — this window's engine holds nothing of its own to merge. */
 export function applyVoiceMirror(payload: VoiceMirror): void {
   if (isVoiceHost()) return;
   if (!payload || typeof payload !== "object" || !payload.walkie) return;
-  const next = payload.walkie as WalkieStatus;
   mirroredCall = payload.call ?? null;
+  const phase = mirroredCall?.phase ?? "idle";
+  hostHeard(payload.at, (phase !== "idle" && phase !== "error") || !!(payload.walkie as WalkieStatus).sending);
+  // This window took a call while the host was not answering: the walkie's
+  // status here is its own until that call ends.
+  if (voiceHostAway()) return;
+  const next = payload.walkie as WalkieStatus;
   status = { ...status, ...next };
   for (const cb of subscribers) cb();
   reconcileMirroredBubble(next.sending?.clientId ?? null);
-}
-
-/**
- * THE BUBBLE THIS WINDOW PAINTED, against the burst the host actually landed.
- *
- * A press here paints a stub under the client id the host is told to use, and
- * the server row the host creates supersedes it through the channel sync.
- * Two things can leave the stub behind: the host threw the burst away (a
- * brushed key, a microphone that never opened) and no server row ever
- * existed; or this window is not looking at the channel, so the row has not
- * synced yet. Either way, once the host says the burst is over, a stub still
- * standing under its own id is nothing the server knows about — it is taken
- * back, and the real row arrives with the channel when it is opened. A beat
- * after the end rather than on it: the row usually lands a moment before.
- */
-function reconcileMirroredBubble(sendingId: string | null): void {
-  if (sendingId) {
-    mirroredBurstId = sendingId;
-    return;
-  }
-  const ended = mirroredBurstId;
-  if (!ended) return;
-  mirroredBurstId = null;
-  setTimeout(() => {
-    const st = useInboxStore.getState() as any;
-    const row = st.chatMessages?.[ended];
-    if (row && row._id === ended && row.voice?.status === "live") st.dropVoiceBurstRow({ clientId: ended });
-  }, 2_000);
 }
 
 /**
@@ -348,8 +236,8 @@ function reconcileMirroredBubble(sendingId: string | null): void {
  * shell, a browser, or the second between the host's page loading and its
  * declaration — means this window acts for itself, exactly as it always did.
  */
-async function viaHost(cmd: string, args: unknown[], local: () => Promise<void>): Promise<void> {
-  if (voiceHostElsewhere() && (await sendVoiceCommand(cmd, args))) return;
+async function viaHost(cmd: string, args: unknown[], local: () => Promise<void>, onUndone?: () => void): Promise<void> {
+  if (voiceHostElsewhere() && (await sendVoiceCommand(cmd, args, onUndone))) return;
   await local();
 }
 
@@ -390,10 +278,21 @@ export function bindWalkie(client: ConvexHandle) {
 
 type CallState = { roomKey: string | null; phase: string; muted: boolean };
 
+/** The host's call for a remote window, null for a window that reads its own.
+ *  A press still waiting for the host already shows as the call it asks for. */
+function hostCall(): VoiceMirror["call"] | null {
+  if (!voiceHostElsewhere() || !mirroredCall) return null;
+  const seat = waitingSeat();
+  return seat ? { ...mirroredCall, ...seat, error: null, stalled: false } : mirroredCall;
+}
+onWaitingSeat(() => {
+  status = { ...status };
+  for (const cb of subscribers) cb();
+});
+
 function callState(): CallState {
-  if (voiceHostElsewhere() && mirroredCall) {
-    return { roomKey: mirroredCall.roomKey, phase: mirroredCall.phase, muted: mirroredCall.muted };
-  }
+  const there = hostCall();
+  if (there) return { roomKey: there.roomKey, phase: there.phase, muted: there.muted };
   const call = useInboxStore.getState().call as any;
   return { roomKey: call?.roomKey ?? null, phase: call?.phase ?? "idle", muted: call?.muted !== false };
 }
@@ -424,21 +323,22 @@ export function walkieCallState(): CallState & {
 } {
   const call = useInboxStore.getState().call as any;
   const leftHere: { roomKey: string; at: number } | null = call?.left ?? null;
-  if (voiceHostElsewhere() && mirroredCall) {
-    const leftThere = mirroredCall.left ?? null;
+  const there = hostCall();
+  if (there) {
+    const leftThere = there.left ?? null;
     return {
       left: leftThere && (!leftHere || leftThere.at > leftHere.at) ? leftThere : leftHere,
-      roomKey: mirroredCall.roomKey,
-      phase: mirroredCall.phase,
-      muted: mirroredCall.muted,
-      micDenied: mirroredCall.micDenied,
-      stalled: !!mirroredCall.stalled,
-      error: mirroredCall.error ?? null,
-      camera: !!mirroredCall.camera,
-      speaking: mirroredCall.speaking ?? EMPTY_SPEAKING,
-      cameras: mirroredCall.cameras ?? EMPTY_SPEAKING,
-      guests: mirroredCall.guests ?? null,
-      onOtherDevice: mirroredCall.onOtherDevice ?? null,
+      roomKey: there.roomKey,
+      phase: there.phase,
+      muted: there.muted,
+      micDenied: there.micDenied,
+      stalled: !!there.stalled,
+      error: there.error ?? null,
+      camera: !!there.camera,
+      speaking: there.speaking ?? EMPTY_SPEAKING,
+      cameras: there.cameras ?? EMPTY_SPEAKING,
+      guests: there.guests ?? null,
+      onOtherDevice: there.onOtherDevice ?? null,
     };
   }
   return { ...ownCallFacts(call), left: leftHere };
@@ -903,9 +803,26 @@ export function startBurst(channelId: string, roomKey: string, clientId?: string
     // host, so the server row supersedes both stubs.
     const id = clientId ?? newChatMessageClientId();
     if (!burst) useInboxStore.getState().beginVoiceBurstRow(channelId, id, roomKey);
-    return viaHost("startBurst", [channelId, roomKey, id], () => startBurstHere(channelId, roomKey, id));
+    // The key reads as on from the press, so the next click turns it off.
+    const waits: WalkieSending = { channelId, roomKey, clientId: id, messageId: null, startedAt: Date.now(), live: false, heardLive: false, openAt: null, transcript: "" };
+    if (!status.sending) emit({ sending: (waitingBurst = waits) });
+    return viaHost("startBurst", [channelId, roomKey, id], () => {
+      settleWaitingBurst(waits);
+      return startBurstHere(channelId, roomKey, id);
+    }, () => {
+      // Nobody heard a word of it, so no message stands for it, and the person
+      // is told rather than left to guess.
+      useInboxStore.getState().dropVoiceBurstRow({ clientId: id, messageId: null });
+      emit({ error: "The call window didn't answer, so nothing was recorded. Try talking again." });
+    }).finally(() => settleWaitingBurst(waits));
   }
   return startBurstHere(channelId, roomKey, clientId);
+}
+
+/** Remote: the press this window shows as on while the host has yet to answer. */
+let waitingBurst: WalkieSending | null = null;
+function settleWaitingBurst(waits: WalkieSending | null): void {
+  if (waits && status.sending === waits) emit({ sending: null });
 }
 
 function startBurstHere(channelId: string, roomKey: string, clientId?: string): Promise<void> {
@@ -1188,7 +1105,11 @@ function burstUpgraded(b: Burst): boolean {
  *  said. Safe to call twice — the max-length cap releases the key first, and
  *  the hand coming off it afterwards finds nothing left to do. */
 export async function endBurst(): Promise<void> {
-  if (voiceHostElsewhere()) return viaHost("endBurst", [], endBurstHere);
+  if (voiceHostElsewhere() && !burst) {
+    // Off at the click, when the press it ends has not been answered yet.
+    settleWaitingBurst(waitingBurst);
+    return viaHost("endBurst", [], endBurstHere);
+  }
   return endBurstHere();
 }
 
@@ -1616,7 +1537,16 @@ export function onHostExpand(fn: (() => void) | null): void {
  * and callManager's own exports, so a remote and the host run the same code
  * — one of them merely runs it a window away.
  */
-export async function runVoiceCommand(cmd: string, args: unknown[]): Promise<void> {
+export async function runVoiceCommand(cmd: string, sent: unknown[]): Promise<void> {
+  const { args, due } = readCommand(cmd, sent);
+  const work = due ? carryOut(cmd, args) : undefined;
+  // The answer goes out whatever became of the command, and before anything it
+  // waits for: it says somebody is listening.
+  publishVoiceMirror();
+  return work;
+}
+
+async function carryOut(cmd: string, args: unknown[]): Promise<void> {
   const a = args as any[];
   switch (cmd) {
     case "expandCall":

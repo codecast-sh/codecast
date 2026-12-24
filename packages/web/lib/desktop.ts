@@ -10,6 +10,7 @@ import { cmpVersions, parseShellVersion } from "./desktopFloor";
 import { agentAlertsSuppressed, deliverAlert, focusedViewChanged, focusedWindowShows, installFocusHold } from "./notificationDelivery";
 import type { GuestMedia } from "./calls/callMedia";
 import { whenInputQuiet } from "./inputQuiet";
+import { expectAnswer, hostRefused, hostReturned, onHostAway, voiceHostAway, type VoiceMirror } from "./voiceHostPulse";
 import type { MeetingDetectConfig, MeetingDetectMode, MeetingOffer } from "./desktopMeetings";
 import { followWindowIdle } from "./idleAnimationPause";
 import type { DesktopAppsBridge } from "./installedApps";
@@ -137,6 +138,9 @@ declare global {
       onCallPanelShow?: (cb: () => void) => void;
       voiceCommand?: (cmd: string, args?: unknown[]) => Promise<boolean>;
       onVoiceCommand?: (cb: (payload: { cmd: string; args: unknown[] }) => void) => void;
+      // A command went unanswered: load the host's page again. Absent on older
+      // shells.
+      voiceHostSilent?: () => Promise<boolean>;
       voiceMirror?: (payload: VoiceMirror) => void;
       onVoiceMirror?: (cb: (payload: VoiceMirror) => void) => void;
       getVoiceWindowState?: () => Promise<{ size: VoiceWindowShape; callSize: CallWindowSize } | null>;
@@ -448,42 +452,6 @@ export type VoiceOpenPayload = {
   size: CallWindowSize | null;
 };
 
-/** What the host mirrors to every other window: the walkie's status as the
- *  engine holds it, and the call facts a talk key reads beside it. Plain data
- *  on purpose — it crosses a process boundary. */
-export type VoiceMirror = {
-  walkie: unknown;
-  /** `speaking` is the host's active speaker list: a remote's face row draws
-   *  the speaking ring from it, and my own camera face from `camera`.
-   *  `cameras` is who has a camera up in the host's room, by identity: the
-   *  header's circles draw those people as video (the relayed frames), the
-   *  same as the float does from the tracks. Absent from an older host. */
-  call: {
-    roomKey: string | null;
-    phase: string;
-    muted: boolean;
-    micDenied: boolean;
-    /** The host's join is slow, and why one failed (the call slice's own).
-     *  Absent from an older host. */
-    stalled?: boolean;
-    error?: string | null;
-    camera: boolean;
-    speaking: string[];
-    cameras?: string[];
-    /** The room's guests in the host's media, with their microphones
-     *  (callMedia.guestMediaOf): a guest has no seat to say either. Absent
-     *  from an older host. */
-    guests?: GuestMedia[];
-    /** The room another device of mine took from the host (the call slice's
-     *  `onOtherDevice`). Absent from an older host. */
-    onOtherDevice?: { roomKey: string; at: number } | null;
-    /** The room the host last hung up on (the call slice's `left`): an End
-     *  pressed in the host's own window reaches the other windows' rows only
-     *  through this. Absent from an older host. */
-    left?: { roomKey: string; at: number } | null;
-  };
-};
-
 export type DesktopDisplaySource = {
   id: string;
   name: string;
@@ -681,6 +649,7 @@ export function callPanelRoute(
 }
 
 export { isCallPanelWindow, isPaletteWindow };
+export type { VoiceMirror };
 
 /**
  * A call panel exists somewhere — this window or another.
@@ -690,7 +659,7 @@ export { isCallPanelWindow, isPaletteWindow };
  * one question answers for every window.
  */
 export function hasCallPanel(): boolean {
-  return isCallPanelWindow() || windowRole.callPanel;
+  return isCallPanelWindow() || (windowRole.callPanel && !voiceHostAway());
 }
 
 /**
@@ -699,10 +668,11 @@ export function hasCallPanel(): boolean {
  * False in a browser, and that is the whole point: the popout control does not
  * render there. Every other popout in the app degrades to `window.open`; a call
  * refuses to, so the honest thing is to not offer the gesture rather than to
- * offer it and produce a browser popup.
+ * offer it and produce a browser popup. False too while the call window is not
+ * answering: the call stays here, and its stage opens here.
  */
 export function canPopOutCall(): boolean {
-  return isDesktop() && !isCallPanelWindow();
+  return isDesktop() && !isCallPanelWindow() && !voiceHostAway();
 }
 
 /** Tell the shell to open (or move) the panel onto this room. */
@@ -909,13 +879,14 @@ export function isVoiceHost(): boolean {
 
 /** A voice host exists — this window, or another. */
 export function hasVoiceHost(): boolean {
-  return isVoiceHost() || windowRole.voiceWindow;
+  return isVoiceHost() || voiceHostElsewhere();
 }
 
 /** A voice host exists and it is not this window: every microphone gesture
- *  made here is sent there. */
+ *  made here is sent there. False while the host is not answering, when this
+ *  window acts for itself (lib/voiceHostPulse). */
 export function voiceHostElsewhere(): boolean {
-  return !isVoiceHost() && windowRole.voiceWindow;
+  return !isVoiceHost() && windowRole.voiceWindow && !voiceHostAway();
 }
 
 /** The one window that sounds what happens in the room you are in (a line in
@@ -944,14 +915,21 @@ export function onCallPanelShow(cb: () => void): void {
 }
 
 /**
- * Send a microphone gesture to the host. Resolves true when a host took it;
- * false means there is none (an older shell, or the second before it
- * declares), and the caller acts locally as it always did.
+ * Send a microphone gesture to the host. Resolves true when there is nothing
+ * left to do here: the host has it, or it is not to be done at all (`onUndone`:
+ * the person took it back while it waited, or a host in a call is stuck). False means there is no host (an older shell,
+ * the second before it declares, a page that died), and the caller acts locally.
  */
-export async function sendVoiceCommand(cmd: string, args: unknown[] = []): Promise<boolean> {
+export async function sendVoiceCommand(cmd: string, args: unknown[] = [], onUndone?: () => void): Promise<boolean> {
   const send = bridge("voiceCommand");
-  if (!send) return false;
-  return (await send(cmd, args)) === true;
+  if (!send || voiceHostAway()) return false;
+  const answer = expectAnswer(cmd, args);
+  const taken = (await send(cmd, answer?.args ?? args)) === true;
+  if (!taken) hostRefused(windowRole.voiceWindow);
+  if (!answer) return taken;
+  const outcome = await answer.outcome;
+  if (outcome === "undone") onUndone?.();
+  return outcome !== "silent";
 }
 
 /** Host: commands from the other windows. */
@@ -1468,12 +1446,21 @@ export function subscribeWindowRole(cb: () => void): () => void {
   };
 }
 
+// Which window holds the call changes with the host's silence too, though the
+// shell pushed nothing: the surfaces that draw the role ask again.
+onHostAway((silent) => {
+  if (silent) void bridge("voiceHostSilent")?.();
+  windowRole = { ...windowRole };
+  for (const cb of windowRoleWatchers) cb();
+});
+
 // Subscribe once (DesktopProvider) so the role above tracks the shell.
 export function installWindowRoleTracker(): void {
   const on = bridge("onWindowRole");
   if (!on || windowRoleBridge === on) return;
   windowRoleBridge = on;
   on((role) => {
+    if (role.voiceWindow && !windowRole.voiceWindow) hostReturned();
     windowRole = {
       leader: role.leader !== false,
       appFocused: !!role.appFocused,
