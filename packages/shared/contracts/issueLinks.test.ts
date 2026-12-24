@@ -30,6 +30,15 @@ describe("an address that names an issue", () => {
     expect(read("https://acme.atlassian.net/jira/software/c/projects/PROJ/boards/1/backlog?selectedIssue=PROJ-12")?.label).toBe("PROJ-12");
   });
 
+  test("Jira reads the issue's own page under its project, in every product's path", () => {
+    expect(read("https://acme.atlassian.net/jira/software/c/projects/PROJ/issues/PROJ-7")).toMatchObject({ provider: "jira", label: "PROJ-7" });
+    expect(read("https://acme.atlassian.net/jira/software/projects/PROJ/issues/PROJ-7")?.label).toBe("PROJ-7");
+    expect(read("https://acme.atlassian.net/jira/core/projects/WEB/issues/WEB-31")?.label).toBe("WEB-31");
+    expect(read("https://acme.atlassian.net/jira/servicedesk/projects/SD/queues/custom/1/SD-12")?.label).toBe("SD-12");
+    expect(read("https://acme.atlassian.net/jira/servicedesk/projects/SD/queues/todo/SD-12")?.label).toBe("SD-12");
+    expect(read("https://acme.atlassian.net/jira/software/projects/proj/issues/proj-7")?.label).toBe("PROJ-7");
+  });
+
   test("Basecamp says what the thing is, never its id", () => {
     expect(read("https://3.basecamp.com/1234567/buckets/89/todos/456")).toMatchObject({ provider: "basecamp", label: "To-do" });
     expect(read("https://3.basecamp.com/1234567/buckets/89/card_tables/cards/456")).toMatchObject({ provider: "basecamp", label: "Card" });
@@ -38,6 +47,22 @@ describe("an address that names an issue", () => {
 
 describe("an address that stays a plain link", () => {
   const plain = (url: string) => expect(read(url), url).toBeNull();
+
+  test("a Jira path is an issue only when its last segment is a key of the project in the path", () => {
+    plain("https://acme.atlassian.net/jira/software/projects/PROJ/issues/OTHER-7");
+    plain("https://acme.atlassian.net/jira/software/projects/PROJ/issues/PROJECT-7");
+    plain("https://acme.atlassian.net/jira/servicedesk/projects/SD/queues/custom/1/OTHER-12");
+    plain("https://acme.atlassian.net/jira/mystery/projects/PROJ/issues/PROJ-7");
+    plain("https://acme.atlassian.net/jira/software/x/projects/PROJ/issues/PROJ-7");
+    plain("https://acme.atlassian.net/jira/software/projects/PROJ/boards/PROJ-7");
+    plain("https://acme.atlassian.net/jira/software/projects/PROJ/issues/PROJ-7/extra");
+    plain("https://acme.atlassian.net/jira/software/projects/PROJ/issues/x/PROJ-7");
+    plain("https://acme.atlassian.net/jira/servicedesk/projects/SD/queues/a/b/c/d/SD-12");
+    plain("https://acme.atlassian.net/jira/software/projects/issues/PROJ-7");
+    plain("https://acme.atlassian.net/jira/software/boards/PROJ/issues/PROJ-7");
+    plain("https://acme.atlassian.net/jira/software/projects/PROJ/issues");
+    plain("https://acme.atlassian.net/jira/software/projects/PROJ/issues/PROJ");
+  });
 
   test("http is not read", () => {
     plain("http://github.com/a/b/issues/1");

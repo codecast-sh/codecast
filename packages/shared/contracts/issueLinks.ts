@@ -29,6 +29,7 @@ const NAME = /^[A-Za-z0-9._-]+$/;
 const NUMBER = /^[1-9]\d{0,9}$/;
 const LINEAR_KEY = /^[A-Za-z][A-Za-z0-9]{0,9}-[1-9]\d{0,9}$/;
 const JIRA_KEY = /^[A-Za-z][A-Za-z0-9_]{1,19}-[1-9]\d{0,9}$/;
+const JIRA_PRODUCTS = new Set(["software", "core", "servicedesk"]);
 const SLUG = /^[A-Za-z0-9_-]+$/;
 const JIRA_SITE = /^[a-z0-9][a-z0-9-]{0,62}\.atlassian\.net$/;
 
@@ -55,10 +56,30 @@ function jira(segs: string[], search: URLSearchParams): string | null {
   if (segs.length === 2 && segs[0] === "browse") return JIRA_KEY.test(segs[1]) ? segs[1].toUpperCase() : null;
   // The board and backlog open an issue in a side panel: .../jira/software/projects/PROJ/boards/1?selectedIssue=PROJ-7
   if (segs[0] === "jira" && segs.every((s) => SLUG.test(s))) {
-    const key = search.get("selectedIssue");
-    return key && JIRA_KEY.test(key) ? key.toUpperCase() : null;
+    return jiraProjectIssue(segs) ?? jiraSelectedIssue(search);
   }
   return null;
+}
+
+function jiraSelectedIssue(search: URLSearchParams): string | null {
+  const key = search.get("selectedIssue");
+  return key && JIRA_KEY.test(key) ? key.toUpperCase() : null;
+}
+
+// The issue's own page under its project:
+//   /jira/software/projects/PROJ/issues/PROJ-7 (also /jira/software/c/projects/..., /jira/core/projects/...)
+//   /jira/servicedesk/projects/SD/queues/custom/1/SD-12
+// The last segment is read only when it is a key of the project in the path, so a
+// path that merely ends in some other key is not taken for that issue.
+function jiraProjectIssue(segs: string[]): string | null {
+  if (!JIRA_PRODUCTS.has(segs[1])) return null;
+  const at = segs[2] === "c" ? 3 : 2;
+  if (segs[at] !== "projects") return null;
+  const kind = segs[at + 2];
+  const last = segs[segs.length - 1];
+  const sized = kind === "issues" ? segs.length === at + 4 : kind === "queues" && segs.length >= at + 4 && segs.length <= at + 6;
+  if (!sized || !JIRA_KEY.test(last)) return null;
+  return last.slice(0, last.lastIndexOf("-")).toUpperCase() === segs[at + 1].toUpperCase() ? last.toUpperCase() : null;
 }
 
 function basecamp(segs: string[]): string | null {
