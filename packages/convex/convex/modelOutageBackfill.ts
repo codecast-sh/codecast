@@ -42,6 +42,13 @@
 // needs-input check, which folds a person's alerts into one an hour unless they
 // turned that off. The dry run names each listener with the most it could hear,
 // counting a session not judged yet as if it asked something.
+// `named` (user ids) tells those people and nobody else: no agent, no watcher,
+// and none of the sessions they opened or wrote in since it stopped, test chats,
+// sessions of someone whose "session idle" alerts are off, or ones the live check
+// would stay quiet about (`live_check_` and its reason). It sends nothing
+// when it would reach more than NAMED_PEOPLE_MAX people or NAMED_EACH_MAX
+// sessions for one of them. `heard` then reads back what reached their bells,
+// from the `rung_ids` and `at` it returned.
 // A session is told once, so a second run names only what is new; leave an
 // hour between two.
 //
@@ -49,15 +56,20 @@
 // and the settle classifier spends nothing when its verdict is current.
 import { v } from "convex/values";
 import { internalAction, internalMutation, internalQuery, type QueryCtx } from "./functions";
-import { formatScheduledTask, isClosedSession, isSettleVerdictCurrent } from "@codecast/shared/contracts";
+import { formatScheduledTask, isClosedSession, isSettleVerdictCurrent, sessionIdleOn } from "@codecast/shared/contracts";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { CHEAP_MODEL } from "./lib/anthropic";
 import { worstCaseCost } from "./lib/teamBudget";
 import { escalateWait, inboxOwnersOf, waitAudienceOf } from "./lib/inboxOwners";
-import { ownedWaitAdvice } from "./lib/agentOwnerWaits";
+import { declaredBlocked } from "@codecast/shared/contracts/inboxPlacement";
+import { agentOwnerFor, ownedWaitAdvice, routeWaitToAgentOwner } from "./lib/agentOwnerWaits";
 import { findRoleEventTrigger, ROLE_NEEDS_INPUT_SPEC } from "./lib/orgRoutine";
-import { waitEpisode, type RoutedWait } from "./lib/roleRouteUp";
+import { routeUpWaitingSession, waitEpisode, type RoutedWait } from "./lib/roleRouteUp";
+import { focusHolds } from "./lib/priorityFocus";
+import { idleDigestOn } from "./lib/sessionNotify";
+import { performNeedsInputCheck } from "./notifications";
+import { watchersOf } from "./lib/sessionWatchers";
 import { vendorRefusalFor } from "./lib/vendorGuard";
 import { placedNeedsInput, refutedDone, routeSettledAsk, settleCheckRefusal } from "./idleSummary";
 import { distinctShortRef } from "./conversationSessionLookup";
@@ -269,7 +281,80 @@ async function askReach(ctx: { db: any }, conv: Doc<"conversations"> | null): Pr
   return { agents: [...agents].map(([agent, as]) => ({ agent, as })), unreachable, rings: theirs && !told(conv.needs_input_notified_key), unjudged };
 }
 
-type Reach = { conversation_id: Id<"conversations">; episode: string; agents: Via[]; rings: boolean; unjudged: boolean; people: Id<"users">[] };
+type Reach = { conversation_id: Id<"conversations">; episode: string; agents: Via[]; rings: boolean; unjudged: boolean; people: Id<"users">[]; left_out?: string; unfolded?: Id<"users">[] };
+
+/** `tell` for named people goes back to whoever approved it when it would reach more than this. */
+export const NAMED_PEOPLE_MAX = 25;
+export const NAMED_EACH_MAX = 5;
+/** A session shorter than this is taken for a test chat ("reply ok"). */
+export const TEST_CHAT_MESSAGES = 5;
+/** A person's newest views of one session read to see whether they opened it: several clients can hold one open. */
+const VIEWS_READ = 20;
+
+/** Who the live needs-input check would ring for a session that asks something now, or why nobody. It is the live check itself, run over a database that keeps no write: an unjudged session reads as judged to ask, and the rows it would leave in people's bells are the answer. `reached` is everyone who would get one; `people` leaves out those who hold the session to their bell ("only my top priorities"), since no alert ever names it to them. */
+async function wouldRing(ctx: { db: any }, conv: Doc<"conversations">): Promise<{ people: Id<"users">[]; reached: Id<"users">[]; reason: string }> {
+  let row: Doc<"conversations"> = { ...conv, settle_verdict: "needs_input", settle_verdict_at: Math.max(Date.now(), conv.updated_at) };
+  const rows: Array<{ to: Id<"users">; quiet: boolean }> = [];
+  const keep = (to: Id<"users">, fields: any) => { if (fields.type === "session_idle") rows.push({ to, quiet: !!fields.quiet }); };
+  const db = {
+    get: (id: any) => (id === conv._id ? row : ctx.db.get(id)),
+    query: (table: any) => ctx.db.query(table),
+    normalizeId: (table: any, id: any) => ctx.db.normalizeId(table, id),
+    patch: async (id: any, fields: any) => {
+      if (id === conv._id) row = { ...row, ...fields };
+      // A quiet row takes the place of the session's earlier one.
+      else if (fields.type) keep((await ctx.db.get(id))?.recipient_user_id, fields);
+    },
+    insert: async (table: string, fields: any) => {
+      if (table === "notifications") keep(fields.recipient_user_id, fields);
+      return conv._id;
+    },
+    delete: async () => {},
+  };
+  const { reason } = await performNeedsInputCheck({ db, scheduler: { runAfter: async () => null, runAt: async () => null, cancel: async () => {} } }, { conversation_id: conv._id });
+  const people = new Set<Id<"users">>();
+  for (const { to, quiet } of rows) {
+    const user = quiet ? await ctx.db.get(to) : null;
+    if (!user || !(await focusHolds(ctx, user, row))) people.add(to);
+  }
+  return { people: [...people], reached: [...new Set(rows.map(({ to }) => to))], reason: reason ?? "held_for_the_person" };
+}
+
+/** Whether an agent over the session would hear its declared block. The settle's route leaves such a block to the live check, which takes it there. */
+async function agentHearsBlock(ctx: { db: any }, conv: Doc<"conversations">): Promise<boolean> {
+  if (!declaredBlocked(conv)) return false;
+  const reach: NonNullable<RoutedWait["reach"]> = new Map();
+  const wait: RoutedWait = { why: "blocked", since: conv.thread_state_at ?? conv.updated_at, reach };
+  const model = await agentOwnerFor(ctx, conv);
+  if (model?.agent && !model.reachedPeople) await routeWaitToAgentOwner(ctx, conv, model.agent, wait);
+  else if (!model && (conv.org_role_id || conv.standing_role_id)) await routeUpWaitingSession(ctx as any, conv, wait);
+  return reach.size > 0;
+}
+
+/** For a `tell` to named people: who would hear this session, or why it is left out. Its people's own views decide `seen` here and go no further: only counts leave this module. */
+async function namedReach(ctx: { db: any }, conv: Doc<"conversations">, audience: Id<"users">[], named: ReadonlySet<string>): Promise<{ people: Id<"users">[]; left_out?: string }> {
+  const out = (left_out: string) => ({ people: [], left_out });
+  if (!audience.length || (await agentHearsBlock(ctx, conv))) return out("agent");
+  if (!audience.some((id) => named.has(String(id)))) return out("other_person");
+  // A watcher hears every session on its own, outside the hourly fold.
+  if ((await watchersOf(ctx, conv._id, ["needs_input", "all"])).length) return out("watched");
+  if ((conv.message_count ?? 0) < TEST_CHAT_MESSAGES) return out("test_chat");
+  const users: (Doc<"users"> | null)[] = await Promise.all(audience.map((id) => ctx.db.get(id)));
+  if (!users.some((user) => sessionIdleOn(user?.notification_preferences))) return out("alerts_off");
+  // The live check's own word on who gets it, which an earlier escalation can make someone outside today's audience.
+  const ring = await wouldRing(ctx, conv);
+  if (ring.reached.some((id) => !named.has(String(id)))) return out("other_person");
+  if (!ring.people.length) return out(`live_check_${ring.reason}`);
+  // It stopped at the agent's last words: a person's message after them is their answer.
+  const last = await ctx.db.query("messages").withIndex("by_conversation_timestamp", (q: any) => q.eq("conversation_id", conv._id)).order("desc").filter((q: any) => q.eq(q.field("role"), "assistant")).first();
+  const stopped = Math.min(conv.updated_at, last?.timestamp ?? conv.updated_at);
+  if ((conv.last_person_turn_at ?? 0) > stopped) return out("seen");
+  for (const id of new Set([...audience, ...ring.reached])) {
+    const views: Doc<"session_views">[] = await ctx.db.query("session_views").withIndex("by_user_conversation", (q: any) => q.eq("user_id", id).eq("conversation_id", conv._id)).order("desc").take(VIEWS_READ);
+    if (views.some((view) => Math.max(view.seen_at, view.until ?? 0) >= stopped)) return out("seen");
+  }
+  return { people: ring.people };
+}
 
 export const waitsPage = internalQuery({
   args: { since: v.number(), cursor: v.union(v.string(), v.null()) },
@@ -281,16 +366,24 @@ export const waitsPage = internalQuery({
 });
 
 export const reachOf = internalQuery({
-  args: { ids: v.array(v.id("conversations")) },
-  handler: async (ctx, { ids }): Promise<Reach[]> => {
+  args: { ids: v.array(v.id("conversations")), named: v.optional(v.array(v.id("users"))) },
+  handler: async (ctx, { ids, named }): Promise<Reach[]> => {
     const out: Reach[] = [];
+    const only = named && new Set(named.map(String));
     for (const id of ids) {
       const conv = await ctx.db.get(id);
       const reach = await askReach(ctx, conv);
       if (!conv || !reach || (!reach.agents.length && !reach.rings)) continue;
       const audience = reach.rings ? await waitAudienceOf(ctx, conv, { agentReachable: false }) : null;
       const people = !reach.rings ? [] : audience ? audience.people : [conv.user_id, ...(conv.owner_user_id ? [conv.owner_user_id] : []), ...(await listSessionPartyIds(ctx, id))];
-      out.push({ conversation_id: id, episode: waitEpisode(conv), agents: reach.agents, rings: reach.rings, unjudged: reach.unjudged, people: [...new Set(people.map(String))] as Id<"users">[] });
+      const heard = [...new Set(people.map(String))] as Id<"users">[];
+      const row: Reach = { conversation_id: id, episode: waitEpisode(conv), agents: reach.agents, rings: reach.rings, unjudged: reach.unjudged, people: heard };
+      if (only) {
+        Object.assign(row, await namedReach(ctx, conv, heard, only));
+        const users: (Doc<"users"> | null)[] = await Promise.all(row.people.map((person) => ctx.db.get(person)));
+        row.unfolded = row.people.filter((_, i) => !idleDigestOn(users[i]?.notification_preferences));
+      }
+      out.push(row);
     }
     return out;
   },
@@ -351,11 +444,35 @@ export const tellPeople = internalMutation({
   },
 });
 
-type TellResult = { waiting: number; unjudged: number; agents: Record<string, number>; people: Record<string, number>; told: number; rung: number; failed: number };
+/** What a `tell` for named people left in their bells: the sessions that wrote a row, the people who got one, and how many of the rows alerted at once; a quiet one waits for the hourly fold, or stays in the bell for someone who hears only their top priorities. */
+export const heard = internalQuery({
+  args: { ids: v.array(v.id("conversations")), people: v.array(v.id("users")), at: v.number() },
+  handler: async (ctx, { ids, people, at }): Promise<{ sessions: number; people: number; alerted: number; quiet: number; most: number }> => {
+    const sessions = new Set<string>();
+    const per = new Map<string, number>();
+    let alerted = 0;
+    let quiet = 0;
+    for (const person of people) {
+      for (const id of ids) {
+        const rows = await ctx.db.query("notifications").withIndex("by_recipient_conversation", (q) => q.eq("recipient_user_id", person).eq("conversation_id", id)).collect();
+        for (const row of rows) {
+          if (row.type !== "session_idle" || row.created_at < at) continue;
+          sessions.add(String(id));
+          per.set(String(person), (per.get(String(person)) ?? 0) + 1);
+          if (row.quiet) quiet++; else alerted++;
+        }
+      }
+    }
+    return { sessions: sessions.size, people: per.size, alerted, quiet, most: Math.max(0, ...per.values()) };
+  },
+});
+
+type NamedTell = Partial<{ left_out: Record<string, number>; over_limit?: true; rung_ids?: Id<"conversations">[]; at?: number }>;
+type TellResult = NamedTell & { waiting: number; unjudged: number; agents: Record<string, number>; people: Record<string, number>; told: number; rung: number; failed: number };
 
 export const tell = internalAction({
-  args: { since: v.number(), dry_run: v.optional(v.boolean()) },
-  handler: async (ctx, { since, dry_run }): Promise<TellResult> => {
+  args: { since: v.number(), dry_run: v.optional(v.boolean()), named: v.optional(v.array(v.id("users"))) },
+  handler: async (ctx, { since, dry_run, named: only }): Promise<TellResult> => {
     // One failed call costs its own session, agent or batch, and a later run takes it up.
     let failed = 0;
     const attempt = async <T>(what: string, call: () => Promise<T>): Promise<T | null> => {
@@ -374,22 +491,42 @@ export const tell = internalAction({
       cursor = page.cursor;
       more = cursor !== null;
     }
+    let leftOut: Record<string, number> = {};
+    const asked = new Set<Id<"conversations">>();
     const route = async (): Promise<Reach[]> => {
       const out: Reach[] = [];
+      leftOut = {};
+      const unfolded = new Set<string>();
       for (let i = 0; i < found.length; i += ROUTED_AT_ONCE) {
-        const some: Reach[] = await ctx.runQuery(internal.modelOutageBackfill.reachOf, { ids: found.slice(i, i + ROUTED_AT_ONCE) });
-        out.push(...some);
+        const some: Reach[] = await ctx.runQuery(internal.modelOutageBackfill.reachOf, { ids: found.slice(i, i + ROUTED_AT_ONCE), ...(only ? { named: only } : {}) });
+        for (const r of some) {
+          // One the model was asked about and did not answer for is told about by nobody: a later run asks again.
+          // A person who turned the hourly fold off would hear each session on its own, so they get one.
+          const why = r.left_out ?? (r.unjudged && asked.has(r.conversation_id) ? "unanswered" : r.unfolded?.some((person) => unfolded.has(person)) ? "one_an_hour" : undefined);
+          if (why) { leftOut[why] = (leftOut[why] ?? 0) + 1; continue; }
+          for (const person of r.unfolded ?? []) unfolded.add(person);
+          out.push(only ? { ...r, agents: [] } : r);
+        }
       }
       return out;
     };
     let reaches = await route();
-    const unjudged = reaches.filter((r) => r.unjudged).map((r) => r.conversation_id);
-    if (dry_run === false && unjudged.length) {
+    const overLimit = () => {
+      if (!only) return false;
+      const each = new Map<string, number>();
+      for (const r of reaches) for (const person of r.people) each.set(person, (each.get(person) ?? 0) + 1);
+      return each.size > NAMED_PEOPLE_MAX || [...each.values()].some((n) => n > NAMED_EACH_MAX);
+    };
+    const toJudge = () => reaches.filter((r) => r.unjudged).map((r) => r.conversation_id);
+    const first = toJudge().length;
+    // A verdict moves a session in people's inboxes, so the limit comes before each round. A round that finds a
+    // person's one session done gives their place to the next, which the next round judges.
+    for (let unjudged = toJudge(); dry_run === false && unjudged.length && !overLimit(); unjudged = toJudge()) {
+      for (const id of unjudged) asked.add(id);
       for (let i = 0; i < unjudged.length; i += CALLS_AT_ONCE) {
         await Promise.all(unjudged.slice(i, i + CALLS_AT_ONCE).map((conversation_id) => attempt(`judging ${conversation_id}`, () => ctx.runAction(internal.idleSummary.generateIdleSummary, { conversation_id, silent: true }))));
       }
-      // One the model did not answer for is still unjudged, so it is told about by nobody: a later run asks again.
-      reaches = (await route()).filter((r) => !r.unjudged);
+      reaches = await route();
     }
     const agents = new Map<Id<"conversations">, Array<{ id: Id<"conversations">; episode: string; as: Via["as"] }>>();
     const people: Record<string, number> = {};
@@ -397,8 +534,9 @@ export const tell = internalAction({
       for (const { agent, as } of r.agents) agents.set(agent, [...(agents.get(agent) ?? []), { id: r.conversation_id, episode: r.episode, as }]);
       for (const person of r.people) people[person] = (people[person] ?? 0) + 1;
     }
-    const result: TellResult = { waiting: reaches.length, unjudged: unjudged.length, agents: Object.fromEntries([...agents].map(([agent, sessions]) => [agent, sessions.length])), people, told: 0, rung: 0, failed: 0 };
-    if (dry_run === false) {
+    const result: TellResult = { waiting: reaches.length, unjudged: asked.size || first, agents: Object.fromEntries([...agents].map(([agent, sessions]) => [agent, sessions.length])), people, told: 0, rung: 0, failed: 0, ...(only ? { left_out: leftOut } : {}) };
+    if (overLimit()) result.over_limit = true;
+    if (dry_run === false && !result.over_limit) {
       const named = new Set<Id<"conversations">>();
       for (const [agent, sessions] of agents) {
         const told: Id<"conversations">[] | null = await attempt(`telling ${agent}`, () => ctx.runMutation(internal.modelOutageBackfill.tellAgent, { agent, sessions: sessions.map((s) => ({ ...s, again: named.has(s.id) })) }));
@@ -406,6 +544,7 @@ export const tell = internalAction({
       }
       result.told = named.size;
       const rings = reaches.filter((r) => r.rings).map((r) => r.conversation_id);
+      if (only) Object.assign(result, { rung_ids: rings, at: Date.now() });
       for (let i = 0; i < rings.length; i += ROUTED_AT_ONCE) result.rung += (await attempt("ringing a batch of people", () => ctx.runMutation(internal.modelOutageBackfill.tellPeople, { ids: rings.slice(i, i + ROUTED_AT_ONCE) }))) ?? 0;
     }
     result.failed = failed;

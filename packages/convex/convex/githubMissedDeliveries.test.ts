@@ -90,7 +90,7 @@ async function world({ answer = 202, arrives = true } = {}) {
   const payloadOf = (d: Failed) => ({ action: d.action, repository: { full_name: REPO, default_branch: "main" }, sender: user, ...d.payload });
   const deliver = (d: Failed) => t.mutation(internal.githubWebhooks.storeWebhookEvent, { delivery_id: d.guid, event_type: d.event, action: d.action ?? undefined, payload: JSON.stringify(payloadOf(d)) });
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
-    const { pathname, search } = new URL(url);
+    const { pathname } = new URL(url);
     const one = (listed ?? FAILED).find((d) => pathname.split("/")[4] === idOf(d));
     if (init?.method === "POST") {
       posts.push(one!.guid);
@@ -98,10 +98,10 @@ async function world({ answer = 202, arrives = true } = {}) {
       return new Response("{}", { status: answer });
     }
     if (one) return Response.json({ id: 1, guid: one.guid, request: { headers: {}, payload: payloadOf(one) } });
-    const second = search.includes("cursor=2");
+    const second = new URL(url).searchParams.get("cursor") === "v1_2/=";
     const rows = (second ? (listed ?? FAILED).slice(6) : (listed ?? FAILED).slice(0, 6)).map((d) =>
       `{"id":${idOf(d)},"guid":"${d.guid}","delivered_at":"${at(d.minute)}","redelivery":false,"status":"Service Unavailable","status_code":503,"event":"${d.event}","action":${JSON.stringify(d.action)}}`);
-    return new Response(`[${rows.join(",")}]`, { headers: second ? {} : { link: `<https://api.github.com/app/hook/deliveries?per_page=100&status=failure&cursor=2>; rel="next"` } });
+    return new Response(`[${rows.join(",")}]`, { headers: second ? {} : { link: `<https://api.github.com/app/hook/deliveries?per_page=100&status=failure&cursor=v1_2%2F%3D>; rel="next"` } });
   }) as any;
   const run = (args: Record<string, unknown> = {}) => t.action(internal.githubMissedDeliveries.run, { since: at(40), poll_ms: 1, ...args } as any) as Promise<any>;
   const jobs = () => t.run(async (ctx) => (await ctx.db.system.query("_scheduled_functions").collect()).map((j) => `${j.name.split(":")[1]} ${(j.args[0] as any).event_type ?? ""}`.trim()));
@@ -163,6 +163,18 @@ test("a resent delivery tells everyone once: arriving twice, it schedules and re
   expect(once.events.map((e) => e.kind).sort()).toEqual(["pr_merged", "pr_review_comment"]);
   for (const guid of ["merge", "comment"]) expect(await w.deliver(byGuid(guid))).toMatchObject({ duplicate: true });
   expect({ jobs: await w.jobs(), events: await w.all("external_events"), comments: await w.all("review_comments"), tasks: await w.all("agent_tasks"), notes: await w.all("notifications") }).toEqual(once);
+});
+
+test("a run that stops at its page limit says where, and the next one reads on from there", async () => {
+  const w = await world();
+  const all = await w.run();
+  const newer = await w.run({ pages: 1 });
+  expect(newer).toMatchObject({ pages: 1, whole_window: false, older: "v1_2/=" });
+  const older = await w.run({ from: newer.older });
+  expect(older).toMatchObject({ pages: 1, whole_window: true });
+  expect(older.older).toBeUndefined();
+  expect(newer.missed + older.missed).toBe(all.missed);
+  expect([...newer.list, ...older.list].sort()).toEqual([...all.list].sort());
 });
 
 test("skips use up nothing: a send goes on past them, and what there was no time to judge is counted", async () => {

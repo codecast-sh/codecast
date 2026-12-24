@@ -109,6 +109,10 @@ export const run = internalAction({
   args: {
     since: v.string(),
     until: v.optional(v.string()),
+    /** The `older` of a report that did not reach the window's start: read on from there. */
+    from: v.optional(v.string()),
+    /** Pages to read, of a hundred deliveries each. */
+    pages: v.optional(v.number()),
     /** How many to send again, oldest first; none by default. */
     send: v.optional(v.number()),
     /** Read deliveries of every outcome, to see how GitHub reports one that timed out. */
@@ -140,10 +144,11 @@ export const run = internalAction({
     // The route acts on these without storing them, so whether one arrived another time cannot be read here.
     const installation = new Map<string, string>();
     const outcomes: Record<string, number> = {};
-    let path: string | null = `/app/hook/deliveries?per_page=100${args.every_status ? "" : "&status=failure"}`;
+    let path: string | null = `/app/hook/deliveries?per_page=100${args.every_status ? "" : "&status=failure"}${args.from ? `&cursor=${encodeURIComponent(args.from)}` : ""}`;
+    const pagesMax = Math.min(args.pages ?? PAGES_MAX, PAGES_MAX);
     let pages = 0;
     let reached = until;
-    while (path && pages < PAGES_MAX && reached >= since) {
+    while (path && pages < pagesMax && reached >= since) {
       const res: Response = await read(path);
       // Delivery ids pass 2^53, so they are read as text.
       const page = JSON.parse((await res.text()).replace(/"id":\s*(\d+)/g, '"id":"$1"')) as Listed[];
@@ -227,12 +232,14 @@ export const run = internalAction({
         if (stopped) break;
       }
     }
+    const whole = !path || reached < since;
     return {
       pages, outcomes, missed: missed.size, by_kind: byKind, installation_not_checkable: uncheckable,
       candidates: candidates.length, not_judged: candidates.length - judged, verdicts,
       at_most: { trigger_firings: firings, ...Object.fromEntries(Object.entries(reachedBy).map(([who, ids]) => [who, ids.size])) },
-      // False when the page limit came first: count a narrower window.
-      whole_window: !path || reached < since,
+      // Not whole when the page limit came first: the rest of the window is read by a run `from` the older cursor.
+      whole_window: whole,
+      ...(whole ? {} : { older: new URL(path!, "https://api.github.com").searchParams.get("cursor") }),
       read_back_to: new Date(reached).toISOString(),
       ...(send ? { sent } : { list: list.slice(0, LISTED_MAX) }),
       ...(stopped ? { stopped } : {}),
