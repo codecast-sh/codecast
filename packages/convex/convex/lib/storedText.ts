@@ -34,6 +34,8 @@ export const STORED_TEXT = {
   session_goals: { index: "by_conversation", fields: { objective: true, reason: true, next_step: true } },
   side_answers: { index: "by_conversation_user", private: "user_id", fields: { question: true, answer: true, error_message: true, citations: true } },
   thread_state_events: { index: "by_conversation_at", fields: { text: true } },
+  // The summary a silent correction replaced and the one it wrote, kept to undo it.
+  settle_corrections: { index: "by_conversation", fields: { fields: true } },
   composer_suggestions: { index: "by_conversation_id", private: "user_id", fields: { suggestions: true } },
   suggestion_outcomes: { index: "by_conversation_id", private: "user_id", fields: { suggestion: true, shown: true } },
   priority_unfiled: { index: "by_conversation", private: "user_id", fields: { title: true, gist: true } },
@@ -192,6 +194,9 @@ export const TEXT_FIELDS_LEFT: Partial<Record<StoredTable, Record<string, string
   },
   thread_state_events: {
     "an id": ["serves"],
+  },
+  settle_corrections: {
+    "when each viewer's stash was set": ["viewers"],
   },
   composer_suggestions: {
     "an id": ["anchor_message_uuid"],
