@@ -97,7 +97,9 @@ export function quoteToComposer(text: string, populate: PopulateFn): void {
 // `unmarked`: the quoted pictures go as they are, with no markers drawn on them
 // (the phone has no canvas to draw them), so each note names its spot by where
 // it sits on the picture rather than by a marker's number.
-export type SendPictures = { composer?: readonly ComposerPicture[]; firstQuoted?: number; unmarked?: boolean };
+// `leave`: comments this send does not take and does not clear (the phone leaves a
+// plan's notes for its own card to send; the web's composer takes them, as before).
+export type SendPictures = { composer?: readonly ComposerPicture[]; firstQuoted?: number; unmarked?: boolean; leave?: (c: PendingComment) => boolean };
 
 export function takeReviewBatch(conversationId: string, messageId?: string, pictures?: SendPictures): string {
   return takeBatch(conversationId, messageId, pictures, false).text;
@@ -113,7 +115,7 @@ function takeBatch(conversationId: string, messageId: string | undefined, pictur
   const answers = messageId ? "" : takeProposalAnswers(conversationId, { sentIn: conversationId });
   const taken = sortPendingComments(s
     .getReviewComments(conversationId)
-    .filter((c) => !isProposalAnswer(c) && (c.body.trim() || c.quote.trim() || c.image) && (!messageId || c.messageId === messageId)));
+    .filter((c) => !isProposalAnswer(c) && !pictures?.leave?.(c) && (c.body.trim() || c.quote.trim() || c.image) && (!messageId || c.messageId === messageId)));
   const composer = pictures?.composer ?? [];
   const firstQuoted = pictures?.firstQuoted;
   const attached = firstQuoted ? attachedImageIds(taken.filter((c) => !c.image || composerPictureIndex(composer, c.image) < 0)) : [];
@@ -131,6 +133,11 @@ function takeBatch(conversationId: string, messageId: string | undefined, pictur
   const sent = new Set(quoteIds);
   if (messageId) {
     taken.forEach((c) => s.removeReviewComment(conversationId, c.id, sent.has(c.id)));
+  } else if (pictures?.leave) {
+    // Everything but what is left goes, as a whole clear would take it.
+    s.getReviewComments(conversationId).filter((c) => !pictures.leave!(c)).forEach((c) => s.removeReviewComment(conversationId, c.id, sent.has(c.id)));
+    s.setReviewTarget(null);
+    s.setReviewEditingId(null);
   } else {
     s.clearReviewComments(conversationId, quoteIds);
     s.setReviewTarget(null);

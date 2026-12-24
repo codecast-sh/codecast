@@ -53,6 +53,32 @@ describe("takeReviewBatch", () => {
   });
 });
 
+describe("a send that leaves a plan's notes", () => {
+  const isPlan = (c: PendingComment) => c.messageId.endsWith("#plan");
+  const plan: PendingComment = { id: "p1", messageId: "m1#plan", blockIndex: 0, quote: "plan line", body: "wrong", createdAt: 0 };
+
+  test("takes the other comments, clears them, and leaves the plan's notes in the batch", () => {
+    seed([plan, mk("b1", 0, "body line", "")]);
+    expect(attachReviewToMessage(CONV, "typed", { leave: isPlan })).toBe("> body line\n\ntyped");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["p1"]);
+    // The plan's own take still gets them, once.
+    expect(takeReviewBatch(CONV, "m1#plan")).toBe("> plan line\n\nwrong");
+    expect(useInboxStore.getState().reviewComments[CONV]).toBeUndefined();
+  });
+
+  test("with only plan notes staged an ordinary send carries nothing and takes nothing", () => {
+    seed([plan]);
+    expect(attachReviewToMessage(CONV, "typed", { leave: isPlan })).toBe("typed");
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(["p1"]);
+  });
+
+  test("without `leave` the web composer takes a plan's notes along, as it always did", () => {
+    seed([plan]);
+    expect(attachReviewToMessage(CONV, "typed")).toBe("> plan line\n\nwrong\n\ntyped");
+    expect(useInboxStore.getState().reviewComments[CONV]).toBeUndefined();
+  });
+});
+
 describe("typed verdicts", () => {
   test("a verdict joins the batch and is sent in words; on a quoted block it marks that quote", () => {
     seed([mk("1", 0, "q1", "keep this but shorter")]);
