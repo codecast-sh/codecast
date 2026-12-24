@@ -125,8 +125,8 @@ const holdsAddress = (person: PersonRow, text: string): boolean => {
  *  their GitHub username. The one copy: sendAttribution re-exports it. */
 export function publicPersonName(u: PersonRow): string | null {
   const name = u?.name?.trim();
-  // A name with no letter or digit in it (a lone @, a zero-width space) is no name.
-  return (name && plainText(name) && !holdsAddress(u, name) ? name : null) || u?.github_username || null;
+  // Nothing but an @ or characters nobody sees (a lone @, a zero-width space) is no name.
+  return (name && foldedText(name).replace(/[\s@]/g, "") && !holdsAddress(u, name) ? name : null) || u?.github_username || null;
 }
 
 /** What a page showed before the setting existed (`before`) for a person who hides nothing: their name, or a part of their

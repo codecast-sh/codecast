@@ -126,9 +126,10 @@ describe("what spells an address", () => {
   });
 
   test("a name that is a lone @ or a zero-width space is no name: the GitHub login is shown", () => {
-    for (const name of ["@", "＠", "\u200b", " @ ", "..."]) {
+    for (const name of ["@", "＠", "\u200b", " @ ", "@\u200b"]) {
       expect([name, publicPersonName({ name, github_username: "miacole", email: "mia.cole@acme.dev" })]).toEqual([name, "miacole"]);
       expect([name, publicPersonName({ name, email: "mia.cole@acme.dev" })]).toEqual([name, null]);
     }
+    for (const name of ["🦊", "...", "Mia @ Acme", "Мия"]) expect(publicPersonName({ name, github_username: "miacole", email: "mia.cole@acme.dev" })).toBe(name);
   });
 });
