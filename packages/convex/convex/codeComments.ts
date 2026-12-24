@@ -35,7 +35,7 @@ import { codeThreadRootKey } from "@codecast/shared/comments";
 import { codeAnchorValidator } from "./lib/codeAnchorValidator";
 import { isQuoteRow } from "./lib/quoteRows";
 import { isConversationComment, withoutBorrowedRows } from "./lib/conversationCommentRows";
-import { forgetRevokedMirrorToken, mirrorTokenFor } from "./lib/prAppAccess";
+import { forgetRevokedMirrorToken, mirrorTokenFor, tokenForPR } from "./lib/prAppAccess";
 import { isAnchored, isThreaded } from "./lib/prPageComments";
 
 const GITHUB_API_BASE = "https://api.github.com";
@@ -708,7 +708,7 @@ export const mirrorThreadResolution = internalAction({
       }
     }
     if (!result) {
-      const token: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: pr._id });
+      const token: string | null = await tokenForPR(ctx, pr._id);
       if (!token) return { ok: false, reason: "no_token" };
       result = await resolve(token);
     }

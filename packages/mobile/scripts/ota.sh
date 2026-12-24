@@ -21,6 +21,10 @@ EAS="${EAS:-npx -y eas-cli@latest}"
 # Node gives each address 250 ms to connect. A busy connection takes a second or more to reach Expo,
 # and eas then stops on "request to … failed, reason:" with no reason named (dp-8076, dp-8121, dp-8126).
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--network-family-autoselection-attempt-timeout=5000"
+# eas records a fingerprint of the native project with each update, and creating a new one needs more than
+# the publish and view permissions the Vault's token has: any change to the app config stopped the send on
+# "Entity not authorized: AppFingerprintEntity" (dp-8524). Phones match an update by app version, never by it.
+export EAS_SKIP_AUTO_FINGERPRINT=1
 EXPO_SECRET=sec-1143
 if [ -z "${EXPO_TOKEN:-}" ]; then
   # Keep why the Vault read failed (no value yet, an ask-first secret, another workspace, the network): the stop says it.

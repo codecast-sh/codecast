@@ -5,6 +5,7 @@ import { patchPullRequest } from "./prShepherd";
 import { getPullRequest } from "./lib/prParts";
 import type { Id } from "./_generated/dataModel";
 import { prCheckValidator, prCommitValidator } from "./lib/prPartValidators";
+import { tokenForPR } from "./lib/prAppAccess";
 
 export const apply = internalMutation({
   args: {
@@ -41,7 +42,7 @@ export const apply = internalMutation({
 
 /** Any viewer can press refresh, so the read runs as the team's installation or as that viewer's own token. Never the pull request author's. */
 async function tokenForViewer(ctx: ActionCtx, prId: Id<"pull_requests">): Promise<string | null> {
-  const app: string | null = await ctx.runAction(internal.prShepherd.tokenForPR, { pr_id: prId });
+  const app: string | null = await tokenForPR(ctx, prId);
   if (app) return app;
   const viewer: Id<"users"> | null = await ctx.runQuery(internal.reviews.callerId, {});
   if (!viewer) return null;

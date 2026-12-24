@@ -16,6 +16,7 @@ import { siteUrl } from "./lib/siteUrl";
 import { statusesRefusal } from "./changeApprovals";
 import { teamKey } from "./deployTargetsCi";
 import { installationRoutingRepoTo } from "./githubApp";
+import { getInstallationToken } from "./lib/githubAppToken";
 
 export type CommitStatus = { state: "pending" | "success" | "failure" | "error"; description: string; context: string };
 export type RunKind = NonNullable<Doc<"commit_ci">["run_kind"]>;
@@ -83,7 +84,7 @@ export const post = internalAction({
 
 /** Mint the installation's token and post `status` on the commit, linking the commit's CI page. */
 async function sendStatus(ctx: any, installationId: number, repository: string, sha: string, status: CommitStatus): Promise<{ posted: boolean; reason?: string; state?: string }> {
-  const minted: { token: string; permissions?: Record<string, string> } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installationId });
+  const minted: { token: string; permissions?: Record<string, string> } = await getInstallationToken(ctx, { installation_id: installationId });
   const refusal = statusesRefusal(minted.permissions);
   if (refusal) return { posted: false, reason: refusal };
   const target_url = `${siteUrl()}/ci/${repository}/${sha}`;
