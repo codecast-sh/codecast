@@ -388,9 +388,9 @@ test("on a run gate, there is no own-words box and nothing asks the session", as
   unmount();
 });
 
-// Off a run, Return sends the typed words as the answer and opens the session
-// (instead of stepping to the next decision in the queue).
-test("on an ordinary decision, Return answers with the typed words and opens the session", async () => {
+// Off a run, Return sends the typed words as the answer, puts the session back
+// in the inbox and moves the card on (ownWordsInOwnPane: nothing opens).
+test("on an ordinary decision, Return answers with the typed words and puts the session in the inbox", async () => {
   const { useInboxStore } = await import("../../../store/inboxStore");
   useInboxStore.getState().syncTable("sessionDecisions", [{
     _id: "d6", short_id: "sd-6", conversation_id: "c1", status: "pending", blocking: true, created_at: Date.now() - 60_000,
@@ -419,10 +419,8 @@ test("on an ordinary decision, Return answers with the typed words and opens the
   };
   await typeAndPress("go with Swift, revisit after the spike");
   expect(calls).toEqual(["answer:go with Swift, revisit after the spike"]);
-  expect(done).toEqual([]);
-  const after = useInboxStore.getState();
-  expect(after.currentSessionId).toBe("c1");
-  expect(after.sessions.c1.inbox_stashed_at).toBeNull();
+  expect(done).toEqual(["done"]);
+  expect(useInboxStore.getState().sessions.c1.inbox_stashed_at).toBeNull();
   useInboxStore.setState({ answerDecision: real.answerDecision, sessions: real.sessions, currentSessionId: real.currentSessionId, pendingNavigateId: real.pendingNavigateId });
   useInboxStore.getState().clearDraft("decision:d6");
   unmount();

@@ -2,7 +2,9 @@
 // session's own conversation, in the real conversation view: the session is on
 // screen already, so it comes back to the inbox and nothing opens. A split
 // stage asks for no pane, the tab keeps its address, and the thread's next
-// blocking ask comes up as the full sheet, as it does after an option pick.
+// blocking ask comes up as the full sheet, as it does after an option pick. The
+// line's Expectations page draws the same pane around one decision, and the
+// person stays on that page too.
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import React, { act } from "react";
 import { JSDOM } from "jsdom";
@@ -56,6 +58,7 @@ const { ConvexProviderWithAuth } = await import("convex/react");
 const { MemoryRouter, useLocation } = await import("react-router");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { InboxConversation } = await import("../../../app/inbox/QueuePageClient");
+const { DecisionSession } = await import("../../line/widgets/DecisionSession");
 
 // A Convex client that confirms the caller and answers nothing.
 const convex = {
@@ -78,17 +81,24 @@ afterAll(() => { useInboxStore.setState(prior, true); s()._clearDispatch(owner);
 const U = "u".repeat(32);
 const D1 = `${"d".repeat(31)}1`;
 const D2 = `${"d".repeat(31)}2`;
-const LEAVES = { type: "split", id: "b", dir: "row", sizes: [50, 50], children: [{ type: "leaf", id: "left", path: CONVERSATION }, { type: "leaf", id: "right", path: "/tasks" }] };
-const STAGES = {
-  "a split stage": { id: "tab_1", title: "CEO", path: CONVERSATION, createdAt: 0, layout: LEAVES, focusedLeafId: "left" },
-  "an unsplit tab": { id: "tab_1", title: "CEO", path: CONVERSATION, createdAt: 0 },
+const LINE = "/line/expectations";
+const SURFACES = {
+  "the session's pane": { path: CONVERSATION, pane: <InboxConversation sessionId={C} isIdle autoFocusInput={false} /> },
+  "the line's Expectations page": { path: LINE, pane: <DecisionSession id="sd-1" /> },
 };
+const stages = (path: string) => ({
+  "a split stage": {
+    id: "tab_1", title: "CEO", path, createdAt: 0, focusedLeafId: "left",
+    layout: { type: "split", id: "b", dir: "row", sizes: [50, 50], children: [{ type: "leaf", id: "left", path }, { type: "leaf", id: "right", path: "/tasks" }] },
+  },
+  "an unsplit tab": { id: "tab_1", title: "CEO", path, createdAt: 0 },
+});
 
 let address = "";
 function Address() { const l = useLocation(); address = l.pathname + l.search; return null; }
 const tick = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 
-async function openPane(tab: object) {
+async function openPane(tab: object, { path, pane }: { path: string; pane: React.ReactNode }) {
   const now = Date.now();
   const ask = (id: string, n: number) => ({
     _id: id, short_id: `sd-${n}`, conversation_id: C, session_id: "s1", question: `Question ${n}?`, options: [{ label: "Hold" }, { label: "Send" }],
@@ -101,6 +111,7 @@ async function openPane(tab: object) {
   } as any);
   s().syncTable("sessions", [{ _id: C, session_id: "s1", title: "CEO", user_id: U, agent_type: "claude_code", status: "active", is_idle: true, message_count: 3, updated_at: now, started_at: now - 100_000, project_path: "/src/p", inbox_stashed_at: now - 5_000 }]);
   s().syncTable("sessionDecisions", [ask(D1, 1), ask(D2, 2)]);
+  s().syncTable("decisionDetails", [{ _id: D1, decision: ask(D1, 1), doc: null, task: null, stack: null, ladder: [], asked_users: [], holder_role: null, grant_offer: null, grant: null }]);
   s().setMessages(C, [
     { _id: "m1", conversation_id: C, role: "user", content: "Handle the emails", timestamp: now - 70_000 },
     { _id: "m2", conversation_id: C, role: "assistant", content: "", tool_calls: [{ id: "t1", name: "Bash", input: JSON.stringify({ command: 'cast decide "Question 1?" -o "Hold" -o "Send"' }) }], timestamp: now - 60_000 },
@@ -110,7 +121,7 @@ async function openPane(tab: object) {
   const root = createRoot(host);
   await act(async () => root.render(
     <ConvexProviderWithAuth client={convex} useAuth={useAuth}>
-      <MemoryRouter initialEntries={[CONVERSATION]}><Address /><InboxConversation sessionId={C} isIdle autoFocusInput={false} /></MemoryRouter>
+      <MemoryRouter initialEntries={[path]}><Address />{pane}</MemoryRouter>
     </ConvexProviderWithAuth>,
   ));
   return { host, card: () => host.querySelector("[data-session-decision]"), close: () => act(async () => { root.unmount(); host.remove(); }) };
@@ -127,19 +138,21 @@ async function answerFrom(host: Element, within: string) {
   await tick(50);
 }
 
-for (const [name, tab] of Object.entries(STAGES)) {
-  for (const [where, within] of [["the docked card", "[data-session-decision]"], ["the card in the transcript", "[data-cc-decide]"]]) {
-    test(`${where}, on ${name}: own words put the session in the inbox, open nothing and bring the next ask up whole`, async () => {
-      const { host, card, close } = await openPane(tab);
-      await answerFrom(host, within);
-      expect(s().sessionDecisions[D1].answer_text).toBe("Hold only the cold ones");
-      expect(s().sessions[C].inbox_stashed_at).toBeNull();
-      expect(s().stagePick).toBeNull();
-      expect(s().tabs).toEqual([tab]);
-      expect(address).toBe(CONVERSATION);
-      expect(card()!.querySelector("h1.decision-question")!.textContent).toBe("Question 2?");
-      expect(card()!.classList.contains("decision-sheet")).toBe(true);
-      await close();
-    });
+for (const [surface, at] of Object.entries(SURFACES)) {
+  for (const [name, tab] of Object.entries(stages(at.path))) {
+    for (const [where, within] of [["the docked card", "[data-session-decision]"], ["the card in the transcript", "[data-cc-decide]"]]) {
+      test(`${where} in ${surface}, on ${name}: own words put the session in the inbox, open nothing and bring the next ask up whole`, async () => {
+        const { host, card, close } = await openPane(tab, at);
+        await answerFrom(host, within);
+        expect(s().sessionDecisions[D1].answer_text).toBe("Hold only the cold ones");
+        expect(s().sessions[C].inbox_stashed_at).toBeNull();
+        expect(s().stagePick).toBeNull();
+        expect(s().tabs).toEqual([tab]);
+        expect(address).toBe(at.path);
+        expect(card()!.querySelector("h1.decision-question")!.textContent).toBe("Question 2?");
+        expect(card()!.classList.contains("decision-sheet")).toBe(true);
+        await close();
+      });
+    }
   }
 }
