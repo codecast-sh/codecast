@@ -30,6 +30,7 @@ import { enqueuePendingMessage } from "./pendingMessages";
 import { provisionalTitle } from "./lib/provisionalTitle";
 import { resolveDeviceSelector, type DeviceSelectorRow } from "./lib/deviceSelector";
 import { ownDevice } from "./lib/startQueue";
+import { noMemoryFor } from "./lib/searchSelf";
 import { accountSpawnProblem } from "./ccAccountsShared";
 
 async function getAuthenticatedUserId(
@@ -166,6 +167,8 @@ export async function spawnSessionCore(
     // (it may land in another team than its spawner's), the account that
     // asked is the role's seat, not a person who wants it, so it gets no owner row.
     roleStarted?: boolean;
+    // Started without memory (lib/noMemory.ts); a child of a session without memory has it whatever is asked.
+    noMemory?: boolean;
   },
 ): Promise<{ conversationId: Id<"conversations">; shortId: string; queued?: boolean; startQueuePlace?: number | null }> {
   const now = Date.now();
@@ -211,6 +214,7 @@ export async function spawnSessionCore(
     message_count: 0,
     ...privacy,
     ...(opts.subagentFields ?? {}),
+    ...(await noMemoryFor(ctx, opts.noMemory, opts.subagentFields?.parent_conversation_id, opts.spawnerConversationId, opts.handoffFrom)),
     ...(opts.spawnerConversationId ? { spawned_by_conversation_id: opts.spawnerConversationId } : {}),
     ...(opts.handoffFrom ? handoffChildFields(opts.handoffFrom) : {}),
     ...(opts.ccAccount ? { cc_account: opts.ccAccount } : {}),
@@ -391,6 +395,8 @@ export const createSessionFromCli = mutation({
     // nested under it (see resolveSpawnParent).
     parent_session: v.optional(v.string()),
     spawner_session: v.optional(v.string()),
+    // `cast spawn --no-memory`: the new session reads no other session and leaves none to find (lib/noMemory.ts).
+    no_memory: v.optional(v.boolean()),
     // `cast spawn --unattended`: nobody watches this run (isUnattendedConversation).
     unattended: v.optional(v.boolean()),
     // `cast spawn --stash`: born stashed (a stash survives trigger wakes,
@@ -534,6 +540,7 @@ export const createSessionFromCli = mutation({
       targetIsDefault,
       subagentFields,
       spawnerConversationId: spawner?._id,
+      noMemory: args.no_memory,
       handoffFrom,
       prompt: args.fire_and_forget ? applyFireAndForget(asDef.prompt ?? "", await personWords(ctx, userId)) : asDef.prompt,
       brief: args.prompt,

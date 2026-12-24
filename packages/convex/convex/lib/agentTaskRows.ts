@@ -9,6 +9,7 @@ import { armedTriggerKindFor } from "../dormancy";
 import { runParentOf, triggerPrecheckErrored } from "@codecast/shared/contracts";
 import { hostedHomeStamp } from "../assistant/routines";
 import { makePermanent } from "./accessKeys";
+import { inheritNoMemory } from "./searchSelf";
 import { nextCadenceRun } from "@platform/assistant/cadence";
 
 export type TaskCtx = { db: any; scheduler?: { runAfter: (delayMs: number, fn: any, args: any) => Promise<unknown> } };
@@ -191,6 +192,7 @@ export async function stampRunConversation(
     if (parentConv && parentConv.user_id.toString() === userId.toString()) {
       patch.parent_conversation_id = parent;
       patch.is_subagent = true;
+      Object.assign(patch, inheritNoMemory(parentConv));
     } else if (
       (firstStamp || opts.backfill) &&
       task.schedule_type !== "once" &&

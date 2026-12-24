@@ -63,6 +63,7 @@ import { workspaceOfArgs } from "./lib/workspaceArg";
 import { checkVerdictOf, shipTrackOf } from "./lib/shipTrack";
 import { followUpFailure, prUnseen, type WithScheduler } from "./flowStops";
 import { runRepository } from "./runRepository";
+import { noMemoryFor } from "./lib/searchSelf";
 
 export { withAgentSessions };
 
@@ -809,6 +810,7 @@ export async function createRunCore(
   const primaryConvId: Id<"conversations"> = await ctx.db.insert("conversations", {
     runs_in_parent: false,
     user_id: userId,
+    ...(await noMemoryFor(ctx, undefined, opts.spawner_conversation_id)),
     agent_type: "claude_code",
     session_id: `wf-${runId}`,
     title: opts.workflow_name,

@@ -106,6 +106,7 @@ import { boundSessionsOf, changeSessionOf, claimTaskOwnership, isSessionWorking,
 import { changeGuideInputValidator } from "./lib/changeGuideValidator";
 import { runWorkflowOf } from "./lib/runGraph";
 import { nobodyAnswersMessage } from "./lib/assigneeRefusal";
+import { noMemoryFor } from "./lib/searchSelf";
 export { canAccessTask };
 
 // The six status CATEGORIES (see @codecast/shared/tasks/statuses.ts). Teams
@@ -4072,6 +4073,7 @@ export async function spawnSessionForTask(
 
   const conversationId = await ctx.db.insert("conversations", {
     user_id: userId, runs_in_parent: false,
+    ...(await noMemoryFor(ctx, undefined, parentConversationId)),
     agent_type,
     session_id: sessionId,
     project_path,

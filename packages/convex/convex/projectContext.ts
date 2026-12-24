@@ -23,7 +23,8 @@ export async function computeProjectContext(ctx: Ctx, userId: Id<"users">, proje
   const memory: ProjectContext["memory"] = [];
   let more = 0;
   // Only the pinned docs, through their index: the project's other docs are never read.
-  const pinned = await ctx.db.query("docs").withIndex("by_project_pinned", (q: any) => q.eq("project_id", project._id).eq("pinned", true)).order("desc").take(MEMORY_SCAN);
+  // A session started without memory is told none of it (lib/noMemory.ts); the goal and instructions below are rules, and stay.
+  const pinned = conv?.no_memory === true ? [] : await ctx.db.query("docs").withIndex("by_project_pinned", (q: any) => q.eq("project_id", project._id).eq("pinned", true)).order("desc").take(MEMORY_SCAN);
   for (const d of pinned) {
     if (d.archived_at) continue;
     if (!(await canAccessDoc(ctx as any, userId, d))) continue;

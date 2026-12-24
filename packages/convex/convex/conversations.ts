@@ -191,6 +191,8 @@ import { refuseSeatKill, recordStop, stopView, type StoppedBy } from "./lib/seat
 import { stashedAtWithRide } from "./lib/stashRide";
 import { performSetThreadState } from "./lib/threadStateWrite";
 import { CHILD_AUQ_PROBE_BUDGET, LIVE_POOL_HYDRATE_BUDGET, prioritizeLivePoolIds } from "./lib/livePoolBudget";
+import { noMemoryFor } from "./lib/searchSelf";
+import { leavesNoMemory } from "./lib/searchSelf";
 export { generateShareToken, isNonEmptyMessage };
 
 // Single relevance-ranked search-index lookup shared by every message-search
@@ -1512,6 +1514,8 @@ export const createConversation = mutation({
       if (explicitParentId && explicitParentId !== existing._id) {
         if (!existing.parent_conversation_id) {
           patch.parent_conversation_id = explicitParentId;
+          // A parent learned only now still hands down its setting (lib/noMemory.ts).
+          Object.assign(patch, await noMemoryFor(ctx, undefined, explicitParentId));
         }
         if (args.parent_message_uuid && !existing.parent_message_uuid) {
           patch.parent_message_uuid = args.parent_message_uuid;
@@ -1605,6 +1609,7 @@ export const createConversation = mutation({
 
     const conversationId = await ctx.db.insert("conversations", {
       user_id: args.user_id,
+      ...(await noMemoryFor(ctx, undefined, parentConversationId)),
       team_id: resolvedTeamId,
       agent_type: args.agent_type,
       session_id: args.session_id,
@@ -4522,6 +4527,8 @@ export const searchForCLI = query({
     self_conversation_id: v.optional(v.string()),
     self_session_id: v.optional(v.string()),
     include_self: v.optional(v.boolean()),
+    // An agent is asking (the request names its session): a session started without memory is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -4596,7 +4603,7 @@ export const searchForCLI = query({
     // Who this caller may search at all: their own sessions, and teammates'
     // sessions the team feed shows them.
     const isVisibleConv = (conv: any): boolean => {
-      if (!scope.isVisible(conv)) return false;
+      if (!scope.isVisible(conv) || (args.agent_read && leavesNoMemory(conv))) return false;
       const isOwn = conv.user_id.toString() === authUserId.toString();
       if (isOwn && resolvedTeamId) {
         // Own sessions: filter by team when team is resolved from directory
@@ -6009,6 +6016,7 @@ export const forkConversation = mutation({
     const now = Date.now();
     const newConversationId = await ctx.db.insert("conversations", {
       user_id: authUserId, runs_in_parent: false,
+      ...(await noMemoryFor(ctx, undefined, original)),
       team_id: forkTeamId,
       agent_type: original.agent_type,
       session_id: `forked-${original.session_id}-${crypto.randomUUID()}`,
@@ -6343,6 +6351,7 @@ export const forkFromMessage = mutation({
 
     const newConversationId = await ctx.db.insert("conversations", {
       user_id: userId, runs_in_parent: false,
+      ...(await noMemoryFor(ctx, undefined, original)),
       team_id: isAgentSwitch ? original.team_id : forkTeamId,
       agent_type: agentType,
       session_id: forkSessionId,
@@ -7203,6 +7212,8 @@ export const feedForCLI = query({
     // and a run's own log lives on the run page, so neither files under
     // NEEDS YOU or DONE beside the session that owns it.
     inbox_cards: v.optional(v.boolean()),
+    // An agent is asking (the request names its session): a session started without memory is left out (lib/noMemory.ts).
+    agent_read: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const authUserId = await getAuthenticatedUserId(ctx, args.api_token);
@@ -7415,6 +7426,7 @@ export const feedForCLI = query({
         if (filterUserId && c.user_id.toString() !== filterUserId && !(args.mine_only && isOwnedByMe(c))) return false;
         if (labelConvIds && !labelConvIds.has(c._id.toString())) return false;
         if (c.ended_at) return false;
+        if (args.agent_read && leavesNoMemory(c)) return false;
         if (args.inbox_cards && (isOrphanOrSubagent(c) || isRunLog(c))) return false;
 
         // Team filter: when team is resolved from directory, filter own sessions by team
