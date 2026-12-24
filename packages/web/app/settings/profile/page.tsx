@@ -18,7 +18,8 @@ import { Button } from "../../../components/ui/button";
 import { Textarea } from "../../../components/ui/textarea";
 import { Switch } from "../../../components/ui/switch";
 import { SelectBox } from "../../../components/ui/select-box";
-import { useInboxStore, resolveSimpleView, resolveInboxCompact, resolveVisualStyle, type ClientUI } from "../../../store/inboxStore";
+import { profileChanges } from "../../../lib/profileForm";
+import { useInboxStore, type MyProfilePatch, resolveSimpleView, resolveInboxCompact, resolveVisualStyle, type ClientUI } from "../../../store/inboxStore";
 import { BUBBLE_HUE_VAR, BUBBLE_PRESETS, DEFAULT_BUBBLE_PRESET, isCustomBubbleColor, resolveBubbleHue } from "../../../lib/bubbleColor";
 import { useTheme, type VisualStyle } from "../../../components/ThemeProvider";
 import { ThemePicker } from "../../../components/theme/ThemePicker";
@@ -59,30 +60,27 @@ function ProfileSection({ user }: { user: any }) {
     bio: user.bio ?? "", title: user.title ?? "",
     status: user.status ?? "available", timezone: user.timezone ?? "",
   });
+  // What the form held when it loaded, and after each save: only what differs from it is saved. The row can change under
+  // an open form (hiding an address renames a person, turning it off puts the name back), and a form that sent every field
+  // would write the old name over the new one.
+  const [loaded, setLoaded] = useState(form);
 
   // The server may rewrite the stored name (turning on "Hide my email" replaces a name that spells the address):
   // an untouched name field follows the row, an edited one keeps what was typed.
   const [name, setName] = useFollowServerValue(user.name ?? "");
 
-  const set = (key: Exclude<keyof typeof form, "name">) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
-  const dirty =
-    name !== (user.name ?? "") ||
-    form.bio !== (user.bio ?? "") ||
-    form.title !== (user.title ?? "") ||
-    form.status !== (user.status ?? "available") ||
-    form.timezone !== (user.timezone ?? "");
+  const set = (key: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
+  // The name is saved when it differs from the row as it is now, and every other field when it differs from what the
+  // form held when it loaded or was last saved.
+  const changed = profileChanges(form, loaded, name, user.name ?? "");
+  const dirty = Object.keys(changed).length > 0;
 
   // Local-first: the store patches the user and roster rows now (a refusal
-  // rolls back with the standard dispatch toast). Empty strings are sent too:
-  // clearing a field is a real edit, and updateProfile skips only undefined.
+  // rolls back with the standard dispatch toast). A cleared field is sent as
+  // an empty string: clearing is a real edit, and updateProfile skips only undefined.
   const handleSave = () => {
-    updateMyProfile({
-      name,
-      bio: form.bio,
-      title: form.title,
-      status: form.status as "available" | "busy" | "away",
-      timezone: form.timezone,
-    });
+    updateMyProfile(changed as MyProfilePatch);
+    setLoaded(form);
     toast.success(t("Profile saved"));
   };
 
