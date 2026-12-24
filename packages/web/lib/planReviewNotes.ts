@@ -22,6 +22,18 @@ export type PlanNoteRow = PlanNoteWire & { author_id: string; sent_at?: number }
 /** This window's name as a writer of notes. */
 const WINDOW_WRITER: string = (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `w${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`).slice(0, 12);
 
+/** Set on a plan's review card (convex lib/planReview): the plan, the round asked about, and the text's hash. */
+export type PlanReviewMark = { plan_review?: { plan_id: string; round: number; hash: string } | null };
+
+/** What the store holds for a plan under review: its notes kept the way the quote record is, and the answer to its card (convex answerPlanReview). */
+export interface PlanReviewActions {
+  savePlanNotes: (planId: string, drafts: PlanNoteWire[]) => void;
+  removePlanNotes: (clientIds: string[]) => void;
+  hydratePlanNotes: (key: string, notes: PlanNoteRow[], me: string) => void;
+  answerPlanReview: (decisionId: string, verdict: "approve" | "changes", hash: string, notes: PlanNoteWire[]) => Promise<unknown>;
+  unpaintPlanAnswer: (decisionId: string) => void;
+}
+
 type PlanState = {
   plans?: Record<string, unknown>;
   sessionDecisions: Record<string, { plan_review?: { plan_id: string; round: number } | null } | undefined>;

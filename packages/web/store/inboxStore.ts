@@ -381,7 +381,7 @@ import { activeWorkspaceKey } from "../lib/workspaceScope";
 import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contracts";
 import type { PendingComment } from "../lib/quoteFormat";
 import { isMirroredQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
-import { hydratePlanBatch, paintPlanAnswer, stampEdit, type PlanNoteRow, type PlanNoteWire } from "../lib/planReviewNotes";
+import { hydratePlanBatch, paintPlanAnswer, stampEdit, type PlanNoteRow, type PlanNoteWire, type PlanReviewActions, type PlanReviewMark } from "../lib/planReviewNotes";
 import type { Comment as CommentRow } from "../lib/commentThread";
 import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
 import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
@@ -1622,10 +1622,8 @@ export type DecisionHop = { role_id: string; recommendation?: number; note?: str
 // `via`: the session that carried a person's answer at their word (cast decide answer --for-human).
 export type DecisionParty = { kind: "user" | "role" | "policy"; id: string; via?: string };
 
-export type SessionDecisionItem = {
+export type SessionDecisionItem = PlanReviewMark & {
   _id: string;
-  /** Set on a plan's review card (convex lib/planReview): the plan, the round asked about, and the text's hash. */
-  plan_review?: { plan_id: string; round: number; hash: string } | null;
   short_id?: string;
   conversation_id: string;
   session_id: string;
@@ -6609,7 +6607,7 @@ function dropGuestKnock(draft: any, guestId: string): void {
 // RegisteredCollectionSlots: every collection in CLIENT_SYNC_REGISTRY gets a
 // typed `Record<string, any>` slot here by registration alone; the explicit
 // fields below narrow the ones with a real row type.
-interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
+interface InboxStoreState extends ChatSliceState, OrgSliceState, PlanReviewActions, InitiativeSliceActions, ProjectUpdatesSliceActions, RepoIconsSliceActions, ProjectRepoLinksSliceActions, VoiceSettingsSliceActions, VoiceSettingsSliceState, PhoneSettingsSliceActions, PhoneSettingsSliceState, LineWorkflowSliceActions, LineSliceActions, PrioritiesSliceActions, TrialSliceActions, ExpectationsSliceActions, OpsSliceActions, McpSliceActions, LiveArtifactsSliceActions, MeetingBotsSliceActions, HuddleSliceActions, AgentConnectionsSliceActions, SessionOwnersSliceActions, DecisionReexplainSliceActions, SessionTagSliceActions, ClaudeProfileSliceActions, AgentProfileSliceActions, ShareLinkSliceActions, ComposeSliceState, Omit<RegisteredCollectionSlots, keyof ChatSliceState | keyof OrgSliceState> {
   sessions: Record<string, InboxSession>;
   pending: Record<string, PendingEntry>;
   currentSessionId: string | null;
@@ -6829,11 +6827,6 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   clearReviewComments: (conversationId: string, sent?: string[]) => void;
   saveQuoteDrafts: (conversationId: string, drafts: QuoteDraftWire[]) => void;
   removeQuoteDrafts: (clientIds: string[]) => void;
-  savePlanNotes: (planId: string, drafts: PlanNoteWire[]) => void;
-  removePlanNotes: (clientIds: string[]) => void;
-  hydratePlanNotes: (key: string, notes: PlanNoteRow[], me: string) => void;
-  answerPlanReview: (decisionId: string, verdict: "approve" | "changes", hash: string, notes: PlanNoteWire[]) => Promise<unknown>;
-  unpaintPlanAnswer: (decisionId: string) => void;
   getReviewComments: (conversationId: string) => PendingComment[];
 
   // ── Comment rail (ephemeral UI; teammate comment thread on the right) ──
@@ -10867,7 +10860,6 @@ const inboxStoreConfig = (set: any, get: any) => ({
   // quietly (lib/dispatchBinding): the batch works the same without them.
   saveQuoteDrafts: action(function (this: Draft, _conversationId: string, _drafts: QuoteDraftWire[]) {}),
   removeQuoteDrafts: action(function (this: Draft, _clientIds: string[]) {}),
-  // A plan under review keeps its notes the same way (lib/planReviewNotes), and answers its card here (convex answerPlanReview).
   savePlanNotes: action(function (this: Draft, _planId: string, _drafts: PlanNoteWire[]) {}),
   removePlanNotes: action(function (this: Draft, _clientIds: string[]) {}),
   hydratePlanNotes: sync(function (this: Draft, key: string, notes: PlanNoteRow[], me: string) { hydratePlanBatch(this, key, notes, me, this.reviewEditingId); }),
