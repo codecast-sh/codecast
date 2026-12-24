@@ -450,9 +450,9 @@ test("a host that keeps tracked files gets only a project's untracked agent conf
   expect(await paths(true)).toEqual(["code/acme-mobile/CLAUDE.local.md", "code/acme-mobile/server/.claude/settings.local.json"]);
 });
 
-test("a host never mirrored still answers --verify with its receiver's capabilities", () => {
+test("a host never mirrored still answers --verify with its receiver's capabilities", async () => {
   const home = temp();
-  const answer = mirrorVerifyAnswer(home);
+  const answer = await mirrorVerifyAnswer(home);
   expect(answer.capabilities).toContain("keeps-tracked");
   expect(answer.hash).toBe("");
   expect(answer.complete).toBe(false);

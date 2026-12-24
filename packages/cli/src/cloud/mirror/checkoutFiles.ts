@@ -97,8 +97,19 @@ const failureLine = (err: unknown) => {
   return (e.stderr?.trim() || e.message || String(err)).split("\n")[0]!.slice(0, 200);
 };
 
+/** The tree HEAD names. A repository with no commit yet has none, which is an answer; any other failure is not. */
+async function headTree(root: string): Promise<{ stdout: string }> {
+  try {
+    return await checkoutGit(root, ["ls-tree", "-r", "-z", "HEAD"]);
+  } catch (err) {
+    const { stdout } = await checkoutGit(root, ["status", "--porcelain=v2", "--branch", "--untracked-files=no"]);
+    if (/^# branch\.oid \(initial\)$/m.test(stdout) && !/^# branch\.head \(unknown\)$/m.test(stdout)) return { stdout: "" };
+    throw err;
+  }
+}
+
 async function readCheckout(root: string): Promise<CheckoutIndex> {
-  const [tree, staged] = await Promise.all([checkoutGit(root, ["ls-tree", "-r", "-z", "HEAD"]), checkoutGit(root, ["ls-files", "--stage", "-z"])]);
+  const [tree, staged] = await Promise.all([headTree(root), checkoutGit(root, ["ls-files", "--stage", "-z"])]);
   const head: CheckoutIndex["head"] = new Map();
   const index: CheckoutIndex["index"] = new Map();
   for (const row of tree.stdout.split("\0")) {
@@ -168,15 +179,16 @@ export class CheckoutTracking {
    * the host has: anything in a checkout that is not exactly what it has
    * committed, a file git does not track and one it cannot answer for included.
    * A home folder that is itself a checkout is different: most of what is in it
-   * is untracked configuration the mirror is there to bring, so only a tracked
-   * file counts, and settings files are merged as on any other host.
+   * is untracked configuration the mirror is there to bring, so a file git says
+   * it does not track does not count, and settings files are merged as on any
+   * other host.
    */
   async holdsHostWork(rel: string, bytes: Buffer, merges: boolean): Promise<boolean> {
     const { roots } = this.around(rel);
     if (!roots.length) return false;
     const git = await this.of(rel);
     if (git.state === "linked") return false;
-    if (roots.every((root) => root === this.home) && (merges || git.state !== "tracked")) return false;
+    if (roots.every((root) => root === this.home) && (merges || git.state === "untracked")) return false;
     const abs = path.join(this.home, rel);
     // Reading the checkout took a moment; an edit saved meanwhile is work too.
     const mode = fs.lstatSync(abs, { throwIfNoEntry: false })?.mode;

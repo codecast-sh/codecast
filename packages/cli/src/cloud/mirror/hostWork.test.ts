@@ -3,9 +3,10 @@ import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { MIRROR_STAMP_REL, readStamp, verifyMirrorStamp } from "./apply";
+import { MIRROR_STAMP_REL, mirrorVerifyAnswer, readStamp, verifyMirrorStamp } from "./apply";
 import { apply, home, read, useHostHome, write } from "./apply.testkit";
 import { buildMirrorBundle, parseMirrorBundle, type BundleInput } from "./bundle";
+import { mirrorHomeToHost, type LocalMirrorStamps, type MirrorDeps } from "./push";
 
 useHostHome();
 
@@ -60,6 +61,96 @@ test("committing or discarding the edit settles it: the next push brings the lap
   // And from here it is the mirror's: no longer sent, it goes back to HEAD.
   await send();
   expect([read(A), read(`${REPO}/b.ts`)]).toEqual(["host work\n", "committed\n"]);
+});
+
+test("the host asks to be sent to again once the work is committed, or a chmod undone, though no byte changed", async () => {
+  checkout(REPO, { "a.ts": "committed\n", "run.sh": "echo\n" });
+  const run = `${REPO}/run.sh`;
+  const both = [file(A, "laptop\n"), file(run, "laptop\n")];
+  write(A, "host work\n"); fs.chmodSync(at(run), 0o755);
+  await send(...both);
+  await send(...both);
+  // The push asks this before it sends, and skips a host that is in step.
+  expect((await mirrorVerifyAnswer(home)).complete).toBe(true);
+  git(at(REPO), "commit", "-qm", "keep a", "a.ts");
+  const committed = await mirrorVerifyAnswer(home);
+  expect([committed.complete, committed.hash]).toEqual([false, ""]);
+  await send(...both);
+  expect([read(A), read(run)]).toEqual(["laptop\n", "echo\n"]);
+  expect((await mirrorVerifyAnswer(home)).complete).toBe(true);
+  fs.chmodSync(at(run), 0o644);
+  expect((await mirrorVerifyAnswer(home)).complete).toBe(false);
+  await send(...both);
+  expect(read(run)).toBe("laptop\n");
+  const settled = await mirrorVerifyAnswer(home);
+  expect([settled.complete, settled.hash]).toEqual([true, readStamp(home)!.hash]);
+});
+
+test("the real push brings the laptop's version after a commit, and skips the host while the work is uncommitted", async () => {
+  checkout(REPO, { "a.ts": "committed\n" });
+  write(A, "host work\n");
+  let stamps: LocalMirrorStamps = {};
+  const built = buildMirrorBundle([file(A, "laptop\n")], { source: { device_id: "laptop-1", user_id: "u1", home: "/Users/dev", platform: "darwin", cast_version: "1" }, target_home: home, managed_roots: [".claude", A], project_roots: [] });
+  const deps: Partial<MirrorDeps> = {
+    readConfig: () => ({ user_id: "u1" }) as never, readProjects: () => [], log: () => {}, pullMemory: async () => ({ written: 0, reconciled: [] }) as never,
+    readLocalStamps: () => structuredClone(stamps), writeLocalStamps: (next) => { stamps = next; },
+    build: async () => built,
+    readStamp: () => mirrorVerifyAnswer(home),
+    push: async (_host, bytes) => { const result = await apply(await parseMirrorBundle(bytes)); return { pushed: true, hash: result.hash, result }; },
+  };
+  const push = () => mirrorHomeToHost({ id: "h", host: "h", user: "u", home } as never, { deps });
+  await push(); await push();
+  expect((await push()).skipped).toBe("in step");
+  expect(read(A)).toBe("host work\n");
+  git(at(REPO), "commit", "-qm", "keep a", "a.ts");
+  expect((await push()).pushed).toBe(true);
+  expect(read(A)).toBe("laptop\n");
+  expect((await push()).skipped).toBe("in step");
+});
+
+test("while git cannot be read, kept work stays kept and the host stays in step", async () => {
+  checkout(REPO, { "a.ts": "committed\n" });
+  write(A, "host work\n");
+  await send(file(A, "laptop\n"));
+  await send(file(A, "laptop\n"));
+  fs.writeFileSync(at(`${REPO}/.git/index`), "broken");
+  expect((await mirrorVerifyAnswer(home)).complete).toBe(true);
+});
+
+test("what the mirror wrote through a link's target is not taken for the host's work", async () => {
+  checkout(REPO, { "CLAUDE.md": "committed\n" });
+  fs.symlinkSync("CLAUDE.md", at(`${REPO}/AGENTS.md`));
+  git(at(REPO), "add", "-A"); git(at(REPO), "commit", "-qm", "link");
+  await send(file(`${REPO}/CLAUDE.md`, "laptop rules\n", "claude-md"));
+  // The laptop has two files where the host has one: the file's own entry stands, push after push.
+  for (const rules of ["laptop rules\n", "laptop rules\n", "laptop rules 2\n", "laptop rules 2\n"]) {
+    const r = await send(file(`${REPO}/CLAUDE.md`, rules, "claude-md"), file(`${REPO}/AGENTS.md`, "other rules\n", "agents-md"));
+    expect([r.left, r.host_edited, r.errors]).toEqual([undefined, [], []]);
+    expect(read(`${REPO}/CLAUDE.md`)).toBe(rules);
+  }
+  expect((await mirrorVerifyAnswer(home)).complete).toBe(true);
+  // An edit made there since is.
+  write(`${REPO}/CLAUDE.md`, "host rules\n");
+  const stamp = readStamp(home)!;
+  delete stamp.files[`${REPO}/AGENTS.md`];
+  write(MIRROR_STAMP_REL, JSON.stringify(stamp));
+  expect((await send(file(`${REPO}/AGENTS.md`, "other rules\n", "agents-md"))).left).toEqual([`${REPO}/AGENTS.md`]);
+  expect(read(`${REPO}/CLAUDE.md`)).toBe("host rules\n");
+});
+
+test("a home checkout git cannot read keeps its files; one with no commit yet is still brought up to date", async () => {
+  const S = ".claude/skills/s/SKILL.md", U = ".claude/skills/u/SKILL.md";
+  write(S, "old\n");
+  git(home, "init", "-q");
+  await send(file(S, "laptop\n"));
+  expect(read(S)).toBe("laptop\n");
+  write(U, "committed\n");
+  git(home, "add", U); git(home, "commit", "-qm", "dotfiles");
+  write(U, "host work\n");
+  fs.writeFileSync(at(".git/index"), "broken");
+  const r = await send(file(S, "laptop\n"), file(U, "laptop\n"));
+  expect(read(U)).toBe("host work\n");
+  expect([r.left, r.errors]).toEqual([[U], []]);
 });
 
 test("a file marked removed and since recovered with an edit is kept when the laptop sends it again", async () => {

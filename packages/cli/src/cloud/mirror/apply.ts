@@ -536,14 +536,31 @@ export function verifyMirrorStamp(home: string): MirrorStamp | null {
   return { ...stamp, hash: complete ? stamp.hash : "", complete, capabilities: [...MIRROR_RECEIVER_CAPABILITIES] };
 }
 
+/** Kinds whose fields are merged into what the host has, rather than replacing it. */
+const mergesFields = (kind: MirrorKind | undefined) => !!kind && !VERBATIM_KINDS.includes(kind) && kind !== "claude-md" && kind !== "agents-md";
+
+/** Whether a file kept as the host's work no longer is: committing it, or undoing a chmod, changes no byte. */
+async function keptWorkSettled(home: string, stamp: MirrorStamp): Promise<boolean> {
+  const checkouts = new CheckoutTracking(home);
+  for (const [rel, info] of Object.entries(stamp.files)) {
+    if (!info.left || info.held) continue;
+    const dest = destinationRelative(home, rel, info.kind, stamp.project_roots ?? []);
+    const now = readIfRegular(path.join(home, dest));
+    if (!now || !await checkouts.holdsHostWork(dest, now, mergesFields(info.kind))) return true;
+  }
+  return false;
+}
+
 /**
  * The --verify answer: the verified stamp, or for a host never mirrored an
  * empty one that still names this receiver's capabilities. Without them a
  * fresh host read as an old receiver and got the wide bundle, which wrote
  * the laptop's tracked repo files into a checkout not yet cloned.
  */
-export function mirrorVerifyAnswer(home: string): MirrorStamp {
-  return verifyMirrorStamp(home) ?? {
+export async function mirrorVerifyAnswer(home: string): Promise<MirrorStamp> {
+  const stamp = verifyMirrorStamp(home);
+  if (stamp?.complete && await keptWorkSettled(home, stamp)) return { ...stamp, hash: "", complete: false };
+  return stamp ?? {
     version: 1, hash: "", source_device_id: "", source_user_id: "", applied_at: "",
     files: {}, managed_roots: [], complete: false, capabilities: [...MIRROR_RECEIVER_CAPABILITIES],
   };
@@ -916,13 +933,14 @@ export async function applyMirrorBundle(bundle: ParsedBundle, opts: ApplyOptions
         if (current && before.kind && VERBATIM_KINDS.includes(before.kind) && sha256(current) === before.written) before = { ...before, source: current.toString("utf8") };
         else throw new Error("previous mirror lacks field ownership; restore the previous source once before changing it");
       }
-      // The mirror has written nothing here, so what differs is the host's. In
+      // This entry has written nothing here, so what differs is the host's. In
       // a checkout it is only replaced once the host has committed it; asked
-      // again on every push, so committing or discarding it settles it.
-      const merges = !VERBATIM_KINDS.includes(file.kind) && file.kind !== "claude-md" && file.kind !== "agents-md";
-      if (!project && !before && current && !current.equals(finalBytes(file, current, home, pinned, undefined, undefined, overrides)) && await checkouts.holdsHostWork(dest, current, merges)) {
+      // again on every push and --verify, so committing or discarding settles it.
+      if (!project && !before && current && !current.equals(finalBytes(file, current, home, pinned, undefined, undefined, overrides)) && await checkouts.holdsHostWork(dest, current, mergesFields(file.kind))) {
         stampFiles[file.path] = { sha: file.sha256, written: file.sha256, mode: file.mode, kind: file.kind, host_edited: true, left: sha256(current) };
-        if (left?.sha !== file.sha256) { result.host_edited.push(file.path); (result.left ??= []).push(file.path); }
+        // Through a link (AGENTS.md to CLAUDE.md) it can be what the mirror wrote for the file itself: that stands, and is nobody's work to report.
+        const ours = [stampFiles, prev?.files ?? {}].some((entries) => Object.entries(entries).some(([rel, e]) => (e.alias ?? rel) === dest && !e.left && !e.removed && e.written === sha256(current)));
+        if (!ours && left?.sha !== file.sha256) { result.host_edited.push(file.path); (result.left ??= []).push(file.path); }
         continue;
       }
       let cleanTracked = false;
