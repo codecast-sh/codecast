@@ -247,6 +247,9 @@ export function answerOnlyProblem(agent: AgentClientId, flags: ExecFlags, defini
 
 interface ResolvedLaunch {
   agent: AgentClientId;
+  /** The agent's own binary, which must be there. */
+  agentBinary: string;
+  /** What is started: the same, or `env` with the switches of a session without memory in front of it. */
   binary: string;
   binaryArgs: string[];
   warnings: string[];
@@ -310,7 +313,8 @@ function resolveLaunch(prompt: string, flags: ExecFlags, definition: AgentDefini
   });
   for (const flag of ignored) warnings.push(`${agent} does not support ${flag}; ignoring`);
   // Run inside a session without memory, the child runs on the same terms (the caller's environment names it).
-  return { agent, ...execWithoutMemory({ agent, binary: launchBinary(agent), binaryArgs }, process.env, stableLaunchMode(config?.stable_mode, { stable_mode: process.env[STABLE_ENV_MODE] }) === null), warnings, childSessionId };
+  const agentBinary = launchBinary(agent);
+  return { agent, agentBinary, ...execWithoutMemory({ agent, binary: agentBinary, binaryArgs }, process.env, stableLaunchMode(config?.stable_mode, { stable_mode: process.env[STABLE_ENV_MODE] }) === null), warnings, childSessionId };
 }
 
 // Codex picks its own thread id and prints it as it starts: `session id: <id>`
@@ -450,9 +454,9 @@ export async function runChain(deps: GroupDeps, chainName: string, task: string,
       console.log(`# step ${i + 1}/${chain.steps.length} ${step.agent}\n${formatPrintCommand(launch.binary, launch.binaryArgs)}`);
       continue;
     }
-    if (!opts.launch && !path.isAbsolute(launch.binary) && !whichBin(launch.binary)) {
-      console.error(`${launch.binary} not found on PATH. Install the ${AGENT_CLIENTS[launch.agent].displayName} CLI.`);
-      await run?.finish(nodeId, "failed", `${launch.binary} not found on PATH`);
+    if (!opts.launch && !path.isAbsolute(launch.agentBinary) && !whichBin(launch.agentBinary)) {
+      console.error(`${launch.agentBinary} not found on PATH. Install the ${AGENT_CLIENTS[launch.agent].displayName} CLI.`);
+      await run?.finish(nodeId, "failed", `${launch.agentBinary} not found on PATH`);
       return 1;
     }
     run ??= await startRecordedRun(deps, graph, { taskId: opts.taskId, planId: opts.planId, projectPath: opts.dir, note: say });
@@ -581,8 +585,8 @@ export function registerExecCommand(program: Command, deps: GroupDeps): void {
         try {
           const launch = resolveLaunch(prompt, { ...flags, ...override }, def, "claude");
           for (const w of launch.warnings) process.stderr.write(`cast exec: ${w}\n`);
-          if (!path.isAbsolute(launch.binary) && !whichBin(launch.binary)) {
-            console.error(`${launch.binary} not found on PATH. Install the ${AGENT_CLIENTS[launch.agent].displayName} CLI, or pick another --agent.`);
+          if (!path.isAbsolute(launch.agentBinary) && !whichBin(launch.agentBinary)) {
+            console.error(`${launch.agentBinary} not found on PATH. Install the ${AGENT_CLIENTS[launch.agent].displayName} CLI, or pick another --agent.`);
             process.exit(1);
           }
           return launch;

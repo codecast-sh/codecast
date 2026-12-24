@@ -11,7 +11,7 @@
 // written into the person's own config.
 import fs from "fs";
 import path from "path";
-import { NO_MEMORY_COVERAGE, NO_MEMORY_ENV, NO_MEMORY_LINE, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
+import { NO_MEMORY_COVERAGE, NO_MEMORY_ENV, NO_MEMORY_LINE, NO_MEMORY_VARS, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
 import { STABLE_ENV_MODE, stableLaunchMode, type AgentClientId } from "@codecast/shared/contracts";
 import { readSharedConfig } from "./config/sharedConfig.js";
 import { defaultConfigDir } from "./config/configDir.js";
@@ -291,9 +291,6 @@ export async function runnerMemoryEnv(
   return { env: Object.assign({}, ...(Object.keys(NO_MEMORY_COVERAGE) as AgentClientId[]).map((a) => noMemorySwitches(a).env)) };
 }
 
-/** Every variable any agent's switches set: a revived host's saved env is cleaned of them before the row's answer is applied. */
-const SWITCH_VARS = new Set<string>([NO_MEMORY_ENV, ...(Object.keys(NO_MEMORY_COVERAGE) as AgentClientId[]).flatMap((a) => Object.keys(NO_MEMORY_COVERAGE[a].env ?? {}))]);
-
 /**
  * The environment a new SDK host starts with when it takes a session up again
  * (a host that died, a reboot): the saved launch spec's, with the switches
@@ -310,7 +307,7 @@ export async function reviveEnv(
   // A host revived from its saved spec: the spec was written by a launch here, so it is the last word when the server cannot be asked and nothing else is saved.
   const gate = await gateNoMemory(server, conversationId, agent, log, { fallback: saved[NO_MEMORY_ENV] === "1" });
   if (gate.refused) throw new Error(gate.refused);
-  return { ...Object.fromEntries(Object.entries(saved).filter(([k]) => !SWITCH_VARS.has(k))), ...gate.env };
+  return { ...Object.fromEntries(Object.entries(saved).filter(([k]) => !NO_MEMORY_VARS.includes(k))), ...gate.env };
 }
 
 /**
@@ -341,7 +338,7 @@ export const LAUNCH_PATHS: readonly LaunchPath[] = [
   { file: "taskScheduler.ts", fn: "executeTask", decision: "applies", launches: 1, why: "a trigger run is a child of the session that set the trigger and takes its flag" },
   { file: "execCommand.ts", fn: "resolveLaunch", decision: "applies", launches: 0, why: "cast exec runs its child on the caller's terms (the caller's env names the flag)" },
   { file: "execution/drivers/codexAppServer.ts", fn: "start", decision: "exempt", launches: 1, why: "reached only through the fenced runtime, which daemon.ts main wraps with guardStarts (the entry above)" },
-  { file: "agents/runtime.ts", fn: "spawn", decision: "exempt", launches: 2, why: "a workflow runner's inline agent has no row of its own and takes the flag of its run's session from the runner's env (daemon.ts launchWorkflowRun puts it there): Claude inherits the env, Codex gets its switches in codexExecArgs, a tmux pane in tmuxPaneCommand" },
+  { file: "agents/runtime.ts", fn: "spawn", decision: "exempt", launches: 3, why: "a workflow runner's inline agent has no row of its own and takes the flag of its run's session from the runner's env (daemon.ts launchWorkflowRun puts it there): Claude inherits the env and gets the line in inlineClaudeArgs, Codex gets its switches in codexExecArgs, a tmux pane in tmuxPaneCommand" },
   { file: "index.ts", fn: "launchCodex", decision: "exempt", launches: 1, why: "cast codex resumes in the person's own terminal; no server row, so it starts as today" },
   { file: "claudeWrapper.ts", fn: "runClaudeWrapper", decision: "exempt", launches: 2, why: "cast claude is the person's own terminal; no server row, so it starts as today" },
   { file: "delivery/spawnAgentTmux.ts", fn: "spawnAgentTmux", decision: "exempt", launches: 0, why: "the pane primitive; its caller (the task scheduler) puts the switches in the command" },

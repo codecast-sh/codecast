@@ -495,7 +495,7 @@ import { ClaudeCloudWatcher, cloudEventUuid } from "./claudeCloud.js";
 import { CloudAgentHoldError, CloudAgentRegistry, CloudAgentUnsentError, cloudAgentAdapters, logTag as cloudAgentLogTag, readMetaJson, withMirrorSynced, writeMirrorSynced, type CloudAgentDeviceCode, type CloudAgentGit, type CloudAgentLoginCommand } from "./cloudAgents/index.js";
 import { CLOUD_MIRROR_LOCAL_GIT_FIELDS, cloudMirrorRepoFacts } from "./cloudAgents/poll.js";
 import { arrivedFolder, conventionSeed, resolveLocalProjectPath, resolveLocalRepoPath, resolveResumeCwd, pickProjectPath, claudeProjectDirName, decodePiCwdSlug, chooseSessionTranscript, type TranscriptCandidate } from "./projectPathResolver.js";
-import { blankCodexRecoveryParams, buildLaunchArgs, claudeNeverAsks, claudeSessionIdArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, claudePermissionFlagsFor, codexPermissionsFromArgs, launchBinary } from "./launchCommand.js";
+import { beforePrompt, blankCodexRecoveryParams, buildLaunchArgs, claudeNeverAsks, claudeSessionIdArgs, getConfiguredAgentArgs, getDefaultParamFlags, getPermissionFlags, claudePermissionFlagsFor, codexPermissionsFromArgs, launchBinary } from "./launchCommand.js";
 import { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 export { reconciledStatus, reconciledStatusWithTasks, type TranscriptTurnState } from "./statusReconcile.js";
 import type { AgentClientId, AgentDefinitionSpec, CloudSessionSource, HeartbeatTeamPolicy, AgentPaneReadiness, AgentStatus, DeviceSnippetSettings, LivenessVerdict, MachineSettingValues, OpenTaskReport, PaneTerminalModes, ResourceProcess, StableLaunchPrefs } from "@codecast/shared/contracts";
@@ -7804,7 +7804,7 @@ async function executeRemoteCommand(
             }
           }
         }
-        let binaryArgs = sanitizeBinaryArgs([...rawLaunchArgs, ...nm.args]); if (opencodeProfile) binaryArgs = opencodeProfile.args(binaryArgs);
+        let binaryArgs = sanitizeBinaryArgs(beforePrompt(rawLaunchArgs, nm.args)); if (opencodeProfile) binaryArgs = opencodeProfile.args(binaryArgs);
         // Export the per-session stable-context choice (and the conversation id,
         // so the SessionStart hook records against it directly with no lookup
         // race). Values are validated above / Convex ids — shell-safe tokens.
@@ -26635,7 +26635,8 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // The account this resume actually runs on, for the OAuth refresh gate.
   let resumeAccount: string | undefined;
   let stableRulesFile: string | undefined;
-  const memory = await (await import("./noMemoryLaunch.js")).gateNoMemory(syncServiceRef, conversationId, agentType, log, { quiet: true, hookless: stableLaunchMode(readConfig()?.stable_mode) === null }); // asked at every resume: the row's flag, kept by an account or agent switch
+  const memoryRead = (await import("./noMemoryLaunch.js")).gateNoMemory(syncServiceRef, conversationId, agentType, log, { quiet: true, hookless: stableLaunchMode(readConfig()?.stable_mode) === null }); // asked at every resume: the row's flag, kept by an account or agent switch
+  memoryRead.catch(() => {}); // awaited below, or not at all when a live Claude pane is reused first
   if (agentType === "antigravity" && cwd && (await import("./antigravityLocal.js")).ensureAntigravityFolderTrusted(cwd)) {
     log(`antigravity folder trust granted on resume for ${cwd}`);
   }
@@ -26644,7 +26645,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
       log(`grok folder trust granted on resume for ${cwd}`);
     }
     try {
-      stableRulesFile = await writeGrokStableRulesFile(config, cwd, { no_memory: memory.noMemory }, sessionId, conversationId);
+      stableRulesFile = await writeGrokStableRulesFile(config, cwd, { no_memory: (await memoryRead).noMemory }, sessionId, conversationId);
     } catch (err) {
       log(`grok stable rules skipped on resume: ${err instanceof Error ? err.message : String(err)}`, "warn");
     }
@@ -26658,7 +26659,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     effort: opts?.effort,
     forkFromSessionId,
     stableRulesFile,
-    args: [getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath), ...memory.args].filter(Boolean).join(" "),
+    args: beforePrompt([getAgentArgs(config, agentType), agentType === "codex" && (await import("./codexRebuiltTranscript.js")).rebuiltProviderFlag(jsonlPath)].filter(Boolean).join(" ").split(" "), agentType === "claude" ? [] : (await memoryRead).args).join(" "),
     permFlags: getPermissionFlags(agentType, config),
   });
   if (nonClaudeResumeCmd !== null) {
@@ -26684,6 +26685,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   const live = await resolveLiveTmuxTarget(conversationId, sessionId, agentType, tmuxSession);
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
+  const memory = await memoryRead;
   if (memory.refused) { (await import("./noMemoryLaunch.js")).reportRefused(syncServiceRef, conversationId, log); return false; } // a live pane was reused above; a new process is not started on a guess
   [resumeAccountPrefix, resumeCmd] = opencodeProfile ? await opencodeProfile.prepare(resumeCmd) : [resumeAccountPrefix, resumeCmd]; // a session already running probes and writes nothing
 
@@ -27459,7 +27461,7 @@ async function launchBlankAgentPane(opts: {
   const sessionId = agentType === "claude" ? randomUUID() : undefined;
   // Default permission flags exactly like start_session and auto-resume: a bare
   // launch falls into the project's dontAsk default with every tool denied.
-  const args = sanitizeBinaryArgs([...buildBlankLaunchArgs(agentType, config, sessionId), ...memory.args]);
+  const args = sanitizeBinaryArgs(beforePrompt(buildBlankLaunchArgs(agentType, config, sessionId), memory.args));
   // Same account rule as every other Claude launch (blankLaunchAccount).
   const account: { prefix: string; account?: string; model?: string; launchArgs?: (args: string[]) => string[]; opencodeProfile?: string } = agentType === "claude"
     ? await blankLaunchAccount(conversationId)

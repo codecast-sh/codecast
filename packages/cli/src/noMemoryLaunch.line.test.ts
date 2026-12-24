@@ -4,12 +4,13 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { NO_MEMORY_ENV, NO_MEMORY_LINE } from "@codecast/shared/contracts/noMemoryLaunch";
+import { NO_MEMORY_ENV, NO_MEMORY_LINE, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
 import { STABLE_ENV_MODE } from "@codecast/shared/contracts";
 import {
   execWithoutMemory, gateNoMemory, inlineClaudeArgs, NO_MEMORY_UNKNOWN_WORKFLOW_TEXT, runnerMemoryEnv, triggerRunMemory, withLine, type NoMemoryServer,
 } from "./noMemoryLaunch.js";
 import { codexExecArgs, tmuxPaneCommand } from "./agents/runtime.js";
+import { beforePrompt } from "./launchCommand.js";
 import { pointCodecastDir } from "./test-helpers/codecastDir.js";
 
 let dir = "";
@@ -108,6 +109,12 @@ describe("a workflow runner started from a session without memory", () => {
     expect(inlineClaudeArgs(args, {}, dir)).toEqual(args);
     expect(inlineClaudeArgs(args, { [NO_MEMORY_ENV]: "1" }, dir)).toEqual([...args, "--append-system-prompt", NO_MEMORY_LINE]);
     expect(inlineClaudeArgs(args, { [NO_MEMORY_ENV]: "1", [STABLE_ENV_MODE]: "solo" }, dir)).toEqual(args);
+  });
+
+  test("a Codex switch goes in front of the prompt words that codex_args can end in", () => {
+    const switches = noMemorySwitches("codex").args;
+    expect(beforePrompt(["--search", "--", "be", "terse"], switches)).toEqual(["--search", ...switches, "--", "be", "terse"]);
+    expect(beforePrompt(["--search"], ["-c", "x"])).toEqual(["--search", "-c", "x"]);
   });
 
   test("its inline Codex run takes the switches as options, and a tmux pane takes them in its command", () => {

@@ -17,7 +17,7 @@ import type { RegisterTriggerRun } from "./triggerRunRegister.js";
 import { launchTokenLedger } from "./launchToken.js";
 import { launchAccountPrefix } from "./ccAccounts.js";
 import { type Config, getAgentArgs } from "./config/types.js";
-import { appendModelEffortFlags, resolvePrintModelAlias } from "./launchCommand.js";
+import { appendModelEffortFlags, beforePrompt, resolvePrintModelAlias } from "./launchCommand.js";
 import { SAFE_MODE_DENY_RULES, SAFE_MODE_MANDATE, definitionLaunchFlags } from "./agentLaunch.js";
 import { resolveAgentLaunch, stableLaunchMode, type AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
@@ -462,7 +462,7 @@ export class TaskScheduler {
       agentType: runAgent,
       agentBin,
       env: memory.env,
-      extraAgentArgs: memory.line ? noMemoryMod.withLine([...extraAgentArgs, ...memory.args], memory.line) : [...extraAgentArgs, ...memory.args],
+      extraAgentArgs: memory.line ? noMemoryMod.withLine(beforePrompt(extraAgentArgs, memory.args), memory.line) : beforePrompt(extraAgentArgs, memory.args),
       promptFile,
       scriptFile,
       runSessionUuid,

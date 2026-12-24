@@ -4,6 +4,7 @@ import { dirname } from "path";
 import { tmuxRun } from "../tmux.js";
 import { withTmuxSession } from "../tmuxRoute.js";
 import { appendModelEffortFlags, formatPrintCommand } from "../launchCommand.js";
+import { inlineClaudeArgs } from "../noMemoryLaunch.js";
 import { NO_MEMORY_ENV, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
 
 export interface AgentHandle {
@@ -294,12 +295,12 @@ export class ClaudeCodeRuntime implements AgentRuntime {
     const log = logPath(opts.sessionName);
     const logFd = openSync(log, "w");
 
-    const child = spawn("claude", [
+    const child = spawn("claude", inlineClaudeArgs([
       "-p", opts.prompt,
       "--model", opts.model,
       ...effortArgs("claude", opts.effort),
       "--permission-mode", "bypassPermissions",
-    ], {
+    ]), {
       cwd: opts.workingDir,
       stdio: ["ignore", logFd, logFd],
       detached: true,
@@ -427,7 +428,7 @@ export class TmuxRuntime implements AgentRuntime {
     // The pane's command runs through sh, and a task's model is anyone's to
     // write: every argument is quoted.
     tmuxRun(["new-session", "-d", "-s", opts.sessionName, "-c", opts.workingDir,
-      tmuxPaneCommand(formatPrintCommand("claude", ["--model", opts.model, ...effortArgs("claude", opts.effort), "--dangerously-skip-permissions"]))]);
+      tmuxPaneCommand(formatPrintCommand("claude", inlineClaudeArgs(["--model", opts.model, ...effortArgs("claude", opts.effort), "--dangerously-skip-permissions"])))]);
 
     this.waitForReady(opts.sessionName);
 

@@ -80,6 +80,9 @@ export const NO_MEMORY_COVERAGE: Record<AgentClientId, NoMemoryCoverage> = {
   },
 };
 
+/** Every variable a session without memory may carry: the flag and each agent's switches. */
+export const NO_MEMORY_VARS: readonly string[] = [NO_MEMORY_ENV, ...Object.values(NO_MEMORY_COVERAGE).flatMap((c) => Object.keys(c.env ?? {}))];
+
 /** The switches an agent gets for a session without memory: a launch merges these into its own. */
 export function noMemorySwitches(agent: AgentClientId): { env: Record<string, string>; args: string[]; threadConfig: Record<string, unknown> } {
   const c = NO_MEMORY_COVERAGE[agent];
