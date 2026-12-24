@@ -342,7 +342,7 @@ export const handBack = internalMutation({
   handler: async (ctx, args): Promise<void> => {
     const task = args.task as any;
     if (args.mode === "resume") await wakeOwnerAgain(ctx, task);
-    else await giveBackWakes(ctx, task, args.mode === "spent" ? { except: args.except } : args.mode === "rearm" ? { asleep: true } : {});
+    else await giveBackWakes(ctx, task, { except: args.mode === "spent" ? args.except : undefined });
   },
 });
 

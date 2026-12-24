@@ -69,9 +69,10 @@ async function startChain(ctx: Ctx, p: Pick<PR, "_id" | "shepherd_wake_chain_unt
  * and a chain, to ride on its own trigger, and its stamps of that wake are cleared: the wake reached nobody, so
  * nothing may read it as a wake that did (the next try judges its reviews against every review, so one the session
  * never heard is not dropped; a review it did read may be named a second time, which is the cheaper mistake).
- * `asleep` lets a pull request that is turned off for now (its session was killed) take its reasons too. Returns how many.
+ * A pull request that is turned off gets nothing: when this runs after an undo, every trigger the undo re-armed has
+ * turned its pull request on again already (the give-back runs after that write commits). Returns how many.
  */
-export async function giveBackWakes(ctx: Ctx, task: HeldTrigger, opts: { except?: Id<"pull_requests">; asleep?: boolean } = {}): Promise<number> {
+export async function giveBackWakes(ctx: Ctx, task: HeldTrigger, opts: { except?: Id<"pull_requests"> } = {}): Promise<number> {
   const home = task.originating_conversation_id;
   if (!home) return 0;
   const prs: PR[] = await ctx.db
@@ -82,7 +83,7 @@ export async function giveBackWakes(ctx: Ctx, task: HeldTrigger, opts: { except?
   let given = 0;
   for (const p of prs) {
     if (p._id === opts.except || wakeTaskId(p) !== task._id || !holdsUnread(p, task)) continue;
-    const reasons = p.state === "open" && (p.shepherd_enabled || opts.asleep) ? reasonsAfterTakeBack(p) : [];
+    const reasons = p.state === "open" && p.shepherd_enabled ? reasonsAfterTakeBack(p) : [];
     const patch: Record<string, any> = { shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined };
     if (reasons.length > 0) {
       patch.shepherd_pending_reasons = reasons;
