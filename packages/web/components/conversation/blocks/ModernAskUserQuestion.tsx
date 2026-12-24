@@ -3,7 +3,7 @@ import { Check } from "lucide-react";
 import { Button } from "../../ui/button";
 import { Input } from "../../ui/input";
 import { OptionPreview } from "../../tools/AskUserQuestionToolView";
-import { buildPollPayload, pollCardAnswers, pollClosedLabel, pollKeyForOption, pollTakesWords, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION, type PollQuestion, type PollSelection, type PollSelections } from "../../../lib/pollPayload";
+import { buildKeysPayload, buildPollPayload, pollCardAnswers, pollClosedLabel, pollKeyForOption, pollTakesWords, POLL_TIMED_OUT, SYNTHETIC_POLL_OPTION, type PollQuestion, type PollSelection, type PollSelections } from "../../../lib/pollPayload";
 import { ModernAnsweredRow, ModernAskCard } from "../ModernAsk";
 import type { ToolCall, ToolResult } from "../types";
 import { sentByCall } from "../../../lib/modernAskSent";
@@ -45,7 +45,7 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
   const open = !result && !sent && !expired;
   const interactive = open && !!onSendMessage;
 
-  const send = (sels: PollSelections, payload = buildPollPayload(questions, sels)) => {
+  const send = (sels: PollSelections, payload = buildPollPayload(questions, sels, tool.id)) => {
     sentByCall.set(tool.id, sels);
     setSelections(sels);
     setSent(true);
@@ -84,7 +84,7 @@ export function ModernAskUserQuestion({ tool, result, onSendMessage, parsedInput
     } else if (needsSubmit) {
       setSelections((prev) => ({ ...prev, [qi]: [sel] }));
     } else {
-      send({ 0: [sel] }, JSON.stringify({ __cc_poll: true, keys: [sel.key], display: sel.label }));
+      send({ 0: [sel] }, buildKeysPayload([sel.key], sel.label, tool.id));
     }
   };
   const typed = (qi: number) => {
