@@ -6,7 +6,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { holdingDecisionFor, liveRun, moveTaskStatus } from "../tasks";
 import { commitUrl } from "./gitRefs";
-import { eventMadeAt, madeAt } from "./lateNews";
+import { eventMadeAt, landedBy } from "./lateNews";
 import { changeStands, type GitWork, ownChange, ownLandedAt, rebasedPush, recentRunsOf } from "./unlandedChange";
 
 export type Landed = { sha: string; at: number; url: string; repository: string; branch: string; own_at?: number; landed_at?: number };
@@ -48,7 +48,7 @@ export async function recordLanded(ctx: any, taskIds: ReadonlyArray<Id<"tasks">>
  */
 export async function mergeLandedAt(ctx: any, pr: Doc<"pull_requests">, head: string | undefined, now: number): Promise<number> {
   if (pr.merged_at == null) return now;
-  let at = madeAt(pr.merged_at, now);
+  let at = landedBy(pr.merged_at, now);
   for (const key of [`pr_opened:${pr._id}`, `pr_synchronize:${pr._id}:${head}`, `commit:${head}`]) {
     const event: Doc<"external_events"> | null = await ctx.db.query("external_events").withIndex("by_dedupe_key", (q: any) => q.eq("dedupe_key", key)).first();
     at = Math.max(at, event ? eventMadeAt(event) : 0);

@@ -223,6 +223,7 @@ export async function mainPlaceOf(ctx: any, repository: string, before: string |
 export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: number): Promise<number> {
   let stamped = 0;
   let repository: string | undefined;
+  let last = 0;
   const head = commitIds.length ? (await ctx.db.get(commitIds[commitIds.length - 1]))?.sha : undefined;
   for (const [i, id] of commitIds.entries()) {
     const c = await ctx.db.get(id);
@@ -230,6 +231,11 @@ export async function stampMainOrder(ctx: any, commitIds: Id<"commits">[], at: n
     await ctx.db.patch(id, { main_at: at + i, ...(head ? { main_push: head } : {}) });
     stamped++;
     repository = c.repository;
+    last = at + i;
+  }
+  // Heard after a newer push: a deploy live by now may have taken these out already.
+  if (repository && (await ctx.db.query("commits").withIndex("by_repository_main", (q: any) => q.eq("repository", repository).gt("main_at", last)).first())) {
+    await ctx.scheduler.runAfter(0, internal.deploysBackfill.takeLateCommits, { repository, commits: commitIds });
   }
   // Main moved: a commit whose CI finished before its push was read goes now.
   if (repository) await kickAutoDeploy(ctx, repository);

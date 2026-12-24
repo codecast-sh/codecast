@@ -4,6 +4,7 @@
 
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
+import { internal } from "./_generated/api";
 import { internalMutation, internalQuery } from "./functions";
 import { normalizeRepository } from "./lib/gitRefs";
 import { normalizeDeployTarget } from "@codecast/shared/contracts/deploys";
@@ -151,6 +152,55 @@ export const recarry = internalMutation({
       if (!args.dry) await ctx.db.patch(d._id, { carries, project_id: undefined, updated_at: now });
     }
     return { dry: !!args.dry, read: rows.length, changed, skipped, merges_from: window.from, deploys, ...(args.show ? { shown } : {}), next: rows.length === PER_CALL ? rows[rows.length - 1].created_at : null };
+  },
+});
+
+/** Live deploys read for the ones that took a late push out. */
+const LATE_DEPLOYS_MAX = 500;
+
+/**
+ * Commits heard late, placed on main below commits already there (deployTargetsCi.stampMainOrder): a deploy that is
+ * live may have taken them out, and it wrote what it carried when it went live. On each target, the first live deploy
+ * at or past a commit gets it in its commits and carries, completes the runs that waited for it, and has its session
+ * judged, as if the push had been heard in time. A rerun adds nothing.
+ */
+export const takeLateCommits = internalMutation({
+  args: { repository: v.string(), commits: v.array(v.id("commits")) },
+  handler: async (ctx, args): Promise<{ deploys: string[] }> => {
+    const now = Date.now();
+    const late = (await Promise.all(args.commits.map((id) => ctx.db.get(id)))).filter((c): c is Doc<"commits"> => c?.main_at != null);
+    if (!late.length) return { deploys: [] };
+    // A deploy that holds a commit was sent after it was pushed; an hour covers a marker dated a little early.
+    const since = Math.min(...late.map((c) => c.main_at!)) - 60 * 60_000;
+    const rows = await ctx.db
+      .query("deploys")
+      .withIndex("by_repository_created", (q) => q.eq("repository", args.repository).gte("created_at", since))
+      .order("asc")
+      .take(LATE_DEPLOYS_MAX);
+    const live = rows.filter((d) => d.status === "live" && d.sha && d.cut_at != null).sort((a, b) => (a.live_at ?? a.created_at) - (b.live_at ?? b.created_at));
+    const took = new Map<Id<"deploys">, string[]>();
+    for (const c of late) {
+      const targets = new Set<string>();
+      for (const d of live) {
+        const target = `${d.workspace} ${d.target}`;
+        if (d.cut_at! < c.main_at! || targets.has(target)) continue;
+        targets.add(target);
+        took.set(d._id, [...(took.get(d._id) ?? []), c.sha]);
+      }
+    }
+    for (const [id, shas] of took) {
+      await fillDeployRange(ctx, id, true);
+      const d = (await ctx.db.get(id))!;
+      // A deploy the line sent keeps what it sent, as in recarry.
+      if (d.trigger === "outside") {
+        const held = new Set(d.carries.map((c) => String(c.task_id)));
+        const carries = (await carriesForMarker(ctx, d, now)).filter((c) => c.merge_sha && shas.includes(c.merge_sha) && !held.has(String(c.task_id)));
+        if (carries.length) await ctx.db.patch(id, { carries: [...d.carries, ...carries], updated_at: now });
+      }
+      await ctx.scheduler.runAfter(0, internal.deployCarries.completeRunsOnLive, { deploy: id });
+      await ctx.scheduler.runAfter(0, internal.retireOnLive.retireSessionsOnLive, { deploy: id, shas });
+    }
+    return { deploys: [...took.keys()].map(String) };
   },
 });
 

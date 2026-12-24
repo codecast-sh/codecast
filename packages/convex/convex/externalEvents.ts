@@ -20,7 +20,7 @@ import { Doc, Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
 import { normalizeRepository } from "./lib/gitRefs";
 import { markEventDirty } from "./lib/changesDirty";
-import { madeAt } from "./lib/lateNews";
+import { lateMadeAt } from "./lib/lateNews";
 import { externalEventDataValidator } from "./ingestSchema";
 import {
   canAccessConversation,
@@ -164,7 +164,7 @@ export async function recordExternalEventOnce(ctx: { db: any }, args: RecordArgs
 
   const taskIds = args.task_ids ?? [];
   const createdAt = args.created_at ?? Date.now();
-  const made = madeAt(args.happened_at ?? createdAt, createdAt);
+  const madeAt = lateMadeAt(args.happened_at ?? createdAt, createdAt);
   const id = await ctx.db.insert("external_events", {
     team_id: args.team_id,
     source: args.source,
@@ -195,7 +195,7 @@ export async function recordExternalEventOnce(ctx: { db: any }, args: RecordArgs
     data: args.data,
     dedupe_key: args.dedupe_key,
     created_at: createdAt,
-    ...(made < createdAt ? { made_at: made } : {}),
+    ...(madeAt ? { made_at: madeAt } : {}),
   });
   for (const task_id of new Set(taskIds.slice(1))) await ctx.db.insert("external_event_tasks", { task_id, event_id: id, created_at: createdAt });
   await markEventDirty(ctx, { ...args, created_at: createdAt });

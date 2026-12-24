@@ -69,7 +69,7 @@ import { endWasHeard, landMerged, pullRequestEnded } from "./lib/pullRequestEnde
 import { postApprovalFromAction, repostOnJudgesPush, scheduleApprovalPost } from "./lib/changeApprovalRows";
 import { anchorFromDiffHunk } from "@codecast/shared/comments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
-import { madeAt } from "./lib/lateNews";
+import { landedBy, lateMadeAt } from "./lib/lateNews";
 
 export { autoMergeFrom, mapReviewState, prMetadataFrom };
 
@@ -1637,7 +1637,7 @@ export const processPushEvent = internalMutation({
     // A tag push usually carries no commits (they arrived on the branch), so
     // it is read before the empty-push check below.
     if (repository && ref.startsWith("refs/tags/")) {
-      return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), madeAt(pushedAt, arrivedAt));
+      return await recordTagPush(ctx, payload, repository, ref.slice("refs/tags/".length), lateMadeAt(pushedAt, arrivedAt) ?? arrivedAt);
     }
     if (!repository || commits.length === 0) {
       return { success: true, reason: "No commits in push event", commits_created: 0 };
@@ -1735,7 +1735,7 @@ export const processPushEvent = internalMutation({
       // Landed on the default branch: the tasks it names, or that the branch it came from named, are merged there, whoever merged them (lib/taskLanded).
       if (branch === payload.repository?.default_branch) {
         const landing = [...(existing?.task_ids ?? []), ...links.task_ids, ...(await tasksOnBranch(ctx, existing?.branch, repository))];
-        await recordLanded(ctx, landing, { sha, at: arrivedAt, repository, branch }, { branch: existing?.branch, message }, { landedAt: place, ownAt: madeAt(place, arrivedAt) });
+        await recordLanded(ctx, landing, { sha, at: arrivedAt, repository, branch }, { branch: existing?.branch, message }, { landedAt: place, ownAt: landedBy(place, arrivedAt) });
       }
 
       await recordExternalEvent(ctx, {

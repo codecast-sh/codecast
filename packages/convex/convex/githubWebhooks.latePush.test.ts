@@ -4,6 +4,7 @@ import { afterEach, expect, setDefaultTimeout, setSystemTime, test } from "bun:t
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
+import { recordDeployMarker } from "./deploys";
 import { pushTime } from "./githubPrPayload";
 import { changeStands } from "./lib/unlandedChange";
 import { allModules } from "./testModules.testkit";
@@ -114,6 +115,62 @@ test("a branch and its landing that were both heard late, in either order, are l
   }
 });
 
+test("a branch push alone heard late does not reopen a change that landed after it", async () => {
+  const w = await world();
+  await land(w, "16:00:12", "16:00:10");
+  await branch(w, "18:00:00", "16:00:00", head(4), `${OWN}, before its rebase`);
+  expect(await w.stands()).toBe("landed");
+});
+
+test("a merge and a push are placed by GitHub's times, however each was heard", async () => {
+  for (const [merged, mergeHeard, pushed, pushHeard] of [
+    ["16:00:00", "16:00:08", "16:00:05", "16:00:09"],
+    ["16:00:00", "18:00:00", "16:00:30", "18:00:01"],
+    ["16:00:00", "18:00:00", "16:00:30", "16:00:32"],
+  ]) {
+    const w = await world();
+    const merge = async () => {
+      setSystemTime(at(mergeHeard));
+      const event_id = await w.t.run(async (ctx: any) => {
+        await ctx.db.insert("pull_requests", { team_id: w.team, github_pr_id: 9, repository: REPO, number: 4, title: "Say it", body: "", state: "open", author_github_username: "zed", head_ref: "codecast/ct-77", base_ref: "main", head_sha: head(4), linked_session_ids: [], task_ids: [w.task], created_at: 1, updated_at: 1 });
+        return ctx.db.insert("github_webhook_events", { delivery_id: "m", event_type: "pull_request", processed: false, created_at: Date.now(), payload: JSON.stringify({ action: "closed", repository: { full_name: REPO, default_branch: "main" }, pull_request: { id: 9, merged: true, merge_commit_sha: head(8), merged_at: new Date(at(merged)).toISOString(), closed_at: new Date(at(merged)).toISOString() } }) });
+      });
+      await w.t.mutation(internal.githubWebhooks.processPRClosedEvent, { event_id });
+    };
+    const steps: Array<[string, () => Promise<void>]> = [[mergeHeard, merge], [pushHeard, () => land(w, pushHeard, pushed)]];
+    for (const [, step] of steps.sort((a, b) => a[0].localeCompare(b[0]))) await step();
+    expect([mergeHeard, pushHeard, (await w.landed()).sha]).toEqual([mergeHeard, pushHeard, head(5)]);
+  }
+});
+
+test("a push heard after a newer one is live is on the deploy that took it out, and on no other", async () => {
+  const w = await world();
+  await w.t.run(async (ctx: any) => {
+    const [user] = await ctx.db.query("users").collect();
+    const workspace = `team:${w.team}`;
+    await ctx.db.insert("deploy_targets", { workspace, team_id: w.team, repository: REPO, name: "production", runs: "push", live: { kind: "marker" }, policy: "press", paths: ["**"], publisher_user_id: user._id, published_at: 1, updated_at: 1 });
+    const project = await ctx.db.insert("projects", { user_id: user._id, team_id: w.team, title: "P", status: "active", workspace, created_at: 1, updated_at: 1, line_profile: { finders: [], changed_at: 1, root: "/repo", device_id: "mac", deploy: { command: "./deploy.sh", target: "production", trigger: "person" } } });
+    await ctx.db.patch(w.task, { project_id: project });
+  });
+  const deploy = (n: number, time: string) => {
+    setSystemTime(at(time));
+    return w.t.run((ctx: any) => recordDeployMarker(ctx, { workspace: `team:${w.team}`, team_id: w.team, target: "production", sha: head(n), repository: REPO, source: "acme", at: Date.now(), quiet: true } as any));
+  };
+  const push = (n: number, arrives: string, pushed: string, message = `push ${n}`) =>
+    w.send(arrives, pushed, { ref: "refs/heads/main", before: head(n - 1), after: head(n), commits: [w.commit(head(n), message)] });
+  await push(1, "16:00:01", "16:00:00");
+  await deploy(1, "16:05:00");
+  await push(3, "16:20:01", "16:20:00");
+  await deploy(3, "16:25:00");
+  await push(2, "17:10:00", "16:10:00", "Fix (ct-77)");
+  const [job] = (await w.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter((j) => j.name.includes("takeLateCommits"));
+  await w.t.mutation(internal.deploysBackfill.takeLateCommits, job!.args[0] as any);
+  await push(4, "17:20:01", "17:20:00");
+  await deploy(4, "17:25:00");
+  const says = (await w.all("deploys")).map((d) => [d.sha[0], (d.commits ?? []).map((c: any) => c.sha[0]), d.carries.map((c: any) => c.merge_sha[0])]);
+  expect(says).toEqual([["1", [], []], ["3", ["3", "2"], ["2"]], ["4", ["4"], []]]);
+});
+
 test("a pull request and its new head heard late do not hold a change that landed after them", async () => {
   const w = await world();
   const ISO = "2026-12-22T15:59:00Z";
@@ -140,7 +197,7 @@ test("a late tag's release is dated by its push, a prompt one by its arrival", a
   const tag = (name: string, arrives: string, pushed: string) => w.send(arrives, pushed, { ref: `refs/tags/${name}`, after: head(9), commits: [] });
   await tag("v1.0.0", "18:00:00", "16:05:00");
   await tag("v1.0.1", "18:00:03", "18:00:01");
-  expect((await w.all("external_events")).filter((e) => e.kind === "release").map((e) => [e.title, e.created_at])).toEqual([["v1.0.0", at("16:06:00")], ["v1.0.1", at("18:00:03")]]);
+  expect((await w.all("external_events")).filter((e) => e.kind === "release").map((e) => [e.title, e.created_at])).toEqual([["v1.0.0", at("16:05:00")], ["v1.0.1", at("18:00:03")]]);
 });
 
 test("a push's time is GitHub's, and its arrival only when GitHub gives none", () => {
