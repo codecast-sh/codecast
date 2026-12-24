@@ -74,7 +74,30 @@ describe("Antigravity session model reconfiguration and switching", () => {
 
   test("launchModelKeyOf unwraps joined stamps and accepts dynamic Antigravity models", () => {
     expect(launchModelKeyOf("antigravity", "gemini-4-neon-xhigh")).toBe("gemini-4-neon");
+    expect(launchModelKeyOf("antigravity", "gemini-helium-xhigh")).toBe("gemini-helium");
+    expect(launchModelKeyOf("antigravity", "gemini-pro-orchestrator-neon")).toBe("gemini-pro-orchestrator-neon");
+    expect(launchModelKeyOf("antigravity", "claude-opus-5-5-high")).toBe("claude-opus-5-5");
     expect(launchModelKeyOf("antigravity", "claude-opus-5-5")).toBe("claude-opus-5-5");
     expect(launchModelKeyOf("claude_code", "claude-opus")).toBe("opus");
+  });
+
+  test("users settings mutations accept Antigravity default models, permission modes, and default params", async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run(async (ctx) =>
+      ctx.db.insert("users", { email: "alex@example.com", name: "Alex" } as any),
+    );
+    const authed = t.withIdentity({ subject: `${userId}|session` });
+
+    for (const model of ["gemini-4-neon", "gemini-helium", "gemini-pro-orchestrator-neon", "claude-opus-5-5"]) {
+      await authed.mutation(api.users.updateDefaultModel, { agent: "antigravity", model });
+      const u = await t.run((ctx) => ctx.db.get(userId));
+      expect(u?.default_models?.antigravity).toBe(model);
+    }
+
+    await authed.mutation(api.users.updateAgentPermissionModes, { antigravity: "auto" });
+    await authed.mutation(api.users.updateAgentDefaultParams, { agent: "antigravity", params: { sandbox: "", "add-dir": "/extra" } });
+    const updated = await t.run((ctx) => ctx.db.get(userId));
+    expect(updated?.agent_permission_modes?.antigravity).toBe("auto");
+    expect(updated?.agent_default_params?.antigravity).toEqual({ sandbox: "", "add-dir": "/extra" });
   });
 });

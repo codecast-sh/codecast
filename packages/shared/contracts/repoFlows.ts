@@ -15,10 +15,20 @@ export type RepoFlow = {
   takes: string[];
   nodes: FlowNodeIn[];
   edges: FlowEdgeIn[];
+  /** The flow its graph extends, by slug, when it names one. */
+  base?: string;
   /** Set on a shipped flow the checkout reports with its start decided there (cli workflow/startFacts.ts): the shipped
-   *  slug it was cut from, and the facts that cut it. Only this marks a reported flow as the library's own. */
+   *  slug it was cut from. Only this marks a reported flow as the library's own. */
   decided_from?: string;
+  /** The facts that decided the start, on any flow cut that way: its graph is the one path they send it, never the whole
+   *  file's. */
   facts?: Record<string, string>;
 };
 
 export type RepoFlowsReport = { root: string; repository: string; hash: string; flows: RepoFlow[] };
+
+/** The flows a repository's default branch holds, as one machine's origin has it: `committed_at` is the time of the commit
+ *  that last touched a file they are made of
+ *  (ms), by which the newest of several machines' reports stands, and `position` how many commits lead to it, which
+ *  orders two made in one second. `root` is the checkout that read it. */
+export type DefaultBranchFlowsReport = RepoFlowsReport & { committed_at: number; position: number };

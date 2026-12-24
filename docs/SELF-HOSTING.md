@@ -46,7 +46,7 @@ This creates a Railway project with four services:
 
 ### 1b. Replace the reverse proxy
 
-The default Caddy proxy only routes `/.well-known/*` and `/api/auth/*`. Codecast also needs `/api/github-app/*`, `/api/webhooks/*`, `/api/public/*` and `/cli/*` routed to HTTP actions.
+The default Caddy proxy only routes `/.well-known/*` and `/api/auth/*`. Codecast also needs `/api/github-app/*`, `/api/webhooks/*`, `/api/public/*`, `/cli/*`, `/calls/scribe` and `/calls/face` routed to HTTP actions.
 
 Build and push the custom proxy from the repo:
 
@@ -65,6 +65,7 @@ Then update the Railway Caddy service to use your image. The custom Caddyfile ro
 | `/api/github-app/*` | HTTP actions (3210, under `/http`) | GitHub App install/callback |
 | `/api/webhooks/*` | HTTP actions (3210, under `/http`) | GitHub, Linear, Slack and Sentry webhooks; OAuth connector callbacks |
 | `/api/public/*` | HTTP actions (3210, under `/http`) | Public repository pages read without an account |
+| `/calls/scribe` and `/calls/face` | HTTP actions (3210, under `/http`) | Huddle transcription and voice agent requests |
 | `/cli/*` | HTTP actions (3210, under `/http`) | Every CLI and daemon endpoint (auth exchange, sync, search, tasks) |
 | `/api/storage/*` | Backend (3210) | Stored files, served with a long-lived public `Cache-Control` |
 | Everything else | Backend (3210) | Queries, mutations, subscriptions, the deploy API |
@@ -194,7 +195,7 @@ Instead of Railway, you can run the backend on a single machine with the compose
 
 - Postgres is not in this compose file. Production runs it as its own compose project (`infra/host/postgres`), which also creates the external `codecast` docker network the backend joins. Run Postgres on that network as `postgres`, or change `POSTGRES_URL` to point at yours.
 - The `Caddyfile` serves `convex.codecast.sh` and gets its certificate through a Cloudflare DNS challenge, which is why `caddy.Dockerfile` builds Caddy with the Cloudflare module and the compose `caddy` service reads a Cloudflare token file. Put your own hostname in it. With DNS elsewhere, drop the `acme_dns` line, the custom build and the token file, and the stock `caddy:2` image gets a certificate on its own once your DNS points at the machine.
-- `mem_limit: 128g` and the concurrency values in `.env.example` are production's, set for a much larger machine (192 vCPUs and 1,536 GB of RAM today). Lower them to fit yours.
+- The backend's `mem_limit` and the concurrency values in `.env.example` were set for a much larger machine than most (production has 192 vCPUs and 1,536 GB of RAM today). Lower them to fit yours.
 - Copy `.env.example` to `.env`, then replace the codecast.sh origins and the placeholders. A new instance needs its own `INSTANCE_SECRET` (`openssl rand -hex 32`). Keep the transaction limits from Step 1e.
 
 Once the backend runs, `docker compose exec backend ./generate_admin_key.sh` prints the admin key ([Convex's self-hosting guide](https://github.com/get-convex/convex-backend/tree/main/self-hosted) has the details). Steps 1e to 1h then apply as written, with 1e's variables going into `.env`.
@@ -565,7 +566,7 @@ cast restart                                                                 # o
 
 They apply to your configured `convex_url` origin. Add `--server <url>` to set them for another origin, such as a web app that sits behind its own proxy. The address must be https (a server on this machine, like `http://localhost:3210`, is the one exception), so a token never crosses the network in clear text. A hand-edited `http://` entry for any other host is ignored the same way. `cast` and the daemon send them on every HTTP request and on the Convex socket to that origin, and on the `curl` call `cast cloud` makes to it. The headers live in `~/.codecast/access-headers.json`, mode 0600 (on Windows the file is private through your profile folder's permissions), next to your sign-in and apart from `config.json`. A secret you paste into a session is kept out of what syncs, as your other credentials are.
 
-Let these paths through the proxy without a token. Browsers, OAuth providers and webhook senders call them and cannot send the headers:
+Let these paths through without requiring the access proxy’s headers. The call workers send their own bearer tokens, which Convex checks.
 
 | Path | Called by |
 |------|-----------|
@@ -574,6 +575,7 @@ Let these paths through the proxy without a token. Browsers, OAuth providers and
 | `/api/public/*` | Public repository pages |
 | `/.well-known/*` | JWKS, read when tokens are validated |
 | `/api/auth/*` | OAuth sign-in callbacks in the browser |
+| `/calls/scribe` and `/calls/face` | Transcription and voice agent workers |
 
 Machines on your tailnet need no token if they skip the proxy. With split DNS, `convex.yourdomain.com` resolves to the server's tailnet address on the tailnet and to the proxy everywhere else. The CLI, the daemon and the desktop app then use the same hostname in both places, so the certificate for that hostname must also be valid on the tailnet path.
 

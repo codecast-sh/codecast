@@ -72,6 +72,8 @@ function fakePage(tree: FakeNode, opts: FakeOpts = {}): PageSession {
     send: async (method: string, params: any = {}) => {
       opts.calls?.push(method);
       if (method === "Runtime.evaluate") {
+        // The field reader, in a world of its own (fieldValues.ts): this page's one ordinary value.
+        if (params.contextId) return { result: { value: { secret: [], choices: [], framed: [], open: ["a@b.c"], dates: { open: [], hidden: [] }, present: false } } };
         const expr = String(params.expression ?? "");
         if (expr.startsWith("document.querySelector(")) {
           if (opts.query === "invalid") return { result: {}, exceptionDetails: { text: "SyntaxError" } };
@@ -100,6 +102,7 @@ function fakePage(tree: FakeNode, opts: FakeOpts = {}): PageSession {
         return { node: { backendNodeId: clickables[i]?.backendId } };
       }
       if (method === "Runtime.releaseObjectGroup") return {};
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" }, childFrames: [] } };
       if (method === "Accessibility.getFullAXTree") return { nodes };
       throw new Error(`unexpected ${method}`);

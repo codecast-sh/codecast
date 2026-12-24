@@ -29,8 +29,10 @@ import { FlowList } from "./FlowList";
 import { FlowLoop } from "./FlowLoop";
 import { VolumePage } from "./VolumePage";
 import { useFlowLoop } from "../../../../../hooks/useFlowLoop";
-import { runsAtChecks, runsLanding, runsOfLane, runsOfPeople } from "../../../../../lib/line/flowLoop";
+import { runsAtChecks, runsLanding, runsNamed, runsOfLane, runsOfPeople } from "../../../../../lib/line/flowLoop";
 import { FlowActivity, type ActivityFilter } from "./FlowActivity";
+import { spineOf } from "../../../../../lib/line/flowLibrary";
+import { libraryFlowNamed } from "../../../../../lib/line/flowPool";
 import { useFlowLibrary, type FlowRun } from "../../../../../hooks/useFlowLibrary";
 import type { LineViewProps } from "../types";
 import "./flowsStage.css";
@@ -50,7 +52,7 @@ function LoopPane({ space, workspace, href, select, liveKey, onRuns }: { space: 
 
 export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
   const { space, select, href, workspace, model, selection } = props;
-  const { live, runsOf, flows, runs: allRuns } = useFlowLibrary(space);
+  const { lib, live, runsOf, flows, runs: allRuns } = useFlowLibrary(space);
   const map = useFlowMapRow(space);
   const [full, setFull] = useState(false);
   // The page opens on the whole loop; the flows one by one are a press away, and the choice is kept on this device.
@@ -81,13 +83,13 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
     if (!lane && !at) return null;
     const steps = lane === "off" ? map?.off.steps : map?.lanes.find((l) => l.key === lane)?.steps ?? map?.lanes.flatMap((l) => l.steps);
     const laneWords = lane === "off" ? "Outside the live flows" : lane === "live" ? "Live flows" : lane === "people" ? "A person's session" : lane === "checks" ? "At the checks" : lane ? laneLabel.get(lane) ?? lane : null;
-    const atWords = at ? steps?.find((x) => x.id === at)?.label ?? flows.find((f) => f.slug === at)?.label ?? at : null;
+    const atWords = at ? steps?.find((x) => x.id === at)?.label ?? (libraryFlowNamed(flows, at) ?? flows.find((f) => f.slug === at))?.label ?? at : null;
     return [laneWords, atWords].filter(Boolean).join(" · ");
   }, [selection.lane, selection.at, map, laneLabel, flows]);
   // The runs of every flow in the live family, for the activity rail, each named by its flow when the family has more than one.
   const runs = useMemo(() => {
     const keys = map?.lanes.length ? map.lanes.map((l) => l.key) : live?.flow.slug ? [live.flow.slug] : [];
-    return keys.flatMap((k) => runsOf.get(k) ?? []);
+    return keys.flatMap((k) => runsNamed(runsOf, k));
   }, [map?.lanes, live, runsOf]);
   const laneRuns = useMemo(() => runsOfLane(selection.lane, runs, runsOf, libRuns), [selection.lane, runs, runsOf, libRuns]);
   const atCheck = useMemo(() => runsAtChecks(libRuns, flows), [libRuns, flows]);
@@ -153,7 +155,7 @@ export const FlowsStage = memo(function FlowsStage(props: LineViewProps) {
   return (
     <div className="fs" data-flows-stage={live.flow.slug ?? undefined}>
       <section className="fll-live fs-live" data-live-flow={live._id} data-on={live.on ? "" : undefined}>
-        <LiveFlowHead live={live} workspace={workspace} stalled={stalled} onStalled={() => showRuns("stalled")} flows={map?.lanes.length} onOpenFlow={(slug) => select({ view: "flows", item: slug, run: null })}>
+        <LiveFlowHead live={live} workspace={workspace} stalled={stalled} onStalled={() => showRuns("stalled")} flows={map?.lanes.length} onOpenFlow={(slug) => select({ view: "flows", item: spineOf(lib)?.slug ?? slug, run: null })}>
           {/* The whole loop a change moves through, what moved through the line over a window, or the live flows one by one. */}
           <div className="lw-seg fs-view" role="tablist" aria-label="Show">
             {STAGE_VIEWS.map((v) => (

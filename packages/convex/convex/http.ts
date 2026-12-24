@@ -28,6 +28,7 @@ import { intentVerifyRoute, originatorRoute } from "./lib/intentHttp";
 import { ipRateLimited } from "./lib/httpRateLimit";
 import { cliAuthRequest } from "./cliAuthHttp";
 import { registerCliPreflight, registerCliRoute, type CliRouteOptions } from "./lib/cliRoute";
+import { joinRedactionFeed } from "./lib/redactionPages";
 import { registerPriorityRoutes } from "./lib/priorityRoutes";
 import { registerDeployPauseRoutes } from "./lib/deployPauseRoutes";
 import { registerAgentTaskRoutes } from "./lib/agentTaskRoutes";
@@ -45,8 +46,8 @@ import { RECALL_REALTIME_PATH, RECALL_STATUS_PATH } from "./lib/recall";
 import { claimFrontier } from "./lib/claimFrontier";
 import { withChatMessageIds } from "./chatMessageIds";
 import { heartbeatTailnetArg } from "./lib/heartbeatTailnet";
-import { recordProfileReports } from "./lib/heartbeatProfiles";
-import { recordHeartbeat } from "./lib/recordHeartbeat";
+import { recordProfileReports, withRestartQueue } from "./lib/heartbeatProfiles";
+import { recordHeartbeat, wellTypedBeatFields } from "./lib/recordHeartbeat";
 import {
   serve as repoPublicServe,
   preflight as repoPublicPreflight,
@@ -1125,7 +1126,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, project_path, tags, search, limit, offset, touching } = body;
+      const { api_token, id, project_path, tags, search, limit, offset, touching } = body;
 
       if (!api_token) {
         return new Response(JSON.stringify({ error: "Missing api_token" }), {
@@ -1136,6 +1137,7 @@ http.route({
 
       const result = await ctx.runMutation(api.decisions.list, {
         api_token,
+        id,
         touching,
         project_path,
         tags,
@@ -2388,7 +2390,7 @@ http.route({
 
     try {
       const body = await request.json();
-      const { api_token, version, platform, pid, autostart_enabled, has_tmux, boot_id, local_project_roots, git_plane, line_slots, git_pubkey, pending_sync_count, oldest_pending_ms, pending_sync_messages, pending_sync_conversations, sync_no_progress_ms, daemon_started_at, loop_freeze_ms, loop_freeze_1h_ms, loop_freeze_max_ms, loop_freeze_top, device_id, device_label, device_hostname, wsl_distro, is_remote_device, input_idle_ms, cc_accounts, codex_usage, codex_accounts, provider_key_pubkey, managed_provider_ids, cloud_agent_blocks, opencode_store_unreadable, settings, model_inventory, update_available, update_checked_for, can_self_update, distribution, update_status, team_host, tailnet } = body;
+      const { api_token, version, platform, pid, autostart_enabled, has_tmux, boot_id, local_project_roots, git_plane, line_slots, git_pubkey, pending_sync_count, oldest_pending_ms, pending_sync_messages, pending_sync_conversations, sync_no_progress_ms, daemon_started_at, loop_freeze_ms, loop_freeze_1h_ms, loop_freeze_max_ms, loop_freeze_top, device_id, device_label, device_hostname, wsl_distro, is_remote_device, input_idle_ms, cc_accounts, codex_usage, codex_accounts, provider_key_pubkey, managed_provider_ids, settings, model_inventory, update_available, update_checked_for, can_self_update, distribution, update_status, team_host, tailnet } = body;
 
       if (!api_token || !version || !platform) {
         return new Response(JSON.stringify({ error: "Missing required fields" }), {
@@ -2425,13 +2427,12 @@ http.route({
         wsl_distro: typeof wsl_distro === "string" ? wsl_distro : undefined,
         is_remote_device,
         input_idle_ms,
-        cc_accounts,
+        cc_accounts: withRestartQueue(cc_accounts, body.waiting_for_restart),
         codex_usage,
         codex_accounts,
         provider_key_pubkey,
         managed_provider_ids,
-        cloud_agent_blocks: Array.isArray(cloud_agent_blocks) ? cloud_agent_blocks : undefined,
-        opencode_store_unreadable: typeof opencode_store_unreadable === "boolean" ? opencode_store_unreadable : undefined,
+        ...wellTypedBeatFields(body),
         settings,
         model_inventory,
         update_available: typeof update_available === "string" ? update_available : undefined,
@@ -2561,8 +2562,7 @@ http.route({
     };
 
     try {
-      const body = await request.json();
-      const { api_token, command_id, result, error } = body;
+      const { api_token, command_id, result, error, device_id } = await request.json();
 
       if (!api_token || !command_id) {
         return new Response(JSON.stringify({ error: "Missing required fields" }), {
@@ -2576,6 +2576,7 @@ http.route({
         command_id,
         result,
         error,
+        device_id: typeof device_id === "string" ? device_id : undefined,
       });
 
       return new Response(JSON.stringify(res), {
@@ -3721,6 +3722,8 @@ cliRoute("/cli/workflows/pool", async (ctx, body) => ctx.runQuery(api.workflows.
 cliRoute("/cli/workflows/workspace-facts", async (ctx, body) => ctx.runQuery(internal.workflows.workspaceFactsForCli, body));
 // A checkout's own flows (repoFlows.ts), so the Ship picker shows what `cast flow run` runs in that repository.
 cliRoute("/cli/repo-flows/report", async (ctx, body) => ctx.runMutation((api as any).repoFlows.report, body));
+// The flows the repository's default branch holds, which the workspace's Flows page shows.
+cliRoute("/cli/repo-flows/default-branch", async (ctx, body) => ctx.runMutation((api as any).repoFlows.reportDefaultBranch, body));
 // A Try's case settling on the graph's machine (line-workspace.md LW4, cli lineTry.ts).
 cliRoute("/cli/line-tries/report", async (ctx, body) => ctx.runMutation((api as any).lineActions.reportTry, body));
 
@@ -3765,7 +3768,7 @@ cliRoute("/cli/vault/rm", async (ctx, body) => ctx.runMutation((api as any).secr
 for (const [path, fn] of [["ask-first", "setAskFirst"], ["touch-id", "setTouchId"]]) cliRoute(`/cli/vault/${path}`, async (ctx, body) => ctx.runMutation((api as any).secrets[fn], body));
 cliRoute("/cli/vault/versions", async (ctx, body) => ctx.runQuery((api as any).secrets.versions, body));
 cliRoute("/cli/vault/restore", async (ctx, body) => ctx.runAction((api as any).secrets.restore, body));
-cliRoute("/cli/vault/redaction-values", async (ctx, body) => ctx.runAction((api as any).secrets.redactionValues, body));
+cliRoute("/cli/vault/redaction-values", async (ctx, body) => joinRedactionFeed(await ctx.runAction((api as any).secrets.redactionValues, body)));
 cliRoute("/cli/vault/redaction-version", async (ctx, body) => ctx.runQuery((api as any).secrets.redactionVersion, body));
 cliRoute("/cli/mods/publish-state", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliPublish, body));
 cliRoute("/cli/mods/claim-calls", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliClaimCalls, body));
@@ -3776,6 +3779,7 @@ cliRoute("/cli/mods/get-call", async (ctx, body) => ctx.runQuery((api as any).mo
 
 // Workflow Runs
 cliRoute("/cli/workflow-runs/create", async (ctx, body) => ctx.runMutation(api.workflow_runs.createFromCli, body));
+cliRoute("/cli/workflow-runs/placement", async (ctx, body) => ctx.runQuery(api.runPlacement.check, body));
 cliRoute("/cli/workflow-runs/get", async (ctx, body) => ctx.runMutation(api.workflow_runs.getForDaemon, body));
 cliRoute("/cli/workflow-runs/progress", async (ctx, body) => ctx.runMutation(api.workflow_runs.updateProgress, body));
 cliRoute("/cli/workflow-runs/admit", async (ctx, body) => ctx.runMutation(api.workflow_runs.admitToStation, body));

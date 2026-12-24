@@ -1,14 +1,15 @@
 // `cast ws destroy` refuses a tree that holds work only it has, and checks again just before the delayed delete
 // (destroyGuard.ts, ct-116878). On pl1327-b 74 idle Union trees held commits on no origin branch, and destroy would have
 // deleted each five minutes after it was asked. Real git throughout, with a bare repository as the remote.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { acquireWorkspace, destroyWorkspace } from "./lifecycle.js";
-import { DestroyRefused, readDestroyMark, reapDestroyed, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
-import { sweepTrashDetached } from "./trash.js";
+import { procReading } from "../processCwds.js";
+import { DestroyRefused, readDestroyMark, readTreeProcesses, reapDestroyed, takeKeptNotices, type DestroyMark } from "./destroyGuard.js";
+import { sweepLockPath, sweepTrashDetached } from "./trash.js";
 
 let base: string;
 let repoRoot: string;
@@ -66,7 +67,13 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(said).toEqual([]);
     expect(fs.existsSync(tree)).toBe(false);
     const [t] = trash();
-    expect(readDestroyMark(t)).toMatchObject({ name: "clean", formerPath: tree, forced: false, branch: "codecast/clean", seen: { files: {}, nested: [], pids: [], unchecked: [] } });
+    expect(readDestroyMark(t)).toMatchObject({ name: "clean", formerPath: tree, forced: false, branch: "codecast/clean", seen: { nested: [], pids: [], unchecked: [] } });
+    const mark = readDestroyMark(t)!;
+    expect(mark.v).toBe(1);
+    expect(mark.filesVersion).toBe(2);
+    expect(Object.keys(mark.seen.files)).toEqual([".env"]);
+    const envStat = fs.lstatSync(path.join(t, ".env"));
+    expect(mark.seen.files[".env"]).toBe(`${Math.round(envStat.mtimeMs)}:${envStat.size}`);
     // Its git directory went into the trash with it, HEAD pinned to its commit: git answers there, and its branch is
     // free for a new tree.
     expect(run(t, "rev-parse", "HEAD")).toBe(git("rev-parse", "codecast/clean"));
@@ -125,6 +132,17 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     expect(said.join("\n")).toContain("its 1 commit on no remote is already on origin/main by content");
   }, 60_000);
 
+  test("another worktree whose branch has no commit yet stops no destroy", async () => {
+    const tree = await make("clean");
+    const unborn = await make("unborn");
+    run(unborn, "update-ref", "-d", "HEAD");
+    expect(git("worktree", "list", "--porcelain")).toMatch(/^HEAD 0+$/m);
+    commit(tree, "a.ts");
+    expect(await refusal("clean")).toMatch(/1 commit on no remote: [0-9a-f]+ add a\.ts/);
+    run(tree, "push", "-q", "origin", "HEAD");
+    expect(await destroyWorkspace(repoRoot, "clean")).toBe("released");
+  }, 60_000);
+
   test("a fetch that fails refuses, saying so", async () => {
     const tree = await make("offline");
     commit(tree, "c.ts");
@@ -165,6 +183,28 @@ describe("cast ws destroy refuses a tree that holds work", () => {
     const child = spawn("sleep", ["60"], { cwd: tree, stdio: "ignore" });
     children.push(child);
     expect(await refusal("busy")).toContain(`1 process with a working directory or an open file in it: pid ${child.pid} (sleep)`);
+  }, 60_000);
+
+  // The reading Macs use, run on any machine: there it outlasted the tests' waits looking up each connection's host name.
+  test("lsof is asked for no host or port names, and one cut off part way is no answer", async () => {
+    const tree = await make("mac");
+    const bin = path.join(base, "bin");
+    const args = path.join(base, "lsof-args");
+    const lsof = (ending: string) => fs.writeFileSync(path.join(bin, "lsof"), `#!/bin/sh\necho "$*" > '${args}'\nprintf 'p777\\ncvim\\nfcwd\\nn${tree}\\n'\n${ending}\n`, { mode: 0o755 });
+    fs.mkdirSync(bin);
+    const PATH = process.env.PATH;
+    process.env.PATH = `${bin}:${PATH}`;
+    const linux = spyOn(procReading, "available").mockReturnValue(false);
+    try {
+      lsof("exit 1");
+      expect(await readTreeProcesses([tree])).toEqual([{ pid: 777, command: "vim" }]);
+      expect(fs.readFileSync(args, "utf-8").split(/\s/)).toContain("-nP");
+      lsof("kill -9 $$");
+      expect(await readTreeProcesses([tree])).toBeNull();
+    } finally {
+      linux.mockRestore();
+      process.env.PATH = PATH;
+    }
   }, 60_000);
 
   // `cast check` leaves a watcher and its tsc in the tree for up to 45 minutes after the last ask: codecast's own, no work.
@@ -240,6 +280,47 @@ describe("the check again just before the delayed delete", () => {
     expect(await reapDestroyed(t, { tell })).toEqual({ deleted: true });
     expect(fs.existsSync(t)).toBe(false);
     expect(told).toEqual([]);
+  }, 60_000);
+
+  test("changing main's env does not restore an unchanged destroyed tree", async () => {
+    const tree = await make("env-main");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env"));
+    await destroyWorkspace(repoRoot, "env-main", { processes: async () => [] });
+    fs.writeFileSync(path.join(repoRoot, ".env"), "KEY=new-main-value\n");
+    expect(await reapDestroyed(trash()[0], { tell, processes: async () => [] })).toEqual({ deleted: true });
+    expect(told).toEqual([]);
+  }, 60_000);
+
+  test("an env edited in the trash stays protected even when main has the same new value", async () => {
+    const tree = await make("env-edited");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env"));
+    await destroyWorkspace(repoRoot, "env-edited", { processes: async () => [] });
+    const [t] = trash();
+    fs.writeFileSync(path.join(t, ".env"), "KEY=new-shared-value\n");
+    fs.copyFileSync(path.join(t, ".env"), path.join(repoRoot, ".env"));
+    expect(await reapDestroyed(t, { tell, processes: async () => [] })).toMatchObject({
+      deleted: false, keptAt: tree, changed: ["1 file written or changed in it: .env"],
+    });
+  }, 60_000);
+
+  test.each([false, true])("a legacy mark keeps its original ignored-file rule (trash edited: %s)", async (edited) => {
+    const tree = await make("legacy-env");
+    fs.copyFileSync(path.join(repoRoot, ".env"), path.join(tree, ".env"));
+    await destroyWorkspace(repoRoot, "legacy-env", { processes: async () => [] });
+    const [t] = trash();
+    const mark = readDestroyMark(t)!;
+    // The old CLI wrote v1 and omitted this env because it matched main.
+    delete mark.seen.files[".env"];
+    delete mark.filesVersion;
+    fs.writeFileSync(path.join(t, ".git", "codecast-destroy.json"), JSON.stringify({ ...mark, v: 1 }));
+    if (edited) fs.writeFileSync(path.join(t, ".env"), "KEY=edited-in-trash\n");
+    const result = await reapDestroyed(t, { tell, processes: async () => [] });
+    if (edited) {
+      expect(result).toMatchObject({ deleted: false, keptAt: tree, changed: ["1 file written or changed in it: .env"] });
+    } else {
+      expect(result).toEqual({ deleted: true });
+      expect(told).toEqual([]);
+    }
   }, 60_000);
 
   test("a forced tree that changed no further is deleted", async () => {
@@ -330,6 +411,20 @@ describe("the check again just before the delayed delete", () => {
     expect((await reapDestroyed(t)).deleted).toBe(false);
     expect(takeKeptNotices(repoRoot)).toContain("cast ws destroy noted: the tree was kept, not deleted.");
     expect(takeKeptNotices(repoRoot)).toBeNull();
+  }, 60_000);
+
+  test("a destroyed tree waits while another delete holds the sweep lock, and goes once that ends", async () => {
+    await make("busy");
+    await destroyWorkspace(repoRoot, "busy");
+    const [t] = trash();
+    const lock = sweepLockPath(worktrees())!;
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() })); // a delete still running
+    expect(await reapDestroyed(t, { tell, processes: async () => [] })).toEqual({ deleted: false, deferred: ["another delete is running on this disk"] });
+    expect(fs.existsSync(t)).toBe(true);
+    fs.rmSync(lock);
+    expect(await reapDestroyed(t, { tell, processes: async () => [] })).toEqual({ deleted: true });
+    expect(fs.existsSync(t)).toBe(false);
+    expect(fs.existsSync(lock)).toBe(false);
   }, 60_000);
 
   test("the sweep hands a destroyed tree to the recheck and deletes other trash as before", async () => {

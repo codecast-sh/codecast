@@ -173,7 +173,7 @@ export async function enqueueResumeSession(
 }
 
 /**
- * Ask the session's daemon to park an idle pane. The daemon independently
+ * Ask the session's daemon to park an idle pane or SDK host. The daemon independently
  * verifies exact ownership and safety and may refuse; enqueueing is no proof
  * of parking. A confirmed park preserves the transcript and resumes on send.
  *
@@ -181,8 +181,7 @@ export async function enqueueResumeSession(
  * enqueueResumeSession already does every part of it, so `cast wake` routes to
  * the resume mutation instead of earning a second name for one behavior.
  *
- * Runner-addressed like every other session command: the daemon holding the
- * pane polls by conv.user_id.
+ * The daemon that owns the session polls by conv.user_id.
  */
 export async function enqueueHibernateSession(
   ctx: DbCtx,
@@ -196,10 +195,6 @@ export async function enqueueHibernateSession(
   if (!managed || managed.session_id !== conv.session_id || managed.user_id !== conv.user_id) {
     throw new Error("Managed session identity changed or is unavailable");
   }
-  // Parking tears down a tmux pane. An Agent SDK session has none, so its daemon
-  // could only answer no-live-pane; a run's subject parker asked that every five
-  // minutes for 12 hours per SDK subject (2026-12-13).
-  if (managed.backend === "sdk") throw new Error("Not parked: this session runs in the Agent SDK and has no pane to park");
   if (requestId !== undefined) {
     const existing = await findSessionCommandByRequest(ctx, conv.user_id, requestId);
     if (existing) {

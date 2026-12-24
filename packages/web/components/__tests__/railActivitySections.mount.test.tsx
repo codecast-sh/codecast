@@ -249,7 +249,7 @@ test("each Sleeping flavor says what wakes it", async () => {
   const person = lineOf(host, ON_PERSON)!;
   expect(person.getAttribute("data-activity-line")).toBe("waiting");
   expect(person.textContent).toContain("waiting on");
-  expect(person.textContent).toContain("since 2h");
+  expect(person.textContent).toContain("for 2h");
   // The person keeps its colour; nothing else on these lines does.
   expect(person.querySelector("[data-ref-person]")).not.toBeNull();
   expect(person.querySelector("[data-ref-neutral]")).toBeNull();
@@ -265,7 +265,7 @@ test("each Sleeping flavor says what wakes it", async () => {
   const sessionLine = lineOf(host, ON_SESSION)!;
   expect(sessionLine.querySelector('[data-ref-kind="session"]')!.textContent).toContain("jx7abc1");
   expect(sessionLine.textContent).not.toContain(WAITED_SESSION);
-  expect(sessionLine.textContent).toContain("since 25m");
+  expect(sessionLine.textContent).toContain("for 25m");
   expect(lineOf(host, ON_PR)!.querySelector('[data-ref-kind="pr"]')!.textContent).toContain("#259");
   expect(lineOf(host, ON_TASK)!.querySelector('[data-ref-kind="task"]')!.textContent).toContain("ct-102274");
 

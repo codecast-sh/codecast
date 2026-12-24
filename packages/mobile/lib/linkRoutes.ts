@@ -6,6 +6,7 @@
  * `lib/links.ts` is the half that actually opens things.
  */
 
+import { callPartDeepHref } from '@codecast/shared/contracts';
 import { entityRoute, flowSlugOf, isOrgObjectKind, orgObjectOfRef, parseProposalChangeRef, parseEntityUrl, parseMessageRefUrl, parseRepoObjectId, parseSharedEntityUrl, parseSharePath, sharePath, isAppHost, type EntityType } from '@codecast/shared/entities';
 import { laneRedirectTarget, pageAliasTarget } from '@codecast/web/lib/laneRedirect';
 import { settingsPathFor } from '@codecast/web/lib/settingsSections';
@@ -112,7 +113,7 @@ export function mobileEntityRoute(type: EntityType, id: string): string | null {
   if (type === 'source' || type === 'replay') return `${base}/${encodeURIComponent(id)}`;
   if (type === 'flow') {
     const slug = flowSlugOf(/^flow:/i.test(id) ? id : `flow:${id}`);
-    return slug ? `${base}/${slug}` : null;
+    return slug ? `${base}/${encodeURIComponent(slug)}` : null;
   }
   if (type === 'priority') return `${base}/${id.toLowerCase()}`;
   if (type === 'proposal') {
@@ -185,6 +186,10 @@ export function mobileRouteForUrl(url: string): string | null {
     // A link to one message of a session (`#msg-<id>`) opens the session there.
     const msg = ref.type === 'session' ? parseMessageRefUrl(url) : null;
     const route = mobileEntityRoute(ref.type, ref.id);
+    if (route && ref.type === 'call') {
+      const partHref = callPartDeepHref(url, ref.id);
+      if (partHref?.includes('?')) return `${route}${partHref.slice(partHref.indexOf('?'))}`;
+    }
     return route && msg?.kind === 'message' ? `${route}?message=${msg.id}` : route;
   }
   // A page link carrying its share token (`/conversation/<id>?share=<token>`,

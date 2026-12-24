@@ -9,19 +9,22 @@
 // stays paused. A content edit is a new version that is read again. The
 // readers' mutations and the delivery a pass releases are decisionReaders.ts.
 import { v } from "convex/values";
+import { READER_ANGLES } from "@codecast/shared/contracts/cardReaderBrief";
+import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 
 type DecisionRow = Doc<"session_decisions">;
 
-/** The readers a checked card passes, in the order their briefs are spawned (cli workflow/readers/<angle>.md). */
-export const READER_ANGLES = ["cold", "record"] as const;
+export { READER_ANGLES };
 export const READER_VERDICTS = ["pass", "revise", "stand_down"] as const;
 export type ReaderVerdict = (typeof READER_VERDICTS)[number];
 
 /** A session_decisions row's read fields (schema.ts). check_version counts content versions; readers are the sessions
  *  started for the current one, checks their verdicts on it. prior_checks and check_reply are the last round's
  *  findings and the presenter's answer to them, handed to the next readers. held_delivery is who hears the card once
- *  it passes, computed when it was asked. */
+ *  it passes, computed when it was asked. read_rescue is what the sweep did about a read of this version that stalled
+ *  (cardRescue.ts): the times it started readers, and the owner it last told. unpassed marks a card shown to its people
+ *  without its readers' pass. */
 export const cardReadFields = {
   check_version: v.optional(v.number()),
   readers: v.optional(v.array(v.object({ angle: v.string(), conversation_id: v.id("conversations") }))),
@@ -29,6 +32,12 @@ export const cardReadFields = {
   prior_checks: v.optional(v.array(v.object({ angle: v.string(), verdict: v.string(), findings: v.string(), version: v.number() }))),
   check_reply: v.optional(v.string()),
   held_delivery: v.optional(v.object({ hears_role_id: v.optional(v.id("org_roles")), area_owner: v.optional(v.id("users")), queue: v.boolean(), announce: v.boolean(), carried: v.boolean() })),
+  read_rescue: v.optional(v.object({
+    starts: v.number(),
+    started_at: v.optional(v.number()),
+    told: v.optional(v.object({ to: v.union(v.literal("asker"), v.literal("holder"), v.literal("role")), id: v.string(), at: v.number() })),
+  })),
+  unpassed: v.optional(v.object({ why: v.union(v.literal("unread"), v.literal("refused")), at: v.number() })),
 };
 
 export type HeldDelivery = NonNullable<DecisionRow["held_delivery"]>;
@@ -40,6 +49,31 @@ export const OPEN_DECISION_STATUSES = ["pending", "checking"] as const;
 export async function openDecisions(ctx: { db: any }, index: "by_conversation_status" | "by_task", field: "conversation_id" | "task_id", id: unknown): Promise<DecisionRow[]> {
   return (await Promise.all(OPEN_DECISION_STATUSES.map((status) =>
     ctx.db.query("session_decisions").withIndex(index, (q: any) => q.eq(field, id).eq("status", status)).collect()))).flat();
+}
+
+/** The readers of a card that have given no verdict on its version. */
+const owing = (c: DecisionRow) => (c.readers ?? []).filter((r) => !(c.checks ?? []).some((k) => k.angle === r.angle));
+
+/** The readers still owing a verdict on a session's checking cards: a station's end stops its session, never these. */
+export async function readersAtWork(ctx: { db: any }, askerId: unknown): Promise<Set<string>> {
+  const cards: DecisionRow[] = await ctx.db.query("session_decisions").withIndex("by_conversation_status", (q: any) => q.eq("conversation_id", askerId).eq("status", "checking")).collect();
+  return new Set(cards.flatMap((c) => owing(c).map((r) => String(r.conversation_id))));
+}
+
+/** A card resolved while it was still being read, its asker already stopped: the readers that stop spared have nothing
+ *  left to read and nobody left to stop them. A live asker's readers end with it. */
+export async function stopSparedReaders(ctx: { db: any; scheduler?: any }, row: DecisionRow): Promise<void> {
+  if (!owing(row).length || !(await ctx.db.get(row.conversation_id))?.inbox_killed_at) return;
+  for (const r of owing(row)) await ctx.scheduler?.runAfter(0, internal.cardRescue.stopReader, { conversation_id: r.conversation_id });
+}
+
+/** Whether a message to the card's asker reaches a session that can fix it: one neither killed nor ended, or the
+ *  presenter whose station ended while its run still waits on this card, which a send brings back (stopStationHands). */
+export async function askerCanAct(ctx: { db: any }, row: DecisionRow, asker: Doc<"conversations"> | null): Promise<boolean> {
+  if (!asker || asker.ended_at) return false;
+  if (!asker.inbox_killed_at) return true;
+  const run = row.workflow_run_id ? await ctx.db.get(row.workflow_run_id) : null;
+  return run?.status === "paused" && String(run.gate_decision_id ?? "") === String(row._id) && String(asker.parent_conversation_id ?? "") === String(run.primary_conversation_id);
 }
 
 /** Whether an ask is held for its readers: the asker said it starts them, and the card is one a person reads whole
@@ -75,7 +109,7 @@ export function heldDeliveryOf(a: { hears?: { _id: Id<"org_roles"> } | null; car
 }
 
 /** Where a card's read stands, for `cast decide show` and ls: its version and how many of its readers passed it. */
-export function readState(r: Pick<DecisionRow, "check_version" | "checks" | "readers">): { version: number; passed: number; of: number; verdicts: Array<{ angle: string; verdict: string }>; started: number } | undefined {
+export function readState(r: Pick<DecisionRow, "check_version" | "checks" | "readers" | "unpassed">): { version: number; passed: number; of: number; verdicts: Array<{ angle: string; verdict: string }>; started: number; unpassed?: "unread" | "refused" } | undefined {
   if (r.check_version === undefined) return undefined;
   const checks = r.checks ?? [];
   return {
@@ -84,6 +118,7 @@ export function readState(r: Pick<DecisionRow, "check_version" | "checks" | "rea
     of: READER_ANGLES.length,
     verdicts: checks.map((c) => ({ angle: c.angle, verdict: c.verdict })),
     started: r.readers?.length ?? 0,
+    ...(r.unpassed ? { unpassed: r.unpassed.why } : {}),
   };
 }
 
@@ -104,6 +139,8 @@ export function nextReadFields(row: DecisionRow, reply: string | undefined) {
     checks: [],
     prior_checks: (row.checks ?? []).map((c) => ({ angle: c.angle, verdict: c.verdict, findings: c.findings, version: row.check_version ?? 0 })),
     check_reply: reply?.trim() || undefined,
+    read_rescue: undefined,
+    unpassed: undefined,
   };
 }
 

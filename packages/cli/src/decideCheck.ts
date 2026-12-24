@@ -8,83 +8,20 @@
 // under the asking session, and returns without waiting. Each reader ends
 // with `cast decide read`. The asker is told once a round is complete: the
 // card reached its people, or the findings to fix before it can.
-import * as fs from "fs";
-import * as path from "path";
 import { spawn } from "./proc.js";
-import coldBrief from "./workflow/readers/cold.md" with { type: "text" };
-import recordBrief from "./workflow/readers/record.md" with { type: "text" };
 import { castArgv } from "./ciPoolHost.js";
+import { readFileLines } from "./codeAnchorLocal.js";
 import { repoRootOf } from "./reviewCommand.js";
+import { PRESENTER_ADDENDUM, READER_ANGLES, readerBrief, type CardToRead, type ReaderAngle } from "@codecast/shared/contracts/cardReaderBrief";
 
-/** The readers, in the order their briefs are spawned; the server holds the same list (READER_ANGLES). */
-export const READER_ANGLES = ["cold", "record"] as const;
-export type ReaderAngle = (typeof READER_ANGLES)[number];
 export const READER_VERDICTS = ["pass", "revise", "stand_down"] as const;
-const BRIEFS: Record<ReaderAngle, string> = { cold: coldBrief, record: recordBrief };
 
-/** Where a repository keeps what its presenters and readers add to codecast's briefs: who owns which call, how its record is read. */
-export const PRESENTER_ADDENDUM = ".codecast/presenter.md";
-
-/** The repository's presenter addendum for a checkout, or null when it has none. */
+/** The repository's presenter addendum, or null when it has none: main's copy, since a checkout can be weeks behind it, else the checkout's own. */
 export function repoAddendum(cwd: string = process.cwd()): string | null {
   const root = repoRootOf(cwd);
   if (!root) return null;
-  const file = path.join(root, PRESENTER_ADDENDUM);
-  try {
-    const text = fs.readFileSync(file, "utf-8").trim();
-    return text || null;
-  } catch {
-    return null;
-  }
-}
-
-/** A brief with the repository's addendum after it, as `cast decide brief` prints it and every reader reads it. */
-export function withAddendum(brief: string, addendum: string | null): string {
-  return addendum ? `${brief.trim()}\n\n# This team's addendum (${PRESENTER_ADDENDUM})\n\n${addendum.trim()}` : brief.trim();
-}
-
-/** What a reader is handed about the card besides its brief: which card and version, and the round before. */
-export interface CardToRead {
-  handle: string;
-  version: number;
-  question: string;
-  report_url?: string;
-  task?: string;
-  asked_in?: string;
-  prior_checks?: Array<{ angle: string; verdict: string; findings: string; version: number }>;
-  check_reply?: string;
-}
-
-/** One reader's whole prompt: the card, the last round when there was one, the angle's brief, the addendum, the verdict command. */
-export function readerBrief(angle: ReaderAngle, card: CardToRead, addendum: string | null): string {
-  const facts = [
-    `# The card`,
-    ``,
-    `Card ${card.handle}, version ${card.version}: "${card.question}"`,
-    card.report_url ? `Its page: ${card.report_url}` : `It has no page. That alone is a finding: a card that waits on a person carries one.`,
-    // The cold reader sees only what the person will; where the card came from is the record reader's to open.
-    ...(angle === "record" ? [card.task ? `Its task: ${card.task}` : "", card.asked_in ? `Asked from session ${card.asked_in}.` : ""].filter(Boolean) : []),
-  ];
-  const mine = (card.prior_checks ?? []).filter((c) => c.angle === angle);
-  const before = mine.length || card.check_reply
-    ? [
-        ``,
-        `# The round before`,
-        ``,
-        `Readers read version ${mine[0]?.version ?? card.version - 1} before you. Check that each finding below was fixed, or that the answer to it holds against what you can see. A finding the writer answered with words but not a fix stands unless the answer is right.`,
-        ...mine.map((c) => `\n## ${c.angle} reader said ${c.verdict}\n${c.findings || "(no findings written)"}`),
-        ...(card.check_reply ? [`\n## The writer's answer\n${card.check_reply}`] : []),
-      ]
-    : [];
-  const verdict = [
-    ``,
-    `# Recording your verdict`,
-    ``,
-    `cast decide read ${card.handle} --version ${card.version} --verdict pass|revise|stand_down --findings - <<'EOF'`,
-    `<your restatement, then numbered findings>`,
-    `EOF`,
-  ];
-  return [...facts, ...before, ``, withAddendum(BRIEFS[angle], addendum), ...verdict].join("\n").replace(/^---$/gm, "- - -");
+  const lines = readFileLines(root, PRESENTER_ADDENDUM, "origin/HEAD") ?? readFileLines(root, PRESENTER_ADDENDUM);
+  return lines?.join("\n").trim() || null;
 }
 
 /** The stdin `cast spawn --subagent -- - -` reads: one brief per reader, split on lines holding only `---`. */

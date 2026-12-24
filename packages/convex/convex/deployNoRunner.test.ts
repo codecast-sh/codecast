@@ -3,8 +3,9 @@
 // 22 waited 16 minutes for a macOS runner; run 50501333779 failed in its build. Everything else is synthetic.
 import { afterEach, describe, expect, test } from "bun:test";
 import { autoDeployTargetsCore, publish } from "./deployTargets";
-import { noRunnerTook, readRun, recordFailedRun, recordRun } from "./deployDispatch";
-import { recordDeployMarker } from "./deploys";
+import { noRunnerTook } from "@codecast/shared/contracts/deploys";
+import { readRun, recordFailedRun, recordRun } from "./deployDispatch";
+import { get, recordDeployMarker, report } from "./deploys";
 import { UNTRIED_COOLOFF_MS } from "./deploySendHold";
 import { processWorkflowRunEvent } from "./githubWebhooks";
 import { NOW, REPO, TEAM, TOKEN, WS, ctxFor, pushMain, seed, sha } from "./deployTargets.testkit";
@@ -52,7 +53,11 @@ async function cutting(workflow: Record<string, unknown> = { fallback_workflow: 
   t.commit_ci.push({ _id: "rn_2", workspace: WS, team_id: TEAM, repository: REPO, sha: sha(2), name: "ci", kind: "runner", run_kind: "main", status: "completed", conclusion: "success", started_at: NOW, updated_at: NOW });
   const dp = (await autoDeployTargetsCore(ctx))[0].deploy!;
   const d = t.deploys.find((x) => x.short_id === dp);
-  Object.assign(d, { dispatch: { state: "sent", at: Date.now(), ...(workflow.fallback_workflow ? { workflow: "cut.yml" } : {}) } });
+  // With neither key the send ran on a machine, and its deploy names the run it printed.
+  const ownSend = !workflow.fallback_workflow && !workflow.workflow;
+  Object.assign(d, ownSend
+    ? { status: "running", url: `https://github.com/${REPO}/actions/runs/51000`, workflow_run: "51000", sent_at: Date.now() }
+    : { dispatch: { state: "sent", at: Date.now(), ...(workflow.fallback_workflow ? { workflow: "cut.yml" } : {}) } });
   const at = new Date().toISOString();
   const run = (status: string, conclusion: string | null) => ({
     action: status === "completed" ? "completed" : "in_progress",
@@ -134,5 +139,84 @@ describe("a deploy whose GitHub run failed", () => {
     const w = await cutting();
     expect(await (readRun as any)._handler(w.action(() => Response.json(NO_RUNNER)), { deploy: w.d._id })).toBe("completed failure");
     expect(w.d).toMatchObject({ status: "failed", no_runner: true });
+  });
+});
+
+// Desktop's send dispatches its workflow from a machine and names the run it made on the deploy; the target names no
+// `workflow` (dp-8070, run 51166861013, Dec 22: its macOS job was cancelled after 16 minutes with no runner).
+describe("a deploy whose own send recorded the GitHub run, on a target that names no workflow", () => {
+  async function sent(over: Record<string, unknown> = {}) {
+    const w = await cutting({});
+    Object.assign(w.d, over);
+    return w;
+  }
+  const settle = async (w: Awaited<ReturnType<typeof sent>>, jobs: unknown) => (recordFailedRun as any)._handler(w.action(() => Response.json(jobs)), w.pending()[0].args);
+
+  test("no runner took it: the deploy says so, and its commit is sent again", async () => {
+    const w = await sent();
+    await w.deliver(w.run("completed", "failure"));
+    expect(w.d.status).toBe("running");
+    expect(w.pending()).toHaveLength(1);
+    expect(await settle(w, NO_RUNNER)).toBe("no runner");
+    expect(w.d).toMatchObject({ status: "failed", no_runner: true, note: "GitHub had no runner free for Cut release: the run ended before any of its jobs started, so nothing was tried." });
+    w.d.created_at = Date.now() - UNTRIED_COOLOFF_MS - 1_000;
+    expect(await autoDeployTargetsCore(w.ctx)).toEqual([{ target: "cli", deploy: expect.any(String) }]);
+  });
+
+  test("one that ran and failed fails the deploy and holds its commit", async () => {
+    const w = await sent();
+    await w.deliver(w.run("completed", "failure"));
+    expect(await settle(w, BUILD_FAILED)).toBe("ran");
+    expect(w.d).toMatchObject({ status: "failed", note: "Cut release run ended failure." });
+    w.d.created_at = Date.now() - HOUR;
+    expect(await autoDeployTargetsCore(w.ctx)).toEqual([{ target: "cli", why: `${w.dp} failed on ${sha(2).slice(0, 7)}` }]);
+  });
+
+  test("a run going or passed changes nothing: the target's live reader says when it is live", async () => {
+    const w = await sent();
+    const before = w.t.deploys.length;
+    await w.deliver(w.run("in_progress", null));
+    await w.deliver(w.run("completed", "success"));
+    expect(w.d.status).toBe("running");
+    expect(w.t.deploys).toHaveLength(before);
+    expect(w.pending()).toEqual([]);
+  });
+
+  test("a deploy Live already gave up on is freed once its run ends with no runner, and keeps its words", async () => {
+    const w = await sent({ status: "failed", note: "Stopped at Live: not recorded live within 30 minutes" });
+    await w.deliver(w.run("completed", "failure"));
+    await settle(w, NO_RUNNER);
+    expect(w.d).toMatchObject({ status: "failed", no_runner: true, note: "Stopped at Live: not recorded live within 30 minutes" });
+  });
+
+  test("a rerun speaks for the deploy while it is open, never for one its first attempt closed", async () => {
+    const rerun = (w: Awaited<ReturnType<typeof sent>>) => { const p = w.run("completed", "failure"); Object.assign(p.workflow_run, { run_attempt: 2 }); return p; };
+    const open = await sent();
+    await open.deliver(rerun(open));
+    await settle(open, NO_RUNNER);
+    expect(open.d).toMatchObject({ status: "failed", no_runner: true });
+    const closed = await sent({ status: "failed", note: "Cut release run ended failure." });
+    await closed.deliver(rerun(closed));
+    expect(closed.pending()).toEqual([]);
+    expect(closed.d.no_runner).toBeUndefined();
+  });
+
+  test("a send still running its command settles its own run", async () => {
+    const w = await sent({ run_id: "wr_send" });
+    w.t.workflow_runs.push({ _id: "wr_send", status: "running", node_statuses: [{ node_id: "send", status: "running" }] });
+    await w.deliver(w.run("completed", "failure"));
+    for (const p of w.pending()) await (recordFailedRun as any)._handler(w.action(() => Response.json(BUILD_FAILED)), p.args);
+    expect(w.d.status).toBe("running");
+  });
+
+  test("the Live step's own report of no runner is kept, and a reader of the deploy sees it", async () => {
+    const w = await sent();
+    await (report as any)._handler(w.ctx, { api_token: TOKEN, deploy: w.dp, status: "failed", no_runner: true, note: "Stopped at Live: never got a GitHub runner" });
+    expect(w.d).toMatchObject({ status: "failed", no_runner: true });
+    expect(await (get as any)._handler(w.ctx, { api_token: TOKEN, ref: w.dp })).toMatchObject({ no_runner: true });
+    // A report on a deploy that went live marks nothing.
+    const live = await sent({ status: "live" });
+    await (report as any)._handler(live.ctx, { api_token: TOKEN, deploy: live.dp, status: "failed", no_runner: true });
+    expect(live.d.no_runner).toBeUndefined();
   });
 });
