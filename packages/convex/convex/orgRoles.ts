@@ -1980,7 +1980,7 @@ export async function performRestartRole(ctx: any, userId: Id<"users">, args: { 
     // A restart is a person's gesture: it brings a closed, stashed or killed
     // seat back to the list the way a session's Restart does.
     const { conv: seat } = await resolveRestartTarget(ctx, conv.user_id, conv._id, {});
-    await enqueueKillAndResume(ctx, conv.user_id, seat);
+    await enqueueKillAndResume(ctx, conv.user_id, seat, { explicitRestart: true });
     return { role_id: role._id, conversation_id: conv._id, short_id: conv.short_id };
   }
   refuseReseat(role, "restart it fresh");

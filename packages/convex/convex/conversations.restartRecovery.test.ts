@@ -299,7 +299,7 @@ describe("enqueueKillAndResume", () => {
       }],
       pending_messages: [],
     });
-    const res = await enqueueKillAndResume(ctx, USER, conv);
+    const res = await enqueueKillAndResume(ctx, USER, { ...conv, agent_type: "claude_code" });
     expect(res.deduplicated).toBe(true);
     expect(ctx.db._inserted.filter((i: any) => i.table === "daemon_commands").length).toBe(0);
   });
@@ -364,6 +364,23 @@ describe("restart request ids", () => {
     const pipeline = await (forConversation as any)._handler(ctx, { conversation_id: "conversations_1" });
     expect(pipeline.map((r: any) => r.command)).toEqual(["kill_session", "resume_session"]);
     expect(pipeline[1]._id).toBe("restart-1");
+  });
+
+  test("explicit Codex restart rebuilds history with current settings", async () => {
+    const ctx = { ...ctxWith({ conversations: [{ ...conv, agent_type: "codex" }], daemon_commands: [], pending_messages: [] }), auth };
+    await (restartSession as any)._handler(ctx, { conversation_id: "conversations_1", request_id: "permissions-restart" });
+    const resume = ctx.db._tables.daemon_commands.find((c: any) => c.command === "resume_session");
+    expect(JSON.parse(resume.args).force_reconstitute).toBe(true);
+  });
+
+  test("repair upgrades an unclaimed ordinary resume", async () => {
+    const ctx = { ...ctxWith({ conversations: [conv], daemon_commands: [], pending_messages: [] }), auth };
+    await enqueueKillAndResume(ctx, USER, conv as any);
+    for (const command of ctx.db._tables.daemon_commands) command._creationTime = command.created_at;
+    await enqueueKillAndResume(ctx, USER, conv as any, { forceReconstitute: true });
+    const resumes = ctx.db._tables.daemon_commands.filter((c: any) => c.command === "resume_session");
+    expect(resumes).toHaveLength(1);
+    expect(JSON.parse(resumes[0].args).force_reconstitute).toBe(true);
   });
 
   test("a click folded into a queued resume binds its id to it", async () => {
