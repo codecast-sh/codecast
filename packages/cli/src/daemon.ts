@@ -25993,7 +25993,8 @@ async function autoResumeSession(sessionId: string, content: string, titleCache:
   resumeInFlight.set(sessionId, promise);
   resumeInFlightStarted.set(sessionId, Date.now());
   try {
-    return (await import("./claudeSdk/forkNotice.js")).afterForkResume(await promise, conversationId, { server: syncServiceRef, log, taken: () => resumeInFlight.get(sessionId) !== promise, ended: () => resumeTransferCancelledAt.set(sessionId, ++resumeTransferEpoch) });
+    const [resumed, fork] = await Promise.all([promise, import("./claudeSdk/forkNotice.js")]);
+    return fork.afterForkResume(resumed, conversationId, { server: syncServiceRef, log, taken: () => resumeInFlight.get(sessionId) !== promise, ended: () => resumeTransferCancelledAt.set(sessionId, ++resumeTransferEpoch) });
   } finally {
     if (resumeInFlight.get(sessionId) === promise) {
       lastResumeAt.set(resumedAs(sessionId, conversationId), Date.now());
