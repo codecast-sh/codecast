@@ -418,7 +418,7 @@ export const create = mutation({
         // The file is the source of truth here, so no base; but never over a
         // person's unsaved typing, and an open editor follows the new text.
         const unchanged = existing.content === content && existing.title === title;
-        if (call && !late && !unchanged) await keepEditedText(ctx, existing, existing.plan_id);
+        if (args.source === "plan_mode" && !late && !unchanged) await keepEditedText(ctx, existing, existing.plan_id);
         const revision = unchanged || late
           ? docRevision(existing.content, (await docLiveState(ctx, existing._id)).version)
           : (await writeDocBody(ctx, existing, { content, title }, { writer: await cliDocWriter(ctx, auth.userId, args.conversation_id) })).revision;

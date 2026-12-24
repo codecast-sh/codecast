@@ -6,7 +6,7 @@ Every ExitPlanMode of a session is a version of one plan. The first save makes t
 
 `packages/cli/src/planMode/versions.ts` sends each version to `docs.create` with `source: "plan_mode"`, the conversation's key as `source_file` (`exitplan/<conversation>/`), and two more fields: `tool_use_id`, the ExitPlanMode tool call's own id (`toolu_...`, the same in every copy of a transcript), and `called_at`, the time of that call from the transcript entry. The ingest reads both from the entry (`workers/ingestJobs.ts`), the boot sweep from each transcript line.
 
-A call that names no id or no time (an older CLI, or a block the transcript gives no id) is saved the way it always was: the text replaces the doc's, nothing is held. A newer CLI asking an older server gets an argument error, leaves the two fields out for the rest of the run and asks again.
+A call that names no id or no time (an older CLI, or a block the transcript gives no id) replaces the doc's text and holds no row of its own, but the text it replaces is still kept when no row holds it. A newer CLI asking an older server gets an argument error, leaves the two fields out for the rest of the run and asks again.
 
 ## What the server keeps
 
@@ -40,7 +40,7 @@ An update answers with `plan_short_id`, so a CLI without its cache still names t
 
 ## What the cache does
 
-`plan-mode-cache.json` (`planMode/state.ts`) holds the ids handled per conversation, the plan's short id, and a version waiting for a retry. It skips what the server would ignore: an id already handled, an id another conversation on the machine handled first (a fork's copy of its parent), several new blocks of one read (only the newest goes), and a block older than one already handled.
+`plan-mode-cache.json` (`planMode/state.ts`) holds the ids handled per conversation, the plan's short id, and a version waiting for a retry. It skips what the server would ignore: an id already handled, and an id another conversation on the machine handled first (a fork's copy of its parent). It also sends one version per read: of several new blocks only the newest goes, and a block older than one already handled does not. A version in between, which nobody saw in the app, is therefore not a row.
 
 - A version given up after its retries, or failed in the boot sweep, flags the conversation `unsaved` with the failed version's id. Only a save of that version clears the flag, so an older version read from another file of the conversation leaves it.
 - The boot sweep reads every file of a conversation it did not know when it started (a session id change leaves two), since the server shows the newest call whichever file is read first.

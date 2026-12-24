@@ -15,7 +15,7 @@
 // over a newer one; text a person typed is kept before a version replaces it;
 // and a plan whose doc was deleted or archived stays that way. So a lost or
 // stale cache, a second daemon and a fork's copy of its parent's history do no
-// harm, and what the cache skips is only what the server would ignore:
+// harm. What this machine skips:
 //  - an id this conversation already handled is skipped;
 //  - an id another conversation handled on this machine is a copy of its history;
 //  - of several new blocks in one read, only the newest is sent, and none that

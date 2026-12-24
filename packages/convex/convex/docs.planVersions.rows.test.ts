@@ -53,7 +53,7 @@ describe("each version is its own row, and a tool call id is held once", () => {
     expect(await w.rows("plan_versions")).toHaveLength(2);
   });
 
-  test("a call that names no id or no time saves as an older CLI does: the text is replaced, nothing is held", async () => {
+  test("a call that names no id or no time replaces the text and holds no id, and the text it replaces is kept", async () => {
     const w = await world(SHARED);
     await w.save("One");
     await w.save("Two");
@@ -61,7 +61,7 @@ describe("each version is its own row, and a tool call id is held once", () => {
     await w.save("Four", { called_at: 5 });
     await w.save("Five", { tool_use_id: "toolu_y", called_at: Number.NaN });
     expect((await w.rows("docs"))[0].content).toContain("Plan Five");
-    expect(await w.rows("plan_versions")).toHaveLength(0);
+    expect(kinds(await w.rows("plan_versions"))).toEqual(["edit:Four", "edit:One", "edit:Three", "edit:Two"]);
     expect(await w.rows("plans")).toHaveLength(1);
   });
 });
@@ -109,6 +109,14 @@ describe("what a person typed is kept before a version replaces it", () => {
     const rows = await w.rows("plan_versions");
     expect(rows.filter((r) => r.kind === "edit").map((r) => r.content)).toEqual(["# Plan One\n\nGoal: mine.\n\n- my step\n"]);
     expect((await w.rows("docs"))[0].content).toContain("Plan Two");
+  });
+
+  test("the edited text is kept when the version that replaces it names no call", async () => {
+    const w = await world(SHARED);
+    await w.save("One", call("toolu_1", 1));
+    await edit(w, "# Plan One\n\nGoal: mine.\n\n- my step\n");
+    await w.save("Two");
+    expect((await w.rows("plan_versions")).filter((r) => r.kind === "edit").map((r) => r.content)).toEqual(["# Plan One\n\nGoal: mine.\n\n- my step\n"]);
   });
 
   test("text an agent version already holds is not kept twice, and text no row holds (an older CLI's) is", async () => {
