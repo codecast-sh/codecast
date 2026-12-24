@@ -56,7 +56,7 @@ The shepherd wakes for things that need the author's hands, and stays quiet othe
 | The branch falls behind main | No, it's only noted |
 | Checks go green, new commits, a review is requested | No |
 
-Only a person with a role on the repository (owner, member or collaborator) wakes it with a comment or a review. Bots, the pull request's own author, people with no role and anything the session itself wrote under its owner's GitHub account don't. When it wakes, the agent fixes what's outstanding in one pass, pushes to the same branch, replies on GitHub to each point it addressed and resolves those threads. It doesn't merge unless a person asked it to. When the pull request merges or closes, the shepherd is released.
+Only a person with a role on the repository (owner, member or collaborator, or a member of your codecast team whose GitHub organization membership is private) wakes it with a comment or a review. Bots, the pull request's own author, people with no role and anything the session itself wrote under its owner's GitHub account don't. When it wakes, the agent fixes what's outstanding in one pass, pushes to the same branch, replies on GitHub to each point it addressed and resolves those threads. It doesn't merge unless a person asked it to. When the pull request merges or closes, the shepherd is released.
 
 ### On your phone
 

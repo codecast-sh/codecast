@@ -2195,7 +2195,7 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
   // A comment written in codecast and mirrored here: adopt the row the mirror
   // has not stamped yet, as a line comment's echo is. recordMirror landing
   // later writes the same id and link again, which changes nothing.
-  const echo = await findPageEcho(ctx, pr, comment.body ?? "");
+  const echo = await findPageEcho(ctx, pr, comment);
   if (echo) {
     await ctx.db.patch(echo._id, {
       github_comment_id: comment.id,

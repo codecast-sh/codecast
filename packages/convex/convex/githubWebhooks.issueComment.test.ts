@@ -117,8 +117,8 @@ describe("issue_comment.created", () => {
   });
 
   test("the echo of a comment a teammate wrote in codecast, back before its GitHub id is recorded, is adopted: no second row, no wake", async () => {
-    const mine = { _id: "rc_mine", pull_request_id: PR, codecast_origin: true, content: "please add a test for the retry path", resolved: false, created_at: Date.now() - 2000, author_user_id: "user_9" };
-    const ctx = context({ user: { login: "samvit", avatar_url: "https://a/s" } }, { review_comments: [mine] });
+    const mine = { _id: "rc_mine", pull_request_id: PR, codecast_origin: true, content: "please add a test for the retry path", resolved: false, created_at: Date.now() - 2000, _creationTime: Date.now() - 2000, author_user_id: "user_9" };
+    const ctx = context({ user: { login: "samvit", avatar_url: "https://a/s" } }, { review_comments: [mine], users: [{ _id: "user_1", github_username: "owner-login" }, { _id: "user_9", github_username: "SamVit" }] });
     const out = await run(ctx);
     expect(out.results[0].status).toBe("no-op");
     expect(ctx.db._tables.review_comments).toHaveLength(1);
@@ -131,8 +131,28 @@ describe("issue_comment.created", () => {
     expect(ctx.db._tables.review_comments[0]).toMatchObject({ github_comment_id: 4242, html_url: "https://github.com/c/4242", author_user_id: "user_9" });
   });
 
+  test("a reviewer's identical words, while a teammate's codecast row waits for its id, are their own comment and wake the session", async () => {
+    const mine = { _id: "rc_t", pull_request_id: PR, codecast_origin: true, content: "please add a test for the retry path", resolved: false, created_at: Date.now() - 60_000, _creationTime: Date.now() - 60_000, author_user_id: "user_9" };
+    const users = [{ _id: "user_1", github_username: "owner-login" }, { _id: "user_9", github_username: "teammate" }];
+    const ctx = context({}, { review_comments: [mine], users });
+    await run(ctx);
+    expect(ctx.db._tables.review_comments).toHaveLength(2);
+    expect(ctx.db._tables.review_comments[0].github_comment_id).toBeUndefined();
+    expect(prompt(ctx)).toContain("Woken because someone commented");
+  });
+
+  test("a row with a file but no line is mirrored as a page comment, and its echo is adopted, not stored twice", async () => {
+    const mine = { _id: "rc_f", pull_request_id: PR, codecast_origin: true, file_path: "a.ts", content: "please add a test for the retry path", resolved: false, created_at: Date.now() - 2000, _creationTime: Date.now() - 2000, author_user_id: "user_9" };
+    const users = [{ _id: "user_1", github_username: "owner-login" }, { _id: "user_9", github_username: "samvit" }];
+    const ctx = context({}, { review_comments: [mine], users });
+    await run(ctx);
+    expect(ctx.db._tables.review_comments).toHaveLength(1);
+    expect(ctx.db._tables.review_comments[0]).toMatchObject({ _id: "rc_f", github_comment_id: 4242 });
+    expect(prompt(ctx)).toBe("old");
+  });
+
   test("the same words on GitHub long after a mirror failed are a new comment and wake the session", async () => {
-    const stale = { _id: "rc_old", pull_request_id: PR, codecast_origin: true, content: "please add a test for the retry path", resolved: false, created_at: Date.now() - 3_600_000 };
+    const stale = { _id: "rc_old", pull_request_id: PR, codecast_origin: true, content: "please add a test for the retry path", resolved: false, created_at: Date.now() - 3_600_000, _creationTime: Date.now() - 3_600_000 };
     const ctx = context({}, { review_comments: [stale] });
     await run(ctx);
     expect(ctx.db._tables.review_comments).toHaveLength(2);
