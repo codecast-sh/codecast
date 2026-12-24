@@ -185,9 +185,10 @@ describe("who chose the pin an SDK session resumes on", () => {
 });
 
 describe("the daemon's own use of the pin lookup", () => {
-  const src = require("fs").readFileSync(require("path").join(import.meta.dir, "daemon.ts"), "utf8") as string;
+  const read = (file: string) => require("fs").readFileSync(require("path").join(import.meta.dir, file), "utf8") as string;
+  const src = read("daemon.ts");
   it("starts and resumes an SDK session through the helpers, and the tmux resume reads the flag off the raw row too", () => {
-    expect(src).toContain("await sdkStartAccount(syncServiceRef, conversationId)");
+    expect(src).toContain("account: (c: string) => sdkStartAccount(syncServiceRef, c),");
     expect(src).toContain("return sdkResumeAccount(syncService, convId, saved)");
     expect(src).toContain("await blankLaunchPin(syncServiceRef, conversationId, info)");
     expect(src).toContain("(resumePin ? resumePin.cc_pin_fixed : convInfo?.cc_pin_fixed)");
@@ -195,10 +196,10 @@ describe("the daemon's own use of the pin lookup", () => {
     // start_session reads who chose the pin off its args, for the tmux start and the SDK start alike.
     expect(src).toContain('{ pinBy: pinByOf(parsed) ?? "person" }');
     expect(src).toContain("accountPinBy: pinByOf(parsed),");
-    // The backend switch starts the SDK session with what sdkStartAccount said (account and who chose it), and the start hands both to the backend.
-    expect(src).toContain("...pin, claudeProfile: profile ?? undefined,");
+    // The backend switch and a fork start the SDK session with what sdkStartAccount said (account and who chose it), and the start hands both to the backend.
+    expect(read("claudeSdk/forkHost.ts")).toContain("...account,\n    claudeProfile: profile ?? undefined,");
     expect(src).toContain("claudeSdkBackend.start(o.conversationId, spec, o.account, o.accountPinBy)");
     // No SDK start or resume asks pinForResume on its own, which is how the flag went missing.
-    expect(src).not.toMatch(/const pin = await syncService(Ref\?)?\.pinForResume\(/);
+    for (const file of [src, read("claudeSdk/forkHost.ts")]) expect(file).not.toMatch(/pin = await (syncService(Ref\?)?|d)\.pin(ForResume)?\(/);
   });
 });

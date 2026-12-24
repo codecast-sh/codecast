@@ -272,7 +272,7 @@ test("a live tmux Claude session offers the Agent SDK as a plain switch", async 
   }
 });
 
-test("an SDK session mid-turn names the interrupt on the terminal row, and its fork row says the copy opens in a terminal", async () => {
+test("an SDK session mid-turn names the interrupt on the terminal row, and its fork row reads as any other", async () => {
   liveClaude({ agent_status: "working", claude_backend: "sdk" });
   try {
     mount();
@@ -281,7 +281,9 @@ test("an SDK session mid-turn names the interrupt on the terminal row, and its f
     pressBackend("tmux");
     await flush();
     expect(calls.backendSwitches).toEqual([["conv1", "tmux", true]]);
-    expect(q('[data-move-row="fork"]')!.textContent).toContain("in a terminal");
+    // A fork opens on its parent's backend, so the row has nothing to add for an SDK session.
+    expect(q('[data-move-row="fork"]')!.textContent).toContain("on another agent");
+    expect(q('[data-move-row="fork"]')!.textContent).not.toContain("terminal");
   } finally {
     liveMeta = undefined;
   }
