@@ -56,8 +56,9 @@ export function heapDeath(opts: { project: string; signal: string | null; fatal:
   const gb = (mb: number): string => String(Math.round((mb / 1024) * 10) / 10);
   const total = Math.round(((opts.totalBytes ?? os.totalmem()) / 2 ** 30) * 10) / 10;
   return `tsc ran out of memory on ${opts.project} at its ${gb(capMb)} GB heap cap (${opts.fatal.trim()}). ` +
-    `Asking again starts a new watcher from the last finished pass; if it hits the cap again, raise it for this project: ` +
-    `NODE_OPTIONS=--max-old-space-size=${capMb + 4096} cast check --fresh ${opts.project} (this machine has ${total} GB)`;
+    `Asking again starts a new watcher from the last finished pass; if it hits the cap again, raise it for one check: ` +
+    `NODE_OPTIONS=--max-old-space-size=${capMb + 4096} cast check --fresh ${opts.project} (this machine has ${total} GB), ` +
+    `or for good: ${opts.project} = ${Math.ceil((capMb + 4096) / 1024)} under [heap_gb] in .codecast/check.toml`;
 }
 
 // ---------------------------------------------------------------------------
