@@ -34,6 +34,7 @@ import { ConversationFence } from './ConversationFence';
 import { EntityPill } from './EntityPill';
 import { MentionedCode } from './ChangeText';
 import { PageEmbed } from './PageEmbed';
+import { parseIssueLink } from '@codecast/shared/contracts/issueLinks';
 import { pushRunRefs, runOrLink } from './DeployRunRefs';
 import { ProposalCard } from './org/ProposalCard';
 import { DecisionCard } from './decisions/DecisionCard';
@@ -215,7 +216,7 @@ function renderInlineNode(node: Nodes, ctx: MdCtx, k: string): React.ReactNode {
       // An autolink (<https://…>) reads as its shortened URL.
       const label = plainText(node) === node.url ? undefined : renderInline(node.children, ctx, k);
       const link = <LinkText key={k} url={node.url} label={label} isUser={ctx.isUser} />;
-      return runOrLink(node.url, link, k);
+      return runOrLink(node.url, link, k, plainText(node));
     }
     case 'image':
       // Inline among text, or from a source that is not ours: a link, never an
@@ -372,6 +373,8 @@ function soloReference(p: Paragraph): SoloRef | null {
     if (label && label.replace(/^https?:\/\//, '') !== url.replace(/^https?:\/\//, '')) caption = label;
   }
   if (!url) return null;
+  // A tracker's issue is its own link inside the paragraph, never a card.
+  if (parseIssueLink(url)) return null;
   const entity = linkedEntity(url);
   if (entity && !caption) return { kind: 'entity', type: entity.type, id: entity.id, to: entity.to };
   return { kind: 'url', url, caption };

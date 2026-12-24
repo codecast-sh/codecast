@@ -39,6 +39,10 @@ import { DocItemRow } from "@/components/DocItem";
 import { PlanStatusMark, PriorityMark, ROW_MARK, TaskStatusMark } from "@/components/marks";
 import { showActionSheet } from "@/lib/popups";
 import { RoutineList } from "@/components/hosted/Routines";
+import { TrackerMark } from "@/components/tasks/TrackerMark";
+import { useTrackerMenu } from "@/hooks/useTrackerMenu";
+import { tasksForTracker } from "@codecast/web/lib/taskTracker";
+import { rowsOnScreen, trackerGroupKey, trackerGroupOrder, trackerName } from "@/lib/taskTrackerView";
 
 const ICON_EMOJI: Record<string, string> = {
   rocket: "🚀", flame: "🔥", zap: "⚡", star: "⭐", diamond: "💎", crown: "👑",
@@ -51,14 +55,17 @@ const SEGMENT_LABELS: Record<Segment, string> = { tasks: "Tasks", plans: "Plans"
 const SEGMENTS = Object.keys(SEGMENT_LABELS) as Segment[];
 type SourceFilter = "" | "human" | "bot";
 type TaskStatus = "backlog" | "open" | "in_progress" | "in_review" | "done" | "dropped";
-type GroupBy = "status" | "assignee" | "priority" | "plan";
+type GroupBy = "status" | "tracker" | "assignee" | "priority" | "plan";
 type SortBy = "priority" | "updated" | "created";
 
 const ACTIVE_STATUSES: TaskStatus[] = ["open", "in_progress", "in_review"];
 const TERMINAL_STATUSES: TaskStatus[] = ["done", "dropped"];
+const NONE_HELD_BACK: TaskStatus[] = [];
+const sheetTrackerMark = (id: string) => <TrackerMark id={id} size={18} silent />;
 
 const GROUP_BY_OPTIONS: { key: GroupBy; label: string; icon: React.ComponentProps<typeof FontAwesome>["name"] }[] = [
   { key: "status", label: "Status", icon: "circle-o" },
+  { key: "tracker", label: "Tracker", icon: "plug" },
   { key: "assignee", label: "Assignee", icon: "user" },
   { key: "priority", label: "Priority", icon: "arrow-up" },
   { key: "plan", label: "Plan", icon: "map-o" },
@@ -225,6 +232,8 @@ export default function TasksScreen() {
   const [statusFilter, setStatusFilter] = useState<TaskStatus | "">("");
   const [priorityFilter, setPriorityFilter] = useState<string>("");
   const [assigneeFilter, setAssigneeFilter] = useState<string>(linkParams.assignee ?? "");
+  // The Tracker filter (lib/taskTrackerView): the picked trackers, and the one place a single tracker is narrowed to.
+  const [trackerPick, setTrackerPick] = useState({ filter: "", scope: "" });
   // A person's page links here with their user id (`?assignee=`): it opens the
   // task list filtered to them, again whenever a new person's link arrives.
   // The link is an arrival, not a standing filter (lib/linkArrival): once
@@ -302,7 +311,7 @@ export default function TasksScreen() {
     return list.filter((i) => !i.ephemeral);
   }, [sourceFilter]);
 
-  const filteredTasks = useMemo(() => {
+  const beforeTracker = useMemo(() => {
     let list = applySourceFilter(tasksList);
     if (statusFilter) list = list.filter((t) => t.status === statusFilter);
     if (priorityFilter) list = list.filter((t) => t.priority === priorityFilter);
@@ -322,6 +331,15 @@ export default function TasksScreen() {
     }
     return list;
   }, [tasksList, searchQuery, applySourceFilter, statusFilter, priorityFilter, assigneeFilter]);
+  const filteredTasks = useMemo(() => tasksForTracker(beforeTracker, trackerPick.filter, trackerPick.scope), [beforeTracker, trackerPick]);
+  // Completed rows wait behind their own toggle in the status list: hidden ones neither count nor make it a mixed list.
+  const heldBack = groupBy === "status" && !showDone ? TERMINAL_STATUSES : NONE_HELD_BACK;
+  const countedTasks = useMemo(() => rowsOnScreen(beforeTracker, heldBack), [beforeTracker, heldBack]);
+  const shownTasks = useMemo(() => rowsOnScreen(filteredTasks, heldBack), [filteredTasks, heldBack]);
+  const tracker = useTrackerMenu({
+    rows: tasksList, counted: countedTasks, shown: shownTasks, pick: trackerPick, setPick: setTrackerPick, grouped: groupBy === "tracker",
+    markOf: sheetTrackerMark,
+  });
 
   // Sort, then nest: buildTaskTree reorders so each subtask follows its parent
   // while the sort order holds within every level. Every group runs through
@@ -344,6 +362,7 @@ export default function TasksScreen() {
       if (groupBy === "assignee") key = t.assignee_info?.name || "Unassigned";
       else if (groupBy === "priority") key = t.priority || "none";
       else if (groupBy === "plan") key = t.plan?.title || "No Plan";
+      else if (groupBy === "tracker") key = trackerGroupKey(t);
       else key = t.status;
       if (!groups[key]) groups[key] = [];
       groups[key].push(t);
@@ -382,9 +401,11 @@ export default function TasksScreen() {
 
   // Every filter and view option sits behind the one Filter button: a sheet
   // naming each setting with its current value, each opening its own picker.
-  const pickGroupBy = useCallback(() => showActionSheet("Group By", GROUP_BY_OPTIONS.map((o) => ({
+  // Tracker is offered while the workspace uses one (or the list is already grouped by it).
+  const groupOptions = useMemo(() => GROUP_BY_OPTIONS.filter((o) => o.key !== "tracker" || tracker.offered || groupBy === "tracker"), [tracker.offered, groupBy]);
+  const pickGroupBy = useCallback(() => showActionSheet("Group By", groupOptions.map((o) => ({
     label: o.label, selected: o.key === groupBy, onPress: () => setGroupBy(o.key),
-  }))), [groupBy]);
+  }))), [groupBy, groupOptions]);
 
   const pickSort = useCallback(() => showActionSheet("Sort By", SORT_OPTIONS.map((o) => ({
     label: o.label, selected: o.key === sortBy, onPress: () => setSortBy(o.key),
@@ -432,8 +453,9 @@ export default function TasksScreen() {
       const named = assigneeFilter === "_unassigned" ? "Unassigned" : tasksList.find((t) => t.assignee === assigneeFilter)?.assignee_info?.name ?? assigneeFilter;
       list.push({ key: "assignee", label: named, clear: () => setAssigneeFilter("") });
     }
+    if (tracker.chip) list.push({ key: "tracker", label: tracker.chip, clear: () => setTrackerPick({ filter: "", scope: "" }) });
     return list;
-  }, [segment, sourceFilter, docShelf, statusFilter, priorityFilter, assigneeFilter, tasksList]);
+  }, [segment, sourceFilter, docShelf, statusFilter, priorityFilter, assigneeFilter, tasksList, tracker.chip]);
 
   const openFilterMenu = useCallback(() => {
     const valueOf = <T,>(opts: { key: T; label: string }[], key: T) => opts.find((o) => o.key === key)?.label ?? "";
@@ -445,12 +467,14 @@ export default function TasksScreen() {
         { label: `Status: ${statusFilter ? STATUS_CONFIG[statusFilter].label : "All"}`, onPress: pickStatus },
         { label: `Priority: ${priorityFilter ? PRIORITY_CONFIG[priorityFilter as keyof typeof PRIORITY_CONFIG].label : "All"}`, onPress: pickPriority },
         { label: `Assignee: ${assigneeFilter ? (assigneeFilter === "_unassigned" ? "Unassigned" : assigneeFilter) : "All"}`, onPress: pickAssignee },
-        { label: `Group by: ${valueOf(GROUP_BY_OPTIONS, groupBy)}`, onPress: pickGroupBy },
+        ...(tracker.offered ? [{ label: `Tracker: ${tracker.chip || "All"}`, onPress: tracker.openTrackers }] : []),
+        ...(tracker.scopeNoun ? [{ label: `${tracker.scopeNoun}: ${tracker.scopeLabel}`, onPress: tracker.openScope }] : []),
+        { label: `Group by: ${valueOf(groupOptions, groupBy)}`, onPress: pickGroupBy },
         { label: `Sort by: ${valueOf(SORT_OPTIONS, sortBy)}`, onPress: pickSort },
       ] : []),
       ...(activeFilters.length > 0 ? [{ label: "Clear filters", destructive: true, onPress: () => activeFilters.forEach((f) => f.clear()) }] : []),
     ]);
-  }, [segment, sourceFilter, docShelf, statusFilter, priorityFilter, assigneeFilter, groupBy, sortBy, activeFilters, pickSource, pickDocShelf, pickStatus, pickPriority, pickAssignee, pickGroupBy, pickSort]);
+  }, [segment, sourceFilter, docShelf, statusFilter, priorityFilter, assigneeFilter, groupBy, sortBy, activeFilters, groupOptions, tracker.offered, tracker.chip, tracker.scopeNoun, tracker.scopeLabel, tracker.openTrackers, tracker.openScope, pickSource, pickDocShelf, pickStatus, pickPriority, pickAssignee, pickGroupBy, pickSort]);
 
   const filteredPlans = useMemo(() => applySourceFilter(plansList), [plansList, applySourceFilter]);
 
@@ -525,6 +549,7 @@ export default function TasksScreen() {
   const taskGroupOrder = useMemo(() => {
     if (groupBy === "status") return [...ACTIVE_STATUSES, "backlog"];
     if (groupBy === "priority") return ["urgent", "high", "medium", "low", "none"];
+    if (groupBy === "tracker") return trackerGroupOrder(Object.keys(groupedTasks));
     return Object.keys(groupedTasks).sort((a, b) => {
       if (a === "Unassigned" || a === "No Plan") return 1;
       if (b === "Unassigned" || b === "No Plan") return -1;
@@ -553,6 +578,9 @@ export default function TasksScreen() {
         icon = groupKey === "Unassigned" ? "user-o" : "user";
         color = groupKey === "Unassigned" ? Theme.textMuted0 : Theme.accent;
         label = groupKey;
+      } else if (groupBy === "tracker") {
+        mark = <TrackerMark id={groupKey} size={ROW_MARK} silent />;
+        label = trackerName(groupKey);
       } else if (groupBy === "plan") {
         icon = groupKey === "No Plan" ? "file-o" : "map-o";
         color = groupKey === "No Plan" ? Theme.textMuted0 : Theme.cyan;
@@ -622,10 +650,11 @@ export default function TasksScreen() {
           progress={familyIndex.progress.get(t._id)}
           hiddenDescendantCount={Math.max(0, total - (nest?.visibleDescendants ?? 0))}
           parentChip={parent ? { short_id: parent.short_id } : null}
+          trackerMark={tracker.marks}
         />
       );
     },
-    [router, updateTask, viewNesting, familyIndex, tasks, showDone],
+    [router, updateTask, viewNesting, familyIndex, tasks, showDone, tracker.marks],
   );
 
 
@@ -822,7 +851,7 @@ export default function TasksScreen() {
                 <FontAwesome name="check-square-o" size={32} color={Theme.textMuted0} />
                 <RNText style={styles.emptyText}>No tasks</RNText>
                 <RNText style={styles.emptySubtext}>
-                  {searchQuery || sourceFilter ? "Try a different filter" : "Create a task to get started"}
+                  {searchQuery || activeFilters.length > 0 ? "Try a different filter" : "Create a task to get started"}
                 </RNText>
               </RNView>
             ) : null}

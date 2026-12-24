@@ -4,10 +4,21 @@
 import React from 'react';
 import { actionsRunKey } from '@codecast/shared/contracts/deploys';
 import { deployRunRefRegex, splitDeployRunRef } from '@codecast/shared/entities';
+import { namesAnotherIssue, parseIssueLink } from '@codecast/shared/contracts/issueLinks';
 import { EntityPill } from './EntityPill';
+import { IssueLink } from './tasks/IssueLink';
 
-/** A run's url: its deploy's pill, else `link` as it was. */
-export function runOrLink(url: string, link: React.ReactElement, key?: string): React.ReactElement {
+/** A run's url: its deploy's pill. A tracker's issue: its link, which keeps the
+ *  words a named link was given (`words`, their plain text, is what a screen
+ *  reader says for them) unless they name some other issue. Else `link` as it was. */
+export function runOrLink(url: string, link: React.ReactElement, key?: string, words?: string): React.ReactElement {
+  const issue = parseIssueLink(url);
+  if (issue) {
+    const own = (link.props as { label?: React.ReactNode }).label;
+    const said = words ?? (typeof own === 'string' ? own : '');
+    const kept = own != null && !namesAnotherIssue(said, issue);
+    return <IssueLink key={key} provider={issue.provider} label={kept ? own : issue.label} words={kept ? words : undefined} url={issue.url} />;
+  }
   return actionsRunKey(url) ? <EntityPill key={key} type="deploy" id={url} fallback={link} /> : link;
 }
 

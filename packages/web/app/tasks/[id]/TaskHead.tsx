@@ -14,7 +14,7 @@ import { policyTeamOf } from "@codecast/shared/contracts";
 import { ShareControl } from "../../../components/ShareControl";
 import { TaskHeadSessionControl } from "../../../components/tasks/TaskSessionAction";
 import { WatchButton } from "../../../components/WatchButton";
-import { IssueLink } from "../../../components/tasks/IssueLink";
+import { TaskIssueLink } from "../../../components/tasks/IssueLink";
 import { CallListFeeder, TaskCallChip } from "../../../components/tasks/TaskCallChip";
 import { TaskCostFact } from "../../../components/tasks/TaskCostFact";
 import { useTaskCost } from "../../../hooks/useTaskCost";
@@ -101,7 +101,7 @@ export function TaskHeadIdRow({ data, teamInfo, taskProject, taskTeamId, isInlin
               >
                 {data.short_id}
               </button>
-              {data.external && <IssueLink external={data.external} size="sm" />}
+              {data.external && <TaskIssueLink external={data.external} size="sm" />}
               {teamInfo && (
                 <span className="px-1.5 py-0.5 rounded bg-sol-cyan/10 text-sol-cyan border border-sol-cyan/20 text-meta truncate min-w-0">{teamInfo.name}</span>
               )}
@@ -276,7 +276,7 @@ export function TaskModernHeader({ data, teamInfo, taskProject, taskTeamId, isIn
       {facts ? (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-sol-text-dim">
           {linked && <PriorityFact row={linked} />}
-          {data.external && <IssueLink external={data.external} size="sm" />}
+          {data.external && <TaskIssueLink external={data.external} size="sm" />}
           {teamInfo && <span className={`${FACT} bg-sol-cyan/10 text-sol-cyan`}>{teamInfo.name}</span>}
           {taskProject && (
             <Link href={`/projects/${taskProject._id}`} className={`${FACT} bg-sol-bg-alt text-sol-text-muted no-underline hover:text-sol-text`} title={`Open project: ${taskProject.title}`}>
