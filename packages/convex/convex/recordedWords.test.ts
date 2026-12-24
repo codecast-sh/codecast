@@ -214,8 +214,8 @@ describe("a huddle nobody transcribed", () => {
     video("ten", 10, [[0, 9]], "320k");
     const times = 162;
     const file = make("long.mp4", ["-stream_loop", String(times - 1), "-i", path.join(dir, "ten.mp4"), "-c", "copy"]);
-    const probe = spawnSync("ffprobe", ["-v", "error", "-select_streams", "a", "-show_entries", "stream=bit_rate,nb_frames", "-of", "json", file]);
-    const { bit_rate, nb_frames } = JSON.parse(String(probe.stdout)).streams[0];
+    const probe = spawnSync("ffprobe", ["-v", "error", "-select_streams", "a", "-show_entries", "stream=bit_rate,nb_frames,duration", "-of", "json", file]);
+    const { bit_rate, nb_frames, duration } = JSON.parse(String(probe.stdout)).streams[0];
     const total = (Number(nb_frames) * 1024) / 48_000;
     expect((Number(bit_rate) * total) / 8).toBeGreaterThan(TRANSCRIBE_MAX_BYTES);
     answer = (n, seconds) => [{ start: 0.5, end: 8, text: `piece ${n} opens` }, { start: seconds - 8, end: seconds - 1, text: `piece ${n} closes` }];
@@ -228,7 +228,8 @@ describe("a huddle nobody transcribed", () => {
     const lines = await linesOf(s.t);
     expect(lines.map((l: any) => l.text)).toEqual(asr.flatMap((_, n) => [`piece ${n} opens`, `piece ${n} closes`]));
     expect(lines.map((l: any) => l.t0)).toEqual(lines.map((l: any) => l.t0).sort((a: number, b: number) => a - b));
-    expect(Math.abs(lines.at(-1).t1 - (total * 1000 - 1_000))).toBeLessThan(2_000);
+    // Where it falls in the film: ffmpeg 8 and later leave a gap at each join of the loop, 2.5 s in all.
+    expect(Math.abs(lines.at(-1).t1 - (Number(duration) * 1000 - 1_000))).toBeLessThan(500);
     // A cut falls in the quiet between two stretches of speech.
     let at = 0;
     for (const piece of asr.slice(0, -1)) {
