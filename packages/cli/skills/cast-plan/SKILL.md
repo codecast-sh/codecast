@@ -110,3 +110,9 @@ Reply with the plan id, the task list and the open decision cards, then
 stop. The plan is the review
 surface: the human approves it in the dashboard, and `/codecast-orchestrate`
 executes it. Do not start implementing.
+
+A plan kept in a file of the repository is reviewed the same way: `cast plan
+review <file>`, then end the turn. The answer wakes you, approved or with the
+notes (each with its quote and `file:line`): edit the file and run it again for
+the next round. Before you start on an approved plan, `cast plan review <file>
+--check` must exit 0.

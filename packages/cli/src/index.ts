@@ -20383,6 +20383,19 @@ plan.command("pointer").argument("<plan_id>", "Plan short ID").argument("<label>
   }).description("(alias for: plan comment --ref)");
 
 plan
+  .command("review")
+  .description("Put a plan file of this session's folder up for review, then end your turn: the answer (approved, or the notes with file:line) wakes you. --check: is the file the approved text?")
+  .argument("<file>", "A file inside the session's folder")
+  .option("--check", "Exit 0 only when the file is exactly the text a person approved")
+  .option("--json", "Print the server's answer as JSON")
+  .action(async (file: string, options: { check?: boolean; json?: boolean }) => {
+    let folder = getRealCwd();
+    try { folder = execSync("git rev-parse --show-toplevel", { cwd: folder, encoding: "utf-8", stdio: ["pipe", "pipe", "ignore"] }).trim() || folder; } catch {}
+    const { runPlanReview } = await import("./planReviewCommand.js");
+    process.exit(await runPlanReview({ post: cliPost, sessionId: detectCurrentSessionId(), folder, say: (line) => console.log(line) }, file, options));
+  });
+
+plan
   .command("activate")
   .description("Activate a plan (draft -> active)")
   .argument("<plan_id>", "Plan short ID")
