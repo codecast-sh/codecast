@@ -41,6 +41,8 @@ export async function sweepWorld() {
     ids.projects = project;
     const channel = await ctx.db.insert("chat_channels", { team_id: team, name: "general", created_by: w.ana, created_at: now, updated_at: now });
     ids.chat_channels = channel;
+    // A row as it lies in the table: the one writer of each (which stamps and sends) is not what this seeds.
+    const seedRow = (c: typeof ctx, table: "pending_messages" | "task_comments", row: any) => c.db.insert(table, row);
     let n = 0;
     for (const [key, marker, quiet] of [["quiet", MARK_QUIET, true], ["plain", MARK_PLAIN, false], ["caller", "zqmarkcaller", false], ["quietCaller", "zqmarkquietcaller", true]] as const) {
       n++;
@@ -55,13 +57,13 @@ export async function sweepWorld() {
       await ctx.db.insert("messages", { conversation_id: conv, role: "user", content: `${marker} user words`, timestamp: now - 2000, message_uuid: `mu-${key}` });
       await ctx.db.insert("messages", { conversation_id: conv, role: "assistant", content: `${marker} assistant words`, timestamp: now - 1000, message_uuid: `ma-${key}` });
       await ctx.db.insert("session_insights", { conversation_id: conv, actor_user_id: w.ana, source: "idle", generated_at: now, summary: `${marker} summary`, timeline: [], outcome_type: "progress", themes: [] });
-      await ctx.db.insert("pending_messages", { conversation_id: conv, from_user_id: w.ana, content: `${marker} queued`, status: "pending", created_at: now, retry_count: 0 });
+      await seedRow(ctx, "pending_messages", { conversation_id: conv, from_user_id: w.ana, content: `${marker} queued`, status: "pending", created_at: now, retry_count: 0 });
       const doc = await ctx.db.insert("docs", { user_id: w.ana, workspace: `user:${w.ana}`, conversation_id: conv, title: `${marker} doc`, content: `${marker} doc body`, doc_type: "note", source: "agent", created_at: now, updated_at: now });
       const task = await ctx.db.insert("tasks", {
         short_id: `ct-${900 + n}`, title: `Task ${n}`, status: "open", task_type: "task", priority: "medium", source: "agent", user_id: w.ana, workspace: `user:${w.ana}`,
         created_at: now - 10_000, updated_at: now, conversation_ids: [conv], created_from_conversation: conv, project_id: project,
       });
-      await ctx.db.insert("task_comments", { task_id: task, author: "agent", text: "a comment", comment_type: "note", created_at: now, conversation_id: conv });
+      await seedRow(ctx, "task_comments", { task_id: task, author: "agent", text: "a comment", comment_type: "note", created_at: now, conversation_id: conv });
       await ctx.db.insert("commits", { sha: String(n).repeat(40), message: `${marker} commit`, author_name: "A", author_email: "a@x", timestamp: now, files_changed: 1, insertions: 1, deletions: 0, conversation_id: conv, user_id: w.ana, repository: "o/r" });
       const pr = await ctx.db.insert("pull_requests", { team_id: team, github_pr_id: n, repository: "o/r", number: n, title: `Pull request ${n}`, body: `Body ${n}`, state: "open", linked_session_ids: [conv], created_at: now, updated_at: now });
       await ctx.db.insert("pull_request_sessions", { pull_request_id: pr, conversation_id: conv });
