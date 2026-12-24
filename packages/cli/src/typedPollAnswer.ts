@@ -22,8 +22,10 @@
 import { isUsageLimitDialog } from "@codecast/shared/contracts";
 import { isAskUserQuestionMenu } from "./interactivePrompt.js";
 
-type TypedPrompt = { options: Array<{ label: string }>; isConfirmation?: boolean };
+// `toolUseId`: the agent's call the menu belongs to, when the transcript named it (a scraped dialog has none).
+type TypedPrompt = { options: Array<{ label: string }>; isConfirmation?: boolean; toolUseId?: string };
 
+const callOf = (prompt: TypedPrompt) => (prompt.toolUseId ? { tool_use_id: prompt.toolUseId } : {});
 const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
 export function typedPollAnswer(prompt: TypedPrompt, content: string): string | null {
@@ -36,10 +38,10 @@ export function typedPollAnswer(prompt: TypedPrompt, content: string): string | 
     const confirmHead = labelHead(0);
     const cancelHead = labelHead(1);
     if (/^(continue|enter|yes|ok|confirm|proceed|accept|y|1)$/.test(text) || (confirmHead && text.includes(confirmHead))) {
-      return JSON.stringify({ __cc_poll: true, keys: ["Enter"], display: "Continue" });
+      return JSON.stringify({ __cc_poll: true, keys: ["Enter"], display: "Continue", ...callOf(prompt) });
     }
     if (/^(cancel|escape|esc|no|quit|n|2)$/.test(text) || (cancelHead && text.includes(cancelHead))) {
-      return JSON.stringify({ __cc_poll: true, keys: ["Escape"], display: "Cancel" });
+      return JSON.stringify({ __cc_poll: true, keys: ["Escape"], display: "Cancel", ...callOf(prompt) });
     }
     return null;
   }
@@ -54,7 +56,7 @@ export function typedPollAnswer(prompt: TypedPrompt, content: string): string | 
     if (idx < 0) idx = labels.findIndex(l => text.includes(l) || (l.startsWith(text) && /\W/.test(l.charAt(text.length))));
   }
   if (idx < 0) return null;
-  return JSON.stringify({ __cc_poll: true, keys: [String(idx + 1)], display: prompt.options[idx].label });
+  return JSON.stringify({ __cc_poll: true, keys: [String(idx + 1)], display: prompt.options[idx].label, ...callOf(prompt) });
 }
 
 // A person's message while the agent's question menu is open answers it.
@@ -71,5 +73,5 @@ export function typedMenuReply(prompt: TypedPrompt & { unnumbered?: boolean }, c
   const named = typedPollAnswer(prompt, content);
   if (named) return named;
   const text = content.trim();
-  return text ? JSON.stringify({ __cc_poll: true, text }) : null;
+  return text ? JSON.stringify({ __cc_poll: true, text, ...callOf(prompt) }) : null;
 }

@@ -74,3 +74,14 @@ describe("typedMenuReply", () => {
     expect(reply({ ...question, unnumbered: true }, "please continue")).toBeNull();
   });
 });
+
+describe("the call a typed answer answers", () => {
+  const menu = { options: ["Red", "Blue", "Type something.", "Chat about this"].map(label => ({ label })) };
+
+  test("an answer typed at a menu the transcript named carries that call, and any other has none", () => {
+    expect(answer({ ...menu, toolUseId: "toolu_ask" }, "blue")).toEqual({ __cc_poll: true, keys: ["2"], display: "Blue", tool_use_id: "toolu_ask" });
+    expect(JSON.parse(typedMenuReply({ ...menu, toolUseId: "toolu_ask" }, "neither one")!)).toEqual({ __cc_poll: true, text: "neither one", tool_use_id: "toolu_ask" });
+    expect(answer(menu, "blue")).toEqual({ __cc_poll: true, keys: ["2"], display: "Blue" });
+    expect(answer({ ...menu, isConfirmation: true, toolUseId: "toolu_ask" }, "yes")).toMatchObject({ keys: ["Enter"], tool_use_id: "toolu_ask" });
+  });
+});
