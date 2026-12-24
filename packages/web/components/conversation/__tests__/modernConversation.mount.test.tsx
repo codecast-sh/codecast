@@ -468,11 +468,11 @@ describe("Modern rows for things that happened", () => {
     const said = 'Your answer "Request changes" came too late and was not sent.';
     const notes = "Keep the old table.\nAnd use <Button> for the retry.";
     for (const look of ["modern", "classic"] as const) {
-      const row = draw(<SystemBlock subtype={ANSWER_TOO_LATE_SUBTYPE} content={formatLateAnswerNotice({ said, notes })} conversationId={"c1" as any} />, look).querySelector("[data-late-answer]")!;
+      const row = draw(<SystemBlock subtype={ANSWER_TOO_LATE_SUBTYPE} content={formatLateAnswerNotice({ said, notes })} conversationId={"c1" as any} timestamp={1} />, look).querySelector("[data-late-answer]")!;
       expect(text(row.querySelector("[data-cc-row-text]"))).toBe(said);
       expect(row.querySelector("[data-cc-row-detail]")!.textContent).toBe(notes);
       expect(text(row.querySelector("[data-cc-row-actions] button"))).toBe("Send again");
-      const choice = draw(<SystemBlock subtype={ANSWER_TOO_LATE_SUBTYPE} content={formatLateAnswerNotice({ said, notes: "" })} conversationId={"c1" as any} />, look).querySelector("[data-late-answer]")!;
+      const choice = draw(<SystemBlock subtype={ANSWER_TOO_LATE_SUBTYPE} content={formatLateAnswerNotice({ said, notes: "" })} conversationId={"c1" as any} timestamp={1} />, look).querySelector("[data-late-answer]")!;
       expect(choice.querySelector("button")).toBeNull();
       expect(choice.querySelector("[data-cc-row-detail]")).toBeNull();
     }

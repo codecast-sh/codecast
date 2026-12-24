@@ -25,6 +25,19 @@ import { isAskUserQuestionMenu } from "./interactivePrompt.js";
 // `toolUseId`: the agent's call the menu belongs to, when the transcript named it (a scraped dialog has none).
 type TypedPrompt = { options: Array<{ label: string }>; isConfirmation?: boolean; toolUseId?: string };
 
+type SyncedCalls = { toolCalls?: Array<{ id: string; name: string; input: Record<string, unknown> }>; toolResults?: Array<{ toolUseId: string }> };
+
+/**
+ * The agent's question that a sync pass found open and that a typed reply would answer: the last one with no
+ * result in the pass. Null when `pending` already stands for a menu, unless it stands for an earlier question.
+ */
+export function newlyAsked(messages: readonly SyncedCalls[], pending: { toolUseId?: string } | undefined) {
+  const answered = new Set(messages.flatMap((m) => m.toolResults ?? []).map((r) => r.toolUseId));
+  const asked = messages.flatMap((m) => m.toolCalls ?? []).filter((c) => c.name === "AskUserQuestion" && !answered.has(c.id)).pop();
+  if (!asked || (pending && (!pending.toolUseId || pending.toolUseId === asked.id))) return null;
+  return asked;
+}
+
 const callOf = (prompt: TypedPrompt) => (prompt.toolUseId ? { tool_use_id: prompt.toolUseId } : {});
 const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
 
