@@ -224,7 +224,7 @@ export function mintHostClientToken(hostId: string, label: string, holder = proc
   return { token };
 }
 
-export { allowPeerBrowserDevice, disallowPeerBrowserDevice, isLocalRealBrowserReady, isPeerBrowserOff, isPeerDeviceAllowed, peerBrowserAllowedDevices, registerHostClientHash, setPeerBrowserOff } from "./peerPolicy.js";
+export { allowPeerBrowserDevice, disallowPeerBrowserDevice, isLocalRealBrowserReady, isPeerBrowserOff, isPeerDeviceAllowed, peerBrowserAllowedDevices, registerHostClientHash, revokePeerDeviceClients, setPeerBrowserOff } from "./peerPolicy.js";
 
 /** Forget one host's token (only if it is still `hash`, when given); the running bridge host drops its sockets within seconds. */
 export function revokeHostClient(hostId: string, hash?: string): boolean {

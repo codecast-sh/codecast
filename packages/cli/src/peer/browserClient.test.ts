@@ -181,6 +181,87 @@ describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
     expect(execCalls).toBe(0);
   });
 
+  test("sticky host choice beats a newly live laptop link and refreshes its timestamp on active use", async () => {
+    let clock = 10_000;
+    const sticky = filePeerSessionStickyStore(path.join(os.tmpdir(), `cast-sticky-refresh-${process.pid}-${Date.now()}`), () => clock);
+    const sessionKey = "sess-host-vs-link";
+    const liveLinkVerdict = {
+      mode: "laptop" as const,
+      laptop: "Camerons-Mac-mini",
+      bridge: { host: "100.64.0.2", port: 55111, token: "t", extensionSeenAt: clock, proven: true as const },
+      status: { extensionConnected: true, profiles: [] },
+    };
+    const seenOnArgs: Array<string | undefined> = [];
+    const deps = {
+      ...baseDeps(),
+      stickySession: sticky,
+      selectHostBrowser: async (_note?: (l: string) => void, on?: string) => {
+        seenOnArgs.push(on);
+        return on === "host" ? null : liveLinkVerdict;
+      },
+    };
+
+    // 1. User opens on host explicitly
+    await resolveCloudBrowserRoute({ verb: "open", on: "host", sessionKey }, deps);
+    const firstAt = sticky.read(sessionKey)?.at ?? 0;
+
+    // 2. Another session opens a live laptop link; 1.5h later this session runs bare `click #e5` -> MUST stay on host & refresh timestamp
+    clock += 90 * 60 * 1000;
+    const clickRes = await resolveCloudBrowserRoute({ verb: "click", on: undefined, sessionKey }, { ...deps, rawArgv: () => ["click", "#e5"] });
+    expect(clickRes).toEqual({ action: "continue", choice: null });
+    expect(seenOnArgs).toEqual(["host", "host"]);
+    expect((sticky.read(sessionKey)?.at ?? 0) >= firstAt).toBe(true);
+  });
+
+  test("a relayed session stays on relay even if a direct link appears, and still permits diagnostic verbs like `extension`", async () => {
+    const sticky = filePeerSessionStickyStore(path.join(os.tmpdir(), `cast-sticky-relay-vs-link-${process.pid}-${Date.now()}`));
+    const sessionKey = "sess-relay-stable";
+    const liveLinkVerdict = {
+      mode: "laptop" as const,
+      laptop: "Camerons-Mac-mini",
+      bridge: { host: "100.64.0.2", port: 55111, token: "t", extensionSeenAt: Date.now(), proven: true as const },
+      status: { extensionConnected: true, profiles: [] },
+    };
+    let relayedClicks = 0;
+
+    // 1. Session begins on relay
+    const openRes = await resolveCloudBrowserRoute(
+      { verb: "open", on: undefined, sessionKey },
+      {
+        ...baseDeps(),
+        stickySession: sticky,
+        tryPeerExec: async () => ({ mode: "executed", code: 0, stdout: "opened", stderr: "", laptop: "Camerons-Mac-mini", device: "mac-1" }),
+      },
+    );
+    expect(openRes.action).toBe("relayed");
+
+    // 2. Direct link becomes available -> bare `click #e5` stays on relay (never jumps to direct link with a different session namespace)
+    const clickRes = await resolveCloudBrowserRoute(
+      { verb: "click", on: undefined, sessionKey },
+      {
+        ...baseDeps(),
+        stickySession: sticky,
+        rawArgv: () => ["click", "#e5"],
+        selectHostBrowser: async () => liveLinkVerdict,
+        tryPeerExec: async () => {
+          relayedClicks++;
+          return { mode: "executed", code: 0, stdout: "clicked", stderr: "", laptop: "Camerons-Mac-mini", device: "mac-1" };
+        },
+      },
+    );
+    expect(clickRes.action).toBe("relayed");
+    expect(relayedClicks).toBe(1);
+
+    // 3. Diagnostic / non-page verb (`extension`, `audit`, `hosts`, `target`) is allowed locally on a relayed session
+    for (const verb of ["extension", "audit", "hosts", "target"]) {
+      const diag = await resolveCloudBrowserRoute(
+        { verb, on: undefined, sessionKey },
+        { ...baseDeps(), stickySession: sticky, rawArgv: () => [verb, "status"] },
+      );
+      expect(diag).toEqual({ action: "continue", choice: null });
+    }
+  });
+
   test("when a newly opened direct peer link fails its local probe, falls through to relay instead of silently using host Chrome", async () => {
     let recordedDirectNeg = false;
     const res = await resolveCloudBrowserRoute(

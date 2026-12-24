@@ -1947,7 +1947,7 @@ frames are superseded before anyone reads them.`,
         // may be frozen (stall.ts): once more after a stall, then one line.
         let raw: Array<{ id: string; title: string; url: string; cast?: boolean; sessions?: string[] }>;
         try {
-          raw = await retryOnStall(() => readCdpJson<typeof raw>({ port: bridge.port, token: bridge.token }, "/json/list"));
+          raw = await retryOnStall(() => readCdpJson<typeof raw>({ ...(bridge.host ? { host: bridge.host } : {}), port: bridge.port, token: bridge.token }, "/json/list"));
         } catch (err) {
           die((err as Error).message);
         }

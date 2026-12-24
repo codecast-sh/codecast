@@ -8,7 +8,7 @@
 import { isPidAlive } from "../../workspace/chrome.js";
 import { isCloudBrowserHost } from "../hostScreen.js";
 import { BRIDGE_DEFAULT_PORT } from "./protocol.js";
-import { defaultPort, ensureBridgeConfig, readBridgeState, writeBridgeState, type BridgeState } from "./host.js";
+import { defaultPort, ensureBridgeConfig, readBridgeState, revokeHostClient, writeBridgeState, type BridgeState } from "./host.js";
 
 /**
  * Heal a bridge.json stuck on shared port 41729 on a shared/screenless Linux
@@ -96,4 +96,25 @@ export function isPeerDeviceAllowed(requesterDeviceId: string, requesterShared: 
   if (isPeerBrowserOff()) return false;
   if (!requesterShared) return true;
   return peerBrowserAllowedDevices().includes(requesterDeviceId);
+}
+
+/**
+ * Revoke every bridge hostClient token issued to `targetDevice` — both the
+ * legacy exact key `peer-<device>` and every per-grant key `peer-<device>-<hash8>` —
+ * so `extension peer disallow <device>` immediately cuts off live and new sockets
+ * even when the daemon and bridge host live in separate processes.
+ */
+export function revokePeerDeviceClients(targetDevice: string): number {
+  const clean = targetDevice.trim();
+  const state = readBridgeState();
+  if (!state?.hostClients) return 0;
+  const exact = `peer-${clean}`;
+  const prefix = `${exact}-`;
+  let count = 0;
+  for (const hostId of Object.keys(state.hostClients)) {
+    if (hostId === exact || (hostId.startsWith(prefix) && /^[0-9a-f]{8}$/.test(hostId.slice(prefix.length)))) {
+      if (revokeHostClient(hostId)) count++;
+    }
+  }
+  return count;
 }

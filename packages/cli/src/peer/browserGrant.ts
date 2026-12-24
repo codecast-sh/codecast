@@ -92,6 +92,8 @@ export async function openPeerBrowserProxy(opts: {
   allowFrom: string;
   targetPort: number;
   idleTimeoutMs?: number;
+  /** Re-checked on new sockets and periodically so `extension peer disallow` / `peer off` in another process closes the proxy too. */
+  isStillAllowed?: () => boolean;
   onClose?: () => void;
 }): Promise<PeerBrowserProxy> {
   if (!opts.bindIp || opts.bindIp === "0.0.0.0" || opts.bindIp === "::") {
@@ -100,17 +102,26 @@ export async function openPeerBrowserProxy(opts: {
   const sockets = new Set<net.Socket>();
   let closed = false;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let allowPoll: ReturnType<typeof setInterval> | undefined;
   const idleMs = opts.idleTimeoutMs ?? PEER_BROWSER_PROXY_IDLE_MS;
 
   const close = () => {
     if (closed) return;
     closed = true;
     clearTimeout(idleTimer);
+    if (allowPoll) clearInterval(allowPoll);
     for (const s of sockets) s.destroy();
     sockets.clear();
     server.close();
     opts.onClose?.();
   };
+
+  if (opts.isStillAllowed) {
+    allowPoll = setInterval(() => {
+      if (!opts.isStillAllowed!()) close();
+    }, 2_500);
+    allowPoll.unref?.();
+  }
 
   const touch = () => {
     clearTimeout(idleTimer);
@@ -119,7 +130,8 @@ export async function openPeerBrowserProxy(opts: {
 
   let proxyPort = 0;
   const server = net.createServer((client) => {
-    if (closed || !acceptGrantSocket(client, opts.bindIp, opts.allowFrom)) {
+    if (closed || (opts.isStillAllowed && !opts.isStillAllowed()) || !acceptGrantSocket(client, opts.bindIp, opts.allowFrom)) {
+      if (!closed && opts.isStillAllowed && !opts.isStillAllowed()) close();
       client.destroy();
       return;
     }
@@ -345,10 +357,13 @@ export async function handlePeerBrowserLinkCommand(
   }
   register(hostId, `peer ${a.requesterDeviceId.slice(0, 8)} (${a.tailnet.name})`, a.tokenHash);
   const grants: Array<{ hostId: string; hash: string }> = [{ hostId, hash: a.tokenHash }];
+  const checkPeerOff = deps.isPeerOff ?? isPeerBrowserOff;
+  const checkAllowed = deps.isDeviceAllowed ?? isPeerDeviceAllowed;
   const proxy = await (deps.openProxy ?? openPeerBrowserProxy)({
     bindIp: bind.ip,
     allowFrom: a.tailnet.ip,
     targetPort: bridgePort,
+    isStillAllowed: () => !checkPeerOff() && checkAllowed(a.requesterDeviceId, a.requesterShared),
     onClose: () => {
       const cur = activeProxies.get(a.requesterDeviceId);
       if (cur?.proxy === proxy) {

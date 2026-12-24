@@ -7,11 +7,15 @@ import * as path from "node:path";
 import { CdpConnection, browserSocketUrl } from "../browser/cdp.js";
 import { hashHostToken } from "../browser/bridge/hostClients.js";
 import { probeLaptopLink } from "../browser/bridge/laptopLink.js";
+import { Command } from "commander";
+import { registerBridgeCommands } from "../browser/bridge/commands.js";
 import {
-  allowPeerBrowserDevice, disallowPeerBrowserDevice, isPeerDeviceAllowed,
+  allowPeerBrowserDevice, disallowPeerBrowserDevice, grantTab, isPeerDeviceAllowed,
   readBridgeState, registerHostClientHash, startBridgeHost, writeBridgeState,
 } from "../browser/bridge/host.js";
 import { FakeExtension, TEST_TOKEN } from "../browser/bridge/host.testutil.js";
+import { ensurePinnedTab, listCastTabs, readBoundTarget } from "../browser/pinnedTab.js";
+import { selectHostBrowser } from "../browser/bridge/real.js";
 import { freePort } from "../browser/instance.js";
 import { parseShotArgs, readEvalScript, SHOT_FLAGS } from "../browser/cliEngine.js";
 import { tokenize } from "../stepBatch.js";
@@ -19,7 +23,7 @@ import { validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser"
 import { inlineImageMarker } from "../inlineImage.js";
 import { closePeerBrowserProxy, handlePeerBrowserLinkCommand, openPeerBrowserProxy, rewriteProxyRequestHead } from "./browserGrant.js";
 import { collectRelayedShots, handlePeerBrowserExecCommand, MAX_RELAY_RESULT_BYTES } from "./browserExec.js";
-import { materializeRelayedImages } from "./browserClient.js";
+import { materializeRelayedImages, writePeerLinkFile } from "./browserClient.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
 import { onPersonsMachineEachTest } from "../test-helpers/personsMachine.js";
 
@@ -160,11 +164,180 @@ describe("handlePeerBrowserLinkCommand", () => {
     expect(out.error).toBeUndefined();
     const res = JSON.parse(out.result!);
     const expectedHostId = `peer-aws128gb-${tokenHash.slice(0, 8)}`;
-    expect(res).toMatchObject({ ok: true, ip: "100.64.0.2", port: 54321, host_id: expectedHostId, laptop: "Camerons-Mac-mini" });
+      expect(res).toMatchObject({ ok: true, ip: "100.64.0.2", port: 54321, host_id: expectedHostId, laptop: "Camerons-Mac-mini" });
     expect(openedArgs).toMatchObject({ bindIp: "100.64.0.2", allowFrom: "100.64.0.9", targetPort: 41729 });
     const stored = readBridgeState()?.hostClients?.[expectedHostId];
     expect(stored?.hash).toBe(tokenHash);
     closePeerBrowserProxy("aws128gb");
+  });
+
+  test("`extension peer disallow <device>` revokes every per-grant token, closes live sockets, and blocks new requests (real bridge + proxy)", async () => {
+    const port = await freePort();
+    const host = await startBridgeHost({ port, token: TEST_TOKEN, hostClients: () => readBridgeState()?.hostClients ?? {} });
+    const ext = await new FakeExtension([]).connect(host.port);
+    const token = crypto.randomBytes(32).toString("hex");
+    const tokenHash = hashHostToken(token);
+    writeBridgeState({ port, token: TEST_TOKEN, hostPid: process.pid, extensionConnected: true, extensionSeenAt: Date.now() });
+    allowPeerBrowserDevice("shared-rev-1");
+
+    const status = {
+      BackendState: "Running",
+      Self: { DNSName: "mac.ts.net.", TailscaleIPs: ["127.0.0.1"], UserID: 9 },
+      Peer: { box: { DNSName: "box.ts.net.", TailscaleIPs: ["127.0.0.1"], Online: true, UserID: 9 } },
+    };
+    const out = await handlePeerBrowserLinkCommand(
+      JSON.stringify({ requester_device_id: "shared-rev-1", requester_shared: true, token_hash: tokenHash, tailnet: { ip: "127.0.0.1", name: "box.ts.net." } }),
+      {
+        isCloudHost: () => false,
+        bridgePort: () => port,
+        tailnetStatus: async () => status,
+        firewallBlocks: async () => false,
+        bindAddress: () => ({ ok: true, ip: "127.0.0.1" }),
+        label: () => "Mac",
+        selfDeviceId: () => "mac-1",
+      },
+    );
+    const granted = JSON.parse(out.result!);
+    expect(granted.ok).toBe(true);
+
+    // Live WebSocket & HTTP request work before disallow
+    const ws = new WebSocket(`ws://127.0.0.1:${granted.port}/devtools/browser/${token}?session=s-rev`);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener("open", () => resolve(), { once: true });
+      ws.addEventListener("error", (e) => reject(e), { once: true });
+    });
+    const wsClosed = new Promise<number>((resolve) => {
+      ws.addEventListener("close", (ev) => resolve(ev.code), { once: true });
+    });
+    const beforeRes = await fetch(`http://127.0.0.1:${granted.port}/json/list?token=${token}&session=s-rev`);
+    expect(beforeRes.status).toBe(200);
+
+    try {
+      // Run the real `extension peer disallow shared-rev-1` CLI command
+      const br = new Command("browser");
+      registerBridgeCommands(br, { me: () => null });
+      await br.parseAsync(["extension", "peer", "disallow", "shared-rev-1"], { from: "user" });
+
+      expect(isPeerDeviceAllowed("shared-rev-1", true)).toBe(false);
+      expect(Object.keys(readBridgeState()?.hostClients ?? {}).filter((k) => k.startsWith("peer-shared-rev-1"))).toEqual([]);
+
+      // New HTTP request is immediately refused (403 or closed by proxy)
+      const afterStatus = await fetch(`http://127.0.0.1:${granted.port}/json/list?token=${token}&session=s-rev`)
+        .then((r) => r.status)
+        .catch(() => 0);
+      expect(afterStatus).not.toBe(200);
+
+      // Existing live CDP WebSocket is closed by bridge host's revoke sweep (<= 3.5s)
+      const code = await Promise.race([
+        wsClosed,
+        new Promise<number>((resolve) => setTimeout(() => resolve(-1), 3_500)),
+      ]);
+      expect(code).not.toBe(-1);
+    } finally {
+      try { ws.close(); } catch { /* ignore */ }
+      closePeerBrowserProxy("shared-rev-1");
+      ext.ws.close();
+      await host.close();
+    }
+  });
+
+  test("direct link renewal preserves session tab ownership across new grant tokens", async () => {
+    const port = await freePort();
+    const host = await startBridgeHost({ port, token: TEST_TOKEN, hostClients: () => readBridgeState()?.hostClients ?? {} });
+    const ext = await new FakeExtension([]).connect(host.port);
+    writeBridgeState({ port, token: TEST_TOKEN, hostPid: process.pid, extensionConnected: true, extensionSeenAt: Date.now() });
+
+    const tok1 = crypto.randomBytes(32).toString("hex");
+    const tok2 = crypto.randomBytes(32).toString("hex");
+    const h1 = hashHostToken(tok1);
+    const h2 = hashHostToken(tok2);
+    registerHostClientHash(`peer-aws-renew-${h1.slice(0, 8)}`, "peer aws", h1);
+    const proxy = await openPeerBrowserProxy({ bindIp: "127.0.0.1", allowFrom: "127.0.0.1", targetPort: port });
+
+    try {
+      // Session opens a tab under grant token 1
+      const c1 = await CdpConnection.fromPort({ host: "127.0.0.1", port: proxy.port, token: tok1, session: "sess-renew-real" });
+      const created = await c1.send<{ targetId: string }>("Target.createTarget", { url: "https://example.com/renew" });
+      c1.close();
+
+      // Link renews 25 minutes later with a fresh token hash under the same device
+      registerHostClientHash(`peer-aws-renew-${h2.slice(0, 8)}`, "peer aws", h2);
+      const listRes = await fetch(`http://127.0.0.1:${proxy.port}/json/list?token=${tok2}&session=sess-renew-real`);
+      expect(listRes.status).toBe(200);
+      const tabs = (await listRes.json()) as Array<{ id: string }>;
+      expect(tabs.some((t) => t.id === created.targetId)).toBe(true);
+
+      // Claiming our own tab via grantTab({ own: true }) under the renewed token succeeds (no 403)
+      const owned = await grantTab({ host: "127.0.0.1", port: proxy.port, token: tok2 }, "sess-renew-real", created.targetId, { own: true });
+      expect(owned).toBe(true);
+    } finally {
+      proxy.close();
+      ext.ws.close();
+      await host.close();
+    }
+  });
+
+  test("three consecutive ensurePinnedTab calls succeed over a non-127.0.0.1 direct peer link (host never dropped)", async () => {
+    // Pick a real non-loopback IPv4 interface on this machine so any accidental
+    // fallback to 127.0.0.1 hits ECONNREFUSED immediately.
+    const nonLoopbackIp = Object.values(os.networkInterfaces())
+      .flat()
+      .find((a) => a && a.family === "IPv4" && !a.internal)?.address;
+    if (!nonLoopbackIp) return; // isolated container with no non-loopback IPv4
+
+    const port = await freePort();
+    const tok = crypto.randomBytes(32).toString("hex");
+    const hash = hashHostToken(tok);
+    const hostId = `peer-lanbox-${hash.slice(0, 8)}`;
+    // Keep the simulated Mac's hostClients in memory so the simulated cloud
+    // host's `codecastDir` has no local paired human bridge.json.
+    const macClients = { [hostId]: { hash, label: "peer lanbox", mintedAt: Date.now() } };
+    const host = await startBridgeHost({ port, token: TEST_TOKEN, hostClients: () => macClients });
+    const ext = await new FakeExtension([]).connect(host.port);
+
+    const proxy = await openPeerBrowserProxy({ bindIp: nonLoopbackIp, allowFrom: nonLoopbackIp, targetPort: port });
+    const prevCloud = process.env.CODECAST_CLOUD;
+    process.env.CODECAST_CLOUD = "1";
+    try {
+      const peerHome = path.join(codecastDir.dir, "browser");
+      writePeerLinkFile({
+        v: 1,
+        host: nonLoopbackIp,
+        port: proxy.port,
+        token: tok,
+        hostId,
+        laptop: "Mac-LAN",
+        device: "mac-lan-1",
+        linkedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      }, peerHome);
+      const picked = await selectHostBrowser();
+      expect(picked?.mode).toBe("laptop");
+
+      const sess = `peer-nonloop-${Date.now()}-real`;
+      const r1 = await ensurePinnedTab(sess, "https://example.com/1");
+      const bound1 = readBoundTarget(sess);
+      expect(r1).toBe(true);
+      expect(bound1).toBeTruthy();
+
+      // Second and third consecutive commands MUST reuse the non-loopback host (never ECONNREFUSED on 127.0.0.1)
+      // ensurePinnedTab returns false when the existing bound tab is still alive and reused.
+      const r2 = await ensurePinnedTab(sess);
+      const r3 = await ensurePinnedTab(sess);
+      expect(r2).toBe(false);
+      expect(r3).toBe(false);
+      expect(readBoundTarget(sess)).toBe(bound1);
+
+      const listed = await listCastTabs({ host: nonLoopbackIp, port: proxy.port, token: tok });
+      expect(listed.some((t) => t.targetId === bound1)).toBe(true);
+    } finally {
+      delete process.env.CODECAST_CLOUD;
+      await selectHostBrowser(() => {});
+      if (prevCloud !== undefined) process.env.CODECAST_CLOUD = prevCloud;
+      proxy.close();
+      ext.ws.close();
+      await host.close();
+    }
   });
 
   test("refuses shared host unless explicitly opted in on this desktop", async () => {

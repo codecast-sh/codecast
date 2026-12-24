@@ -18,7 +18,7 @@ import { realChromePid } from "../localChrome.js";
 import type { StartOptions } from "../managedBrowser.js";
 import {
   allowPeerBrowserDevice, bridgeHostLogPath, bridgeStatePath, bridgeStatus, bridgeWsUrl, disallowPeerBrowserDevice, ensureBridgeConfig, ensureBridgeHost, isPeerBrowserOff, peerBrowserAllowedDevices, probeHost, readBridgeState,
-  reloadExtension, revokeHostClient, rotateBridgeToken, runBridgeHost, setPeerBrowserOff, stopBridgeHost, waitForExtension, waitForPairedProfile, writeBridgeState, type BridgeHostStatus, type BridgeState,
+  reloadExtension, revokeHostClient, revokePeerDeviceClients, rotateBridgeToken, runBridgeHost, setPeerBrowserOff, stopBridgeHost, waitForExtension, waitForPairedProfile, writeBridgeState, type BridgeHostStatus, type BridgeState,
 } from "./host.js";
 import { findProfile, mintPairingCode, PAIRING_CODE_TTL_MS, readPairing, revokeAllProfiles, revokeProfile } from "./pairing.js";
 import { describeProfile, extensionProfiles, matchProfile, pickBridgeProfile, profileRef, unconnectedLastUsed, type BrowserProfile, type ExtensionProfiles } from "./chromeProfiles.js";
@@ -517,7 +517,7 @@ export function registerBridgeCommands(br: Command, deps: BridgeCommandDeps): vo
         disallowPeerBrowserDevice(targetDevice);
         const { closePeerBrowserProxy } = await import("../../peer/browserGrant.js");
         closePeerBrowserProxy(targetDevice);
-        revokeHostClient(`peer-${targetDevice}`);
+        revokePeerDeviceClients(targetDevice);
         console.log(`${OK} shared host ${targetDevice} is cut off from this machine's Chrome`);
         return;
       }
