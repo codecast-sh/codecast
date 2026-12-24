@@ -3738,8 +3738,7 @@ cliRoute("/cli/mods/local-report", async (ctx, body) => ctx.runMutation((api as 
 cliRoute("/cli/mods/local-device", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliSetLocalDevice, body));
 cliRoute("/cli/mods/secret-set", async (ctx, body) => ctx.runAction((api as any).modSecrets.cliSet, body));
 cliRoute("/cli/mods/secrets", async (ctx, body) => ctx.runQuery((api as any).modSecrets.cliList, body));
-// Vault (docs/architecture/vault.md, convex/secrets.ts): `cast vault`. Only
-// read and redaction-values answer with values; the rest with metadata.
+// `cast vault` (docs/architecture/vault.md, convex/secrets.ts): only read and redaction-values answer with values.
 cliRoute("/cli/vault/list", async (ctx, body) => ctx.runQuery((api as any).secrets.list, body));
 cliRoute("/cli/vault/show", async (ctx, body) => ctx.runQuery((api as any).secrets.show, body));
 cliRoute("/cli/vault/events", async (ctx, body) => ctx.runQuery((api as any).secrets.events, body));
@@ -3755,6 +3754,7 @@ for (const [path, fn] of [["ask-first", "setAskFirst"], ["touch-id", "setTouchId
 cliRoute("/cli/vault/versions", async (ctx, body) => ctx.runQuery((api as any).secrets.versions, body));
 cliRoute("/cli/vault/restore", async (ctx, body) => ctx.runAction((api as any).secrets.restore, body));
 cliRoute("/cli/vault/redaction-values", async (ctx, body) => joinRedactionFeed(await ctx.runAction((api as any).secrets.redactionValues, body)));
+for (const fn of ["messagePage", "copyPage", "linkPage"]) cliRoute(`/cli/vault/stored/${fn}`, async (ctx, body) => ctx.runQuery((api as any).storedRedaction[fn], body));
 cliRoute("/cli/vault/redaction-version", async (ctx, body) => ctx.runQuery((api as any).secrets.redactionVersion, body));
 cliRoute("/cli/mods/publish-state", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliPublish, body));
 cliRoute("/cli/mods/claim-calls", async (ctx, body) => ctx.runMutation((api as any).modLocal.cliClaimCalls, body));

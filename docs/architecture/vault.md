@@ -847,6 +847,16 @@ use it.
   the session after it (nobody there could approve a re-ask), and the Vault's
   own ready and declined lines record no input. Ask first with a passkey is the
   boundary.
+- Text that synced while a daemon held no Vault list stays in the stored
+  message. `packages/convex/scripts/vault-scrub.ts` finds it in the caller's
+  own sessions and names item, session and line; it only reads, and nothing
+  takes the text out yet. The one line it can leave is this log's own
+  `redaction_sync` when a value first reaches the account. Another person's
+  own rows in the session (a recap, a side answer) are not read.
+  `lib/storedText.ts` names every table searched, and why each other one is
+  not. The matcher knows a file whole or in fixed pieces, so a quoted part of
+  one is found by neither the daemon nor the default search;
+  `--item <file> --passages` finds those.
 - People who never had use hold no known-value redaction for a restricted
   secret: a value pasted from an old `.env` syncs with only credential-shape
   redaction. A server-side known-value pass at ingest would close it.
