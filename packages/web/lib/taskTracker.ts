@@ -38,6 +38,22 @@ export function trackerScopesOf(t: TrackerTask): string[] {
 /** The place a task is listed under when no connected source names one, by what a person can read. */
 const ownPlace = (t: TrackerTask): string => t.external?.repo || t.external?.team_key || t.external?.project_id || "";
 
+/** What a project is called when nothing left in the workspace names it. */
+export const REMOVED_PROJECT = "Removed project";
+
+/**
+ * What to call a place no source names: a repository or a team key reads as it is, a team's id as the key its rows
+ * record. A project is recorded by its id alone, so once its source is gone there is no name left to show.
+ */
+export function unlistedPlaceLabel(rows: TrackerTask[], tracker: string, key: string): string {
+  if (key.includes("/")) return key;
+  for (const t of rows) {
+    const e = trackerOf(t) === tracker ? t.external : null;
+    if (e?.team_key && (e.team_key === key || e.team_id === key)) return e.team_key;
+  }
+  return /^[A-Z][A-Z0-9_]{0,9}$/.test(key) ? key : REMOVED_PROJECT;
+}
+
 /** A filter value is a comma list of tracker ids. */
 export const parseTrackerFilter = (v: string | undefined | null): string[] => (v ? v.split(",").filter(Boolean) : []);
 
@@ -114,7 +130,7 @@ export function trackerScopes(rows: TrackerTask[], sources: TrackerSource[], tra
   for (const t of rows) {
     if (trackerOf(t) !== tracker || trackerScopesOf(t).some((k) => byKey.has(k))) continue;
     const key = ownPlace(t);
-    if (key) byKey.set(key, key);
+    if (key) byKey.set(key, unlistedPlaceLabel([t], tracker, key));
   }
   return [...byKey].map(([key, label]) => ({ key, label })).sort((a, b) => a.label.localeCompare(b.label));
 }
@@ -127,10 +143,11 @@ export function trackerScopeCounts(rows: TrackerTask[], tracker: string): Record
 }
 
 /** What a tracker's containers are called: a repository, a team, a project,
- *  or "Source" when the tracker mixes kinds. */
-export function trackerScopeNoun(sources: Pick<TrackerSource, "provider" | "kind">[], tracker: string): "Repository" | "Team" | "Project" | "Source" {
+ *  or "Place" when it mixes kinds or no source is left to say (the page's own
+ *  Source filter asks where a task came from). */
+export function trackerScopeNoun(sources: Pick<TrackerSource, "provider" | "kind">[], tracker: string): "Repository" | "Team" | "Project" | "Place" {
   const nouns = new Set(
     sources.filter((s) => s.provider === tracker).map((s) => (s.kind?.endsWith("_repo") ? "Repository" : s.kind?.endsWith("_team") ? "Team" : "Project")),
   );
-  return nouns.size === 1 ? ([...nouns][0] as "Repository" | "Team" | "Project") : "Source";
+  return nouns.size === 1 ? ([...nouns][0] as "Repository" | "Team" | "Project") : "Place";
 }
