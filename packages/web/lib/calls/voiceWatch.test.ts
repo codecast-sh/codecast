@@ -4,10 +4,11 @@ import { voiceWatchRooms } from "./voiceWatch";
 
 const session = (i: number) => ({ id: `a${String(i).padStart(3, "0")}`, at: 1_000 + i, key: sessionDmKeyFor("t", ["me", "x"], `s${i}`) });
 const person = (i: number) => ({ id: `z${String(i).padStart(3, "0")}`, at: i, key: dmKeyFor("t", ["me", `p${i}`]) });
-const watch = (rows: { id: string; at: number; key: string }[]) =>
+const watch = (rows: { id: string; at: number; key: string }[], inUse?: string) =>
   voiceWatchRooms(
     rows.map((r) => ({ channel_id: r.id, sort_at: r.at })),
-    Object.fromEntries(rows.map((r) => [r.id, { kind: "dm", dm_key: r.key }])),
+    Object.fromEntries(rows.map((r) => [r.id, { _id: r.id, kind: "dm", dm_key: r.key }])),
+    (channel) => channel._id === inUse,
   );
 const many = Array.from({ length: MAX_VOICE_WATCH_ROOMS + 10 }, (_, i) => i);
 
@@ -28,5 +29,11 @@ test("a new line in a watched room leaves the list as it was", () => {
 });
 
 test("channels are not watched", () => {
-  expect(voiceWatchRooms([{ channel_id: "c", sort_at: 1 }], { c: { kind: "public" } })).toEqual([]);
+  expect(voiceWatchRooms([{ channel_id: "c", sort_at: 1 }], { c: { _id: "c", kind: "public" } })).toEqual([]);
+});
+
+test("the room the walkie is in keeps its place behind any number of newer rooms", () => {
+  const rows = many.map(person);
+  expect(watch(rows)).not.toContain(rows[0].id);
+  expect(watch(rows, rows[0].id)).toContain(rows[0].id);
 });
