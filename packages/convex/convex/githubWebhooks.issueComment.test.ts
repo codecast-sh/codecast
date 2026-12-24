@@ -187,6 +187,25 @@ describe("issue_comment.created", () => {
     expect(ctx.db._tables.pull_requests[0].shepherd_wake_count).toBe(wakes);
   });
 
+  test("an edit that comes before the comment wakes the session once, and one that comes after its deletion wakes nobody", async () => {
+    const event = (n: number, action: string, body: string, at: string) => ({ _id: `e${n}`, delivery_id: `e${n}`, event_type: "issue_comment", action, processed: false, created_at: n, payload: JSON.stringify({
+      action, repository: { full_name: "codecast-sh/codecast" }, issue: { number: 12, pull_request: {} },
+      comment: { id: 4242, body, html_url: "https://github.com/c/4242", created_at: "2026-09-03T10:00:00Z", updated_at: at, user: { login: "samvit" }, author_association: "MEMBER" } }) });
+    const edited = event(1, "edited", "the edited ask", "2026-09-03T10:05:00Z");
+    const ctx = context({}, { github_webhook_events: [edited, event(2, "created", "the first ask", "2026-09-03T10:00:00Z")] });
+    await runAndDrain(ctx);
+    expect(ctx.db._tables.review_comments).toHaveLength(1);
+    expect(ctx.db._tables.review_comments[0].github_edited_at).toBe(Date.parse("2026-09-03T10:05:00Z"));
+    expect(prompt(ctx)).toContain("the edited ask");
+    expect(prompt(ctx)).not.toContain("the first ask");
+    expect(ctx.db._tables.pull_requests[0].shepherd_wake_count).toBe(1);
+
+    const gone = context({}, { github_deleted_comments: [], github_webhook_events: [event(1, "deleted", "the first ask", "2026-09-03T10:00:00Z"), { ...edited, _id: "e3" }] });
+    await runAndDrain(gone);
+    expect(gone.db._tables.review_comments).toHaveLength(0);
+    expect(prompt(gone)).toBe("old");
+  });
+
   test("a closed pull request and a paused shepherd stay quiet, the comment is still stored", async () => {
     for (const over of [{ state: "closed" }, { shepherd_enabled: false }]) {
       const ctx = context({}, {}, over);
