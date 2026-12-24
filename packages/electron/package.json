@@ -46,6 +46,7 @@
       "settingsFile.js",
       "appWindows.mjs",
       "callWindowPolicy.js",
+      "voiceHostWatch.js",
       "paletteFace.js",
       "composeShot.js",
       "meetingDetector.js",
