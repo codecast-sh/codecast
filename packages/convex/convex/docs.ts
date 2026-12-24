@@ -395,14 +395,19 @@ export const create = mutation({
     if (args.source_file) {
       const existing = await ownDocsBySourceFile(ctx, auth.userId, args.source_file).first();
       if (existing) {
-        requireSameWorkspace(existing, db.workspace, "existing doc");
+        // A doc linked to the conversation this call resolved is decided by that
+        // conversation (computeWorkspaceKey), not by the folder: a private session
+        // in a folder mapped to a team has `team:T` here and `user:<owner>` on its
+        // doc, and refusing it would drop every version after the first.
+        const ofThisConversation = !!conversation_id && existing.conversation_id === conversation_id;
+        if (!ofThisConversation) requireSameWorkspace(existing, db.workspace, "existing doc");
         // The file is the source of truth here, so no base; but never over a
         // person's unsaved typing, and an open editor follows the new text.
         const unchanged = existing.content === content && existing.title === title;
         const revision = unchanged
           ? docRevision(content, (await docLiveState(ctx, existing._id)).version)
           : (await writeDocBody(ctx, existing, { content, title }, { writer: await cliDocWriter(ctx, auth.userId, args.conversation_id) })).revision;
-        const userTeamId = db.workspace.type === "team" ? db.workspace.teamId : undefined;
+        const userTeamId = ofThisConversation ? existing.team_id : db.workspace.type === "team" ? db.workspace.teamId : undefined;
         if ((args.source || existing.source) === "plan_mode") {
           await syncDocToPlanEntity(ctx, existing._id, content, auth.userId, userTeamId, existing.project_id, existing.conversation_id);
         }
