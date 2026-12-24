@@ -111,17 +111,17 @@ describe("a refused token", () => {
 });
 
 describe("the flag a version that never arrived leaves", () => {
-  test("is cleared only by a save of that version, not by an older one of the same conversation", async () => {
+  test("is cleared only by a save of that version, not by an older one of the same conversation read from another file", async () => {
     const s = recorder();
     s.failWith(() => new Error("down"));
-    await syncPlanVersions(s.deps, { sessionId: "s", conversationId: "c1", blocks: [block("# One", "toolu_1", 1)], sweep: true });
-    state.planModeVersions.get("c1")!.unsavedId = "toolu_2";
+    await syncPlanVersions(s.deps, { sessionId: "s", conversationId: "c1", blocks: [block("# Two", "toolu_2", 2)], sweep: true });
+    expect(state.planModeVersions.get("c1")).toMatchObject({ unsaved: true, unsavedId: "toolu_2" });
     s.failWith(() => undefined);
-    await syncPlanVersions(s.deps, { sessionId: "s", conversationId: "c1", blocks: [block("# One", "toolu_1", 1)], sweep: true });
-    expect(s.calls).toHaveLength(1);
+    await syncPlanVersions(s.deps, { sessionId: "s-old", conversationId: "c1", blocks: [block("# Zero", "toolu_0", 0)], sweep: true });
+    expect(s.calls.map((c) => c.toolUseId)).toEqual(["toolu_2", "toolu_0"]);
     expect(state.planModeVersions.get("c1")).toMatchObject({ unsaved: true, unsavedId: "toolu_2" });
     await syncPlanVersions(s.deps, { sessionId: "s", conversationId: "c1", blocks: [block("# Two", "toolu_2", 2)], sweep: true });
-    expect(s.calls.map((c) => c.toolUseId)).toEqual(["toolu_1", "toolu_2"]);
+    expect(s.calls.map((c) => c.toolUseId)).toEqual(["toolu_2", "toolu_0", "toolu_2"]);
     expect(state.planModeVersions.get("c1")?.unsaved).toBeUndefined();
   });
 
