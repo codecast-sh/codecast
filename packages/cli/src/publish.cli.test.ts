@@ -115,7 +115,9 @@ test("a server older than the CLI is named, and the plain list says on stderr th
   answer = (body) => body.all
     ? { status: 500, body: { error: "ArgumentValidationError: Object contains extra field `all` that is not in the validator." } }
     : { body: { artifacts: [row(1)], truncated: true } };
-  expect((await castLs("--all")).err).toContain("this server is older than the CLI");
+  const { err } = await castLs("--all");
+  expect(err).toContain("this server is older than the CLI");
+  expect(err).not.toContain("again");
   const plain = await castLs("--json");
   expect(JSON.parse(plain.out).truncated).toBe(true);
   expect(plain.err).toContain("cast publish ls --all lists every page");
