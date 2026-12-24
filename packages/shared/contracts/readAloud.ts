@@ -298,22 +298,23 @@ export function speakableText(content: string | null | undefined): string {
 }
 
 /**
- * `speakableText` and, beside it, how many times the walk moved the place where
- * reading starts: a closing tag with no block open that was real (or in doubt),
- * or text dropped from the start. A read that was given the words of a reply as
- * they stood is still the same read only while this count is the same: a reply
- * that grows into one more closer starts somewhere else, whatever its words say.
- * `place` is the line it moved to last: a mark first taken for real and then
- * for a mention, with a real one after it, moves the start and not the count.
+ * `speakableText` and, beside it, whether the text holds a closing tag with no
+ * block open (`closer`: real, in code, quoted, or half of one that is not whole
+ * yet does not count) or had words dropped from its start. Where such a tag is
+ * real the reading starts after it, and whether it is real is not known until
+ * the text is whole: a fence that closes later turns a quoted one into a mention
+ * and the last one into the real one. So a read that was given the words of a
+ * reply as they stood is not kept up when the stored words changed and the new
+ * text holds any closer at all.
  * `closed` counts the bracket blocks (`[REASONING]`) that were cut: until its
  * closer comes such a block is read as words, so one more of them means words
  * that were given to the voice are now known to be reasoning.
  */
-export function speakableWalk(content: string | null | undefined): { text: string; starts: number; place: number; closed: number } {
+export function speakableWalk(content: string | null | undefined): { text: string; closer: boolean; closed: number } {
   const raw = content;
-  if (!raw) return { text: "", starts: 0, place: -1, closed: 0 };
+  if (!raw) return { text: "", closer: false, closed: 0 };
   // The CLI's own failure rows ("API Error: 529 ...") are state, not a reply.
-  if (isApiErrorBanner(raw.length > INPUT_MAX ? raw.slice(0, INPUT_MAX) : raw)) return { text: "", starts: 0, place: -1, closed: 0 };
+  if (isApiErrorBanner(raw.length > INPUT_MAX ? raw.slice(0, INPUT_MAX) : raw)) return { text: "", closer: false, closed: 0 };
   let text = raw.replace(/\r\n?/g, "\n").replace(ANSI_RE, "");
   // Blocks a machine wrote come out of the whole message first, so none of one that closes past the cut is read.
   const scan = scanMachineBlocks(text);
@@ -413,8 +414,6 @@ export function speakableWalk(content: string | null | undefined): { text: strin
   let inTable = false;
   /** Words were dropped from before a closer, or from after one that leaves the pairing of code in doubt. */
   let lostBefore = scan.head;
-  let starts = scan.head ? 1 : 0;
-  let place = -1;
   let lostAfter = scan.tail;
   /** Lines up to here are the rest of a paragraph after a closer with an open backtick in it. */
   let skipUntil = 0;
@@ -422,9 +421,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
   let closedHere = false;
   const words = (s: string) => /\S/.test(s);
   /** A closer stands in the line, after `before`: everything said so far, and the words before it, were inside a block that was never opened. */
-  const dropEverything = (before: string, line: number) => {
-    starts++;
-    place = line;
+  const dropEverything = (before: string) => {
     if (!lostBefore && (words(before) || para.some(words) || out.some(words))) lostBefore = true;
     out.length = 0;
     para = [];
@@ -434,11 +431,8 @@ export function speakableWalk(content: string | null | undefined): { text: strin
     listColumn = -1;
   };
   /** Nothing before or after a mark that may be real in a place where code cannot be told from words is read. */
-  const giveUp = (from: number) => {
-    dropEverything("", from);
-    // The closers in the lines the walk never reaches count too, each once (dropEverything counted one of the line `from`): a reply that grows into more of them starts elsewhere.
-    for (let k = from; k < n; k++) starts += lines[k]!.split(CLOSER_MARK).length - 1;
-    starts--;
+  const giveUp = () => {
+    dropEverything("");
     lostAfter = true;
   };
   /** A line with marks in it: what is before the last real one goes, the others are mentions and go alone. */
@@ -452,9 +446,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
       // An odd number of backtick runs in the paragraph: which spans are which is unknown, and so is whether the mark is in one.
       at = l.lastIndexOf(CLOSER_MARK);
     }
-    dropEverything(l.slice(0, at), i);
-    // A line is settled once: each mark before the last real one moved the start too, or a second closer on the line would go uncounted.
-    starts += l.slice(0, at).split(CLOSER_MARK).length - 1;
+    dropEverything(l.slice(0, at));
     closedHere = true;
     const rest = l.slice(at + 1).replaceAll(CLOSER_MARK, " ").trimStart();
     // A fence that opens after the mark is not a span: its run does not count.
@@ -491,7 +483,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
         if (i < fence.closer) {
           // A mark in a fence is a mention only as a string, whatever the fence is: where a fence opens and closes is a guess, and a reasoning's own closer cannot be told from one apart from how it is written.
           if (marked && bareMark(line, quotesBefore[i])) {
-            giveUp(i);
+            giveUp();
             break;
           }
           // A fence that starts inside this one, of its own kind and as long, with a word after it, is where the closer of a later fence was taken: the words between are lost.
@@ -501,14 +493,14 @@ export function speakableWalk(content: string | null | undefined): { text: strin
         }
         // A closing line with marks after it closes the fence, and the marks are outside it.
         fence = null;
-        if (marked) dropEverything("", i);
+        if (marked) dropEverything("");
         continue;
       }
       // No closer: the quote or the list item holding the fence ended, and so did the fence.
       const blank = !rawLine.trim();
       if (blank || (depth[i]! >= fence.depth && (fence.listIndent <= 0 || Math.max(leading(rawLine), indentOf[i]!) >= fence.listIndent))) {
         if (marked && bareMark(line, quotesBefore[i])) {
-          giveUp(i);
+          giveUp();
           break;
         }
         if (blank) blankInFence = true;
@@ -526,7 +518,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
       // A mark on a line that opens a fence: the pairing of what follows is not known.
       const o = FENCE_OPEN.exec(line);
       if (o && !(o[3]![0] === "`" && o[4]!.includes("`"))) {
-        giveUp(i);
+        giveUp();
         break;
       }
       closedHere = false;
@@ -643,7 +635,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
     above = "text";
   }
   flush();
-  if (lateCloser) dropEverything("", INPUT_MAX);
+  if (lateCloser) dropEverything("");
   if (fence && proseInFence) lostAfter = true;
   // Whenever words were dropped, the voice says so, also when nothing else is left to read.
   if (out.length) {
@@ -651,7 +643,7 @@ export function speakableWalk(content: string | null | undefined): { text: strin
     if (lostAfter || cut || (fence && lostInFence)) out.push(READ_ALOUD_CUT_NOTE);
   } else if (lostBefore) out.push(READ_ALOUD_START_NOTE);
   else if (lostAfter) out.push(READ_ALOUD_CUT_NOTE);
-  return { text: out.join("\n"), starts, place, closed: scan.closed };
+  return { text: out.join("\n"), closer: scan.head || scan.text.includes(CLOSER_MARK), closed: scan.closed };
 }
 
 // ── Chunks ────────────────────────────────────────────────────────────────

@@ -30,13 +30,14 @@ describe("a closer between runs of three or more backticks is real", () => {
   });
 });
 
-describe("a growing reply is the same read only while the place reading starts is where it was", () => {
+describe("a growing reply is the same read only while it holds no closing tag", () => {
   const NOTE = READ_ALOUD_START_NOTE;
-  test("the walk counts the closers that moved the start", () => {
-    expect(speakableWalk("The plan is").starts).toBe(0);
-    expect(speakableWalk("a\n</think>\nThe plan is").starts).toBe(1);
-    expect(speakableWalk("a\n</think>\nb\n</think>\nc").starts).toBe(2);
-    expect(speakableWalk("Write `</think>` to end.").starts).toBe(0);
+  test("the walk says whether the text holds a closer, quoted or not", () => {
+    expect(speakableWalk("The plan is").closer).toBe(false);
+    expect(speakableWalk("a\n</think>\nThe plan is").closer).toBe(true);
+    expect(speakableWalk("a\n</think>\nb\n</think>\nc").closer).toBe(true);
+    expect(speakableWalk("Write `</think>` to end.").closer).toBe(true);
+    expect(speakableWalk("Write </thi to end.").closer).toBe(false);
   });
   test("a closer that arrives in a one-sentence reply replaced it", () => {
     expect(readAloudWatch("The secret plan is", () => "The secret plan is bad.\n</think>\nAnswer one.")()).toBe("replaced");
@@ -51,7 +52,8 @@ describe("a growing reply is the same read only while the place reading starts i
     const before = "a </think> The secret plan is";
     expect(speakableText(before)).toContain("secret");
     expect(readAloudWatch(before, () => `${before} bad. </think> Answer one.`)()).toBe("replaced");
-    expect(readAloudWatch(before, () => `${before} good. More.`)()).toBe("grew");
+    // The stored words changed and the text holds a closer, so the read stops, also when no new one came.
+    expect(readAloudWatch(before, () => `${before} good. More.`)()).toBe("replaced");
   });
   test("a first sentence said again after the closer is still another start", () => {
     expect(readAloudWatch("Done. The plan", () => "Done. The plan is bad.\n</think>\nDone. All good.")()).toBe("replaced");
@@ -59,11 +61,14 @@ describe("a growing reply is the same read only while the place reading starts i
   test("plain growth of one sentence is growth", () => {
     expect(readAloudWatch("The plan is", () => "The plan is good. More.")()).toBe("grew");
   });
-  test("growth after a closer that was there at the press is growth", () => {
-    expect(readAloudWatch("a\n</think>\nThe plan is", () => "a\n</think>\nThe plan is good. More.")()).toBe("grew");
+  test("growth after a closer that was there at the press stops the read: where the reading starts is not known until the text is whole", () => {
+    expect(readAloudWatch("a\n</think>\nThe plan is", () => "a\n</think>\nThe plan is good. More.")()).toBe("replaced");
   });
-  test("a mention of the tag in single backticks arriving does not stop the read", () => {
-    expect(readAloudWatch("The plan is", () => "The plan is to write `</think>` in the file. More.")()).toBe("grew");
+  test("a mention of the tag in single backticks arriving stops the read too: a person presses again", () => {
+    expect(readAloudWatch("The plan is", () => "The plan is to write `</think>` in the file. More.")()).toBe("replaced");
+  });
+  test("a reply that holds no closer, before or after, is growth", () => {
+    expect(readAloudWatch("The plan is", () => "The plan is to write a file. More.")()).toBe("grew");
   });
 });
 
