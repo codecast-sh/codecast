@@ -10,15 +10,21 @@ The card is a `session_decisions` row asked through `askCore`, marked with `plan
 
 `plan_rounds` holds one row per round: the text, its sha256 hash and the path. A row is written once and never changed. Asking again with the same text as the latest round adds no round (the command says so and exits). The plan's document shows the current text. Approval and the diff point at a round, so the diff view (step 4) reads `plan_rounds` and needs nothing more.
 
-The page draws the round's own text, not the document's copy: `plans.webGet` answers `doc_content` from the latest round (for a plan from `cast plan review`, whose document is the file) and `doc_round_hash` with it. Approve names that hash, so what the person read is what is approved, whoever has edited the document's copy by hand since. Plan-mode plans keep the document's own text.
+The page draws the round's own text, not the document's copy, but only while somebody is revising the plan. One rule says when: `planUnderRevision` (`packages/shared/contracts/planReview.ts`) is true while the card waits, after changes were sent, and after the person dismissed it. Then `plans.webGet` answers `doc_content` from the latest round (for a plan from `cast plan review`, whose document is the file) and `doc_round_hash` with it, the docs page of the same document (`docs.webGet`, `taskMining.webGetDocDetail`) draws the same text, and both pages are read only: no Edit toggle, and Review mode draws the round. The phone's plan screen reads `plans.webGet` and so follows the rule too, and it has no editor. When nobody revises (approved, taken back by the agent, session ended) the plan is an ordinary plan again: the page draws the document, an edit made by hand shows, and Edit comes back. The server and both pages read the same function, so a hand edit never seems to vanish while the page says it is read only.
+
+A new round replaces the document's text with the file's (`askPlanReview` writes it through `docs.create`). An edit made by hand after approval is therefore gone from the document when the agent asks again. The earlier text is still in its round (`plan_rounds`), and the diff view reads it there.
+
+A person who can read the session but not the document still reads the round and its hash (`mayReadRounds`), so Approve is never left without a hash to name.
+
+Approve and Request changes name the hash the page shows, and nothing else. Until the page holds the round's hash, both buttons stay off ("Loading the round"), and the press has no fallback to the card's own hash. A cached plan row without `doc_round_hash` is replaced by the open page's live `webGet` feed, which always sends the field (null when there is none), so an old hash cannot linger.
 
 ## P3. Approval is checked on the server
 
 `answerPlanReview` is the only path that answers a plan review card. `planReviewRefusal` sits in `answerRefusal`, the chokepoint of every generic answer (`resolve`, `cast decide answer`, the dispatch rail, the stacks default), and refuses all of them except dismissal.
 
 - A newer round exists: Approve on the old card is refused with `superseded` and names the new card. The page shows "Round N is out" and opens it.
-- The hash the screen shows differs from the card's, or an Approve names none: refused with `stale`.
-- Request changes with no note: refused with `no_notes`.
+- The hash the screen shows differs from the card's, or a press names none: refused with `stale`. The web never sends a press without the hash on its page.
+- Request changes with no note of the presser's own that the server would take (a quote or words): refused with `no_notes`. The bar shows its own notice for it ("Write a note first") and gives the notes back. Request changes is on only while at least one such note is in the rail, and a picture or a blank note is none.
 - The session ended or was killed: refused with `gone`.
 - A second press or a second device returns `already_resolved`. The mutation is serializable, so the notes and the message are written once.
 
@@ -30,15 +36,26 @@ The page draws the round's own text, not the document's copy: `plans.webGet` ans
 
 A comment on the whole plan is one note of a round with no quote (block index -1, the fixed client id `overview:<plan>:<round>`), one per person and round. It is saved as written, reaches the server and the other devices like any note, and counts for Request changes on its own. It goes first in the message and has no line.
 
-**The press carries the window's notes.** `answerPlanReview` takes the notes the window holds with the press. The server saves them first, then composes and sends in the same mutation, so a note typed a second ago that never arrived is not lost. A note's `updated_at` is the time its writer stamped, and the newer text wins on both sides: the server ignores an older draft, and the window takes the server's text when it is newer and the note is not the one being edited here. Two devices that press are serialised, and the second gets `already_resolved`.
+**The press sends the presser's own notes.** Notes belong to their author. A press sends only the notes whose `author_id` is the presser's. Another person's unsent notes stay theirs and wait for their own press, and `no_notes` counts only the presser's. `planReviewState` (`planReviewFor`) answers the viewer's own unsent notes and every sent one, so nobody sees another person's unsent words.
 
-Request changes composes the message on the server: the comment on the whole plan, then every unsent note with its round, `file:line` and quote, oldest round first, then stamps them `sent_at`. Approve sends "Approved round N, start" and, when notes were unsent, "N notes to take along:" with the same lines, stamped once. A sent note never changes. Notes of an earlier round that were never sent ride along labelled with their round. A line is found by the words a quote shows (markdown stripped, a table row, a list item, a heading, a link), not by its source text.
+**The press carries the window's notes.** `answerPlanReview` takes the notes the window holds with the press. The server saves them first, then composes and sends in the same mutation, so a note typed a second ago that never arrived is not lost. Two devices that press are serialised, and the second gets `already_resolved`.
+
+**Two windows of one person, without trusting clocks.** Each window has a writer id. The server keeps a `rev` on every note (up by one with each accepted text) and the writer of the current text. A save says its writer, its own `updated_at` and the `rev` it was built on.
+
+- Same writer (or no writer, an older client): the newer `updated_at` wins, as before.
+- Another writer: accepted when the save was built on the current `rev`. Otherwise both texts are kept. The incoming text becomes a note of its own beside the first, with the same quote and a client id derived from the first (`<id>~<writer>`), so a repeated delivery makes no second copy. A text equal to one already held is never copied.
+- A save that reaches a note already sent: the same words change nothing. Other words become a new unsent note by the same derivation. A delete of a sent note does nothing, because a sent note never changes.
+- The window takes the server's text when its `rev` is higher and nothing of its own is on its way (`dirty`) and the note is not being typed in. A text still on its way stays, and is taken only once the server holds it as a note of its own. A client that sends none of this behaves as before.
+
+**An edit during a press is not dropped.** The press takes the notes out of the rail in the same paint (`lib/planReviewPress.ts`) and sends them in its own arguments. A press the server refuses, one another device won (`already_resolved`) and one that can never land put them back as they were written. A press waiting in the outbox keeps them out, because it carries them and the server keeps its copies, and they leave for good when it lands. An edit that reaches a note after it was sent becomes a new unsent note by the rule above.
+
+Request changes composes the message on the server: the comment on the whole plan, then every unsent note with its round, `file:line` and quote, oldest round first, then stamps them `sent_at`. Approve sends "Approved round N, start" and, when notes were unsent, "N notes to take along:" with the same lines, stamped once. A sent note never changes. Notes of an earlier round that were never sent ride along labelled with their round. A line is found by comparing the quote with whole blocks of the text (a paragraph with its hard wraps joined, a list item, a heading, a quote, a table row, a fenced block, with their markers and inline marks off). An equal block beats one that merely contains the quote, and a quote that fits more than one block equally gets no line, so a note never points at the wrong paragraph.
 
 A waiting plan's notes stay on its card: a plain message in the composer does not take them, on the web as on the phone (`isPlanNote`).
 
 ## P5. Who sees what
 
-A round, its text and its notes are readable by whoever can read the session now (`canAccessConversation`, judged live, so a visibility change takes effect at once). `userMayRead` alone does not give the text. Writing notes and answering belong to whoever may answer that session's decisions today (`personMayResolve`) and the session's owner.
+A round, its text and its notes are readable by whoever can read the session now (`canAccessConversation`, judged live, so a visibility change takes effect at once). `userMayRead` alone does not give the text. Notes that are not yet sent are the author's alone. Writing notes and answering belong to whoever may answer that session's decisions today (`personMayResolve`) and the session's owner.
 
 ## P6. The command
 
