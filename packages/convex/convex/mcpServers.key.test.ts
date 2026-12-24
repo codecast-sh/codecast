@@ -3,7 +3,7 @@
 // line or error message anywhere.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import schema from "./schema";
-import { decryptSecret } from "./secrets";
+import { decryptSecret } from "./lib/secretCrypto";
 import { ADMIN_TOKEN, KEY, MEMBER_TOKEN, OTHER_KEY, URL_, api, installFakeInternet, seed, useMcpTestEnv } from "./mcpServers.testkit";
 
 setDefaultTimeout(60_000);

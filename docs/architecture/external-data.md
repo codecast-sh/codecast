@@ -81,8 +81,9 @@ every `app_installations` provider from one registry, not literal branches.
 Tokens never leave the backend. `CONNECTION_SECRETS_KEY` is a Convex
 deployment env var holding at least 32 random bytes (for example
 `openssl rand -base64 32`); without it `connectWithToken` refuses with "Token
-connections not configured", and rotating it orphans every stored token
-connection, so people reconnect.
+connections not configured". Replace it by the steps in
+[vault.md](vault.md#replacing-the-key): changed on its own, it makes every
+stored token connection unreadable and people reconnect.
 
 A connection is a write, so it names its workspace. A team connection takes
 an explicit `team` (an id, or a name among the caller's own teams,

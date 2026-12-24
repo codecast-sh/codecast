@@ -48,9 +48,14 @@ export type { FetchLike };
 /** Domain separation from the OAuth connectors' ciphertexts. */
 export const TOKEN_CONNECTION_HKDF_INFO = "codecast-token-connection-v1";
 
-/** The deployment env var the token key derives from. Rotating it orphans
- *  every stored token connection; people reconnect. */
+/** The deployment env var that Vault values, mod secrets, token connections and
+ *  webhook secrets are encrypted under. Replaced by the steps in
+ *  docs/architecture/vault.md "Replacing the key"; changed on its own, it
+ *  makes everything stored unreadable. */
 export const CONNECTION_SECRETS_KEY_ENV = "CONNECTION_SECRETS_KEY";
+
+/** A second key that reads fall back to while the first is being replaced. Nothing is ever written under it. */
+export const CONNECTION_SECRETS_KEY_PREVIOUS_ENV = "CONNECTION_SECRETS_KEY_PREVIOUS";
 
 export const TOKEN_CONNECTIONS_NOT_CONFIGURED = `Token connections not configured (${CONNECTION_SECRETS_KEY_ENV})`;
 
@@ -65,12 +70,26 @@ export function connectionKey(feature: string): string {
   return key;
 }
 
+/** The second key, when one is set and differs from `key`. */
+export function previousConnectionKey(key: string): string | null {
+  const previous = process.env[CONNECTION_SECRETS_KEY_PREVIOUS_ENV] || null;
+  return previous === key ? null : previous;
+}
+
+/** Decrypt what was stored under the deployment's connection key: under `key`, else under the previous one. Every read of such a ciphertext goes through here. */
+export async function decryptUnderConnectionKeys(enc: string, key: string, info: string): Promise<string | null> {
+  const plain = await decryptRefreshToken(enc, key, info);
+  if (plain !== null) return plain;
+  const previous = previousConnectionKey(key);
+  return previous ? await decryptRefreshToken(enc, previous, info) : null;
+}
+
 export function encryptConnectionSecret(plaintext: string, key: string): Promise<string> {
   return encryptRefreshToken(plaintext, key, TOKEN_CONNECTION_HKDF_INFO);
 }
 
 export function decryptConnectionSecret(enc: string, key: string): Promise<string | null> {
-  return decryptRefreshToken(enc, key, TOKEN_CONNECTION_HKDF_INFO);
+  return decryptUnderConnectionKeys(enc, key, TOKEN_CONNECTION_HKDF_INFO);
 }
 
 /**

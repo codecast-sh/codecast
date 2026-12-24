@@ -30,7 +30,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { heldKeysFor, workspaceKey, parseWorkspaceKey } from "./lib/accessKeys";
 import { isTeamAdmin } from "./privacy";
 import { MANAGED_BY_MCP_SERVER } from "./lib/managedSecret";
-import { encryptSecret, decryptSecret } from "./secrets";
+import { encryptSecret, decryptSecret } from "./lib/secretCrypto";
 import { nextShortId } from "./counters";
 import { displayName } from "./lib/displayNames";
 import { outboundUrlRefusal, normalizeOutboundBaseUrl } from "./lib/outboundUrlGuard";

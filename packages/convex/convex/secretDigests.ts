@@ -10,20 +10,21 @@ import type { Id } from "./_generated/dataModel";
 import { validatePayload, type SecretKind, type SecretPayload } from "@codecast/shared/contracts/secrets";
 import { isRestricted } from "@codecast/shared/contracts/secretAccess";
 import { requireTeamMembership, workspaceKey } from "./lib/access";
-import { decryptSecret, loadCiphertexts, secretDigestOf } from "./secrets";
+import { decryptSecret, previousDigestOf, secretDigestOf } from "./lib/secretCrypto";
+import { loadCiphertexts } from "./secrets";
 import { vaultRows } from "./lib/managedSecret";
 
 const kindValidator = v.union(v.literal("key"), v.literal("login"), v.literal("signin"), v.literal("file"));
 
-/** The ready secret in this workspace holding the value with `digest`, other than `except`: its name and short id. */
+/** The ready secret in this workspace holding the value with `digest` (or `previous_digest`, its digest under the key being replaced), other than `except`: its name and short id. */
 export const holderOf = internalQuery({
-  args: { user_id: v.id("users"), digest: v.string(), team_id: v.optional(v.id("teams")), except: v.optional(v.string()) },
+  args: { user_id: v.id("users"), digest: v.string(), previous_digest: v.optional(v.string()), team_id: v.optional(v.id("teams")), except: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ name: string; short_id: string } | null> => {
     if (args.team_id) await requireTeamMembership(ctx, args.user_id, args.team_id);
     const workspace = workspaceKey(args.team_id ? { type: "team", teamId: args.team_id } : { type: "personal", userId: args.user_id });
     const rows = await ctx.db.query("secrets").withIndex("by_workspace", (q) => q.eq("workspace", workspace)).collect();
     // Never names a guarded or restricted secret: confirming its value would answer for someone who cannot open it.
-    const hit = vaultRows(rows).find((r) => r.status === "ready" && !r.ask_first && !r.touch_id && !isRestricted(r.access as any) && r.value_digest === args.digest && String(r._id) !== args.except);
+    const hit = vaultRows(rows).find((r) => r.status === "ready" && !r.ask_first && !r.touch_id && !isRestricted(r.access as any) && !!r.value_digest && (r.value_digest === args.digest || r.value_digest === args.previous_digest) && String(r._id) !== args.except);
     return hit ? { name: hit.name, short_id: hit.short_id } : null;
   },
 });
@@ -42,7 +43,8 @@ export const sameValue = action({
     if ("error" in checked) return null;
     const digest = await secretDigestOf(args.kind as SecretKind, checked.payload);
     if (!digest) return null;
-    return await ctx.runQuery(internal.secretDigests.holderOf, { user_id: userId, digest, team_id: args.personal ? undefined : args.team_id, except: args.except });
+    const previous_digest = await previousDigestOf(args.kind as SecretKind, checked.payload);
+    return await ctx.runQuery(internal.secretDigests.holderOf, { user_id: userId, digest, previous_digest, team_id: args.personal ? undefined : args.team_id, except: args.except });
   },
 });
 
