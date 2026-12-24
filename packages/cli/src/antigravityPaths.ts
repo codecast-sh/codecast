@@ -99,3 +99,27 @@ export function antigravityCwdFromWorkspaceUris(raw: unknown): string | undefine
   }
   return undefined;
 }
+
+/** Extract `(event, command)` pairs from a parsed Antigravity `~/.gemini/config/hooks.json`
+ *  document (named top-level hook map -> flat or `{ matcher, hooks }` event arrays). */
+export function parseAntigravityHooksDoc(doc: unknown): Array<{ event: string; command: string }> {
+  const out: Array<{ event: string; command: string }> = [];
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return out;
+  for (const [, spec] of Object.entries(doc as Record<string, unknown>)) {
+    if (!spec || typeof spec !== "object" || Array.isArray(spec) || (spec as Record<string, unknown>).enabled === false) continue;
+    for (const [event, entries] of Object.entries(spec as Record<string, unknown>)) {
+      if (event === "enabled" || !Array.isArray(entries)) continue;
+      for (const entry of entries) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        const rawHooks = (entry as Record<string, unknown>).hooks;
+        const handlers = Array.isArray(rawHooks) ? rawHooks : [entry];
+        for (const hook of handlers) {
+          if (hook && typeof hook === "object" && typeof (hook as Record<string, unknown>).command === "string") {
+            out.push({ event, command: (hook as Record<string, unknown>).command as string });
+          }
+        }
+      }
+    }
+  }
+  return out;
+}

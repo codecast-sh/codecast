@@ -54,7 +54,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { timeSyncFs } from "../slowSync.js";
-import { parseAntigravityHooksDoc } from "../antigravityHooks.js";
+import { parseAntigravityHooksDoc } from "../antigravityPaths.js";
 import { scanWorkerHost } from "../workers/bridge.js";
 import { visitScan, scanCanFallback } from "../workers/scanClient.js";
 import { AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, observedScopeRank, SNIPPET_CATALOG} from "@codecast/shared/contracts";
