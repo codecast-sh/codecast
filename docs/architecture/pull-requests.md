@@ -38,6 +38,7 @@ Two rules keep the inbound side honest:
   review may echo back before its id is recorded; the same words on the same
   line of the same pull request from an unmirrored codecast row is that note, and
   the row is adopted rather than inserted twice.
+- A task has a shepherd of its own that follows the same rule for its comments and changes (`task-shepherd.md`).
 - Who may wake the shepherd is one rule, `lib/prWakeAuthor.ts`, used by
   conversation comments (`issue_comment`, wake reason `issue_comment_created`),
   line comments and reviews. A person, not a bot, whose `author_association` is
