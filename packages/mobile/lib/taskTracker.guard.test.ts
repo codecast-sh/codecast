@@ -17,9 +17,11 @@ describe('the Tasks screen', () => {
     expect(screen).toMatch(/const filteredTasks = useMemo\(\(\) => tasksForTracker\(beforeTracker, trackerPick\.filter, trackerPick\.scope\)/);
   });
 
-  test("counts a tracker over the rows the other filters leave, and lets a row's mark follow the rows shown", () => {
-    expect(screen).toMatch(/useTrackerMenu\(\{\s*rows: tasksList, counted: beforeTracker, shown: shownTasks,/);
-    expect(screen).toContain('rowsOnScreen(filteredTasks, groupBy === "status" && !showDone ? TERMINAL_STATUSES : [])');
+  test("counts a tracker over the rows on screen the other filters leave, and lets a row's mark follow the rows shown", () => {
+    expect(screen).toMatch(/useTrackerMenu\(\{\s*rows: tasksList, counted: countedTasks, shown: shownTasks,/);
+    expect(screen).toContain('const heldBack = groupBy === "status" && !showDone ? TERMINAL_STATUSES : NONE_HELD_BACK;');
+    expect(screen).toContain('rowsOnScreen(beforeTracker, heldBack)');
+    expect(screen).toContain('rowsOnScreen(filteredTasks, heldBack)');
   });
 
   test('hands the rows the mark decision, and repaints them when it changes', () => {

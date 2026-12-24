@@ -60,6 +60,7 @@ type SortBy = "priority" | "updated" | "created";
 
 const ACTIVE_STATUSES: TaskStatus[] = ["open", "in_progress", "in_review"];
 const TERMINAL_STATUSES: TaskStatus[] = ["done", "dropped"];
+const NONE_HELD_BACK: TaskStatus[] = [];
 
 const GROUP_BY_OPTIONS: { key: GroupBy; label: string; icon: React.ComponentProps<typeof FontAwesome>["name"] }[] = [
   { key: "status", label: "Status", icon: "circle-o" },
@@ -330,10 +331,12 @@ export default function TasksScreen() {
     return list;
   }, [tasksList, searchQuery, applySourceFilter, statusFilter, priorityFilter, assigneeFilter]);
   const filteredTasks = useMemo(() => tasksForTracker(beforeTracker, trackerPick.filter, trackerPick.scope), [beforeTracker, trackerPick]);
-  // Completed rows wait behind their own toggle in the status list: hidden ones do not make it a mixed list.
-  const shownTasks = useMemo(() => rowsOnScreen(filteredTasks, groupBy === "status" && !showDone ? TERMINAL_STATUSES : []), [filteredTasks, groupBy, showDone]);
+  // Completed rows wait behind their own toggle in the status list: hidden ones neither count nor make it a mixed list.
+  const heldBack = groupBy === "status" && !showDone ? TERMINAL_STATUSES : NONE_HELD_BACK;
+  const countedTasks = useMemo(() => rowsOnScreen(beforeTracker, heldBack), [beforeTracker, heldBack]);
+  const shownTasks = useMemo(() => rowsOnScreen(filteredTasks, heldBack), [filteredTasks, heldBack]);
   const tracker = useTrackerMenu({
-    rows: tasksList, counted: beforeTracker, shown: shownTasks, pick: trackerPick, setPick: setTrackerPick, grouped: groupBy === "tracker",
+    rows: tasksList, counted: countedTasks, shown: shownTasks, pick: trackerPick, setPick: setTrackerPick, grouped: groupBy === "tracker",
   });
 
   // Sort, then nest: buildTaskTree reorders so each subtask follows its parent

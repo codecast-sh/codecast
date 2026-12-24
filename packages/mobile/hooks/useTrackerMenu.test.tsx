@@ -30,10 +30,12 @@ const ghSources = [{ external_id: 'acme/api', provider: 'github', kind: 'github_
 
 type Menu = ReturnType<typeof useTrackerMenu>;
 function mount(initial = { filter: '', scope: '' }, grouped = false) {
-  const state = { pick: initial, menu: null as unknown as Menu };
+  const state = { pick: initial, menu: null as unknown as Menu, redraw: () => {} };
   function Probe() {
     const [pick, setPick] = React.useState(initial);
+    const [, bump] = React.useState(0);
     state.pick = pick;
+    state.redraw = () => TestRenderer.act(() => bump((n) => n + 1));
     state.menu = useTrackerMenu({ rows, counted: rows, shown: rows, pick, setPick, grouped });
     return null;
   }
@@ -74,6 +76,16 @@ describe('the Tracker row of the sheet', () => {
     expect(s.menu.chip).toBe('GitHub, Linear');
     tap('GitHub (2)');
     expect(s.pick.filter).toBe('linear');
+  });
+
+  test('the sheet that comes back shows what synced while it was open', () => {
+    rows = [own, gh('acme/api')];
+    const s = mount();
+    TestRenderer.act(() => s.menu.openTrackers());
+    rows = ALL;
+    s.redraw();
+    tap('GitHub (1)');
+    expect(top()!.items.map((i) => i.label)).toEqual(['Any', 'codecast (1)', 'GitHub (2)', 'Linear (1)']);
   });
 
   test('Any clears the pick and its place', () => {
