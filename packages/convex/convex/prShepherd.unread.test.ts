@@ -177,6 +177,43 @@ describe("the machine is asleep and the message sits unread", () => {
   });
 });
 
+describe("what the rebuilt message counts", () => {
+  test("news only: a message taken back and rebuilt is not a second noise wake", async () => {
+    setSystemTime(T0);
+    const w = world([{ number: 1, checks_state: "success", shepherd_wakes: "everything" }, { number: 2, checks_state: "success", shepherd_wakes: "everything" }]);
+    await wakeShepherd(w.ctx, "pr_1" as any, "checks_green");
+    await wakeShepherd(w.ctx, "pr_2" as any, "bot_activity", "a bot");
+    await settleWakes(w.ctx, w.scheduled);
+    expect(w.armed()).toHaveLength(1);
+    const stamps = () => [1, 2].flatMap((n) => w.pr(n).shepherd_noise_wakes ?? []);
+    expect(stamps()).toHaveLength(1);
+    setSystemTime(T0 + 10 * MIN);
+    await wakeShepherd(w.ctx, "pr_1" as any, "bot_activity", "another bot");
+    await settleWakes(w.ctx, w.scheduled, 6);
+    expect(w.armed()).toHaveLength(1);
+    expect(stamps()).toHaveLength(1);
+    for (const n of [1, 2]) expect(w.pr(n).shepherd_wake_count).toBe(1);
+  });
+
+  test("two unread messages left on two triggers become one, and the old one never goes out", async () => {
+    setSystemTime(T0);
+    const w = world([{ number: 1 }, { number: 2 }, { number: 3 }]);
+    Object.assign(w.pr(1), { shepherd_wake_task_id: "task_1", shepherd_last_wake_at: T0, shepherd_last_wake_reason: "check_failed" });
+    Object.assign(w.pr(2), { shepherd_wake_task_id: "task_2", shepherd_last_wake_at: T0, shepherd_last_wake_reason: "check_failed" });
+    Object.assign(w.pr(3), { shepherd_wake_task_id: "task_2", shepherd_last_wake_at: T0, shepherd_last_wake_reason: "check_failed" });
+    Object.assign(w.trig(1), { run_at: T0, prompt: "message about 1" });
+    Object.assign(w.trig(2), { run_at: T0, prompt: "message about 2 and 3" });
+    setSystemTime(T0 + 10 * MIN);
+    w.comment(3, "c3");
+    await wakeShepherd(w.ctx, "pr_3" as any, "review_comment_created", "samvit on a.ts:1");
+    await settleWakes(w.ctx, w.scheduled, 6);
+    expect(w.armed()).toHaveLength(1);
+    const left = w.db._tables.agent_tasks.filter((t: any) => String(t._id).startsWith("task_") && t.run_at == null);
+    expect(left).toHaveLength(2);
+    expect(w.db._tables.agent_tasks.find((t: any) => t._id === w.armed()[0]).prompt).toStartWith("This message covers 3 pull requests");
+  });
+});
+
 describe("the pull request that carries the message ends, pauses or moves before anyone read it", () => {
   const mergeLead = (w: ReturnType<typeof world>) => {
     Object.assign(w.pr(2), { state: "merged" });
