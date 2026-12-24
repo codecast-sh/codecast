@@ -380,7 +380,7 @@ import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from "../lib/setting
 import { activeWorkspaceKey } from "../lib/workspaceScope";
 import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contracts";
 import type { PendingComment } from "../lib/quoteFormat";
-import { isMirroredQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
+import { isMirroredQuote, isRecordedQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
 import { hydratePlanBatch, paintPlanAnswer, stampEdit, type PlanNoteRow, type PlanNoteWire, type PlanReviewActions, type PlanReviewMark } from "../lib/planReviewNotes";
 import type { Comment as CommentRow } from "../lib/commentThread";
 import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
@@ -10849,7 +10849,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
     const list = this.reviewComments[conversationId];
     if (!list) return;
     const keep = new Set(sent ?? []);
-    const dropped = list.filter((c) => !keep.has(c.id) && isMirroredQuote(get(), conversationId, c)).map((c) => c.id);
+    const dropped = list.filter((c) => !keep.has(c.id) && isRecordedQuote(conversationId, c)).map((c) => c.id);
     if (dropped.length) afterCommit(() => mirrorQuoteBatch(get(), conversationId, [], dropped));
     delete this.reviewComments[conversationId];
   }),

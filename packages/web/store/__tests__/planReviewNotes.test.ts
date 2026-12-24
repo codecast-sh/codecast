@@ -44,14 +44,16 @@ describe("notes on a plan under review", () => {
     expect(saves[1].args[1][0]).toMatchObject({ client_id: "a", body: "split this step", round: 2 });
   });
 
-  it("removing and discarding notes drops their records", () => {
+  it("removing a note drops its record, and a bulk clear of the batch drops none", () => {
     underReview();
     const s = useInboxStore.getState();
     s.addReviewComment(KEY, note("a"));
     s.addReviewComment(KEY, note("b", { blockIndex: 3 }));
     s.removeReviewComment(KEY, "a");
     s.clearReviewComments(KEY);
-    expect(writes().filter((d) => d.action === "removePlanNotes").map((d) => d.args[0])).toEqual([["a"], ["b"]]);
+    // The generic send of a document's notes ends with a clear (DocReviewBar): the server keeps a waiting plan's unsent notes, so the next press still carries them.
+    expect(useInboxStore.getState().reviewComments[KEY]).toBeUndefined();
+    expect(writes().filter((d) => d.action === "removePlanNotes").map((d) => d.args[0])).toEqual([["a"]]);
   });
 
   it("a note on another document, or a plan nobody asked to review, stays local", () => {

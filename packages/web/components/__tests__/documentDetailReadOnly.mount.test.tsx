@@ -68,15 +68,16 @@ mock.module("../../hooks/useTitlebarHead", () => ({
   useTitlebarHead: () => ({ current: null }),
 }));
 const { mockInboxStore } = await import("./mockInboxStore");
-mockInboxStore(() => ({ reviewComments: {} }));
+let notes: Record<string, unknown[]> = {};
+mockInboxStore(() => ({ reviewComments: notes }));
 
 const { createRoot } = await import("react-dom/client");
 const { DocumentDetailLayout } = await import("../DocumentDetailLayout");
 const client = offlineConvexClient("https://example.convex.cloud");
 
-const tree = (editable: boolean) => (
+const tree = (editable: boolean, reviewBar?: React.ReactNode) => (
   <ConvexProvider client={client}>
-    <DocumentDetailLayout docId="doc1" title="My Doc" markdownContent="## The idea" contentReady editable={editable} onTitleChange={() => {}} backHref="/docs" />
+    <DocumentDetailLayout docId="doc1" title="My Doc" markdownContent="## The idea" contentReady editable={editable} reviewBar={reviewBar} onTitleChange={() => {}} backHref="/docs" />
   </ConvexProvider>
 );
 
@@ -105,5 +106,21 @@ describe("a read only document", () => {
     await act(() => root.render(tree(true)));
     expect(host.textContent).toContain("Edit");
     await act(() => root.unmount());
+  });
+});
+
+describe("a document with its own review bar", () => {
+  test("shows that bar over notes waiting under its key, never the generic one that would send them as a message", async () => {
+    notes = { "doc:doc1": [{ id: "n1", messageId: "doc:doc1", blockIndex: 1, quote: "q", body: "b", createdAt: 1 }] };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    await act(() => root.render(tree(false)));
+    expect(host.innerHTML).toContain('data-stub="review-bar"');
+    await act(() => root.render(tree(false, <div data-stub="plan-bar" />)));
+    expect(host.innerHTML).toContain('data-stub="plan-bar"');
+    expect(host.innerHTML).not.toContain('data-stub="review-bar"');
+    await act(() => root.unmount());
+    notes = {};
   });
 });

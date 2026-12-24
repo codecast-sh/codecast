@@ -4,6 +4,7 @@ import { useInboxStore, type SessionDecisionItem } from "../store/inboxStore";
 import { useConvexSync } from "./useConvexSync";
 import { useQueryNoThrow } from "./useQueryNoThrow";
 import { localOnlyNotes, planNoteWire, type PlanNoteRow } from "../lib/planReviewNotes";
+import { usePlanDetail } from "./useSyncPlans";
 import { planReviewOf, planReviewSig, type PlanReviewView } from "../lib/planReview";
 
 const api = _api as any;
@@ -38,4 +39,16 @@ export function usePlanReview(planId: string | undefined): PlanReviewView | null
   const sig = useInboxStore((s) => (planId ? planReviewSig(s.sessionDecisions as any, planId) : ""));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   return useMemo(() => (planId && sig ? planReviewOf(Object.values(useInboxStore.getState().sessionDecisions) as any, planId) : null), [sig, planId]);
+}
+
+/**
+ * A plan's document on the docs page, the way the plan's own page reads it: the review (feeder and card), and while one
+ * exists the plan's page row, whose round text and hash are the pair a press names (webGet doc_round_hash with doc_content).
+ * The page then draws the same bar as the plan page, so the notes written there are answered there and never go out as a message.
+ */
+export function usePlanDocReview(planId: string | undefined, docId: string | undefined): { review: PlanReviewView | null; shownHash: string | undefined; roundText: string | undefined } {
+  useSyncPlanReview(planId, docId);
+  const review = usePlanReview(planId);
+  const plan = usePlanDetail(review ? planId : undefined);
+  return { review, shownHash: plan?.doc_round_hash ?? undefined, roundText: plan?.doc_content ?? undefined };
 }
