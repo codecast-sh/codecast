@@ -194,6 +194,7 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
   }, TIMEOUT);
 
   test("a message under the session id the resume changed to, arriving while the host starts, leads to one host and no pane", async () => {
+    const others = new Set(fs.readdirSync(projectDir));
     const forked = cliFork();
     const gate = Promise.withResolvers<void>();
     const hold = syncHold("effort");
@@ -203,7 +204,7 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     // The resume has copied the transcript under a UUID and is about to start the host: owns() is still false.
     await hold.reached;
     expect(b.calls.start).toHaveLength(0);
-    const copy = fs.readdirSync(projectDir).find((f) => /^[0-9a-f-]{36}\.jsonl$/.test(f) && fs.readFileSync(path.join(projectDir, f), "utf-8").includes("hello"))!.replace(".jsonl", "");
+    const copy = fs.readdirSync(projectDir).find((f) => /^[0-9a-f-]{36}\.jsonl$/.test(f) && !others.has(f))!.replace(".jsonl", "");
     sessions.add(copy);
     const seed = deliver(copy, "conv-newid", "the seed under the new id");
     hold.release();
@@ -416,6 +417,9 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     await forkCommand("conv-moved", id);
     expect(await resume(id, "conv-moved", "")).toBe(true);
     expect(b.calls.start).toHaveLength(1);
+    // The server's copy completes, and its resume_session names the parent once more.
+    await forkCommand("conv-moved", id, { parent_session_id: undefined, fork_of_session_id: PARENT });
+    expect(await resume(id, "conv-moved", "")).toBe(true);
     // The person switches the conversation to the terminal: the host is gone and forgotten.
     await b.stopHost("conv-moved");
     expect(await resume(id, "conv-moved", "")).toBe(true);

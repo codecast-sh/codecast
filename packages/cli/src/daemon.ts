@@ -26726,7 +26726,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   if (await reuseLiveSession(live, agentType)) return true;
   if (refuseSecondCopy(live)) return false;
   // A fork of an SDK session opens in a host. This resume is its one start: the live pane was looked for, the transcript is rebuilt, the folder settled.
-  const forked = agentType === "claude" && conversationId && claudeSdkBackend
+  const forked = agentType === "claude" && conversationId && claudeSdkBackend && !opts?.duringBackendSwitch
     ? await (await import("./claudeSdk/forkHost.js")).startForkInSdk({ ...sdkResumeDeps(), duringTransfer: opts?.duringTransfer }, { conversationId, sessionId, cwd, content, messageId: opts?.delivery?.messageId, transcriptPath: settledJsonl, permissionMode: opts?.permissionMode }) : "tmux";
   if (forked !== "tmux") return forked !== "stopped";
   [resumeAccountPrefix, resumeCmd] = opencodeProfile ? await opencodeProfile.prepare(resumeCmd) : [resumeAccountPrefix, resumeCmd]; // a session already running probes and writes nothing

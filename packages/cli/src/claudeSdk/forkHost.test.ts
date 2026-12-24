@@ -238,6 +238,28 @@ describe("startForkInSdk", () => {
     }
   });
 
+  test("a fork that settled stays settled: a later command for it brings no record back", async () => {
+    for (const parent of [PARENT, "a-terminal-parent"]) {
+      const s = stub({ sdkParents: [PARENT], localSessions: ["a-terminal-parent"] });
+      const f = fork(s, {}, parent);
+      expect(await startForkInSdk(s.deps, f)).toBe(parent === PARENT ? "started" : "tmux");
+      noteForkCommand({ command: "resume_session", args: JSON.stringify({ conversation_id: f.conversationId, fork: true, fork_of_session_id: PARENT }) });
+      expect(forkIntentOf(f.conversationId)).toBeUndefined();
+      s.cleanup();
+    }
+  });
+
+  test("a restart that waits for a start it replaced runs the fork itself", async () => {
+    const s = stub({ sdkParents: [PARENT] });
+    const f = fork(s);
+    const replaced = startForkInSdk({ ...s.deps, duringTransfer: async <T,>(_run: () => Promise<T>) => "superseded" as const }, f);
+    const restart = startForkInSdk(s.deps, { ...f, content: "after the restart", messageId: "m-r" });
+    expect(await Promise.all([replaced, restart])).toEqual(["stopped", "started"]);
+    expect(s.started).toHaveLength(1);
+    expect(s.delivered).toEqual([[f.conversationId, "m-r", "after the restart"]]);
+    s.cleanup();
+  });
+
   test("a resume that may no longer go on starts no host, and a host it started is stopped and forgotten", async () => {
     const early = stub({ sdkParents: [PARENT], duringTransfer: async <T,>(_run: () => Promise<T>) => "closed" as const });
     expect(await startForkInSdk(early.deps, fork(early))).toBe("stopped");

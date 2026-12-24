@@ -124,13 +124,16 @@ export function forkResumeOption(command: { fork?: unknown; switch_agent?: unkno
 const INTENT_MS = 10 * 60_000;
 const intents = new Map<string, { parentSessionId?: string; at: number }>();
 const flights = new Map<string, Promise<ForkStart>>();
+// Forks that settled in this process. A fork settles once: the resume_session the server sends when
+// its copy completes names the parent again, and must not bring the record back.
+const settled = new Set<string>();
 
 /** Record the fork a command asks for, as it arrives (the batch of commands calls it before any command runs). */
 export function noteForkCommand(command: { command?: string; args?: string }, now = Date.now()): void {
   if ((command.command !== "fork_session" && command.command !== "resume_session") || !command.args) return;
   let args: Record<string, unknown>;
   try { args = JSON.parse(command.args); } catch { return; }
-  if (typeof args?.conversation_id !== "string" || !args.conversation_id) return;
+  if (typeof args?.conversation_id !== "string" || !args.conversation_id || settled.has(args.conversation_id)) return;
   const fork = forkResumeOption(args, fromConvexAgentType(args.agent_type as string | undefined)).sdkFork;
   if (fork) intents.set(args.conversation_id, { ...fork, at: now });
 }
@@ -189,19 +192,23 @@ export interface ForkStartInput {
 /**
  * Start a fork's host when its parent ran on the SDK. Every resume of the fork calls it from the
  * point where it would launch tmux; the first one starts, the others wait for its outcome (then
- * send their own text, or go on to tmux when the fork is a terminal one). The fork's intent is
- * cleared once it has settled, so a person who later moves it to the terminal is never pulled back.
+ * send their own text, or go on to tmux when the fork is a terminal one). A start that was stopped
+ * settles nothing: a resume that waited for it (a restart) asks for itself. The fork's intent is
+ * cleared for good once it has settled, so a person who later moves it to the terminal is never
+ * pulled back.
  */
 export async function startForkInSdk(d: SdkForkDeps, o: ForkStartInput): Promise<ForkStart> {
   const send = () => sendToSdkHost(d.backend, o.conversationId, o.sessionId, o.content, o.messageId);
   const running = flights.get(o.conversationId);
   if (running) {
     const outcome = await running;
-    if (outcome === "started" || outcome === "owned") await send();
+    if (outcome === "stopped") return startForkInSdk(d, o);
+    if (outcome !== "tmux") await send();
     return outcome;
   }
   // A host already runs the fork: it resumes there, never beside it.
   if (d.backend.owns(o.conversationId)) {
+    settle(o.conversationId);
     await send();
     return "owned";
   }
@@ -210,11 +217,17 @@ export async function startForkInSdk(d: SdkForkDeps, o: ForkStartInput): Promise
   const flight = runFork(d, o, intent.parentSessionId, send);
   flights.set(o.conversationId, flight);
   try {
-    return await flight;
+    const outcome = await flight;
+    if (outcome !== "stopped") settle(o.conversationId);
+    return outcome;
   } finally {
     flights.delete(o.conversationId);
-    intents.delete(o.conversationId);
   }
+}
+
+function settle(conversationId: string): void {
+  intents.delete(conversationId);
+  settled.add(conversationId);
 }
 
 async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: string | undefined, send: () => Promise<void>): Promise<ForkStart> {
