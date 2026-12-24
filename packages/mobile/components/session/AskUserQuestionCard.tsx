@@ -152,7 +152,7 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
                   </RNView>
                 );
                 const wrapped = isInteractive ? (
-                  <Pressable key={j} onPress={() => handlePick(i, j)} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
+                  <Pressable key={j} accessibilityRole="button" onPress={() => handlePick(i, j)} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}>
                     {opt.description || previewBox ? (
                       <RNView style={styles.optionItem}>
                         {pill}
@@ -184,7 +184,8 @@ function AskUserQuestionCard({ tool, result, conversationId, parsedInput, deadli
       })}
       {needsSubmit && isInteractive && (
         <Pressable
-          onPress={() => send(selections, buildPollPayload(questions, selections, tool.id))}
+          accessibilityRole="button"
+          onPress={() => send(selections, buildPollPayload(questions, selections))}
           disabled={!allAnswered}
           style={[styles.auqSubmit, !allAnswered && styles.auqSubmitDisabled]}
         >

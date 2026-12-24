@@ -2092,7 +2092,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
     <MessageTapContext.Provider value={rowTap}>
     <MessageIdentity.Provider value={identity}>
     {/* A row with a question or a plan is not one element to a screen reader: its answers are buttons of their own. */}
-    <Pressable accessible={!holdsAnswers(message.tool_calls)} onLongPress={() => handleLongPress()} onPress={rowTap}>
+    <Pressable accessible={!holdsAnswers(message.tool_calls)} onLongPress={() => handleLongPress()} onPress={globalCollapsed && !localExpanded ? handleTapToExpand : Keyboard.dismiss}>
       {isUser && sender ? <RNText style={styles.userBubbleSender} numberOfLines={1}>{sender}</RNText> : null}
       <RNView
         style={[styles.messageBubble, isUser ? styles.userBubble : styles.assistantBubble, showHeader && !isUser && styles.assistantBubbleFirst, isToolCallOnly && styles.toolCallOnlyBubble]}>
