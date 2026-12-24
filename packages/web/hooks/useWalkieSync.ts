@@ -34,6 +34,7 @@ import {
   type LiveBurstRow,
 } from "../lib/calls/walkie";
 import { dmRoomEmptied, otherJoinedLive, senderHearingFrom, useWalkieStatus } from "./useWalkie";
+import { voiceWatchRooms } from "../lib/calls/voiceWatch";
 import { machineDoorNow, subscribeMachineDoor, walkieDoorOpen } from "../lib/calls/walkieDoor";
 import { voiceHostElsewhere } from "../lib/desktop";
 import { useDeviceMuted } from "../lib/deviceMute";
@@ -62,12 +63,7 @@ export function useWalkieSync(): void {
   // ids — the rail re-pushes on every message in every channel, and none of
   // that moves this list.
   const s = useTrackedStore([
-    (st: any) =>
-      (st.chatRail ?? [])
-        .map((r: any) => (st.chatChannels?.[r.channel_id]?.kind === "dm" ? r.channel_id : ""))
-        .filter(Boolean)
-        .sort()
-        .join("|"),
+    (st: any) => voiceWatchRooms(st.chatRail, st.chatChannels).join("|"),
     (st: any) => st.currentUser?.walkie_pref ?? "",
     (st: any) => st.currentUser?.walkie_snoozed_until ?? 0,
     (st: any) => st.currentUser?.status ?? "",
@@ -78,13 +74,7 @@ export function useWalkieSync(): void {
     (st: any) => `${st.call?.roomKey ?? ""}:${st.call?.phase ?? ""}`,
   ]);
 
-  const channelIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const row of s.chatRail ?? []) {
-      if (s.chatChannels?.[row.channel_id]?.kind === "dm") ids.add(String(row.channel_id));
-    }
-    return [...ids].sort();
-  }, [s.chatRail, s.chatChannels]);
+  const channelIds = useMemo(() => voiceWatchRooms(s.chatRail, s.chatChannels), [s.chatRail, s.chatChannels]);
 
   const callsOn = !!s.callConfig?.enabled;
   const callSig = `${s.call?.roomKey ?? ""}:${s.call?.phase ?? ""}`;

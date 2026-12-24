@@ -25,6 +25,16 @@ export function sessionDmKeyFor(teamId: string, ids: string[], conversationId: s
   return `${dmKeyFor(teamId, ids)}${SESSION_DM_MARK}${conversationId}`;
 }
 
+/** Is this the key of a session's own conversation, rather than people's? */
+export function isSessionDmKey(dmKey: string | undefined): boolean {
+  return !!dmKey?.includes(SESSION_DM_MARK);
+}
+
+/** How many DMs one read watches for a live voice burst
+ *  (chat.listLiveVoiceBursts). Ids past it are dropped, so a caller puts the
+ *  rooms most likely to carry a voice first. */
+export const MAX_VOICE_WATCH_ROOMS = 40;
+
 /** The id a session stands under among a DM's parties (dmOtherIds). */
 export function sessionPartyId(conversationId: string): string {
   return `session:${conversationId}`;
