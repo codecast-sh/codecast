@@ -31,7 +31,7 @@ export const request = mutation({
     if (!limited.ok) return { error: "rate limited" };
     // A note being written again keeps its bullets, mode and covered_at until `settle` writes new ones: the tile shows the old note meanwhile, and a failed call leaves it.
     const id = existing
-      ? (await ctx.db.patch(existing._id, { status: "pending", point: args.point, error_code: undefined, created_at: now, generated_at: undefined }), existing._id)
+      ? (await ctx.db.patch(existing._id, { status: "pending", point: args.point, error_code: undefined, error_detail: undefined, created_at: now, generated_at: undefined }), existing._id)
       : await ctx.db.insert("session_recaps", {
           user_id: reader.userId,
           conversation_id: args.conversation_id,
