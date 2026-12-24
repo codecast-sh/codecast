@@ -23,8 +23,8 @@ import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/s
 import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
 import { mapLimit } from "@codecast/shared/async";
-import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow } from "./pendingPromptHold.js";
-import { typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
+import { holdConversationForPrompt, isForcedPastDialog, isMachineSent, promptHoldRemainingMs, releasePromptHold, setForcedPastDialog, setMachineSent, setPendingRedrive, noteResumeFailure, resumeParkRemainingMs, clearResumeFailures, explainParkedRow, rowSentAt } from "./pendingPromptHold.js";
+import { newlyAsked, typedMenuReply, typedPollAnswer } from "./typedPollAnswer.js";
 import { closeOwnCommandPanel, confirmModelSwitch, mayOpenPanel, paneDialogQuestion, rememberCommandPanel } from "./commandPanel.js";
 import { codexTurnErrorMessage } from "./codexTurnError.js";
 import { INGEST_CLIENTS, INGEST_WINDOW_ROWS, type IngestJob } from "./workers/ingestTypes.js";
@@ -13323,8 +13323,8 @@ async function processSessionFilePass(
     // A subagent has no process of its own to register (isSubagentTranscriptPath), and works in its parent's folder (folder drift).
     if (!subagentTranscript) { tryRegisterSessionProcess(sessionId, "claude"); if (conversationId) syncService.noteFolderDrift(sessionId, conversationId, projectPath, messages, log); }
 
-    const askTc = messages.flatMap(m => m.toolCalls || []).find((tc: any) => tc.name === "AskUserQuestion");
-    if (askTc && !pendingInteractivePrompts.has(sessionId)) {
+    const askTc = newlyAsked(messages, pendingInteractivePrompts.get(sessionId));
+    if (askTc) {
       const inp = askTc.input as any;
       const options = inp?.questions?.[0]?.options || [];
       pendingInteractivePrompts.set(sessionId, { timestamp: Date.now(), options, toolUseId: askTc.id });
@@ -18775,8 +18775,8 @@ async function restoreSuspendedAgent(target: string, exec: typeof tmuxExec): Pro
 }
 
 // Loaded on the first poll answer, off the boot graph (lateAnswer.ts). A module-level name for the same reason as restoreSuspendedAgent.
-async function refuseLateAnswer(target: string, poll: NonNullable<ReturnType<typeof parsePollMessage>>, agentType: AgentClientId | undefined, messageId: string | undefined, onQuestion: boolean): Promise<void> {
-  return (await import("./lateAnswer.js")).refuseLateTmuxAnswer(target, poll, agentType, messageId, onQuestion, { tmuxExec, findSessionFile: awaitRecentSessionFile, log });
+async function refuseLateAnswer(target: string, poll: NonNullable<ReturnType<typeof parsePollMessage>>, agentType: AgentClientId | undefined, messageId: string | undefined, screen: InteractivePrompt | null): Promise<void> {
+  return (await import("./lateAnswer.js")).refuseLateTmuxAnswer(target, poll, agentType, messageId, screen, { tmuxExec, findSessionFile: awaitRecentSessionFile, log });
 }
 
 async function injectViaTmuxInner(target: string, content: string, agentType?: AgentClientId, opts?: TmuxInjectionOptions): Promise<void> {
@@ -18796,7 +18796,7 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // message; a key-only answer is dropped as stale.
     const liveMenu = await paneInteractivePrompt(target);
     const fallbackText = liveMenu ? "" : (poll.text || pollDeclineText(poll) || "").trim();
-    if (!fallbackText) await refuseLateAnswer(target, poll, agentType, opts?.delivery?.messageId, !!liveMenu && isAskUserQuestionMenu(liveMenu));
+    if (!fallbackText) await refuseLateAnswer(target, poll, agentType, opts?.delivery?.messageId, liveMenu);
     if (!liveMenu) {
       if (!fallbackText) {
         log(`Interactive menu no longer on screen in ${target}; dropped stale poll keys`);
@@ -34232,7 +34232,7 @@ async function main(): Promise<void> {
         }
         const msg = { ...pendingMsg, ...claimed };
         const forced = msg.delivery_force === true;
-        setForcedPastDialog(msg._id, forced, msg.created_at);
+        setForcedPastDialog(msg._id, forced, rowSentAt(msg));
         // Parked (noteResumeFailure): the park was logged once.
         if (!forced && resumeParkRemainingMs(msg.conversation_id) > 0) {
           explainParkedRow(msg, messagesInFlight.has(msg._id), (holdReason) => rependAfterAttempt(syncService, msg._id, { holdReason }).catch(logConvexFailure));

@@ -12,12 +12,15 @@ mock.module('@/components/Themed', () => ({ Text: host('Text') }));
 mock.module('@/constants/Theme', () => ({ useTheme: () => ({ orange: '#cb4b16', text: '#111', textMuted: '#555', textDim: '#666', accent: '#268bd2' }) }));
 mock.module('@/components/sessionFormat', () => ({ formatRelativeTime: () => '5m' }));
 const sent: unknown[][] = [];
-mock.module('@codecast/web/store/inboxStore', () => ({ useInboxStore: { getState: () => ({ sendMessage: (...args: unknown[]) => void sent.push(args) }) } }));
+let resend = { offered: true, sent: false };
+mock.module('@codecast/web/hooks/useLateAnswerResend', () => ({
+  useLateAnswerResend: (...args: unknown[]) => ({ ...resend, offered: resend.offered && !!args[0], send: () => void sent.push(args) }),
+}));
 
 const { default: TestRenderer, act } = await import('react-test-renderer');
 const { LateAnswerRail } = await import('./LateAnswerRail');
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-beforeEach(() => { sent.length = 0; });
+beforeEach(() => { sent.length = 0; resend = { offered: true, sent: false }; });
 
 const said = 'Your answer "Request changes" came too late and was not sent: the agent is not waiting on that request any more. No key was pressed.';
 const notes = `${'Keep the old table. '.repeat(40)}\nAnd use <Button> for the retry.`;
@@ -34,12 +37,21 @@ test('the reason and every word written with the answer show, uncut', () => {
   expect(props.some((p: any) => p.numberOfLines)).toBe(false);
 });
 
-test('Send again sends the words once', () => {
+test('Send again sends the words of this row, and says Sent once they went', () => {
+  const first = draw(notes);
+  act(() => first.findByType('Pressable').props.onPress());
+  expect(sent).toEqual([[notes, 'c1', 1]]);
+  resend.sent = true;
   const root = draw(notes);
-  act(() => root.findByType('Pressable').props.onPress());
-  expect(sent).toEqual([['c1', notes]]);
   expect(root.findByType('Pressable').props.disabled).toBe(true);
   expect(texts(root).map((p: any) => p.children)).toContain('Sent');
+});
+
+test('someone who cannot command the session reads the words and gets no button', () => {
+  resend.offered = false;
+  const root = draw(notes);
+  expect(root.findAll((n: any) => n.type === 'Pressable')).toEqual([]);
+  expect(texts(root).map((p: any) => p.children)).toContain(notes);
 });
 
 test('an answer that was only a choice offers nothing to send', () => {
