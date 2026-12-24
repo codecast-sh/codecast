@@ -21,6 +21,7 @@ const restoreGlobals = replaceGlobals({
 
 const { useInboxStore } = await import("../../store/inboxStore");
 const { ConversationUnavailable } = await import("../ConversationUnavailable");
+const { forgetKeepNotes } = await import("../../hooks/useKeepOnExpiredNote");
 const { createRoot } = await import("react-dom/client");
 const { readFileSync } = await import("node:fs");
 
@@ -35,6 +36,7 @@ const OLD_NOTE = "It was deleted, or it belongs to someone who hasn't shared it 
 const expiredRow = { _id: ID, conversation_id: ID, phase: "expired", created_at: 1, expired_at: 2, delete_at: Date.now() + 23 * HOUR + 5 * 60_000, title: "Rename photos" };
 
 beforeEach(() => {
+  forgetKeepNotes();
   calls = [];
   useInboxStore.setState({ temporarySessions: {}, temporarySettings: { idle_ms: HOUR, default_idle_ms: HOUR }, pending: {}, sessions: {}, conversations: {}, currentUser: { _id: "me", email: "person@example.com" }, clientState: { ui: { locale: "en" } } } as any);
   st()._setDispatch(async (action: string, args: any[]) => { calls.push({ action, args }); return null; }, { owner });
@@ -104,9 +106,36 @@ describe("a link to a session that expired", () => {
     await m.unmount();
   });
 
+  // The person leaves the page while the Keep waits for a connection and comes back: the row is out of the owner's list (the Keep took
+  // it), and the page would read "This conversation isn't available" for a session whose Keep is still on its way.
+  test("a Keep still queued when the person leaves the page and comes back says it is keeping, not that the conversation is gone", async () => {
+    const { DispatchHeldError } = await import("@platform/engine");
+    st()._setDispatch(async (action: string, args: any[]) => { calls.push({ action, args }); throw new DispatchHeldError(action); }, { owner });
+    useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any);
+    const first = await mount(<ConversationUnavailable id={ID} actionLabel="Back to inbox" onAction={() => {}} />);
+    await act(async () => (first.container.querySelector("[data-conversation-expired-keep]") as HTMLElement).click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(first.container.textContent).toContain("Keeping this session");
+    await first.unmount();
+    const back = await mount(<ConversationUnavailable id={ID} actionLabel="Back to inbox" onAction={() => {}} />);
+    expect(back.container.textContent).toContain("Keeping this session");
+    expect(back.container.textContent).toContain("Rename photos");
+    expect(back.container.textContent).not.toContain("isn't available");
+    expect((back.container.querySelector("[data-conversation-expired-keep]") as HTMLButtonElement).disabled).toBe(true);
+    // The server refused it: the row is back in the list, and the page that was come back to says so.
+    await act(async () => { useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any); });
+    expect(back.container.textContent).toContain("Not kept");
+    await back.unmount();
+    // A refusal is told on the view it came back to, and forgotten when that view goes.
+    const other = await mount(<ConversationUnavailable id={ID} />);
+    expect(other.container.textContent).not.toContain("Not kept");
+    await other.unmount();
+  });
+
   // A connection that drops while the Keep is on its way leaves it in the queue too: it is sent again, so the note holds.
   test("a Keep whose connection dropped keeps saying so, and one the server refused for good does not", async () => {
     for (const [error, holds] of [[new Error("Failed to fetch"), true], [Object.assign(new Error("[CONVEX M(dispatch)] Uncaught ConvexError: Not yours"), { name: "ConvexError", data: "Not yours" }), false]] as const) {
+      forgetKeepNotes();
       st()._setDispatch(async () => { throw error; }, { owner });
       useInboxStore.setState({ temporarySessions: { [ID]: expiredRow } } as any);
       const m = await mount(<ConversationUnavailable id={ID} actionLabel="Back to inbox" onAction={() => {}} />);
@@ -119,7 +148,7 @@ describe("a link to a session that expired", () => {
   });
 
   // The watch reads the row coming back after the Keep took it out: another session changing before that is not an answer.
-  test("a change to another session before the Keep took the row out is not a refusal, and the watch ends with the view", async () => {
+  test("a change to another session before the Keep took the row out is not a refusal, and the watch ends with the answer", async () => {
     const { useKeepOnExpiredNote } = await import("../../hooks/useKeepOnExpiredNote");
     let go!: () => void; const gate = new Promise<void>((r) => { go = r; });
     let note: any;
@@ -134,8 +163,13 @@ describe("a link to a session that expired", () => {
       expect(live).toBe(1);
       await act(async () => { useInboxStore.setState({ temporarySessions: { [ID]: expiredRow, other: { _id: "other", conversation_id: "other", phase: "active", created_at: 5 } } } as any); });
       expect([note.keeping, note.refused]).toEqual([true, false]);
-    } finally { (useInboxStore as any).subscribe = realSubscribe; await m.unmount(); go(); }
-    expect(live).toBe(0);
+      await m.unmount();
+      // A Keep still on its way outlives the view it was pressed in (the person may come back to it): the watch holds until it is answered.
+      expect(live).toBe(1);
+      await act(async () => { useInboxStore.setState({ temporarySessions: {} } as any); });
+      await act(async () => { useInboxStore.setState({ temporarySessions: { [ID]: { ...expiredRow, phase: "kept" } } } as any); });
+      expect(live).toBe(0);
+    } finally { (useInboxStore as any).subscribe = realSubscribe; go(); }
   });
 
   // The page is one mounted note, asked for another session after the first (the address changes under it): what A's Keep pressed is A's.
