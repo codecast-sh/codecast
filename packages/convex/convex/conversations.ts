@@ -4438,6 +4438,7 @@ export const resolveConversation = query({
   },
 });
 
+// A lookup: it answers with the session's address and changes nothing.
 export const getSessionLinks = mutation({
   args: {
     session_id: v.string(),
@@ -4459,15 +4460,8 @@ export const getSessionLinks = mutation({
       return { error: "Session not found" };
     }
 
-    let shareToken = conversation.share_token;
-    if (!shareToken) {
-      shareToken = generateShareToken();
-      await claimShareToken(ctx, "conversations", conversation, shareToken, authUserId, args.api_token);
-    }
-
     return {
       conversation_id: conversation._id,
-      share_token: shareToken,
       title: conversation.title,
       slug: conversation.slug,
       started_at: conversation.started_at,
