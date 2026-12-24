@@ -21,25 +21,34 @@ const KEY = "doc:jd7bbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const owner = Symbol("plan-review-bar");
 let sent: Array<{ action: string; args: any[] }> = [];
 let failWith: Error | null = null;
+let replyWith: unknown = null;
 
 const card = (over: Record<string, unknown> = {}) => ({ _id: "sd1", status: "pending", conversation_id: "k17x", plan_review: { plan_id: PLAN, round: 2, hash: "h2" }, ...over });
 const view = (over: Record<string, unknown> = {}) => planReviewOf([card(over) as any], PLAN)!;
 const note = (id: string, body = "") => ({ id, messageId: KEY, blockIndex: 2, quote: "Step 2: ship it", body, createdAt: 7 });
 
-beforeEach(() => {
+const mounted: Array<ReturnType<typeof createRoot>> = [];
+beforeEach(async () => {
+  // A bar left mounted by the test before writes its field on unmount: let it, then start clean.
+  await act(() => { for (const r of mounted.splice(0)) r.unmount(); });
   sent = [];
   failWith = null;
+  replyWith = null;
   opened.length = 0;
   document.body.innerHTML = "";
   useInboxStore.setState({ reviewComments: {}, plans: { [PLAN]: { _id: PLAN, doc_id: "jd7bbbbbbbbbbbbbbbbbbbbbbbbbbbbb" } }, sessionDecisions: { sd1: card() } } as any);
-  useInboxStore.getState()._setDispatch(async (action: string, args: any[]) => { sent.push({ action, args }); if (failWith && action === "answerPlanReview") throw failWith; return null; }, { owner });
+  useInboxStore.getState()._setDispatch(async (action: string, args: any[]) => { sent.push({ action, args }); if (failWith && action === "answerPlanReview") throw failWith; return action === "answerPlanReview" ? replyWith : null; }, { owner });
 });
 afterAll(() => useInboxStore.getState()._clearDispatch(owner));
 
+const roots = new WeakMap<HTMLElement, ReturnType<typeof createRoot>>();
+const root = (host: HTMLElement) => roots.get(host)!;
 async function mount(over: Record<string, unknown> = {}, shownHash?: string) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
+  roots.set(host, root);
+  mounted.push(root);
   await act(() => root.render(<PlanReviewBar review={view(over)} reviewKey={KEY} shownHash={shownHash} />));
   return host;
 }
@@ -52,7 +61,7 @@ async function type(el: HTMLTextAreaElement, text: string) {
 const presses = () => sent.filter((d) => d.action === "answerPlanReview");
 
 test("Request changes needs a note, and the comment on the plan is one", async () => {
-  const host = await mount();
+  const host = await mount({}, "h2");
   expect(bar(host).dataset.planReview).toBe("waiting");
   expect(button(host, "[data-option='1']").disabled).toBe(true);
   await act(() => button(host, "[data-plan-comment]").click());
@@ -88,6 +97,46 @@ test("the press carries the typed text and the window's notes, and names the has
   expect([id, verdict, hash]).toEqual(["sd1", "approve", "h2"]);
   expect(notes.map((n: any) => [n.client_id, n.block_index, n.body])).toEqual([["a", 2, "split this"], [`overview:${PLAN}:2`, -1, "typed last"]]);
   expect(notes.every((n: any) => typeof n.updated_at === "number")).toBe(true);
+});
+
+test("with no hash for the round on the page both answers wait, and a click sends nothing", async () => {
+  useInboxStore.setState({ reviewComments: { [KEY]: [note("a", "split this")] } } as any);
+  const host = await mount();
+  expect(button(host, "[data-option='0']").disabled).toBe(true);
+  expect(button(host, "[data-option='1']").disabled).toBe(true);
+  expect(host.textContent).toContain("Loading the round");
+  await act(() => button(host, "[data-option='0']").click());
+  expect(presses()).toHaveLength(0);
+  await act(() => root(host).render(<PlanReviewBar review={view()} reviewKey={KEY} shownHash="h2" />));
+  expect(button(host, "[data-option='0']").disabled).toBe(false);
+  expect(button(host, "[data-option='1']").disabled).toBe(false);
+});
+
+test("Request changes counts only the notes the server would take: a picture or a blank note is none", async () => {
+  const picture = { ...note("pic", "look"), image: { storageId: "st", point: { x: 1, y: 1 }, width: 2, height: 2 } };
+  useInboxStore.setState({ reviewComments: { [KEY]: [picture, { ...note("blank"), quote: "", body: "  " }] } } as any);
+  const host = await mount({}, "h2");
+  expect(button(host, "[data-option='1']").disabled).toBe(true);
+  await act(() => { useInboxStore.getState().addReviewComment(KEY, note("a", "split this")); });
+  expect(button(host, "[data-option='1']").disabled).toBe(false);
+  expect(host.textContent).toContain("1 note");
+});
+
+test("a press the server says carries no note has its own notice, puts the notes back and goes away with the next note", async () => {
+  useInboxStore.setState({ reviewComments: { [KEY]: [note("a", "split this")] } } as any);
+  replyWith = { refused: "no_notes" };
+  const host = await mount({}, "h2");
+  await act(async () => { button(host, "[data-option='1']").click(); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+  expect(useInboxStore.getState().reviewComments[KEY]?.map((c) => c.id)).toEqual(["a"]);
+  expect(bar(host).dataset.planReview).toBe("waiting");
+  expect(host.textContent).not.toContain("Didn't go through");
+  expect(host.textContent).not.toContain("The plan changed");
+  useInboxStore.getState().removeReviewComment(KEY, "a");
+  await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+  expect(host.textContent).toContain("Write a note first");
+  await act(() => { useInboxStore.getState().addReviewComment(KEY, note("b", "again")); });
+  expect(host.textContent).not.toContain("Write a note first");
 });
 
 test("a press the server refused for good takes the card back and says so", async () => {
