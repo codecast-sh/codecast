@@ -45,7 +45,7 @@ describe("asking for a round", () => {
     const w = await world();
     const r = await w.ask(text("one"));
     expect(r).toMatchObject({ state: "waiting", round: 1, plan: expect.stringMatching(/^pl-/) });
-    const [round] = await w.rows("plan_rounds");
+    const [round] = await w.rounds();
     expect(round).toMatchObject({ round: 1, text: text("one"), path: PATH });
     expect(round.hash).toMatch(/^[0-9a-f]{64}$/);
     const [card] = await w.rows("session_decisions");
@@ -71,7 +71,7 @@ describe("asking for a round", () => {
     const one = await w.ask(text("one"));
     const two = await w.ask(text("two"));
     expect(two).toMatchObject({ round: 2, plan: one.plan });
-    const rounds = await w.rows("plan_rounds");
+    const rounds = await w.rounds();
     expect(rounds.map((r) => [r.round, r.text])).toEqual([[1, text("one")], [2, text("two")]]);
     const cards = await w.rows("session_decisions");
     expect(cards.map((c) => [c.plan_review.round, c.status])).toEqual([[1, "withdrawn"], [2, "pending"]]);
@@ -457,7 +457,7 @@ describe("what the page draws is what Approve names", () => {
     });
     const detail = await w.asAda.query(api.plans.webGet, { id: one.plan_id });
     expect(detail.doc_content).toBe(text("one"));
-    expect(detail.doc_round_hash).toBe((await w.rows("plan_rounds"))[0].hash);
+    expect(detail.doc_round_hash).toBe((await w.rounds())[0].hash);
     await w.ask(text("two"));
     expect((await w.asAda.query(api.plans.webGet, { id: one.plan_id })).doc_content).toBe(text("two"));
   });
@@ -515,14 +515,15 @@ describe("access", () => {
 });
 
 describe("a plan from plan mode", () => {
-  const save = (w: Awaited<ReturnType<typeof world>>, body: string) => w.t.mutation(api.docs.create, { api_token: TOKEN, title: "", content: body, source: "plan_mode", conversation_id: "s1", project_path: FOLDER, source_file: "exitplan/conv-1/" } as any);
+  const save = (w: Awaited<ReturnType<typeof world>>, body: string, call: Record<string, unknown> = {}) => w.t.mutation(api.docs.create, { api_token: TOKEN, title: "", content: body, source: "plan_mode", conversation_id: "s1", project_path: FOLDER, source_file: "exitplan/conv-1/", ...call } as any);
 
   test("every saved version is a round of the same plan, and the same text twice is one round", async () => {
     const w = await world();
-    await save(w, text("one"));
-    await save(w, text("one"));
-    await save(w, text("two"));
-    const rounds = await w.rows("plan_rounds");
+    const call = (n: number) => ({ tool_use_id: `toolu_${n}`, called_at: n * 1000 });
+    await save(w, text("one"), call(1));
+    await save(w, text("one"), call(2));
+    await save(w, text("two"), call(3));
+    const rounds = await w.rounds();
     expect(rounds.map((r) => [r.round, r.text])).toEqual([[1, text("one")], [2, text("two")]]);
     expect(await w.rows("plans")).toHaveLength(1);
     expect(await w.rows("session_decisions")).toHaveLength(0);

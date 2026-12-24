@@ -5328,13 +5328,12 @@ export default defineSchema({
     conversation_ids: v.array(v.id("conversations")),
     promoted: v.boolean(),
   }).index("by_workspace_project", ["workspace", "project_path"]),
-  // One row per round of a plan, written once: the text as it was asked (lib/planReview.ts). The doc holds the current text.
+  // One row per round of a plan, written once: it points at the version row that holds the text as it was asked and its hash (plan_versions, lib/planReview.ts), and keeps no copy. The doc holds the current text.
   plan_rounds: defineTable({
     plan_id: v.id("plans"),
     conversation_id: v.id("conversations"),
     round: v.number(),
-    text: v.string(),
-    hash: v.string(),
+    version_id: v.id("plan_versions"),
     path: v.optional(v.string()),
     created_at: v.number(),
   }).index("by_plan_round", ["plan_id", "round"]).index("by_conversation", ["conversation_id"]),

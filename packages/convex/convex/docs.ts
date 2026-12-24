@@ -427,9 +427,10 @@ export const create = mutation({
         let plan_short_id: string | undefined = existing.plan_id ? (await ctx.db.get(existing.plan_id))?.short_id : undefined;
         if (!late && (args.source || existing.source) === "plan_mode") {
           plan_short_id = (await syncDocToPlanEntity(ctx, existing._id, content, auth.userId, userTeamId, existing.project_id, existing.conversation_id)) ?? plan_short_id;
-          await recordPlanModeRound(ctx, existing._id, args.content);
         }
         if (call) await insertPlanVersion(ctx, { userId: auth.userId, docId: existing._id, planId: (await ctx.db.get(existing._id))?.plan_id, conversationId: conversation_id, sessionId: args.conversation_id, ...call, content });
+        // The round points at the version row this save wrote (or keeps the text as an edit row when no call named one), so it comes last.
+        if (!late && (args.source || existing.source) === "plan_mode") await recordPlanModeRound(ctx, existing._id, content);
         return { id: existing._id, updated: true, revision, plan_short_id, ...(late ? { shown: false } : {}) };
       }
       // The plan was made and its doc is gone: a person removed it, and no version makes a second plan.
@@ -460,9 +461,9 @@ export const create = mutation({
     let plan_short_id: string | undefined;
     if (args.source === "plan_mode") {
       plan_short_id = await syncDocToPlanEntity(ctx, id, args.content, auth.userId, team_id, project_id, conversation_id);
-      await recordPlanModeRound(ctx, id, args.content);
     }
     if (call) await insertPlanVersion(ctx, { userId: auth.userId, docId: id, planId: (await ctx.db.get(id))?.plan_id, conversationId: conversation_id, sessionId: args.conversation_id, ...call, content });
+    if (args.source === "plan_mode") await recordPlanModeRound(ctx, id, content);
 
     return { id, updated: false, plan_short_id, revision: docRevision(content, 0) };
   },

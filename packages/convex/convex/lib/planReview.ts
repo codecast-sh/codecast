@@ -1,13 +1,15 @@
 // A plan's review rounds: the leaf of the plan review kind of decision (docs/architecture/plan-review.md).
 //
-// A round is the text of a plan as it was asked about, with its hash, written
-// once and never changed. The plan's doc shows the current text; a card, a
+// A round is the text of a plan as it was asked about. It keeps no copy: it points at a
+// version row of the plan's doc (plan_versions, written once and never changed, which
+// holds the text and its hash). The plan's doc shows the current text; a card, a
 // note, an approval and (step 4) a diff all point at a round. Only the pure
 // rules and the round rows live here: the ask, the answer and the notes are
 // lib/planReviewFlow.ts, and nothing here imports sessionDecisions.ts, so the
 // answer chokepoint (decisionAccess) can import it.
 import type { Doc, Id } from "../_generated/dataModel";
-import { canAccessConversation } from "./access";
+import { canAccessConversation, canAccessPlan } from "./access";
+import { insertPlanVersion } from "./docBody";
 import { sha256Hex } from "./hash";
 import { PLAN_FILE_MAX_BYTES, planLookOf, planUnderRevision, type PlanLook } from "@codecast/shared/contracts/planReview";
 
@@ -124,6 +126,12 @@ export const lineOf = (text: string, quote: string): number | null => {
   return holding.size === 1 ? [...holding.values()][0] : null;
 };
 
+/** A round's text and hash, read from the version it points at. Null when the version is gone (its doc or session was deleted): such a round is never drawn as if it had text. */
+export async function roundText(ctx: Ctx, round: RoundRow): Promise<{ text: string; hash: string } | null> {
+  const version = await ctx.db.get(round.version_id);
+  return version && String(version.plan_id) === String(round.plan_id) ? { text: version.content, hash: version.hash } : null;
+}
+
 export async function latestRound(ctx: Ctx, planId: Id<"plans">): Promise<RoundRow | null> {
   return (await ctx.db.query("plan_rounds").withIndex("by_plan_round", (q: any) => q.eq("plan_id", planId)).order("desc").first()) ?? null;
 }
@@ -133,28 +141,45 @@ export async function roundOf(ctx: Ctx, planId: Id<"plans">, round: number): Pro
 }
 
 /**
- * The round for this text: the latest one when it is the same text (a retried
- * save, a re-run of the command), else the next. Never changes a row.
+ * The version row that holds this text for the plan's doc: the newest one with the same hash (whatever sent it), else a
+  * new row written by the function that writes every version (docBody insertPlanVersion), when `kind` asks for one: a file
+ * asked for review is an agent version with no tool call. With no kind only a row that is already there counts, as for a
+ * plan-mode save, whose version row is written (or not, for a call that names no id) by docs.create. Never changes a row.
  */
-export async function recordRound(ctx: Ctx, o: { planId: Id<"plans">; conversationId: Id<"conversations">; text: string; path?: string; now?: number }): Promise<{ round: RoundRow; created: boolean }> {
+export async function versionOfRound(ctx: Ctx, o: { doc: Doc<"docs">; planId: Id<"plans">; conversationId: Id<"conversations">; text: string; kind: "agent" | null; now?: number }): Promise<Id<"plan_versions"> | null> {
+  const hash = await sha256Hex(o.text);
+  const held = await ctx.db.query("plan_versions").withIndex("by_doc_called", (q: any) => q.eq("doc_id", o.doc._id)).order("desc").filter((q: any) => q.eq(q.field("hash"), hash)).first();
+  if (held && String(held.plan_id) === String(o.planId)) return held._id;
+  if (!o.kind) return null;
+  return await insertPlanVersion(ctx as any, { userId: o.doc.user_id, docId: o.doc._id, planId: o.planId, conversationId: o.conversationId, calledAt: o.now ?? Date.now(), content: o.text, kind: o.kind });
+}
+
+/**
+ * The round for this text: the latest one when it is the same text (a retried save, a re-run of the command), else the
+ * next, pointing at the text's version row. Never changes a row.
+ */
+export async function recordRound(ctx: Ctx, o: { doc: Doc<"docs">; planId: Id<"plans">; conversationId: Id<"conversations">; text: string; path?: string; kind: "agent" | null; now?: number }): Promise<{ round: RoundRow; created: boolean } | null> {
   const hash = await sha256Hex(o.text);
   const latest = await latestRound(ctx, o.planId);
-  if (latest && latest.hash === hash) return { round: latest, created: false };
-  const fields = { plan_id: o.planId, conversation_id: o.conversationId, round: (latest?.round ?? 0) + 1, text: o.text, hash, ...(o.path ? { path: o.path } : {}), created_at: o.now ?? Date.now() };
+  if (latest && (await roundText(ctx, latest))?.hash === hash) return { round: latest, created: false };
+  const version_id = await versionOfRound(ctx, { doc: o.doc, planId: o.planId, conversationId: o.conversationId, text: o.text, kind: o.kind, now: o.now });
+  if (!version_id) return null;
+  const fields = { plan_id: o.planId, conversation_id: o.conversationId, round: (latest?.round ?? 0) + 1, version_id, ...(o.path ? { path: o.path } : {}), created_at: o.now ?? Date.now() };
   const id = await ctx.db.insert("plan_rounds", fields);
   return { round: { ...fields, _id: id, _creationTime: fields.created_at } as RoundRow, created: true };
 }
 
 /**
- * A plan-mode plan saved again (docs.create, the daemon's ExitPlanMode sync) is
- * a round of its plan too. The doc names the plan; a doc with no plan, or no
- * session, has no rounds.
+ * A plan-mode plan saved again (docs.create, the daemon's ExitPlanMode sync) is a round of its plan too, pointing at the
+ * version row that save wrote (an agent version with its tool call). A save whose call names no id holds no row (docs.create), so
+ * it makes no round: a round with no text to point at would be nothing. The doc names the plan; a doc with no plan, or no
+ * session, has no rounds. Call it after the version row is written.
  */
 export async function recordPlanModeRound(ctx: Ctx, docId: Id<"docs">, text: string): Promise<void> {
   const doc = await ctx.db.get(docId);
   // A plan in a file records its round when it is asked about (askPlanReview), with the file's own text.
   if (!doc?.plan_id || !doc.conversation_id || doc.source_file?.startsWith("planfile/") || !text.trim() || new TextEncoder().encode(text).length > PLAN_FILE_MAX_BYTES) return;
-  await recordRound(ctx, { planId: doc.plan_id, conversationId: doc.conversation_id, text });
+  await recordRound(ctx, { doc, planId: doc.plan_id, conversationId: doc.conversation_id, text, kind: null });
 }
 
 /** The session whose readers read the plan's rounds and notes: the plan's own, which no later change of the plan's text moves. Null when the plan has no round yet. */
@@ -169,6 +194,18 @@ export async function mayReadRounds(ctx: Ctx, userId: Id<"users">, planId: Id<"p
   return !!conversation && (await canAccessConversation(ctx as any, userId, conversation as any));
 }
 
+/**
+ * Whether `userId` reads a round's TEXT. The round is the session's (mayReadRounds) and the text it points at is a version row of
+ * the plan, read by the plan's readers (canAccessPlan, as docs.planVersions reads it). Both must hold: where the two
+ * disagree the stricter one wins, so neither a session reader the plan hides from nor a plan reader the session hides from
+ * gets the words through a round.
+ */
+export async function mayReadRoundText(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">): Promise<boolean> {
+  if (!(await mayReadRounds(ctx, userId, planId))) return false;
+  const plan = await ctx.db.get(planId);
+  return !!plan && (await canAccessPlan(ctx as any, userId, plan));
+}
+
 /** The plan review cards of a plan, open or settled, oldest round first. */
 export async function reviewRows(ctx: Ctx, planId: Id<"plans">, statuses: ReadonlyArray<string> = ["pending", "answered", "dismissed", "withdrawn"]): Promise<Doc<"session_decisions">[]> {
   const rows = (await Promise.all(statuses.map((status) => ctx.db.query("session_decisions").withIndex("by_plan_review", (q: any) => q.eq("plan_review.plan_id", planId).eq("status", status)).collect()))).flat();
@@ -181,7 +218,7 @@ export type PlanStanding = { state: "approved" | "waiting" | "changes" | "new"; 
 /** The standing of exactly this text: the latest round when it has the same hash, and its card. Another text is "new". */
 export async function standingOf(ctx: Ctx, planId: Id<"plans">, hash: string): Promise<PlanStanding> {
   const latest = await latestRound(ctx, planId);
-  if (!latest || latest.hash !== hash) return { state: "new", ...(latest ? { round: latest.round } : {}) };
+  if (!latest || (await roundText(ctx, latest))?.hash !== hash) return { state: "new", ...(latest ? { round: latest.round } : {}) };
   const rows = (await reviewRows(ctx, planId)).filter((r) => r.plan_review?.round === latest.round && r.status !== "withdrawn");
   const open = rows.find((r) => r.status === "pending");
   if (open) return { state: "waiting", round: latest.round, hash, short_id: open.short_id };
@@ -208,7 +245,7 @@ export async function planLook(ctx: Ctx, planId: Id<"plans">): Promise<PlanLook 
  * any other doc.
  */
 export async function shownRound(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">, doc: { source_file?: string } | null): Promise<{ text: string; hash: string } | null> {
-  if (!doc?.source_file?.startsWith("planfile/") || !(await mayReadRounds(ctx, userId, planId)) || !planUnderRevision(await planLook(ctx, planId))) return null;
+  if (!doc?.source_file?.startsWith("planfile/") || !(await mayReadRoundText(ctx, userId, planId)) || !planUnderRevision(await planLook(ctx, planId))) return null;
   const latest = await latestRound(ctx, planId);
-  return latest ? { text: latest.text, hash: latest.hash } : null;
+  return latest ? roundText(ctx, latest) : null;
 }

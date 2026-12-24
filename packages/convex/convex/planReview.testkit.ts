@@ -40,6 +40,8 @@ export async function world() {
     const card = await t.run(async (ctx) => ctx.db.get(decision));
     return as.mutation(api.reviewNotes.planReviewAnswer, { decision_id: String(decision), action, ...(hash === null ? {} : { hash: hash ?? (card as any)?.plan_review?.hash }), ...(notes ? { notes } : {}) });
   };
+  // A round keeps no text: it points at a version row, which holds the text and its hash.
+  const rounds = async () => { const versions = await rows("plan_versions"); return (await rows("plan_rounds")).map((r) => { const v = versions.find((x) => String(x._id) === String(r.version_id)); return { ...r, text: v?.content as string | undefined, hash: v?.hash as string | undefined }; }); };
   const sent = async () => (await rows("pending_messages")).map((m) => m.content as string);
-  return { t, ids, asAda, asBea, asCy, ask, check, rows, note, writeNotes, answer, sent };
+  return { t, ids, asAda, asBea, asCy, ask, check, rows, rounds, note, writeNotes, answer, sent };
 }

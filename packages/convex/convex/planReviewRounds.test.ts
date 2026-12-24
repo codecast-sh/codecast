@@ -186,7 +186,7 @@ describe("one rule for what a plan's page draws", () => {
     const docId = await edit(w);
     await w.ask(text("two"));
     expect((await w.t.run(async (ctx) => ctx.db.get(docId)))?.content).toContain("Do two.");
-    expect((await w.rows("plan_rounds")).map((r) => r.text)).toEqual([text("one"), text("two")]);
+    expect((await w.rounds()).map((r) => r.text)).toEqual([text("one"), text("two")]);
   });
 
   test("a person who reads the session but not the document still reads the round and its hash", async () => {
@@ -198,6 +198,6 @@ describe("one rule for what a plan's page draws", () => {
     });
     const bea = await w.asBea.query(api.plans.webGet, { id: one.plan_id });
     expect(bea?.doc_content).toBe(text("one"));
-    expect(bea?.doc_round_hash).toBe((await w.rows("plan_rounds"))[0].hash);
+    expect(bea?.doc_round_hash).toBe((await w.rounds())[0].hash);
   });
 });

@@ -16,7 +16,7 @@ import { sha256Hex } from "./hash";
 import { overviewNoteId, PLAN_OVERVIEW_BLOCK, planNoteTaken, planFolders, planPathRefusal, planRootRefusal } from "@codecast/shared/contracts/planReview";
 import {
   APPROVE, CHANGES, PLAN_FILE_MAX_BYTES, PLAN_NOTES_PER_PLAN, PLAN_NOTES_PER_SAVE, PLAN_NOTE_MAX_CHARS, PLAN_NOTE_QUOTE_MAX_CHARS, PLAN_OPTIONS,
-  lineOf, latestRound, mayReadRounds, planFileSource, recordRound, reviewRows, roundOf, standingOf, type PlanStanding,
+  lineOf, latestRound, mayReadRoundText, mayReadRounds, planFileSource, recordRound, reviewRows, roundOf, roundText, standingOf, type PlanStanding,
 } from "./planReview";
 
 type Ctx = { db: any; scheduler?: any; runMutation?: any };
@@ -91,7 +91,9 @@ export async function askPlanReview(ctx: Ctx, auth: { userId: Id<"users"> }, a: 
   if (standing.state === "approved" || standing.state === "waiting") return { ...base, ...standing, existing: true };
   if (standing.state === "changes") return { ...base, ...standing, error: `The file has not changed since round ${standing.round}, which asked for changes: edit it, then ask again` };
 
-  const { round } = await recordRound(ctx, { planId: plan._id, conversationId: conversation._id, text: a.text, path: a.path });
+  const recorded = await recordRound(ctx, { doc, planId: plan._id, conversationId: conversation._id, text: a.text, path: a.path, kind: "agent" });
+  if (!recorded) return { error: "The plan could not be saved from this file" };
+  const { round } = recorded;
   const asked = await askCore(ctx, auth, {
     session_id: a.session_id,
     question: `Review plan: ${plan.title}, round ${round.round}`,
@@ -273,6 +275,10 @@ export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decis
   const plan: Doc<"plans"> | null = await ctx.db.get(review.plan_id);
   const round = await roundOf(ctx, review.plan_id, review.round);
   if (!plan || !round) return { error: "Plan review not found" };
+  // The hash that counts is the one of the version the round points at, which never changes. A round whose version is gone has no text to approve.
+  const shown = await roundText(ctx, round);
+  if (!shown) return { refused: "stale", error: "The text of this round is gone: ask the agent for a new round" };
+  if (shown.hash !== review.hash || (a.hash && a.hash !== shown.hash) || (a.action === "approve" && !a.hash)) return { refused: "stale", error: "The plan on your screen is not the one this card asks about" };
 
   // The notes this window holds go in first, in this mutation: one that was saved late or never still goes out with the press, and a newer text of one wins over an older (the writer's time).
   const carried = parsePlanNotes(a.notes);
@@ -290,8 +296,8 @@ export async function answerPlanReview(ctx: Ctx, userId: Id<"users">, a: { decis
   if (result.already_resolved) return { already_resolved: true };
 
   // Both answers send every unsent note, once: they are stamped here, in the press that wins.
-  const texts = new Map<number, string>([[round.round, round.text]]);
-  for (const n of unsent) if (!texts.has(n.round)) texts.set(n.round, (await roundOf(ctx, review.plan_id, n.round))?.text ?? "");
+  const texts = new Map<number, string>([[round.round, shown.text]]);
+  for (const n of unsent) if (!texts.has(n.round)) { const earlier = await roundOf(ctx, review.plan_id, n.round); texts.set(n.round, (earlier && (await roundText(ctx, earlier))?.text) || ""); }
   for (const n of unsent) await ctx.db.patch(n._id, { sent_at: now });
   const overviews = unsent.filter((n) => n.block_index === PLAN_OVERVIEW_BLOCK && !n.quote.trim()).map((n) => ({ round: n.round, body: n.body }));
   const anchored = unsent.filter((n) => !(n.block_index === PLAN_OVERVIEW_BLOCK && !n.quote.trim())).map((n) => ({ round: n.round, line: lineOf(texts.get(n.round) ?? "", n.quote), quote: n.quote, body: n.body }));
@@ -329,7 +335,8 @@ export async function planReviewFor(ctx: Ctx, userId: Id<"users">, planId: Id<"p
 
 /** One round's text, for whoever reads the session. */
 export async function planRoundText(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">, round: number): Promise<{ round: number; text: string; hash: string; path?: string } | null> {
-  if (!(await mayReadRounds(ctx, userId, planId))) return null;
+  if (!(await mayReadRoundText(ctx, userId, planId))) return null;
   const row = await roundOf(ctx, planId, round);
-  return row ? { round: row.round, text: row.text, hash: row.hash, ...(row.path ? { path: row.path } : {}) } : null;
+  const text = row ? await roundText(ctx, row) : null;
+  return row && text ? { round: row.round, text: text.text, hash: text.hash, ...(row.path ? { path: row.path } : {}) } : null;
 }
