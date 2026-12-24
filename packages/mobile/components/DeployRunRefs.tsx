@@ -4,10 +4,15 @@
 import React from 'react';
 import { actionsRunKey } from '@codecast/shared/contracts/deploys';
 import { deployRunRefRegex, splitDeployRunRef } from '@codecast/shared/entities';
+import { parseIssueLink } from '@codecast/shared/contracts/issueLinks';
 import { EntityPill } from './EntityPill';
+import { IssueLink } from './tasks/IssueLink';
 
-/** A run's url: its deploy's pill, else `link` as it was. */
+/** A run's url: its deploy's pill. A tracker's issue: its link, which keeps the
+ *  words a named link was given. Else `link` as it was. */
 export function runOrLink(url: string, link: React.ReactElement, key?: string): React.ReactElement {
+  const issue = parseIssueLink(url);
+  if (issue) return <IssueLink key={key} provider={issue.provider} label={(link.props as { label?: React.ReactNode }).label ?? issue.label} url={issue.url} />;
   return actionsRunKey(url) ? <EntityPill key={key} type="deploy" id={url} fallback={link} /> : link;
 }
 

@@ -34,6 +34,7 @@ import { ConversationFence } from './ConversationFence';
 import { EntityPill } from './EntityPill';
 import { MentionedCode } from './ChangeText';
 import { PageEmbed } from './PageEmbed';
+import { parseIssueLink } from '@codecast/shared/contracts/issueLinks';
 import { pushRunRefs, runOrLink } from './DeployRunRefs';
 import { ProposalCard } from './org/ProposalCard';
 import { DecisionCard } from './decisions/DecisionCard';
@@ -372,6 +373,8 @@ function soloReference(p: Paragraph): SoloRef | null {
     if (label && label.replace(/^https?:\/\//, '') !== url.replace(/^https?:\/\//, '')) caption = label;
   }
   if (!url) return null;
+  // A tracker's issue is its own link inside the paragraph, never a card.
+  if (parseIssueLink(url)) return null;
   const entity = linkedEntity(url);
   if (entity && !caption) return { kind: 'entity', type: entity.type, id: entity.id, to: entity.to };
   return { kind: 'url', url, caption };
