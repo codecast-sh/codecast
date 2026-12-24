@@ -33,10 +33,11 @@ const { PRHeader } = await import("../../pr/PRHeader");
 const container = document.getElementById("root")!;
 const root = createRoot(container);
 const changes: Array<[string | undefined, boolean, string | undefined]> = [];
-const render = (enabled?: boolean, wakes?: string) => act(() => root.render(<PRHeader
+const render = (enabled?: boolean, wakes?: string, wakeLimits?: { owner_unlinked: true; mine: boolean } | null) => act(() => root.render(<PRHeader
   pr={{ title: "Fix test", state: "open", shepherd_conversation_id: "conv_1", shepherd_enabled: enabled, shepherd_wakes: wakes }}
   repository="codecast-sh/codecast" number={12} openComments={0}
   sessionChoices={[{ id: "conv_1", title: "Linked session" }]}
+  wakeLimits={wakeLimits}
   onSetShepherd={(id, on, wakes) => changes.push([id, on, wakes])}
 />));
 const trigger = () => container.querySelector<HTMLButtonElement>("[data-shepherd-wakes]")!;
@@ -115,6 +116,16 @@ try {
   assert.equal(down(trigger()), false, "a press on the button is not let move focus");
   await act(async () => { trigger().click(); });
   assert.equal(container.querySelector('[role="menu"]'), null, "the button closes it again");
+  const link = () => container.querySelector('a[href="/settings/accounts"]');
+  const text = () => container.textContent!;
+  await render(true, "work", null);
+  assert.ok(!link() && !text().includes("Only teammates wake it"));
+  await render(true, "work", { owner_unlinked: true, mine: true });
+  assert.equal(link()?.textContent, "Link GitHub to let other reviewers wake it");
+  await render(true, "work", { owner_unlinked: true, mine: false });
+  assert.ok(!link() && text().includes("Only teammates wake it"));
+  await render(false, "work", { owner_unlinked: true, mine: true });
+  assert.ok(!link());
   console.log("PR shepherd default, explicit toggle and session link verified");
 } finally {
   await act(() => root.unmount());

@@ -30,6 +30,9 @@ export const goesOutAsPageComment = (
 /** What GitHub says about the author of an inbound comment. */
 export type EchoAuthor = { login?: string; type?: string; id?: number | string } | undefined;
 
+/** The account id as the rows keep it. */
+export const githubIdOf = (author: EchoAuthor): string | undefined => (author?.id == null ? undefined : String(author.id));
+
 /** The login the App's own comments carry, as the install link names the App. */
 export const appBotLogin = (): string => `${process.env.GITHUB_APP_SLUG || "codecast-sh"}[bot]`.toLowerCase();
 
@@ -114,6 +117,7 @@ export async function storePageComment(ctx: { db: any }, pr: Doc<"pull_requests"
     // remove, a change for these rows that this ingest has no business making.
     html_url: comment.html_url,
     author_github_username: comment.user.login,
+    author_github_id: githubIdOf(comment.user),
     author_avatar_url: comment.user?.avatar_url,
     author_association: comment.author_association ?? undefined,
     codecast_origin: false,

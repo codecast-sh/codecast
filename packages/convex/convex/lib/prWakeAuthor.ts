@@ -13,7 +13,6 @@
 import type { Doc } from "../_generated/dataModel";
 import { resolveActorUserIdForTeam } from "../pull_requests";
 import { canAccessPullRequest } from "./access";
-import { SHEPHERD_MAX_RUNTIME_MS } from "./prWakeRetry";
 
 type Ctx = { db: any };
 
@@ -53,6 +52,17 @@ async function isTeamMember(ctx: Ctx, pr: Doc<"pull_requests">, author: NonNulla
   return false;
 }
 
+/** The person whose session shepherds this pull request, as GitHub knows them. Null when no session does. */
+export async function shepherdOwner(ctx: Ctx, pr: Pick<Doc<"pull_requests">, "shepherd_conversation_id">): Promise<{ userId?: string; login?: string; githubId?: string } | null> {
+  const conversation: any = pr.shepherd_conversation_id ? await ctx.db.get(pr.shepherd_conversation_id) : null;
+  if (!conversation) return null;
+  const user: any = conversation.user_id ? await ctx.db.get(conversation.user_id) : null;
+  return { userId: conversation.user_id ? String(conversation.user_id) : undefined, login: user?.github_username, githubId: user?.github_id };
+}
+
+/** Can the owner's own GitHub words be recognised? */
+export const isLinked = (owner: { login?: string; githubId?: string } | null): boolean => !!(owner?.login || owner?.githubId);
+
 /** Did the person who owns the shepherding session write this? Logins compare without case; the numeric id survives a rename. */
 export function isOwnerAuthor(author: WakeAuthor, owner: { login?: string; githubId?: string } | null): boolean {
   if (!owner || !author) return false;
@@ -68,26 +78,23 @@ export function isOwnerAuthor(author: WakeAuthor, owner: { login?: string; githu
  * survives a rename. A session posts under its owner's login, so on someone
  * else's pull request the author check alone would let it wake itself.
  *
- * An owner with no linked GitHub login or id cannot be told apart that way, and
- * the session's replies would wake it again and again. Then a comment or review
- * written while a run was going (`at`, GitHub's own time) does not wake it. It
- * is still stored and listed at the next wake, so a teammate's comment from
- * inside that window waits for the next event instead of starting a run.
+ * An owner with no linked GitHub login or id cannot be told apart that way, so
+ * any GitHub account might be the session's own voice. Then only a teammate
+ * with a linked GitHub account wakes it: that one is known to be somebody else.
+ * Everyone else's words are still stored and listed at the next wake, and the
+ * shepherd line says that linking GitHub lets them wake it (prShepherd.wakeLimits).
  */
 export async function mayWakeShepherd(
   ctx: Ctx,
   pr: Doc<"pull_requests">,
   author: WakeAuthor,
   association: string | null | undefined,
-  at?: number,
 ): Promise<boolean> {
   if (!humanNotAuthor(author, pr.author_github_username)) return false;
 
-  const conversation: any = pr.shepherd_conversation_id ? await ctx.db.get(pr.shepherd_conversation_id) : null;
-  const owner: any = conversation?.user_id ? await ctx.db.get(conversation.user_id) : null;
-  const identity = owner ? { login: owner.github_username, githubId: owner.github_id } : null;
-  if (isOwnerAuthor(author, identity)) return false;
-  if (!identity?.login && !identity?.githubId && at != null && (await duringRun(ctx, pr, at))) return false;
+  const owner = await shepherdOwner(ctx, pr);
+  if (isOwnerAuthor(author, owner)) return false;
+  if (owner && !isLinked(owner)) return await isTeamMember(ctx, pr, author!);
   return hasRole(association) || (await isTeamMember(ctx, pr, author!));
 }
 
@@ -109,25 +116,4 @@ export async function codecastCommentMayWake(ctx: Ctx, pr: Doc<"pull_requests">,
   const writer: any = await ctx.db.get(comment.author_user_id);
   if (!writer || same(writer.github_username, pr.author_github_username)) return false;
   return await canAccessPullRequest(ctx as any, writer._id, pr);
-}
-
-/**
- * Was a run going at `at`? A wake hands its prompt over at `shepherd_last_wake_at`
- * and the run ends at the trigger's `last_run_at`; a run still going has no end
- * yet. The webhook can come after the run ended, so the comment's own time is
- * what is compared, not the moment it arrived. A run that failed or was parked
- * never sets `last_run_at`: when it is older than the wake (or absent) and the
- * trigger is not running, the window ends at the run's own time limit. The run is
- * the trigger that carried the pull request's last wake (`shepherd_wake_task_id`).
- */
-async function duringRun(ctx: Ctx, pr: Doc<"pull_requests">, at: number): Promise<boolean> {
-  const start = pr.shepherd_last_wake_at;
-  // The run is the trigger that carried the last wake: the lead's, when one message covered several pull requests.
-  const taskId = pr.shepherd_wake_task_id ?? pr.shepherd_task_id;
-  if (start == null || at < start || !taskId) return false;
-  const task: any = await ctx.db.get(taskId);
-  if (!task) return false;
-  if (task.status === "running") return true;
-  const ended = task.last_run_at != null && task.last_run_at >= start;
-  return at <= (ended ? task.last_run_at : start + SHEPHERD_MAX_RUNTIME_MS);
 }

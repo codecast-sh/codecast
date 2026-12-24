@@ -56,6 +56,11 @@ export function reasonsAfterTakeBack(pr: PR): string[] {
   return out;
 }
 
+/** The row of a pull request whose last wake reached nobody: no wake at all, except that what it stamped as listed was not (lib/prWakeContext). */
+export const unheardWake = (pr: Pick<PR, "shepherd_last_wake_at">) => ({
+  shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined, shepherd_unheard_at: pr.shepherd_last_wake_at,
+});
+
 /** Start a chain for `p` unless one is live: its message is built within the first wait. */
 async function startChain(ctx: Ctx, p: Pick<PR, "_id" | "shepherd_wake_chain_until">, reason: string, now: number): Promise<number | undefined> {
   if (chainLive(p.shepherd_wake_chain_until, now)) return undefined;
@@ -87,7 +92,7 @@ export async function giveBackWakes(ctx: Ctx, task: HeldTrigger, opts: { except?
     if (p._id === opts.except || wakeTaskId(p) !== task._id || !holdsUnread(p, task)) continue;
     if (p.state === "open" && !p.shepherd_enabled && p.shepherd_task_id && (await ctx.db.get(p.shepherd_task_id))?.canceled_on_kill_at) continue;
     const reasons = p.state === "open" && p.shepherd_enabled ? reasonsAfterTakeBack(p) : [];
-    const patch: Record<string, any> = { shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined };
+    const patch: Record<string, any> = { ...unheardWake(p) };
     if (reasons.length > 0) {
       patch.shepherd_pending_reasons = reasons;
       const mark = await startChain(ctx, p, reasons[0], now);

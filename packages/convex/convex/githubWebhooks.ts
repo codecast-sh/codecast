@@ -71,7 +71,8 @@ import { anchorFromDiffHunk } from "@codecast/shared/comments";
 import { mayWakeShepherd } from "./lib/prWakeAuthor";
 import { wakeForNoise } from "./lib/prWakeWords";
 import { DIRECT_DELIVERY_GRACE_MS } from "./lib/prWakeRetry";
-import { storePageComment } from "./lib/prPageComments";
+import { newestRows } from "./lib/prWakeContext";
+import { githubIdOf, storePageComment } from "./lib/prPageComments";
 import { autoMergeFrom, mapReviewState, prMetadataFrom, pushTime } from "./githubPrPayload";
 import { landedBy, lateMadeAt } from "./lib/lateNews";
 
@@ -909,9 +910,9 @@ export const processReviewEvent = internalMutation({
     if (state === "changes_requested") await fireTrigger(ctx, "pr_changes_requested", updated);
 
     const worthWaking = state === "changes_requested" || ((state === "commented" || state === "approved") && !!body?.trim());
-    const heard = worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association, submittedAt);
+    const heard = worthWaking && changed && event.action !== "dismissed" && await mayWakeShepherd(ctx, pr, review.user, review.author_association);
     if (!heard && changed && event.action !== "dismissed") {
-      await wakeForNoise(ctx, updated, { author: review.user, association: review.author_association, at: submittedAt, detail: `${author} ${stateWords}`, edited: !!existing, approval: state === "approved" && !worthWaking, review: review.id });
+      await wakeForNoise(ctx, updated, { author: review.user, association: review.author_association, detail: `${author} ${stateWords}`, edited: !!existing, approval: state === "approved" && !worthWaking, review: review.id });
     }
     if (heard) {
       const reason = state === "changes_requested" ? "changes_requested" : "review_submitted";
@@ -972,10 +973,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
   // A note codecast just submitted in a review may echo back before its GitHub
   // id was recorded here. The same words on the same line of the same pull
   // request from a row GitHub has no id for is that note: adopt it.
-  const twin = (await ctx.db
-    .query("review_comments")
-    .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
-    .collect())
+  const twin = (await newestRows(ctx, "review_comments", pr._id)).rows
     .find((row: any) =>
       row.codecast_origin && !row.github_comment_id
       && row.file_path === comment.path && row.content === comment.body
@@ -1020,6 +1018,7 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     updated_at: new Date(comment.updated_at).getTime(),
     github_edited_at: new Date(comment.updated_at).getTime(),
     author_github_username: comment.user?.login,
+    author_github_id: githubIdOf(comment.user),
     author_association: comment.author_association ?? undefined,
     author_kind: "github" as const,
     author_avatar_url: comment.user?.avatar_url,
@@ -1053,10 +1052,9 @@ async function ingestReviewComment(ctx: any, payload: any): Promise<boolean> {
     dedupe_key: `pr_review_comment:${comment.id}`,
   });
 
-  const at = new Date(comment.created_at).getTime();
-  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, at)) {
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
     await wakeShepherd(ctx, pr._id, "review_comment_created", `${author} on ${where}`);
-  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, at, detail: `${author} on ${where}` });
+  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, detail: `${author} on ${where}` });
   return true;
 }
 
@@ -2206,7 +2204,7 @@ export const processCommentWebhooks = internalMutation({
 async function wakeEdited(ctx: any, row: Doc<"review_comments">, comment: any): Promise<void> {
   const pr = await ctx.db.get(row.pull_request_id);
   if (pr?.shepherd_wakes === "everything") {
-    await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, at: new Date(comment.updated_at).getTime(), detail: `${comment.user?.login ?? "someone"} edited a comment`, edited: true });
+    await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, detail: `${comment.user?.login ?? "someone"} edited a comment`, edited: true });
   }
 }
 
@@ -2292,10 +2290,9 @@ async function handleIssueCommentCreated(ctx: any, payload: any): Promise<boolea
 
   // Stored for everyone, woken on only for a person with a role who is not the
   // author or the session itself. A redelivery stops at the existing row above.
-  const at = new Date(comment.created_at).getTime();
-  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association, at)) {
+  if (comment.body?.trim() && await mayWakeShepherd(ctx, pr, comment.user, comment.author_association)) {
     await wakeShepherd(ctx, pr._id, "issue_comment_created", `${comment.user.login} on the pull request`);
-  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, at, detail: `${comment.user.login} on the pull request` });
+  } else await wakeForNoise(ctx, pr, { author: comment.user, association: comment.author_association, detail: `${comment.user.login} on the pull request` });
 
   return true;
 }

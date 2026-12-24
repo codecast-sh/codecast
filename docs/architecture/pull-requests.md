@@ -52,13 +52,14 @@ Two rules keep the inbound side honest:
   session's own words never wake it, also on someone else's pull request: the
   author is the GitHub account of the person who owns the shepherd conversation
   (`users.github_username` without case, then `users.github_id`). An owner with
-  neither linked cannot be told apart that way, so a comment or review whose own
-  time falls inside a run (from `shepherd_last_wake_at` to the trigger's
-  `last_run_at`, or now while it runs) is stored and wakes nothing. A run that
-  failed or was parked sets no `last_run_at`, so when the trigger is not running
-  and `last_run_at` is older than the wake, the window ends at the wake plus the
-  run's time limit (`SHEPHERD_MAX_RUNTIME_MS`). The price:
-  a teammate's comment from inside a run waits for the next event.
+  neither linked cannot be told apart that way, however long after a run the
+  words arrive, so there only a teammate with a linked GitHub account wakes it,
+  for comments, line comments and reviews alike. Everyone else's words are
+  stored and listed at the next wake. `prShepherd.wakeLimits` and
+  `cast pr show` say so, and the pull request page offers the owner the link to
+  Settings > Accounts. A limit that stays: when the account the owner linked is
+  not the one `gh` uses on their machine, the session's comments are somebody
+  else's words to codecast.
 - A comment written in codecast (`codeComments.create`, on the page or a line)
   wakes the shepherd too, through `prShepherd.wakeForCodecastComment`, scheduled
   once with the row. Its rule is `codecastCommentMayWake` in the same file: a
@@ -113,8 +114,8 @@ Two rules keep the inbound side honest:
   What did not fit keeps its reasons and chain. A single pull request's prompt
   is the one it always was. The run belongs to the lead's trigger:
   `shepherd_wake_task_id` names the trigger that carried a pull request's last
-  wake, and the run window (`lib/prWakeAuthor.ts`) and `retire` read it, so a
-  pull request that went along reads the lead's run as its own. Rebinding
+  wake, and `retire` and the unread check below read it, so a pull request
+  that went along reads the lead's run as its own. Rebinding
   to another session, turning it off and turning it on again after off clear
   it; turning on what is already on, for the same session, keeps it, the
   reasons and the chain, whether or not the choice changes (a skill runs that
@@ -160,7 +161,12 @@ Two rules keep the inbound side honest:
   wake (`shepherd_wake_task_id`, `_last_wake_at`, `_last_wake_reason`) are
   cleared, since the wake reached nobody; the next try judges its reviews
   against every review, so one the session never heard is not dropped (one it
-  did read may be named a second time, the cheaper mistake). A trigger holds
+  did read may be named a second time, the cheaper mistake). When that wake
+  went out stays on the row as `shepherd_unheard_at`: the page comments it
+  stamped (`shepherd_listed_at`) were never listed to the session, so the next
+  wake lists them again, also when the author has spoken since, and clears it.
+  The same holds for a pull request that did not fit the rebuilt message and
+  for one whose review was handed to the session directly. A trigger holds
   an unread message whether it is scheduled or paused (`holdsUnread`); only a
   scheduled one is taken back by a chain (`unreadWake`), a pause being a
   person's choice.
@@ -224,7 +230,12 @@ Two rules keep the inbound side honest:
   as one conversation. The wake that first lists a page comment stamps it
   (`shepherd_listed_at`); it leaves the list when the author or owner speaks
   after that stamp, and a GitHub edit clears the stamp. The page has no threads,
-  so one answer clears every comment listed in the same wake. The newest 25 show,
+  so one answer clears every comment listed in the same wake. A wake that
+  replaces one no machine has taken yet (`run_at` is still set and nothing
+  claimed the run, `lib/prWakeUnread.ts`) counts the comments that one stamped
+  as not yet listed, and stamps them again, so they stay across any number of
+  unread wakes. A wake reads the newest 1000 comments and reviews
+  (`lib/prWakeContext.ts`), and says "at least" when there are more. The newest 25 show,
   in time order, with a line counting the older ones (which are not stamped). A
   page comment keeps 2000 characters, a line comment 400, and a cut says so and
   links the comment.

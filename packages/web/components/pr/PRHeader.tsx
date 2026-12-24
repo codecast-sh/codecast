@@ -23,6 +23,7 @@ import { EntityIdPill } from "../EntityIdPill";
 import { PRLinked, PRReviewers } from "./PRLinked";
 import { PRDeployBand, PRReachChip } from "./PRDeploy";
 import { PRShipStrip } from "./PRShipStrip";
+import { ShepherdWakeLimit, type ShepherdWakeLimits } from "./ShepherdWakeLimit";
 import { ShepherdWakesMenu } from "./ShepherdWakesMenu";
 import { usePrDeploy } from "../../hooks/usePrDeploy";
 import { usePullRequestRun } from "../../hooks/useSyncWorkflows";
@@ -246,10 +247,12 @@ const SHEPHERD_EXPLAINED =
 function ShepherdControl({
   pr,
   sessionChoices,
+  wakeLimits,
   onSetShepherd,
 }: {
   pr: any;
   sessionChoices: { id: string; title: string }[];
+  wakeLimits?: ShepherdWakeLimits | null;
   onSetShepherd: (conversationId: string | undefined, enabled: boolean, wakes?: "work" | "everything") => void;
 }) {
   const [picking, setPicking] = useState(false);
@@ -318,6 +321,7 @@ function ShepherdControl({
           onChange={(enabled, wakes) => onSetShepherd(bound, enabled, wakes)}
         />
       )}
+      {open && awake && <ShepherdWakeLimit limits={wakeLimits} />}
     </div>
   );
 }
@@ -328,6 +332,7 @@ export function PRHeader({
   number,
   openComments,
   sessionChoices,
+  wakeLimits,
   onSetShepherd,
   actions,
   reviews = [],
@@ -353,6 +358,8 @@ export function PRHeader({
   reviews?: PrReviewRow[];
   linkedSessionIds?: string[];
   sessionChoices: { id: string; title: string }[];
+  /** What keeps reviewers from waking the shepherd (prShepherd.wakeLimits). Nothing is said until it answers. */
+  wakeLimits?: ShepherdWakeLimits | null;
   onSetShepherd: (conversationId: string | undefined, enabled: boolean, wakes?: "work" | "everything") => void;
   /** The verbs: review, merge, and the rest. A function receives the way to
    *  open the title editor, which lives in this header. */
@@ -474,7 +481,7 @@ export function PRHeader({
         model={deploy}
         authed={authed}
         runVerdict={runReview ? run?.review_verdict?.verdict ?? null : null}
-        shepherd={<ShepherdControl pr={pr} sessionChoices={sessionChoices} onSetShepherd={onSetShepherd} />}
+        shepherd={<ShepherdControl pr={pr} sessionChoices={sessionChoices} wakeLimits={wakeLimits} onSetShepherd={onSetShepherd} />}
       />
       <PRDeployBand model={deploy} />
     </header>

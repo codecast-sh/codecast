@@ -122,46 +122,31 @@ describe("mayWakeShepherd", () => {
   });
 });
 
-describe("an owner with no linked GitHub account, while a run was going", () => {
-  const PR: any = { _id: "pr_1", author_github_username: "ashot", shepherd_conversation_id: "conv_1", shepherd_task_id: "task_1", shepherd_last_wake_at: 1000 };
-  const world = (task: Record<string, any>, user: Record<string, any> = {}) =>
+describe("an owner with no linked GitHub account", () => {
+  const PR: any = { _id: "pr_1", team_id: "team_1", author_github_username: "ashot", shepherd_conversation_id: "conv_1" };
+  const world = (owner: Record<string, any> = {}) =>
     ({ db: makeFakeDb({
       conversations: [{ _id: "conv_1", user_id: "user_1" }],
-      users: [{ _id: "user_1", ...user }],
-      agent_tasks: [{ _id: "task_1", status: "running", ...task }],
+      users: [{ _id: "user_1", ...owner }, { _id: "user_2", github_username: "sam-vit", github_id: "22" }, { _id: "user_3", github_username: "outsider", github_id: "33" }],
+      team_memberships: [{ _id: "m0", user_id: "user_1", team_id: "team_1" }, { _id: "m1", user_id: "user_2", team_id: "team_1" }],
     }) }) as any;
-  const sam = { login: "sam" };
 
-  test("a comment written while the run is going does not wake", async () => {
-    expect(await mayWakeShepherd(world({ status: "running" }), PR, sam, "MEMBER", 1500)).toBe(false);
-  });
-
-  test("nor one written during a run that has ended since, though its webhook came after", async () => {
-    expect(await mayWakeShepherd(world({ status: "scheduled", last_run_at: 3000 }), PR, sam, "MEMBER", 2000)).toBe(false);
-  });
-
-  test("one written before the run started, or after it ended, wakes", async () => {
-    expect(await mayWakeShepherd(world({ status: "scheduled", last_run_at: 3000 }), PR, sam, "MEMBER", 500)).toBe(true);
-    expect(await mayWakeShepherd(world({ status: "scheduled", last_run_at: 3000 }), PR, sam, "MEMBER", 3500)).toBe(true);
-  });
-
-  test("a run that failed or was parked never sets its end: the window lasts the run's time limit from the wake", async () => {
-    const limit = 30 * 60 * 1000;
-    // Never ran, or last ran before this wake: nothing marks the end.
-    for (const lastRun of [undefined, 400]) {
-      const failed = world({ status: "scheduled", last_run_at: lastRun });
-      expect(await mayWakeShepherd(failed, PR, sam, "MEMBER", 1500)).toBe(false);
-      expect(await mayWakeShepherd(failed, PR, sam, "MEMBER", 1000 + limit)).toBe(false);
-      expect(await mayWakeShepherd(failed, PR, sam, "MEMBER", 1000 + limit + 1)).toBe(true);
+  test("nobody wakes it by a role alone: any of them may be the session's own voice", async () => {
+    for (const role of ["OWNER", "MEMBER", "COLLABORATOR"]) {
+      expect(await mayWakeShepherd(world(), PR, { login: "sam", id: 5 }, role)).toBe(false);
+      expect(await mayWakeShepherd(world(), PR, { login: "outsider", id: 33 }, role)).toBe(false);
     }
   });
 
-  test("an owner with a linked login or id is not held to this, a run going or not", async () => {
-    expect(await mayWakeShepherd(world({ status: "running" }, { github_username: "owner" }), PR, sam, "MEMBER", 1500)).toBe(true);
-    expect(await mayWakeShepherd(world({ status: "running" }, { github_id: "7" }), PR, sam, "MEMBER", 1500)).toBe(true);
+  test("a teammate with a linked GitHub account wakes it, whatever the association", async () => {
+    for (const association of ["MEMBER", "NONE", undefined]) {
+      expect(await mayWakeShepherd(world(), PR, { login: "Sam-Vit", id: 22 }, association)).toBe(true);
+    }
   });
 
-  test("a pull request never woken has no run window", async () => {
-    expect(await mayWakeShepherd(world({ status: "running" }), { ...PR, shepherd_last_wake_at: undefined }, sam, "MEMBER", 1500)).toBe(true);
+  test("a login or an id is enough to be linked, and then the role counts again", async () => {
+    for (const owner of [{ github_username: "owner" }, { github_id: "7" }]) {
+      expect(await mayWakeShepherd(world(owner), PR, { login: "sam", id: 5 }, "MEMBER")).toBe(true);
+    }
   });
 });
