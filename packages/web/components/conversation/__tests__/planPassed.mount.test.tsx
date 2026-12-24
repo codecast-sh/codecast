@@ -94,4 +94,31 @@ for (const style of ["classic", "modern"] as const) {
     hold([bashRow]);
     expect(draw(style, false).answers()).toHaveLength(0);
   });
+
+  test(`${style}: a plan with no text to read offers only Request changes`, () => {
+    for (const input of ["{", JSON.stringify({ plan: " " }), "{}"]) {
+      const blank = { ...planRow, tool_calls: [{ ...plan, input }] };
+      hold([blank]);
+      const host = dom.window.document.createElement("div");
+      dom.window.document.body.appendChild(host);
+      const sent: string[] = [];
+      const noop = () => {};
+      act(() => { root = createRoot(host); root.render(
+        <ConvexProvider client={offlineConvexClient()}>
+          <MemoryRouter>
+            <ThemeContext.Provider value={{ theme: "light", toggleTheme: noop, visualStyle: style, setVisualStyle: noop }}>
+              <PlanModeBlock tool={{ ...plan, input }} conversationId={CONV} messageId="m1" onSendMessage={(c) => sent.push(c)} />
+            </ThemeContext.Provider>
+          </MemoryRouter>
+        </ConvexProvider>,
+      ); });
+      const labels = [...host.querySelectorAll("button")].map((b) => b.textContent?.trim().replace(/\s*[·(].*$/, ""));
+      expect(labels).toEqual(["Request changes"]);
+      act(() => (host.querySelector("button") as HTMLButtonElement).click());
+      expect(JSON.parse(sent[0]).keys).toEqual(["4"]);
+      act(() => root!.unmount());
+      root = undefined;
+      host.remove();
+    }
+  });
 }
