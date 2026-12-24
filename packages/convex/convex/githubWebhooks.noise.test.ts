@@ -186,3 +186,12 @@ test("a textless approval a teammate sent through codecast waits for codecast's 
   expect(await (wake as any)._handler(w.ctx, delayed!.args)).toEqual({ woken: false, reason: "delivered_directly" });
   expect(w.queued().filter((s: Scheduled) => s !== delayed)).toHaveLength(0);
 });
+
+test("under 'work' a textless approval from a teammate with a codecast account schedules nothing, not even the wait for codecast's delivery", async () => {
+  setSystemTime(T0);
+  const w = world({ type: "pull_request_review", action: "submitted", payload: review(member, "approved", undefined, "MEMBER") }, "work", {
+    users: [{ _id: "user_1", github_username: "owner-login" }, { _id: "user_2", github_username: "samvit" }],
+  });
+  await deliver(w, "review");
+  expect(w.queued()).toHaveLength(0);
+});

@@ -6,7 +6,7 @@ import { buildBatchPrompt, buildWakePrompt } from "./lib/prWakePrompt";
 import { MAX_WAKE_RETRIES, PICKUP_GRACE_MS, wakeRetryDelay } from "./lib/prWakeRetry";
 import { mayWakeShepherd } from "./lib/prWakeAuthor";
 import { recordingScheduler, settleWakes, stepWake, type Scheduled } from "./prWake.testkit";
-import { bindShepherd, closeOutShepherd, wake, wakeShepherd } from "./prShepherd";
+import { bindShepherd, closeOutShepherd, retire, wake, wakeShepherd } from "./prShepherd";
 
 const CONV = "conv_1" as any;
 const T0 = Date.UTC(2026, 8, 3, 10, 0, 0);
@@ -272,4 +272,21 @@ test("the waits stay bounded: a chain that never finds the session free gives up
   expect(answers.length).toBeLessThanOrEqual(MAX_WAKE_RETRIES);
   expect(answers[answers.length - 1].reason).toBe("still_running");
   expect(w.pr(1).shepherd_wake_chain_until).toBeUndefined();
+});
+
+test("a pull request that merged waits to retire its trigger while the lead's run that carried its last wake is still going", async () => {
+  setSystemTime(T0);
+  const w = world([{ number: 1 }, { number: 2 }]);
+  await wakeShepherd(w.ctx, "pr_1" as any, "check_failed");
+  await wakeShepherd(w.ctx, "pr_2" as any, "check_failed");
+  await settleWakes(w.ctx, w.scheduled);
+  expect(w.pr(2).shepherd_wake_task_id).toBe("task_1");
+  Object.assign(w.pr(2), { state: "merged", shepherd_enabled: false });
+  w.trig(1).status = "running";
+  w.scheduled.length = 0;
+  expect(await (retire as any)._handler(w.ctx, { pr_id: "pr_2" })).toEqual({ retired: false });
+  expect(w.scheduled.filter((s) => s.args.pr_id === "pr_2" && s.args.attempt === 1)).toHaveLength(1);
+  expect(w.trig(2).status).not.toBe("completed");
+  w.trig(1).status = "scheduled";
+  expect(await (retire as any)._handler(w.ctx, { pr_id: "pr_2", attempt: 1 })).toEqual({ retired: true });
 });

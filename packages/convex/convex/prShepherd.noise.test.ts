@@ -67,6 +67,15 @@ describe("the choice decides whether news wakes it", () => {
     expect(w.pr(1).shepherd_last_wake_reason).toBe("checks_green");
   });
 
+  test("green checks that went red while it waited are dropped when the message is made", async () => {
+    setSystemTime(T0);
+    const w = world([{ number: 1 }]);
+    await wakeShepherd(w.ctx, "pr_1" as any, "checks_green");
+    w.pr(1).checks_state = "failure";
+    expect((await stepWake(w.ctx, w.scheduled))?.woken).toBe(false);
+    expect(w.trig(1).prompt).toBe("old");
+  });
+
   test("behind, a clean merge, a push and a review request stay quiet under both", async () => {
     setSystemTime(T0);
     const w = world([{ number: 1 }]);

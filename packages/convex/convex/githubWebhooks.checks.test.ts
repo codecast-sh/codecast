@@ -1,4 +1,4 @@
-import { settleWakes } from "./prWake.testkit";
+import { recordingScheduler, settleWakes, type Scheduled } from "./prWake.testkit";
 import { describe, expect, test } from "bun:test";
 import { armedTriggerRows, makeFakeDb } from "./testDb";
 import { withPrParts } from "./lib/prParts";
@@ -34,7 +34,7 @@ function pullRequest(extra: Record<string, any> = {}) {
 }
 
 function context(eventPayload: any, action: string, eventType: string, seed: Record<string, any[]> = {}) {
-  const scheduled: Array<{ delay: number; reference: any; args: any }> = [];
+  const scheduled: Scheduled[] = [];
   const db = makeFakeDb({
     github_webhook_events: [
       {
@@ -73,11 +73,7 @@ function context(eventPayload: any, action: string, eventType: string, seed: Rec
   });
   return {
     db,
-    scheduler: {
-      async runAfter(delay: number, reference: any, args: any) {
-        scheduled.push({ delay, due: Date.now() + delay, reference, args } as any);
-      },
-    },
+    scheduler: recordingScheduler(scheduled),
     _scheduled: scheduled,
   } as any;
 }
