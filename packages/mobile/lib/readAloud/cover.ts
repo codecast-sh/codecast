@@ -11,6 +11,9 @@
 //   the reply's menu that holds Stop for the reply being read (popupKeepsVoice).
 // - The session drawer, which is no Modal and slides the screen aside: it calls
 //   the hook itself.
+// - The in-app browser (openInAppBrowser, lib/links) and the system share sheet
+//   for a link (shareLink): drawn by the system over the whole screen, so the
+//   function that opens each calls stopReadAloudForCover.
 //
 // A screen pushed over the conversation (every route is in the root stack, the
 // full-screen modals among them) blurs it: ReadAloudRuntime stops the voice of
@@ -33,9 +36,14 @@ export function bindReadAloudCover(stop: () => void): () => void {
   };
 }
 
+/** Something is about to be drawn over the screen that no Modal or popup of ours draws (the in-app browser, the system share sheet): the voice stops. */
+export function stopReadAloudForCover(): void {
+  stoppers[stoppers.length - 1]?.stop();
+}
+
 /** While `covered` is true, the voice is stopped: it stops as the cover comes up. */
 export function useReadAloudCover(covered: boolean): void {
   useEffect(() => {
-    if (covered) stoppers[stoppers.length - 1]?.stop();
+    if (covered) stopReadAloudForCover();
   }, [covered]);
 }

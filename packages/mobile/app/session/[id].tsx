@@ -2600,13 +2600,17 @@ function MessageInput({ conversationId, isActive, isOwner, draft, autoFocus, hos
     enabled: suggestionsOn,
   });
 
+  const [aboveHeight, setAboveHeight] = useState(0);
   return (
     <RNView style={[styles.inputContainer, { paddingBottom: insets.bottom || 12 }]}>
-      {conversationId ? <AccountRecoveryBanner conversationId={conversationId} /> : null}
-      {conversationId ? <TagRequests conversationId={conversationId} /> : null}
+      {/* The rows above the composer take room the box cannot have while the voice's Stop pill shows (fit.reserve). */}
+      <RNView onLayout={(e) => setAboveHeight(e.nativeEvent.layout.height)}>
+        {conversationId ? <AccountRecoveryBanner conversationId={conversationId} /> : null}
+        {conversationId ? <TagRequests conversationId={conversationId} /> : null}
+      </RNView>
       <MessageComposer
         field={field}
-        fit={{ headerBottom: insets.top + HEADER_BAR_HEIGHT, reserve: insets.bottom || 12 }}
+        fit={{ headerBottom: insets.top + HEADER_BAR_HEIGHT, reserve: (insets.bottom || 12) + aboveHeight }}
         images={images}
         placeholder={placeholder}
         canSend={canSend}
