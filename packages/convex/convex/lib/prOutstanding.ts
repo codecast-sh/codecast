@@ -12,6 +12,10 @@ type Options = {
   owner?: SessionOwner | null;
 };
 
+/** What a codecast user is called in a briefing: their GitHub login, else their name. Never an email. */
+export const codecastWriterName = (user: { github_username?: string; name?: string } | null | undefined): string =>
+  user?.github_username ?? user?.name ?? "a teammate";
+
 const same = (a: string | undefined, b: string | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
 /**
@@ -38,28 +42,31 @@ const same = (a: string | undefined, b: string | undefined) => !!a && !!b && a.t
  * Because the page has no threads, one answer clears every comment listed in
  * the same wake. A GitHub edit clears the stamp, so a changed ask is shown again.
  *
- * What the owner wrote is never an ask, on someone else's pull request too.
+ * What the owner wrote is never an ask, on someone else's pull request too. A
+ * comment another person wrote in codecast is one, on a line as on the page:
+ * their words are not the session's answer because they were typed here.
  */
 export function outstandingThreads(comments: any[], { prAuthor, owner }: Options): CommentLine[] {
   const isOwnWords = (c: any) =>
     same(c.author_github_username, prAuthor)
     || same(c.author_github_username, owner?.login)
     || (!!owner?.userId && !!c.author_user_id && String(c.author_user_id) === owner.userId);
-  // A reply mirrored to GitHub from codecast is the author speaking in a line
-  // thread, whatever GitHub calls the account it went out under.
-  const isAuthor = (c: any) => !!c.codecast_origin || isOwnWords(c);
-
   // On the page, a codecast row is the session's own unless a known other
   // person wrote it: a teammate's comment from the page is an ask.
   const isOwnOrdinary = (c: any) =>
     isOwnWords(c)
     || (!!c.codecast_origin && (!c.author_user_id || !owner?.userId || String(c.author_user_id) === owner.userId));
 
+  // In a line thread the same, and an agent's reply from codecast is an answer,
+  // whatever GitHub calls the account it went out under.
+  const isAuthor = (c: any) => isOwnOrdinary(c) || (!!c.codecast_origin && c.author_kind === "agent");
+
   const isOrdinary = (c: any) => !c.file_path && !c.github_in_reply_to_id;
   const line = (ask: any) => ({
     id: String(ask._id),
     listed: ask.shepherd_listed_at != null,
-    author: ask.author_github_username ?? "someone",
+    author: ask.author_github_username ?? ask.author_name ?? "someone",
+    codecast: !!ask.codecast_origin && !ask.github_comment_id,
     association: ask.author_association,
     teammate: !!ask.author_user_id,
     file_path: ask.file_path,
@@ -69,6 +76,16 @@ export function outstandingThreads(comments: any[], { prAuthor, owner }: Options
     created_at: ask.created_at,
   });
 
+  // in_reply_to_id names the comment that opened the thread; a comment that
+  // opened one is its own root. A codecast reply GitHub has not named yet knows
+  // its parent's row. Rows from before threads were recorded have neither and
+  // stand alone, which is how they behaved before.
+  const byId = new Map(comments.map((c) => [String(c._id), c]));
+  const rootOf = (c: any): string => {
+    const parent = !c.github_in_reply_to_id && c.parent_id ? byId.get(String(c.parent_id)) : undefined;
+    return String(c.github_in_reply_to_id ?? parent?.github_in_reply_to_id ?? parent?.github_comment_id ?? parent?._id ?? c.github_comment_id ?? c._id);
+  };
+
   const threads = new Map<string, any[]>();
   const ordinary: any[] = [];
   for (const c of comments) {
@@ -76,10 +93,7 @@ export function outstandingThreads(comments: any[], { prAuthor, owner }: Options
       ordinary.push(c);
       continue;
     }
-    // in_reply_to_id names the comment that opened the thread; a comment that
-    // opened one is its own root. Rows from before threads were recorded have
-    // neither and stand alone, which is how they behaved before.
-    const root = String(c.github_in_reply_to_id ?? c.github_comment_id ?? c._id);
+    const root = rootOf(c);
     const bucket = threads.get(root);
     if (bucket) bucket.push(c);
     else threads.set(root, [c]);

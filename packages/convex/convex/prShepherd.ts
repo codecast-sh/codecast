@@ -15,6 +15,8 @@ import { SHEPHERD_MAX_RUNTIME_MS } from "./lib/prWakeRetry";
 import { wakeSession } from "./lib/prWakeBatch";
 import { giveBackFromSpentCarrier, giveBackWakes, ownerOf, releaseFollower, wakeOwnerAgain, wakeTaskId } from "./lib/prWakeUnread";
 import { isCurrentWakeReason } from "./lib/prWakeReasons";
+import { codecastCommentMayWake } from "./lib/prWakeAuthor";
+import { codecastWriterName } from "./lib/prOutstanding";
 import { cardStatus, sameCardStatus } from "./lib/prCardStatus";
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
@@ -289,6 +291,31 @@ export const wake = internalMutation({
       if (review?.session_delivered_at) return { woken: false, reason: "delivered_directly" };
     }
     return await wakeShepherd(ctx, args.pr_id, args.reason, args.detail, args.attempt ?? 0, args.chain);
+  },
+});
+
+/**
+ * A comment written in codecast (codeComments.create) landed on a pull request.
+ *
+ * Scheduled once, with the row, so the session hears it once: its copy on GitHub
+ * comes back as an echo of that row, before or after this runs, and an echo wakes
+ * nothing. A comment that names the shepherding session reached it as a message
+ * already (codeComments.fanOutCodeComment).
+ */
+export const wakeForCodecastComment = internalMutation({
+  args: { comment_id: v.id("review_comments") },
+  handler: async (ctx, args): Promise<{ woken: boolean; reason?: string }> => {
+    const comment = await ctx.db.get(args.comment_id);
+    const pr = comment?.pull_request_id ? await ctx.db.get(comment.pull_request_id) : null;
+    if (!comment || !pr || !pr.shepherd_enabled || !(await codecastCommentMayWake(ctx, pr, comment))) return { woken: false, reason: "not_for_shepherd" };
+    const told = await ctx.db
+      .query("pending_messages")
+      .withIndex("by_conversation_client_id", (q) => q.eq("conversation_id", pr.shepherd_conversation_id!).eq("client_id", `code-comment:${comment._id}:${pr.shepherd_conversation_id}`))
+      .first();
+    if (told) return { woken: false, reason: "delivered_directly" };
+    const writer = await ctx.db.get(comment.author_user_id!);
+    const where = comment.file_path ? `${comment.file_path}${comment.line_number ? `:${comment.line_number}` : ""}` : "the pull request";
+    return await wakeShepherd(ctx, pr._id, comment.file_path ? "review_comment_created" : "issue_comment_created", `${codecastWriterName(writer)} on ${where}`);
   },
 });
 

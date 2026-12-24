@@ -4,7 +4,7 @@
 
 import type { Doc } from "../_generated/dataModel";
 import { isTaskLinkable } from "./gitRefs";
-import { outstandingThreads } from "./prOutstanding";
+import { codecastWriterName, outstandingThreads } from "./prOutstanding";
 
 type PR = Doc<"pull_requests">;
 
@@ -15,7 +15,18 @@ export async function gatherWakeContext(ctx: { db: any }, pr: PR) {
     .query("review_comments")
     .withIndex("by_pull_request", (q: any) => q.eq("pull_request_id", pr._id))
     .collect();
-  const comments = all.filter((c: any) => !c.pending_review);
+  const said = all.filter((c: any) => !c.pending_review);
+
+  // A row written in codecast names its writer by account, not by login.
+  const writers = new Map<string, any>();
+  for (const c of said) {
+    if (!c.codecast_origin || c.author_github_username || !c.author_user_id || writers.has(String(c.author_user_id))) continue;
+    writers.set(String(c.author_user_id), await ctx.db.get(c.author_user_id));
+  }
+  const comments = said.map((c: any) => {
+    const writer = c.author_github_username ? undefined : writers.get(String(c.author_user_id));
+    return writer ? { ...c, author_github_username: writer.github_username, author_name: codecastWriterName(writer) } : c;
+  });
 
   const reviews = await ctx.db
     .query("reviews")
@@ -33,7 +44,7 @@ export async function gatherWakeContext(ctx: { db: any }, pr: PR) {
 
   return {
     // The rows read, for the budget of a message that covers several pull requests.
-    rows: all.length + reviews.length,
+    rows: all.length + reviews.length + writers.size,
     comments: outstandingThreads(comments, {
       prAuthor: pr.author_github_username,
       owner: { login: ownerUser?.github_username, userId: shepherd?.user_id ? String(shepherd.user_id) : undefined },

@@ -59,6 +59,18 @@ Two rules keep the inbound side honest:
   and `last_run_at` is older than the wake, the window ends at the wake plus the
   run's time limit (`SHEPHERD_MAX_RUNTIME_MS`). The price:
   a teammate's comment from inside a run waits for the next event.
+- A comment written in codecast (`codeComments.create`, on the page or a line)
+  wakes the shepherd too, through `prShepherd.wakeForCodecastComment`, scheduled
+  once with the row. Its rule is `codecastCommentMayWake` in the same file: a
+  person's words (not `author_kind: "agent"`), from someone who can open the pull
+  request (a member of its team) and is neither the session's owner nor the pull
+  request's author. A note in a review not yet sent wakes nothing. The GitHub
+  copy of the comment is adopted as its echo, before or after the wake, and an
+  echo wakes nothing, so the session hears it once. A comment that names the
+  session reached it as a message already and does not wake it again. In the
+  briefing a teammate's codecast comment is an ask on a line as on the page
+  (`lib/prOutstanding.ts`); an agent's or the owner's reply still answers a
+  thread.
 - A page comment written in codecast comes back as an echo. When no GitHub id is
   on the row yet, a codecast row from the last five minutes (read through the
   `by_pull_request` index range on `_creationTime`, not every comment) with the
