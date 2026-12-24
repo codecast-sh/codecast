@@ -12,7 +12,7 @@ import { parseStagePinRef, stagePinRowId } from "@codecast/shared/contracts/stag
 import type { InitiativeMetric } from "@codecast/shared/contracts/initiative";
 import { captureError } from "../lib/analytics";
 import type { ResourceOffloadIntent } from "@codecast/shared/contracts/resourceOffloadIntent";
-import type { CloudPlacementProgress, RewindFilesOp, RewindStagedMark } from "@codecast/shared/contracts";
+import type { CloudPlacementProgress, RewindFilesOp, RewindStagedMark, WatchCard } from "@codecast/shared/contracts";
 import type { RoleIcon } from "@codecast/shared/contracts/roleIcon";
 import { approvesSecretRead, cleanSecretEdit, type SecretMeta, type SecretMetaEdit } from "@codecast/shared/contracts/secrets";
 import type { AccessInput, AccessSummary } from "@codecast/shared/contracts/secretAccess";
@@ -654,8 +654,10 @@ export type PrStatus = {
   title?: string;
   state: string;
   at: number;
+  /** Set for a pull request this person's own machine watches (no GitHub App): when it last looked, and why it cannot. */
+  watch?: WatchCard;
   /** The session's other open pull requests, newest first (the server writes at most 20). */
-  others?: { pr_id: string; repository: string; number: number; title?: string; state: string }[];
+  others?: { pr_id: string; repository: string; number: number; title?: string; state: string; watch?: WatchCard }[];
 };
 
 /** The role a session row belongs to, as the server snapshots it on the row. */

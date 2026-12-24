@@ -12,7 +12,9 @@ import { ProjectMark } from "../projects/ProjectMark";
 import { WORK_PROJECT_SEP } from "../../lib/workProjectSig";
 import { workProjectChipKey } from "../../store/workProjects";
 import { clickProjectChip } from "../../store/chipFilterClicks";
-import { accentVar, prPath } from "../../lib/externalEvents";
+import { accentVar } from "../../lib/externalEvents";
+import { prLink } from "../../lib/watchedPrLink";
+import { WatchStop } from "../WatchStop";
 import { prFace } from "../../lib/prStateGlyph";
 import { isDefaultBranch, sessionRepository } from "../../lib/repoNavigation";
 import { repoTreeHref } from "../../lib/repoView";
@@ -114,7 +116,7 @@ export function ModernFlowChip({ runId, name, className = "" }: { runId: string 
 export function ModernBranchChip({ session, showBranch, className = "" }: { session: InboxSession; showBranch: boolean; className?: string }) {
   const pr = session.pr_status;
   if (pr) {
-    const href = prPath({ repository: pr.repository, number: pr.number });
+    const link = prLink(pr);
     // The face every pull request wears (lib/prStateGlyph): what it waits on is a glyph after the number, the words its tooltip.
     const face = prFace(pr.state);
     const { Pr, After } = face;
@@ -124,12 +126,14 @@ export function ModernBranchChip({ session, showBranch, className = "" }: { sess
         <Mark id={face.mark}><Pr aria-hidden className="w-3 h-3 shrink-0" /></Mark>
         <span className="tabular-nums shrink-0" title={title}>#{pr.number}</span>
         {After ? <Mark id={face.afterMark!}><After aria-hidden data-pr-state={face.state} className="w-3 h-3 shrink-0" style={{ color: accentVar(face.accent) }} /></Mark> : null}
+        {pr.watch ? <WatchStop watch={pr.watch} /> : null}
         <span className="sr-only">{face.phrase}</span>
       </>
     );
     const dim = face.settled ? " opacity-60" : "";
-    return href
-      ? <Link href={href} data-mc-chip="pr" onClick={stop} className={`${CHIP} ${PRESS}${dim} ${className}`}>{body}</Link>
+    if (link?.external) return <a href={link.href} target="_blank" rel="noopener noreferrer" data-mc-chip="pr" data-pr-external onClick={stop} className={`${CHIP} ${PRESS}${dim} ${className}`}>{body}</a>;
+    return link
+      ? <Link href={link.href} data-mc-chip="pr" onClick={stop} className={`${CHIP} ${PRESS}${dim} ${className}`}>{body}</Link>
       : <span data-mc-chip="pr" className={`${CHIP}${dim} ${className}`}>{body}</span>;
   }
   const busy = session.cloud_placement === "pending" ? "preparing" : session.migration_batch_id ? "moving" : null;

@@ -40,3 +40,18 @@ describe("the chips beside the primary pull request", () => {
     expect(withShepherdOthers(status([other(2, "draft")]), [])[0].state).toBe("draft");
   });
 });
+
+describe("a pull request the person's own machine watches", () => {
+  test("its signature moves when polling stops or the machine looks again, so the chip can say so", () => {
+    const base = prStatusSig({ ...status(), watch: { looked_at: 1000 } });
+    expect(prStatusSig({ ...status(), watch: { looked_at: 1000 } })).toBe(base);
+    expect(prStatusSig({ ...status(), watch: { looked_at: 2000 } })).not.toBe(base);
+    expect(prStatusSig({ ...status(), watch: { looked_at: 1000, problem: "signed_out" } })).not.toBe(base);
+    expect(prStatusSig(status())).toBe("1:open");
+  });
+  test("an other that is watched stays watched as a chip", () => {
+    const out = withShepherdOthers(status([{ ...other(2), watch: { looked_at: 5, problem: "no_access" as const } }]), []);
+    expect(out[0].watch).toEqual({ looked_at: 5, problem: "no_access" });
+    expect(withShepherdOthers(status([other(3)]), [])[0].watch).toBeUndefined();
+  });
+});

@@ -8,6 +8,7 @@ import { isConvexId } from "./entityLinks";
 import { isSessionHidden } from "../store/inboxStore";
 import { nestParentIdOf } from "@codecast/convex/convex/ccAccountsShared";
 import type { ExternalEventAccent } from "./externalEvents";
+import type { WatchCard } from "@codecast/shared/contracts";
 import { SESSION_CARD_MAX_SESSIONS } from "@codecast/convex/convex/lib/prSessions";
 
 export { isFullPullRequest, overlayCardPullRequests } from "./cardPullRequestRows";
@@ -24,6 +25,8 @@ export type LinkedPr = {
   ci: LinkedPrCi;
   tier: LinkedPrTier;
   title?: string;
+  /** A pull request this person's own machine watches: it has no codecast page, and says when polling stops. */
+  watch?: WatchCard;
 };
 
 type PrRow = { _id: string; repository?: string; number?: number; state?: string; draft?: boolean; checks_state?: string; title?: string };

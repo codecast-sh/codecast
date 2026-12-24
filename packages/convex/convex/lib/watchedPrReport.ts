@@ -8,7 +8,7 @@
 import type { Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { watchedReadValidator } from "./watchedPrValidators";
-import { checkLabel, foldShepherdState } from "@codecast/shared/contracts";
+import { LOOK_REFRESH_MS, checkLabel, foldShepherdState } from "@codecast/shared/contracts";
 import { closeOutShepherd, refreshConversationPrStatus, wakeShepherd } from "../prShepherd";
 import { foldChecksState } from "./gitRefs";
 import { mayWakeShepherd } from "./prWakeAuthor";
@@ -36,11 +36,6 @@ export const LIMITS = {
   text: 300,
   short: 100,
 } as const;
-
-/** A quiet look rewrites the row at most this often: 1440 looks a day are not 1440 writes (docs S7). */
-export const LOOK_REFRESH_MS = 5 * 60 * 1000;
-/** A machine that has not looked for this long is off or asleep, and the chip says so. */
-export const LOOK_STALE_MS = 3 * LOOK_REFRESH_MS;
 
 const cut = (s: string | undefined, n: number) => (s === undefined ? undefined : s.slice(0, n));
 
