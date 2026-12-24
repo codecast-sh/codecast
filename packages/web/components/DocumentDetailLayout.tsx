@@ -125,7 +125,7 @@ export function DocumentDetailLayout({
   const reviewKey = `doc:${docId}`;
   // A review that arrives after the page opened (the plan's cards load after its text) takes the page to Review mode once.
   const underReview = !!reviewBar;
-  useWatchEffect(() => { if (underReview) setIsEditing(false); }, [underReview]);
+  useWatchEffect(() => { if (underReview || !initialEditable) setIsEditing(false); }, [underReview, initialEditable]);
   // The review submit bar replaces the context chat only while a batch of
   // pending notes exists — quoting a first block summons it, sending/clearing
   // the batch dismisses it.

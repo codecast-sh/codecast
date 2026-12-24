@@ -28,6 +28,7 @@ import { PlanBoardView } from "../../../components/PlanBoardView";
 import { PlanOriginSession } from "../../../components/PlanOriginSession";
 import { PlanReviewBar } from "../../../components/PlanReviewBar";
 import { usePlanReview, useSyncPlanReview } from "../../../hooks/useSyncPlanReview";
+import { planUnderRevision } from "../../../lib/planReview";
 import { EntryTimeline } from "../../../components/EntryTimeline";
 import { PlanGraphView } from "../../../components/PlanGraphView";
 import { LivenessDot } from "../../../components/LivenessDot";
@@ -257,6 +258,7 @@ export default function PlanDetailPage() {
           backHref="/plans"
           linkedObjectId={plan._id}
           placeholder="Write plan details, notes, or documentation..."
+          editable={!planUnderRevision(review?.standing)}
           contextType="plan"
           reviewBar={review ? <PlanReviewBar review={review} reviewKey={`doc:${plan.doc_id}`} shownHash={plan.doc_round_hash} /> : undefined}
           leadContent={

@@ -68,7 +68,7 @@ export function useSyncMentionPlans() {
 const planJoins = (d: any) => {
   if (!d || typeof d._id !== "string") return [];
   const { tasks, sessions, doc_content, doc_round_hash, comments, author } = d;
-  return [{ _id: String(d._id), tasks, sessions, doc_content, doc_round_hash, comments, author, plan_updated_at: d.updated_at ?? 0 }];
+  return [{ _id: String(d._id), tasks, sessions, doc_content, doc_round_hash: doc_round_hash ?? null, comments, author, plan_updated_at: d.updated_at ?? 0 }];
 };
 const planRow = (d: any) => {
   if (!d || typeof d._id !== "string") return [];

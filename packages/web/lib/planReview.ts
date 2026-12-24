@@ -4,9 +4,11 @@
 // under, and when the card is live. Pure: no store, no React.
 import { isAskTool } from "@codecast/shared/render";
 import { failureLine } from "./modernRow";
+import { planLookOf, planUnderRevision, type PlanLook } from "@codecast/shared/contracts/planReview";
 import { formatPlanFeedback } from "./quoteFormat";
 
 export { planPlace } from "./planPlace";
+export { planUnderRevision };
 
 export type PlanAnswer = "clear" | "keep" | "changes";
 
@@ -113,19 +115,32 @@ export type PlanReviewRow = {
 
 /** Where a plan's review stands: waiting for the person, sent back for changes (the agent is editing), approved,
  *  dismissed by the person (the agent still waits), taken back by the agent, or its session ended. */
-export type PlanStanding = "waiting" | "changes" | "approved" | "dismissed" | "withdrawn" | "ended";
+export type PlanStanding = PlanLook;
 
 export type PlanReviewView = { row: PlanReviewRow; round: number; hash: string; standing: PlanStanding };
 
 /** The newest round's card of one plan, from the rows the store holds. Null when the plan was never asked for review. */
 export function planReviewOf(rows: Iterable<PlanReviewRow | undefined>, planId: string): PlanReviewView | null {
   let best: PlanReviewRow | null = null;
-  for (const r of rows) if (r?.plan_review && String(r.plan_review.plan_id) === planId && (!best || r.plan_review.round > best.plan_review!.round)) best = r;
+  // The newest round's card, an open one before a settled one of the same round (the server's rule, convex planLook).
+  const open = (r: PlanReviewRow) => r.status === "pending" || r.status === "checking";
+  for (const r of rows) {
+    if (!r?.plan_review || String(r.plan_review.plan_id) !== planId) continue;
+    if (!best || r.plan_review.round > best.plan_review!.round || (r.plan_review.round === best.plan_review!.round && open(r) && !open(best))) best = r;
+  }
   if (!best) return null;
   const { round, hash } = best.plan_review!;
-  const open = best.status === "pending" || best.status === "checking";
-  const standing: PlanStanding = open ? (best.asker_ended ? "ended" : "waiting") : best.status === "answered" ? (best.answer_index === PLAN_APPROVE ? "approved" : "changes") : best.status === "dismissed" ? "dismissed" : "withdrawn";
-  return { row: best, round, hash, standing };
+  return { row: best, round, hash, standing: planLookOf(best) };
+}
+
+/** What the plan's page reads of its cards, as one string: this plan's own rows by the fields the bar and the page draw from. A change to any other decision leaves it as it was, so it wakes nothing. */
+export function planReviewSig(rows: Record<string, PlanReviewRow | undefined>, planId: string): string {
+  let sig = "";
+  for (const id in rows) {
+    const r = rows[id];
+    if (r?.plan_review && String(r.plan_review.plan_id) === planId) sig += `${r._id}|${r.plan_review.round}|${r.plan_review.hash}|${r.status}|${r.answer_index ?? ""}|${r.asker_ended ? 1 : 0}|${r.conversation_id ?? ""}|${r.withdrawn_reason ?? ""};`;
+  }
+  return sig;
 }
 
 /** Where a plan review card opens: the plan's page, in review. */
