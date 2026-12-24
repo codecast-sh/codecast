@@ -22,6 +22,7 @@ import { PLAN_TASKS_READ } from "./lib/priorityLinks";
 import { vendorRefusalFromDb } from "./lib/vendorGuard";
 import { PRIORITY_PASS_CAPS, type PassCall, type PassCorrection, type PassLinkedTask, type PassPlan, type PassPlanRef, type PassPriority, type PassSession, type PassTask, type PassUnfiled, type PriorityPassInput } from "./lib/priorityPass";
 import { passMayTier } from "./lib/priorityTaskTier";
+import { leavesNoMemory } from "./lib/searchSelf";
 
 export const DAY = 86_400_000;
 export const MINUTE = 60_000;
@@ -129,10 +130,11 @@ export const strayFrom = async (vis: SessionVisibility, conv: Doc<"conversations
 export const inWorkspace = async (vis: SessionVisibility, conv: Doc<"conversations">, userId: Id<"users">, workspace: string) =>
   String(conv.user_id) === String(userId) && (await vis.workspaceOf(conv)) === workspace;
 
-/** Whether a session read in `workspace` may go to the model vendor: not when its team's data may not. One read per team per call of vendorReadable. */
+/** Whether the pass may read a session in `workspace`: not when its team's data may not go to the model vendor, and not when it ran without memory (agents read what the pass writes, lib/noMemory.ts). One read per team per call of vendorReadable. */
 export function vendorReadable(ctx: { db: any }, workspace: string): (conv: Doc<"conversations">) => Promise<boolean> {
   const refusals = new Map<string, boolean>();
   return async (conv) => {
+    if (leavesNoMemory(conv)) return false;
     const key = String(conv.team_id ?? "");
     if (!refusals.has(key)) refusals.set(key, (await vendorRefusalFromDb(ctx, { workspace, conversationId: conv._id }, "anthropic")) !== null);
     return !refusals.get(key);

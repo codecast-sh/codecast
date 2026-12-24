@@ -37,6 +37,7 @@ import { nextChatStamp, patchChat } from "./lib/chatRows";
 import { chatWaitClientId, parseChatWaitClientId } from "./lib/chatWakeIds";
 import { sessionLineTitle } from "./chatText";
 import { grantSessionRoom, grantTargetOf } from "./chatAccess";
+import { leavesNoMemory } from "./lib/searchSelf";
 
 /** How often an open row checks that its session is still running. */
 export const SESSION_REPLY_CHECK_MS = 30 * 60_000;
@@ -123,7 +124,7 @@ export async function openSessionReply(
     client_id: clientId,
     origin: "agent",
     origin_session_id: sessionId,
-    origin_session_title: conversation.is_private ? undefined : sessionLineTitle(conversation.title),
+    origin_session_title: conversation.is_private || leavesNoMemory(conversation) ? undefined : sessionLineTitle(conversation.title),
     origin_agent_type: conversation.agent_type,
     created_at: await nextChatStamp(ctx, opts.channel._id),
     updated_at: now,
