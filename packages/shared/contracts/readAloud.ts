@@ -299,8 +299,8 @@ export function speakableText(content: string | null | undefined): string {
 
 /**
  * `speakableText` and, beside it, whether the text holds a closing tag with no
- * block open (`closer`: real, in code, quoted, or half of one that is not whole
- * yet does not count) or had words dropped from its start. Where such a tag is
+ * block open (`closer`: a real one, one in code or a quoted one; half of one
+ * still being written does not count) or had words dropped from its start. Where such a tag is
  * real the reading starts after it, and whether it is real is not known until
  * the text is whole: a fence that closes later turns a quoted one into a mention
  * and the last one into the real one. So a read that was given the words of a

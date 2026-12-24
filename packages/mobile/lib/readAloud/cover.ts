@@ -12,7 +12,7 @@
 // - The session drawer, which is no Modal and slides the screen aside: it calls
 //   the hook itself.
 // - The in-app browser (openInAppBrowser, lib/links) and the system share sheet
-//   for a link (shareLink): drawn by the system over the whole screen, so the
+//   (lib/shareLink): drawn by the system over the whole screen, so the
 //   function that opens each calls stopReadAloudForCover.
 //
 // A screen pushed over the conversation (every route is in the root stack, the

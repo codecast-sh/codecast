@@ -7,7 +7,7 @@ import { usePinnedAgentIds } from '@codecast/web/hooks/usePinnedAgents';
 import { AccountRecoveryBanner } from '@/components/AccountRecoveryBanner';
 import { TagRequests } from '@/components/session/TagRequests';
 import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/ConversationSlideOut';
-import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, Share, View as RNView, Image, Pressable, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, View as RNView, Image, Pressable, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
 import { CoverModal } from '@/components/CoverModal';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from 'expo-router';
@@ -179,6 +179,7 @@ import type { ParsedApiError } from '@codecast/web/components/conversation/types
 import { compactionProgressMessage, type CompactionProgress } from '@codecast/web/lib/compactionProgress';
 import { CastCommandBlock } from '@/components/session/CastCommandBlock';
 import { openLink, webLink } from '@/lib/links';
+import { shareLink, shareText } from '@/lib/shareLink';
 import { PERF_PROBE, probeRender } from '@/lib/perfProbe';
 import { useShallowStable } from '@/hooks/useShallowStable';
 import { RelativeTime } from '@/components/RelativeTime';
@@ -1987,7 +1988,7 @@ function MessageBubble({ message, agentType, model, showHeader = true, forkChild
         },
       },
     );
-    if (messageText) items.push({ label: 'Share message', icon: 'share', onPress: () => { void Share.share({ message: messageText }); } });
+    if (messageText) items.push({ label: 'Share message', icon: 'share', onPress: () => shareText(messageText) });
     const reading = message.role === 'assistant' ? readAloudSheetItem({ conversationId, messageId: message._id, content: message.content }) : null;
     if (reading) items.push(reading);
     if (canBookmark) {
@@ -3439,7 +3440,7 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
       {
         label: 'Share…',
         icon: 'share',
-        onPress: () => { void Share.share(Platform.OS === 'ios' ? { url: link } : { message: link }).catch(() => {}); },
+        onPress: () => shareLink(link),
       },
       {
         label: 'Copy link',

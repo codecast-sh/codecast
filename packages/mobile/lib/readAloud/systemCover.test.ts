@@ -20,12 +20,12 @@ mock.module('@/lib/serverConfig', () => ({ BOOT_SERVER: {} }));
 mock.module('@/lib/serverUrl', () => ({ DEFAULT_WEB_ORIGIN: 'https://x.test', pathOnWebOrigin: () => null, webUrl: () => '' }));
 
 let links: typeof import('@/lib/links');
-let shareLink: typeof import('@/lib/shareLink').shareLink;
+let share: typeof import('@/lib/shareLink');
 let cover: typeof import('./cover');
 beforeAll(async () => {
   cover = await import('./cover');
   links = await import('@/lib/links');
-  ({ shareLink } = await import('@/lib/shareLink'));
+  share = await import('@/lib/shareLink');
 });
 beforeEach(() => {
   log.length = 0;
@@ -45,15 +45,21 @@ test('a web link opened from a reply goes through the same function, so it stops
   release();
 });
 
-test('the share sheet for a link stops the voice before it opens', async () => {
+test('the share sheet for a link and for a message stops the voice before it opens', async () => {
   const release = cover.bindReadAloudCover(() => void log.push('stop'));
-  shareLink('https://example.com/a');
-  expect(log.slice(0, 2)).toEqual(['stop', 'share sheet']);
+  share.shareLink('https://example.com/a');
+  share.shareText('The words of a reply');
+  expect(log).toEqual(['stop', 'share sheet', 'stop', 'share sheet']);
   release();
+});
+
+test('the conversation screen opens the share sheet through lib/shareLink alone', async () => {
+  const screen = await Bun.file(`${import.meta.dir}/../../app/session/[id].tsx`).text();
+  expect(screen).not.toContain('Share.share');
 });
 
 test('with no conversation screen bound they open as they did', async () => {
   await links.openInAppBrowser('https://example.com/a');
-  shareLink('https://example.com/a');
+  share.shareLink('https://example.com/a');
   expect(log).toEqual(['browser', 'share sheet']);
 });
