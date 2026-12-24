@@ -2,15 +2,28 @@ import { describe, expect, test } from "bun:test";
 import { OTHERS_MAX, cardStatus, sameCardStatus } from "./prCardStatus";
 
 const pr = (n: number, over: Record<string, any> = {}): any => ({
-  _id: `pr_${n}`, repository: "codecast-sh/codecast", number: n, title: `Change ${n}`, state: "open", updated_at: n * 10, shepherd_state: "review_pending", ...over,
+  _id: `pr_${n}`, repository: "codecast-sh/codecast", number: n, title: `Change ${n}`, state: "open", created_at: n, updated_at: n * 10, shepherd_state: "review_pending", ...over,
 });
 
 describe("cardStatus", () => {
-  test("the newest open pull request is the card's own, as ever, and the other open ones follow it newest first", () => {
+  test("the newest open pull request is the card's own, as ever, and the other open ones follow it, the last opened first", () => {
     const status = cardStatus([pr(1), pr(3), pr(2)], 5)!;
     expect(status).toMatchObject({ pr_id: "pr_3", number: 3, state: "review_pending", at: 5 });
     expect(status.others?.map((o) => o.number)).toEqual([2, 1]);
     expect(status.others![0]).toEqual({ pr_id: "pr_2", repository: "codecast-sh/codecast", number: 2, title: "Change 2", state: "review_pending" });
+  });
+
+  test("the others keep the order they were opened in: a check run on one of them moves nothing", () => {
+    const quiet = cardStatus([pr(1), pr(3), pr(2)], 5)!;
+    const busy = cardStatus([pr(1, { updated_at: 500 }), pr(3), pr(2, { updated_at: 400 })], 6)!;
+    // The newest open by update is the card's own, as ever; the rest do not change places.
+    expect(quiet.others?.map((o) => o.number)).toEqual([2, 1]);
+    expect(busy).toMatchObject({ number: 1 });
+    expect(busy.others?.map((o) => o.number)).toEqual([3, 2]);
+    const rows = [pr(1), pr(2), pr(3), pr(4)];
+    const before = cardStatus(rows, 5)!;
+    const after = cardStatus(rows.map((r) => (r.number === 2 ? { ...r, updated_at: 5 } : r)), 6)!;
+    expect(sameCardStatus(before, after)).toBe(true);
   });
 
   test("one pull request has no others, and the field is left out so the row stays light", () => {
@@ -36,6 +49,8 @@ describe("cardStatus", () => {
     expect(status.others).toHaveLength(OTHERS_MAX);
     expect(status.others![0].number).toBe(39);
     expect(status.others![OTHERS_MAX - 1].number).toBe(20);
+    // The primary is the newest update, so the last opened comes next whatever the update order.
+    expect(cardStatus(prs.map((p) => (p.number === 1 ? { ...p, updated_at: 9999 } : p)), 5)!.others![0].number).toBe(40);
   });
 });
 

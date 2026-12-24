@@ -1,7 +1,7 @@
 // The other open pull requests a session shepherds, as the card draws them.
 //
-// The server writes them inside the session's pr_status (`others`, newest
-// first, at most 20), beside the one primary the card always showed. A card
+// The server writes them inside the session's pr_status (`others`, the last
+// opened first, at most 20), beside the one primary the card always showed. A card
 // reads them here as linked pull requests, so the chips, the "+N" and its list
 // are the ones the linked pull requests already use and nothing draws twice.
 import type { LinkedPr, LinkedPrState } from "./sessionPullRequests";
@@ -28,7 +28,7 @@ const asState = (state: string): LinkedPrState => (state === "draft" || state ==
 
 /**
  * The pull requests to chip beside the session's primary one: its other open
- * ones first (newest first, as the server wrote them), then the linked ones the
+ * ones first (the last opened first, as the server wrote them), then the linked ones the
  * session only touched. The primary (unless `keepPrimary`, for a card that draws no chip of its own for it) and any repeat are left out. With no others
  * the linked list comes back as it is.
  */

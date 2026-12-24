@@ -1,6 +1,7 @@
 // The pull requests a session shepherds, folded for its inbox card and thread panel
 // (conversations.pr_status). The first is the card's own, as ever, so an older
-// client reads it unchanged; every other open one rides in `others`, newest first.
+// client reads it unchanged; every other open one rides in `others`, the last opened first. That order is the
+// pull requests' own and never moves: ordering by the last update would rewrite the card on every check run.
 // One home: nothing else on the row repeats them.
 
 import type { Doc, Id } from "../_generated/dataModel";
@@ -27,7 +28,11 @@ export function cardStatus(prs: PR[], at: number): CardStatus | null {
   const open = byNewest.filter((pr) => pr.state === "open");
   const chosen = open[0] ?? byNewest[0];
   if (!chosen) return null;
-  const others = open.slice(1, 1 + OTHERS_MAX).map(line);
+  const others = open
+    .slice(1)
+    .sort((a, b) => b.created_at - a.created_at || b.number - a.number || String(a._id).localeCompare(String(b._id)))
+    .slice(0, OTHERS_MAX)
+    .map(line);
   return { ...line(chosen), at, ...(others.length ? { others } : {}) };
 }
 
