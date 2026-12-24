@@ -163,7 +163,7 @@ describe("the machine is asleep and the message sits unread", () => {
     // Hours pass with nobody home: the one left out still has its reasons and a chain that is going.
     setSystemTime(T0 + 3 * 60 * MIN);
     expect(w.pr(left).shepherd_pending_reasons).not.toEqual([]);
-    await settleWakes(w.ctx, w.scheduled, 5);
+    await settleWakes(w.ctx, w.scheduled, 40);
     expect(w.pr(left).shepherd_pending_reasons).not.toEqual([]);
     expect(w.scheduled.some((s) => s.args.pr_id === `pr_${left}`)).toBe(true);
     expect(w.armed()).toHaveLength(1);
@@ -211,6 +211,46 @@ describe("what the rebuilt message counts", () => {
     const left = w.db._tables.agent_tasks.filter((t: any) => String(t._id).startsWith("task_") && t.run_at == null);
     expect(left).toHaveLength(2);
     expect(w.db._tables.agent_tasks.find((t: any) => t._id === w.armed()[0]).prompt).toStartWith("This message covers 3 pull requests");
+  });
+});
+
+describe("the carrier and the lead of a rebuilt message", () => {
+  test("can be different: the message leads with another pull request and still goes on the trigger that carried it", async () => {
+    const w = await handedOver();
+    // The conflict that led it is gone by the time the machine's turn comes round; something else needs work first.
+    Object.assign(w.pr(2), { mergeable: true });
+    setSystemTime(T0 + 10 * MIN);
+    w.comment(1, "c1");
+    await wakeShepherd(w.ctx, "pr_1" as any, "review_comment_created", "samvit on a.ts:1");
+    await settleWakes(w.ctx, w.scheduled, 6);
+    expect(w.armed()).toEqual(["task_2"]);
+    const prompt = w.trig(2).prompt as string;
+    expect(prompt).toStartWith("This message covers 2 pull requests");
+    expect(prompt).not.toContain("PR #2");
+    expect(prompt.indexOf("PR #1")).toBeLessThan(prompt.indexOf("PR #3"));
+    expect(w.trig(1).run_at).toBeUndefined();
+    for (const n of [1, 3]) expect(w.pr(n).shepherd_wake_task_id).toBe("task_2");
+    expect(w.pr(2).shepherd_wake_task_id).toBeUndefined();
+  });
+
+  test("a covered pull request pushed out by a more urgent one keeps its reasons and a live chain", async () => {
+    setSystemTime(T0);
+    const w = world([1, 2, 3, 4, 5, 6].map((number) => ({ number, checks_state: "failure", mergeable: true })));
+    for (const n of [1, 2, 3, 4, 5]) await wakeShepherd(w.ctx, `pr_${n}` as any, "check_failed", "x");
+    await settleWakes(w.ctx, w.scheduled);
+    expect(w.armed()).toHaveLength(1);
+    for (const n of [1, 2, 3, 4, 5]) expect(w.pr(n).shepherd_wake_task_id).toBeDefined();
+    setSystemTime(T0 + 10 * MIN);
+    Object.assign(w.pr(6), { mergeable: false });
+    await wakeShepherd(w.ctx, "pr_6" as any, "conflict", "main");
+    await settleWakes(w.ctx, w.scheduled, 8);
+    expect(w.armed()).toHaveLength(1);
+    expect(w.pr(6).shepherd_wake_task_id).toBeDefined();
+    const out = [1, 2, 3, 4, 5].filter((n) => w.pr(n).shepherd_wake_task_id == null);
+    expect(out).toHaveLength(1);
+    expect(w.pr(out[0]).shepherd_pending_reasons).toEqual(["check_failed"]);
+    expect(w.pr(out[0]).shepherd_wake_chain_until).toBeGreaterThan(Date.now());
+    expect(w.scheduled.some((s) => s.args.pr_id === `pr_${out[0]}`)).toBe(true);
   });
 });
 
