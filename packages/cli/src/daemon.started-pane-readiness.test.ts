@@ -54,6 +54,11 @@ describe("classifyStartedPane", () => {
     expect(classifyStartedPane(pane, claudePrompt)).toBe("trust");
   });
 
+  test("claude's repository wording of the trust prompt is trust, never ready", () => {
+    const pane = [LAUNCH_ECHO, " Trust this repository?", " /home/ubuntu/src/app", " Files here can run code without asking. Learn more", " ❯ No, exit", "   Yes, I trust this repository", " enter to confirm · esc to cancel"].join("\n");
+    expect(classifyStartedPane(pane, claudePrompt)).toBe("trust");
+  });
+
   // ── Codex's trust dialog on the launch path (ct-49749) ───────────────────
   // The detector here knew claude's wording only, so this frame classified
   // "booting": codex's readiness pattern wants a line ending in ">", the trust

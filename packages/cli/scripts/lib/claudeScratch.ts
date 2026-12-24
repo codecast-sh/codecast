@@ -138,7 +138,7 @@ export async function dismissDialogs(pane: string): Promise<boolean> {
   for (let i = 0; i < 6; i++) {
     const p = await capturePane(pane);
     if (composerReady(p)) return true;
-    if (/I trust this folder/.test(p) && /❯\s+No, exit/.test(p)) await sendKey(pane, "Down");
+    if (/I trust this (?:folder|repository)/.test(p) && /❯\s+No, exit/.test(p)) await sendKey(pane, "Down");
     await sendKey(pane, "Enter");
     await sleep(1500);
   }
