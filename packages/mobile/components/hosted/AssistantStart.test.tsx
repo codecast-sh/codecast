@@ -3,7 +3,7 @@
 // it is taken off.
 import { beforeAll, expect, mock, test } from 'bun:test';
 import React from 'react';
-import { HOSTED_IMAGE_REFUSAL } from '@codecast/shared/contracts/assistant';
+import { HOSTED_FILE_REFUSAL, HOSTED_IMAGE_REFUSAL } from '@codecast/shared/contracts/assistant';
 import { hostedAttachmentRefusal } from '../../lib/compose';
 
 const host = (name: string) => name;
@@ -33,7 +33,7 @@ beforeAll(async () => {
 
 test.each([
   ['a picture', { selectedImages: [{}], files: [] }, HOSTED_IMAGE_REFUSAL],
-  ['a file', { selectedImages: [], files: [{}] }, "The assistant can't read files yet. Paste the text instead."],
+  ['a file', { selectedImages: [], files: [{}] }, HOSTED_FILE_REFUSAL],
 ])('%s holds the send, words kept, until it is taken off', (_name, attached, words) => {
   const sent: string[] = [];
   const sheet = (held: typeof attached) => {
