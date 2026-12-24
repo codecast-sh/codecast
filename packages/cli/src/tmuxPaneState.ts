@@ -114,6 +114,14 @@ export function isClaudeIdleResumeDialog(text: string): boolean {
   return /has been inactive for\b/i.test(text) && /^[^\S\n]*[❯›>]?[^\S\n]*(?:\d+[.)][^\S\n]*)?Start a new conversation\b/im.test(text);
 }
 
+// Claude Code's trust question names what it asks about: "Yes, I trust this
+// folder", or "this repository" in a git repository (2.1.357). The option row is
+// matched whole, so a conversation using the words is not the dialog. Shared by
+// the launch and injection paths, so a new wording is learned once.
+export function isClaudeTrustRow(text: string): boolean {
+  return /^[^\S\n]*(?:[❯›>][^\S\n]*)?(?:\d+[.)][^\S\n]*)?Yes, I trust this \w+[^\S\n]*$/im.test(text);
+}
+
 // Claude Code's Rewind picker (opened by a double Escape on an empty composer).
 // Its "Continue / Cancel" footer parses as a question, but nobody asked one:
 // delivery cancels it with Escape. Read as a question, it held every message
@@ -480,7 +488,7 @@ export function classifyTmuxLiveState(region: string): TmuxLiveState {
   // Rewind rule below — misread as Rewind, the Escape we send is this dialog's
   // "No, exit": the agent quits, the resume loops, and the message never lands
   // (17 panes found dead on this on 2026-08-21).
-  if (/Quick safety check|trust this folder|Is this a project you created/i.test(region)) return "trust";
+  if (/Quick safety check|trust this folder|Is this a project you created/i.test(region) || isClaudeTrustRow(region)) return "trust";
   // Codex asks the same question with a numbered menu. Without this rule the
   // shape fell through to update_menu below — a numbered cursor row plus a
   // "Press enter to continue" footer — and the corrective sent Escape, which is
