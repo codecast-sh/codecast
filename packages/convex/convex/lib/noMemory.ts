@@ -34,13 +34,18 @@ export const HANDLER = "handler";
 export type ReadRule =
   /** It lists, searches or summarises sessions in general: a session without memory gets nothing; for any other agent `leaves` says how the hidden ones are left out. */
   | { reads: "listing"; leaves: string }
-  /** It opens the sessions the body names under `fields` (a string or a list). With `listing`, a body that names none is a listing, and `leaves` says how it leaves them out. */
-  | { reads: "targets"; fields: string[]; listing?: boolean; leaves?: string }
+  /** It opens the sessions the body names under `fields` (a string or a list). With `listing`, a body that names none is a listing, and `leaves` says how it leaves them out. With `batch`, a list that names sessions the caller may not open loses those ids (the answer says how many, `left_out`) and is refused only when none is left; at most `batch` ids are checked, the number the route answers. */
+  | { reads: "targets"; fields: string[]; listing?: boolean; leaves?: string; batch?: number }
   /** It is never refused. A session without memory is answered without the project's memory: the gate sets `no_memory` in the body. */
-  | { reads: "withheld" };
+  | { reads: "withheld" }
+  /** It is never refused: a work object (a task) stays readable, and the function behind the route leaves out the sessions it holds (`sessionLeftOut`): those that ran without memory when `agent_read` is set, all of them when the caller runs without memory (`no_memory`). The gate sets both. */
+  | { reads: "hides" };
 /** A write that keeps something for later sessions. `pinned`: only when the body pins a doc (a project's memory is its pinned docs). */
 export type WriteRule = { writes: "always" } | { writes: "pinned" };
 export type RouteRule = ReadRule | WriteRule;
+
+/** The ids `/cli/sessions` answers (getConversationsBySessionIds reads the first 100): the gate checks no more. */
+export const MAX_BATCH = 100;
 
 const L = (leaves: string): ReadRule => ({ reads: "listing", leaves });
 const T = (...fields: string[]): ReadRule => ({ reads: "targets", fields });
@@ -71,8 +76,25 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
   "/cli/moments/show": L("a moment is an event another product posted, and holds no conversation row"),
   "/cli/moments/body": L("a moment is an event another product posted, and holds no conversation row"),
   "/cli/work/history": L("a task's attempts and verdicts hold no conversation row"),
-  "/cli/inbox": { reads: "targets", fields: ["session_ids"], listing: true, leaves: HANDLER },
-  "/cli/sessions": T("session_ids"),
+  "/cli/blame/resolve": L(HANDLER),
+  "/cli/suggestion-profile": L("the profile is mined from the typed lines of sessions, and getRecentUserInputs skips a session without memory, so no line of one is in it"),
+  "/cli/inbox": { reads: "targets", fields: ["session_ids"], listing: true, leaves: HANDLER, batch: MAX_BATCH },
+  "/cli/sessions": { reads: "targets", fields: ["session_ids"], batch: MAX_BATCH },
+  "/cli/sessions/queue": T("session"),
+  "/cli/sessions/advise": T("session"),
+  "/cli/goals/show": T("session"),
+  "/cli/work/context": { reads: "hides" },
+  "/cli/pr/show": { reads: "hides" },
+  "/cli/docs/list": { reads: "hides" },
+  "/cli/docs/search": { reads: "hides" },
+  "/cli/sessions/resume": T("session"),
+  "/cli/sessions/restart": T("session"),
+  "/cli/ship/run": T("session"),
+  "/cli/org/where": T("session"),
+  "/cli/sessions/phone-handoff": T("session"),
+  "/cli/sessions/rename": T("session"),
+  "/cli/work/snippet": T("conversation_id"),
+  "/cli/work/get": { reads: "hides" },
   "/cli/sessions/state/get": T("session"),
   "/cli/sessions/originator": T("conversation_id"),
   "/cli/read": T("conversation_id"),
@@ -95,16 +117,16 @@ export const MEMORY_ROUTES: Record<string, RouteRule> = {
 /** The routes whose function takes `agent_read`: for these the gate sets it when the request names an agent session. */
 export function takesAgentRead(rule: RouteRule): boolean {
   if ("writes" in rule || rule.reads === "withheld") return false;
-  return rule.leaves === HANDLER;
+  return rule.reads === "hides" || rule.leaves === HANDLER;
 }
 
-/** The sessions a body names for a targets rule; empty when it names none. */
+/** The sessions a body names for a targets rule; empty when it names none. A batch rule looks at no more than its cap. */
 export function namedSessions(rule: ReadRule, body: Record<string, unknown> | null): string[] {
   if (rule.reads !== "targets" || !body) return [];
   const out: string[] = [];
   for (const field of rule.fields) {
     const value = body[field];
-    for (const one of Array.isArray(value) ? value : [value]) if (typeof one === "string" && one.trim()) out.push(one.trim());
+    for (const one of (Array.isArray(value) ? value : [value]).slice(0, rule.batch ?? Infinity)) if (typeof one === "string" && one.trim()) out.push(one.trim());
   }
   return out;
 }

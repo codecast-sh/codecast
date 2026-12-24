@@ -71,6 +71,15 @@ export type MemoryAccess = {
   targets: string[];
   /** The call lists or searches sessions without naming them. */
   listing: boolean;
+  /** The targets are one list among others: one the caller may not open is left out and counted (`left_out`), and the call is refused only when none is left. */
+  batch?: boolean;
+};
+
+export type MemoryVerdict = {
+  error: string | null;
+  without_memory: boolean;
+  /** For a batch: the targets the caller may not open, as it named them. */
+  left_out?: string[];
 };
 
 /** The caller's own session, when the request names one the user owns. */
@@ -80,24 +89,30 @@ async function callerSession(ctx: QueryCtx, userId: Id<"users">, caller: Caller)
 }
 
 /** What the gate knows of a call: the sentence that refuses it (null when it may go), and whether the caller runs without memory. A caller that names no session of the user's own is not refused (a person's shell, an older CLI, a session that has not synced yet). */
-export async function memoryVerdict(ctx: QueryCtx, userId: Id<"users">, caller: Caller, access: MemoryAccess): Promise<{ error: string | null; without_memory: boolean }> {
+export async function memoryVerdict(ctx: QueryCtx, userId: Id<"users">, caller: Caller, access: MemoryAccess): Promise<MemoryVerdict> {
   const self = await callerSession(ctx, userId, caller);
   if (!self) return { error: null, without_memory: false };
   const top = await treeTop(ctx, self);
   const without_memory = top !== null;
   if (access.listing && without_memory) return { error: NO_MEMORY_CALLER_REFUSAL, without_memory };
+  const left_out: string[] = [];
+  let firstError: string | null = null;
   for (const ref of access.targets) {
     // The ranked lookup, then the one `/cli/sessions` and its kin use, which also follows a managed session's own id to the conversation it runs.
     const target = ((await resolveConversationRefRanked(ctx, ref, userId, (c) => canAccessConversation(ctx, userId, c))) ?? (await findConversationBySessionReference(ctx, ref, userId))) as Doc<"conversations"> | null;
     // A reference that names nothing, or a session the caller may not read, is the handler's own answer.
     if (!target || !(await canAccessConversation(ctx, userId, target))) continue;
-    if (without_memory) {
-      if (!(await startedUnder(ctx, target, top!))) return { error: NO_MEMORY_CALLER_REFUSAL, without_memory };
-    } else if (leavesNoMemory(target) && !(await startedUnder(ctx, target, self))) {
-      return { error: NO_MEMORY_TARGET_REFUSAL, without_memory };
-    }
+    const error = without_memory
+      ? (await startedUnder(ctx, target, top!)) ? null : NO_MEMORY_CALLER_REFUSAL
+      : leavesNoMemory(target) && !(await startedUnder(ctx, target, self)) ? NO_MEMORY_TARGET_REFUSAL : null;
+    if (!error) continue;
+    if (!access.batch) return { error, without_memory };
+    left_out.push(ref);
+    firstError ??= error;
+    // Every target refused: the refusal is the answer, in the words of the first.
+    if (left_out.length === access.targets.length) return { error: firstError, without_memory };
   }
-  return { error: null, without_memory };
+  return { error: null, without_memory, ...(left_out.length ? { left_out } : {}) };
 }
 
 /** Whether the caller runs without memory, for the writes that keep something for later sessions. */

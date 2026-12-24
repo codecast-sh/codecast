@@ -63,13 +63,14 @@ describe("every gated route is behind the gate", () => {
     for (const [path, rule] of Object.entries(MEMORY_ROUTES)) {
       const body: Record<string, unknown> =
         "writes" in rule ? { pinned: true }
-        : rule.reads === "listing" || rule.reads === "withheld" ? { query: "x" }
+        : rule.reads === "listing" || rule.reads === "withheld" || rule.reads === "hides" ? { query: "x" }
         : Object.fromEntries(rule.fields.map((f) => [f, f.endsWith("s") ? ["sess-other"] : "sess-other"]));
       const res = await w.t.fetch(path, { method: "POST", headers: { "Content-Type": "application/json", [CALLER_SESSION_HEADER]: "sess-quiet" }, body: JSON.stringify({ api_token: ANA_TOKEN, ...body }) });
       (res.status === 403 && (await res.json()).no_memory === true ? refused : ok).push(path);
     }
-    expect(ok, "a gated route that answered a session without memory").toEqual(["/cli/projects/context"]);
-    expect(refused.length).toBe(Object.keys(MEMORY_ROUTES).length - 1);
+    // Only a route that is never refused answers it: the project's context (less), and the work objects (a task, a pull request, a doc list or search), whose sessions and docs the function leaves out.
+    expect(ok.sort(), "a gated route that answered a session without memory").toEqual(["/cli/docs/list", "/cli/docs/search", "/cli/pr/show", "/cli/projects/context", "/cli/work/context", "/cli/work/get"]);
+    expect(refused.length).toBe(Object.keys(MEMORY_ROUTES).length - 6);
   });
 });
 
@@ -103,9 +104,19 @@ describe("the rule for staying out of memory has a list of users", () => {
     "lib/noMemory.ts": "the table of routes, which names the rule",
     "lib/searchSelf.ts": "the definition, and the hand-down a new session takes from its parent",
     "lib/agentTaskRows.ts": "a trigger run takes the flag of the session that armed it",
+    "composerSuggestions.ts": "the profile of typed lines an agent can read back is mined without them",
+    "priorityPassInputs.ts": "the daily priorities pass does not read them, and agents read what it writes",
+    "lib/commitSessions.ts": "blame/resolve does not name them to an agent",
+    "lib/commentSessionInfo.ts": "a task comment from one loses the session behind it for an agent",
+    "lib/taskRelatedDocs.ts": "a task's context leaves out the docs they wrote",
+    "docs.ts": "the doc list and search leave out the docs they wrote",
+    "prCli.ts": "a pull request names the sessions linked to it",
+    "chat.ts": "a chat line a session wrote carries no title of it",
+    "chatSessionReplies.ts": "a chat reply a session wrote carries no title of it",
+    "tasks.ts": "a task's sessions, comments and context for an agent",
   };
   test("exactly these files use it", () => {
-    expect(Object.keys(countIn(/\b(leavesNoMemory|inheritNoMemory|withoutNoMemorySources)\b/g)).sort()).toEqual(Object.keys(USERS).sort());
+    expect(Object.keys(countIn(/\b(leavesNoMemory|inheritNoMemory|withoutNoMemorySources|sessionLeftOut)\b/g)).sort()).toEqual(Object.keys(USERS).sort());
   });
   test("the folder listing, which has no room for the import, writes the rule out", () => {
     expect(readFileSync(join(DIR, "users.ts"), "utf8")).toContain("leaveOutNoMemory && conv.no_memory === true");
@@ -130,5 +141,22 @@ describe("every place that makes a conversation says whether it hands the flag d
     const handDowns = countIn(/\bnoMemoryFor\(/g);
     delete handDowns["lib/searchSelf.ts"];
     expect(handDowns).toEqual(HAND_DOWNS);
+  });
+});
+
+describe("every place that links a session to a parent, a spawner or a fork says whether it hands the flag down", () => {
+  // Writes of parent_conversation_id, spawned_by_conversation_id, forked_from or spawner_conversation_id into a patch, other than the insert of a new row (INSERTS, above).
+  // conversations.ts: createConversation's late parent, setParentConversation, linkSessions, linkSpawnedBy, linkPlanHandoff and adminLinkChildrenBySessionId, each takes the parent's flag (noMemory.review.test.ts).
+  // comments.ts: a comment thread's fork, made by forkFromMessage, which hands the flag down. agentTaskRows.ts: a run stamped under its parent.
+  // lib/ownersChange.ts: a person drags a session under another (adoptParent): the session keeps its own history, and the gate already counts it as running under that parent.
+  const LINKS: Record<string, number> = { "conversations.ts": 6, "comments.ts": 1, "lib/agentTaskRows.ts": 1, "lib/ownersChange.ts": 1 };
+  test("the links are the ones listed", () => {
+    const re = /(?:patch\([^;]*?\{[^}]*?|patch\.)\b(?:parent_conversation_id|spawned_by_conversation_id|forked_from|spawner_conversation_id)\b\s*[:=]\s*(?!\s|undefined)/gs;
+    expect(countIn(re)).toEqual(LINKS);
+  });
+  test("the late links of conversations.ts take the parent's flag", () => {
+    const text = sources.find((s) => s.file === "conversations.ts")!.text;
+    expect((text.match(/\.\.\.inheritNoMemory\(parent\)/g) ?? []).length).toBe(5);
+    expect(text).toContain("noMemoryFor(ctx, undefined, parentConversationId, forkOrigin)");
   });
 });

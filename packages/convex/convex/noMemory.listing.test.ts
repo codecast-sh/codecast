@@ -155,7 +155,50 @@ const CASES: Record<string, (w: World) => Promise<void>> = {
   "/cli/sharing/sessions": async (w) => {
     await w.leavesOut("/cli/sharing/sessions", { path_prefixes: ["/repo"] }, { hidden: HIDDEN, open: OPEN });
   },
+  "/cli/blame/resolve": async (w) => {
+    const [a, b] = ["a".repeat(40), "b".repeat(40)];
+    await w.t.run(async (ctx: any) => {
+      for (const [sha, conversation_id] of [[a, w.hidden], [b, w.open]] as const) {
+        await ctx.db.insert("commits", { sha, message: "m", author_name: "A", author_email: "a@x", timestamp: 1, files_changed: 1, insertions: 1, deletions: 0, conversation_id, user_id: w.ana, repository: "o/r" });
+      }
+    });
+    await w.leavesOut("/cli/blame/resolve", { shas: [a, b] }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/docs/list": async (w) => {
+    await docsOf(w);
+    await w.leavesOut("/cli/docs/list", {}, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/docs/search": async (w) => {
+    await docsOf(w);
+    await w.leavesOut("/cli/docs/search", { query: "work" }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/pr/show": async (w) => {
+    const team = await inTeam(w);
+    await w.t.run((ctx: any) => ctx.db.insert("pull_requests", { team_id: team, github_pr_id: 1, repository: "o/r", number: 7, title: "A pull request", body: "b", state: "open", linked_session_ids: [w.hidden, w.open], created_at: 1, updated_at: 1 }));
+    await w.leavesOut("/cli/pr/show", { repository: "o/r", number: 7 }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/work/context": async (w) => {
+    await linkedTask(w);
+    await w.leavesOut("/cli/work/context", { short_id: "ct-9" }, { hidden: HIDDEN, open: OPEN });
+  },
+  "/cli/work/get": async (w) => {
+    await linkedTask(w);
+    await w.leavesOut("/cli/work/get", { short_id: "ct-9" }, { hidden: HIDDEN, open: OPEN });
+  },
 };
+
+/** A doc each session wrote, titled with the session's own title. */
+const docsOf = (w: World) => w.t.run(async (ctx: any) => {
+  for (const [conv, title] of [[w.hidden, HIDDEN], [w.open, OPEN]] as const) {
+    await ctx.db.insert("docs", { user_id: w.ana, workspace: `user:${w.ana}`, conversation_id: conv, title: `${title} doc`, content: "body", doc_type: "note", source: "agent", created_at: 1, updated_at: 1 });
+  }
+});
+
+/** A task both sessions work on: it stays readable, and an agent is told of the one with memory only. */
+const linkedTask = (w: World) => w.t.run((ctx: any) => ctx.db.insert("tasks", {
+  short_id: "ct-9", title: "Shared task", status: "open", task_type: "task", priority: "medium", source: "human", user_id: w.ana,
+  workspace: `user:${w.ana}`, created_at: 1, updated_at: 1, conversation_ids: [w.hidden, w.open],
+}));
 
 async function decisionsAndPatterns(w: World) {
   for (const [conv, name] of [[w.hidden, "hiddenrule"], [w.open, "openrule"]] as const) {
