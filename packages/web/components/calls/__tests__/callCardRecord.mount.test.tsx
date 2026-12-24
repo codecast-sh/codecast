@@ -5,6 +5,9 @@
 // Mounted in jsdom.
 // Run: bun test --timeout 120000 components/calls/__tests__/callCardRecord.mount.test.tsx
 import { beforeAll, expect, test } from "bun:test";
+import { installModernDom } from "../../../test-helpers/modernDom";
+
+installModernDom("https://local.codecast.sh");
 
 let React: typeof import("react");
 let createRoot: typeof import("react-dom/client").createRoot;
@@ -14,12 +17,7 @@ let useInboxStore: typeof import("../../../store/inboxStore").useInboxStore;
 const ROOM = "channel:design";
 
 beforeAll(async () => {
-  const { JSDOM } = await import("jsdom");
-  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh" });
-  for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "PointerEvent", "MouseEvent", "localStorage"]) {
-    Object.defineProperty(globalThis, key, { value: (dom.window as any)[key] ?? (dom.window as any).Event, configurable: true, writable: true });
-  }
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  document.body.innerHTML = "<div id='root'></div>";
   React = await import("react");
   ({ createRoot } = await import("react-dom/client"));
   ({ RecordButton } = await import("../RoomRecording"));

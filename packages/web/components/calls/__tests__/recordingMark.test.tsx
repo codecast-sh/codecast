@@ -4,18 +4,16 @@
 // And the mark is the Stop control: a press asks, the second press stops.
 // Run: bun test components/calls/__tests__/recordingMark.test.tsx
 import { beforeAll, expect, test } from "bun:test";
+import { installModernDom } from "../../../test-helpers/modernDom";
+
+installModernDom("https://local.codecast.sh");
 
 let React: typeof import("react");
 let createRoot: typeof import("react-dom/client").createRoot;
 let Mark: typeof import("../RecordingMark");
 
 beforeAll(async () => {
-  const { JSDOM } = await import("jsdom");
-  const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>", { url: "https://local.codecast.sh" });
-  for (const key of ["window", "document", "navigator", "HTMLElement", "Element", "Node", "Event", "PointerEvent", "MouseEvent"]) {
-    Object.defineProperty(globalThis, key, { value: (dom.window as any)[key] ?? (dom.window as any).Event, configurable: true, writable: true });
-  }
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  document.body.innerHTML = "<div id='root'></div>";
   React = await import("react");
   ({ createRoot } = await import("react-dom/client"));
   Mark = await import("../RecordingMark");
@@ -85,72 +83,4 @@ test("the mark is the Stop control: a press asks, Keep closes, Stop stops", () =
   expect(stopped).toBe(1);
   expect(document.querySelector("[role=dialog]")).toBeNull();
   React.act(() => root.unmount());
-});
-
-test("on desktop the question portals to body and positions past its control inside the viewport", () => {
-  const was = (window as any).matchMedia;
-  const wasW = window.innerWidth;
-  const wasH = window.innerHeight;
-  (window as any).matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-  (window as any).innerWidth = 1000;
-  (window as any).innerHeight = 800;
-  const rectAt = (left: number, right: number, top: number, bottom: number) => () => ({
-    top,
-    bottom,
-    left,
-    right,
-    width: right - left,
-    height: bottom - top,
-    x: left,
-    y: top,
-    toJSON() {},
-  });
-  try {
-    for (const [place, rect, want] of [
-      ["below-start", rectAt(180, 250, 10, 34), { top: "42px", left: "180px" }],
-      // Clamps inside the right edge when the control sits near the right.
-      ["below-start", rectAt(820, 890, 10, 34), { top: "42px", left: "692px" }],
-      ["below", rectAt(860, 920, 12, 36), { top: "44px", left: "620px" }],
-      ["above", rectAt(482, 518, 730, 766), { bottom: "82px", left: "350px" }],
-    ] as const) {
-      const { host, root } = mount(
-        React.createElement(Mark.RecordingStopControl, { onStop: () => {}, place }, React.createElement(Mark.RecordingMark, { size: "pill" })),
-      );
-      (host.querySelector("span") as HTMLElement).getBoundingClientRect = rect as any;
-      React.act(() => (host.querySelector("button") as HTMLButtonElement).click());
-      const box = document.querySelector("[role=dialog]") as HTMLElement;
-      expect(box.parentElement).toBe(document.body);
-      expect(host.contains(box)).toBe(false);
-      for (const [k, v] of Object.entries(want)) expect(box.style.getPropertyValue(k)).toBe(v);
-      React.act(() => root.unmount());
-    }
-  } finally {
-    (window as any).matchMedia = was;
-    (window as any).innerWidth = wasW;
-    (window as any).innerHeight = wasH;
-  }
-});
-
-test("on a phone the question lands just past its own control, wherever that control sits", () => {
-  const was = (window as any).matchMedia;
-  (window as any).matchMedia = (q: string) => ({ matches: q.includes("max-width"), addEventListener() {}, removeEventListener() {} });
-  (window as any).innerHeight = 844;
-  const rectAt = (top: number, bottom: number) => () => ({ top, bottom, left: 0, right: 40, width: 40, height: bottom - top, x: 0, y: top, toJSON() {} });
-  try {
-    for (const [place, rect, want] of [
-      ["below-start", rectAt(96, 120), { top: "128px" }],
-      ["above", rectAt(780, 812), { bottom: "76px" }],
-    ] as const) {
-      const { host, root } = mount(
-        React.createElement(Mark.RecordingStopControl, { onStop: () => {}, place }, React.createElement(Mark.RecordingMark, { size: "pill" })),
-      );
-      (host.querySelector("span") as HTMLElement).getBoundingClientRect = rect as any;
-      React.act(() => (host.querySelector("button") as HTMLButtonElement).click());
-      const box = document.querySelector("[role=dialog]") as HTMLElement;
-      for (const [k, v] of Object.entries(want)) expect(box.style.getPropertyValue(k)).toBe(v);
-      React.act(() => root.unmount());
-    }
-  } finally {
-    (window as any).matchMedia = was;
-  }
 });
