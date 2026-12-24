@@ -55,11 +55,11 @@ describe("what text costs to lay out", () => {
     expect(ticksOf("\u05d0")).toBe(6);
   });
 
-  test("the scripts drawn through a fallback font cost 20 a letter and 120 more to start a word, and a mark, a joiner, a bidi control, a private-use character 80", () => {
+  test("the scripts drawn through a fallback font cost 20 a letter and 100 more to start a word, and a mark, a joiner, a bidi control, a private-use character 80", () => {
     for (const c of ["\u0627", "\u0e01", "\u0915"]) {
-      expect(ticksOf(c)).toBe(140);
-      expect(ticksOf(c + c + c)).toBe(180);
-      expect(ticksOf(`${c} ${c}`)).toBe(281);
+      expect(ticksOf(c)).toBe(120);
+      expect(ticksOf(c + c + c)).toBe(160);
+      expect(ticksOf(`${c} ${c}`)).toBe(241);
     }
     for (const c of ["\u0301", "\u200d", "\u202e", "\ue000", "\u0378", "\ufeff", "\u{e0001}"]) expect(ticksOf(c)).toBeGreaterThanOrEqual(80);
     expect(ticksOf("\u05b0")).toBe(80);
@@ -74,7 +74,7 @@ describe("what text costs to lay out", () => {
     expect(ticksOf("a".repeat(WORD_CHARS) + "\u0436")).toBe(WORD_CHARS + 80);
     // 64 characters at their prices (32 plain, 32 at 2), then 68 plain and 68 at 80.
     expect(ticksOf("a\u0436".repeat(100))).toBe(32 + 32 * 2 + 68 + 68 * 80);
-    expect(ticksOf("\u0627".repeat(WORD_CHARS + 10))).toBe(120 + WORD_CHARS * 20 + 10 * 80);
+    expect(ticksOf("\u0627".repeat(WORD_CHARS + 10))).toBe(100 + WORD_CHARS * 20 + 10 * 80);
     expect(ticksOf("\u201c".repeat(WORD_CHARS + 10))).toBe(WORD_CHARS * 2 + 10 * 80);
   });
 

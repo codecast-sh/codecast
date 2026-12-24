@@ -70,7 +70,7 @@ const OTHER_TICKS = 80;
 /** Characters in a word that keep their own price. */
 export const WORD_CHARS = 64;
 /** What a word of a fallback-font script costs to start. */
-const WORD_TICKS = 120;
+const WORD_TICKS = 100;
 const FALLBACK = 20;
 
 /** Plain characters: one that ends a word (a space, a hyphen, a CJK character, an emoji), and one that does not (a Latin letter, a digit, a mark of punctuation). Both cost a tick. */
