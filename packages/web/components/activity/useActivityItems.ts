@@ -33,6 +33,7 @@ import {
   indexOutcomes, keepStableItems, loosePrs, makeItem, prFromStatus, prThreads, withLivePr,
   type ActivityActor, type ActivityItem, type DecisionRowLike, type PrThread, type TaskRowLike,
 } from "./activityModel";
+import { prStatusSig } from "../../lib/prStatusOthers";
 
 // What a row of the viewer's own draws or decides its state from. Liveness
 // stamps (last_heartbeat, updated_at) and the streamed message_count stay out:
@@ -42,7 +43,7 @@ const ownSessionsSig = makeCollectionSig<InboxSession>((s) => [
   s.agent_status ?? "", s.is_idle ? 1 : 0, s.awaiting_input ? 1 : 0, s.is_connected ? 1 : 0, s.is_unresponsive ? 1 : 0,
   s.pending_api_error ? 1 : 0, s.pending_api_error_kind ?? "", s.session_error ?? "", s.user_rest ?? "",
   s.inbox_killed_at ?? 0, s.inbox_dismissed_at ?? 0, s.inbox_stashed_at ?? 0, s.inbox_snoozed_until ?? 0,
-  (s.message_count ?? 0) > 0 ? 1 : 0, s.pr_status ? `${s.pr_status.number}:${s.pr_status.state}` : "",
+  (s.message_count ?? 0) > 0 ? 1 : 0, s.pr_status ? prStatusSig(s.pr_status) : "",
 ].join("|"));
 
 const decisionsSig = makeCollectionSig<SessionDecisionItem>((d) =>

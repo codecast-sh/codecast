@@ -56,6 +56,7 @@ import {
 } from "./SessionCardParts";
 import { SessionCloseTip } from "./SessionCloseTip";
 import { CardAuthor } from "./CardAuthor";
+import { withShepherdOthers } from "../../lib/prStatusOthers";
 
 const NO_PRS: readonly LinkedPr[] = [];
 
@@ -709,7 +710,7 @@ export function SessionCardView({
             {showBranchPill && <BranchCodeLink session={session} className="max-w-[110px]" detail={false} />}
             <SessionShipChip ship={ship} />
             <PrStatusChip status={session.pr_status} />
-            <LinkedPrChips prs={linkedPrs} shepherdedId={session.pr_status?.pr_id} max={session.pr_status ? 0 : 1} />
+            <LinkedPrChips prs={withShepherdOthers(session.pr_status, linkedPrs)} shepherdedId={session.pr_status?.pr_id} max={session.pr_status && !session.pr_status.others?.length ? 0 : 1} />
             <BrowserPaneOfferGlyph offer={session.browser_pane_offer} />
             {isFork(session) && (
               <span data-simple-hide className="inline-flex items-center gap-0.5 px-1 py-0 rounded text-meta font-medium bg-sol-cyan/10 text-sol-cyan border border-sol-cyan/20" title="Fork">

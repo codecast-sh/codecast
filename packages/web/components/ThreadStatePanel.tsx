@@ -19,6 +19,7 @@ import { usePriorityPinLine } from "../hooks/usePriorityPinLine";
 import type { PriorityPinLine } from "@codecast/shared/contracts/priorities";
 
 import { useWatchEffect } from "../hooks/useWatchEffect";
+import { withShepherdOthers } from "../lib/prStatusOthers";
 // The pinned thread state, rendered directly above the composer: the agent's own
 // standing answer to "where does this thread stand?", so a human opening a long
 // or multi-party session sees the situation before reading any of it.
@@ -195,7 +196,7 @@ export function ThreadStatePanelView({
     now,
     placed,
   );
-  const otherPrs = prStatus ? linkedPrs.filter((p) => p.id !== String(prStatus.pr_id)) : linkedPrs;
+  const otherPrs = prStatus ? withShepherdOthers(prStatus, linkedPrs.filter((p) => p.id !== String(prStatus.pr_id))) : linkedPrs;
   if (!view) {
     // Alone (no pinned state, no shepherd), the strip earns its place only
     // when a pull request still moves or carries this session's own commits.
