@@ -373,6 +373,31 @@ describe("refreshConversationPrStatus", () => {
     expect(ctx.db._tables.conversations[0].pr_status.number).toBe(12);
   });
 
+  test("every other open pull request of the session rides in the same object, and the row is written only when something changed", async () => {
+    const ctx = context({
+      pull_requests: [
+        pullRequest({ _id: "pr_a", number: 3, updated_at: 30 }),
+        pullRequest({ _id: "pr_b", number: 5, updated_at: 50 }),
+        pullRequest({ _id: "pr_c", number: 4, updated_at: 40, state: "merged" }),
+      ],
+    });
+    await refreshConversationPrStatus(ctx, CONV);
+    const card = () => ctx.db._tables.conversations[0].pr_status;
+    expect(card()).toMatchObject({ pr_id: "pr_b", number: 5 });
+    expect(card().others.map((o: any) => o.number)).toEqual([3]);
+    const writes = ctx.db._patched.filter((p: any) => p._id === CONV).length;
+    await refreshConversationPrStatus(ctx, CONV);
+    expect(ctx.db._patched.filter((p: any) => p._id === CONV).length).toBe(writes);
+    // The newest moves (a patch is the newest news): the card is written once, and the one it replaced is an other now.
+    await patchPullRequest(ctx, "pr_a", { checks: [{ name: "t", status: "completed", conclusion: "failure" }] });
+    expect(card()).toMatchObject({ pr_id: "pr_a", state: "ci_red" });
+    expect(card().others.map((o: any) => [o.number, o.state])).toEqual([[5, "review_pending"]]);
+    expect(ctx.db._patched.filter((p: any) => p._id === CONV).length).toBe(writes + 1);
+    // One merges: it leaves the card.
+    await patchPullRequest(ctx, "pr_b", { state: "merged" });
+    expect(card().others).toBeUndefined();
+  });
+
   test("a session shepherding nothing carries no stale pull request", async () => {
     const ctx = context({ pull_requests: [] });
     ctx.db._tables.conversations[0].pr_status = { pr_id: PR, repository: "r", number: 1, state: "open", at: 1 };
