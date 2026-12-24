@@ -5344,6 +5344,9 @@ export default defineSchema({
     created_at: v.number(),
     updated_at: v.number(),
     sent_at: v.optional(v.number()),
+    // Goes up with each accepted text, and names the window that wrote it: two windows of one person are told apart by these, never by their clocks (lib/planReviewFlow writeNotes).
+    rev: v.optional(v.number()),
+    writer: v.optional(v.string()),
   }).index("by_plan_round", ["plan_id", "round"]).index("by_author_client", ["author_id", "client_id"]).index("by_conversation", ["conversation_id"]),
 
   session_decisions: defineTable({

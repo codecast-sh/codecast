@@ -1,5 +1,5 @@
 import { FOREIGN_TEXT_CAPS, fenceForeignText, inlineForeignText } from "@codecast/shared/contracts";
-import { recordPlanModeRound } from "./lib/planReview";
+import { recordPlanModeRound, shownRound } from "./lib/planReview";
 import { refuseArtifactBodyWrite, requireArtifactEditor } from "./lib/liveArtifactAccess";
 import { ARTIFACT_SPECS, isArtifactDocType } from "@codecast/shared/artifacts";
 import { makeFunctionReference } from "convex/server";
@@ -1249,7 +1249,9 @@ export const webGet = query({
       }
     }
 
-    return mapWebDocDetail({ doc, relatedConversations, activePlan });
+    // A plan's document under review draws the round the agent waits on, as the plan's own page does (lib/planReview shownRound).
+    const shown = doc.plan_id ? await shownRound(ctx, userId, doc.plan_id, doc) : null;
+    return mapWebDocDetail({ doc: shown ? { ...doc, content: shown.text } : doc, relatedConversations, activePlan });
   },
 });
 

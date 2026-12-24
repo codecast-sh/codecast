@@ -9,7 +9,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { canAccessConversation } from "./access";
 import { sha256Hex } from "./hash";
-import { PLAN_FILE_MAX_BYTES } from "@codecast/shared/contracts/planReview";
+import { PLAN_FILE_MAX_BYTES, planLookOf, planUnderRevision, type PlanLook } from "@codecast/shared/contracts/planReview";
 
 type Ctx = { db: any };
 type RoundRow = Doc<"plan_rounds">;
@@ -51,21 +51,77 @@ export const plainWords = (line: string): string =>
   line
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)+/, "")
-    .replace(/[*_`~|]/g, " ")
+    .replace(/[*_`~]/g, "")
+    .replace(/\|/g, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 
-/** The 1-based line of a round's text that a quote starts on: the line holding its first non-empty line (as words, Markdown aside), told apart by the quote's second line when several hold it. Null when the text no longer holds it. */
+type TextBlock = { words: string; parts: Array<{ line: number; words: string }> };
+
+const MARKER = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)+/;
+const STARTS = /^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\||(?:`{3,}|~{3,}))/;
+
+/** A round's text as the rail draws it: one block per paragraph (its hard wraps joined), heading, list item (wrapped lines joined), quote, table row and fenced code block, each as the words it shows. */
+function blocksOf(text: string): TextBlock[] {
+  const lines = text.split("\n");
+  const blocks: TextBlock[] = [];
+  const make = (at: number[]): TextBlock => {
+    const parts = at.map((i) => ({ line: i + 1, words: plainWords(lines[i].replace(MARKER, "")) }));
+    return { words: plainWords(at.map((i) => lines[i].replace(MARKER, "")).join(" ")), parts };
+  };
+  for (let i = 0; i < lines.length; ) {
+    const l = lines[i];
+    const fence = /^\s*(`{3,}|~{3,})/.exec(l);
+    if (fence) {
+      const inner: number[] = [];
+      for (i++; i < lines.length && !lines[i].trim().startsWith(fence[1]); i++) inner.push(i);
+      i++;
+      const parts = inner.map((n) => ({ line: n + 1, words: plainWords(lines[n]) })).filter((p) => p.words);
+      if (parts.length) blocks.push({ words: parts.map((p) => p.words).join(" "), parts });
+      continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    if (/^\s*\|/.test(l)) {
+      if (!/^[\s|:-]+$/.test(l)) blocks.push(make([i]));
+      i++;
+      continue;
+    }
+    const at = [i++];
+    // A heading is alone, a list item or paragraph takes the lines that wrap it.
+    if (!/^\s*#{1,6}\s/.test(l)) while (i < lines.length && lines[i].trim() && !STARTS.test(lines[i])) at.push(i++);
+    blocks.push(make(at));
+  }
+  return blocks.filter((b) => b.words);
+}
+
+/**
+ * The 1-based line of a round's text that a quote starts on, found by whole blocks: the quote's words against each
+ * block's (hard wraps joined, list, heading, quote and task markers off, Markdown aside), then against runs of blocks for a
+ * quote that spans several. A block equal to the quote wins over one that only contains it. A quote that fits more than
+ * one block equally gets no line, since a wrong line is worse than none, and so does one the text no longer holds.
+ */
 export const lineOf = (text: string, quote: string): number | null => {
   const wanted = quote.split("\n").map(plainWords).filter((l) => l.length > 0);
   if (wanted.length === 0) return null;
-  const lines = text.split("\n").map(plainWords);
-  const at = lines.flatMap((l, i) => (l.includes(wanted[0]) ? [i] : []));
-  if (at.length === 0) return null;
-  const next = wanted[1];
-  const follows = next ? at.find((i) => lines.slice(i + 1, i + 4).some((l) => l.includes(next))) : undefined;
-  return (follows ?? at[0]) + 1;
+  const all = wanted.join(" ");
+  const blocks = blocksOf(text);
+  const equal = new Set<number>();
+  for (let i = 0; i < blocks.length; i++) {
+    let run = "";
+    for (let j = i; j < blocks.length && j < i + 60 && run.length <= all.length; j++) {
+      run = run ? `${run} ${blocks[j].words}` : blocks[j].words;
+      if (run === all) { equal.add(blocks[i].parts[0].line); break; }
+    }
+  }
+  if (equal.size > 0) return equal.size === 1 ? [...equal][0] : null;
+  const holding = new Map<number, number>();
+  for (const b of blocks) {
+    if (!b.words.includes(all)) continue;
+    // Inside a block of several lines (code, a long paragraph) the line holding the quote's first words.
+    holding.set(b.parts[0].line, (b.parts.find((p) => p.words.includes(wanted[0])) ?? b.parts[0]).line);
+  }
+  return holding.size === 1 ? [...holding.values()][0] : null;
 };
 
 export async function latestRound(ctx: Ctx, planId: Id<"plans">): Promise<RoundRow | null> {
@@ -134,13 +190,25 @@ export async function standingOf(ctx: Ctx, planId: Id<"plans">, hash: string): P
   return answered.length ? { state: "changes", round: latest.round, hash } : { state: "new", round: latest.round };
 }
 
+/** How the plan's newest card reads (planLookOf), or null when it never had one. The newest round's card: an open one before a settled one of the same round. */
+export async function planLook(ctx: Ctx, planId: Id<"plans">): Promise<PlanLook | null> {
+  const rows = await reviewRows(ctx, planId);
+  const top = rows.length ? Math.max(...rows.map((r) => r.plan_review?.round ?? 0)) : 0;
+  const card = rows.filter((r) => (r.plan_review?.round ?? 0) === top).sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending") || b._creationTime - a._creationTime)[0];
+  if (!card) return null;
+  const conversation = await ctx.db.get(card.conversation_id);
+  return planLookOf({ status: card.status, answer_index: card.answer_index, asker_ended: !conversation || !!conversation.ended_at || !!conversation.inbox_killed_at });
+}
+
 /**
- * What a plan's page draws for a plan that lives in a file: the latest round's own text and its hash, for whoever reads
- * the session. What the person reads is then the text the card asks about, and Approve names that text's hash, so
- * nobody approves words they did not read, whatever happened to the doc's copy by hand. Null for any other doc.
+ * What a plan's page draws for a plan that lives in a file while an agent waits on it or revises it (planUnderRevision):
+ * the latest round's own text and its hash, for whoever reads the session, whether or not they read the doc. What the
+ * person reads is then the text the card asks about, and Approve names that text's hash. Once nobody revises it
+ * (approved, taken back, ended) the plan is ordinary and its doc is what it draws, so an edit shows. Null then, and for
+ * any other doc.
  */
 export async function shownRound(ctx: Ctx, userId: Id<"users">, planId: Id<"plans">, doc: { source_file?: string } | null): Promise<{ text: string; hash: string } | null> {
-  if (!doc?.source_file?.startsWith("planfile/") || !(await mayReadRounds(ctx, userId, planId))) return null;
+  if (!doc?.source_file?.startsWith("planfile/") || !(await mayReadRounds(ctx, userId, planId)) || !planUnderRevision(await planLook(ctx, planId))) return null;
   const latest = await latestRound(ctx, planId);
   return latest ? { text: latest.text, hash: latest.hash } : null;
 }

@@ -56,3 +56,18 @@ export function planRootRefusal(folders: string[], root: string): string | null 
 /** A plan's overview comment is a note with no quote at this block index. One per person and round: its client id is fixed by the plan and the round. */
 export const PLAN_OVERVIEW_BLOCK = -1;
 export const overviewNoteId = (planId: string, round: number): string => `overview:${planId}:${round}`;
+
+/** What the server takes of a note and sends: a note with a quote or words. A blank one is dropped, a picture is never a plan note. */
+export const planNoteTaken = (n: { quote: string; body: string }): boolean => !!(n.body.trim() || n.quote.trim());
+
+/** How a plan review card reads, from its row: waiting for the person, changes sent (the agent edits), approved, dismissed by the person (the agent still waits), taken back by the agent, or its session ended. */
+export type PlanLook = "waiting" | "changes" | "approved" | "dismissed" | "withdrawn" | "ended";
+
+export function planLookOf(card: { status: string; answer_index?: number; asker_ended?: boolean }): PlanLook {
+  if (card.status === "pending" || card.status === "checking") return card.asker_ended ? "ended" : "waiting";
+  if (card.status === "answered") return card.answer_index === 0 ? "approved" : "changes";
+  return card.status === "dismissed" ? "dismissed" : "withdrawn";
+}
+
+/** The one rule for a plan's page, its document's page and the phone: while an agent waits on the plan or is revising it, the page is read only and draws the round's own text, so what was read is what is approved. When nobody revises it (approved, taken back, ended) it is an ordinary plan again, edits show, and its document is what the page draws. */
+export const planUnderRevision = (look: PlanLook | null | undefined): boolean => look === "waiting" || look === "changes" || look === "dismissed";
