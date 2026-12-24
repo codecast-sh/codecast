@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { commitStatusFrom, commitStatusOf, leaseStatusOf, post, postLease, statusContext } from "./ciStatus";
 
 // Our runner's verdict as a GitHub commit status (`codecast/<name>`, a landing run's `codecast/<name>-landing`): what each run reads as, and the post through
@@ -36,8 +37,8 @@ describe("post", () => {
   afterEach(() => { globalThis.fetch = realFetch; });
 
   const ctxWith = (stored: any, permissions: Record<string, string> | undefined = { statuses: "write" }) => ({
-    runQuery: async (_fn: unknown, args: any) => ("user_id" in args ? { installation_id: 7 } : stored),
-    runAction: async () => ({ token: "ghs_test", permissions }),
+    runQuery: async (ref: any, args: any) =>
+      getFunctionName(ref) === "githubApp:getCachedToken" ? { token: "ghs_test", expires_at: Date.now() + 3_600_000, permissions } : "user_id" in args ? { installation_id: 7 } : stored,
   }) as any;
   const args = { team_id: "t" as any, user_id: "u" as any, repository: REPO, sha: SHA, name: "union-ci" };
 
@@ -89,8 +90,11 @@ describe("postLease", () => {
     const finished = { ...running, status: "done", conclusion: "not_triggered", updated_at: 2 };
     const reads = [running, finished, finished];
     const ctx = {
-      runQuery: async () => { const lease = reads.shift(); return { lease, leases: [lease], row: null, name: "union-ci", installation_id: 7 }; },
-      runAction: async () => ({ token: "ghs_test", permissions: { statuses: "write" } }),
+      runQuery: async (ref: any) => {
+        if (getFunctionName(ref) === "githubApp:getCachedToken") return { token: "ghs_test", expires_at: Date.now() + 3_600_000, permissions: { statuses: "write" } };
+        const lease = reads.shift();
+        return { lease, leases: [lease], row: null, name: "union-ci", installation_id: 7 };
+      },
     } as any;
     const sent: string[] = [];
     globalThis.fetch = (async (_url: string, init: any) => { sent.push(JSON.parse(init.body).state); return new Response("{}", { status: 201 }); }) as any;

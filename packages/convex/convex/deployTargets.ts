@@ -52,6 +52,7 @@ import { activePauseOf, mayLift, pauseHolderOf, pauseViewOf } from "./deployPaus
 import type { DeployPauseView } from "@codecast/shared/contracts/deployPause";
 import { liveReaderUrlRefusal } from "./lib/liveReaderUrl";
 import { guardedFetch, RefusedHostError } from "./lib/guardedFetch";
+import { getInstallationToken } from "./lib/githubAppToken";
 
 
 const liveReaderValidator = v.union(
@@ -629,7 +630,7 @@ export const backfill = internalAction({
     const target: { team_id: Id<"teams">; contexts: string[] } | null = await ctx.runQuery(internal.deployTargets.backfillTarget, { repository });
     const installation: any = target ? await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository, team_id: target.team_id }) : null;
     if (!target || !installation?.installation_id) return { error: "no team installation routes this repository" };
-    const { token } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installation.installation_id });
+    const { token } = await getInstallationToken(ctx, { installation_id: installation.installation_id });
     const repo = await gh(token, `/repos/${repository}`);
     const branch: string = repo?.default_branch ?? "main";
     const want = Math.min(args.commits ?? 150, 500);
