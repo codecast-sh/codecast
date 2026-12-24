@@ -1,49 +1,37 @@
 #!/usr/bin/env bun
-// Take Vault values out of messages codecast already stored, in your own
+// Find Vault values in messages codecast already stored, in your own
 // sessions. The daemon redacts what it syncs; this is for text that synced
-// while it had no Vault list. A dry run unless --apply.
+// while it had no Vault list. It only reads: neither this script nor the
+// routes it calls (convex/storedRedaction.ts) can change a stored row. The one
+// line it can leave is the Vault's own log entry the first time a value
+// reaches this account, as for a daemon.
 //
 //   bun packages/convex/scripts/vault-scrub.ts --session jx7abcd[,jx7efgh] --since 2026-12-23T13:34:00Z
 //   … --item name[,name]   only these Vault items (default: every item you can read)
 //   … --passages           with --item: also every passage of 40 characters or more those items share with a message
-//   … --apply              put [redacted:known:<item>] over each one, then read again to prove it
-//   … --history            what was marked before: time, item, session, line
 //   … --json               the report as JSON
 //
-// A dry run changes nothing stored: it may call only the reads in READS below.
 // It prints item names, sessions and lines, never a value, and sends the
-// server only positions and hashes (convex/storedRedaction.ts). The search is
-// the daemon's own matcher, which knows a file only whole or in the fixed
-// pieces of redactionValuesOf, so a quote of part of one takes --passages.
-// Beside the messages it marks the rows that copy their text, and it reports
-// without changing a session's decision cards, comments, commits, workflow runs
-// and outside events (lib/storedText.ts names every table). A marked message
-// stays marked when a daemon sends it again (lib/keepMarks.ts); words added to it
-// since, and a copy written anew, are for a later scan. It does not look at published
-// pages, docs, tasks, plans, triggers (their prompts and run summaries), the
-// team's recorded decisions, chat, notifications, pictures, the raw arguments
-// of a message still on its way or a hosted assistant's call still waiting for
-// approval, a value cut short in a preview, or the
-// transcript files on each machine. A fork holds its own copies of the messages:
-// name it as a session of its own.
-import { createHash } from "node:crypto";
+// server none. The search is the daemon's own matcher, which knows a file only
+// whole or in the fixed pieces of redactionValuesOf, so a quote of part of one
+// takes --passages. Beside the messages it reads the rows that copy their
+// text, and lists apart what a session's decision cards, comments, commits,
+// workflow runs and outside events hold. It does not look at published pages,
+// docs, tasks, plans, triggers, recorded decisions, chat, notifications,
+// pictures, a value cut short in a preview, or the transcript files on each
+// machine: lib/storedText.ts names every table. A fork holds its own copies of
+// the messages: name it as a session of its own.
 import { parseArgs } from "node:util";
 import { buildMatcher, redactWithMatcher, type KnownValue, type KnownValueMatcher } from "../../cli/src/knownValueRedaction";
 import { COPY_TABLES, linksOf, reportOnly, type Span, type StoredTable, type TextPath } from "../convex/lib/storedText";
 
-/** All a dry run may call. The first hands out the Vault's values: the Vault's own log keeps a line the first time one reaches this account, as it does for a daemon. */
-const READS = ["/cli/vault/redaction-values", "/cli/vault/stored/messagePage", "/cli/vault/stored/copyPage", "/cli/vault/stored/history"];
-
 export type Post = (route: string, body: Record<string, unknown>) => Promise<any>;
-type Found = { table: StoredTable; id: string; line?: number; path: TextPath; hash: string; spans: Span[]; /** The row's whole text, for sizing a batch. */ size: number };
-/** `found` is what --apply marks; `elsewhere` what it leaves for its owner, or until it has done its work; `others` the rows that are another person's to read. */
-export type SessionReport = { session: string; conversation_id: string; found: Found[]; elsewhere: Found[]; others?: number };
+type Found = { table: StoredTable; id: string; line?: number; path: TextPath; spans: Span[] };
+/** `elsewhere`: found in rows that are their owner's (a decision card, a comment). `others`: rows not read, another person's own. `link`: the session's share link, and how many people opened one signed in. */
+export type SessionReport = { session: string; conversation_id: string; link: { on: boolean; opened_by: number }; found: Found[]; elsewhere: Found[]; others: number };
 
-/** A file's rule lines and separators ("-----", 64 spaces) are pieces of its text too, and marking those everywhere would hide nothing secret. Never an item's only value. */
+/** A file's rule lines and separators ("-----", 64 spaces) are pieces of its text too, and finding those everywhere would say nothing. Never an item's only value. */
 const isSeparator = (v: KnownValue, all: KnownValue[]) => !/[\p{L}\p{N}]/u.test(v.value) && new Set(v.value).size < 4 && all.some((o) => o.name === v.name && o.value !== v.value);
-const BATCH = 40;
-/** Characters of row text one mark call rewrites at most, well under Convex's per-call limits; a larger row goes alone. */
-const BATCH_CHARS = 2_000_000;
 
 export type Finder = (text: string) => Span[];
 
@@ -147,7 +135,7 @@ export async function scanSession(post: Post, find: Finder, session: string, sin
   const take = (table: StoredTable, rows: any[]) => {
     for (const row of rows) for (const { path, text } of row.texts) {
       const spans = find(text);
-      if (spans.length) (reportOnly(table) || row.busy ? elsewhere : found).push({ table, id: row.id, line: row.line, path, hash: createHash("sha256").update(text).digest("hex"), spans, size: row.texts.reduce((n: number, t: any) => n + t.text.length, 0) });
+      if (spans.length) (reportOnly(table) ? elsewhere : found).push({ table, id: row.id, line: row.line, path, spans });
     }
   };
   let page: any;
@@ -163,35 +151,12 @@ export async function scanSession(post: Post, find: Finder, session: string, sin
         const copies = await ask(post, "/cli/vault/stored/copyPage", { session: page.conversation_id, table, link, cursor });
         take(table, copies.rows.filter((r: { id: string }) => !seen.has(r.id)));
         for (const r of copies.rows) seen.add(r.id);
-        others += copies.others ?? 0;
+        others += copies.others;
         cursor = copies.cursor;
       } while (cursor);
     }
   }
-  return { session: page.short_id ?? session, conversation_id: page.conversation_id, found, elsewhere, others };
-}
-
-export async function markSession(post: Post, report: SessionReport): Promise<{ changed: number; stale: number }> {
-  const total = { changed: 0, stale: 0 };
-  // A row's texts go in one call, so its later ones are not refused as changed.
-  const rows = [...Map.groupBy(report.found, (f) => `${f.table}:${f.id}`).values()];
-  let batch: Found[] = [];
-  let chars = 0;
-  const send = async () => {
-    if (!batch.length) return;
-    const res = await ask(post, "/cli/vault/stored/mark", { session: report.conversation_id, edits: batch.map(({ size: _, ...edit }) => edit) });
-    total.changed += res.changed;
-    total.stale += res.stale;
-    batch = [];
-    chars = 0;
-  };
-  for (const row of rows) {
-    if (batch.length + row.length > BATCH || chars + row[0].size > BATCH_CHARS) await send();
-    batch.push(...row);
-    chars += row[0].size;
-  }
-  await send();
-  return total;
+  return { session: page.short_id ?? session, conversation_id: page.conversation_id, link: page.link, found, elsewhere, others };
 }
 
 /** Item → where it was found, for one session. */
@@ -209,9 +174,9 @@ export function summarize(found: Found[]) {
 
 function print(report: SessionReport, log: Log) {
   const messages = new Set(report.found.filter((f) => f.table === "messages").map((f) => f.id)).size;
-  log(`${report.session}  ${messages} messages, ${report.found.length} texts`);
+  log(`${report.session}  ${messages} messages, ${report.found.length} texts; share link ${report.link.on ? "on" : "off"}, opened signed in by ${report.link.opened_by}`);
   if (report.others) log(`  ${report.others} rows are another person's (their recaps, side answers) and were not read`);
-  for (const s of summarize(report.elsewhere)) log(`  not changed by this, ${s.item}: ${Object.entries(s.copies).map(([t, n]) => `${t} ${n}`).join(", ")}`);
+  for (const s of summarize(report.elsewhere)) log(`  in its owner's own rows, ${s.item}: ${Object.entries(s.copies).map(([t, n]) => `${t} ${n}`).join(", ")}`);
   for (const s of summarize(report.found)) {
     const copies = Object.entries(s.copies).map(([t, n]) => `${t} ${n}`).join(", ");
     log(`  ${s.item}: ${s.places} places, shortest ${s.shortest} characters${s.lines.length ? `; lines ${s.lines.join(",")}` : ""}${copies ? `; copies: ${copies}` : ""}`);
@@ -220,21 +185,13 @@ function print(report: SessionReport, log: Log) {
 
 type Log = (line: string) => void;
 
-/** The command. Without --apply nothing it calls can mark: every request goes through a sender that refuses to. */
-export async function run(args: string[], send: Post, log: Log = console.log): Promise<boolean> {
+/** The command. */
+export async function run(args: string[], post: Post, log: Log = console.log): Promise<void> {
   const { values: o } = parseArgs({
     args,
-    options: { session: { type: "string", multiple: true }, since: { type: "string" }, item: { type: "string", multiple: true }, passages: { type: "boolean" }, apply: { type: "boolean" }, history: { type: "boolean" }, json: { type: "boolean" } },
+    options: { session: { type: "string", multiple: true }, since: { type: "string" }, item: { type: "string", multiple: true }, passages: { type: "boolean" }, json: { type: "boolean" } },
   });
   const list = (v?: string[]) => (v ?? []).flatMap((s) => s.split(",")).filter(Boolean);
-  const post: Post = async (route, body) => {
-    if (!o.apply && !READS.includes(route)) throw new Error(`A dry run does not call ${route}`);
-    return send(route, body);
-  };
-  if (o.history) {
-    for (const r of (await ask(post, "/cli/vault/stored/history", {})).rows) log(`${new Date(r.at).toISOString()}  ${r.item}  ${r.conversation_id.slice(0, 7)}${r.line ? `:${r.line}` : ""}  ${r.table}.${r.path}  ${r.count}`);
-    return true;
-  }
   const sessions = list(o.session);
   if (!sessions.length) throw new Error("Name the sessions: --session jx7abcd[,jx7efgh]");
   const since = o.since ? Date.parse(o.since) : undefined;
@@ -249,22 +206,13 @@ export async function run(args: string[], send: Post, log: Log = console.log): P
   const passages = o.passages ? only.map((name) => passageFinder(name, wanted.filter((v) => v.name === name).map((v) => v.value))) : [];
   const find: Finder = passages.length ? (text) => mergeSpans([...exact(text), ...passages.flatMap((p) => p(text))]) : exact;
 
-  let clean = true;
   const reports: SessionReport[] = [];
   for (const session of sessions) {
     const report = await scanSession(post, find, session, since);
     reports.push(report);
     if (!o.json) print(report, log);
-    if (!o.apply || !report.found.length) continue;
-    const { changed, stale } = await markSession(post, report);
-    const after = await scanSession(post, find, report.conversation_id, since);
-    const left = after.found.length;
-    console.error(`  marked ${changed} texts${stale ? `, ${stale} had changed since they were read` : ""}; ${left} left${after.elsewhere.length ? `, and ${after.elsewhere.length} in places this does not change` : ""}`);
-    if (left) clean = false;
   }
-  if (o.json) log(JSON.stringify(reports.map((r) => ({ session: r.session, conversation_id: r.conversation_id, items: summarize(r.found), not_changed: summarize(r.elsewhere), rows_of_others: r.others })), null, 2));
-  if (!o.apply && !o.json) log("\nNothing was changed. --apply marks these.");
-  return clean;
+  if (o.json) log(JSON.stringify(reports.map((r) => ({ session: r.session, conversation_id: r.conversation_id, link: r.link, items: summarize(r.found), in_owners_rows: summarize(r.elsewhere), rows_of_others: r.others })), null, 2));
 }
 
 async function main() {
@@ -272,11 +220,10 @@ async function main() {
   const { defaultConfigDir } = await import("../../cli/src/config/configDir");
   const config: any = readAuthConfig(defaultConfigDir());
   const site = config.convex_url.replace(".cloud", ".site");
-  const clean = await run(process.argv.slice(2), async (route, body) => {
+  await run(process.argv.slice(2), async (route, body) => {
     const res = await fetch(site + route, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: config.auth_token, ...body }) });
     return res.json().catch(() => ({ error: `HTTP ${res.status}` }));
   });
-  if (!clean) process.exitCode = 1;
 }
 
 if (import.meta.main) await main().catch((e) => { console.error(`vault-scrub: ${e.message}`); process.exit(1); });

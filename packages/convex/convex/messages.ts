@@ -29,7 +29,6 @@ import { maybeScheduleTitleGeneration, firstPromptOf, FIRST_PROMPT_STAMP_WINDOW 
 import { checkConversationAccess, isConversationOwner, teamVisibleConvTeam } from "./privacy";
 import { computeWorkspaceKey } from "./lib/access";
 import { redactSecrets } from "./redact";
-import { keepMarks } from "./lib/keepMarks";
 import { storeHostedReplay } from "./hostedReplay";
 import { canSendProductMessage, markPendingDelivered } from "./pendingMessages";
 import { answersAsk, askIdsOf, openAskIds } from "./lib/askAnswer";
@@ -1109,7 +1108,7 @@ export const addMessage = mutation({
     refuseHostedTranscriptWrite(conversation);
     // A message newer than the expiry ends the hiding, an older one is stored hidden, none once the delete began.
     conversation = await reviveForWrite(ctx, conversation, args.timestamp || Date.now());
-    args = (await keepMarks(ctx, conversation, [args]))[0];
+
     const msgTimestamp = args.timestamp || Date.now();
 
     const safeContent = args.content ? redactSecrets(args.content) : args.content;
@@ -1747,12 +1746,15 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
   // Only a hosted conversation's turn engine writes here with thinking
   // signatures and approvable tool calls (client writers refuse hosted rows).
   const hosted = isHostedAgentType(conversation.agent_type);
-  if (args.messages.every((msg) =>
-    conversation.owner_device_id &&
-    typeof msg.source_device_id === "string" &&
-    typeof msg.source_revision === "number" &&
-    msg.source_device_id !== conversation.owner_device_id
-  )) {
+  const messages = args.messages.filter((msg) =>
+    !(
+      conversation.owner_device_id &&
+      typeof msg.source_device_id === "string" &&
+      typeof msg.source_revision === "number" &&
+      msg.source_device_id !== conversation.owner_device_id
+    )
+  );
+  if (messages.length === 0) {
     // The session moved to another device. Acknowledge the old daemon's
     // durable retry without letting any transcript-derived side effects
     // (status, loop state, title/doc extraction) leak through.
@@ -1763,7 +1765,6 @@ export async function writeMessageBatch(ctx: MutationCtx, conversation: Doc<"con
     };
   }
 
-  args = { ...args, messages: await keepMarks(ctx, conversation, args.messages) };
   const ids: Id<"messages">[] = [];
   let insertedCount = 0;
   // The newest turn opener in this batch (conversations.last_turn_origin/by).

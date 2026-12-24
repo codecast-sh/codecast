@@ -78,7 +78,6 @@ export const TEMPORARY_KEPT: Record<string, string> = {
   permission_rules: "a person's saved approval or deny pattern, kept by person; source_conversation_id only records which session saved it",
   channel_messages: "a person's own texts with codecast's line, kept like their phone's history; conversation_id only records which session a text went to",
   secret_events: "the audit log of a secret's use; it must outlive the session",
-  stored_redactions: "the record of Vault values taken out of stored messages: item names, ids and lines, no content; it must outlive the session",
   secret_approvals: "a person's approval of a secret for a session: ids and times, no content, and the secret's own audit trail",
   secret_access_asks: "a request for a secret names the asking session: ids and times, no content",
   secrets: "a secret's metadata names the session that last used or requested it: ids, no content, and the secret belongs to a person or workspace",

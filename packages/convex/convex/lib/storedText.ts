@@ -1,7 +1,5 @@
-// Which stored text of a session `vault scrub` may read and mark
-// (storedRedaction.ts): its messages, and the rows that copy their text. Ids,
-// names of tools and other structure are never offered, so a mark cannot
-// change what a row is, only what it says.
+// Which stored text of a session the Vault search reads
+// (storedRedaction.ts): its messages, and the rows that copy their text.
 
 export type TextPath = (string | number)[];
 type Link = { index: string; field?: string };
@@ -10,10 +8,10 @@ type Spec = Link & { also?: readonly Link[]; report?: true; private?: string; fi
 /**
  * Each table's text fields: `true` for every string inside, or the only keys
  * whose strings count. Rows are found by conversation_id unless `field` names
- * another, and through each link in `also`. `report`: the row is somebody's own object (a decision card, a
- * comment, a commit), so a value in it is reported and left for its owner.
- * `private`: the field naming the one person a row is for, who alone reads or
- * marks it, whoever the session belongs to.
+ * another, and through each link in `also`. `report`: the row is somebody's own
+ * object (a decision card, a comment, a commit), so a value in it is listed
+ * apart, for its owner. `private`: the field naming the one person a row is
+ * for, who alone reads it, whoever the session belongs to.
  */
 export const STORED_TEXT = {
   messages: { index: "by_conversation_timestamp", fields: { content: true, thinking: true, tool_calls: ["input"], tool_results: ["content"], files: ["name", "caption"] } },
@@ -80,7 +78,7 @@ const specOf = (table: StoredTable): Spec => STORED_TEXT[table];
 export const STORED_TABLES = Object.keys(STORED_TEXT) as StoredTable[];
 /** The tables read page by page after the messages. */
 export const COPY_TABLES = STORED_TABLES.filter((t): t is Exclude<StoredTable, "messages"> => t !== "messages");
-/** A table a value is reported in and never marked. */
+/** A table whose values are listed apart from the session's own. */
 export const reportOnly = (table: StoredTable) => !!specOf(table).report;
 /** Every way a row of `table` is tied to a session: an index and the field it starts with. */
 export const linksOf = (table: StoredTable): Required<Link>[] =>
@@ -90,12 +88,9 @@ export const mayRead = (table: StoredTable, row: any, userId: string) => {
   const person = specOf(table).private;
   return !person || row[person] === userId;
 };
-/** The field that names the session on a row of `table`. */
-export const sessionField = (table: StoredTable) => (table === "conversations" ? "_id" : (specOf(table).field ?? "conversation_id"));
-
 /** Tables a session owns (lib/deletionPlans conversationRowPlan) that hold none of its text, and why. */
 export const NO_STORED_TEXT: Record<string, string> = {
-  message_search_recent: "the search copy of a message: written from the message whenever it is marked",
+  message_search_recent: "the search copy of a message: the same text, found in the message",
   message_thinking: "an opaque signature over a hosted turn's thinking, no readable text",
   conversation_images: "pictures: ids, sizes and links",
   conversation_pages: "slugs of the pages a session published",
@@ -145,8 +140,8 @@ export const NOT_THE_SESSIONS: Record<string, string[]> = {
   "commits and deploys, with the sessions behind them": ["ship_passes", "landed_changes", "deploys"],
   "a person's own screen state, unsent drafts included": ["client_state"],
   "message ids and a note its sender wrote: it shows the messages themselves": ["message_shares"],
-  "the Vault's own records: ids, names and times": ["secrets", "secret_events", "secret_approvals", "secret_access_asks", "stored_redactions"],
-  "a saved approval's pattern, which the daemon matches as written": ["permission_rules"],
+  "the Vault's own records: ids, names and times": ["secrets", "secret_events", "secret_approvals", "secret_access_asks"],
+  "a saved approval's pattern": ["permission_rules"],
   "a tool call's name, size and error": ["mcp_calls", "app_calls"],
   "ids, states and times": [
     "users", "devices", "machine_resources", "checkouts", "cast_machines", "migration_batches", "move_rehearsals", "recovery_passes", "user_presence", "inbox_hides",
@@ -230,13 +225,9 @@ export const TEXT_FIELDS_LEFT: Partial<Record<StoredTable, Record<string, string
     "folders, branches and file paths": ["project_path", "project_via_link", "git_commit_hash", "git_branch", "git_remote_url", "git_root", "recent_files", "worktree_name", "worktree_branch", "worktree_path", "cloud_checkout_path", "cloud_seed", "local_mirror", "peer_transfer", "folder_nudge", "folder_move", "rewind_staged", "merge_back.files"],
     "states and codes": ["thread_state_status", "named_outside", "settle_verdict", "tool_blocker", "pending_api_error_kind", "hosted_stop", "cloud_context_too_large", "cloud_placement_progress", "migration", "escalated_by_role", "activity.tool", "pr_status.state"],
     "how it is drawn": ["image_preview_url", "icon", "icon_color", "character_avatar", "character_name", "drawn_icon", "last_comment_author", "agent_team_name"],
-    "how a waiting session will start: a mark would change what starts, and it is cleared once it does": ["subagent_queued_start", "start_queue"],
+    "how a waiting session will start, cleared once it does": ["subagent_queued_start", "start_queue"],
   },
 };
-
-/** A row that still has work to do with its text as written: a message not settled yet (a failed or undeliverable one is sent again, pendingMessages.ts), a permission question the daemon matches by its arguments. */
-export const inUse = (table: StoredTable, row: any): boolean =>
-  (table === "pending_messages" && !["delivered", "cancelled"].includes(row.status)) || (table === "pending_permissions" && row.status === "pending");
 
 function walk(node: unknown, keys: readonly string[] | true, path: TextPath, out: { path: TextPath; text: string }[]): void {
   if (typeof node === "string") {
@@ -247,7 +238,7 @@ function walk(node: unknown, keys: readonly string[] | true, path: TextPath, out
   }
 }
 
-/** Every text of a row that may be marked, with where it sits. */
+/** Every searched text of a row, with where it sits. */
 export function textsOf(table: StoredTable, row: any): { path: TextPath; text: string }[] {
   const out: { path: TextPath; text: string }[] = [];
   const { fields } = specOf(table);
@@ -255,36 +246,5 @@ export function textsOf(table: StoredTable, row: any): { path: TextPath; text: s
   return out;
 }
 
-/** The row's changed top-level fields with each text at `path` replaced. */
-export function withTexts(row: any, changes: { path: TextPath; text: string }[]): Record<string, unknown> {
-  const patch: Record<string, unknown> = {};
-  for (const { path, text } of changes) {
-    const [field, ...rest] = path as [string, ...TextPath];
-    if (!rest.length) {
-      patch[field] = text;
-      continue;
-    }
-    patch[field] ??= structuredClone(row[field]);
-    let at: any = patch[field];
-    for (const key of rest.slice(0, -1)) at = at[key];
-    at[rest[rest.length - 1]] = text;
-  }
-  return patch;
-}
-
-/** The marker the daemon's redaction writes (packages/cli/src/knownValueRedaction.ts markerFor). */
-export const knownMarker = (name: string) => `[redacted:known:${name.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 64)}]`;
-
+/** Where a value sits in a text. */
 export type Span = { start: number; end: number; name: string };
-
-/** `text` with each span replaced by its item's marker, or null when the spans are not in order inside it. */
-export function markSpans(text: string, spans: Span[]): string | null {
-  let out = "";
-  let last = 0;
-  for (const s of spans) {
-    if (!Number.isInteger(s.start) || !Number.isInteger(s.end) || s.start < last || s.end <= s.start || s.end > text.length || !s.name) return null;
-    out += text.slice(last, s.start) + knownMarker(s.name);
-    last = s.end;
-  }
-  return out + text.slice(last);
-}
