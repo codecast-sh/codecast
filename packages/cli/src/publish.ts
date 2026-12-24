@@ -311,7 +311,7 @@ async function runLsAll(deps: PublishDeps, json: boolean, manageUrls: boolean): 
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     if (json) console.log(JSON.stringify({ complete: false, error }, null, 2));
-    console.error(fmt.error(`${error}. No pages were printed; run it again.`));
+    console.error(fmt.error(`${error}. No pages were printed.`));
     process.exit(1);
   }
   if (json) {
