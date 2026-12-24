@@ -171,6 +171,14 @@ describe('PlanModeCard', () => {
     expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(['b1']);
   });
 
+  test('with the transcript not in the store, a plan keeps its notes and its answers', () => {
+    const tool = fresh();
+    useInboxStore.setState({ messages: {}, reviewComments: { [CONV]: [note('p1', 'keep me')] } } as never);
+    const r = render({ tool });
+    expect(useInboxStore.getState().reviewComments[CONV]?.map((c) => c.id)).toEqual(['p1']);
+    expect(labels(r)[2]).toBe('Request changes · 1');
+  });
+
   test('a plan the transcript answered folds to its outcome, and opens to the text', () => {
     const tool = fresh(); withNewest(tool);
     const r = render({ tool, result: { content: 'User has approved your plan.' } });

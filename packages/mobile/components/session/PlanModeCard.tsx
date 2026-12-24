@@ -47,7 +47,8 @@ export function PlanModeCard({ tool, result, conversationId, messageId, noteBatc
   const plan = planOfInput(tool.input);
   const key = planNotesKey(messageId);
   // The session's newest plan: an older one with no result was passed by (stopped, or answered in the terminal).
-  const newest = useInboxStore((s) => !conversationId || newestPlanCallId(s.messages[conversationId]) === tool.id);
+  // With no plan in the store's transcript nothing says it was passed by, so its notes stay.
+  const newest = useInboxStore((s) => !conversationId || (newestPlanCallId(s.messages[conversationId]) ?? tool.id) === tool.id);
   const waiting = planWaiting({ exit, resulted: !!result, canAnswer: canAnswer && !!conversationId, sent: !!sent, newest });
   const quotable = waiting && !!plan && !!noteBatchId;
   const notes = useInboxStore((s) => (noteBatchId ? (s.reviewComments[noteBatchId] ?? []).filter((c) => c.messageId === key).length : 0));
