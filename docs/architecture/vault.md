@@ -199,7 +199,6 @@ inherit this.
   a first reveal and switching Ask first either way move the redaction
   version.
 
-
 ## Replacing the key
 
 `CONNECTION_SECRETS_KEY` encrypts Vault values (kept versions included), shared
@@ -236,14 +235,17 @@ and why the steps wait.
    the CLI reads it as dotenv, which cuts an unquoted value at `#` and trims
    spaces. From
    `packages/convex`, with the CLI pointed at the deployment, confirm the file
-   holds the live key as the previous one. This prints `same` or `DIFFERENT`,
-   never a key:
+   holds the live key as the previous one, in single quotes. This prints `same`
+   or `DIFFERENT`, never a key (one that itself contains a single quote always
+   prints `DIFFERENT`: it cannot be sent from this file):
 
    ```bash
    npx convex env get CONNECTION_SECRETS_KEY | node -e '
-     const fs = require("fs"), file = require("dotenv").parse(fs.readFileSync(process.argv[1]));
+     const fs = require("fs"), name = "CONNECTION_SECRETS_KEY_PREVIOUS=";
+     const lines = fs.readFileSync(process.argv[1], "utf8").split(/\r?\n/).filter((l) => l.includes(name));
      const live = fs.readFileSync(0, "utf8").replace(/\n$/, "");
-     console.log(live && file.CONNECTION_SECRETS_KEY_PREVIOUS === live ? "same" : "DIFFERENT")' "$f"
+     const same = live && !/[\x27\r\n]/.test(live) && lines.length === 1 && lines[0] === name + "\x27" + live + "\x27";
+     console.log(same ? "same" : "DIFFERENT")' "$f"
    ```
 
    Only on `same`, send it with `npx convex env set --force --from-file "$f"`,
