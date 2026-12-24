@@ -709,6 +709,7 @@ describe("a tsc that runs out of heap", () => {
     const line = heapDeath({ project: "landing", signal: "SIGABRT", fatal, nodeOptions: tscNodeOptions(undefined), totalBytes: 64 * 2 ** 30 });
     expect(line).toStartWith("tsc ran out of memory on landing at its 8 GB heap cap");
     expect(line).toContain("NODE_OPTIONS=--max-old-space-size=12288 cast check --fresh landing");
+    expect(line).toEndWith("landing = 12 under [heap_gb] in .codecast/check.toml");
     expect(heapDeath({ project: "landing", signal: "SIGABRT", fatal: null, nodeOptions: "" })).toBeUndefined();
     expect(heapDeath({ project: "landing", signal: "SIGTERM", fatal, nodeOptions: "" })).toBeUndefined();
     expect(isNativeFrame("74: 0x181ad5d54 start [/usr/lib/dyld]")).toBe(true);
