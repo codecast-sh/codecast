@@ -40,6 +40,12 @@ export function mergeTrackerFields(provider: string, held: readonly TrackerField
 const sig = (list: readonly TrackerFieldValue[]): string =>
   list.map((v) => [v.key, v.type, v.text ?? "", v.number ?? "", v.date ?? "", v.url ?? ""].join("\u0001")).join("\u0002");
 
+/** The fields held for a task, as stored (the reader shapes them against the tracker's description); none for a task with no row. */
+export async function readTrackerFields(ctx: any, taskId: string): Promise<TrackerFieldValue[]> {
+  const row = await ctx.db.query("task_tracker_fields").withIndex("by_task_id", (q: any) => q.eq("task_id", taskId)).first();
+  return row?.fields ?? [];
+}
+
 /**
  * Put what a read says of `taskId`'s tracker fields on its row.
  *  - `older`: the read is older than the row's newest, so it moves nothing (an event held back never

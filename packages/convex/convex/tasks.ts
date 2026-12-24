@@ -106,6 +106,7 @@ import { boundSessionsOf, changeSessionOf, claimTaskOwnership, isSessionWorking,
 import { changeGuideInputValidator } from "./lib/changeGuideValidator";
 import { runWorkflowOf } from "./lib/runGraph";
 import { nobodyAnswersMessage } from "./lib/assigneeRefusal";
+import { readTrackerFields } from "./lib/trackerFields";
 export { canAccessTask };
 
 // The six status CATEGORIES (see @codecast/shared/tasks/statuses.ts). Teams
@@ -2087,6 +2088,7 @@ export const get = query({
       })),
       links: await taskLinksOf(ctx, auth.userId, task),
       not_ready: await offFrontierReason(ctx, task),
+      tracker_fields: task.external ? await readTrackerFields(ctx, task._id) : undefined,
     };
   },
 });
