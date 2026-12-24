@@ -30,7 +30,7 @@ describe("readForPress with the oldest row a window shows", () => {
     const { w, conv, stored } = await session(rows(PRESS_PAGE_ROWS + 50, (i) => T + i * 1000));
     const r = await read(w, conv, at(stored[60]));
     expect(r.page).toHaveLength(PRESS_PAGE_ROWS);
-    expect(r.range).toEqual({ rows: [], complete: true, from: stored[60].timestamp });
+    expect(r.range).toEqual({ rows: [], complete: true, older: true, from: stored[60].timestamp });
   });
 
   test("a row behind the page: the range holds every row from it up to the page, oldest first, and has_more_above is true", async () => {
@@ -123,5 +123,73 @@ describe("readForPress with the oldest row a window shows", () => {
     const r = await read(w, conv, { id: "local-3", timestamp: stored[150].timestamp });
     expect(r.tail_signature).not.toBeNull();
     expect(ids(r.range.rows)).toEqual(ids(stored.slice(150, 200)));
+  });
+
+  // The window said nothing lay above its oldest row and a message dated before every row it loaded landed after it did: the read
+  // returns only the rows from the window's oldest on, so without this flag it looks like a window that shows the whole session.
+  test("older says whether a row of the session lies before the named one", async () => {
+    const { w, conv, stored } = await session(rows(PRESS_PAGE_ROWS + 50, (i) => T + i * 1000));
+    // The oldest row of the session: nothing before it, whether it is named by its row or by its time (a row the server does not hold).
+    expect((await read(w, conv, at(stored[0]))).range.older).toBe(false);
+    expect((await read(w, conv, { id: "local-0", timestamp: stored[0].timestamp })).range.older).toBe(false);
+    // A row in the page, and one behind it, with older rows before them.
+    expect((await read(w, conv, at(stored[100]))).range.older).toBe(true);
+    expect((await read(w, conv, at(stored[10]))).range.older).toBe(true);
+    expect((await read(w, conv, { id: "local-1", timestamp: stored[30].timestamp })).range.older).toBe(true);
+    // The budget ended the read before the named row: rows lie before it, whatever was read.
+    const far = await session(rows(PRESS_PAGE_ROWS + MAX_RANGE_ROWS + 200, (i) => T + i * 1000));
+    expect((await read(far.w, far.conv, at(far.stored[0]))).range).toMatchObject({ complete: false, older: true });
+  });
+
+  test("a message dated before every row a window loaded is told by older, though the rows from the window's oldest on match", async () => {
+    // 200 rows all on screen, and one more lands before the first (a slow clock, a late upload).
+    const { w, conv, stored } = await session(rows(PRESS_PAGE_ROWS, (i) => T + 10_000 + i * 1000));
+    const first = stored[0];
+    expect((await read(w, conv, at(first))).range).toMatchObject({ rows: [], complete: true, older: false });
+    await w.as(w.me).mutation(api.messages.addMessages, { conversation_id: conv, messages: [{ message_uuid: "late", role: "assistant", content: "late", timestamp: T }] } as any);
+    const r = await read(w, conv, at(first));
+    expect(ids(r.page)).toEqual(ids(stored));
+    expect(r.range).toMatchObject({ rows: [], complete: true, older: true });
+    expect(r.has_more_above).toBe(true);
+  });
+
+  test("rows of one time before the named one are older too", async () => {
+    const { w, conv, stored } = await session(rows(10, () => T + 5_000));
+    const order = stored.filter((m) => m.timestamp === T + 5_000);
+    expect((await read(w, conv, at(order[0]))).range.older).toBe(false);
+    expect((await read(w, conv, at(order[3]))).range.older).toBe(true);
+  });
+});
+
+// Only the owner deletes, so only the owner is answered: the read hands back up to a thousand rows behind the page for any `from`, and a
+// reader of a share link would get rows no other read gives them (their senders as the owner reads them, an email).
+describe("readForPress is answered only to the owner", () => {
+  const SENDER = "real.surname@x.dev";
+  async function shared() {
+    const w = await setup();
+    const conv = await temporary(w, 10 * 60_000, { message_count: 0, updated_at: T + 1_000_000 });
+    const sender = await w.t.run((ctx: any) => ctx.db.insert("users", { name: "Real Surname", email: SENDER } as any));
+    const ids: string[] = await w.t.run(async (ctx: any) => {
+      const out: string[] = [];
+      for (let i = 0; i < PRESS_PAGE_ROWS + 20; i++) out.push(String(await ctx.db.insert("messages", { conversation_id: conv, role: "user", content: `from ${SENDER} ${i}`, timestamp: T + i * 1000, message_uuid: `s${i}`, from_user_id: sender })));
+      return out;
+    });
+    await w.t.run((ctx: any) => ctx.db.patch(conv, { share_token: "tok", is_private: false }));
+    return { w, conv, ids, sender };
+  }
+  const from = (id: string) => ({ id, timestamp: T });
+  test("a signed out reader of a share link, a signed in one and a teammate get nothing, whatever they name", async () => {
+    const { w, conv, ids } = await shared();
+    const args = { conversation_id: String(conv), share_token: "tok", from: from(ids[0]) };
+    expect(await w.t.query(api.sessionDelete.readForPress, args)).toBeNull();
+    expect(await w.t.query(api.sessionDelete.readForPress, { ...args, from: { id: "x", timestamp: 0 } })).toBeNull();
+    expect(await w.as(w.mate).query(api.sessionDelete.readForPress, args)).toBeNull();
+    expect(await w.as(w.mate).query(api.sessionDelete.readForPress, { conversation_id: String(conv), from: from(ids[0]) })).toBeNull();
+  });
+  test("the owner gets the page and the range through one function: a row has its sender's name whichever half it is in", async () => {
+    const { w, conv, ids } = await shared();
+    const r: any = await w.as(w.me).query(api.sessionDelete.readForPress, { conversation_id: String(conv), from: from(ids[2]) });
+    expect(r.range.rows.length).toBeGreaterThan(0);
+    for (const m of [...r.page, ...r.range.rows]) expect(m.sender_name).toBe("Real Surname");
   });
 });

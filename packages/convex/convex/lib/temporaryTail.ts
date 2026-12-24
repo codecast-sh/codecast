@@ -57,8 +57,10 @@ export const MAX_RANGE_CHARS = 1_500_000;
  *  they weigh more than MAX_SIGNED_CHARS. The rows behind the page that lie inside the margin are signed with it (an edit to one of them
  *  is a change the person did not see), so the page the window holds is all it has to show for the signature to match.
  *  With `from` (the oldest row a window shows) it also returns the rows from there up to the page, newest first, from the same read:
- *  `range.complete` is false when the budget ended the read before `from`, and the rows are then not given. */
-export async function pressTail(ctx: Pick<QueryCtx, "db">, conversation: Pick<Doc<"conversations">, "_id" | "updated_at">, from?: RangeStart): Promise<{ page: Doc<"messages">[]; hasMoreAbove: boolean; signature: string | null; range?: { rows: Doc<"messages">[]; complete: boolean } }> {
+ *  `range.complete` is false when the budget ended the read before `from`, and the rows are then not given. `range.older` is true when
+ *  a row of the session lies before `from` (in the order the rows are read in, or by time when the server does not hold the row): a
+ *  window that says nothing is above its oldest row while one is has not seen the whole session, however well it matches from there up. */
+export async function pressTail(ctx: Pick<QueryCtx, "db">, conversation: Pick<Doc<"conversations">, "_id" | "updated_at">, from?: RangeStart): Promise<{ page: Doc<"messages">[]; hasMoreAbove: boolean; signature: string | null; range?: { rows: Doc<"messages">[]; complete: boolean; older: boolean } }> {
   const anchorId = from ? ctx.db.normalizeId("messages", from.id) : null;
   const held = anchorId ? await ctx.db.get(anchorId) : null;
   // The row's own place, when the server holds it in this session; else its time, and the range takes every row from that time on.
@@ -70,10 +72,13 @@ export async function pressTail(ctx: Pick<QueryCtx, "db">, conversation: Pick<Do
   let tooMany = false;
   let reached = !from;
   let cut = false;
+  let older = false;
   // Newest first, and read as far as the margin goes: no further than the page and one row more (is there more above?) unless the
   // rows right behind the page are still inside the margin of the newest row, or a range is not reached yet.
   for await (const m of ctx.db.query("messages").withIndex("by_conversation_timestamp", (q) => q.eq("conversation_id", conversation._id)).order("desc")) {
     if (!read.length) floor = Math.min(m.timestamp, conversation.updated_at ?? m.timestamp) - OLD_ROW_EDIT_MARGIN_MS;
+    // A row read after the one the window starts at, or (a row the server does not hold) dated before its time, is older than the window.
+    if (from && (anchor ? reached : m.timestamp < from.timestamp)) older = true;
     if (!anchor && from && m.timestamp < from.timestamp) reached = true;
     const signs = read.length <= PRESS_PAGE_ROWS || m.timestamp >= floor;
     if (!signs && reached) break;
@@ -89,5 +94,5 @@ export async function pressTail(ctx: Pick<QueryCtx, "db">, conversation: Pick<Do
   // The rows behind the page from `from` on (none when `from` is in the page).
   const at = anchor ? read.findIndex((m) => m._id === anchor._id) : -1;
   const rows = !from ? [] : anchor ? (at >= PRESS_PAGE_ROWS ? read.slice(PRESS_PAGE_ROWS, at + 1) : []) : read.slice(PRESS_PAGE_ROWS).filter((m) => m.timestamp >= from!.timestamp);
-  return { page, hasMoreAbove: read.length > PRESS_PAGE_ROWS, signature: tooMany ? null : signRows(read.length ? signed : [], floor), ...(from ? { range: { rows: cut ? [] : rows, complete: !cut } } : {}) };
+  return { page, hasMoreAbove: read.length > PRESS_PAGE_ROWS, signature: tooMany ? null : signRows(read.length ? signed : [], floor), ...(from ? { range: { rows: cut ? [] : rows, complete: !cut, older: cut || older } } : {}) };
 }

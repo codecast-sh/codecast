@@ -244,12 +244,17 @@ export const readForPress = query({
     const id = ctx.db.normalizeId("conversations", args.conversation_id);
     const conversation = id ? await ctx.db.get(id) : null;
     if (!conversation) return null;
+    // Only the owner deletes, so only the owner is answered: the read hands back up to a thousand rows behind the page for any `from`, and a
+    // reader of a share link would get rows no other read gives them. Asked before the rows are read.
+    if (!authUserId || conversation.user_id !== authUserId) return null;
     const accessLevel = await checkConversationAccess(ctx, authUserId, conversation, args.share_token);
     if (accessLevel === "denied") return null;
     const { page, hasMoreAbove, signature, range } = await pressTail(ctx, conversation, args.from);
+    // The page and the range go out through the one function, so a row looks the same whichever half of the window it lands in.
+    const shown = async (rows: readonly Doc<"messages">[]) => sanitizeConvexObjectKeys(await attachSenderIdentities(ctx, conversation, [...rows].reverse(), accessLevel));
     return {
-      page: sanitizeConvexObjectKeys((await attachSenderIdentities(ctx, conversation, [...page].reverse(), accessLevel))),
-      ...(range ? { range: { rows: sanitizeConvexObjectKeys([...range.rows].reverse()), complete: range.complete, from: args.from!.timestamp } } : {}),
+      page: await shown(page),
+      ...(range ? { range: { rows: await shown(range.rows), complete: range.complete, older: range.older, from: args.from!.timestamp } } : {}),
       has_more_above: hasMoreAbove,
       message_count: conversation.message_count ?? 0,
       transcript_revision: conversation.transcript_revision ?? 0,
