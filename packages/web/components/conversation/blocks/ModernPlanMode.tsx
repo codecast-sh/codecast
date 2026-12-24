@@ -3,9 +3,9 @@ import { Map as MapIcon } from "lucide-react";
 import { Button } from "../../ui/button";
 import { MessageReview } from "../../MessageReview";
 import { renderAssistantBody } from "../../../lib/renderAssistantBody";
-import { failureLine } from "../../../lib/modernRow";
 import { ModernAnsweredRow, ModernAskCard } from "../ModernAsk";
 import { ModernClamp } from "./ModernQuietBlock";
+import { PLAN_CHOICE, planCanRequestChanges, planOutcome, planTitle } from "../../../lib/planReview";
 import type { ToolResult } from "../types";
 
 /**
@@ -31,7 +31,7 @@ export function ModernPlanMode({ enter, plan, result, waiting, sent, reviewKey, 
 }) {
   const [choice, setChoice] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
-  const title = plan.match(/^#+\s+(.+)$/m)?.[1] ?? plan.split("\n").find((l) => l.trim())?.trim();
+  const title = planTitle(plan);
   const body = plan ? (
     <div data-cc-prose className="text-sol-text prose prose-invert prose-sm max-w-none">
       {waiting && reviewKey && conversationId ? (
@@ -42,7 +42,7 @@ export function ModernPlanMode({ enter, plan, result, waiting, sent, reviewKey, 
 
   if (waiting) {
     const quotable = !!reviewKey && !!conversationId && !!plan;
-    const start = (keep: boolean) => { setChoice(keep ? "Start, keep context" : "Start, clear context"); onStart(keep); };
+    const start = (keep: boolean) => { setChoice(PLAN_CHOICE[keep ? "keep" : "clear"]); onStart(keep); };
     return (
       <ModernAskCard kicker="Plan" question={title ? `Start on “${title}”?` : "Start on this plan?"} data-cc-plan-approval>
         {body && (
@@ -57,8 +57,8 @@ export function ModernPlanMode({ enter, plan, result, waiting, sent, reviewKey, 
             type="button"
             size="md"
             variant="outline"
-            onClick={() => { setChoice("Requested changes"); onRequestChanges(); }}
-            disabled={quotable && pendingCount === 0}
+            onClick={() => { setChoice(PLAN_CHOICE.changes); onRequestChanges(); }}
+            disabled={!planCanRequestChanges(quotable, pendingCount)}
             title={quotable && pendingCount === 0 ? "Quote a part of the plan first" : undefined}
           >
             Request changes{pendingCount > 0 ? ` · ${pendingCount}` : ""}
@@ -70,7 +70,7 @@ export function ModernPlanMode({ enter, plan, result, waiting, sent, reviewKey, 
 
   if (sent && !result) return <ModernAnsweredRow verb="Plan" question={title ?? "Plan"} answer={choice ?? "Sent"} />;
 
-  const outcome = result ? (result.is_error ? failureLine(result.content) || "rejected" : failureLine(result.content)) : null;
+  const outcome = planOutcome(result);
   const openable = !enter && !!body;
   const words = (
     <>
