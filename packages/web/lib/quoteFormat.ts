@@ -40,6 +40,10 @@ export type PendingComment = {
   serverNote?: true;
   /** When the person last wrote this note, set by the writer: the server and the other windows keep the newer text (lib/planReviewNotes). */
   updatedAt?: number;
+  /** The server's revision of this note this window last saw, the base its next save is built on (lib/planReviewNotes). */
+  rev?: number;
+  /** The words were written here and the server has not echoed them yet: an edit on the way, which a newer server text does not replace. */
+  dirty?: true;
   // Set on diff line comments: the file and line the comment sits on, so the
   // editor can offer posting it as a durable team comment at that anchor.
   filePath?: string;

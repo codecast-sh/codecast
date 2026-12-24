@@ -12,11 +12,15 @@
 import { PLAN_OVERVIEW_BLOCK, overviewNoteId } from "@codecast/shared/contracts/planReview";
 import type { PendingComment } from "./quoteFormat";
 
-/** The server's shape for one note (convex plan_notes through dispatch savePlanNotes). */
-export type PlanNoteWire = { client_id: string; round: number; quote: string; body: string; block_index: number; created_at: number; updated_at: number };
+/** The server's shape for one note (convex plan_notes through dispatch savePlanNotes). `writer` names this window and `rev`
+ *  is the revision the words were built on: the server tells two windows of one person apart by these, never by their clocks. */
+export type PlanNoteWire = { client_id: string; round: number; quote: string; body: string; block_index: number; created_at: number; updated_at: number; writer?: string; rev?: number };
 
 /** One note as planReviewState sends it. */
 export type PlanNoteRow = PlanNoteWire & { author_id: string; sent_at?: number };
+
+/** This window's name as a writer of notes. */
+const WINDOW_WRITER: string = (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `w${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`).slice(0, 12);
 
 type PlanState = {
   plans?: Record<string, unknown>;
@@ -44,7 +48,7 @@ export function isPlanNoteOf(state: Pick<PlanState, "plans" | "sessionDecisions"
   return !item.image && !item.page && !item.proposal && !!planBatchOf(state, key);
 }
 
-const toWire = (item: PendingComment, round: number): PlanNoteWire => ({ client_id: item.id, round, quote: item.quote, body: item.body, block_index: item.blockIndex, created_at: item.createdAt, updated_at: item.updatedAt ?? item.createdAt });
+const toWire = (item: PendingComment, round: number): PlanNoteWire => ({ client_id: item.id, round, quote: item.quote, body: item.body, block_index: item.blockIndex, created_at: item.createdAt, updated_at: item.updatedAt ?? item.createdAt, writer: WINDOW_WRITER, rev: item.rev ?? 0 });
 
 /** After a batch write on a plan's key: save the notes among `ids` still in the batch, drop the ones in `removed`.
  *  False when the key is no plan under review, so the caller goes on to the quote record. */
@@ -75,10 +79,23 @@ export function hydratePlanBatch(draft: { reviewComments: Record<string, Pending
   const kept = list.filter((c) => !(known.has(c.id) && !live.has(c.id)) && !(c.serverNote && !known.has(c.id)));
   const have = new Set(kept.map((c) => c.id));
   const added: PendingComment[] = [];
-  for (const n of live.values()) if (!have.has(n.client_id)) added.push({ id: n.client_id, messageId: key, blockIndex: n.block_index, quote: n.quote, body: n.body, createdAt: n.created_at, updatedAt: n.updated_at, serverNote: true });
+  for (const n of live.values()) if (!have.has(n.client_id)) added.push({ id: n.client_id, messageId: key, blockIndex: n.block_index, quote: n.quote, body: n.body, createdAt: n.created_at, updatedAt: n.updated_at, ...(n.rev !== undefined ? { rev: n.rev } : {}), serverNote: true });
   for (const c of kept) {
     const n = live.get(c.id);
-    if (n && c.id !== editing && n.updated_at > (c.updatedAt ?? c.createdAt)) { c.body = n.body; c.updatedAt = n.updated_at; }
+    if (!n) continue;
+    const same = n.body === c.body && n.quote === c.quote;
+    const take = () => { c.body = n.body; c.updatedAt = n.updated_at; c.rev = n.rev; delete c.dirty; };
+    if (n.rev === undefined) {
+      // A server from before revisions: the writer's own clock, as before.
+      if (c.id !== editing && n.updated_at > (c.updatedAt ?? c.createdAt)) take();
+    } else if (same) {
+      c.rev = n.rev;
+      delete c.dirty;
+    } else if (n.rev > (c.rev ?? 0)) {
+      // Another window's text. Mine is on the way (dirty) or being typed: it stays, unless the server holds it as a note of its own beside this one.
+      const kept = mine.some((f) => f.client_id.startsWith(`${c.id}~`) && f.body === c.body && f.quote === c.quote);
+      if (c.id !== editing && (!c.dirty || kept)) take();
+    } else if (n.writer === WINDOW_WRITER) c.rev = Math.max(c.rev ?? 0, n.rev);
   }
   const next = [...kept, ...added];
   for (const c of next) if (!c.serverNote && known.has(c.id)) c.serverNote = true;
@@ -120,7 +137,14 @@ export { overviewNoteId };
 export const isOverviewNote = (c: { blockIndex: number }): boolean => c.blockIndex === PLAN_OVERVIEW_BLOCK;
 
 /** The overview comment as a batch item: no quote, and the id every device derives the same way. */
-export const overviewItem = (planId: string, round: number, key: string, body: string, at: number): PendingComment => ({ id: overviewNoteId(planId, round), messageId: key, blockIndex: PLAN_OVERVIEW_BLOCK, quote: "", body, createdAt: at, updatedAt: at });
+export const overviewItem = (planId: string, round: number, key: string, body: string, at: number): PendingComment => ({ id: overviewNoteId(planId, round), messageId: key, blockIndex: PLAN_OVERVIEW_BLOCK, quote: "", body, createdAt: at, updatedAt: at, dirty: true });
+
+/** A new text of a note, written here: stamped with this window's time and marked as on its way to the server. */
+export function stampEdit(c: PendingComment, body: string): void {
+  c.body = body;
+  c.updatedAt = Date.now();
+  c.dirty = true;
+}
 
 /** Every note the batch holds for the press to carry in its own message: the server saves them first, then sends. */
 export function carriedNotes(list: PendingComment[] | undefined, round: number): PlanNoteWire[] {

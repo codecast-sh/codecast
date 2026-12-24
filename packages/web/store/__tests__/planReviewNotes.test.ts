@@ -40,7 +40,7 @@ describe("notes on a plan under review", () => {
     s.commitReviewComment(KEY, "a", "split this step");
     const saves = writes().filter((d) => d.action === "savePlanNotes");
     expect(saves).toHaveLength(2);
-    expect(saves[0].args).toEqual([PLAN, [{ client_id: "a", round: 2, quote: "Step 2: ship it", body: "", block_index: 2, created_at: 7, updated_at: 7 }]]);
+    expect(saves[0].args).toEqual([PLAN, [{ client_id: "a", round: 2, quote: "Step 2: ship it", body: "", block_index: 2, created_at: 7, updated_at: 7, rev: 0, writer: expect.any(String) }]]);
     expect(saves[1].args[1][0]).toMatchObject({ client_id: "a", body: "split this step", round: 2 });
   });
 
@@ -137,7 +137,7 @@ describe("answering the card", () => {
     void s.answerPlanReview("sd1", "changes", "h2", notes);
     await Promise.resolve();
     const press = sent.find((d) => d.action === "answerPlanReview");
-    expect(press?.args[3]).toEqual([{ client_id: "a", round: 2, quote: "Step 2: ship it", body: "split", block_index: 2, created_at: 7, updated_at: 42 }]);
+    expect(press?.args[3]).toEqual([{ client_id: "a", round: 2, quote: "Step 2: ship it", body: "split", block_index: 2, created_at: 7, updated_at: 42, rev: 0, writer: expect.any(String) }]);
   });
 
   it("a comment on the whole plan is an ordinary note with no quote and a fixed id", () => {
@@ -145,7 +145,7 @@ describe("answering the card", () => {
     const s = useInboxStore.getState();
     s.addReviewComment(KEY, overviewItem(PLAN, 2, KEY, "overall: smaller steps", 5));
     const save = writes().find((d) => d.action === "savePlanNotes");
-    expect(save?.args[1][0]).toEqual({ client_id: `overview:${PLAN}:2`, round: 2, quote: "", body: "overall: smaller steps", block_index: -1, created_at: 5, updated_at: 5 });
+    expect(save?.args[1][0]).toEqual({ client_id: `overview:${PLAN}:2`, round: 2, quote: "", body: "overall: smaller steps", block_index: -1, created_at: 5, updated_at: 5, rev: 0, writer: expect.any(String) });
     expect(isOverviewNote(useInboxStore.getState().reviewComments[KEY]![0])).toBe(true);
   });
 
@@ -154,5 +154,64 @@ describe("answering the card", () => {
     void useInboxStore.getState().answerPlanReview("sd1", "changes", "h2");
     useInboxStore.getState().unpaintPlanAnswer("sd1");
     expect((useInboxStore.getState().sessionDecisions as any).sd1).toMatchObject({ status: "pending" });
+  });
+});
+
+describe("two windows of one person, told apart by revisions and never by their clocks", () => {
+  const row = (id: string, over: Record<string, unknown> = {}) => ({ client_id: id, author_id: "me", round: 1, quote: "Step 2: ship it", body: "b", block_index: 2, created_at: 3, updated_at: 3, rev: 1, writer: "other-window", ...over });
+  const only = () => useInboxStore.getState().reviewComments[KEY]?.[0];
+
+  it("takes the server's text when its revision is higher and nothing of this window's is on its way, whatever the clocks say", () => {
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a", { body: "old", updatedAt: 1000, rev: 1 }));
+    s.hydratePlanNotes(KEY, [row("a", { body: "typed on the other device", updated_at: 5, rev: 2 })] as any, "me");
+    expect(only()).toMatchObject({ body: "typed on the other device", rev: 2 });
+  });
+
+  it("keeps the text of an edit still on its way, and saves it on the revision it was built on", () => {
+    underReview(1);
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a", { body: "old", rev: 1 }));
+    s.commitReviewComment(KEY, "a", "mine, newer");
+    expect(only()?.dirty).toBe(true);
+    s.hydratePlanNotes(KEY, [row("a", { body: "typed on the other device", rev: 2 })] as any, "me");
+    expect(only()?.body).toBe("mine, newer");
+    const save = writes().filter((d) => d.action === "savePlanNotes").pop();
+    expect(save?.args[1][0]).toMatchObject({ client_id: "a", body: "mine, newer", rev: 1 });
+  });
+
+  it("takes the other window's text once the server holds this window's as a note of its own", () => {
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a", { body: "mine, newer", rev: 1, dirty: true }));
+    s.hydratePlanNotes(KEY, [row("a", { body: "typed on the other device", rev: 2 }), row("a~win2", { body: "mine, newer", rev: 1 })] as any, "me");
+    expect(useInboxStore.getState().reviewComments[KEY]?.map((c) => [c.id, c.body])).toEqual([["a", "typed on the other device"], ["a~win2", "mine, newer"]]);
+  });
+
+  it("is settled when the server holds the same words: the revision is adopted and the note is no longer on its way", () => {
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a", { body: "same", rev: 1, dirty: true }));
+    s.hydratePlanNotes(KEY, [row("a", { body: "same", rev: 2 })] as any, "me");
+    expect(only()).toMatchObject({ body: "same", rev: 2 });
+    expect(only()?.dirty).toBeUndefined();
+  });
+
+  it("never replaces the text being typed here", () => {
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a", { body: "typing", rev: 1 }));
+    s.setReviewEditingId("a");
+    s.hydratePlanNotes(KEY, [row("a", { body: "typed elsewhere", rev: 2 })] as any, "me");
+    expect(only()?.body).toBe("typing");
+    s.setReviewEditingId(null);
+  });
+
+  it("sends its own writer with every note, the same one from one window", () => {
+    underReview(1);
+    const s = useInboxStore.getState();
+    s.addReviewComment(KEY, note("a"));
+    s.addReviewComment(KEY, note("b", { quote: "Other" }));
+    const writers = writes().filter((d) => d.action === "savePlanNotes").map((d) => d.args[1][0].writer);
+    expect(writers).toHaveLength(2);
+    expect(new Set(writers).size).toBe(1);
+    expect(typeof writers[0]).toBe("string");
   });
 });

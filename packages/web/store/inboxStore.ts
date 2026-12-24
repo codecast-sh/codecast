@@ -381,7 +381,7 @@ import { activeWorkspaceKey } from "../lib/workspaceScope";
 import type { AgentChainSpec, AgentDefinitionSpec } from "@codecast/shared/contracts";
 import type { PendingComment } from "../lib/quoteFormat";
 import { isMirroredQuote, mirrorQuoteBatch, type QuoteDraftWire } from "../lib/quoteDraftWire";
-import { hydratePlanBatch, paintPlanAnswer, type PlanNoteRow, type PlanNoteWire } from "../lib/planReviewNotes";
+import { hydratePlanBatch, paintPlanAnswer, stampEdit, type PlanNoteRow, type PlanNoteWire } from "../lib/planReviewNotes";
 import type { Comment as CommentRow } from "../lib/commentThread";
 import { pushInboxViewHistory, sameInboxView, type InboxViewSnapshot } from "../lib/inboxViewHistory";
 import { recordVisitInDraft, type RecentVisit } from "./recentVisitsList";
@@ -10802,8 +10802,7 @@ const inboxStoreConfig = (set: any, get: any) => ({
   commitReviewComment: sync(function (this: Draft, conversationId: string, id: string, body: string) {
     const c = this.reviewComments[conversationId]?.find((c) => c.id === id);
     if (!c || c.body === body) return;
-    c.body = body;
-    c.updatedAt = Date.now();
+    stampEdit(c, body);
     afterCommit(() => mirrorQuoteBatch(get(), conversationId, [id]));
   }),
   // A typed verdict on a block: lands on the block's existing quote when it
