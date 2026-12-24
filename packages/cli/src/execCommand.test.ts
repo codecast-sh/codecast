@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { ANSWER_ONLY_ARGS, ANSWER_ONLY_PERMISSION, answerOnlyProblem, parseExecTimeout, parseOutputFormat, resolveExecPrompt, resolveExecPrompts } from "./execCommand.js";
 import { buildPrintArgs } from "./launchCommand.js";
+import { NO_MEMORY_LINE } from "@codecast/shared/contracts/noMemoryLaunch";
+import { STABLE_ENV_MODE } from "@codecast/shared/contracts";
 
 describe("resolveExecPrompt", () => {
   test("joins positional words into one prompt", () => {
@@ -203,8 +205,15 @@ describe("runChain records the chain as a run (the-line.md L7)", () => {
       expect(quiet.map((l) => l.binary)).toEqual(["env", "env"]);
       expect(quiet[0].args).toContain("CODECAST_NO_MEMORY=1");
       const id = (words: string[]) => words.map((w) => w.replace(/^[0-9a-f]{8}-[0-9a-f-]{27}$/, "<uuid>"));
-      expect(id(quiet[0].args.slice(quiet[0].args.indexOf(plain[0].binary)))).toEqual(id([plain[0].binary, ...plain[0].args]));
+      const after = (l: { args: string[] }) => id(l.args.slice(l.args.indexOf(plain[0].binary)));
+      // Stable mode is off here, so no SessionStart hook prints the line: it rides the child's appended system prompt, once.
+      expect(after(quiet[0])).toEqual(id([plain[0].binary, ...plain[0].args, "--append-system-prompt", NO_MEMORY_LINE]));
+      // With stable mode on the hook prints it, and the child's own arguments carry nothing of it.
+      process.env[STABLE_ENV_MODE] = "solo";
+      const hooked = await run();
+      expect(after(hooked[0])).toEqual(id([plain[0].binary, ...plain[0].args]));
     } finally {
+      delete process.env[STABLE_ENV_MODE];
       if (saved === undefined) delete process.env.CODECAST_NO_MEMORY; else process.env.CODECAST_NO_MEMORY = saved;
     }
   });

@@ -58,8 +58,10 @@ const RUN_PANE_SCRIPT = [
  * server, so message delivery waited 40s on average.
  */
 // `automatic`: the daemon's resume of a runner that died, which no person asked for (automaticResumeRefusal).
-export function runPaneCommand(cast: string[], runId: string, opts: { log: string; path: string; automatic?: boolean }): string[] {
-  return paneCommand([...cast, "workflow", "run-daemon", runId, ...(opts.automatic ? ["--automatic"] : [])], opts);
+// `env`: variables the runner starts with (the no-memory switches of a run started from a session without memory).
+export function runPaneCommand(cast: string[], runId: string, opts: { log: string; path: string; automatic?: boolean; env?: Record<string, string> }): string[] {
+  const vars = Object.entries(opts.env ?? {}).map(([k, v]) => `${k}=${v}`);
+  return paneCommand([...(vars.length ? ["/usr/bin/env", ...vars] : []), ...cast, "workflow", "run-daemon", runId, ...(opts.automatic ? ["--automatic"] : [])], opts);
 }
 
 /** The argv a tmux pane runs to run `argv` as its own command, its stderr head and exit logged to `log`, under `path`. */
@@ -70,12 +72,12 @@ export function paneCommand(argv: string[], opts: { log: string; path: string })
 /** Start a run's pane through `tmux` (one tmux call). */
 export async function startRunPane(
   tmux: (args: string[]) => Promise<unknown>,
-  opts: { session: string; cwd: string; cast: string[]; runId: string; path: string; sizeArgs?: string[]; automatic?: boolean },
+  opts: { session: string; cwd: string; cast: string[]; runId: string; path: string; sizeArgs?: string[]; automatic?: boolean; env?: Record<string, string> },
 ): Promise<void> {
   const log = runnerLaunchLog(opts.runId);
   fs.mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
   fs.rmSync(log, { force: true });
-  await tmux(["new-session", "-d", ...(opts.sizeArgs ?? []), "-s", opts.session, "-c", opts.cwd, ...runPaneCommand(opts.cast, opts.runId, { log, path: opts.path, automatic: opts.automatic })]);
+  await tmux(["new-session", "-d", ...(opts.sizeArgs ?? []), "-s", opts.session, "-c", opts.cwd, ...runPaneCommand(opts.cast, opts.runId, { log, path: opts.path, automatic: opts.automatic, env: opts.env })]);
 }
 
 /** How a run pane's runner ended, from its launch log; null while it runs, or when no pane logged one. */

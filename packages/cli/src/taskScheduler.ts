@@ -19,7 +19,7 @@ import { launchAccountPrefix } from "./ccAccounts.js";
 import { type Config, getAgentArgs } from "./config/types.js";
 import { appendModelEffortFlags, resolvePrintModelAlias } from "./launchCommand.js";
 import { SAFE_MODE_DENY_RULES, SAFE_MODE_MANDATE, definitionLaunchFlags } from "./agentLaunch.js";
-import { resolveAgentLaunch, type AgentDefinitionSpec } from "@codecast/shared/contracts";
+import { resolveAgentLaunch, stableLaunchMode, type AgentDefinitionSpec } from "@codecast/shared/contracts";
 import { precheckFingerprint, runTriggerPrecheck } from "./precheckRunner.js";
 import { buildTriggerFrame } from "./triggerFrame.js";
 import { watchPrecheckDue, describeTriggerPrecheckFailure, judgeTriggerPrecheck, precheckMessageBlock, triggerFiringContinues, triggerFiringSource, triggerPrecheckApplies, triggerPrecheckMode, triggerLifecycleInstructions, STASHED_RUN_NOTE, TRIGGER_PRECHECK_STATE_ENV, type TriggerFiringSource, type TriggerPrecheckMode, type TriggerPrecheckResult } from "@codecast/shared/contracts";
@@ -455,13 +455,14 @@ export class TaskScheduler {
     const scriptFile = `/tmp/codecast-task-${shortId}.sh`;
     const runAgent = agentType === "codex" ? "codex" : "claude";
     // A run is a child of the session that set the trigger and takes its no-memory flag, asked of the server at each run.
-    const memory = await (await import("./noMemoryLaunch.js")).triggerRunMemory(this.syncService, task.originating_conversation_id, runAgent, this.log);
+    const noMemoryMod = await import("./noMemoryLaunch.js");
+    const memory = await noMemoryMod.triggerRunMemory(this.syncService, task.originating_conversation_id, runAgent, this.log, stableLaunchMode(this.config?.stable_mode) === null);
     if (memory.refused) { await this.syncService.failTaskRun(task._id, this.daemonId, memory.refused); return false; }
     const scriptBody = buildRunScript({
       agentType: runAgent,
       agentBin,
       env: memory.env,
-      extraAgentArgs: [...extraAgentArgs, ...memory.args],
+      extraAgentArgs: memory.line ? noMemoryMod.withLine([...extraAgentArgs, ...memory.args], memory.line) : [...extraAgentArgs, ...memory.args],
       promptFile,
       scriptFile,
       runSessionUuid,

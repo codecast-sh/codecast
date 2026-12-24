@@ -24,7 +24,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Command } from "commander";
 import {
-  AGENT_CLIENTS, LOCAL_AGENT_CLIENTS,
+  AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, STABLE_ENV_MODE, stableLaunchMode,
   AGENT_MODEL_CONFIG,
   parseExecutionAgentClientId,
   renderChainStepPrompt,
@@ -310,7 +310,7 @@ function resolveLaunch(prompt: string, flags: ExecFlags, definition: AgentDefini
   });
   for (const flag of ignored) warnings.push(`${agent} does not support ${flag}; ignoring`);
   // Run inside a session without memory, the child runs on the same terms (the caller's environment names it).
-  return { agent, ...execWithoutMemory({ agent, binary: launchBinary(agent), binaryArgs }), warnings, childSessionId };
+  return { agent, ...execWithoutMemory({ agent, binary: launchBinary(agent), binaryArgs }, process.env, stableLaunchMode(config?.stable_mode, { stable_mode: process.env[STABLE_ENV_MODE] }) === null), warnings, childSessionId };
 }
 
 // Codex picks its own thread id and prints it as it starts: `session id: <id>`

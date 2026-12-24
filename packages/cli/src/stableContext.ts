@@ -90,6 +90,16 @@ export interface BuiltStableContext {
   stale?: boolean;
 }
 
+// What a session without memory is given when stable mode is off for it: the one
+// line that says it runs without memory, and nothing a person turned off (no feed,
+// no project, no org). The card of what was injected is not written for it.
+const LINE_ONLY = new WeakSet<object>();
+export function noMemoryLineOnly(): BuiltStableContext {
+  const data: StableContextData = { mode: "solo", injected_at: Date.now(), items: [] };
+  LINE_ONLY.add(data);
+  return { text: NO_MEMORY_LINE, data };
+}
+
 /** One scope's reads (a mode, a project scope, a directory). A read that failed is null. */
 interface StableReads {
   feed: any | null;
@@ -630,6 +640,7 @@ export async function recordStableContext(
 ): Promise<void> {
   if (!config?.auth_token || !config?.convex_url) return;
   if (!payload.session_id && !payload.conversation_id) return;
+  if (LINE_ONLY.has(payload.data)) return;
   const siteUrl = config.site_url ?? config.convex_url.replace(".cloud", ".site");
   try {
     await fetch(`${siteUrl}/cli/stable-context`, {

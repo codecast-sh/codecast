@@ -18,7 +18,7 @@ import { handoffParentSessionId, linkPlanHandoffChild, planHandoffTarget } from 
 import { createPendingDeliveryBatches } from "./pendingDeliveryBatches.js";
 import { pendingMessageFinished, pendingMessageOutcome, prepareTmuxDelivery, receiptSettled, TmuxDeliveryExhaustedError, TmuxDeliveryUncertainError, TmuxPaneHeldError, type TmuxDeliveryIdentity, type TmuxDeliveryJournal, tmuxDeliveryJournal } from "./tmuxDeliveryJournal.js";
 import { ACTIVE_AGENT_STATUSES, AGENT_CLIENTS, LOCAL_AGENT_CLIENTS, CODEX_EFFORT_LEVELS, DECLARED_VERDICT_STATUSES, HEARTBEAT_FLUSH_INTERVAL_MS, isCompactionSummaryMessage, MID_TURN_AGENT_STATUSES, SETTLE_VERDICT_STATUSES, SNIPPET_CATALOG, STABLE_ENV_CONVERSATION_ID, STABLE_ENV_EXCLUDE, STABLE_ENV_MODE, agentForksNatively, agentReconstitutes, authorizesTeardown, CLOUD_SESSION_SOURCES, cloudSessionSyncOn, classifyApiErrorBanner, isCloudAgentActionName, confineToOwningDevice, fromConvexAgentType, isClaudeAutoContinueLine, isCodexSafetyError, isLocalCommandLine, isRecoveryContinueClientId, type ApiErrorBannerKind, isMachineDeliveredMessage, isValidPaneTarget, isValidBrowserStreamKey, isMachineSetting, MACHINE_SETTINGS, machineSettingValues, rewindEnabled, normalizeSubagentCaps, snippetBySlug, verdictFromProbe, worktreeOfPath, localAgentClient, isHostedAgentType } from "@codecast/shared/contracts";
-import { CLOUD_START_RUN_MS, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
+import { CLOUD_START_RUN_MS, stableLaunchMode, canonicalSlashCommand, codePasteSignInUrl, deviceCodePrompt, isHomeDirectoryPath, stampDeliveryId, stampedFrameOpening, withoutDeliveryId } from "@codecast/shared/contracts";
 import { DELIVERY_FAILED_SUBTYPE, formatDeliveryFailedNotice } from "@codecast/shared/contracts/deliveryFailed";
 import { isClosedSession, materializeFileTags } from "@codecast/shared/contracts";
 import { downloadAttachedFile } from "./attachedFileDownload.js";
@@ -443,7 +443,7 @@ import { attachVaultServer, handleVaultHttp, vaultWatchHub, type VaultServerOpti
 let codeRoutes: { handleCodeHttp: typeof import("./code/codeServer.js").handleCodeHttp; handleLspHttp: typeof import("./code/lsp/lspServer.js").handleLspHttp } | null = null;
 import { VaultMirror, httpMirrorTransport } from "./vault/vaultMirror.js";
 import { enumerateLocalRootsAsync, MAX_PROJECT_ROOTS, recentSessionFolders } from "./projectRoots.js";
-import { buildStableContext, writeStableBlock, ensureStableHookForLaunch, prepareLaunchStableContext, recordStableContext, refreshStableCache, warmStableCaches, STABLE_WARM_EVERY_MS, type BuildStableContextOptions, type BuiltStableContext } from "./stableContext.js";
+import { buildStableContext, noMemoryLineOnly, writeStableBlock, ensureStableHookForLaunch, prepareLaunchStableContext, recordStableContext, refreshStableCache, warmStableCaches, STABLE_WARM_EVERY_MS, type BuildStableContextOptions, type BuiltStableContext } from "./stableContext.js";
 import { atomicWriteFile } from "./atomicWrite.js";
 import { writeStoredConfig } from "./config/storedConfig.js";
 import { configDirTarget, fenceAdmits, fenceTargetOf, type FenceKind } from "./configFence.js";
@@ -1794,6 +1794,9 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
     log(`[REMOTE] Workflow run ${runId} already has its pane ${tmuxSession} (${pane!.command}); not launching it twice`);
     return { tmux_session: tmuxSession };
   }
+  // A run started from a session without memory runs its runner on the run's own flag (the runner's inline agents read no row).
+  const runnerMemory = await (await import("./noMemoryLaunch.js")).runnerMemoryEnv(syncServiceRef, run?.primary_conversation_id, log);
+  if (runnerMemory.refused) return { error: runnerMemory.refused };
   const projectPath = (run?.project_path ? validatePath(run.project_path) : null) || process.env.HOME || "/tmp";
   if (pane) try { tmuxExecSync(["kill-session", "-t", `=${tmuxSession}`], { timeout: 5000 }); } catch { /* none left */ }
   const { cmd: castCmd, prefixArgs: castPrefix } = resolveCastInvocation();
@@ -1802,7 +1805,7 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
     // (which its launcher starts with the login shell's, loginShellPath.ts) plus the agent bin dirs (git, bun, claude).
     // No other rc-exported variable reaches the runner or its command steps (decision qd79rxm).
     await startRunPane((args) => tmuxExec(args, { timeout: 5000 }), {
-      session: tmuxSession, cwd: projectPath, sizeArgs: TMUX_SIZE_ARGS, cast: [castCmd, ...castPrefix], runId, path: agentSpawnPath(), automatic: opts.automatic,
+      session: tmuxSession, cwd: projectPath, sizeArgs: TMUX_SIZE_ARGS, cast: [castCmd, ...castPrefix], runId, path: agentSpawnPath(), automatic: opts.automatic, env: runnerMemory.env,
     });
     log(`[REMOTE] Started workflow run ${runId} in tmux: ${tmuxSession}`);
     // A runner that dies on start closes its pane at once; its launch log says why.
@@ -3221,11 +3224,11 @@ export function herdTakeDeps(transcriptPath: (sessionId: string) => string | und
       if (!sessionFile) throw new Error("no transcript for the session on this machine");
       const jsonlContent = readFileHeadLines(sessionFile.path);
       const built = await buildClaudeResumeCommand({ sessionId, cwd, jsonlPath: sessionFile.path, jsonlContent, config: readConfig(), conversationId: readConversationCache()[sessionId], keychain: true });
-      const memory = await (await import("./noMemoryLaunch.js")).gateNoMemory(syncServiceRef, readConversationCache()[sessionId], "claude", log);
+      const memory = await (await import("./noMemoryLaunch.js")).gateNoMemory(syncServiceRef, readConversationCache()[sessionId], "claude", log, { hookless: stableLaunchMode(readConfig()?.stable_mode) === null });
       if (memory.refused) throw new Error(memory.refused);
       const was = built.displacedAccount === FLEET_GATE_ACCOUNT ? "the fleet account" : built.displacedAccount;
       return {
-        line: resumeLaunchLine({ agentType: "claude", cwd, pane: herdrPaneName(sessionId), sessionId, resumeAccountPrefix: built.resumeAccountPrefix, resumeCmd: built.resumeCmd, noMemory: memory.noMemory }),
+        line: resumeLaunchLine({ agentType: "claude", cwd, pane: herdrPaneName(sessionId), sessionId, resumeAccountPrefix: built.resumeAccountPrefix, resumeCmd: built.resumeCmd, noMemory: memory.noMemory, lineWords: memory.lineWords }),
         ...(was ? { note: `note: runs on your keychain login (was ${was}); it won't follow cast account switches` } : {}),
       };
     },
@@ -6276,6 +6279,8 @@ async function startClaudeSdkSession(o: {
   definition?: AgentDefinitionSpec;
   portIndex?: number;
   stableEnvVars: Record<string, string>;
+  /** Stable mode is off for a session without memory: its one line, as the appended system prompt. */
+  noMemoryLine?: string;
   launchToken: string;
   account?: string;
   /** The machine chose `account` (cc_account_auto), so a spent account yields (chooseLaunchAccount). */
@@ -6306,7 +6311,7 @@ async function startClaudeSdkSession(o: {
       [LAUNCH_TOKEN_VAR]: o.launchToken,
       ...(isRemoteDevice() ? { [CLOUD_ENV_VAR]: "1" } : {}),
     },
-    ...(definition?.appendSystemPrompt ? { appendSystemPrompt: definition.appendSystemPrompt } : {}),
+    ...(await import("./agentLaunch.js")).appendedPrompt(definition?.appendSystemPrompt, o.noMemoryLine),
     spawnPrefix: disclaimArgv(),
   };
   await claudeSdkBackend.start(o.conversationId, spec, o.account, o.accountPinBy);
@@ -6428,7 +6433,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
         hasCodexPermissionMode: false,
       });
       const pin = await syncServiceRef?.pinForResume(conversationId).catch(() => null);
-      const memory = await (await import("./noMemoryLaunch.js")).gateNoMemory(syncServiceRef, conversationId, "claude", log);
+      const memory = await (await import("./noMemoryLaunch.js")).gateNoMemory(syncServiceRef, conversationId, "claude", log, { hookless: stableLaunchMode(config.stable_mode) === null });
       if (memory.refused) throw new Error(memory.refused);
       await startClaudeSdkSession({
         conversationId,
@@ -6437,6 +6442,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
         binary,
         binaryArgs: sanitizeBinaryArgs(binaryArgs),
         stableEnvVars: { ...(/^[a-z0-9]+$/i.test(conversationId) ? { [STABLE_ENV_CONVERSATION_ID]: conversationId } : {}), ...memory.env },
+        noMemoryLine: memory.line,
         launchToken: launchTokenLedger().issue(`cc-claude-${conversationId.slice(-12)}`, sessionId),
         account: pin?.cc_account ?? undefined, claudeProfile: profile ?? undefined,
         ...(pin?.cc_account_auto ? { accountPinBy: "machine" as const } : {}),
@@ -7529,17 +7535,14 @@ async function executeRemoteCommand(
         // runtime beside the coordinator's binding — the split-brain the fence
         // exists to prevent. The gate re-checks at delivery time because a
         // start_session enqueued BEFORE the fence transition can arrive after.
-        if (conversationId && syncServiceRef) {
-          const protocolState = (await syncServiceRef.getProjectInfo(conversationId).catch(() => null))
-            ?.execution_protocol_state;
-          startSteps.mark("projectInfo");
-          if (protocolState) {
-            log(`start_session refused: conversation ${conversationId} is ${protocolState} — runtime is coordinator-owned`);
-            break;
-          }
+        // One read of the row serves both: the fence check, and (when it answered) the no-memory flag, which is asked again at every launch.
+        const started = await (await import("./noMemoryLaunch.js")).startSessionRow(syncServiceRef, conversationId, agentType, log, stableLaunchMode(config.stable_mode, stablePrefs) === null);
+        startSteps.mark("projectInfo");
+        if (started.protocolState) {
+          log(`start_session refused: conversation ${conversationId} is ${started.protocolState} — runtime is coordinator-owned`);
+          break;
         }
-        // A session started without memory (the server row's flag, asked again at every launch) gets its switches and a block without memory.
-        const nm = await (await import("./noMemoryLaunch.js")).gateNoMemory(syncServiceRef, conversationId, agentType, log);
+        const nm = started.nm;
         if (nm.refused) { error = nm.refused; break; }
         if (nm.noMemory) stablePrefs.no_memory = true;
 
@@ -7878,11 +7881,13 @@ async function executeRemoteCommand(
             dir: path.join(CONFIG_DIR, "agent-prompts"),
             key: conversationId || `launch-${Date.now()}`,
             escape: shellEscapeForSh,
+            extraPrompt: nm.line,
           });
           cmdText += frag.fragment;
           if (frag.warning) log(`[definition ${requestedDefinition.name}] ${frag.warning}`, "warn");
         }
 
+        if (!requestedDefinition) cmdText += nm.lineWords; // stable mode off: the one line, as the appended system prompt
         let codexThreadId: string | null = null;
         const codexPermissions = codexPermissionsFromArgs(binaryArgs);
         const codexApprovalPolicy = codexPermissions.approvalPolicy;
@@ -7983,6 +7988,7 @@ async function executeRemoteCommand(
                 definition: requestedDefinition,
                 portIndex: worktreeResult?.portIndex,
                 stableEnvVars,
+                noMemoryLine: nm.line,
                 launchToken,
                 account: requestedAccount, claudeProfile: claudeProfile ?? undefined,
                 ...(parsed.cc_account_auto === true ? { accountPinBy: "machine" as const } : {}),
@@ -10466,15 +10472,12 @@ export async function buildCodexStableContext(
   session?: string,
 ): Promise<BuiltStableContext | undefined> {
   const opts = stableLaunchOptions(config, cwd, prefs, session);
-  return opts ? buildStableContext(config, opts) : undefined;
+  return opts ? buildStableContext(config, opts) : prefs?.no_memory ? noMemoryLineOnly() : undefined; // stable mode off: a session without memory still gets its one line
 }
 
 /** The stable-context build a launch asks for: its own prefs over the machine's config. Null when it is off. */
 function stableLaunchOptions(config: Config | null, cwd?: string, prefs?: StableLaunchPrefs, session?: string): BuildStableContextOptions | null {
-  let mode: "team" | "solo" | null;
-  if (prefs?.stable_mode === "off") mode = null;
-  else if (prefs?.stable_mode === "team" || prefs?.stable_mode === "solo") mode = prefs.stable_mode;
-  else mode = config?.stable_mode ?? null;
+  const mode = stableLaunchMode(config?.stable_mode, prefs);
   if (!mode) return null;
   return { mode, global: !!config?.stable_global, exclude: prefs?.stable_exclude ?? [], cwd, session, ...(prefs?.no_memory ? { noMemory: true } : {}) };
 }
@@ -26317,11 +26320,11 @@ export async function buildClaudeResumeCommand(a: {
  * runs once per launch, after any kill that retires that pane. The `env` prefix is
  * what keeps the disclaimer's plain-argv exec contract.
  */
-function resumeLaunchLine(a: {
-  agentType: AgentClientId; cwd: string; pane: string; sessionId: string; resumeAccountPrefix: string; resumeCmd: string; profiled?: boolean; noMemory?: boolean;
+export function resumeLaunchLine(a: {
+  agentType: AgentClientId; cwd: string; pane: string; sessionId: string; resumeAccountPrefix: string; resumeCmd: string; profiled?: boolean; noMemory?: boolean; lineWords?: string;
 }): string {
   const env = buildResumeEnvPrefix(a.agentType, a.cwd, launchTokenLedger().issue(a.pane, a.sessionId), { effortSet: /(^|\s)--effort\s/.test(a.resumeCmd), noMemory: a.noMemory });
-  return `${a.resumeAccountPrefix}${a.profiled ? "" : providerKeySourcePrefix(a.agentType, CONFIG_DIR)}${disclaimPrefix()}${env} ${a.resumeCmd}`;
+  return `${a.resumeAccountPrefix}${a.profiled ? "" : providerKeySourcePrefix(a.agentType, CONFIG_DIR)}${disclaimPrefix()}${env} ${a.resumeCmd}${a.lineWords ?? ""}`;
 }
 
 /** The id a finished resume runs under: a forked session's runs a UUID copy of its transcript. */
@@ -26631,7 +26634,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // The account this resume actually runs on, for the OAuth refresh gate.
   let resumeAccount: string | undefined;
   let stableRulesFile: string | undefined;
-  const memory = await (await import("./noMemoryLaunch.js")).gateNoMemory(syncServiceRef, conversationId, agentType, log, { quiet: true }); // asked at every resume: the row's flag, kept by an account or agent switch
+  const memory = await (await import("./noMemoryLaunch.js")).gateNoMemory(syncServiceRef, conversationId, agentType, log, { quiet: true, hookless: stableLaunchMode(readConfig()?.stable_mode) === null }); // asked at every resume: the row's flag, kept by an account or agent switch
   if (agentType === "antigravity" && cwd && (await import("./antigravityLocal.js")).ensureAntigravityFolderTrusted(cwd)) {
     log(`antigravity folder trust granted on resume for ${cwd}`);
   }
@@ -26718,7 +26721,7 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
     // account just like a fresh launch does.
     await stampCodexPaneAccount(agentType, tmuxSession, conversationId);
 
-    const launchLine = resumeLaunchLine({ agentType, cwd, pane: tmuxSession, sessionId, resumeAccountPrefix, resumeCmd, profiled: !!opencodeProfile, noMemory: memory.noMemory });
+    const launchLine = resumeLaunchLine({ agentType, cwd, pane: tmuxSession, sessionId, resumeAccountPrefix, resumeCmd, profiled: !!opencodeProfile, noMemory: memory.noMemory, lineWords: memory.lineWords });
     const releaseSpawn = await accountLifecycleGate.acquireResume(agentType);
     try {
       await typeIntoPane(tmuxSession, launchLine, conversationId);
@@ -27444,7 +27447,7 @@ async function launchBlankAgentPane(opts: {
   beforeSpawn?: () => StartedSessionInfo | undefined;
 }): Promise<{ entry: StartedSessionInfo; started: boolean }> {
   const { conversationId, agentType, cwd, config } = opts;
-  const memory = await (await import("./noMemoryLaunch.js")).gateNoMemory(syncServiceRef, conversationId, agentType, log);
+  const memory = await (await import("./noMemoryLaunch.js")).gateNoMemory(syncServiceRef, conversationId, agentType, log, { hookless: stableLaunchMode(readConfig()?.stable_mode) === null });
   if (memory.refused) throw new Error(memory.refused);
   const tmuxSession = `cc-${agentType}-${Math.random().toString(36).slice(2, 8)}`;
   // Registry-sourced binary (pi; cursor -> cursor-agent), so no client is
@@ -27461,7 +27464,7 @@ async function launchBlankAgentPane(opts: {
     ? await blankLaunchAccount(conversationId)
     : agentType === "opencode" ? await (await import("./opencodeProfileLaunch.js")).opencodeBlankLaunch(syncServiceRef, conversationId) // a profile's conversation starts blank under its profile
     : { prefix: "" };
-  const cmdText = `${account.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, sessionId))}${noMemoryEnvPrefix(agentType, memory.noMemory)} ${[binary, ...(account.launchArgs?.(args) ?? args), ...claudeProfileModelArgs(undefined, account.model)].join(" ")}${await replyStreamFragment(agentType, getAgentArgs(config, "claude") ?? "")}`;
+  const cmdText = `${account.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, sessionId))}${noMemoryEnvPrefix(agentType, memory.noMemory)} ${[binary, ...(account.launchArgs?.(args) ?? args), ...claudeProfileModelArgs(undefined, account.model)].join(" ")}${memory.lineWords}${await replyStreamFragment(agentType, getAgentArgs(config, "claude") ?? "")}`;
   const raced = opts.beforeSpawn?.();
   if (raced) return { entry: raced, started: false };
 

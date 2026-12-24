@@ -11,8 +11,9 @@
 // written into the person's own config.
 import fs from "fs";
 import path from "path";
-import { NO_MEMORY_COVERAGE, NO_MEMORY_ENV, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
-import type { AgentClientId } from "@codecast/shared/contracts";
+import { NO_MEMORY_COVERAGE, NO_MEMORY_ENV, NO_MEMORY_LINE, noMemorySwitches } from "@codecast/shared/contracts/noMemoryLaunch";
+import { STABLE_ENV_MODE, stableLaunchMode, type AgentClientId } from "@codecast/shared/contracts";
+import { readSharedConfig } from "./config/sharedConfig.js";
 import { defaultConfigDir } from "./config/configDir.js";
 export { noMemoryEnvPrefix } from "./agentEnv.js";
 import { writeFileAtomic } from "./fsAtomic.js";
@@ -20,16 +21,22 @@ import { writeFileAtomic } from "./fsAtomic.js";
 /** The server calls a flag read needs, as SyncService has them. */
 export type NoMemoryServer = {
   setSessionError?: (conversationId: string, error?: string) => Promise<void>;
-  getProjectInfo?: (conversationId: string, opts?: { strict?: boolean }) => Promise<{ no_memory?: boolean | null } | null>;
+  getProjectInfo?: (conversationId: string, opts?: { strict?: boolean }) => Promise<{ no_memory?: boolean | null; execution_protocol_state?: string | null } | null>;
 } | null | undefined;
 
 /** What a launch says when the server cannot tell it whether the session runs without memory. */
 export const NO_MEMORY_UNKNOWN_TEXT =
-  "Not started: the server did not say whether this session runs without memory, and no earlier answer is kept on this machine. It starts when the server answers.";
+  "Not started: the server did not say whether this session runs without memory, and no earlier answer is kept on this machine. Send a message to try again.";
 
-// The answers this machine has seen, kept so a resume while the server is
-// unreachable can still tell. Sound because the flag never changes after the
-// session is created.
+/** What a trigger run says when the flag of the session that set it cannot be told. */
+export const NO_MEMORY_UNKNOWN_RUN_TEXT =
+  "Not started: the server did not say whether the session that set this trigger runs without memory, and no earlier answer is kept on this machine.";
+
+// The answers this machine has seen, kept so a launch while the server cannot
+// answer can still tell. The flag only ever turns on: a session is born with it,
+// or learns it from a parent it links to within its first sync (the server's
+// `noMemoryFor`). A session that got its parent after its last launch here and
+// comes back during an outage follows the older answer.
 const SEEN_FILE = "no-memory-seen.json";
 const SEEN_MAX = 5000;
 const READ_TTL_MS = 5_000;
@@ -60,15 +67,19 @@ const inFlight = new Map<string, { at: number; answer: Promise<boolean | null> }
 /**
  * Whether the conversation runs without memory, for the launch about to happen.
  * `known` is a row the caller already read (the resume's own `getProjectInfo`).
- * true / false: the server's answer. null: it cannot be told (server unreachable
- * and no earlier answer kept): the launch must not go ahead, because starting the
- * agent with memory in silence is the one wrong answer. A conversation the server
- * has no row for (a person's own terminal session) runs with memory, as today.
+ * The order of what answers: a row the server gave, then the answer this machine
+ * saved for the conversation, then `fallback` (a saved launch spec that a launch
+ * here wrote), then "with memory" for a null row (it also means no access, a
+ * token that does not verify, an expired temporary session) or null when the
+ * server could not be asked at all. null means the launch must not go ahead,
+ * because starting the agent with memory in silence is the one wrong answer. A
+ * null row never overwrites a saved answer.
  */
 export function launchNoMemory(
   server: NoMemoryServer,
   conversationId: string | undefined | null,
   known?: { no_memory?: boolean | null } | null,
+  fallback?: boolean,
 ): Promise<boolean | null> {
   if (!conversationId) return Promise.resolve(false);
   if (known) {
@@ -78,26 +89,30 @@ export function launchNoMemory(
   }
   const held = inFlight.get(conversationId);
   if (held && Date.now() - held.at < READ_TTL_MS) return held.answer;
-  const answer = readFlag(server, conversationId);
+  const answer = readFlag(server, conversationId, fallback);
   inFlight.set(conversationId, { at: Date.now(), answer });
   void answer.then((a) => { if (a === null) inFlight.delete(conversationId); });
   return answer;
 }
 
-async function readFlag(server: NoMemoryServer, conversationId: string): Promise<boolean | null> {
+async function readFlag(server: NoMemoryServer, conversationId: string, fallback?: boolean): Promise<boolean | null> {
   // No server to ask (the daemon is not signed in) means no row, so nothing runs without memory.
   if (!server?.getProjectInfo) return false;
+  let row: { no_memory?: boolean | null } | null | undefined;
   try {
-    const row = await server.getProjectInfo(conversationId, { strict: true });
-    if (!row) return false;
+    row = await server.getProjectInfo(conversationId, { strict: true });
+  } catch {
+    row = undefined;
+  }
+  if (row) {
     const answer = row.no_memory === true;
     remember(conversationId, answer);
     return answer;
-  } catch {
-    // Fall through to what this machine saw before.
   }
   const earlier = readSeen()[conversationId];
-  return typeof earlier === "boolean" ? earlier : null;
+  if (typeof earlier === "boolean") return earlier;
+  if (fallback !== undefined) return fallback;
+  return row === null ? false : null;
 }
 
 /** What a launch gets from the gate. `config(base)` is the `{ config }` param of a Codex thread: `base` plus the switches, or `{}` when both are empty. */
@@ -108,6 +123,10 @@ export interface NoMemoryGate {
   config: (base?: Record<string, unknown>) => { config?: Record<string, unknown> };
   /** Set when the flag could not be told: the launch must not go ahead. */
   refused?: string;
+  /** The line that says the session runs without memory, for a Claude launch that no SessionStart hook prints it to (stable mode is off for it): given to Claude as its appended system prompt. */
+  line?: string;
+  /** The same line as words a typed command line takes (` --append-system-prompt "$(cat file)"`), or "". */
+  lineWords: string;
 }
 
 const threadParams = (noMemory: boolean): NoMemoryGate["config"] => (base) => {
@@ -127,12 +146,39 @@ export async function gateNoMemory(
   conversationId: string | undefined | null,
   agent: AgentClientId,
   log: (line: string) => void,
-  opts: { known?: { no_memory?: boolean | null } | null; quiet?: boolean } = {},
+  opts: { known?: { no_memory?: boolean | null } | null; quiet?: boolean; fallback?: boolean; hookless?: boolean } = {},
 ): Promise<NoMemoryGate> {
-  const noMemory = await launchNoMemory(server, conversationId, opts.known);
-  if (noMemory !== null) return { noMemory, env: memoryEnv(agent, noMemory), args: memoryArgs(agent, noMemory), config: threadParams(noMemory) };
+  const noMemory = await launchNoMemory(server, conversationId, opts.known, opts.fallback);
+  if (noMemory !== null) {
+    const line = noMemory && opts.hookless && agent === "claude" ? NO_MEMORY_LINE : undefined;
+    return { noMemory, env: memoryEnv(agent, noMemory), args: memoryArgs(agent, noMemory), config: threadParams(noMemory), ...(line ? { line } : {}), lineWords: line ? await lineWordsFor(conversationId, line) : "" };
+  }
   if (!opts.quiet) reportRefused(server, conversationId, log);
-  return { noMemory: false, env: {}, args: [], config: threadParams(false), refused: NO_MEMORY_UNKNOWN_TEXT };
+  return { noMemory: false, env: {}, args: [], config: threadParams(false), refused: NO_MEMORY_UNKNOWN_TEXT, lineWords: "" };
+}
+
+/**
+ * What a start_session reads of the row: the fenced runtime's protocol state and the
+ * no-memory flag, from one read. The flag is asked again (a second read) only when the
+ * first answered nothing. A start that is coordinator-owned is not gated: it does not start.
+ */
+export async function startSessionRow(
+  server: NoMemoryServer,
+  conversationId: string | undefined | null,
+  agent: AgentClientId,
+  log: (line: string) => void,
+  hookless?: boolean,
+): Promise<{ protocolState?: string | null; nm: NoMemoryGate }> {
+  const row = conversationId && server?.getProjectInfo ? await server.getProjectInfo(conversationId).catch(() => null) : null;
+  if (row?.execution_protocol_state) return { protocolState: row.execution_protocol_state, nm: await gateNoMemory(null, undefined, agent, log) };
+  return { nm: await gateNoMemory(server, conversationId, agent, log, { known: row, hookless }) };
+}
+
+/** The line in a 0600 file under the config directory, read back by the typed command line (the door a definition's system prompt uses). */
+async function lineWordsFor(conversationId: string | undefined | null, line: string): Promise<string> {
+  const { promptFileShellWord } = await import("./launchPrompt.js");
+  const dir = path.join(defaultConfigDir(), "agent-prompts");
+  return ` --append-system-prompt ${promptFileShellWord(dir, `${conversationId ?? "launch"}-no-memory`, line)}`;
 }
 
 /** Say on the session why it was not started. */
@@ -157,16 +203,39 @@ export function memoryThreadConfig(noMemory: boolean, config?: Record<string, un
   return { ...config, ...noMemorySwitches("codex").threadConfig };
 }
 
-/** `cast exec` inside a session without memory: its child is run on the same terms (the caller's flag is in its environment). */
+/** `args` with `line` added to the last appended system prompt, or as one when there is none. */
+export function withLine(args: string[], line: string): string[] {
+  const at = args.lastIndexOf("--append-system-prompt");
+  if (at < 0 || at === args.length - 1) return [...args, "--append-system-prompt", line];
+  return args.map((a, i) => (i === at + 1 ? `${a}\n\n${line}` : a));
+}
+
+/**
+ * The arguments of a Claude child that a workflow runner starts inline, with the line added when the runner
+ * runs without memory and no SessionStart hook prints it (stable mode is off).
+ */
+export function inlineClaudeArgs(args: string[], caller: NodeJS.ProcessEnv = process.env, configDir: string = defaultConfigDir()): string[] {
+  if (caller[NO_MEMORY_ENV] !== "1") return args;
+  const hookless = stableLaunchMode(readSharedConfig(configDir)?.stable_mode, { stable_mode: caller[STABLE_ENV_MODE] }) === null;
+  return hookless ? withLine(args, NO_MEMORY_LINE) : args;
+}
+
+/**
+ * `cast exec` inside a session without memory: its child is run on the same terms (the
+ * caller's flag is in its environment). `hookless`: no SessionStart hook will print the
+ * line to a Claude child (stable mode is off), so it rides its appended system prompt.
+ */
 export function execWithoutMemory(
   launch: { agent: AgentClientId; binary: string; binaryArgs: string[] },
   caller: NodeJS.ProcessEnv = process.env,
+  hookless = false,
 ): { binary: string; binaryArgs: string[] } {
   if (caller[NO_MEMORY_ENV] !== "1") return { binary: launch.binary, binaryArgs: launch.binaryArgs };
   const { env, args } = noMemorySwitches(launch.agent);
   // The print mode's subcommand (codex exec) stays first: the switches are its options.
   const sub = launch.agent === "codex" ? 1 : 0;
-  const binaryArgs = [...launch.binaryArgs.slice(0, sub), ...args, ...launch.binaryArgs.slice(sub)];
+  const own = [...launch.binaryArgs.slice(0, sub), ...args, ...launch.binaryArgs.slice(sub)];
+  const binaryArgs = hookless && launch.agent === "claude" ? withLine(own, NO_MEMORY_LINE) : own;
   return { binary: "env", binaryArgs: [...Object.entries(env).map(([k, v]) => `${k}=${v}`), launch.binary, ...binaryArgs] };
 }
 
@@ -190,8 +259,36 @@ export function triggerRunMemory(
   originatingConversationId: string | undefined | null,
   agent: AgentClientId,
   log: (line: string, level?: "warn" | "error") => void,
+  hookless?: boolean,
 ): Promise<NoMemoryGate> {
-  return gateNoMemory(server, originatingConversationId, agent, log);
+  // The run fails with its own words (nobody is there to send a message), and the session that set the trigger is not marked failed for it.
+  return gateNoMemory(server, originatingConversationId, agent, log, { quiet: true, hookless }).then((gate) => gate.refused ? { ...gate, refused: NO_MEMORY_UNKNOWN_RUN_TEXT } : gate);
+}
+
+/** What a workflow run says when the flag of its own session cannot be told. */
+export const NO_MEMORY_UNKNOWN_WORKFLOW_TEXT =
+  "Not started: the server did not say whether this run's session runs without memory, and no earlier answer is kept on this machine. The run starts again by itself.";
+
+/**
+ * The environment of a workflow runner's pane. The runner starts agents inline (a
+ * `claude --print` node, a runtime spawn) and a station through `cast spawn`, which the
+ * daemon gates by the station's own row. The inline ones read no row, so the runner itself
+ * runs on the flag of the run's own session (the primary one, a child of whoever started
+ * the run): every agent's switches, and the flag that the start block and `cast exec` read.
+ * `refused` when the flag cannot be told, and the runner must not start.
+ */
+export async function runnerMemoryEnv(
+  server: NoMemoryServer,
+  primaryConversationId: string | undefined | null,
+  log: (line: string) => void,
+): Promise<{ env: Record<string, string>; refused?: string }> {
+  const noMemory = await launchNoMemory(server, primaryConversationId);
+  if (noMemory === null) {
+    log(`[no-memory] run ${String(primaryConversationId).slice(0, 12)}: ${NO_MEMORY_UNKNOWN_WORKFLOW_TEXT}`);
+    return { env: {}, refused: NO_MEMORY_UNKNOWN_WORKFLOW_TEXT };
+  }
+  if (!noMemory) return { env: {} };
+  return { env: Object.assign({}, ...(Object.keys(NO_MEMORY_COVERAGE) as AgentClientId[]).map((a) => noMemorySwitches(a).env)) };
 }
 
 /** Every variable any agent's switches set: a revived host's saved env is cleaned of them before the row's answer is applied. */
@@ -210,7 +307,8 @@ export async function reviveEnv(
   saved: Record<string, string>,
   log: (line: string) => void,
 ): Promise<Record<string, string>> {
-  const gate = await gateNoMemory(server, conversationId, agent, log);
+  // A host revived from its saved spec: the spec was written by a launch here, so it is the last word when the server cannot be asked and nothing else is saved.
+  const gate = await gateNoMemory(server, conversationId, agent, log, { fallback: saved[NO_MEMORY_ENV] === "1" });
   if (gate.refused) throw new Error(gate.refused);
   return { ...Object.fromEntries(Object.entries(saved).filter(([k]) => !SWITCH_VARS.has(k))), ...gate.env };
 }
@@ -225,26 +323,29 @@ export async function reviveEnv(
  *   exempt: not a session of someone's agent (the person's own terminal, a utility pane), or the same code as another path.
  */
 export type LaunchDecision = "applies" | "refuses" | "exempt";
-export interface LaunchPath { file: string; fn: string; decision: LaunchDecision; why: string }
+/** `launches`: how many launch primitives the function holds (the guard counts them). A new one added to it fails the guard until someone has read it and changed the number. */
+export interface LaunchPath { file: string; fn: string; decision: LaunchDecision; launches: number; why: string }
 export const LAUNCH_PATHS: readonly LaunchPath[] = [
-  { file: "daemon.ts", fn: "executeRemoteCommand", decision: "applies", why: "start_session: tmux for every client, the Claude SDK host, the Codex thread, and the Codex fork; cloud and remote machines run this same command" },
-  { file: "daemon.ts", fn: "startClaudeSdkSession", decision: "exempt", why: "the SDK host's env arrives in stableEnvVars from executeRemoteCommand and switchConversationBackend, both listed here; a host revived from its saved spec asks again through the backend's launchEnv dep" },
-  { file: "daemon.ts", fn: "startGrokDirectSession", decision: "applies", why: "Grok's direct host" },
-  { file: "daemon.ts", fn: "switchConversationBackend", decision: "applies", why: "a backend switch asks again and hands the switches to the other backend" },
-  { file: "daemon.ts", fn: "buildResumeEnvPrefix", decision: "applies", why: "the env of every tmux resume line (revive, account switch, agent switch, herdr)" },
-  { file: "daemon.ts", fn: "resumeLaunchLine", decision: "applies", why: "the line a resume types, with the flag read for it" },
-  { file: "daemon.ts", fn: "autoResumeSessionInner", decision: "applies", why: "the resume of a session in a pane, for every client" },
-  { file: "daemon.ts", fn: "rehydratePersistedAppServerThreads", decision: "applies", why: "a Codex thread resumed after a restart" },
-  { file: "daemon.ts", fn: "recoverBlankCodexForDelivery", decision: "applies", why: "a Codex thread started blank for a delivery" },
-  { file: "daemon.ts", fn: "launchBlankAgentPane", decision: "applies", why: "a blank pane for a delivery or a resume with nothing to resume" },
-  { file: "daemon.ts", fn: "main", decision: "refuses", why: "the fenced execution runtime (CODECAST_FENCED_EXECUTION_V1, off by default) refuses a session without memory before any effect" },
-  { file: "daemon.ts", fn: "resolveCodexPermissionDefaults", decision: "exempt", why: "only reads the permission defaults, launches nothing" },
-  { file: "taskScheduler.ts", fn: "executeTask", decision: "applies", why: "a trigger run is a child of the session that set the trigger and takes its flag" },
-  { file: "execCommand.ts", fn: "resolveLaunch", decision: "applies", why: "cast exec runs its child on the caller's terms (the caller's env names the flag)" },
-  { file: "execution/drivers/codexAppServer.ts", fn: "start", decision: "exempt", why: "reached only through the fenced runtime, which daemon.ts main wraps with guardStarts (the entry above)" },
-  { file: "agents/runtime.ts", fn: "spawn", decision: "exempt", why: "a workflow station or defined-agent run has a run id and no session row, so there is no flag to ask; its agent keeps its own notes (a limit, in docs/architecture/no-memory.md)" },
-  { file: "index.ts", fn: "launchCodex", decision: "exempt", why: "cast codex resumes in the person's own terminal; no server row, so it starts as today" },
-  { file: "claudeWrapper.ts", fn: "runClaudeWrapper", decision: "exempt", why: "cast claude is the person's own terminal; no server row, so it starts as today" },
-  { file: "delivery/spawnAgentTmux.ts", fn: "spawnAgentTmux", decision: "exempt", why: "the pane primitive; its caller (the task scheduler) puts the switches in the command" },
-  { file: "workflow/runResume.ts", fn: "startRunPane", decision: "exempt", why: "a workflow runner is not an agent; its stations start through /cli/spawn and so through start_session" },
+  { file: "daemon.ts", fn: "executeRemoteCommand", decision: "applies", launches: 3, why: "start_session: tmux for every client, the Claude SDK host, the Codex thread, and the Codex fork; cloud and remote machines run this same command" },
+  { file: "daemon.ts", fn: "startClaudeSdkSession", decision: "exempt", launches: 1, why: "the SDK host's env arrives in stableEnvVars from executeRemoteCommand and switchConversationBackend, both listed here; a host revived from its saved spec asks again through the backend's launchEnv dep" },
+  { file: "daemon.ts", fn: "startGrokDirectSession", decision: "applies", launches: 1, why: "Grok's direct host" },
+  { file: "daemon.ts", fn: "switchConversationBackend", decision: "applies", launches: 0, why: "a backend switch asks again and hands the switches to the other backend" },
+  { file: "daemon.ts", fn: "buildResumeEnvPrefix", decision: "applies", launches: 1, why: "the env of every tmux resume line (revive, account switch, agent switch, herdr)" },
+  { file: "daemon.ts", fn: "resumeLaunchLine", decision: "applies", launches: 1, why: "the line a resume types, with the flag read for it" },
+  { file: "daemon.ts", fn: "autoResumeSessionInner", decision: "applies", launches: 0, why: "the resume of a session in a pane, for every client" },
+  { file: "daemon.ts", fn: "rehydratePersistedAppServerThreads", decision: "applies", launches: 1, why: "a Codex thread resumed after a restart" },
+  { file: "daemon.ts", fn: "recoverBlankCodexForDelivery", decision: "applies", launches: 1, why: "a Codex thread started blank for a delivery" },
+  { file: "daemon.ts", fn: "launchBlankAgentPane", decision: "applies", launches: 1, why: "a blank pane for a delivery or a resume with nothing to resume" },
+  { file: "daemon.ts", fn: "main", decision: "refuses", launches: 0, why: "the fenced execution runtime (CODECAST_FENCED_EXECUTION_V1, off by default) refuses a session without memory before any effect" },
+  { file: "daemon.ts", fn: "resolveCodexPermissionDefaults", decision: "exempt", launches: 0, why: "only reads the permission defaults, launches nothing" },
+  { file: "taskScheduler.ts", fn: "executeTask", decision: "applies", launches: 1, why: "a trigger run is a child of the session that set the trigger and takes its flag" },
+  { file: "execCommand.ts", fn: "resolveLaunch", decision: "applies", launches: 0, why: "cast exec runs its child on the caller's terms (the caller's env names the flag)" },
+  { file: "execution/drivers/codexAppServer.ts", fn: "start", decision: "exempt", launches: 1, why: "reached only through the fenced runtime, which daemon.ts main wraps with guardStarts (the entry above)" },
+  { file: "agents/runtime.ts", fn: "spawn", decision: "exempt", launches: 2, why: "a workflow runner's inline agent has no row of its own and takes the flag of its run's session from the runner's env (daemon.ts launchWorkflowRun puts it there): Claude inherits the env, Codex gets its switches in codexExecArgs, a tmux pane in tmuxPaneCommand" },
+  { file: "index.ts", fn: "launchCodex", decision: "exempt", launches: 1, why: "cast codex resumes in the person's own terminal; no server row, so it starts as today" },
+  { file: "claudeWrapper.ts", fn: "runClaudeWrapper", decision: "exempt", launches: 2, why: "cast claude is the person's own terminal; no server row, so it starts as today" },
+  { file: "delivery/spawnAgentTmux.ts", fn: "spawnAgentTmux", decision: "exempt", launches: 0, why: "the pane primitive; its caller (the task scheduler) puts the switches in the command" },
+  { file: "workflow/runResume.ts", fn: "startRunPane", decision: "exempt", launches: 0, why: "starts the runner, which is not an agent: the env it is given comes from the entry below, and its stations start through /cli/spawn and so through start_session" },
+  { file: "daemon.ts", fn: "launchWorkflowRun", decision: "applies", launches: 0, why: "every start of a runner (a run_workflow command, the resume sweep) asks for the flag of the run's own session and gives the runner every agent's switches" },
+  { file: "workflow/runner.ts", fn: "executeAgent", decision: "applies", launches: 1, why: "the runner's inline Claude node runs on the runner's env and gets the line when no hook prints it (inlineClaudeArgs)" },
 ];

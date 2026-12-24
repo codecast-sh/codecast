@@ -132,3 +132,10 @@ export function isExcludedStableItem(id: string, exclude: string[]): boolean {
     return norm === id.toLowerCase() || norm === short || id.toLowerCase().startsWith(norm);
   });
 }
+
+/** The mode a launch runs in: its own prefs over the machine's config, null when it is off. */
+export function stableLaunchMode(configMode: string | undefined | null, prefs?: { stable_mode?: string }): "team" | "solo" | null {
+  if (prefs?.stable_mode === "off") return null;
+  if (prefs?.stable_mode === "team" || prefs?.stable_mode === "solo") return prefs.stable_mode;
+  return configMode === "team" || configMode === "solo" ? configMode : null;
+}

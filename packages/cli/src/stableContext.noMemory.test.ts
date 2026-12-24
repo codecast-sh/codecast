@@ -6,7 +6,7 @@ import { NO_MEMORY_LINE } from "@codecast/shared/contracts/noMemoryLaunch";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { buildStableContext } from "./stableContext";
+import { buildStableContext, noMemoryLineOnly, recordStableContext } from "./stableContext";
 import { codecastDirFollowsHome } from "./test-helpers/codecastDir.js";
 
 codecastDirFollowsHome();
@@ -55,7 +55,7 @@ describe("start block without memory", () => {
     expect(text).not.toContain("Fact A");
     expect(text).not.toContain("Prior work on billing");
     expect(text).not.toContain("cast project remember");
-    expect(text).toContain(NO_MEMORY_LINE);
+    expect(text.split(NO_MEMORY_LINE).length - 1).toBe(1);
   });
 
   test("the same start for a session with memory has all of it", async () => {
@@ -69,5 +69,22 @@ describe("start block without memory", () => {
     const data = JSON.stringify((await block(true))!.data);
     expect(data).not.toContain("Prior work on billing");
     expect(data).not.toContain("Fact A");
+  });
+});
+
+describe("the line alone, for a launch with stable mode off", () => {
+  test("is the one line and no card, and nothing of a person's feed, project or org", () => {
+    const built = noMemoryLineOnly();
+    expect(built.text).toBe(NO_MEMORY_LINE);
+    expect(built.data.items).toEqual([]);
+  });
+
+  test("writes no stable-context card, where a built block does", async () => {
+    const posts: string[] = [];
+    globalThis.fetch = (async (url: string) => { posts.push(String(url)); return new Response("{}"); }) as any;
+    await recordStableContext(config, { conversation_id: "c1", data: noMemoryLineOnly().data });
+    expect(posts).toEqual([]);
+    await recordStableContext(config, { conversation_id: "c1", data: { mode: "solo", injected_at: 1, items: [] } });
+    expect(posts).toHaveLength(1);
   });
 });

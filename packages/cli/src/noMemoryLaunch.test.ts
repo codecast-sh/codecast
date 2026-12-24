@@ -4,8 +4,8 @@ import os from "os";
 import path from "path";
 import { NO_MEMORY_ENV } from "@codecast/shared/contracts/noMemoryLaunch";
 import {
-  execWithoutMemory, fencedStartRefusal, gateNoMemory, launchNoMemory, memoryArgs, memoryEnv, memoryThreadConfig,
-  NO_MEMORY_UNKNOWN_TEXT, reviveEnv, triggerRunMemory, type NoMemoryServer,
+  execWithoutMemory, fencedStartRefusal, gateNoMemory, launchNoMemory, startSessionRow, memoryArgs, memoryEnv, memoryThreadConfig,
+  NO_MEMORY_UNKNOWN_RUN_TEXT, NO_MEMORY_UNKNOWN_TEXT, reviveEnv, triggerRunMemory, type NoMemoryServer,
 } from "./noMemoryLaunch.js";
 import { pointCodecastDir } from "./test-helpers/codecastDir.js";
 
@@ -87,6 +87,66 @@ describe("the flag at a launch", () => {
   });
 });
 
+describe("a row the server does not give", () => {
+  const saved = () => JSON.parse(fs.readFileSync(path.join(dir, "no-memory-seen.json"), "utf-8")) as Record<string, boolean>;
+
+  test("a null row (no access, a token that does not verify, an expired temporary session) uses the answer this machine saved", async () => {
+    const c = id();
+    await launchNoMemory(rows({}), c, { no_memory: true });
+    expect(await launchNoMemory(rows({ [c]: null }), c)).toBe(true);
+    expect(saved()[c]).toBe(true);
+  });
+
+  test("a null row with nothing saved means with memory, and saves nothing", async () => {
+    const c = id();
+    expect(await launchNoMemory(rows({ [c]: null }), c)).toBe(false);
+    expect(fs.existsSync(path.join(dir, "no-memory-seen.json")) && c in saved()).toBe(false);
+  });
+
+  test("a null row never turns a saved answer off, however often it comes", async () => {
+    const c = id();
+    await launchNoMemory(rows({}), c, { no_memory: true });
+    for (let i = 0; i < 3; i++) {
+      // The in-flight memo is per launch: ask as a later launch does.
+      expect(await readAgain(rows({ [c]: null }), c)).toBe(true);
+    }
+    expect(saved()[c]).toBe(true);
+  });
+
+  test("a row the server gives replaces what was saved", async () => {
+    const c = id();
+    await launchNoMemory(rows({}), c, { no_memory: false });
+    expect(await readAgain(rows({ [c]: { no_memory: true } }), c)).toBe(true);
+    expect(saved()[c]).toBe(true);
+  });
+
+  test("a server that cannot be asked follows the saved answer, and with none the launch cannot be told", async () => {
+    const c = id();
+    await launchNoMemory(rows({}), c, { no_memory: true });
+    expect(await readAgain(down, c)).toBe(true);
+    expect(await readAgain(down, id())).toBeNull();
+  });
+
+  test("a launch spec's flag answers when the server cannot be asked and nothing is saved, and never over a saved answer or the server", async () => {
+    expect(await launchNoMemory(down, id(), undefined, true)).toBe(true);
+    expect(await launchNoMemory(down, id(), undefined, false)).toBe(false);
+    const c = id();
+    await launchNoMemory(rows({}), c, { no_memory: false });
+    expect(await readAgain(down, c, true)).toBe(false);
+    const d = id();
+    expect(await launchNoMemory(rows({ [d]: { no_memory: true } }), d, undefined, false)).toBe(true);
+    const e = id();
+    expect(await launchNoMemory(rows({ [e]: { no_memory: false } }), e, undefined, true)).toBe(false);
+  });
+});
+
+/** A later launch of the same conversation: the 5 second memo of an earlier read is past. */
+async function readAgain(server: NoMemoryServer, c: string, fallback?: boolean): Promise<boolean | null> {
+  const realNow = Date.now;
+  Date.now = () => realNow() + 60_000;
+  try { return await launchNoMemory(server, c, undefined, fallback); } finally { Date.now = realNow; }
+}
+
 describe("what a launch is given", () => {
   test("a session with memory gets nothing added, for every agent", () => {
     for (const agent of ["claude", "codex", "grok", "gemini", "cursor", "opencode", "pi", "muse", "antigravity"] as const) {
@@ -136,8 +196,18 @@ describe("a revived SDK host", () => {
     const d = id();
     expect(await reviveEnv(rows({ [d]: { no_memory: true } }), d, "claude", { KEEP: "x" }, log)).toEqual({ KEEP: "x", [NO_MEMORY_ENV]: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
   });
-  test("is not revived when the row cannot be read and nothing earlier is kept", async () => {
-    await expect(reviveEnv(down, id(), "claude", {}, log)).rejects.toThrow(NO_MEMORY_UNKNOWN_TEXT);
+  test("during an outage a host from an old spec without the flag comes back with memory, and one from a spec with the flag comes back without", async () => {
+    const old = { KEEP: "x" };
+    expect(await reviveEnv(down, id(), "claude", old, log)).toEqual(old);
+    const quiet = { KEEP: "x", [NO_MEMORY_ENV]: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
+    expect(await reviveEnv(down, id(), "claude", quiet, log)).toEqual(quiet);
+  });
+  test("a saved answer wins over the spec, and the server over both", async () => {
+    const c = id();
+    await launchNoMemory(rows({}), c, { no_memory: false });
+    expect(await reviveEnv(down, c, "claude", { [NO_MEMORY_ENV]: "1" }, log)).toEqual({});
+    const d = id();
+    expect(await reviveEnv(rows({ [d]: { no_memory: true } }), d, "claude", { KEEP: "x" }, log)).toEqual({ KEEP: "x", [NO_MEMORY_ENV]: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" });
   });
 });
 
@@ -153,5 +223,34 @@ describe("the fenced runtime and trigger runs", () => {
     const run = await triggerRunMemory(rows({ [c]: { no_memory: true } }), c, "claude", log);
     expect(run.env[NO_MEMORY_ENV]).toBe("1");
     expect((await triggerRunMemory(down, undefined, "claude", log)).env).toEqual({});
+    const errors: string[] = [];
+    const refused = await triggerRunMemory({ ...down, setSessionError: async (_c, e) => { if (e) errors.push(e); } }, id(), "claude", log);
+    expect(refused.refused).toBe(NO_MEMORY_UNKNOWN_RUN_TEXT);
+    expect(errors).toEqual([]);
+  });
+});
+
+describe("a start_session", () => {
+  test("reads the row once for the fence check and the flag", async () => {
+    const c = id();
+    let reads = 0;
+    const server: NoMemoryServer = { getProjectInfo: async () => { reads++; return { no_memory: true, execution_protocol_state: null }; } };
+    const started = await startSessionRow(server, c, "claude", log);
+    expect(reads).toBe(1);
+    expect(started.protocolState).toBeFalsy();
+    expect(started.nm.noMemory).toBe(true);
+  });
+
+  test("asks the flag again only when the first read gave nothing", async () => {
+    const c = id();
+    let reads = 0;
+    const server: NoMemoryServer = { getProjectInfo: async () => { reads++; if (reads === 1) throw new Error("blip"); return { no_memory: true }; } };
+    expect((await startSessionRow(server, c, "claude", log)).nm.noMemory).toBe(true);
+    expect(reads).toBe(2);
+  });
+
+  test("a coordinator-owned start is reported and not gated", async () => {
+    const server: NoMemoryServer = { getProjectInfo: async () => ({ execution_protocol_state: "fenced" }) };
+    expect((await startSessionRow(server, id(), "claude", log)).protocolState).toBe("fenced");
   });
 });

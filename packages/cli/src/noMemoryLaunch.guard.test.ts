@@ -19,6 +19,7 @@ const PRIMITIVES: RegExp[] = [
   /\bclaudeSdkBackend\.start\(/,
   /\bspawnAgentTmux\(/,
   /\bspawn\(\s*"(?:claude|codex|opencode)"/,
+  /\bargvOnLaunchAccount\(/, // a Claude argv put on the launch account, then spawned by its variable (the workflow runner's inline node)
   /"new-session"[^\n]*\b(?:claude|codex)\b/,
 ];
 
@@ -70,6 +71,7 @@ const TOUCHES: Record<LaunchPath["decision"], RegExp | null> = {
 
 export function launchPathProblems(files: Map<string, string>, registry: readonly LaunchPath[]): string[] {
   const problems: string[] = [];
+  const found = new Map<string, number>();
   for (const [rel, text] of files) {
     const lines = text.split("\n");
     lines.forEach((line, i) => {
@@ -78,6 +80,8 @@ export function launchPathProblems(files: Map<string, string>, registry: readonl
       const fn = enclosing(lines, i);
       if (!fn || !registry.some((r) => r.file === rel && r.fn === fn)) {
         problems.push(`${rel}:${i + 1} launches an agent in ${fn ?? "(no function)"}, which LAUNCH_PATHS does not list. Say what it does with the flag.`);
+      } else {
+        found.set(`${rel} ${fn}`, (found.get(`${rel} ${fn}`) ?? 0) + 1);
       }
     });
   }
@@ -88,6 +92,9 @@ export function launchPathProblems(files: Map<string, string>, registry: readonl
     if (b === undefined) { problems.push(`LAUNCH_PATHS lists ${r.file} ${r.fn}, which is not there any more.`); continue; }
     const touch = TOUCHES[r.decision];
     if (touch && !touch.test(b)) problems.push(`${r.file} ${r.fn} is listed as ${r.decision} but never touches the flag.`);
+    // The one decision of a listed function covers the launches it held when it was written: a new one added later is not covered by it.
+    const now = found.get(`${r.file} ${r.fn}`) ?? 0;
+    if (now !== r.launches) problems.push(`${r.file} ${r.fn} holds ${now} launches of an agent and LAUNCH_PATHS says ${r.launches}. Check that each one gets what the entry says (${r.decision}), then set launches to ${now}.`);
   }
   return problems;
 }
@@ -104,12 +111,35 @@ describe("launch paths and the no-memory flag", () => {
 
   test("a path listed as applying that never reads the flag fails", () => {
     const files = new Map([["newHost.ts", "export async function startNewHost() {\n  await claudeSdkBackend.start(id, spec);\n}\n"]]);
-    const registry: LaunchPath[] = [{ file: "newHost.ts", fn: "startNewHost", decision: "applies", why: "x" }];
+    const registry: LaunchPath[] = [{ file: "newHost.ts", fn: "startNewHost", decision: "applies", launches: 1, why: "x" }];
     expect(launchPathProblems(files, registry)).toEqual(["newHost.ts startNewHost is listed as applies but never touches the flag."]);
   });
 
   test("an entry for a function that is gone fails", () => {
-    const registry: LaunchPath[] = [{ file: "gone.ts", fn: "startGone", decision: "exempt", why: "x" }];
+    const registry: LaunchPath[] = [{ file: "gone.ts", fn: "startGone", decision: "exempt", launches: 0, why: "x" }];
     expect(launchPathProblems(new Map(), registry)[0]).toContain("not there any more");
+  });
+
+  // The review's case: a second launch added to a listed function that reads the flag for the first one only.
+  test("a second launch in a listed function that ignores the flag fails", () => {
+    const src = [
+      "async function executeRemoteCommand() {",
+      "  const nm = await gate();",
+      "  await server.threadStart({ ...nm.config() });",
+      "  // a new case added later:",
+      "  await server.threadStart({ cwd });",
+      "}",
+    ].join("\n");
+    const registry: LaunchPath[] = [{ file: "daemon.ts", fn: "executeRemoteCommand", decision: "applies", launches: 1, why: "x" }];
+    const problems = launchPathProblems(new Map([["daemon.ts", src]]), registry);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("holds 2 launches");
+    expect(problems[0]).toContain("Check that each one gets");
+    expect(launchPathProblems(new Map([["daemon.ts", src]]), [{ ...registry[0], launches: 2 }])).toEqual([]);
+  });
+
+  test("an agent started by an argv variable is a launch too", () => {
+    const src = "async function executeInline() {\n  const argv = argvOnLaunchAccount(args);\n  const result = spawnSync(argv[0], argv.slice(1), { cwd });\n}\n";
+    expect(launchPathProblems(new Map([["workflow/inline.ts", src]]), [])[0]).toContain("workflow/inline.ts:2");
   });
 });
