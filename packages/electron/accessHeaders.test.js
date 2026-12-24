@@ -167,3 +167,23 @@ test("the sender counts: the pairs go on a navigation, on a request no page made
   assert.deepEqual(await ask({ frame: frame("https://evil.example.net/") }), {});
   assert.equal((await ask({ frame: frame(`${SERVER}/`) })).requestHeaders["CF-Access-Client-Secret"], SECRET);
 });
+
+test("in a browser pane only a page at one of the origins, or a navigation to one, carries the pairs", async () => {
+  const origins = new Map([[SERVER, PAIRS], [CONVEX, PAIRS]]);
+  const ses = fakeSession();
+  installInjection(ses, { origins }, { pagesOnly: true });
+  const { listener } = ses.installs[0];
+  const ask = async (details) => {
+    const { requestHeaders } = await new Promise((resolve) => listener({ url: `${CONVEX}/cli/a/report/chart.png`, requestHeaders: {}, resourceType: "image", webContents: {}, ...details }, resolve));
+    return requestHeaders?.["CF-Access-Client-Secret"] === SECRET;
+  };
+  // Opening a page of the server, and that page's own images and scripts.
+  assert.equal(await ask({ resourceType: "mainFrame", frame: { url: "" } }), true);
+  assert.equal(await ask({ frame: { url: `${CONVEX}/cli/a/report` } }), true);
+  // Any website can be open in a pane, and can have a service worker, whose requests have no page.
+  assert.equal(await ask({ frame: { url: "https://evil.example.net/" } }), false);
+  assert.equal(await ask({ frame: null, webContents: undefined }), false);
+  assert.equal(await ask({ frame: undefined, webContents: undefined, resourceType: "xhr" }), false);
+  // Another site opened in the pane gets nothing, whoever asks.
+  assert.equal(await ask({ url: "https://evil.example.net/x", resourceType: "mainFrame", frame: { url: "" } }), false);
+});

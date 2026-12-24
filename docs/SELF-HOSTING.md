@@ -579,7 +579,9 @@ Let these paths through without requiring the access proxy’s headers. The call
 
 Machines on your tailnet need no token if they skip the proxy. With split DNS, `convex.yourdomain.com` resolves to the server's tailnet address on the tailnet and to the proxy everywhere else. The CLI, the daemon and the desktop app then use the same hostname in both places, so the certificate for that hostname must also be valid on the tailnet path.
 
-One limit on the desktop app. Apps you install in Codecast and browser panes run in their own storage, apart from the app's windows, and send no headers, so a request they make to your server meets the proxy without a token. Let the paths they call through the proxy, as in the table above.
+A browser pane sends the headers too, when it opens a page on one of those two addresses and for what that page loads from them. No other site open in a pane gets them, and neither does a background worker, since any site can have one there.
+
+One limit on the desktop app. Apps you install in Codecast run in their own storage, apart from the app's windows, and send no headers, so a request they make to your server meets the proxy without a token. Let the paths they call through the proxy, as in the table above.
 
 Two limits on the phone. A published page opened in the app sends the headers on its first load only, so the page's own scripts and images need the proxy to let them through (a session cookie set by the proxy also works). The notification extension's push prefetch does not send the headers yet, so a conversation loads its new rows when the app opens instead of before.
 

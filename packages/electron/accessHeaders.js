@@ -19,7 +19,10 @@
 // redirect to another origin carries none. They are added only to a request a
 // page at one of those origins sent (or a window navigating, or no page at all:
 // the main process, a service worker), so a window or an iframe showing
-// another origin cannot make the server see them. The main process makes no request
+// another origin cannot make the server see them. Browser panes (browserPanes.js)
+// have a session of their own that any website can be open in, so there a request
+// no page made gets none either: it could be that site's service worker.
+// The main process makes no request
 // to the server outside the session (the updater reads dl.codecast.sh).
 // The values live only in this process's memory, never in a log line, an error
 // or an IPC message: the window gets names, never values.
@@ -101,12 +104,14 @@ function pairsFor(url, origins) {
  * made. So the pairs go on a navigation of a window, on a request no page made
  * (the main process, a service worker), and on a request whose frame is itself
  * at one of the origins (for an iframe's own load, the page embedding it). A request from a page whose frame is already gone
- * counts as a stranger's.
+ * counts as a stranger's. `pagesOnly` is for a session any website runs in (a
+ * browser pane's): a request no page made may come from a stranger's service
+ * worker, so it carries nothing.
  */
-function senderMayCarry(details, origins) {
+function senderMayCarry(details, origins, { pagesOnly = false } = {}) {
   // On purpose, whoever sent it: sign-in needs the pairs on a navigation, and the navigating page cannot read the response.
   if (details.resourceType === "mainFrame") return true;
-  if (!details.frame) return !details.webContents;
+  if (!details.frame) return !pagesOnly && !details.webContents;
   // A frame loading its own document has no url yet: its parent is the sender.
   let url = null;
   try {
@@ -188,12 +193,12 @@ function urlPatterns(origins) {
 /**
  * Adds the pairs to every request in `ses` that goes to one of the origins.
  * With none, installs nothing, so a setup without headers is untouched.
- * Returns whether it installed.
+ * `rule` goes to senderMayCarry. Returns whether it installed.
  */
-function installInjection(ses, access) {
+function installInjection(ses, access, rule) {
   if (!access || access.origins.size === 0) return false;
   ses.webRequest.onBeforeSendHeaders({ urls: urlPatterns(access.origins) }, (details, callback) => {
-    const pairs = senderMayCarry(details, access.origins) ? pairsFor(details.url, access.origins) : null;
+    const pairs = senderMayCarry(details, access.origins, rule) ? pairsFor(details.url, access.origins) : null;
     if (!pairs) return callback({});
     const requestHeaders = { ...details.requestHeaders };
     const present = new Set(Object.keys(requestHeaders).map((k) => k.toLowerCase()));
