@@ -45,6 +45,7 @@ import { AssigneeFace } from "../../../components/identity/AssigneeFace";
 import { useOrgRoles } from "../../../hooks/useOrgRoles";
 import { useSyncOrgTreeFeeder } from "../../../hooks/useSyncOrgTree";
 import { TaskSessionList } from "../../../components/tasks/TaskSessionList";
+import { TaskShepherdLine } from "../../../components/tasks/TaskShepherdLine";
 import { PropertyDropdown, TaskStatusPicker } from "../../../components/tasks/TaskStatusPicker";
 import { SubtasksSection } from "../../../components/tasks/SubtasksSection";
 import { TaskSessionSection } from "../../../components/work/TaskSessionSection";
@@ -588,6 +589,8 @@ export function TaskDetailContent({ taskId, variant = "page", onClose, onOpen, c
               )}
             </button>
           </div>
+
+          <TaskShepherdLine task={data as any} />
 
           {/* The line (the-line.md L3, LM7, LE16): the station strip, and for a
               cause the story under it: where it is, its goal, signals, card answer and runs */}

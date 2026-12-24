@@ -171,6 +171,7 @@ export const NEVER_UNDO_POLICY: UndoPolicy = {
   dispatchCreateTeam: CREATE,
   assignTaskToAgent: MACHINE,
   setPrShepherd: MACHINE,
+  setTaskShepherd: MACHINE,
   dispatchOpenDm: CREATE,
   ensurePlanDoc: CREATE,
   promoteDocToPlan: CREATE,
