@@ -85,20 +85,22 @@ describe("the line, with stable mode off (no hook prints it)", () => {
 describe("a workflow runner started from a session without memory", () => {
   test("gets every agent's switches and the flag; a run with memory gets none", async () => {
     const c = id();
-    const { env, refused } = await runnerMemoryEnv(row(true), c, log);
+    const { env, refused } = await runnerMemoryEnv(row(true), { primary_conversation_id: c }, log);
     expect(refused).toBeUndefined();
     expect(env).toMatchObject({ [NO_MEMORY_ENV]: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", GROK_MEMORY: "0" });
-    expect(await runnerMemoryEnv(row(false), id(), log)).toEqual({ env: {} });
-    expect(await runnerMemoryEnv(down, undefined, log)).toEqual({ env: {} });
+    expect(await runnerMemoryEnv(row(false), { primary_conversation_id: id() }, log)).toEqual({ env: {} });
+    expect(await runnerMemoryEnv(down, {}, log)).toEqual({ env: {} });
   });
 
   test("does not start when the flag cannot be told, and starts again from the saved answer", async () => {
     const c = id();
-    const refused = await runnerMemoryEnv(down, c, log);
+    const refused = await runnerMemoryEnv(down, { primary_conversation_id: c }, log);
     expect(refused).toEqual({ env: {}, refused: NO_MEMORY_UNKNOWN_WORKFLOW_TEXT });
+    // The run itself could not be read: nothing says which session to ask about.
+    expect((await runnerMemoryEnv(row(false), null, log)).refused).toBe(NO_MEMORY_UNKNOWN_WORKFLOW_TEXT);
     const d = id();
-    await runnerMemoryEnv(row(true), d, log);
-    expect((await runnerMemoryEnv(down, d, log)).env[NO_MEMORY_ENV]).toBe("1");
+    await runnerMemoryEnv(row(true), { primary_conversation_id: d }, log);
+    expect((await runnerMemoryEnv(down, { primary_conversation_id: d }, log)).env[NO_MEMORY_ENV]).toBe("1");
   });
 
   test("its inline Claude child gets the line only when no hook prints it", () => {

@@ -267,7 +267,7 @@ export function triggerRunMemory(
 
 /** What a workflow run says when the flag of its own session cannot be told. */
 export const NO_MEMORY_UNKNOWN_WORKFLOW_TEXT =
-  "Not started: the server did not say whether this run's session runs without memory, and no earlier answer is kept on this machine. The run starts again by itself.";
+  "Not started: the server did not say whether this run's session runs without memory, and no earlier answer is kept on this machine. Start the run again if it does not start by itself.";
 
 /**
  * The environment of a workflow runner's pane. The runner starts agents inline (a
@@ -275,16 +275,16 @@ export const NO_MEMORY_UNKNOWN_WORKFLOW_TEXT =
  * daemon gates by the station's own row. The inline ones read no row, so the runner itself
  * runs on the flag of the run's own session (the primary one, a child of whoever started
  * the run): every agent's switches, and the flag that the start block and `cast exec` read.
- * `refused` when the flag cannot be told, and the runner must not start.
+ * `refused` when the flag cannot be told, which a run that could not be read (null) is too, and the runner must not start.
  */
 export async function runnerMemoryEnv(
   server: NoMemoryServer,
-  primaryConversationId: string | undefined | null,
+  run: { primary_conversation_id?: string | null } | null,
   log: (line: string) => void,
 ): Promise<{ env: Record<string, string>; refused?: string }> {
-  const noMemory = await launchNoMemory(server, primaryConversationId);
+  const noMemory = run ? await launchNoMemory(server, run.primary_conversation_id) : null;
   if (noMemory === null) {
-    log(`[no-memory] run ${String(primaryConversationId).slice(0, 12)}: ${NO_MEMORY_UNKNOWN_WORKFLOW_TEXT}`);
+    log(`[no-memory] session ${String(run?.primary_conversation_id ?? "unread").slice(0, 12)}: ${NO_MEMORY_UNKNOWN_WORKFLOW_TEXT}`);
     return { env: {}, refused: NO_MEMORY_UNKNOWN_WORKFLOW_TEXT };
   }
   if (!noMemory) return { env: {} };

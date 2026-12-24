@@ -309,7 +309,7 @@ import { TokenDecryptError } from "./tokenEncryption.js";
 import { bearerFromStored, secretFromStored } from "./bearerToken.js";
 import { knownValueNames, refreshKnownVault, startKnownValueRedaction, trackKnownValueCwd } from "./knownValueRedaction.js";
 import { VAULT_REFRESH_PATH, vaultRedactionSource } from "./secrets/redactionSource.js";
-import { AGENT_ENV_SCRUB, CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, noMemoryEnvPrefix, scrubAgentEnv, dropSessionNames, nameUser, cleanTmuxGlobalEnv } from "./agentEnv.js";
+import { AGENT_ENV_SCRUB, CLOUD_ENV_VAR, agentEnvScrub, LAUNCH_TOKEN_VAR, ensureClaudeSettingsPersistence, launchTokenEnv, noMemoryEnvPrefix, withLineWords, scrubAgentEnv, dropSessionNames, nameUser, cleanTmuxGlobalEnv } from "./agentEnv.js";
 import { handStartedAt, launchTokenLedger } from "./launchToken.js";
 import { waitForHandHost } from "./handHostGrace.js";
 export { AGENT_ENV_SCRUB, AGENT_SCRUBBED_ENV_VARS } from "./agentEnv.js";
@@ -1775,8 +1775,9 @@ function persistLogQueue(): void {
 // still starting its runner (paneReplaceable); a pane a dead runner left is
 // replaced, and so is a runner left over from an attempt that ended (leftoverClaim).
 async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: string, opts: { automatic?: boolean } = {}): Promise<{ tmux_session: string } | { error: string }> {
-  const run: any = await fetch(`${siteUrl}/cli/workflow-runs/get`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: apiToken, run_id: runId }) })
+  const readRun = (): Promise<any> => fetch(`${siteUrl}/cli/workflow-runs/get`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ api_token: apiToken, run_id: runId }) })
     .then((resp) => resp.json() as any).then((data) => data?.run ?? null).catch(() => null);
+  const run = (await readRun()) ?? (await readRun()); // one more try: a run that could not be read is not started (runnerMemoryEnv)
   const way = await clearWayForAttempt(runId, runAttempt(run));
   if (way.heldBy || !(await import("./servers/boot.js")).defaultOwnsRun(run?.session_id, run?.project_path)) return { error: way.heldBy ? `run ${runId} is already driven by pid ${way.heldBy}` : `run ${runId} belongs to another server's folder or session, so this machine does not run it for the default server` };
   if (way.stopped) log(`[WORKFLOW] ${runId}: stopped pid ${way.stopped}, its runner from an attempt that ended, to start the attempt it is on now`);
@@ -1795,7 +1796,7 @@ async function launchWorkflowRun(siteUrl: string, apiToken: string, runId: strin
     return { tmux_session: tmuxSession };
   }
   // A run started from a session without memory runs its runner on the run's own flag (the runner's inline agents read no row).
-  const runnerMemory = await (await import("./noMemoryLaunch.js")).runnerMemoryEnv(syncServiceRef, run?.primary_conversation_id, log);
+  const runnerMemory = await (await import("./noMemoryLaunch.js")).runnerMemoryEnv(syncServiceRef, run, log);
   if (runnerMemory.refused) return { error: runnerMemory.refused };
   const projectPath = (run?.project_path ? validatePath(run.project_path) : null) || process.env.HOME || "/tmp";
   if (pane) try { tmuxExecSync(["kill-session", "-t", `=${tmuxSession}`], { timeout: 5000 }); } catch { /* none left */ }
@@ -7881,13 +7882,13 @@ async function executeRemoteCommand(
             dir: path.join(CONFIG_DIR, "agent-prompts"),
             key: conversationId || `launch-${Date.now()}`,
             escape: shellEscapeForSh,
-            extraPrompt: nm.line,
+            extraPrompt: withLineWords(cmdText, nm.lineWords) === cmdText ? undefined : nm.line,
           });
           cmdText += frag.fragment;
           if (frag.warning) log(`[definition ${requestedDefinition.name}] ${frag.warning}`, "warn");
         }
 
-        if (!requestedDefinition) cmdText += nm.lineWords; // stable mode off: the one line, as the appended system prompt
+        if (!requestedDefinition) cmdText = withLineWords(cmdText, nm.lineWords); // stable mode off: the one line, as the appended system prompt
         let codexThreadId: string | null = null;
         const codexPermissions = codexPermissionsFromArgs(binaryArgs);
         const codexApprovalPolicy = codexPermissions.approvalPolicy;
@@ -26324,7 +26325,7 @@ export function resumeLaunchLine(a: {
   agentType: AgentClientId; cwd: string; pane: string; sessionId: string; resumeAccountPrefix: string; resumeCmd: string; profiled?: boolean; noMemory?: boolean; lineWords?: string;
 }): string {
   const env = buildResumeEnvPrefix(a.agentType, a.cwd, launchTokenLedger().issue(a.pane, a.sessionId), { effortSet: /(^|\s)--effort\s/.test(a.resumeCmd), noMemory: a.noMemory });
-  return `${a.resumeAccountPrefix}${a.profiled ? "" : providerKeySourcePrefix(a.agentType, CONFIG_DIR)}${disclaimPrefix()}${env} ${a.resumeCmd}${a.lineWords ?? ""}`;
+  return `${a.resumeAccountPrefix}${a.profiled ? "" : providerKeySourcePrefix(a.agentType, CONFIG_DIR)}${disclaimPrefix()}${env} ${withLineWords(a.resumeCmd, a.lineWords)}`;
 }
 
 /** The id a finished resume runs under: a forked session's runs a UUID copy of its transcript. */
@@ -27464,7 +27465,7 @@ async function launchBlankAgentPane(opts: {
     ? await blankLaunchAccount(conversationId)
     : agentType === "opencode" ? await (await import("./opencodeProfileLaunch.js")).opencodeBlankLaunch(syncServiceRef, conversationId) // a profile's conversation starts blank under its profile
     : { prefix: "" };
-  const cmdText = `${account.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, sessionId))}${noMemoryEnvPrefix(agentType, memory.noMemory)} ${[binary, ...(account.launchArgs?.(args) ?? args), ...claudeProfileModelArgs(undefined, account.model)].join(" ")}${memory.lineWords}${await replyStreamFragment(agentType, getAgentArgs(config, "claude") ?? "")}`;
+  const cmdText = `${account.prefix}${AGENT_ENV_SCRUB}${launchTokenEnv(launchTokenLedger().issue(tmuxSession, sessionId))}${noMemoryEnvPrefix(agentType, memory.noMemory)} ${withLineWords([binary, ...(account.launchArgs?.(args) ?? args), ...claudeProfileModelArgs(undefined, account.model)].join(" "), memory.lineWords)}${await replyStreamFragment(agentType, getAgentArgs(config, "claude") ?? "")}`;
   const raced = opts.beforeSpawn?.();
   if (raced) return { entry: raced, started: false };
 

@@ -138,6 +138,15 @@ export function noMemoryEnvPrefix(agent: AgentClientId, noMemory: boolean): stri
   return noMemory ? Object.entries(noMemorySwitches(agent).env).map(([k, v]) => ` ${k}=${v}`).join("") : "";
 }
 
+/**
+ * `cmd` with the words that append the no-memory line to Claude's system prompt. Claude keeps only the last
+ * `--append-system-prompt`, so a command that already carries one (the person's own arguments) stays as it is:
+ * their prompt matters more than the line, and the switches and the server's refusals do not depend on it.
+ */
+export function withLineWords(cmd: string, words: string | undefined): string {
+  return words && !/(^|\s)--append-system-prompt(?=[\s=]|-file)/.test(cmd) ? `${cmd}${words}` : cmd;
+}
+
 // Markers currently persisted in the tmux server's global environment.
 export function leakedTmuxGlobalMarkers(showEnvironmentOutput: string): string[] {
   const set = new Set<string>(showEnvironmentOutput.split("\n").map((l) => l.split("=")[0]));

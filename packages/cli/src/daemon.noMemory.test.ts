@@ -80,4 +80,12 @@ describe("the resume line", () => {
     expect(quiet.endsWith('claude --resume s1 --append-system-prompt "$(cat /f)"')).toBe(true);
     expect(quiet.split("--append-system-prompt")).toHaveLength(2);
   });
+
+  test("leaves a person's own appended prompt in charge: Claude keeps only the last one", () => {
+    for (const own of ['--append-system-prompt "be brief"', "--append-system-prompt=brief", "--append-system-prompt-file /p.md"]) {
+      const line = resumeLaunchLine({ ...base, resumeCmd: `claude --resume s1 ${own}`, noMemory: true, lineWords: ' --append-system-prompt "$(cat /f)"' });
+      expect(line.endsWith(own)).toBe(true);
+      expect(line).toContain("CODECAST_NO_MEMORY=1");
+    }
+  });
 });
