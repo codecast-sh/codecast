@@ -3,7 +3,7 @@
 // devices, and goes with the press (lib/planReviewNotes). The text is held here while it is typed and written to the
 // batch after a pause, on leaving the field and when a press asks (`flush`).
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useInboxStore } from "../store/inboxStore";
 import { useT } from "../hooks/useI18n";
 import { useMountEffect } from "../hooks/useMountEffect";
@@ -15,7 +15,13 @@ const PAUSE_MS = 600;
 export function PlanOverviewField({ planId, round, reviewKey, flush }: { planId: string; round: number; reviewKey: string; flush: { current: (() => void) | null } }) {
   const t = useT();
   const id = overviewNoteId(planId, round);
-  const stored = useInboxStore((s) => (s.reviewComments[reviewKey] ?? []).find((c) => c.id === id)?.body ?? "");
+  // The store is watched through a short mark of the note (when it was written, which revision, how long), never its text:
+  // a subscription that compares a body runs that comparison on every store write (store/__tests__/storeWriteBudget).
+  const mark = useInboxStore((s) => {
+    const c = (s.reviewComments[reviewKey] ?? []).find((n) => n.id === id);
+    return c ? `${c.updatedAt ?? 0}:${c.rev ?? 0}:${c.body.length}` : "";
+  });
+  const stored = useMemo(() => (useInboxStore.getState().reviewComments[reviewKey] ?? []).find((c) => c.id === id)?.body ?? "", [mark, reviewKey, id]);
   const [text, setText] = useState(stored);
   const typing = useRef(false);
   const latest = useRef(text);
