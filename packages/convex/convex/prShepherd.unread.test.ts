@@ -15,7 +15,8 @@ afterEach(() => setSystemTime());
 
 const task = (n: number, over: Record<string, any> = {}) => ({
   _id: `task_${n}`, user_id: "user_1", title: `Shepherd PR #${n}`, prompt: `old ${n}`, status: "scheduled", schedule_type: "event",
-  originating_conversation_id: CONV, retry_count: 0, run_count: 0, created_at: 0, mode: "apply", ...over,
+  originating_conversation_id: CONV, retry_count: 0, run_count: 0, created_at: 0, mode: "apply",
+  event_filter: { event_type: "pr_shepherd", repository: "codecast-sh/codecast", pr_number: n }, ...over,
 });
 const pull = (n: number, over: Record<string, any> = {}) => ({
   _id: `pr_${n}`, team_id: "team_1", repository: "codecast-sh/codecast", number: n, title: `Change ${n}`, state: "open", head_ref: `b${n}`, base_ref: "main",

@@ -4,12 +4,12 @@
 // run hours later. Until then the message is unread, and it is the only one a
 // session may have: it is rebuilt whole, never overwritten by a message about
 // one pull request, and never joined by a second trigger's message. This file
-// says what unread means and gives the reasons back when the trigger carrying
-// the message is stood down or moved before anyone read it.
+// says what unread means, and gives the reasons back (giveBackWakes) when the
+// trigger carrying the message stops being able to deliver it as it stands.
 
 import { internal } from "../_generated/api";
-import type { Doc } from "../_generated/dataModel";
-import { isCurrentWakeReason } from "./prWakePrompt";
+import type { Doc, Id } from "../_generated/dataModel";
+import { isCurrentWakeReason } from "./prWakeReasons";
 import { BATCH_FIRST_WAIT_MS, PICKUP_GRACE_MS, chainLive, newChainMark } from "./prWakeRetry";
 
 type PR = Doc<"pull_requests">;
@@ -24,22 +24,27 @@ export const triggerBusy = (task: { status: string; run_at?: number } | null | u
   !!task && (task.status === "running" || (task.status === "scheduled" && task.run_at != null && now - task.run_at < PICKUP_GRACE_MS));
 
 /**
- * Has the message this pull request's last wake put on `task` not been read?
+ * Does `task` still hold the message this pull request's last wake put on it, with no run having read it?
  *
- * The trigger is armed (scheduled, with a run_at) and no run has claimed it since the wake. A claim stamps
- * firing_claimed_at, and a finished run stamps last_run_at; a failed run's retry and a run parked at a usage limit
- * are scheduled with a run_at again but keep the claim's stamp, so they read as picked up: the run began, and its
- * session holds the message. An event trigger a run has finished has no run_at.
+ * It has a run_at, and neither the claim (firing_claimed_at) nor a finished run (last_run_at) is as late as
+ * `p.shepherd_last_wake_at`. A claim stamps firing_claimed_at; a failed run's retry and a run parked at a usage limit
+ * are scheduled again with a run_at but keep that stamp, so they read as picked up: the run began, and its session
+ * holds the message. An event trigger a run has finished has no run_at. The status is not asked here: a paused
+ * trigger holds its message for a person, and a killed or cancelled one keeps the run_at it had.
  */
-export function unreadWake(pr: Pick<PR, "shepherd_last_wake_at">, task: Task | null | undefined): boolean {
-  if (!task || task.status !== "scheduled" || task.run_at == null || pr.shepherd_last_wake_at == null) return false;
+export function holdsUnread(pr: Pick<PR, "shepherd_last_wake_at">, task: (Task & { status: string }) | null | undefined): boolean {
+  if (!task || task.status === "running" || task.run_at == null || pr.shepherd_last_wake_at == null) return false;
   return Math.max(task.last_run_at ?? 0, task.firing_claimed_at ?? 0) < pr.shepherd_last_wake_at;
 }
+
+/** The same, for a chain deciding whether to take the message back: only an armed trigger is taken from. A paused one is a person's choice. */
+export const unreadWake = (pr: Pick<PR, "shepherd_last_wake_at">, task: Task | null | undefined): boolean =>
+  !!task && task.status === "scheduled" && holdsUnread(pr, task);
 
 /** Past its grace, an unread message is not a run to wait for any more: the next message takes it back. */
 export const takeBackDue = (task: Task, now: number): boolean => now - task.run_at! >= PICKUP_GRACE_MS;
 
-/** The reasons a pull request has again once its unread message is taken back: what it was woken for, if still true, then what waits. */
+/** The reasons a pull request has again once its unread message is taken back: what it was woken for, if still true, then what waits now. */
 export function reasonsAfterTakeBack(pr: PR): string[] {
   const out: string[] = [];
   const last = pr.shepherd_last_wake_reason;
@@ -48,14 +53,25 @@ export function reasonsAfterTakeBack(pr: PR): string[] {
   return out;
 }
 
+/** Start a chain for `p` unless one is live: its message is built within the first wait. */
+async function startChain(ctx: Ctx, p: Pick<PR, "_id" | "shepherd_wake_chain_until">, reason: string, now: number): Promise<number | undefined> {
+  if (chainLive(p.shepherd_wake_chain_until, now)) return undefined;
+  const mark = newChainMark(now);
+  await ctx.scheduler?.runAfter(BATCH_FIRST_WAIT_MS, internal.prShepherd.wake, { pr_id: p._id, reason, attempt: 1, chain: mark });
+  return mark;
+}
+
 /**
- * `task` is about to be stood down or moved to another session. Every pull request of the session it serves, other
- * than `leaving`, whose wake sits unread on it gets its reason back and a chain in its own session, so its message is
- * built again and goes out on its own trigger. A run already going has read what it carries: nothing is returned.
+ * `task` can no longer deliver the message it holds: it is stood down or moved, paused by a person, or was killed and
+ * brought back. Every pull request of the session whose wake sits unread on it, except `except`, gets its reason back
+ * and a chain, to ride on its own trigger, and its stamps of that wake are cleared: the wake reached nobody, so
+ * nothing may read it as a wake that did (the next try judges its reviews against every review, so one the session
+ * never heard is not dropped; a review it did read may be named a second time, which is the cheaper mistake).
+ * `asleep` lets a pull request that is turned off for now (its session was killed) take its reasons too. Returns how many.
  */
-export async function returnUnreadWakes(ctx: Ctx, task: Doc<"agent_tasks">, leaving: Pick<PR, "_id">): Promise<number> {
+export async function giveBackWakes(ctx: Ctx, task: Doc<"agent_tasks">, opts: { except?: Id<"pull_requests">; asleep?: boolean } = {}): Promise<number> {
   const home = task.originating_conversation_id;
-  if (!home || task.status !== "scheduled" || task.run_at == null) return 0;
+  if (!home) return 0;
   const prs: PR[] = await ctx.db
     .query("pull_requests")
     .withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home))
@@ -63,24 +79,40 @@ export async function returnUnreadWakes(ctx: Ctx, task: Doc<"agent_tasks">, leav
   const now = Date.now();
   let given = 0;
   for (const p of prs) {
-    if (p._id === leaving._id || wakeTaskId(p) !== task._id || !unreadWake(p, task)) continue;
-    // The message that carried it is going away: the pull request no longer rides on this trigger.
-    const reasons = p.shepherd_enabled && p.state === "open" ? reasonsAfterTakeBack(p) : [];
-    const patch: Record<string, any> = { shepherd_wake_task_id: undefined };
-    if (reasons.length === 0) {
-      await ctx.db.patch(p._id, patch);
-      continue;
-    }
-    patch.shepherd_pending_reasons = reasons;
-    // A chain already live carries them; otherwise a new one starts, so the message is built again within the first wait.
-    if (!chainLive(p.shepherd_wake_chain_until, now)) {
-      const mark = newChainMark(now);
-      patch.shepherd_wake_chain_until = mark;
-      await ctx.scheduler?.runAfter(BATCH_FIRST_WAIT_MS, internal.prShepherd.wake, { pr_id: p._id, reason: reasons[0], attempt: 1, chain: mark });
+    if (p._id === opts.except || wakeTaskId(p) !== task._id || !holdsUnread(p, task)) continue;
+    const reasons = p.state === "open" && (p.shepherd_enabled || opts.asleep) ? reasonsAfterTakeBack(p) : [];
+    const patch: Record<string, any> = { shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined };
+    if (reasons.length > 0) {
+      patch.shepherd_pending_reasons = reasons;
+      const mark = await startChain(ctx, p, reasons[0], now);
+      if (mark !== undefined) patch.shepherd_wake_chain_until = mark;
+      given++;
     }
     await ctx.db.patch(p._id, patch);
-    given++;
   }
   return given;
 }
 
+/** A leaving follower, or one that ended: the message it rode on is built again without it. The trigger may be the lead's or any other. */
+export async function releaseFollower(ctx: Ctx, pr: PR): Promise<void> {
+  const id = pr.shepherd_wake_task_id;
+  if (!id || id === pr.shepherd_task_id) return;
+  const carrier = await ctx.db.get(id);
+  if (!carrier || !holdsUnread(pr, carrier)) return;
+  await giveBackWakes(ctx, carrier, { except: pr._id });
+  // Nothing of the old message goes out: the ones it covered ride on their own message now.
+  await ctx.db.patch(carrier._id, { run_at: undefined });
+}
+
+/** Resumed after a pause: the owner's reasons, given back at the pause, start their chain again. */
+export async function wakeOwnerAgain(ctx: Ctx, task: Doc<"agent_tasks">): Promise<void> {
+  const home = task.originating_conversation_id;
+  if (!home) return;
+  const prs: PR[] = await ctx.db.query("pull_requests").withIndex("by_shepherd_conversation", (q: any) => q.eq("shepherd_conversation_id", home)).collect();
+  const owner = prs.find((p) => p.shepherd_task_id === task._id);
+  if (!owner?.shepherd_enabled || owner.state !== "open") return;
+  const reasons = (owner.shepherd_pending_reasons ?? []).filter((r) => isCurrentWakeReason(owner, r));
+  if (reasons.length === 0) return;
+  const mark = await startChain(ctx, owner, reasons[0], Date.now());
+  if (mark !== undefined) await ctx.db.patch(owner._id, { shepherd_wake_chain_until: mark });
+}

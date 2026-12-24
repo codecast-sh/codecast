@@ -13,7 +13,8 @@ import { foldChecksState, foldShepherdState, prUrl } from "./lib/gitRefs";
 import { buildWakePrompt } from "./lib/prWakePrompt";
 import { SHEPHERD_MAX_RUNTIME_MS } from "./lib/prWakeRetry";
 import { wakeSession } from "./lib/prWakeBatch";
-import { returnUnreadWakes, wakeTaskId } from "./lib/prWakeUnread";
+import { giveBackWakes, releaseFollower, wakeTaskId } from "./lib/prWakeUnread";
+import { isCurrentWakeReason } from "./lib/prWakeReasons";
 import { cardStatus, sameCardStatus } from "./lib/prCardStatus";
 import { syncPullRequestSessions } from "./lib/prSessions";
 import { GITHUB_API_BASE, fetchMergeState, type MergeStateResult } from "./prMergeState";
@@ -218,8 +219,8 @@ export async function ensureShepherdTask(ctx: Ctx, pr: PR): Promise<Id<"agent_ta
  */
 async function moveTrigger(ctx: Ctx, task: Doc<"agent_tasks">, pr: PR, conversationId: Id<"conversations">): Promise<void> {
   if (String(task.originating_conversation_id) === String(conversationId)) return;
-  const waiting = task.status === "scheduled" && task.run_at != null;
-  if (waiting) await returnUnreadWakes(ctx, task, pr);
+  const waiting = task.status !== "running" && task.run_at != null;
+  if (waiting) await giveBackWakes(ctx, task, { except: pr._id });
   await moveShepherdTask(ctx, task, conversationId);
   if (waiting) {
     const moved = (await ctx.db.get(task._id)) as Doc<"agent_tasks">;
@@ -234,8 +235,8 @@ export async function retireShepherdTask(ctx: Ctx, pr: PR, summary?: string): Pr
   // Standing down a trigger a kill had cancelled: restoring that session must not re-arm it.
   if (task?.canceled_on_kill_at) await patchTask(ctx, task, { canceled_on_kill_at: undefined });
   if (!task || task.status === "completed" || task.status === "cancelled") return;
-  // The followers' briefing sits on the lead's trigger: whoever else it was for hears again on its own.
-  await returnUnreadWakes(ctx, task, pr);
+  // The followers' briefing sits on the lead's trigger: whoever else it was for hears again on its own, which
+  // patchTask sees to for every way a trigger ends (lib/agentTaskRows followShepherdTrigger).
   await patchTask(ctx, task, {
     status: "completed", run_at: undefined, lease_holder: undefined, lease_expires_at: undefined,
     ...(summary ? { last_run_summary: summary } : {}),
@@ -332,8 +333,20 @@ export async function bindShepherd(
   // Turning on what is already on, for the session it already has, keeps what waits: the reasons, the chain and the
   // trigger that carries the last message. A skill runs this again and again, with the same choice or another.
   const again = !!pr.shepherd_enabled && enabled && (!conversationId || String(conversationId) === String(pr.shepherd_conversation_id));
+  // Leaving the session or turned off: the message it rides on is built again without it.
+  if (!again) await releaseFollower(ctx, pr);
   const patch: Record<string, any> = { shepherd_enabled: enabled && pr.state === "open", ...(again ? {} : { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined, shepherd_wake_task_id: undefined }) };
-  if (wakes) patch.shepherd_wakes = wakes;
+  if (wakes) {
+    patch.shepherd_wakes = wakes;
+    // What waits is judged by the new choice: going from everything to what needs work drops the news, and with nothing left the chain's mark goes too.
+    if (again && pr.shepherd_pending_reasons?.length) {
+      const kept = pr.shepherd_pending_reasons.filter((r) => isCurrentWakeReason({ ...pr, shepherd_wakes: wakes }, r));
+      if (kept.length !== pr.shepherd_pending_reasons.length) {
+        patch.shepherd_pending_reasons = kept;
+        if (kept.length === 0) patch.shepherd_wake_chain_until = undefined;
+      }
+    }
+  }
   if (enabled && pr.shepherd_task_id) {
     const task = await ctx.db.get(pr.shepherd_task_id);
     if (task && task.status !== "scheduled" && task.status !== "running") {
@@ -632,6 +645,8 @@ export const tokenForPR = internalAction({
 });
 
 export async function closeOutShepherd(ctx: Ctx, pr: PR, reason: "merged" | "closed"): Promise<void> {
+  // A follower that ends takes its part out of the lead's message, which would send the agent to work on it.
+  await releaseFollower(ctx, pr);
   await ctx.db.patch(pr._id, { shepherd_enabled: false, shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined });
   await retireShepherdTask(ctx, pr,
     `Verified ${prUrl(pr.repository, pr.number)} ${reason}; retired PR shepherding. This does not verify completion of an in-flight run or linked tasks.`);

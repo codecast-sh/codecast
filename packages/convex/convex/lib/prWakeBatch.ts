@@ -13,7 +13,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { MAX_COMMENTS, QUIET_REASONS, TERMINAL_REASONS, buildBatchPrompt, buildWakePrompt, isCurrentWakeReason, isNoiseReason, pickWakeReason } from "./prWakePrompt";
 import { gatherWakeContext } from "./prWakeContext";
 import { liveNoiseStamps, needsWork, planWake, NOISE_PER_HOUR } from "./prWakePlan";
-import { BATCH_FIRST_WAIT_MS, MAX_WAKE_RETRIES, chainLive, newChainMark, wakeRetryDelay } from "./prWakeRetry";
+import { BATCH_FIRST_WAIT_MS, MAX_WAKE_RETRIES, chainLive, newChainMark, pickupWait, wakeRetryDelay } from "./prWakeRetry";
 import { reasonsAfterTakeBack, takeBackDue, triggerBusy, unreadWake, wakeTaskId } from "./prWakeUnread";
 import { getPullRequest } from "./prParts";
 
@@ -101,10 +101,15 @@ export async function wakeSession(
 // Reviews a reason can stand for: the ones that came after the pull request's last wake.
 const REVIEW_REASONS = new Set(["review_submitted", "changes_requested", "approved"]);
 
-/** The session already heard every review this reason can stand for (codecast handed each to it directly): nothing is left to say. */
-const heardDirectly = (reason: string, pr: PR, stamps: Array<{ submitted_at: number; delivered: boolean }>): boolean => {
+/**
+ * The session already heard every review this reason can stand for (codecast handed each to it directly): nothing is
+ * left to say. A pull request whose wake was taken back is judged against every review, because what that wake said
+ * never reached anybody: R1 in the message nobody read, R2 handed over directly, must not leave R1 untold. The price is
+ * a review the session did read being named a second time, which is cheaper than losing one.
+ */
+const heardDirectly = (reason: string, pr: PR, stamps: Array<{ submitted_at: number; delivered: boolean }>, takenBack: boolean): boolean => {
   if (!REVIEW_REASONS.has(reason)) return false;
-  const newer = stamps.filter((r) => r.submitted_at > (pr.shepherd_last_wake_at ?? 0));
+  const newer = stamps.filter((r) => takenBack || r.submitted_at > (pr.shepherd_last_wake_at ?? 0));
   return newer.length > 0 && newer.every((r) => r.delivered);
 };
 
@@ -132,6 +137,8 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
   let busy = false;
   // Waiting on a run that is going is not waiting on a machine to pick a message up: the first has a limit, the second does not.
   let running = false;
+  // When the oldest of those messages was handed over: a chain waiting on a machine looks less often the longer it has waited.
+  let unreadSince: number | undefined;
   // The messages nobody picked up, by the trigger that carries them: past the grace they are taken back below.
   const unread = new Map<string, PR[]>();
   for (const p of prs) {
@@ -141,6 +148,7 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
       if (task?.status === "running") running = true;
     }
     const carrier = await triggerOf(wakeTaskId(p));
+    if (carrier && unreadWake(p, carrier)) unreadSince = Math.min(unreadSince ?? carrier.run_at, carrier.run_at);
     if (carrier && unreadWake(p, carrier) && takeBackDue(carrier, now)) unread.set(String(carrier._id), [...(unread.get(String(carrier._id)) ?? []), p]);
   }
   // A pull request whose message is taken back speaks for what it was woken for, still true or not, and what has come since.
@@ -161,6 +169,14 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     }
   }
 
+  // A pull request whose trigger cannot run (paused by a person, spent) is not told in someone else's message either.
+  const taskIds = new Map<string, Id<"agent_tasks"> | null>();
+  for (const p of prs) {
+    if (!reasons.get(String(p._id))?.length) continue;
+    const id = await deps.ensureTask(ctx, p);
+    taskIds.set(String(p._id), id);
+    if (!id && p._id !== pr._id) reasons.delete(String(p._id));
+  }
   // What waits that no message says yet: a taken-back pull request with nothing new adds nothing to rebuild.
   const news = new Set(prs.filter((p) => p._id === pr._id || (p.shepherd_pending_reasons ?? []).some((r) => isCurrentWakeReason(p, r))).map((p) => String(p._id)));
 
@@ -177,13 +193,13 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
   if (plan.kind === "busy" || standing) {
     // Past the run's own limit it is not coming back: let go of the reasons and the mark, so nothing passes for a chain
     // in flight. The next wake rebuilds from the rows. Only this chain's own retry gets here with its number.
-    // A message waiting for a machine to pick it up has no limit: the chain looks again at the longest wait, and once the grace is over the message is taken back.
+    // A message waiting for a machine to pick it up has no limit: the chain looks again, ever less often (pickupWait), and once the grace is over the message is taken back.
     const pickup = !running;
     if (!pickup && attempt >= MAX_WAKE_RETRIES) {
       await ctx.db.patch(pr._id, { shepherd_pending_reasons: [], shepherd_wake_chain_until: undefined });
       return { woken: false, reason: "still_running" };
     }
-    await ctx.scheduler?.runAfter(wakeRetryDelay(pickup ? MAX_WAKE_RETRIES : attempt), internal.prShepherd.wake, { pr_id: pr._id, reason, detail, attempt: pickup ? attempt : attempt + 1, chain });
+    await ctx.scheduler?.runAfter(pickup ? pickupWait(unreadSince == null ? 0 : now - unreadSince) : wakeRetryDelay(attempt), internal.prShepherd.wake, { pr_id: pr._id, reason, detail, attempt: pickup ? attempt : attempt + 1, chain });
     return { woken: false, reason: "retry_scheduled" };
   }
 
@@ -208,7 +224,7 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     const context = await gatherWakeContext(ctx, fresh);
     rows += context.rows;
     // A review the session was handed directly has nothing left to say, even when its wake was already in the chain.
-    const own = reasons.get(String(p._id))!.filter((r) => !heardDirectly(r, p, context.review_stamps));
+    const own = reasons.get(String(p._id))!.filter((r) => !heardDirectly(r, p, context.review_stamps, takenBack.has(String(p._id))));
     if (own.length === 0) { heard.push(p); continue; }
     const { headline, others } = pickWakeReason(own);
     // The detail belongs to the reason that was passed in. It only describes the headline when they are the same event.
@@ -227,7 +243,7 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
   let lead: (typeof parts)[number] | undefined;
   let leadTask: any = null;
   for (const x of parts) {
-    const id = await deps.ensureTask(ctx, x.pr);
+    const id = taskIds.get(String(x.pr._id));
     if (id) { lead = x; leadTask = await ctx.db.get(id); break; }
   }
   if (!lead || !leadTask) {
@@ -278,16 +294,16 @@ async function fire(ctx: Ctx, deps: WakeDeps, pr: PR, pending: string[], reason:
     if (!takenBack.has(String(p._id)) || sent.has(String(p._id)) || p._id === pr._id) continue;
     const own = reasons.get(String(p._id))!;
     if (own.length === 0) {
-      await ctx.db.patch(p._id, { shepherd_wake_task_id: undefined });
+      await ctx.db.patch(p._id, { shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined });
       continue;
     }
     const mark = chainLive(p.shepherd_wake_chain_until, now) ? p.shepherd_wake_chain_until! : newChainMark(now);
-    await ctx.db.patch(p._id, { shepherd_pending_reasons: own, shepherd_wake_chain_until: mark, shepherd_wake_task_id: undefined });
+    await ctx.db.patch(p._id, { shepherd_pending_reasons: own, shepherd_wake_chain_until: mark, shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined });
     if (mark !== p.shepherd_wake_chain_until) await ctx.scheduler?.runAfter(BATCH_FIRST_WAIT_MS, internal.prShepherd.wake, { pr_id: p._id, reason: own[0], attempt: 1, chain: mark });
   }
   // This pull request's chain fired but it did not fit: it keeps its reasons, and its chain goes on.
   if (!sent.has(String(pr._id))) {
-    if (takenBack.has(String(pr._id))) await ctx.db.patch(pr._id, { shepherd_pending_reasons: reasons.get(String(pr._id))!, shepherd_wake_task_id: undefined });
+    if (takenBack.has(String(pr._id))) await ctx.db.patch(pr._id, { shepherd_pending_reasons: reasons.get(String(pr._id))!, shepherd_wake_task_id: undefined, shepherd_last_wake_at: undefined, shepherd_last_wake_reason: undefined });
     await ctx.scheduler?.runAfter(wakeRetryDelay(attempt), internal.prShepherd.wake, { pr_id: pr._id, reason, detail, attempt: attempt + 1, chain });
   }
 

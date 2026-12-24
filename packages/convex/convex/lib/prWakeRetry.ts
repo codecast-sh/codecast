@@ -21,6 +21,12 @@ const WAIT_CEILING_MS = 120 * 1000;
 /** The wait before retry `attempt + 1`, given that `attempt` just found the run still going. */
 export const wakeRetryDelay = (attempt: number): number => Math.min(FIRST_WAIT_MS * 2 ** attempt, WAIT_CEILING_MS);
 
+/**
+ * How long a chain waits before looking again at a message nobody has picked up: a quarter of the message's age, between
+ * two minutes and a quarter of an hour. A machine that is gone is asked about ever less often, and never given up on.
+ */
+export const pickupWait = (age: number): number => Math.min(15 * 60 * 1000, Math.max(WAIT_CEILING_MS, age / 4));
+
 /** Everything the retries wait through, from the first one to the last. */
 export const totalWakeWaitMs = (): number =>
   Array.from({ length: MAX_WAKE_RETRIES }, (_, attempt) => wakeRetryDelay(attempt)).reduce((a, b) => a + b, 0);
