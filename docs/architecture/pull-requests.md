@@ -103,9 +103,46 @@ Two rules keep the inbound side honest:
   `shepherd_wake_task_id` names the trigger that carried a pull request's last
   wake, and the run window (`lib/prWakeAuthor.ts`) and `retire` read it, so a
   pull request that went along reads the lead's run as its own. Rebinding
-  clears it. The comments of up to five pull requests are read in one mutation
+  to another session, turning it off and turning it on again after off clear
+  it; turning on what is already on, for the same session, keeps it, the
+  reasons and the chain, whether or not the choice changes (a skill runs that
+  again and again). The comments of up to five pull requests are read in one mutation
   against a budget of 3000 rows (`BATCH_READ_BUDGET`): the lead always goes,
   and each further pull request goes only while the budget is unspent.
+- A message nobody picked up is one message per session, and it is rebuilt
+  whole (`lib/prWakeUnread.ts`). A machine can sleep for hours, so the trigger
+  keeps its message until a run claims it. For a pull request `p` and the
+  trigger `T` that carried its last wake (`shepherd_wake_task_id`), the message
+  is unread when `T` is scheduled with a `run_at` and neither the claim
+  (`firing_claimed_at`) nor a finished run (`last_run_at`) is as late as
+  `p.shepherd_last_wake_at`. A failed run's retry and a run parked at a usage
+  limit are scheduled again but keep the claim's stamp, so they read as picked
+  up. For three minutes after the hand-over (`PICKUP_GRACE_MS`) an unread
+  message counts as a run going. Past that, a chain that fires takes it back:
+  every pull request it covered is a candidate again, with its last reason
+  (when still true) and whatever waits now, and the new message goes on the
+  same trigger `T` whoever leads its text, so the trigger that carries a
+  message and the pull request that leads it can differ. A trigger that cannot
+  be used (moved to another session) has its `run_at` cleared, so its old
+  prompt never goes out. Taking a message back and rebuilding it is not a new
+  wake: no second wake count, no second noise stamp. Pull requests that do not
+  fit in the five keep their reasons and a live chain; the chain waits for a
+  pickup without a limit, where waiting on a running run has one. An event on a
+  pull request the message never covered does not schedule its own trigger
+  beside it: it joins the rebuilt message. When the message is built, a review
+  reason is dropped if every review it can stand for (newer than the last
+  wake) was handed to the session directly (`session_delivered_at`).
+- The trigger that carries an unread message ends or moves before anyone read
+  it: the followers' briefing sits on the lead's trigger, so the lead merging,
+  closing, being paused or moving to another session (from the CLI, the page or
+  `bindPRToConversation`) retires or moves that trigger. Before that
+  happens (`retireShepherdTask`, and the move in `ensureShepherdTask`), every
+  other pull request of the old session whose wake sat unread on it gets its
+  reason back and a chain, in its own session, and rides on its own trigger
+  when it fires. A moved trigger starts over with a briefing of its own and no
+  `run_at`. A run already going is left alone, since it holds the message. A
+  killed session cancels its triggers and turns shepherding off on its pull
+  requests, so nothing waits there.
 - The news is limited per session: at most six noise wakes an hour over all its
   pull requests (`NOISE_PER_HOUR`; the stamps sit on the lead,
   `shepherd_noise_wakes`). Past the limit a noise reason waits and goes out
@@ -221,8 +258,9 @@ the owning session and creates its standing trigger, an `agent_tasks` row with
 the `pr_shepherd` event filter. `wakeShepherd` sets that trigger's `run_at`
 with a prompt rebuilt from the current row; a merge or close retires it. A
 session's card (`conversations.pr_status`) keeps its newest open pull request as
-it always did and lists the rest of its open ones in `others` (newest first, at
-most 20: id, repository, number, title, state), written in the same patch and
+it always did and lists the rest of its open ones in `others` (the last opened
+first, which never moves, so a check run rewrites nothing; at most 20: id,
+repository, number, title, state), written in the same patch and
 only when something changed. The cards read them as chips behind a "+N".
 
 ## S5. One action layer
