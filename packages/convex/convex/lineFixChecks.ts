@@ -17,6 +17,7 @@ import { canAccessProject } from "./lib/access";
 import { commitUrl, foldChecksState, PASSING_CONCLUSIONS, type CheckEntry } from "./lib/gitRefs";
 import { projectRepositories } from "./lineWorkspace";
 import { cardBranch } from "./lineTrial";
+import { getInstallationToken } from "./lib/githubAppToken";
 
 export type FixCommitChecks = {
   /** "success" | "failure" | "pending" | "none" (no checks ran), or "unknown" when no repository of the project has the commit or none is connected. */
@@ -92,7 +93,7 @@ export const fixCommitChecks = action({
     for (const repository of repos) {
       const access = await ctx.runQuery(internal.repos.repoAccess, { repository, user_id: userId as Id<"users"> });
       if (!access?.installation_id) continue;
-      const { token } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: access.installation_id });
+      const { token } = await getInstallationToken(ctx, { installation_id: access.installation_id });
       // A repository that does not hold the commit answers 404 or 422: try the next.
       const checks = await ctx.runAction(internal.githubApi.listPRChecks, { repository, sha: args.sha, github_access_token: token }).catch(() => null);
       if (!checks) continue;
@@ -146,7 +147,7 @@ export const commitLive = action({
     for (const repository of repos) {
       const access = await ctx.runQuery(internal.repos.repoAccess, { repository, user_id: userId as Id<"users"> });
       if (!access?.installation_id) continue;
-      const { token } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: access.installation_id });
+      const { token } = await getInstallationToken(ctx, { installation_id: access.installation_id });
       const status = (head: string) => ctx.runAction(internal.githubApi.compare, { repository, base: args.sha, head, github_access_token: token }).then((c: { status: string }) => c.status, () => null);
       // A repository that does not hold the commit cannot compare it: try the next.
       if (!newest || (await status(args.sha)) == null) continue;
@@ -205,7 +206,7 @@ export const fixBranch = action({
     for (const repository of [...new Set([...(fromRun ? [fromRun.repository] : []), ...repos])]) {
       const access = await ctx.runQuery(internal.repos.repoAccess, { repository, user_id: userId as Id<"users"> });
       if (!access?.installation_id) continue;
-      const { token } = await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: access.installation_id });
+      const { token } = await getInstallationToken(ctx, { installation_id: access.installation_id });
       const meta = await ctx.runAction(internal.githubApi.getRepoMeta, { repository, github_access_token: token }).catch(() => null);
       const base = meta?.default_branch ?? "main";
       // A repository without the branch answers 404: try the next.

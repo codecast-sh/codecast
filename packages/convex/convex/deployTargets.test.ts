@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { publish, recordLiveRead, recordShipPass, reportMainCommits, request, view } from "./deployTargets";
 import { checkSuiteCi, recordCommitCi, recordGithubDeployStatus, stampMainOrder, statusEventOf, workflowRunCi } from "./deployTargetsCi";
 import { recordDeployMarker } from "./deploys";
@@ -578,8 +579,7 @@ describe("codecast's deploy queue through its GitHub app (DP18)", () => {
     const recorded: any[] = [];
     globalThis.fetch = (async (url: string) => new Response(JSON.stringify(String(url).endsWith("/runs/90") ? runPayload({ status: "completed", conclusion: "success" }).workflow_run : { default_branch: "main" }), { status: 200 })) as any;
     const actx = {
-      runQuery: async (_fn: any, args: any) => ("deploy" in args ? { repository: REPO, team_id: TEAM, workflow: "deploy.yml", run: "90", sha: sha(2), since: NOW } : { installation_id: 9 }),
-      runAction: async () => ({ token: "t" }),
+      runQuery: async (ref: any, args: any) => (getFunctionName(ref) === "githubApp:getCachedToken" ? { token: "t", expires_at: Date.now() + 3_600_000 } : "deploy" in args ? { repository: REPO, team_id: TEAM, workflow: "deploy.yml", run: "90", sha: sha(2), since: NOW } : { installation_id: 9 }),
       runMutation: async (_fn: any, args: any) => { recorded.push(args); },
     };
     try {
@@ -604,8 +604,7 @@ describe("codecast's deploy queue through its GitHub app (DP18)", () => {
     const settled: any[] = [];
     let mayGo = true;
     const actx = {
-      runQuery: async (_fn: any, args: any) => ("deploy" in args ? { repository: REPO, team_id: TEAM, workflow: "deploy.yml", inputs: { sha: sha(2), actor: "Ana" } } : { installation_id: 9 }),
-      runAction: async () => ({ token: "t", permissions: { actions: "write" } }),
+      runQuery: async (ref: any, args: any) => (getFunctionName(ref) === "githubApp:getCachedToken" ? { token: "t", expires_at: Date.now() + 3_600_000, permissions: { actions: "write" } } : "deploy" in args ? { repository: REPO, team_id: TEAM, workflow: "deploy.yml", inputs: { sha: sha(2), actor: "Ana" } } : { installation_id: 9 }),
       // settle records its outcome; mayDispatch is the pause read last, before the dispatch.
       runMutation: async (_fn: any, args: any) => ("outcome" in args ? void settled.push(args) : mayGo),
     };

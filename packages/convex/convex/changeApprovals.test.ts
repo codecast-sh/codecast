@@ -7,7 +7,7 @@ import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { decide, evaluate, mechanismOf, mergeAsApp, settle, sweep, type ApprovalFacts } from "./changeApprovals";
 import { actionCtx, gh, github, HEAD, installation, prRow, REPO, useMockedGitHub } from "./changeApprovals.testkit";
-import { HOST_TOKEN_PERMISSIONS } from "./githubApp";
+import { HOST_TOKEN_PERMISSIONS } from "./lib/githubAppToken";
 import { changeJudgedFiles, claimPress, gateOf, noticeCaptainRevertMerged, settleCardApproval } from "./lib/changeApprovalRows";
 import { processPRSynchronizeEvent } from "./githubWebhooks";
 import { merge } from "./prCli";
@@ -150,8 +150,7 @@ describe("the status from GitHub", () => {
   test("an app without statuses: write records why and posts nothing", async () => {
     github();
     const db = makeFakeDb({ github_app_installations: [installation], pull_requests: [prRow], workflow_runs: [], change_approvals: [], users: [] });
-    const { ctx } = actionCtx(db);
-    ctx.runAction = async () => ({ token: "app_tok", expires_at: 0, permissions: { contents: "write" } });
+    const { ctx } = actionCtx(db, { contents: "write" });
     const out: any = await (evaluate as any)._handler(ctx, { repository: REPO, pr_number: 7, post: true });
     expect(out.posted).toBe(false);
     expect(gh.calls.some((c) => /statuses/.test(c.url))).toBe(false);

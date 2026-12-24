@@ -18,6 +18,7 @@ import { OPEN } from "./lib/deployRows";
 import { deployRunSteps, stopRunOfClosed } from "./deploySendHold";
 import { pauseMayCancel } from "@codecast/shared/contracts/lineDeploy";
 import { onDeployStatus } from "./deploys";
+import { getInstallationToken } from "./lib/githubAppToken";
 
 const GITHUB_API = "https://api.github.com";
 const MINUTE = 60_000;
@@ -209,7 +210,7 @@ async function gh(token: string, path: string, init?: RequestInit): Promise<Resp
 async function installationToken(ctx: any, repository: string, teamId: Id<"teams">): Promise<{ token: string; permissions?: Record<string, string> } | null> {
   const installation: any = await ctx.runQuery(internal.githubApp.getInstallationForRepoInTeam, { repository, team_id: teamId });
   if (!installation?.installation_id) return null;
-  return await ctx.runAction(internal.githubApp.getInstallationToken, { installation_id: installation.installation_id });
+  return await getInstallationToken(ctx, { installation_id: installation.installation_id });
 }
 
 /**

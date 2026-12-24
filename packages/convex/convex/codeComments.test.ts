@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { makeFakeDb } from "./testDb";
 import { create, handedOffAndResolved, listForFile, mirrorToGitHub, remove, resolve, unresolve, update } from "./codeComments";
 
@@ -266,11 +267,11 @@ function mirrorContext(comment: Record<string, any>) {
   const sent: any[] = [];
   const recorded: any[] = [];
   const ctx = {
-    async runQuery(_ref: any, args: any) {
+    async runQuery(ref: any, args: any) {
+      if (getFunctionName(ref) === "githubApp:getCachedToken") return { token: "tok_123", expires_at: Date.now() + 3_600_000 };
       if (args.comment_id) return { _id: args.comment_id, content: "look at this block", file_path: "src/foo.ts", side: "RIGHT", ...comment };
       return { _id: PR, repository: "codecast-sh/codecast", number: 12, head_sha: HEAD };
     },
-    async runAction() { return "tok_123"; },
     async runMutation(_ref: any, args: any) { recorded.push(args); },
   } as any;
   return { ctx, sent, recorded };
@@ -528,14 +529,14 @@ describe("mirroring a reply", () => {
     const recorded: any[] = [];
     const scheduled: any[] = [];
     const ctx = {
-      async runQuery(_ref: any, args: any) {
+      async runQuery(ref: any, args: any) {
+        if (getFunctionName(ref) === "githubApp:getCachedToken") return { token: "tok_123", expires_at: Date.now() + 3_600_000 };
         if (args.comment_id === "rc_2") {
           return { _id: "rc_2", parent_id: "rc_1", content: "agreed", file_path: "src/foo.ts", line_number: 42, side: "RIGHT" };
         }
         if (args.comment_id === "rc_1") return parent;
         return { _id: PR, repository: "codecast-sh/codecast", number: 12, head_sha: HEAD };
       },
-      async runAction() { return "tok_123"; },
       async runMutation(_ref: any, args: any) { recorded.push(args); },
       scheduler: { async runAfter(delay: number, _ref: any, args: any) { scheduled.push({ delay, args }); } },
     } as any;
@@ -572,7 +573,8 @@ describe("mirroring a reply", () => {
 
   test("a reply on the conversation is another conversation comment", async () => {
     const { ctx, sent } = replyContext({ _id: "rc_1", github_comment_id: 700 });
-    ctx.runQuery = async (_ref: any, args: any) => {
+    ctx.runQuery = async (ref: any, args: any) => {
+      if (getFunctionName(ref) === "githubApp:getCachedToken") return { token: "tok_123", expires_at: Date.now() + 3_600_000 };
       if (args.comment_id === "rc_2") return { _id: "rc_2", parent_id: "rc_1", content: "agreed" };
       if (args.comment_id === "rc_1") return { _id: "rc_1", github_comment_id: 700 };
       return { _id: PR, repository: "codecast-sh/codecast", number: 12, head_sha: HEAD };
