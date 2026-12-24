@@ -11,13 +11,18 @@ import { internalAction, internalQuery } from "./functions";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { isStoredAppEvent } from "./lib/githubAppEvents";
+import { outsideMergeRun } from "./deployCarries";
 import { normalizeRepository, prByNumber } from "./lib/gitRefs";
+import { optedOwnersOf, readOpted, SETTLE_WINDOW_MS } from "./lib/prClearSettle";
 import { armedTriggers } from "./lib/triggerMatch";
 import { tasksOnBranch } from "./lib/unlandedChange";
 
 const PAGES_MAX = 100;
 const SEND_MAX = 25;
 const LISTED_MAX = 200;
+/** Judging stops here, inside the 10 minutes an action may run; the report says how many were left. */
+const JUDGE_MS = 6 * 60_000;
+const AT_ONCE = 10;
 
 // The kinds that can arrive late without undoing something newer, when `verdict`
 // agrees. The rest are only counted: a late push, open, edit, review or check
@@ -41,37 +46,62 @@ export const notStored = internalQuery({
   },
 });
 
-type Verdict = { verdict: string; triggers: Id<"agent_tasks">[]; sessions: Id<"conversations">[]; waiting: Id<"tasks">[] };
+/** Whom a resend reaches, by what happens to them. Ids, so one reached twice counts once. */
+type Reach = Record<string, string[]>;
+type Verdict = { verdict: string; reach: Reach };
 
 /**
  * "send" when the delivery is still news here, else why not. What it tells may have been learned another way (a
- * backfill reads pull requests from GitHub), and telling it again would fire triggers and stamp landings a second time.
- * With "send" comes whom it reaches, each at most once: triggers armed on it, the session watching the pull request,
- * and tasks waiting on the merge. The most it can be, since a trigger's owner may not see the repository.
+ * backfill reads pull requests from GitHub), and telling it again would fire triggers a second time. With "send" comes
+ * whom it reaches, each at most once. Each list is the most it can be: a trigger's owner may not see the repository, a
+ * session may not be finished enough to close. A line in the team's feed is not counted.
  */
 export const verdict = internalQuery({
   args: { repository: v.string(), number: v.number(), comment_id: v.optional(v.number()), merged_at: v.optional(v.number()) },
   handler: async (ctx, args): Promise<Verdict> => {
-    const skip = (why: string): Verdict => ({ verdict: why, triggers: [], sessions: [], waiting: [] });
+    const skip = (why: string): Verdict => ({ verdict: why, reach: {} });
     const pr = await prByNumber(ctx, args.repository, args.number);
     if (!pr) return skip("its pull request is not stored");
-    const armed = async (eventType: string, action?: string): Promise<Id<"agent_tasks">[]> => {
+    const armed = async (eventType: string, action?: string): Promise<string[]> => {
       const rows: Doc<"agent_tasks">[] = await armedTriggers(ctx, "scheduled", eventType).collect();
       return rows.filter(({ event_filter: f }) => f && (!f.action || f.action === action) && (f.pr_number == null || f.pr_number === pr.number)
-        && (!f.repository || normalizeRepository(f.repository) === normalizeRepository(pr.repository))).map((t) => t._id);
+        && (!f.repository || normalizeRepository(f.repository) === normalizeRepository(pr.repository))).map((t) => String(t._id));
     };
     if (args.comment_id != null) {
       const stored = await ctx.db.query("review_comments").withIndex("by_github_comment_id", (q) => q.eq("github_comment_id", args.comment_id)).first();
       if (stored) return skip("already recorded");
       const watching = pr.state === "open" && pr.shepherd_enabled ? pr.shepherd_conversation_id : undefined;
-      return { verdict: "send", triggers: await armed("pull_request_review_comment", "created"), sessions: watching ? [watching] : [], waiting: [] };
+      return { verdict: "send", reach: { triggers_fired: await armed("pull_request_review_comment", "created"), sessions_woken: watching ? [String(watching)] : [] } };
     }
     if (args.merged_at == null) return skip("closed without merging, and may be open again");
     if (pr.state !== "open") return skip("already recorded");
-    // The merge is stamped on its tasks as landed when it arrives, which would replace a landing made since.
-    const tasks: Id<"tasks">[] = [...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))];
-    for (const id of tasks) if (((await ctx.db.get(id))?.landed?.at ?? 0) > args.merged_at) return skip("its task has landed again since");
-    return { verdict: "send", triggers: [...(await armed("pull_request", "closed")), ...(await armed("pr_merged"))], sessions: [], waiting: pr.waiting_task_ids ?? [] };
+
+    // What processPRClosedEvent does with a merge, step by step.
+    const now = Date.now();
+    const reach: Reach = { triggers_fired: [...(await armed("pull_request", "closed")), ...(await armed("pr_merged"))], waiting_tasks_settled: (pr.waiting_task_ids ?? []).map(String) };
+    // clearForClosedPr: people who asked for it have their finished sessions closed.
+    const opted = await readOpted(ctx);
+    if (now - args.merged_at <= SETTLE_WINDOW_MS && (opted.ids.length || opted.overflow)) {
+      const links = await ctx.db.query("pull_request_sessions").withIndex("by_pull_request", (q) => q.eq("pull_request_id", pr._id)).collect();
+      reach.sessions_closed = [];
+      for (const link of links) {
+        const session = link.tier === "committed" ? await ctx.db.get(link.conversation_id) : null;
+        if (session && (await optedOwnersOf(ctx, session, opted))?.length !== 0) reach.sessions_closed.push(String(session._id));
+      }
+    }
+    // recordOutsideMergeOnPr: a run that stopped or waits on a card ends, and the session that heard it stop is told.
+    const ended = await outsideMergeRun(ctx, { ...pr, state: "merged", merge_commit_sha: pr.merge_commit_sha ?? "unknown" }, now);
+    if (ended) reach.sessions_told_a_run_ended = [String(ended._id)];
+    if (ended?.gate_decision_id && ended.status === "paused") reach.cards_withdrawn = [String(ended.gate_decision_id)];
+    // recordLanded and releaseHeld: a task approved and waiting to land closes.
+    reach.tasks_closed = [];
+    for (const id of new Set<Id<"tasks">>([...(pr.task_ids ?? []), ...(await tasksOnBranch(ctx, pr.head_ref, pr.repository))])) {
+      const task = await ctx.db.get(id);
+      if (task?.status === "in_review" && task.review_verdict?.waits) reach.tasks_closed.push(String(id));
+    }
+    // noticeCaptainRevertMerged.
+    if (pr.approval?.captain_revert && !pr.approval.engineer_told) reach.engineers_notified = [String(pr._id)];
+    return { verdict: "send", reach };
   },
 });
 
@@ -84,6 +114,7 @@ export const run = internalAction({
     /** Read deliveries of every outcome, to see how GitHub reports one that timed out. */
     every_status: v.optional(v.boolean()),
     poll_ms: v.optional(v.number()),
+    judge_ms: v.optional(v.number()),
   },
   handler: async (ctx, args): Promise<Record<string, unknown>> => {
     const since = Date.parse(args.since);
@@ -106,6 +137,8 @@ export const run = internalAction({
 
     // Newest first, until the window's start.
     const missed = new Map<string, Listed>();
+    // The route acts on these without storing them, so whether one arrived another time cannot be read here.
+    const installation = new Map<string, string>();
     const outcomes: Record<string, number> = {};
     let path: string | null = `/app/hook/deliveries?per_page=100${args.every_status ? "" : "&status=failure"}`;
     let pages = 0;
@@ -119,6 +152,7 @@ export const run = internalAction({
       for (const d of inWindow) {
         const outcome = `${d.status_code} ${d.status}`;
         outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+        if (d.event.startsWith("installation") && !(d.status_code >= 200 && d.status_code < 400)) installation.set(d.guid, kindOf(d));
       }
       const kept = inWindow.filter((d) => isStoredAppEvent(d.event));
       const gone = await missing(kept.map((d) => d.guid));
@@ -128,64 +162,79 @@ export const run = internalAction({
       path = next ? next[1] : null;
     }
 
+    const uncheckable: Record<string, number> = {};
+    for (const kind of installation.values()) uncheckable[kind] = (uncheckable[kind] ?? 0) + 1;
     const byKind: Record<string, Record<string, number>> = {};
     for (const d of missed.values()) {
       const ages = (byKind[kindOf(d)] ??= {});
       ages[ageOf(d)] = (ages[ageOf(d)] ?? 0) + 1;
     }
 
-    const judge = async (d: Listed): Promise<Verdict & { about: string }> => {
-      const { payload } = (await (await read(`/app/hook/deliveries/${d.id}`)).json()).request;
-      const pull = payload.pull_request;
-      const repository: string = payload.repository.full_name;
-      return {
-        about: `${repository}#${pull.number}`,
-        ...(await ctx.runQuery(internal.githubMissedDeliveries.verdict, {
-          repository, number: pull.number,
-          ...(payload.comment ? { comment_id: payload.comment.id } : {}),
-          ...(pull.merged_at ? { merged_at: Date.parse(pull.merged_at) } : {}),
-        })),
-      };
+    const judge = async (d: Listed): Promise<Verdict & { about: string; error?: string }> => {
+      try {
+        const { payload } = (await (await read(`/app/hook/deliveries/${d.id}`)).json()).request;
+        const pull = payload.pull_request;
+        const repository: string = payload.repository.full_name;
+        return {
+          about: `${repository}#${pull.number}`,
+          ...(await ctx.runQuery(internal.githubMissedDeliveries.verdict, {
+            repository, number: pull.number,
+            ...(payload.comment ? { comment_id: payload.comment.id } : {}),
+            ...(pull.merged_at ? { merged_at: Date.parse(pull.merged_at) } : {}),
+          })),
+        };
+      } catch (error) {
+        return { about: d.guid, verdict: "could not be read", reach: {}, error: String(error).slice(0, 300) };
+      }
+    };
+    /** Send one again and wait until it is stored; else why not. */
+    const resend = async (d: Listed, about: string): Promise<string | undefined> => {
+      const { status } = await github(`/app/hook/deliveries/${d.id}/attempts`, "POST");
+      for (let i = 0; i < 15 && status === 202; i++) {
+        await new Promise((done) => setTimeout(done, args.poll_ms ?? 2_000));
+        if ((await missing([d.guid])).size === 0) return undefined;
+      }
+      return `${d.guid} (${about}): GitHub answered ${status}${status === 202 ? ", but it was not stored" : ""}`;
     };
     const candidates = [...missed.values()].filter((d) => SAFE_LATE.has(kindOf(d))).sort((a, b) => Date.parse(a.delivered_at) - Date.parse(b.delivered_at));
     const verdicts: Record<string, number> = {};
-    const reach = { firings: 0, triggers: new Set<string>(), sessions: new Set<string>(), waiting: new Set<string>() };
+    const reachedBy: Record<string, Set<string>> = {};
     const list: string[] = [];
     const sent: string[] = [];
+    let judged = 0;
+    let firings = 0;
     let stopped: string | undefined;
-    for (const d of candidates.slice(0, LISTED_MAX)) {
-      if (send && sent.length === send) break;
-      let judged: Verdict & { about: string };
-      try { judged = await judge(d); } catch (error) {
-        stopped = `${d.guid} could not be read: ${String(error).slice(0, 300)}`;
-        break;
+    const end = Date.now() + (args.judge_ms ?? JUDGE_MS);
+    while (judged < candidates.length && Date.now() < end && !stopped && !(send && sent.length === send)) {
+      const batch = candidates.slice(judged, judged + AT_ONCE);
+      const answers = await Promise.all(batch.map(judge));
+      for (const [i, d] of batch.entries()) {
+        if (send && (sent.length === send || Date.now() >= end)) break;
+        judged++;
+        let answer = answers[i];
+        // Sending one can settle the next, so it is judged again as it goes.
+        if (send && answer.verdict === "send") answer = await judge(d);
+        const key = `${kindOf(d)}: ${answer.verdict}`;
+        verdicts[key] = (verdicts[key] ?? 0) + 1;
+        firings += answer.reach.triggers_fired?.length ?? 0;
+        for (const [who, ids] of Object.entries(answer.reach)) for (const id of ids) (reachedBy[who] ??= new Set()).add(id);
+        if (!send) list.push(`${d.delivered_at} ${answer.about} ${key}${answer.error ? ` (${answer.error})` : ""}`);
+        else if (answer.error) stopped = `${d.guid} could not be read: ${answer.error}`;
+        else if (answer.verdict === "send") {
+          stopped = await resend(d, answer.about);
+          if (!stopped) sent.push(`${d.guid} ${answer.about} ${kindOf(d)}`);
+        }
+        if (stopped) break;
       }
-      const { about, verdict } = judged;
-      const key = `${kindOf(d)}: ${verdict}`;
-      verdicts[key] = (verdicts[key] ?? 0) + 1;
-      reach.firings += judged.triggers.length;
-      for (const who of ["triggers", "sessions", "waiting"] as const) for (const id of judged[who]) reach[who].add(id);
-      if (!send) list.push(`${d.delivered_at} ${about} ${key}`);
-      if (!send || verdict !== "send") continue;
-      const { status } = await github(`/app/hook/deliveries/${d.id}/attempts`, "POST");
-      let stored = false;
-      for (let i = 0; i < 15 && status === 202 && !stored; i++) {
-        await new Promise((done) => setTimeout(done, args.poll_ms ?? 2_000));
-        stored = (await missing([d.guid])).size === 0;
-      }
-      if (!stored) {
-        stopped = `${d.guid} (${about}): GitHub answered ${status}${status === 202 ? ", but it was not stored" : ""}`;
-        break;
-      }
-      sent.push(`${d.guid} ${about} ${kindOf(d)}`);
     }
     return {
-      pages, outcomes, missed: missed.size, by_kind: byKind, candidates: candidates.length, verdicts,
-      at_most: { trigger_firings: reach.firings, triggers: reach.triggers.size, sessions_woken: reach.sessions.size, waiting_tasks_settled: reach.waiting.size },
+      pages, outcomes, missed: missed.size, by_kind: byKind, installation_not_checkable: uncheckable,
+      candidates: candidates.length, not_judged: candidates.length - judged, verdicts,
+      at_most: { trigger_firings: firings, ...Object.fromEntries(Object.entries(reachedBy).map(([who, ids]) => [who, ids.size])) },
       // False when the page limit came first: count a narrower window.
       whole_window: !path || reached < since,
       read_back_to: new Date(reached).toISOString(),
-      ...(send ? { sent } : { list }),
+      ...(send ? { sent } : { list: list.slice(0, LISTED_MAX) }),
       ...(stopped ? { stopped } : {}),
     };
   },

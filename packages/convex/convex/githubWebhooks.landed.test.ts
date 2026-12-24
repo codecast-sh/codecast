@@ -2,7 +2,7 @@
 // the task's landed commit (lib/taskLanded), which the line reads as the fix's
 // merge (ct-57458 reached Union's main as a commit, no pull request). A push
 // to any other branch stamps nothing, and an older commit never replaces a newer one.
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { internal } from "./_generated/api";
@@ -202,7 +202,8 @@ describe("a task's landed commit", () => {
     }
   });
 
-  // Pull requests as GitHub tells them, one delivery at a time, over an approved task that waits for its change.
+  // Pull requests as GitHub tells them, one delivery at a time and each heard as it happens, over an approved task that waits for its change.
+  afterEach(() => void setSystemTime());
   const prs = async () => {
     const s = await setup();
     await s.t.run(async (ctx) => {
@@ -215,6 +216,7 @@ describe("a task's landed commit", () => {
     } as any));
     return {
       open: async (id: number, title: string, body = "", base_ref = "main", head_ref = `feat/${id}`) => {
+        setSystemTime(NOW + id * 1000);
         await s.t.mutation(internal.githubWebhooks.matchPRToConversation, {
           event_id: await deliver("opened", {}), repository: REPO, pr_number: id, head_ref, base_ref, github_pr_id: id, title, body, author_username: "ana", head_sha: `h${id}`, created_at: NOW + id * 1000, updated_at: NOW,
         });
@@ -224,6 +226,7 @@ describe("a task's landed commit", () => {
       },
       close: async (id: number, merged: boolean) => {
         const at = new Date(NOW + 60_000 + n * 1000).toISOString();
+        setSystemTime(new Date(at));
         await s.t.mutation(internal.githubWebhooks.processPRClosedEvent, { event_id: await deliver("closed", { id, merged, merge_commit_sha: `m${id}`, merged_at: merged ? at : null, closed_at: at }) });
       },
       status: () => s.t.run(async (ctx) => (await ctx.db.get(s.ids.task))?.status),
@@ -276,6 +279,32 @@ describe("a task's landed commit", () => {
     expect(await added.status()).toBe("in_review");
     await added.close(1, true);
     expect(await added.status()).toBe("done");
+  });
+
+  // The delivery failed and was sent again days later (githubMissedDeliveries).
+  test("a merge heard late does not land what was pushed since, nor replace a newer landing, and the timeline still tells it", async () => {
+    const DAY = 86_400_000;
+    const approve = (s: Awaited<ReturnType<typeof setup>>) => s.t.run(async (ctx) => { await ctx.db.patch(s.ids.task, { review_verdict: { verdict: "approve", at: NOW + DAY, waits: true } } as any); });
+    const task = (s: Awaited<ReturnType<typeof setup>>) => s.t.run(async (ctx) => (await ctx.db.get(s.ids.task))!);
+    const second = await setup();
+    await second.push("codecast/second-ct-57458", "l1", NOW + DAY);
+    await approve(second);
+    await second.mergePr("main", "l0", { head_ref: "codecast/first-ct-57458" });
+    expect(await task(second)).toMatchObject({ status: "in_review", landed: { sha: "l0", own_at: NOW + 60_000 } });
+    // `cast timeline` reads landings on from the newest it has seen, by when we heard.
+    expect((await second.landed())!.at).toBeGreaterThan(NOW + DAY);
+
+    const relanded = await setup();
+    await relanded.push("main", "l2", NOW + DAY, "Say it again\n\nTask: ct-57458");
+    await relanded.mergePr("main", "l0", { head_ref: "codecast/first-ct-57458" });
+    expect(await relanded.landed()).toMatchObject({ sha: "l2", at: NOW + DAY, own_at: NOW + DAY });
+
+    // Its own last push was heard later still: the merge carries it.
+    const only = await setup();
+    await only.push("codecast/first-ct-57458", "h1", NOW + DAY);
+    await approve(only);
+    await only.mergePr("main", "l0", { head_ref: "codecast/first-ct-57458" });
+    expect((await task(only)).status).toBe("done");
   });
 
   test("an older landing never replaces a newer one", async () => {

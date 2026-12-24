@@ -22,6 +22,7 @@ afterEach(async () => {
     for (const job of await ctx.db.system.query("_scheduled_functions").collect()) if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
   });
   setSystemTime();
+  listed = undefined;
   globalThis.fetch = realFetch;
   restore("GITHUB_APP_ID", env.id);
   restore("GITHUB_APP_PRIVATE_KEY", env.key);
@@ -34,6 +35,8 @@ const merged = (number: number) => pull(number, { merged: true, merged_at: at(30
 const comment = (id: number) => ({ id, body: "why?", path: "a.ts", line: 3, side: "RIGHT", user, created_at: at(30), updated_at: at(30) });
 
 type Failed = { guid: string; minute: number; event: string; action: string | null; payload?: Record<string, unknown> };
+/** GitHub's list for one test, instead of FAILED. */
+let listed: Failed[] | undefined;
 const closed = (guid: string, minute: number, pull_request: unknown): Failed => ({ guid, minute, event: "pull_request", action: "closed", payload: { pull_request } });
 /** Newest first, as GitHub lists them. Pull requests 1 and 5 are open here, 2 is merged already, 3 is unknown. */
 const FAILED: Failed[] = [
@@ -46,11 +49,12 @@ const FAILED: Failed[] = [
   closed("unknown", 43, merged(3)),
   closed("known", 42, merged(2)),
   { guid: "ignored", minute: 41, event: "workflow_job", action: "queued" },
+  { guid: "uninstalled", minute: 41, event: "installation", action: "deleted" },
   closed("merge", 40, merged(1)),
   closed("too-old", 10, merged(1)),
 ];
 // Past 2^53: the last digits are lost if one is read as a number.
-const idOf = (d: Failed) => String(9007199254740993000n + BigInt(FAILED.indexOf(d)));
+const idOf = (d: Failed) => String(9007199254740993000n + BigInt((listed ?? FAILED).indexOf(d)));
 
 /** GitHub's record, and its redelivery: the same id and payload to the function the webhook route calls. */
 async function world({ answer = 202, arrives = true } = {}) {
@@ -87,7 +91,7 @@ async function world({ answer = 202, arrives = true } = {}) {
   const deliver = (d: Failed) => t.mutation(internal.githubWebhooks.storeWebhookEvent, { delivery_id: d.guid, event_type: d.event, action: d.action ?? undefined, payload: JSON.stringify(payloadOf(d)) });
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const { pathname, search } = new URL(url);
-    const one = FAILED.find((d) => pathname.split("/")[4] === idOf(d));
+    const one = (listed ?? FAILED).find((d) => pathname.split("/")[4] === idOf(d));
     if (init?.method === "POST") {
       posts.push(one!.guid);
       if (arrives) await deliver(one!);
@@ -95,7 +99,7 @@ async function world({ answer = 202, arrives = true } = {}) {
     }
     if (one) return Response.json({ id: 1, guid: one.guid, request: { headers: {}, payload: payloadOf(one) } });
     const second = search.includes("cursor=2");
-    const rows = (second ? FAILED.slice(6) : FAILED.slice(0, 6)).map((d) =>
+    const rows = (second ? (listed ?? FAILED).slice(6) : (listed ?? FAILED).slice(0, 6)).map((d) =>
       `{"id":${idOf(d)},"guid":"${d.guid}","delivered_at":"${at(d.minute)}","redelivery":false,"status":"Service Unavailable","status_code":503,"event":"${d.event}","action":${JSON.stringify(d.action)}}`);
     return new Response(`[${rows.join(",")}]`, { headers: second ? {} : { link: `<https://api.github.com/app/hook/deliveries?per_page=100&status=failure&cursor=2>; rel="next"` } });
   }) as any;
@@ -112,16 +116,14 @@ test("by default it counts by kind, lists what could be sent and why the rest is
   const w = await world();
   const report = await w.run();
   expect(report).toMatchObject({
-    pages: 2, whole_window: true, missed: 8, candidates: 7, outcomes: { "503 Service Unavailable": 10 },
+    pages: 2, whole_window: true, missed: 8, candidates: 7, outcomes: { "503 Service Unavailable": 11 },
     by_kind: { push: { "over 48h": 1 }, "pull_request_review_comment.created": { "over 48h": 2 }, "pull_request.closed": { "over 48h": 5 } },
-    // The merge fires both armed triggers and settles a waiting task; the comment wakes the session watching #1.
-    at_most: { trigger_firings: 2, triggers: 2, sessions_woken: 1, waiting_tasks_settled: 1 },
+    installation_not_checkable: { "installation.deleted": 1 }, not_judged: 0,
     verdicts: {
-      "pull_request.closed: send": 1,
+      "pull_request.closed: send": 2,
       "pull_request.closed: already recorded": 1,
       "pull_request.closed: its pull request is not stored": 1,
       "pull_request.closed: closed without merging, and may be open again": 1,
-      "pull_request.closed: its task has landed again since": 1,
       "pull_request_review_comment.created: already recorded": 1,
       "pull_request_review_comment.created: send": 1,
     },
@@ -135,9 +137,9 @@ test("it sends the oldest first, as many as asked, and a second run goes on with
   const w = await world();
   expect(await w.run({ send: 1 })).toMatchObject({ sent: [`merge ${REPO}#1 pull_request.closed`] });
   expect(w.posts).toEqual(["merge"]);
-  expect((await w.run({ send: 25 })).sent).toEqual([`comment ${REPO}#1 pull_request_review_comment.created`]);
+  expect((await w.run({ send: 25 })).sent).toEqual([`landed-again ${REPO}#5 pull_request.closed`, `comment ${REPO}#1 pull_request_review_comment.created`]);
   expect((await w.run({ send: 25 })).sent).toEqual([]);
-  expect(w.posts).toEqual(["merge", "comment"]);
+  expect(w.posts).toEqual(["merge", "landed-again", "comment"]);
   await expect(w.run({ send: 26 })).rejects.toThrow("up to 25");
 });
 
@@ -161,4 +163,33 @@ test("a resent delivery tells everyone once: arriving twice, it schedules and re
   expect(once.events.map((e) => e.kind).sort()).toEqual(["pr_merged", "pr_review_comment"]);
   for (const guid of ["merge", "comment"]) expect(await w.deliver(byGuid(guid))).toMatchObject({ duplicate: true });
   expect({ jobs: await w.jobs(), events: await w.all("external_events"), comments: await w.all("review_comments"), tasks: await w.all("agent_tasks"), notes: await w.all("notifications") }).toEqual(once);
+});
+
+test("skips use up nothing: a send goes on past them, and what there was no time to judge is counted", async () => {
+  listed = [closed("merge", 50, merged(1)), ...Array.from({ length: 230 }, (_, i) => closed(`known-${i}`, 45, merged(2)))];
+  const w = await world();
+  expect(await w.run()).toMatchObject({ candidates: 231, not_judged: 0, verdicts: { "pull_request.closed: send": 1, "pull_request.closed: already recorded": 230 } });
+  expect(await w.run({ judge_ms: 0 })).toMatchObject({ candidates: 231, not_judged: 231, list: [] });
+  expect((await w.run({ send: 5 })).sent).toEqual([`merge ${REPO}#1 pull_request.closed`]);
+});
+
+test("the count says whom a merge reaches: triggers, sessions, cards, tasks and people", async () => {
+  const w = await world();
+  await w.t.run(async (ctx: any) => {
+    const [ana] = await ctx.db.query("users").collect();
+    const [task] = await ctx.db.query("tasks").collect();
+    const [session] = await ctx.db.query("conversations").collect();
+    const pr = (await ctx.db.query("pull_requests").collect()).find((p: any) => p.number === 1);
+    await ctx.db.patch(ana._id, { clear_sessions_on_pr: "merged", clear_sessions_on_pr_at: 1 });
+    await ctx.db.insert("pull_request_sessions", { pull_request_id: pr._id, conversation_id: session._id, tier: "committed", created_at: 1 });
+    await ctx.db.patch(task._id, { status: "in_review", review_verdict: { verdict: "approve", at: 1, waits: true } });
+    const card = await ctx.db.insert("session_decisions", { user_id: ana._id, conversation_id: session._id, session_id: "s", question: "Ship?", options: [], status: "pending", blocking: true, created_at: 1 });
+    await ctx.db.insert("workflow_runs", { user_id: ana._id, status: "paused", gate_decision_id: card, node_statuses: [], pr: { repository: REPO, number: 1, first_head_sha: "h", head_sha: "h", at: 1 }, created_at: Date.now(), updated_at: Date.now() });
+    await ctx.db.patch(pr._id, { task_ids: [task._id], approval: { captain_revert: true } });
+  });
+  // The other merge, #5, fires the same two triggers and closes the same task; the comment wakes the session watching #1.
+  expect((await w.run()).at_most).toEqual({
+    trigger_firings: 4, triggers_fired: 2, waiting_tasks_settled: 1, sessions_closed: 1, sessions_told_a_run_ended: 1, cards_withdrawn: 1, tasks_closed: 1, engineers_notified: 1, sessions_woken: 1,
+  });
+  expect(w.posts).toEqual([]);
 });
