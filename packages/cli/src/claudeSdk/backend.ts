@@ -448,10 +448,12 @@ export class ClaudeSdkBackend {
   async deliver(conversationId: string, messageId: string, text: string, uuid?: string, from: { machine?: boolean; forced?: boolean } = {}): Promise<"sent" | "answered" | "dropped"> {
     const client = await this.ensure(conversationId);
     if (!client) throw new Error(`no Claude SDK session for ${conversationId}`);
-    const question = client.state?.pending.find((p) => QUESTION_TOOLS.has(p.toolName));
     const poll = parsePollMessage(text);
+    const questions = (client.state?.pending ?? []).filter((p) => QUESTION_TOOLS.has(p.toolName));
+    // Two can be open at once: the one the answer names, else the first.
+    const question = questions.find((p) => p.toolUseId === poll?.tool_use_id) ?? questions[0];
     // An answer presses nothing unless the call it answers is the one waiting (lateAnswer.ts).
-    const late = poll && (await import("../lateAnswer.js")).lateSdkAnswer(poll, client.state?.pending ?? [], answerSentAt(messageId), this.bindings.get(conversationId)?.spec.agent);
+    const late = poll && (await import("../lateAnswer.js")).lateSdkAnswer(poll, client.state?.pending ?? [], question, answerSentAt(messageId), this.bindings.get(conversationId)?.spec.agent);
     if (late) throw late;
     if (question && !poll && from.machine && !from.forced) throw new SdkQuestionOpenError();
     if (question) {

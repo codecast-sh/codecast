@@ -34,6 +34,13 @@ describe("which call is waiting (tmux)", () => {
     expect(waitingCall(scan.unresolved)?.id).toBe("a");
   });
 
+  test("a question asked beside a subagent that still runs is the one on screen when the screen shows a question", () => {
+    const scan = scanTranscript(transcript(call("agent", "Task", NOW, "m1"), call("q", "AskUserQuestion", NOW + 1, "m1")));
+    expect(judgeTmux(poll({ tool_use_id: "q" }), scan, NOW, true)).toBeNull();
+    // Another screen (the subagent's own permission) is not the question's.
+    expect(judgeTmux(poll({ tool_use_id: "q" }), scan, NOW, false)?.reason).toBe("another-waits");
+  });
+
   test("a subagent's calls are not the session's", () => {
     const side = JSON.stringify({ type: "assistant", isSidechain: true, timestamp: iso(NOW), message: { id: "s", content: [{ type: "tool_use", id: "sub", name: "Bash" }] } });
     expect(scanTranscript(transcript(call("t1", "ExitPlanMode", NOW - 1), side)).unresolved.map((c) => c.id)).toEqual(["t1"]);
@@ -85,27 +92,44 @@ describe("judging an answer by the transcript", () => {
 });
 
 describe("judging an answer by the SDK's pending requests", () => {
-  const pending = [{ toolUseId: "bash", createdAt: NOW }];
+  const bash = { toolUseId: "bash", createdAt: NOW };
+  const question = { toolUseId: "q", createdAt: NOW - 5 * MIN };
 
-  test("an id that is not pending is late, whether another request waits or none does", () => {
-    expect(lateSdkAnswer(poll({ tool_use_id: "plan" }), pending, NOW)?.reason).toBe("another-waits");
-    expect(lateSdkAnswer(poll({ tool_use_id: "plan" }), [], NOW)?.reason).toBe("no-longer-waiting");
+  test("an id that is not the open question's is late, whether another request waits or none does", () => {
+    expect(lateSdkAnswer(poll({ tool_use_id: "plan" }), [bash], undefined, NOW)?.reason).toBe("another-waits");
+    expect(lateSdkAnswer(poll({ tool_use_id: "plan" }), [question], question, NOW)?.reason).toBe("another-waits");
+    expect(lateSdkAnswer(poll({ tool_use_id: "plan" }), [], undefined, NOW)?.reason).toBe("no-longer-waiting");
   });
 
-  test("the pending id goes through", () => {
-    expect(lateSdkAnswer(poll({ tool_use_id: "bash" }), pending, NOW)).toBeNull();
+  test("a permission's id never lets an answer reach a question", () => {
+    expect(lateSdkAnswer(poll({ tool_use_id: "bash" }), [bash, question], question, NOW)?.reason).toBe("another-waits");
   });
 
-  test("without an id, sent before the newest request opened is late and after it is not", () => {
-    expect(lateSdkAnswer(poll(), pending, NOW - 10 * MIN)?.reason).toBe("sent-before-open");
-    expect(lateSdkAnswer(poll(), pending, NOW + 1)).toBeNull();
-    expect(lateSdkAnswer(poll(), pending, NOW - ANSWER_CLOCK_SKEW_MS + 1)).toBeNull();
-    expect(lateSdkAnswer(poll(), pending, undefined)).toBeNull();
+  test("words for a request that is gone still go in as a message when nothing waits, and not when something does", () => {
+    const words = poll({ keys: ["4"], text: "Split step 2.", tool_use_id: "plan" });
+    expect(lateSdkAnswer(words, [], undefined, NOW)).toBeNull();
+    expect(lateSdkAnswer(words, [bash], undefined, NOW)?.reason).toBe("another-waits");
+  });
+
+  test("the open question's id goes through, also beside a permission", () => {
+    expect(lateSdkAnswer(poll({ tool_use_id: "q" }), [bash, question], question, NOW)).toBeNull();
+  });
+
+  test("without an id, sent before what waits opened is late and after it is not", () => {
+    expect(lateSdkAnswer(poll(), [bash], undefined, NOW - 10 * MIN)?.reason).toBe("sent-before-open");
+    expect(lateSdkAnswer(poll(), [bash], undefined, NOW + 1)).toBeNull();
+    expect(lateSdkAnswer(poll(), [bash], undefined, NOW - ANSWER_CLOCK_SKEW_MS + 1)).toBeNull();
+    expect(lateSdkAnswer(poll(), [bash], undefined, undefined)).toBeNull();
+  });
+
+  test("without an id, a permission that opened after the question does not make the question's answer late", () => {
+    expect(lateSdkAnswer(poll(), [question, bash], question, NOW - 2 * MIN)).toBeNull();
+    expect(lateSdkAnswer(poll(), [question, bash], question, NOW - 9 * MIN)?.reason).toBe("sent-before-open");
   });
 
   test("a grok host numbers its calls itself, so only the time is judged there", () => {
-    expect(lateSdkAnswer(poll({ tool_use_id: "toolu_from_grok_card" }), pending, NOW, "grok")).toBeNull();
-    expect(lateSdkAnswer(poll({ tool_use_id: "x" }), pending, NOW - 10 * MIN, "grok")?.reason).toBe("sent-before-open");
+    expect(lateSdkAnswer(poll({ tool_use_id: "toolu_from_grok_card" }), [question], question, NOW, "grok")).toBeNull();
+    expect(lateSdkAnswer(poll({ tool_use_id: "x" }), [question], question, NOW - 15 * MIN, "grok")?.reason).toBe("sent-before-open");
   });
 });
 
@@ -154,51 +178,51 @@ describe("the tmux check, from the pane to the transcript", () => {
 
   test("a late plan answer while a permission waits throws before any key", async () => {
     const t = setup(transcript(call("plan", "ExitPlanMode", NOW - 5 * MIN), result("plan", NOW - 4 * MIN), call("bash", "Bash", NOW)));
-    await expect(refuseLateTmuxAnswer("%1", poll({ tool_use_id: "plan" }), "claude", "m1", t.deps())).rejects.toBeInstanceOf(LateAnswerError);
+    await expect(refuseLateTmuxAnswer("%1", poll({ tool_use_id: "plan" }), "claude", "m1", false, t.deps())).rejects.toBeInstanceOf(LateAnswerError);
     expect(t.naps).toEqual([]);
   });
 
   test("an answer for the waiting call passes", async () => {
     const t = setup(transcript(call("bash", "Bash", NOW)));
-    await refuseLateTmuxAnswer("%1", poll({ tool_use_id: "bash" }), "claude", "m1", t.deps());
+    await refuseLateTmuxAnswer("%1", poll({ tool_use_id: "bash" }), "claude", "m1", false, t.deps());
   });
 
   test("a call the transcript writes a moment after its card shows is waited for", async () => {
     const t = setup(transcript(call("earlier", "Read", NOW - 1000), result("earlier", NOW - 900)));
     const deps = t.deps({ onSleep: () => fs.appendFileSync(t.file, call("plan", "ExitPlanMode", NOW) + "\n") });
-    await refuseLateTmuxAnswer("%1", poll({ tool_use_id: "plan" }), "claude", "m1", deps);
+    await refuseLateTmuxAnswer("%1", poll({ tool_use_id: "plan" }), "claude", "m1", false, deps);
     expect(t.naps.length).toBe(1);
   });
 
   test("a call the transcript never shows is refused once the wait is over", async () => {
     const t = setup(transcript(call("earlier", "Read", NOW - 1000)));
-    await expect(refuseLateTmuxAnswer("%1", poll({ tool_use_id: "plan" }), "claude", "m1", t.deps())).rejects.toMatchObject({ reason: "not-in-transcript" });
+    await expect(refuseLateTmuxAnswer("%1", poll({ tool_use_id: "plan" }), "claude", "m1", false, t.deps())).rejects.toMatchObject({ reason: "not-in-transcript" });
     expect(t.naps.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(2_000);
   });
 
   test("an old-form answer is judged by the time the row was sent", async () => {
     const t = setup(transcript(call("bash", "Bash", Date.now())));
     setForcedPastDialog("old-form-late", false, Date.now() - 10 * MIN);
-    await expect(refuseLateTmuxAnswer("%1", poll(), "claude", "old-form-late", t.deps())).rejects.toMatchObject({ reason: "sent-before-open" });
+    await expect(refuseLateTmuxAnswer("%1", poll(), "claude", "old-form-late", false, t.deps())).rejects.toMatchObject({ reason: "sent-before-open" });
     setForcedPastDialog("old-form-timely", false, Date.now() + 1000);
-    await refuseLateTmuxAnswer("%1", poll(), "claude", "old-form-timely", t.deps());
+    await refuseLateTmuxAnswer("%1", poll(), "claude", "old-form-timely", false, t.deps());
   });
 
   test("with no transcript to read the answer goes as before, and the log says why", async () => {
     const t = setup(null);
-    await refuseLateTmuxAnswer("%1", poll({ tool_use_id: "plan" }), "claude", "m1", t.deps());
+    await refuseLateTmuxAnswer("%1", poll({ tool_use_id: "plan" }), "claude", "m1", false, t.deps());
     expect(t.logs.join("\n")).toContain("pressing it as before");
   });
 
   test("a pane of another agent is not judged by a Claude transcript", async () => {
     const t = setup(transcript(call("bash", "Bash", NOW)));
-    await refuseLateTmuxAnswer("%1", poll({ tool_use_id: "plan" }), "codex", "m1", t.deps());
+    await refuseLateTmuxAnswer("%1", poll({ tool_use_id: "plan" }), "codex", "m1", false, t.deps());
   });
 
   test("only the tail of a long transcript is read, from a whole line", async () => {
     const filler = JSON.stringify({ type: "user", message: { role: "user", content: "x".repeat(1000) } });
     const t = setup(Array.from({ length: 3000 }, () => filler).join("\n") + "\n" + call("bash", "Bash", NOW) + "\n");
-    await refuseLateTmuxAnswer("%1", poll({ tool_use_id: "bash" }), "claude", "m1", t.deps());
+    await refuseLateTmuxAnswer("%1", poll({ tool_use_id: "bash" }), "claude", "m1", false, t.deps());
   });
 });
 
@@ -213,7 +237,7 @@ describe("the daemon's wiring (source scans: the delivery loop is too large to d
   test("each scanned row hands its server time to the check, and every poll goes through it before a key", () => {
     expect(source).toContain("setForcedPastDialog(msg._id, forced, msg.created_at)");
     const poll = source.slice(source.indexOf("async function injectViaTmuxInner"));
-    expect(poll.indexOf("refuseLateAnswer(target, poll")).toBeGreaterThan(0);
+    expect(poll.indexOf("if (!fallbackText) await refuseLateAnswer(target, poll")).toBeGreaterThan(0);
     expect(poll.indexOf("refuseLateAnswer(target, poll")).toBeLessThan(poll.indexOf('send-keys", "-t", target, "Escape"'));
   });
 });

@@ -18775,8 +18775,8 @@ async function restoreSuspendedAgent(target: string, exec: typeof tmuxExec): Pro
 }
 
 // Loaded on the first poll answer, off the boot graph (lateAnswer.ts). A module-level name for the same reason as restoreSuspendedAgent.
-async function refuseLateAnswer(target: string, poll: NonNullable<ReturnType<typeof parsePollMessage>>, agentType: AgentClientId | undefined, messageId: string | undefined): Promise<void> {
-  return (await import("./lateAnswer.js")).refuseLateTmuxAnswer(target, poll, agentType, messageId, { tmuxExec, findSessionFile: awaitRecentSessionFile, log });
+async function refuseLateAnswer(target: string, poll: NonNullable<ReturnType<typeof parsePollMessage>>, agentType: AgentClientId | undefined, messageId: string | undefined, onQuestion: boolean): Promise<void> {
+  return (await import("./lateAnswer.js")).refuseLateTmuxAnswer(target, poll, agentType, messageId, onQuestion, { tmuxExec, findSessionFile: awaitRecentSessionFile, log });
 }
 
 async function injectViaTmuxInner(target: string, content: string, agentType?: AgentClientId, opts?: TmuxInjectionOptions): Promise<void> {
@@ -18795,9 +18795,9 @@ async function injectViaTmuxInner(target: string, content: string, agentType?: A
     // (2026-08-21). Menu gone: a free-text answer still delivers as a plain
     // message; a key-only answer is dropped as stale.
     const liveMenu = await paneInteractivePrompt(target);
-    await refuseLateAnswer(target, poll, agentType, opts?.delivery?.messageId);
+    const fallbackText = liveMenu ? "" : (poll.text || pollDeclineText(poll) || "").trim();
+    if (!fallbackText) await refuseLateAnswer(target, poll, agentType, opts?.delivery?.messageId, !!liveMenu && isAskUserQuestionMenu(liveMenu));
     if (!liveMenu) {
-      const fallbackText = (poll.text || pollDeclineText(poll) || "").trim();
       if (!fallbackText) {
         log(`Interactive menu no longer on screen in ${target}; dropped stale poll keys`);
         return;

@@ -13,6 +13,7 @@
 // that waits now opened, pressed as before otherwise.
 
 import * as fs from "fs";
+import { ANSWER_TOO_LATE_SUBTYPE, formatLateAnswerNotice } from "@codecast/shared/contracts/lateAnswer";
 import type { PollMessage } from "./pollMessage.js";
 import { answerSentAt } from "./pendingPromptHold.js";
 import { UndeliverableMessageError } from "./terminalHold.js";
@@ -33,8 +34,6 @@ const TRANSCRIPT_LAG_MS = 2_000;
 const TRANSCRIPT_RETRY_MS = 200;
 /** Read from the end: a call that waits for the person is the newest thing in the file. */
 const TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
-
-export const ANSWER_TOO_LATE_SUBTYPE = "answer_too_late";
 
 export type LateReason =
   | "no-longer-waiting"
@@ -60,8 +59,7 @@ export class LateAnswerError extends UndeliverableMessageError {
 export function lateAnswerNotice(err: LateAnswerError): string {
   const { poll } = err;
   const what = poll.display ? `Your answer "${poll.display}"` : "Your answer";
-  const notes = (poll.text ?? "").trim();
-  return `${what} came too late and was not sent: ${SENTENCE[err.reason]}. No key was pressed.${notes ? `\n\nYour text, kept so you can send it again:\n\n${notes}` : ""}`;
+  return formatLateAnswerNotice({ said: `${what} came too late and was not sent: ${SENTENCE[err.reason]}. No key was pressed.`, notes: (poll.text ?? "").trim() });
 }
 
 /** The delivery loop settled this message as undeliverable: say so in the session when it was a late answer. */
@@ -82,23 +80,23 @@ const tooOld = (sentAt: number | undefined, openedAt: number | null | undefined)
 type SdkPending = { toolUseId: string; createdAt: number };
 
 /**
- * `pending` is every request Claude is blocked on (a permission, a question, a plan).
- * With an id, that call must be among them. Without one, the answer must not predate
- * the newest of them. A grok host numbers its calls itself, so only time is judged there.
+ * `pending` is every request Claude is blocked on (a permission, a question, a plan) and `question` the
+ * question or plan among them that the answer would go to. With an id, that must be the call it names. Without
+ * one, the answer must not predate it, or, when only permissions wait, the newest of them. With nothing pending
+ * the person's own words still go in as a message, as they do at a terminal whose menu has closed. A grok host
+ * numbers its calls itself, so only time is judged there.
  */
-export function lateSdkAnswer(poll: PollMessage, pending: readonly SdkPending[], sentAt: number | undefined, agent?: string): LateAnswerError | null {
+export function lateSdkAnswer(poll: PollMessage, pending: readonly SdkPending[], question: SdkPending | undefined, sentAt: number | undefined, agent?: string): LateAnswerError | null {
+  if (!pending.length && (poll.text ?? "").trim()) return null;
   const id = agent === "grok" ? undefined : poll.tool_use_id;
-  if (id) {
-    if (pending.some((p) => p.toolUseId === id)) return null;
-    return new LateAnswerError(pending.length ? "another-waits" : "no-longer-waiting", poll);
-  }
-  const opened = Math.max(0, ...pending.map((p) => p.createdAt));
+  if (id) return question?.toolUseId === id ? null : new LateAnswerError(pending.length ? "another-waits" : "no-longer-waiting", poll);
+  const opened = question?.createdAt ?? Math.max(0, ...pending.map((p) => p.createdAt));
   return tooOld(sentAt, opened) ? new LateAnswerError("sent-before-open", poll) : null;
 }
 
 // ---- the tmux path: the transcript shows which call has no result ----
 
-type Call = { id: string; at: number | null; message: string | null };
+type Call = { id: string; name: string; at: number | null; message: string | null };
 
 /** The tool calls of a Claude transcript's tail, and which of them still have no result. */
 export function scanTranscript(text: string): { seen: Set<string>; unresolved: Call[] } {
@@ -113,7 +111,7 @@ export function scanTranscript(text: string): { seen: Set<string>; unresolved: C
     if (!Array.isArray(content)) continue;
     const at = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : NaN;
     for (const block of content) {
-      if (row.type === "assistant" && block?.type === "tool_use" && typeof block.id === "string") calls.push({ id: block.id, at: Number.isFinite(at) ? at : null, message: row.message?.id ?? null });
+      if (row.type === "assistant" && block?.type === "tool_use" && typeof block.id === "string") calls.push({ id: block.id, name: String(block.name ?? ""), at: Number.isFinite(at) ? at : null, message: row.message?.id ?? null });
       else if (row.type === "user" && block?.type === "tool_result" && typeof block.tool_use_id === "string") resolved.add(block.tool_use_id);
     }
   }
@@ -122,18 +120,19 @@ export function scanTranscript(text: string): { seen: Set<string>; unresolved: C
 
 /**
  * The call the terminal shows a menu for: the first call without a result among the calls of
- * the newest assistant message. Claude runs the calls of one message one after another when
- * any of them can ask for a permission, so the first open one is the one on screen, and a
- * call an interrupted turn left open long ago is not in that message.
+ * the newest assistant message. A call an interrupted turn left open long ago is not in that
+ * message. A question can run beside calls that take their time (a subagent, a fetch), so when
+ * the screen shows the agent's question menu (`onQuestion`) the first open question is meant.
  */
-export function waitingCall(unresolved: readonly Call[]): Call | null {
+export function waitingCall(unresolved: readonly Call[], onQuestion = false): Call | null {
   const newest = unresolved[unresolved.length - 1];
   if (!newest) return null;
-  return unresolved.find((c) => c.message !== null && c.message === newest.message) ?? newest;
+  const batch = newest.message === null ? [newest] : unresolved.filter((c) => c.message === newest.message);
+  return (onQuestion && batch.find((c) => c.name === "AskUserQuestion")) || batch[0];
 }
 
-export function judgeTmux(poll: PollMessage, scan: { seen: Set<string>; unresolved: Call[] }, sentAt: number | undefined): LateAnswerError | null {
-  const waiting = waitingCall(scan.unresolved);
+export function judgeTmux(poll: PollMessage, scan: { seen: Set<string>; unresolved: Call[] }, sentAt: number | undefined, onQuestion = false): LateAnswerError | null {
+  const waiting = waitingCall(scan.unresolved, onQuestion);
   const id = poll.tool_use_id;
   if (!id) return tooOld(sentAt, waiting?.at) ? new LateAnswerError("sent-before-open", poll) : null;
   if (!scan.seen.has(id)) return new LateAnswerError("not-in-transcript", poll);
@@ -167,7 +166,8 @@ export type TmuxAnswerDeps = {
 };
 
 /**
- * Called right before the first key of a poll answer goes into a Claude pane. Throws
+ * Called right before the first key of a poll answer goes into a Claude pane (words with no menu open press
+ * none, and go in as a message as before). `onQuestion`: the pane shows the agent's question menu. Throws
  * LateAnswerError when the answer is not for what waits. A call the card is already
  * showing can still be missing from the file for a moment (the transcript is written
  * behind the screen), so a missing id is looked for again for TRANSCRIPT_LAG_MS before it
@@ -176,7 +176,7 @@ export type TmuxAnswerDeps = {
  * we cannot compare with must not make every card in that session unanswerable.
  * Only Claude panes are judged: other agents write transcripts in other shapes.
  */
-export async function refuseLateTmuxAnswer(target: string, poll: PollMessage, agentType: string | undefined, messageId: string | undefined, deps: TmuxAnswerDeps): Promise<void> {
+export async function refuseLateTmuxAnswer(target: string, poll: PollMessage, agentType: string | undefined, messageId: string | undefined, onQuestion: boolean, deps: TmuxAnswerDeps): Promise<void> {
   if (agentType !== undefined && agentType !== "claude") return;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const sessionId = (await deps.tmuxExec(["display-message", "-p", "-t", target, "#{@codecast_session_id}"]).catch(() => ({ stdout: "" }))).stdout.trim();
@@ -192,7 +192,7 @@ export async function refuseLateTmuxAnswer(target: string, poll: PollMessage, ag
     text = readTail(file!.path) ?? text;
     scan = scanTranscript(text);
   }
-  const late = judgeTmux(poll, scan, answerSentAt(messageId));
+  const late = judgeTmux(poll, scan, answerSentAt(messageId), onQuestion);
   if (late) {
     deps.log(`[late-answer] refused a poll answer for ${target}: ${SENTENCE[late.reason]}`);
     throw late;

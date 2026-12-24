@@ -36,6 +36,7 @@
     "./contracts/lineVolume": "./contracts/lineVolume.ts",
     "./contracts/castPlayer": "./contracts/castPlayer.ts",
     "./contracts/deliveryFailed": "./contracts/deliveryFailed.ts",
+    "./contracts/lateAnswer": "./contracts/lateAnswer.ts",
     "./contracts/decisionAnswers": "./contracts/decisionAnswers.ts",
     "./contracts/decisionChecking": "./contracts/decisionChecking.ts",
     "./contracts/cardReaderBrief": "./contracts/cardReaderBrief.ts",
