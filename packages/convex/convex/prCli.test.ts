@@ -380,6 +380,32 @@ describe("the shepherd binding", () => {
     expect(retired).toHaveLength(1);
   });
 
+  test("what wakes it is set with on, read back by on and status, and kept when the option is left out", async () => {
+    const testCtx = await ctx();
+    const bind = { api_token: TOKEN, number: 42, bind_session: "jx7mine" };
+    const first = await call(shepherd, testCtx, { ...bind, action: "on" });
+    expect(first.pull_request.shepherd.wakes).toBe("work");
+    const everything = await call(shepherd, testCtx, { ...bind, action: "on", wakes: "everything" });
+    expect(everything.pull_request.shepherd.wakes).toBe("everything");
+    expect((await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "status" })).pull_request.shepherd.wakes).toBe("everything");
+    // Turning it off and on again without the option keeps the choice.
+    await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "off" });
+    expect((await call(shepherd, testCtx, { ...bind, action: "on" })).pull_request.shepherd.wakes).toBe("everything");
+    expect((await call(shepherd, testCtx, { ...bind, action: "on", wakes: "work" })).pull_request.shepherd.wakes).toBe("work");
+  });
+
+  test("changing only what wakes it keeps the reasons that already wait, binding again does not", async () => {
+    const testCtx = await ctx();
+    const bind = { api_token: TOKEN, number: 42, bind_session: "jx7mine", action: "on" as const };
+    await call(shepherd, testCtx, bind);
+    const pr = testCtx.db._tables.pull_requests.find((p: any) => p.number === 42);
+    pr.shepherd_pending_reasons = ["check_failed"];
+    await call(shepherd, testCtx, { ...bind, wakes: "everything" });
+    expect(pr.shepherd_pending_reasons).toEqual(["check_failed"]);
+    await call(shepherd, testCtx, bind);
+    expect(pr.shepherd_pending_reasons).toEqual([]);
+  });
+
   test("status reads without writing", async () => {
     const testCtx = await ctx();
     const result = await call(shepherd, testCtx, { api_token: TOKEN, number: 42, action: "status" });
