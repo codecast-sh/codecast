@@ -1,4 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import schema from "./schema";
+import { api } from "./_generated/api";
+import { allModules } from "./testModules.testkit";
+import { hashToken } from "./apiTokens";
 import { cancelPeerBrowserExec, commandOutcome, requestPeerBrowserExec, requestPeerBrowserLink } from "./cloud";
 
 function makeCtx(devices: any[], pendingCommands: any[] = []) {
@@ -194,6 +199,7 @@ describe("peer browser mutations (requestPeerBrowserLink / requestPeerBrowserExe
       ["eval", "--file", "/etc/passwd"],
       ["do", "upload #e1 /etc/passwd"],
       ["do", "-"],
+      ["do", "snapshot --session other"],
       ["fill", "#e1", "--stdin"],
     ]) {
       await expect(
@@ -203,5 +209,202 @@ describe("peer browser mutations (requestPeerBrowserLink / requestPeerBrowserExe
         }),
       ).rejects.toThrow();
     }
+  });
+});
+
+describe("peer browser end-to-end via /cli/heartbeat and device-bound tokens", () => {
+  test("POST /cli/heartbeat persists browser_bridge_ready, peer_browser_off, and peer_browser_allowed_devices and drives requestPeerBrowserExec", async () => {
+    const t = convexTest(schema, allModules);
+    const macToken = "mac-heartbeat-token";
+    const sharedToken = "shared-host-token";
+    await t.run(async (ctx) => {
+      const now = Date.now();
+      const user = await ctx.db.insert("users", { name: "Cam" });
+      const team = await ctx.db.insert("teams", {
+        name: "Union",
+        slug: "union",
+        owner_id: user,
+        created_at: now,
+      } as any);
+      await ctx.db.insert("team_memberships", { team_id: team, user_id: user, role: "member", joined_at: now } as any);
+      const th = await ctx.db.insert("team_hosts", {
+        team_id: team,
+        key: "union-aws",
+        label: "Union AWS 128GB",
+        host: "union-aws",
+        admin_user_id: user,
+        created_at: now,
+      } as any);
+      await ctx.db.insert("team_host_members", {
+        host_id: th,
+        team_id: team,
+        user_id: user,
+        linux_user: "cam",
+        device_id: "aws-team-cam",
+        status: "ready",
+        created_at: now,
+      } as any);
+      await ctx.db.insert("api_tokens", {
+        user_id: user,
+        token_hash: await hashToken(macToken),
+        device_id: "mac-cam-1",
+        name: "mac",
+        created_at: now,
+        last_used_at: now,
+      });
+      await ctx.db.insert("api_tokens", {
+        user_id: user,
+        token_hash: await hashToken(sharedToken),
+        device_id: "aws-team-cam",
+        name: "shared",
+        created_at: now,
+        last_used_at: now,
+      });
+    });
+
+    // Shared host heartbeats
+    const sharedBeat = await t.fetch("/cli/heartbeat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_token: `${sharedToken}.aws-team-cam`,
+        version: "1.1.680",
+        platform: "linux",
+        pid: 100,
+        device_id: "aws-team-cam",
+        device_label: "Union AWS 128GB",
+      }),
+    });
+    expect(sharedBeat.status).toBe(200);
+
+    // Mac heartbeats with browser_bridge_ready + opt-in for aws-team-cam
+    const macBeat = await t.fetch("/cli/heartbeat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_token: `${macToken}.mac-cam-1`,
+        version: "1.1.680",
+        platform: "darwin",
+        pid: 200,
+        device_id: "mac-cam-1",
+        device_label: "Camerons-Mac-mini",
+        browser_bridge_ready: true,
+        peer_browser_off: false,
+        peer_browser_allowed_devices: ["aws-team-cam"],
+      }),
+    });
+    expect(macBeat.status).toBe(200);
+
+    // Confirm the Mac's device row persisted all three fields
+    const macRow = await t.run(async (ctx) => {
+      const all = await ctx.db.query("devices").collect();
+      return all.find((d) => d.device_id === "mac-cam-1");
+    });
+    expect(macRow?.browser_bridge_ready).toBe(true);
+    expect(macRow?.peer_browser_off).toBe(false);
+    expect(macRow?.peer_browser_allowed_devices).toEqual(["aws-team-cam"]);
+
+    // Opted-in shared host can now queue peer_browser_exec
+    const queued = await t.mutation(api.cloud.requestPeerBrowserExec, {
+      api_token: `${sharedToken}.aws-team-cam`,
+      device_id: "aws-team-cam",
+      argv: ["open", "https://www.upwork.com"],
+    });
+    expect(queued).toMatchObject({ ok: true, device_id: "mac-cam-1", label: "Camerons-Mac-mini" });
+
+    // Mac posts `peer_browser_off: true` over /cli/heartbeat -> subsequent request is refused
+    const macOffBeat = await t.fetch("/cli/heartbeat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_token: `${macToken}.mac-cam-1`,
+        version: "1.1.680",
+        platform: "darwin",
+        pid: 200,
+        device_id: "mac-cam-1",
+        device_label: "Camerons-Mac-mini",
+        browser_bridge_ready: true,
+        peer_browser_off: true,
+        peer_browser_allowed_devices: ["aws-team-cam"],
+      }),
+    });
+    expect(macOffBeat.status).toBe(200);
+    const blocked = await t.mutation(api.cloud.requestPeerBrowserExec, {
+      api_token: `${sharedToken}.aws-team-cam`,
+      device_id: "aws-team-cam",
+      argv: ["open", "https://www.upwork.com"],
+    });
+    expect(blocked).toMatchObject({ ok: false });
+  });
+
+  test("a device-bound token on a shared host cannot spoof a single-owner cloud host device_id to bypass opt-in", async () => {
+    const t = convexTest(schema, allModules);
+    const sharedToken = "shared-bound-token";
+    await t.run(async (ctx) => {
+      const now = Date.now();
+      const user = await ctx.db.insert("users", { name: "Cam" });
+      await ctx.db.insert("api_tokens", {
+        user_id: user,
+        token_hash: await hashToken(sharedToken),
+        device_id: "aws-team-cam",
+        name: "shared",
+        created_at: now,
+        last_used_at: now,
+      });
+      await ctx.db.insert("devices", {
+        user_id: user,
+        device_id: "aws-team-cam",
+        label: "Union AWS 128GB",
+        platform: "linux",
+        last_seen: now - 1_000,
+        status: "online",
+      } as any);
+      await ctx.db.insert("devices", {
+        user_id: user,
+        device_id: "aws-solo-1",
+        label: "Personal Cloud",
+        platform: "linux",
+        is_remote: true,
+        last_seen: now - 1_000,
+        status: "online",
+        tailnet: { ip: "100.64.0.9", name: "solo.ts.net", ts_user_id: "u-cam", bindable: true },
+      } as any);
+      await ctx.db.insert("devices", {
+        user_id: user,
+        device_id: "mac-cam-1",
+        label: "Camerons-Mac-mini",
+        platform: "darwin",
+        last_seen: now - 1_000,
+        status: "online",
+        browser_bridge_ready: true,
+        tailnet: { ip: "100.64.0.2", name: "mac.ts.net", ts_user_id: "u-cam", bindable: true },
+      } as any);
+    });
+
+    // Using aws-team-cam's bound token with its own device_id is refused (not opted in)
+    const ownRes = await t.mutation(api.cloud.requestPeerBrowserExec, {
+      api_token: `${sharedToken}.aws-team-cam`,
+      device_id: "aws-team-cam",
+      argv: ["open", "https://www.upwork.com"],
+    });
+    expect(ownRes).toMatchObject({ ok: false, needs_approval: { device_id: "mac-cam-1" } });
+
+    // Spoofing aws-solo-1 with aws-team-cam's bound token is rejected on both exec and link!
+    await expect(
+      t.mutation(api.cloud.requestPeerBrowserExec, {
+        api_token: `${sharedToken}.aws-team-cam`,
+        device_id: "aws-solo-1",
+        argv: ["open", "https://www.upwork.com"],
+      }),
+    ).rejects.toThrow(/bound to a different machine/i);
+
+    await expect(
+      t.mutation(api.cloud.requestPeerBrowserLink, {
+        api_token: `${sharedToken}.aws-team-cam`,
+        device_id: "aws-solo-1",
+        token_hash: "a".repeat(64),
+        tailnet: { ip: "100.64.0.9", name: "solo.ts.net" },
+      }),
+    ).rejects.toThrow(/bound to a different machine/i);
   });
 });

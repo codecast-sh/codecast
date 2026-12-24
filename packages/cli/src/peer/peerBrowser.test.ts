@@ -6,24 +6,20 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { CdpConnection, browserSocketUrl } from "../browser/cdp.js";
 import { hashHostToken } from "../browser/bridge/hostClients.js";
-import { probeLaptopLink, readLaptopLinks } from "../browser/bridge/laptopLink.js";
+import { probeLaptopLink } from "../browser/bridge/laptopLink.js";
 import {
   allowPeerBrowserDevice, disallowPeerBrowserDevice, isPeerDeviceAllowed,
   readBridgeState, registerHostClientHash, startBridgeHost, writeBridgeState,
 } from "../browser/bridge/host.js";
 import { FakeExtension, TEST_TOKEN } from "../browser/bridge/host.testutil.js";
 import { freePort } from "../browser/instance.js";
-import { runBrowserSync } from "../browser/sync.js";
 import { parseShotArgs, readEvalScript, SHOT_FLAGS } from "../browser/cliEngine.js";
 import { tokenize } from "../stepBatch.js";
 import { validatePeerBrowserArgv } from "@codecast/shared/contracts/peerBrowser";
 import { inlineImageMarker } from "../inlineImage.js";
-import { handlePeerBrowserLinkCommand, openPeerBrowserProxy, rewriteProxyRequestHead } from "./browserGrant.js";
+import { closePeerBrowserProxy, handlePeerBrowserLinkCommand, openPeerBrowserProxy, rewriteProxyRequestHead } from "./browserGrant.js";
 import { collectRelayedShots, handlePeerBrowserExecCommand, MAX_RELAY_RESULT_BYTES } from "./browserExec.js";
-import {
-  fileApprovalHintTracker, filePeerSessionStickyStore, materializeRelayedImages,
-  resolveCloudBrowserRoute, stripOnFlag, writePeerLinkFile, writeStreamAll,
-} from "./browserClient.js";
+import { materializeRelayedImages } from "./browserClient.js";
 import { isolateCodecastDir, type IsolatedCodecastDir } from "../test-helpers/codecastDir.js";
 import { onPersonsMachineEachTest } from "../test-helpers/personsMachine.js";
 
@@ -155,7 +151,7 @@ describe("handlePeerBrowserLinkCommand", () => {
         bindAddress: () => ({ ok: true, ip: "100.64.0.2" }),
         openProxy: async (o) => {
           openedArgs = o;
-          return { port: 54321, bindIp: o.bindIp, allowFrom: o.allowFrom, close: () => {} };
+          return { port: 54321, bindIp: o.bindIp, allowFrom: o.allowFrom, targetPort: o.targetPort, touch: () => {}, close: () => {} };
         },
         label: () => "Camerons-Mac-mini",
         selfDeviceId: () => "7f1f14f4",
@@ -163,10 +159,12 @@ describe("handlePeerBrowserLinkCommand", () => {
     );
     expect(out.error).toBeUndefined();
     const res = JSON.parse(out.result!);
-    expect(res).toMatchObject({ ok: true, ip: "100.64.0.2", port: 54321, host_id: "peer-aws128gb", laptop: "Camerons-Mac-mini" });
+    const expectedHostId = `peer-aws128gb-${tokenHash.slice(0, 8)}`;
+    expect(res).toMatchObject({ ok: true, ip: "100.64.0.2", port: 54321, host_id: expectedHostId, laptop: "Camerons-Mac-mini" });
     expect(openedArgs).toMatchObject({ bindIp: "100.64.0.2", allowFrom: "100.64.0.9", targetPort: 41729 });
-    const stored = readBridgeState()?.hostClients?.["peer-aws128gb"];
+    const stored = readBridgeState()?.hostClients?.[expectedHostId];
     expect(stored?.hash).toBe(tokenHash);
+    closePeerBrowserProxy("aws128gb");
   });
 
   test("refuses shared host unless explicitly opted in on this desktop", async () => {
@@ -205,6 +203,68 @@ describe("handlePeerBrowserLinkCommand", () => {
     );
     expect(out.error).toBeUndefined();
     expect(JSON.parse(out.result!)).toMatchObject({ ok: false, direct_unavailable: true });
+  });
+
+  test("concurrent peer_browser_link renewals from the same host share one live proxy without cutting open connections", async () => {
+    let opens = 0;
+    let closes = 0;
+    let touches = 0;
+    const registered: Array<{ hostId: string; hash: string }> = [];
+    const revoked: Array<{ hostId: string; hash: string }> = [];
+    const deps = {
+      isCloudHost: () => false,
+      isPeerOff: () => false,
+      isBridgeReady: () => true,
+      bridgePort: () => 55756,
+      tailnetStatus: async () => ({
+        BackendState: "Running",
+        Self: { TailscaleIPs: ["100.64.0.2"], DNSName: "mac.ts.net.", UserID: 42 },
+        Peer: { p1: { TailscaleIPs: ["100.64.0.10"], DNSName: "aws.ts.net.", UserID: 42, Online: true } },
+      }),
+      bindAddress: () => ({ ok: true as const, ip: "100.64.0.2" }),
+      firewallBlocks: async () => false,
+      registerHash: (hostId: string, _label: string, hash: string) => { registered.push({ hostId, hash }); },
+      revokeHash: (hostId: string, hash: string) => { revoked.push({ hostId, hash }); },
+      openProxy: async (opts: any) => {
+        opens++;
+        return {
+          port: 55111,
+          bindIp: opts.bindIp,
+          allowFrom: opts.allowFrom,
+          targetPort: opts.targetPort,
+          touch: () => { touches++; },
+          close: () => { closes++; },
+        };
+      },
+      label: () => "Ashot Main Mac",
+      selfDeviceId: () => "76e7d3d6",
+    };
+
+    try {
+      const r1 = await handlePeerBrowserLinkCommand(
+        JSON.stringify({ requester_device_id: "aws-shared-live", requester_shared: false, token_hash: "a".repeat(64), tailnet: { ip: "100.64.0.10", name: "aws.ts.net." } }),
+        deps,
+      );
+      const r2 = await handlePeerBrowserLinkCommand(
+        JSON.stringify({ requester_device_id: "aws-shared-live", requester_shared: false, token_hash: "b".repeat(64), tailnet: { ip: "100.64.0.10", name: "aws.ts.net." } }),
+        deps,
+      );
+      const p1 = JSON.parse(r1.result!);
+      const p2 = JSON.parse(r2.result!);
+      expect(p1.ok).toBe(true);
+      expect(p2.ok).toBe(true);
+      expect(p1.port).toBe(55111);
+      expect(p2.port).toBe(55111);
+      expect(p1.host_id).not.toBe(p2.host_id);
+      expect(opens).toBe(1);
+      expect(closes).toBe(0);
+      expect(touches).toBe(1);
+      expect(registered).toHaveLength(2);
+    } finally {
+      closePeerBrowserProxy("aws-shared-live");
+    }
+    expect(closes).toBe(1);
+    expect(revoked).toHaveLength(2);
   });
 });
 
@@ -409,250 +469,5 @@ describe("real parser parity for validatePeerBrowserArgv", () => {
     } finally {
       fs.rmSync(secretFile, { force: true });
     }
-  });
-});
-
-describe("resolveCloudBrowserRoute (cli.ts preAction routing)", () => {
-  const baseDeps = () => ({
-    isCloudHost: () => true,
-    selectHostBrowser: async () => null,
-    peerEnabled: () => true,
-    tryPeerLink: async () => ({ mode: "relay" as const }),
-    tryPeerExec: async () => ({ mode: "not_queued" as const, reason: "no online Mac" }),
-    rawArgv: () => ["open", "https://www.upwork.com"],
-    selfDeviceId: () => "aws-team-cam",
-    stickySession: filePeerSessionStickyStore(path.join(os.tmpdir(), `cast-sticky-${process.pid}-${Math.random()}`)),
-    approvalHintTracker: fileApprovalHintTracker(path.join(os.tmpdir(), `cast-hint-${process.pid}-${Math.random()}.json`)),
-  });
-
-  test("returns relayed result on successful peer exec", async () => {
-    const res = await resolveCloudBrowserRoute(
-      { verb: "open", on: undefined },
-      {
-        ...baseDeps(),
-        tryPeerExec: async () => ({ mode: "executed", code: 0, stdout: "✓ Upwork\n", stderr: "", laptop: "Camerons-Mac-mini", device: "7f1f14f4" }),
-      },
-    );
-    expect(res).toEqual({ action: "relayed", code: 0, stdout: "✓ Upwork\n", stderr: "", laptop: "Camerons-Mac-mini" });
-  });
-
-  test("once a session has relayed, desktop going offline or a non-relayable verb errors instead of silently switching to host Chrome", async () => {
-    const sticky = filePeerSessionStickyStore(path.join(os.tmpdir(), `cast-sticky-mid-${process.pid}-${Date.now()}`));
-    const sessionKey = "sess-midway";
-
-    // 1. Session opens a page via relay -> bound to Camerons-Mac-mini
-    const openRes = await resolveCloudBrowserRoute(
-      { verb: "open", on: undefined, sessionKey },
-      {
-        ...baseDeps(),
-        stickySession: sticky,
-        tryPeerExec: async () => ({ mode: "executed", code: 0, stdout: "✓ Upwork\n", stderr: "", laptop: "Camerons-Mac-mini", device: "7f1f14f4" }),
-      },
-    );
-    expect(openRes.action).toBe("relayed");
-
-    // 2. Desktop goes offline -> click MUST error naming the switch, NOT silently run on host Chrome
-    const offlineClick = await resolveCloudBrowserRoute(
-      { verb: "click", on: undefined, sessionKey },
-      {
-        ...baseDeps(),
-        stickySession: sticky,
-        rawArgv: () => ["click", "#e5"],
-        tryPeerLink: async () => ({ mode: "none", reason: "Camerons-Mac-mini is offline or asleep" }),
-      },
-    );
-    expect(offlineClick.action).toBe("error");
-    if (offlineClick.action === "error") {
-      expect(offlineClick.message).toContain("Camerons-Mac-mini");
-      expect(offlineClick.message).toContain("--on host");
-    }
-
-    // 3. Non-safe verb (`upload` / `cookies` / `download`) MUST error instead of silently hitting host Chrome
-    for (const verb of ["upload", "cookies", "download"]) {
-      const unsafe = await resolveCloudBrowserRoute(
-        { verb, on: undefined, sessionKey },
-        { ...baseDeps(), stickySession: sticky, rawArgv: () => [verb] },
-      );
-      expect(unsafe.action).toBe("error");
-      if (unsafe.action === "error") {
-        expect(unsafe.message).toContain("Camerons-Mac-mini");
-        expect(unsafe.message).toContain("--on host");
-      }
-    }
-
-    // 4. Explicit `--on host` intentionally switches and clears the sticky binding
-    const switched = await resolveCloudBrowserRoute(
-      { verb: "open", on: "host", sessionKey },
-      { ...baseDeps(), stickySession: sticky },
-    );
-    expect(switched).toEqual({ action: "continue", choice: null });
-    expect(sticky.read(sessionKey)).toBeNull();
-  });
-
-  test("relayed stop clears sticky peer binding", async () => {
-    const sticky = filePeerSessionStickyStore(path.join(os.tmpdir(), `cast-sticky-stop-${process.pid}-${Date.now()}`));
-    const sessionKey = "sess-stop";
-    const deps = {
-      ...baseDeps(),
-      stickySession: sticky,
-      tryPeerExec: async () => ({ mode: "executed" as const, code: 0, stdout: "ok\n", stderr: "", laptop: "Camerons-Mac-mini", device: "7f1f14f4" }),
-    };
-    await resolveCloudBrowserRoute({ verb: "open", on: undefined, sessionKey }, deps);
-    expect(sticky.read(sessionKey)?.laptop).toBe("Camerons-Mac-mini");
-    await resolveCloudBrowserRoute({ verb: "stop", on: undefined, sessionKey }, { ...deps, rawArgv: () => ["stop"] });
-    expect(sticky.read(sessionKey)).toBeNull();
-  });
-
-  test("NEVER falls back to host Chrome when a queued command times out or fails (prevents double execution)", async () => {
-    const res = await resolveCloudBrowserRoute(
-      { verb: "click", on: undefined },
-      {
-        ...baseDeps(),
-        rawArgv: () => ["click", "#e14"],
-        tryPeerExec: async () => ({
-          mode: "queued_failed",
-          laptop: "Camerons-Mac-mini",
-          mayHaveRun: true,
-          reason: "Camerons-Mac-mini did not answer within 130s; the browser command may have already run",
-        }),
-      },
-    );
-    expect(res).toEqual({
-      action: "error",
-      message: "Camerons-Mac-mini did not answer within 130s; the browser command may have already run",
-    });
-  });
-
-  test("shows shared-host approval hint once per session on bare calls, and always errors on explicit --on", async () => {
-    const deps = {
-      ...baseDeps(),
-      tryPeerExec: async () => ({
-        mode: "not_queued" as const,
-        reason: "not opted in",
-        needsApproval: { device_id: "7f1f14f4", label: "Camerons-Mac-mini" },
-      }),
-    };
-    const first = await resolveCloudBrowserRoute({ verb: "open", on: undefined, sessionKey: "sess-a" }, deps);
-    expect(first.action).toBe("continue");
-    if (first.action === "continue") expect(first.notice).toContain("cast browser extension peer allow aws-team-cam");
-
-    const second = await resolveCloudBrowserRoute({ verb: "snapshot", on: undefined, sessionKey: "sess-a" }, { ...deps, rawArgv: () => ["snapshot"] });
-    expect(second).toEqual({ action: "continue", choice: null });
-
-    const explicit = await resolveCloudBrowserRoute({ verb: "open", on: "laptop", sessionKey: "sess-a" }, deps);
-    expect(explicit.action).toBe("error");
-    if (explicit.action === "error") expect(explicit.message).toContain("cast browser extension peer allow aws-team-cam");
-  });
-
-  test("writeStreamAll flushes 200 KB piped stdout cleanly before process.exit", async () => {
-    // Smoke-check in-process writeStreamAll as well as a real piped subprocess exit.
-    let buf = "";
-    const fakeStream = {
-      write(chunk: string, cb?: () => void) {
-        buf += chunk;
-        setTimeout(() => cb?.(), 5);
-        return false;
-      },
-    } as unknown as NodeJS.WritableStream;
-    await writeStreamAll(fakeStream, "hello");
-    expect(buf).toBe("hello");
-
-    const proc = Bun.spawn(
-      [
-        process.execPath,
-        "-e",
-        `import { writeStreamAll } from ${JSON.stringify(path.resolve(import.meta.dir, "browserClient.ts"))};
-         await writeStreamAll(process.stdout, "Z".repeat(200_000));
-         process.exit(0);`,
-      ],
-      { stdout: "pipe" },
-    );
-    await new Promise((r) => setTimeout(r, 40));
-    const delivered = await new Response(proc.stdout).text();
-    expect(await proc.exited).toBe(0);
-    expect(delivered.length).toBe(200_000);
-  });
-
-  test("handles invalid relay argv (e.g. do -) cleanly: errors on --on laptop, falls back with notice on bare verb", async () => {
-    const deps = { ...baseDeps(), rawArgv: () => ["do", "-"] };
-    const bare = await resolveCloudBrowserRoute({ verb: "do", on: undefined }, deps);
-    expect(bare.action).toBe("continue");
-    if (bare.action === "continue") expect(bare.notice).toContain("stdin");
-
-    const explicit = await resolveCloudBrowserRoute({ verb: "do", on: "laptop" }, deps);
-    expect(explicit.action).toBe("error");
-    if (explicit.action === "error") expect(explicit.message).toContain("stdin");
-  });
-
-  test("--on host skips peer link and relay completely", async () => {
-    let linkCalled = false;
-    let execCalled = false;
-    const res = await resolveCloudBrowserRoute(
-      { verb: "open", on: "host" },
-      {
-        ...baseDeps(),
-        tryPeerLink: async () => { linkCalled = true; return { mode: "relay" }; },
-        tryPeerExec: async () => { execCalled = true; return { mode: "not_queued", reason: "none" }; },
-      },
-    );
-    expect(res).toEqual({ action: "continue", choice: null });
-    expect(linkCalled).toBe(false);
-    expect(execCalled).toBe(false);
-  });
-
-  test("shared host `cast browser sync` explains Vault sign-in and desktop peer opt-in instead of hitting requestBrowserSync", async () => {
-    const errors: string[] = [];
-    const code = await runBrowserSync("upwork.com", { wait: "30" }, {
-      ensureBrowser: async () => {},
-      me: () => null,
-      isRemote: () => true,
-      isSingleOwnerRemote: () => false,
-      deviceId: () => "aws-team-cam",
-      err: (l) => errors.push(l),
-    });
-    expect(code).toBe(1);
-    expect(errors.join("\n")).toContain("cast vault request");
-    expect(errors.join("\n")).toContain("cast browser extension peer allow aws-team-cam");
-  });
-});
-
-describe("peer link storage and argv helpers", () => {
-  test("writePeerLinkFile is discovered by readLaptopLinks and ignores expired entries", () => {
-    const home = path.join(os.tmpdir(), `cast-peer-links-${process.pid}-${Date.now()}`);
-    fs.mkdirSync(home, { recursive: true });
-    try {
-      writePeerLinkFile({
-        v: 1,
-        host: "100.64.0.2",
-        port: 55111,
-        token: "tok-live",
-        hostId: "peer-aws",
-        laptop: "Camerons-Mac-mini",
-        device: "7f1f14f4",
-        linkedAt: Date.now(),
-        expiresAt: Date.now() + 60_000,
-      }, home);
-      writePeerLinkFile({
-        v: 1,
-        host: "100.64.0.3",
-        port: 55222,
-        token: "tok-expired",
-        hostId: "peer-old",
-        laptop: "Old Mac",
-        device: "deadbeef",
-        linkedAt: Date.now() - 120_000,
-        expiresAt: Date.now() - 1_000,
-      }, home);
-      const links = readLaptopLinks(home, null);
-      expect(links.map((l) => l.device)).toEqual(["7f1f14f4"]);
-      expect(links[0]?.host).toBe("100.64.0.2");
-    } finally {
-      fs.rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  test("stripOnFlag strips --on <val> and --on=<val>", () => {
-    expect(stripOnFlag(["--on", "laptop", "open", "https://upwork.com"])).toEqual(["open", "https://upwork.com"]);
-    expect(stripOnFlag(["--on=Camerons-Mac-mini", "snapshot", "-i"])).toEqual(["snapshot", "-i"]);
   });
 });

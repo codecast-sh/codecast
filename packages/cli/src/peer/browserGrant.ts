@@ -34,6 +34,8 @@ export interface PeerBrowserProxy {
   port: number;
   bindIp: string;
   allowFrom: string;
+  targetPort: number;
+  touch(): void;
   close(): void;
 }
 
@@ -173,29 +175,39 @@ export async function openPeerBrowserProxy(opts: {
       proxyPort = typeof addr === "object" && addr ? addr.port : 0;
       if (!proxyPort) { close(); reject(new Error("peer browser proxy failed to bind a port")); return; }
       touch();
-      resolve({ port: proxyPort, bindIp: opts.bindIp, allowFrom: opts.allowFrom, close });
+      resolve({ port: proxyPort, bindIp: opts.bindIp, allowFrom: opts.allowFrom, targetPort: opts.targetPort, touch, close });
     });
   });
 }
 
-// Live proxies owned by this daemon, keyed by requester device id.
-const activeProxies = new Map<string, { proxy: PeerBrowserProxy; hostId: string; hash: string }>();
+const MAX_GRANTS_PER_PEER = 6;
+// Live proxies owned by this daemon, keyed by requester device id. Multiple
+// concurrent sessions on the same host share one live proxy with distinct
+// hostIds so renewing a link never cuts another session's open connections.
+const activeProxies = new Map<
+  string,
+  {
+    proxy: PeerBrowserProxy;
+    grants: Array<{ hostId: string; hash: string }>;
+    revokeHash: (hostId: string, hash: string) => void;
+  }
+>();
 
-/** Close a single peer's active proxy and revoke its token. */
+/** Close a single peer's active proxy and revoke all of its tokens. */
 export function closePeerBrowserProxy(requesterDeviceId: string): void {
   const entry = activeProxies.get(requesterDeviceId);
   if (!entry) return;
   activeProxies.delete(requesterDeviceId);
   entry.proxy.close();
-  revokeHostClient(entry.hostId, entry.hash);
+  for (const g of entry.grants) entry.revokeHash(g.hostId, g.hash);
 }
 
-/** Close every active peer browser proxy and revoke its ephemeral host client token (daemon shutdown or revoke). */
+/** Close every active peer browser proxy and revoke all ephemeral host client tokens (daemon shutdown or revoke). */
 export function closeAllPeerBrowserProxies(): void {
   for (const [id, entry] of [...activeProxies]) {
     activeProxies.delete(id);
     entry.proxy.close();
-    revokeHostClient(entry.hostId, entry.hash);
+    for (const g of entry.grants) entry.revokeHash(g.hostId, g.hash);
   }
 }
 
@@ -291,26 +303,61 @@ export async function handlePeerBrowserLinkCommand(
     return { result: JSON.stringify({ ok: false, direct_unavailable: true, reason: "not_on_tailnet" }) };
   }
 
-  const hostId = `peer-${a.requesterDeviceId}`;
+  const hostId = `peer-${a.requesterDeviceId}-${a.tokenHash.slice(0, 8)}`;
+  const register = deps.registerHash ?? registerHostClientHash;
+  const revoke = deps.revokeHash ?? revokeHostClient;
   const prev = activeProxies.get(a.requesterDeviceId);
+
+  // Reuse an existing live proxy for this requester when its bind IP, allowed
+  // peer IP, and bridge port still match — concurrent sessions share the port
+  // without dropping each other's open sockets or overwriting each other's tokens.
+  if (
+    prev &&
+    prev.proxy.bindIp === bind.ip &&
+    prev.proxy.allowFrom === a.tailnet.ip &&
+    prev.proxy.targetPort === bridgePort
+  ) {
+    register(hostId, `peer ${a.requesterDeviceId.slice(0, 8)} (${a.tailnet.name})`, a.tokenHash);
+    prev.grants.push({ hostId, hash: a.tokenHash });
+    while (prev.grants.length > MAX_GRANTS_PER_PEER) {
+      const oldest = prev.grants.shift();
+      if (oldest) prev.revokeHash(oldest.hostId, oldest.hash);
+    }
+    prev.proxy.touch();
+    deps.log?.(`[PEER-BROWSER] reused direct proxy for ${a.requesterDeviceId.slice(0, 8)} (${a.tailnet.ip}) on ${bind.ip}:${prev.proxy.port}`);
+    return {
+      result: JSON.stringify({
+        ok: true,
+        ip: bind.ip,
+        name: self.name,
+        port: prev.proxy.port,
+        host_id: hostId,
+        laptop: (deps.label ?? deviceLabel)(),
+        device: (deps.selfDeviceId ?? deviceId)(),
+      }),
+    };
+  }
+
   if (prev) {
     activeProxies.delete(a.requesterDeviceId);
     prev.proxy.close();
+    for (const g of prev.grants) prev.revokeHash(g.hostId, g.hash);
   }
-  (deps.registerHash ?? registerHostClientHash)(hostId, `peer ${a.requesterDeviceId.slice(0, 8)} (${a.tailnet.name})`, a.tokenHash);
+  register(hostId, `peer ${a.requesterDeviceId.slice(0, 8)} (${a.tailnet.name})`, a.tokenHash);
+  const grants: Array<{ hostId: string; hash: string }> = [{ hostId, hash: a.tokenHash }];
   const proxy = await (deps.openProxy ?? openPeerBrowserProxy)({
     bindIp: bind.ip,
     allowFrom: a.tailnet.ip,
     targetPort: bridgePort,
     onClose: () => {
       const cur = activeProxies.get(a.requesterDeviceId);
-      if (cur?.hash === a.tokenHash) {
+      if (cur?.proxy === proxy) {
         activeProxies.delete(a.requesterDeviceId);
-        (deps.revokeHash ?? revokeHostClient)(hostId, a.tokenHash);
+        for (const g of cur.grants) cur.revokeHash(g.hostId, g.hash);
       }
     },
   });
-  activeProxies.set(a.requesterDeviceId, { proxy, hostId, hash: a.tokenHash });
+  activeProxies.set(a.requesterDeviceId, { proxy, grants, revokeHash: revoke });
   deps.log?.(`[PEER-BROWSER] direct proxy for ${a.requesterDeviceId.slice(0, 8)} (${a.tailnet.ip}) on ${bind.ip}:${proxy.port} -> 127.0.0.1:${bridgePort}`);
   return {
     result: JSON.stringify({

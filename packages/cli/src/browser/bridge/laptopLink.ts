@@ -171,12 +171,14 @@ export type LinkVerdict =
   | { mode: "host"; laptop?: string; reason: string; revoked?: true };
 
 /** The host's verdict once its laptop has refused this host's key. */
-export const revokedVerdict = (laptop: string, hostId: string): LinkVerdict => ({
-  mode: "host",
-  laptop,
-  revoked: true,
-  reason: `${laptop} refused this host's key (revoked there). To let this host use that Chrome again, ask your person with a Yes card: ${askToRun("Let this cloud host use the Chrome on your laptop again?", `cast browser extension link --host ${hostId}`, RUN_ON_LAPTOP)}`,
-});
+export const revokedVerdict = (laptop: string, hostId: string): LinkVerdict => {
+  const isPeer = hostId.startsWith("peer-");
+  const peerDevice = isPeer ? hostId.slice("peer-".length).replace(/-[0-9a-f]{8}$/, "") : "";
+  const reason = isPeer
+    ? `${laptop} refused this host's peer browser link (turned off or disallowed there). To re-enable it on ${laptop}, run \`cast browser extension peer on\` or ask your person with a Yes card: ${askToRun("Let this host use the Chrome on your laptop again?", `cast browser extension peer allow ${peerDevice || hostId}`, RUN_ON_LAPTOP)}`
+    : `${laptop} refused this host's key (revoked there). To let this host use that Chrome again, ask your person with a Yes card: ${askToRun("Let this cloud host use the Chrome on your laptop again?", `cast browser extension link --host ${hostId}`, RUN_ON_LAPTOP)}`;
+  return { mode: "host", laptop, revoked: true, reason };
+};
 
 /**
  * The whole probe's budget: a laptop that stopped answering costs a session

@@ -63,6 +63,7 @@ import { spawnSync } from "../../proc.js";
 import { isPidAlive } from "../../workspace/chrome.js";
 import { browserHome } from "../profile.js";
 import { isCloudBrowserHost } from "../hostScreen.js";
+import { relocateStuckBridgePort } from "./peerPolicy.js";
 import { withSession, type CdpEndpoint } from "../cdp.js";
 import {
   BRIDGE_DEFAULT_PORT, BRIDGE_PROTOCOL, LINK_HOST_PORT_BASE, LINK_HOST_PORT_SPAN, BRIDGE_STORE_URL, bridgeProof, CLOSE_BAD_TOKEN, CLOSE_EXTENSION_STANDBY, CLOSE_HANDSHAKE_TIMEOUT, CLOSE_SESSIONS_DROPPED, isNonce, isWebAuthnMethod, randomNonce, secretMatches, tabIdOfTarget,
@@ -188,37 +189,10 @@ export function defaultPort(env: NodeJS.ProcessEnv = process.env, remote = isClo
 export const REMOTE_BRIDGE_PORT_BASE = 40_000;
 export const REMOTE_BRIDGE_PORT_SPAN = 1_700;
 
-/**
- * Create the token+port config on first use; never regenerates an existing token.
- *
- * Healing for shared/screenless Linux boxes (ct-112196): an earlier CLI that
- * only recognized `isRemoteDevice()` wrote the shared default port (41729) into
- * each user's bridge.json, causing every teammate on a shared host to collide
- * with whoever bound 41729 first. When the config is unpaired (or hostChrome)
- * and sits on 41729 on a cloud/shared host, migrate it to this user's own
- * defaultPort() — and honor an explicit CAST_BRIDGE_PORT override too.
- */
+/** Create the token+port config on first use; never regenerates an existing token (heals stuck port 41729 on shared hosts). */
 export function ensureBridgeConfig(): BridgeState {
   const existing = readBridgeState();
-  if (existing?.token) {
-    const envPort = parseInt(process.env.CAST_BRIDGE_PORT ?? "", 10);
-    const hasEnvPort = Number.isFinite(envPort) && envPort > 0;
-    const canRelocate = !existing.extensionSeenAt || !!existing.hostChrome;
-    if (canRelocate && hasEnvPort && existing.port !== envPort) {
-      const moved = { ...existing, port: envPort, hostPid: undefined, extensionConnected: undefined };
-      writeBridgeState(moved);
-      return moved;
-    }
-    if (canRelocate && isCloudBrowserHost() && existing.port === BRIDGE_DEFAULT_PORT) {
-      const target = defaultPort();
-      if (target !== existing.port) {
-        const moved = { ...existing, port: target, hostPid: undefined, extensionConnected: undefined };
-        writeBridgeState(moved);
-        return moved;
-      }
-    }
-    return existing;
-  }
+  if (existing?.token) return relocateStuckBridgePort(existing);
   const state: BridgeState = {
     port: existing?.port ?? defaultPort(),
     token: crypto.randomBytes(32).toString("hex"),
@@ -250,75 +224,7 @@ export function mintHostClientToken(hostId: string, label: string, holder = proc
   return { token };
 }
 
-/**
- * Register a caller-supplied sha256 token hash for a peer device (peer_browser_link).
- * Unlike mintHostClientToken, the raw token never crosses Convex or touches this disk.
- */
-export function registerHostClientHash(hostId: string, label: string, hash: string, holder = process.pid): void {
-  const state = ensureBridgeConfig();
-  writeBridgeState({
-    ...state,
-    hostClients: {
-      ...(state.hostClients ?? {}),
-      [hostId]: { hash, label, mintedAt: Date.now(), holder },
-    },
-  });
-}
-
-/** True when this machine is a desktop with a live, paired real Chrome extension right now (for daemon heartbeat). */
-export function isLocalRealBrowserReady(): boolean {
-  if (isCloudBrowserHost()) return false;
-  const st = readBridgeState();
-  return !!st?.token && !st.hostChrome && !!st.hostPid && isPidAlive(st.hostPid) && st.extensionConnected === true;
-}
-
-/** True when the user turned off peer browser driving on this machine. */
-export function isPeerBrowserOff(): boolean {
-  return readBridgeState()?.peerBrowserOff === true;
-}
-
-/** Toggle peer browser driving on this desktop and persist in bridge.json. */
-export function setPeerBrowserOff(off: boolean): void {
-  const state = ensureBridgeConfig();
-  writeBridgeState({ ...state, peerBrowserOff: off });
-}
-
-/** Shared/team host device ids explicitly opted in on this desktop. */
-export function peerBrowserAllowedDevices(): string[] {
-  const list = readBridgeState()?.peerBrowserAllowedDevices;
-  return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
-}
-
-/** Opt a shared/team host device id in on this desktop. */
-export function allowPeerBrowserDevice(deviceId: string): string[] {
-  const clean = deviceId.trim();
-  const state = ensureBridgeConfig();
-  const cur = new Set(peerBrowserAllowedDevices());
-  cur.add(clean);
-  const next = [...cur].sort();
-  writeBridgeState({ ...state, peerBrowserAllowedDevices: next });
-  return next;
-}
-
-/** Remove a shared/team host device id from this desktop's opt-in list. */
-export function disallowPeerBrowserDevice(deviceId: string): string[] {
-  const clean = deviceId.trim();
-  const state = ensureBridgeConfig();
-  const next = peerBrowserAllowedDevices().filter((d) => d !== clean);
-  writeBridgeState({ ...state, peerBrowserAllowedDevices: next });
-  return next;
-}
-
-/**
- * Local desktop authorization for a peer browser request.
- * Single-owner cloud hosts are allowed unless peerBrowserOff is set; shared
- * team hosts require explicit opt-in via `allowPeerBrowserDevice`.
- */
-export function isPeerDeviceAllowed(requesterDeviceId: string, requesterShared: boolean): boolean {
-  if (isPeerBrowserOff()) return false;
-  if (!requesterShared) return true;
-  return peerBrowserAllowedDevices().includes(requesterDeviceId);
-}
+export { allowPeerBrowserDevice, disallowPeerBrowserDevice, isLocalRealBrowserReady, isPeerBrowserOff, isPeerDeviceAllowed, peerBrowserAllowedDevices, registerHostClientHash, setPeerBrowserOff } from "./peerPolicy.js";
 
 /** Forget one host's token (only if it is still `hash`, when given); the running bridge host drops its sockets within seconds. */
 export function revokeHostClient(hostId: string, hash?: string): boolean {

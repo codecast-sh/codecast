@@ -283,34 +283,8 @@ export function registerBrowserCommand(program: Command, deps: PublishDeps): voi
     let verb = action;
     while (verb.parent && verb.parent !== _br) verb = verb.parent;
 
-    const { peerBrowserEnabled, rawBrowserArgv, resolveCloudBrowserRoute, tryPeerBrowserExec, tryPeerBrowserLink, writeStreamAll } =
-      await import("../peer/browserClient.js");
-    const route = await resolveCloudBrowserRoute(
-      {
-        verb: verb.name(),
-        on,
-        conversationId: process.env.CODECAST_CONVERSATION_ID || undefined,
-        sessionKey: me() ?? undefined,
-        noPeerRelay: process.env.CAST_BROWSER_NO_PEER_RELAY === "1",
-      },
-      {
-        isCloudHost: isCloudBrowserHost,
-        selectHostBrowser,
-        peerEnabled: peerBrowserEnabled,
-        tryPeerLink: tryPeerBrowserLink,
-        tryPeerExec: tryPeerBrowserExec,
-        rawArgv: rawBrowserArgv,
-      },
-    );
-    if (route.action === "error") return die(route.message);
-    if (route.action === "relayed") {
-      await writeStreamAll(process.stderr, `${fmt.muted(`browser: using ${route.laptop}'s Chrome (via peer relay)`)}\n`);
-      if (route.stdout) await writeStreamAll(process.stdout, route.stdout);
-      if (route.stderr) await writeStreamAll(process.stderr, route.stderr);
-      process.exit(route.code);
-    }
-    if (route.notice) console.error(fmt.muted(route.notice));
-    const choice = route.choice;
+    const { runCloudBrowserPreAction } = await import("../peer/browserClient.js");
+    const choice = await runCloudBrowserPreAction({ verb: verb.name(), on, sessionKey: me() ?? undefined, selectHostBrowser, die });
     setBrowserDestination(on === undefined ? undefined : choice?.mode === "laptop" ? `link-${choice.bridge.port}` : "host");
     if (choice?.mode === "laptop" && action.parent === _br && action.name() === "sync") return die("Laptop Chrome uses its own logins. Use cast browser --on host sync <site> to copy one to this box.");
     await prepareHostChrome(verb.name());

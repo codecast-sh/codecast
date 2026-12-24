@@ -197,7 +197,11 @@ function validateVerbTokens(
   }
 
   const bools = new Set([...COMMON_BOOL_FLAGS, ...(spec.boolFlags ?? [])]);
-  const vals = new Set([...COMMON_VALUE_FLAGS, ...(spec.valueFlags ?? [])]);
+  // Outer-command routing flags (`--tab`, `--session`, `--deadline`, `--browser`)
+  // are parsed by Commander on the outer `cast browser` invocation only. Inside a
+  // `do` step they would pass unparsed to `agent-browser` (where `--session`
+  // overrides the isolated peer session), so disallow them inside `do` steps.
+  const vals = new Set([...(inDoStep ? [] : COMMON_VALUE_FLAGS), ...(spec.valueFlags ?? [])]);
   const positionals: string[] = [];
   let hasBase64Script = false;
   let hasVaultFlag = false;

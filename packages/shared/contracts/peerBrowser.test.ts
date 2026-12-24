@@ -59,6 +59,10 @@ describe("validatePeerBrowserArgv", () => {
     expect(validatePeerBrowserArgv(["do", "shot /tmp/evil.png"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["do", "eval --file /etc/passwd"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["do", "eval -b --file /etc/passwd"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "snapshot --session other"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "open https://example.com --tab x"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "click #e1 --deadline 10"])).toMatchObject({ ok: false });
+    expect(validatePeerBrowserArgv(["do", "open https://example.com --browser p1"])).toMatchObject({ ok: false });
     expect(validatePeerBrowserArgv(["do", "do \"click #e1\""])).toMatchObject({ ok: false });
 
     // file-touching or secret-exposing subcommands & flags

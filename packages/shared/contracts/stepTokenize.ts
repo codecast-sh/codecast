@@ -90,6 +90,7 @@ export function parseEvalStep(raw: string): EvalStep {
   const timeout = /--timeout\s+(\d+)/.exec(flags)?.[1];
   const options = { json: flags.includes("--json"), ...(timeout ? { timeoutMs: Number(timeout) } : {}) };
   if (!source || /^(?:--file|-f|--base64|-b|--stdin)(?=\s|$)/.test(source)) return { script: null, ...options };
-  const wrapped = /^(["'])((?:\\.|(?!\1)[^\\])*)\1$/s.exec(source);
+  // Avoid `/s` (dotAll) so packages targeting pre-ES2018 (web, sim) compile cleanly.
+  const wrapped = /^(["'])((?:\\[\s\S]|(?!\1)[^\\])*)\1$/.exec(source);
   return { script: wrapped ? wrapped[2]!.replaceAll(`\\${wrapped[1]}`, wrapped[1]!) : source, ...options };
 }
