@@ -451,6 +451,38 @@ installations and the reader's own. The OAuth confirm step
 (`confirmConnection`) runs from this page when the callback lands with a
 `#confirm=` fragment.
 
+### S9.1 The issue as its tracker's link
+
+One link draws an issue wherever it appears: the tracker's own logo and the
+issue's name, opening the issue in its tracker (web `components/tasks/IssueLink`,
+the phone's `components/tasks/IssueLink`). A synced task wears it on its page
+and rows (`TaskIssueLink`; on the phone, under the title of the task screen), and an address in a
+message becomes it.
+
+- **Logos** are single-colour svg paths in `shared/render/trackerMarks.ts`
+  (GitHub, Linear, Jira and Basecamp from simple-icons, CC0; Kaneo from its own
+  repository, MIT), drawn in the app's accent by web (`lib/trackerGlyph`, which
+  is also what `APP_LOOK` hands the integrations page) and by the phone
+  (`TrackerMark`). An unknown provider keeps the plug.
+- **An address** is read by `shared/contracts/issueLinks.parseIssueLink`, from
+  the text alone: no fetch, no lookup on the server. It reads GitHub
+  `/<owner>/<repo>/issues/<n>` (`owner/repo#n`), Linear `/<workspace>/issue/<KEY-n>[/slug]`
+  (`KEY-n`), Jira `<site>.atlassian.net/browse/<KEY-n>` and the board or backlog
+  with `selectedIssue=KEY-n` (`KEY-n`), and Basecamp `3.basecamp.com`
+  to-dos and cards (the words "To-do" and "Card": an id says nothing to a
+  person). https only, the host exactly, no userinfo, no port, nothing
+  percent-encoded; anything else is null and stays a plain link. A comment
+  anchor still opens the exact place. A self-hosted Jira or Basecamp cannot be
+  told from any other site, so it stays plain.
+- **Kaneo** has no address form to read: `external.url` is empty (S13), so a
+  Kaneo task shows its mark and identifier and is not a link, and a Kaneo
+  address typed into a message is a plain link.
+- **In a message** a bare address (alone on its line or in a sentence) is the
+  link with its name; a named link `[text](address)` keeps its text with the
+  logo in front. It is never a preview card. Pull requests and commits keep
+  their own pills. Copying the message still gives the address
+  (`data-copy-ref` on web, the markdown source on the phone).
+
 ## S10. CLI
 
 - `cast task show/ls` print the identifier and url when `external` is set.
