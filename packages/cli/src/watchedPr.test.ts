@@ -49,6 +49,21 @@ describe("what it reads", () => {
     expect(look.notes.some((n) => n.github_id === 7)).toBe(false);
   });
 
+  test("a line comment is as old as the review that published it, a long text is cut, and the look says whose gh it is", async () => {
+    const pr = pullRequest({ reviews: { pageInfo: { hasPreviousPage: false }, nodes: [
+      review(5, -10, { comments: { pageInfo: { hasNextPage: false }, nodes: [lineComment(6, -90, { publishedAt: iso(-10), body: "x".repeat(70_000) })] } }),
+    ] } });
+    const raw = answer([pr]);
+    const parsed = JSON.parse(raw.stdout);
+    parsed.data.viewer = { login: "nia", databaseId: 77 };
+    const look = (await lookAt([target(1)], deps(fakeGh({ ...raw, stdout: JSON.stringify(parsed) }).run))).looks.get(0)!;
+    if (!look.ok) throw new Error("expected a look");
+    const line = look.notes.find((n) => n.kind === "line")!;
+    expect(line.created_at).toBe(T0 - 10 * 60_000);
+    expect(line.body).toHaveLength(2000);
+    expect(look.read).toMatchObject({ reader_login: "nia", reader_id: "77" });
+  });
+
   test("a merged pull request, a bot author and a status that is still pending", async () => {
     const pr = pullRequest({
       state: "MERGED", merged: true,

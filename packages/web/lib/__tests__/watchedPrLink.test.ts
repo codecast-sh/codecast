@@ -19,10 +19,10 @@ describe("where a pull request chip goes", () => {
 describe("when watching has stopped", () => {
   const now = 10_000_000;
   test("a problem is said at once, and wins over a recent look", () => {
-    expect(watchStopped({ looked_at: now, problem: "signed_out" }, now)).toEqual({ kind: "problem", words: "Polling stopped: gh is signed out" });
+    expect(watchStopped({ looked_at: now, problem: "signed_out" }, now)).toEqual({ kind: "problem", words: "Polling stopped: gh is signed out or not installed" });
   });
   test("a look older than the stale limit means the machine is off", () => {
-    expect(watchStopped({ looked_at: now - LOOK_STALE_MS - 1 }, now)).toEqual({ kind: "off", words: "Polling stopped: this machine is off" });
+    expect(watchStopped({ looked_at: now - LOOK_STALE_MS - 1 }, now)).toEqual({ kind: "off", words: "Not checked lately: the machine that reads it may be off" });
     expect(watchStopped({ looked_at: now - LOOK_STALE_MS }, now)).toBeNull();
   });
   test("a pull request the App serves says nothing", () => {

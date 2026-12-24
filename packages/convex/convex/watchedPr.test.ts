@@ -17,6 +17,12 @@ describe("turning it on", () => {
     expect((await w.trigger("ada")).title).toBe("Shepherd PR #7");
   });
 
+  test("a pull request that is over is refused, and nothing is made", async () => {
+    const w = await world();
+    await expect(w.on("ada", { read: read({ state: "merged" }) })).rejects.toThrow(/already merged/);
+    expect(await w.rows()).toHaveLength(0);
+  });
+
   test("a session that is not the person's own is refused, and nothing is made", async () => {
     const w = await world();
     await expect(w.on("ada", { session: "jx7bo" })).rejects.toThrow(/No session of yours/);
@@ -34,6 +40,18 @@ describe("turning it on", () => {
 });
 
 describe("a report", () => {
+  test("a comment older than everything counted, which a deletion or a shorter look lets in, is not news", async () => {
+    const w = await world();
+    await w.on("ada", { wakes: "everything", notes: [note(50), note(51)] });
+    await w.look("ada", { notes: [note(3), note(4, { kind: "review", review_state: "changes_requested" }), note(51)] });
+    await w.settle("ada");
+    expect((await w.row("ada")).shepherd_wake_count ?? 0).toBe(0);
+    expect((await w.row("ada")).notes).toHaveLength(2);
+    // An edit of such a comment is an edit, not a new comment.
+    await w.look("ada", { read_at: 6_001, notes: [note(3, { edited_at: 90_000 })] });
+    expect((await w.row("ada")).shepherd_pending_reasons).toEqual(["words_edited"]);
+  });
+
   test("a comment written after it was turned on wakes the session once, with its author and words fenced in the briefing", async () => {
     const w = await world();
     await w.on("ada", { notes: [note(1)] });
@@ -68,6 +86,28 @@ describe("who may wake it", () => {
     ] });
     await w.settle("ada");
     expect((await w.row("ada")).shepherd_wake_count ?? 0).toBe(0);
+  });
+
+  test("what the machine's own gh account wrote is the session's, though the person never linked GitHub", async () => {
+    const w = await world();
+    await w.t.run((ctx: any) => ctx.db.patch(w.ids.ada.user_id, { github_username: undefined, github_id: undefined }));
+    const mine = read({ reader_login: "ada-gh", reader_id: "900" });
+    await w.on("ada", { read: mine });
+    await w.look("ada", { read: mine, notes: [note(2, { author_login: "Ada-GH", author_id: "900" })] });
+    await w.settle("ada");
+    expect((await w.row("ada")).shepherd_wake_count ?? 0).toBe(0);
+    // A teammate still does, during a run as well, and a thread the account answered last is not listed.
+    await w.look("ada", { read: mine, read_at: 6_001, notes: [
+      note(3), note(20, { kind: "line", file_path: "a.ts", body: "why this?" }), note(21, { kind: "line", file_path: "a.ts", in_reply_to_id: 20, author_login: "ada-gh", author_id: "900", body: "done" }),
+    ] });
+    await w.settle("ada");
+    expect((await w.row("ada")).shepherd_wake_count).toBe(1);
+    const prompt = (await w.trigger("ada")).prompt as string;
+    expect(prompt).toContain("please look at 3");
+    expect(prompt).not.toContain("why this?");
+    // A look whose gh did not name itself does not forget the account.
+    await w.look("ada", { read_at: 6_002, read: read({ title: "Renamed" }) });
+    expect(await w.row("ada")).toMatchObject({ title: "Renamed", reader_login: "ada-gh", reader_id: "900" });
   });
 
   test("a bot's comment wakes only a shepherd that hears everything", async () => {

@@ -3,10 +3,11 @@
 // `shepherd_polling` setting is on, so a machine that never turned it on pays for nothing: no import, no request.
 //
 // One cycle: ask codecast what to look at (a list that comes back with every report, and is asked for alone only
-// every few minutes), read all of it from GitHub in one gh request (watchedPr.ts), and report what changed. A quiet
-// pull request is reported once every 4 minutes so the chip can tell "nothing new" from "this machine is off".
+// every few minutes), read it from GitHub ten pull requests to a gh request (watchedPr.ts), and report what changed. A quiet
+// pull request is reported once every 4 minutes so the chip can tell "nothing new" from "the machine is off".
 // Failures back off, a rate-limit answer is waited out, and an empty list is asked about only every 5 minutes.
 
+import { REPORTS_PER_CALL } from "@codecast/shared/contracts";
 import { lookAt, runGh, type Look, type LookDeps, type WatchProblem, type WatchTarget } from "./watchedPr.js";
 
 export type PollOptions = { siteUrl: string | null; token: string | null; deviceId?: string; log: (line: string) => void };
@@ -88,17 +89,32 @@ export async function watchedPrTick(opts: PollOptions, deps: PollDeps = defaultD
   for (const id of state.sent.keys()) if (!live.has(id)) state.sent.delete(id);
   if (list.length === 0) return;
 
+  // As many at a time as one report may hold: each batch is one request to GitHub and at most one report.
+  let reported = 0;
+  for (let i = 0; i < list.length; i += REPORTS_PER_CALL) {
+    const done = await lookAndReport(opts, deps, list.slice(i, i + REPORTS_PER_CALL), now);
+    if (done === null) return;
+    reported += done;
+  }
+  if (reported) opts.log(`watched pull requests: looked at ${list.length}, reported ${reported}`);
+}
+
+/** Look at one batch and report what is due. How many were reported, or null when this cycle is over. */
+async function lookAndReport(opts: PollOptions, deps: PollDeps, list: Listed[], now: number): Promise<number | null> {
   const targets: WatchTarget[] = list.map((t) => ({ id: t.id, repository: t.repository, number: t.number, since: t.since }));
   const { looks, rateLimited } = await lookAt(targets, deps as LookDeps);
 
   if (rateLimited) {
-    // Say so once on each pull request, then stay quiet until GitHub lets the machine back in.
-    const limited = list.filter((t) => state.sent.get(t.id)?.fingerprint !== "problem:rate_limited");
-    const sent = await exchange(opts, deps, limited.map((t) => reportOf(t, { ok: false, problem: "rate_limited" }, now)), now);
-    if (sent) for (const t of limited) state.sent.set(t.id, { fingerprint: "problem:rate_limited", at: now });
+    // Say so once on each pull request of the list, then stay quiet until GitHub lets the machine back in.
+    const limited = (state.list ?? list).filter((t) => state.sent.get(t.id)?.fingerprint !== "problem:rate_limited");
+    for (let i = 0; i < limited.length; i += REPORTS_PER_CALL) {
+      const batch = limited.slice(i, i + REPORTS_PER_CALL);
+      if (!(await exchange(opts, deps, batch.map((t) => reportOf(t, { ok: false, problem: "rate_limited" }, now)), now))) break;
+      for (const t of batch) state.sent.set(t.id, { fingerprint: "problem:rate_limited", at: now });
+    }
     state.blockedUntil = rateLimited;
     opts.log(`watched pull requests: GitHub is rate limiting, waiting until ${new Date(rateLimited).toISOString()}`);
-    return;
+    return null;
   }
 
   const due: Array<{ target: Listed; look: Look }> = [];
@@ -108,16 +124,16 @@ export async function watchedPrTick(opts: PollOptions, deps: PollDeps = defaultD
     const was = state.sent.get(target.id);
     if (!was || was.fingerprint !== fingerprint(look) || now - was.at >= HEARTBEAT_MS) due.push({ target, look });
   });
-  if (due.length === 0) return;
+  if (due.length === 0) return 0;
 
   const sent = await exchange(opts, deps, due.map(({ target, look }) => reportOf(target, look, now)), now);
-  if (!sent) return;
+  if (!sent) return null;
   for (const { target, look } of due) {
     const result = sent.results.find((r) => r.id === target.id)?.result;
     if (result === "gone") state.sent.delete(target.id);
     else state.sent.set(target.id, { fingerprint: fingerprint(look), at: now });
   }
-  opts.log(`watched pull requests: looked at ${list.length}, reported ${due.length}`);
+  return due.length;
 }
 
 export type { WatchProblem };

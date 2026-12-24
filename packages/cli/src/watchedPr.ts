@@ -10,6 +10,8 @@
 // request. When more than that arrived since `since`, up to 3 more pages per pull request are read backwards, and when
 // that is still not enough the report says `truncated`, so the server knows older words may be missing.
 
+import { NOTE_BODY_MAX } from "@codecast/shared/contracts";
+import { agentSpawnPath } from "./agentSpawnPath.js";
 import { spawn } from "./proc.js";
 
 export type WatchProblem = "signed_out" | "no_access" | "not_found" | "rate_limited";
@@ -45,6 +47,9 @@ export type ReportRead = {
   review_decision?: string;
   author_login: string;
   author_id?: string;
+  /** The account gh is signed in with. */
+  reader_login?: string;
+  reader_id?: string;
   created_at: number;
   updated_at: number;
   checks?: Array<{ name: string; status: string; conclusion?: string; url?: string; updated_at: number; external_id?: string }>;
@@ -62,7 +67,13 @@ export const PAGE = { comments: 50, reviews: 20, lineComments: 30, checks: 40, e
 
 const RUN_TIMEOUT_MS = 60_000;
 
-/** Run gh with the query on stdin. Prompts are off and the answer is plain, so a daemon never waits on a person. */
+// A pull request with long threads is a few megabytes, and an answer cut short does not parse.
+const STDOUT_MAX = 64_000_000;
+
+/**
+ * Run gh with the query on stdin. Prompts are off and the answer is plain, so a daemon never waits on a person. launchd
+ * gives the daemon a bare PATH, so gh is looked for where people install it.
+ */
 export const runGh: RunGh = (args, stdin) =>
   new Promise((resolve) => {
     let stdout = "";
@@ -71,10 +82,10 @@ export const runGh: RunGh = (args, stdin) =>
     const finish = (r: GhResult) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
     const child = spawn("gh", args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1", GH_SPINNER_DISABLED: "1" },
+      env: { ...process.env, PATH: agentSpawnPath(), GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1", GH_SPINNER_DISABLED: "1" },
     });
     const timer = setTimeout(() => { child.kill(); finish({ code: 124, stdout, stderr: `${stderr}\ntimed out` }); }, RUN_TIMEOUT_MS);
-    child.stdout?.on("data", (d: Buffer) => { if (stdout.length < 4_000_000) stdout += d.toString("utf8"); });
+    child.stdout?.on("data", (d: Buffer) => { if (stdout.length < STDOUT_MAX) stdout += d.toString("utf8"); });
     child.stderr?.on("data", (d: Buffer) => { if (stderr.length < 20_000) stderr += d.toString("utf8"); });
     child.on("error", (e: NodeJS.ErrnoException) => finish({ code: e.code === "ENOENT" ? 127 : 1, stdout, stderr: e.code === "ENOENT" ? "gh: command not found" : String(e.message) }));
     child.on("close", (code: number | null) => finish({ code: code ?? 1, stdout, stderr }));
@@ -86,7 +97,7 @@ export const runGh: RunGh = (args, stdin) =>
 
 const AUTHOR = "author { login __typename ... on User { databaseId } ... on Bot { databaseId } }";
 const COMMENT_FIELDS = `databaseId createdAt lastEditedAt url body authorAssociation ${AUTHOR}`;
-const LINE_FIELDS = `${COMMENT_FIELDS} path line originalLine replyTo { databaseId }`;
+const LINE_FIELDS = `${COMMENT_FIELDS} publishedAt path line originalLine replyTo { databaseId }`;
 const REVIEW_FIELDS = `databaseId state submittedAt lastEditedAt url body authorAssociation ${AUTHOR} comments(first: ${PAGE.lineComments}) { pageInfo { hasNextPage } nodes { ${LINE_FIELDS} } }`;
 
 const FIRST_LOOK = `
@@ -112,7 +123,7 @@ export function lookQuery(targets: WatchTarget[]): { query: string; variables: R
     variables[`n${i}`] = t.number;
   });
   const body = targets.map((_, i) => `p${i}: repository(owner: $o${i}, name: $r${i}) { pullRequest(number: $n${i}) { ${FIRST_LOOK} } }`).join("\n");
-  return { query: `query(${aliasHeader(targets.length)}) { rateLimit { remaining resetAt } ${body} }`, variables };
+  return { query: `query(${aliasHeader(targets.length)}) { rateLimit { remaining resetAt } viewer { login databaseId } ${body} }`, variables };
 }
 
 /** The older pages of the same pull requests: only those whose first page did not reach back to `since`. */
@@ -161,18 +172,21 @@ const ms = (iso: unknown): number | undefined => {
 };
 const lower = (s: unknown): string | undefined => (typeof s === "string" && s ? s.toLowerCase() : undefined);
 
+const words = (n: any): string => String(n?.body ?? "").slice(0, NOTE_BODY_MAX);
+
 function author(n: any): Pick<ReportNote, "author_login" | "author_id" | "author_type"> {
   const a = n?.author;
   return a ? { author_login: a.login, author_type: a.__typename, ...(a.databaseId != null ? { author_id: String(a.databaseId) } : {}) } : {};
 }
 
 function comment(n: any, kind: "comment" | "line"): ReportNote | null {
-  const created = ms(n?.createdAt);
+  // A line comment is written into a draft and said when its review goes out: publishedAt is when anyone could read it.
+  const created = ms(n?.publishedAt) ?? ms(n?.createdAt);
   if (n?.databaseId == null || created === undefined) return null;
   const edited = ms(n.lastEditedAt);
   return {
     kind, github_id: n.databaseId, created_at: created, ...(edited !== undefined ? { edited_at: edited } : {}),
-    ...author(n), author_association: n.authorAssociation, body: String(n.body ?? ""), html_url: n.url,
+    ...author(n), author_association: n.authorAssociation, body: words(n), html_url: n.url,
     ...(kind === "line" ? { file_path: n.path, line_number: n.line ?? n.originalLine ?? undefined, in_reply_to_id: n.replyTo?.databaseId ?? undefined } : {}),
   };
 }
@@ -186,7 +200,7 @@ function review(n: any): ReportNote[] {
   const edited = ms(n.lastEditedAt);
   const own: ReportNote = {
     kind: "review", github_id: n.databaseId, created_at: at, ...(edited !== undefined ? { edited_at: edited } : {}),
-    ...author(n), author_association: n.authorAssociation, body: String(n.body ?? ""), html_url: n.url, review_state: state,
+    ...author(n), author_association: n.authorAssociation, body: words(n), html_url: n.url, review_state: state,
   };
   const lines = (n.comments?.nodes ?? []).map((c: any) => comment(c, "line")).filter(Boolean) as ReportNote[];
   return [own, ...lines];
@@ -290,7 +304,8 @@ export async function lookAt(targets: WatchTarget[], deps: LookDeps): Promise<{ 
     cursors.set(i, cursor);
   };
   const reads = new Map<number, ReportRead | null>();
-  for (const { index, pr } of pending) { reads.set(index, readOf(pr, now)); reach(index, pr.comments, pr.reviews); }
+  const reader = data.viewer?.login ? { reader_login: String(data.viewer.login), ...(data.viewer.databaseId != null ? { reader_id: String(data.viewer.databaseId) } : {}) } : {};
+  for (const { index, pr } of pending) { const read = readOf(pr, now); reads.set(index, read && { ...read, ...reader }); reach(index, pr.comments, pr.reviews); }
 
   for (let page = 0; page < PAGE.extraPages; page++) {
     const wants = [...cursors.entries()].filter(([, c]) => c.comments || c.reviews).map(([index, c]) => ({ index, target: targets[index], ...c }));
@@ -325,7 +340,7 @@ export async function lookOnce(repository: string, number: number, deps: LookDep
 
 /** What a person reads when gh cannot read their pull request. */
 export const PROBLEM_TEXT: Record<WatchProblem | "unknown", string> = {
-  signed_out: "gh is signed out on this machine. Run `gh auth login`",
+  signed_out: "gh is signed out or not installed on this machine. Install it if needed and run `gh auth login`",
   no_access: "gh has no access to this repository",
   not_found: "gh cannot find this pull request. Check the number and the repository",
   rate_limited: "GitHub is rate limiting this machine. Try again in a few minutes",

@@ -88,6 +88,24 @@ describe("the tick", () => {
     expect(reports(cc).map((r) => r.id)).toEqual(["w1", "w2", "w3"]);
   });
 
+  test("more than one call may hold are looked at and reported ten at a time, and none is left out", async () => {
+    const ten = Array.from({ length: 10 }, () => pullRequest());
+    const gh = fakeGh(answer(ten), answer(ten), answer([pullRequest(), pullRequest(), pullRequest()]));
+    const cc = codecast(Array.from({ length: 23 }, (_, i) => row(i + 1)));
+    await watchedPrTick(opts(), deps(gh, cc));
+    expect(gh.calls).toHaveLength(3);
+    expect(cc.posts.map((p) => p.body.reports?.length ?? 0)).toEqual([0, 10, 10, 3]);
+    expect(new Set(reports(cc).map((r) => r.id)).size).toBe(23);
+  });
+
+  test("a rate limit met on the first ten is told on all of them, and no second request goes to GitHub", async () => {
+    const gh = fakeGh({ code: 1, stdout: "", stderr: "HTTP 403: API rate limit exceeded" });
+    const cc = codecast(Array.from({ length: 13 }, (_, i) => row(i + 1)));
+    await watchedPrTick(opts(), deps(gh, cc));
+    expect(gh.calls).toHaveLength(1);
+    expect(reports(cc).map((r) => r.problem)).toEqual(Array(13).fill("rate_limited"));
+  });
+
   test("a restarted daemon reports again from nothing: the server counts each note once", async () => {
     const gh = fakeGh(answer([pullRequest()]));
     const cc = codecast([row()]);

@@ -14,7 +14,7 @@ type StatusOthers = {
   others?: readonly { pr_id: string; repository: string; number: number; title?: string; state: string; watch?: WatchCard }[];
 };
 
-// A watched pull request's chip says why polling stopped, and "this machine is off" from the time of the last look,
+// A watched pull request's chip says why polling stopped, and "not checked lately" from the time of the last look,
 // so both ride in the signature: a look is written at most every 5 minutes, which is as often as the card wakes for it.
 const watchKey = (w: WatchCard | undefined) => (w ? `:w${w.looked_at}${w.problem ?? ""}` : "");
 

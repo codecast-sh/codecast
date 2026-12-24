@@ -87,8 +87,10 @@ export async function mayWakeShepherd(
   const conversation: any = pr.shepherd_conversation_id ? await ctx.db.get(pr.shepherd_conversation_id) : null;
   const owner: any = conversation?.user_id ? await ctx.db.get(conversation.user_id) : null;
   const identity = owner ? { login: owner.github_username, githubId: owner.github_id } : null;
-  if (isOwnerAuthor(author, identity)) return false;
-  if (!identity?.login && !identity?.githubId && at != null && (await duringRun(ctx, pr, at))) return false;
+  // The account the owner's own machine reads and posts with, known for a watched pull request (lib/watchedPrValidators).
+  const reader = pr.reader_login || pr.reader_id ? { login: pr.reader_login, githubId: pr.reader_id } : null;
+  if (isOwnerAuthor(author, identity) || isOwnerAuthor(author, reader)) return false;
+  if (!identity?.login && !identity?.githubId && !reader && at != null && (await duringRun(ctx, pr, at))) return false;
   // A pull request read by its owner's own machine has no team: there only GitHub's own word, the association, makes a role.
   return hasRole(association) || (pr.team_id != null && (await isTeamMember(ctx, pr as WakeRow & { team_id: NonNullable<WakeRow["team_id"]> }, author!)));
 }

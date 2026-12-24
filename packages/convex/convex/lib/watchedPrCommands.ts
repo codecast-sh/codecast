@@ -73,6 +73,7 @@ export async function watchCommand(ctx: Ctx, args: WatchCommand) {
   if (!conversation) throw new Error(`No session of yours matches "${args.session}"`);
   const read = clampRead(args.read);
   if (!read) throw new Error("The pull request was not read");
+  if (read.state !== "open") throw new Error(`${repository}#${args.number} is already ${read.state}, so there is nothing to shepherd`);
   if (!row) {
     const open = await ctx.db.query("watched_pull_requests").withIndex("by_user_repository_number", (q: any) => q.eq("user_id", userId)).collect();
     if (open.length >= LIMITS.perUser) throw new Error(`At most ${LIMITS.perUser} pull requests can be watched from your machine at once`);

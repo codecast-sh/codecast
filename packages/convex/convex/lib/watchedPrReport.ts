@@ -8,7 +8,7 @@
 import type { Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { watchedReadValidator } from "./watchedPrValidators";
-import { LOOK_REFRESH_MS, checkLabel, foldShepherdState } from "@codecast/shared/contracts";
+import { LOOK_REFRESH_MS, NOTE_BODY_MAX, REPORTS_PER_CALL, checkLabel, foldShepherdState } from "@codecast/shared/contracts";
 import { closeOutShepherd, refreshConversationPrStatus, wakeShepherd } from "../prShepherd";
 import { foldChecksState } from "./gitRefs";
 import { mayWakeShepherd } from "./prWakeAuthor";
@@ -25,14 +25,14 @@ export const LIMITS = {
   /** Open pull requests one person may have watched. */
   perUser: 30,
   /** Reports in one call. */
-  reports: 10,
+  reports: REPORTS_PER_CALL,
   /** Notes in one report, and the notes a row keeps for its briefing. */
   notesPerReport: 100,
   notesKept: 40,
   /** Things already counted, remembered so a second look or machine is not a second wake. */
   seen: 300,
   checks: 40,
-  body: 2000,
+  body: NOTE_BODY_MAX,
   text: 300,
   short: 100,
 } as const;
@@ -51,6 +51,8 @@ export function clampRead(read: Read | undefined) {
     review_decision: cut(read.review_decision, LIMITS.short),
     author_login: read.author_login.slice(0, LIMITS.short),
     author_id: cut(read.author_id, 32),
+    reader_login: cut(read.reader_login, LIMITS.short),
+    reader_id: cut(read.reader_id, 32),
     checks: read.checks?.slice(0, LIMITS.checks).map((c) => ({ ...c, name: c.name.slice(0, LIMITS.text), url: cut(c.url, LIMITS.text), external_id: cut(c.external_id, LIMITS.short), suite_id: cut(c.suite_id, LIMITS.short), event: cut(c.event, LIMITS.short), app: cut(c.app, LIMITS.short), conclusion: cut(c.conclusion, LIMITS.short), status: c.status.slice(0, LIMITS.short) })),
   };
 }
@@ -75,6 +77,7 @@ export const clampNote = (n: Note): Note => ({
 /** A note's place in what was seen: its kind and id, and the time it last changed. A later edit is a new entry for the same thing. */
 export const seenKey = (n: Pick<Note, "kind" | "github_id" | "created_at" | "edited_at">) => `${n.kind}:${n.github_id}@${n.edited_at ?? n.created_at}`;
 const seenThing = (key: string) => key.slice(0, key.indexOf("@"));
+const seenAt = (key: string) => Number(key.slice(key.indexOf("@") + 1));
 
 /** The newest time anything on the row changed: what the machine pages back to. */
 export const sinceOf = (row: Pick<Watched, "notes" | "created_at">): number =>
@@ -82,8 +85,9 @@ export const sinceOf = (row: Pick<Watched, "notes" | "created_at">): number =>
 
 /** The scalar fields of a read, as a row holds them. */
 export function rowFields(read: NonNullable<ReturnType<typeof clampRead>>) {
-  const { author_login, author_id, checks, ...rest } = read;
-  return { ...rest, author_github_username: author_login, ...(author_id ? { author_github_id: author_id } : {}), ...(checks ? { checks, checks_state: foldChecksState(checks as any) } : {}) };
+  const { author_login, author_id, reader_login, reader_id, checks, ...rest } = read;
+  // A look whose gh did not say who it is leaves the account known from an earlier one.
+  return { ...rest, ...(reader_login ? { reader_login, reader_id } : {}), author_github_username: author_login, ...(author_id ? { author_github_id: author_id } : {}), ...(checks ? { checks, checks_state: foldChecksState(checks as any) } : {}) };
 }
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -135,14 +139,18 @@ export async function applyReport(ctx: Ctx, row: Watched, report: WatchedReport,
   // What is new: a thing never counted, or one counted before whose time has moved (an edit).
   const seen = row.seen ?? [];
   const seenSet = new Set(seen);
-  const lastOf = new Map(seen.map((k) => [seenThing(k), k]));
+  const things = new Set(seen.map(seenThing));
+  // A look holds the newest hundred, so a thing older than all that was counted is one an earlier look left out (a
+  // deleted comment makes room for it, or this look read fewer pages): it was there before, and only an edit is news.
+  const oldest = seen.reduce((at, k) => Math.min(at, seenAt(k)), Infinity);
+  const old = (at: number) => seen.length > 0 && at < oldest;
   const fresh: Array<{ note: Note; edited: boolean }> = [];
   for (const raw of (report.notes ?? []).slice(-LIMITS.notesPerReport)) {
     const note = clampNote(raw);
     const key = seenKey(note);
-    if (seenSet.has(key)) continue;
+    if (seenSet.has(key) || old(seenAt(key))) continue;
     seenSet.add(key);
-    fresh.push({ note, edited: lastOf.has(seenThing(key)) });
+    fresh.push({ note, edited: things.has(seenThing(key)) || old(note.created_at) });
   }
   fresh.sort((a, b) => (a.note.edited_at ?? a.note.created_at) - (b.note.edited_at ?? b.note.created_at));
 
@@ -153,9 +161,8 @@ export async function applyReport(ctx: Ctx, row: Watched, report: WatchedReport,
   const patch: Record<string, unknown> = { ...fields, shepherd_state: shepherdState };
   if (shepherdState !== row.shepherd_state) patch.shepherd_state_at = now;
   if (fresh.length) {
-    const edits = new Set(fresh.filter((f) => f.edited).map((f) => noteThing(f.note)));
-    // An edit shows again in the briefing: its listed stamp goes (lib/prOutstanding).
-    const kept = (row.notes ?? []).filter((n) => !fresh.some((f) => noteThing(f.note) === noteThing(n))).map((n) => (edits.has(noteThing(n)) ? { ...n, listed_at: undefined } : n));
+    // An edited note takes its old copy's place without the listed stamp, so the briefing shows it again (lib/prOutstanding).
+    const kept = (row.notes ?? []).filter((n) => !fresh.some((f) => noteThing(f.note) === noteThing(n)));
     patch.notes = [...kept, ...fresh.map((f) => f.note)].sort((a, b) => a.created_at - b.created_at).slice(-LIMITS.notesKept);
     patch.seen = [...seen.filter((k) => !fresh.some((f) => seenThing(k) === noteThing(f.note))), ...fresh.map((f) => seenKey(f.note))].slice(-LIMITS.seen);
   }

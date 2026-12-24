@@ -10,7 +10,7 @@ import { projectRepoLinkTables } from "./projectRepoLinksSchema";
 import { conversationPageTables } from "./conversationPagesSchema";
 import { temporarySessionTables } from "./temporarySessionsSchema";
 import { pullRequestAuthorFields } from "./lib/pullRequestAuthorFields";
-import { watchCardValidator, watchProblemValidator, watchedNoteValidator, watchedShepherdFields } from "./lib/watchedPrValidators";
+import { watchCardValidator, watchProblemValidator, watchedNoteValidator, watchedReaderFields, watchedShepherdFields } from "./lib/watchedPrValidators";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -3771,6 +3771,7 @@ export default defineSchema({
     read_at: v.number(),
     looked_at: v.number(),
     problem: v.optional(watchProblemValidator),
+    ...watchedReaderFields,
     ...watchedShepherdFields,
   })
     .index("by_user_repository_number", ["user_id", "repository", "number"])

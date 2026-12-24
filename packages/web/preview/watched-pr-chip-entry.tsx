@@ -24,7 +24,7 @@ const ROWS: Array<{ name: string; status: PrStatus }> = [
   { name: "gh has no access", status: status(43, { looked_at: now - 1 * MIN, problem: "no_access" }) },
   { name: "gh cannot find it", status: status(44, { looked_at: now - 1 * MIN, problem: "not_found" }) },
   { name: "GitHub is rate limiting", status: status(45, { looked_at: now - 1 * MIN, problem: "rate_limited" }) },
-  { name: "this machine is off (last look 40 minutes ago)", status: status(46, { looked_at: now - 40 * MIN }) },
+  { name: "not checked lately (last look 40 minutes ago)", status: status(46, { looked_at: now - 40 * MIN }) },
   { name: "watched, merged", status: status(47, { looked_at: now - 2 * MIN }, "merged") },
 ];
 

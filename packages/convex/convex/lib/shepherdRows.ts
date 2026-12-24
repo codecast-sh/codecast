@@ -22,7 +22,7 @@ export type WakeRow = Pick<
   | "shepherd_conversation_id" | "shepherd_enabled" | "shepherd_task_id" | "shepherd_state" | "shepherd_state_at"
   | "shepherd_last_wake_at" | "shepherd_last_wake_reason" | "shepherd_wake_count" | "shepherd_pending_reasons"
   | "shepherd_wake_chain_until" | "shepherd_wakes" | "shepherd_wake_task_id" | "shepherd_noise_wakes"
-> & { _id: Id<"pull_requests"> | Id<"watched_pull_requests">; team_id?: Id<"teams"> };
+> & { _id: Id<"pull_requests"> | Id<"watched_pull_requests">; team_id?: Id<"teams">; reader_login?: string; reader_id?: string };
 
 export type WakeRowId = WakeRow["_id"];
 

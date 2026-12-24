@@ -1,5 +1,5 @@
 // What the chip of a pull request this person's own machine watches says once the watching has stopped: the reason
-// (gh signed out, no access, not found, rate limited) or "this machine is off", derived from when it last looked.
+// (gh signed out, no access, not found, rate limited) or "not checked lately", derived from when it last looked.
 // Draws nothing while the machine is looking. docs/architecture/pull-requests.md S7.
 import { Power, TriangleAlert } from "lucide-react";
 import { watchStopped, type WatchCard } from "@codecast/shared/contracts";

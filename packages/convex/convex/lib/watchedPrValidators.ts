@@ -31,6 +31,12 @@ export const watchedNoteValidator = v.object({
   listed_at: v.optional(v.number()),
 });
 
+/**
+ * The GitHub account the machine's gh is signed in with. The session posts through that gh, so these words are its own
+ * whether or not the person linked GitHub to their codecast account.
+ */
+export const watchedReaderFields = { reader_login: v.optional(v.string()), reader_id: v.optional(v.string()) };
+
 /** What the machine read of the pull request itself on one look. */
 export const watchedReadValidator = v.object({
   title: v.string(),
@@ -44,6 +50,7 @@ export const watchedReadValidator = v.object({
   review_decision: v.optional(v.string()),
   author_login: v.string(),
   author_id: v.optional(v.string()),
+  ...watchedReaderFields,
   // GitHub's own times for the pull request.
   created_at: v.number(),
   updated_at: v.number(),

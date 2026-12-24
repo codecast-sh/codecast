@@ -4,8 +4,12 @@
 
 /** A quiet look rewrites the row at most this often: 1440 looks a day are not 1440 writes. */
 export const LOOK_REFRESH_MS = 5 * 60 * 1000;
-/** A machine that has not looked for this long is off or asleep, and the chip says so. */
+/** A machine that has not looked for this long is off, asleep or no longer polling, and the chip says so. */
 export const LOOK_STALE_MS = 3 * LOOK_REFRESH_MS;
+/** Reports the server takes in one call. The machine sends no more, or the rest would be dropped unheard. */
+export const REPORTS_PER_CALL = 10;
+/** What is kept of one comment's text. The machine cuts it before it sends, so a page of long bot reports still fits a call. */
+export const NOTE_BODY_MAX = 2000;
 
 export type WatchProblem = "signed_out" | "no_access" | "not_found" | "rate_limited";
 
@@ -13,7 +17,7 @@ export type WatchProblem = "signed_out" | "no_access" | "not_found" | "rate_limi
 export type WatchCard = { looked_at: number; problem?: WatchProblem };
 
 const PROBLEM_WORDS: Record<WatchProblem, string> = {
-  signed_out: "gh is signed out",
+  signed_out: "gh is signed out or not installed",
   no_access: "gh has no access to this repository",
   not_found: "gh cannot find this pull request",
   rate_limited: "GitHub is rate limiting this machine",
@@ -23,7 +27,7 @@ const PROBLEM_WORDS: Record<WatchProblem, string> = {
 export function watchStopped(watch: WatchCard | null | undefined, now: number): { kind: "problem" | "off"; words: string } | null {
   if (!watch) return null;
   if (watch.problem) return { kind: "problem", words: `Polling stopped: ${PROBLEM_WORDS[watch.problem]}` };
-  if (now - watch.looked_at > LOOK_STALE_MS) return { kind: "off", words: "Polling stopped: this machine is off" };
+  if (now - watch.looked_at > LOOK_STALE_MS) return { kind: "off", words: "Not checked lately: the machine that reads it may be off" };
   return null;
 }
 
