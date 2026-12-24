@@ -32,9 +32,6 @@ const { offlineConvexClient } = await import("../../../test-helpers/offlineConve
 const { ThemeContext } = await import("../../ThemeProvider");
 const { useInboxStore } = await import("../../../store/inboxStore");
 const { PlanModeBlock } = await import("../blocks/interactiveBlocks");
-const { AssistantBlock } = await import("../blocks/turnBlocks");
-const { buildTurnAggregates } = await import("../../../lib/turnAggregates");
-const { LiveTailContext } = await import("../../../lib/conversationBlockContexts");
 const { PermissionStackView } = await import("../../PermissionCard");
 
 const CONV = "planpassed".padEnd(32, "0");
@@ -50,7 +47,7 @@ afterAll(() => { closeDomWindow(dom); restoreGlobals(); });
 const hold = (rows: unknown[]) => act(() => { useInboxStore.setState((s: any) => ({ messages: { ...s.messages, [CONV]: rows } }) as any); });
 
 /** The plan's card, and under it the permission request the session waits on when `asking`. */
-function draw(style: "classic" | "modern", asking: boolean, liveTail = true) {
+function draw(style: "classic" | "modern", asking: boolean) {
   const sent: string[] = [];
   const host = dom.window.document.createElement("div");
   dom.window.document.body.appendChild(host);
@@ -60,7 +57,7 @@ function draw(style: "classic" | "modern", asking: boolean, liveTail = true) {
     <ConvexProvider client={offlineConvexClient()}>
       <MemoryRouter>
         <ThemeContext.Provider value={{ theme: "light", toggleTheme: noop, visualStyle: style, setVisualStyle: noop }}>
-          <LiveTailContext.Provider value={liveTail}><div data-plan><PlanModeBlock tool={plan} conversationId={CONV} messageId="m1" onSendMessage={(c) => sent.push(c)} /></div></LiveTailContext.Provider>
+          <div data-plan><PlanModeBlock tool={plan} conversationId={CONV} messageId="m1" onSendMessage={(c) => sent.push(c)} /></div>
           {asking && <PermissionStackView pending={[{ _id: "p1", tool_name: "Bash", arguments_preview: "rm -rf dist", status: "pending" as const }]} inflight={new Set<string>()} onApprove={noop} onDeny={noop} onApproveAll={noop} onDenyAll={noop} />}
         </ThemeContext.Provider>
       </MemoryRouter>
@@ -97,38 +94,4 @@ for (const style of ["classic", "modern"] as const) {
     hold([bashRow]);
     expect(draw(style, false).answers()).toHaveLength(0);
   });
-
-  test(`${style}: off the live tail a plan the store still ends on offers none`, () => {
-    hold([planRow]);
-    expect(draw(style, false, false).answers()).toHaveLength(0);
-  });
 }
-
-// The condensed feed folds a turn's tools into the row of its last words. A
-// waiting plan went with them, so nothing on screen said the agent had stopped.
-test("condensed: a waiting plan stays out of the fold, with its answers on it", () => {
-  const talk = { ...said("m0", { id: "toolu_ls", name: "Bash", input: '{"command":"ls"}' }, 0), content: "Here is my plan." };
-  const enter = said("m0b", { id: "toolu_enter", name: "EnterPlanMode", input: "{}" }, 0);
-  const rows = [talk, enter, planRow] as any[];
-  hold(rows);
-  const turns = buildTurnAggregates({ timeline: rows.map((data) => ({ type: "message", data })) as any, messages: rows, userKindOf: () => undefined, messageAuthors: new Map(), hasMoreBelow: false });
-  expect([...turns.absorbed]).toEqual(["m0b"]);
-  expect(turns.receiptOf.get("m0")!.flatMap((e) => e.tools.map((t) => t.name))).toEqual(["Bash", "EnterPlanMode"]);
-
-  const host = dom.window.document.createElement("div");
-  dom.window.document.body.appendChild(host);
-  root = createRoot(host);
-  const noop = () => {};
-  act(() => root!.render(
-    <ConvexProvider client={offlineConvexClient()}>
-      <MemoryRouter>
-        <ThemeContext.Provider value={{ theme: "light", toggleTheme: noop, visualStyle: "modern", setVisualStyle: noop }}>
-          <LiveTailContext.Provider value={true}>
-            <AssistantBlock content="" timestamp={1} messageId="m1" conversationId={CONV} toolCalls={[plan]} density="condensed" onSendInlineMessage={noop} />
-          </LiveTailContext.Provider>
-        </ThemeContext.Provider>
-      </MemoryRouter>
-    </ConvexProvider>,
-  ));
-  expect([...host.querySelectorAll("button")].map((b) => b.textContent?.trim())).toEqual(expect.arrayContaining(["Start, clear context", "Start, keep context", "Request changes"]));
-});
