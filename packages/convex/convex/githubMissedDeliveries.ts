@@ -12,6 +12,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { isStoredAppEvent } from "./lib/githubAppEvents";
+import { generateAppJWT } from "./lib/githubAppToken";
 import { wasDeletedOnGithub } from "./lib/githubDeletedComments";
 import { openedPullNow } from "./lib/openedPull";
 import { outsideMergeRun } from "./deployCarries";
@@ -154,7 +155,7 @@ export const run = internalAction({
     if (!Number.isFinite(since) || !Number.isFinite(until)) throw new Error("since and until are ISO times");
     if (!Number.isInteger(send) || send < 0 || send > SEND_MAX) throw new Error(`send is a whole number up to ${SEND_MAX}`);
 
-    const jwt: string = await ctx.runAction(internal.githubApp.generateAppJWT, {});
+    const jwt: string = await generateAppJWT();
     const github = (path: string, method = "GET") => fetch(`https://api.github.com${path}`, {
       method,
       headers: { Authorization: `Bearer ${jwt}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },

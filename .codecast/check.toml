@@ -27,3 +27,9 @@ playground = "packages/playground/tsconfig.json"
 # now also starts. The top-level scripts stay out: line.ts and its neighbours
 # import convex and evals, which would grow it to ~3,200 files.
 ci-scripts = "scripts/ci/tsconfig.json"
+
+# tsc's heap cap for a program that outgrew the 8 GB default. A pass after an
+# edit holds web's old program beside the new one, and web filled 8 GB on the
+# machines that run Ships on 2026-12-24 (ct-118263). Admission counts the larger cap.
+[heap_gb]
+web = 12

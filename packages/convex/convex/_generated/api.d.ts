@@ -446,6 +446,7 @@ import type * as lib_gateChoices from "../lib/gateChoices.js";
 import type * as lib_gateReask from "../lib/gateReask.js";
 import type * as lib_gitRefs from "../lib/gitRefs.js";
 import type * as lib_githubAppEvents from "../lib/githubAppEvents.js";
+import type * as lib_githubAppToken from "../lib/githubAppToken.js";
 import type * as lib_githubInstallCallback from "../lib/githubInstallCallback.js";
 import type * as lib_githubRest from "../lib/githubRest.js";
 import type * as lib_goalPredictions from "../lib/goalPredictions.js";
@@ -1663,6 +1664,7 @@ declare const fullApi: ApiFromModules<{
   "lib/gateReask": typeof lib_gateReask;
   "lib/gitRefs": typeof lib_gitRefs;
   "lib/githubAppEvents": typeof lib_githubAppEvents;
+  "lib/githubAppToken": typeof lib_githubAppToken;
   "lib/githubInstallCallback": typeof lib_githubInstallCallback;
   "lib/githubRest": typeof lib_githubRest;
   "lib/goalPredictions": typeof lib_goalPredictions;

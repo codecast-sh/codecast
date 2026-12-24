@@ -33,7 +33,7 @@ import { commandGroup } from "./commandGroupLookup.js";
 import { placementLabel, type AnchorPlacement, type CodeAnchorText } from "@codecast/shared/comments";
 import { captureLocalAnchor, placeComments, readFileLines } from "./codeAnchorLocal.js";
 import { choiceOption } from "./argChecks.js";
-import { postShepherd, wakesNotTaken, wakesText, type WakeChoice } from "./prShepherdWakes.js";
+import { postShepherd, SHEPHERD_HELP, wakesNotTaken, wakesText, type WakeChoice } from "./prShepherdWakes.js";
 import { pollingCommand, shepherdWithoutApp } from "./shepherdWatch.js";
 
 // ── locating a pull request ──────────────────────────────────────────────────
@@ -776,15 +776,7 @@ export function registerPrCommand(program: Command, deps: PublishDeps): void {
   pr.command("shepherd")
     .argument("<action>", "on | off | status | polling")
     .argument("[ref]", "PR reference (for polling: on | off | status)")
-    .description(
-      "Bind a session to a pull request until it merges\n\n" +
-      "A shepherded PR wakes its session when it needs work: a review or comment\n" +
-      "from a person with a role on the repository lands (not a bot, the author or\n" +
-      "the session itself), CI turns red, the branch conflicts. `off` releases it.\n" +
-      "With --wake everything it also wakes on checks going green, an approval without\n" +
-      "text, bots, and edited comments, at most 6 such wakes an hour per session.\n" +
-      "`polling on` lets this machine's gh watch PRs in repositories without the GitHub App.",
-    )
+    .description(SHEPHERD_HELP)
     .option("--wake <what>", "What wakes it: work (default) or everything. Left out keeps what is set", choiceOption(["work", "everything"]))
     .option("--for <session>", "Bind another session of yours (default: this one)")
     .option("--repo <owner/name>", "Repository to resolve the reference in")

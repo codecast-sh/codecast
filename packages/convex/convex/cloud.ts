@@ -18,6 +18,7 @@ import { verifyApiToken } from "./apiTokens";
 import { policyWorkspaceOf, requireTeamPolicyAllows } from "./lib/teamPolicyGuard";
 import { internal } from "./_generated/api";
 import { grantsContentsWrite, installationForRepo } from "./githubApp";
+import { getInstallationToken } from "./lib/githubAppToken";
 import { Id } from "./_generated/dataModel";
 import { DEVICE_ONLINE_MS } from "./deviceRouting";
 import { enqueueStartSession } from "./lib/startQueue";
@@ -707,7 +708,7 @@ export async function viewerCanPush(
  * The credential `cast git-credential` prints on the host: the username and
  * password of a GitHub App installation token for one repository.
  *
- * The token is minted through githubApp.getInstallationToken, which is the one
+ * The token is minted through getInstallationToken, which is the one
  * mint path and holds the shared cache (github_installation_tokens), so a host
  * fetching every minute costs GitHub one token an hour. It is minted for the
  * ONE repository git asked about and for push access only, so what leaks if
@@ -771,7 +772,7 @@ export const hostGitCredential = action({
     // that throws is a refusal the helper can print, not a crash.
     let minted: { token: string; expires_at: number; permissions?: Record<string, string> };
     try {
-      minted = await ctx.runAction(internal.githubApp.getInstallationToken, {
+      minted = await getInstallationToken(ctx, {
         installation_id: resolved.installation_id,
         repository: args.repository,
       });

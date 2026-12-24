@@ -6,6 +6,16 @@ export type WakeChoice = "work" | "everything";
 
 const WORDS: Record<WakeChoice, string> = { work: "what needs work", everything: "everything" };
 
+/** The help text of `cast pr shepherd`. */
+export const SHEPHERD_HELP =
+  "Bind a session to a pull request until it merges\n\n" +
+  "A shepherded PR wakes its session when it needs work: a review or comment\n" +
+  "from a person with a role on the repository lands (not a bot, the author or\n" +
+  "the session itself), CI turns red, the branch conflicts. `off` releases it.\n" +
+  "With --wake everything it also wakes on checks going green, an approval without\n" +
+  "text, bots, and edited comments, at most 6 such wakes an hour per session.\n" +
+  "`polling on` lets this machine's gh watch PRs in repositories without the GitHub App.";
+
 /** The choice as a person reads it. A server that sends none is an older one: it wakes on what needs work. */
 export const wakesText = (wakes: string | null | undefined): string => WORDS[wakes === "everything" ? "everything" : "work"];
 

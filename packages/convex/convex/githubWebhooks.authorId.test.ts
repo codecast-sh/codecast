@@ -44,7 +44,7 @@ function setup(opts: { rowLogin: string; existingPr?: boolean }) {
     "githubWebhooks:applyPRSynchronize": async () => ({ ok: true }),
     "changeApprovals:gateFor": async () => null,
     "githubApp:getInstallationForRepoInTeam": async () => db._tables.github_app_installations[0],
-    "githubApp:getInstallationToken": async () => ({ token: "app-" + "installation-" + "token" }),
+    "githubApp:getCachedToken": async () => ({ token: "app-" + "installation-" + "token", expires_at: Date.now() + 3_600_000 }),
     "githubApi:getPRFiles": async () => ({ files: [], additions: 0, deletions: 0, changed_files: 0, commits_count: 1, base_ref: "main" }),
     "githubApi:listPRCommits": async () => [{ sha: SHA, message: "fix a thing" }],
     "pull_requests:updatePRFiles": async () => null,

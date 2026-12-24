@@ -2,6 +2,7 @@
 // is older than LEASE_TTL_MS, the old holder's heartbeat then says it lost the sha, and a finished sha is not run again
 // unless asked; a member's request queues a run once, and show reads where it stands. Synthetic data only.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { getFunctionName } from "convex/server";
 import { convexTest } from "convex-test";
 import schema from "./schema";
 import { api, internal } from "./_generated/api";
@@ -325,7 +326,7 @@ describe("a lease's GitHub status", () => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (_url: string, init: any) => { const b = JSON.parse(init.body); github.set(b.context, { state: b.state, description: b.description }); return new Response("{}", { status: 201 }); }) as any;
     // The real handlers over this deployment's rows; only the App's token is stood in for.
-    const actx = { runQuery: (ref: any, args: any) => t.query(ref, args), runAction: async () => ({ token: "ghs_test", permissions: { statuses: "write" } }) } as any;
+    const actx = { runQuery: async (ref: any, args: any) => (getFunctionName(ref) === "githubApp:getCachedToken" ? { token: "ghs_test", expires_at: Date.now() + 3_600_000, permissions: { statuses: "write" } } : t.query(ref, args)) } as any;
     const postAll = async () => {
       const leases = await t.run(async (ctx) => (await ctx.db.query("ci_leases").collect()).sort((a, b) => a.updated_at - b.updated_at));
       for (const l of leases) await (postLease as any)._handler(actx, { lease_id: l._id });

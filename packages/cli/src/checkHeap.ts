@@ -9,7 +9,8 @@ import { installCommandFor } from "./proc.js";
  * A big program needs more heap than node's default. A watch pass holds the
  * old program beside the new one, so it needs well over a full pass: web's
  * full pass reached ~4.1 GB and its incremental passes aborted at 6 GB
- * (2026-11-05). The cap only bites when tsc would otherwise crash.
+ * (2026-11-05). The cap only bites when tsc would otherwise crash. A project
+ * that outgrows it gets a larger one in `[heap_gb]` of `.codecast/check.toml`.
  */
 export const TSC_HEAP_MB = 8192;
 /**
@@ -55,8 +56,9 @@ export function heapDeath(opts: { project: string; signal: string | null; fatal:
   const gb = (mb: number): string => String(Math.round((mb / 1024) * 10) / 10);
   const total = Math.round(((opts.totalBytes ?? os.totalmem()) / 2 ** 30) * 10) / 10;
   return `tsc ran out of memory on ${opts.project} at its ${gb(capMb)} GB heap cap (${opts.fatal.trim()}). ` +
-    `Asking again starts a new watcher from the last finished pass; if it hits the cap again, raise it for this project: ` +
-    `NODE_OPTIONS=--max-old-space-size=${capMb + 4096} cast check --fresh ${opts.project} (this machine has ${total} GB)`;
+    `Asking again starts a new watcher from the last finished pass; if it hits the cap again, raise it for one check: ` +
+    `NODE_OPTIONS=--max-old-space-size=${capMb + 4096} cast check --fresh ${opts.project} (this machine has ${total} GB), ` +
+    `or for good: ${opts.project} = ${Math.ceil((capMb + 4096) / 1024)} under [heap_gb] in .codecast/check.toml`;
 }
 
 // ---------------------------------------------------------------------------
