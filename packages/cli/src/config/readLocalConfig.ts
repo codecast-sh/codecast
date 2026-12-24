@@ -34,6 +34,16 @@ export function addCloudMirrorExcludes(paths: string[]): string {
   return next;
 }
 
+/** Turn this machine's pull request polling on or off (`cast pr shepherd polling`), written back as stored. */
+export function setShepherdPolling(on: boolean): void {
+  const file = sharedConfigFile(defaultConfigDir());
+  const config = readConfigFile(file) ?? {};
+  if ((config.shepherd_polling === true) === on) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ ...config, shepherd_polling: on }, null, 2), { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+}
+
 const CODECAST_WEB_URL = "https://codecast.sh";
 const CODECAST_CONVEX_URL = "https://convex.codecast.sh";
 
