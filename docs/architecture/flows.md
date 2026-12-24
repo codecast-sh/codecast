@@ -547,8 +547,12 @@ you`, and `Handed to its role`) keeps the owning session alive and wakes it via
 `tellSubject` instead of retiring it. For `Live`, the end message tells the
 session its change is live and instructs it to monitor and validate the change
 in production (checking the live surface, logs, events, or arming a soak
-trigger) before pinning `done`; once the session pins `done` with no other work
-left, the server's `retireOnLive` pass retires it. A completed run whose exit
+trigger) before pinning `done`. Because `keep_subject=true` skips runner-side
+`retireSubject` and server-side `retireOnLive` is only scheduled when a deploy
+goes live (at which point the session has not yet validated and pinned `done`,
+and only when the team's `retire_on_live` flag is on), a session that finishes
+validation and pins `done` stays until a person closes it or another pass
+retires it. A completed run whose exit
 (and passed stations) does not set `keep_subject` still retires its subject
 once the change is live. The change
 is on the default branch (`landedCommit`, fetched and decided with git), and

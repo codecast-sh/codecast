@@ -398,7 +398,7 @@ describe("the shipped personal flow", () => {
       expect(await run(w)).toBe("completed");
       const said = w.log.find((l) => stays.test(l));
       expect(said).toContain(kept);
-      // None of these ends run retireSubject; once the session validates and pins done, server-side retireOnLive retires it.
+      // None of these ends run retireSubject; the session stays alive so it can validate in production and pin done.
       expect(w.log.some((l) => /jx7ssss stays: /.test(l))).toBe(false);
       if (expectMsg) expect(s.sent().at(-1).body).toMatch(expectMsg);
     }
