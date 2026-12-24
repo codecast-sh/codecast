@@ -217,6 +217,39 @@ describe("a press puts a line on the page for good", () => {
   });
 });
 
+describe("lost access", () => {
+  test("open or folded, the drawn bullets go at once, the line goes and nothing is a button", () => {
+    for (const open of [true, false]) {
+      const drawn = recapDrawnNow(NOTES.ready, 0);
+      expect(recapTileView({ recap: NOTES.ready, waiting: 0, open, drawn }).visible).toBe(true);
+      // The store dropped the note (recap undefined) and the server said denied: the row has nothing to draw.
+      for (const recap of [undefined, null, NOTES.ready, NOTES.failed]) {
+        const v = recapTileView({ recap, waiting: 0, open, drawn, lost: true });
+        expect(v).toMatchObject({ visible: false, press: null, body: false, did: [], changed: [], status: null });
+      }
+    }
+  });
+  test("what waits on the person stays, with no pulse and no dead-end press, and the emptied drawn is what the caller stores", () => {
+    for (const open of [true, false]) {
+      let drawn = recapDrawnNow(NOTES.ready, 1);
+      const v = recapTileView({ recap: undefined, waiting: 1, open, drawn, lost: true });
+      expect(v).toMatchObject({ visible: true, did: [], changed: [], status: null });
+      expect(v.next.bullets).toEqual([]);
+      drawn = v.next;
+      // The next render with the stored drawn changes nothing more: no loop.
+      expect(recapTileView({ recap: undefined, waiting: 1, open, drawn, lost: true }).next).toBe(drawn);
+      if (!open) expect(v.press).toBe("unfold");
+    }
+    const folded = recapTileView({ recap: undefined, waiting: 0, open: false, drawn: recapDrawnNow(null, 1), lost: true });
+    expect(folded).toMatchObject({ press: null, status: null });
+  });
+  test("access back: the note that returns is held for a press, never drawn under the reader, and the old bullets do not come back", () => {
+    const lostView = recapTileView({ recap: undefined, waiting: 0, open: true, drawn: recapDrawnNow(NOTES.ready, 0), lost: true });
+    const back = recapTileView({ recap: NOTES.ready, waiting: 0, open: true, drawn: lostView.next });
+    expect(back).toMatchObject({ visible: true, press: "reveal", status: "ready", did: [], changed: [] });
+  });
+});
+
 describe("a random walk over the tile and the state its caller keeps", () => {
   // A seeded walk: the note, the waiting count, folding and the press, with the caller's own rules (store `next`, a reveal press takes and unfolds).
   const rng = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };

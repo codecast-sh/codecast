@@ -18,7 +18,7 @@ import { DecisionCard } from '@/components/decisions/DecisionCard';
 import { waitingAction, recapChipLabel } from '@/lib/recapTile';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { openQuestionFromMessages } from '@codecast/web/hooks/useDecisionQueue';
-import { useRecap, type RecapBulletView } from '@codecast/web/hooks/useRecap';
+import { useRecap, useRecapLost, type RecapBulletView } from '@codecast/web/hooks/useRecap';
 import { useRecapSettings, useSessionRecapEnabled } from '@codecast/web/hooks/useRecapSettings';
 import { useSessionWaiting } from '@codecast/web/hooks/useSessionWaiting';
 import type { QueueItem } from '@codecast/web/lib/decisionQueue';
@@ -50,10 +50,11 @@ export function RecapTile(props: Props) {
 function RecapBody({ conversationId, visit, onJump, onOpenPrompt, open, setOpen }: Props & { open: boolean; setOpen: (open: boolean) => void }) {
   const Theme = useTheme();
   const recap = useRecap(conversationId, visit.until);
+  const lost = useRecapLost(conversationId, visit.until);
   const waiting = useSessionWaiting(conversationId);
   // What this row has drawn: what it had when it mounted, or what the last press took. Anything newer is announced in the line and waits for a press (recapTileView).
   const [drawn, setDrawn] = useState(() => recapDrawnNow(recap, waiting.length));
-  const view = recapTileView({ recap, waiting: waiting.length, open, drawn });
+  const view = recapTileView({ recap, waiting: waiting.length, open, drawn, lost });
   if (view.next !== drawn) setDrawn(view.next);
   if (!view.visible) return null;
   const count = newCountLabel(visit);

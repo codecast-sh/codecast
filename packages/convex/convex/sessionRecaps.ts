@@ -17,7 +17,11 @@
 //             session insights and idle summary instead, each anchored on the
 //             message it was written at (and, with fewer than a few of them,
 //             the newest messages after the last one, numbered on from them).
-//   forVisit  the caller's own row, or null.
+//   forVisit  the caller's own row; null when no row exists for this visit yet;
+//             and, when the caller may not read the session (or the feature is off
+//             for it), a failed view with `denied: true`, so a client tells "no
+//             access" from "no note yet". A client that does not know `denied`
+//             reads it as a failed note.
 //
 // Every read goes through the caller's own id and canAccessConversation, so a
 // teammate gets nothing, and the rows hold no title or text beyond the bullets.
@@ -53,8 +57,8 @@ const MODEL_MS = 60_000;
 const INSIGHT_ROWS = 40;
 
 type Bullets = NonNullable<Doc<"session_recaps">["bullets"]>;
-/** `point` is the one asked for; `stale` says enough messages came after what the note read that the next open writes it again. */
-export type RecapView = { status: "pending" | "ready" | "failed"; mode: "messages" | "summaries" | null; bullets: Bullets; point: number; stale: boolean };
+/** `point` is the one asked for; `stale` says enough messages came after what the note read that the next open writes it again. `denied`: the caller may not read the session (or the feature is off for it): no note exists for them, whatever was cached. */
+export type RecapView = { status: "pending" | "ready" | "failed"; mode: "messages" | "summaries" | null; bullets: Bullets; point: number; stale: boolean; denied?: true };
 
 /** The first message after the point: with the caller and the conversation, the key the recap is cached under. */
 export async function startMessage(ctx: QueryCtx, conversationId: Id<"conversations">, point: number) {
@@ -95,12 +99,13 @@ export const rowFor = (ctx: QueryCtx, userId: Id<"users">, conversationId: Id<"c
     .withIndex("by_conversation_user_start", (q) => q.eq("conversation_id", conversationId).eq("user_id", userId).eq("start_message_id", start))
     .first();
 
-/** The caller's recap for the stretch after `point`, or null when none was asked for. */
+/** The caller's recap for the stretch after `point`, null when none was asked for yet, or a `denied` view when they may not read the session. */
 export const forVisit = query({
   args: { conversation_id: v.id("conversations"), point: v.number() },
   handler: async (ctx, args): Promise<RecapView | null> => {
     const reader = await readerOf(ctx, args.conversation_id);
-    if (!reader || !(await recapFeatureOn(ctx, reader.conversation))) return null;
+    // Not null: null is "no note yet for this visit", and a client keeps what it drew for that. A client that lost access must tell.
+    if (!reader || !(await recapFeatureOn(ctx, reader.conversation))) return { status: "failed", mode: null, bullets: [], point: args.point, stale: false, denied: true };
     const start = await startMessage(ctx, args.conversation_id, args.point);
     if (!start) return null;
     const row = await rowFor(ctx, reader.userId, args.conversation_id, start._id);

@@ -22,9 +22,11 @@ export type RecapAskState = {
   settled: boolean;
   /** The ask came back accepted and the server then answered that it holds no note (a late earlier message, a pruned row): nothing asks again, so the note reads as failed until a row comes back. */
   missing: boolean;
+  /** The server answered that the reader may not read the session (it was made private, unshared or deleted): nothing of the note may stay drawn. A later answer that is not that clears it. "No note yet for this visit" is not this. */
+  gone: boolean;
 };
 
-const IDLE: RecapAskState = { asked: false, failed: false, readFailed: false, settled: false, missing: false };
+const IDLE: RecapAskState = { asked: false, failed: false, readFailed: false, settled: false, missing: false, gone: false };
 const KEEP = 40;
 const states = new Map<string, RecapAskState>();
 const listeners = new Set<() => void>();

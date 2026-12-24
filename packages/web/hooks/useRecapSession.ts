@@ -11,7 +11,7 @@ import { useRecapSettings, useSessionRecapEnabled } from "./useRecapSettings";
 import { useSyncCollection } from "./useSyncCollection";
 import { useWatchEffect } from "./useWatchEffect";
 
-type RecapAnswer = { status: "pending" | "ready" | "failed"; stale?: boolean; point: number; bullets: unknown[] } | null;
+type RecapAnswer = { status: "pending" | "ready" | "failed"; stale?: boolean; point: number; bullets: unknown[]; denied?: true } | null;
 type RecapAsk = { ok: true; empty?: true } | { error: string } | null | undefined;
 
 /** The "Since you looked" note, fed and asked for by the SESSION, not by the
@@ -33,8 +33,14 @@ type RecapAsk = { ok: true; empty?: true } | { error: string } | null | undefine
  *    as failed (lib/recapAsk). The ask state is outside any component, so a tile
  *    that remounts finds it.
  *  - A null answer after the ask of this visit came back accepted (a late earlier message, a pruned row) makes the note read as failed until a row comes back; a null answer while the ask is on its way changes nothing.
- *  - A null answer drops the row the store cached (and its disk copy): a deleted
- *    or unshared session keeps no note.
+ *  - The server tells "no access" from "no note yet". A `denied` answer (the
+ *    session was made private, unshared or deleted, or the feature went off) is
+ *    lost access: it drops the cached row (and its disk copy), asks for nothing,
+ *    and marks the visit `gone`, which empties what the tile drew, folded or
+ *    open, until an answer that is not `denied` comes. A null answer is only "no
+ *    note for this visit yet": it drops the cached row too, but what the tile
+ *    drew stays. (A server older than `denied` answers null for both: the tile
+ *    then keeps what it drew.)
  *  `active`: the session is on screen (a hidden tab or a blurred screen starts
  *  the wait over). It re-renders its host for the feed's own answers and for a
  *  setting changing, never for the ask or the tile. */
@@ -44,12 +50,14 @@ export function useRecapSession(conversationId: string | undefined, visit: Stopp
   const due = enabled && !!visit && recapDue(prefs, visit);
   const point = visit?.until ?? 0;
   const key = conversationId && visit ? recapVisitKey(conversationId, point) : null;
-  const feed = useMemo(() => ({ select: (answer: RecapAnswer) => (answer ? [{ ...answer, _id: conversationId, conversation_id: conversationId }] : null) }), [conversationId]);
+  const feed = useMemo(() => ({ select: (answer: RecapAnswer) => (answer && !answer.denied ? [{ ...answer, _id: conversationId, conversation_id: conversationId }] : null) }), [conversationId]);
   const args = due && conversationId && isConvexId(conversationId) ? { conversation_id: conversationId as any, point } : "skip";
   const { data, error } = useSyncCollection("sessionRecaps", (api as any).sessionRecaps.forVisit, args, feed);
   const request = useMutation((api as any).sessionRecapAsk.request);
   const answer = data as RecapAnswer | undefined;
-  const mine = answer === undefined || answer === null || answer.point === point ? answer : undefined;
+  const lost = !!answer && answer.denied === true;
+  // A denied answer is no note: nothing is asked for, and nothing reads as missing or failed.
+  const mine = answer === undefined || answer === null || (!lost && answer.point === point) ? answer : undefined;
   const reason = mine === null ? "none" : mine?.stale ? "stale" : mine?.status === "failed" ? "failed" : null;
 
   // What the timer and the effects read, current as of the last render.
@@ -95,8 +103,13 @@ export function useRecapSession(conversationId: string | undefined, visit: Stopp
     else if (mine) setRecapAsk(key, { missing: false });
   }, [key, none, mine]);
 
-  // The server answered null: it holds no note for this person and visit (a deleted or unshared session, a row pruned). A cached row is not that note; drop it, from disk too.
-  const gone = answer === null;
+  // Lost access, or no note for this person and visit (a row pruned, a late earlier message). A cached row is not that note; drop it, from disk too.
+  const gone = answer === null || lost;
+  // Lost access empties the tile (RecapAskState.gone); an answer that is not denied gives it back.
+  useWatchEffect(() => {
+    if (key) setRecapAsk(key, { gone: lost });
+  }, [key, lost]);
+
   useWatchEffect(() => {
     if (!gone || !conversationId) return;
     const st = useInboxStore.getState() as any;

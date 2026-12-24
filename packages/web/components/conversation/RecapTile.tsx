@@ -6,7 +6,7 @@ import { useDecisionAnswer } from "../../hooks/useDecisionAnswer";
 import { useLocale, useT } from "../../hooks/useI18n";
 import { useOneAnswer } from "../../hooks/useOneAnswer";
 import { useCoarseNow } from "../../hooks/useCoarseNow";
-import { useRecap, type RecapBulletView } from "../../hooks/useRecap";
+import { useRecap, useRecapLost, type RecapBulletView } from "../../hooks/useRecap";
 import { useRecapSettings, useSessionRecapEnabled } from "../../hooks/useRecapSettings";
 import { useSessionWaiting } from "../../hooks/useSessionWaiting";
 import type { QueueItem } from "../../lib/decisionQueue";
@@ -40,10 +40,11 @@ export function RecapTile({ conversationId, visit }: { conversationId: string; v
 function RecapBody({ conversationId, visit, open, setOpen }: { conversationId: string; visit: StoppedHere; open: boolean; setOpen: (open: boolean) => void }) {
   const t = useT();
   const recap = useRecap(conversationId, visit.until);
+  const lost = useRecapLost(conversationId, visit.until);
   const waiting = useSessionWaiting(conversationId);
   // What this row has drawn: what it had when it mounted, or what the last press took. Anything newer is announced in the line and waits for a press (recapTileView).
   const [drawn, setDrawn] = useState(() => recapDrawnNow(recap, waiting.length));
-  const view = recapTileView({ recap, waiting: waiting.length, open, drawn });
+  const view = recapTileView({ recap, waiting: waiting.length, open, drawn, lost });
   if (view.next !== drawn) setDrawn(view.next);
   if (!view.visible) return null;
   const count = newCountLabel(visit);

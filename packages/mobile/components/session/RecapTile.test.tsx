@@ -27,6 +27,8 @@ type World = {
   waiting: unknown[];
   asked?: string;
   featureEnabled?: boolean;
+  /** The server said the reader may not read the session. */
+  lost?: boolean;
 };
 let world: World;
 let recapCalls: Array<{ id: string; point: number }> = [];
@@ -35,7 +37,7 @@ mock.module('@codecast/web/hooks/useRecapSettings', () => ({
   useSessionRecapEnabled: () => world.featureEnabled ?? true,
   useRecapSettings: () => ({ prefs: world.prefs, open: world.open, setOpen: (o: boolean) => opened.push(o) }),
 }));
-mock.module('@codecast/web/hooks/useRecap', () => ({ useRecap: (id: string, point: number) => { recapCalls.push({ id, point }); return world.recap; } }));
+mock.module('@codecast/web/hooks/useRecap', () => ({ useRecap: (id: string, point: number) => { recapCalls.push({ id, point }); return world.recap; }, useRecapLost: () => world.lost ?? false }));
 mock.module('@codecast/web/hooks/useSessionWaiting', () => ({ useSessionWaiting: () => world.waiting }));
 mock.module('@codecast/web/hooks/useCoarseNow', () => ({ useCoarseNow: () => NOW }));
 mock.module('@codecast/web/hooks/useDecisionQueue', () => ({ openQuestionFromMessages: () => (world.asked ? { question: { question: world.asked }, toolUseId: 't', createdAt: 0 } : null) }));
@@ -314,5 +316,46 @@ describe('folded and open', () => {
     const root = render();
     TestRenderer.act(() => { root.findByProps({ accessibilityRole: 'button' }).props.onPress(); });
     expect(opened).toEqual([false]);
+  });
+});
+
+describe('a reader who loses access to the session', () => {
+  const update = (r: import('react-test-renderer').ReactTestRenderer) => TestRenderer.act(() => { r.update(<RecapTile conversationId="c1" visit={{ ...visit }} onJump={() => {}} onOpenPrompt={() => {}} />); });
+  const mounted = (open: boolean) => {
+    world.open = open;
+    world.recap = note('ready', [bullet('did', 'ran the tests', 'm1', TODAY)]);
+    let r!: import('react-test-renderer').ReactTestRenderer;
+    TestRenderer.act(() => { r = TestRenderer.create(<RecapTile conversationId="c1" visit={visit} onJump={() => {}} onOpenPrompt={() => {}} />); });
+    return r;
+  };
+
+  test('an open tile draws none of its bullets any more, and the tile goes', () => {
+    const r = mounted(true);
+    expect(has(r.root, 'recap-bullet')).toBe(true);
+    world.lost = true;
+    world.recap = undefined;
+    update(r);
+    expect(has(r.root, 'recap-bullet')).toBe(false);
+    expect(has(r.root, 'recap-tile')).toBe(false);
+  });
+
+  test('a folded tile that drew the bullets goes too, so no press opens bullets the reader never saw', () => {
+    const r = mounted(false);
+    expect(has(r.root, 'recap-tile')).toBe(true);
+    world.lost = true;
+    world.recap = undefined;
+    update(r);
+    expect(has(r.root, 'recap-tile')).toBe(false);
+  });
+
+  test('what waits on the person stays, with no word about the note', () => {
+    const r = mounted(true);
+    world.lost = true;
+    world.recap = undefined;
+    world.waiting = [{ key: 'q1', question: 'Ship it?', conversationId: 'c1', kind: 'question' }];
+    update(r);
+    expect(has(r.root, 'recap-bullet')).toBe(false);
+    expect(has(r.root, 'recap-status')).toBe(false);
+    expect(has(r.root, 'recap-waiting-count')).toBe(true);
   });
 });

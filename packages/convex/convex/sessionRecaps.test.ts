@@ -81,13 +81,16 @@ async function seed(extra = 0, opts?: { feature?: boolean }) {
   return { t, ...ids, as, ask, read };
 }
 
+/** What forVisit answers a caller who may not read the session (or the feature is off): a failed view an older client reads as a failed note. */
+const DENIED = { status: "failed", mode: null, bullets: [], point: POINT, stale: false, denied: true };
+
 describe("session recaps", () => {
-  test("flagged off by default: request refuses and calls no model, and forVisit returns null", async () => {
+  test("flagged off by default: request refuses and calls no model, and forVisit says denied", async () => {
     const s = await seed(0, { feature: false });
     expect(await s.ask(s.owner, s.solo)).toEqual({ error: "feature off" });
     expect(await s.ask(s.owner, s.shared)).toEqual({ error: "feature off" });
-    expect(await s.read(s.owner, s.solo)).toBeNull();
-    expect(await s.read(s.owner, s.shared)).toBeNull();
+    expect(await s.read(s.owner, s.solo)).toEqual(DENIED);
+    expect(await s.read(s.owner, s.shared)).toEqual(DENIED);
     expect(bodies).toHaveLength(0);
   });
 
@@ -171,10 +174,10 @@ describe("session recaps", () => {
     expect(await s.read(s.owner, s.shared)).toMatchObject({ status: "ready" });
     expect(bodies).toHaveLength(1);
 
-    // A teammate who can open the session sees none of the owner's recap, and has their own point.
+    // A teammate who can open the session sees none of the owner's recap, and has their own point: no note yet is null, not denied.
     expect(await s.read(s.mate, s.shared)).toBeNull();
-    // A stranger cannot read the session at all.
-    expect(await s.read(s.stranger, s.solo)).toBeNull();
+    // A stranger cannot read the session at all: denied, which a client tells from "no note yet".
+    expect(await s.read(s.stranger, s.solo)).toEqual(DENIED);
     expect(await s.ask(s.stranger, s.solo)).toEqual({ error: "no access" });
     expect(await s.ask(s.mate, s.solo)).toEqual({ error: "no access" });
     await s.t.finishInProgressScheduledFunctions();
@@ -197,7 +200,9 @@ describe("session recaps", () => {
     await settle(s.t);
     expect(await s.read(s.mate, s.shared)).toMatchObject({ status: "ready" });
     await s.t.run((ctx) => ctx.db.patch(s.shared, { is_private: true, team_visibility: undefined, team_id: undefined } as any));
-    expect(await s.read(s.mate, s.shared)).toBeNull();
+    expect(await s.read(s.mate, s.shared)).toEqual(DENIED);
+    // The same person on a session they may read, with no row for this visit: null, so what the client drew stays.
+    expect(await s.read(s.owner, s.solo)).toBeNull();
   });
 
   test("a stretch too long to read message by message reads the stored summaries, each tied to a message", async () => {

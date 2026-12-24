@@ -15,7 +15,11 @@
 // last item (so the next ones are news again); the caller stores it.
 //
 // Inputs: `recap` (null: not asked yet, undefined: loading), the number waiting,
-// whether the tile is open (not folded) and `drawn`.
+// whether the tile is open (not folded), `drawn`, and `lost`: the server said the
+// reader may not read the session. A lost tile is a row that mounted with no note:
+// the drawn bullets and the line go, folded or open, and only what waits on the
+// person stays (the table's first row). `next` carries that, so it holds when
+// access comes back (a returning note is news again, announced and taken by a press).
 //
 //   state                                              | line  press   status   body (when open)
 //   -------------------------------------------------- | ----  ------  -------  ---------------------------
@@ -31,6 +35,7 @@
 //   first waiting items, no waiting group drawn        | yes   reveal  -        count shows; a press draws them
 //   empty or failed note, no body drawn, line on page  | yes   none    empty/failed (quiet), not a button
 //   empty or failed note, nothing waiting, no line     | gone
+//   lost access (the reader may not read the session)  | gone (only what waits on the person stays; no note word, no unfold)
 //
 // "ready" is a note with bullets, including one being written again or whose
 // rewrite failed (the old bullets are the best the person has). "no note yet" is
@@ -71,6 +76,8 @@ export type RecapTileInput = {
   waiting: number;
   open: boolean;
   drawn: RecapDrawn;
+  /** The reader lost access to the session: nothing of the note stays drawn. */
+  lost?: boolean;
 };
 
 export type RecapTileView = {
@@ -99,7 +106,11 @@ export type RecapTileView = {
 const sameBullets = (a: readonly Bullet[], b: readonly Bullet[]): boolean =>
   a.length === b.length && a.every((x, i) => x.message_id === b[i].message_id && x.group === b[i].group && x.text === b[i].text);
 
-export function recapTileView({ recap, waiting, open, drawn }: RecapTileInput): RecapTileView {
+export function recapTileView(input: RecapTileInput): RecapTileView {
+  const { waiting, open, lost } = input;
+  // Lost access: no note, and nothing drawn from one. The emptied `drawn` is stored by the caller (a new object once, then the same one), so a note that comes back later is held for a press.
+  const recap = lost ? undefined : input.recap;
+  const drawn = lost && (input.drawn.line || input.drawn.bullets.length > 0) ? { line: false, bullets: [], waiting: input.drawn.waiting } : input.drawn;
   const note = noteKind(recap);
   const pending = recap?.status === "pending";
   const live = note === "ready" ? recap!.bullets : [];
@@ -117,9 +128,10 @@ export function recapTileView({ recap, waiting, open, drawn }: RecapTileInput): 
   const hasBody = shown.length > 0 || (next.waiting && waiting > 0);
   const showBullets = open && shown.length > 0;
   const body = showBullets || waitingGroup;
-  const press: RecapPress | null = held ? "reveal" : hasBody ? (open ? "fold" : "unfold") : !open && note === "writing" ? "unfold" : null;
+  const press: RecapPress | null = held ? "reveal" : hasBody ? (open ? "fold" : "unfold") : !open && note === "writing" && !lost ? "unfold" : null;
   const status: RecapStatus | null =
-    held && newNote ? "ready"
+    lost ? null
+    : held && newNote ? "ready"
     : shown.length > 0 ? null
     : note === "writing" ? (open || pending ? "writing" : null)
     : note === "empty" || note === "failed" ? note

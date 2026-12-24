@@ -524,3 +524,42 @@ describe("a null answer after the ask came back", () => {
     expect(getRecapAsk(key())).toMatchObject({ failed: true, settled: false, missing: false });
   });
 });
+
+describe("lost access is told apart from no note yet", () => {
+  const key = () => recapVisitKey(CONV, POINT);
+  const denied = { status: "failed", mode: null, bullets: [], point: POINT, stale: false, denied: true };
+  test("a denied answer drops the cached note, marks the visit gone, paints nothing and asks nothing", async () => {
+    store.setState({ sessionRecaps: { [CONV]: { _id: CONV, conversation_id: CONV, ...ready } } });
+    await mountTile(true);
+    expect(seen).toMatchObject({ status: "ready" });
+    // As the feeder does for a null answer: the live answer moves, the cached row stays until the hook drops it.
+    feed = { data: denied };
+    await render();
+    expect(getRecapAsk(key())).toMatchObject({ gone: true, missing: false, failed: false });
+    expect(seen).toBeUndefined();
+    expect(dropped).toEqual([["sessionRecaps", [CONV]]]);
+    expect(store.getState().sessionRecaps).toEqual({});
+    await tick(RECAP_DWELL_MS * 4);
+    expect(asks).toEqual([]);
+  });
+
+  test("a null answer is only no note yet: the visit is not gone", async () => {
+    await mountTile(true);
+    await answer(ready);
+    await answer(null);
+    expect(getRecapAsk(key()).gone).toBe(false);
+  });
+
+  test("an answer that is not denied gives the visit back, a note or none", async () => {
+    await mountTile(true);
+    await answer(denied);
+    expect(getRecapAsk(key()).gone).toBe(true);
+    await answer(null);
+    expect(getRecapAsk(key()).gone).toBe(false);
+    await answer(denied);
+    expect(getRecapAsk(key()).gone).toBe(true);
+    await answer(ready);
+    expect(getRecapAsk(key()).gone).toBe(false);
+    expect(seen).toMatchObject({ status: "ready" });
+  });
+});

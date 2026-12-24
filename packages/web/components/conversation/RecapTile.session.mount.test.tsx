@@ -160,3 +160,52 @@ describe("a folded tile can be opened again", () => {
 });
 
 const act_fold = () => React.act(async () => store.setState({ clientState: { ui: { recap_folded: { [CONV]: true } } } }));
+
+describe("a reader who loses access to the session", () => {
+  const denied = { status: "failed", mode: null, bullets: [], point: POINT, stale: false, denied: true };
+  const withNote = (folded: boolean) => {
+    const row = { _id: CONV, conversation_id: CONV, ...note("ready", { bullets }) };
+    store.setState({ sessionRecaps: { [CONV]: row }, clientState: { ui: folded ? { recap_folded: { [CONV]: true } } : {} } });
+  };
+
+  test("an open tile that drew the bullets draws none of them once the server says denied", async () => {
+    withNote(false);
+    await mountSession();
+    await answer(note("ready", { bullets }));
+    expect(container().textContent).toContain("Raised the retry cap to 8");
+    await answer(denied);
+    expect(container().textContent).not.toContain("Raised the retry cap to 8");
+    expect(tile()).toBeNull();
+    expect(asks).toEqual([]);
+  });
+
+  test("a folded tile that drew them opens on nothing: no tile, so no press can show bullets the reader never saw", async () => {
+    withNote(true);
+    await mountSession();
+    await answer(note("ready", { bullets }));
+    expect(tile()).not.toBeNull();
+    await answer(denied);
+    expect(tile()).toBeNull();
+    expect(container().textContent).not.toContain("Raised the retry cap to 8");
+  });
+
+  test("no note yet for the visit is not lost access: the drawn bullets stay", async () => {
+    withNote(false);
+    await mountSession();
+    await answer(note("ready", { bullets }));
+    await answer(null);
+    expect(container().textContent).toContain("Raised the retry cap to 8");
+  });
+
+  test("access back: the note is announced, and a press draws it", async () => {
+    withNote(false);
+    await mountSession();
+    await answer(note("ready", { bullets }));
+    await answer(denied);
+    await answer(note("ready", { bullets }));
+    expect(status()).toBe("ready");
+    expect(container().textContent).not.toContain("Raised the retry cap to 8");
+    await click(header());
+    expect(container().textContent).toContain("Raised the retry cap to 8");
+  });
+});
