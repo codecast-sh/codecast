@@ -299,10 +299,12 @@ describe("startForkInSdk", () => {
     up.cleanup(); stuck.cleanup();
   });
 
-  test("a pane that came up while the checks ran gets no host beside it", async () => {
+  test("a pane that came up while the checks ran gets no host beside it, and every resume is told to use it", async () => {
     const s = stub({ sdkParents: [PARENT], livePane: async () => true });
-    expect(await startForkInSdk(s.deps, fork(s))).toBe("tmux");
+    const f = fork(s);
+    expect(await Promise.all([startForkInSdk(s.deps, f), startForkInSdk(s.deps, { ...f, content: "joined" })])).toEqual(["pane", "pane"]);
     expect(s.started).toHaveLength(0);
+    expect(s.delivered).toHaveLength(0);
     s.cleanup();
   });
 

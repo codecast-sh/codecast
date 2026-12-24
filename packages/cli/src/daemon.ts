@@ -6481,6 +6481,7 @@ async function switchConversationBackend(conversationId: string, sessionIdHint: 
       if (inFlight) await Promise.race([inFlight.catch(() => false), new Promise((r) => setTimeout(r, RESUME_IN_FLIGHT_TIMEOUT_MS))]);
     },
     stop: async () => {
+      (await import("./claudeSdk/forkHost.js")).settleFork(conversationId); // the person's choice wins over what a fork command asked for
       await stopLocalSessionBackends(conversationId, sessionId);
       // A permission prompt the old process held has nobody to answer it now: its card closes, and
       // the resumed Claude asks again if it still needs the call.
@@ -26728,7 +26729,8 @@ async function autoResumeSessionInner(sessionId: string, content: string, titleC
   // A fork of an SDK session opens in a host. This resume is its one start: the live pane was looked for, the transcript is rebuilt, the folder settled.
   const forked = agentType === "claude" && conversationId && claudeSdkBackend && !opts?.duringBackendSwitch
     ? await (await import("./claudeSdk/forkHost.js")).startForkInSdk({ ...sdkResumeDeps(), duringTransfer: opts?.duringTransfer }, { conversationId, sessionId, cwd, content, messageId: opts?.delivery?.messageId, transcriptPath: settledJsonl, permissionMode: opts?.permissionMode }) : "tmux";
-  if (forked !== "tmux") return forked !== "stopped";
+  if (forked === "pane" && await reuseLiveSession(await resolveLiveTmuxTarget(conversationId, sessionId, agentType, tmuxSession), agentType)) return true;
+  if (forked !== "tmux" && forked !== "pane") return forked !== "stopped";
   [resumeAccountPrefix, resumeCmd] = opencodeProfile ? await opencodeProfile.prepare(resumeCmd) : [resumeAccountPrefix, resumeCmd]; // a session already running probes and writes nothing
 
   try {

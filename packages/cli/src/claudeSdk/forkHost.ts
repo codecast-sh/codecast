@@ -170,10 +170,11 @@ export async function sendToSdkHost(backend: Pick<ClaudeSdkBackend, "sessionFor"
 
 /**
  * "started": the fork runs in a host. "owned": a host already ran it. "stopped": the resume may no
- * longer go on, so nothing runs (the caller ends the resume, it does not open tmux). "tmux": the
- * fork opens in a terminal, as before.
+ * longer go on, so nothing runs (the caller ends the resume, it does not open tmux). "pane": a
+ * terminal already runs the fork (the caller uses it). "tmux": the fork opens in a terminal, as
+ * before.
  */
-export type ForkStart = "started" | "owned" | "tmux" | "stopped";
+export type ForkStart = "started" | "owned" | "tmux" | "pane" | "stopped";
 
 export interface ForkStartInput {
   conversationId: string;
@@ -203,12 +204,12 @@ export async function startForkInSdk(d: SdkForkDeps, o: ForkStartInput): Promise
   if (running) {
     const outcome = await running;
     if (outcome === "stopped") return startForkInSdk(d, o);
-    if (outcome !== "tmux") await send();
+    if (outcome === "started" || outcome === "owned") await send();
     return outcome;
   }
   // A host already runs the fork: it resumes there, never beside it.
   if (d.backend.owns(o.conversationId)) {
-    settle(o.conversationId);
+    settleFork(o.conversationId);
     await send();
     return "owned";
   }
@@ -218,14 +219,15 @@ export async function startForkInSdk(d: SdkForkDeps, o: ForkStartInput): Promise
   flights.set(o.conversationId, flight);
   try {
     const outcome = await flight;
-    if (outcome !== "stopped") settle(o.conversationId);
+    if (outcome !== "stopped") settleFork(o.conversationId);
     return outcome;
   } finally {
     flights.delete(o.conversationId);
   }
 }
 
-function settle(conversationId: string): void {
+/** The fork's backend is decided: it runs, or a person switched it by hand. */
+export function settleFork(conversationId: string): void {
   intents.delete(conversationId);
   settled.add(conversationId);
 }
@@ -254,7 +256,7 @@ async function runFork(d: SdkForkDeps, o: ForkStartInput, parentSessionId: strin
       await d.backend.stop(o.conversationId, { forget: true }).catch(() => {});
       return "stopped";
     }
-    if (pane) return "tmux";
+    if (pane) return "pane";
   } catch (err) {
     d.log(`[claude-sdk] host for fork ${short} did not start: ${err instanceof Error ? err.message : String(err)}`);
     // A throw skips the closing checks of the guard: ask whether the resume may go on, now.

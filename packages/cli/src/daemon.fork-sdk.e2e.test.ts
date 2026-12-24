@@ -288,6 +288,31 @@ describe.skipIf(!hasTmux())("a fork of a Claude session resumes on its parent's 
     expect(launches()).toHaveLength(1);
   }, TIMEOUT);
 
+  test("a pane that comes up while the host is about to start is used, with no host and no second pane", async () => {
+    const id = crypto.randomUUID();
+    writeTranscript(id);
+    const hold = syncHold("effort");
+    const b = backend({ parents: [PARENT] });
+    await forkCommand("conv-late-pane", id);
+    const resumed = resume(id, "conv-late-pane", "");
+    await hold.reached;
+    // Another launch of the fork, under a name this resume would not choose.
+    const pane = `cc-claude-latepane-${process.pid}`;
+    expect(tmuxRun(["new-session", "-d", "-s", pane, "-c", cwd]).status).toBe(0);
+    tmuxRun(["send-keys", "-t", pane, `claude --resume ${id}`, "Enter"]);
+    await waitFor(() => launches().length === 1, { timeoutMs: 15_000, label: "the other pane's claude" });
+    trackSessionPaneForTests(id, pane);
+    try {
+      hold.release();
+      expect(await resumed).toBe(true);
+      expect(b.calls.start).toHaveLength(0);
+      expect(launches()).toHaveLength(1);
+      expect(tmuxRun(["list-sessions", "-F", "#{session_name}"]).stdout!.toString().split("\n").filter((n) => n && n !== KEEPALIVE)).toEqual([pane]);
+    } finally {
+      tmuxRun(["kill-session", "-t", pane]);
+    }
+  }, TIMEOUT);
+
   test("a fork from an earlier message, rebuilt under a new session id, opens on the SDK when its parent did", async () => {
     const forked = earlierFork();
     const b = backend({ parents: [PARENT] });
