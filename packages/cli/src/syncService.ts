@@ -22,6 +22,7 @@ import { AuthExpiredError, PlanDocGoneError, WriteBudgetBackoff, isAuthError, is
 export { AuthExpiredError, isAuthError, type TokenRejectionHooks };
 import type { OpenTaskReport, AgentStatus, LoopState, ReplyStreamPushResult, SessionBrowserReport, TriggerFiringSource, TriggerPrecheckResult } from "@codecast/shared/contracts";
 import { argumentValidationProblem, withoutDeliveryId } from "@codecast/shared/contracts";
+import { planAnswerOf, planCreateArgs } from "./planMode/versions.js";
 import type { DeliveryEchoLedger } from "./deliveryEchoLedger.js";
 import { MAX_USER_FILE_SIZE, fileBasename, mediaTypeForFile } from "@codecast/shared/files";
 import { filesForWire, type SyncFile } from "./userFiles.js";
@@ -1385,6 +1386,9 @@ export class SyncService {
     });
   }
 
+  /** The server answered docs:create without the version fields (an older server): later saves leave them out. */
+  private planVersionsUnknown = false;
+
   async syncPlanFromPlanMode(params: {
     sessionId: string;
     planContent: string;
@@ -1395,6 +1399,9 @@ export class SyncService {
     docId?: string;
     /** Told the id of the doc the save wrote. */
     onDoc?: (docId: string) => void;
+    /** The ExitPlanMode tool call and when it was made (ms): the server keeps each id once, shows the newest call, and keeps what a person typed. A server that does not know them is asked without. */
+    toolUseId?: string;
+    calledAt?: number;
   }): Promise<string | null> {
     await this.throttle();
     return this.guarded(async () => {
@@ -1402,20 +1409,17 @@ export class SyncService {
         const doc = await this.client.query("docs:get" as any, { api_token: this.apiToken, id: params.docId });
         if (!doc || doc.archived_at) throw new PlanDocGoneError();
       }
-      const result = await this.mutate(
-        "docs:create" as any,
-        {
-          api_token: this.apiToken,
-          title: "",
-          content: params.planContent,
-          source: "plan_mode",
-          conversation_id: params.sessionId,
-          project_path: params.projectPath,
-          ...(params.sourceFile ? { source_file: params.sourceFile } : {}),
-        }
-      );
-      if (result?.id) params.onDoc?.(String(result.id));
-      return result?.plan_short_id || null;
+      const versioned = !!(params.sourceFile && params.toolUseId && params.calledAt) && !this.planVersionsUnknown;
+      let result: any;
+      try {
+        result = await this.mutate("docs:create" as any, { api_token: this.apiToken, ...planCreateArgs(params, versioned) });
+      } catch (err) {
+        // A server older than this CLI refuses the fields and the whole call: it saves a version the way it always did.
+        if (!versioned || !argumentValidationProblem(err)) throw err;
+        this.planVersionsUnknown = true;
+        result = await this.mutate("docs:create" as any, { api_token: this.apiToken, ...planCreateArgs(params, false) });
+      }
+      return planAnswerOf(result, params.onDoc);
     });
   }
 

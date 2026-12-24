@@ -6,22 +6,26 @@
 // exist and nobody is told about a new plan. The server answers an update
 // without a short id; the one from the first save is kept here.
 //
-// A transcript is read again after a restart, a lost cache, a remap or a
-// compaction, and a resumed or forked session's transcript holds a copy of the
-// history it came from. What is sent is decided by the tool call's own id
-// (`toolu_...`), which every copy of the transcript keeps and every real
-// version has to itself:
+// The server decides, this machine's cache only saves requests. Each version
+// goes with its tool call's id (`toolu_...`, the same in every copy of a
+// transcript) and the time of the call from the transcript. The server keeps
+// every version as a row of its own and never changes one; an id it holds for
+// this person does nothing, from whichever session or machine it comes; the
+// doc shows the newest call, so a late older version is stored and never shown
+// over a newer one; text a person typed is kept before a version replaces it;
+// and a plan whose doc was deleted or archived stays that way. So a lost or
+// stale cache, a second daemon and a fork's copy of its parent's history do no
+// harm. What this machine skips:
 //  - an id this conversation already handled is skipped;
-//  - an id another conversation handled is a copy of that one's history;
-//  - of several new blocks in one read, only the newest is sent;
-//  - a version equal to the one the server holds is not sent again.
+//  - an id another conversation handled on this machine is a copy of its history;
+//  - of several new blocks in one read, only the newest is sent, and none that
+//    a newer block already handled makes older.
 // A live save that fails is kept, tried again after a wait (a timer, because
 // the session is idle after ExitPlanMode and no pass comes), and never holds
 // the transcript back. When the last wait is spent, or when it was the boot
 // sweep that failed, the conversation is flagged `unsaved` instead, with no
 // plan text: the next start's sweep reads the transcript again.
 
-import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { AuthExpiredError, PlanDocGoneError } from "../syncRefusals.js";
@@ -31,6 +35,9 @@ export interface PlanSave {
   sessionId: string;
   planContent: string;
   projectPath?: string;
+  /** The ExitPlanMode tool call and the time it was made (ms): what lets the server keep each version once and show the newest. */
+  toolUseId?: string;
+  calledAt?: number;
   sourceFile: string;
   docId?: string;
   onDoc: (docId: string) => void;
@@ -51,12 +58,36 @@ export interface PlanBlock {
   occurrence: string;
   /** The tool call's id; a block without one is known by its occurrence. */
   toolUseId?: string;
+  /** When the call was made (ms), from the transcript. */
+  at?: number;
+}
+
+/** What docs:create is asked for a plan version (without the token). `withVersion` adds the tool call and its time: a server that knows them keeps each id once and shows the newest call. */
+export function planCreateArgs(p: { sessionId: string; planContent: string; projectPath?: string; sourceFile?: string; toolUseId?: string; calledAt?: number }, withVersion: boolean): Record<string, unknown> {
+  return {
+    title: "",
+    content: p.planContent,
+    source: "plan_mode",
+    conversation_id: p.sessionId,
+    project_path: p.projectPath,
+    ...(p.sourceFile ? { source_file: p.sourceFile } : {}),
+    ...(withVersion ? { tool_use_id: p.toolUseId, called_at: p.calledAt } : {}),
+  };
+}
+
+/** The plan's short id from the server's answer (an update has had one since this server; an older one answers none). A plan the server says is gone throws PlanDocGoneError. */
+export function planAnswerOf(result: { id?: unknown; gone?: boolean; plan_short_id?: string } | null | undefined, onDoc?: (docId: string) => void): string | null {
+  if (result?.gone) throw new PlanDocGoneError();
+  if (result?.id) onDoc?.(String(result.id));
+  return result?.plan_short_id || null;
 }
 
 /** Waits after a failed save; one failure more than there are waits and the version is given up (a newer one still goes). */
 export const PLAN_RETRY_WAITS_MS = [30_000, 120_000, 600_000, 1_800_000, 7_200_000];
 /** A refused token is the daemon's to fix; the version waits this long between looks and no try is counted. */
 export const PLAN_AUTH_WAIT_MS = 120_000;
+/** ... but only this many looks: then the conversation is flagged `unsaved` and the next start tries again. */
+export const PLAN_AUTH_TRIES = 10;
 /** The timer never fires sooner than this after it was set. */
 const MIN_TIMER_MS = 1_000;
 /** A boot sweep makes at most this many save attempts, failed ones too; the rest wait for the next boot. */
@@ -74,13 +105,11 @@ const REFUSED_FOR_GOOD = new Set(["FORBIDDEN", "NOT_FOUND", "INVALID_SCOPE"]);
  */
 export const planSourceFile = (conversationId: string): string => `exitplan/${conversationId}/`;
 
-const hashOf = (plan: string): string => createHash("sha256").update(plan).digest("hex");
-
 /** The plans an ExitPlanMode names, in transcript order. A tool call without plan text (the plan lives in a file) names none. */
-export function planBlocksOf(planTools: ReadonlyArray<{ name: string; input: Record<string, any>; occurrence: string; toolUseId?: string }> | undefined): PlanBlock[] {
+export function planBlocksOf(planTools: ReadonlyArray<{ name: string; input: Record<string, any>; occurrence: string; toolUseId?: string; at?: number }> | undefined): PlanBlock[] {
   const out: PlanBlock[] = [];
   for (const t of planTools ?? []) {
-    if (t.name === "ExitPlanMode" && typeof t.input?.plan === "string" && t.input.plan.trim()) out.push({ plan: t.input.plan, occurrence: t.occurrence, toolUseId: t.toolUseId });
+    if (t.name === "ExitPlanMode" && typeof t.input?.plan === "string" && t.input.plan.trim()) out.push({ plan: t.input.plan, occurrence: t.occurrence, toolUseId: t.toolUseId, at: t.at });
   }
   return out;
 }
@@ -126,7 +155,7 @@ async function attempt(deps: PlanVersionDeps, conversationId: string, st: PlanVe
   if (!p || p.notBefore > now) return "idle";
   let answer: unknown;
   try {
-    answer = await deps.save({ sessionId: p.sessionId, planContent: p.plan, projectPath: p.projectPath, sourceFile: planSourceFile(conversationId), docId: st.docId, onDoc: (id) => { st.docId = id; } });
+    answer = await deps.save({ sessionId: p.sessionId, planContent: p.plan, projectPath: p.projectPath, toolUseId: p.toolUseId, calledAt: p.calledAt, sourceFile: planSourceFile(conversationId), docId: st.docId, onDoc: (id) => { st.docId = id; } });
   } catch (err) {
     const data = (err as { data?: { code?: unknown; message?: unknown } } | null)?.data;
     const code = typeof data?.code === "string" ? data.code : "";
@@ -145,13 +174,15 @@ async function attempt(deps: PlanVersionDeps, conversationId: string, st: PlanVe
     if (sweep) {
       st.pending = undefined;
       st.unsaved = true;
+      st.unsavedId = p.toolUseId;
       deps.log(`Plan for session ${p.sessionId.slice(0, 8)} not saved by the sweep, the next start tries again: ${message}`);
-    } else if (err instanceof AuthExpiredError) {
+    } else if (err instanceof AuthExpiredError && (p.authRefusals = (p.authRefusals ?? 0) + 1) <= PLAN_AUTH_TRIES) {
       p.notBefore = now + PLAN_AUTH_WAIT_MS;
-    } else if (++p.attempts > PLAN_RETRY_WAITS_MS.length) {
+    } else if (err instanceof AuthExpiredError || ++p.attempts > PLAN_RETRY_WAITS_MS.length) {
       st.pending = undefined;
       st.unsaved = true;
-      deps.log(`Gave up saving plan_mode plan for session ${p.sessionId.slice(0, 8)} after ${p.attempts} tries, the next start tries again: ${message}`);
+      st.unsavedId = p.toolUseId;
+      deps.log(`Gave up saving plan_mode plan for session ${p.sessionId.slice(0, 8)} after ${err instanceof AuthExpiredError ? `${p.authRefusals} refusals of the token` : `${p.attempts} tries`}, the next start tries again: ${message}`);
     } else {
       p.notBefore = now + PLAN_RETRY_WAITS_MS[p.attempts - 1];
       deps.log(`Failed to sync plan_mode (try ${p.attempts}): ${message}`);
@@ -160,9 +191,9 @@ async function attempt(deps: PlanVersionDeps, conversationId: string, st: PlanVe
   }
   const short = typeof answer === "string" && answer ? answer : undefined;
   if (short) st.short = short;
-  st.last = p.hash;
   st.pending = undefined;
-  st.unsaved = undefined;
+  // Only the version that never arrived clears the flag: an older one of the same conversation, saved from another file, leaves it.
+  if (!st.unsavedId || st.unsavedId === p.toolUseId) { st.unsaved = undefined; st.unsavedId = undefined; }
   planModeSynced.add(p.sessionId);
   if (st.short) planModePlanMap.set(p.sessionId, st.short);
   deps.log(`Synced plan_mode plan ${st.short ?? "(update)"} for session ${p.sessionId.slice(0, 8)} (${p.plan.length} chars)`);
@@ -212,7 +243,8 @@ export function syncPlanVersions(deps: PlanVersionDeps, o: PlanVersionsOpts): Pr
       const owner = planIdOwner.get(id);
       if (owner && owner !== o.conversationId) continue;
       if (st?.ids.includes(id)) {
-        if (again) candidate = b;
+        // A version handled already is newer than any new block read before it, and is sent again only when it is the one that never arrived.
+        candidate = again && (!st.unsavedId || st.unsavedId === id) ? b : undefined;
         continue;
       }
       st ??= { ids: [] };
@@ -222,11 +254,9 @@ export function syncPlanVersions(deps: PlanVersionDeps, o: PlanVersionsOpts): Pr
       candidate = b;
     }
     if (!st) return "idle";
+    // The newest version wins over one still waiting for a retry. Whether the server already holds it, shows it or has removed the plan is the server's to say.
     if (candidate && !st.older && !st.gone) {
-      // The newest version wins over one still waiting for a retry; equal to what the server holds, nothing is left to send.
-      const hash = hashOf(candidate.plan);
-      st.pending = hash === st.last ? undefined : { sessionId: o.sessionId, plan: candidate.plan, hash, projectPath: o.projectPath, attempts: 0, notBefore: 0 };
-      if (hash === st.last) { touched ||= st.unsaved === true; st.unsaved = undefined; }
+      st.pending = { sessionId: o.sessionId, plan: candidate.plan, toolUseId: candidate.toolUseId, calledAt: candidate.at, projectPath: o.projectPath, attempts: 0, notBefore: 0 };
     }
     // A sweep writes the cache once per transcript, after the attempt; a live pass records the ids first, so a crash mid-save loses neither.
     if (touched && !o.sweep) savePlanModeCache();
@@ -253,6 +283,8 @@ export interface PlanBackfillDeps extends PlanVersionDeps {
 export async function backfillPlanVersions(deps: PlanBackfillDeps): Promise<void> {
   adoptOlderPlans(deps.conversationIdOf);
   await retryPendingPlans(deps);
+  // A conversation can have several files (a session id that changed): each is read, and the server shows the newest call, so the first one saved does not hide the rest.
+  const knownAtStart = new Set(planModeVersions.keys());
   const projects = path.join(deps.home, ".claude", "projects");
   if (!fs.existsSync(projects)) return;
   let saved = 0;
@@ -276,7 +308,7 @@ export async function backfillPlanVersions(deps: PlanBackfillDeps): Promise<void
       const known = conversationId ? planModeVersions.get(conversationId) : undefined;
       const readIds = known?.older === true && !known.scanned;
       const again = known?.unsaved === true && !known.gone;
-      if (!conversationId || (known && !readIds && !again)) continue;
+      if (!conversationId || (knownAtStart.has(conversationId) && !readIds && !again)) continue;
       if (!readIds && tried >= (deps.limit ?? BACKFILL_SAVE_LIMIT)) { deps.log(`Plan backfill stopped after ${tried} tries; the rest wait for the next start`); return; }
       try {
         // Async read + a yield per file: this walks every transcript (gigabytes here) at boot.
@@ -291,7 +323,8 @@ export async function backfillPlanVersions(deps: PlanBackfillDeps): Promise<void
             const msg = entry.message || entry;
             for (const block of Array.isArray(msg.content) ? msg.content : []) {
               if (block.type === "tool_use" && block.name === "ExitPlanMode" && typeof block.input?.plan === "string" && block.input.plan.trim()) {
-                blocks.push({ plan: block.input.plan, occurrence: `${sessionId}:${blocks.length}`, toolUseId: typeof block.id === "string" ? block.id : undefined });
+                const at = new Date(entry.timestamp).getTime();
+                blocks.push({ plan: block.input.plan, occurrence: `${sessionId}:${blocks.length}`, toolUseId: typeof block.id === "string" ? block.id : undefined, ...(typeof entry.timestamp !== "undefined" && Number.isFinite(at) && at > 0 ? { at } : {}) });
               }
             }
           } catch { continue; }

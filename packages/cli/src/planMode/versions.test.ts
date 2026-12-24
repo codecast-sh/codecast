@@ -126,11 +126,11 @@ describe("plan versions", () => {
     expect(s.calls.map((c) => c.planContent)).toEqual(["# One"]);
   });
 
-  test("a version equal to the one the server holds is not sent again", async () => {
+  test("a new tool call is sent even when its text equals the last one sent: the server keeps each call, and may show another", async () => {
     const s = fakeServer();
     await send(s, "s", "c1", [block("# One", "t1")]);
     await send(s, "s", "c1", [block("# One", "t2")]);
-    expect(s.calls).toHaveLength(1);
+    expect(s.calls.map((c) => c.toolUseId)).toEqual(["t1", "t2"]);
   });
 
   test("a block without a tool call id is known by its occurrence", async () => {
@@ -303,7 +303,7 @@ describe("the boot sweep", () => {
     transcript("b", [["tb1", "# B1"]], 1001);
     transcript("c", [["tc1", "# C1"]], 1002);
     const s = fakeServer({ b: "cb" });
-    state.planModeVersions.set("cb", { ids: ["tb1"], last: "x" });
+    state.planModeVersions.set("cb", { ids: ["tb1"] });
     await sweep(s);
     expect(s.calls).toHaveLength(0);
   });
@@ -378,15 +378,14 @@ describe("a save that fails", () => {
     expect(s.liveTimers()).toHaveLength(0);
   });
 
-  test("is dropped when the newest version comes round equal to what the server holds", async () => {
+  test("is replaced by a newer call even when that one reads like what was sent before", async () => {
     const s = fakeServer();
     await send(s, "s", "c1", [block("# One", "t1")]);
     s.failWith(() => new Error("down"));
     await send(s, "s", "c1", [block("# Two", "t2")]);
-    expect(state.planModeVersions.get("c1")?.pending).toBeDefined();
+    expect(state.planModeVersions.get("c1")?.pending?.toolUseId).toBe("t2");
     await send(s, "s", "c1", [block("# One", "t3")]);
-    expect(state.planModeVersions.get("c1")?.pending).toBeUndefined();
-    expect(s.calls).toHaveLength(2);
+    expect(state.planModeVersions.get("c1")?.pending).toMatchObject({ toolUseId: "t3", plan: "# One", attempts: 1 });
   });
 
   test("is given up after the last wait, and a later version still goes", async () => {

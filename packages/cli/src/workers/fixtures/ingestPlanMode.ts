@@ -37,7 +37,9 @@ export async function planReplay({d,home,getPosition,setPosition,claudeLine}:any
     return path.join(home,id+'.jsonl');
   };
   // A tool call's id belongs to the call, not the session: a copy of the transcript keeps it.
-  const exit=(tag:string,n:number,input:object)=>JSON.stringify({type:'assistant',uuid:`${tag}-a${n}`,message:{role:'assistant',content:[{type:'tool_use',id:`toolu_${tag}_${n}`,name:'ExitPlanMode',input}]}})+'\n';
+  // ... and the time of the call comes from the entry, later for each one written.
+  let clock=Date.UTC(2026,11,20);
+  const exit=(tag:string,n:number,input:object)=>JSON.stringify({type:'assistant',uuid:`${tag}-a${n}`,timestamp:new Date(clock+=60_000).toISOString(),message:{role:'assistant',content:[{type:'tool_use',id:`toolu_${tag}_${n}`,name:'ExitPlanMode',input}]}})+'\n';
   const plan=(title:string)=>`# ${title}\n\nGoal: ${title}.\n\n- step one\n- step two\n`;
   const rows=(table:string)=>t.run((ctx:any)=>ctx.db.query(table).collect());
   const docOf=async(session:string)=>(await rows('docs')).find((x:any)=>x.source_file===`exitplan/${cache[session]}/`);
@@ -54,6 +56,9 @@ export async function planReplay({d,home,getPosition,setPosition,claudeLine}:any
   const planId=(await rows('plans'))[0]._id,shortId=(await rows('plans'))[0].short_id;
   assert.equal(creates.length,1);assert.equal(creates[0].source_file,`exitplan/${cache['plan-a']}/`);assert.ok(creates[0].source_file.endsWith('/'));
   assert.equal(planModeSynced.has('plan-a'),true);
+  // The call is sent with its tool call id and the time of the entry, and the server keeps it as a row.
+  assert.equal(creates[0].tool_use_id,'toolu_plan-a_1');assert.equal(creates[0].called_at,Date.UTC(2026,11,20)+60_000);
+  assert.deepEqual((await rows('plan_versions')).map((r:any)=>[r.tool_use_id,r.kind,r.called_at]),[['toolu_plan-a_1','agent',creates[0].called_at]]);
   review.first=true;
   const baseline=await counts();
 
@@ -73,8 +78,8 @@ export async function planReplay({d,home,getPosition,setPosition,claudeLine}:any
   assert.equal(creates.length,4);assert.equal((await docOf('plan-a')).content,plan('Five'));
   review.batch=true;
   // _scheduled leaves out syncOutbox:drain, the sync log's own delivery job. Anything else a save scheduled would show.
-  // doc_snapshots: the doc's text; sync_actions and sync_heads: the log that moves an open client's copy of the doc and plan. Neither tells a person anything.
-  sameCounts(baseline,await counts(),['doc_snapshots','sync_actions','sync_heads']);
+  // plan_versions: one row for each version sent. doc_snapshots: the doc's text; sync_actions and sync_heads: the log that moves an open client's copy of the doc and plan. Neither tells a person anything.
+  sameCounts(baseline,await counts(),['doc_snapshots','sync_actions','sync_heads','plan_versions']);
   assert.equal(baseline._scheduled,(await counts())._scheduled);
 
   // 4. the transcript read again, in this process and after a restart, sends nothing
@@ -196,5 +201,9 @@ export async function planReplay({d,home,getPosition,setPosition,claudeLine}:any
   assert.equal((await rows('plans')).find((x:any)=>x._id===planId).short_id,shortId);
   assert.equal(end._scheduled,baseline._scheduled);assert.equal(end.notifications,baseline.notifications);
   review.noNotification=true;
+  // every version a conversation sent is a row of its own, none was changed, and each id is held once
+  const held=(await rows('plan_versions')).filter((r:any)=>r.kind==='agent').map((r:any)=>r.tool_use_id);
+  assert.equal(new Set(held).size,held.length);assert.ok(held.includes('toolu_plan-a_6'));
+  review.versionRows=true;
   return review;
 }

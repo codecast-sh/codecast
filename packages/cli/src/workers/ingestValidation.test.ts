@@ -64,10 +64,13 @@ test('shared schema enforces client counts, signatures, metadata and nested reco
     (r:any)=>r.metadata.codex={source:{subagent:{thread_spawn:{depth:'invalid'}}}},
     (r:any)=>r.metadata.permissionPrompt={tool_name:'Bash'},
     (r:any)=>r.metadata.unexpected=true,
+    ...[ 'x', 0, -5, null ].map(at=>(r:any)=>r.metadata.planTools=[{name:'ExitPlanMode',input:{plan:'p'},occurrence:'a'.repeat(64),toolUseId:'toolu_1',at}]),
   ]) {
     const value=result(); mutate(value);
     await expect(validateIngestResult(value,job)).rejects.toThrow('schema');
   }
+  const plan=result(); (plan.metadata as any).planTools=[{name:'ExitPlanMode',input:{plan:'p'},occurrence:'a'.repeat(64),toolUseId:'toolu_1',at:1_700_000_000_000}];
+  await expect(validateIngestResult(plan,job)).resolves.toEqual(plan);
   const cursor={...result(),receiptOccurrences:[5],rawBubbleCount:6,bytesConsumed:0,totalCount:3,maxRowId:9};
   await expect(validateIngestResult(cursor,{...job,client:'cursorDb',offset:2})).resolves.toEqual(cursor);
   await expect(validateIngestResult(cursor,{...job,client:'cursorDb',offset:1})).rejects.toThrow('schema');
