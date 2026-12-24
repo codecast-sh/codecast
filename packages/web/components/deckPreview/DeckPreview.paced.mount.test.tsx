@@ -267,9 +267,16 @@ test("when the view comes to rest the slides drawn are chosen again for where it
 test("when the view is resized the slides drawn are chosen again for where it is", async () => {
   data = await parseDeckPreview(deckOf({ slides: Array.from({ length: 40 }, (_, s) => Array.from({ length: 40 }, (_, i) => lines(i, `r${s}m`)).join("")) }), "resize.pptx");
   const observers = fakeObserver();
-  const sizes: Array<() => void> = [];
+  /** What each resize observer of the page watches, and what it calls when that changes: only what was observed is told. */
+  const sizes: Array<{ cb: () => void; seen: Set<Element> }> = [];
   const before = (globalThis as any).ResizeObserver;
-  (globalThis as any).ResizeObserver = class { constructor(cb: () => void) { sizes.push(cb); } observe() {} disconnect() {} unobserve() {} };
+  (globalThis as any).ResizeObserver = class {
+    me: { cb: () => void; seen: Set<Element> };
+    constructor(cb: () => void) { this.me = { cb, seen: new Set() }; sizes.push(this.me); }
+    observe(el: Element) { this.me.seen.add(el); }
+    disconnect() { this.me.seen.clear(); }
+    unobserve(el: Element) { this.me.seen.delete(el); }
+  };
   try {
     mount(card());
     const scroll = document.querySelector(".deck-preview-scroll")!;
@@ -281,7 +288,7 @@ test("when the view is resized the slides drawn are chosen again for where it is
     expect(drawnSlides()).toEqual([0, 1, 2, 3, 4]);
     // The window grows and the view now spans other slides, with none crossing the edge of the near set: when it stops changing the choice is made again.
     offset = 3000;
-    act(() => sizes.forEach((cb) => cb()));
+    act(() => sizes.forEach((o) => o.seen.has(scroll) && o.cb()));
     await act(async () => void (await new Promise((r) => setTimeout(r, 250))));
     await settle();
     expect(drawnSlides()).toEqual([24, 25, 26, 27, 28]);

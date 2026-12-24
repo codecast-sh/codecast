@@ -21,8 +21,20 @@ describe("what the deck's own parts may hold", () => {
     const d = await read(box({ paras: para(run("x")) }), { presentationExtra: "<p:foo/>".repeat(DECK_MAX_SIDE_EVENTS + 5_000) });
     expect(d.slides).toHaveLength(1);
     expect(d.cut).toBe(true);
+    // The list of slides was read whole before the cut, so no slide is missing.
+    expect(d.stopped).toBeUndefined();
     // The same deck with its part within the budget is whole.
     expect((await read(box({ paras: para(run("x")) }), { presentationExtra: "<p:foo/>".repeat(1_000) })).cut).toBe(false);
+  });
+
+  test("a presentation part cut inside its list of slides may have lost slides, and says so", async () => {
+    const xml = (pad: string) => `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst>${pad}<p:sldId id="256" r:id="rIdS0"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>`;
+    const cut = await read(box({ paras: para(run("x")) }), { parts: { "ppt/presentation.xml": xml("<p:foo/>".repeat(DECK_MAX_SIDE_EVENTS + 5_000)) } });
+    expect(cut.cut).toBe(true);
+    expect(cut.stopped).toBe(true);
+    const whole = await read(box({ paras: para(run("x")) }), { parts: { "ppt/presentation.xml": xml("<p:foo/>".repeat(10)) } });
+    expect(whole.slides).toHaveLength(1);
+    expect(whole.stopped).toBeUndefined();
   });
 
   test("a layout keeps no more shapes than a layer may", async () => {
