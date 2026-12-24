@@ -59,6 +59,8 @@ export interface StableContextPart {
 export interface StableLaunchPrefs {
   stable_mode?: StableMode;
   stable_exclude?: string[];
+  /** Set by the daemon from the session's server row at each launch (never by the new-session page): the block has no recent sessions and no project memory (docs/architecture/no-memory.md). */
+  no_memory?: boolean;
 }
 
 // Env vars the daemon sets on a spawned agent process so the SessionStart

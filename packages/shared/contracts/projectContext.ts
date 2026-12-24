@@ -22,6 +22,8 @@ export type ProjectContext = {
   main_session: { short_id: string | null; title: string | null } | null;
   /** The reading session is the project's main session. */
   is_main: boolean;
+  /** The reading session runs without memory: the block has no memory section and no way to record into it. */
+  no_memory?: boolean;
 };
 
 /** The most a project's instructions may hold, in UTF-8 bytes (projects.update refuses more). */
@@ -96,21 +98,25 @@ export function projectContextBlock(p: ProjectContext, opts: { nonce?: string; i
   }
 
   const total = p.memory.length + p.memory_more;
-  lines.push("");
-  if (total) {
-    lines.push(`Project memory (${total} pinned doc${total === 1 ? "" : "s"}; cast doc show <id> opens one):`);
-    for (const m of p.memory) lines.push(`  - ${m.id} ${inlineForeignText(m.title)}${m.gist ? `: ${m.gist}` : ""}`);
-    if (p.memory_more) lines.push(`  +${p.memory_more} more: cast project memory ${id}`);
-  } else lines.push("Project memory: empty.");
+  // A session without memory sees none of it and cannot add to it.
+  const mem = !p.no_memory;
+  if (mem) {
+    lines.push("");
+    if (total) {
+      lines.push(`Project memory (${total} pinned doc${total === 1 ? "" : "s"}; cast doc show <id> opens one):`);
+      for (const m of p.memory) lines.push(`  - ${m.id} ${inlineForeignText(m.title)}${m.gist ? `: ${m.gist}` : ""}`);
+      if (p.memory_more) lines.push(`  +${p.memory_more} more: cast project memory ${id}`);
+    } else lines.push("Project memory: empty.");
+  }
 
   lines.push(
     "",
-    `The project memory is shared by every session in this project. When you learn something every session here should know (a decision, a constraint, a fact about the work that is not in the code), record it once with cast project remember "<fact>"; cast project forget <doc> takes out one that no longer holds.`,
+    ...(mem ? [`The project memory is shared by every session in this project. When you learn something every session here should know (a decision, a constraint, a fact about the work that is not in the code), record it once with cast project remember "<fact>"; cast project forget <doc> takes out one that no longer holds.`] : []),
     p.is_main
-      ? "This is the project's main session: findings that change the project's direction come here, and the goal, instructions and memory are yours to keep current."
+      ? `This is the project's main session: findings that change the project's direction come here, and the goal, instructions${mem ? " and memory" : ""} are yours to keep current.`
       : p.main_session?.short_id
         ? `A finding that changes the whole project's direction goes to its main session (cast send ${p.main_session.short_id}), not only into your own work.`
-        : "A finding that changes the whole project's direction goes to the person, and into the project memory.",
+        : `A finding that changes the whole project's direction goes to the person${mem ? ", and into the project memory" : ""}.`,
   );
   if (!p.goal && p.is_main) {
     lines.push(`The project's goal and how success will be checked are not set. Before building, work them out with the person, interviewing them where it helps, and record them with cast project update ${id} --goal and --metric.`);
