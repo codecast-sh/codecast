@@ -4,10 +4,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { sshBase, type RemoteHost } from "../../remote/session-move";
 import { mirrorForPrepare } from "../prepare";
-import { MIRROR_RECEIVER_CAPABILITIES, type MirrorStamp } from "./apply";
+import type { MirrorStamp } from "./apply";
+import { MIRROR_RECEIVER_CAPABILITIES, SAFE_RECEIVER_VERSION, unsafeReceiver } from "./receiver";
 import { MIRROR_MAGIC, buildMirrorBundle, parseMirrorBundle, type BuiltBundle } from "./bundle";
 import {
-  BUILD_CACHE_CAP, buildCacheSize, MIRROR_APPLY_COMMAND, MIRROR_REFUSAL_RETRY_MS, MIRROR_RETRY_MS, MirrorSourceCache, NOT_LOGGED_IN_REASON, OLDER_HOST_REASON, SAFE_RECEIVER_VERSION, buildHomeMirror, failureRetryDelayMs, hostKey, mirrorHomeToHost, pushMirrorToHostAsync, readLocalStamps, readRemoteMirrorStamp, resetBuildCache, runMirrorTick, unsafeReceiver,
+  BUILD_CACHE_CAP, buildCacheSize, MIRROR_APPLY_COMMAND, MIRROR_REFUSAL_RETRY_MS, MIRROR_RETRY_MS, MirrorSourceCache, NOT_LOGGED_IN_REASON, OLDER_HOST_REASON, buildHomeMirror, failureRetryDelayMs, hostKey, mirrorHomeToHost, pushMirrorToHostAsync, readLocalStamps, readRemoteMirrorStamp, resetBuildCache, runMirrorTick,
   writeLocalStamps, type BuildHomeMirrorOptions, type LocalMirrorStamps, type MirrorDeps, type MirrorPushOutcome,
 } from "./push";
 
@@ -32,7 +33,7 @@ else if (process.env.PUSH_TEST_MODE === "hang") { setTimeout(() => {}, 600000); 
 else if (process.env.PUSH_TEST_MODE === "inherited-pipes") { const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 600000)"], { stdio: ["ignore", 1, 2] }); fs.writeFileSync(process.env.PUSH_TEST_ARGV + ".child", String(child.pid)); setTimeout(() => {}, 600000); }
 else if (process.env.PUSH_TEST_MODE === "refuse") { fs.writeSync(1, '{"hash":"h","applied":[],"unchanged":0,"host_edited":[],"pruned":[],"errors":[],"refused":"other_device"}\\n'); process.exit(3); }
 else if (process.env.PUSH_TEST_MODE === "kept") { fs.writeSync(1, JSON.stringify({ hash: "h", applied: [], unchanged: 3, host_edited: [".claude/projects/p/memory/MEMORY.md"], pruned: [], errors: [] }) + "\\n"); process.exit(1); }
-else if (process.env.PUSH_TEST_MODE === "verify") { fs.writeSync(1, process.env.PUSH_TEST_REPLY); process.exit(0); }
+else if (process.env.PUSH_TEST_MODE === "verify") { fs.writeSync(1, process.env.PUSH_TEST_REPLY || ""); fs.writeSync(2, process.env.PUSH_TEST_STDERR || ""); process.exit(Number(process.env.PUSH_TEST_CODE || 0)); }
 else if (process.env.PUSH_TEST_MODE === "old") { fs.writeSync(2, "error: unknown command 'mirror-apply'\\n"); process.exit(1); }
 else if (process.env.PUSH_TEST_MODE === "nocast") { fs.writeSync(2, "bash: line 1: cast: command not found\\n"); process.exit(127); }
 else if (process.env.PUSH_TEST_MODE === "fail") { fs.writeSync(1, "SECRET_STDOUT"); fs.writeSync(2, "boom: SECRET_STDERR_LINE\\n"); process.exit(7); }
@@ -645,6 +646,35 @@ test("the read before a push asks the installed cast for its version, and noise 
   expect((await readRemoteMirrorStamp(host))?.cast_version).toBe("1.1.633");
   process.env.PUSH_TEST_REPLY = reply;
   expect((await readRemoteMirrorStamp(host))?.cast_version).toBeUndefined();
+});
+
+test("a read that failed keeps its own error and is not taken for an old cast; a missing or too old cast is", async () => {
+  process.env.PUSH_TEST_MODE = "verify";
+  let stamps: LocalMirrorStamps = {};
+  let pushes = 0;
+  const logs: string[] = [];
+  const deps: Partial<MirrorDeps> = {
+    readConfig: () => ({ user_id: "u" }), listHosts: async () => [host], readProjects: () => [], loggedFailures: new Set(), log: (m) => { logs.push(m); },
+    readLocalStamps: () => structuredClone(stamps), writeLocalStamps: (next) => { stamps = next; }, build: async () => fakeBuild("H1"),
+    push: async () => { pushes++; return { pushed: true, hash: "H1" }; },
+  };
+  const denied = "nobody@cloud-test.invalid: Permission denied (publickey).";
+  const cases: Array<[code: string, stdout: string, stderr: string, expected: string]> = [
+    ["255", "", denied, `reading the host's mirror stamp failed (exit 255): ${denied}`],
+    ["255", "", "ssh: Could not resolve hostname x: Name or service not found", "reading the host's mirror stamp failed (exit 255): ssh: Could not resolve hostname x: Name or service not found"],
+    ["1", "1.1.674\n", "mirror lock is held", "reading the host's mirror stamp failed (exit 1): mirror lock is held"],
+    ["127", "", "bash: cast: command not found", "host cast older than 1.1.674 (it did not say its version)"],
+    ["1", "1.1.200\n", "error: unknown command 'mirror-apply'", "host cast older than 1.1.674"],
+  ];
+  for (const [code, stdout, stderr, expected] of cases) {
+    Object.assign(process.env, { PUSH_TEST_CODE: code, PUSH_TEST_REPLY: stdout, PUSH_TEST_STDERR: stderr });
+    stamps = {}; logs.length = 0; deps.loggedFailures!.clear(); resetBuildCache();
+    expect((await runMirrorTick({ reason: "tick" }, deps)).failed).toEqual([hostKey(host)]);
+    expect(stamps[hostKey(host)]!.last_failure!.reason).toStartWith(expected);
+    expect(logs.filter((l) => l.includes(expected))).toHaveLength(1);
+    await expect(mirrorForPrepare(host, "i-1", () => {}, { config: { user_id: "u" }, mirror: (h, o) => mirrorHomeToHost(h, { ...o, deps }) })).rejects.toThrow(expected);
+  }
+  expect(pushes).toBe(0);
 });
 
 // ct-56327: what a receiver can do is what the receiver installed now says.

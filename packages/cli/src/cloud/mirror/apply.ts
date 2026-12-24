@@ -1,3 +1,4 @@
+import { MIRROR_RECEIVER_CAPABILITIES } from "./receiver.js";
 import { commandOf, entryArgv } from "../../bunIsolation.js";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -73,8 +74,7 @@ export interface MirrorStamp {
    * binary can say what it will do with the next bundle.
    */
   capabilities?: string[];
-  /** The version of the cast that answered a --verify read. Added by the laptop, never stored. */
-  cast_version?: string;
+  cast_version?: string; // of the cast that answered a --verify read; never stored
 }
 
 export type RefusedReason = "other_user" | "unprovisioned" | "other_device" | "other_home";
@@ -102,15 +102,11 @@ export interface ApplyResult {
    * What this receiver does that an older one did not. `keeps-tracked`: a
    * project file the bundle stops carrying is released, never deleted, when
    * git tracks it; the laptop narrows what it carries only for a host that
-   * says so (push.ts). `keeps-host-work`: a file git tracks is never deleted
-   * and work the host has not committed is never overwritten; the laptop sends
-   * nothing to a host that lacks it.
+   * says so (push.ts). `keeps-host-work`: tracked files and uncommitted work
+   * stay, and a host that lacks it is sent nothing (receiver.ts).
    */
   capabilities?: string[];
 }
-
-/** See ApplyResult.capabilities. */
-export const MIRROR_RECEIVER_CAPABILITIES = ["keeps-tracked", "keeps-host-work"] as const;
 
 export const MIRROR_STAMP_REL = ".codecast/mirror.json";
 
