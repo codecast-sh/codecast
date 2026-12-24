@@ -17,9 +17,16 @@ const planReply = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 const ledger = (plan: SessionCommandRow | undefined, extra: Partial<Parameters<typeof rewindLedger>[0]> = {}) =>
-  rewindLedger({ subject: "fix the parser", plan, overwrite: false, now: 2000, onDiff: () => {}, onOpen: () => {}, onSettle: () => {}, conversationId: "c1", ...extra });
+  rewindLedger({ subject: "fix the parser", plan, overwrite: false, now: 2000, onDiff: () => {}, onSettings: () => {}, onOpen: () => {}, onSettle: () => {}, conversationId: "c1", ...extra });
 
 describe("rewindLedger", () => {
+  test("missing history with capture off opens daemon settings for future turns", () => {
+    let opened = false;
+    const review = ledger(row({ reply: { op: "plan", refused: "Missing history", snapshots_off: true } }), { onSettings: () => { opened = true; } });
+    expect(review.blocked).toBeTruthy();
+    review.rows[0].act?.press();
+    expect(opened).toBe(true);
+  });
   test("waits on the machine, and says so once nobody took the ask", () => {
     expect(ledger(row({})).blocked).toBe("Reading the files…");
     expect(ledger(row({}), { now: 1000 + 25_000 }).blocked).toBe("Waiting for the machine");

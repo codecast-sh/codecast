@@ -403,7 +403,7 @@ import { createRepoIconsSlice, type RepoIconsSliceActions } from "./repoIconsSli
 import { createProjectRepoLinksSlice, type ProjectRepoLinksSliceActions } from "./projectRepoLinksSlice";
 import { createVoiceSettingsSlice, type VoiceSettingsSliceActions, type VoiceSettingsSliceState } from "./voiceSettingsSlice";
 import { createPhoneSettingsSlice, type PhoneSettingsSliceActions, type PhoneSettingsSliceState } from "./phoneSettingsSlice";
-import { createTemporarySlice, isTemporaryStub, resumePostCreateTemporary, startedTemporary, type TemporarySettingsState, type TemporarySliceActions } from "./temporarySlice";
+import { createTemporarySlice, isTemporaryStub, resumePostCreateTemporary, startedTemporary, type TemporaryIntentFields, type TemporarySettingsState, type TemporarySliceActions } from "./temporarySlice";
 import { supersedePresses } from "./temporaryDelete";
 import { createLineWorkflowSlice, type LineWorkflowSliceActions } from "./lineWorkflowSlice";
 import { createLineSlice, type LineSliceActions } from "./lineSlice";
@@ -662,7 +662,7 @@ export type SessionRoleSnapshot = { _id: string; short_id: string; name: string;
 
 export type CloudContextTooLarge = { total_bytes: number; cap_bytes: number; files: Array<{ path: string; bytes: number }> };
 
-export type InboxSession = ToolBlockerRow & {
+export type InboxSession = ToolBlockerRow & TemporaryIntentFields & {
   _id: string;
   session_id: string;
   title?: string;
@@ -700,11 +700,6 @@ export type InboxSession = ToolBlockerRow & {
   _newProject?: boolean;
   // Local only: the composer's Ship it switch (components/FireAndForget).
   _fireAndForget?: boolean;
-  // Local only: the composer's Temporary switch (components/temporary); the create makes the session temporary.
-  _temporary?: boolean;
-  // Local only: the Temporary switch's intent, on the new session's own row until its create has a real id and the mark is sent
-  // (like _postCreateBucketId, it survives a parked create and a reload).
-  _postCreateTemporary?: boolean;
   // Local-only recovery metadata for a cross-agent continuation. The server
   // represents it as parent_conversation_id (not forked_from), but a stranded
   // stub must still reissue forkFromMessage with target_agent_type rather than
@@ -1694,6 +1689,9 @@ export type SessionDecisionItem = {
   /** A line decision's problem: the worst finding's severity, 1 to 10, when a judge scored one. */
   problem_severity?: number | null;
   asked_user_ids?: string[];
+  /** Shown to its people without its readers' pass, and what they found (convex cardRescue.ts). */
+  unpassed?: import("@codecast/shared/contracts/decisionChecking").Unpassed;
+  checks?: Array<{ angle: string; verdict: string; findings: string }>;
   hops?: DecisionHop[];
   answered_by?: DecisionParty;
   grant_id?: string;
@@ -4684,6 +4682,11 @@ export function placeInboxRows(
       bucket = "working";
       work_state = "working";
     } else if (bucket === "new" && deps.pendingSendIds.has(s._id)) {
+      bucket = "working";
+      work_state = "working";
+    } else if (bucket === "hidden" && deps.pendingSendIds.has(s._id)) {
+      // A person just sent into a standing role's thread: it leaves hidden for
+      // working until the server's person_waiting_since echo lands.
       bucket = "working";
       work_state = "working";
     }
@@ -7993,7 +7996,7 @@ interface InboxStoreState extends ChatSliceState, OrgSliceState, InitiativeSlice
   updateNotificationSettings: (patch: { notifications_enabled?: boolean; notification_preferences?: Record<string, any>; muted_members?: string[]; muted_projects?: string[]; muted_folders?: string[]; machine_wide_presence?: boolean; sessions_read_dms?: boolean }) => void;
   /** "Only my top priorities" (convex priorityFocus.set): one workspace's line, a top N or null for All. */
   setPriorityFocus: (workspace: string, top: number | null) => void;
-  setAgentPermissionModes: (modes: { claude?: string; codex?: string; gemini?: string; muse?: string }) => void;
+  setAgentPermissionModes: (modes: { claude?: string; codex?: string; gemini?: string; muse?: string; antigravity?: string }) => void;
   setClaudeBackend: (backend: "sdk" | "tmux") => void;
   setAgentDefaultParams: (agent: string, params: Record<string, string>) => void;
   setPinnedAgents: (agents: string[]) => void;

@@ -38,6 +38,7 @@ import { notifyAsked } from "./lib/secretAskNotice";
 import { valueDigest } from "./lib/secretDigest";
 import { consumePresence } from "./lib/presence";
 import { displayName } from "./lib/displayNames";
+import { pageRedactionFeed, type PagedRedactionFeed } from "./lib/redactionPages";
 import { findConversationByAnyRefWhere } from "./conversationSessionLookup";
 import { isConversationOwner } from "./privacy";
 import { pickOnlineLocalDevice } from "./cloud";
@@ -1490,11 +1491,11 @@ export const recordRedactionSync = internalMutation({
  * Every value the caller can read, current and kept (redactionRows), flattened for the daemon's
  * known-value redaction (memory only), with the version it matches. Not an
  * agent's read (no use is counted), but each value's first copy to this user
- * is recorded before it leaves (recordRedactionSync).
+ * is recorded before it leaves (recordRedactionSync). Paged (lib/redactionPages.ts).
  */
 export const redactionValues = action({
   args: { api_token: v.string() },
-  handler: async (ctx, args): Promise<{ version: string; values: { name: string; value: string }[] } | { error: string }> => {
+  handler: async (ctx, args): Promise<PagedRedactionFeed | { error: string }> => {
     const userId = await ctx.runQuery(internal.secrets.callerOf, { api_token: args.api_token });
     if (!userId) return { error: "Unauthorized: run `cast auth` on this machine" };
     const got = await ctx.runQuery(internal.secrets.redactionRows, { user_id: userId });
@@ -1521,7 +1522,7 @@ export const redactionValues = action({
       if (!opened) continue;
       for (const value of found) values.push({ name: row.name, value });
     }
-    return { version: got.version, values };
+    return pageRedactionFeed({ version: got.version, values });
   },
 });
 

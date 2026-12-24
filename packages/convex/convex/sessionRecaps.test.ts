@@ -49,13 +49,13 @@ const settle = async (t: any) => {
   throw new Error("recap never settled");
 };
 
-async function seed(extra = 0) {
+async function seed(extra = 0, opts?: { feature?: boolean }) {
   const t = convexTest(schema, allModules);
   const ids = await t.run(async (ctx) => {
     const owner = await ctx.db.insert("users", { name: "Owner" } as any);
     const mate = await ctx.db.insert("users", { name: "Mate" } as any);
     const stranger = await ctx.db.insert("users", { name: "Stranger" } as any);
-    const team = await ctx.db.insert("teams", { name: "Team" } as any);
+    const team = await ctx.db.insert("teams", { name: "Team", ...(opts?.feature !== false ? { features: { session_recap: true } } : {}) } as any);
     for (const user of [owner, mate]) await ctx.db.insert("team_memberships", { user_id: user, team_id: team, role: "member", joined_at: 1, visibility: "full" } as any);
     const base = { user_id: owner, agent_type: "claude_code", started_at: S0, updated_at: S0, message_count: 6, status: "active" };
     const solo = await ctx.db.insert("conversations", { ...base, session_id: "s-solo", title: "Tune the sync retry loop", is_private: true } as any);
@@ -82,6 +82,15 @@ async function seed(extra = 0) {
 }
 
 describe("session recaps", () => {
+  test("flagged off by default: request refuses and calls no model, and forVisit returns null", async () => {
+    const s = await seed(0, { feature: false });
+    expect(await s.ask(s.owner, s.solo)).toEqual({ error: "feature off" });
+    expect(await s.ask(s.owner, s.shared)).toEqual({ error: "feature off" });
+    expect(await s.read(s.owner, s.solo)).toBeNull();
+    expect(await s.read(s.owner, s.shared)).toBeNull();
+    expect(bodies).toHaveLength(0);
+  });
+
   test("a bullet keeps the message it cites, and the second open from the same point calls no model", async () => {
     const s = await seed();
     bullets = [

@@ -68,4 +68,10 @@ describe("call references in an agent's message", () => {
     expect(html).not.toContain("Put the queue on the left");
     expect(html).toContain(`/calls/${call._id}`);
   });
+
+  test("a pasted link to a call summary topic keeps its part query on the pill", () => {
+    const html = render("See https://codecast.sh/calls/cl-100?part=topic-2 for details.");
+    expect(html).toContain("Broker desk interface design");
+    expect(html).toContain("/calls/cl-100?part=topic-2");
+  });
 });

@@ -14,6 +14,15 @@ import { DEFAULT_TEMPORARY_IDLE_MS, heldRev, type KeepAnswer, type TemporaryRow 
 
 const GRACE_MS = 24 * 60 * 60_000;
 
+/** What the Temporary switch leaves on a new session's row (InboxSession), local only. */
+export type TemporaryIntentFields = {
+  // The composer's switch (components/temporary); the create makes the session temporary.
+  _temporary?: boolean;
+  // The switch's intent, until the create has a real id and the mark is sent (like _postCreateBucketId, it survives a parked
+  // create and a reload).
+  _postCreateTemporary?: boolean;
+};
+
 export type TemporarySettings = { idle_ms: number; default_idle_ms: number };
 
 /** The singleton the store holds itself (the `temporarySessions` collection slot is typed from the registry). */

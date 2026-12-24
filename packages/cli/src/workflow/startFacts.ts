@@ -5,6 +5,7 @@
 // library change flow's start routes on it, and that start is decided before the run, so the run carries, and its
 // card draws, only the path it takes.
 import { execFileAsync, spawnSync } from "../proc.js";
+import { sentOneWay } from "@codecast/shared/contracts/flowPool";
 import { autonomyOn } from "@codecast/shared/contracts/roleAutonomy";
 import { parseCondition, evalCondition } from "./condition.js";
 import { parseWorkflowSource } from "./parser.js";
@@ -44,6 +45,14 @@ async function gitAsync(cwd: string, args: string[]): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/** The default branch of a checkout as origin has it (defaultRef), without blocking. */
+export async function defaultRefAsync(cwd: string): Promise<string | null> {
+  const reads = defaultRef();
+  let step = reads.next();
+  while (!step.done) step = reads.next(await gitAsync(cwd, step.value));
+  return step.value;
 }
 
 /** Yields each git read it needs and takes its output back, so one set of rules serves a caller that may block
@@ -193,21 +202,10 @@ function taken(edges: WorkflowEdge[], context: Record<string, string>): Workflow
 
 const startOf = (graph: WorkflowGraph) => [...graph.nodes.values()].find((n) => n.type === "start");
 
-/** What a start edge leads to, the start included. */
-function reach(graph: WorkflowGraph, edges: WorkflowEdge[], from: string): Set<string> {
-  const kept = new Set([from]);
-  for (let frontier = [from]; frontier.length; ) {
-    frontier = edges.filter((e) => frontier.includes(e.from) && !kept.has(e.to)).map((e) => e.to);
-    frontier.forEach((id) => kept.add(id));
-  }
-  return kept;
-}
-
-/** The graph with its start sent one way only: that edge, and what it reaches. */
-function cutTo(graph: WorkflowGraph, startId: string, edge: WorkflowEdge): WorkflowGraph {
-  const edges = graph.edges.filter((e) => e.from !== startId || e === edge);
-  const kept = reach(graph, edges, startId);
-  return { ...graph, nodes: new Map([...graph.nodes].filter(([id]) => kept.has(id))), edges: edges.filter((e) => kept.has(e.from) && kept.has(e.to)) };
+/** The graph with its start sent one way only. */
+function cutTo(graph: WorkflowGraph, edge: WorkflowEdge): WorkflowGraph {
+  const { nodes, edges } = sentOneWay({ nodes: [...graph.nodes.values()], edges: graph.edges }, edge);
+  return { ...graph, nodes: new Map(nodes.map((n) => [n.id, n])), edges };
 }
 
 /** A start that routes only on start facts: its edges, and the one a run with no facts takes. */
@@ -226,7 +224,7 @@ function decidable(graph: WorkflowGraph): { start: string; out: WorkflowEdge[]; 
 export function decideStart(graph: WorkflowGraph, facts: Record<string, string>): WorkflowGraph {
   const d = decidable(graph);
   const edge = d ? taken(d.out, facts) : undefined;
-  return d && edge && edge !== d.plain ? cutTo(graph, d.start, edge) : graph;
+  return d && edge && edge !== d.plain ? cutTo(graph, edge) : graph;
 }
 
 /**
@@ -236,8 +234,8 @@ export function decideStart(graph: WorkflowGraph, facts: Record<string, string>)
 export function keepStart(graph: WorkflowGraph, at: string | null | undefined): WorkflowGraph {
   const d = decidable(graph);
   if (!d || !at) return graph;
-  const ways = d.out.filter((e) => reach(graph, graph.edges.filter((x) => x.from !== d.start || x === e), d.start).has(at));
-  return ways.length === 1 && ways[0] !== d.plain ? cutTo(graph, d.start, ways[0]) : graph;
+  const ways = d.out.filter((e) => cutTo(graph, e).nodes.has(at));
+  return ways.length === 1 && ways[0] !== d.plain ? cutTo(graph, ways[0]) : graph;
 }
 
 const topOf = (id: string) => id.split("__")[0];
@@ -270,7 +268,7 @@ export function startPaths(graph: WorkflowGraph): Array<{ label: string; ids: Se
   const start = startOf(graph);
   const out = start ? graph.edges.filter((e) => e.from === start.id) : [];
   if (out.length < 2) return [];
-  const via = (e: WorkflowEdge) => new Set([...reach(graph, graph.edges.filter((x) => x.from !== start!.id || x === e), start!.id)].map(topOf));
+  const via = (e: WorkflowEdge) => new Set([...cutTo(graph, e).nodes.keys()].map(topOf));
   const reached = out.map(via);
   return out.flatMap((e, i) => (e.label ? [{ label: e.label, ids: new Set([...reached[i]].filter((id) => id !== start!.id && !reached.some((r, j) => j !== i && r.has(id)))) }] : []));
 }

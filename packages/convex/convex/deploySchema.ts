@@ -105,7 +105,12 @@ export const deployTables = {
     head_sha: v.optional(v.string()),
     head_at: v.optional(v.number()),
     // What a json reader last read, so a poll records a deploy only when it changes.
-    last_read: v.optional(v.object({ sha: v.optional(v.string()), version: v.optional(v.string()), at: v.number(), error: v.optional(v.string()) })),
+    last_read: v.optional(v.object({ sha: v.optional(v.string()), version: v.optional(v.string()), at: v.number(), /* when it last named a commit; `at` moves on a failed read too */ sha_at: v.optional(v.number()), error: v.optional(v.string()) })),
+    // Why the automatic deploy last sent nothing though commits wait, and since when; absent when nothing holds them.
+    auto_held: v.optional(v.object({ why: v.string(), at: v.number() })),
+    // Its live commit lacks a main commit that passed CI longer ago than its deadline (deployBehind.ts): the oldest
+    // such commit, when it passed, what the target ran then, and when its owner was told. Cleared once it catches up.
+    behind: v.optional(v.object({ sha: v.string(), passed_at: v.number(), running: v.string(), told_at: v.number() })),
     // A target the checkout no longer declares keeps its row (its deploys still name it) and stops showing.
     retired_at: v.optional(v.number()),
     published_at: v.number(),
@@ -210,6 +215,11 @@ export const deployTables = {
     // Land pushes onto the branch only a commit this pool passed as a landing run (`cast ci gate`, landingCi.ts);
     // absent is off. Switched here, never by a commit, so a dead pool cannot block the change that turns it off.
     landing_gate: v.optional(v.object({ on: v.boolean(), at: v.number(), by: v.string() })),
+    // The pool controller's last pass with work waiting, or that failed: what it did and the hosts it found (ciPool.recordPass).
+    last_pass: v.optional(v.object({ saw: v.string(), at: v.number() })),
+    // The standing alert that no host picks up a landing's CI (ciUnclaimed.ts): the request it named and when it was
+    // told. Absent once a host claims again.
+    unclaimed: v.optional(v.object({ lease_id: v.id("ci_leases"), told_at: v.number() })),
     last_host: v.string(),
     registered_at: v.number(),
     updated_at: v.number(),

@@ -23,13 +23,13 @@ import { FlowRunCard, WHO } from '@/components/session/FlowCard';
 import { flowSlugOf, flowRefOf } from '@codecast/shared/entities';
 import { useCoarseNow } from '@codecast/web/hooks/useCoarseNow';
 import { useFlowLibrary, type FlowRun } from '@codecast/web/hooks/useFlowLibrary';
-import { useSyncPoolFlows, useTeamDefaultFlowSlug, useWorkflowRun } from '@codecast/web/hooks/useSyncWorkflows';
+import { useSyncPoolFlows, useWorkflowRun } from '@codecast/web/hooks/useSyncWorkflows';
 import { useSyncRuns } from '@codecast/web/hooks/useSyncRuns';
 import { useSyncTeamShipFeeds } from '@codecast/web/hooks/useSessionShipState';
 import { useActiveWorkspaceKey } from '@codecast/web/hooks/useWorkspaceCollection';
 import { compactAge } from '@codecast/web/lib/threadState';
-import { flowBySlug, type AppFlow } from '@codecast/web/lib/line/flowPool';
-import { defaultFlowOf, takesSessionChange } from '@codecast/shared/contracts/flowPool';
+import { flowBySlug, repoShortName, type AppFlow } from '@codecast/web/lib/line/flowPool';
+import { takesSessionChange } from '@codecast/shared/contracts/flowPool';
 import { changesAnything, libraryEntry } from '@codecast/web/lib/line/flowLibrary';
 import { flowDiagram, routeTail, type DiagramStep, type SideRoute } from '@codecast/web/lib/line/flowDiagram';
 import { flowRunState, type FlowRunTone } from '@codecast/web/lib/line/flowFence';
@@ -51,16 +51,15 @@ export default function FlowScreen() {
   const Theme = useTheme();
   const router = useRouter();
   const { id: rawId } = useLocalSearchParams<{ id: string }>();
-  const slug = flowSlugOf(rawId?.startsWith('flow:') ? rawId : `flow:${rawId ?? ''}`);
+  // One among several flows of its name is `<name>@<owner/name>` (web flowPool workspaceRepoFlows).
+  const slug = flowSlugOf(`flow:${(rawId ?? '').replace(/^flow:/, '')}`);
   const now = useCoarseNow(30_000);
 
   const space = useActiveWorkspaceKey();
   const { ready } = useSyncPoolFlows(space);
   useSyncRuns(RUNS_FEED, true, space);
   useSyncTeamShipFeeds();
-  const { lib, flows, runsOf } = useFlowLibrary(space);
-  const teamDefault = useTeamDefaultFlowSlug();
-  const defaultSlug = useMemo(() => defaultFlowOf(flows, teamDefault)?.slug ?? null, [flows, teamDefault]);
+  const { lib, flows, runsOf, defaults } = useFlowLibrary(space);
 
   const flow = flowBySlug(flows, slug);
   const [step, setStep] = useState<DiagramStep | null>(null);
@@ -73,7 +72,7 @@ export default function FlowScreen() {
   const usedBy = flows.filter((f) => f.uses.includes(flow.slug));
   const runs = (runsOf.get(flow.slug) ?? []).slice().sort((a, b) => b.created_at - a.created_at);
   const kind = entry?.spine ? 'Spine' : entry?.base ? 'Variant' : flow.kind === 'line' ? 'Flow' : 'Segment';
-  const open = (s: string) => router.push(`/flow/${s}` as never);
+  const open = (s: string) => router.push(`/flow/${encodeURIComponent(s)}` as never);
   const flowChip = (s: string) => (
     <FactChip key={s} icon="random" label={flowBySlug(flows, s)?.label ?? s} color={Theme.violet} onPress={() => open(s)} link testID={`flow-chip-${s}`} />
   );
@@ -86,8 +85,8 @@ export default function FlowScreen() {
         <RNText style={objectStyles.title}>{flow.label}</RNText>
         <RNView style={objectStyles.chips}>
           <FactChip label={kind} color={flow.kind === 'line' ? Theme.violet : Theme.cyan} />
-          {flow.slug === defaultSlug ? <FactChip icon="star" label="Default" color={Theme.green} /> : null}
-          <FactChip label={flow.where === 'shipped' ? 'Ships with codecast' : flow.where === 'team' ? "Team's library" : 'Yours'} color={Theme.textMuted} />
+          {defaults.has(flow.slug) ? <FactChip icon="star" label="Default" color={Theme.green} /> : null}
+          <FactChip label={flow.repository ? repoShortName(flow.repository) : flow.where === 'shipped' ? 'Ships with codecast' : flow.where === 'team' ? "Team's library" : 'Yours'} color={Theme.textMuted} />
           {runs.length ? <FactChip label={`${runs.length} ${runs.length === 1 ? 'run' : 'runs'}`} color={Theme.textMuted} /> : null}
         </RNView>
         {flow.description ? <RNText style={styles.desc}>{flow.description}</RNText> : null}
@@ -112,7 +111,7 @@ export default function FlowScreen() {
 
         <RNView style={objectStyles.section}>
           <SectionLabel>Steps</SectionLabel>
-          <Steps flow={flow} onStep={setStep} />
+          {flow.nodes.length ? <Steps flow={flow} onStep={setStep} /> : <RNText style={objectStyles.empty}>No steps to show</RNText>}
         </RNView>
 
         <RNView style={objectStyles.section}>
@@ -249,7 +248,7 @@ function StepSheet({ flow, step, onClose, onOpenFlow }: { flow: AppFlow; step: D
           {view.runsFlow ? (
             <TouchableOpacity style={[styles.sheetLink, { borderColor: Theme.borderLight }]} onPress={() => onOpenFlow(view.runsFlow!)} testID="flow-step-runs-flow">
               <Feather name="shuffle" size={13} color={Theme.violet} />
-              <RNText style={styles.sheetLinkText}>Runs the {view.runsFlow} flow</RNText>
+              <RNText style={styles.sheetLinkText}>Runs the {view.runsFlow.split('@')[0]} flow</RNText>
               <Feather name="chevron-right" size={14} color={Theme.textDim} />
             </TouchableOpacity>
           ) : null}

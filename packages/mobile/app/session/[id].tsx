@@ -10,6 +10,7 @@ import { ConversationSlideOut, useConversationDrawer } from '@/components/inbox/
 import { StyleSheet, FlatList, ActivityIndicator, ScrollView, TouchableOpacity, Keyboard, KeyboardAvoidingView, Platform, Share, View as RNView, Image, Pressable, Modal, Animated, Easing, Dimensions, InteractionManager, type LayoutChangeEvent } from 'react-native';
 import { TextInput, Text as RNText } from '@/components/Themed';
 import { useLocalSearchParams, Stack, useRouter, useFocusEffect, router } from 'expo-router';
+import { noteSessionScreen } from '@/lib/sessionScreens';
 import { useQuery, useMutation, useConvex } from 'convex/react';
 import { api } from '@codecast/convex/convex/_generated/api';
 import { Id } from '@codecast/convex/convex/_generated/dataModel';
@@ -2862,6 +2863,11 @@ export function SessionScreen({ id, message: highlightMessageParam, focus: focus
   useEffect(() => {
     if (missingLookup.row) useInboxStore.getState().seedSession(missingLookup.row);
   }, [missingLookup.row]);
+  // Talking to this session from a decision card comes back to this screen
+  // instead of stacking a second one (useOpenSessionAfterTalk).
+  const routeKey = useRoute().key;
+  const shownId = String(storeConv?._id ?? id);
+  useEffect(() => noteSessionScreen(routeKey, shownId), [routeKey, shownId]);
   const currentUserEmail = useInboxStore((s) => s.currentUser?.email as string | undefined);
   // null: the server will not hand it over (deleted, or private to someone
   // else). A failed lookup is also settled: nothing is known about the row, so

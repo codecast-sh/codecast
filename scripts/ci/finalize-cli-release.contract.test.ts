@@ -49,8 +49,77 @@ describe("the job as a whole", () => {
   });
 });
 
+describe("immutable uploads", () => {
+  test("drains each batch and writes the manifest only after all binaries succeed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "release-stage-"));
+    try {
+      const artifacts = getRequiredReleaseAssetNames();
+      mkdirSync(join(dir, "cli-release"));
+      for (const name of artifacts) writeFileSync(join(dir, "cli-release", name), name);
+      writeFileSync(join(dir, "release-expected.json"), "{}");
+      const run = (failure: string) => Bun.spawnSync(["bash", "-c", `
+        stat() { wc -c < "$3"; }
+        sha256sum() { echo hash; }
+        aws() {
+          if [[ "$1" == s3api ]]; then
+            if [[ "$FAILURE" == forbidden && "$6" == */codecast-darwin-arm64 ]]; then
+              echo 403 >&2
+            else
+              echo 404 >&2
+            fi
+            return 1
+          fi
+          [[ "$1 $2" == "s3 cp" ]] || return 1
+          [[ "$3" != */"$FAILURE" ]] || return 1
+          basename "$3" >> "$RUNNER_TEMP/uploads"
+        }
+        ${step("Stage immutable release objects").run}
+      `], { env: { ...process.env, RUNNER_TEMP: dir, RELEASE_VERSION: "1.2.3", SOURCE_COMMIT: "abc",
+        R2_BUCKET: "test", R2_ENDPOINT: "test", FAILURE: failure } });
+      const uploads = () => readFileSync(join(dir, "uploads"), "utf8").trim().split("\n");
+      for (const failure of ["forbidden", artifacts[0]!]) {
+        writeFileSync(join(dir, "uploads"), "");
+        expect(run(failure).exitCode).not.toBe(0);
+        expect(uploads().sort()).toEqual(artifacts.slice(1, 3).sort());
+      }
+      writeFileSync(join(dir, "uploads"), "");
+      expect(run("none").exitCode).toBe(0);
+      expect(uploads().at(-1)).toBe("release.json");
+      expect(uploads().slice(0, -1).sort()).toEqual([...artifacts].sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+});
+
 describe("the release is born a draft", () => {
   const create = step("Create or verify GitHub release");
+
+  test("one GitHub snapshot verifies all five digests and rejects a changed binary", () => {
+    const dir = mkdtempSync(join(tmpdir(), "release-assets-"));
+    try {
+      mkdirSync(join(dir, "cli-release"));
+      const assets = getRequiredReleaseAssetNames().map(name => {
+        writeFileSync(join(dir, "cli-release", name), name);
+        return { name, digest: "sha256:" + createHash("sha256").update(name).digest("hex") };
+      });
+      const run = () => execFileSync("bash", ["-c", `
+        gh() {
+          [[ "$1 $2" == "release view" ]] || return 1
+          echo view >> "$RUNNER_TEMP/views"
+          cat "$RUNNER_TEMP/state"
+        }
+        ${create.run}
+      `], { env: { ...process.env, RUNNER_TEMP: dir, RELEASE_VERSION: "1.2.3", GITHUB_OUTPUT: join(dir, "output") }, stdio: "pipe" });
+      writeFileSync(join(dir, "state"), JSON.stringify({ assets, isPrerelease: false }));
+      run();
+      expect(readFileSync(join(dir, "views"), "utf8").trim().split("\n")).toHaveLength(1);
+      writeFileSync(join(dir, "cli-release", assets[4]!.name), "changed");
+      expect(run).toThrow(/has digest/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30000);
 
   test("gh release create asks for a draft", () => {
     expect(create.run).toContain("gh release create");
@@ -265,7 +334,7 @@ if [[ "$1" == "s3api" ]]; then
       if [[ -n "$inm" && -f "$f" ]]; then echo "PreconditionFailed" >&2; exit 254; fi
       cp "$body" "$f"
       if [[ "$key" == latest.json && -n "$LOST_REPLY" && ! -e "$R2_DIR/.lost" ]]; then touch "$R2_DIR/.lost"; echo "Read timeout on endpoint URL" >&2; exit 255; fi ;;
-    copy-object) [[ "$ALIAS_COPY_FAIL" == "0" ]] ;;
+    copy-object) echo "$key" >> "$R2_DIR/aliases"; [[ "$ALIAS_COPY_FAIL" == "0" || "$key" != codecast-darwin-arm64 ]] ;;
     *) exit 2 ;;
   esac
 elif [[ "$1 $2" == "s3 cp" ]]; then
@@ -370,6 +439,7 @@ fi
     const gh = join(root, "gh.log");
     return {
       failed, results, requests, source,
+      aliases: existsSync(join(r2, "aliases")) ? readFileSync(join(r2, "aliases"), "utf8").trim().split("\n") : [],
       manifest: JSON.parse(readFileSync(join(r2, "latest.json"), "utf8")),
       signature: existsSync(sig) ? readFileSync(sig, "utf8") : null,
       firstSignature,
@@ -405,7 +475,7 @@ describe("the build it made (ct-102056)", () => {
   test("a new draft is read back until GitHub serves it by its tag", () => {
     const create = step("Create or verify GitHub release").run;
     const made = create.indexOf("created_draft=true");
-    const wait = create.indexOf('gh release view "$tag" >/dev/null 2>&1 && break');
+    const wait = create.indexOf('read_release && break');
     expect(made).toBeGreaterThan(-1);
     expect(wait).toBeGreaterThan(made);
   });
@@ -673,6 +743,7 @@ describe("public release publication", () => {
     expect(alias["timeout-minutes"]).toBeLessThanOrEqual(3);
     expect(at(alias.name)).toBeGreaterThan(at("Verify the exact public manifest and referenced bytes"));
     expect(result.results.at(-1)?.code).not.toBe(0);
+    expect(result.aliases.sort()).toEqual(getRequiredReleaseAssetNames().slice().sort());
   }, 30_000);
 });
 
